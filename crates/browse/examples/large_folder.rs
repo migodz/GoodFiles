@@ -1,4 +1,5 @@
-//! Measures how long it takes to open, sort and filter folders, and how much memory that needs.
+//! Measures how long it takes to open, sort, group and filter folders, and how much memory that
+//! needs.
 //!
 //! `cargo run --release -p gf-browse --example large_folder` makes folders with 1,000, 10,000
 //! and 100,000 empty files inside `target` and deletes them at the end. Numbers as arguments
@@ -11,8 +12,8 @@
 
 use gf_browse::Browse;
 use gf_contracts::browse::{
-    ChineseCollation, CloseListing, ListingParams, OpenListing, OpenListingParams, RefreshListing,
-    SetView, SetViewParams, SortKey, ViewSpec,
+    ChineseCollation, CloseListing, GroupKey, ListingParams, OpenListing, OpenListingParams,
+    RefreshListing, SetView, SetViewParams, SortKey, ViewSpec,
 };
 use gf_contracts::library::{
     GetFolderRecords, GetTags, ItemRecord, ItemRecords, LibraryChanged, Tag, TagColor, TagList,
@@ -164,12 +165,21 @@ fn views() -> Vec<(&'static str, ViewSpec)> {
         filter: text.into(),
         ..name()
     };
+    let grouped = |group| ViewSpec {
+        group: Some(group),
+        ..name()
+    };
     vec![
         ("sort by date modified", view(SortKey::Modified)),
         ("sort by date created", view(SortKey::Created)),
         ("sort by size", view(SortKey::Size)),
         ("sort by type", view(SortKey::Kind)),
         ("sort by tag", view(SortKey::Tag)),
+        ("group by date modified", grouped(GroupKey::Modified)),
+        ("group by type", grouped(GroupKey::Kind)),
+        ("group by size", grouped(GroupKey::Size)),
+        ("group by tag", grouped(GroupKey::Tag)),
+        ("group by first letter", grouped(GroupKey::Initial)),
         (
             "sort by name, descending",
             ViewSpec {

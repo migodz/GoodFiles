@@ -1,25 +1,34 @@
 //! Which rows are shown, and in what order.
 
 use crate::folder::Folder;
+use crate::group::Grouping;
 use crate::tags::Tags;
 use gf_contracts::FileKind;
-use gf_contracts::browse::{ChineseCollation, SortKey, ViewSpec};
+use gf_contracts::browse::{ChineseCollation, GroupKey, ListingGroup, SortKey, ViewSpec};
 use gf_runtime::CancelToken;
 use rayon::prelude::*;
 use std::collections::HashMap;
 
 /// Whether tags play a part in the view.
 pub fn needs_tags(view: &ViewSpec) -> bool {
-    view.sort == SortKey::Tag || !view.tags.is_empty()
+    view.sort == SortKey::Tag || view.group == Some(GroupKey::Tag) || !view.tags.is_empty()
 }
 
-/// Numbers of the entries to show, in display order. `None` when `cancel` was cancelled.
+/// The rows to show.
+pub struct Order {
+    /// Entry numbers, top to bottom.
+    pub rows: Vec<u32>,
+    /// Empty without grouping.
+    pub groups: Vec<ListingGroup>,
+}
+
+/// `None` when `cancel` was cancelled.
 pub fn order(
     folder: &mut Folder,
     view: &ViewSpec,
     tags: &Tags,
     cancel: &CancelToken,
-) -> Option<Vec<u32>> {
+) -> Option<Order> {
     folder.sort_names(view.collation, cancel)?;
     if view.sort == SortKey::Kind {
         folder.sort_extensions();
@@ -36,6 +45,12 @@ pub fn order(
     if view.sort == SortKey::Name && view.descending {
         rows.reverse();
     }
+    let mut grouping = Grouping::new(view, tags);
+    if let Some(grouping) = &mut grouping {
+        for row in &mut rows {
+            row.class += grouping.place(folder, row.entry) * 2;
+        }
+    }
     if cancel.is_cancelled() {
         return None;
     }
@@ -46,14 +61,27 @@ pub fn order(
     } else {
         rows.par_sort_by(by_key);
     }
-    Some(rows.into_iter().map(|row| row.entry).collect())
+    let mut groups = vec![];
+    if let Some(grouping) = &mut grouping {
+        let mut last = None;
+        for (first_row, row) in (0..).zip(&rows) {
+            if last.replace(row.class / 2) != Some(row.class / 2) {
+                let label = grouping.label(folder, row.entry);
+                groups.push(ListingGroup { first_row, label });
+            }
+        }
+    }
+    Some(Order {
+        rows: rows.into_iter().map(|row| row.entry).collect(),
+        groups,
+    })
 }
 
 /// Smaller folders are not worth waking other threads for.
 pub const PARALLEL: usize = 4096;
 
 struct Row {
-    /// Folders before files, when they are kept apart.
+    /// The group times two, and one more for files when they are kept apart from folders.
     class: u32,
     key: u64,
     entry: u32,
@@ -326,14 +354,14 @@ impl Block {
 }
 
 #[cfg(windows)]
-struct KeyWriter {
+pub struct KeyWriter {
     locale: windows::core::PCWSTR,
     buffer: Vec<u16>,
 }
 
 #[cfg(windows)]
 impl KeyWriter {
-    fn new(collation: ChineseCollation) -> Self {
+    pub fn new(collation: ChineseCollation) -> Self {
         Self {
             locale: match collation {
                 ChineseCollation::Pinyin => windows::core::w!("zh-CN"),
@@ -343,7 +371,7 @@ impl KeyWriter {
         }
     }
 
-    fn write(&mut self, name: &[u16], out: &mut Vec<u8>) {
+    pub fn write(&mut self, name: &[u16], out: &mut Vec<u8>) {
         use windows::Win32::Foundation::LPARAM;
         use windows::Win32::Globalization::{LCMAP_SORTKEY, LCMapStringEx, SORT_DIGITSASNUMBERS};
         if name.is_empty() {
@@ -383,15 +411,15 @@ impl KeyWriter {
 /// Only for development and tests: numbers count as numbers, everything else follows Unicode,
 /// from its end when Chinese goes by strokes, so that the two orders differ.
 #[cfg(not(windows))]
-struct KeyWriter(ChineseCollation);
+pub struct KeyWriter(ChineseCollation);
 
 #[cfg(not(windows))]
 impl KeyWriter {
-    fn new(collation: ChineseCollation) -> Self {
+    pub fn new(collation: ChineseCollation) -> Self {
         Self(collation)
     }
 
-    fn write(&mut self, name: &[u16], out: &mut Vec<u8>) {
+    pub fn write(&mut self, name: &[u16], out: &mut Vec<u8>) {
         let text = String::from_utf16_lossy(name).to_lowercase();
         let turned = self.0 == ChineseCollation::Stroke;
         let mut rest = text.as_str();
@@ -456,13 +484,13 @@ mod tests {
         folder
     }
 
-    fn order_of(folder: &mut Folder, view: &ViewSpec, tags: &Tags) -> Vec<u32> {
+    fn order_of(folder: &mut Folder, view: &ViewSpec, tags: &Tags) -> Order {
         order(folder, view, tags, &CancelToken::new()).unwrap()
     }
 
     fn shown(folder: &mut Folder, view: &ViewSpec, tags: &Tags) -> Vec<String> {
-        let order = order_of(folder, view, tags);
-        let names = order.into_iter().map(|entry| folder.name(entry).unwrap());
+        let names = order_of(folder, view, tags).rows.into_iter();
+        let names = names.map(|entry| folder.name(entry).unwrap());
         names.map(|name| name.into_string().unwrap()).collect()
     }
 
@@ -640,7 +668,7 @@ mod tests {
         let name = view(SortKey::Name);
         assert!(order(&mut all, &name, &Tags::default(), &cancel).is_none());
         // Nothing unfinished is taken for the order.
-        assert_eq!(order_of(&mut all, &name, &Tags::default()).len(), 6);
+        assert_eq!(order_of(&mut all, &name, &Tags::default()).rows.len(), 6);
     }
 
     #[test]
@@ -664,6 +692,154 @@ mod tests {
                 ..view(SortKey::Name)
             };
             assert_eq!(shown(&mut all, &view, &Tags::default()).concat(), expected);
+        }
+    }
+
+    #[test]
+    fn rows_are_grouped_and_sorted_inside_their_groups() {
+        use gf_contracts::browse::{GroupLabel, SizeRange};
+        const MB: u64 = 1024 * 1024;
+        let mut all = folder(&[
+            ("c.txt", Some(2 * MB), None, 0),
+            ("归档", None, None, 0),
+            ("a.jpg", Some(3 * MB), None, 0),
+            ("b.txt", Some(0), None, 0),
+        ]);
+        let tags = tags(&all, &[("b.txt", &["todo"])]);
+        type Expected<'a> = &'a [(u32, GroupLabel)];
+        let mut check = |sort, descending, group, names: [&str; 4], groups: Expected<'_>| {
+            let view = ViewSpec {
+                descending,
+                group: Some(group),
+                ..view(sort)
+            };
+            assert_eq!(shown(&mut all, &view, &tags), names, "{view:?}");
+            let found: Vec<_> = order_of(&mut all, &view, &tags)
+                .groups
+                .into_iter()
+                .map(|group| (group.first_row, group.label))
+                .collect();
+            assert_eq!(found, groups);
+        };
+        let (size, kind) = (GroupLabel::Size, GroupLabel::Kind);
+        check(
+            SortKey::Name,
+            false,
+            GroupKey::Size,
+            ["b.txt", "a.jpg", "c.txt", "归档"],
+            &[
+                (0, size(SizeRange::Small)),
+                (1, size(SizeRange::Medium)),
+                (3, size(SizeRange::Unknown)),
+            ],
+        );
+        // Sorted by what groups them, the largest first; the unknown stays last.
+        check(
+            SortKey::Size,
+            true,
+            GroupKey::Size,
+            ["a.jpg", "c.txt", "b.txt", "归档"],
+            &[
+                (0, size(SizeRange::Medium)),
+                (2, size(SizeRange::Small)),
+                (3, size(SizeRange::Unknown)),
+            ],
+        );
+        check(
+            SortKey::Name,
+            true,
+            GroupKey::Kind,
+            ["归档", "c.txt", "b.txt", "a.jpg"],
+            &[
+                (0, kind(FileKind::Folder)),
+                (1, kind(FileKind::Text)),
+                (3, kind(FileKind::Image)),
+            ],
+        );
+        check(
+            SortKey::Kind,
+            true,
+            GroupKey::Kind,
+            ["a.jpg", "b.txt", "c.txt", "归档"],
+            &[
+                (0, kind(FileKind::Image)),
+                (1, kind(FileKind::Text)),
+                (3, kind(FileKind::Folder)),
+            ],
+        );
+        check(
+            SortKey::Name,
+            false,
+            GroupKey::Tag,
+            ["b.txt", "归档", "a.jpg", "c.txt"],
+            &[
+                (0, GroupLabel::Tag(Some("todo".into()))),
+                (1, GroupLabel::Tag(None)),
+            ],
+        );
+        let letter = |letter: &str| GroupLabel::Initial(letter.into());
+        if cfg!(not(windows)) {
+            check(
+                SortKey::Name,
+                true,
+                GroupKey::Initial,
+                ["c.txt", "b.txt", "a.jpg", "归档"],
+                &[
+                    (0, letter("C")),
+                    (1, letter("B")),
+                    (2, letter("A")),
+                    (3, letter("#")),
+                ],
+            );
+        }
+        let ungrouped = order_of(&mut all, &view(SortKey::Name), &tags);
+        assert!(ungrouped.groups.is_empty());
+    }
+
+    #[test]
+    fn names_without_a_first_letter_are_last_in_both_directions() {
+        use gf_contracts::browse::GroupLabel;
+        let mut all = folder(&["1", "b", "_", "a"].map(|name| (name, Some(0), None, 0)));
+        for (descending, letters) in [(false, ["A", "B", "#"]), (true, ["B", "A", "#"])] {
+            let view = ViewSpec {
+                descending,
+                group: Some(GroupKey::Initial),
+                ..view(SortKey::Name)
+            };
+            let groups = order_of(&mut all, &view, &Tags::default()).groups;
+            let expected = letters.map(|letter| GroupLabel::Initial(letter.into()));
+            assert!(groups.iter().map(|group| &group.label).eq(&expected));
+            let first: Vec<u32> = groups.iter().map(|group| group.first_row).collect();
+            assert_eq!(first, [0, 1, 2]);
+        }
+    }
+
+    #[test]
+    fn groups_of_dates_begin_with_the_newest_unless_the_oldest_files_do() {
+        use gf_contracts::browse::{DateRange, GroupLabel};
+        let mut all = folder(&[
+            ("old", Some(0), Some(0), 0),
+            ("unknown", Some(0), None, 0),
+            ("later", Some(0), Some(i64::MAX), 0),
+            ("older", Some(0), Some(-1), 0),
+        ]);
+        let newest = [DateRange::Future, DateRange::Earlier, DateRange::Unknown];
+        let oldest = [DateRange::Earlier, DateRange::Future, DateRange::Unknown];
+        let cases = [
+            (SortKey::Name, false, "later old older unknown", newest),
+            (SortKey::Modified, true, "later old older unknown", newest),
+            (SortKey::Modified, false, "older old later unknown", oldest),
+        ];
+        for (sort, descending, names, ranges) in cases {
+            let view = ViewSpec {
+                descending,
+                group: Some(GroupKey::Modified),
+                ..view(sort)
+            };
+            let tags = Tags::default();
+            assert_eq!(shown(&mut all, &view, &tags).join(" "), names);
+            let groups = order_of(&mut all, &view, &tags).groups.into_iter();
+            assert!(groups.map(|g| g.label).eq(ranges.map(GroupLabel::Modified)));
         }
     }
 

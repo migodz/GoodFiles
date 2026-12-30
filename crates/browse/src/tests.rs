@@ -977,3 +977,55 @@ fn an_item_whose_name_is_not_text_has_its_exact_path() {
     fs::remove_dir_all(folder).unwrap();
     assert!(found);
 }
+
+/// Names of events and kinds of frames, with their revisions, in the order in which they leave.
+#[derive(Default)]
+struct Sent(Mutex<Vec<(String, u64)>>);
+
+impl Sink for Sent {
+    fn event(&self, _: Option<WindowId>, name: &'static str, data: gf_runtime::EventData) {
+        let revision = data["revision"].as_u64().unwrap_or_default();
+        self.0.lock().unwrap().push((name.into(), revision));
+    }
+    fn frame(&self, _: WindowId, bytes: Vec<u8>) {
+        let kind = ["", "entries", "order"][word(&bytes, 1) as usize];
+        let revision = u64::from(word(&bytes, 3));
+        self.0.lock().unwrap().push((kind.into(), revision));
+    }
+    fn run(&self, _: WindowId, _: WindowTask) {}
+}
+
+#[test]
+fn groups_leave_just_before_the_order_with_the_same_revision() {
+    let folder = new_folder("groups");
+    fs::write(folder.join("a.txt"), "").unwrap();
+    let sent = Arc::new(Sent::default());
+    let runtime = Builder::new().module(Browse::default()).build(sent.clone());
+    let context = runtime.context().for_window(WindowId(1));
+    let mut grouped = view("");
+    grouped.group = Some(gf_contracts::browse::GroupKey::Kind);
+    let listing = context
+        .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+            path: path_text(&folder),
+            view: view(""),
+            elevated: false,
+        })
+        .unwrap()
+        .listing;
+    context
+        .call::<SetView>(gf_contracts::browse::SetViewParams {
+            listing,
+            view: grouped,
+        })
+        .unwrap();
+    let sent = sent.0.lock().unwrap();
+    let sent: Vec<_> = sent.iter().map(|(what, at)| (what.as_str(), *at)).collect();
+    let expected = [
+        ("entries", 1),
+        ("order", 1),
+        ("browse.groups", 2),
+        ("order", 2),
+    ];
+    assert_eq!(sent, expected);
+    fs::remove_dir_all(folder).unwrap();
+}

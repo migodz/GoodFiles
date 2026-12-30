@@ -6,15 +6,16 @@
 //! them with the windows that show the folder.
 
 mod folder;
+mod group;
 mod read;
 mod sort;
 mod tags;
 
 use folder::Folder;
 use gf_contracts::browse::{
-    Breadcrumb, CloseListing, FolderCapabilities, GetLocations, ListingOpened, Location,
-    LocationKind, Locations, OpenListing, PathParams, RefreshListing, SetView, StopListing,
-    ViewSpec,
+    Breadcrumb, CloseListing, FolderCapabilities, GetLocations, ListingGroups, ListingOpened,
+    Location, LocationKind, Locations, OpenListing, PathParams, RefreshListing, SetView,
+    StopListing, ViewSpec,
 };
 use gf_contracts::library::{GetFolderRecords, GetTags, LibraryChanged};
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing, path_from_text, path_text};
@@ -334,12 +335,19 @@ impl Open {
             sort::order(folder, view, tags, &cancel)
         };
         let order = order.ok_or(ErrorCode::Cancelled)?;
+        if shown.view.group.is_some() {
+            context.emit_to_window(ListingGroups {
+                listing: self.id,
+                revision: shown.revision,
+                groups: order.groups,
+            });
+        }
         context.send_frame(listing::encode_order(
             self.id,
             shown.revision,
             shown.folder.len() as u32,
             true,
-            &order,
+            &order.rows,
         ));
         Ok(())
     }
