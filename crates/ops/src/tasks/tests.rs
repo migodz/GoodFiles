@@ -1,5 +1,7 @@
 use super::*;
-use crate::testing::Place;
+use crate::disk::faulty::{Fault, Faulty};
+use crate::disk::frail::Frail;
+use crate::testing::{Place, Real};
 use crate::work::Tools;
 use gf_contracts::ErrorInfo;
 use gf_contracts::ops::OperationKind;
@@ -75,7 +77,11 @@ impl Fixture {
     }
 
     fn start_work(&self, heavy: bool, work: impl Work + 'static) -> TaskId {
-        let plan = Plan {
+        self.tasks.start(Self::plan_of(heavy, work)).unwrap()
+    }
+
+    fn plan_of(heavy: bool, work: impl Work + 'static) -> Plan {
+        Plan {
             sample: None,
             verified: false,
             request: None,
@@ -94,8 +100,7 @@ impl Fixture {
             recorded: true,
             rest: None,
             passes: false,
-        };
-        self.tasks.start(plan).unwrap()
+        }
     }
 
     fn next(&self) -> Option<&'static str> {
@@ -303,7 +308,9 @@ fn an_operation_that_halts_says_why_and_gives_its_place_away() {
     f.tasks.cancel(halting[1]).unwrap();
     f.wait(halting[1], OperationState::Cancelled);
     f.tasks.pause(halting[2]).unwrap();
-    assert_eq!(f.status(halting[2]).paused, Some(full), "the reason stays");
+    assert_eq!(f.status(halting[2]).paused, Some(PauseReason::User));
+    f.tasks.resume(halting[2]).unwrap();
+    f.wait(halting[2], OperationState::Done);
     f.open();
     f.wait(next, OperationState::Done);
 }
@@ -407,7 +414,11 @@ fn chosen_failures_are_tried_again_also_while_others_are() {
     f.tasks.retry(task, Some(&[id(1)]), None).unwrap();
     assert_eq!(f.began(), "b");
     assert_eq!(f.failed(task), [ids[0].clone(), ids[2].clone()]);
-    assert!(f.tasks.retry(task, Some(&[id(1)]), None).is_err());
+    f.tasks.retry(task, Some(&[id(1)]), None).unwrap();
+    assert_eq!(f.failed(task).len(), 2, "it is being tried already");
+    f.tasks.skip(task, &[id(1)]).unwrap();
+    assert_eq!(f.status(task).skipped_items, 0);
+    assert!(f.tasks.retry(task, Some(&[]), None).is_err());
     assert!(f.tasks.can_retry(task, Some(&[99])).is_err());
     f.tasks.retry(task, Some(&[id(2)]), None).unwrap();
     assert_eq!(f.next(), None, "one after another");
@@ -439,12 +450,15 @@ fn giving_failures_up_decides_how_an_operation_ended() {
     let some = f.names(&["good", "a", "b"], &["a", "b"]);
     f.wait(some, OperationState::Partial);
     let ids = f.failed(some);
-    assert!(f.tasks.skip(some, &[99]).is_err());
+    assert!(f.tasks.skip(some, &[]).is_err());
+    f.tasks.skip(some, &[99]).unwrap();
+    assert_eq!(f.failed(some), ids);
     f.tasks.skip(some, &[ids[0].0]).unwrap();
     assert_eq!(f.failed(some), ids[1..]);
     assert_eq!(ended(some), OperationState::Partial);
     f.tasks.skip(some, &[ids[1].0]).unwrap();
     assert_eq!(ended(some), OperationState::Done);
+    assert_eq!(f.status(some).skipped_items, 2);
     assert!(f.tasks.can_retry(some, None).is_err());
     let none = f.names(&["a"], &["a"]);
     f.wait(none, OperationState::Failed);
@@ -453,72 +467,277 @@ fn giving_failures_up_decides_how_an_operation_ended() {
     assert_eq!(ended(none), OperationState::Cancelled);
 }
 
-#[test]
-fn an_operation_without_space_goes_somewhere_else() {
+/// Operations as the user begins them.
+struct Asked<D> {
+    place: Place,
+    disk: Arc<D>,
+    journal: Journal,
+    tasks: Tasks,
+}
+
+/// The disk is full.
+fn narrow(items: &[&str]) -> Asked<Frail<Real>> {
     let place = Place::new();
-    place.put(&["a/x", "a/y", "full/", "other/"]);
+    place.put(items);
     let disk = place.frail();
     disk.has(Some(3));
-    let journal = place.journal(disk.clone());
-    let tasks = Tasks::new(disk.clone(), journal.clone(), Arc::default(), |_| {});
-    let path = |name: &str| crate::paths::shown(&place.at(name));
-    let copy = Operation::Copy {
-        items: vec![gf_contracts::ItemRef::Path { path: path("a") }],
-        target: path("full"),
-        options: gf_contracts::ops::TransferOptions::default(),
-    };
-    let plan = |operation, origin| {
+    Asked::new(place, disk)
+}
+
+impl<D: Disk + 'static> Asked<D> {
+    fn new(place: Place, disk: Arc<D>) -> Self {
+        let journal = place.journal(disk.clone());
+        let tasks = Tasks::new(disk.clone(), journal.clone(), Arc::default(), |_| {});
+        Self {
+            place,
+            disk,
+            journal,
+            tasks,
+        }
+    }
+
+    fn path(&self, name: &str) -> String {
+        crate::paths::shown(&self.place.at(name))
+    }
+
+    fn plan(&self, operation: Operation, origin: Origin) -> Result<Plan> {
         let resolve = |item: &gf_contracts::ItemRef| match item {
             gf_contracts::ItemRef::Path { path } => crate::paths::exact(path.as_ref()),
             _ => Err(ErrorCode::NotFound.into()),
         };
-        crate::commands::plan(operation, origin, &*disk, &resolve)
-    };
-    let task = tasks.start(plan(copy, Origin::User).unwrap()).unwrap();
-    let status = || tasks.list().remove(0);
-    let until = |state: OperationState| {
+        crate::commands::plan(operation, origin, &*self.disk, &resolve)
+    }
+
+    fn copy(&self, items: &[&str], target: &str, on_conflict: Option<Resolution>) -> TaskId {
+        let item = |name: &&str| gf_contracts::ItemRef::Path {
+            path: self.path(name),
+        };
+        let copy = Operation::Copy {
+            items: items.iter().map(item).collect(),
+            target: self.path(target),
+            options: gf_contracts::ops::TransferOptions {
+                verify: false,
+                on_conflict,
+            },
+        };
+        let plan = self.plan(copy, Origin::User).unwrap();
+        self.tasks.start(plan).unwrap()
+    }
+
+    fn status(&self) -> OperationStatus {
+        self.tasks.list().remove(0)
+    }
+
+    fn until(&self, state: OperationState) -> OperationStatus {
         let start = Instant::now();
-        while status().state != state {
-            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", status());
+        loop {
+            let status = self.status();
+            if status.state == state {
+                return status;
+            }
+            assert!(start.elapsed() < Duration::from_secs(20), "{status:?}");
             std::thread::sleep(Duration::from_millis(2));
         }
-    };
-    until(OperationState::Paused);
-    assert!(matches!(
-        status().paused,
-        Some(PauseReason::DiskFull { .. })
-    ));
-    assert!(!status().has_changes);
-    let to = |target: &str| {
-        let target = path(target);
-        tasks.redirect(task, |request, origin| {
-            plan(crate::commands::with_target(request, target)?, origin)
+    }
+
+    fn until_full(&self) -> OperationStatus {
+        let status = self.until(OperationState::Paused);
+        assert!(matches!(status.paused, Some(PauseReason::DiskFull { .. })));
+        status
+    }
+
+    fn to(&self, target: &str) -> Result<()> {
+        let target = self.path(target);
+        self.tasks.redirect(TaskId(1), |request, origin| {
+            self.plan(crate::commands::with_target(request, target)?, origin)
         })
-    };
+    }
+}
+
+#[test]
+fn an_operation_without_space_goes_somewhere_else() {
+    let f = narrow(&["a/x", "a/y", "full/", "other/"]);
+    let task = f.copy(&["a"], "full", None);
+    assert!(!f.until_full().has_changes);
     // Nowhere is more space yet.
-    to("other").unwrap();
-    until(OperationState::Paused);
-    disk.has(None);
-    to("other").unwrap();
-    until(OperationState::Done);
-    let end = status();
-    assert_eq!((end.task, tasks.list().len()), (task, 1));
-    assert_eq!(end.operation.target, Some(path("other")));
+    f.to("other").unwrap();
+    f.until_full();
+    f.disk.has(None);
+    f.to("other").unwrap();
+    let end = f.until(OperationState::Done);
+    assert_eq!((end.task, f.tasks.list().len()), (task, 1));
+    assert_eq!(end.operation.target, Some(f.path("other")));
     assert_eq!(
         end.operation.sample_kind,
         Some(gf_contracts::FileKind::Folder)
     );
-    assert!(to("full").is_err(), "it is over");
-    let tree = place.tree();
+    assert!(f.to("full").is_err(), "it is over");
+    let tree = f.place.tree();
     assert!(tree.contains_key("other/a/x") && !tree.contains_key("full/a/"));
     let query = gf_contracts::ops::JournalQuery {
         limit: 10,
         part: gf_contracts::ops::JournalPart::Transfers,
         before: None,
     };
-    let entries = journal.entries(&query).unwrap().entries;
+    let entries = f.journal.entries(&query).unwrap().entries;
     assert_eq!(entries.len(), 1);
     assert!(entries[0].items == 3 && entries[0].bytes > 0.0);
+    assert_eq!(end.entry.as_ref(), Some(&entries[0].id));
+}
+
+#[test]
+fn another_target_makes_every_decision_void() {
+    for in_advance in [None, Some(Resolution::Replace)] {
+        let f = narrow(&[
+            "a/x", "a/y", "a/z", "full/x", "full/y", "other/x", "other/y",
+        ]);
+        let task = f.copy(&["a/x", "a/y", "a/z"], "full", in_advance);
+        let mut last = 0;
+        if in_advance.is_none() {
+            let status = f.until(OperationState::NeedsDecision);
+            let ids: Vec<u32> = status.conflicts.iter().map(|c| c.id).collect();
+            last = ids[1];
+            let skip = ConflictDecision {
+                conflict: ids[0],
+                resolution: Resolution::Skip,
+            };
+            let rest = Some(Resolution::Replace);
+            f.tasks.resolve(task, &[skip], rest).unwrap();
+        }
+        assert!(!f.until_full().has_changes);
+        f.to("other").unwrap();
+        // The names there are looked at from the beginning, and nothing was decided about them.
+        let status = f.until(OperationState::NeedsDecision);
+        assert_eq!((status.open_conflicts, status.skipped_items), (2, 0));
+        assert_eq!((status.done_items, status.total_items), (0, 3));
+        let ids: Vec<u32> = status.conflicts.iter().map(|c| c.id).collect();
+        assert!(ids.iter().all(|id| *id > last), "{ids:?} after {last}");
+        let paths = status.conflicts.iter().map(|c| c.existing.path.clone());
+        let expected = ["other/x", "other/y"].map(|path| f.path(path));
+        assert_eq!(paths.collect::<Vec<_>>(), expected);
+        // Decisions that were on their way find nothing.
+        let late = (1..=last).map(|conflict| ConflictDecision {
+            conflict,
+            resolution: Resolution::Replace,
+        });
+        f.tasks
+            .resolve(task, &late.collect::<Vec<_>>(), None)
+            .unwrap();
+        assert_eq!(f.status().open_conflicts, 2);
+        let both = Some(Resolution::KeepBoth);
+        f.tasks.resolve(task, &[], both).unwrap();
+        // And so is the space.
+        f.until_full();
+        f.disk.has(None);
+        f.tasks.resume(task).unwrap();
+        f.until(OperationState::Done);
+        let tree = f.place.tree();
+        assert_eq!(tree["other/x"], "contents of other/x");
+        assert_eq!(tree["other/x (2)"], "contents of a/x");
+        assert!(tree["full/x"] == "contents of full/x" && !tree.contains_key("full/z"));
+    }
+}
+
+#[test]
+fn an_operation_that_has_written_something_keeps_its_target() {
+    // Nothing but a new folder is there, or nothing but a file that is not complete.
+    for item in ["a", "a/x"] {
+        let f = narrow(&["a/x", "a/y", "full/", "other/"]);
+        f.disk.claims_at_first(1 << 30);
+        f.copy(&[item], "full", None);
+        assert!(f.until_full().has_changes, "{item}");
+        let error = f.to("other").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+        assert!(matches!(
+            f.status().paused,
+            Some(PauseReason::DiskFull { .. })
+        ));
+        f.disk.has(None);
+        f.tasks.resume(TaskId(1)).unwrap();
+        f.until(OperationState::Done);
+        assert!(
+            !f.place
+                .tree()
+                .keys()
+                .any(|path| path.starts_with("other/a"))
+        );
+    }
+}
+
+#[test]
+fn only_operations_with_a_target_get_another_one() {
+    let path = |path: &str| gf_contracts::ItemRef::Path { path: path.into() };
+    let refused = [
+        Operation::Recycle {
+            items: vec![path("a")],
+        },
+        Operation::EmptyRecycleBin {
+            scope: gf_contracts::ops::RecycleScope::All {},
+        },
+    ];
+    for operation in refused {
+        assert!(crate::commands::with_target(operation, "c".into()).is_err());
+    }
+}
+
+#[test]
+fn what_was_replaced_without_a_recycle_bin_does_not_come_back() {
+    for bin in [true, false] {
+        let place = Place::new();
+        place.put(&["a/x", "b/x"]);
+        let kept = bin.then(|| place.beside("bin"));
+        let disk = Faulty::new(place.real(), 0, Fault::Call).with_bin(kept);
+        let f = Asked::new(place, Arc::new(disk));
+        f.copy(&["a/x"], "b", None);
+        let status = f.until(OperationState::NeedsDecision);
+        let replace = ConflictDecision {
+            conflict: status.conflicts[0].id,
+            resolution: Resolution::Replace,
+        };
+        f.tasks.resolve(TaskId(1), &[replace], None).unwrap();
+        let status = f.until(OperationState::Done);
+        assert_eq!((status.can_undo, status.has_changes), (bin, true));
+        assert!(status.entry.is_some(), "it is in the list all the same");
+        assert_eq!(f.place.tree()["b/x"], "contents of a/x");
+    }
+}
+
+#[test]
+fn an_operation_goes_on_only_with_the_drive_that_was_removed() {
+    let place = Place::new();
+    place.put(&["there/"]);
+    let disk = place.frail();
+    let journal = place.journal(disk.clone());
+    let tasks = Tasks::new(disk.clone(), journal, Arc::default(), |_| {});
+    let drive = place.at("there");
+    let work = move |tools: &Tools<'_>| {
+        trouble::know(tools.disk, tools.control, &drive);
+        let path = crate::paths::shown(&drive);
+        tools.control.halt(PauseReason::DriveRemoved { path })?;
+        Ok(vec![])
+    };
+    let task = tasks.start(Fixture::plan_of(true, Doing(work))).unwrap();
+    let state = || tasks.list().remove(0);
+    let until = |state_wanted: OperationState| {
+        let start = Instant::now();
+        while state().state != state_wanted {
+            assert!(start.elapsed() < Duration::from_secs(20), "{:?}", state());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    until(OperationState::Paused);
+    disk.swap(true);
+    tasks.resume(task).unwrap();
+    std::thread::sleep(Duration::from_millis(50));
+    let status = state();
+    assert_eq!(status.state, OperationState::Paused);
+    assert!(matches!(
+        status.paused,
+        Some(PauseReason::DriveRemoved { .. })
+    ));
+    disk.swap(false);
+    tasks.resume(task).unwrap();
+    until(OperationState::Done);
 }
 
 #[test]

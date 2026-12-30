@@ -221,6 +221,11 @@ impl Journal {
         self.begin_on(summary, step, self.0.disk.clone())
     }
 
+    /// Whether an entry is there.
+    pub fn has(&self, entry: u64) -> bool {
+        self.exists(&self.0.lock(), entry).unwrap_or_default()
+    }
+
     fn exists(&self, db: &Connection, entry: u64) -> Result<bool> {
         db.query_row(
             "SELECT EXISTS (SELECT 1 FROM operations WHERE id = ?1)",
@@ -358,13 +363,17 @@ impl Journal {
         })
     }
 
-    /// Removes the entries that ended from the transfers. They can still be undone.
-    pub fn clear_transfers(&self) -> Result<()> {
+    /// Removes the entries that ended from the transfers, except for `kept`. They can still be
+    /// undone.
+    pub fn clear_transfers(&self, kept: &[u64]) -> Result<()> {
+        let kept: Vec<String> = kept.iter().map(u64::to_string).collect();
+        let kept = kept.join(", ");
         self.0.write(|db| {
             db.execute(
                 &format!(
                     "UPDATE operations AS o SET hidden = 1
-                     WHERE o.step = 0 AND o.transfer = 1 AND {SETTLED}"
+                     WHERE o.step = 0 AND o.transfer = 1 AND {SETTLED}
+                     AND o.id NOT IN ({kept})"
                 ),
                 [],
             )
@@ -411,7 +420,7 @@ struct New<'a> {
     transfer: bool,
 }
 
-/// Copies, moves, archives, deletions and restored items.
+/// Everything except for new items, new names and attributes, which take no time.
 fn is_transfer(kind: OperationKind) -> bool {
     use OperationKind::{Create, Rename, SetAttributes};
     !matches!(kind, Create | Rename | SetAttributes)

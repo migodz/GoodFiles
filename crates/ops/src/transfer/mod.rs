@@ -133,6 +133,23 @@ pub struct Decision {
     /// count. `None` means whatever has the name, except for items of this operation, which are
     /// not replaced.
     pub about: Option<Facts>,
+    /// The item that was to get the name, with the same meaning.
+    pub incoming: Option<Facts>,
+    /// Follows from a decision for all others, and has the same limits.
+    pub for_all: bool,
+}
+
+impl Decision {
+    /// Whether these two are still the ones that it is about. That does not matter where nothing
+    /// is touched.
+    fn holds(&self, incoming: &Facts, existing: &Facts) -> bool {
+        let is = |now: &Facts, before: Option<Facts>| before.is_none_or(|b| now.is_still(&b));
+        match self.resolution {
+            Resolution::Skip => true,
+            Resolution::KeepBoth if self.for_all => true,
+            _ => is(existing, self.about) && is(incoming, self.incoming),
+        }
+    }
 }
 
 impl From<Resolution> for Decision {
@@ -140,6 +157,8 @@ impl From<Resolution> for Decision {
         Self {
             resolution,
             about: None,
+            incoming: None,
+            for_all: false,
         }
     }
 }
@@ -188,6 +207,9 @@ struct Item {
     target: PathBuf,
     facts: Facts,
     decision: Option<Decision>,
+    /// One of the two files was changed since that was decided, so that only a decision about
+    /// this very conflict settles it.
+    alone: bool,
     /// The name may be taken.
     probe: bool,
     /// By copying instead of renaming.
@@ -213,6 +235,7 @@ impl Item {
             target: entry.target,
             facts,
             decision: entry.decision,
+            alone: false,
             probe: true,
             by_copy,
             root: None,
@@ -228,13 +251,13 @@ impl Item {
     fn set_facts(&mut self, facts: Facts) -> i64 {
         let more = bytes(&facts) - bytes(&self.facts);
         self.facts = facts;
-        match &mut self.weight {
-            Some(weight) if self.by_copy => {
-                weight.1 += more;
-                more
-            }
-            _ => 0,
+        if !self.by_copy {
+            return 0;
         }
+        if let Some(weight) = &mut self.weight {
+            weight.1 += more;
+        }
+        more
     }
 
     fn into_entry(self) -> Entry {
@@ -469,7 +492,14 @@ impl<'a> Run<'a> {
         let left = self.expected.load(Ordering::Relaxed) - done;
         let needed = left.max(bytes(&item.facts)).max(1).cast_unsigned();
         let folder = item.target.parent().unwrap_or(&item.target);
-        match trouble::judge(with.disk, error, Some(&item.source), folder, needed) {
+        match trouble::judge(
+            with.disk,
+            with.control,
+            error,
+            Some(&item.source),
+            folder,
+            needed,
+        ) {
             Verdict::Fails => false,
             Verdict::Again => {
                 item.repeats += 1;
@@ -514,8 +544,16 @@ impl<'a> Run<'a> {
         sum
     }
 
-    /// Leaves an item where it is.
+    /// Leaves an item where it is, because of a decision.
     fn skip(&self, item: Item) {
+        if !self.only_asks {
+            self.with.control.skipped_items(1);
+        }
+        self.leave(item);
+    }
+
+    /// Leaves an item where it is.
+    fn leave(&self, item: Item) {
         if self.only_asks {
             return self.leave_out(item);
         }

@@ -21,7 +21,7 @@ use crate::stamp::stamp_of;
 use crate::transfer::{Found, Phase, Watch};
 use crate::work::Work;
 use gf_contracts::ops::ConflictDecision;
-use gf_contracts::ops::{Difference, OperationKind, OperationSummary, Origin};
+use gf_contracts::ops::{Difference, OperationKind, OperationSummary, Origin, Resolution};
 use std::fs;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};

@@ -94,6 +94,9 @@ impl<'a> Walk<'a> {
                 continue;
             }
             let folder = entry.target.parent().unwrap_or(&entry.target).to_owned();
+            for place in [&entry.source, &folder] {
+                trouble::know(with.disk, with.control, place);
+            }
             let line = self.line(&folder);
             let other_drive = match (line.ids.first(), facts.id) {
                 (Some(target), Some(source)) => target.volume != source.volume,
@@ -341,7 +344,12 @@ impl<'a> Walk<'a> {
         let existing = loop {
             match with.disk.facts(&item.target) {
                 Ok(facts) => break facts,
-                Err(e) if e.kind() == ErrorKind::NotFound => return self.confirm(item, None),
+                Err(e) if e.kind() == ErrorKind::NotFound => {
+                    let stays = item.decision.map(|d| d.resolution) == Some(Resolution::Skip);
+                    let (item, _) = self.confirm(item, None)?;
+                    // What the user leaves out stays, although the name is free by now.
+                    return Some((item, stays.then_some(Action::Skip)));
+                }
                 Err(e) => {
                     let error = failed(&e, &item.target);
                     if !self.run.passes(&mut item, &error) {
@@ -352,8 +360,26 @@ impl<'a> Walk<'a> {
             }
         };
         (item, _) = self.confirm(item, Some(&existing))?;
-        if item.facts.id.is_none() {
-            item.facts.id = with.disk.facts(&item.source).ok().and_then(|f| f.id);
+        match with.disk.facts(&item.source) {
+            Ok(facts) if with.exact.is_some() && !facts.is_still(&item.facts) => {
+                let error = ErrorInfo::new(ErrorCode::Changed).at(shown(&item.source));
+                self.run.fail(item, error);
+                return None;
+            }
+            // What its folder said may be old, or it was changed since the user saw it.
+            Ok(facts) => {
+                let more = item.set_facts(facts);
+                if more != 0 {
+                    self.run.total(0, more);
+                }
+            }
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                let error = failed(&e, &item.source);
+                self.run.fail(item, error);
+                return None;
+            }
+            // Shows when it is read.
+            Err(_) => {}
         }
         let differ = |(a, b)| a != b;
         // Two names of one file, which share its number, are still two places.
@@ -366,16 +392,21 @@ impl<'a> Walk<'a> {
             if changes_only_case(&item) {
                 return Some((item, None));
             }
-            self.run.skip(item);
+            self.run.leave(item);
             return None;
         }
         let (item, action) = match with.conflicts.judge(item, &existing) {
             Ok(judged) => judged,
-            Err(item) => {
+            Err(mut item) => {
                 let folder = item.facts.is_folder();
-                let both = self.run.free_name(&item.target, folder, &mut 2);
                 let known = with.known(&item.source);
-                with.conflicts.ask(*item, existing, known, both);
+                loop {
+                    let both = self.run.free_name(&item.target, folder, &mut 2);
+                    match with.conflicts.ask(*item, existing, known.clone(), both) {
+                        Ok(()) => break,
+                        Err(back) => item = back,
+                    }
+                }
                 with.watch.conflicts();
                 return None;
             }

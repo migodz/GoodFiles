@@ -40,6 +40,8 @@ struct Place {
     both: Option<PathBuf>,
     /// `from` is a temporary name or a place in the recycle bin, and what it holds is complete.
     prepared: bool,
+    /// The source as it was when it was decided to replace something by it.
+    judged: Option<(PathBuf, Facts)>,
     /// Where the item came from and its stamp, unless it is part of a new folder.
     record: Option<(PathBuf, Stamp)>,
 }
@@ -213,6 +215,7 @@ impl Run<'_> {
                 folder: false,
                 both: copied.item.both.clone(),
                 prepared: true,
+                judged: self.judged(&copied.item, copied.action),
                 record: copied.item.root.is_none().then_some((source, stamp)),
             }
         });
@@ -438,6 +441,7 @@ impl Run<'_> {
                 folder: item.facts.is_folder(),
                 both: item.both.clone(),
                 prepared: matches!(with.mode, Mode::Place | Mode::Restore),
+                judged: self.judged(item, *action),
                 record: Some((item.source.clone(), *stamp)),
             });
         let placed = self.place(places.collect());
@@ -466,6 +470,13 @@ impl Run<'_> {
         }
         self.settle(settled);
         crossing
+    }
+
+    fn judged(&self, item: &Item, action: Option<Action>) -> Option<(PathBuf, Facts)> {
+        // An exact transfer fails for a changed source instead of asking.
+        let asks = self.with.exact.is_none();
+        let replaces = matches!(action, Some(Action::Replace(_)));
+        (asks && replaces).then(|| (item.source.clone(), item.facts))
     }
 
     /// Announces the new names together, then gives them one by one. The caller settles what
@@ -518,6 +529,14 @@ impl Run<'_> {
         let mut lost = false;
         let mut cleared = None;
         let _claim = clear.is_some().then(|| self.claim(wanted));
+        if let Some((source, judged)) = &place.judged
+            && disk.facts(source).is_ok_and(|now| !now.is_still(judged))
+        {
+            // Nobody has seen what would replace the other file.
+            let announced = clear.map(|(id, _)| id).into_iter().chain(effect);
+            self.settle(announced.map(|id| (id, None)).collect());
+            return Err(NotPlaced::Taken);
+        }
         if let Some((id, existing)) = clear {
             match self.clear(id, wanted, &existing) {
                 Ok(done) => cleared = Some(done),

@@ -151,6 +151,10 @@ impl Attempt {
         self.halted.store(halted, Ordering::Relaxed);
     }
 
+    pub fn skipped(&self) -> u32 {
+        u32::try_from(self.control.skipped()).unwrap_or(u32::MAX)
+    }
+
     /// Whether something was created, moved or removed.
     pub fn has_told(&self) -> bool {
         self.told.load(Ordering::Relaxed)

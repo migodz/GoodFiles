@@ -146,6 +146,11 @@ pub trait Disk: Send + Sync {
         crate::trouble::free(folder)
     }
 
+    /// Number of the drive on which an item is, also where items have no numbers themselves.
+    fn volume(&self, path: &Path) -> Option<u64> {
+        self.facts(path).ok()?.id.map(|id| id.volume)
+    }
+
     /// Moves an item from its place in the recycle bin to a name that does not exist yet.
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()>;
 }

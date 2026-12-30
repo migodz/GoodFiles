@@ -82,6 +82,11 @@ impl Disk for WindowsDisk {
         }
     }
 
+    fn volume(&self, path: &Path) -> Option<u64> {
+        let file = open(path, FILE_READ_ATTRIBUTES.0).ok()?;
+        Some(number_of(handle(&file))?.volume)
+    }
+
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
         entries(&open_folder(folder)?, false)
     }

@@ -5,9 +5,9 @@ use crate::disk::Disk;
 use crate::disk::faulty::{Fault, Faulty};
 use crate::disk::frail::Frail;
 #[cfg(not(windows))]
-use crate::disk::portable::Portable as Real;
+pub use crate::disk::portable::Portable as Real;
 #[cfg(windows)]
-use crate::disk::windows::WindowsDisk as Real;
+pub use crate::disk::windows::WindowsDisk as Real;
 use crate::effects::{Effect, Recorder, Stamp};
 use crate::journal::{End, Journal, Reversal, Running, Step};
 use crate::reverse::Reverse;
@@ -79,7 +79,7 @@ impl Place {
         Arc::new(Frail::new(self.real()))
     }
 
-    fn real(&self) -> Real {
+    pub fn real(&self) -> Real {
         #[cfg(not(windows))]
         let real = Real::new(self.bin.then(|| self.all.join("bin")));
         #[cfg(windows)]

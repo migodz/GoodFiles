@@ -36,6 +36,8 @@ struct State {
     /// Names are compared with the target before anything is written, and the work waits until
     /// the user has decided about all that are taken.
     first: bool,
+    /// There is nobody to ask: the decision for all others counts for everything.
+    silent: bool,
 }
 
 pub(super) struct Held {
@@ -86,6 +88,13 @@ impl Conflicts {
         }
     }
 
+    /// Leaves an item out whenever its name is taken, and never asks.
+    pub fn leaving() -> Self {
+        let conflicts = Self::new(Some(Resolution::Skip));
+        conflicts.lock().silent = true;
+        conflicts
+    }
+
     /// The first run of the transfer engine asks about all taken names before it begins.
     pub fn asking_first(self) -> Self {
         self.lock().first = true;
@@ -93,14 +102,27 @@ impl Conflicts {
     }
 
     /// For another attempt at what failed: with the decision for all others that was made last,
-    /// and the knowledge of what this operation has brought already.
+    /// and the knowledge of what this operation has brought already. No number is used again, so
+    /// that a decision that comes late finds nothing.
     pub fn again(&self) -> Self {
         let state = self.lock();
         Self {
             state: Mutex::new(State {
+                last: state.last,
                 rest: state.rest,
                 own: state.own.clone(),
                 first: state.first,
+                ..State::default()
+            }),
+            changed: Condvar::new(),
+        }
+    }
+
+    /// For an operation that begins again somewhere else: every decision is void.
+    pub fn anew(&self) -> Self {
+        Self {
+            state: Mutex::new(State {
+                last: self.lock().last,
                 ..State::default()
             }),
             changed: Condvar::new(),
@@ -113,11 +135,6 @@ impl Conflicts {
         state.open.iter().take(limit).map(Held::describe).collect()
     }
 
-    /// The decision for all others that was made last.
-    pub fn rest(&self) -> Option<Resolution> {
-        self.lock().rest
-    }
-
     /// Number of all open conflicts.
     pub fn count(&self) -> usize {
         self.lock().open.len()
@@ -125,8 +142,9 @@ impl Conflicts {
 
     /// Decisions about conflicts that are no longer open are ignored. `rest` applies to all
     /// others, now and later, but never replaces a folder, anything by a folder, or what this
-    /// operation itself has brought: of two sources with the same name both are kept. Nothing
-    /// is decided when one of the decisions cannot be carried out.
+    /// operation itself has brought: of two sources with the same name both are kept. Neither
+    /// does it apply to a conflict that came back because a file was changed. Nothing is decided
+    /// when one of the decisions cannot be carried out.
     pub fn decide(&self, decisions: &[ConflictDecision], rest: Option<Resolution>) -> Result<()> {
         let mut state = self.lock();
         let chosen = |held: &Held| {
@@ -142,12 +160,18 @@ impl Conflicts {
             state.rest = rest;
         }
         for mut held in std::mem::take(&mut state.open) {
-            held.item.decision = chosen(&held).map(|resolution| Decision {
+            let own = chosen(&held);
+            let by_rest = rest
+                .filter(|_| own.is_none() && !held.item.alone)
+                .filter(|rest| held.action(*rest, false).is_some());
+            held.item.decision = own.or(by_rest).map(|resolution| Decision {
                 resolution,
                 about: Some(held.existing.facts),
+                incoming: Some(held.item.facts),
+                for_all: own.is_none(),
             });
-            let by_rest = || rest.and_then(|rest| held.action(rest, false));
-            if held.item.decision.is_some() || by_rest().is_some() {
+            if held.item.decision.is_some() {
+                held.item.alone = false;
                 held.item.both = Some(held.both);
                 state.decided.push(held.item);
             } else {
@@ -171,9 +195,18 @@ impl Conflicts {
     }
 
     /// Asks the user, who sees the source as `known`. `both` is the name that the item gets
-    /// when both are kept.
-    pub(super) fn ask(&self, item: Item, existing: Facts, known: PathBuf, both: PathBuf) {
+    /// when both are kept. Gives the item back when that was promised to another one meanwhile.
+    pub(super) fn ask(
+        &self,
+        item: Item,
+        existing: Facts,
+        known: PathBuf,
+        both: PathBuf,
+    ) -> std::result::Result<(), Box<Item>> {
         let mut state = self.lock();
+        if state.promised.contains(&hash_of(&both)) {
+            return Err(Box::new(item));
+        }
         // The decision for all others may have come in the last moment.
         match state.judge(item, &existing) {
             Ok((mut item, _)) => {
@@ -200,6 +233,7 @@ impl Conflicts {
         }
         drop(state);
         self.changed.notify_all();
+        Ok(())
     }
 
     /// Whether a name was promised for one of the open conflicts.
@@ -291,6 +325,7 @@ impl Conflicts {
                 held.existing.facts = existing.unwrap_or(held.existing.facts);
                 held.identical = compare(&held.item.facts, &held.existing.facts);
                 held.id = new;
+                held.item.alone = true;
                 state.last = new;
                 result.changed = true;
             }
@@ -301,7 +336,10 @@ impl Conflicts {
                 drop(state);
                 let other = free(&wanted, folder);
                 let mut state = self.lock();
-                if let Some(at) = state.open.iter().position(|held| held.id == id) {
+                if let Some(at) = state.open.iter().position(|held| held.id == id)
+                    // Otherwise another name is looked for the next time.
+                    && !state.promised.contains(&hash_of(&other))
+                {
                     state.promised.remove(&hash_of(&both));
                     state.promised.insert(hash_of(&other));
                     state.open[at].both = other;
@@ -377,31 +415,44 @@ impl State {
             facts: *existing,
             own,
         };
-        // Another item than the one that the user saw may have the name by now.
-        let holds = |decision: &Decision| {
-            let about = decision.about.as_ref();
-            about.is_none_or(|about| existing.facts.is_still(about))
-        };
-        item.decision = item.decision.filter(holds);
-        let chosen = item.decision.and_then(|decision| {
+        // One of the two may be another item by now than the one that the user saw.
+        let holds = |decision: &Decision| decision.holds(&item.facts, &existing.facts);
+        if item.decision.as_ref().is_some_and(|d| !holds(d)) {
+            item.decision = None;
+            // What this operation brought itself is no change that the user has to see.
+            item.alone |= !own;
+        }
+        let chosen = item.decision.filter(|d| !d.for_all).and_then(|decision| {
             if own && decision.about.is_none() {
                 spare(decision.resolution, &item.facts, &existing)
             } else {
                 action(decision.resolution, true, &item.facts, &existing)
             }
         });
-        let action = chosen.or_else(|| {
-            let rest = self.rest?;
+        if let Some(action) = chosen {
+            return Ok((item, action));
+        }
+        let earlier = item.decision.filter(|d| d.for_all).map(|d| d.resolution);
+        let rest = self.rest.filter(|_| self.silent || !item.alone);
+        let rest = earlier.or(rest);
+        let action = rest.and_then(|rest| {
             if own {
                 spare(rest, &item.facts, &existing)
             } else {
                 action(rest, false, &item.facts, &existing)
             }
         });
-        match action {
-            Some(action) => Ok((item, action)),
-            None => Err(Box::new(item)),
-        }
+        let Some((action, resolution)) = action.zip(rest) else {
+            return Err(Box::new(item));
+        };
+        // Until it is carried out, it holds for these two and nothing else.
+        item.decision = Some(Decision {
+            resolution,
+            about: Some(existing.facts),
+            incoming: Some(item.facts),
+            for_all: true,
+        });
+        Ok((item, action))
     }
 
     /// Whether this operation brought the item with this name, or a folder around it.

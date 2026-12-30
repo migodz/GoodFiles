@@ -3,6 +3,7 @@
 use gf_contracts::ops::PauseReason;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -18,12 +19,17 @@ pub struct Control {
     speed: Arc<Speed>,
     bytes: AtomicU64,
     items: AtomicU64,
+    skipped: AtomicU64,
+    /// The drives with which the work began, by the roots that are shown, with their numbers.
+    drives: Mutex<HashMap<String, Option<u64>>>,
 }
 
 #[derive(Default)]
 struct Wish {
     /// Why, while it is paused.
     paused: Option<PauseReason>,
+    /// What keeps the work itself from going on, also when the user has paused it since.
+    trouble: Option<PauseReason>,
     cancelled: bool,
 }
 
@@ -38,22 +44,30 @@ impl Control {
             speed,
             bytes: AtomicU64::new(0),
             items: AtomicU64::new(0),
+            skipped: AtomicU64::new(0),
+            drives: Mutex::default(),
         }
     }
 
-    /// Pauses for the user. What is paused already for a reason of its own stays so, but does
-    /// not go on by itself any more.
+    /// Pauses for the user. What waits already for a reason of its own does not go on by itself
+    /// any more.
     pub fn pause(&self) {
-        let mut wish = self.lock();
-        if matches!(wish.paused, None | Some(PauseReason::ConnectionLost { .. })) {
-            wish.paused = Some(PauseReason::User);
-        }
-        drop(wish);
+        self.lock().paused = Some(PauseReason::User);
         self.changed.notify_all();
     }
 
+    /// The user wanted to go on, but the trouble is not over: says so again.
+    pub fn stay(&self) {
+        let mut wish = self.lock();
+        if wish.paused.is_some() && wish.trouble.is_some() {
+            wish.paused = wish.trouble.clone();
+        }
+    }
+
     pub fn resume(&self) {
-        self.lock().paused = None;
+        let mut wish = self.lock();
+        (wish.paused, wish.trouble) = (None, None);
+        drop(wish);
         self.changed.notify_all();
     }
 
@@ -71,6 +85,27 @@ impl Control {
         self.lock().paused.clone()
     }
 
+    /// What the work waits for, or waited for when it was cancelled, whoever paused it.
+    pub fn trouble(&self) -> Option<PauseReason> {
+        self.lock().trouble.clone()
+    }
+
+    /// The number of the drive that `root` was at first. `number` finds it out.
+    pub fn know_drive(&self, root: &str, number: impl FnOnce() -> Option<u64>) {
+        let mut drives = self.drives();
+        if !drives.contains_key(root) {
+            drives.insert(root.to_owned(), number());
+        }
+    }
+
+    pub fn drive(&self, root: &str) -> Option<u64> {
+        self.drives().get(root).copied().flatten()
+    }
+
+    fn drives(&self) -> MutexGuard<'_, HashMap<String, Option<u64>>> {
+        self.drives.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn is_cancelled(&self) -> bool {
         self.lock().cancelled
     }
@@ -86,6 +121,7 @@ impl Control {
     /// When several threads run into the same trouble, the first reason counts.
     pub fn halt(&self, reason: PauseReason) -> Result<()> {
         let mut wish = self.lock();
+        let reason = wish.trouble.get_or_insert(reason).clone();
         wish.paused.get_or_insert(reason);
         self.wait(wish)
     }
@@ -140,6 +176,15 @@ impl Control {
 
     pub fn finished_item(&self) {
         self.items.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Counts items that were left alone because the user wanted that. They are finished, too.
+    pub fn skipped_items(&self, items: u64) {
+        self.skipped.fetch_add(items, Ordering::Relaxed);
+    }
+
+    pub fn skipped(&self) -> u64 {
+        self.skipped.load(Ordering::Relaxed)
     }
 
     pub fn bytes(&self) -> u64 {
@@ -303,13 +348,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reason_of_its_own_stays_until_the_work_goes_on() {
+    fn whoever_pauses_what_waits_already_has_to_let_it_go_on() {
         let full = PauseReason::DiskFull {
             path: "D".into(),
             missing_bytes: 1.0,
         };
         let lost = PauseReason::ConnectionLost { path: "N".into() };
-        for (reason, after_pausing) in [(full.clone(), full.clone()), (lost, PauseReason::User)] {
+        for reason in [full.clone(), lost] {
             let control = control();
             let worker = control.clone();
             let halted = reason.clone();
@@ -317,11 +362,17 @@ mod tests {
             while !control.is_paused() {
                 std::thread::yield_now();
             }
-            assert_eq!(control.paused(), Some(reason));
+            assert_eq!(control.paused(), Some(reason.clone()));
             control.pause();
-            assert_eq!(control.paused(), Some(after_pausing));
+            assert_eq!(control.paused(), Some(PauseReason::User));
+            assert!(!control.stays_lost(Duration::ZERO));
+            assert_eq!(control.trouble(), Some(reason.clone()));
+            control.stay();
+            assert_eq!(control.paused(), Some(reason));
             control.resume();
             assert_eq!(thread.join().unwrap(), Ok(()));
+            assert_eq!((control.paused(), control.trouble()), (None, None));
+            control.stay();
             assert_eq!(control.paused(), None);
             control.cancel();
             let error = control.halt(full.clone()).unwrap_err();

@@ -29,7 +29,6 @@ use crate::paths::{exact, failed, shown};
 use crate::transfer::{Conflicts, Decision, Entry, Mode, Names, Outcome, Transfer};
 use crate::work::Tools;
 use careful::Careful;
-use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::collections::HashSet;
@@ -208,7 +207,7 @@ impl<'a> Staging<'a> {
     /// Places one item. Fails with `alreadyExists` when something else has the name than the
     /// item that `decision` is about; then the new one is still here.
     fn place_as(&self, source: &Path, target: &Path, decision: Option<Decision>) -> Result<()> {
-        let conflicts = Conflicts::new(Some(Resolution::Skip));
+        let conflicts = Conflicts::leaving();
         let tools = Tools {
             conflicts: &conflicts,
             ..*self.tools

@@ -1,8 +1,9 @@
 //! Failures that pass: a full drive, a drive that was removed, a connection that is lost. An
 //! operation pauses for them and makes the same step again, instead of failing for each item.
 
+use crate::control::Control;
 use crate::disk::Disk;
-use crate::paths::shown;
+use crate::paths::{from_text, shown};
 use gf_contracts::ops::PauseReason;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use std::io::ErrorKind;
@@ -31,9 +32,11 @@ pub enum Verdict {
 
 /// Judges a failure while something in `source`, a file or folder, is written into the folder
 /// `target`. `needed` are the bytes that still have to be written there. Looks at the disk, so
-/// that a failure from before the trouble was over does not count.
+/// that a failure from before the trouble was over does not count. `control` knows the drives,
+/// see [`know`].
 pub fn judge(
     disk: &dyn Disk,
+    control: &Control,
     error: &ErrorInfo,
     source: Option<&Path>,
     target: &Path,
@@ -52,18 +55,21 @@ pub fn judge(
             Trouble::Missing => root.as_deref().map_or(Ok(()), there),
             _ => there(path),
         };
-        let Err(e) = result else { continue };
-        let now = match self::trouble(&ErrorInfo::from_io(&e)) {
+        let now = match result.map_err(|e| self::trouble(&ErrorInfo::from_io(&e))) {
             // Only the item is gone.
-            Some(Trouble::Missing) if root.as_deref().is_none_or(|root| there(root).is_ok()) => {
-                continue;
+            Err(Some(Trouble::Missing))
+                if root.as_deref().is_none_or(|root| there(root).is_ok()) =>
+            {
+                None
             }
-            Some(Trouble::Missing) => Trouble::Drive,
-            Some(now) => now,
-            None => continue,
+            Err(Some(Trouble::Missing)) => Some(Trouble::Drive),
+            Err(now) => now,
+            Ok(()) => None,
         };
         let root = root.unwrap_or_else(|| path.to_owned());
         let path = shown(&root);
+        let now = now.or_else(|| is_other(disk, control, &path).then_some(Trouble::Drive));
+        let Some(now) = now else { continue };
         return Verdict::Waits(if now == Trouble::Connection || is_remote(&root) {
             PauseReason::ConnectionLost { path }
         } else {
@@ -75,6 +81,28 @@ pub fn judge(
     } else {
         Verdict::Again
     }
+}
+
+/// Notes which drive is there now, so that another one with the same letter is not taken for it
+/// later.
+pub fn know(disk: &dyn Disk, control: &Control, path: &Path) {
+    let root = root(path).unwrap_or_else(|| path.to_owned());
+    control.know_drive(&shown(&root), || disk.volume(&root));
+}
+
+fn is_other(disk: &dyn Disk, control: &Control, root: &str) -> bool {
+    let now = || disk.volume(&from_text(root).ok()?);
+    let differ = |(known, now)| known != now;
+    control.drive(root).zip(now()).is_some_and(differ)
+}
+
+/// Whether work that waits for `reason` can go on. A drive that was removed has to be there again.
+pub fn is_over(disk: &dyn Disk, control: &Control, reason: &PauseReason) -> bool {
+    let PauseReason::DriveRemoved { path } = reason else {
+        return true;
+    };
+    let there = from_text(path).is_ok_and(|root| disk.facts(&root).is_ok());
+    there && !is_other(disk, control, path)
 }
 
 /// The reason to pause when `needed` bytes do not fit into a folder. `None` also when nobody
@@ -215,6 +243,29 @@ mod tests {
         }
         assert_eq!(trouble(&ErrorCode::DiskFull.into()), Some(Trouble::Full));
         assert_eq!(trouble(&ErrorCode::AccessDenied.into()), None);
+    }
+
+    #[test]
+    fn another_drive_with_the_same_letter_is_not_taken_for_the_one_from_before() {
+        let place = crate::testing::Place::new();
+        place.put(&["a/x"]);
+        let (disk, control) = (place.frail(), Control::new(std::sync::Arc::default()));
+        let (there, folder) = (place.at("a/x"), place.at("a"));
+        for path in [&there, &folder] {
+            know(&*disk, &control, path);
+        }
+        let error = ErrorCode::NotFound.into();
+        let judge = || judge(&*disk, &control, &error, Some(&there), &folder, 1);
+        assert_eq!(judge(), Verdict::Fails);
+        disk.swap(true);
+        let Verdict::Waits(reason) = judge() else {
+            panic!("somebody else's drive");
+        };
+        assert!(matches!(reason, PauseReason::DriveRemoved { .. }));
+        assert!(!is_over(&*disk, &control, &reason));
+        disk.swap(false);
+        assert!(is_over(&*disk, &control, &reason));
+        assert_eq!(judge(), Verdict::Fails);
     }
 
     #[cfg(windows)]

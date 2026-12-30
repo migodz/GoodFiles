@@ -162,7 +162,11 @@ impl Extract {
             Some(Unplaced {
                 place: entry.source.strip_prefix(&into).ok()?.to_owned(),
                 target: entry.target,
-                decision: entry.decision,
+                // The archive is still the same one then, but its items are unpacked anew.
+                decision: entry.decision.map(|decision| Decision {
+                    incoming: None,
+                    ..decision
+                }),
             })
         });
         let items: Vec<Unplaced> = items.collect();
@@ -416,8 +420,8 @@ impl Compress {
         let mut result = Err(ErrorCode::AlreadyExists.into());
         if let Some((path, facts)) = earlier {
             let decision = Decision {
-                resolution: Resolution::Replace,
                 about: Some(*facts),
+                ..Resolution::Replace.into()
             };
             result = staging.place_as(output, path, Some(decision));
         }

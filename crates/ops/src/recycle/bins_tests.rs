@@ -92,7 +92,7 @@ pub fn put(root: &Path, ending: &str, original: &Path, deleted: i64) -> PathBuf 
 
 fn query() -> RecycledQuery {
     RecycledQuery {
-        scope: RecycleScope::All,
+        scope: RecycleScope::All {},
         sort: RecycledSortKey::Deleted,
         descending: true,
         collation: ChineseCollation::Pinyin,

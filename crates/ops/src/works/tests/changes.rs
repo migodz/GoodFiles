@@ -315,7 +315,7 @@ fn an_item_goes_to_the_recycle_bin_and_is_restored_or_deleted_there() {
     let mut restore = Restore::new(&[first], None).unwrap();
     assert_eq!(run(&mut restore), []);
     assert_eq!(place.text("folder/报告.txt"), "text");
-    let root = crate::recycle::choose(&gf_contracts::ops::RecycleScope::All).unwrap();
+    let root = crate::recycle::choose(&gf_contracts::ops::RecycleScope::All {}).unwrap();
     let listed = crate::recycle::list(&root, &|| Ok(())).unwrap();
     assert!(listed.iter().all(|item| item.place != bin));
     assert!(crate::recycle::original(&bin).is_err());

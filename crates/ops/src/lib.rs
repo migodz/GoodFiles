@@ -336,8 +336,8 @@ impl Parts {
         let this = self.clone();
         builder.command::<ClearTransfers>(move |context, _| {
             let ready = this.ready(context)?;
-            ready.tasks.clear();
-            ready.journal.clear_transfers()?;
+            let kept = ready.tasks.clear();
+            ready.journal.clear_transfers(&kept)?;
             Ok(Empty {})
         });
         let this = self.clone();
@@ -350,7 +350,9 @@ impl Parts {
         });
         let this = self.clone();
         builder.command::<ClearJournal>(move |context, _| {
-            this.ready(context)?.journal.clear()?;
+            let ready = this.ready(context)?;
+            ready.journal.clear()?;
+            ready.tasks.forget_entries();
             Ok(Empty {})
         });
         let this = self.clone();
