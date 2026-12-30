@@ -6,18 +6,27 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-pub struct Reader(Arc<UnixStream>);
-pub struct Writer(Arc<UnixStream>);
+pub struct Reader(Arc<Stream>);
+pub struct Writer(Arc<Stream>);
+
+struct Stream {
+    stream: UnixStream,
+    closed: AtomicBool,
+}
 
 impl Read for Reader {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        (&*self.0).read(buffer)
+        let read = (&self.0.stream).read(buffer);
+        if self.0.closed.load(Ordering::SeqCst) {
+            return Ok(0);
+        }
+        read
     }
 }
 
 impl Write for Writer {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        (&*self.0).write(bytes)
+        (&self.0.stream).write(bytes)
     }
 
     fn flush(&mut self) -> io::Result<()> {
@@ -34,12 +43,13 @@ pub fn address(name: &str) -> String {
     path.to_string_lossy().into_owned()
 }
 
-pub struct Closer(Weak<UnixStream>);
+pub struct Closer(Weak<Stream>);
 
 impl Closer {
     pub fn close(&self) {
         if let Some(stream) = self.0.upgrade() {
-            let _ = stream.shutdown(Shutdown::Both);
+            stream.closed.store(true, Ordering::SeqCst);
+            let _ = stream.stream.shutdown(Shutdown::Both);
         }
     }
 }
@@ -93,7 +103,10 @@ pub fn connect(address: &Address) -> io::Result<Connection> {
 
 fn connection(stream: UnixStream) -> io::Result<Connection> {
     stream.set_write_timeout(Some(PATIENCE))?;
-    let stream = Arc::new(stream);
+    let stream = Arc::new(Stream {
+        stream,
+        closed: AtomicBool::new(false),
+    });
     Ok(Connection {
         closer: Closer(Arc::downgrade(&stream)),
         reader: Reader(stream.clone()),

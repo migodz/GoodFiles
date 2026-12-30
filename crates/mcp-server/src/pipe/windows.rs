@@ -4,7 +4,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::os::windows::ffi::OsStringExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::Duration;
 use windows::Win32::Foundation::{
     ERROR_ACCESS_DENIED, ERROR_BROKEN_PIPE, ERROR_FILE_NOT_FOUND, ERROR_IO_PENDING, ERROR_NO_DATA,
@@ -29,10 +29,10 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId,
-    GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, PIPE_READMODE_BYTE,
-    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
-    WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, GetNamedPipeClientProcessId,
+    GetNamedPipeClientSessionId, GetNamedPipeServerProcessId, GetNamedPipeServerSessionId,
+    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
+    PIPE_WAIT, WaitNamedPipeW,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
@@ -130,7 +130,9 @@ impl Event {
 
 struct Pipe {
     handle: OwnedHandle,
-    closed: Arc<Event>,
+    closed: Event,
+    /// Belongs to the side that listens.
+    server: bool,
 }
 
 /// Runs one operation on a pipe and waits for it, for `closed` or for `patience`. Returns the
@@ -204,6 +206,8 @@ impl Read for Reader {
             },
         );
         match read {
+            // What has arrived does not count either.
+            _ if self.0.closed.is_set() => Ok(0),
             Ok(bytes) => Ok(bytes as usize),
             Err(End::Closed) => Ok(0),
             Err(End::Windows(error))
@@ -249,14 +253,25 @@ impl Write for Writer {
     }
 }
 
-pub struct Closer(Arc<Event>);
+pub struct Closer(Weak<Pipe>);
 
 impl Closer {
-    /// Ends reading and writing here, also when they wait. The other side notices when the
-    /// reader and the writer are dropped.
+    /// Ends reading and writing here, also when they wait. What the other side has not read yet
+    /// is lost.
     pub fn close(&self) {
-        self.0.set();
+        let Some(pipe) = self.0.upgrade() else { return };
+        pipe.closed.set();
+        if pipe.server {
+            disconnect(&pipe.handle);
+        }
     }
+}
+
+/// Without this, a client that never closes its side keeps the name of the pipe, also after the
+/// handle here is gone, and nobody can listen again.
+fn disconnect(pipe: &OwnedHandle) {
+    // SAFETY: The handle is open.
+    let _ = unsafe { DisconnectNamedPipe(raw(pipe)) };
 }
 
 pub struct Listener {
@@ -329,16 +344,24 @@ impl Listener {
             // SAFETY: The pipe is open and `session` lives through the call.
             let known = unsafe { GetNamedPipeClientSessionId(raw(&handle), &mut session) }.is_ok();
             if gone || !known || session != self.session {
+                disconnect(&handle);
                 continue;
             }
             // SAFETY: The pipe is open and `process` lives through the call.
             let _ = unsafe { GetNamedPipeClientProcessId(raw(&handle), &mut process) };
-            return connection(handle, process).map(Some);
+            return connection(handle, process, true).map(Some);
         }
     }
 
     pub fn stop(&self) {
         self.stopped.set();
+    }
+}
+
+impl Drop for Listener {
+    fn drop(&mut self) {
+        // A client may have come that nobody accepted.
+        disconnect(self.waiting.get_mut().unwrap_or_else(|e| e.into_inner()));
     }
 }
 
@@ -411,7 +434,7 @@ fn connect_within(address: &Address, own: u32) -> io::Result<Connection> {
     if session != own || owner(&handle)? != own_sid()? {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    connection(handle, process)
+    connection(handle, process, false)
 }
 
 fn open(name: &HSTRING) -> windows::core::Result<OwnedHandle> {
@@ -466,16 +489,16 @@ fn owner(pipe: &OwnedHandle) -> io::Result<String> {
     }
 }
 
-fn connection(handle: OwnedHandle, process: u32) -> io::Result<Connection> {
-    let closed = Arc::new(Event::new()?);
+fn connection(handle: OwnedHandle, process: u32, server: bool) -> io::Result<Connection> {
     let pipe = Arc::new(Pipe {
         handle,
-        closed: closed.clone(),
+        closed: Event::new()?,
+        server,
     });
     Ok(Connection {
+        closer: Closer(Arc::downgrade(&pipe)),
         reader: Reader(pipe.clone()),
         writer: Writer(pipe),
-        closer: Closer(closed),
         peer: peer(process),
     })
 }

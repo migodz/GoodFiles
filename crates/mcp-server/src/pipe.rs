@@ -187,6 +187,37 @@ mod tests {
     }
 
     #[test]
+    fn a_closed_reader_returns_the_end_even_when_data_is_ready() {
+        for close_server in [true, false] {
+            let (client, server) = pair();
+            let (mut from, mut to) = if close_server {
+                (server, client)
+            } else {
+                (client, server)
+            };
+            to.writer.write_all(b"late").unwrap();
+            from.closer.close();
+            assert_eq!(from.reader.read(&mut [0; 4]).unwrap(), 0);
+        }
+    }
+
+    #[test]
+    fn a_client_that_never_closes_does_not_keep_the_address() {
+        let address = address();
+        let listener = Listener::new(&address).unwrap();
+        let mut client = connect(&address).unwrap();
+        let server = listener.accept().unwrap().unwrap();
+        server.closer.close();
+        // Also while the server still has a part of the connection.
+        assert_eq!(client.reader.read(&mut [0]).unwrap(), 0);
+        // Nor does one that nobody accepted.
+        let other = connect(&address).unwrap();
+        drop((server, listener));
+        let _again = Listener::new(&address).unwrap();
+        drop((client, other));
+    }
+
+    #[test]
     fn a_listener_can_be_stopped() {
         let listener = Arc::new(Listener::new(&address()).unwrap());
         let waiting = thread::spawn({

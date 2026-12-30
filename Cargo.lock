@@ -472,6 +472,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-access"
+version = "0.1.0"
+dependencies = [
+ "gf-contracts",
+ "gf-runtime",
+]
+
+[[package]]
 name = "gf-ai"
 version = "0.1.0"
 dependencies = [
@@ -564,8 +572,13 @@ dependencies = [
 name = "gf-mcp"
 version = "0.1.0"
 dependencies = [
+ "gf-access",
  "gf-contracts",
+ "gf-mcp-server",
  "gf-runtime",
+ "serde",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
