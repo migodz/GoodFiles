@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type Browser, chromium, type Page } from "@playwright/test";
+import type { Commands } from "../../ui/packages/contracts/src/generated.ts";
 
 export interface RunningApp {
   page: Page;
@@ -70,14 +71,18 @@ async function connect(port: number, app: ChildProcess, data: string): Promise<B
 let lastRequest = 1_000_000_000;
 
 /** Sends a command from the page, past the interface, and waits for the answer. */
-export const request = (page: Page, method: string, params: object): Promise<unknown> =>
+export const request = <M extends keyof Commands>(
+  page: Page,
+  method: M,
+  params: Commands[M]["params"],
+): Promise<Commands[M]["result"]> =>
   page.evaluate(
     ([id, name, values]) => {
       interface WebView extends EventTarget {
         postMessage(message: unknown): void;
       }
       const { webview } = (globalThis as unknown as { chrome: { webview: WebView } }).chrome;
-      return new Promise((resolve, reject) => {
+      return new Promise<Commands[M]["result"]>((resolve, reject) => {
         const listen = (event: Event) => {
           const { data } = event as MessageEvent;
           if (data.id !== id) return;
