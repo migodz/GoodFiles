@@ -18,9 +18,10 @@
   --row-height: var(--size-row);
   --columns-height: 36px;
 
+  scroll-padding-top: var(--columns-height);
   display: flex;
   flex-direction: column;
-  padding: var(--space-top) var(--layout-padding) 40px;
+  padding: 0 var(--layout-padding) 40px;
   /* Opaque: without it, scrolling drops about a third of the frames at 200 Hz. */
   background: var(--surface-content);
 }
@@ -29,6 +30,8 @@
   display: flex;
   flex: none;
   align-items: baseline;
+  /* Here and not around the list, so that the column headings can reach the top. */
+  padding-top: var(--space-top);
   gap: 14px;
 }
 
@@ -43,6 +46,7 @@
   white-space: nowrap;
 }
 
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
 @media (max-height: 799px) {
   .scroller {
     --space-top: 12px;
@@ -56,21 +60,23 @@
   }
 }
 
-.count,
-.reading {
+.count {
+  display: flex;
   flex: none;
+  align-items: baseline;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
+  gap: 12px;
 }
 
 .reading {
-  display: flex;
-  align-items: center;
-  height: 26px;
-  margin-top: 8px;
   color: var(--text-secondary);
-  gap: 12px;
   animation: appear var(--motion-normal) var(--motion-ease-out);
+}
+
+/* The bar, so that only the text stands on the line of the title. */
+.reading > * {
+  align-self: center;
 }
 
 @keyframes appear {
@@ -100,8 +106,15 @@
   gap: 12px;
 }
 
+/* Stays while the rows move below it. Opaque, and as wide as a row with its background. */
 .columns {
+  position: sticky;
+  z-index: 1;
+  top: 0;
   height: var(--columns-height);
+  margin: 0 -10px;
+  padding: 0 10px;
+  background: var(--surface-content);
   font-size: var(--text-size-caption);
 }
 

@@ -13,7 +13,7 @@
   "folder.errorCode": "Error code {code}",
   "folder.failed": "Can’t open this folder",
   "folder.items": "{count, plural, one {# item} other {# items}}",
-  "folder.loading": "Loading, {loaded} items so far",
+  "folder.loading": "Loading, {count, plural, one {# item} other {# items}} so far",
   "folder.modified": "Modified",
   "folder.name": "Name",
   "folder.notFound": "Folder not found",

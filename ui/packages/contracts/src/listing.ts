@@ -188,15 +188,61 @@ export class Listing {
   }
 
   entry(id: number): Entry | null {
-    // Later chunks replace earlier ones, so search from the end.
-    for (let i = this.#chunks.length - 1; i >= 0; i--) {
-      const chunk = this.#chunks[i];
-      if (chunk && id >= chunk.first && id < chunk.first + chunk.count) {
-        return read(chunk, id - chunk.first, id);
+    const chunk = this.#chunkOf(id);
+    return chunk ? read(chunk, id - chunk.first, id) : null;
+  }
+
+  /** Names of many entries at once, without reading the entries one by one. */
+  names(ids: Uint32Array): Set<string> {
+    const names = new Set<string>();
+    for (const id of ids) {
+      const chunk = this.#chunkOf(id);
+      if (!chunk) continue;
+      const i = id - chunk.first;
+      names.add(textOf(chunk).slice(chunk.nameOffset[i], chunk.nameOffset[i + 1]));
+    }
+    return names;
+  }
+
+  /** Entry numbers of the items that are shown and have one of these names. */
+  find(names: ReadonlySet<string>): Uint32Array {
+    const found = new Set<number>();
+    const lengths = new Set(Array.from(names, (name) => name.length));
+    for (const chunk of this.#chunks) {
+      const { first, count, nameOffset } = chunk;
+      const text = textOf(chunk);
+      let start = 0;
+      for (let i = 0; i < count; i++) {
+        const end = nameOffset[i + 1] ?? start;
+        const same = lengths.has(end - start) && names.has(text.slice(start, end));
+        if (same && this.#chunkOf(first + i) === chunk) found.add(first + i);
+        start = end;
       }
     }
-    return null;
+    return found.size > 0 ? this.ids().filter((id) => found.has(id)) : new Uint32Array();
   }
+
+  /** Later chunks replace earlier ones, so search from the end. */
+  #chunkOf(id: number): EntriesFrame | undefined {
+    for (let i = this.#chunks.length - 1; i >= 0; i--) {
+      const chunk = this.#chunks[i];
+      if (chunk && id >= chunk.first && id < chunk.first + chunk.count) return chunk;
+    }
+    return undefined;
+  }
+}
+
+const decoder = new TextDecoder("utf-16le", { ignoreBOM: true });
+const texts = new WeakMap<EntriesFrame, string>();
+
+/** All names of a chunk as one text, which takes far less time than one text for each. */
+function textOf(chunk: EntriesFrame): string {
+  let text = texts.get(chunk);
+  if (text === undefined) {
+    text = decoder.decode(chunk.names);
+    texts.set(chunk, text);
+  }
+  return text;
 }
 
 function read(chunk: EntriesFrame, i: number, id: number): Entry {
