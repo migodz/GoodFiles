@@ -23,7 +23,7 @@ use crate::stamp::stamp_of;
 use crate::transfer::{Found, Phase, Watch};
 use crate::work::Work;
 use gf_contracts::ops::ConflictDecision;
-use gf_contracts::ops::{Difference, OperationKind, OperationSummary, Origin};
+use gf_contracts::ops::{Difference, OperationKind, OperationSummary, Origin, Resolution};
 use std::fs;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -328,11 +328,14 @@ fn picture() -> Content {
 }
 
 /// `bin/0-a%b` came from `a/b`.
-fn original(path: &Path) -> Result<PathBuf> {
+/// The number in front of the name says when it was deleted.
+fn original(path: &Path) -> Result<(PathBuf, i64)> {
     let root = path.parent().and_then(Path::parent).unwrap();
     let name = path.file_name().unwrap().to_str().unwrap();
-    let path = name.split_once('-').unwrap().1.split('%');
-    Ok(path.fold(root.to_owned(), |path, part| path.join(part)))
+    let (number, path) = name.split_once('-').unwrap();
+    let path = path.split('%');
+    let path = path.fold(root.to_owned(), |path, part| path.join(part));
+    Ok((path, number.parse().unwrap()))
 }
 
 fn is_read_only(path: &Path) -> bool {

@@ -235,6 +235,10 @@ pub fn plan(
         } => {
             kind = OperationKind::SetAttributes;
             sources = some(&items)?;
+            // Also of the same item twice, which would be one in the end.
+            if new_name.is_some() && sources.len() != 1 {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
             let work = SetAttributes::new(sources.clone(), read_only, hidden, recursive);
             Box::new(work.renaming(new_name)?)
         }
@@ -283,7 +287,7 @@ pub fn plan(
         }
         Operation::RestoreAll { scope } => {
             kind = OperationKind::Restore;
-            Box::new(Restore::all(recycle::choose(&scope)?))
+            Box::new(Restore::all(&recycle::choose(&scope)?)?)
         }
         Operation::RestoreVersion {
             version,
@@ -303,7 +307,7 @@ pub fn plan(
         }
         Operation::EmptyRecycleBin { scope } => {
             kind = OperationKind::Purge;
-            Box::new(EmptyRecycleBin::new(recycle::choose(&scope)?))
+            Box::new(EmptyRecycleBin::new(&recycle::choose(&scope)?)?)
         }
     };
     let source = common_folder(&sources);
@@ -314,7 +318,7 @@ pub fn plan(
         let original = recycle::is_inside(path).then(|| recycle::original(path));
         original
             .and_then(Result::ok)
-            .unwrap_or_else(|| path.clone())
+            .map_or_else(|| path.clone(), |(path, _)| path)
     };
     Ok(Plan {
         summary: OperationSummary {

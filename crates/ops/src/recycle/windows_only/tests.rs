@@ -2,6 +2,8 @@
 
 use super::*;
 use crate::disk::windows::WindowsDisk;
+use crate::recycle::Recycled;
+use crate::recycle::records::{Check, listed, read_listed};
 use std::process::Command;
 
 struct Folder(PathBuf);
@@ -33,6 +35,10 @@ fn exists(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
+fn list(root: PathBuf, check: Check<'_>) -> Result<Vec<Recycled>> {
+    read_listed(&listed(&[root])?, check)
+}
+
 #[test]
 fn an_item_goes_to_the_bin_and_comes_back() {
     let folder = Folder::new("back");
@@ -51,7 +57,7 @@ fn an_item_goes_to_the_bin_and_comes_back() {
         // The identifier survives the way to the interface and back.
         assert_eq!(super::place(&shown(&place)).unwrap(), place);
 
-        let listed = list(&[root_of(path).unwrap()], &|| Ok(())).unwrap();
+        let listed = list(root_of(path).unwrap(), &|| Ok(())).unwrap();
         let item = listed.iter().find(|item| item.place == place).unwrap();
         assert_eq!(item.original, *path);
         assert_eq!(item.folder, path == &inner);
@@ -69,9 +75,10 @@ fn an_item_goes_to_the_bin_and_comes_back() {
         assert!(!exists(&record_of(&place).unwrap()));
     }
     assert_eq!(std::fs::read(inner.join("a.jpg")).unwrap(), b"123");
-    let stopped = list(&[root_of(&file).unwrap()], &|| {
-        Err(ErrorCode::Cancelled.into())
-    });
+    let stopped = list(
+        root_of(&file).unwrap(),
+        &|| Err(ErrorCode::Cancelled.into()),
+    );
     assert_eq!(stopped.unwrap_err().code, ErrorCode::Cancelled);
     let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
     assert!(permissions.readonly());

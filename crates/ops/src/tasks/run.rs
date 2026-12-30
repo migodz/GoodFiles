@@ -22,6 +22,8 @@ use std::time::Duration;
 #[derive(Default)]
 struct Ended {
     cancelled: bool,
+    /// That came in the middle of the work.
+    broken_off: bool,
     /// What failed, and what was not tried because of cancelling.
     failed: Vec<(Part, Vec<ErrorInfo>)>,
     /// The operation as a whole failed for this reason.
@@ -221,6 +223,11 @@ impl Shared {
             let inner = task.lock();
             (inner.next, inner.summary.clone())
         };
+        for path in [&summary.source, &summary.target].into_iter().flatten() {
+            if let Ok(path) = from_text(path) {
+                trouble::know(&*disk, &attempt.control, &path);
+            }
+        }
         let running = if task.recorded {
             match self.journal.begin_on(&summary, step, disk.clone()) {
                 Ok(running) => Some(running),
@@ -270,7 +277,9 @@ impl Shared {
             match result {
                 Ok(errors) if errors.is_empty() => {}
                 Ok(errors) => ended.failed.push((part, errors)),
-                Err(error) if error.code == ErrorCode::Cancelled => ended.cancelled = true,
+                Err(error) if error.code == ErrorCode::Cancelled => {
+                    (ended.cancelled, ended.broken_off) = (true, true);
+                }
                 Err(error) => {
                     ended.failed.push((part, vec![error.clone()]));
                     ended.whole = Some(error);
@@ -327,6 +336,7 @@ impl Shared {
                 let _ = running.withdraw();
                 return;
             }
+            inner.entry = Some(entry);
             if step == Step::Do {
                 inner.next = Step::Again(entry);
             }
@@ -353,7 +363,7 @@ impl Shared {
             None
         } else if attempt.control.is_cancelled()
             && matches!(
-                attempt.control.paused(),
+                attempt.control.trouble(),
                 Some(PauseReason::ConnectionLost { .. } | PauseReason::DriveRemoved { .. })
             )
         {
@@ -367,16 +377,23 @@ impl Shared {
             let _ = self.journal.recover();
             self.journal.undoable_entry(&entry.to_string()).is_ok()
         });
-        task.lock().can_undo = can_undo;
+        // Nothing is kept about quick changes that did not happen.
+        let is_there = can_undo || self.journal.has(entry);
+        let mut inner = task.lock();
+        inner.can_undo = can_undo;
+        inner.entry = inner.entry.filter(|_| is_there);
     }
 
     fn end(self: &Arc<Self>, task: &Arc<Task>, state: OperationState) {
         let stopping = self.lock().stopping;
         let mut inner = task.lock();
-        inner.has_changed |=
-            task.recorded && (inner.attempt.has_told() || inner.can_undo || inner.items > 0);
-        if let Some(plan) = inner.instead.take().filter(|_| !stopping) {
-            inner.attempt = self.first_attempt(&plan, plan.rest);
+        let has_changes = inner.has_changes;
+        if let Some(plan) = (inner.instead.take()).filter(|_| !stopping && !has_changes) {
+            // Nothing of the first place counts here.
+            inner.attempt = self.first_attempt(&plan, inner.attempt.conflicts.anew());
+            (inner.items, inner.bytes, inner.skipped) = (0, 0, 0);
+            inner.broken_off = false;
+            inner.failed.clear();
             inner.summary = plan.summary;
             inner.sample = plan.sample;
             inner.verified = plan.verified;
@@ -384,14 +401,18 @@ impl Shared {
             inner.next = plan.step;
             inner.turns.push_back(Turn::first(plan.work));
         } else if inner.turns.is_empty() {
+            let skipped = inner.skipped + inner.attempt.skipped();
+            inner.has_changed |= task.recorded
+                && (inner.attempt.has_told() || inner.can_undo || inner.items > skipped);
             inner.has_changes = inner.has_changed;
             inner.request = None;
             inner.attempt.set_state(state);
             drop(inner);
             return self.ended(task);
         } else {
-            let conflicts = inner.attempt.conflicts.again();
-            inner.attempt = self.attempt(conflicts);
+            inner.has_changed |= task.recorded && inner.attempt.has_told();
+            let next = self.attempt(inner.attempt.conflicts.again());
+            inner.replace_attempt(next);
         }
         inner.begun = false;
         drop(inner);
@@ -440,6 +461,7 @@ impl Inner {
     /// Adds what came of an attempt. Returns the state that follows from everything so far.
     fn absorb(&mut self, ended: Ended) -> OperationState {
         let first = self.items == 0;
+        self.broken_off |= ended.broken_off;
         self.items = self.items.saturating_add(ended.items);
         self.bytes += ended.bytes;
         for (mut part, errors) in ended.failed {

@@ -105,6 +105,9 @@ impl Disk for Careful<'_> {
         let coming = self.coming.and_then(|coming| coming.facts(path));
         coming.map_or_else(|| self.disk.facts(path), Ok)
     }
+    fn volume(&self, path: &Path) -> Option<u64> {
+        self.disk.volume(path)
+    }
     fn list(&self, folder: &Path) -> io::Result<Entries> {
         self.disk.list(folder)
     }

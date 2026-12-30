@@ -161,13 +161,23 @@ pub fn read_all(records: &[Record], check: Check<'_>) -> Result<Vec<(usize, Recy
     })
 }
 
-/// Everything in the bins of these drives, most recently deleted first.
-pub fn list(roots: &[PathBuf], check: Check<'_>) -> Result<Vec<Recycled>> {
+/// What is in the bins of these drives now, to be read later with [`read_listed`]. That is
+/// quick, because no file is opened.
+pub fn listed(roots: &[PathBuf]) -> Result<Vec<Record>> {
+    #[cfg(windows)]
+    let _quiet = crate::com::Quiet::new();
     let mut found = vec![];
     for root in roots {
-        let contents = read(root, &Contents::default(), check)?;
-        found.extend(Arc::unwrap_or_clone(contents.items));
+        found.extend(records(root, &|| Ok(()))?);
     }
+    Ok(found)
+}
+
+/// Reads what is still there of these records, most recently deleted first.
+pub fn read_listed(records: &[Record], check: Check<'_>) -> Result<Vec<Recycled>> {
+    check()?;
+    let found = read_all(records, check)?.into_iter();
+    let mut found: Vec<_> = found.map(|(_, item)| item).collect();
     found.sort_by(|a, b| (b.deleted, &b.place).cmp(&(a.deleted, &a.place)));
     Ok(found)
 }

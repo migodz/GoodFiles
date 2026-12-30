@@ -92,7 +92,7 @@ pub fn put(root: &Path, ending: &str, original: &Path, deleted: i64) -> PathBuf 
 
 fn query() -> RecycledQuery {
     RecycledQuery {
-        scope: RecycleScope::All,
+        scope: RecycleScope::All {},
         sort: RecycledSortKey::Deleted,
         descending: true,
         collation: ChineseCollation::Pinyin,
@@ -254,6 +254,40 @@ fn each_drive_has_its_own_bin() {
     assert!(ids(&bins, &of(drive("E")), |_| {}).is_empty());
     let missing = bins.page(&of(drive("X")), &|| Ok(()), |_| {}).unwrap_err();
     assert_eq!(missing.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn only_the_exact_name_of_a_drive_stands_for_it() {
+    let roots: Vec<PathBuf> = if cfg!(windows) {
+        [r"\\?\C:\", r"\\?\D:\"].map(PathBuf::from).into()
+    } else {
+        ["/C", "/D"].map(PathBuf::from).into()
+    };
+    let of = |drive: &str| {
+        let scope = RecycleScope::Drive {
+            drive: drive.into(),
+        };
+        super::bins::choose(&roots, &scope)
+    };
+    let known = shown(&roots[1]);
+    assert_eq!(of(&known).unwrap(), roots[1..]);
+    let inside = roots[1].join("folder");
+    let almost = [
+        String::new(),
+        known.to_lowercase(),
+        known.trim_end_matches('\\').to_owned() + "/",
+        format!("{known} "),
+        shown(&inside),
+        "D:".into(),
+        "D".into(),
+        "*".into(),
+    ];
+    for other in almost {
+        assert_eq!(of(&other).unwrap_err().code, ErrorCode::NotFound, "{other}");
+    }
+    // Also the one that is switched off.
+    let all = super::bins::choose(&roots, &RecycleScope::All {});
+    assert_eq!(all.unwrap(), roots);
 }
 
 #[test]

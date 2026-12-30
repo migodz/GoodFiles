@@ -40,6 +40,8 @@ struct Open {
     expected: Option<(i64, i64)>,
     /// What the user decided before anything was written, by the key of the name.
     decided: HashMap<Vec<u16>, Decision>,
+    /// The archive when the user was asked. What it contains may be something else later.
+    asked: Option<Facts>,
     /// What an attempt could not put in place.
     missing: Option<Missing>,
 }
@@ -73,6 +75,7 @@ impl Extract {
             own_folder,
             expected: None,
             decided: HashMap::new(),
+            asked: None,
             missing: None,
         };
         Self {
@@ -96,6 +99,7 @@ impl Extract {
         let mut inside = Inside {
             password,
             control: tools.control,
+            now: SystemTime::now(),
             items: HashMap::new(),
         };
         let mut entries = vec![];
@@ -105,6 +109,8 @@ impl Extract {
             }
             tools.control.check()?;
             tools.watch.current(&open.archive);
+            // Before it is read, so that no later change is missed.
+            open.asked = tools.disk.facts(&open.archive).ok();
             let Ok(listing) = archive::list(&open.archive, password, tools.control) else {
                 tools.control.check()?;
                 continue;
@@ -136,6 +142,11 @@ impl Extract {
                 && let Some((number, item)) = inside.items.get(&entry.source)
             {
                 let name = key(OsStr::new(&item.name));
+                // What is unpacked will be another item than the one in the archive.
+                let decision = Decision {
+                    incoming: None,
+                    ..decision
+                };
                 self.todo[*number].decided.insert(name, decision);
             }
         }
@@ -149,6 +160,10 @@ impl Extract {
         let facts = patiently(control, archive, || {
             disk.facts(archive).map_err(|e| failed(&e, archive))
         })?;
+        if !open.decided.is_empty() && !open.asked.is_some_and(|asked| facts.is_still(&asked)) {
+            // The decisions were made about other contents.
+            return Err(ErrorCode::Changed.into());
+        }
         if let Some(missing) = &open.missing
             && !facts.is_still(&missing.archive)
         {
@@ -228,7 +243,11 @@ impl Extract {
             Some(Unplaced {
                 place: entry.source.strip_prefix(&into).ok()?.to_owned(),
                 target: entry.target,
-                decision: entry.decision,
+                // The archive is still the same one then, but its items are unpacked anew.
+                decision: entry.decision.map(|decision| Decision {
+                    incoming: None,
+                    ..decision
+                }),
             })
         });
         let items: Vec<Unplaced> = items.collect();
@@ -243,6 +262,7 @@ impl Extract {
                 own_folder: open.own_folder,
                 expected: open.expected,
                 decided: HashMap::new(),
+                asked: None,
                 missing: Some(Missing {
                     archive: facts,
                     failed_at,
@@ -259,7 +279,7 @@ impl Work for Extract {
         let mut errors = vec![];
         tools.watch.phase(Phase::Preparing);
         self.ask_first(tools)?;
-        for open in std::mem::take(&mut self.todo) {
+        for mut open in std::mem::take(&mut self.todo) {
             tools.control.check()?;
             tools.watch.phase(Phase::Preparing);
             tools.watch.current(&open.archive);
@@ -268,6 +288,11 @@ impl Work for Extract {
                 Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
                 Err(mut error) => {
                     error.path.get_or_insert_with(|| shown(&open.archive));
+                    if error.code == ErrorCode::Changed && open.missing.is_none() {
+                        // The next attempt begins with the archive as it is then.
+                        (open.asked, open.expected) = (None, None);
+                        open.decided.clear();
+                    }
                     errors.push(error);
                     self.todo.push(open);
                 }
@@ -313,6 +338,7 @@ impl Work for Extract {
                     own_folder: open.own_folder,
                     expected: open.expected,
                     decided: HashMap::new(),
+                    asked: None,
                     missing: Some(part),
                 });
                 kept.push(open);
@@ -336,14 +362,15 @@ impl Work for Extract {
 struct Inside<'a> {
     password: Option<&'a Secret>,
     control: &'a Control,
+    /// The date of what has none: it will be as new as anything can be.
+    now: SystemTime,
     items: HashMap<PathBuf, (usize, Outer)>,
 }
 
 impl Coming for Inside<'_> {
     fn facts(&self, path: &Path) -> Option<Facts> {
         let (_, item) = self.items.get(path)?;
-        // Without a date it will be as new as anything can be.
-        let modified = item.modified.unwrap_or_else(SystemTime::now);
+        let modified = item.modified.unwrap_or(self.now);
         let since = modified.duration_since(UNIX_EPOCH).unwrap_or_default();
         let modified = since_1601(i64::try_from(since.as_millis()).unwrap_or_default());
         Some(Facts {
@@ -620,8 +647,8 @@ impl Compress {
         let mut result = Err(ErrorCode::AlreadyExists.into());
         if let Some((path, facts)) = earlier {
             let decision = Decision {
-                resolution: Resolution::Replace,
                 about: Some(*facts),
+                ..Resolution::Replace.into()
             };
             result = staging.place_as(output, path, Some(decision));
         }

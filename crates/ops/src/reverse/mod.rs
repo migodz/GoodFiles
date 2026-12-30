@@ -521,7 +521,12 @@ impl Reverse {
             if let Some(item) = self.moved.iter().find(|item| item.new == wanted)
                 && let Ok(below) = path.strip_prefix(above)
             {
-                return item.back.join(below);
+                // Joining nothing would add a separator, with which no file is found.
+                return if below.as_os_str().is_empty() {
+                    item.back.clone()
+                } else {
+                    item.back.join(below)
+                };
             }
         }
         path.to_owned()

@@ -315,8 +315,9 @@ fn an_item_goes_to_the_recycle_bin_and_is_restored_or_deleted_there() {
     let mut restore = Restore::new(&[first], None).unwrap();
     assert_eq!(run(&mut restore), []);
     assert_eq!(place.text("folder/报告.txt"), "text");
-    let root = crate::recycle::choose(&gf_contracts::ops::RecycleScope::All).unwrap();
-    let listed = crate::recycle::list(&root, &|| Ok(())).unwrap();
+    let root = crate::recycle::choose(&gf_contracts::ops::RecycleScope::All {}).unwrap();
+    let listed = crate::recycle::listed(&root).unwrap();
+    let listed = crate::recycle::read_listed(&listed, &|| Ok(())).unwrap();
     assert!(listed.iter().all(|item| item.place != bin));
     assert!(crate::recycle::original(&bin).is_err());
 
@@ -356,7 +357,7 @@ fn deleting_for_good_is_said_before_it_begins() {
     bins::fill(&place, "C");
     let works: [Box<dyn Work>; 2] = [
         Box::new(DeletePermanently::new(vec![place.at("a")]).unwrap()),
-        Box::new(EmptyRecycleBin::new(vec![place.at("C")])),
+        Box::new(EmptyRecycleBin::new(&[place.at("C")]).unwrap()),
     ];
     for mut work in works {
         let running = place.journal().begin(&summary(), Step::Do).unwrap();

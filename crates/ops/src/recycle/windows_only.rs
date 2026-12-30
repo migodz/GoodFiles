@@ -177,14 +177,15 @@ pub fn place(id: &str) -> Result<PathBuf> {
     }
 }
 
-/// Where an item of the recycle bin came from.
-pub fn original(place: &Path) -> Result<PathBuf> {
+/// Where an item of the recycle bin came from, and when it was deleted, in units of 100 ns
+/// since 1601.
+pub fn original(place: &Path) -> Result<(PathBuf, i64)> {
     let record = record_of(place).ok_or(ErrorCode::InvalidRequest)?;
     std::fs::symlink_metadata(place).map_err(|e| failed(&e, place))?;
     let bytes = std::fs::read(&record).map_err(|e| failed(&e, place))?;
-    let (_, _, original) =
+    let (_, deleted, original) =
         origin(&bytes).ok_or_else(|| ErrorInfo::new(ErrorCode::Corrupt).at(shown(place)))?;
-    exact(Path::new(&OsString::from_wide(&original)))
+    Ok((exact(Path::new(&OsString::from_wide(&original)))?, deleted))
 }
 
 /// Deletes what the recycle bin knows about an item that is no longer in it. Windows

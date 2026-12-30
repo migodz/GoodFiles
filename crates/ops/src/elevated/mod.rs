@@ -416,6 +416,12 @@ impl Disk for Elevated {
         }
     }
 
+    #[cfg(windows)]
+    fn volume(&self, path: &Path) -> Option<u64> {
+        // Everyone may ask for that.
+        crate::disk::windows::WindowsDisk.volume(path)
+    }
+
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
         let (entries, reply) = self.entries(&Request::List(there(folder)))?;
         done(reply).map(|()| entries)

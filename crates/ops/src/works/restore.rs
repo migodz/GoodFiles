@@ -1,19 +1,21 @@
 use super::create::create_folder;
 use super::{count_one, split};
+use crate::names::key;
 use crate::paths::{failed, shown};
 use crate::recycle;
 use crate::transfer::{Entry, Mode, Names, Opened, Transfer};
 use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::ErrorInfo;
 use gf_runtime::Result;
-use std::collections::{BTreeMap, HashSet};
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Puts items of the recycle bin back where they were, or into a folder.
 pub struct Restore {
-    /// Drives whose bins are emptied by this.
-    roots: Vec<PathBuf>,
+    /// What is still to be read of the bins that are emptied by this.
+    found: Vec<recycle::Record>,
     /// Folder for all items.
     target: Option<PathBuf>,
     places: Vec<PathBuf>,
@@ -22,8 +24,13 @@ pub struct Restore {
     folders: Vec<Opened>,
     /// All items and where they came from.
     names: Names,
-    original: fn(&Path) -> Result<PathBuf>,
+    /// When each item was deleted.
+    deleted: HashMap<PathBuf, i64>,
+    original: Original,
 }
+
+/// Where an item came from, and when it was deleted.
+type Original = fn(&Path) -> Result<(PathBuf, i64)>;
 
 impl Restore {
     pub fn new(ids: &[String], target: Option<PathBuf>) -> Result<Self> {
@@ -36,28 +43,30 @@ impl Restore {
         Self { target, ..self }
     }
 
-    /// Everything that is in the bins of these drives when the work begins.
-    pub fn all(roots: Vec<PathBuf>) -> Self {
-        Self {
-            roots,
+    /// Everything that is in the bins of these drives when this is made.
+    pub fn all(roots: &[PathBuf]) -> Result<Self> {
+        Ok(Self {
+            found: recycle::listed(roots)?,
             ..Self::of(vec![], recycle::original)
-        }
+        })
     }
 
-    pub(super) fn of(places: Vec<PathBuf>, original: fn(&Path) -> Result<PathBuf>) -> Self {
+    pub(super) fn of(places: Vec<PathBuf>, original: Original) -> Self {
         Self {
-            roots: vec![],
+            found: vec![],
             target: None,
             places,
             entries: vec![],
             folders: vec![],
             names: Names::new(),
+            deleted: HashMap::new(),
             original,
         }
     }
 
     /// What becomes of an item that was at `original`.
-    fn entry(&mut self, place: PathBuf, original: PathBuf) -> Entry {
+    fn entry(&mut self, place: PathBuf, original: PathBuf, deleted: i64) -> Entry {
+        self.deleted.insert(place.clone(), deleted);
         let folder = self.target.as_ref();
         let moved = folder.and_then(|folder| Some(folder.join(original.file_name()?)));
         self.names.insert(place.clone(), original.clone());
@@ -66,6 +75,12 @@ impl Restore {
             target: moved.unwrap_or(original),
             decision: None,
         }
+    }
+
+    /// `source` can also lie in a folder that was deleted.
+    fn deleted_at(&self, source: &Path) -> Option<i64> {
+        let mut paths = source.ancestors();
+        paths.find_map(|path| self.deleted.get(path).copied())
     }
 }
 
@@ -99,16 +114,14 @@ impl Work for Restore {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         let mut errors = vec![];
         let mut entries = std::mem::take(&mut self.entries);
-        if !self.roots.is_empty() {
-            for item in recycle::list(&self.roots, &|| tools.control.check())? {
-                entries.push(self.entry(item.place, item.original));
-            }
-            self.roots.clear();
+        for item in recycle::read_listed(&self.found, &|| tools.control.check())? {
+            entries.push(self.entry(item.place, item.original, item.deleted));
         }
+        self.found.clear();
         for place in std::mem::take(&mut self.places) {
             tools.control.check()?;
             match (self.original)(&place) {
-                Ok(original) => entries.push(self.entry(place, original)),
+                Ok((original, deleted)) => entries.push(self.entry(place, original, deleted)),
                 Err(error) => {
                     count_one(tools);
                     errors.push(error);
@@ -121,14 +134,19 @@ impl Work for Restore {
             names: Some(&self.names),
             ..Transfer::new(tools, Mode::Restore)
         };
-        let entries = asking.ask_first(entries)?;
-        // A folder and what was deleted from it before: the folder goes first.
+        let mut entries = asking.ask_first(entries)?;
+        // A folder and what was deleted from it before: the folder goes first. Of those with the
+        // same name, the one that was deleted last gets it.
+        entries.sort_by_cached_key(|entry| Reverse(self.deleted_at(&entry.source)));
         let targets: HashSet<PathBuf> = entries.iter().map(|e| e.target.clone()).collect();
-        let mut turns: BTreeMap<usize, Vec<Entry>> = BTreeMap::new();
+        let mut turns: BTreeMap<(usize, usize), Vec<Entry>> = BTreeMap::new();
+        let mut same: HashMap<Vec<u16>, usize> = HashMap::new();
         for entry in entries {
             let above = entry.target.ancestors().skip(1);
-            let turn = above.filter(|above| targets.contains(*above)).count();
-            turns.entry(turn).or_default().push(entry);
+            let above = above.filter(|above| targets.contains(*above)).count();
+            let before = same.entry(key(entry.target.as_os_str())).or_default();
+            turns.entry((above, *before)).or_default().push(entry);
+            *before += 1;
         }
         let mut known = HashSet::new();
         for entries in turns.into_values() {
@@ -171,12 +189,13 @@ impl Work for Restore {
             chosen.iter().partition(|chosen| **chosen < first);
         let entries: Vec<usize> = entries.iter().map(|chosen| chosen - first).collect();
         Some(Box::new(Self {
-            roots: vec![],
+            found: vec![],
             target: self.target.clone(),
             places: take_chosen(&mut self.places, &places),
             entries: take_chosen(&mut self.entries, &entries),
             folders: self.folders.iter().map(Opened::again).collect(),
             names: self.names.clone(),
+            deleted: self.deleted.clone(),
             original: self.original,
         }))
     }

@@ -189,8 +189,8 @@ pub fn choose(roots: &[PathBuf], scope: &RecycleScope) -> Result<Vec<PathBuf>> {
     let RecycleScope::Drive { drive } = scope else {
         return Ok(roots.to_vec());
     };
-    let wanted = crate::names::key(from_text(drive)?.as_os_str());
-    let is = |root: &&PathBuf| crate::names::key(root.as_os_str()) == wanted;
+    // A drive is only meant when the text is the one that the user was shown.
+    let is = |root: &&PathBuf| shown(root) == *drive;
     let missing = || gf_contracts::ErrorInfo::new(ErrorCode::NotFound).at(&**drive);
     let root = roots.iter().find(is).ok_or_else(missing)?;
     Ok(vec![root.clone()])

@@ -401,7 +401,7 @@ impl Work for Purge {
         for (place, known) in std::mem::take(&mut self.items) {
             tools.control.check()?;
             let known = known
-                .or_else(|| recycle::original(&place).ok())
+                .or_else(|| Some(recycle::original(&place).ok()?.0))
                 .unwrap_or_else(|| place.clone());
             tools.watch.current(&known);
             tools.recorder.erasing();
@@ -427,20 +427,23 @@ impl Work for Purge {
     }
 }
 
-/// Deletes everything for good that is in the recycle bins of some drives when it begins.
+/// Deletes everything for good that is in the recycle bins of some drives when this is made.
 ///
 /// Windows could do that in one step, but it would also delete what somebody else recycles
 /// meanwhile, and could not be stopped. What is in the folders of the bin without being one of
 /// its items stays: nobody has seen it in the list.
 pub struct EmptyRecycleBin {
-    roots: Vec<PathBuf>,
+    found: Vec<recycle::Record>,
     /// Since the first attempt.
     items: Option<Purge>,
 }
 
 impl EmptyRecycleBin {
-    pub fn new(roots: Vec<PathBuf>) -> Self {
-        Self { roots, items: None }
+    pub fn new(roots: &[PathBuf]) -> Result<Self> {
+        Ok(Self {
+            found: recycle::listed(roots)?,
+            items: None,
+        })
     }
 }
 
@@ -450,7 +453,7 @@ impl Work for EmptyRecycleBin {
             Some(items) => items,
             empty => {
                 tools.watch.phase(Phase::Preparing);
-                let found = recycle::list(&self.roots, &|| tools.control.check())?;
+                let found = recycle::read_listed(&self.found, &|| tools.control.check())?;
                 let items = found
                     .into_iter()
                     .map(|item| (item.place, Some(item.original)));
@@ -466,7 +469,7 @@ impl Work for EmptyRecycleBin {
 
     fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
         Some(Box::new(Self {
-            roots: vec![],
+            found: vec![],
             items: Some(self.items.as_mut()?.take(chosen)),
         }))
     }

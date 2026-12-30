@@ -175,8 +175,8 @@ fn what_is_replaced_is_told_before_what_replaces_it() {
         let disk = place.drives();
         let entry = Entry {
             decision: Some(Decision {
-                resolution: Resolution::Replace,
                 about: Some(disk.facts(&place.at("b/x")).unwrap()),
+                ..Resolution::Replace.into()
             }),
             ..place.entry("a/x", "b/x")
         };

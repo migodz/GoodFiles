@@ -207,7 +207,7 @@ const CASES: [Case; 14] = [
             bins::fill(place, "C");
             bins::fill(place, "D");
         },
-        work: |place| Box::new(EmptyRecycleBin::new(vec![place.at("C")])),
+        work: |place| Box::new(EmptyRecycleBin::new(&[place.at("C")]).unwrap()),
         always: |place, step| assert_eq!(bins::items(place, "D"), 2, "{step}"),
         done: |place| assert_eq!(bins::items(place, "C"), 0),
     },
@@ -216,7 +216,7 @@ const CASES: [Case; 14] = [
             bins::fill(place, "C");
             bins::fill(place, "D");
         },
-        work: |place| Box::new(Restore::all(vec![place.at("C")])),
+        work: |place| Box::new(Restore::all(&[place.at("C")]).unwrap()),
         always: |place, step| {
             assert_eq!(bins::items(place, "D"), 2, "{step}");
             let back = ["C/gone/file", "C/folder"].map(|path| usize::from(place.has(path)));
@@ -286,8 +286,8 @@ fn cancelling_ends_every_operation_and_removes_unfinished_work() {
         Box::new(SetAttributes::new(all(), Some(true), None, true)),
         Box::new(Checksum::new(all(), ChecksumAlgorithm::Md5)),
         Box::new(Compare::new(place.at("in"), place.at("to"), true, true).unwrap()),
-        Box::new(EmptyRecycleBin::new(vec![place.at("C")])),
-        Box::new(Restore::all(vec![place.at("C")])),
+        Box::new(EmptyRecycleBin::new(&[place.at("C")]).unwrap()),
+        Box::new(Restore::all(&[place.at("C")]).unwrap()),
         Box::new(RestoreVersion::new(place.at("in"), place.at("missing/in")).unwrap()),
     ];
     cancel(&place, works);

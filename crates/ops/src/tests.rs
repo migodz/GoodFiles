@@ -314,12 +314,13 @@ fn a_password_is_told_to_nobody() {
 fn archives_follow_the_rule_for_taken_names_and_never_ask_about_their_own() {
     let f = Fixture::new(&["a", "out/a"]);
     for _ in 0..2 {
-        f.run(Operation::Compress {
+        let status = f.run(Operation::Compress {
             items: vec![f.item("a")],
             archive: f.path("a.zip"),
             level: gf_contracts::ops::CompressionLevel::Normal,
             password: None,
         });
+        assert_eq!(status.skipped_items, 0, "it only took another name");
     }
     for (own_folder, on_conflict) in [
         (true, None),
@@ -327,7 +328,7 @@ fn archives_follow_the_rule_for_taken_names_and_never_ask_about_their_own() {
         (false, Some(Resolution::KeepBoth)),
         (false, Some(Resolution::Skip)),
     ] {
-        f.run(Operation::Extract {
+        let status = f.run(Operation::Extract {
             archives: vec![f.item("a (2).zip")],
             target: f.path("out"),
             entries: vec![],
@@ -335,6 +336,8 @@ fn archives_follow_the_rule_for_taken_names_and_never_ask_about_their_own() {
             on_conflict,
             password: None,
         });
+        let skipped = u32::from(on_conflict == Some(Resolution::Skip));
+        assert_eq!(status.skipped_items, skipped);
     }
     let text = |path: &str| std::fs::read_to_string(f.place.at(path)).unwrap();
     assert_eq!(text("out/a"), "contents of out/a");
@@ -382,6 +385,41 @@ fn requests_that_make_no_sense_are_refused() {
     }
     assert_eq!(f.place.tree().len(), 1);
     assert!(f.journal(false).is_empty());
+}
+
+#[test]
+fn only_one_item_gets_a_name_together_with_attributes() {
+    let f = Fixture::new(&["a", "b", "taken", "in/x"]);
+    let before = f.place.tree();
+    let set = |items: &[&str], name: &str| Operation::SetAttributes {
+        items: items.iter().map(|item| f.item(item)).collect(),
+        new_name: Some(name.into()),
+        read_only: Some(true),
+        hidden: None,
+        recursive: true,
+    };
+    // Also when only one would be left of them.
+    for items in [["a", "b"], ["a", "a"], ["in", "in/x"]] {
+        let start = StartOperation {
+            operation: set(&items, "c"),
+            origin: Origin::User,
+        };
+        let error = f.call::<Start>(start).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+    }
+    let read_only = |name: &str| {
+        let facts = std::fs::metadata(f.place.at(name)).unwrap();
+        facts.permissions().readonly()
+    };
+    let task = f.begin(set(&["a"], "taken"), Origin::User);
+    let status = f.wait(task, OperationState::Failed);
+    assert_eq!(status.failures[0].error.code, ErrorCode::AlreadyExists);
+    assert!(!status.has_changes && !read_only("a") && !read_only("taken"));
+    assert_eq!(f.place.tree(), before);
+    f.run(set(&["a"], "free"));
+    assert!(read_only("free"));
+    f.undo(None);
+    assert!(!read_only("a"));
 }
 
 #[test]
@@ -531,6 +569,7 @@ fn nothing_is_written_before_the_user_has_decided() {
     let before = f.place.tree();
     let task = f.begin(taken_names(&f), Origin::User);
     let status = f.wait(task, OperationState::NeedsDecision);
+    assert_eq!(status.entry, None, "it has not ended");
     assert_eq!((status.open_conflicts, status.conflicts.len()), (2, 2));
     assert_eq!(status.conflicts[0].keep_both_name, "1 (2)");
     assert!(!status.has_changes);
@@ -545,7 +584,30 @@ fn nothing_is_written_before_the_user_has_decided() {
     decide_all(&f, task, Resolution::Skip);
     let status = f.wait(task, OperationState::Done);
     assert!(status.has_changes);
+    assert_eq!((status.skipped_items, status.failed_items), (2, 0));
     assert_eq!(f.place.tree()["b/3"], "contents of a/3");
+}
+
+#[test]
+fn a_status_names_the_entry_with_which_the_operation_is_undone() {
+    let f = Fixture::new(&["a", "b"]);
+    let first = f.run(f.rename("a", "x"));
+    f.run(f.rename("b", "y"));
+    let entry = first.entry.unwrap();
+    assert!(f.journal(false).iter().any(|e| e.id == entry));
+    f.undo(Some(&entry));
+    assert_eq!(f.place.tree().keys().collect::<Vec<_>>(), ["a", "y"]);
+
+    // What only reads is not in the journal.
+    let read = f.run(Operation::Checksum {
+        items: vec![f.item("a")],
+        algorithm: gf_contracts::ops::ChecksumAlgorithm::Sha256,
+    });
+    assert_eq!(read.entry, None);
+
+    f.call::<ClearJournal>(Empty {}).unwrap();
+    let items = f.call::<ListOperations>(Empty {}).unwrap().items;
+    assert!(items.iter().all(|s| s.entry.is_none() && !s.can_undo));
 }
 
 #[test]
@@ -626,12 +688,12 @@ fn transfers_are_listed_and_cleared_and_can_still_be_undone() {
     let missing = f.begin(f.copy("missing", "b", None), Origin::User);
     let failed = f.wait(missing, OperationState::Failed);
     assert!(!failed.has_changes);
-    let moved = Operation::Move {
-        items: vec![f.item("two")],
+    let moved = |f: &Fixture, name: &str| Operation::Move {
+        items: vec![f.item(name)],
         target: f.path("c"),
         options: TransferOptions::default(),
     };
-    f.run(moved);
+    f.run(moved(&f, "two"));
     f.restart();
     let transfers = list(&f, JournalPart::Transfers);
     let states: Vec<_> = transfers.iter().map(|entry| entry.state).collect();
@@ -653,13 +715,29 @@ fn transfers_are_listed_and_cleared_and_can_still_be_undone() {
     );
     f.run(f.rename("a/x", "y"));
 
+    // What can still be tried again stays, with its entry.
+    let open = f.begin(moved(&f, "later"), Origin::User);
+    let open = f.wait(open, OperationState::Failed);
+    f.call::<ClearTransfers>(Empty {}).unwrap();
+    let left = list(&f, JournalPart::Transfers);
+    assert_eq!(left.len(), 1);
+    assert_eq!(open.entry.as_ref(), Some(&left[0].id));
+    let shown = f.call::<ListOperations>(Empty {}).unwrap().items;
+    assert!(shown.len() == 1 && shown[0].task == open.task);
+    f.place.put(&["later"]);
+    let (task, failures) = (open.task, None);
+    f.call::<RetryFailed>(gf_contracts::ops::RetryFailures { task, failures })
+        .unwrap();
+    assert_eq!(f.wait(task, OperationState::Done).entry, open.entry);
     f.call::<ClearTransfers>(Empty {}).unwrap();
     assert!(list(&f, JournalPart::Transfers).is_empty());
     assert!(f.call::<ListOperations>(Empty {}).unwrap().items.is_empty());
-    assert_eq!(list(&f, JournalPart::All).len(), 4);
-    f.undo(None);
-    f.undo(None);
-    assert!(f.place.tree().contains_key("two"));
+    assert_eq!(list(&f, JournalPart::All).len(), 5);
+    for _ in 0..3 {
+        f.undo(None);
+    }
+    let tree = f.place.tree();
+    assert!(tree.contains_key("later") && tree.contains_key("two"));
 }
 
 #[test]
@@ -701,9 +779,16 @@ fn what_makes_no_sense_for_a_task_is_refused() {
     let target = f.path("b");
     let error = f.call::<Redirect>(gf_contracts::ops::ChangeTarget { task, target });
     assert_eq!(error.unwrap_err().code, ErrorCode::InvalidRequest);
-    let failures = vec![1];
+    let failures = vec![];
     let error = f.call::<SkipFailed>(gf_contracts::ops::SkipFailures { task, failures });
     assert_eq!(error.unwrap_err().code, ErrorCode::InvalidRequest);
+    for failures in [None, Some(vec![]), Some(vec![1])] {
+        let retry = gf_contracts::ops::RetryFailures { task, failures };
+        let error = f.call::<RetryFailed>(retry.clone());
+        assert_eq!(error.unwrap_err().code, ErrorCode::InvalidRequest);
+        let error = f.call::<RetryElevated>(retry);
+        assert_eq!(error.unwrap_err().code, ErrorCode::InvalidRequest);
+    }
     let speeds = f.call::<GetSpeedHistory>(TaskParams { task }).unwrap();
     assert!(speeds.points.len() <= 200);
 }

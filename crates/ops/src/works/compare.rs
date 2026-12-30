@@ -420,8 +420,8 @@ impl Synchronise {
             target,
             // Holds only for what was compared.
             decision: about.map(|about| Decision {
-                resolution: Resolution::Replace,
                 about: Some(about),
+                ..Resolution::Replace.into()
             }),
         };
         Ok((entry, now))

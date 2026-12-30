@@ -25,6 +25,8 @@ struct State {
     free: Option<u64>,
     /// What the disk says is free until the first copy.
     claimed: Option<u64>,
+    /// Another drive has the letter.
+    swapped: bool,
 }
 
 impl<D: Disk> Frail<D> {
@@ -69,6 +71,10 @@ impl<D: Disk> Frail<D> {
         self.lock().claimed = Some(free);
     }
 
+    pub fn swap(&self, swapped: bool) {
+        self.lock().swapped = swapped;
+    }
+
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap()
     }
@@ -100,6 +106,10 @@ impl<D: Disk> Disk for Frail<D> {
     fn facts(&self, path: &Path) -> io::Result<Facts> {
         self.reach(path)?;
         self.disk.facts(path)
+    }
+
+    fn volume(&self, _: &Path) -> Option<u64> {
+        Some(if self.lock().swapped { 2 } else { 1 })
     }
 
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {

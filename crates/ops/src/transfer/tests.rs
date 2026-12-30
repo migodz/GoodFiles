@@ -799,16 +799,15 @@ fn verified_copies_of_links_are_links() {
 fn a_file_that_changes_while_it_moves_stays() {
     let place = Place::new();
     place.put_old("a/x.txt", "before", 5);
-    place.put("b/x.txt", "existing");
+    fs::create_dir(place.at("b")).unwrap();
     let disk = place.drives().after_copy(|original, _| {
         fs::write(original, "the latest version").unwrap();
     });
     let entry = place.entry("a/x.txt", "b/x.txt");
-    let (outcome, notes) = MOVE.rest(Resolution::Replace).run(&disk, vec![entry]);
+    let (outcome, notes) = MOVE.run(&disk, vec![entry]);
     assert_eq!(codes(&outcome), [ErrorCode::Changed]);
     assert_eq!(place.text("a/x.txt"), "the latest version");
-    assert_eq!(place.text("b/x.txt"), "existing");
-    assert!(notes.done().is_empty() && place.files("bin").is_empty());
+    assert!(!place.has("b/x.txt") && notes.done().is_empty());
     no_temporary_files(&place);
 }
 

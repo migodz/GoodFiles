@@ -56,6 +56,10 @@ impl Transfers {
         }
     }
 
+    pub(super) fn add(&mut self, entries: Vec<Entry>) {
+        self.entries.extend(entries);
+    }
+
     /// Items that failed, in the order of the errors.
     pub(super) fn left(&self) -> &[Entry] {
         &self.entries

@@ -13,6 +13,7 @@ use crate::disk::Disk;
 use crate::elevated::Elevated;
 use crate::journal::{End, Journal, Step};
 use crate::transfer::Conflicts;
+use crate::trouble;
 use crate::work::Work;
 use gf_contracts::ops::{
     Checksums, ConflictDecision, Differences, ItemFailure, ItemsChanged, Operation, OperationState,
@@ -115,6 +116,13 @@ struct Inner {
     instead: Option<Plan>,
     /// When the latest attempt began to work, for the events once their contract has it.
     started_ms: TimestampMs,
+    /// Its number in the journal.
+    entry: Option<u64>,
+    /// Items that were left alone by the attempts before this one, and those that were given up.
+    skipped: u32,
+    given_up: u32,
+    /// An attempt was cancelled while it worked, so not everything was tried.
+    broken_off: bool,
     /// Items and bytes that all attempts together have finished.
     items: u32,
     bytes: u64,
@@ -174,7 +182,7 @@ impl Tasks {
             recorded: plan.recorded,
             passes: plan.passes,
             inner: Mutex::new(Inner {
-                attempt: self.0.first_attempt(&plan, plan.rest),
+                attempt: self.0.first_attempt(&plan, Conflicts::new(plan.rest)),
                 summary: plan.summary,
                 sample: plan.sample,
                 verified: plan.verified,
@@ -185,6 +193,10 @@ impl Tasks {
                 request: plan.request,
                 instead: None,
                 started_ms: 0,
+                entry: None,
+                skipped: 0,
+                given_up: 0,
+                broken_off: false,
                 items: 0,
                 bytes: 0,
                 last_failure: 0,
@@ -221,11 +233,21 @@ impl Tasks {
         Ok(())
     }
 
-    /// Also makes a step again at once that failed for a reason that passes.
+    /// Also makes a step again at once that failed for a reason that passes. While a drive that
+    /// was removed is not back, the operation stays paused.
     pub fn resume(&self, task: TaskId) -> Result<()> {
         let task = self.active(task)?;
-        if task.lock().attempt.control.is_paused() {
+        let attempt = task.lock().attempt.clone();
+        let control = &attempt.control;
+        if !control.is_paused() {
+            return Ok(());
+        }
+        let trouble = control.trouble();
+        if trouble.is_none_or(|reason| trouble::is_over(&*self.0.disk, control, &reason)) {
             self.0.queue(&task);
+        } else {
+            control.stay();
+            self.0.tell(&task);
         }
         Ok(())
     }
@@ -260,7 +282,9 @@ impl Tasks {
         let task = self.get(task)?;
         {
             let mut inner = task.lock();
-            inner.check_retry(chosen)?;
+            if !inner.check_retry(chosen)? {
+                return Ok(());
+            }
             let turn = Turn {
                 parts: inner.take(chosen, true),
                 elevated: elevated.map(Arc::new),
@@ -268,8 +292,8 @@ impl Tasks {
             let ended = is_end(inner.attempt.state());
             inner.turns.push_back(turn);
             if ended {
-                let conflicts = inner.attempt.conflicts.again();
-                inner.attempt = self.0.attempt(conflicts);
+                let next = self.0.attempt(inner.attempt.conflicts.again());
+                inner.replace_attempt(next);
                 inner.begun = false;
             }
             if !ended {
@@ -283,24 +307,34 @@ impl Tasks {
         Ok(())
     }
 
-    /// Whether [`Tasks::retry`] makes sense, to know it before the user is asked for more
-    /// rights.
+    /// Fails when [`Tasks::retry`] would have nothing to do, to know it before the user is asked
+    /// for more rights.
     pub fn can_retry(&self, task: TaskId, chosen: Option<&[u32]>) -> Result<()> {
-        self.get(task)?.lock().check_retry(chosen)
+        if self.get(task)?.lock().check_retry(chosen)? {
+            return Ok(());
+        }
+        Err(ErrorCode::InvalidRequest.into())
     }
 
-    /// Gives failed items up.
+    /// Gives failed items up. Those that are being tried again are passed over.
     pub fn skip(&self, task: TaskId, chosen: &[u32]) -> Result<()> {
         let task = self.get(task)?;
         {
             let mut inner = task.lock();
-            if !inner.is_chosen(Some(chosen)) {
+            if chosen.is_empty() {
                 return Err(ErrorCode::InvalidRequest.into());
             }
+            let before = inner.failures().count();
             drop(inner.take(Some(chosen), false));
+            let given_up = before - inner.failures().count();
+            if given_up == 0 {
+                return Ok(());
+            }
+            inner.given_up += u32::try_from(given_up).unwrap_or(u32::MAX);
             if is_end(inner.attempt.state()) {
-                let nothing = inner.items == 0 && !inner.has_changes;
-                let state = inner.outcome(nothing);
+                // One that only reads never changes anything.
+                let nothing = !inner.has_changes && (task.recorded || inner.items == 0);
+                let state = inner.outcome(nothing || inner.broken_off);
                 inner.attempt.set_state(state);
                 if let Step::Again(entry) = inner.next {
                     // The files are as they are, whatever the journal says.
@@ -329,7 +363,8 @@ impl Tasks {
             let mut inner = task.lock();
             // It may have gone on in the meantime.
             inner.redirectable()?;
-            plan.rest = inner.attempt.conflicts.rest().or(plan.rest);
+            // It was meant for the names at the other place, as was every decision.
+            plan.rest = None;
             inner.instead = Some(plan);
             inner.attempt.set_queued(true);
             inner.attempt.control.cancel();
@@ -344,12 +379,33 @@ impl Tasks {
         tasks.iter().map(|task| task.status()).collect()
     }
 
-    /// Forgets operations that ended.
-    pub fn clear(&self) {
+    /// Forgets operations that ended, except for those with failures that can be tried again.
+    /// Returns the entries of these.
+    pub fn clear(&self) -> Vec<u64> {
         let mut state = self.0.lock();
-        state
-            .tasks
-            .retain(|_, task| !is_end(task.lock().attempt.state()));
+        let mut kept = vec![];
+        state.tasks.retain(|_, task| {
+            let inner = task.lock();
+            let ended = is_end(inner.attempt.state());
+            let stays = !ended || inner.check_retry(None).is_ok();
+            kept.extend(inner.entry.filter(|_| stays));
+            stays
+        });
+        kept
+    }
+
+    /// The journal was cleared, so what has ended cannot be undone any more.
+    pub fn forget_entries(&self) {
+        let tasks: Vec<_> = self.0.lock().tasks.values().cloned().collect();
+        for task in tasks {
+            let mut inner = task.lock();
+            if !is_end(inner.attempt.state()) || inner.entry.take().is_none() {
+                continue;
+            }
+            inner.can_undo = false;
+            drop(inner);
+            self.0.tell(&task);
+        }
     }
 
     pub fn failures(&self, task: TaskId, offset: usize, limit: usize) -> Result<Vec<ItemFailure>> {
@@ -436,20 +492,24 @@ impl Inner {
         self.failed.iter().flat_map(|part| &part.failures)
     }
 
-    fn is_chosen(&self, chosen: Option<&[u32]>) -> bool {
+    /// Failures are there after an attempt, also while the next one runs. Returns `false` when
+    /// none of the chosen ones is there any more, and fails when nothing can be tried again.
+    fn check_retry(&self, chosen: Option<&[u32]>) -> Result<bool> {
         let is_chosen = |failure: &ItemFailure| chosen.is_none_or(|ids| ids.contains(&failure.id));
-        self.failures().any(is_chosen)
+        let mut parts = self.failed.iter().filter(|part| part.work.is_some());
+        if parts.any(|part| part.failures.iter().any(is_chosen)) {
+            return Ok(true);
+        }
+        let none_left = self.failures().next().is_none();
+        if none_left || chosen.is_none_or(<[u32]>::is_empty) || self.failures().any(is_chosen) {
+            return Err(ErrorCode::InvalidRequest.into());
+        }
+        Ok(false)
     }
 
-    /// Failures are there after an attempt, also while the next one runs.
-    fn check_retry(&self, chosen: Option<&[u32]>) -> Result<()> {
-        let mut parts = self.failed.iter().filter(|part| part.work.is_some());
-        let is_chosen = |failure: &ItemFailure| chosen.is_none_or(|ids| ids.contains(&failure.id));
-        if parts.any(|part| part.failures.iter().any(is_chosen)) {
-            Ok(())
-        } else {
-            Err(ErrorCode::InvalidRequest.into())
-        }
+    fn replace_attempt(&mut self, next: Arc<Attempt>) {
+        let before = std::mem::replace(&mut self.attempt, next);
+        self.skipped += before.skipped();
     }
 
     /// Takes failures out of the list, to try them again or to give them up. Those that can only
@@ -528,8 +588,7 @@ impl Shared {
         Arc::new(Attempt::new(control, conflicts))
     }
 
-    fn first_attempt(&self, plan: &Plan, rest: Option<Resolution>) -> Arc<Attempt> {
-        let conflicts = Conflicts::new(rest);
+    fn first_attempt(&self, plan: &Plan, conflicts: Conflicts) -> Arc<Attempt> {
         // Nobody waits in front of a window for what an MCP client began.
         let asks = plan.step == Step::Do && !matches!(plan.summary.origin, Origin::Mcp { .. });
         self.attempt(if asks {
@@ -565,9 +624,11 @@ impl Task {
             current: progress.current,
             open_conflicts: small(progress.open_conflicts as u64),
             conflicts: progress.conflicts,
+            skipped_items: inner.skipped + inner.given_up + inner.attempt.skipped(),
             failed_items: small(inner.failures().count() as u64),
             failures: inner.failures().take(SHOWN).cloned().collect(),
             can_undo: inner.can_undo,
+            entry: (inner.entry.filter(|_| is_end(progress.state))).map(|entry| entry.to_string()),
         }
     }
 

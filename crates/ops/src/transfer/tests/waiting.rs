@@ -351,3 +351,273 @@ fn a_transfer_that_waits_can_be_cancelled() {
     });
     assert!(place.has("a/x") && place.has("a/y"));
 }
+
+fn replace_all(conflicts: &Conflicts, rest: Resolution) {
+    conflicts.decide(&[], Some(rest)).unwrap();
+}
+
+/// A conflict that comes back is settled by a decision of its own and by nothing else.
+#[test]
+fn a_changed_file_is_asked_about_alone() {
+    for side in ["a", "b"] {
+        let place = Place::new();
+        for name in ["one", "two"] {
+            place.put(&format!("a/{name}"), &format!("new {name}"));
+            place.put(&format!("b/{name}"), &format!("old {name}"));
+        }
+        let names = ["one", "two"];
+        let entries = names.map(|n| place.entry(&format!("a/{n}"), &format!("b/{n}")));
+        let conflicts = asking();
+        let disk = place.disk();
+        let (outcome, _) = beside(&disk, COPY, entries.into(), &conflicts, |_, _| {
+            until(&|| conflicts.count() == 2);
+            let before = conflicts.open(9);
+            place.put(&format!("{side}/one"), "changed meanwhile");
+            until(&|| conflicts.open(9).iter().any(|c| c.id > before[1].id));
+            replace_all(&conflicts, Resolution::Replace);
+            until(&|| place.text("b/two") == "old two" && conflicts.count() == 1);
+            std::thread::sleep(Duration::from_millis(50));
+            assert_eq!(conflicts.count(), 1, "{side}");
+            replace_all(&conflicts, Resolution::Skip);
+            assert_eq!(conflicts.count(), 1, "{side}");
+            assert_ne!(place.text("b/one"), "new one");
+            decide(&conflicts, "one", Resolution::Replace);
+        });
+        assert!(outcome.failures.is_empty());
+        let wanted = if side == "a" {
+            "changed meanwhile"
+        } else {
+            "new one"
+        };
+        assert_eq!(place.text("b/one"), wanted);
+        assert_eq!(place.text("b/two"), "new two");
+    }
+}
+
+/// The file is changed after the decision, at the last moment before it would be replaced.
+#[test]
+fn a_file_that_changes_after_the_decision_is_not_replaced_unseen() {
+    let ways = [None, Some(Resolution::Replace), Some(Resolution::KeepNewer)];
+    for (side, bin) in [("a", true), ("a", false), ("b", true), ("b", false)] {
+        for rest in ways {
+            let place = Place::new();
+            place.put_old("a/x", "incoming", 5);
+            place.put_old("b/x", "existing", 60);
+            let changed = place.at(&format!("{side}/x"));
+            let times = AtomicUsize::new(0);
+            let disk = place.disk().after_copy(move |_, _| {
+                if times.fetch_add(1, Ordering::Relaxed) == 0 {
+                    fs::write(&changed, "work of today").unwrap();
+                }
+            });
+            let disk = if bin { disk } else { disk.with_bin(None) };
+            let entries = vec![place.entry("a/x", "b/x")];
+            let conflicts = Conflicts::new(rest).asking_first();
+            let (outcome, _) = beside(&disk, COPY, entries, &conflicts, |_, _| {
+                let mut first = 0;
+                if rest.is_none() {
+                    until(&|| conflicts.count() == 1);
+                    first = conflicts.open(1)[0].id;
+                    decide(&conflicts, "x", Resolution::Replace);
+                }
+                until(&|| conflicts.open(1).iter().any(|c| c.id != first));
+                let open = conflicts.open(1).remove(0);
+                let (kept, seen) = match side {
+                    "a" => ("existing", open.incoming),
+                    _ => ("work of today", open.existing),
+                };
+                assert_eq!(seen.size, Some(13.0), "the new facts");
+                assert_eq!(place.text("b/x"), kept);
+                assert!(place.files("bin").is_empty());
+                decide(&conflicts, "x", Resolution::Replace);
+            });
+            assert!(outcome.failures.is_empty());
+            let wanted = if side == "a" {
+                "work of today"
+            } else {
+                "incoming"
+            };
+            assert_eq!(place.text("b/x"), wanted, "{bin} {rest:?}");
+            assert_eq!(place.files("bin").len(), usize::from(bin));
+            no_temporary_files(&place);
+        }
+    }
+}
+
+#[test]
+fn a_file_that_changes_on_its_way_to_another_drive_is_asked_about() {
+    let place = Place::new();
+    place.put_old("a/x", "before", 5);
+    place.put("b/x", "existing");
+    let times = AtomicUsize::new(0);
+    let disk = place.drives().after_copy(move |original, _| {
+        if times.fetch_add(1, Ordering::Relaxed) == 0 {
+            fs::write(original, "the latest version").unwrap();
+        }
+    });
+    let conflicts = Conflicts::new(Some(Resolution::Replace));
+    let entries = vec![place.entry("a/x", "b/x")];
+    let (outcome, notes) = beside(&disk, MOVE, entries, &conflicts, |_, _| {
+        until(&|| conflicts.count() == 1);
+        assert_eq!(place.text("b/x"), "existing");
+        decide(&conflicts, "x", Resolution::Skip);
+    });
+    assert!(outcome.failures.is_empty() && notes.done().is_empty());
+    assert_eq!(place.text("a/x"), "the latest version");
+    assert_eq!(place.text("b/x"), "existing");
+    assert!(place.files("bin").is_empty());
+    no_temporary_files(&place);
+}
+
+#[test]
+fn another_attempt_replaces_only_what_the_first_one_judged() {
+    // The copy fails after its name was judged.
+    let (mut failed, mut reached) = (0, true);
+    for at in 1.. {
+        if !std::mem::take(&mut reached) {
+            break;
+        }
+        for changes in [false, true] {
+            let place = Place::new();
+            place.put_old("a/x", "incoming", 5);
+            place.put_old("b/x", "existing", 60);
+            let disk = place.failing(at, Fault::Error(ErrorKind::PermissionDenied));
+            let conflicts = Conflicts::new(Some(Resolution::KeepNewer));
+            let entries = vec![place.entry("a/x", "b/x")];
+            let (outcome, _) = COPY.run_again(&disk, &conflicts, entries, vec![]);
+            reached |= disk.reached();
+            let Some(failure) = outcome.failures.into_iter().next() else {
+                continue;
+            };
+            let judged = failure.entry.decision.is_some();
+            failed += usize::from(judged);
+            if changes {
+                place.put_old("b/x", "changed", 30);
+            }
+            let again = conflicts.again();
+            let entries = vec![failure.entry];
+            let (outcome, _) = beside(&place.disk(), COPY, entries, &again, |_, _| {
+                if changes && judged {
+                    until(&|| again.count() == 1);
+                    assert_eq!(place.text("b/x"), "changed", "step {at}");
+                    decide(&again, "x", Resolution::Skip);
+                }
+            });
+            assert!(outcome.failures.is_empty());
+            let kept = changes && judged;
+            assert_eq!(place.text("b/x"), if kept { "changed" } else { "incoming" });
+        }
+    }
+    assert!(failed > 3, "{failed}");
+}
+
+#[test]
+fn a_decision_about_one_file_does_not_hold_for_another_one() {
+    let place = Place::new();
+    place.put("a/x.txt", "incoming");
+    place.put("b/x.txt", "existing");
+    let entry = || {
+        let facts = |path| place.disk().facts(&place.at(path)).unwrap();
+        let mut entry = place.entry("a/x.txt", "b/x.txt");
+        entry.decision = Some(Decision {
+            about: Some(facts("b/x.txt")),
+            incoming: Some(facts("a/x.txt")),
+            ..Resolution::Replace.into()
+        });
+        entry
+    };
+    for changed in ["a/x.txt", "b/x.txt"] {
+        let entries = vec![entry()];
+        place.put(changed, "somebody else's");
+        let before = place.text("b/x.txt");
+        // Not even the decision for all others counts.
+        let conflicts = Conflicts::new(Some(Resolution::Replace));
+        beside(&place.disk(), COPY, entries, &conflicts, |_, _| {
+            until(&|| conflicts.count() == 1);
+            decide(&conflicts, "x.txt", Resolution::Skip);
+        });
+        assert_eq!(place.text("b/x.txt"), before);
+    }
+    let (outcome, _) = COPY.run(&place.disk(), vec![entry()]);
+    assert!(outcome.failures.is_empty());
+    assert_eq!(place.text("b/x.txt"), place.text("a/x.txt"));
+}
+
+#[test]
+fn a_file_that_was_left_out_stays_when_the_other_one_disappears() {
+    for all in [true, false] {
+        let place = Place::new();
+        for name in ["one", "two"] {
+            place.put(&format!("a/{name}"), "new");
+            place.put(&format!("b/{name}"), "old");
+        }
+        let names = ["one", "two"];
+        let entries = names.map(|n| place.entry(&format!("a/{n}"), &format!("b/{n}")));
+        let conflicts = asking();
+        let disk = place.disk();
+        let (outcome, _) = beside(&disk, MOVE, entries.into(), &conflicts, |_, _| {
+            until(&|| conflicts.count() == 2);
+            fs::remove_file(place.at("b/one")).unwrap();
+            // Before anybody has noticed.
+            if all {
+                replace_all(&conflicts, Resolution::Skip);
+            } else {
+                decide(&conflicts, "one", Resolution::Skip);
+                decide(&conflicts, "two", Resolution::Skip);
+            }
+        });
+        assert!(outcome.failures.is_empty());
+        assert!(place.has("a/one") && place.has("a/two") && !place.has("b/one"));
+    }
+}
+
+#[test]
+fn uniting_decides_nothing_about_files() {
+    let place = Place::new();
+    for path in ["a/f/x", "a/y", "b/f/x", "b/y"] {
+        place.put(path, path);
+    }
+    let entries = vec![place.entry("a/f", "b/f"), place.entry("a/y", "b/y")];
+    let conflicts = asking();
+    let disk = place.disk();
+    let (outcome, _) = beside(&disk, COPY, entries, &conflicts, |_, _| {
+        until(&|| conflicts.count() == 2);
+        replace_all(&conflicts, Resolution::Merge);
+        until(&|| conflicts.count() == 1);
+        decide(&conflicts, "y", Resolution::Skip);
+        until(&|| {
+            conflicts
+                .open(1)
+                .iter()
+                .any(|c| c.existing.path.ends_with('x'))
+        });
+        decide(&conflicts, "x", Resolution::Replace);
+    });
+    assert!(outcome.failures.is_empty());
+    assert_eq!(
+        (&*place.text("b/f/x"), &*place.text("b/y")),
+        ("a/f/x", "b/y")
+    );
+}
+
+#[test]
+fn numbers_of_conflicts_are_never_used_again() {
+    let place = Place::new();
+    place.put("a/x", "new");
+    place.put("b/x", "old");
+    let conflicts = asking();
+    let disk = place.disk();
+    let entries = || vec![place.entry("a/x", "b/x")];
+    let mut first = 0;
+    beside(&disk, COPY, entries(), &conflicts, |_, _| {
+        until(&|| conflicts.count() == 1);
+        first = conflicts.open(1)[0].id;
+        decide(&conflicts, "x", Resolution::Skip);
+    });
+    let again = conflicts.again();
+    beside(&disk, COPY, entries(), &again, |_, _| {
+        until(&|| again.count() == 1);
+        assert!(again.open(1)[0].id > first);
+        decide(&again, "x", Resolution::Skip);
+    });
+}
