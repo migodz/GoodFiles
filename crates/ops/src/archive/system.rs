@@ -146,6 +146,18 @@ mod imp {
         Some(super::Space { free, total })
     }
 
+    pub fn memory() -> Option<u64> {
+        use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+        let mut status = MEMORYSTATUSEX {
+            dwLength: u32::try_from(size_of::<MEMORYSTATUSEX>()).ok()?,
+            ..Default::default()
+        };
+        // SAFETY: The structure is live and knows its size.
+        unsafe { GlobalMemoryStatusEx(&raw mut status) }.ok()?;
+        // The second one includes the page file, and is less when others have reserved memory.
+        Some(status.ullAvailPhys.min(status.ullAvailPageFile))
+    }
+
     pub fn set_attributes(path: &Path, attributes: u32) {
         let path = wide(path);
         // SAFETY: The path ends with a zero. A failure leaves the usual attributes.
@@ -276,6 +288,13 @@ mod imp {
 
     pub fn space(_folder: &Path) -> Option<super::Space> {
         None
+    }
+
+    pub fn memory() -> Option<u64> {
+        let info = std::fs::read_to_string("/proc/meminfo").ok()?;
+        let line = info.lines().find_map(|l| l.strip_prefix("MemAvailable:"))?;
+        let number = line.trim().strip_suffix(" kB")?;
+        Some(number.parse::<u64>().ok()? << 10)
     }
 
     pub fn set_attributes(_path: &Path, _attributes: u32) {}

@@ -146,3 +146,27 @@ fn damage_is_not_a_wrong_password_when_other_files_can_be_read() {
     let error = place.unpack_with(&path, &[], Some("falsch")).unwrap_err();
     assert_eq!(error.code, ErrorCode::PasswordRequired);
 }
+
+#[test]
+fn a_password_can_be_checked_before_anything_else() {
+    let place = Place::new();
+    let check = |archive: &Path, entries: &[&str], key| {
+        let entries: Vec<String> = entries.iter().map(|path| (*path).into()).collect();
+        let result = unlock(archive, &entries, secret(key).as_ref(), &control());
+        result.map_err(|error| (error.code, error.path))
+    };
+    for format in [Format::Zip, Format::SevenZip] {
+        let archive = partly(&place, format);
+        let locked = Err((ErrorCode::PasswordRequired, Some(shown(&archive))));
+        for key in [None, Some(""), Some("falsch")] {
+            for entries in [&[][..], &["b.txt"], &["a.txt", "c.txt"]] {
+                assert_eq!(check(&archive, entries, key), locked, "{format:?} {key:?}");
+            }
+            assert_eq!(check(&archive, &["a.txt"], key), Ok(()));
+        }
+        assert_eq!(check(&archive, &[], Some(KEY)), Ok(()));
+    }
+    // Formats without encryption.
+    let archive = tarred(&place, &[(b"a.txt", ::tar::EntryType::Regular, "a")]);
+    assert_eq!(check(&archive, &[], Some("falsch")), Ok(()));
+}

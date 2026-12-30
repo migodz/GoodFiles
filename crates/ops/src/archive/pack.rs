@@ -1,5 +1,6 @@
 use super::steady::{Steady, again, patiently};
 use super::system::{self, FOLDER, KEPT};
+use super::threads::Signals;
 use super::{BUFFER, Data, Entry, Format, Kind, Visit, read, receive, sevenz, stopped, tar, zip};
 use crate::control::Control;
 use crate::names;
@@ -60,7 +61,9 @@ pub fn pack(
         rest,
         ..Job::new(&found.items, output, level, password, control)
     };
-    let result = write(&job, file, format).and_then(|()| job.verify(format, password));
+    let signals = job.signals.clone();
+    let result = signals.follow(control, || write(&job, file, format));
+    let result = result.and_then(|()| job.verify(format, password));
     if let Err(error) = result {
         let _ = fs::remove_file(output);
         // Ends the work of the libraries as an error of the file.
@@ -238,6 +241,8 @@ pub struct Job<'a> {
     unsure: Cell<u64>,
     /// Bytes that are still to be read.
     rest: Arc<AtomicU64>,
+    /// For encoders with threads of their own.
+    pub signals: Signals,
 }
 
 #[derive(Clone)]
@@ -273,7 +278,13 @@ impl<'a> Job<'a> {
             fault: RefCell::default(),
             unsure: Cell::default(),
             rest: Arc::default(),
+            signals: Signals::default(),
         }
+    }
+
+    /// How much there is to read, as far as that is known.
+    pub fn size(&self) -> u64 {
+        self.items.iter().map(|item| item.stat.size).sum()
     }
 
     pub fn check(&self) -> Result<()> {
@@ -405,7 +416,7 @@ struct Check<'a> {
 }
 
 impl Visit for Check<'_> {
-    fn wants(&self, _path: &str) -> bool {
+    fn wants(&self, _entry: &Entry) -> bool {
         true
     }
 

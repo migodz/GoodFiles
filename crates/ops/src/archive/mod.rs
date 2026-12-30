@@ -7,6 +7,7 @@
 //! Nothing an archive says about itself is trusted. Limits count the bytes that were really
 //! written, names go through [`safe`], and links are never created.
 
+mod dictionary;
 mod pack;
 mod rar;
 mod safe;
@@ -17,12 +18,13 @@ mod tar;
 #[cfg(test)]
 mod tests;
 mod text;
+mod threads;
 mod unpack;
 mod zip;
 
 pub use pack::pack;
 pub use steady::patiently;
-pub use unpack::{Again, unpack, unpack_again};
+pub use unpack::{Again, unlock, unpack, unpack_again};
 
 use crate::control::Control;
 use crate::paths::{failed, shown};
@@ -45,6 +47,14 @@ const MOST_NAMES: usize = 256 << 20;
 /// The most memory a decoder may ask for. The archive decides how much it needs; 7-Zip and WinRAR
 /// use up to 1 GB with unusual settings.
 const MEMORY: u64 = 1100 << 20;
+
+/// The most memory for the index of an archive, which is much larger than the names in it. It
+/// suffices for [`MOST_ENTRIES`] with names of common length.
+const INDEX: u64 = 512 << 20;
+
+/// So much of an encrypted file is decoded to find out whether the password is right. The decoders
+/// recognize wrong data after a few bytes.
+const ENOUGH: u64 = 4 << 20;
 
 const BUFFER: usize = 256 << 10;
 
@@ -204,7 +214,7 @@ pub fn list(archive: &Path, password: Option<&Secret>, control: &Control) -> Res
 }
 
 impl Visit for Listing {
-    fn wants(&self, _path: &str) -> bool {
+    fn wants(&self, _entry: &Entry) -> bool {
         false
     }
 
@@ -218,9 +228,10 @@ impl Visit for Listing {
 
 /// Receives the entries of an archive in the order in which they are read best.
 trait Visit {
-    /// Whether [`Visit::entry`] will ask for the content. Compressed blocks without a wanted
-    /// entry are skipped.
-    fn wants(&self, path: &str) -> bool;
+    /// Whether [`Visit::entry`] will ask for the content of this file. Compressed blocks without
+    /// a wanted entry are skipped. With an encrypted one, the password is checked before the
+    /// first entry: the reading fails with `passwordRequired` when it is missing or wrong.
+    fn wants(&self, entry: &Entry) -> bool;
 
     /// An error ends the reading.
     fn entry(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()>;
@@ -247,7 +258,7 @@ fn read(
     let password = password.filter(|password| !password.is_empty());
     let open = || Input::open(archive, control, patient);
     let result = match format {
-        Format::Zip => zip::read(&open, password, visit),
+        Format::Zip => zip::read(&open, password, control, visit),
         Format::SevenZip => sevenz::read(open()?, password, control, visit),
         Format::Tar(filter) => tar::read(&open, filter, control, visit),
         Format::Rar => rar::read(archive, (control, patient), visit),

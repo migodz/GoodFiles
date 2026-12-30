@@ -140,7 +140,7 @@ fn chains<R>(archive: &Archive<R>, entries: &[Entry], visit: &dyn Visit) -> Vec<
     for (index, entry) in archive.entries().iter().enumerate().rev() {
         if takes_part(entry) {
             chains[index].needed = wanted;
-            wanted = entry.solid && (wanted || visit.wants(&entries[index].path));
+            wanted = entry.solid && (wanted || visit.wants(&entries[index]));
         }
     }
     chains

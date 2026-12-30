@@ -2,6 +2,7 @@
 
 use super::pack::{Job, Output, rewind};
 use super::text::Names;
+use super::threads::{Blocks, Plan};
 use super::{
     Entry, Filter, Input, Kind, MEMORY, MOST_ENTRIES, Side, Sink, Visit, copy, damaged, safe,
     stopped, system,
@@ -15,11 +16,10 @@ use flate2::write::GzEncoder;
 use gf_contracts::ops::CompressionLevel;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
-use lzma_rust2::{XzOptions, XzReader, XzWriterMt};
+use lzma_rust2::XzReader;
 use std::cell::Cell;
 use std::io::{self, BufRead, BufReader, ErrorKind, Read, Write};
 use std::iter;
-use std::num::NonZeroU64;
 use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime};
@@ -121,6 +121,8 @@ pub struct Stream<'a> {
 pub struct Gate {
     position: Cell<u64>,
     end: Cell<u64>,
+    /// There is no more data.
+    ended: Cell<bool>,
 }
 
 impl Gate {
@@ -143,6 +145,9 @@ impl Read for Stream<'_> {
         }
         let most = usize::try_from(left).map_or(buffer.len(), |left| left.min(buffer.len()));
         let length = self.from.read(&mut buffer[..most])?;
+        if length == 0 && !buffer.is_empty() {
+            self.gate.ended.set(true);
+        }
         self.gate
             .position
             .set(self.gate.position.get() + length as u64);
@@ -183,16 +188,23 @@ pub fn read<'a>(
     for file in archive.entries().map_err(|e| failed(&e))? {
         let mut file = file.map_err(|e| failed(&e))?;
         control.check()?;
+        let kind = file.header().entry_type();
+        if kind == EntryType::XGlobalHeader {
+            // Its records say something about other entries, and nothing that matters here.
+            gate.open(file.size());
+            continue;
+        }
         let fields = Fields::of(&mut file);
         let stored = fields.stored(&file);
         gate.open(stored);
-        let kind = match file.header().entry_type() {
+        let kind = match kind {
             EntryType::Regular | EntryType::Continuous | EntryType::GNUSparse => Kind::File,
             EntryType::Directory => Kind::Folder,
-            EntryType::XGlobalHeader => continue,
             _ => Kind::Special,
         };
         let raw = fields.name(&file);
+        // TAR mostly has UTF-8, so a short name that is that and Chinese is not taken for Chinese as
+        // in ZIP archives.
         let path = match str::from_utf8(&raw) {
             Ok(path) => safe::plain(path),
             Err(_) => {
@@ -238,6 +250,10 @@ pub fn read<'a>(
             visit.skip(stored)?;
         }
     }
+    if filter.is_none() && gate.ended.get() {
+        // An empty block marks the end. Without it, files can be missing.
+        return Err(ErrorCode::Corrupt.into());
+    }
     if filter.is_some() {
         gate.open(PADDING);
         let mut nowhere = Sink {
@@ -257,6 +273,10 @@ fn all_names(mut archive: Archive<Stream<'_>>, gate: &Gate) -> Result<Names> {
     // The caller finds the damage at the same place.
     let entries = entries.map_while(io::Result::ok).take(MOST_ENTRIES);
     let names = entries.map(|mut file| {
+        if file.header().entry_type() == EntryType::XGlobalHeader {
+            gate.open(file.size());
+            return Vec::new();
+        }
         let fields = Fields::of(&mut file);
         gate.open(fields.stored(&file));
         fields.name(&file)
@@ -267,7 +287,8 @@ fn all_names(mut archive: Archive<Stream<'_>>, gate: &Gate) -> Result<Names> {
 /// Additional fields of an entry, in the format that is called PAX.
 #[derive(Default)]
 struct Fields {
-    /// Bytes in the archive, if they are not in the header.
+    /// Bytes in the archive, if they are not in the header. Read exactly as by the library: up to
+    /// the first record that makes no sense, and only the first one with a size.
     size: Option<u64>,
     modified: Option<SystemTime>,
     sparse: Option<Sparse>,
@@ -290,13 +311,20 @@ impl Fields {
             return fields;
         };
         let mut version = [0; 2];
-        for field in found.flatten() {
+        let mut sized = false;
+        for field in found {
+            let Ok(field) = field else {
+                sized = true;
+                continue;
+            };
             let (key, value) = (field.key_bytes(), field.value_bytes());
             let text = str::from_utf8(value).ok();
             let number = text.and_then(|text| text.parse::<u64>().ok());
             match key {
-                // The library uses the first one too.
-                b"size" => fields.size = fields.size.or(number),
+                b"size" if !sized => {
+                    fields.size = number;
+                    sized = true;
+                }
                 b"mtime" => fields.modified = text.and_then(parse_time),
                 _ => {}
             }
@@ -315,8 +343,13 @@ impl Fields {
         fields
     }
 
-    /// Bytes that the content takes up in the archive.
+    /// Bytes that the content takes up in the archive. More than the library will pass over would
+    /// let anything pass.
     fn stored(&self, file: &::tar::Entry<'_, impl Read>) -> u64 {
+        if file.header().entry_type() != EntryType::GNUSparse {
+            return file.size();
+        }
+        // The size is the one with all zeros there.
         self.size
             .unwrap_or_else(|| file.header().entry_size().unwrap_or(0))
     }
@@ -467,7 +500,7 @@ pub fn write<'a>(
     filter: Option<Filter>,
 ) -> Result<Output<'a>> {
     loop {
-        let writer = encoder(file, filter, job.level).map_err(|e| job.failed(&e))?;
+        let writer = encoder(file, filter, job).map_err(|e| job.failed(&e))?;
         let (complete, writer) = write_once(job, writer)?;
         file = writer.end().map_err(|e| job.failed(&e))?;
         if complete {
@@ -550,7 +583,7 @@ impl<'a> Encoder<'a> for BzEncoder<Output<'a>> {
     }
 }
 
-impl<'a> Encoder<'a> for XzWriterMt<Output<'a>> {
+impl<'a> Encoder<'a> for Blocks<Output<'a>> {
     fn end(self: Box<Self>) -> io::Result<Output<'a>> {
         self.finish()
     }
@@ -566,9 +599,9 @@ impl<'a> Encoder<'a> for zstd::Encoder<'static, Output<'a>> {
 fn encoder<'a>(
     file: Output<'a>,
     filter: Option<Filter>,
-    level: CompressionLevel,
+    job: &Job<'_>,
 ) -> io::Result<Box<dyn Encoder<'a> + 'a>> {
-    let choose = |[store, fast, normal, best]: [u32; 4]| match level {
+    let choose = |[store, fast, normal, best]: [u32; 4]| match job.level {
         CompressionLevel::Store => store,
         CompressionLevel::Fast => fast,
         CompressionLevel::Normal => normal,
@@ -585,17 +618,10 @@ fn encoder<'a>(
             Box::new(BzEncoder::new(file, level))
         }
         Some(Filter::Xz) => {
-            let mut options = XzOptions::with_preset(choose([0, 1, 5, 9]));
-            options.set_block_size(NonZeroU64::new(16 << 20));
-            // The best level needs about 700 MB for each thread.
-            let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
-            let threads = cores.min(if level == CompressionLevel::Best {
-                2
-            } else {
-                8
-            });
-            let threads = u32::try_from(threads).unwrap_or(1);
-            Box::new(XzWriterMt::new(file, options, threads)?)
+            // With the headers of the files.
+            let bytes = job.size() + 2 * BLOCK * job.items.len() as u64;
+            let plan = Plan::new(choose([0, 1, 5, 9]), 16 << 20, 8, bytes);
+            Box::new(Blocks::new(file, plan, job.signals.clone()))
         }
         Some(Filter::Zstd) => {
             let level = i32::try_from(choose([1, 1, 3, 17])).unwrap_or(3);

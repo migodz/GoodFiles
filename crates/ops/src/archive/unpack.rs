@@ -78,15 +78,80 @@ pub(super) const LIMITS: Limits = Limits {
     space: system::space,
 };
 
-/// Free space is looked up again after so many bytes.
+/// Free space is looked up again after so many bytes at the latest.
 const STEP: u64 = 32 << 20;
+
+/// The files and folders that somebody chose by their listed path.
+struct Chosen(HashSet<String>);
+
+impl Chosen {
+    fn new(entries: &[String]) -> Self {
+        Self(entries.iter().map(|path| safe::plain(path)).collect())
+    }
+
+    /// Nothing is chosen, which means everything.
+    fn is_all(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The chosen path that includes this one: itself or a folder above it.
+    fn above<'a>(&self, path: &'a str) -> Option<&'a str> {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        ends.chain([path.len()])
+            .map(|end| &path[..end])
+            .find(|above| self.0.contains(*above))
+    }
+
+    fn includes(&self, path: &str) -> bool {
+        self.is_all() || self.above(path).is_some()
+    }
+}
+
+/// Fails with `passwordRequired` when one of the chosen entries is encrypted and the password is
+/// missing or wrong. This takes little time, whatever the size of the archive, so users can be
+/// asked for the password before anything else.
+///
+/// A wrong password can pass in rare cases: one of 256 with the older encryption of ZIP and a
+/// large file that is not compressed, and with 7z when such a file is not compressed. Unpacking
+/// finds that out at the checksum, and fails as a whole.
+pub fn unlock(
+    archive: &Path,
+    entries: &[String],
+    password: Option<&Secret>,
+    control: &Control,
+) -> Result<()> {
+    /// Ends the reading at the first entry, where the password was checked already.
+    struct Lock(Chosen, bool);
+
+    impl Visit for Lock {
+        fn wants(&self, entry: &Entry) -> bool {
+            self.0.includes(&entry.path)
+        }
+
+        fn entry(&mut self, _entry: &Entry, _data: &mut Data<'_>) -> Result<()> {
+            self.1 = true;
+            Err(ErrorCode::Internal.into())
+        }
+    }
+
+    let format = Format::detect(archive)?;
+    if !matches!(format, Format::Zip | Format::SevenZip) {
+        return Ok(());
+    }
+    let mut lock = Lock(Chosen::new(entries), false);
+    match read(archive, format, password, (control, true), &mut lock) {
+        Err(error) if !lock.1 || error.code == ErrorCode::Cancelled => Err(error),
+        _ => Ok(()),
+    }
+}
 
 /// Unpacks into an empty folder that nothing else uses.
 ///
 /// `entries` chooses files and folders by their listed path; without any, everything is
 /// unpacked. Entries that fail do not stop the others. An error means that the folder is
 /// incomplete and should be removed: cancelled, no space left, over a limit, or not a readable
-/// archive at all.
+/// archive at all. It is `passwordRequired` when the password is missing or wrong for any of the
+/// entries; nearly always that is found out before the first file is written.
 ///
 /// Waits when the drive is full or a connection is lost.
 ///
@@ -137,7 +202,7 @@ pub(super) fn unpack_within(
         limits,
         only,
         position: 0,
-        chosen: entries.iter().map(|path| safe::plain(path)).collect(),
+        chosen: Chosen::new(entries),
         found: HashSet::new(),
         taken: HashMap::new(),
         folders: Vec::new(),
@@ -145,7 +210,7 @@ pub(super) fn unpack_within(
         tally: Tally::default(),
         written: 0,
         skipped: 0,
-        checked: None,
+        look_at: 0,
         fatal: false,
         result: Unpacked::default(),
     };
@@ -168,8 +233,7 @@ struct Staging<'a> {
     /// Entries so far.
     position: usize,
     allowed: u64,
-    /// Empty: everything.
-    chosen: HashSet<String>,
+    chosen: Chosen,
     found: HashSet<String>,
     /// What exists, by the folder and the key of the name.
     taken: HashMap<(Place, Box<[u16]>), Spot>,
@@ -179,8 +243,8 @@ struct Staging<'a> {
     tally: Tally,
     written: u64,
     skipped: u64,
-    /// `written` when free space was last looked up.
-    checked: Option<u64>,
+    /// Free space is looked up again when so much is written.
+    look_at: u64,
     /// The error concerns the whole operation.
     fatal: bool,
     result: Unpacked,
@@ -211,8 +275,8 @@ impl Spot {
 }
 
 impl Visit for Staging<'_> {
-    fn wants(&self, path: &str) -> bool {
-        self.chosen.is_empty() || self.choice(path).is_some()
+    fn wants(&self, entry: &Entry) -> bool {
+        self.chosen.includes(&entry.path)
     }
 
     fn entry(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()> {
@@ -220,8 +284,8 @@ impl Visit for Staging<'_> {
         let position = self.position;
         self.position += 1;
         self.count_entry(entry.path.len())?;
-        if !self.chosen.is_empty() {
-            let Some(choice) = self.choice(&entry.path).map(str::to_owned) else {
+        if !self.chosen.is_all() {
+            let Some(choice) = self.chosen.above(&entry.path).map(str::to_owned) else {
                 return Ok(());
             };
             self.found.insert(choice);
@@ -234,6 +298,11 @@ impl Visit for Staging<'_> {
         }
         match self.place(entry, data) {
             Err(error) if self.fatal => Err(error),
+            // Better nothing than a part, which would be in the way of the next attempt.
+            Err(error) if error.code == ErrorCode::PasswordRequired => {
+                self.fatal = true;
+                Err(error)
+            }
             Err(error) => {
                 self.result.failed.push(error.at(&entry.path));
                 self.result.failed_at.insert(position);
@@ -253,14 +322,6 @@ impl Visit for Staging<'_> {
 }
 
 impl Staging<'_> {
-    /// The chosen path that includes this one: itself or a folder above it.
-    fn choice<'a>(&self, path: &'a str) -> Option<&'a str> {
-        let ends = path.match_indices('/').map(|(at, _)| at);
-        ends.chain([path.len()])
-            .map(|end| &path[..end])
-            .find(|above| self.chosen.contains(*above))
-    }
-
     fn stop(&mut self, code: ErrorCode) -> ErrorInfo {
         self.fatal = true;
         code.into()
@@ -297,7 +358,7 @@ impl Staging<'_> {
                 }
                 self.file(&path, entry, data)?;
                 if last.changed || name != last.name {
-                    self.renamed(entry.path.clone(), &path);
+                    self.renamed(entry.path.clone(), &path)?;
                 }
                 self.taken.insert((folder, key(&name)), Spot::new(None));
                 self.result.files += 1;
@@ -326,9 +387,15 @@ impl Staging<'_> {
         path
     }
 
-    fn renamed(&mut self, from: String, to: &Path) {
+    /// Both paths are whole, so a folder below many others takes up far more than its name.
+    fn renamed(&mut self, from: String, to: &Path) -> Result<()> {
         let to = to.strip_prefix(self.into).unwrap_or(to).to_owned();
+        self.tally.names += from.len() + to.as_os_str().len();
+        if self.tally.names > self.limits.names {
+            return Err(self.stop(ErrorCode::TooLarge));
+        }
         self.result.renamed.push(Renamed { from, to });
+        Ok(())
     }
 
     /// Finds or creates a folder.
@@ -353,7 +420,7 @@ impl Staging<'_> {
                 if let Some((end, _)) = from.match_indices('/').nth(depth) {
                     from.truncate(end);
                 }
-                self.renamed(from, &new);
+                self.renamed(from, &new)?;
             }
             self.folders.push(Folder {
                 parent: folder,
@@ -436,12 +503,14 @@ impl Staging<'_> {
         if self.written > self.allowed {
             return Err(self.stop(ErrorCode::TooLarge));
         }
-        if self.checked.is_none_or(|at| self.written - at >= STEP) {
-            self.checked = Some(self.written);
+        if self.written >= self.look_at {
+            self.look_at = self.written + STEP;
             while let Some(space) = (self.limits.space)(self.into) {
                 // A full system drive makes Windows and other applications fail.
                 let kept = (space.total / 100).min(2 * STEP);
-                if space.free >= kept + bytes {
+                if let Some(more) = space.free.checked_sub(kept + bytes) {
+                    // On a small drive less than a step may be left.
+                    self.look_at = self.written + (more / 2).min(STEP);
                     break;
                 }
                 let left = left.min(self.allowed);
@@ -470,7 +539,7 @@ impl Staging<'_> {
             }
             self.set_attributes(&path, attributes);
         }
-        let missing = self.chosen.difference(&self.found);
+        let missing = self.chosen.0.difference(&self.found);
         let missing = missing.map(|path| ErrorInfo::new(ErrorCode::NotFound).at(path));
         self.result.failed.extend(missing);
         self.result

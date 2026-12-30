@@ -368,11 +368,11 @@ fn skipped_files_of_a_solid_archive_are_counted_and_can_be_stopped() {
         read: usize,
     }
     impl Visit for Watch<'_> {
-        fn wants(&self, path: &str) -> bool {
-            path.ends_with("test4.bin")
+        fn wants(&self, entry: &Entry) -> bool {
+            entry.path.ends_with("test4.bin")
         }
         fn entry(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()> {
-            if self.wants(&entry.path) {
+            if self.wants(entry) {
                 receive(data, &mut |data| {
                     self.read += data.len();
                     Ok(())
@@ -1047,6 +1047,6 @@ fn marked_names_in_a_zip_are_taken_as_they_are() {
     let control = control();
     let open = || Input::open(&archive, &control, false);
     let mut listing = Listing::default();
-    zip::read_with(&open, None, Some(b"cn"), &mut listing).unwrap();
+    zip::read_with(&open, None, Some(b"cn"), &control, &mut listing).unwrap();
     assert_eq!(listing.entries[0].path, "é.txt");
 }
