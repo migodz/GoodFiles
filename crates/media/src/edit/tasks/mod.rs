@@ -98,8 +98,9 @@ impl Task {
         }
     }
 
-    fn is_finished(&self) -> bool {
-        self.lock().done as usize == self.items.len()
+    /// It is finished, and that was told.
+    fn is_closed(&self) -> bool {
+        self.lock().closed
     }
 
     fn replaced(&self, item: usize) -> Option<Replaced> {
@@ -189,7 +190,7 @@ impl Queue {
         for (newer, task) in self.tasks.drain(..).rev().enumerate() {
             let latest = newer < REMEMBERED || task.can_be_undone && newer_undoable < REMEMBERED;
             newer_undoable += usize::from(task.can_be_undone);
-            if latest || !task.is_finished() {
+            if latest || !task.is_closed() {
                 kept.push_front(task);
             }
         }

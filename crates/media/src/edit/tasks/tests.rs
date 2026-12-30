@@ -237,7 +237,7 @@ fn many_files_are_cancelled_in_the_middle_and_undone() {
 
 #[test]
 fn tasks_for_one_file_run_in_order_and_others_do_not_wait() {
-    let scratch = Scratch::new("order", Duration::from_millis(5));
+    let scratch = Scratch::new("order", Duration::from_millis(20));
     let paths = scratch.files(60);
     let (long, long_news) = scratch.begin(&paths, &turn(1));
     // Twice in one request, too.
@@ -257,7 +257,8 @@ fn tasks_for_one_file_run_in_order_and_others_do_not_wait() {
     let other = scratch.folder.join("photos").join("other.jpg");
     std::fs::write(&other, contents(99_999)).unwrap();
     let (_, other_news) = scratch.begin(std::slice::from_ref(&other), &turn(3));
-    finished(&other_news);
+    // Not `finished`, which waits.
+    while !other_news.recv_timeout(PATIENCE).unwrap().finished {}
     assert_eq!(turns_in(&other), 3);
     assert!(scratch.results(long, false, 0).total < 60);
     finished(&last_news);
@@ -324,6 +325,32 @@ fn the_latest_tasks_are_remembered_with_what_they_replaced() {
     let told = finished(&news);
     assert_eq!((told.len(), told[0].total), (1, 0));
     assert_eq!(scratch.results(empty, false, 0).total, 0);
+}
+
+#[test]
+fn every_task_is_told_to_be_finished_however_many_begin() {
+    let scratch = Scratch::new("quick", Duration::ZERO);
+    // The interface takes its time with the first one.
+    let (go_on, wait) = channel::<()>();
+    let wait = Mutex::new(wait);
+    let report = move |_| {
+        let _ = wait.lock().unwrap().recv_timeout(PATIENCE);
+    };
+    let request = Request {
+        items: vec![],
+        can_be_undone: false,
+        report: Box::new(report),
+    };
+    scratch.tasks.start(request).unwrap();
+    let begin = |_| scratch.begin(&[], &turn(1)).1;
+    let all: Vec<_> = (0..REMEMBERED * 2).map(begin).collect();
+    drop(go_on);
+    for news in all {
+        assert!(news.recv_timeout(Duration::from_secs(5)).unwrap().finished);
+    }
+    begin(0).recv_timeout(PATIENCE).unwrap();
+    begin(0);
+    assert!(scratch.tasks.lock().tasks.len() <= REMEMBERED + 2);
 }
 
 #[test]
