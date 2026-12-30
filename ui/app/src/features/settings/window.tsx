@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { NoticeBar } from "../../core/notice-bar";
 import { Navigation } from "./navigation";
@@ -55,7 +56,7 @@ export function SettingsWindow() {
       setQuery("");
       // The button that clears the search goes with the text.
       if (search?.contains(document.activeElement)) input?.focus();
-    } else if (event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyF") {
+    } else if (shortcutOf(event.nativeEvent) === "Ctrl+F") {
       event.preventDefault();
       input?.focus();
       input?.select();

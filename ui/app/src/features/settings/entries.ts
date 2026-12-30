@@ -33,6 +33,12 @@ export const choices = {
   "settings.appearance.folderIcons": ["contents", "plain"],
 } as const;
 
+/** Not "on" and "off", which would find every switch. */
+const findable: Record<string, readonly string[]> = {
+  ...choices,
+  "settings.appearance.reduceMotion": ["system"],
+};
+
 export const appearanceEntries: readonly SettingsEntry[] = settingsEntries([
   "settings.appearance.theme",
   "settings.appearance.language",
@@ -42,7 +48,7 @@ export const appearanceEntries: readonly SettingsEntry[] = settingsEntries([
   "settings.appearance.reduceMotion",
 ]).map((entry) => {
   const key = (elsewhere as Record<string, string>)[entry.id];
-  const values = (choices as Record<string, readonly string[]>)[entry.id] ?? [];
+  const values = findable[entry.id] ?? [];
   return {
     ...entry,
     choices: values.map((value) => `${entry.id}.${value}`),

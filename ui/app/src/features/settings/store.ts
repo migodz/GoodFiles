@@ -73,7 +73,7 @@ export async function openSettings(section?: string, entry?: string): Promise<vo
   }));
   // One page that cannot be read does not keep the others away.
   if (pageRead.status === "rejected") showError(pageRead.reason);
-  // They are there when they are chosen.
+  // They are there when they are chosen. Until then a failure is no news.
   await Promise.allSettled(all.map(loadPage));
 }
 
@@ -88,4 +88,6 @@ export const setQuery = (query: string): void => setState({ query });
 export function showSection(section: string): void {
   asked += 1;
   setState({ section, target: null });
+  const page = sections().find(({ id }) => id === section);
+  if (page) loadPage(page).catch(showError);
 }

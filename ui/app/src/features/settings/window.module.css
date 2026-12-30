@@ -112,10 +112,11 @@
 }
 
 .content {
-  /* What the keyboard reaches stops above the faded end. */
   --fade: 56px;
 
   padding: 8px 36px 20px;
+  /* What the keyboard reaches stops above the faded end, and shows its outline and title. */
+  scroll-padding-top: 24px;
   scroll-padding-bottom: calc(var(--fade) + 4px);
 }
 

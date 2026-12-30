@@ -31,14 +31,19 @@ export function Navigation() {
   const [answered, setAnswered] = useState("");
   useEffect(() => {
     chosen.current = false;
-    if (!wanted) return setFound(null);
+    if (!wanted) {
+      setFound(null);
+      setAnswered("");
+      return;
+    }
     let stale = false;
     searchSettings(wanted, candidatesOf(sections(), text)).then((results) => {
       if (stale) return;
       setFound(results);
       setAnswered(wanted);
       setActive(0);
-      if (chosen.current && results[0]) choose(results[0]);
+      const { open } = useSettingsWindow.getState();
+      if (chosen.current && results[0] && open) choose(results[0]);
       chosen.current = false;
     }, showError);
     return () => {

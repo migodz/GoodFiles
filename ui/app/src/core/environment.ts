@@ -55,7 +55,9 @@ async function apply(info: AppInfo): Promise<void> {
     root.dataset.theme = theme;
     getComputedStyle(root).getPropertyValue("color");
   }
-  root.dataset.motion = (motion ? motion === "on" : stillMotion().matches) ? "reduced" : "full";
+  // Without the attribute, styles are found faster. That counts when all files are selected.
+  if (motion ? motion === "on" : stillMotion().matches) root.dataset.motion = "reduced";
+  else delete root.dataset.motion;
   useEnvironment.setState({ info, translator });
 }
 
