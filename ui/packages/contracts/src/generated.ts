@@ -1080,7 +1080,16 @@ items: Array<string>,
 /**
  * Folder for all of them. `null` puts each one back where it was.
  */
-target: string | null, } | { "kind": "restoreAll", scope: RecycleScope, } | { "kind": "purge", 
+target: string | null, } | { "kind": "restoreAll", scope: RecycleScope, } | { "kind": "restoreVersion", 
+/**
+ * `Version::path`. A folder is united with the present one: files of the same name are
+ * replaced, and those that came later stay.
+ */
+version: string, 
+/**
+ * New path of the item, including the name, which can be missing by now.
+ */
+target: string, } | { "kind": "purge", 
 /**
  * `RecycledItem::id`. An empty list is invalid, so that a mistake cannot delete
  * everything.
@@ -1093,6 +1102,10 @@ export type OperationList = { items: Array<OperationStatus>, };
 
 export type OperationState = "queued" | "preparing" | "running" | "paused" | "needsDecision" | "verifying" | "done" | "partial" | "failed" | "cancelled";
 
+/**
+ * Sent as `ops.statusChanged` whenever the state or the conflicts change, and otherwise at most
+ * every 100 ms for each operation.
+ */
 export type OperationStatus = { task: TaskId, operation: OperationSummary, 
 /**
  * Whether this makes the change, or undoes or repeats an earlier one.
@@ -1124,9 +1137,18 @@ export type OperationStep = "do" | "undo" | "redo";
 
 export type OperationSummary = { kind: OperationKind, origin: Origin, source: string | null, target: string | null, 
 /**
+ * Items that were chosen: 5 for five folders, whatever they contain. 0 when the operation
+ * has none, as for `EmptyRecycleBin`.
+ */
+chosenItems: number, 
+/**
  * Name of the first item, for labels such as "3 items including …".
  */
-sample: string | null, };
+sample: string | null, 
+/**
+ * Kind of that item. `null` when it is not known, such as before `preparing` is over.
+ */
+sampleKind: FileKind | null, };
 
 export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "kind": "mcp", client: string, plan: string, };
 
