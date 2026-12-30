@@ -1,5 +1,6 @@
 //! The database file: opening, tables, and how paths and effects are written.
 
+use super::Known;
 use crate::disk::FileId;
 use crate::effects::{Effect, Stamp};
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -7,7 +8,7 @@ use gf_runtime::Result;
 use rusqlite::{Connection, ErrorCode as Sqlite, Row, TransactionBehavior};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Raise together with a new step in [`migrate`].
 const VERSION: i64 = 1;
@@ -37,7 +38,9 @@ CREATE TABLE operations (
     -- For entries: whether it is undone, was passed over, and its latest finished operation.
     undone INTEGER NOT NULL DEFAULT 0,
     passed INTEGER NOT NULL DEFAULT 0,
-    latest INTEGER NOT NULL DEFAULT 0
+    latest INTEGER NOT NULL DEFAULT 0,
+    -- Whether it took something back that has no effect of its own.
+    changed INTEGER NOT NULL DEFAULT 0
 ) STRICT;
 CREATE INDEX operations_entry ON operations(entry);
 CREATE INDEX operations_running ON operations(state) WHERE state = 0;
@@ -54,12 +57,17 @@ CREATE TABLE effects (
     digest BLOB,
     settled INTEGER NOT NULL DEFAULT 0,
     reversed INTEGER NOT NULL DEFAULT 0,
-    -- Only until it is settled: the temporary name, whether it held a complete copy, and the
-    -- identity of the item that gets a new name.
+    -- Only until it is settled: the temporary name, whether it held a complete copy, whether
+    -- the name of a new item was taken, and how to recognise the item that gets another name,
+    -- see `Known`.
     through BLOB,
     complete INTEGER NOT NULL DEFAULT 0,
+    taken INTEGER NOT NULL DEFAULT 0,
     volume INTEGER,
-    file BLOB
+    file BLOB,
+    folder INTEGER,
+    size INTEGER,
+    date INTEGER
 ) STRICT;
 CREATE INDEX effects_operation ON effects(operation);
 CREATE INDEX effects_path ON effects(path);
@@ -72,22 +80,89 @@ CREATE TABLE staging (
 ) STRICT, WITHOUT ROWID;
 ";
 
+/// Files that belong to the database file, with the latest changes.
+const PARTS: [&str; 2] = ["-wal", "-shm"];
+
 /// Opens the file or creates it. A damaged one is set aside with the extension `damaged`; one
 /// that a newer version of the application wrote is refused and stays as it is.
 pub fn open(file: &Path) -> Result<Connection> {
-    match connect(file) {
+    match connect_patiently(file) {
         Err(error) if error.code == ErrorCode::Corrupt => {
-            // On Windows this fails while another process has the file open.
-            std::fs::rename(file, file.with_extension("damaged"))
-                .map_err(|e| crate::paths::failed(&e, file))?;
-            for part in ["-wal", "-shm"] {
-                let mut name = file.as_os_str().to_owned();
-                name.push(part);
-                let _ = std::fs::remove_file(name);
-            }
-            connect(file)
+            set_aside(file)?;
+            connect_patiently(file)
         }
         result => result,
+    }
+}
+
+/// Processes that create the file at the same moment are refused at once, whatever the timeout
+/// of the connection.
+fn connect_patiently(file: &Path) -> Result<Connection> {
+    let start = Instant::now();
+    loop {
+        match connect(file) {
+            Err(error) if error.code == ErrorCode::InUse && start.elapsed() < PATIENCE => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Renames the file and what belongs to it, to a name that no earlier one has.
+pub fn set_aside(file: &Path) -> Result<()> {
+    let with = |file: &Path, part: &str| {
+        let mut name = file.as_os_str().to_owned();
+        name.push(part);
+        PathBuf::from(name)
+    };
+    let aside = std::iter::once("damaged".to_owned())
+        .chain((2..).map(|number| format!("{number}.damaged")))
+        .map(|extension| file.with_extension(extension))
+        .find(|aside| {
+            let mut all = [""].iter().chain(&PARTS).map(|part| with(aside, part));
+            !all.any(|path| path.exists())
+        })
+        .ok_or(ErrorCode::Internal)?;
+    // On Windows this fails while another process has the file open.
+    std::fs::rename(file, &aside).map_err(|e| crate::paths::failed(&e, file))?;
+    for part in PARTS {
+        let from = with(file, part);
+        if from.exists() && std::fs::rename(&from, with(&aside, part)).is_err() {
+            // It would be taken for a part of the new file.
+            let _ = std::fs::remove_file(from);
+        }
+    }
+    Ok(())
+}
+
+/// Deletes the damaged files that were set aside.
+pub fn forget_damaged(file: &Path) {
+    let (Some(folder), Some(stem)) = (file.parent(), file.file_stem()) else {
+        return;
+    };
+    let stem = stem.to_string_lossy();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        let ours = name.strip_prefix(&*stem).is_some_and(|rest| {
+            let rest = PARTS
+                .iter()
+                .find_map(|part| rest.strip_suffix(part))
+                .unwrap_or(rest);
+            let number = rest
+                .strip_prefix('.')
+                .and_then(|rest| rest.strip_suffix("damaged"));
+            number.is_some_and(|number| {
+                number.is_empty()
+                    || number
+                        .strip_suffix('.')
+                        .is_some_and(|number| number.parse::<u64>().is_ok())
+            })
+        });
+        if ours {
+            let _ = std::fs::remove_file(entry.path());
+        }
     }
 }
 
@@ -265,12 +340,24 @@ pub fn effect(row: &Row<'_>, at: usize) -> rusqlite::Result<Effect> {
     })
 }
 
-/// Reads the columns `volume` and `file`, which begin at column `at`.
-pub fn file_id(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<FileId>> {
+/// The columns that [`known`] reads.
+pub const KNOWN: &str = "e.volume, e.file, e.folder, e.size, e.date";
+
+/// Reads [`KNOWN`], which begin at column `at`.
+pub fn known(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<Known>> {
     let volume: Option<i64> = row.get(at)?;
     let file: Option<[u8; 16]> = row.get(at + 1)?;
-    Ok(volume.zip(file).map(|(volume, file)| FileId {
-        volume: volume.cast_unsigned(),
-        file: u128::from_le_bytes(file),
+    let Some(folder) = row.get(at + 2)? else {
+        return Ok(None);
+    };
+    let size: i64 = row.get(at + 3)?;
+    Ok(Some(Known {
+        id: volume.zip(file).map(|(volume, file)| FileId {
+            volume: volume.cast_unsigned(),
+            file: u128::from_le_bytes(file),
+        }),
+        folder,
+        size: size.cast_unsigned(),
+        date: row.get(at + 4)?,
     }))
 }

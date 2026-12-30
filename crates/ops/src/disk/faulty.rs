@@ -259,8 +259,8 @@ impl<D: Disk> Disk for Faulty<D> {
         self.disk.recycle(path)
     }
 
-    fn recycled(&self, path: &Path, since: i64) -> Option<PathBuf> {
-        self.step().ok()?;
+    fn recycled(&self, path: &Path, since: i64) -> io::Result<Option<PathBuf>> {
+        self.step()?;
         self.disk.recycled(path, since)
     }
 

@@ -2,9 +2,10 @@
 //! orderly state: every item has its proper name, and the journal says what happened.
 
 use super::{
-    End, Journal, REDO, UNDO, close, fail, keep, lock_file, open_lock, select, settle, store,
+    End, Journal, Known, REDO, UNDO, close, fail, is_gone, keep, lock_file, open_lock, select,
+    settle, store,
 };
-use crate::disk::{Disk, Facts, FileId, since_1601};
+use crate::disk::{Disk, Facts, since_1601};
 use crate::effects::{Effect, Stamp};
 use crate::names;
 use crate::stamp::stamp_without;
@@ -32,8 +33,8 @@ struct Unfinished {
     id: i64,
     entry: i64,
     step: i64,
-    at_ms: i64,
     prefix: String,
+    at_ms: i64,
 }
 
 /// An announced effect that was not settled.
@@ -43,7 +44,10 @@ struct Open {
     through: Option<PathBuf>,
     /// The temporary name holds a copy, not the item itself.
     complete: bool,
-    item: Option<FileId>,
+    /// Something had the name of the new item already.
+    taken: bool,
+    /// The item that gets another name; for a new one what had its name.
+    item: Option<Known>,
     /// Drive of the item.
     volume: Option<u64>,
 }
@@ -51,7 +55,7 @@ struct Open {
 impl Journal {
     /// Settles and cleans up what other copies of the application left unfinished when they
     /// ended, and operations of this one that were dropped. Leaves running ones alone. Can be
-    /// called again, for example when a drive was connected.
+    /// called again, for example when a drive was connected, or the journal could not be written.
     pub fn recover(&self) -> Result<Recovered> {
         self.recover_on(&*self.0.disk)
     }
@@ -61,10 +65,14 @@ impl Journal {
     pub fn recover_on(&self, disk: &dyn Disk) -> Result<Recovered> {
         let mut result = Recovered::default();
         for operation in self.abandoned()? {
-            if self.recover_one(&operation, disk)? {
-                result.finished += 1;
-            } else {
-                result.waiting += 1;
+            match self.recover_one(&operation, disk) {
+                Ok(true) => result.finished += 1,
+                Ok(false) => result.waiting += 1,
+                Err(_) => {
+                    // What is settled so far stays settled.
+                    self.0.release(operation.id);
+                    result.waiting += 1;
+                }
             }
         }
         Ok(result)
@@ -72,6 +80,10 @@ impl Journal {
 
     /// Takes over operations whose owner is gone, so that no other process works on them.
     fn abandoned(&self) -> Result<Vec<Unfinished>> {
+        let dropped = std::mem::take(&mut *self.0.dropped());
+        for operation in dropped {
+            self.0.release(operation);
+        }
         let owners: Vec<Option<String>> = select(
             &self.0.lock(),
             "SELECT DISTINCT owner FROM operations WHERE state = 0 AND owner IS NOT ?1",
@@ -92,10 +104,10 @@ impl Journal {
                 }
                 None => None,
             };
-            found.extend(self.0.write(|db| {
+            let taken = self.0.write(|db| {
                 db.prepare(
                     "UPDATE operations SET owner = ?1 WHERE state = 0 AND owner IS ?2
-                     RETURNING id, entry, step, at_ms, prefix",
+                     RETURNING id, entry, step, prefix, at_ms",
                 )
                 .and_then(|mut take| {
                     take.query_map(params![self.0.owner, owner], |row| {
@@ -103,14 +115,19 @@ impl Journal {
                             id: row.get(0)?,
                             entry: row.get(1)?,
                             step: row.get(2)?,
-                            at_ms: row.get(3)?,
-                            prefix: row.get(4)?,
+                            prefix: row.get(3)?,
+                            at_ms: row.get(4)?,
                         })
                     })?
                     .collect::<rusqlite::Result<Vec<_>>>()
                 })
                 .map_err(fail)
-            })?);
+            });
+            let Ok(taken) = taken else {
+                // The lock file stays, so that the next recovery finds them.
+                continue;
+            };
+            found.extend(taken);
             if let Some((lock, path)) = lock {
                 drop(lock);
                 let _ = std::fs::remove_file(path);
@@ -126,9 +143,10 @@ impl Journal {
         let mut open: Vec<Open> = select(
             &self.0.lock(),
             &format!(
-                "SELECT {}, e.id, e.through, e.complete, e.volume, e.file FROM effects e
+                "SELECT {}, e.id, e.through, e.complete, e.taken, {} FROM effects e
                  WHERE e.operation = ?1 AND e.settled = 0 ORDER BY e.id",
-                store::COLUMNS
+                store::COLUMNS,
+                store::KNOWN
             ),
             [operation.id],
             |row| {
@@ -139,8 +157,9 @@ impl Journal {
                         .get::<_, Option<Vec<u8>>>(7)?
                         .map(|blob| store::from_blob(&blob)),
                     complete: row.get(8)?,
-                    item: store::file_id(row, 9)?,
-                    volume: row.get::<_, Option<i64>>(9)?.map(i64::cast_unsigned),
+                    taken: row.get(9)?,
+                    item: store::known(row, 10)?,
+                    volume: row.get::<_, Option<i64>>(10)?.map(i64::cast_unsigned),
                 })
             },
         )?;
@@ -399,7 +418,7 @@ impl<'a> Reachable<'a> {
 
     /// Succeeds when `path` does not exist on a drive that is there.
     fn missing(&mut self, error: &io::Error, path: &Path, volume: Option<u64>) -> Found<()> {
-        if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
+        if !is_gone(error.kind()) {
             return Err(Unreachable);
         }
         let folder = path.parent().unwrap_or(path);
@@ -412,8 +431,8 @@ impl<'a> Reachable<'a> {
             let folders = folder.ancestors().filter(|_| connected);
             let mut above = folders.map(|above| self.disk.facts(above));
             let gone = |found: &io::Result<Facts>| {
-                let kind = found.as_ref().map_err(io::Error::kind);
-                matches!(kind, Err(ErrorKind::NotFound | ErrorKind::NotADirectory))
+                let error = found.as_ref().err();
+                error.is_some_and(|error| is_gone(error.kind()))
             };
             let nearest = above.find(|found| !gone(found));
             let found = nearest.and_then(io::Result::ok);
@@ -446,13 +465,13 @@ impl<'a> Reachable<'a> {
             | Effect::Moved { to, stamp, .. }
                 if stamp.items == 0 =>
             {
-                self.filled(open, to, operation)
+                self.filled(open, to, &operation.prefix, replaced)
             }
             Effect::FolderRemoved { path, .. } => {
                 // Something else may have its name already.
                 let there = self.facts(path, volume)?;
-                let there = there.is_some_and(|facts| open.is_item(&facts, facts.size));
-                Ok(effect().filter(|_| !there))
+                let there = there.is_some_and(|facts| open.item.is_none_or(|item| item.is(&facts)));
+                Ok(effect().filter(|_| open.taken && !there))
             }
             Effect::Attributes {
                 path,
@@ -471,15 +490,19 @@ impl<'a> Reachable<'a> {
                     return Ok(None);
                 }
                 let there = self.facts(path, volume)?;
-                if there.is_some_and(|facts| open.is_item(&facts, facts.size)) {
+                let still = |facts: Facts| open.item.is_some_and(|item| item.is(&facts));
+                if !open.taken || there.is_some_and(still) {
+                    return Ok(None);
+                }
+                let bin = self.in_bin(path, operation)?;
+                if bin.is_none() && there.is_some() && open.item.is_none() {
+                    // Nobody knows what it was, so it is taken for the same.
                     return Ok(None);
                 }
                 // Stays unknown when it is no longer in the recycle bin.
-                let bin = self.disk.recycled(path, since_1601(operation.at_ms));
-                let bin = bin.unwrap_or_default();
                 Ok(Some(Effect::Recycled {
                     path: path.clone(),
-                    bin,
+                    bin: bin.unwrap_or_default(),
                 }))
             }
             Effect::Created {
@@ -490,10 +513,7 @@ impl<'a> Reachable<'a> {
                 let there = self.facts(path, volume)?;
                 let ours = there.is_some_and(|facts| match &open.through {
                     Some(_) => open.is_item(&facts, stamp.bytes),
-                    None => {
-                        let was_there = open.item.is_some() && open.item == facts.id;
-                        !was_there && operation.may_have_created(&facts)
-                    }
+                    None => open.is_new(&facts, replaced),
                 });
                 if !ours {
                     let waits = self.waits(open)?;
@@ -525,11 +545,19 @@ impl<'a> Reachable<'a> {
                     // Into another folder that has the name of the old one now.
                     return Ok(effect().filter(|_| self.folder_left(from)));
                 }
+                if names::key(from.as_os_str()) == names::key(to.as_os_str()) {
+                    // Only the letter case changed, so both names lead to the same item.
+                    return Ok(effect());
+                }
                 // Without an identity both can look like the item; then nothing was moved.
                 let original = self.facts(from, None)?;
-                let original = original
-                    .filter(|facts| facts.is_folder() || facts.size == stamp.bytes)
-                    .filter(|_| open.complete || open.item.is_none());
+                let original = original.filter(|facts| {
+                    if open.complete {
+                        facts.is_folder() || facts.size == stamp.bytes
+                    } else {
+                        open.is_item(facts, stamp.bytes)
+                    }
+                });
                 match original {
                     None => Ok(effect()),
                     // Copied to another drive; the original was not deleted yet.
@@ -541,12 +569,25 @@ impl<'a> Reachable<'a> {
     }
 
     /// A new folder that was being filled gets the stamp of what is complete in it.
-    fn filled(&mut self, open: &Open, to: &Path, operation: &Unfinished) -> Found<Option<Effect>> {
+    fn filled(
+        &mut self,
+        open: &Open,
+        to: &Path,
+        prefix: &str,
+        replaced: bool,
+    ) -> Found<Option<Effect>> {
         let there = self.facts(to, open.volume)?;
-        if !there.is_some_and(|facts| facts.is_folder() && operation.may_have_created(&facts)) {
+        let Some(facts) = there.filter(Facts::is_folder) else {
+            return Ok(None);
+        };
+        let new = open.is_new(&facts, replaced);
+        if new || open.item.is_none() {
+            // Also in doubt: only this operation uses the prefix.
+            self.clean_below(to, prefix)?;
+        }
+        if !new {
             return Ok(None);
         }
-        self.clean_below(to, &operation.prefix)?;
         let mut effect = open.effect.clone();
         if let Effect::Created { stamp, .. } | Effect::Moved { stamp, .. } = &mut effect {
             // The source of a move may still be there with what was not moved yet.
@@ -569,6 +610,12 @@ impl<'a> Reachable<'a> {
             }
         }
         Ok(())
+    }
+
+    /// The place of an item in the recycle bin, or `None` when it is not there.
+    fn in_bin(&self, path: &Path, operation: &Unfinished) -> Found<Option<PathBuf>> {
+        let since = since_1601(operation.at_ms);
+        self.disk.recycled(path, since).map_err(|_| Unreachable)
     }
 
     /// The temporary name, if the item or its copy is there.
@@ -684,7 +731,9 @@ impl<'a> Reachable<'a> {
             // The only copy of an item is never deleted, even if it was announced wrongly.
             let item = open
                 .iter()
-                .any(|open| !open.complete && open.item.is_some() && open.item == facts.id);
+                .filter(|open| !open.complete)
+                .filter_map(|open| open.item?.id)
+                .any(|id| facts.id == Some(id));
             if !item && self.delete(&path, &facts).is_err() {
                 result = Err(Unreachable);
             }
@@ -707,16 +756,6 @@ impl<'a> Reachable<'a> {
     }
 }
 
-/// Some file systems store dates only to two seconds.
-const TOLERANCE_MS: i64 = 2000;
-
-impl Unfinished {
-    /// False for an item that was there before, so that creating this one failed.
-    fn may_have_created(&self, facts: &Facts) -> bool {
-        facts.created_ms() + TOLERANCE_MS >= self.at_ms
-    }
-}
-
 impl Open {
     /// Whether this is a folder into which items were brought one by one.
     fn is_filled(&self) -> bool {
@@ -726,13 +765,20 @@ impl Open {
         )
     }
 
-    /// Whether this is the item that was announced. File systems without identities have
-    /// to do with the size.
+    /// Whether this is the item that was announced. When it could not be read then, the size
+    /// has to do.
     fn is_item(&self, facts: &Facts, size: u64) -> bool {
-        match (self.item, facts.id) {
-            (Some(item), Some(id)) => item == id,
-            _ => facts.is_folder() || facts.size == size,
+        match self.item {
+            Some(item) => item.is(facts),
+            None => facts.is_folder() || facts.size == size,
         }
+    }
+
+    /// Whether this came after the announcement, and not what had the name already, so that
+    /// creating the new item failed. Dates tell nothing about that: the drive can be on another
+    /// computer with another clock. `replaced` says that the earlier item left.
+    fn is_new(&self, facts: &Facts, replaced: bool) -> bool {
+        !self.taken || self.item.map_or(replaced, |item| !item.is(facts))
     }
 
     fn moved_to(&self, to: PathBuf) -> Effect {

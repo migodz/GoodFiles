@@ -2,7 +2,7 @@
 name: Copy speed
 on:
   push:
-    branches: [claude/project-thread-plaqpr]
+    branches: [claude/ops-speed]
 permissions:
   contents: read
 jobs:

@@ -203,15 +203,18 @@ impl Disk for Portable {
         Ok(place)
     }
 
-    fn recycled(&self, path: &Path, _since: i64) -> Option<PathBuf> {
-        let name = path.file_name()?.to_str()?;
-        let places = fs::read_dir(self.bin.as_ref()?).ok()?;
+    fn recycled(&self, path: &Path, _since: i64) -> io::Result<Option<PathBuf>> {
+        let (Some(name), Some(bin)) = (path.file_name().and_then(|name| name.to_str()), &self.bin)
+        else {
+            return Ok(None);
+        };
+        let places = fs::read_dir(bin)?;
         let number = |place: std::io::Result<fs::DirEntry>| {
             let place = place.ok()?.path();
             let (number, rest) = place.file_name()?.to_str()?.split_once('-')?;
             (rest == name).then_some((number.parse::<u32>().ok()?, place.clone()))
         };
-        places.filter_map(number).max().map(|(_, place)| place)
+        Ok(places.filter_map(number).max().map(|(_, place)| place))
     }
 
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {

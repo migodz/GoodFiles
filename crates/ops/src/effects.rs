@@ -72,10 +72,11 @@ pub trait Recorder: Send + Sync {
 
     /// Announces changes. Returns when they are stored durably, with one number for each.
     ///
-    /// A change can pass through a temporary name, which is given with it. There are two kinds:
+    /// A change can pass through a temporary name, which is given with it. There are three kinds:
     ///
     /// - The temporary name holds a copy that is complete and flushed. After a crash it gets
     ///   its final name if the item that it replaces is gone already, and is deleted otherwise.
+    /// - A place in the recycle bin works in the same way, but nothing is deleted from there.
     /// - The temporary name does not exist yet. The item itself will wait there, as when two
     ///   files exchange their names. After a crash it goes back to where it was.
     fn announce(&self, changes: &[(Effect, Option<PathBuf>)]) -> Result<Vec<u64>>;

@@ -248,7 +248,7 @@ impl Disk for WindowsDisk {
         crate::recycle::recycle(path)
     }
 
-    fn recycled(&self, path: &Path, since: i64) -> Option<PathBuf> {
+    fn recycled(&self, path: &Path, since: i64) -> io::Result<Option<PathBuf>> {
         crate::recycle::latest(path, since)
     }
 

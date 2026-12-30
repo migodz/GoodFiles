@@ -87,9 +87,9 @@ pub trait Disk: Send + Sync {
 
     /// Place in the recycle bin of the item that was recycled last from this path, unless that
     /// was before `since`, in the units of [`Facts::modified`]. For the case that nobody was
-    /// left to hear the answer of [`Disk::recycle`].
-    fn recycled(&self, _path: &Path, _since: i64) -> Option<PathBuf> {
-        None
+    /// left to hear the answer of [`Disk::recycle`]. Fails when the recycle bin cannot be read.
+    fn recycled(&self, _path: &Path, _since: i64) -> io::Result<Option<PathBuf>> {
+        Ok(None)
     }
 
     /// Moves an item from its place in the recycle bin to a name that does not exist yet.
@@ -150,6 +150,7 @@ impl Facts {
         since_1970(self.modified)
     }
 
+    #[cfg(test)]
     pub fn created_ms(&self) -> i64 {
         since_1970(self.created)
     }

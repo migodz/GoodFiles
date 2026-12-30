@@ -7,11 +7,14 @@
 //! an undo that breaks off can be continued. Redoing is the same with the effects of undoing.
 
 mod recover;
+#[cfg(test)]
+#[cfg(not(windows))]
+mod steps;
 mod store;
 #[cfg(test)]
 mod tests;
 
-use crate::disk::{Disk, FileId};
+use crate::disk::{Disk, Facts, FileId};
 use crate::effects::{Effect, Recorder, Stamp};
 use crate::{names, paths};
 use gf_contracts::ops::{
@@ -23,6 +26,7 @@ use gf_runtime::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -39,6 +43,44 @@ struct Inner {
     /// file with this name tells the others that it is still there.
     owner: String,
     lock: File,
+    /// Operations that ended here while the database could not be written.
+    dropped: Mutex<Vec<i64>>,
+}
+
+/// How to recognise an item that was announced, whatever its name is. Two files of the same size
+/// and date are the same one where a file system has no identities.
+#[derive(Debug, Clone, Copy)]
+struct Known {
+    id: Option<FileId>,
+    folder: bool,
+    size: u64,
+    /// For file systems without identities: the last change of a file, and the creation of a
+    /// folder, which its contents do not alter. Renaming keeps both.
+    date: i64,
+}
+
+impl Known {
+    fn of(facts: &Facts) -> Self {
+        let folder = facts.is_folder();
+        Self {
+            id: facts.id,
+            folder,
+            size: facts.size,
+            date: if folder {
+                facts.created
+            } else {
+                facts.modified
+            },
+        }
+    }
+
+    fn is(&self, facts: &Facts) -> bool {
+        let other = Self::of(facts);
+        match (self.id, other.id) {
+            (Some(own), Some(other)) => own == other,
+            _ => (self.folder, self.size, self.date) == (other.folder, other.size, other.date),
+        }
+    }
 }
 
 /// What an operation does to an entry of the journal.
@@ -101,6 +143,7 @@ impl Journal {
             file: file.to_owned(),
             owner,
             lock,
+            dropped: Mutex::default(),
         })))
     }
 
@@ -338,6 +381,7 @@ impl Journal {
     /// Forgets everything except operations that are not finished.
     pub fn clear(&self) -> Result<()> {
         self.forget(i64::MAX)?;
+        store::forget_damaged(&self.0.file);
         let db = self.0.lock();
         // Deleted rows would stay readable in the file. While another process reads, this waits
         // for its next occasion: the last one to close the file.
@@ -378,6 +422,24 @@ impl Inner {
         let result = change(&transaction)?;
         transaction.commit().map_err(fail)?;
         Ok(result)
+    }
+
+    /// Leaves an operation to the next recovery, also to one while this process runs.
+    fn release(&self, operation: i64) {
+        let released = self.write(|db| {
+            db.execute(
+                "UPDATE operations SET owner = NULL WHERE id = ?1 AND state = 0",
+                [operation],
+            )
+            .map_err(fail)
+        });
+        if released.is_err() {
+            self.dropped().push(operation);
+        }
+    }
+
+    fn dropped(&self) -> MutexGuard<'_, Vec<i64>> {
+        self.dropped.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -460,10 +522,12 @@ fn is_superseded(
     let mut rows = later.query([first, entry]).map_err(fail)?;
     while let Some(row) = rows.next().map_err(fail)? {
         let effect = store::effect(row, 0).map_err(fail)?;
+        // Nothing can go back into a folder that is gone.
+        let gone = matches!(effect, Effect::FolderRemoved { .. });
         for (path, deep) in touched(&effect) {
             let key = names::key(path.as_os_str());
             if own.contains_key(&key)
-                || (deep && above.contains(&key))
+                || ((deep || gone) && above.contains(&key))
                 || names::folders(&key).any(|folder| own.get(folder) == Some(&true))
             {
                 return Ok(true);
@@ -531,6 +595,82 @@ impl Running {
         self.finished = true;
         Ok(done)
     }
+
+    fn has_changed(&self, db: &Connection) -> Result<()> {
+        db.prepare_cached("UPDATE operations SET changed = 1 WHERE id = ?1")
+            .and_then(|mut mark| mark.execute([self.id]))
+            .map_err(fail)
+            .map(drop)
+    }
+
+    /// What has the name `path`, and whether something may have it.
+    fn look(&self, path: &Path) -> (Option<Facts>, bool) {
+        match self.disk.facts(path) {
+            Ok(facts) => (Some(facts), true),
+            Err(e) => (None, !is_gone(e.kind())),
+        }
+    }
+
+    fn row<'a>(&self, effect: &Effect, through: Option<&'a Path>) -> Result<Announced<'a>> {
+        let mut row = Announced {
+            effect: Stored::new(effect),
+            through,
+            complete: false,
+            taken: false,
+            volume: None,
+            item: None,
+        };
+        let waiting = through.map(|path| self.disk.facts(path));
+        row.item = match waiting {
+            Some(Ok(facts)) => {
+                row.complete = true;
+                Some(facts)
+            }
+            // Whether that is a complete copy must not be recorded wrongly.
+            Some(Err(e)) if !is_gone(e.kind()) => return Err(ErrorInfo::from_io(&e)),
+            _ => match effect {
+                // This is what has the name of the new item until now.
+                Effect::Created { path: to, .. } => self.arrival(&mut row, to),
+                Effect::Moved { to, stamp, .. } if stamp.items == 0 => self.arrival(&mut row, to),
+                Effect::Moved { from: path, .. }
+                | Effect::Recycled { path, .. }
+                | Effect::FolderRemoved { path, .. } => {
+                    let (there, taken) = self.look(path);
+                    row.taken = taken;
+                    there
+                }
+                Effect::Attributes { .. } => None,
+            },
+        };
+        let id = row.item.and_then(|facts| facts.id);
+        row.volume = row.volume.or(id.map(|id| id.volume));
+        Ok(row)
+    }
+
+    fn arrival(&self, row: &mut Announced<'_>, to: &Path) -> Option<Facts> {
+        let (there, taken) = self.look(to);
+        row.taken = taken;
+        if there.is_none() {
+            // Only the drive is known yet, from the folder above.
+            let above = to.parent().and_then(|p| self.disk.facts(p).ok());
+            row.volume = above.and_then(|facts| facts.id).map(|id| id.volume);
+        }
+        there
+    }
+}
+
+/// An effect as it is written when it is announced.
+struct Announced<'a> {
+    effect: Stored,
+    through: Option<&'a Path>,
+    complete: bool,
+    taken: bool,
+    volume: Option<u64>,
+    item: Option<Facts>,
+}
+
+fn is_gone(kind: ErrorKind) -> bool {
+    matches!(kind, ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
 impl Recorder for Running {
@@ -553,77 +693,39 @@ impl Recorder for Running {
 
     fn announce(&self, changes: &[(Effect, Option<PathBuf>)]) -> Result<Vec<u64>> {
         // Files are looked up before the database is locked.
-        let mut rows = Vec::with_capacity(changes.len());
-        for (effect, through) in changes {
-            let waiting = match through.as_ref().map(|path| self.disk.facts(path)) {
-                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
-                    // Whether that is a complete copy must not be recorded wrongly.
-                    return Err(ErrorInfo::from_io(&e));
-                }
-                found => found.and_then(std::io::Result::ok),
-            };
-            let id = match (effect, &waiting) {
-                (_, Some(facts)) => facts.id,
-                // Only the drive is known yet, from the folder above.
-                (
-                    Effect::Created {
-                        path: to, stamp, ..
-                    }
-                    | Effect::Moved { to, stamp, .. },
-                    None,
-                ) if stamp.items == 0 => {
-                    let above = to.parent().and_then(|p| self.disk.facts(p).ok());
-                    let volume = above.and_then(|facts| facts.id).map(|id| id.volume);
-                    rows.push((Stored::new(effect), through, false, volume, None));
-                    continue;
-                }
-                // For a new item this is what has its name until now.
-                (
-                    Effect::Created { path, .. }
-                    | Effect::Moved { from: path, .. }
-                    | Effect::Recycled { path, .. }
-                    | Effect::FolderRemoved { path, .. },
-                    None,
-                ) => self
-                    .journal
-                    .disk
-                    .facts(path)
-                    .ok()
-                    .and_then(|facts| facts.id),
-                _ => None,
-            };
-            let (volume, file) = (id.map(|id| id.volume), id.map(|id| id.file));
-            rows.push((
-                Stored::new(effect),
-                through,
-                waiting.is_some(),
-                volume,
-                file,
-            ));
-        }
+        let rows = changes
+            .iter()
+            .map(|(effect, through)| self.row(effect, through.as_deref()))
+            .collect::<Result<Vec<_>>>()?;
         self.journal.write(|db| {
             let mut insert = db
                 .prepare_cached(
-                    "INSERT INTO effects
-                     (operation, kind, path, other, a, b, digest, through, complete, volume, file)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    "INSERT INTO effects (operation, kind, path, other, a, b, digest, through,
+                     complete, taken, volume, file, folder, size, date)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
                 )
                 .map_err(fail)?;
             rows.iter()
-                .map(|(row, through, complete, volume, file)| {
+                .map(|row| {
+                    let known = row.item.as_ref().map(Known::of);
+                    let id = known.and_then(|known| known.id);
                     insert
                         .insert(params![
                             self.id,
-                            row.kind,
-                            row.path,
-                            row.other,
-                            row.a,
-                            row.b,
-                            row.digest,
-                            through.as_deref().map(store::to_blob),
-                            complete,
-                            volume.map(u64::cast_signed),
-                            file.map(u128::to_le_bytes),
+                            row.effect.kind,
+                            row.effect.path,
+                            row.effect.other,
+                            row.effect.a,
+                            row.effect.b,
+                            row.effect.digest,
+                            row.through.map(store::to_blob),
+                            row.complete,
+                            row.taken,
+                            row.volume.map(u64::cast_signed),
+                            id.map(|id| id.file.to_le_bytes()),
+                            known.map(|known| known.folder),
+                            known.map(|known| known.size.cast_signed()),
+                            known.map(|known| known.date),
                         ])
                         .map(i64::cast_unsigned)
                         .map_err(fail)
@@ -649,13 +751,15 @@ impl Recorder for Running {
                     .and_then(|mut mark| mark.execute([effect.cast_signed()]))
                     .map_err(fail)?;
             }
-            Ok(())
+            self.has_changed(db)
         })
     }
 
     fn kept(&self, effect: u64, stamp: Stamp) -> Result<()> {
-        self.journal
-            .write(|db| keep(db, effect.cast_signed(), stamp).map_err(fail))
+        self.journal.write(|db| {
+            keep(db, effect.cast_signed(), stamp).map_err(fail)?;
+            self.has_changed(db)
+        })
     }
 
     fn refine(&self, effect: u64, parts: &[Effect]) -> Result<Vec<u64>> {
@@ -692,14 +796,7 @@ impl Recorder for Running {
 impl Drop for Running {
     fn drop(&mut self) {
         if !self.finished {
-            // The next recovery may take it, also while this process runs.
-            let _ = self.journal.write(|db| {
-                db.execute(
-                    "UPDATE operations SET owner = NULL WHERE id = ?1 AND state = 0",
-                    [self.id],
-                )
-                .map_err(fail)
-            });
+            self.journal.release(self.id);
         }
     }
 }
@@ -722,7 +819,8 @@ fn settle(
     let row = Stored::new(effect);
     db.prepare_cached(
         "UPDATE effects SET kind = ?2, path = ?3, other = ?4, a = ?5, b = ?6, digest = ?7,
-         settled = 1, through = NULL, volume = NULL, file = NULL WHERE id = ?1",
+         settled = 1, through = NULL, volume = NULL, file = NULL, folder = NULL,
+         size = NULL, date = NULL WHERE id = ?1",
     )?
     .execute(params![
         id, row.kind, row.path, row.other, row.a, row.b, row.digest
@@ -819,10 +917,13 @@ fn close(db: &Connection, id: i64, entry: i64, end: End, items: u32) -> rusqlite
         params![id, end as i64, items],
     )?;
     db.execute("DELETE FROM staging WHERE operation = ?1", [id])?;
+    // An attempt that changed nothing leaves the entry where it was in the order of undoing.
     db.execute(
         &format!(
             "UPDATE operations AS o SET latest = ?1, passed = 0,
-             undone = ?1 != o.id AND NOT {HAS_EFFECTS} WHERE o.id = ?2"
+             undone = ?1 != o.id AND NOT {HAS_EFFECTS} WHERE o.id = ?2 AND (?1 = ?2
+                 OR (SELECT changed FROM operations WHERE id = ?1)
+                 OR EXISTS (SELECT 1 FROM effects WHERE operation = ?1))"
         ),
         [id, entry],
     )?;

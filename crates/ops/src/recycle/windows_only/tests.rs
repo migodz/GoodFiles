@@ -122,7 +122,7 @@ fn the_records_tell_what_was_deleted_and_when() {
     std::fs::write(alone.with_file_name("$REEEEEE.txt"), "").unwrap();
     std::fs::write(alone.with_file_name("$IEEEEEE.txt"), "?").unwrap();
 
-    let latest = |since| latest_in(&folder.0, &original, since);
+    let latest = |since| latest_in(&folder.0, &original, since).unwrap();
     assert_eq!(latest(0).as_ref(), Some(&new));
     assert_eq!(latest(start + 60 * SECOND).as_ref(), Some(&new));
     // The only one of that name is older than the deletion in question.

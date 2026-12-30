@@ -198,7 +198,7 @@ mod windows_only {
         place
             .and_then(|place| exact(Path::new(&place)).ok())
             .filter(|place| is_place(place) && std::fs::symlink_metadata(place).is_ok())
-            .or_else(|| latest(path, since))
+            .or_else(|| latest(path, since).ok().flatten())
             .ok_or_else(|| ErrorInfo::new(ErrorCode::Internal).at(plain))
     }
 
@@ -245,20 +245,32 @@ mod windows_only {
 
     /// The item that came from `original` and was recycled last, but not before `since` (units
     /// of 100 ns since 1601). Something older of that name is another item.
-    pub fn latest(original: &Path, since: i64) -> Option<PathBuf> {
-        latest_in(&root_of(original)?, original, since)
+    pub fn latest(original: &Path, since: i64) -> io::Result<Option<PathBuf>> {
+        let Some(root) = root_of(original) else {
+            return Ok(None);
+        };
+        // The recycle bin of a drive that does not answer cannot be read either.
+        std::fs::symlink_metadata(&root)?;
+        latest_in(&root, original, since)
     }
 
-    fn latest_in(root: &Path, original: &Path, since: i64) -> Option<PathBuf> {
+    fn latest_in(root: &Path, original: &Path, since: i64) -> io::Result<Option<PathBuf>> {
         /// The clock from which Windows takes the time of deletion goes in steps.
         const STEP: i64 = 20 * 10_000;
         /// Dates of files are that coarse on FAT.
         const COARSE: i64 = 2 * 10_000_000;
         let _quiet = com::Quiet::new();
-        let mut records = records(root, &|| Ok(())).ok()?;
+        if let Some(user) = user()
+            && let Err(e) = std::fs::read_dir(root.join("$Recycle.Bin").join(user))
+            // It is created when the first item is deleted.
+            && e.kind() != io::ErrorKind::NotFound
+        {
+            return Err(e);
+        }
+        let mut records = records(root, &|| Ok(())).map_err(|_| io::Error::other("cancelled"))?;
         records.sort_by_key(|record| std::cmp::Reverse(record.written));
         let wanted = crate::names::key(original.as_os_str());
-        records
+        Ok(records
             .into_iter()
             // A record is written once, when the item is deleted.
             .take_while(|record| record.written.saturating_add(COARSE) >= since)
@@ -267,7 +279,7 @@ mod windows_only {
                 item.deleted.saturating_add(STEP) >= since
                     && crate::names::key(item.original.as_os_str()) == wanted
             })
-            .map(|item| item.place)
+            .map(|item| item.place))
     }
 
     /// Moves an item from its place in the recycle bin to a name that does not exist yet.

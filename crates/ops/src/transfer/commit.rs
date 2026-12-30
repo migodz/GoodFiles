@@ -37,7 +37,7 @@ struct Place {
     to: PathBuf,
     action: Option<Action>,
     folder: bool,
-    /// `from` is a temporary name, and what it holds is complete.
+    /// `from` is a temporary name or a place in the recycle bin, and what it holds is complete.
     prepared: bool,
     /// Where the item came from and its stamp, unless it is part of a new folder.
     record: Option<(PathBuf, Stamp)>,
@@ -346,7 +346,7 @@ impl Run<'_> {
                 to: item.target.clone(),
                 action: *action,
                 folder: item.facts.is_folder(),
-                prepared: with.mode == Mode::Place,
+                prepared: matches!(with.mode, Mode::Place | Mode::Restore),
                 record: Some((item.source.clone(), *stamp)),
             });
         let placed = self.place(places.collect());
