@@ -1,5 +1,5 @@
 //! Stored preferences. Every module declares its own settings on the interface side
-//! (`settings.ts`) and reads them by key; this contract only moves values.
+//! (`settings` in its `index.ts`) and reads them by key; this contract only moves values.
 
 use crate::contract;
 use serde::{Deserialize, Serialize};

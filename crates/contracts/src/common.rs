@@ -109,7 +109,9 @@ pub enum ErrorCode {
 /// Points at a file or folder.
 ///
 /// Prefer `entry` for items that come from an open listing: it also works for names that
-/// cannot be represented as Unicode text.
+/// cannot be represented as Unicode text. An entry number belongs to one name for as long as
+/// the listing is open: refreshing keeps it, and the number of a removed item is not used
+/// again, so a command can never reach a different file than the one on screen.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",

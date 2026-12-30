@@ -4,7 +4,7 @@
 //! elevation and undo work the same way everywhere. Changes requested by AI or MCP carry
 //! their origin and only run from a plan the user approved.
 
-use crate::{Empty, ErrorInfo, ItemRef, TaskId, TimestampMs, contract};
+use crate::{Empty, ErrorInfo, FileKind, ItemRef, TaskId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -53,7 +53,14 @@ pub enum Operation {
         archives: Vec<ItemRef>,
         target: String,
     },
+    /// Puts items of the recycle bin back where they were.
     Restore {
+        /// `RecycledItem::id`.
+        items: Vec<String>,
+    },
+    /// Deletes items of the recycle bin for good.
+    Purge {
+        /// `RecycledItem::id`. Empty means everything.
         items: Vec<String>,
     },
 }
@@ -141,6 +148,7 @@ pub enum OperationKind {
     Compress,
     Extract,
     Restore,
+    Purge,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -158,7 +166,9 @@ pub struct OperationSummary {
 #[serde(rename_all = "camelCase")]
 pub struct FileFacts {
     pub path: String,
-    pub size: f64,
+    pub kind: FileKind,
+    /// `null` for folders.
+    pub size: Option<f64>,
     pub modified_ms: TimestampMs,
 }
 
@@ -175,6 +185,8 @@ pub struct Conflict {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum Resolution {
+    /// Two folders: unites their contents, and conflicts inside are asked about in turn.
+    Merge,
     Replace,
     KeepBoth,
     Skip,
@@ -195,6 +207,41 @@ pub struct ConflictDecision {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct OperationList {
     pub items: Vec<OperationStatus>,
+}
+
+/// Items that a running operation has finished with. Sent in groups while it runs, so that
+/// open folders, tags, notes and favourites can follow without reading the disk again.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ItemsChanged {
+    pub task: TaskId,
+    pub created: Vec<String>,
+    /// Renamed or moved, also to another drive. Contents of a moved folder are not listed.
+    pub moved: Vec<PathChange>,
+    /// Deleted or recycled.
+    pub removed: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct PathChange {
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecycledItem {
+    /// Identifies the item in the recycle bin.
+    pub id: String,
+    pub name: String,
+    pub original_path: String,
+    pub kind: FileKind,
+    pub size: Option<f64>,
+    pub deleted_ms: TimestampMs,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RecycledItems {
+    pub items: Vec<RecycledItem>,
 }
 
 /// Checks new names without changing anything.
@@ -244,10 +291,12 @@ contract! {
         CheckNames = "ops.checkRename" (CheckRename) -> RenameProblems;
         Undo = "ops.undo" (Empty) -> TaskParams;
         Redo = "ops.redo" (Empty) -> TaskParams;
+        GetRecycled = "ops.recycled" (Empty) -> RecycledItems;
         GetJournal = "ops.journal" (JournalQuery) -> Journal;
         ClearJournal = "ops.clearJournal" (Empty) -> Empty;
     }
     events {
         OperationStatus = "ops.statusChanged";
+        ItemsChanged = "ops.itemsChanged";
     }
 }

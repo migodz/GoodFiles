@@ -112,6 +112,8 @@ pub struct TextMatch {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ListingHighlights {
     pub listing: ListingId,
+    /// The filter text of the view.
+    pub text: String,
     pub entries: Vec<u32>,
 }
 
@@ -146,11 +148,20 @@ pub struct IndexedLocation {
 #[serde(rename_all = "camelCase")]
 pub struct IndexStatus {
     pub locations: Vec<IndexedLocation>,
+    /// Folders left out, with everything below them.
+    pub excluded: Vec<String>,
     pub disk_bytes: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct IndexLocations {
+    pub paths: Vec<String>,
+    pub excluded: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RebuildParams {
+    /// Locations to index again. Empty means all.
     pub paths: Vec<String>,
 }
 
@@ -161,7 +172,7 @@ contract! {
         HighlightListing = "search.highlightListing" (ListingHighlights) -> Highlights;
         GetIndexStatus = "search.indexStatus" (Empty) -> IndexStatus;
         SetIndexLocations = "search.setLocations" (IndexLocations) -> Empty;
-        RebuildIndex = "search.rebuild" (IndexLocations) -> Empty;
+        RebuildIndex = "search.rebuild" (RebuildParams) -> Empty;
     }
     events {
         IndexStatus = "search.indexStatusChanged";

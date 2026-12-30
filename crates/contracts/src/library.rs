@@ -37,6 +37,11 @@ pub struct AssignTags {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TagParams {
+    pub tag: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PathsParams {
     pub paths: Vec<String>,
 }
@@ -112,6 +117,8 @@ contract! {
         GetTags = "library.tags" (Empty) -> TagList;
         SetTags = "library.setTags" (TagList) -> Empty;
         AssignItemTags = "library.assignTags" (AssignTags) -> Empty;
+        /// Everything that has this tag, for the tag page and for searches by tag.
+        FindTagged = "library.tagged" (TagParams) -> ItemRecords;
         GetRecords = "library.records" (PathsParams) -> ItemRecords;
         SetItemNote = "library.setNote" (SetNote) -> Empty;
         SetView = "library.setFolderView" (SetFolderView) -> Empty;
