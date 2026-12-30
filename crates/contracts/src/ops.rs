@@ -4,6 +4,7 @@
 //! elevation and undo work the same way everywhere. Changes requested by AI or MCP carry
 //! their origin and only run from a plan the user approved.
 
+use crate::browse::ChineseCollation;
 use crate::{Empty, ErrorInfo, FileKind, ItemRef, Secret, TaskId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -48,11 +49,14 @@ pub enum Operation {
     DeletePermanently {
         items: Vec<ItemRef>,
     },
+    /// Fails with `alreadyExists` when the name is taken, and then leaves the items alone.
     CreateFolder {
         parent: String,
         name: String,
-        /// Moved into the new folder.
+        /// Put into the new folder. Creating it is undone together with this.
         items: Vec<ItemRef>,
+        /// Copies the items instead of moving them.
+        copy: bool,
     },
     CreateFile {
         parent: String,
@@ -69,6 +73,8 @@ pub enum Operation {
         items: Vec<ItemRef>,
         target: String,
     },
+    /// Never replaces a file and never asks: when the name is taken, the archive gets the next
+    /// free one, such as `name (2).zip`. `ops.itemsChanged` tells which.
     Compress {
         items: Vec<ItemRef>,
         /// Its extension chooses the format.
@@ -82,13 +88,19 @@ pub enum Operation {
         target: String,
         /// Paths inside the archive, with `/` between folders. Empty means everything.
         entries: Vec<String>,
-        /// Each archive gets a folder of its own in `target`, named after it.
+        /// Each archive gets a new folder in `target`, named after it. When that name is taken,
+        /// it is the next free one, such as `name (2)`, whatever `on_conflict` says.
         own_folder: bool,
+        /// As in `TransferOptions`, for what is placed in `target`.
+        on_conflict: Option<Resolution>,
         /// Fails with `passwordRequired` when it is missing or wrong.
         password: Option<Secret>,
     },
     SetAttributes {
         items: Vec<ItemRef>,
+        /// Also renames the item, so that both changes are undone together. Only for a single
+        /// item; `null` keeps the name.
+        new_name: Option<String>,
         /// `null` leaves an attribute as it is.
         read_only: Option<bool>,
         hidden: Option<bool>,
@@ -100,13 +112,15 @@ pub enum Operation {
         items: Vec<ItemRef>,
         algorithm: ChecksumAlgorithm,
     },
-    /// Reads two folders with everything inside, without changing them. The differences
-    /// arrive as `ops.differences`.
+    /// Reads two folders without changing them. The differences arrive as `ops.differences`.
     Compare {
         left: String,
         right: String,
         /// Reads files of equal size to their end. Without it, size and date decide.
         contents: bool,
+        /// Also what is inside of folders that both sides have. Without it, those folders are
+        /// not looked into.
+        recursive: bool,
     },
     /// Copies the chosen differences to the other folder. A replaced file is kept for undo;
     /// nothing is deleted. A change fails with `changed` when a side is no longer as it was
@@ -118,10 +132,17 @@ pub enum Operation {
         changes: Vec<SyncChange>,
         verify: bool,
     },
-    /// Puts items of the recycle bin back where they were.
+    /// Takes items out of the recycle bin. Folders that are missing are created, and names that
+    /// are taken are conflicts as with `Move`.
     Restore {
         /// `RecycledItem::id`.
         items: Vec<String>,
+        /// Folder for all of them. `null` puts each one back where it was.
+        target: Option<String>,
+    },
+    /// Like `Restore` to the original places, for everything that the bins contain.
+    RestoreAll {
+        scope: RecycleScope,
     },
     /// Deletes items of the recycle bin for good.
     Purge {
@@ -129,8 +150,25 @@ pub enum Operation {
         /// everything.
         items: Vec<String>,
     },
-    /// Deletes everything in the recycle bin for good.
-    EmptyRecycleBin,
+    /// Deletes everything in the bins for good, and nothing in any other bin.
+    EmptyRecycleBin {
+        scope: RecycleScope,
+    },
+}
+
+/// Which recycle bins an operation or a query concerns. It has to be stated: a request without
+/// it is invalid and never means all.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RecycleScope {
+    /// Those of all drives, as `ops.recycleBins` lists them.
+    All,
+    /// `RecycleBin::drive`. Fails with `notFound` when the drive has no bin or is not there.
+    Drive { drive: String },
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -232,10 +270,15 @@ pub enum OperationStep {
 #[serde(rename_all = "camelCase")]
 pub enum OperationState {
     Queued,
+    /// Counts the items, and looks for names that are taken and for enough free space. Nothing
+    /// is changed before this is over.
     Preparing,
+    /// Also while conflicts are open, as long as there are other items to work on.
     Running,
+    /// See `OperationStatus::paused`.
     Paused,
-    /// Waiting for `ops.resolve`.
+    /// Waits for `ops.resolve`, because nothing else is left to do or nothing has begun; see
+    /// `Conflict`.
     NeedsDecision,
     Verifying,
     Done,
@@ -243,6 +286,42 @@ pub enum OperationState {
     Partial,
     Failed,
     Cancelled,
+}
+
+/// Copies, moves to another drive, archives and synchronisation pause for the reasons that are
+/// not up to the user, and lose nothing of what is done. Other operations are short and fail.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum PauseReason {
+    User,
+    /// The network location `path` does not answer. The operation goes on by itself when it
+    /// does; `ops.resume` tries at once.
+    ConnectionLost {
+        path: String,
+    },
+    /// The drive `path` was removed. Goes on with `ops.resume`, once it is back.
+    DriveRemoved {
+        path: String,
+    },
+    /// The drive `path` does not have enough space for the rest. Goes on with `ops.resume`, or
+    /// elsewhere with `ops.changeTarget`.
+    DiskFull {
+        path: String,
+        /// How much more has to be free.
+        missing_bytes: f64,
+    },
+}
+
+/// An item that an operation could not deal with.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ItemFailure {
+    /// Unique in the task. A failure of a later attempt has another one.
+    pub id: u32,
+    pub error: ErrorInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -253,6 +332,11 @@ pub struct OperationStatus {
     /// Whether this makes the change, or undoes or repeats an earlier one.
     pub step: OperationStep,
     pub state: OperationState,
+    /// Why, while the state is `paused`.
+    pub paused: Option<PauseReason>,
+    /// Something was written, moved or deleted. Until then, `ops.cancel` leaves everything as
+    /// it was.
+    pub has_changes: bool,
     pub done_items: u32,
     pub total_items: u32,
     pub done_bytes: f64,
@@ -262,9 +346,11 @@ pub struct OperationStatus {
     pub current: Option<String>,
     /// Undecided ones, at most 100; more follow when these are decided.
     pub conflicts: Vec<Conflict>,
+    /// All undecided ones that were found so far.
+    pub open_conflicts: u32,
     pub failed_items: u32,
     /// The first 100 of them; `ops.failures` returns all.
-    pub failures: Vec<ErrorInfo>,
+    pub failures: Vec<ItemFailure>,
     pub can_undo: bool,
 }
 
@@ -309,14 +395,30 @@ pub struct FileFacts {
     pub modified_ms: TimestampMs,
 }
 
+/// The name of an item is taken at the target.
+///
+/// Before anything is written, all chosen items are compared with the target. When that finds
+/// conflicts, the operation waits in `needsDecision`, with `OperationStatus::has_changes` still
+/// `false`, until all of them are decided. Only operations of MCP clients, which no window
+/// began, do not wait: they do the other items first.
+///
+/// Conflicts that come up later, inside of folders that are united or because a file has
+/// appeared meanwhile, do not stop the other items either.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Conflict {
+    /// When one of the two is changed before the decision, the conflict gets another `id` along
+    /// with the new facts, so that no decision applies to a file that the user has not seen.
+    /// When one of them is gone, so is the conflict.
     pub id: u32,
     pub incoming: FileFacts,
     pub existing: FileFacts,
-    /// Both files have the same content.
+    /// Whether both files have the same content; `null` as long as that is not known, and for
+    /// folders.
     pub identical: Option<bool>,
+    /// Name that the incoming item gets with `keepBoth`. Another one only if this one is taken
+    /// before the decision is carried out.
+    pub keep_both_name: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -334,6 +436,7 @@ pub enum Resolution {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ResolveConflicts {
     pub task: TaskId,
+    /// Those about conflicts that are no longer there are passed over.
     pub decisions: Vec<ConflictDecision>,
     /// Decides all other conflicts of the operation, also those still to come. A folder is
     /// never replaced this way, only by a decision of its own:
@@ -373,24 +476,84 @@ pub struct PathChange {
     pub to: String,
 }
 
+/// The recycle bin of this user on one drive.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RecycleBin {
+    /// Root folder of the drive, such as `C:\`.
+    pub drive: String,
+    /// `false` when Windows is set to delete at once on this drive. What was recycled before is
+    /// still there and counted.
+    pub enabled: bool,
+    pub items: u32,
+    pub bytes: f64,
+    /// Limit in the settings of Windows. `Recycle` fails with `noRecycleBin` for larger items.
+    /// `null` when Windows does not tell.
+    pub capacity: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RecycleBins {
+    /// In the order of the drive letters. Drives that cannot have a bin are left out.
+    pub bins: Vec<RecycleBin>,
+}
+
+/// Items were recycled, restored or deleted, by whichever application. Sent at most once a
+/// second, from the first `ops.recycleBins` or `ops.recycled` on.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RecycleBinChanged {
+    /// `RecycleBin::drive`.
+    pub drives: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct RecycledItem {
-    /// Identifies the item in the recycle bin.
+    /// Identifies the item in the recycle bin. It is also the path of the item there: an
+    /// `ItemRef::Path` with it serves for thumbnails, previews, properties and sizes. Operations
+    /// other than `Restore` and `Purge` refuse it with `invalidRequest`.
     pub id: String,
     pub name: String,
     pub original_path: String,
     pub kind: FileKind,
+    /// Of everything inside, for a folder. `null` when it is not known.
     pub size: Option<f64>,
     pub deleted_ms: TimestampMs,
+    /// Whether the folder that contained it is still there. This and `name_taken` tell the
+    /// state at the time of the answer.
+    pub original_folder_exists: bool,
+    /// Whether something else has its name in that folder now.
+    pub name_taken: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum RecycledSortKey {
+    Name,
+    OriginalPath,
+    Deleted,
+    Kind,
+    Size,
+}
+
+/// Items must meet every condition that is set.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct RecycledQuery {
+    pub scope: RecycleScope,
+    pub sort: RecycledSortKey,
+    pub descending: bool,
+    pub collation: ChineseCollation,
+    /// Text in the name; matched like a search, pinyin included. Empty means all.
+    pub filter: String,
+    /// Only these kinds. Empty means all.
+    pub kinds: Vec<FileKind>,
+    pub deleted_after_ms: Option<TimestampMs>,
+    pub deleted_before_ms: Option<TimestampMs>,
     /// At most 200 are returned.
     pub limit: u32,
-    /// `RecycledItems::next` of the previous answer. `null` starts with the most recently
-    /// deleted item.
+    /// `RecycledItems::next` of the previous answer to the same query. `null` starts with the
+    /// first item.
     pub after: Option<String>,
 }
 
@@ -401,9 +564,18 @@ pub struct RecycledItems {
     /// Where the next page begins, also when items are deleted or restored in the meantime.
     /// `null` at the end.
     pub next: Option<String>,
-    /// Number and size of everything in the recycle bin.
+    /// Number and size of everything that meets the conditions, on all pages.
     pub total_items: u32,
     pub total_bytes: f64,
+    /// How many items of each kind meet the conditions other than `kinds`. Kinds without any
+    /// are left out.
+    pub kinds: Vec<RecycledKind>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct RecycledKind {
+    pub kind: FileKind,
+    pub items: u32,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -502,7 +674,10 @@ pub struct BlockingApp {
     pub process_id: u32,
 }
 
-/// Checks new names without changing anything.
+/// Checks new names without changing anything, as they are when all of the changes are made:
+/// items can exchange their names, and a name is taken when another item of the folder keeps it
+/// or gets it as well. Each item is judged in its own folder, along with the items there that are
+/// not in the request.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CheckRename {
     pub changes: Vec<RenameChange>,
@@ -514,13 +689,36 @@ pub struct RenameProblems {
     pub problems: Vec<Option<ErrorInfo>>,
 }
 
+/// Looks for conflicts of a copy or move without starting it.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CheckTarget {
+    pub items: Vec<ItemRef>,
+    /// A folder. Nothing is taken in one that does not exist yet.
+    pub target: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TargetNames {
+    /// Same order as the request: whether something else has the name of the item in the
+    /// target. `false` for an item that is there itself.
+    pub taken: Vec<bool>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct JournalEntry {
     pub id: String,
+    /// When it ended.
     pub at_ms: TimestampMs,
     pub operation: OperationSummary,
+    /// How it ended: `done`, `partial`, `failed` or `cancelled`. Retrying the failed items, or
+    /// skipping them, changes this entry and adds none.
+    pub state: OperationState,
+    /// The copies were compared with the originals.
+    pub verified: bool,
+    /// Number and size of what was finished.
     pub items: u32,
+    pub bytes: f64,
     pub undone: bool,
     pub can_undo: bool,
 }
@@ -530,12 +728,22 @@ pub struct Journal {
     pub entries: Vec<JournalEntry>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum JournalPart {
+    All,
+    /// Changes that AI and MCP clients made.
+    Automated,
+    /// Copies, moves, archives, deletions and restored items, also those that ended before they
+    /// changed anything. Without the ones that `ops.clearTransfers` removed.
+    Transfers,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct JournalQuery {
     pub limit: u32,
-    /// Only changes that AI and MCP clients made.
-    pub automated_only: bool,
+    pub part: JournalPart,
     /// Return entries older than this one.
     pub before: Option<String>,
 }
@@ -581,7 +789,42 @@ pub struct FailuresQuery {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Failures {
-    pub items: Vec<ErrorInfo>,
+    pub items: Vec<ItemFailure>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RetryFailures {
+    pub task: TaskId,
+    /// `ItemFailure::id`. `null` means all.
+    pub failures: Option<Vec<u32>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SkipFailures {
+    pub task: TaskId,
+    /// `ItemFailure::id`.
+    pub failures: Vec<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ChangeTarget {
+    pub task: TaskId,
+    /// The new folder, or the new path of an archive that is written.
+    pub target: String,
+}
+
+/// The speed of an operation since it began.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SpeedHistory {
+    /// In the order of `done_bytes`, at most 200, spread evenly.
+    pub points: Vec<SpeedPoint>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedPoint {
+    pub done_bytes: f64,
+    pub bytes_per_second: f64,
 }
 
 contract! {
@@ -592,18 +835,30 @@ contract! {
         Resume = "ops.resume" (TaskParams) -> Empty;
         Cancel = "ops.cancel" (TaskParams) -> Empty;
         GetFailures = "ops.failures" (FailuresQuery) -> Failures;
-        /// Tries the failed items of a `partial` or `failed` operation again.
-        RetryFailed = "ops.retryFailed" (TaskParams) -> Empty;
+        /// Tries failed items of a `partial` or `failed` operation again, also while others are
+        /// being tried again. Those that are not chosen stay in `failures`.
+        RetryFailed = "ops.retryFailed" (RetryFailures) -> Empty;
+        /// Gives failed items up: they are no longer in `failures` and cannot be tried again.
+        /// Nothing happens to the files. Without any left, the operation is `done`, or
+        /// `cancelled` when it has changed nothing.
+        SkipFailed = "ops.skipFailed" (SkipFailures) -> Empty;
         /// Like `ops.retryFailed`, with administrator rights for this one attempt. Windows asks
         /// the user first; fails with `cancelled` when the user declines.
-        RetryElevated = "ops.retryElevated" (TaskParams) -> Empty;
+        RetryElevated = "ops.retryElevated" (RetryFailures) -> Empty;
+        /// Sends an operation that is paused by `diskFull` to another place, and goes on. Only
+        /// while `OperationStatus::has_changes` is `false`, so that the items never end up in two
+        /// places; fails with `invalidRequest` otherwise.
+        Redirect = "ops.changeTarget" (ChangeTarget) -> Empty;
         Resolve = "ops.resolve" (ResolveConflicts) -> Empty;
         ListOperations = "ops.list" (Empty) -> OperationList;
+        /// Of an operation in `ops.list`, for a curve that began before the page was opened.
+        GetSpeedHistory = "ops.speedHistory" (TaskParams) -> SpeedHistory;
         GetSpeedLimit = "ops.speedLimit" (Empty) -> SpeedLimit;
         SetSpeedLimit = "ops.setSpeedLimit" (SpeedLimit) -> Empty;
         /// For the `inUse` error. Empty when Windows cannot tell.
         FindBlockers = "ops.blockers" (BlockersParams) -> Blockers;
         CheckNames = "ops.checkRename" (CheckRename) -> RenameProblems;
+        CheckTargetNames = "ops.checkTarget" (CheckTarget) -> TargetNames;
         /// Undoes the latest change that can still be undone. When one of its files was changed
         /// since, nothing is undone and the operation fails with `changed`; that change is
         /// passed over from then on, so that earlier ones can be reached.
@@ -613,7 +868,7 @@ contract! {
         /// same files.
         UndoEntry = "ops.undoEntry" (JournalEntryParams) -> TaskParams;
         Redo = "ops.redo" (Empty) -> TaskParams;
-        /// Most recently deleted first.
+        GetRecycleBins = "ops.recycleBins" (Empty) -> RecycleBins;
         GetRecycled = "ops.recycled" (RecycledQuery) -> RecycledItems;
         /// Reads a folder once with administrator rights. Windows asks the user first; fails
         /// with `cancelled` when the user declines. Always fails with `accessDenied` while the
@@ -623,11 +878,40 @@ contract! {
         GetJournal = "ops.journal" (JournalQuery) -> Journal;
         GetJournalChanges = "ops.journalChanges" (JournalChangesQuery) -> JournalChanges;
         ClearJournal = "ops.clearJournal" (Empty) -> Empty;
+        /// Removes all operations that ended from `JournalPart::Transfers` and from `ops.list`.
+        /// They stay in the rest of the journal and can still be undone.
+        ClearTransfers = "ops.clearTransfers" (Empty) -> Empty;
     }
     events {
         OperationStatus = "ops.statusChanged";
         ItemsChanged = "ops.itemsChanged";
         Checksums = "ops.checksums";
         Differences = "ops.differences";
+        RecycleBinChanged = "ops.recycleBinChanged";
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json};
+
+    #[test]
+    fn bins_are_emptied_only_with_a_stated_scope() {
+        let empty = |scope: serde_json::Value| {
+            from_value::<Operation>(json!({ "kind": "emptyRecycleBin", "scope": scope })).ok()
+        };
+        let one = empty(json!({ "kind": "drive", "drive": "D:\\" }));
+        assert!(matches!(
+            one,
+            Some(Operation::EmptyRecycleBin { scope: RecycleScope::Drive { drive } }) if drive == "D:\\"
+        ));
+        assert!(empty(json!({ "kind": "all" })).is_some());
+        for unclear in [json!(null), json!({}), json!({ "kind": "drive" })] {
+            assert!(empty(unclear).is_none());
+        }
+        for kind in ["emptyRecycleBin", "restoreAll"] {
+            assert!(from_value::<Operation>(json!({ "kind": kind })).is_err());
+        }
     }
 }

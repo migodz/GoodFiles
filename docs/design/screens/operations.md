@@ -278,7 +278,7 @@
 | 已暂停 | “已暂停” `transfer.statusPaused`，进度条、曲线与竖线为 `text-tertiary`，按钮为 `play`，提示“继续” `tooltip.resumeTransfer` |
 | 校验 | 当前文件为 `transfer.currentVerifying`，完成后记录显示“已校验” `transfer.statusVerified` |
 | 同名文件 | 传输开始后发现同名文件时，其他项目先完成，随后显示横幅。移动时使用 `transfer.conflictTitleMove`、`transfer.conflictDescriptionMove`。点击“处理”打开 [同名文件](#同名文件-conflict) |
-| 部分失败 | 显示尺寸与圆角相同的横幅，`tag-rose-soft` 底、`tag-rose` 文字，标题为 `transfer.failedTitle` 或 `transfer.failedTitleMove`，操作为“查看详细信息” `common.viewDetails`。展开后每个文件占一行，显示原因及“重试” `common.retry`、“跳过” `common.skip`，只作用于该文件。`ops.retryFailed` 只能重试整个任务，实现前须补充逐个文件的契约 |
+| 部分失败 | 显示尺寸与圆角相同的横幅，`tag-rose-soft` 底、`tag-rose` 文字，标题为 `transfer.failedTitle` 或 `transfer.failedTitleMove`，操作为“查看详细信息” `common.viewDetails`。展开后每个文件占一行，显示原因及“重试” `common.retry`、“跳过” `common.skip`，只作用于该文件（`ops.retryFailed`、`ops.skipFailed`） |
 | 权限不足 | 部分项目没有权限时，其他项目先完成，随后显示外观与“同名文件”相同的横幅，标题“{count} 个项目需要管理员权限” `transfer.elevateTitle`，说明 `transfer.elevateDescription`，操作为“以管理员身份重试” `error.accessDeniedAction`（`ops.retryElevated`）。等待授权和执行期间按钮为处理中状态，全部完成后移除横幅。不允许访问受保护的文件夹时，操作改为“查看详细信息” `common.viewDetails`。其他规则见 [管理员权限](#管理员权限) |
 | 校验未通过 | 未通过校验的副本已移除，源文件和目标位置的原有文件保持不变。任务结束后显示外观与“部分失败”相同的横幅，标题 `error.transferVerifyFailed`，操作为“重新复制” `error.transferVerifyFailedAction`。多个文件未通过时按“部分失败”显示，各文件的原因为 `error.transferVerifyFailed`。记录的状态为“未完成” `transfer.statusFailed` |
 | 多种待处理情况 | 同一任务的横幅依次为同名文件、权限不足、部分失败、校验未通过，上下间距 14 |
