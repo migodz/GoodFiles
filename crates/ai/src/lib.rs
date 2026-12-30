@@ -5,9 +5,12 @@ pub mod asking;
 pub mod clock;
 pub mod cloud;
 pub mod credential;
+pub mod documents;
 #[cfg(not(windows))]
 mod elsewhere;
+pub mod find;
 pub mod http;
+pub mod interpret;
 pub mod job;
 pub mod local;
 pub mod model;
