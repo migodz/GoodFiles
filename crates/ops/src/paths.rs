@@ -7,7 +7,8 @@
 
 use gf_contracts::{ErrorCode, ErrorInfo, path_from_text, path_text};
 use gf_runtime::Result;
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::path::{MAIN_SEPARATOR, MAIN_SEPARATOR_STR, Path, PathBuf};
 
 /// Exact form of a full path. Relative paths, and paths that contain `.` or `..`, are refused:
 /// what they mean depends on something that the user does not see.
@@ -96,6 +97,21 @@ pub fn shown(path: &Path) -> String {
     }
 }
 
+/// The path of an item in a folder. Unlike [`Path::join`], this never takes a name for another
+/// path, such as `a:b` on Windows, also when nobody has checked it yet.
+pub fn item(folder: &Path, name: impl AsRef<OsStr>) -> PathBuf {
+    let mut path = folder.as_os_str().to_owned();
+    if !folder
+        .as_os_str()
+        .to_string_lossy()
+        .ends_with(MAIN_SEPARATOR)
+    {
+        path.push(MAIN_SEPARATOR_STR);
+    }
+    path.push(name);
+    path.into()
+}
+
 /// An error of the file system together with the item it is about.
 pub fn failed(error: &std::io::Error, path: &Path) -> ErrorInfo {
     ErrorInfo::from_io(error).at(shown(path))
@@ -104,6 +120,17 @@ pub fn failed(error: &std::io::Error, path: &Path) -> ErrorInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_name_leads_out_of_the_folder() {
+        let folder = std::env::temp_dir().join("folder");
+        for name in ["a", "a:b", "C:"] {
+            let path = item(&folder, name);
+            let above = format!("{}{MAIN_SEPARATOR}", folder.display());
+            assert_eq!(path.to_str().unwrap(), format!("{above}{name}"));
+            assert_eq!(item(Path::new(&above), name), path);
+        }
+    }
 
     #[cfg(windows)]
     #[test]

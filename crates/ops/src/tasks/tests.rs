@@ -528,7 +528,7 @@ fn changes_that_follow_from_each_other_are_told_one_after_another() {
         let path = |name: &str| PathBuf::from(format!("/{name}"));
         tools.watch.moved(&path("a"), &path("b"));
         tools.watch.moved(&path("x"), &path("y"));
-        tools.watch.moved(&path("b/in"), &path("c"));
+        tools.watch.moved(&path("b").join("in"), &path("c"));
         for number in 0..12_000 {
             tools.watch.created(&path(&format!("n{number}")));
         }

@@ -49,7 +49,7 @@ impl Place {
     pub fn at(&self, path: &str) -> PathBuf {
         let files = self.all.join("files");
         path.split('/')
-            .fold(files, |folder, name| folder.join(name))
+            .fold(files, |folder, name| crate::paths::item(&folder, name))
     }
 
     /// Something of the application, not of the user.
@@ -88,7 +88,7 @@ impl Place {
     }
 
     pub fn failing(&self, at: usize, fault: Fault) -> Arc<Faulty<Real>> {
-        let mut disk = Faulty::new(self.real(), at, fault);
+        let mut disk = Faulty::new(self.real(), at, fault).quick();
         if self.drives {
             disk = disk.with_drives(&self.at(""));
         }
@@ -96,7 +96,7 @@ impl Place {
     }
 
     pub fn journal_unrecovered(&self, disk: Arc<dyn Disk>) -> Journal {
-        Journal::open(&self.all.join("journal.db"), disk).unwrap()
+        Journal::open_quick(&self.all.join("journal.db"), disk).unwrap()
     }
 
     /// As after a restart.
@@ -111,10 +111,13 @@ impl Place {
         let disk = self.disk();
         let journal = self.journal(disk.clone());
         if let Some(next) = journal.undoable().unwrap() {
-            let told = format!("{what}, {:#?}, {:#?}", self.tree(), next.effects);
+            let effects = next.effects.clone();
             let (step, mut work) = reversal(next, false);
             let (result, _) = attempt(&mut work, &disk, &journal, step, None);
-            assert_eq!(result, Ok(vec![]), "{told}");
+            // Only then, because there can be many of them.
+            if result != Ok(vec![]) {
+                panic!("{what}, {result:?}, {:#?}, {effects:#?}", self.tree());
+            }
         }
     }
 

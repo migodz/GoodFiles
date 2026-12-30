@@ -4,7 +4,7 @@ use crate::arrange::{Arrange, Relocation};
 use crate::disk::Disk;
 use crate::look::Look;
 use crate::names::{self, key};
-use crate::paths::shown;
+use crate::paths::{item, shown};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -65,7 +65,7 @@ fn finally(folder: &Path, names: &HashMap<Vec<u16>, String>) -> PathBuf {
 pub fn check(changes: &[(PathBuf, String)], disk: &dyn Disk) -> Vec<Option<ErrorInfo>> {
     let new: Vec<PathBuf> = changes
         .iter()
-        .map(|(path, name)| path.with_file_name(name))
+        .map(|(path, name)| item(path.parent().unwrap_or(path), name))
         .collect();
     let old_key = |index: usize| key(changes[index].0.as_os_str());
     let keys: Vec<Vec<u16>> = new.iter().map(|path| key(path.as_os_str())).collect();

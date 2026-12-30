@@ -700,8 +700,9 @@ fn chosen_items_are_copied_later_and_others_given_up() {
     })
     .unwrap();
     let start = Instant::now();
-    while !f.place.tree().contains_key("b/2") {
+    while !f.place.at("b/2").exists() {
         assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(f.wait(task, OperationState::Partial).failed_items, 2);
     f.call::<SkipFailed>(gf_contracts::ops::SkipFailures {

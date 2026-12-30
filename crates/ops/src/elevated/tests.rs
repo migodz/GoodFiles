@@ -672,7 +672,7 @@ fn a_move_survives_the_end_of_the_helper_at_every_step() {
                 place.file(file, file);
             }
             let disk = |drives: bool| {
-                let disk = Faulty::new(local(), 0, Fault::Crash);
+                let disk = Faulty::new(local(), 0, Fault::Crash).quick();
                 if drives {
                     disk.with_drives(&place.0)
                 } else {
@@ -681,7 +681,8 @@ fn a_move_survives_the_end_of_the_helper_at_every_step() {
             };
             let server = Server::of(Arc::new(disk(drives)));
             let elevated = server.connect("me", limit).unwrap();
-            let journal = Journal::open(&place.0.join("journal"), Arc::new(disk(drives))).unwrap();
+            let journal =
+                Journal::open_quick(&place.0.join("journal"), Arc::new(disk(drives))).unwrap();
             let running = journal.begin(&summary(), Step::Do).unwrap();
             let tools = Tools {
                 disk: &elevated,

@@ -117,13 +117,16 @@ fn a_decision_for_all_stays_one_when_the_work_is_tried_again() {
     // The copy fails after its name was judged.
     let failing = |at| place.failing(at, Fault::Error(ErrorKind::PermissionDenied));
     let way = COPY.rest(Resolution::KeepNewer);
-    let mut failed = 0;
-    for at in 1..12 {
+    let mut failed = vec![];
+    for at in 1.. {
         let disk = failing(at);
         let conflicts = Conflicts::new(way.rest);
         let (outcome, _) = way.run_again(&disk, &conflicts, entries.clone(), vec![]);
+        if !disk.reached() {
+            break;
+        }
         for failure in outcome.failures {
-            failed += 1;
+            failed.push(at);
             assert_eq!(failure.entry.decision, None);
             // Somebody changes the existing file before the next attempt.
             place.put("b/x.txt", "changed");
@@ -134,7 +137,7 @@ fn a_decision_for_all_stays_one_when_the_work_is_tried_again() {
         }
         place.put_old("b/x.txt", "existing", 60);
     }
-    assert!(failed > 3, "{failed}");
+    assert!(failed.len() > 3, "{failed:?}");
 }
 
 #[test]

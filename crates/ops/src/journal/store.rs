@@ -105,6 +105,28 @@ pub fn open(file: &Path) -> Result<Connection> {
     }
 }
 
+/// Like [`open`], without waiting for the drive. A new file is a copy of an empty one.
+#[cfg(test)]
+pub fn open_quick(file: &Path) -> Result<Connection> {
+    static EMPTY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let empty = || {
+        let name = format!("gf-ops-empty-{}.db", std::process::id());
+        let file = std::env::temp_dir().join(name);
+        let _ = std::fs::remove_file(&file);
+        drop(open(&file).unwrap());
+        let empty = std::fs::read(&file).unwrap();
+        std::fs::remove_file(file).unwrap();
+        empty
+    };
+    if !file.exists() {
+        std::fs::write(file, EMPTY.get_or_init(empty)).unwrap();
+    }
+    let db = open(file)?;
+    db.pragma_update(None, "synchronous", "OFF")
+        .map_err(|error| database(&error))?;
+    Ok(db)
+}
+
 /// Processes that create the file at the same moment are refused at once, whatever the timeout
 /// of the connection.
 fn connect_patiently(file: &Path) -> Result<Connection> {

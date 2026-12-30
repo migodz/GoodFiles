@@ -56,7 +56,8 @@ impl Place {
             journal: None,
         };
         let file = place.at("journal/journal.db");
-        place.journal = Some(Journal::open(&file, Arc::new(place.disk())).unwrap());
+        fs::create_dir(file.parent().unwrap()).unwrap();
+        place.journal = Some(Journal::open_quick(&file, Arc::new(place.disk())).unwrap());
         place
     }
 

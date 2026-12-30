@@ -145,7 +145,17 @@ impl Journal {
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder).map_err(|e| paths::failed(&e, folder))?;
         }
-        let db = store::open(file)?;
+        Self::with(store::open(file)?, file, disk)
+    }
+
+    /// For tests that open many. Does not wait for the drive, whose memory survives a crash that
+    /// is only pretended.
+    #[cfg(test)]
+    pub fn open_quick(file: &Path, disk: Arc<dyn Disk>) -> Result<Self> {
+        Self::with(store::open_quick(file)?, file, disk)
+    }
+
+    fn with(db: Connection, file: &Path, disk: Arc<dyn Disk>) -> Result<Self> {
         let owner: String = db
             .query_row("SELECT lower(hex(randomblob(8)))", [], |row| row.get(0))
             .map_err(fail)?;
