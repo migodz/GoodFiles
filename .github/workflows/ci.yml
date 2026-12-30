@@ -16,6 +16,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  public-text:
+    name: Public text
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: No links to private sessions
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          BODY: ${{ github.event.pull_request.body }}
+        run: |
+          links='claude\.ai/code/(session|project)'
+          lines="$links|^Claude-Session:|^_?Requested by"
+          failed=0
+          if git grep -nIE "$links"; then
+            echo "::error::A file links to a private session."; failed=1
+          fi
+          if git log --format='%h %s%n%b' "$BASE..$HEAD" | grep -E "$lines"; then
+            echo "::error::A commit message names a private session."; failed=1
+          fi
+          if printf '%s\n' "$BODY" | tr -d '\r' | grep -E "$lines"; then
+            echo "::error::The description of the pull request names a private session."; failed=1
+          fi
+          exit $failed
+
   interface:
     name: Interface
     runs-on: ubuntu-latest
