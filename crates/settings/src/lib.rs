@@ -45,6 +45,16 @@ impl Settings {
         }
     }
 
+    /// For the host itself. `settings.get` answers with the defaults when the file cannot be read
+    /// or is damaged; this fails, so that nothing is recorded or deleted because of a default
+    /// that the user may have changed. Works beside the module, on a value of its own.
+    pub fn stored(&self) -> Result<SettingsMap> {
+        // As in `values`.
+        let _others = self.lock(READING_PATIENCE);
+        load(&self.file)?
+            .map_err(|_| ErrorInfo::new(ErrorCode::Corrupt).at(self.file.to_string_lossy()))
+    }
+
     fn values(&self) -> Result<SettingsMap> {
         // The file is always complete, so it can be read beside a process that hangs.
         let _others = self.lock(READING_PATIENCE);
@@ -206,14 +216,19 @@ fn is_same(a: &Path, b: &Path) -> bool {
 /// extension `damaged`. The file itself stays until a change replaces it, because another
 /// process may have written it anew in the meantime.
 fn read(file: &Path) -> Result<SettingsMap> {
-    let bytes = match std::fs::read(file) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(SettingsMap::default()),
-        result => result.map_err(|e| failed(&e, file))?,
-    };
-    serde_json::from_slice(&bytes).or_else(|_| {
-        std::fs::write(file.with_extension("damaged"), &bytes).map_err(|e| failed(&e, file))?;
+    load(file)?.or_else(|damaged| {
+        std::fs::write(file.with_extension("damaged"), damaged).map_err(|e| failed(&e, file))?;
         Ok(SettingsMap::default())
     })
+}
+
+/// The inner error has the contents of a damaged file.
+fn load(file: &Path) -> Result<std::result::Result<SettingsMap, Vec<u8>>> {
+    match std::fs::read(file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Ok(SettingsMap::default())),
+        Err(error) => Err(failed(&error, file)),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).map_err(|_| bytes)),
+    }
 }
 
 /// Replaces the file in one step, so a crash leaves either the old or the new contents.
@@ -579,6 +594,30 @@ mod tests {
         let announced = announced.all.lock().unwrap();
         let reset = announced.iter().map(|(event, _)| &event["reset"]);
         assert!(reset.eq([&json!(["settings.theme"]), &json!(["settings.historyDays"])]));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_host_can_tell_defaults_from_settings_that_cannot_be_read() {
+        let folder = folder("known");
+        let file = folder.join("settings.json");
+        let settings = Settings::new(file.clone());
+        let (runtime, _) = start(&file);
+        let get = || runtime.context().call::<GetSettings>(Empty {}).unwrap();
+        assert!(settings.stored().unwrap().values.is_empty());
+
+        store(&file, &json!({ "settings.keepRecent": false }));
+        assert_eq!(settings.stored().unwrap().values, get().values);
+
+        std::fs::write(&file, "{ not json").unwrap();
+        assert_eq!(settings.stored().unwrap_err().code, ErrorCode::Corrupt);
+        assert!(get().values.is_empty());
+
+        // A folder in its place fails to read for every user, also for administrators.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(settings.stored().is_err());
+        assert!(get().values.is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
