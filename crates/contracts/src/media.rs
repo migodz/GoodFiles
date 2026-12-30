@@ -125,6 +125,39 @@ pub struct ArchiveEntry {
     pub modified_ms: Option<TimestampMs>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ExtractTextParams {
+    pub item: ItemRef,
+    /// Chosen by the caller, unique among the extractions that have not been answered; see
+    /// `media.cancelExtraction`.
+    pub extraction: u32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct Extraction {
+    pub extraction: u32,
+}
+
+/// All text of a document, for the content index. `Preview` holds what the interface shows.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ExtractedText {
+    /// In reading order, without empty ones. None at all when the document holds only
+    /// pictures, such as a scan. In a sheet every row is a paragraph, in plain text every
+    /// line. Those above 16 KB are divided, at white space where there is some.
+    pub paragraphs: Vec<Paragraph>,
+    /// The document has more than 16 MB of text or 200,000 paragraphs; the rest is left out.
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Paragraph {
+    pub text: String,
+    /// Page on which the paragraph begins, slide or sheet, from 1. `null` when the file does
+    /// not tell: plain text has no pages, and a text document has them only when the program
+    /// that saved it noted its page breaks. Never estimated.
+    pub page: Option<u32>,
+}
+
 /// A labelled fact about a file, such as the exposure time or the number of pages.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Property {
@@ -248,6 +281,19 @@ contract! {
         /// begun is dropped and the request answered with 404; asking again starts anew.
         Release = "media.release" (ReleaseParams) -> Empty;
         GetPreview = "media.preview" (ItemParams) -> Preview;
+        /// For the content index of `search`, not for the interface: works in the background at
+        /// low priority, two files at a time, while others wait.
+        ///
+        /// These failures stay until the file changes: `passwordRequired`, `unsupported` for
+        /// formats without text, `tooLarge` for a file too large to be opened, and `corrupt`,
+        /// also when the contents made the reader crash or get stuck. Others may pass, such as
+        /// `offline` when the location does not answer. A file in the cloud is not downloaded
+        /// and fails with `onlyInCloud`.
+        ExtractText = "media.extractText" (ExtractTextParams) -> ExtractedText;
+        /// The extraction then fails with `cancelled` within 200 ms, also when it still waits for
+        /// others. Has no effect on a request that has not arrived yet, so a caller that cancels
+        /// right after asking repeats this until the extraction is answered.
+        CancelExtraction = "media.cancelExtraction" (Extraction) -> Empty;
         GetProperties = "media.properties" (ItemParams) -> Properties;
         ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;
         /// Keeps the pictures that are already saved.
