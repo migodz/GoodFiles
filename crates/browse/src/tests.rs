@@ -22,6 +22,12 @@ fn view(filter: &str) -> ViewSpec {
         show_hidden: false,
         collation: ChineseCollation::Pinyin,
         filter: filter.into(),
+        group: None,
+        show_protected: false,
+        kinds: vec![],
+        tags: vec![],
+        modified_after_ms: None,
+        modified_before_ms: None,
     }
 }
 

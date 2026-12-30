@@ -102,6 +102,8 @@ pub enum ErrorCode {
     TooLarge,
     /// A network service rejected the credentials.
     Unauthorized,
+    /// The archive is encrypted, and the password is missing or wrong.
+    PasswordRequired,
     RateLimited,
     Network,
 }
@@ -121,6 +123,17 @@ pub enum ErrorCode {
 pub enum ItemRef {
     Path { path: String },
     Entry { listing: ListingId, entry: u32 },
+}
+
+/// Text that logs and error messages never show.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(type = "string")]
+pub struct Secret(pub String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(…)")
+    }
 }
 
 /// An open, sorted and filtered folder view.
@@ -194,5 +207,17 @@ impl FileKind {
             b"lnk" | b"url" => Self::Shortcut,
             _ => Self::Other,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Secret;
+
+    #[test]
+    fn secrets_travel_as_text_but_are_never_printed() {
+        let secret: Secret = serde_json::from_str("\"pass\"").unwrap();
+        assert_eq!(serde_json::to_string(&secret).unwrap(), "\"pass\"");
+        assert!(!format!("{secret:?}").contains("pass"));
     }
 }
