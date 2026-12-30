@@ -5,7 +5,7 @@ import { type KeyboardEvent, useCallback, useEffect, useRef, useSyncExternalStor
 import { SlotContent } from "../../core/app";
 import { runCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { navigate, type Place } from "../../core/navigation";
+import { folderName, navigate, type Place } from "../../core/navigation";
 import css from "./folder-page.module.css";
 import { formatDate } from "./format-date";
 import { moveCurrent, openFolder, useFolder } from "./store";
@@ -47,6 +47,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   };
 
   const crumbs = opened?.breadcrumbs ?? [];
+  const title = crumbs.at(-1)?.label ?? folderName(place.path);
   return (
     <div className={css.page}>
       <div className={css.toolbar}>
@@ -77,7 +78,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
         <SlotContent name="toolbar" />
       </div>
       <div ref={scroller} className={css.scroller}>
-        <h1 className={css.title}>{crumbs.at(-1)?.label}</h1>
+        <h1 className={css.title}>{title}</h1>
         {error && (
           <p role="alert" className={css.notice}>
             {t(`error.${error.code}`)}
@@ -89,7 +90,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
         {listing && listing.rows > 0 && (
           <div
             role="grid"
-            aria-label={crumbs.at(-1)?.label}
+            aria-label={title}
             aria-rowcount={listing.rows}
             aria-activedescendant={`folder-row-${current}`}
             tabIndex={0}

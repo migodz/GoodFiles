@@ -35,10 +35,12 @@ export const useFolder = create<FolderState>(() => ({
 const { getState, setState } = useFolder;
 let request = 0;
 let openedAt = 0;
+let opening = false;
 
 export async function openFolder(path: string): Promise<void> {
   const mine = ++request;
   openedAt = performance.now();
+  opening = true;
   try {
     const opened = await call("browse.open", { path, view: getState().view });
     if (mine !== request) {
@@ -48,6 +50,7 @@ export async function openFolder(path: string): Promise<void> {
     const previous = getState().opened;
     const early = pending.filter((frame) => frame.listing === opened.listing);
     pending = [];
+    opening = false;
     const listing = new Listing(opened.listing);
     for (const frame of early) listing.apply(frame);
     setState({ opened, listing, error: null, current: 0, version: getState().version + 1 });
@@ -55,8 +58,12 @@ export async function openFolder(path: string): Promise<void> {
     if (previous) await call("browse.close", { listing: previous.listing });
   } catch (error) {
     if (mine !== request) return;
+    opening = false;
+    pending = [];
     const info = error instanceof HostError ? error.info : { code: "internal" as const };
-    setState({ error: info, listing: null });
+    const { opened } = getState();
+    setState({ error: info, opened: null, listing: null });
+    if (opened) await call("browse.close", { listing: opened.listing });
   }
 }
 
@@ -67,7 +74,8 @@ export function setup(): void {
   onFrame((frame) => {
     const { listing } = getState();
     if (!listing || frame.listing !== listing.id) {
-      pending.push(frame);
+      // Frames of a folder that was closed a moment ago are dropped.
+      if (opening) pending.push(frame);
       return;
     }
     const wasEmpty = listing.rows === 0;

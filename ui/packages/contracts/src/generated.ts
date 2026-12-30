@@ -122,7 +122,7 @@ export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "c
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
- * the reason and the next step; `detail` is never shown as the message itself.
+ * the reason and the next step.
  */
 export type ErrorInfo = { code: ErrorCode, 
 /**
