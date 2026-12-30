@@ -246,8 +246,11 @@ impl Others {
         }
         ctx.emit(ItemsChanged {
             task,
+            started_ms: 0,
+            destination: None,
             created: vec![],
             moved,
+            restored: vec![],
             removed: vec![],
         });
         ctx.emit(status(OperationState::Done));
