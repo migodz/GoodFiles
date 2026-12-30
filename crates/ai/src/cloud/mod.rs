@@ -306,7 +306,13 @@ pub fn list_models(
 }
 
 fn read_models(body: &Value) -> Option<Vec<String>> {
-    let list = body["data"].as_array().or(body["models"].as_array())?;
+    let list = ["data", "models"]
+        .iter()
+        .find_map(|name| match body.get(name)? {
+            // Older versions of Ollama say this when no model is installed.
+            Value::Null => Some(&[][..]),
+            list => list.as_array().map(Vec::as_slice),
+        })?;
     let id = |model: &Value| {
         let id = model["id"].as_str().or(model["name"].as_str())?;
         Some(id.strip_prefix("models/").unwrap_or(id).to_owned())
