@@ -1,7 +1,7 @@
 //! The files of the program that runs the model. Nothing is started that is not known.
 
 use super::catalog::ProgramFile;
-use super::{digest, system};
+use super::{digest, failure, system};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Result};
 use std::fs::{self, File};
@@ -69,10 +69,7 @@ impl<R: Read> Read for Copy<R> {
 /// Makes sure that the folder contains exactly `files`, unchanged. They stay so for as long as
 /// the result is held. Libraries are loaded by their names, so one too many is just as bad.
 pub fn check(folder: &Path, files: &[ProgramFile], cancel: &CancelToken) -> Result<Vec<File>> {
-    let failed = |error: io::Error| match error.kind() {
-        ErrorKind::NotFound => ErrorCode::VerificationFailed.into(),
-        _ => ErrorInfo::from_io(&error).at(folder.to_string_lossy()),
-    };
+    let failed = |error| unreadable(&error, folder);
     let held = files
         .iter()
         .map(|file| {
@@ -91,4 +88,11 @@ pub fn check(folder: &Path, files: &[ProgramFile], cancel: &CancelToken) -> Resu
         }
     }
     Ok(held)
+}
+
+pub(super) fn unreadable(error: &io::Error, folder: &Path) -> ErrorInfo {
+    match error.kind() {
+        ErrorKind::NotFound => ErrorCode::VerificationFailed.into(),
+        _ => failure(error).at(folder.to_string_lossy()),
+    }
 }

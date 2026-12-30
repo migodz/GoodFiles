@@ -110,10 +110,10 @@ impl Http for Mirrors {
 }
 
 /// A folder for one test.
-struct Folder(PathBuf);
+pub struct Folder(PathBuf);
 
 impl Folder {
-    fn new(name: &str) -> Self {
+    pub fn new(name: &str) -> Self {
         let folder = std::env::temp_dir().join(format!("gf-ai-{}-{name}", std::process::id()));
         let _ = fs::remove_dir_all(&folder);
         fs::create_dir_all(&folder).unwrap();
@@ -295,6 +295,14 @@ fn finish(installer: &Installer) -> LocalModel {
     let running = lock(&installer.running).take();
     running.unwrap().thread.join().unwrap();
     installer.state()
+}
+
+/// For tests of what needs an installed model.
+pub fn installed(name: &str) -> (Folder, Installer) {
+    let setup = Setup::new(name);
+    let installer = setup.installer();
+    assert_eq!(finish(&installer), setup.installed());
+    (setup.folder, installer)
 }
 
 fn failure(state: &LocalModel) -> ErrorCode {

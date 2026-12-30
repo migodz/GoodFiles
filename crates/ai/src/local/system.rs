@@ -10,15 +10,32 @@ mod of_windows {
     use crate::local::catalog::Mirror;
     use std::fs::File;
     use std::io;
+    use std::net::Ipv4Addr;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
+    use std::process::Child;
+    use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE};
     use windows::Win32::Globalization::GetUserDefaultGeoName;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows::Win32::Networking::WinSock::AF_INET;
     use windows::Win32::Security::Cryptography::{
-        BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
-        BCryptFinishHash, BCryptHashData,
+        BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash, BCryptGenRandom, BCryptHashData,
     };
     use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDiskFreeSpaceExW};
+    use windows::Win32::System::Diagnostics::Debug::{
+        GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+        THREAD_ERROR_MODE,
+    };
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
     use windows::core::PCWSTR;
 
     /// Bytes that the user may still write to the disk of `folder`.
@@ -38,6 +55,20 @@ mod of_windows {
             .open(path)
     }
 
+    /// For the start of a program. It inherits the error mode, so that Windows ends it when a
+    /// library is blocked or missing, and does not show a dialog and wait.
+    pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
+        // SAFETY: Plain values. Other threads see the mode for a moment, which only keeps them
+        // from showing such dialogs as well.
+        unsafe {
+            let before = THREAD_ERROR_MODE(GetErrorMode());
+            SetErrorMode(before | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+            let result = start();
+            SetErrorMode(before);
+            result
+        }
+    }
+
     /// The mirror that is probably the faster one, by the region set in Windows.
     pub fn nearest() -> Mirror {
         let mut name = [0; 16];
@@ -50,6 +81,14 @@ mod of_windows {
         } else {
             Mirror::HuggingFace
         }
+    }
+
+    /// Fit for a key.
+    pub fn random() -> io::Result<[u8; 32]> {
+        let mut bytes = [0; 32];
+        // SAFETY: The buffer carries its length.
+        unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok()?;
+        Ok(bytes)
     }
 
     pub struct Sha256(BCRYPT_HASH_HANDLE);
@@ -85,13 +124,79 @@ mod of_windows {
             let _ = unsafe { BCryptDestroyHash(self.0) };
         }
     }
+
+    /// Whether this process, and no other, waits for connections on this port of 127.0.0.1.
+    pub fn listens(process: u32, port: u16) -> bool {
+        let mut table: Vec<u32> = Vec::new();
+        // The table can grow between two calls.
+        for _ in 0..5 {
+            let mut size = size_of_val(table.as_slice()) as u32;
+            // SAFETY: The table has `size` bytes and is aligned for its rows of `u32`.
+            let result = unsafe {
+                GetExtendedTcpTable(
+                    Some(table.as_mut_ptr().cast()),
+                    &mut size,
+                    false,
+                    u32::from(AF_INET.0),
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                )
+            };
+            if result == ERROR_INSUFFICIENT_BUFFER.0 {
+                table = vec![0; (size as usize).div_ceil(4) + 64];
+                continue;
+            }
+            if result != 0 {
+                return false;
+            }
+            const ROW: usize = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
+            let Some((&count, rows)) = table.split_first() else {
+                return false;
+            };
+            let home = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+            let mut owners = (rows.as_chunks::<ROW>().0.iter().take(count as usize))
+                // The port is in network order.
+                .filter(|[_, address, at, ..]| *address == home && u16::from_be(*at as u16) == port)
+                .map(|[.., owner]| *owner)
+                .peekable();
+            return owners.peek().is_some() && owners.all(|owner| owner == process);
+        }
+        false
+    }
+
+    /// Its processes end when it is dropped, and also when the application crashes, because
+    /// Windows closes the handle then.
+    pub struct Job {
+        _handle: OwnedHandle,
+    }
+
+    impl Job {
+        pub fn around(child: &Child) -> io::Result<Self> {
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: The new handle has no other owner and is not inherited by processes. The
+            // structure lives through the call and its size is given.
+            unsafe {
+                let job = CreateJobObjectW(None, None)?;
+                let handle = OwnedHandle::from_raw_handle(job.0);
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of_val(&limits) as u32,
+                )?;
+                AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()))?;
+                Ok(Self { _handle: handle })
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod elsewhere {
     use crate::local::catalog::Mirror;
     use std::fs::File;
-    use std::io;
+    use std::io::{self, Read};
     use std::path::Path;
 
     pub fn free_space(_folder: &Path) -> Option<u64> {
@@ -102,8 +207,22 @@ mod elsewhere {
         File::open(path)
     }
 
+    pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
+        start()
+    }
+
+    pub fn listens(_process: u32, _port: u16) -> bool {
+        true
+    }
+
     pub fn nearest() -> Mirror {
         Mirror::HuggingFace
+    }
+
+    pub fn random() -> io::Result<[u8; 32]> {
+        let mut bytes = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// As in FIPS 180-4.
@@ -195,6 +314,18 @@ mod elsewhere {
 #[cfg(test)]
 mod tests {
     use super::Sha256;
+
+    #[cfg(windows)]
+    #[test]
+    fn knows_who_listens_on_a_port() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let own = std::process::id();
+        assert!(super::listens(own, port));
+        assert!(!super::listens(own + 1, port));
+        drop(listener);
+        assert!(!super::listens(own, port));
+    }
 
     fn digest(parts: &[&[u8]]) -> String {
         let mut hash = Sha256::new().unwrap();

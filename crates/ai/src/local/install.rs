@@ -746,4 +746,4 @@ fn bytes_in(path: &Path) -> u64 {
 
 #[cfg(test)]
 #[path = "install_tests.rs"]
-mod tests;
+pub(crate) mod tests;
