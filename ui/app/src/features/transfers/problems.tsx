@@ -1,110 +1,128 @@
-import type { ErrorInfo, OperationStatus } from "@goodfiles/contracts";
-import { Banner, Button } from "@goodfiles/kit";
-import { ArrowClockwise, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import type { ItemFailure, OperationStatus } from "@goodfiles/contracts";
+import { Banner, Button, IconButton } from "@goodfiles/kit";
+import {
+  ArrowClockwise,
+  CloudSlash,
+  FolderOpen,
+  type Icon,
+  Play,
+  ShieldCheck,
+  WarningCircle,
+  X,
+} from "@phosphor-icons/react";
+import { type ReactNode, useEffect, useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
+import { useSettings } from "../../core/settings";
+import { useFolderLabel } from "../operations/path-text";
 import type { Task } from "../operations/tasks";
-import { elevateTask, retryTask } from "./actions";
+import { changeTarget, elevate, resumeTask, retry, skip } from "./actions";
 import { type Problem, problemsOf, verbOf } from "./model";
 import css from "./problems.module.css";
 
 /** What has to be decided or done about an operation, one below the other. */
-export function Problems({ task }: { task: Task }) {
-  const { status } = task;
-  return problemsOf(status).map((problem) => (
+export function Problems({ task: { status } }: { task: Task }) {
+  const mayElevate = useSettings((all) => all["settings.protectedFolders"] !== "never");
+  return problemsOf(status, mayElevate).map((problem) => (
     <ProblemBanner key={problem.kind} problem={problem} status={status} />
   ));
 }
+
+interface BannerProps {
+  tone: "warning" | "danger";
+  title: string;
+  icon?: Icon;
+  children?: ReactNode;
+  action?: ReactNode;
+  below?: ReactNode;
+}
+
+const Note = ({ tone, title, icon = WarningCircle, children, action, below }: BannerProps) => (
+  <div className={css.problem}>
+    <Banner inside tone={tone} icon={icon} title={title} actions={action}>
+      {children}
+    </Banner>
+    {below}
+  </div>
+);
+
+const nameOf = ({ error }: ItemFailure) => error.path?.split("\\").at(-1) ?? "";
 
 function ProblemBanner({ problem, status }: { problem: Problem; status: OperationStatus }) {
   const { t } = useText();
   const [open, setOpen] = useState(false);
   const [asking, setAsking] = useState(false);
   const { task, operation, doneItems } = status;
-  const moves = verbOf(status) === "move";
+  const moves = verbOf(operation.kind) === "move";
   switch (problem.kind) {
     case "conflicts": {
-      const name = operation.sample ?? "";
+      const values = { count: problem.count, name: operation.sample ?? "" };
       return (
-        <div className={css.problem}>
-          <Banner
-            inside
-            tone="warning"
-            icon={WarningCircle}
-            title={t(moves ? "transfers.conflictsMove" : "transfers.conflicts", {
-              count: problem.count,
-              name,
-            })}
-          >
-            {doneItems > 0 &&
-              t(moves ? "transfers.othersMoved" : "transfers.othersCopied", { count: doneItems })}
-          </Banner>
-        </div>
+        <Note
+          tone="warning"
+          title={t(moves ? "transfers.conflictsMove" : "transfers.conflicts", values)}
+        >
+          {doneItems > 0 &&
+            t(moves ? "transfers.othersMoved" : "transfers.othersCopied", { count: doneItems })}
+        </Note>
       );
     }
-    case "elevation":
+    case "elevation": {
+      // The status does not name all of them when there are very many.
+      const all = status.failedItems > status.failures.length;
+      const ids = all ? null : problem.failures.map(({ id }) => id);
+      const ask = () => {
+        setAsking(true);
+        void elevate(task, ids).finally(() => setAsking(false));
+      };
       return (
-        <div className={css.problem}>
-          <Banner
-            inside
-            tone="warning"
-            icon={WarningCircle}
-            title={t("transfers.needsElevation", { count: problem.count })}
-            actions={
-              <Button
-                variant="primary"
-                icon={ShieldCheck}
-                busy={asking}
-                onClick={() => {
-                  setAsking(true);
-                  void elevateTask(task).finally(() => setAsking(false));
-                }}
-              >
-                {t("transfers.elevate")}
-              </Button>
-            }
-          >
-            {t("transfers.needsElevationHint")}
-          </Banner>
-        </div>
+        <Note
+          tone="warning"
+          title={t("transfers.needsElevation", { count: problem.count })}
+          action={
+            <Button variant="primary" icon={ShieldCheck} busy={asking} onClick={ask}>
+              {t("transfers.elevate")}
+            </Button>
+          }
+        >
+          {t("transfers.needsElevationHint")}
+        </Note>
       );
-    case "verification":
+    }
+    case "verification": {
+      const { failure } = problem;
       return (
-        <div className={css.problem}>
-          <Banner
-            inside
-            tone="danger"
-            icon={WarningCircle}
-            title={t("transfers.differs", { name: problem.name })}
-            actions={
-              <Button variant="primary" icon={ArrowClockwise} onClick={() => void retryTask(task)}>
-                {t("transfers.copyAgain")}
-              </Button>
-            }
-          />
-        </div>
+        <Note
+          tone="danger"
+          title={t("transfers.differs", { name: nameOf(failure) })}
+          action={
+            <Button
+              variant="primary"
+              icon={ArrowClockwise}
+              onClick={() => void retry(task, [failure.id])}
+            >
+              {t("transfers.copyAgain")}
+            </Button>
+          }
+        />
       );
-    default:
+    }
+    default: {
+      const verb = verbOf(operation.kind) ?? "copy";
       return (
-        <div className={css.problem}>
-          <Banner
-            inside
-            tone="danger"
-            icon={WarningCircle}
-            title={t(moves ? "transfers.notMoved" : "transfers.notCopied", {
-              count: problem.count,
-            })}
-            actions={
-              <Button aria-expanded={open} onClick={() => setOpen(!open)}>
-                {t(open ? "transfers.hideDetails" : "transfers.showDetails")}
-              </Button>
-            }
-          />
-          {open && <Failures status={status} />}
-        </div>
+        <Note
+          tone="danger"
+          title={t(`transfers.not.${verb}`, { count: problem.count })}
+          action={
+            <Button aria-expanded={open} onClick={() => setOpen(!open)}>
+              {t(open ? "transfers.hideDetails" : "transfers.showDetails")}
+            </Button>
+          }
+          below={open && <Failures status={status} />}
+        />
       );
+    }
   }
 }
 
@@ -113,37 +131,43 @@ const PART = 100;
 
 function Failures({ status }: { status: OperationStatus }) {
   const { t } = useText();
-  const { task, failedItems } = status;
-  const [items, setItems] = useState<readonly ErrorInfo[]>(status.failures);
-  const more = () =>
+  const { task, failedItems, failures } = status;
+  /** Those after the ones that the status contains. */
+  const [more, setMore] = useState<readonly ItemFailure[]>([]);
+  const known = new Set(failures.map(({ id }) => id));
+  const items = [...failures, ...more.filter(({ id }) => !known.has(id))];
+  const readMore = () =>
     call("ops.failures", { task, offset: items.length, limit: PART }).then(
-      (answer) => setItems([...items, ...answer.items]),
+      (answer) => setMore([...more, ...answer.items]),
       showError,
     );
   return (
     <>
       <ul className={css.failures}>
         {items.map((failure) => (
-          <Failure key={failure.path ?? failure.code} failure={failure} />
+          <Failure key={failure.id} task={task} failure={failure} />
         ))}
       </ul>
-      <div className={css.actions}>
-        <Button icon={ArrowClockwise} onClick={() => void retryTask(task)}>
-          {t("transfers.retryAll")}
-        </Button>
-        {items.length < failedItems && (
-          <Button variant="ghost" onClick={() => void more()}>
-            {t("transfers.moreFailures", { count: failedItems - items.length })}
+      {(items.length > 1 || items.length < failedItems) && (
+        <div className={css.actions}>
+          <Button icon={ArrowClockwise} onClick={() => void retry(task, null)}>
+            {t("transfers.retryAll")}
           </Button>
-        )}
-      </div>
+          {items.length < failedItems && (
+            <Button variant="ghost" onClick={() => void readMore()}>
+              {t("transfers.moreFailures", { count: failedItems - items.length })}
+            </Button>
+          )}
+        </div>
+      )}
     </>
   );
 }
 
-function Failure({ failure: { path, code } }: { failure: ErrorInfo }) {
+function Failure({ task, failure }: { task: number; failure: ItemFailure }) {
   const { t } = useText();
   const [app, setApp] = useState<string | null>(null);
+  const { path, code } = failure.error;
   useEffect(() => {
     if (code !== "inUse" || !path) return;
     let wanted = true;
@@ -156,7 +180,7 @@ function Failure({ failure: { path, code } }: { failure: ErrorInfo }) {
       wanted = false;
     };
   }, [path, code]);
-  const name = path?.split("\\").at(-1) ?? "";
+  const name = nameOf(failure);
   return (
     <li>
       <span className={css.name} title={path}>
@@ -165,6 +189,72 @@ function Failure({ failure: { path, code } }: { failure: ErrorInfo }) {
       <span className={css.reason}>
         {app ? t("transfers.usedBy", { app }) : t(`error.${code}`)}
       </span>
+      <IconButton
+        icon={ArrowClockwise}
+        size={16}
+        label={t("transfers.retryName", { name })}
+        onClick={() => void retry(task, [failure.id])}
+      />
+      <IconButton
+        icon={X}
+        size={15}
+        label={t("transfers.skipName", { name })}
+        onClick={() => void skip(task, [failure.id])}
+      />
     </li>
+  );
+}
+
+/** Why an operation stopped by itself, below it. Nothing when a person paused it. */
+export function Interruption({ status }: { status: OperationStatus }) {
+  const { t, bytes } = useText();
+  const reason = status.state === "paused" ? status.paused : null;
+  const place = useFolderLabel(reason && reason.kind !== "user" ? reason.path : "");
+  const { task } = status;
+  if (!reason || reason.kind === "user") return null;
+  const resume = (label: string, icon: Icon) => (
+    <Button variant="primary" icon={icon} onClick={() => void resumeTask(task)}>
+      {t(label)}
+    </Button>
+  );
+  if (reason.kind === "connectionLost") {
+    return (
+      <Note
+        tone="warning"
+        icon={CloudSlash}
+        title={t("transfers.connectionLost", { place })}
+        action={resume("transfers.tryNow", ArrowClockwise)}
+      />
+    );
+  }
+  if (reason.kind === "driveRemoved") {
+    return (
+      <Note
+        tone="warning"
+        title={t("transfers.driveRemoved", { place })}
+        action={resume("transfers.goOn", Play)}
+      />
+    );
+  }
+  const values = { place, size: bytes(reason.missingBytes) };
+  return status.hasChanges ? (
+    <Note
+      tone="warning"
+      title={t("transfers.diskFull", values)}
+      action={resume("transfers.goOn", Play)}
+    />
+  ) : (
+    <Note
+      tone="warning"
+      title={t("transfers.diskFullElsewhere", values)}
+      action={
+        <>
+          <Button onClick={() => void resumeTask(task)}>{t("transfers.goOn")}</Button>
+          <Button variant="primary" icon={FolderOpen} onClick={() => void changeTarget(task)}>
+            {t("transfers.changeTarget")}
+          </Button>
+        </>
+      }
+    />
   );
 }

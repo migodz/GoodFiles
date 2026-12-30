@@ -1,10 +1,16 @@
 // Which operations the page shows, and in which part of it.
-import type { ErrorInfo, OperationKind, OperationStatus, TaskId } from "@goodfiles/contracts";
+import type {
+  ItemFailure,
+  OperationKind,
+  OperationStatus,
+  OperationStep,
+  TaskId,
+} from "@goodfiles/contracts";
 import { isEnded } from "../operations/progress";
 import type { Task } from "../operations/tasks";
 
 /** What an operation is called here. Quick changes, such as a new name, are not listed. */
-export type Verb = "copy" | "move" | "compress" | "extract" | "delete";
+export type Verb = "copy" | "move" | "compress" | "extract" | "delete" | "restore";
 
 const VERBS: Partial<Record<OperationKind, Verb>> = {
   copy: "copy",
@@ -16,11 +22,12 @@ const VERBS: Partial<Record<OperationKind, Verb>> = {
   recycle: "delete",
   deletePermanently: "delete",
   purge: "delete",
+  restore: "restore",
 };
 
 /** `null` for an operation that the page leaves out. */
-export function verbOf({ operation, step }: OperationStatus): Verb | null {
-  const verb = VERBS[operation.kind] ?? null;
+export function verbOf(kind: OperationKind, step: OperationStep = "do"): Verb | null {
+  const verb = VERBS[kind] ?? null;
   // Taking back a move is a move as well; taking back anything else is quick.
   return step === "undo" && verb !== "move" ? null : verb;
 }
@@ -28,24 +35,25 @@ export function verbOf({ operation, step }: OperationStatus): Verb | null {
 /** What has to be decided or done about an operation, in the order in which it is shown. */
 export type Problem =
   | { kind: "conflicts"; count: number }
-  | { kind: "elevation"; count: number }
+  | { kind: "elevation"; count: number; failures: readonly ItemFailure[] }
   | { kind: "failures"; count: number }
-  | { kind: "verification"; name: string };
+  | { kind: "verification"; failure: ItemFailure };
 
-const nameOf = ({ path }: ErrorInfo) => path?.split("\\").filter(Boolean).at(-1) ?? "";
-
-export function problemsOf(status: OperationStatus): Problem[] {
-  const { state, conflicts, failures, failedItems } = status;
-  if (state === "needsDecision") return [{ kind: "conflicts", count: conflicts.length }];
+/** `mayElevate` is false when the settings forbid to ask for administrator rights. */
+export function problemsOf(status: OperationStatus, mayElevate = true): Problem[] {
+  const { state, openConflicts, failures, failedItems } = status;
+  if (state === "needsDecision") return [{ kind: "conflicts", count: openConflicts }];
   if (state !== "partial" && state !== "failed") return [];
   const problems: Problem[] = [];
-  const denied = failures.filter(({ code }) => code === "accessDenied").length;
-  const [unverified, ...more] = failures.filter(({ code }) => code === "verificationFailed");
+  const denied = mayElevate ? failures.filter(({ error }) => error.code === "accessDenied") : [];
+  const [unverified, ...more] = failures.filter(({ error }) => error.code === "verificationFailed");
   const single = unverified && more.length === 0;
-  const others = failedItems - denied - (single ? 1 : 0);
-  if (denied > 0) problems.push({ kind: "elevation", count: denied });
+  const others = failedItems - denied.length - (single ? 1 : 0);
+  if (denied.length > 0) {
+    problems.push({ kind: "elevation", count: denied.length, failures: denied });
+  }
   if (others > 0) problems.push({ kind: "failures", count: others });
-  if (single) problems.push({ kind: "verification", name: nameOf(unverified) });
+  if (single) problems.push({ kind: "verification", failure: unverified });
   return problems;
 }
 
@@ -54,20 +62,16 @@ export interface Transfers {
   active: Task[];
   /** Has at least one problem. */
   open: Task[];
-  /** Ended, the latest first. */
-  records: Task[];
 }
 
 export function transfersOf(tasks: ReadonlyMap<TaskId, Task>): Transfers {
-  const listed = [...tasks.values()].filter(({ status }) => verbOf(status) !== null);
+  const listed = [...tasks.values()].filter(
+    ({ status }) => verbOf(status.operation.kind, status.step) !== null,
+  );
   return {
     active: listed.filter(
       ({ status }) => !isEnded(status.state) && status.state !== "needsDecision",
     ),
     open: listed.filter(({ status }) => problemsOf(status).length > 0),
-    records: listed
-      .filter(({ status }) => isEnded(status.state))
-      .toReversed()
-      .toSorted((a, b) => (b.endedMs ?? 0) - (a.endedMs ?? 0)),
   };
 }

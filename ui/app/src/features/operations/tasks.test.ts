@@ -1,25 +1,11 @@
-import type { OperationState, OperationStatus } from "@goodfiles/contracts";
+import type { OperationState } from "@goodfiles/contracts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
+import { sampleStatus } from "./sample";
 import { followTasks, receiveStatus, startOperation, useTasks, whenEnded } from "./tasks";
 
-const status = (task: number, state: OperationState, doneBytes = 0): OperationStatus => ({
-  task,
-  operation: { kind: "copy", origin: { kind: "user" }, source: null, target: null, sample: null },
-  step: "do",
-  state,
-  doneItems: 0,
-  totalItems: 1,
-  doneBytes,
-  totalBytes: 100,
-  bytesPerSecond: 10,
-  remainingMs: 1000,
-  current: null,
-  conflicts: [],
-  failedItems: 0,
-  failures: [],
-  canUndo: false,
-});
+const status = (task: number, state: OperationState, doneBytes = 0) =>
+  sampleStatus({ task, state, doneBytes, totalBytes: 100, bytesPerSecond: 10, remainingMs: 1000 });
 
 const shown = (task: number) => useTasks.getState().tasks.get(task);
 
@@ -85,12 +71,15 @@ test("the list does not replace what has arrived since", async () => {
     },
     send: ({ id, method }) => {
       if (method === "ops.start") return receive({ id, result: { task: 7 } });
+      if (method === "ops.speedHistory") {
+        return receive({ id, result: { points: [{ doneBytes: 0, bytesPerSecond: 40 }] } });
+      }
       receive({ event: "ops.statusChanged", data: status(1, "done", 100) });
-      receive({ id, result: { items: [status(1, "running", 5), status(2, "queued")] } });
+      receive({ id, result: { items: [status(1, "running", 5), status(2, "running", 50)] } });
     },
   });
   await followTasks();
   expect(shown(1)?.status.state).toBe("done");
-  expect(shown(2)?.status.state).toBe("queued");
+  expect(shown(2)?.progress.curve[0]).toBe(40);
   expect(await startOperation({ kind: "recycle", items: [] })).toBe(7);
 });

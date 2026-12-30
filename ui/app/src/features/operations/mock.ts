@@ -9,7 +9,9 @@ import type {
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
-import { sampleTransfers, speedsBefore } from "./mock-transfers";
+import { sampleRecords, sampleTransfers, speedsBefore } from "./mock-transfers";
+import { isEnded } from "./progress";
+import { sampleStatus } from "./sample";
 
 /** Sample data of other features changes with an operation. Returns what it changed. */
 export type Effect = (operation: Operation) => Partial<Omit<ItemsChanged, "task">> | undefined;
@@ -19,6 +21,7 @@ const tasks = new Map<TaskId, OperationStatus>();
 if (startParams.place?.kind === "transfers") {
   for (const status of sampleTransfers(startParams.state)) tasks.set(status.task, status);
 }
+let records = sampleRecords(startParams.state);
 let lastTask = 100;
 let limit: number | null = null;
 
@@ -45,6 +48,14 @@ function update(host: MockHost, task: TaskId, change: Partial<OperationStatus>):
   host.emit("ops.statusChanged", status);
 }
 
+/** These items need no more attention; without a list, none does. */
+function settle(host: MockHost, task: TaskId, ids: number[] | null) {
+  const failures = find(task).failures.filter(({ id }) => ids !== null && !ids.includes(id));
+  const state = failures.length > 0 ? "partial" : "done";
+  update(host, task, { state, failures, failedItems: failures.length });
+  return {};
+}
+
 const ended = { bytesPerSecond: 0, remainingMs: null, current: null };
 
 function begin(
@@ -54,37 +65,32 @@ function begin(
   end: (task: TaskId) => ErrorInfo | undefined,
 ) {
   const task = ++lastTask;
-  tasks.set(task, {
-    task,
-    operation: { kind, origin: { kind: "user" }, source: null, target: null, sample: null },
-    step: "do",
-    state: "running",
-    doneItems: 0,
-    totalItems,
-    doneBytes: 0,
-    totalBytes: 0,
-    conflicts: [],
-    failedItems: 0,
-    failures: [],
-    canUndo: false,
-    ...ended,
-  });
+  const operation = { ...sampleStatus().operation, kind };
+  tasks.set(task, sampleStatus({ task, operation, totalItems, hasChanges: false }));
   update(host, task, {});
   setTimeout(() => {
     const failure = end(task);
-    if (failure) update(host, task, { state: "failed", failedItems: 1, failures: [failure] });
-    else update(host, task, { state: "done", doneItems: totalItems, canUndo: true });
+    if (failure) {
+      const failures = [{ id: 1, error: failure }];
+      update(host, task, { state: "failed", failedItems: 1, failures });
+    } else
+      update(host, task, { state: "done", hasChanges: true, doneItems: totalItems, canUndo: true });
   }, 60);
   return { task };
 }
 
 /** Fails to undo in the state `undo-fails`; there is nothing to undo at first. */
 export default {
-  "ops.list": (_, host) => {
-    for (const status of tasks.values()) {
-      for (const earlier of speedsBefore(status)) host.emit("ops.statusChanged", earlier);
-    }
-    return { items: [...tasks.values()] };
+  "ops.list": () => ({ items: [...tasks.values()] }),
+  "ops.speedHistory": ({ task }) => ({ points: speedsBefore(find(task)) }),
+  "ops.journal": ({ before, limit: most }) => {
+    const from = before === null ? 0 : records.findIndex(({ id }) => id === before) + 1;
+    return { entries: records.slice(from, from + most) };
+  },
+  "ops.clearTransfers": () => {
+    records = [];
+    for (const [task, { state }] of tasks) if (isEnded(state)) tasks.delete(task);
+    return {};
   },
   "ops.start": ({ operation }, host) =>
     begin(
@@ -108,25 +114,30 @@ export default {
     throw new HostError({ code: "notFound" });
   },
   "ops.pause": ({ task }, host) => {
-    update(host, task, { state: "paused", bytesPerSecond: 0, remainingMs: null });
+    update(host, task, {
+      state: "paused",
+      paused: { kind: "user" },
+      bytesPerSecond: 0,
+      remainingMs: null,
+    });
     return {};
   },
   "ops.resume": ({ task }, host) => {
-    update(host, task, { state: "running" });
+    update(host, task, { state: "running", paused: null });
     return {};
   },
   "ops.cancel": ({ task }, host) => {
     update(host, task, { state: "cancelled", ...ended });
     return {};
   },
-  "ops.retryFailed": ({ task }, host) => {
-    update(host, task, { state: "done", failedItems: 0, failures: [], ...ended });
+  "ops.changeTarget": ({ task, target }, host) => {
+    const { operation } = find(task);
+    update(host, task, { operation: { ...operation, target }, state: "running", paused: null });
     return {};
   },
-  "ops.retryElevated": ({ task }, host) => {
-    update(host, task, { state: "done", failedItems: 0, failures: [], ...ended });
-    return {};
-  },
+  "ops.retryFailed": ({ task, failures }, host) => settle(host, task, failures),
+  "ops.retryElevated": ({ task, failures }, host) => settle(host, task, failures),
+  "ops.skipFailed": ({ task, failures }, host) => settle(host, task, failures),
   "ops.failures": ({ task, offset, limit: most }) => ({
     items: find(task).failures.slice(offset, offset + most),
   }),

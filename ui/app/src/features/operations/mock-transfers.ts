@@ -1,53 +1,51 @@
 // The transfers of the design, with the numbers that it shows.
-import type { OperationKind, OperationState, OperationStatus } from "@goodfiles/contracts";
-import { nameInPath } from "@goodfiles/contracts";
+import type {
+  JournalEntry,
+  OperationKind,
+  OperationStatus,
+  OperationSummary,
+  SpeedPoint,
+} from "@goodfiles/contracts";
+import { now } from "../../core/params";
+import { sampleFailures, sampleStatus } from "./sample";
 
 const MB = 1024 ** 2;
 const GB = 1024 ** 3;
-
-interface Sample {
-  kind: OperationKind;
-  sample: string;
-  source: string;
-  target: string;
-  state?: OperationState;
-  items?: [done: number, total: number];
-  bytes: [done: number, total: number];
-  speed?: number;
-  seconds?: number;
-  current?: string;
-  change?: Partial<OperationStatus>;
-}
-
-let last = 0;
-
-function make(sample: Sample): OperationStatus {
-  const [doneItems, totalItems] = sample.items ?? [1, 1];
-  const [doneBytes, totalBytes] = sample.bytes;
-  const { kind, source, target } = sample;
-  return {
-    task: ++last,
-    operation: { kind, origin: { kind: "user" }, source, target, sample: sample.sample },
-    step: "do",
-    state: sample.state ?? "running",
-    doneItems,
-    totalItems,
-    doneBytes,
-    totalBytes,
-    bytesPerSecond: sample.speed ?? 0,
-    remainingMs: sample.seconds === undefined ? null : sample.seconds * 1000,
-    current: sample.current ?? null,
-    conflicts: [],
-    failedItems: 0,
-    failures: [],
-    canUndo: sample.state === "done",
-    ...sample.change,
-  };
-}
+const DAY = 86_400_000;
 
 const WORK = "D:\\工作";
 const ALBUM = `${WORK}\\秋季画册项目`;
 const BACKUP = "\\\\nas\\studio\\画册备份";
+
+const about = (
+  kind: OperationKind,
+  sample: string,
+  source: string,
+  target: string,
+): OperationSummary => ({ kind, origin: { kind: "user" }, sample, source, target });
+
+const main = sampleStatus({
+  task: 1,
+  operation: about("copy", "花絮原片", WORK, BACKUP),
+  doneItems: 26,
+  totalItems: 42,
+  doneBytes: 115.4 * GB,
+  totalBytes: 186 * GB,
+  bytesPerSecond: 112 * MB,
+  remainingMs: (11 * 60 - 20) * 1000,
+  current: `${WORK}\\花絮原片\\C0027.mp4`,
+});
+
+const second = sampleStatus({
+  task: 2,
+  operation: about("extract", "活动照片.zip", "D:\\下载", `${WORK}\\展览`),
+  doneItems: 80,
+  totalItems: 236,
+  doneBytes: 0.86 * GB,
+  totalBytes: 2.5 * GB,
+  bytesPerSecond: 186 * MB,
+  remainingMs: 8_600,
+});
 
 const facts = (path: string, modifiedMs: number, size: number) => ({
   path,
@@ -56,151 +54,146 @@ const facts = (path: string, modifiedMs: number, size: number) => ({
   modifiedMs,
 });
 
-const conflictsOf = (count: number) =>
-  Array.from({ length: count }, (_, id) => {
-    const name = nameInPath(`2026-10-22_湖畔_00${id + 1}.jpg`);
-    return {
-      id,
-      incoming: facts(`${ALBUM}\\样片\\${name}`, Date.UTC(2026, 11, 28, 9, 30), 8.6 * MB),
-      existing: facts(`${BACKUP}\\样片\\${name}`, Date.UTC(2026, 11, 20, 5, 12), 8.4 * MB),
-      identical: false,
-    };
-  });
-
-const main: Sample = {
-  kind: "copy",
-  sample: "花絮原片",
-  source: WORK,
-  target: BACKUP,
-  items: [26, 42],
-  bytes: [115.4 * GB, 186 * GB],
-  speed: 112 * MB,
-  seconds: 11 * 60 - 20,
-  current: `${WORK}\\花絮原片\\C0027.mp4`,
-};
-const second: Sample = {
-  kind: "extract",
-  sample: "活动照片.zip",
-  source: "D:\\下载",
-  target: `${WORK}\\展览`,
-  items: [80, 236],
-  bytes: [0.86 * GB, 2.5 * GB],
-  speed: 186 * MB,
-  seconds: 9,
-};
-const waiting: Sample = {
-  kind: "copy",
-  sample: "样片",
-  source: ALBUM,
-  target: BACKUP,
+const undecided = sampleStatus({
+  task: 3,
+  operation: about("copy", "样片", ALBUM, BACKUP),
   state: "needsDecision",
-  items: [83, 86],
-  bytes: [1.1 * GB, 1.2 * GB],
-  change: { conflicts: conflictsOf(3) },
-};
-const finished: Sample[] = [
-  {
-    kind: "compress",
-    sample: "印刷素材",
-    source: ALBUM,
-    target: `${ALBUM}\\印刷素材.zip`,
-    state: "done",
-    bytes: [1.1 * GB, 1.1 * GB],
-  },
-  {
-    kind: "copy",
-    sample: "版式设计",
-    source: ALBUM,
-    target: BACKUP,
-    state: "done",
-    bytes: [1.3 * GB, 1.3 * GB],
-  },
-  {
-    kind: "move",
-    sample: "画册版式 V2.pdf",
-    source: ALBUM,
-    target: `${ALBUM}\\归档`,
-    state: "done",
-    bytes: [23.9 * MB, 23.9 * MB],
-  },
-];
-
-const failure = (name: string, code: "inUse" | "accessDenied" | "verificationFailed") => ({
-  code,
-  path: `${ALBUM}\\合同与报价\\${name}`,
+  doneItems: 83,
+  totalItems: 86,
+  doneBytes: 1.1 * GB,
+  totalBytes: 1.2 * GB,
+  openConflicts: 3,
+  conflicts: [1, 2, 3].map((id) => ({
+    id,
+    incoming: facts(
+      `${ALBUM}\\样片\\2026-10-22_湖畔_0${id}.jpg`,
+      now().getTime() - 2 * DAY,
+      8.6 * MB,
+    ),
+    existing: facts(
+      `${BACKUP}\\样片\\2026-10-22_湖畔_0${id}.jpg`,
+      now().getTime() - 9 * DAY,
+      8.4 * MB,
+    ),
+    identical: false,
+    keepBothName: `2026-10-22_湖畔_0${id} (2).jpg`,
+  })),
 });
 
-const failed = (failures: ReturnType<typeof failure>[]): Sample => ({
-  kind: "copy",
-  sample: "合同与报价",
-  source: ALBUM,
-  target: BACKUP,
-  state: "partial",
-  items: [7 - failures.length, 7],
-  bytes: [38 * MB, 42 * MB],
-  change: { failedItems: failures.length, failures },
+const failed = sampleStatus({
+  task: 4,
+  operation: about("copy", "合同与报价", ALBUM, BACKUP),
+  ...sampleFailures(
+    ["accessDenied", `${ALBUM}\\合同与报价\\合同.docx`],
+    ["inUse", `${ALBUM}\\合同与报价\\报价单.xlsx`],
+    ["pathTooLong", `${ALBUM}\\合同与报价\\补充协议与往来确认函.docx`],
+    ["verificationFailed", `${ALBUM}\\合同与报价\\附件.pdf`],
+  ),
+  doneItems: 3,
+  totalItems: 7,
+  doneBytes: 38 * MB,
+  totalBytes: 42 * MB,
 });
+
+const still = { bytesPerSecond: 0, remainingMs: null, current: null };
+const nothingYet = { ...still, doneItems: 0, totalItems: 0, doneBytes: 0, totalBytes: 0 };
 
 /**
- * States of the page: `empty`, `preparing` (with one that waits), `paused`, `failed` (each kind
- * of problem), `ended` (one was cancelled, one failed). Otherwise as in the design.
+ * States of the page: `empty`, `preparing` (with one that waits), `paused`, `interrupted` (for
+ * each reason that is not up to the user), `failed` (each kind of problem), `ended` (nothing
+ * goes on). Otherwise as in the design.
  */
 export function sampleTransfers(state: string | null): OperationStatus[] {
-  const none: [number, number] = [0, 0];
   switch (state) {
     case "empty":
+    case "ended":
       return [];
-    case "preparing": {
-      const before = { items: none, bytes: none };
-      const { speed: _, seconds: __, current: ___, ...plain } = main;
+    case "preparing":
       return [
-        { ...plain, ...before, state: "preparing" as const },
-        { ...second, ...before, state: "queued" as const, speed: 0 },
-      ].map(make);
-    }
-    case "paused": {
-      const { seconds: _, ...rest } = main;
-      return [...finished, { ...rest, state: "paused" as const, speed: 0 }, second].map(make);
-    }
+        { ...main, ...nothingYet, state: "preparing" },
+        { ...second, ...nothingYet, state: "queued" },
+      ];
+    case "paused":
+      return [{ ...main, ...still, state: "paused", paused: { kind: "user" } }, second];
+    case "interrupted":
+      return [
+        {
+          ...main,
+          ...still,
+          state: "paused",
+          paused: { kind: "connectionLost", path: "\\\\nas\\studio" },
+        },
+        {
+          ...second,
+          ...still,
+          state: "paused",
+          hasChanges: false,
+          paused: { kind: "diskFull", path: "D:\\", missingBytes: 1.6 * GB },
+        },
+      ];
     case "failed":
-      return [
-        ...finished,
-        main,
-        failed([
-          failure("报价单.xlsx", "inUse"),
-          failure("合同.docx", "accessDenied"),
-          failure("附件.pdf", "verificationFailed"),
-        ]),
-      ].map(make);
-    case "ended": {
-      const [first, ...others] = finished;
-      return [
-        ...(first ? [{ ...first, state: "failed" as const }] : []),
-        ...others,
-        { ...second, state: "cancelled" as const, speed: 0 },
-      ].map(make);
-    }
+      return [main, failed];
     default:
-      return [...finished, main, second, waiting].map(make);
+      return [main, second, undecided];
   }
+}
+
+const record = (
+  id: string,
+  operation: OperationSummary,
+  daysAgo: number,
+  bytes: number,
+  change: Partial<JournalEntry> = {},
+): JournalEntry => {
+  const date = new Date(now().getTime() - daysAgo * DAY);
+  if (daysAgo === 1) date.setHours(17, 32);
+  else date.setHours(10, 20);
+  return {
+    id,
+    atMs: date.getTime(),
+    operation,
+    items: 1,
+    undone: false,
+    canUndo: true,
+    state: "done",
+    verified: false,
+    bytes,
+    ...change,
+  };
+};
+
+export function sampleRecords(state: string | null): JournalEntry[] {
+  if (state === "empty") return [];
+  const [move, copy, compress] = [
+    about("move", "画册版式 V2.pdf", ALBUM, `${ALBUM}\\归档`),
+    about("copy", "版式设计", ALBUM, BACKUP),
+    about("compress", "印刷素材", ALBUM, `${ALBUM}\\印刷素材.zip`),
+  ];
+  const other = state === "ended";
+  return [
+    record("3", move, 0, 23.9 * MB),
+    record("2", copy, 1, 1.3 * GB, other ? { verified: true } : {}),
+    record("1", compress, 8, 1.1 * GB),
+    ...(other
+      ? [
+          record("0", second.operation, 9, 0.4 * GB, { state: "cancelled" }),
+          record("-1", failed.operation, 400, 38 * MB, { state: "partial" }),
+        ]
+      : []),
+  ];
 }
 
 /** Heights of the curve in the design, in percent. */
 const SPEEDS = [
-  40, 52, 66, 78, 82, 94, 98, 100, 96, 84, 74, 64, 62, 66, 72, 78, 74, 71, 72, 50, 57, 64, 66, 98,
-  92, 82, 86, 90, 90, 84, 77, 62, 63, 64, 70, 76, 86, 82, 82, 83, 88, 96, 100, 99, 92,
+  6, 24, 42, 55, 68, 74, 84, 88, 90, 86, 72, 62, 50, 48, 52, 58, 66, 62, 58, 58, 38, 44, 51, 54, 90,
+  83, 71, 76, 80, 80, 73, 65, 47, 49, 50, 55, 62, 73, 67, 68, 69, 74, 84, 94, 93, 85,
 ];
 
-/** What the main transfer has told so far, up to its present status. */
-export function speedsBefore(status: OperationStatus): OperationStatus[] {
-  const { state, doneBytes, bytesPerSecond, totalItems } = status;
-  if ((state !== "running" && state !== "paused") || totalItems !== main.items?.[1]) return [];
-  const top = (bytesPerSecond || 112 * MB) / 92;
-  const steps = SPEEDS.map((speed, i) => ({
-    ...status,
-    state: "running" as const,
+/** The course of the main transfer up to now. */
+export function speedsBefore({ task, doneBytes }: OperationStatus): SpeedPoint[] {
+  if (task !== main.task) return [];
+  return SPEEDS.map((speed, i) => ({
     doneBytes: (doneBytes * i) / (SPEEDS.length - 1),
-    bytesPerSecond: speed * top,
+    bytesPerSecond: (112 * MB * speed) / 85,
   }));
-  return [...steps, status];
 }

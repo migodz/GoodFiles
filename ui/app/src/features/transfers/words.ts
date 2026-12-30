@@ -1,8 +1,8 @@
-import type { OperationStatus } from "@goodfiles/contracts";
+import type { OperationStatus, OperationSummary } from "@goodfiles/contracts";
 import { useText } from "../../core/environment";
 import { timeLeft } from "../operations/progress";
 import type { Task } from "../operations/tasks";
-import { type Verb, verbOf } from "./model";
+import { verbOf } from "./model";
 
 /** The unit of a formatted size, such as `GB`. */
 const unitOf = (size: string) => size.slice(size.search(/\s/) + 1);
@@ -21,11 +21,11 @@ export function useWords() {
   };
   return {
     speed,
-    name({ operation, totalItems, step }: OperationStatus): string {
-      const verb: Verb = verbOf({ operation, step } as OperationStatus) ?? "copy";
-      return operation.sample
-        ? t(`transfers.${verb}Name`, { name: operation.sample })
-        : t(`transfers.${verb}Count`, { count: totalItems });
+    name({ kind, sample }: OperationSummary, items: number): string {
+      const verb = verbOf(kind) ?? "copy";
+      return sample
+        ? t(`transfers.${verb}Name`, { name: sample })
+        : t(`transfers.${verb}Count`, { count: items });
     },
     percent: (value: number) => t("transfers.percentValue", { value }),
     /** `115 GB, 186 GB in total`; English leaves out a unit that is the same twice. */

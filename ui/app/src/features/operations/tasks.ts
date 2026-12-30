@@ -4,7 +4,7 @@ import type { Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
 import { now } from "../../core/params";
-import { advance, isEnded, type Progress } from "./progress";
+import { advance, isEnded, type Progress, withHistory } from "./progress";
 
 export interface Task {
   status: OperationStatus;
@@ -73,6 +73,16 @@ export function receiveStatus(status: OperationStatus): void {
   }, DRAW_MS);
 }
 
+async function readHistory(task: TaskId): Promise<void> {
+  // It may have ended meanwhile, and the curve is no more than an addition.
+  const { points } = await call("ops.speedHistory", { task }).catch(() => ({ points: [] }));
+  const known = latest(task);
+  if (!known || points.length === 0) return;
+  const progress = withHistory(known.progress, points, known.status.totalBytes);
+  waiting.set(task, { ...known, progress });
+  draw();
+}
+
 export async function followTasks(): Promise<void> {
   on("ops.statusChanged", receiveStatus);
   const { items } = await call("ops.list");
@@ -82,7 +92,15 @@ export async function followTasks(): Promise<void> {
   }
   draw();
   useTasks.setState({ loaded: true });
+  const running = items.filter(({ state }) => !isEnded(state) && state !== "queued");
+  await Promise.all(running.map(({ task }) => readHistory(task)));
 }
+
+/** After the host has forgotten the operations that ended. */
+export const forgetEnded = (): void =>
+  useTasks.setState(({ tasks }) => ({
+    tasks: new Map([...tasks].filter(([, { status }]) => !isEnded(status.state))),
+  }));
 
 export async function startOperation(operation: Operation): Promise<TaskId> {
   const { task } = await call("ops.start", { operation, origin: { kind: "user" } });

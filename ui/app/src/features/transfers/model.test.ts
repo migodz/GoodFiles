@@ -1,90 +1,72 @@
-import type { ErrorCode, OperationStatus, TaskId } from "@goodfiles/contracts";
+import type { ErrorCode, OperationKind, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { expect, test } from "vitest";
+import { sampleFailures, sampleStatus } from "../operations/sample";
 import type { Task } from "../operations/tasks";
 import { problemsOf, transfersOf, verbOf } from "./model";
 
-let last = 0;
-const status = (change: Partial<OperationStatus>): OperationStatus => ({
-  task: ++last,
-  operation: { kind: "copy", origin: { kind: "user" }, source: null, target: null, sample: null },
-  step: "do",
-  state: "running",
-  doneItems: 0,
-  totalItems: 1,
-  doneBytes: 0,
-  totalBytes: 1,
-  bytesPerSecond: 0,
-  remainingMs: null,
-  current: null,
-  conflicts: [],
-  failedItems: 0,
-  failures: [],
-  canUndo: false,
-  ...change,
-});
+const failures = (...codes: ErrorCode[]) =>
+  sampleStatus(sampleFailures(...codes.map((code, i) => [code, `D:\\Work\\${i}.pdf`] as const)));
 
-const failures = (...codes: ErrorCode[]) => ({
-  state: "partial" as const,
-  failedItems: codes.length,
-  failures: codes.map((code, i) => ({ code, path: `D:\\Work\\${i}.pdf` })),
-});
-
-const tasksOf = (...items: [OperationStatus, endedMs: number | null][]) =>
+const tasksOf = (...items: Partial<OperationStatus>[]) =>
   new Map<TaskId, Task>(
-    items.map(([item, endedMs]) => [
-      item.task,
-      { status: item, endedMs, progress: { fraction: null, curve: [], remaining: null } },
-    ]),
+    items.map((change, task) => {
+      const progress = { fraction: null, curve: [], remaining: null };
+      return [task, { status: sampleStatus({ task, ...change }), endedMs: null, progress }];
+    }),
   );
+const numbers = (tasks: readonly Task[]) => tasks.map(({ status }) => status.task);
 
-test("the latest record comes first, and tasks stay in the order of their start", () => {
-  const [a, b, c, d, e] = [
-    status({ state: "done" }),
-    status({}),
-    status({ state: "cancelled" }),
-    status({ state: "queued" }),
-    status({ state: "needsDecision" }),
-  ];
-  const found = transfersOf(tasksOf([a, 5], [b, null], [c, 9], [d, null], [e, null]));
-  expect(found.active.map((task) => task.status)).toEqual([b, d]);
-  expect(found.open.map((task) => task.status)).toEqual([e]);
-  expect(found.records.map((task) => task.status)).toEqual([c, a]);
-});
-
-test("of two records with the same time, the one that started later comes first", () => {
-  const [a, b] = [status({ state: "done" }), status({ state: "done" })];
-  expect(transfersOf(tasksOf([a, 5], [b, 5])).records.map((task) => task.status)).toEqual([b, a]);
+test("tasks stay in the order of their start, apart from those that wait for a decision", () => {
+  const { active, open } = transfersOf(
+    tasksOf(
+      { state: "paused" },
+      { state: "done" },
+      { state: "needsDecision", openConflicts: 2 },
+      { state: "queued" },
+      { ...failures("inUse"), task: 4 },
+    ),
+  );
+  expect(numbers(active)).toEqual([0, 3]);
+  expect(numbers(open)).toEqual([2, 4]);
 });
 
 test("quick changes are not listed", () => {
-  const rename = status({});
-  rename.operation = { ...rename.operation, kind: "rename" };
-  expect(verbOf(rename)).toBeNull();
-  expect(verbOf(status({ step: "undo" }))).toBeNull();
-  const back = status({ step: "undo" });
-  back.operation = { ...back.operation, kind: "move" };
-  expect(verbOf(back)).toBe("move");
+  const quick: OperationKind[] = ["rename", "create", "setAttributes", "checksum", "compare"];
+  expect(quick.map((kind) => verbOf(kind))).toEqual(quick.map(() => null));
+  expect(verbOf("copy", "undo")).toBeNull();
+  expect(verbOf("move", "undo")).toBe("move");
 });
 
 test("each kind of problem is told apart, in a fixed order", () => {
-  const mixed = status(failures("verificationFailed", "inUse", "accessDenied", "inUse"));
+  const mixed = failures("verificationFailed", "inUse", "accessDenied", "inUse");
   expect(problemsOf(mixed)).toEqual([
-    { kind: "elevation", count: 1 },
+    { kind: "elevation", count: 1, failures: [mixed.failures[2]] },
     { kind: "failures", count: 2 },
-    { kind: "verification", name: "0.pdf" },
+    { kind: "verification", failure: mixed.failures[0] },
   ]);
 });
 
+test("without administrator rights a denied item is a failure like any other", () => {
+  const mixed = failures("inUse", "accessDenied");
+  expect(problemsOf(mixed, false)).toEqual([{ kind: "failures", count: 2 }]);
+});
+
 test("several copies that differ are shown like other failures", () => {
-  const several = status(failures("verificationFailed", "verificationFailed"));
+  const several = failures("verificationFailed", "verificationFailed");
   expect(problemsOf(several)).toEqual([{ kind: "failures", count: 2 }]);
 });
 
 test("more failures than the status contains are counted as well", () => {
-  const many = status({ ...failures("inUse"), failedItems: 250 });
+  const many = { ...failures("inUse"), failedItems: 250 };
   expect(problemsOf(many)).toEqual([{ kind: "failures", count: 250 }]);
 });
 
+test("all open conflicts count, not only those in the status", () => {
+  const waiting = sampleStatus({ state: "needsDecision", openConflicts: 340 });
+  expect(problemsOf(waiting)).toEqual([{ kind: "conflicts", count: 340 }]);
+  expect(problemsOf(sampleStatus({ openConflicts: 3 }))).toEqual([]);
+});
+
 test("a cancelled operation has no problems", () => {
-  expect(problemsOf(status({ ...failures("inUse"), state: "cancelled" }))).toEqual([]);
+  expect(problemsOf({ ...failures("inUse"), state: "cancelled" })).toEqual([]);
 });

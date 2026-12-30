@@ -1,4 +1,4 @@
-import type { FileKind, OperationStatus } from "@goodfiles/contracts";
+import type { FileKind, OperationSummary } from "@goodfiles/contracts";
 import { FileGlyph } from "@goodfiles/kit";
 import { ArrowRight } from "@phosphor-icons/react";
 import { PathText } from "../operations/path-text";
@@ -6,7 +6,7 @@ import { parentPath } from "../operations/paths";
 import css from "./route.module.css";
 
 /** Where the items come from and where they go. */
-export function Route({ operation }: { operation: OperationStatus["operation"] }) {
+export function Route({ operation }: { operation: OperationSummary }) {
   const { kind, source, target } = operation;
   // An archive beside its files needs no more than its name.
   const beside = kind === "compress" && target && parentPath(target) === source;
@@ -27,14 +27,19 @@ export function Route({ operation }: { operation: OperationStatus["operation"] }
 }
 
 /** The contract does not tell the kind of the first item yet. */
-function glyphOf({ operation, totalItems }: OperationStatus): FileKind {
-  if (operation.kind === "compress" || operation.kind === "extract") return "archive";
-  const named = /\.\w{1,8}$/.test(operation.sample ?? "");
-  return totalItems === 1 && named ? "other" : "folder";
+function glyphOf({ kind, sample }: OperationSummary, items: number): FileKind {
+  if (kind === "compress" || kind === "extract") return "archive";
+  return items === 1 && /\.\w{1,8}$/.test(sample ?? "") ? "other" : "folder";
 }
 
-export const TaskGlyph = ({ status, size }: { status: OperationStatus; size: number }) => (
+interface GlyphProps {
+  operation: OperationSummary;
+  items: number;
+  size: number;
+}
+
+export const OperationGlyph = ({ operation, items, size }: GlyphProps) => (
   <span className={css.glyph}>
-    <FileGlyph kind={glyphOf(status)} size={size} />
+    <FileGlyph kind={glyphOf(operation, items)} size={size} />
   </span>
 );

@@ -2,7 +2,7 @@ import { ProgressBar } from "@goodfiles/kit";
 import { memo } from "react";
 import { percentOf } from "../operations/progress";
 import type { Task } from "../operations/tasks";
-import { Route, TaskGlyph } from "./route";
+import { OperationGlyph, Route } from "./route";
 import { TaskButtons } from "./task-buttons";
 import css from "./task-row.module.css";
 import { useWords } from "./words";
@@ -11,10 +11,10 @@ export const TaskRow = memo(function TaskRow({ task }: { task: Task }) {
   const words = useWords();
   const { status, progress } = task;
   const { fraction } = progress;
-  const name = words.name(status);
+  const name = words.name(status.operation, status.totalItems);
   return (
     <section className={css.row} aria-label={name}>
-      <TaskGlyph status={status} size={28} />
+      <OperationGlyph operation={status.operation} items={status.totalItems} size={28} />
       <div className={css.what}>
         <span className={css.name} title={name}>
           {name}

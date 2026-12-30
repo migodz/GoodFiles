@@ -11,6 +11,7 @@ export default [
   state("empty", "transfers.empty"),
   state("preparing", "transfers.preparing"),
   state("paused", "transfers.paused"),
+  state("interrupted", "transfers.connectionLost"),
   state("failed", "transfers.elevate"),
   state("ended", "transfers.completed"),
 ] satisfies ScreenState[];

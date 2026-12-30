@@ -5,7 +5,7 @@ import type { Task } from "../operations/tasks";
 import css from "./main-task.module.css";
 import { MiddleName } from "./middle-name";
 import { verbOf } from "./model";
-import { Route, TaskGlyph } from "./route";
+import { OperationGlyph, Route } from "./route";
 import { SpeedChart } from "./speed-chart";
 import { TaskButtons } from "./task-buttons";
 import { useWords } from "./words";
@@ -18,11 +18,11 @@ export function MainTask({ task }: { task: Task }) {
   const { fraction } = progress;
   const paused = status.state === "paused";
   const known = fraction !== null;
-  const name = words.name(status);
+  const name = words.name(status.operation, status.totalItems);
   return (
     <section className={css.card} aria-label={name}>
       <div className={css.head}>
-        <TaskGlyph status={status} size={36} />
+        <OperationGlyph operation={status.operation} items={status.totalItems} size={36} />
         <div className={css.what}>
           <h2 className={css.name} title={name}>
             {name}
@@ -57,7 +57,7 @@ export function MainTask({ task }: { task: Task }) {
               {t(
                 status.state === "verifying"
                   ? "transfers.current.verify"
-                  : `transfers.current.${verbOf(status) ?? "copy"}`,
+                  : `transfers.current.${verbOf(status.operation.kind) ?? "copy"}`,
               )}
             </dt>
             <dd>

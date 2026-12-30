@@ -1,6 +1,6 @@
 // How far an operation is, made steady enough to read: the percentage never goes back, and
 // the remaining time counts down instead of jumping with every change of the speed.
-import type { OperationState, OperationStatus } from "@goodfiles/contracts";
+import type { OperationState, OperationStatus, SpeedPoint } from "@goodfiles/contracts";
 
 /** The curve has one point for each of these parts of the work. */
 export const CURVE_STEPS = 72;
@@ -60,6 +60,8 @@ function nextRemaining(
   };
 }
 
+const stepOf = (fraction: number) => Math.min(Math.floor(fraction * CURVE_STEPS), CURVE_STEPS - 1);
+
 /** What to show after a new status. `before` is `undefined` for a new attempt. */
 export function advance(
   before: Progress | undefined,
@@ -72,7 +74,7 @@ export function advance(
   const runs = status.state === "running" || status.state === "verifying";
   let curve = before?.curve ?? [];
   if (runs && fraction !== null && status.bytesPerSecond > 0) {
-    const step = Math.min(Math.floor(fraction * CURVE_STEPS), CURVE_STEPS - 1);
+    const step = stepOf(fraction);
     const seen = curve[step];
     curve = Array.from({ length: Math.max(curve.length, step + 1) }, (_, i) =>
       i === step
@@ -87,6 +89,21 @@ export function advance(
     curve,
     remaining: runs ? nextRemaining(before?.remaining ?? null, status.remainingMs, nowMs) : null,
   };
+}
+
+/** Adds the speeds from before this window followed the operation. */
+export function withHistory(
+  progress: Progress,
+  points: readonly SpeedPoint[],
+  totalBytes: number,
+): Progress {
+  if (totalBytes <= 0 || points.length === 0) return progress;
+  const curve = [...progress.curve];
+  for (const { doneBytes, bytesPerSecond } of points) {
+    curve[stepOf(doneBytes / totalBytes)] ??= bytesPerSecond;
+  }
+  // Without holes, which some array functions leave out.
+  return { ...progress, curve: Array.from(curve) };
 }
 
 export interface TimeLeft {

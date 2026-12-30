@@ -1,25 +1,16 @@
 import type { OperationStatus } from "@goodfiles/contracts";
 import { expect, test } from "vitest";
-import { advance, CURVE_STEPS, type Progress, percentOf, timeLeft } from "./progress";
+import { advance, CURVE_STEPS, type Progress, percentOf, timeLeft, withHistory } from "./progress";
+import { sampleStatus } from "./sample";
 
-const status = (change: Partial<OperationStatus>): OperationStatus => ({
-  task: 1,
-  operation: { kind: "copy", origin: { kind: "user" }, source: null, target: null, sample: null },
-  step: "do",
-  state: "running",
-  doneItems: 0,
-  totalItems: 10,
-  doneBytes: 0,
-  totalBytes: 1000,
-  bytesPerSecond: 100,
-  remainingMs: 10_000,
-  current: null,
-  conflicts: [],
-  failedItems: 0,
-  failures: [],
-  canUndo: false,
-  ...change,
-});
+const status = (change: Partial<OperationStatus>) =>
+  sampleStatus({
+    totalItems: 10,
+    totalBytes: 1000,
+    bytesPerSecond: 100,
+    remainingMs: 10_000,
+    ...change,
+  });
 
 test("the percentage never goes back", () => {
   const first = advance(undefined, status({ doneBytes: 500 }), 0);
@@ -96,4 +87,18 @@ test("the curve keeps the speed of every part and leaves gaps where nothing was 
   expect(progress.curve[0]).toBeUndefined();
   const paused = advance(progress, status({ state: "paused", bytesPerSecond: 0 }), 500);
   expect(paused.curve).toBe(progress.curve);
+});
+
+test("what happened before this window fills the gaps of the curve, and nothing else", () => {
+  const seen = advance(undefined, status({ doneBytes: 500, bytesPerSecond: 90 }), 0);
+  const points = [
+    { doneBytes: 0, bytesPerSecond: 10 },
+    { doneBytes: 250, bytesPerSecond: 20 },
+    { doneBytes: 500, bytesPerSecond: 30 },
+  ];
+  const { curve } = withHistory(seen, points, 1000);
+  expect(curve[0]).toBe(10);
+  expect(curve[CURVE_STEPS / 4]).toBe(20);
+  expect(curve[CURVE_STEPS / 2]).toBe(90);
+  expect(withHistory(seen, points, 0)).toBe(seen);
 });

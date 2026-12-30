@@ -1,16 +1,17 @@
 import { Button, EmptyState } from "@goodfiles/kit";
-import { ArrowsLeftRight } from "@phosphor-icons/react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { ArrowClockwise, ArrowsLeftRight, WarningCircle } from "@phosphor-icons/react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useText } from "../../core/environment";
 import { focusPage } from "../../core/focus";
 import { Page } from "../operations/page";
-import { percentOf } from "../operations/progress";
+import { isEnded, percentOf } from "../operations/progress";
 import { type Task, useTasks } from "../operations/tasks";
 import { pauseAll, resumeAll } from "./actions";
+import { loadHistory, useHistory } from "./history";
 import { PauseFilled, PlayFilled } from "./icons";
 import { MainTask } from "./main-task";
 import { transfersOf } from "./model";
-import { Problems } from "./problems";
+import { Interruption, Problems } from "./problems";
 import { Records } from "./records";
 import { SpeedLimit } from "./speed-limit";
 import { TaskRow } from "./task-row";
@@ -20,9 +21,20 @@ import { useWords } from "./words";
 export function TransfersPage() {
   const { t } = useText();
   const { tasks, loaded } = useTasks();
-  const { active, open, records } = useMemo(() => transfersOf(tasks), [tasks]);
+  const { active, open } = useMemo(() => transfersOf(tasks), [tasks]);
   const [main, ...others] = active;
-  const nothing = loaded && active.length + open.length + records.length === 0;
+  const history = useHistory();
+  const empty = active.length + open.length + history.entries.length === 0;
+  const nothing = loaded && history.loaded && empty;
+
+  // Again whenever a transfer ends.
+  const ended = useTasks(({ tasks: all }) => {
+    let count = 0;
+    for (const { status } of all.values()) if (isEnded(status.state)) count += 1;
+    return count;
+  });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `ended` stands for a new record
+  useEffect(() => void loadHistory(), [ended]);
 
   // After the press that opened the page; unless someone moves on with the keyboard elsewhere.
   useEffect(() => {
@@ -55,20 +67,37 @@ export function TransfersPage() {
         )
       }
     >
-      {nothing ? (
+      {nothing && history.error ? (
+        <EmptyState
+          alert
+          icon={WarningCircle}
+          title={t("transfers.recordsFailed")}
+          actions={
+            <Button icon={ArrowClockwise} onClick={() => void loadHistory()}>
+              {t("transfers.readAgain")}
+            </Button>
+          }
+        >
+          {t(`error.${history.error.code}`)}
+        </EmptyState>
+      ) : nothing ? (
         <EmptyState icon={ArrowsLeftRight} title={t("transfers.empty")}>
           {t("transfers.emptyHint")}
         </EmptyState>
       ) : (
         <div className={css.content}>
           {main && <MainTask task={main} />}
+          {main && <Interruption status={main.status} />}
           {others.map((task) => (
-            <TaskRow key={task.status.task} task={task} />
+            <Fragment key={task.status.task}>
+              <TaskRow task={task} />
+              <Interruption status={task.status} />
+            </Fragment>
           ))}
           {open.map((task) => (
             <Problems key={task.status.task} task={task} />
           ))}
-          {records.length > 0 && <Records tasks={records} />}
+          {history.entries.length > 0 && <Records />}
         </div>
       )}
       <Announcer main={main} />

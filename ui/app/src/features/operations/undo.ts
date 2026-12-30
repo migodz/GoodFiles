@@ -14,6 +14,6 @@ export async function reverse(method: "ops.undo" | "ops.redo"): Promise<void> {
     return;
   }
   const { state, failures } = await whenEnded(task);
-  const [reason] = failures;
+  const reason = failures[0]?.error;
   if (reason && (state === "failed" || state === "partial")) showError(new HostError(reason));
 }
