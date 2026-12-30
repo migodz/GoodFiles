@@ -29,6 +29,8 @@ export const startParams = {
   /** Number of rows in the sample folder. */
   rows: Number(params.get("rows") ?? 0),
   now: params.get("now"),
+  /** Opens the command bar with this text, which can be empty. */
+  bar: params.get("bar"),
   /** Shows a sheet of components instead of the window, see core/sheet. */
   sheet: params.get("sheet"),
 };
