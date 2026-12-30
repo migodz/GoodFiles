@@ -11,6 +11,21 @@ publish.workspace = true
 [dependencies]
 gf-contracts.workspace = true
 gf-runtime.workspace = true
+gf-worker.workspace = true
+calamine.workspace = true
+cfb.workspace = true
+chardetng.workspace = true
+encoding_rs.workspace = true
+hayro-interpret.workspace = true
+quick-xml.workspace = true
+serde.workspace = true
+zip.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Storage_FileSystem",
+  "Win32_System_Threading",
+] }
 
 [lints]
 workspace = true

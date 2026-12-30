@@ -27,12 +27,20 @@ gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
 gf-worker = { path = "crates/worker" }
 
+calamine = "0.41"
+cfb = "0.17"
+chardetng = "1"
+encoding_rs = "0.8"
+hayro-interpret = "0.10"
+# calamine is built on this version; raise both together.
+quick-xml = "0.42"
 rayon = "1"
 # The one SQLite of the application, built from source so that every computer has the same.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = "12"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # webview2-com is built on this version of windows; raise both together.
 webview2-com = "0.39"
