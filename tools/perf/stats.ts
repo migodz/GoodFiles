@@ -47,6 +47,9 @@ export interface Change {
 /** More samples than a busy computer spoils by chance. */
 const FEW = 3;
 
+/** Standard errors by which a share must grow. 4 points of 60 samples are only two or three. */
+const CHANCE = 2.5;
+
 /**
  * Mean of the slowest tenth. The 95th percentile is no steady measure when about one sample in
  * twenty waits for the next frame, as key presses do: it is then sometimes a usual value and
@@ -72,7 +75,8 @@ function slowest(values: readonly number[]): number {
  *   build. None may be missing, but a computer that stops for a moment misses some as well.
  * - In any other measure, the mean of the slowest tenth, not counting the slowest sample, is more
  *   than 50% and 2 ms slower, or 4 percentage points more of the samples and half as many again
- *   are that much slower than the other build's median. At least three samples must be that slow.
+ *   are that much slower than the other build's median. With few samples it takes more points,
+ *   so that chance does not explain them. At least three samples must be that slow.
  * - It lacks a measure that the other build has: a broken timing point must not pass.
  */
 export function compare(before: Samples, after: Samples): Change[] {
@@ -100,12 +104,18 @@ export function compare(before: Samples, after: Samples): Change[] {
         const [was, is] = [share(old, limit) * 100, share(values, limit) * 100];
         return !few(limit) && is > Math.max(was * 1.5, was + points);
       };
+      /** The same, but by more than chance explains. */
+      const oftener = (limit: number) => {
+        const both = share([...old, ...values], limit);
+        const error = Math.sqrt(both * (1 - both) * (1 / old.length + 1 / values.length));
+        return more(limit, Math.max(4, CHANCE * error * 100));
+      };
       const later = slowBefore * 1.5 + 2;
       const tail = isMissing
         ? slowAfter > Math.max(FEW, slowBefore * 2)
         : isFrames
           ? more(median * 1.5, 3)
-          : (!few(later) && slowAfter > later) || more(median * 1.5 + 2, 4);
+          : (!few(later) && slowAfter > later) || oftener(median * 1.5 + 2);
       return {
         name,
         before: median,

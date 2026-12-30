@@ -77,6 +77,18 @@ test("the same share of slow key presses is worse when they become slower", () =
   expect(worse(30)).toBe(true);
 });
 
+test("a few more slow samples among few are chance, many more are not", () => {
+  const name = "scroll bar at rest: work";
+  const worse = (before: number, after: number) =>
+    compare(
+      { [name]: mixed(60, 20, 38, before / 60) },
+      { [name]: mixed(60, 20, 38, after / 60) },
+    )[0]?.worse;
+  expect(worse(2, 6)).toBe(false);
+  expect(worse(6, 10)).toBe(false);
+  expect(worse(2, 14)).toBe(true);
+});
+
 test("one stop of the computer changes nothing, whichever build it happens in", () => {
   const worse = (before: number[], after: number[]) =>
     compare({ "key to picture": before }, { "key to picture": after })[0]?.worse;
