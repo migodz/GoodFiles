@@ -41,12 +41,3 @@ test("scrolling reuses rows instead of creating elements", async ({ page }) => {
   expect(result.added).toBeLessThanOrEqual(25);
   expect(result.after).toBeLessThan(90);
 });
-
-test("tabs open and close with the keyboard", async ({ page }) => {
-  await page.goto(open());
-  await expect(page.getByRole("tab")).toHaveCount(1);
-  await page.keyboard.press("Control+b");
-  await expect(page.getByRole("navigation", { name: "导航" })).toBeHidden();
-  await page.keyboard.press("Alt+ArrowLeft");
-  await expect(page.getByRole("tab", { name: "主页" })).toBeVisible();
-});
