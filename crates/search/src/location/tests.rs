@@ -1,0 +1,878 @@
+use super::*;
+use std::fs;
+use std::path::Path;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// A folder that is removed at the end.
+struct Folder(PathBuf);
+
+impl Folder {
+    fn new() -> Self {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let number = LAST.fetch_add(1, Ordering::Relaxed);
+        let name = format!("gf-search-{}-{number}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&folder);
+        fs::create_dir_all(folder.join("files")).unwrap();
+        // As Windows reports it, without short names.
+        let folder = fs::canonicalize(folder).unwrap();
+        let text = folder.to_str().unwrap().trim_start_matches(r"\\?\");
+        Self(PathBuf::from(text))
+    }
+
+    fn files(&self) -> PathBuf {
+        self.0.join("files")
+    }
+
+    fn write(&self, path: &str) {
+        let path = self.files().join(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, "text").unwrap();
+    }
+
+    fn setup(&self) -> Setup {
+        Setup {
+            path: self.files().to_str().unwrap().to_owned(),
+            file: self.0.join("index").join("files.names"),
+            excluded: Excluded::default(),
+            paused: false,
+            times: Times {
+                gather: Duration::from_millis(20),
+                check: Duration::from_millis(50),
+                retry: Duration::from_millis(50),
+                save: Duration::from_secs(3600),
+                start: Duration::ZERO,
+            },
+            delay: Duration::ZERO,
+            quiet_for: Box::new(|| Duration::MAX),
+            changed: Box::new(|| {}),
+        }
+    }
+}
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn read(bytes: &[u8]) -> std::io::Result<Store> {
+    Store::read(&mut &*bytes, bytes.len() as u64)
+}
+
+/// Tries again: on Windows a folder cannot be moved or removed while something in it is read.
+fn insist<T>(change: impl Fn() -> std::io::Result<T>) -> T {
+    let began = Instant::now();
+    loop {
+        match change() {
+            Ok(done) => return done,
+            Err(error) => assert!(began.elapsed() < Duration::from_secs(10), "{error}"),
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Relative paths with sizes, sorted.
+fn known(store: &RwLock<Store>) -> Vec<String> {
+    let store = store.read().unwrap();
+    let mut paths: Vec<String> = (1..store.slots())
+        .filter(|&id| !store.is_gone(id))
+        .map(|id| {
+            let path = store.path(id);
+            assert_eq!(store.find(&path), Some(id), "{path}");
+            format!("{} {:?}", &path[store.root().len() + 1..], store.size(id))
+        })
+        .collect();
+    paths.sort();
+    assert_eq!(paths.len(), store.len());
+    paths
+}
+
+fn on_disk(folder: &Path) -> Vec<String> {
+    fn add(root: &Path, folder: &Path, paths: &mut Vec<String>) {
+        for item in fs::read_dir(folder).unwrap() {
+            let path = item.unwrap().path();
+            let size = path.is_file().then(|| fs::metadata(&path).unwrap().len());
+            let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+            paths.push(format!("{name} {size:?}"));
+            if path.is_dir() {
+                add(root, &path, paths);
+            }
+        }
+    }
+    let mut paths = vec![];
+    add(folder, folder, &mut paths);
+    paths.sort();
+    paths
+}
+
+/// Waits for something that happens on another thread.
+fn wait_for(what: &str, done: impl Fn() -> bool) {
+    let began = Instant::now();
+    while !done() {
+        assert!(began.elapsed() < Duration::from_secs(10), "{what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn is_current(location: &Location, folder: &Folder) -> bool {
+    location.state().state == IndexState::Ready
+        && known(&location.store) == on_disk(&folder.files())
+}
+
+#[test]
+fn a_folder_is_read_followed_and_remembered() {
+    let folder = Folder::new();
+    folder.write("项目/报告.docx");
+    folder.write("项目/图片/封面.png");
+    folder.write("a.txt");
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("first reading", || is_current(&location, &folder));
+    assert_eq!(location.state().items, 5);
+
+    folder.write("项目/新建/b.txt");
+    fs::write(folder.files().join("a.txt"), "longer text").unwrap();
+    insist(|| fs::remove_file(folder.files().join("项目/报告.docx")));
+    wait_for("changes", || is_current(&location, &folder));
+    insist(|| fs::rename(folder.files().join("项目"), folder.files().join("Project")));
+    wait_for("another name", || is_current(&location, &folder));
+    insist(|| fs::remove_dir_all(folder.files().join("Project")));
+    wait_for("less", || is_current(&location, &folder));
+    drop(location);
+
+    // While the application does not run.
+    folder.write("later/c.txt");
+    let setup = folder.setup();
+    let saved = read(&fs::read(&setup.file).unwrap()).unwrap();
+    assert_eq!(saved.len(), 1);
+    let location = Location::start(setup).unwrap();
+    wait_for("changes before the start", || {
+        is_current(&location, &folder)
+    });
+}
+
+#[test]
+fn excluded_folders_are_nowhere() {
+    let folder = Folder::new();
+    folder.write("公开/a.txt");
+    folder.write("私人/b.txt");
+    folder.write("公开/私人/c.txt");
+    let mut setup = folder.setup();
+    let private = join(&setup.path, "私人");
+    setup.excluded = Excluded(vec![private.clone()]);
+    let location = Location::start(setup).unwrap();
+    let names = |location: &Location| known(&location.store).join("\n");
+    wait_for("reading", || location.state().state == IndexState::Ready);
+    assert_eq!(location.state().items, 4, "{}", names(&location));
+    // Also not when something happens there.
+    folder.write("私人/d.txt");
+    folder.write("公开/e.txt");
+    wait_for("changes", || names(&location).contains("e.txt"));
+    assert!(!names(&location).contains("d.txt"));
+
+    let excluded = Excluded(vec![private.clone()]);
+    assert!(excluded.contains(&private) && excluded.contains(&join(&private, "x")));
+    assert!(!excluded.contains(&format!("{private}2")));
+}
+
+#[test]
+fn a_folder_that_is_gone_keeps_its_names_and_comes_back() {
+    let folder = Folder::new();
+    folder.write("a/b.txt");
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("reading", || is_current(&location, &folder));
+    let away = folder.0.join("away");
+    insist(|| fs::rename(folder.files(), &away));
+    wait_for("offline", || location.state().state == IndexState::Offline);
+    assert_eq!(known(&location.store).len(), 2);
+    insist(|| fs::rename(&away, folder.files()));
+    folder.write("a/c.txt");
+    wait_for("online", || is_current(&location, &folder));
+}
+
+#[test]
+fn a_pause_reads_nothing_and_a_rebuild_ends_it() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let setup = Setup {
+        paused: true,
+        ..folder.setup()
+    };
+    let location = Location::start(setup).unwrap();
+    wait_for("pause", || location.state().state == IndexState::Paused);
+    assert_eq!(location.state().items, 0);
+    location.pause(false);
+    wait_for("reading", || is_current(&location, &folder));
+    location.pause(true);
+    // Read already, so it stays ready.
+    std::thread::sleep(Duration::from_millis(100));
+    folder.write("b.txt");
+    std::thread::sleep(Duration::from_millis(150));
+    assert_eq!(location.state().state, IndexState::Ready);
+    assert_eq!(known(&location.store).len(), 1);
+    location.rebuild();
+    wait_for("rebuild", || is_current(&location, &folder));
+}
+
+#[test]
+fn a_damaged_file_is_not_used() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let file = folder.setup().file;
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("reading", || is_current(&location, &folder));
+    drop(location);
+    let good = fs::read(&file).unwrap();
+    for at in 0..good.len() {
+        let mut bytes = good.clone();
+        bytes[at] ^= 1;
+        assert!(read(&bytes).is_err(), "{at}");
+        assert!(read(&good[..at]).is_err(), "{at}");
+    }
+    fs::write(&file, &good[1..]).unwrap();
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("reading again", || is_current(&location, &folder));
+}
+
+/// The same random numbers each time.
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, end: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 20) as usize % end
+    }
+}
+
+/// One that nobody has started.
+fn worker(setup: Setup) -> Worker {
+    let (sender, messages) = channel();
+    Worker {
+        store: Arc::new(RwLock::new(Store::new(&setup.path))),
+        state: Arc::new(Mutex::new(State::new())),
+        excluded: Excluded::default(),
+        setup,
+        messages,
+        sender,
+        watch: None,
+        complete: false,
+        rebuilding: false,
+        identity: None,
+        abandoned: Arc::default(),
+        unsaved: false,
+        saved_at: Instant::now(),
+        told_at: None,
+        check_at: None,
+        read_at: None,
+    }
+}
+
+#[test]
+fn the_state_tells_what_is_being_read() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let mut worker = worker(folder.setup());
+    let mut tell = |complete, rebuilding| {
+        (worker.complete, worker.rebuilding) = (complete, rebuilding);
+        worker.tell_reading(&Progress::default());
+        lock(&worker.state).state
+    };
+    assert_eq!(tell(false, false), IndexState::Building);
+    assert_eq!(tell(true, false), IndexState::Updating);
+    assert_eq!(tell(true, true), IndexState::Rebuilding);
+    assert_eq!(worker.read(), Step::Follow);
+    assert!(!worker.rebuilding);
+}
+
+#[test]
+fn reading_goes_on_after_the_watch_has_failed() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    for change in [Change::Lost, Change::Ended] {
+        let mut worker = worker(folder.setup());
+        // As if changes were reported.
+        worker.setup.times.check = Duration::from_secs(3600);
+        worker.sender.send(Message::Change(change.clone())).unwrap();
+        assert_eq!(worker.read(), Step::Follow);
+        let again = worker.check_at.unwrap() - Instant::now();
+        assert!(again <= worker.setup.times.retry, "{change:?}");
+    }
+}
+
+#[test]
+fn reading_what_has_changed_can_be_interrupted() {
+    let folder = Folder::new();
+    folder.write("new/a.txt");
+    let mut worker = worker(folder.setup());
+    for (message, step) in [
+        (Message::Stop, Step::Stop),
+        (Message::Pause(true), Step::Paused),
+        (Message::Rebuild, Step::Rebuild),
+    ] {
+        *worker.write() = Store::new(&worker.setup.path);
+        worker.sender.send(message).unwrap();
+        let changes = vec![Change::Touched("new".into())];
+        assert_eq!(worker.apply(changes), Some(step));
+    }
+}
+
+/// So many files of a folder that changes to it are looked at in several parts.
+fn many(folder: &Folder, name: &str) -> Vec<Change> {
+    let paths = (0..PART + 50).map(|number| join(name, &format!("{number}.txt")));
+    paths
+        .map(|path| {
+            folder.write(&path);
+            Change::Touched(path)
+        })
+        .collect()
+}
+
+#[test]
+fn a_folder_that_moves_after_much_has_changed_in_it_is_read_where_it_is_now() {
+    let folder = Folder::new();
+    folder.write("current/new.txt");
+    folder.write("previous/old.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    let mut changes = many(&folder, "current");
+    for (from, to) in [
+        ("current", "other"),
+        ("previous", "current"),
+        ("other", "previous"),
+    ] {
+        insist(|| fs::rename(folder.files().join(from), folder.files().join(to)));
+        let (from, to) = (from.into(), to.into());
+        changes.push(Change::Renamed { from, to });
+    }
+    assert_eq!(worker.apply(changes), None);
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
+}
+
+#[test]
+fn what_changes_while_changes_are_looked_at_is_not_forgotten() {
+    let folder = Folder::new();
+    folder.write("new/a.txt");
+    let mut worker = worker(folder.setup());
+    worker.complete = true;
+    // Once before the new folder is read, and once meanwhile.
+    folder.write("before.txt");
+    let touched = |name: &str| Message::Change(Change::Touched(name.into()));
+    worker.sender.send(touched("before.txt")).unwrap();
+    let (sender, path) = (worker.sender.clone(), folder.files().join("meanwhile.txt"));
+    worker.setup.quiet_for = Box::new(move || {
+        if !path.exists() {
+            fs::write(&path, "text").unwrap();
+            sender.send(touched("meanwhile.txt")).unwrap();
+            sender.send(Message::Change(Change::Lost)).unwrap();
+        }
+        Duration::MAX
+    });
+    assert_eq!(worker.apply(vec![Change::Touched("new".into())]), None);
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
+    // What Windows could not report is found by reading everything.
+    assert!(worker.check_at.is_some());
+}
+
+#[test]
+fn many_changes_can_be_left_for_something_else() {
+    let folder = Folder::new();
+    let mut worker = worker(folder.setup());
+    let mut changes = many(&folder, "new");
+    folder.write("last.txt");
+    changes.push(Change::Touched("last.txt".into()));
+    worker.sender.send(Message::Stop).unwrap();
+    assert_eq!(worker.apply(changes.clone()), Some(Step::Stop));
+    assert!(worker.find("last.txt").is_none());
+    assert_eq!(worker.apply(changes), None);
+    assert!(worker.find("last.txt").is_some());
+}
+
+#[test]
+fn a_file_can_take_the_place_of_a_folder() {
+    let folder = Folder::new();
+    folder.write("item/a.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    insist(|| fs::remove_dir_all(folder.files().join("item")));
+    folder.write("item");
+    let inner = Change::Touched(join("item", "a.txt"));
+    assert_eq!(worker.apply(vec![inner]), None);
+    assert!(worker.find(&join("item", "a.txt")).is_none());
+}
+
+#[test]
+fn searches_are_let_in_while_much_is_entered() {
+    let folder = Folder::new();
+    let store = RwLock::new(Store::new(&folder.setup().path));
+    let entered = AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        let mut writing = crate::crawl::Writing::new(&store);
+        writing.store();
+        scope.spawn(|| {
+            drop(store.read().unwrap());
+            entered.store(true, Ordering::Relaxed);
+        });
+        let began = Instant::now();
+        while !entered.load(Ordering::Relaxed) {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            writing.store();
+        }
+    });
+}
+
+#[test]
+fn removed_names_give_their_memory_back() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    let mut found = disk::Found {
+        name: "gone".into(),
+        fingerprint: Name::new("gone").fingerprint(),
+        folder: true,
+        flags: 0,
+        size: 0,
+        modified_ms: None,
+    };
+    let gone = worker.write().put(ROOT, &found).id;
+    found.folder = false;
+    for number in 0..12_000 {
+        found.name = number.to_string();
+        worker.write().put(gone, &found);
+    }
+    assert_eq!(worker.apply(vec![Change::Gone("gone".into())]), None);
+    assert_eq!(worker.write().slots(), 2);
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
+}
+
+#[test]
+fn another_folder_can_take_the_place_of_the_first() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("reading", || is_current(&location, &folder));
+    insist(|| fs::rename(folder.files(), folder.0.join("away")));
+    folder.write("b.txt");
+    wait_for("the other folder", || is_current(&location, &folder));
+    // And it is that one that is followed.
+    folder.write("c.txt");
+    wait_for("a change in it", || is_current(&location, &folder));
+}
+
+#[test]
+fn names_are_saved_now_and_then() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let mut setup = folder.setup();
+    setup.times.save = Duration::from_millis(50);
+    let file = setup.file.clone();
+    let location = Location::start(setup).unwrap();
+    wait_for("reading", || is_current(&location, &folder));
+    folder.write("b.txt");
+    let saved = || fs::read(&file).ok().and_then(|bytes| read(&bytes).ok());
+    wait_for("saving", || saved().is_some_and(|store| store.len() == 2));
+}
+
+#[test]
+fn names_of_excluded_folders_leave_the_file_at_once() {
+    let folder = Folder::new();
+    folder.write("公开/a.txt");
+    folder.write("私人/secret.txt");
+    let mut setup = folder.setup();
+    let file = setup.file.clone();
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("reading", || is_current(&location, &folder));
+    drop(location);
+    let has_secret = || {
+        let bytes = fs::read(&file).unwrap();
+        bytes.windows(6).any(|part| part == b"secret")
+    };
+    assert!(has_secret());
+    setup.excluded = Excluded(vec![join(&setup.path, "私人")]);
+    setup.paused = true;
+    let location = Location::start(setup).unwrap();
+    wait_for("loading", || location.state().state == IndexState::Ready);
+    assert!(!has_secret());
+}
+
+#[test]
+fn a_folder_that_is_no_longer_excluded_is_missing_until_it_is_read() {
+    let folder = Folder::new();
+    folder.write("公开/a.txt");
+    folder.write("私人/b.txt");
+    let mut setup = folder.setup();
+    setup.excluded = Excluded(vec![join(&setup.path, "私人")]);
+    let location = Location::start(setup).unwrap();
+    wait_for("reading", || location.state().updated_ms.is_some());
+    assert_eq!(location.state().items, 2);
+    drop(location);
+    let mut setup = folder.setup();
+    setup.paused = true;
+    let location = Location::start(setup).unwrap();
+    wait_for("loading", || location.state().items == 2);
+    assert!(location.source().is_incomplete());
+    location.pause(false);
+    wait_for("reading", || is_current(&location, &folder));
+    assert!(!location.source().is_incomplete());
+}
+
+#[test]
+fn a_location_that_is_excluded_is_empty_and_has_no_names_in_its_file() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("reading", || is_current(&location, &folder));
+    drop(location);
+    let mut setup = folder.setup();
+    setup.excluded = Excluded(vec![setup.path.clone()]);
+    let file = setup.file.clone();
+    let location = Location::start(setup).unwrap();
+    wait_for("the answer", || location.state().state == IndexState::Ready);
+    assert_eq!(location.state().items, 0);
+    assert!(read(&fs::read(file).unwrap()).unwrap().len() == 0);
+}
+
+#[test]
+fn what_was_excluded_stays_missing_until_it_was_read() {
+    let folder = Folder::new();
+    folder.write("公开/a.txt");
+    folder.write("私人/b.txt");
+    drop({
+        let location = Location::start(folder.setup()).unwrap();
+        wait_for("reading", || is_current(&location, &folder));
+        location
+    });
+    let paused = |excluded: Vec<String>| {
+        let mut setup = folder.setup();
+        setup.excluded = Excluded(excluded);
+        setup.paused = true;
+        let location = Location::start(setup).unwrap();
+        wait_for("the pause", || {
+            matches!(
+                location.state().state,
+                IndexState::Ready | IndexState::Paused
+            )
+        });
+        location
+    };
+    let path = folder.setup().path;
+    // Nothing is read in between.
+    for excluded in [join(&path, "私人"), path.clone()] {
+        drop(paused(vec![excluded.clone()]));
+        for _ in 0..2 {
+            let location = paused(vec![]);
+            assert!(location.source().is_incomplete(), "{excluded}");
+        }
+    }
+    let location = paused(vec![]);
+    location.pause(false);
+    wait_for("reading", || is_current(&location, &folder));
+    drop(location);
+    // One after the other: what was left out first is still missing.
+    let (public, private) = (join(&path, "公开"), join(&path, "私人"));
+    let mut setup = folder.setup();
+    setup.excluded = Excluded(vec![private.clone()]);
+    let location = Location::start(setup).unwrap();
+    wait_for("reading", || location.state().updated_ms.is_some());
+    drop(location);
+    for excluded in [&public, &public, &private] {
+        let location = paused(vec![excluded.clone()]);
+        assert!(location.source().is_incomplete(), "{excluded}");
+        assert_eq!(location.state().items, 0);
+    }
+}
+
+#[test]
+fn a_folder_that_comes_back_while_everything_is_read_has_only_its_new_items() {
+    let folder = Folder::new();
+    folder.write("dist/old.txt");
+    folder.write("dist/sub/older.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    // While nothing is followed.
+    insist(|| fs::remove_dir_all(folder.files().join("dist")));
+    // The folder above has been read by then.
+    let (sender, store) = (worker.sender.clone(), worker.store.clone());
+    let (files, told) = (folder.files(), AtomicBool::new(false));
+    folder.write("last/a.txt");
+    worker.setup.times.gather = Duration::ZERO;
+    worker.setup.quiet_for = Box::new(move || {
+        let store = store.read().unwrap();
+        let read = store.child(ROOT, "last").is_some();
+        if read && !told.swap(true, Ordering::Relaxed) {
+            fs::create_dir(files.join("dist")).unwrap();
+            fs::write(files.join("dist").join("new.txt"), "text").unwrap();
+            let change = Change::Touched("dist".into());
+            sender.send(Message::Change(change)).unwrap();
+        }
+        Duration::MAX
+    });
+    assert_eq!(worker.read(), Step::Follow);
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_leads_somewhere_else_is_noticed_also_during_a_pause() {
+    use std::os::unix::fs::symlink;
+    let folder = Folder::new();
+    folder.write("one/a.txt");
+    folder.write("two/b.txt");
+    let link = folder.0.join("link");
+    symlink(folder.files().join("one"), &link).unwrap();
+    let setup = |paused| {
+        let mut setup = folder.setup();
+        setup.excluded = Excluded(vec![link.to_str().unwrap().to_owned()]);
+        setup.paused = paused;
+        setup
+    };
+    let location = Location::start(setup(false)).unwrap();
+    wait_for("reading", || location.state().updated_ms.is_some());
+    assert_eq!(known(&location.store), ["two None", "two/b.txt Some(4)"]);
+    drop(location);
+    fs::remove_file(&link).unwrap();
+    symlink(folder.files().join("two"), &link).unwrap();
+    let location = Location::start(setup(true)).unwrap();
+    wait_for("the pause", || location.state().state == IndexState::Paused);
+    assert_eq!(known(&location.store), Vec::<String>::new());
+    assert!(location.source().is_incomplete());
+    location.pause(false);
+    wait_for("reading", || location.state().updated_ms.is_some());
+    assert_eq!(known(&location.store), ["one None", "one/a.txt Some(4)"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_location_whose_exclusion_ends_is_incomplete_and_stays_paused() {
+    use std::os::unix::fs::symlink;
+    let folder = Folder::new();
+    folder.write("a.txt");
+    fs::create_dir(folder.0.join("other")).unwrap();
+    let link = folder.0.join("link");
+    symlink(folder.files(), &link).unwrap();
+    let mut setup = folder.setup();
+    setup.excluded = Excluded(vec![link.to_str().unwrap().to_owned()]);
+    let location = Location::start(setup).unwrap();
+    wait_for("the answer", || location.state().state == IndexState::Ready);
+    location.pause(true);
+    fs::remove_file(&link).unwrap();
+    symlink(folder.0.join("other"), &link).unwrap();
+    wait_for("the pause", || location.state().state == IndexState::Paused);
+    assert!(location.source().is_incomplete());
+    assert_eq!(location.state().items, 0);
+    location.pause(false);
+    wait_for("reading", || is_current(&location, &folder));
+}
+
+#[test]
+fn with_the_same_choice_nothing_else_is_looked_up_before_searches() {
+    let folder = Folder::new();
+    folder.write("公开/a.txt");
+    folder.write("私人/b.txt");
+    let setup = || {
+        let mut setup = folder.setup();
+        setup.excluded = Excluded(vec![join(&setup.path, "私人")]);
+        setup
+    };
+    let mut first = worker(setup());
+    assert_eq!(first.read(), Step::Follow);
+    first.save();
+    let mut second = worker(setup());
+    assert!(second.load());
+    assert!(second.complete && second.excluded.0.is_empty());
+    assert_eq!(second.write().len(), 2);
+    // With another one it is.
+    let mut third = worker(folder.setup());
+    third.setup.excluded = Excluded(vec![join(&third.setup.path, "公开")]);
+    assert!(third.load());
+    assert!(!third.complete);
+    assert_eq!(third.write().len(), 0);
+}
+
+#[test]
+fn the_first_moments_belong_to_the_user_but_not_for_ever() {
+    let folder = Folder::new();
+    let begin = |busy, message| {
+        let mut setup = folder.setup();
+        setup.delay = Duration::from_millis(200);
+        setup.quiet_for = Box::new(move || if busy { Duration::ZERO } else { Duration::MAX });
+        let mut worker = worker(setup);
+        if let Some(message) = message {
+            worker.sender.send(message).unwrap();
+        }
+        let began = Instant::now();
+        (worker.begin(), began.elapsed().as_millis() / 200)
+    };
+    assert!(matches!(begin(false, None), (Step::Read, 1..5)));
+    assert!(matches!(begin(true, None), (Step::Read, 5..)));
+    let stopped = begin(true, Some(Message::Stop));
+    assert!(matches!(stopped, (Step::Stop, 0..5)), "{stopped:?}");
+    let paused = begin(true, Some(Message::Pause(true)));
+    assert!(matches!(paused, (Step::Paused, 0..5)), "{paused:?}");
+}
+
+#[test]
+fn the_user_goes_first() {
+    let mut pace = Pace::default();
+    assert_eq!(pace.readers(Duration::from_secs(1), None), usize::MAX);
+    assert_eq!(pace.readers(Duration::ZERO, None), 0);
+    assert_eq!(pace.readers(Duration::from_millis(100), None), 0);
+    // Who never pauses gets an index as well.
+    pace.waiting = Instant::now().checked_sub(Duration::from_secs(4));
+    assert_eq!(pace.readers(Duration::ZERO, None), 1);
+    // Also when there are short breaks, in which more is read.
+    assert_eq!(pace.readers(Duration::from_millis(400), None), usize::MAX);
+    assert_eq!(pace.readers(Duration::ZERO, None), 1);
+    assert_eq!(pace.readers(Duration::from_secs(1), None), usize::MAX);
+    assert_eq!(pace.readers(Duration::ZERO, None), 0);
+    pace.waiting = None;
+    // Scrolling sends no request.
+    let quiet = Duration::from_secs(1);
+    assert_eq!(pace.readers(quiet, Some(Duration::ZERO)), 0);
+    assert_eq!(pace.readers(quiet, Some(quiet)), (processors() / 4).max(1));
+    assert_eq!(pace.readers(Duration::ZERO, Some(quiet)), 0);
+    pace.battery = Some((true, Instant::now()));
+    assert_eq!(pace.readers(Duration::from_secs(1), None), 1);
+}
+
+#[test]
+fn nothing_is_read_while_the_user_works_and_waiting_can_be_ended() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    for (message, step) in [
+        (Message::Stop, Step::Stop),
+        (Message::Pause(true), Step::Paused),
+    ] {
+        let mut worker = worker(folder.setup());
+        worker.setup.quiet_for = Box::new(|| Duration::ZERO);
+        worker.sender.send(Message::Pause(false)).unwrap();
+        let (sender, began) = (worker.sender.clone(), Instant::now());
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            sender.send(message).unwrap();
+        });
+        assert_eq!(worker.read(), step);
+        assert!(began.elapsed() < Duration::from_secs(1));
+        assert_eq!(worker.store.read().unwrap().len(), 0);
+    }
+}
+
+#[test]
+fn what_is_known_can_be_searched_before_everything_is_read_again() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("reading", || is_current(&location, &folder));
+    drop(location);
+    let mut setup = folder.setup();
+    setup.delay = Duration::from_millis(400);
+    let began = Instant::now();
+    let location = Location::start(setup).unwrap();
+    wait_for("loading", || location.state().items == 1);
+    assert!(location.state().updated_ms.is_none());
+    wait_for("reading", || location.state().updated_ms.is_some());
+    assert!(began.elapsed() >= Duration::from_millis(400));
+}
+
+#[test]
+fn a_thread_that_nobody_waits_for_leaves_the_file_alone() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let mut worker = worker(folder.setup());
+    worker.abandoned.store(true, Ordering::Relaxed);
+    assert_eq!(worker.read(), Step::Follow);
+    worker.save();
+    assert!(!folder.0.join("index").exists());
+}
+
+/// Programs use folders such as `~nsu.tmp` all the time.
+#[test]
+fn a_name_that_looks_short_does_not_lead_to_reading_everything() {
+    let folder = Folder::new();
+    folder.write("long name/a.txt");
+    folder.write("cache~1/a.txt");
+    let mut worker = worker(folder.setup());
+    worker.setup.excluded = Excluded(vec![join(&worker.setup.path, "cache~1")]);
+    // Changes are reported, so nothing else asks for another reading.
+    assert_eq!(worker.read(), Step::Follow);
+    worker.check_at = None;
+    for path in ["cache~1", "~nsu.tmp"] {
+        let path = join(path, "b.txt");
+        assert_eq!(worker.apply(vec![Change::Touched(path)]), None);
+        assert_eq!(worker.check_at, None);
+    }
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink("long name", folder.files().join("long~1")).unwrap();
+        folder.write("long name/b.txt");
+        let path = join("long~1", "b.txt");
+        assert_eq!(worker.apply(vec![Change::Touched(path)]), None);
+        assert_eq!(worker.check_at, None);
+        assert!(worker.find(&join("long name", "b.txt")).is_some());
+    }
+}
+
+/// Changes files at random and reports it as Windows does, but late and in groups, so that much
+/// of what is reported is out of date when it is looked at.
+#[test]
+fn whatever_happens_the_names_are_those_on_the_disk() {
+    for seed in 1..=60 {
+        let folder = Folder::new();
+        let mut random = Random(seed * 0x9E37_79B9);
+        let mut worker = worker(folder.setup());
+        let store = worker.store.clone();
+        assert_eq!(worker.read(), Step::Follow);
+        let mut changes = vec![];
+        for step in 0..150 {
+            let name = |random: &mut Random| {
+                let depth = 1 + random.below(3);
+                let names = (0..depth).map(|_| ["a", "b", "文件", "d"][random.below(4)]);
+                names
+                    .collect::<Vec<_>>()
+                    .join(std::path::MAIN_SEPARATOR_STR)
+            };
+            let path = name(&mut random);
+            let full = folder.files().join(&path);
+            match random.below(6) {
+                0 | 1 if fs::create_dir(&full).is_ok() => changes.push(Change::Touched(path)),
+                2 if !full.is_dir() && fs::write(&full, "x".repeat(step)).is_ok() => {
+                    changes.push(Change::Touched(path));
+                }
+                3 if fs::remove_file(&full).is_ok() || fs::remove_dir_all(&full).is_ok() => {
+                    changes.push(Change::Gone(path));
+                }
+                4 | 5 => {
+                    let to = name(&mut random);
+                    let target = folder.files().join(&to);
+                    if !target.exists() && fs::rename(&full, &target).is_ok() {
+                        if random.below(2) == 0 {
+                            changes.push(Change::Renamed { from: path, to });
+                        } else {
+                            changes.push(Change::Gone(path));
+                            changes.push(Change::Touched(to));
+                        }
+                    }
+                }
+                _ => {}
+            }
+            match random.below(12) {
+                // Everything is read while there are changes.
+                0 => {
+                    for change in changes.drain(..) {
+                        worker.sender.send(Message::Change(change)).unwrap();
+                    }
+                    assert_eq!(worker.read(), Step::Follow);
+                    assert_eq!(known(&store), on_disk(&folder.files()), "{seed} {step}");
+                }
+                1 | 2 => {
+                    assert_eq!(worker.apply(std::mem::take(&mut changes)), None);
+                    assert_eq!(known(&store), on_disk(&folder.files()), "{seed} {step}");
+                }
+                3 => store.write().unwrap().compact(),
+                _ => {}
+            }
+        }
+    }
+}

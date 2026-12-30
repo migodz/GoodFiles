@@ -25,6 +25,8 @@ export const budgets: Record<string, Budget> = {
   "select all": { p: 0.95, limit: 20 },
   "scroll: frame interval": { p: 0.99, limit: 8.5 },
   "scroll bar: frame interval": { p: 0.99, limit: 8.5 },
+  "key to picture while indexing": { p: 0.95, limit: 20 },
+  "scroll while indexing: frame interval": { p: 0.99, limit: 8.5 },
   "scroll bar at rest: longest frame": { p: 0.99, limit: 8.5 },
   "scroll: missing rows": { p: 1, limit: 0 },
   "scroll bar: missing rows": { p: 1, limit: 0 },
@@ -125,4 +127,49 @@ export function compare(before: Samples, after: Samples): Change[] {
         worse: values.length === 0 || slower || tail,
       };
     });
+}
+
+export interface Verdict {
+  /** The comparison of all samples. */
+  changes: Change[];
+  /** Names of what seemed worse at first, so that it was measured again. */
+  suspects: string[];
+  /** Names of what is worse. */
+  worse: string[];
+}
+
+/**
+ * Compares two builds, and measures again before it calls one worse. The share of key presses
+ * that wait for the next frame differs from start to start by more than chance explains, so ten
+ * starts of the same build are sometimes "worse" than ten others. `measureAgain` gets the first
+ * comparison and adds samples to both builds for the named measures; all samples together then
+ * decide. A measure that seems worse only in the second comparison is shown, but does not count,
+ * unless the first one could not compare it.
+ */
+export async function judge(
+  before: Samples,
+  after: Samples,
+  measureAgain: (names: string[], first: Change[]) => Promise<void>,
+): Promise<Verdict> {
+  const names = (changes: Change[]) => changes.filter(({ worse }) => worse).map(({ name }) => name);
+  const first = compare(before, after);
+  const suspects = names(first);
+  if (suspects.length === 0) return { changes: first, suspects, worse: [] };
+  const passed = new Set(first.filter(({ worse }) => !worse).map(({ name }) => name));
+  await measureAgain(suspects, first);
+  const changes = compare(before, after);
+  return { changes, suspects, worse: names(changes).filter((name) => !passed.has(name)) };
+}
+
+/** The two kinds of starts: `round` for most measures, `rows` for what a long list needs. */
+export interface Parts {
+  round: boolean;
+  rows: boolean;
+}
+
+/** The starts that measure `names`. */
+export function partsFor(names: readonly string[]): Parts {
+  const ofRows = (name: string) =>
+    name.startsWith("scroll bar at rest") || name.endsWith("missing rows");
+  return { round: !names.every(ofRows), rows: names.some(ofRows) };
 }
