@@ -177,7 +177,8 @@ fn an_item_goes_to_the_recycle_bin_and_is_restored_or_deleted_there() {
     let mut restore = Restore::new(&[first]).unwrap();
     assert_eq!(place.run(&mut restore).0, []);
     assert_eq!(place.text("folder/报告.txt"), "text");
-    assert!(crate::recycle::list().iter().all(|item| item.place != bin));
+    let listed = crate::recycle::list(&|| Ok(())).unwrap();
+    assert!(listed.iter().all(|item| item.place != bin));
     assert!(crate::recycle::original(&bin).is_err());
 
     assert_eq!(place.run(&mut Recycle::new(vec![place.at("folder")])).0, []);

@@ -8,19 +8,24 @@ use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::{Mutex, mpsc};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::time::Duration;
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
-use windows::Win32::System::Diagnostics::Debug::{SEM_FAILCRITICALERRORS, SetThreadErrorMode};
+use windows::Win32::System::Diagnostics::Debug::{
+    SEM_FAILCRITICALERRORS, SetThreadErrorMode, THREAD_ERROR_MODE,
+};
 use windows::Win32::UI::Shell::{IShellItem, SHCreateItemFromParsingName, SIGDN};
 use windows::core::PCWSTR;
 
 type Job = Box<dyn FnOnce() + Send>;
 
-/// Threads that wait for work.
-static IDLE: Mutex<Vec<mpsc::Sender<Job>>> = Mutex::new(Vec::new());
+/// Threads that wait for work, each under a number of its own.
+type Idle = Mutex<Vec<(u64, mpsc::Sender<Job>)>>;
+
+static IDLE: Idle = Mutex::new(Vec::new());
 
 /// A run of many small calls keeps its thread; after that nothing stays behind.
 const PATIENCE: Duration = Duration::from_secs(2);
@@ -32,10 +37,10 @@ pub fn run<T: Send + 'static>(job: impl FnOnce() -> Result<T> + Send + 'static) 
         let _ = send.send(job());
     });
     loop {
-        let idle = IDLE.lock().unwrap_or_else(|e| e.into_inner()).pop();
+        let idle = lock(&IDLE).pop();
         match idle {
-            // The thread may have ended just now, then the job comes back.
-            Some(thread) => match thread.send(job) {
+            // A thread that is in the list waits; only one that broke off gives the job back.
+            Some((_, thread)) => match thread.send(job) {
                 Ok(()) => break,
                 Err(mpsc::SendError(back)) => job = back,
             },
@@ -54,13 +59,15 @@ pub fn run<T: Send + 'static>(job: impl FnOnce() -> Result<T> + Send + 'static) 
         .unwrap_or_else(|_| Err(ErrorCode::Internal.into()))
 }
 
+fn lock(idle: &Idle) -> MutexGuard<'_, Vec<(u64, mpsc::Sender<Job>)>> {
+    idle.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn work(first: Job) {
-    // A drive without a disk is an error, not a question on the screen.
-    // SAFETY: Both calls concern this thread only.
-    let ready = unsafe {
-        let _ = SetThreadErrorMode(SEM_FAILCRITICALERRORS, None);
-        CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok()
-    };
+    let _quiet = Quiet::new();
+    // SAFETY: It concerns this thread only.
+    let ready =
+        unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE).is_ok() };
     if !ready {
         return;
     }
@@ -68,12 +75,49 @@ fn work(first: Job) {
     let mut job = first;
     loop {
         job();
-        let (send, receive) = mpsc::channel();
-        IDLE.lock().unwrap_or_else(|e| e.into_inner()).push(send);
-        match receive.recv_timeout(PATIENCE) {
-            Ok(next) => job = next,
-            Err(_) => return,
-        }
+        let Some(next) = next(&IDLE, PATIENCE) else {
+            return;
+        };
+        job = next;
+    }
+}
+
+/// Waits for the next job of this thread.
+fn next(idle: &Idle, patience: Duration) -> Option<Job> {
+    static NUMBER: AtomicU64 = AtomicU64::new(0);
+    let own = NUMBER.fetch_add(1, Relaxed);
+    let (send, receive) = mpsc::channel();
+    lock(idle).push((own, send));
+    if let Ok(job) = receive.recv_timeout(patience) {
+        return Some(job);
+    }
+    let mut idle = lock(idle);
+    if let Some(place) = idle.iter().position(|(number, _)| *number == own) {
+        idle.remove(place);
+        return None;
+    }
+    // Somebody took this thread out of the list just now, and its job is on the way.
+    drop(idle);
+    receive.recv().ok()
+}
+
+/// While it lives, a drive without a disk is an error for this thread, not a question on the
+/// screen.
+pub struct Quiet(THREAD_ERROR_MODE);
+
+impl Quiet {
+    pub fn new() -> Self {
+        let mut before = THREAD_ERROR_MODE::default();
+        // SAFETY: It concerns this thread only, and `before` receives the old mode.
+        let _ = unsafe { SetThreadErrorMode(SEM_FAILCRITICALERRORS, Some(&mut before)) };
+        Self(before)
+    }
+}
+
+impl Drop for Quiet {
+    fn drop(&mut self) {
+        // SAFETY: As above.
+        let _ = unsafe { SetThreadErrorMode(self.0, None) };
     }
 }
 
@@ -136,5 +180,30 @@ mod tests {
         assert_eq!(run(|| Ok(1)).unwrap(), 1);
         drop(release);
         hanging.join().unwrap().unwrap();
+    }
+
+    #[test]
+    fn no_job_is_lost_when_a_thread_stops_waiting() {
+        static IDLE: Idle = Mutex::new(Vec::new());
+        let done = std::sync::Arc::new(AtomicU64::new(0));
+        let (mut sent, mut alone) = (0, 0);
+        for round in 0..400 {
+            let patience = Duration::from_millis(1);
+            let waiting = std::thread::spawn(move || next(&IDLE, patience).map(|job| job()));
+            // Hits the end of the wait more or less exactly.
+            std::thread::sleep(Duration::from_micros(800 + round));
+            let thread = lock(&IDLE).pop();
+            if let Some((_, thread)) = thread {
+                let done = done.clone();
+                let job = move || {
+                    done.fetch_add(1, Relaxed);
+                };
+                thread.send(Box::new(job)).unwrap();
+                sent += 1;
+            }
+            alone += u64::from(waiting.join().unwrap().is_none());
+        }
+        // A thread can begin to wait after its turn; then nobody gave it a job.
+        assert_eq!((done.load(Relaxed), sent + alone), (sent, 400));
     }
 }

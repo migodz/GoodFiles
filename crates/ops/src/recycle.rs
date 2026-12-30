@@ -104,8 +104,8 @@ mod elsewhere {
 
     pub fn forget(_place: &Path) {}
 
-    pub fn list() -> Vec<Recycled> {
-        vec![]
+    pub fn list(_check: &(dyn Fn() -> Result<()> + Sync)) -> Result<Vec<Recycled>> {
+        Ok(vec![])
     }
 
     pub fn purge(_place: &Path, _step: &mut dyn FnMut() -> Result<()>) -> Result<()> {
@@ -121,14 +121,21 @@ mod elsewhere {
 mod windows_only {
     use super::*;
     use crate::com;
+    use crate::disk::since_1601;
     use crate::paths::{exact, failed, from_text, shown};
     use gf_contracts::ErrorInfo;
+    use std::collections::HashMap;
     use std::ffi::OsString;
+    use std::fs::{Metadata, ReadDir};
     use std::io;
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::fs::{FileTypeExt, MetadataExt};
     use std::sync::OnceLock;
-    use windows::Win32::Foundation::{CloseHandle, E_UNEXPECTED, HANDLE, HLOCAL, LocalFree};
+    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+    use std::time::{SystemTime, UNIX_EPOCH};
+    use windows::Win32::Foundation::{
+        CloseHandle, E_UNEXPECTED, HANDLE, HLOCAL, LocalFree, MAX_PATH,
+    };
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
     use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
     use windows::Win32::Storage::FileSystem::{
@@ -170,9 +177,14 @@ mod windows_only {
             return Err(refused());
         }
         let name = plain.clone();
+        let since = now();
         let place = com::run(move || {
-            // The item is there, so the shell cannot handle its path.
-            let item = com::item(&name).map_err(|_| ErrorCode::NoRecycleBin)?;
+            let item = com::item(&name).map_err(|error| {
+                // The item is there, so the shell cannot handle its path.
+                let long = name.encode_utf16().count() >= MAX_PATH as usize;
+                let cannot = long.then(|| ErrorCode::NoRecycleBin.into());
+                cannot.unwrap_or_else(|| com::failed(&error))
+            })?;
             transfer(&item).map_err(|e| ErrorInfo {
                 os_code: Some(e.code().0.cast_unsigned()),
                 ..reason(&e)
@@ -186,8 +198,14 @@ mod windows_only {
         place
             .and_then(|place| exact(Path::new(&place)).ok())
             .filter(|place| is_place(place) && std::fs::symlink_metadata(place).is_ok())
-            .or_else(|| latest(path))
+            .or_else(|| latest(path, since))
             .ok_or_else(|| ErrorInfo::new(ErrorCode::Internal).at(plain))
+    }
+
+    /// Units of 100 ns since 1601.
+    fn now() -> i64 {
+        let since_1970 = SystemTime::now().duration_since(UNIX_EPOCH);
+        since_1601(since_1970.map_or(0, |time| time.as_millis() as i64))
     }
 
     /// Returns the new path as the shell writes it, if it says so.
@@ -225,14 +243,31 @@ mod windows_only {
         code.into()
     }
 
-    /// The most recently recycled item that came from `original`.
-    pub fn latest(original: &Path) -> Option<PathBuf> {
-        let same = |item: &Recycled| {
-            crate::names::key(item.original.as_os_str()) == crate::names::key(original.as_os_str())
-        };
-        let root = root_of(original)?;
-        let found = in_drive(&root).into_iter().filter(same);
-        found.max_by_key(|item| item.deleted).map(|item| item.place)
+    /// The item that came from `original` and was recycled last, but not before `since` (units
+    /// of 100 ns since 1601). Something older of that name is another item.
+    pub fn latest(original: &Path, since: i64) -> Option<PathBuf> {
+        latest_in(&root_of(original)?, original, since)
+    }
+
+    fn latest_in(root: &Path, original: &Path, since: i64) -> Option<PathBuf> {
+        /// The clock from which Windows takes the time of deletion goes in steps.
+        const STEP: i64 = 20 * 10_000;
+        /// Dates of files are that coarse on FAT.
+        const COARSE: i64 = 2 * 10_000_000;
+        let _quiet = com::Quiet::new();
+        let mut records = records(root, &|| Ok(())).ok()?;
+        records.sort_by_key(|record| std::cmp::Reverse(record.written));
+        let wanted = crate::names::key(original.as_os_str());
+        records
+            .into_iter()
+            // A record is written once, when the item is deleted.
+            .take_while(|record| record.written.saturating_add(COARSE) >= since)
+            .filter_map(|record| record.read())
+            .find(|item| {
+                item.deleted.saturating_add(STEP) >= since
+                    && crate::names::key(item.original.as_os_str()) == wanted
+            })
+            .map(|item| item.place)
     }
 
     /// Moves an item from its place in the recycle bin to a name that does not exist yet.
@@ -320,41 +355,112 @@ mod windows_only {
     }
 
     /// Everything in the recycle bins of this user on all drives, most recently deleted first.
-    pub fn list() -> Vec<Recycled> {
-        let mut items: Vec<Recycled> = drives().iter().flat_map(|root| in_drive(root)).collect();
+    /// `check` runs before each item and can end the work.
+    pub fn list(check: &(dyn Fn() -> Result<()> + Sync)) -> Result<Vec<Recycled>> {
+        let _quiet = com::Quiet::new();
+        let mut found = vec![];
+        for root in drives() {
+            found.extend(records(&root, check)?);
+        }
+        let mut items = read_all(&found, check)?;
         items.sort_by(|a, b| (b.deleted, &b.place).cmp(&(a.deleted, &a.place)));
-        items
+        Ok(items)
     }
 
-    fn in_drive(root: &Path) -> Vec<Recycled> {
+    /// Opening a file takes most of the time, and several can be opened at once.
+    fn read_all(
+        records: &[Record],
+        check: &(dyn Fn() -> Result<()> + Sync),
+    ) -> Result<Vec<Recycled>> {
+        const THREADS: usize = 8;
+        /// Fewer are not worth a thread.
+        const SHARE: usize = 32;
+        let next = AtomicUsize::new(0);
+        let work = || -> Result<Vec<Recycled>> {
+            let _quiet = com::Quiet::new();
+            let mut items = vec![];
+            while let Some(record) = records.get(next.fetch_add(1, Relaxed)) {
+                check()?;
+                items.extend(record.read());
+            }
+            Ok(items)
+        };
+        std::thread::scope(|scope| {
+            let more = 1..THREADS.min(records.len().div_ceil(SHARE));
+            let start = |_| std::thread::Builder::new().spawn_scoped(scope, work).ok();
+            let helpers: Vec<_> = more.filter_map(start).collect();
+            let mut items = work()?;
+            for helper in helpers {
+                items.extend(helper.join().map_err(|_| ErrorCode::Internal)??);
+            }
+            Ok(items)
+        })
+    }
+
+    /// An `$I…` file whose item is there.
+    struct Record {
+        path: PathBuf,
+        place: PathBuf,
+        folder: bool,
+        /// Units of 100 ns since 1601.
+        written: i64,
+    }
+
+    impl Record {
+        fn read(&self) -> Option<Recycled> {
+            let (size, deleted, original) = origin(&std::fs::read(&self.path).ok()?)?;
+            let original = PathBuf::from(OsString::from_wide(&original));
+            Some(Recycled {
+                place: self.place.clone(),
+                original: exact(&original).ok()?,
+                folder: self.folder,
+                size,
+                deleted,
+            })
+        }
+    }
+
+    /// Finds the records of a drive. What the folder says about its items is enough for that,
+    /// none of them is opened.
+    fn records(root: &Path, check: &(dyn Fn() -> Result<()> + Sync)) -> Result<Vec<Record>> {
+        const FOLDER: u32 = 0x10;
+        /// A record is small; anything else is not one.
+        const LONGEST: u64 = 0x2_0000;
         let bin = root.join("$Recycle.Bin");
         let own = user().map(|user| bin.join(user));
-        let mut items = vec![];
+        let mut found = vec![];
         for folder in own.into_iter().chain([bin]) {
-            let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
-            items.extend(entries.filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                let rest = name.get(..2).filter(|s| s.eq_ignore_ascii_case("$I"))?;
-                let place = entry
-                    .path()
-                    .with_file_name(format!("$R{}", &name[rest.len()..]));
-                let facts = std::fs::symlink_metadata(&place).ok()?;
-                // A record is small; anything else is not one.
-                if entry.metadata().ok()?.len() > 0x2_0000 {
-                    return None;
+            let mut items = HashMap::new();
+            let mut records = vec![];
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                check()?;
+                let (Ok(name), Ok(facts)) = (entry.file_name().into_string(), entry.metadata())
+                else {
+                    continue;
+                };
+                let Some((start, ending)) = name.split_at_checked(2) else {
+                    continue;
+                };
+                let ending = ending.to_ascii_uppercase();
+                if start.eq_ignore_ascii_case("$R") {
+                    let folder = facts.file_attributes() & FOLDER != 0;
+                    items.insert(ending, (entry.path(), folder));
+                } else if start.eq_ignore_ascii_case("$I") && facts.len() <= LONGEST {
+                    let written = facts.last_write_time().cast_signed();
+                    records.push((ending, entry.path(), written));
                 }
-                let (size, deleted, original) = origin(&std::fs::read(entry.path()).ok()?)?;
-                let original = PathBuf::from(OsString::from_wide(&original));
-                Some(Recycled {
+            }
+            found.extend(records.into_iter().filter_map(|(ending, path, written)| {
+                let (place, folder) = items.remove(&ending)?;
+                Some(Record {
+                    path,
                     place,
-                    original: exact(&original).ok()?,
-                    folder: facts.file_attributes() & 0x10 != 0,
-                    size,
-                    deleted,
+                    folder,
+                    written,
                 })
             }));
         }
-        items
+        Ok(found)
     }
 
     /// Deletes one item of the recycle bin for good. `step` runs before each file and can end
@@ -370,17 +476,38 @@ mod windows_only {
         Ok(())
     }
 
-    /// Never follows links: only the link itself is deleted.
+    /// Never follows links: only the link itself is deleted. Folders can lie in each other many
+    /// thousand times, too deep for a function that calls itself.
     fn remove(path: &Path, step: &mut dyn FnMut() -> Result<()>) -> Result<()> {
-        step()?;
-        let read = |path: &Path| std::fs::symlink_metadata(path).map_err(|e| failed(&e, path));
-        let facts = read(path)?;
-        let folder = facts.is_dir() || facts.file_type().is_symlink_dir();
-        if facts.is_dir() {
-            for entry in std::fs::read_dir(path).map_err(|e| failed(&e, path))? {
-                remove(&entry.map_err(|e| failed(&e, path))?.path(), step)?;
+        let mut open: Vec<(PathBuf, Metadata, ReadDir)> = vec![];
+        let mut next = Some(path.to_owned());
+        loop {
+            if let Some(path) = next.take() {
+                step()?;
+                let facts = std::fs::symlink_metadata(&path).map_err(|e| failed(&e, &path))?;
+                if facts.is_dir() {
+                    let entries = std::fs::read_dir(&path).map_err(|e| failed(&e, &path))?;
+                    open.push((path, facts, entries));
+                } else {
+                    delete(&path, &facts).map_err(|e| failed(&e, &path))?;
+                }
+            }
+            let Some((folder, _, entries)) = open.last_mut() else {
+                return Ok(());
+            };
+            if let Some(entry) = entries.next() {
+                next = Some(entry.map_err(|e| failed(&e, folder))?.path());
+            } else if let Some((folder, facts, entries)) = open.pop() {
+                // Windows keeps a folder until nobody reads it any more.
+                drop(entries);
+                delete(&folder, &facts).map_err(|e| failed(&e, &folder))?;
             }
         }
+    }
+
+    /// Deletes a file, a link or an empty folder, also when it is read-only.
+    fn delete(path: &Path, facts: &Metadata) -> io::Result<()> {
+        let folder = facts.is_dir() || facts.file_type().is_symlink_dir();
         let delete = || {
             if folder {
                 std::fs::remove_dir(path)
@@ -388,18 +515,16 @@ mod windows_only {
                 std::fs::remove_file(path)
             }
         };
-        delete()
-            .or_else(|error| {
-                let mut permissions = facts.permissions();
-                if !permissions.readonly() {
-                    return Err(error);
-                }
-                #[expect(clippy::permissions_set_readonly_false, reason = "Windows only")]
-                permissions.set_readonly(false);
-                std::fs::set_permissions(path, permissions)?;
-                delete()
-            })
-            .map_err(|e| failed(&e, path))
+        delete().or_else(|error| {
+            let mut permissions = facts.permissions();
+            if !permissions.readonly() || facts.file_type().is_symlink() {
+                return Err(error);
+            }
+            #[expect(clippy::permissions_set_readonly_false, reason = "Windows only")]
+            permissions.set_readonly(false);
+            std::fs::set_permissions(path, permissions)?;
+            delete()
+        })
     }
 
     /// Empties the recycle bins of all drives.

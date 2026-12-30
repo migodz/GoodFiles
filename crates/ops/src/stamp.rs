@@ -55,8 +55,11 @@ impl Stamp {
     }
 }
 
+/// Items between two calls of `check`.
+const PIECE: usize = 4096;
+
 /// Stamp of what is on the disk now, folders with everything inside. `check` runs between two
-/// folders; an error from it ends the reading.
+/// folders and after some thousand items; an error from it ends the reading.
 pub fn stamp_of(
     disk: &dyn Disk,
     path: &Path,
@@ -89,7 +92,11 @@ pub fn stamp_without(
     }
     while let Some(folder) = folders.pop() {
         check()?;
-        for (name, facts) in disk.list(&folder).map_err(|e| failed(&e, &folder))? {
+        let items = disk.list(&folder).map_err(|e| failed(&e, &folder))?;
+        for (number, (name, facts)) in items.into_iter().enumerate() {
+            if number % PIECE == PIECE - 1 {
+                check()?;
+            }
             let item = folder.join(name);
             if compare && others.contains(&key(item.as_os_str())) {
                 continue;
@@ -133,6 +140,28 @@ mod tests {
         };
         assert_eq!(hash(""), 0x6c62272e07bb014262b821756295c58d);
         assert_eq!(hash("a"), 0xd228cb696f1a8caf78912b704e4a8964);
+    }
+
+    #[test]
+    fn reading_a_large_folder_can_be_cancelled() {
+        let folder = std::env::temp_dir().join(format!("gf-stamp-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir(&folder).unwrap();
+        let folder = folder.canonicalize().unwrap();
+        for number in 0..PIECE + 1 {
+            std::fs::write(folder.join(number.to_string()), "").unwrap();
+        }
+        let mut calls = 0;
+        let mut check = || {
+            calls += 1;
+            if calls == 2 {
+                return Err(gf_contracts::ErrorCode::Cancelled.into());
+            }
+            Ok(())
+        };
+        let result = stamp_of(&*crate::disk::system(), &folder, &mut check);
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(result.unwrap_err().code, gf_contracts::ErrorCode::Cancelled);
     }
 
     #[test]

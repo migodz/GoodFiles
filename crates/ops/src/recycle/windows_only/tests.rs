@@ -2,6 +2,7 @@
 
 use super::*;
 use std::process::Command;
+use std::time::Duration;
 
 struct Folder(PathBuf);
 
@@ -50,7 +51,7 @@ fn an_item_goes_to_the_bin_and_comes_back() {
         // The identifier survives the way to the interface and back.
         assert_eq!(super::place(&shown(&place)).unwrap(), place);
 
-        let listed = list();
+        let listed = list(&|| Ok(())).unwrap();
         let item = listed.iter().find(|item| item.place == place).unwrap();
         assert_eq!(item.original, *path);
         assert_eq!(item.folder, path == &inner);
@@ -68,11 +69,146 @@ fn an_item_goes_to_the_bin_and_comes_back() {
         assert!(!exists(&record_of(&place).unwrap()));
     }
     assert_eq!(std::fs::read(inner.join("a.jpg")).unwrap(), b"123");
+    let stopped = list(&|| Err(ErrorCode::Cancelled.into()));
+    assert_eq!(stopped.unwrap_err().code, ErrorCode::Cancelled);
     let mut permissions = std::fs::metadata(&locked).unwrap().permissions();
     assert!(permissions.readonly());
     #[expect(clippy::permissions_set_readonly_false, reason = "Windows only")]
     permissions.set_readonly(false);
     std::fs::set_permissions(&locked, permissions).unwrap();
+}
+
+/// Puts an item with its record where the bin of a drive would have it.
+fn put(folder: &Folder, ending: &str, original: &Path, deleted: i64) -> PathBuf {
+    let bin = folder.0.join("$Recycle.Bin").join(user().unwrap());
+    std::fs::create_dir_all(&bin).unwrap();
+    let name: Vec<u16> = shown(original).encode_utf16().chain([0]).collect();
+    let mut bytes = 2u64.to_le_bytes().to_vec();
+    bytes.extend(7u64.to_le_bytes());
+    bytes.extend(deleted.to_le_bytes());
+    bytes.extend((name.len() as u32).to_le_bytes());
+    bytes.extend(name.iter().flat_map(|unit| unit.to_le_bytes()));
+    let record = bin.join(format!("$I{ending}"));
+    std::fs::write(&record, bytes).unwrap();
+    let time = UNIX_EPOCH + Duration::from_nanos((deleted - since_1601(0)) as u64 * 100);
+    let file = std::fs::File::options().write(true).open(record).unwrap();
+    file.set_modified(time).unwrap();
+    let place = bin.join(format!("$R{ending}"));
+    std::fs::write(&place, "").unwrap();
+    place
+}
+
+#[test]
+fn the_records_tell_what_was_deleted_and_when() {
+    const SECOND: i64 = 10_000_000;
+    let folder = Folder::new("records");
+    let original = folder.0.join("a.txt");
+    let start = since_1601(1_800_000_000_000);
+    let old = put(&folder, "AAAAAA.txt", &original, start);
+    let new = put(&folder, "BBBBBB.txt", &original, start + 60 * SECOND);
+    for number in 0..200 {
+        let other = folder.0.join(format!("{number}.txt"));
+        put(
+            &folder,
+            &format!("{number}.txt"),
+            &other,
+            start + 90 * SECOND,
+        );
+    }
+    // Without its item, without its record, and damaged.
+    let alone = put(&folder, "CCCCCC.txt", &original, start + 70 * SECOND);
+    std::fs::remove_file(&alone).unwrap();
+    std::fs::write(alone.with_file_name("$RDDDDDD.txt"), "").unwrap();
+    std::fs::write(alone.with_file_name("$REEEEEE.txt"), "").unwrap();
+    std::fs::write(alone.with_file_name("$IEEEEEE.txt"), "?").unwrap();
+
+    let latest = |since| latest_in(&folder.0, &original, since);
+    assert_eq!(latest(0).as_ref(), Some(&new));
+    assert_eq!(latest(start + 60 * SECOND).as_ref(), Some(&new));
+    // The only one of that name is older than the deletion in question.
+    assert_eq!(latest(start + 61 * SECOND), None);
+    assert_eq!(latest(start + 1000 * SECOND), None);
+    std::fs::remove_file(&new).unwrap();
+    assert_eq!(latest(0).as_ref(), Some(&old));
+    assert_eq!(latest(start + SECOND), None);
+
+    let found = records(&folder.0, &|| Ok(())).unwrap();
+    let mut items = read_all(&found, &|| Ok(())).unwrap();
+    items.sort_by_key(|item| item.deleted);
+    assert_eq!(items.len(), 201);
+    let wanted = Recycled {
+        place: old,
+        original,
+        folder: false,
+        size: 7,
+        deleted: start,
+    };
+    assert_eq!(items[0], wanted);
+
+    let checks = AtomicUsize::new(0);
+    let stopped = read_all(&found, &|| match checks.fetch_add(1, Relaxed) {
+        0..50 => Ok(()),
+        _ => Err(ErrorCode::Cancelled.into()),
+    });
+    assert_eq!(stopped.unwrap_err().code, ErrorCode::Cancelled);
+    assert!(checks.into_inner() < 70);
+}
+
+#[test]
+fn folders_in_folders_are_deleted_at_any_depth() {
+    let folder = Folder::new("deep");
+    let top = folder.0.join("top");
+    let mut deep = top.clone();
+    for _ in 0..1800 {
+        deep.push("d");
+    }
+    // Each level one by one: the usual function for all calls itself.
+    let levels: Vec<&Path> = deep.ancestors().take(1801).collect();
+    for level in levels.iter().rev() {
+        std::fs::create_dir(level).unwrap();
+    }
+    std::fs::write(deep.join("file"), "1").unwrap();
+    let doomed = top.clone();
+    let work = move || {
+        let mut steps = 0;
+        let count = &mut || {
+            steps += 1;
+            Ok(())
+        };
+        remove(&doomed, count).map(|()| steps)
+    };
+    // So little that a function that calls itself would not get far.
+    let thread = std::thread::Builder::new().stack_size(128 << 10);
+    let steps = thread.spawn(work).unwrap().join().unwrap();
+    assert_eq!(steps.unwrap(), 1802);
+    assert!(!exists(&top));
+}
+
+#[test]
+fn a_link_is_recycled_without_what_it_leads_to() {
+    let folder = Folder::new("junction");
+    let kept = folder.0.join("kept");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::write(kept.join("file"), "1").unwrap();
+    let linked = Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J", "link", "kept"])
+        .current_dir(&*shown(&folder.0))
+        .output()
+        .unwrap();
+    assert!(linked.status.success(), "{linked:?}");
+    let link = folder.0.join("link");
+    match recycle(&link) {
+        Ok(place) => {
+            assert!(!exists(&link));
+            assert!(std::fs::symlink_metadata(&place).unwrap().is_symlink());
+            unrecycle(&place, &link).unwrap();
+        }
+        Err(error) => assert_eq!(error.code, ErrorCode::NoRecycleBin, "{error:?}"),
+    }
+    assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(std::fs::read(kept.join("file")).unwrap(), b"1");
+    assert_eq!(std::fs::read(link.join("file")).unwrap(), b"1");
+    std::fs::remove_dir(link).unwrap();
 }
 
 #[test]
@@ -238,23 +374,41 @@ fn what_does_not_fit_or_has_no_bin_is_never_deleted() {
     set("MaxCapacity", "10");
     set("NukeOnDelete", "0");
     let (small, big) = (make("small", 1), make("big", 20));
+    // Too big only with everything inside.
+    let full = root.join("full");
+    std::fs::create_dir(&full).unwrap();
+    let inside = ["1", "2", "3"].map(|name| make(&format!("full\\{name}"), 6));
     let small_result = recycle_in_child(&small);
     let big_result = recycle_in_child(&big);
+    let full_result = recycle_in_child(&full);
     set("NukeOnDelete", "1");
     let off = make("off", 1);
     let off_result = recycle_in_child(&off);
+    let folder_off = root.join("folder-off");
+    std::fs::create_dir(&folder_off).unwrap();
+    let inside_off = make("folder-off\\1", 1);
+    let folder_off_result = recycle_in_child(&folder_off);
     // The same drive would have a bin when reached by its letter.
     let shared = folder.file("shared");
     let network = shown(&shared).replacen(':', "$", 1);
     let network = PathBuf::from(format!(r"\\?\UNC\localhost\{network}"));
     let network_result = recycle_in_child(&network);
     let left = [&small, &big, &off, &shared].map(|path| exists(path));
+    let all_inside = inside.iter().chain([&inside_off]).all(|path| exists(path));
 
     let _ = Command::new("reg").args(["delete", &key, "/f"]).output();
     script(&format!("select vdisk file=\"{disk}\"\ndetach vdisk\n"));
 
-    let results = [small_result, big_result, off_result, network_result];
+    let results = [
+        small_result,
+        big_result,
+        off_result,
+        network_result,
+        full_result,
+        folder_off_result,
+    ];
     assert_eq!(left, [false, true, true, true], "{results:?}");
+    assert!(all_inside, "{results:?}");
     assert!(results[0].starts_with("Ok("), "{results:?}");
     for refused in &results[1..] {
         assert!(refused.contains("NoRecycleBin"), "{results:?}");

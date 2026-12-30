@@ -53,6 +53,7 @@ use gf_runtime::{Builder, Context, Module, Result, data_folder};
 use journal::{Journal, Step};
 use recycle::Recycled;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tasks::{Out, Tasks};
@@ -75,6 +76,8 @@ struct Parts {
     speed: Arc<Speed>,
     /// Contents of the recycle bin when its first page was read.
     recycled: Mutex<Arc<Vec<Recycled>>>,
+    /// The program ends.
+    stopping: AtomicBool,
 }
 
 impl Default for Ops {
@@ -90,6 +93,7 @@ impl Ops {
             ready: Mutex::default(),
             speed: Arc::default(),
             recycled: Mutex::default(),
+            stopping: AtomicBool::new(false),
         }))
     }
 }
@@ -221,6 +225,7 @@ impl Module for Ops {
     }
 
     fn stop(&self) {
+        self.0.stopping.store(true, Relaxed);
         let ready = lock(&self.0.ready).clone();
         if let Some(ready) = ready {
             ready.tasks.stop(Duration::from_millis(800));
@@ -315,9 +320,15 @@ impl Parts {
                 std::thread::spawn(move || this.expire(&context));
             }
         });
-        builder.command::<GetRecycled>(move |_, query| {
+        builder.command::<GetRecycled>(move |context, query| {
             if query.after.is_none() {
-                *lock(&self.recycled) = Arc::new(recycle::list());
+                let found = recycle::list(&|| {
+                    if context.window_closed() || self.stopping.load(Relaxed) {
+                        return Err(ErrorCode::Cancelled.into());
+                    }
+                    Ok(())
+                })?;
+                *lock(&self.recycled) = Arc::new(found);
             }
             let all = lock(&self.recycled).clone();
             recycled(&all, query.limit as usize, query.after.as_deref())
