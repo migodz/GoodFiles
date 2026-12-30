@@ -1,0 +1,56 @@
+.bar {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  margin-left: 6px;
+  gap: 3px;
+  overflow: hidden;
+}
+
+/* Steps in the middle give up their width long before the current folder does. */
+.step {
+  display: flex;
+  flex: 0 1000 auto;
+  align-items: center;
+  min-width: 28px;
+  gap: 3px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.step:first-child {
+  flex-shrink: 0;
+  min-width: 0;
+}
+
+.step[data-last] {
+  flex-shrink: 1;
+}
+
+.step button {
+  height: 26px;
+  min-width: 0;
+  padding: 0 5px;
+  overflow: hidden;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.step .more {
+  flex: none;
+}
+
+.step button:hover {
+  background: var(--surface-hover);
+}
+
+.step button:focus-visible {
+  outline-offset: -2px;
+}
+
+.step button[aria-current] {
+  color: var(--text-primary);
+}

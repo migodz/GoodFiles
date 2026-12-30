@@ -7,7 +7,11 @@ import {
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import css from "./virtual-rows.module.css";
+
+/** Scrolls once for each new object: a row into view, or to a position. */
+export type Reveal = { row: number } | { top: number };
 
 interface Props {
   count: number;
@@ -19,8 +23,7 @@ interface Props {
    * renders, and change it when row contents change.
    */
   renderRow: (index: number) => ReactNode;
-  /** Scrolls this row into the visible part whenever the number changes. */
-  reveal?: number;
+  reveal?: Reveal | null;
   /** Pixels drawn above and below the visible part. */
   overscan?: number;
 }
@@ -60,24 +63,30 @@ export function VirtualRows({
     const view = scroller.current;
     if (!view) return;
     update();
-    const resized = new ResizeObserver(update);
+    // Within the event, so that rows appear in the same frame as the new position.
+    const scrolled = () => flushSync(update);
+    const resized = new ResizeObserver(scrolled);
     resized.observe(view);
-    view.addEventListener("scroll", update, { passive: true });
+    view.addEventListener("scroll", scrolled, { passive: true });
     return () => {
       resized.disconnect();
-      view.removeEventListener("scroll", update);
+      view.removeEventListener("scroll", scrolled);
     };
   }, [scroller, update]);
 
   useLayoutEffect(() => {
     const view = scroller.current;
     const rows = box.current;
-    if (reveal === undefined || !view || !rows) return;
+    if (!reveal || !view || !rows) return;
+    if ("top" in reveal) {
+      view.scrollTop = reveal.top;
+      return;
+    }
     const viewTop = view.getBoundingClientRect().top;
-    const top = rows.getBoundingClientRect().top + reveal * rowHeight - viewTop;
+    const top = rows.getBoundingClientRect().top + reveal.row * rowHeight - viewTop;
     const bottom = top + rowHeight;
     // The first row also shows what stands above the list.
-    if (reveal === 0) view.scrollTop = 0;
+    if (reveal.row === 0) view.scrollTop = 0;
     else if (top < 0) view.scrollTop += top;
     else if (bottom > view.clientHeight) view.scrollTop += bottom - view.clientHeight;
   }, [scroller, reveal, rowHeight]);
