@@ -5,7 +5,8 @@ use crate::testing::{self, Asked, Others};
 use gf_contracts::ops::{
     Operation, OperationKind, OperationState, OperationStep, OperationSummary, Origin,
 };
-use gf_contracts::settings::{GetSettings, SetSettings, SettingsMap};
+use gf_contracts::search::GetIndexStatus;
+use gf_contracts::settings::{GetSettings, ResetSettings, SetSettings, SettingsKeys, SettingsMap};
 use gf_contracts::{ListingId, Secret, TaskId};
 use gf_runtime::{Runtime, Sink, WindowTask};
 use serde_json::{Value, json};
@@ -153,7 +154,7 @@ impl Module for Shared<Preferences> {
     }
 
     fn register(self: Arc<Self>, builder: &mut Builder) {
-        let this = self.0.clone();
+        let (this, this_too) = (self.0.clone(), self.0.clone());
         builder.command::<GetSettings>(move |_, _| {
             this.read.fetch_add(1, Ordering::SeqCst);
             let values = lock(&this.values).clone();
@@ -167,6 +168,16 @@ impl Module for Shared<Preferences> {
             lock(&self.0.values).extend(values.clone());
             let reset = vec![];
             ctx.emit(SettingsChanged { values, reset });
+            Ok(Empty {})
+        });
+        let this = this_too;
+        builder.command::<ResetSettings>(move |ctx, SettingsKeys { keys }| {
+            lock(&this.values).retain(|key, _| !keys.contains(key));
+            let values = BTreeMap::new();
+            ctx.emit(SettingsChanged {
+                values,
+                reset: keys,
+            });
             Ok(Empty {})
         });
     }
@@ -556,39 +567,219 @@ fn turning_ai_off_ends_everything_at_once() {
 #[test]
 fn asks_for_what_a_request_has_to_read() {
     use ReadCategory::{Contents, Images, Names};
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Use {
+        Must,
+        May,
+        Never,
+    }
+    use Use::{May, Must, Never};
     let world = World::ready();
-    let (text, picture) = (world.item("a.txt"), world.item("a.png"));
+    let item = |name: &str| world.item(name);
+    let (text, picture, video) = (item("a.txt"), item("a.png"), item("a.mp4"));
+    let similar = |item: &ItemRef| AiRequest::FindSimilar {
+        item: item.clone(),
+        within: None,
+    };
     let summary = |item: &ItemRef| AiRequest::Summarise { item: item.clone() };
     let names = |item: &ItemRef| AiRequest::SuggestNames { item: item.clone() };
-    let interpret = || AiRequest::Interpret {
+    let translate = AiRequest::Translate {
+        item: text.clone(),
+        target: None,
+    };
+    let rename = AiRequest::Rename {
+        items: vec![text.clone()],
+        instruction: "by date".into(),
+        rules: None,
+    };
+    let organise = AiRequest::Organise {
+        folder: path_text(&world.folder),
+        items: vec![],
+        instruction: "by date".into(),
+    };
+    // As in docs/design/screens/ai.md: names, contents, pictures.
+    let table = [
+        (summary(&text), [Must, Must, Never]),
+        (summary(&picture), [Must, Must, Never]),
+        (translate, [Must, Must, Never]),
+        (
+            AiRequest::ExtractTables { item: text.clone() },
+            [Must, Must, Never],
+        ),
+        (similar(&picture), [Must, Never, Must]),
+        (similar(&text), [Must, May, Never]),
+        (similar(&video), [Must, May, Never]),
+        (find("invoices", None), [Must, May, May]),
+        (rename, [Must, May, May]),
+        (organise, [Must, May, May]),
+        (names(&text), [Must, May, May]),
+        (names(&picture), [Must, May, May]),
+    ];
+    let keys = ["ai.readNames", "ai.readContents", "ai.readImages"];
+    let all = [Names, Contents, Images];
+    for (request, uses) in table {
+        for (index, used) in uses.into_iter().enumerate() {
+            let set = |permission: &str| {
+                let of = |other| if other == index { permission } else { "allow" };
+                world.set(json!({keys[0]: of(0), keys[1]: of(1), keys[2]: of(2)}));
+            };
+            let ask = |allowed: &[_]| code(world.ask(request.clone(), allowed));
+            let if_needed = |code| (used == Must).then_some(code);
+            set("deny");
+            let refused = if_needed(ErrorCode::NotAllowed);
+            assert_eq!(ask(&all), refused, "{request:?} {index}");
+            set("ask");
+            let refused = if_needed(ErrorCode::ConsentRequired);
+            assert_eq!(ask(&[]), refused, "{request:?} {index}");
+            assert_eq!(ask(&all), None, "{request:?} {index}");
+        }
+    }
+
+    // The command that is found out asks for itself. Without names there are none.
+    let interpret = AiRequest::Interpret {
         description: "smaller".into(),
         items: vec![text.clone()],
     };
-    let needed = Some(ErrorCode::ConsentRequired);
-    let denied = Some(ErrorCode::NotAllowed);
-    let ask = |request, allowed: &[_]| code(world.ask(request, allowed));
-
-    assert_eq!(ask(summary(&text), &[]), needed);
-    assert_eq!(ask(summary(&text), &[Names, Images]), needed);
-    assert_eq!(ask(summary(&text), &[Contents]), None);
-    assert_eq!(ask(summary(&picture), &[Contents]), needed);
-    assert_eq!(ask(summary(&picture), &[Images]), None);
-    assert_eq!(ask(names(&picture), &[]), needed);
-    assert_eq!(ask(names(&picture), &[Images]), None);
-    assert_eq!(ask(find("invoices", None), &[]), None);
-
-    world.set(json!({"ai.readNames": "deny", "ai.readContents": "allow", "ai.readImages": "ask"}));
-    assert_eq!(ask(find("invoices", None), &[Names]), denied);
-    assert_eq!(ask(names(&picture), &[Images]), denied);
-    assert_eq!(ask(interpret(), &[]), None);
-    assert_eq!(ask(summary(&text), &[]), None);
+    let ask = |request: &AiRequest| code(world.ask(request.clone(), &[]));
+    world.set(json!({keys[0]: "ask", keys[1]: "deny", keys[2]: "deny"}));
+    assert_eq!(ask(&interpret), None);
+    world.set(json!({keys[0]: "deny", keys[1]: "allow"}));
+    assert_eq!(ask(&interpret), Some(ErrorCode::NotAllowed));
     let transcribe = AiRequest::Transcribe { item: text.clone() };
-    assert_eq!(ask(transcribe, &[]), Some(ErrorCode::ModelUnsupported));
+    world.set(json!({keys[0]: "allow", keys[1]: "ask"}));
+    assert_eq!(ask(&transcribe), Some(ErrorCode::ConsentRequired));
+    world.set(json!({keys[1]: "allow"}));
+    assert_eq!(ask(&transcribe), Some(ErrorCode::ModelUnsupported));
+    world.until(|| world.idle());
+}
 
-    // What is left out reaches the task as not allowed, also when the window claims otherwise.
-    let settings = Settings::read(&world.ctx()).unwrap();
-    assert_eq!(settings.allowed(&[]), [Contents]);
-    assert_eq!(settings.allowed(&[Names, Images]), [Contents, Images]);
+/// Starts a summary whose question waits for its answer.
+fn summary_that_waits(world: &World, allowed: &[ReadCategory]) -> TaskId {
+    world.net.waits.store(true, Ordering::SeqCst);
+    let sent = world.sent();
+    let item = world.item("a.txt");
+    let task = world.ask_of(AiRequest::Summarise { item }, allowed, Some(LOOPBACK));
+    world.until(|| world.sent() > sent);
+    task.unwrap()
+}
+
+fn exclude(world: &World, name: &str) {
+    world.exclude(name);
+    let status = world.call::<GetIndexStatus>(Empty {}).unwrap();
+    world.ctx().emit(status);
+}
+
+#[test]
+fn withdrawing_a_permission_ends_the_tasks_that_use_it() {
+    let withdraw: [&dyn Fn(&World); 6] = [
+        &|world| world.set(json!({"ai.readContents": "deny"})),
+        &|world| world.set(json!({"ai.readContents": "ask"})),
+        &|world| world.set(json!({"ai.readNames": "deny"})),
+        &|world| {
+            let keys = vec!["ai.readContents".into()];
+            world.call::<ResetSettings>(SettingsKeys { keys }).unwrap();
+        },
+        &|world| exclude(world, "private"),
+        // Together with the choice of another model.
+        &|world| world.set(json!({"ai.model": "local", "ai.readContents": "deny"})),
+    ];
+    for (number, withdraw) in withdraw.into_iter().enumerate() {
+        let world = World::answering(|_| json!("Short."));
+        world.set(json!({"ai.readContents": "allow"}));
+        let task = summary_that_waits(&world, &[]);
+        withdraw(&world);
+        // Nothing is sent or read any more, whatever the service does.
+        let (sent, read) = (world.sent(), lock(&world.files.read).len());
+        world.net.waits.store(false, Ordering::SeqCst);
+        assert_eq!(failed(&world.end(task)), "cancelled", "{number}");
+        assert_eq!(world.sent(), sent);
+        assert_eq!(lock(&world.files.read).len(), read);
+    }
+    // Also one that was given only once.
+    let world = World::answering(|_| json!("Short."));
+    let task = summary_that_waits(&world, CONTENTS);
+    world.set(json!({"ai.readContents": "deny"}));
+    assert_eq!(failed(&world.end(task)), "cancelled");
+}
+
+#[test]
+fn other_changes_do_not_end_a_task() {
+    let world = World::answering(|_| json!("Short."));
+    exclude(&world, "private");
+    let task = summary_that_waits(&world, CONTENTS);
+    world.set(json!({"ai.readImages": "deny"}));
+    world.set(json!({"ai.readContents": "ask"}));
+    world.set(json!({"ai.readContents": "allow"}));
+    exclude(&world, "private");
+    // The model is chosen for later tasks.
+    world.set(json!({"ai.model": "local"}));
+    world.set(json!({"ai.model": "cloud"}));
+    let keys = vec!["ai.model".into(), "ai.readNames".into()];
+    world.call::<ResetSettings>(SettingsKeys { keys }).unwrap();
+    world.net.waits.store(false, Ordering::SeqCst);
+    assert_eq!(world.end(task)["kind"], "done");
+}
+
+#[test]
+fn a_permission_for_the_local_model_is_not_one_for_a_service() {
+    let world = World::answering(|_| json!("Short."));
+    let item = world.item("a.txt");
+    let summary = || AiRequest::Summarise { item: item.clone() };
+    let ask = || code(world.ask_of(summary(), &[], Some(LOOPBACK)));
+    let needed = Some(ErrorCode::ConsentRequired);
+    let set = |model: &str, contents: &str, images: &str| {
+        world.set(json!({
+            "ai.model": model, "ai.readContents": contents, "ai.readImages": images,
+        }));
+        world.set(json!({"ai.readNames": "allow"}));
+    };
+
+    set("local", "allow", "deny");
+    world.set(json!({"ai.model": "cloud"}));
+    assert_eq!(world.permissions(), ["allow", "ask", "deny"]);
+    assert_eq!(ask(), needed);
+
+    // Nobody told of the change, such as while the application did not run.
+    set("local", "allow", "allow");
+    lock(&world.preferences.values).insert("ai.model".into(), json!("cloud"));
+    assert_eq!(ask(), needed);
+    assert_eq!(world.permissions(), ["allow", "ask", "ask"]);
+
+    // The user allows it for the service, with the choice of the model or afterwards.
+    set("local", "allow", "allow");
+    world.set(json!({"ai.model": "cloud", "ai.readContents": "allow"}));
+    assert_eq!(world.permissions(), ["allow", "allow", "ask"]);
+    assert_eq!(ask(), None);
+    set("local", "ask", "allow");
+    world.set(json!({"ai.model": "cloud"}));
+    world.set(json!({"ai.readContents": "allow"}));
+    assert_eq!(world.permissions(), ["allow", "allow", "ask"]);
+    assert_eq!(ask(), None);
+
+    // It stays when the model on this computer is chosen, and counts again later.
+    for model in ["local", "cloud"] {
+        world.set(json!({"ai.model": model}));
+        assert_eq!(world.permissions(), ["allow", "allow", "ask"]);
+    }
+    assert_eq!(ask(), None);
+    // A new one for the model on this computer replaces it.
+    world.set(json!({"ai.model": "local"}));
+    world.set(json!({"ai.readContents": "ask"}));
+    world.set(json!({"ai.readContents": "allow"}));
+    world.set(json!({"ai.model": "cloud"}));
+    assert_eq!(ask(), needed);
+
+    // Another server, which nobody told of either.
+    world.set(json!({"ai.readContents": "allow"}));
+    assert_eq!(ask(), None);
+    let other = CloudSetup {
+        provider: cloud::OTHER.into(),
+        base_url: OWN.into(),
+        ..setup(None)
+    };
+    *lock(&world.ai.cloud) = Some(Some(other));
+    let refused = code(world.ask_of(summary(), &[], Some(OWN)));
+    assert_eq!(refused, needed);
     world.until(|| world.idle());
 }
 
@@ -1197,7 +1388,7 @@ fn files_are_found_by_a_description() {
 #[test]
 fn a_command_is_chosen_without_any_name() {
     let world = World::answering(|_| json!({"command": "rename", "target": null}));
-    world.set(json!({"ai.readNames": "deny", "ai.readContents": "deny"}));
+    world.set(json!({"ai.readNames": "ask", "ai.readContents": "deny"}));
     let request = AiRequest::Interpret {
         description: "统一命名".into(),
         items: vec![world.item("secret-a.txt"), world.item("secret-b.txt")],
