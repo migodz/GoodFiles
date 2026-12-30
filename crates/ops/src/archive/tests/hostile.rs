@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::archive::text::Names;
+use crate::archive::unpack::Renamed;
 use ::tar::{EntryType, Header};
 use flate2::Crc;
 
@@ -59,6 +60,82 @@ fn enormous_names_end_the_reading_of_a_tar() {
         assert_eq!(result.files, 1);
         assert_eq!(result.damaged.unwrap().code, ErrorCode::Corrupt);
     }
+}
+
+/// The library passes over the content of a global header by the size in the header, and reads the
+/// records of a file only up to the first one that makes no sense.
+#[test]
+fn sizes_that_the_library_ignores_let_nothing_pass() {
+    let place = Place::new();
+    let long = vec![b'n'; 6 << 20];
+    let size = field("size", &u64::MAX.to_string());
+    let wrong = [("bad\n", &*size), ("", "10 size=x\n"), ("", &*size)];
+    let wrong = wrong.map(|(before, after)| [before, after].concat() + &size);
+    for (kind, records) in [
+        (EntryType::XGlobalHeader, &*size),
+        (EntryType::XHeader, &*wrong[0]),
+        (EntryType::XHeader, &*wrong[1]),
+    ] {
+        let entries = [
+            (&b"g"[..], kind, records.as_bytes()),
+            (b"a", EntryType::Regular, b""),
+            (b"b", EntryType::GNULongName, &long),
+            (b"b", EntryType::Regular, b"2"),
+        ];
+        let archive = raw_tar(&place, "test.tar", &entries);
+        let listing = list(&archive, None, &control()).unwrap();
+        assert_eq!(listing.entries.len(), 1, "{records:?}");
+        assert_eq!(listing.damaged.unwrap().code, ErrorCode::Corrupt);
+    }
+    // Without the last record, everything is ignored in the same way and nothing is damaged.
+    let entries = [
+        (&b"g"[..], EntryType::XHeader, wrong[0].as_bytes()),
+        (b"a", EntryType::Regular, b"1"),
+        (b"b", EntryType::Regular, b"2"),
+    ];
+    let archive = raw_tar(&place, "test.tar", &entries);
+    assert_eq!(place.unpack(&archive).unwrap().files, 2);
+}
+
+/// A folder is named with the whole path to it, so many levels take up far more than the names.
+#[test]
+fn what_is_remembered_about_new_names_has_a_limit() {
+    let place = Place::new();
+    let deep = "a?/".repeat(100);
+    let paths: Vec<String> = (0..10).map(|number| format!("{number}/{deep}f")).collect();
+    let paths: Vec<_> = paths.iter().map(|path| (&**path, "")).collect();
+    let archive = zipped(&place, &paths);
+    let unpack = |names| {
+        let limits = Limits { names, ..LIMITS };
+        let out = place.empty_out();
+        unpack_within(&archive, &out, &[], None, &control(), limits, None)
+    };
+    let kept = unpack(usize::MAX).unwrap().renamed;
+    let size = |item: &Renamed| item.from.len() + item.to.as_os_str().len();
+    let kept: usize = kept.iter().map(size).sum();
+    assert!(kept > 200_000, "{kept}");
+    let error = unpack(kept / 2).err().map(|error| error.code);
+    assert_eq!(error, Some(ErrorCode::TooLarge));
+}
+
+/// Every whole number of blocks is a valid end for the library.
+#[test]
+fn a_tar_without_its_end_is_reported() {
+    let place = Place::new();
+    let file = |name: &'static [u8]| (name, EntryType::Regular, &b"content"[..]);
+    let archive = raw_tar(&place, "test.tar", &[file(b"a"), file(b"b"), file(b"c")]);
+    let bytes = fs::read(&archive).unwrap();
+    for (length, files) in [(1024, 1), (2048, 2), (3072, 3)] {
+        let archive = place.write("short.tar", &bytes[..length]);
+        let result = place.unpack(&archive).unwrap();
+        assert_eq!((result.files, result.failed.len()), (files, 0));
+        assert_eq!(result.damaged.unwrap().code, ErrorCode::Corrupt, "{length}");
+        let listing = list(&archive, None, &control()).unwrap();
+        assert!(listing.damaged.is_some(), "{length}");
+    }
+    // One empty block is enough.
+    let archive = place.write("short.tar", &bytes[..3584]);
+    assert_eq!(place.unpack(&archive).unwrap().damaged, None);
 }
 
 /// The library stops after what the gate lets through, whatever the archive says.
@@ -122,12 +199,13 @@ fn all_names_together_have_a_limit() {
     let mut tally = Tally::default();
     let name = MOST_NAMES / 4;
     for _ in 0..4 {
-        tally.add(name, 10).unwrap();
+        tally.add(name, (10, MOST_NAMES)).unwrap();
     }
-    assert_eq!(tally.add(1, 10).unwrap_err().code, ErrorCode::TooLarge);
+    let error = tally.add(1, (10, MOST_NAMES)).unwrap_err();
+    assert_eq!(error.code, ErrorCode::TooLarge);
     let mut tally = Tally::default();
-    tally.add(1, 1).unwrap();
-    assert_eq!(tally.add(1, 1).unwrap_err().code, ErrorCode::TooLarge);
+    tally.add(1, (1, 2)).unwrap();
+    assert_eq!(tally.add(1, (1, 2)).unwrap_err().code, ErrorCode::TooLarge);
 }
 
 #[test]
@@ -290,11 +368,11 @@ fn skipped_files_of_a_solid_archive_are_counted_and_can_be_stopped() {
         read: usize,
     }
     impl Visit for Watch<'_> {
-        fn wants(&self, path: &str) -> bool {
-            path.ends_with("test4.bin")
+        fn wants(&self, entry: &Entry) -> bool {
+            entry.path.ends_with("test4.bin")
         }
         fn entry(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()> {
-            if self.wants(&entry.path) {
+            if self.wants(entry) {
                 receive(data, &mut |data| {
                     self.read += data.len();
                     Ok(())
@@ -477,14 +555,8 @@ fn a_zip_cannot_ask_for_any_amount_of_memory() {
     let result = place.unpack(&archive).unwrap();
     assert_eq!(codes(&result.failed), [("a.txt", ErrorCode::TooLarge)]);
 
-    // The same in XZ, where the property 40 stands for 4 GB.
-    let mut xz = xz(content.as_bytes());
-    let at = xz.windows(2).position(|part| part == [0x21, 1]).unwrap();
-    xz[at + 2] = 40;
-    let mut crc = Crc::new();
-    let end = 12 + (usize::from(xz[12]) + 1) * 4 - 4;
-    crc.update(&xz[12..end]);
-    xz[end..end + 4].copy_from_slice(&crc.sum().to_le_bytes());
+    // The same in XZ.
+    let xz = xz_with_4_gb(content.as_bytes());
     let archive = place.write("large.zip", zip_of(95, content.as_bytes(), &xz));
     let result = place.unpack(&archive).unwrap();
     assert_eq!(codes(&result.failed), [("a.txt", ErrorCode::TooLarge)]);
@@ -505,6 +577,18 @@ fn xz(content: &[u8]) -> Vec<u8> {
     writer.finish().unwrap()
 }
 
+/// The property 40 stands for a dictionary of 4 GB.
+fn xz_with_4_gb(content: &[u8]) -> Vec<u8> {
+    let mut xz = xz(content);
+    let at = xz.windows(2).position(|part| part == [0x21, 1]).unwrap();
+    xz[at + 2] = 40;
+    let mut crc = Crc::new();
+    let end = 12 + (usize::from(xz[12]) + 1) * 4 - 4;
+    crc.update(&xz[12..end]);
+    xz[end..end + 4].copy_from_slice(&crc.sum().to_le_bytes());
+    xz
+}
+
 fn zip_with_lzma(content: &[u8], dictionary: u32) -> Vec<u8> {
     let options = lzma_rust2::LzmaOptions::with_preset(1);
     let properties = options.get_props();
@@ -519,32 +603,164 @@ fn zip_with_lzma(content: &[u8], dictionary: u32) -> Vec<u8> {
 
 /// A ZIP archive with the file `a.txt`.
 fn zip_of(method: u16, content: &[u8], packed: &[u8]) -> Vec<u8> {
-    let mut crc = Crc::new();
-    crc.update(content);
+    zip_with(&[("a.txt", method, false, content, packed)])
+}
+
+/// Files with their names, methods, whether they are encrypted, contents, and compressed data.
+pub type Parts<'a> = (&'a str, u16, bool, &'a [u8], &'a [u8]);
+
+pub fn zip_with(files: &[Parts<'_>]) -> Vec<u8> {
     let size = |length: usize| u32::try_from(length).unwrap().to_le_bytes();
-    let mut common = vec![63, 0, 0, 0];
-    common.extend(method.to_le_bytes());
-    common.extend([0, 0, 0x21, 0x28]);
-    common.extend(crc.sum().to_le_bytes());
-    common.extend(size(packed.len()));
-    common.extend(size(content.len()));
-    common.extend([5, 0, 0, 0]);
-    let mut bytes = b"PK\x03\x04".to_vec();
-    bytes.extend(&common);
-    bytes.extend(b"a.txt");
-    bytes.extend(packed);
-    let index = bytes.len();
-    bytes.extend(b"PK\x01\x02\x3f\0");
-    bytes.extend(&common);
-    // Comment, part, attributes, and the place of the file.
-    bytes.extend([0; 14]);
-    bytes.extend(b"a.txt");
-    let length = bytes.len() - index;
-    bytes.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
-    bytes.extend(size(length));
-    bytes.extend(size(index));
+    let mut bytes = Vec::new();
+    let mut index = Vec::new();
+    for (name, method, encrypted, content, packed) in files {
+        let mut common = vec![63, 0, u8::from(*encrypted), 0];
+        common.extend(method.to_le_bytes());
+        common.extend([0, 0, 0x21, 0x28]);
+        common.extend(checksum(content).to_le_bytes());
+        common.extend(size(packed.len()));
+        common.extend(size(content.len()));
+        common.extend([u8::try_from(name.len()).unwrap(), 0, 0, 0]);
+        index.extend(b"PK\x01\x02\x3f\0");
+        index.extend(&common);
+        // Comment, part, attributes, and the place of the file.
+        index.extend([0; 10]);
+        index.extend(size(bytes.len()));
+        index.extend(name.as_bytes());
+        bytes.extend(b"PK\x03\x04");
+        bytes.extend(&common);
+        bytes.extend(name.as_bytes());
+        bytes.extend(*packed);
+    }
+    let start = bytes.len();
+    bytes.extend(&index);
+    let count = u8::try_from(files.len()).unwrap();
+    bytes.extend(b"PK\x05\x06\0\0\0\0");
+    bytes.extend([count, 0, count, 0]);
+    bytes.extend(size(index.len()));
+    bytes.extend(size(start));
     bytes.extend([0, 0]);
     bytes
+}
+
+fn checksum(content: &[u8]) -> u32 {
+    let mut crc = Crc::new();
+    crc.update(content);
+    crc.sum()
+}
+
+/// The older encryption of ZIP, which nothing writes any more. `content` is not compressed and
+/// only needed for the byte that tells wrong passwords.
+pub fn zip_crypto(password: &str, content: &[u8], packed: &[u8]) -> Vec<u8> {
+    fn update(crc: u32, byte: u8) -> u32 {
+        (0..8).fold(crc ^ u32::from(byte), |crc, _| {
+            (crc >> 1) ^ (0xEDB8_8320 * (crc & 1))
+        })
+    }
+    let mut keys = [0x1234_5678_u32, 0x2345_6789, 0x3456_7890];
+    let mut feed = |byte: u8| {
+        keys[0] = update(keys[0], byte);
+        keys[1] = keys[1].wrapping_add(keys[0] & 0xFF);
+        keys[1] = keys[1].wrapping_mul(0x0808_8405).wrapping_add(1);
+        keys[2] = update(keys[2], keys[1].to_le_bytes()[3]);
+        let next = (keys[2] & 0xFFFF) | 3;
+        // For the byte after this one.
+        (next.wrapping_mul(next ^ 1) >> 8).to_le_bytes()[0]
+    };
+    let mut mask = 0;
+    for byte in password.bytes() {
+        mask = feed(byte);
+    }
+    let mut head = [7; 12];
+    head[11] = checksum(content).to_le_bytes()[3];
+    let encrypt = |byte: &u8| {
+        let result = byte ^ mask;
+        mask = feed(*byte);
+        result
+    };
+    head.iter().chain(packed).map(encrypt).collect()
+}
+
+/// Encrypts data that is compressed already, by changing what the archive says about it.
+fn zip_with_aes(password: &str, method: u16, content: &[u8], packed: &[u8]) -> Vec<u8> {
+    let mut archive = ::zip::ZipWriter::new(io::Cursor::new(Vec::new()));
+    let options = ::zip::write::SimpleFileOptions::default()
+        .compression_method(::zip::CompressionMethod::Stored)
+        .with_aes_encryption(::zip::AesMode::Aes256, password);
+    archive.start_file("a.txt", options).unwrap();
+    archive.write_all(packed).unwrap();
+    let mut bytes = archive.finish().unwrap().into_inner();
+    let size = u32::try_from(content.len()).unwrap().to_le_bytes();
+    let mut at = 0;
+    for (signature, place) in [(b"PK\x03\x04", 22), (b"PK\x01\x02", 24)] {
+        let is_there = |part: &[u8]| part == signature;
+        at += bytes[at..].windows(4).position(is_there).unwrap();
+        bytes[at + place..at + place + 4].copy_from_slice(&size);
+        // Before both sizes.
+        let sum = checksum(content).to_le_bytes();
+        bytes[at + place - 8..at + place - 4].copy_from_slice(&sum);
+        // Number, length, version, `AE`, strength, method.
+        let field = [0x01, 0x99, 7, 0];
+        let field = at + bytes[at..].windows(4).position(|p| p == field).unwrap();
+        bytes[field + 9..field + 11].copy_from_slice(&method.to_le_bytes());
+    }
+    bytes
+}
+
+/// In an encrypted file, the dictionary is only known after some of it was decrypted.
+#[test]
+fn an_encrypted_zip_cannot_ask_for_any_amount_of_memory_either() {
+    const KEY: &str = "geheim";
+    let place = Place::new();
+    let content = "GoodFiles ".repeat(1000).into_bytes();
+    let with_lzma = |dictionary| zip_with_lzma(&content, dictionary)[35..].to_vec();
+    // The end of the file is the index of the archive around it.
+    let packed = |dictionary: u32| {
+        let whole = with_lzma(dictionary);
+        let end = whole.windows(4).position(|part| part == b"PK\x01\x02");
+        whole[..end.unwrap()].to_vec()
+    };
+    let cases = [
+        (14, packed(16 << 20), packed(u32::MAX - 15)),
+        (95, xz(&content), xz_with_4_gb(&content)),
+    ];
+    for (method, good, huge) in cases {
+        for aes in [false, true] {
+            let build = |packed: &[u8]| {
+                if aes {
+                    return zip_with_aes(KEY, method, &content, packed);
+                }
+                let packed = zip_crypto(KEY, &content, packed);
+                zip_with(&[("a.txt", method, true, &content, &packed)])
+            };
+            let archive = place.write("good.zip", build(&good));
+            let result = place.unpack_with(&archive, &[], Some(KEY)).unwrap();
+            assert_eq!(result.failed, [], "{method} {aes}");
+            assert_eq!(place.out()["a.txt"].as_deref(), Some(&*content));
+            let result = place.unpack_with(&archive, &[], Some("falsch"));
+            assert!(result.is_err(), "{method} {aes}");
+
+            // The size decides how much of a dictionary is used.
+            let mut bytes = build(&huge);
+            for (signature, place) in [(&b"PK\x01\x02"[..], 24), (b"PK\x03\x04", 22)] {
+                let at = bytes.windows(4).position(|part| part == signature);
+                let at = at.unwrap() + place;
+                bytes[at..at + 4].copy_from_slice(&0xF000_0000_u32.to_le_bytes());
+            }
+            let archive = place.write("large.zip", bytes);
+            let result = place.unpack_with(&archive, &[], Some(KEY)).unwrap();
+            let codes = codes(&result.failed);
+            assert_eq!(codes, [("a.txt", ErrorCode::TooLarge)], "{method} {aes}");
+
+            // Damage is still noticed, also behind the end of the compressed data.
+            let mut bytes = build(&good);
+            let at = bytes.windows(4).position(|part| part == b"PK\x01\x02");
+            bytes[at.unwrap() - 12] ^= 1;
+            let archive = place.write("damaged.zip", bytes);
+            let result = place.unpack_with(&archive, &[], Some(KEY));
+            assert!(result.is_err_and(|_| !aes) || !place.out().contains_key("a.txt"));
+        }
+    }
 }
 
 #[test]
@@ -751,6 +967,35 @@ fn short_chinese_names_are_recognized() {
     }
 }
 
+/// Archives made on a Mac do not say that their names are in UTF-8. Two bytes of an accented letter
+/// are also a Chinese character.
+#[test]
+fn accented_names_in_utf8_do_not_become_chinese() {
+    let cn = Some(&b"cn"[..]);
+    let together = [
+        "résumé.txt",
+        "Müller.txt",
+        "café/",
+        "readme.txt",
+        "Übung.txt",
+    ];
+    let names = Names::guess_with(together.iter(), cn);
+    for name in together {
+        assert_eq!(names.decode(name.as_bytes()).as_deref(), Some(name));
+        let alone = Names::guess_with([name].iter(), cn);
+        assert_eq!(alone.decode(name.as_bytes()).as_deref(), Some(name));
+    }
+    // Another name in the archive shows that it is Chinese after all.
+    let gbk = |name: &str| encoding_rs::GBK.encode(name).0.into_owned();
+    let chinese = ["a茅b.txt", "报告.txt"].map(gbk);
+    let names = Names::guess_with(chinese.iter(), cn);
+    assert_eq!(names.decode(&chinese[0]).as_deref(), Some("a茅b.txt"));
+    // Letters around it are missing here.
+    let alone = gbk("茅.txt");
+    let names = Names::guess_with([&alone].into_iter(), cn);
+    assert_eq!(names.decode(&alone).as_deref(), Some("茅.txt"));
+}
+
 #[test]
 fn the_language_of_the_user_is_known_without_a_code_page() {
     assert_eq!(system::of_code_page(65001), None);
@@ -802,6 +1047,6 @@ fn marked_names_in_a_zip_are_taken_as_they_are() {
     let control = control();
     let open = || Input::open(&archive, &control, false);
     let mut listing = Listing::default();
-    zip::read_with(&open, None, Some(b"cn"), &mut listing).unwrap();
+    zip::read_with(&open, None, Some(b"cn"), &control, &mut listing).unwrap();
     assert_eq!(listing.entries[0].path, "é.txt");
 }

@@ -108,11 +108,6 @@ impl Extract {
         };
         progress.end();
         let unpacked = unpacked.map_err(|error| known(error, &staging, &self.target))?;
-        let locked = |error: &ErrorInfo| error.code == ErrorCode::PasswordRequired;
-        if unpacked.failed.iter().any(locked) {
-            // Better nothing than a part, which would be in the way of the next attempt.
-            return Err(ErrorCode::PasswordRequired.into());
-        }
         patiently(control, &self.target, || staging.flush())?;
 
         let entries = match &open.missing {
@@ -208,7 +203,8 @@ impl Work for Extract {
     }
 }
 
-/// Files and bytes that will be unpacked, where that is quick to find out.
+/// Files and bytes that will be unpacked, where that is quick to find out. Fails when the password
+/// is missing or wrong, so nothing is created and no question is asked before that is known.
 fn estimate(
     archive: &Path,
     chosen: &[String],
@@ -220,12 +216,15 @@ fn estimate(
         named,
         Some(Format::Zip | Format::SevenZip | Format::Rar | Format::Tar(None))
     ) {
+        unlock(archive, chosen, password, tools)?;
         return Ok((0, 0));
     }
     let listing = patiently(tools.control, archive, || {
         archive::list(archive, password, tools.control)
     })?;
-    let chosen: HashSet<&str> = chosen.iter().map(|path| &**path).collect();
+    let entries = chosen;
+    let chosen: HashSet<&str> = entries.iter().map(|path| &**path).collect();
+    let mut encrypted = false;
     let mut sum = (0, 0);
     for entry in &listing.entries {
         let mut above = entry
@@ -241,10 +240,25 @@ fn estimate(
         if entry.encrypted && password.is_none_or(|password| password.0.is_empty()) {
             return Err(ErrorCode::PasswordRequired.into());
         }
+        encrypted |= entry.encrypted;
         sum.0 += 1;
         sum.1 += entry.size.unwrap_or_default() as i64;
     }
+    if encrypted {
+        unlock(archive, entries, password, tools)?;
+    }
     Ok(sum)
+}
+
+fn unlock(
+    archive: &Path,
+    entries: &[String],
+    password: Option<&Secret>,
+    tools: &Tools<'_>,
+) -> Result<()> {
+    patiently(tools.control, archive, || {
+        archive::unlock(archive, entries, password, tools.control)
+    })
 }
 
 /// Expects some work, and corrects that in the end by what was really done.

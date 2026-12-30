@@ -2,7 +2,11 @@
 
 use super::pack::{Item, Job, Output, Source, Stat, kept};
 use super::system;
-use super::{Entry, Kind, MEMORY, MOST_ENTRIES, Side, Summed, Visit, copy, damaged, discard, safe};
+use super::threads::Plan;
+use super::{
+    ENOUGH, Entry, INDEX, Kind, MEMORY, MOST_ENTRIES, Side, Summed, Visit, copy, damaged, discard,
+    safe,
+};
 use crate::control::Control;
 use gf_contracts::ops::CompressionLevel;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -26,17 +30,17 @@ pub fn read(
     control: &Control,
     visit: &mut dyn Visit,
 ) -> Result<()> {
-    let memory = usize::try_from(MEMORY >> 10).unwrap_or(usize::MAX);
+    let [memory, index] = [MEMORY, INDEX].map(|m| usize::try_from(m >> 10).unwrap_or(usize::MAX));
     let mut key = Password::empty();
     // Once something was decrypted correctly, later errors are damage and not a wrong password.
     let mut proven = false;
-    let mut archive = match Archive::read_with_memory_limit(&mut file, &key, memory) {
+    let mut archive = match Archive::read_with_memory_limit(&mut file, &key, index) {
         Err(Error::PasswordRequired) => {
             // Even the names are encrypted.
             key = Password::from(password.ok_or(ErrorCode::PasswordRequired)?);
             proven = true;
             file.seek(SeekFrom::Start(0)).map_err(|e| damaged(&e))?;
-            Archive::read_with_memory_limit(&mut file, &key, memory).map_err(|e| {
+            Archive::read_with_memory_limit(&mut file, &key, index).map_err(|e| {
                 match failed(&e, false).code {
                     ErrorCode::Corrupt => ErrorCode::PasswordRequired.into(),
                     _ => failed(&e, false),
@@ -60,19 +64,28 @@ pub fn read(
         .map(|file| std::mem::take(&mut file.has_crc).then_some(file.crc))
         .collect();
 
-    for (index, block) in archive.blocks.iter().enumerate() {
-        let is_aes = |id: &[u8]| id == EncoderMethod::ID_AES256_SHA256;
-        let encrypted = block.coders.iter().any(|c| is_aes(c.encoder_method_id()));
+    let wanted = |entry: &Entry, visit: &dyn Visit| entry.kind == Kind::File && visit.wants(entry);
+    if !proven {
+        let locked = (0..archive.blocks.len()).find(|index| {
+            let entries = entries(&archive, *index);
+            is_encrypted(&archive, *index) && entries.iter().any(|entry| wanted(entry, visit))
+        });
+        if let Some(index) = locked {
+            let decoder =
+                BlockDecoder::new_with_memory_limit(1, memory, index, &archive, &key, &mut file);
+            let first = archive.stream_map.block_first_file_index[index];
+            proven = check(decoder, &sums[first..], decodes_strictly(&archive, index))?;
+        }
+    }
+
+    for index in 0..archive.blocks.len() {
+        let encrypted = is_encrypted(&archive, index);
         let decoder =
             BlockDecoder::new_with_memory_limit(1, memory, index, &archive, &key, &mut file);
         let first = archive.stream_map.block_first_file_index[index];
-        let count = decoder.entry_count();
-        let entries: Vec<Entry> = archive.files[first..first + count]
-            .iter()
-            .map(|file| entry(file, encrypted))
-            .collect();
-        let wanted = |entry: &Entry| entry.kind == Kind::File && visit.wants(&entry.path);
-        let needed = entries.iter().rposition(wanted).map_or(0, |last| last + 1);
+        let entries = entries(&archive, index);
+        let needed = entries.iter().rposition(|entry| wanted(entry, visit));
+        let needed = needed.map_or(0, |last| last + 1);
 
         let mut done = 0;
         let mut stop = None;
@@ -137,6 +150,76 @@ pub fn read(
         }
     }
     Ok(())
+}
+
+fn has_method(archive: &Archive, block: usize, methods: &[&[u8]]) -> bool {
+    let mut coders = archive.blocks[block].coders.iter();
+    coders.any(|coder| methods.contains(&coder.encoder_method_id()))
+}
+
+fn is_encrypted(archive: &Archive, block: usize) -> bool {
+    has_method(archive, block, &[EncoderMethod::ID_AES256_SHA256])
+}
+
+/// Whether a decoder fails soon with data that was decrypted with a wrong password. PPMd takes any.
+fn decodes_strictly(archive: &Archive, block: usize) -> bool {
+    let strict = [
+        EncoderMethod::ID_LZMA,
+        EncoderMethod::ID_LZMA2,
+        EncoderMethod::ID_BZIP2,
+        EncoderMethod::ID_DEFLATE,
+        EncoderMethod::ID_ZSTD,
+    ];
+    has_method(archive, block, &strict)
+}
+
+fn entries(archive: &Archive, block: usize) -> Vec<Entry> {
+    let encrypted = is_encrypted(archive, block);
+    let first = archive.stream_map.block_first_file_index[block];
+    let files = archive.files[first..].iter();
+    files
+        .zip(&archive.stream_map.file_block_index[first..])
+        .take_while(|(_, own)| **own == Some(block))
+        .map(|(file, _)| entry(file, encrypted))
+        .collect()
+}
+
+/// Decodes the start of an encrypted block. Fails when the password is wrong, and returns whether
+/// it is certainly right. One file with the right checksum proves that, also after damaged ones.
+fn check<R: Read + Seek>(
+    decoder: BlockDecoder<'_, R>,
+    sums: &[Option<u64>],
+    strict: bool,
+) -> Result<bool> {
+    let mut left = ENOUGH;
+    let mut doubt = None;
+    let mut right = false;
+    let mut done = 0;
+    let result = decoder.for_each_entries(&mut |_, content| {
+        let mut content = Summed::new(content);
+        match copy(&mut (&mut content).take(left), &mut io::sink()) {
+            Ok(length) => left -= length,
+            Err(Side::From(e) | Side::To(e)) => return Err(e.into()),
+        }
+        if left == 0 {
+            right = strict && doubt.is_none();
+            return Ok(false);
+        }
+        match sums.get(done).copied().flatten() {
+            Some(sum) if sum != u64::from(content.crc.sum()) => doubt = Some(wrong(true)),
+            sum => right |= sum.is_some(),
+        }
+        done += 1;
+        Ok(!right)
+    });
+    if let Err(error) = result {
+        doubt = Some(failed(&error, true));
+    }
+    match doubt {
+        // Anything else is found again where it belongs to a file.
+        Some(error) if !right && error.code == ErrorCode::PasswordRequired => Err(error),
+        _ => Ok(right),
+    }
 }
 
 fn entry(file: &ArchiveEntry, encrypted: bool) -> Entry {
@@ -225,7 +308,7 @@ pub fn write<'a>(job: &Job<'_>, file: Output<'a>) -> Result<Output<'a>> {
         size += stat.size;
     }
     write_block(job, &mut archive, &mut block)?;
-    archive.set_content_methods(methods(job));
+    archive.set_content_methods(methods(job, 0));
     let mut file = archive.finish().map_err(|e| job.failed(&e))?;
     seek_to_end(&mut file).map_err(|e| job.failed(&e))?;
     Ok(file)
@@ -251,7 +334,8 @@ fn write_block(
     block: &mut Vec<(usize, Stat)>,
 ) -> Result<()> {
     while !block.is_empty() {
-        archive.set_content_methods(methods(job));
+        let size = block.iter().map(|(_, stat)| stat.size).sum();
+        archive.set_content_methods(methods(job, size));
         let entries = block
             .iter()
             .map(|(index, stat)| described(&job.items[*index], *stat));
@@ -291,24 +375,35 @@ impl Read for Lazy<'_> {
     }
 }
 
-/// A new key for every block, so that equal beginnings are not visible.
-fn methods(job: &Job<'_>) -> Vec<EncoderConfiguration> {
-    // More threads split the data into more chunks and need more memory: about 100 MB each for
-    // the normal level and 700 MB for the best one.
-    let cores = std::thread::available_parallelism().map_or(1, |cores| cores.get());
-    let threads = |most: usize| u32::try_from(cores.min(most)).unwrap_or(1);
+/// For a block with so many bytes. There is a new key for every block, so that equal beginnings are
+/// not visible.
+fn methods(job: &Job<'_>, size: u64) -> Vec<EncoderConfiguration> {
     let mut methods = Vec::new();
     if let Some(password) = job.password {
         let mut aes = AesEncoderOptions::new(Password::from(password));
         aes.num_cycles_power = KEY_ROUNDS;
         methods.push(aes.into());
     }
-    methods.push(match job.level {
-        CompressionLevel::Store => EncoderConfiguration::new(EncoderMethod::COPY),
-        CompressionLevel::Fast => Lzma2Options::from_level_mt(1, threads(8), 8 << 20).into(),
-        CompressionLevel::Normal => Lzma2Options::from_level_mt(5, threads(8), 16 << 20).into(),
-        CompressionLevel::Best => Lzma2Options::from_level_mt(9, threads(2), 128 << 20).into(),
-    });
+    let (level, chunk, threads) = match job.level {
+        CompressionLevel::Store => {
+            methods.push(EncoderConfiguration::new(EncoderMethod::COPY));
+            return methods;
+        }
+        CompressionLevel::Fast => (1, 8 << 20, 8),
+        CompressionLevel::Normal => (5, 16 << 20, 8),
+        // A thread needs up to 1 GB.
+        CompressionLevel::Best => (9, 128 << 20, 2),
+    };
+    let plan = Plan::new(level, chunk, threads, size);
+    let mut lzma = if plan.threads == 1 {
+        Lzma2Options::from_level(level)
+    } else {
+        Lzma2Options::from_level_mt(level, plan.threads, plan.block)
+    };
+    lzma.set_dictionary_size(plan.dictionary);
+    // While the operation is paused, the library completes the chunks that it has begun.
+    lzma.set_cancellation(job.signals.cancelled());
+    methods.push(lzma.into());
     methods
 }
 

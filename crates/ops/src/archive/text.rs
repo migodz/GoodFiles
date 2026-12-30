@@ -29,12 +29,14 @@ impl Names {
         // valid UTF-8 are counted separately.
         let mut chinese = Some(0);
         let mut utf8 = Some(0);
+        let mut accented = true;
         for name in names {
             let name = name.as_ref();
             if name.is_ascii() {
                 continue;
             }
-            let count = if str::from_utf8(name).is_ok() {
+            let count = if let Ok(text) = str::from_utf8(name) {
+                accented &= has_accents(text);
                 &mut utf8
             } else {
                 detector.feed(name, false);
@@ -53,8 +55,10 @@ impl Names {
         } else {
             detector.guess(language, Utf8Detection::Deny)
         };
-        // `һ` in UTF-8 is `一` in GBK. Longer names are hardly ever both.
-        let by_chance = utf8.is_some_and(|count| count > 0) && chinese.is_some();
+        // `һ` in UTF-8 is `一` in GBK. Longer names are hardly ever both. `é` is `茅`, but words such
+        // as `résumé` tell, unless other names of the archive can only be Chinese.
+        let by_chance = utf8.is_some_and(|count| count > 0)
+            && chinese.is_some_and(|count| count > 0 || !accented);
         Self {
             encoding: if by_chance && is_user { GBK } else { encoding },
             never_utf8: by_chance && is_user,
@@ -80,6 +84,19 @@ impl Names {
                 .into_owned()
         })
     }
+}
+
+/// Whether a name looks like a word of a language with the Latin alphabet: all other characters are
+/// its accented letters, and one of them is next to a common one.
+fn has_accents(name: &str) -> bool {
+    let is_accented = |c: char| matches!(c, '\u{C0}'..='\u{24F}');
+    let mut others = name.chars().filter(|c| !c.is_ascii());
+    let letters: Vec<char> = name.chars().collect();
+    let in_word = |pair: &[char]| {
+        (is_accented(pair[0]) && pair[1].is_ascii_alphabetic())
+            || (pair[0].is_ascii_alphabetic() && is_accented(pair[1]))
+    };
+    others.all(is_accented) && letters.windows(2).any(in_word)
 }
 
 /// The number of Chinese characters, if the name consists of ASCII, common Chinese characters and

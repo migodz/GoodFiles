@@ -1,4 +1,6 @@
 mod hostile;
+mod passwords;
+mod waiting;
 
 use super::pack::Packed;
 use super::unpack::Unpacked;
@@ -469,10 +471,10 @@ fn a_wrong_password_is_not_damage() {
                         String::new()
                     }
                     result => {
-                        let result = result.unwrap();
-                        let wrong = ErrorCode::PasswordRequired;
-                        assert_eq!(codes(&result.failed), [("a.txt", wrong), ("b.bin", wrong)]);
-                        format!("{result:?}")
+                        let error = result.unwrap_err();
+                        assert_eq!(error.code, ErrorCode::PasswordRequired, "{key:?}");
+                        assert_eq!(error.path, Some(shown(&archive)));
+                        format!("{error:?}")
                     }
                 };
                 assert!(!text.contains("falsch"));
@@ -513,8 +515,8 @@ fn the_older_zip_encryption_can_be_read() {
     // One of 256 wrong passwords passes the first check and fails at the checksum.
     for number in 0..600 {
         let result = place.unpack_with(&archive, &["a.txt"], Some(&number.to_string()));
-        let failed = result.unwrap().failed;
-        assert_eq!(codes(&failed), [("a.txt", ErrorCode::PasswordRequired)]);
+        assert_eq!(result.unwrap_err().code, ErrorCode::PasswordRequired);
+        assert!(place.out().is_empty());
     }
 }
 

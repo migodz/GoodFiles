@@ -2,6 +2,7 @@ use super::*;
 use gf_contracts::Secret;
 use gf_contracts::ops::CompressionLevel;
 use std::ffi::OsStr;
+use std::io::Write as _;
 
 pub fn zip(place: &Place, name: &str, password: Option<&str>) -> PathBuf {
     let items = vec![place.at("in/文件夹"), place.at("in/one.txt")];
@@ -117,6 +118,52 @@ fn a_missing_or_wrong_password_leaves_nothing_behind() {
     }
     assert_eq!(place.text("to/b/文件夹/y.txt"), "y");
     place.no_temporary_files();
+}
+
+/// Two files, of which only the second one is encrypted.
+fn partly_encrypted(place: &Place, name: &str) -> PathBuf {
+    let path = place.at(name);
+    let mut archive = ::zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    let open = ::zip::write::SimpleFileOptions::default();
+    let encrypted = open.with_aes_encryption(::zip::AesMode::Aes256, "geheim");
+    for (name, options) in [("one.txt", open), ("two.txt", encrypted)] {
+        archive.start_file(name, options).unwrap();
+        archive.write_all(name.as_bytes()).unwrap();
+    }
+    archive.finish().unwrap();
+    path
+}
+
+/// One error for the archive, no question about names, and the other archives are unpacked.
+#[test]
+fn an_archive_with_a_wrong_password_is_left_out_as_a_whole() {
+    let place = Place::new();
+    packed(&place);
+    let locked = partly_encrypted(&place, "locked.zip");
+    let open = zip(&place, "open.7z", None);
+    place.put("to/two.txt", "mine");
+    for password in [None, Some("falsch")] {
+        fs::write(place.at("to/one.txt"), "mine").unwrap();
+        let secret = password.map(|p: &str| Secret(p.into()));
+        let archives = vec![locked.clone()];
+        let mut work = Extract::new(archives, &place.at("to"), vec![], false, secret.clone());
+        quietly(&place, &mut work, &[ErrorCode::PasswordRequired]);
+        assert_eq!(place.tree("to"), ["one.txt", "two.txt"]);
+        assert_eq!(place.text("to/one.txt"), "mine");
+
+        fs::remove_file(place.at("to/one.txt")).unwrap();
+        let archives = vec![locked.clone(), open.clone()];
+        let mut work = Extract::new(archives, &place.at("to"), vec![], false, secret);
+        let (errors, _) = place.run(&mut work);
+        assert_eq!(codes(&errors), [ErrorCode::PasswordRequired]);
+        assert_eq!(errors[0].path, Some(shown(&locked)));
+        assert!(!format!("{errors:?}").contains("falsch"));
+        assert_eq!(place.text("to/one.txt"), "one");
+        assert_eq!(place.text("to/two.txt"), "mine");
+        assert_eq!(place.text("to/文件夹/y.txt"), "y");
+        place.no_temporary_files();
+        fs::remove_dir_all(place.at("to/文件夹")).unwrap();
+    }
 }
 
 #[test]
