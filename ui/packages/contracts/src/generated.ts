@@ -927,10 +927,11 @@ items: number,
 folder: string, };
 
 /**
- * The answer to a query. For a folder outside the index the answer comes at once, and more
- * results follow as `search.resultsChanged`, sent to the window that asked, while its files are
- * read: at most five times a second, each replacing the one before. Results of the event can
- * overtake the answer, which is out of date then.
+ * The answer to a query. It does not wait for what takes longer: reading a folder outside the
+ * index, or looking for similar names when few match as typed. More results follow then as
+ * `search.resultsChanged`, sent to the window that asked, at most five times a second, each
+ * replacing the one before. Similar names are added after the others and move none of them.
+ * Results of the event can overtake the answer, which is out of date then.
  *
  * A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
  * or after the answer, a replaced or cancelled query sends nothing any more.
