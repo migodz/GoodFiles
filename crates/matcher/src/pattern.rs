@@ -6,7 +6,9 @@
 
 use crate::name::{Cell, Class, Fingerprint, Name};
 use crate::options::{Options, pairs, variants};
+use crate::readings::{Marks, Sound, Typed};
 use crate::tables::{Syllable, TABLES, initial_len};
+use std::ops::Range;
 
 pub const SPACE: u32 = 0x20;
 pub const APOSTROPHE: u32 = 0x27;
@@ -70,6 +72,8 @@ pub struct Pattern {
     goal: u64,
     /// Whether it can consist of the first letters of Latin words.
     initials: bool,
+    /// The sounds that count as the same, when similar ones do.
+    sounds: Option<Vec<String>>,
 }
 
 /// Positions at which a syllable can follow.
@@ -118,6 +122,7 @@ impl Pattern {
             readings: options.readings(),
             goal: 0,
             initials: units.len() > 1 && units.iter().all(|unit| (0x61..=0x7A).contains(unit)),
+            sounds: similar.then(|| options.sounds.clone()),
             units,
         };
         if pattern.is_long() {
@@ -199,9 +204,7 @@ impl Pattern {
                 let same = rest
                     .iter()
                     .zip(spelling)
-                    .take_while(|&(&unit, &letter)| {
-                        unit == u32::from(letter) || (unit, letter) == (U_UMLAUT, b'v')
-                    })
+                    .take_while(|&(&unit, &letter)| is_letter(unit, letter))
                     .count();
                 let bit = 1 << start;
                 if same == 0 {
@@ -487,13 +490,13 @@ impl Pattern {
     }
 
     /// Marks the cells that the match found by [`Pattern::find`] covers.
-    pub fn mark(&self, name: &Name, typing: Typing, start: Start, marked: &mut [bool]) {
+    pub fn mark(&self, name: &Name, typing: Typing, start: Start, marks: &mut Marks) {
         let mut before = vec![];
         let Some(found) = self.run(name, typing, start, |positions| before.push(positions)) else {
             return;
         };
         if self.is_long() {
-            marked[found.end + 1 - self.units.len()..=found.end].fill(true);
+            marks.cells[found.end + 1 - self.units.len()..=found.end].fill(true);
             return;
         }
         let mut at = found.end;
@@ -502,10 +505,11 @@ impl Pattern {
         // Cells for which a space was typed.
         let mut spaces = vec![];
         if spoken && !found.complete {
-            marked[at] = true;
+            marks.cells[at] = true;
             let Some(last) = self.before_end(&name.cells[at], before[at]) else {
                 return;
             };
+            marks.explain(at, || self.typed(None, &name.cells[at], last.0..position));
             (position, spoken) = last;
             if position == 0 || at == 0 {
                 return;
@@ -523,7 +527,10 @@ impl Pattern {
             };
             // A symbol that was left out is not part of what was typed.
             if from != position && (!skip || self.literal(name.cells[at].code) >> from & 1 == 1) {
-                marked[at] = true;
+                marks.cells[at] = true;
+                marks.explain(at, || {
+                    self.typed(Some(typing), &name.cells[at], from..position)
+                });
                 if self.units[from] == SPACE {
                     spaces.push(at);
                 }
@@ -535,6 +542,7 @@ impl Pattern {
             at -= 1;
         }
         // `周杰伦 - 晴天`: a space is marked between marked characters only.
+        let marked = &mut marks.cells;
         for at in spaces {
             marked[at] = at > 0 && marked[at - 1] && marked.get(at + 1) == Some(&true);
         }
@@ -571,6 +579,60 @@ impl Pattern {
             })
     }
 
+    /// How the units in this range stand for a character. `typing` is `None` where the pattern
+    /// ends within the syllable.
+    pub fn typed(&self, typing: Option<Typing>, cell: &Cell, range: Range<usize>) -> Typed {
+        let is_optional = |unit: &u32| [SPACE, APOSTROPHE].contains(unit);
+        // One of them after the syllable belongs to the same step.
+        let typed = self.units[range.clone()].split(is_optional).next();
+        let typed = typed.unwrap_or_default();
+        let Some(&first) = typed.first() else {
+            return Typed::No;
+        };
+        if self.literal(cell.code) >> range.start & 1 == 1 {
+            return Typed::Text;
+        }
+        let readings = self.of(cell.readings);
+        let sound = |index: usize, letters: usize| {
+            let place = TABLES.place(readings, index);
+            place.map_or(Typed::No, |place| Typed::Sound(Sound { place, letters }))
+        };
+        // Another character of the same sound.
+        let own = self.of(TABLES.readings(first));
+        if !own.is_empty() {
+            let shared = readings.iter().position(|reading| own.contains(reading));
+            return shared.map_or(Typed::No, |index| sound(index, 0));
+        }
+        let fits = |spelling: &[u8]| {
+            let length = match typing {
+                None => typed.len() < spelling.len(),
+                Some(Typing::Full) => typed.len() == spelling.len(),
+                Some(Typing::Initials) => typed.len() <= initial_len(spelling),
+                _ => typed.len() == spelling.len() || typed.len() <= initial_len(spelling),
+            };
+            length && starts_with(spelling, typed)
+        };
+        let spellings = |reading: u16| {
+            let syllable = &TABLES.syllables[reading as usize];
+            match &self.sounds {
+                Some(sounds) => variants(syllable, sounds).spellings,
+                None => syllable.spellings.clone(),
+            }
+        };
+        // What was typed exactly is more likely meant than what only sounds like it.
+        let exact = readings.iter().position(|&reading| {
+            let syllable = &TABLES.syllables[reading as usize];
+            syllable.spellings.iter().any(|spelling| fits(spelling))
+        });
+        let index = exact.or_else(|| {
+            let mut all = readings.iter().map(|&reading| spellings(reading));
+            all.position(|spellings| spellings.iter().any(|spelling| fits(spelling)))
+        });
+        index.map_or(Typed::No, |index| {
+            sound(index, letters(&spellings(readings[index]), typed))
+        })
+    }
+
     /// The position in front of a character within whose syllable the pattern ends.
     pub fn before_end(&self, cell: &Cell, before: Positions) -> Option<(usize, bool)> {
         let rows = self
@@ -589,6 +651,39 @@ impl Pattern {
         let plain = before.plain & later;
         (plain != 0).then(|| (plain.trailing_zeros() as usize, false))
     }
+}
+
+fn is_letter(unit: u32, letter: u8) -> bool {
+    unit == u32::from(letter) || (unit, letter) == (U_UMLAUT, b'v')
+}
+
+fn starts_with(spelling: &[u8], typed: &[u32]) -> bool {
+    typed.len() <= spelling.len()
+        && typed
+            .iter()
+            .zip(spelling)
+            .all(|(&unit, &letter)| is_letter(unit, letter))
+}
+
+/// For how many letters of the first spelling the typed ones stand, which start any of them.
+fn letters(spellings: &[Vec<u8>], typed: &[u32]) -> usize {
+    let usual = &spellings[0];
+    let starting = || spellings.iter().filter(|s| starts_with(s, typed));
+    if starting().any(|spelling| spelling.len() == typed.len()) {
+        return usual.len();
+    }
+    // `z` stands for all of `zh` where the two sound the same.
+    if starting().any(|spelling| initial_len(spelling) == typed.len()) {
+        return initial_len(usual);
+    }
+    if starts_with(usual, typed) {
+        return typed.len();
+    }
+    // An initial and a part of the rest: `zon` stands for `zhon`.
+    starting().next().map_or(0, |spelling| {
+        let rest = typed.len().saturating_sub(initial_len(spelling));
+        usual.len().min(initial_len(usual) + rest)
+    })
 }
 
 impl Name {
