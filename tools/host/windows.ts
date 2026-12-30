@@ -1,6 +1,7 @@
 // Asks Windows about the running application. Uses PowerShell, so that neither the product nor
 // the tools need code for it. Nothing here moves the pointer or presses keys.
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
+import { createInterface } from "node:readline";
 
 const FUNCTIONS = `
 $ErrorActionPreference = 'Stop'
@@ -16,15 +17,30 @@ Add-Type -Namespace Tests -Name Native -MemberDefinition @'
 '@
 `;
 
+/**
+ * Puts `$window` above all others; keeps position, size and focus. Making it topmost (-1) does
+ * not raise the window of an application in the background, unless it is first made an ordinary
+ * one (-2).
+ */
+const RAISE = `
+foreach ($place in -2, -1) {
+  [void][Tests.Native]::SetWindowPos($window, [IntPtr]$place, 0, 0, 0, 0, 0x13)
+}
+`;
+
+const PROGRAM = "powershell.exe";
+const LIMIT = { timeout: 60_000, windowsHide: true };
+
+/** Encoded, so that no quoting rule can change the script. */
+const encoded = (script: string): string[] => [
+  "-NoProfile",
+  "-NonInteractive",
+  "-EncodedCommand",
+  Buffer.from(script, "utf16le").toString("base64"),
+];
+
 function powershell(script: string): unknown {
-  const encoded = Buffer.from(script, "utf16le").toString("base64");
-  const output = execFileSync(
-    "powershell.exe",
-    // Encoded, so that no quoting rule can change the script.
-    ["-NoProfile", "-NonInteractive", "-EncodedCommand", encoded],
-    { encoding: "utf8", timeout: 60_000, windowsHide: true },
-  );
-  return JSON.parse(output);
+  return JSON.parse(execFileSync(PROGRAM, encoded(script), { encoding: "utf8", ...LIMIT }));
 }
 
 export interface WindowState {
@@ -40,8 +56,7 @@ export function windowState(pid: number, raise = false): WindowState {
 $window = (Get-Process -Id ${pid}).MainWindowHandle
 if ($window -eq 0) { throw 'The application has no window' }
 if (${raise ? "$true" : "$false"}) {
-  # Topmost; keeps position, size and focus.
-  [void][Tests.Native]::SetWindowPos($window, [IntPtr](-1), 0, 0, 0, 0, 0x13)
+  ${RAISE}
 }
 $area = New-Object Tests.Native+Area
 [void][Tests.Native]::GetWindowRect($window, [ref]$area)
@@ -57,6 +72,66 @@ foreach ($x in 0.1, 0.5, 0.9) { foreach ($y in 0.1, 0.5, 0.9) {
   }
 } }
 @{ titleBar = $client.Y - $area.Top; covered = $covered } | ConvertTo-Json`) as WindowState;
+}
+
+export interface Raiser {
+  /** Says which application to wait for. Its first window is raised as soon as it appears. */
+  raise(pid: number): void;
+  /** Settles when the window was raised, or when there is nothing left to wait for. */
+  finished: Promise<void>;
+  /** Ends the waiting. Does nothing when it has finished. */
+  stop(): void;
+}
+
+/**
+ * Prepares to put the window of an application that does not run yet above all others, without
+ * activating it. Loading takes PowerShell about as long as the application needs to start, so it
+ * is done when this returns. Its process ends with the window, after a time limit, or with ours.
+ */
+export async function prepareRaise(): Promise<Raiser> {
+  const helper = spawn(
+    PROGRAM,
+    // Without the format, PowerShell reads the input itself and the script gets nothing.
+    [
+      "-InputFormat",
+      "None",
+      ...encoded(`${FUNCTIONS}
+[Console]::Out.WriteLine('ready')
+$line = [Console]::In.ReadLine()
+if (-not $line) { exit }
+$app = Get-Process -Id ([int]$line)
+$limit = [DateTime]::UtcNow.AddSeconds(30)
+while (-not $app.HasExited -and [DateTime]::UtcNow -lt $limit) {
+  $app.Refresh()
+  $window = $app.MainWindowHandle
+  if ($window -ne 0) {
+    ${RAISE}
+    exit
+  }
+  Start-Sleep -Milliseconds 10
+}`),
+    ],
+    { stdio: ["pipe", "pipe", "inherit"], ...LIMIT },
+  );
+  // Writing to a process that has ended fails; `finished` tells the same.
+  helper.stdin.on("error", () => undefined);
+  const finished = new Promise<void>((resolve) => {
+    helper.once("error", () => resolve());
+    helper.once("exit", () => resolve());
+  });
+  const ready = new Promise<boolean>((resolve) => {
+    createInterface(helper.stdout).once("line", (line) => resolve(line === "ready"));
+    finished.then(() => resolve(false));
+  });
+  if (!(await ready)) {
+    helper.kill();
+    throw new Error("PowerShell did not start, so the window cannot be raised");
+  }
+  return {
+    raise: (pid) => helper.stdin.end(`${pid}\n`),
+    finished,
+    stop: () => helper.kill(),
+  };
 }
 
 /** Memory in MB that the application and the WebView2 processes it started do not share. */

@@ -175,7 +175,13 @@ impl Module for Browse {
             });
             // Known from the start, so that closing the window meanwhile also ends this one.
             lock(&this.open).insert(id, open.clone());
-            open.refresh(context).inspect_err(|_| {
+            // Asked only now: a window that closes from here on finds the listing.
+            let shown = if context.window_closed() {
+                Err(ErrorCode::Cancelled.into())
+            } else {
+                open.refresh(context)
+            };
+            shown.inspect_err(|_| {
                 lock(&this.open).remove(&id);
             })?;
             Ok(ListingOpened {

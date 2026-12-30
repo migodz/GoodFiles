@@ -5,6 +5,7 @@ import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type Browser, chromium, type Page } from "@playwright/test";
+import type { Commands } from "../../ui/packages/contracts/src/generated.ts";
 
 export interface RunningApp {
   page: Page;
@@ -21,6 +22,8 @@ export interface LaunchOptions {
   /** Keeps the data folder of an earlier run, to measure a second start. */
   data?: string;
   env?: Record<string, string>;
+  /** Called as soon as the process exists, before it has a window. */
+  onSpawn?: (pid: number) => void;
 }
 
 /** Path of the built application; `GOODFILES_EXE` replaces it. */
@@ -70,14 +73,18 @@ async function connect(port: number, app: ChildProcess, data: string): Promise<B
 let lastRequest = 1_000_000_000;
 
 /** Sends a command from the page, past the interface, and waits for the answer. */
-export const request = (page: Page, method: string, params: object): Promise<unknown> =>
+export const request = <M extends keyof Commands>(
+  page: Page,
+  method: M,
+  params: Commands[M]["params"],
+): Promise<Commands[M]["result"]> =>
   page.evaluate(
     ([id, name, values]) => {
       interface WebView extends EventTarget {
         postMessage(message: unknown): void;
       }
       const { webview } = (globalThis as unknown as { chrome: { webview: WebView } }).chrome;
-      return new Promise((resolve, reject) => {
+      return new Promise<Commands[M]["result"]>((resolve, reject) => {
         const listen = (event: Event) => {
           const { data } = event as MessageEvent;
           if (data.id !== id) return;
@@ -109,6 +116,7 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
       GOODFILES_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
     },
   });
+  if (app.pid !== undefined) options.onSpawn?.(app.pid);
   const ended = new Promise<void>((resolve) => app.once("exit", () => resolve()));
   const browser = await connect(port, app, data);
   const context = browser.contexts()[0];

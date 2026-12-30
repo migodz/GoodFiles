@@ -67,6 +67,10 @@ test("a file in place of a folder says why", async () => {
       showProtected: false,
       collation: "pinyin",
       filter: "",
+      kinds: [],
+      tags: [],
+      modifiedAfterMs: null,
+      modifiedBeforeMs: null,
     },
   }).catch((error: Error) => error.message);
   expect(code).toContain("notAFolder");

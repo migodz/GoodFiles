@@ -12,8 +12,8 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { appPath, launch } from "../host/launch.ts";
-import { privateMemory, windowState } from "../host/windows.ts";
+import { appPath, type LaunchOptions, launch, type RunningApp } from "../host/launch.ts";
+import { prepareRaise, privateMemory, windowState } from "../host/windows.ts";
 import { takePerfLock } from "./lock.ts";
 import { checkDrawing, dragScrollBar, keys, refresh, scroll, selectAll, sort } from "./measures.ts";
 import { budgets, compare, percentile, type Samples } from "./stats.ts";
@@ -40,6 +40,19 @@ const add = (samples: Samples, name: string, ...values: (number | undefined)[]) 
   samples[name].push(...values.filter((value) => value !== undefined));
 };
 
+/** Starts the application and raises its window as soon as it appears. */
+async function launchOnTop(options: LaunchOptions): Promise<RunningApp> {
+  const helper = await prepareRaise();
+  try {
+    const app = await launch({ ...options, onSpawn: helper.raise });
+    // Nothing else may run while the application is measured.
+    await helper.finished;
+    return app;
+  } finally {
+    helper.stop();
+  }
+}
+
 /** Brings the window above others if one covers it, and says whether that was so. */
 function uncover(pid: number): boolean {
   if (!windowState(pid).covered) return false;
@@ -53,7 +66,7 @@ function uncover(pid: number): boolean {
 async function round(exe: string, files: string, data: string, samples: Samples) {
   let covered = false;
   const log = join(data, "perf.json");
-  const app = await launch({ exe, data, folder: files, env: { GOODFILES_PERF_LOG: log } });
+  const app = await launchOnTop({ exe, data, folder: files, env: { GOODFILES_PERF_LOG: log } });
   try {
     const { page } = app;
     const rows = (count: number) => page.locator(`[role=grid][aria-rowcount="${count}"]`);
@@ -154,9 +167,6 @@ try {
       await round(build.exe, files, data, i === 0 ? {} : build.samples);
     }
   }
-  if (builds.some(({ samples }) => !samples["start: usable"]?.length)) {
-    throw new Error("A window covered the application at every start. Close or minimise it.");
-  }
   const [candidate, base] = builds;
   if (!candidate) throw new Error("Nothing was measured");
   const met = report(candidate.name, candidate.samples);
@@ -173,6 +183,16 @@ try {
     options.out,
     JSON.stringify(Object.fromEntries(builds.map((b) => [b.name, b.samples])), null, 2),
   );
+  // Last, so that the other results are there all the same.
+  const covered = builds.filter(({ samples }) => !samples["start: usable"]?.length);
+  if (covered.length > 0) {
+    const names = covered.map(({ name }) => name).join(", ");
+    process.stderr.write(
+      `\nNo valid start time (${names}): another window covered the application at every start.\n` +
+        "Close or minimise it and start again.\n",
+    );
+    failed = true;
+  }
   process.exitCode = failed ? 1 : 0;
 } finally {
   rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
