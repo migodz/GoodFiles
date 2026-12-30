@@ -3,12 +3,21 @@ import { create } from "zustand";
 import { features, type SettingsSection } from "../../core/feature";
 import { showError } from "../../core/notice";
 
+/** A page below one of the settings, such as the activity below the page about privacy. */
+export interface Subpage {
+  /** Message with its title. */
+  title: string;
+  load: () => Promise<{ default: ComponentType }>;
+}
+
 interface State {
   open: boolean;
   /** Stays when the window closes, so that it opens again at the same page. */
   section: string | null;
   /** The setting that was asked for. A new object each time, also for the same one. */
   target: { id: string } | null;
+  /** Shown in place of the page. `from` gets the keyboard back. */
+  subpage: { title: string; Page: ComponentType; from: HTMLElement } | null;
   /** What is typed into the search. */
   query: string;
   /** What has been read so far. The start of the application goes without all of it. */
@@ -20,17 +29,22 @@ export const useSettingsWindow = create<State>(() => ({
   open: false,
   section: null,
   target: null,
+  subpage: null,
   query: "",
   Window: null,
   pages: {},
 }));
 const { getState, setState } = useSettingsWindow;
 
+const registered = () => features().flatMap((feature) => feature.settingsSections ?? []);
+
 /** A page is left out while the features are missing that use its settings. */
+const isThere = ({ entries }: SettingsSection): boolean =>
+  !entries?.length || entries.some(({ shown }) => shown?.() !== false);
+
 export const sections = (): readonly SettingsSection[] =>
-  features()
-    .flatMap((feature) => feature.settingsSections ?? [])
-    .filter(({ entries }) => !entries?.length || entries.some(({ shown }) => shown?.() !== false))
+  registered()
+    .filter(isThere)
     .toSorted((a, b) => a.order - b.order);
 
 /** `id` of the part of the window with the page. As a target it means the whole page. */
@@ -74,6 +88,7 @@ export async function openSettings(section?: string, entry?: string): Promise<vo
     open: true,
     section: page.id,
     target,
+    subpage: null,
     query: open ? query : "",
   }));
   // One page that cannot be read does not keep the others away.
@@ -92,7 +107,32 @@ export const setQuery = (query: string): void => setState({ query });
 /** Goes to another page of the open window. */
 export function showSection(section: string): void {
   asked += 1;
-  setState({ section, target: null });
+  setState({ section, target: null, subpage: null });
   const page = sections().find(({ id }) => id === section);
   if (page) loadPage(page).catch(showError);
+}
+
+/** `from` is what opens it. */
+export async function openSubpage({ title, load }: Subpage, from: HTMLElement): Promise<void> {
+  asked += 1;
+  const own = asked;
+  const { default: Page } = await load();
+  // Another page may have been chosen in the meantime, or the window closed.
+  if (own === asked) setState({ subpage: { title, Page, from }, target: null });
+}
+
+export const closeSubpage = (): void => setState({ subpage: null });
+
+/**
+ * The page about connected applications, if a feature has one. It belongs to a feature named
+ * `mcp`, or is itself named so.
+ */
+export const appsSection = (): SettingsSection | undefined =>
+  registered().find((section) => section.id.split(".").includes("mcp") && isThere(section));
+
+/** Goes to the connected applications. The page can name them as the entry `<section>.apps`. */
+export async function openApps(): Promise<void> {
+  const section = appsSection();
+  const apps = section?.entries?.find(({ id }) => id === `${section.id}.apps`);
+  if (section) await openSettings(section.id, apps?.id ?? PANEL);
 }
