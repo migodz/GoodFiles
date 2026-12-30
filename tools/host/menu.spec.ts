@@ -1,5 +1,5 @@
 // Context menus of Windows in the real application.
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -59,7 +59,7 @@ test("entries of other applications arrive without those of Windows", async () =
     const path = join(folder, `说明.${TYPE}`);
     writeFileSync(path, "x");
     const items = [item(path)];
-    const { verbs } = await request(page, "shell.menu", { items, folder });
+    const { menu, verbs } = await request(page, "shell.menu", { items, folder });
     const all = flat(verbs);
     const labels = JSON.stringify(verbs.map(({ label, children }) => [label, children.length]));
     const verb = all.find(({ label }) => label === "Host test");
@@ -68,6 +68,8 @@ test("entries of other applications arrive without those of Windows", async () =
     for (const own of ["Open with", "Send to", "Give access to", "Cut", "Copy as path"]) {
       expect(verbs.map(({ label }) => label)).not.toContain(own);
     }
+    await request(page, "shell.invokeVerb", { menu, verb: verb?.id ?? 0 });
+    await expect.poll(() => existsSync(`${path}.ran`)).toBe(true);
   } finally {
     unregister();
   }

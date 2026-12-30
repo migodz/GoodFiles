@@ -1,5 +1,7 @@
 use crate::extension::CLASS;
-use gf_contracts::shell::{GetMenu, MenuParams, ShellMenu, ShellVerb};
+use gf_contracts::shell::{
+    DriveRemoval, GetMenu, InvokeMenu, InvokeVerb, MenuParams, RemovalPhase, ShellMenu, ShellVerb,
+};
 use gf_contracts::{ErrorCode, ItemRef};
 use gf_runtime::{Builder, Context, EventData, Result, Runtime, Sink, WindowId, WindowTask};
 use gf_shell::Menus;
@@ -28,15 +30,27 @@ pub fn all() {
         return;
     }
     let _registered = Registered::new();
-    let tests: [Test; 4] = [
+    let tests: [Test; 7] = [
         (
             "entries_of_an_extension_arrive",
             entries_of_an_extension_arrive,
+        ),
+        (
+            "a_command_runs_where_its_file_is",
+            a_command_runs_where_its_file_is,
+        ),
+        (
+            "a_menu_survives_the_end_of_its_process",
+            a_menu_survives_the_end_of_its_process,
         ),
         ("a_crash_costs_one_menu", a_crash_costs_one_menu),
         (
             "a_new_request_ends_one_that_hangs",
             a_new_request_ends_one_that_hangs,
+        ),
+        (
+            "a_command_lasts_until_its_window_closes",
+            a_command_lasts_until_its_window_closes,
         ),
         ("other_menus_have_answers_too", other_menus_have_answers_too),
     ];
@@ -121,10 +135,15 @@ impl Sink for Window {
 
 impl Place {
     fn new() -> Self {
+        Self::idle_for(Duration::from_secs(30))
+    }
+
+    fn idle_for(idle: Duration) -> Self {
         let folder = std::env::temp_dir().join(format!("gf-menus-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
-        let workers =
-            Workers::new(Profile::Extensions, 2).program(std::env::current_exe().unwrap());
+        let workers = Workers::new(Profile::Extensions, 2)
+            .idle_for(idle)
+            .program(std::env::current_exe().unwrap());
         let runtime = Builder::new()
             .module(Menus::with(workers))
             .build(Arc::new(Window));
@@ -146,6 +165,14 @@ impl Place {
             items: files.iter().map(|file| item(file)).collect(),
             folder: Some(self.folder.to_string_lossy().into()),
         })
+    }
+
+    fn run(&self, menu: &ShellMenu, label: &str) -> Result<()> {
+        let verb = find(&menu.verbs, label).id;
+        let menu = menu.menu;
+        self.window(1)
+            .call::<InvokeMenu>(InvokeVerb { menu, verb })
+            .map(drop)
     }
 }
 
@@ -197,6 +224,52 @@ fn entries_of_an_extension_arrive(place: &Place) {
     assert_eq!(numbers.len(), verbs.len());
 }
 
+fn a_command_runs_where_its_file_is(place: &Place) {
+    let file = place.file("运行");
+    let menu = place.menu(std::slice::from_ref(&file)).unwrap();
+    place.run(&menu, "稍后加入").unwrap();
+    let mark = std::fs::read_to_string(file.with_extension("ran")).unwrap();
+    assert_eq!(mark, format!("3 {}", place.folder.display()));
+    let off = find(&menu.verbs, "不可用").id;
+    let refused = place.window(1).call::<InvokeMenu>(InvokeVerb {
+        menu: menu.menu,
+        verb: off,
+    });
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
+
+    // An error of the extension arrives.
+    let menu = place.menu(&[place.file("refuse")]).unwrap();
+    assert!(place.run(&menu, "运行测试...").is_err());
+    // A menu that is not there any more does nothing.
+    let next = place.menu(&[file]).unwrap();
+    assert_ne!(next.menu, menu.menu);
+    assert_eq!(
+        place.run(&menu, "运行测试...").unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
+fn a_menu_survives_the_end_of_its_process(_: &Place) {
+    let place = Place::idle_for(Duration::from_millis(200));
+    let file = place.file("later");
+    let menu = place.menu(std::slice::from_ref(&file)).unwrap();
+    std::thread::sleep(Duration::from_millis(1000));
+    place.run(&menu, "稍后加入").unwrap();
+    assert!(file.with_extension("ran").exists());
+
+    // The same when a drive goes, which extensions must not keep in use.
+    std::fs::remove_file(file.with_extension("ran")).unwrap();
+    let place = Place::new();
+    let file = place.file("later");
+    let menu = place.menu(std::slice::from_ref(&file)).unwrap();
+    place.runtime.context().emit(DriveRemoval {
+        path: "E:\\".into(),
+        phase: RemovalPhase::Requested,
+    });
+    place.run(&menu, "稍后加入").unwrap();
+    assert!(file.with_extension("ran").exists());
+}
+
 fn a_crash_costs_one_menu(place: &Place) {
     let good = place.file("good");
     place.menu(std::slice::from_ref(&good)).unwrap();
@@ -217,6 +290,17 @@ fn a_new_request_ends_one_that_hangs(place: &Place) {
         assert_eq!(ended.code, ErrorCode::Cancelled);
     });
     assert!(start.elapsed() < Duration::from_secs(15));
+}
+
+fn a_command_lasts_until_its_window_closes(place: &Place) {
+    let menu = place.menu(&[place.file("window")]).unwrap();
+    let start = Instant::now();
+    place.run(&menu, "运行测试...").unwrap();
+    assert!(
+        start.elapsed() >= Duration::from_millis(1400),
+        "{:?}",
+        start.elapsed()
+    );
 }
 
 fn other_menus_have_answers_too(place: &Place) {

@@ -58,10 +58,29 @@ impl Subject {
         };
         self.items.iter().map(path).collect()
     }
+
+    /// Where commands work: the open folder, or the one that has all items.
+    pub fn place(&self) -> Option<PathBuf> {
+        match (&self.folder, self.folders.as_slice()) {
+            (Some(folder), _) | (None, [folder]) => Some(folder.0.clone()),
+            _ => None,
+        }
+    }
+}
+
+/// The window that a menu belongs to, for the place and the focus of what it opens.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+pub struct Owner {
+    pub window: isize,
+    /// Pixels of the screen.
+    pub x: i32,
+    pub y: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Opening {
+    /// Tells the menus of the application apart.
+    pub number: u32,
     pub subject: Subject,
 }
 
@@ -74,4 +93,29 @@ impl Call for ReadMenu {
     const LIMIT: Option<Duration> = LIMIT;
     type Params = Opening;
     type Result = Vec<ShellVerb>;
+}
+
+/// Runs an entry of the kept menu, until all windows that it opens in the separate process are
+/// closed.
+pub enum RunEntry {}
+
+impl Call for RunEntry {
+    const NAME: &'static str = "shell.runMenuEntry";
+    const LIMIT: Option<Duration> = None;
+    type Params = Running;
+    type Result = Ran;
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct Running {
+    pub number: u32,
+    pub entry: u32,
+    pub owner: Owner,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Ran {
+    Done,
+    /// This process does not have the menu; nothing has happened.
+    Missing,
 }

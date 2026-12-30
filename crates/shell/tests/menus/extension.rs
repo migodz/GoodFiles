@@ -3,9 +3,9 @@
 use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    CLASS_E_NOAGGREGATION, COLORREF, E_NOTIMPL, LPARAM, LRESULT, RECT, WPARAM,
+    CLASS_E_NOAGGREGATION, COLORREF, E_INVALIDARG, E_NOTIMPL, LPARAM, LRESULT, POINT, RECT, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{CreateBitmap, CreateSolidBrush, DeleteObject, FillRect};
 use windows::Win32::System::Com::{
@@ -16,14 +16,15 @@ use windows::Win32::System::Registry::HKEY;
 use windows::Win32::UI::Controls::{DRAWITEMSTRUCT, MEASUREITEMSTRUCT};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    CMINVOKECOMMANDINFO, GCS_HELPTEXTW, GCS_VERBW, IContextMenu, IContextMenu_Impl,
-    IContextMenu2_Impl, IContextMenu3, IContextMenu3_Impl, IShellExtInit, IShellExtInit_Impl,
-    IShellItemArray, SHCreateShellItemArrayFromDataObject, SIGDN_FILESYSPATH,
+    CMINVOKECOMMANDINFO, CMINVOKECOMMANDINFOEX, GCS_HELPTEXTW, GCS_VERBW, IContextMenu,
+    IContextMenu_Impl, IContextMenu2_Impl, IContextMenu3, IContextMenu3_Impl, IShellExtInit,
+    IShellExtInit_Impl, IShellItemArray, SHCreateShellItemArrayFromDataObject, SIGDN_FILESYSPATH,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, HBMMENU_CALLBACK, HMENU, InsertMenuItemW, MENUITEMINFOW,
-    MF_GRAYED, MF_STRING, MFT_OWNERDRAW, MIIM_BITMAP, MIIM_FTYPE, MIIM_ID, MIIM_STRING,
-    MIIM_SUBMENU, WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM,
+    AppendMenuW, CreatePopupMenu, CreateWindowExW, DestroyWindow, HBMMENU_CALLBACK, HMENU,
+    InsertMenuItemW, MENUITEMINFOW, MF_GRAYED, MF_STRING, MFT_OWNERDRAW, MIIM_BITMAP, MIIM_FTYPE,
+    MIIM_ID, MIIM_STRING, MIIM_SUBMENU, SW_SHOWNOACTIVATE, SetTimer, ShowWindow, WINDOW_EX_STYLE,
+    WM_DRAWITEM, WM_INITMENUPOPUP, WM_MEASUREITEM, WS_POPUP,
 };
 use windows::core::{BOOL, GUID, HRESULT, Interface, PSTR, PWSTR, Ref, Result, implement, w};
 
@@ -176,8 +177,21 @@ impl IContextMenu_Impl for Extension_Impl {
         HRESULT((OFF + 1).cast_signed())
     }
 
-    fn InvokeCommand(&self, _: *const CMINVOKECOMMANDINFO) -> Result<()> {
-        Err(E_NOTIMPL.into())
+    fn InvokeCommand(&self, command: *const CMINVOKECOMMANDINFO) -> Result<()> {
+        // SAFETY: the caller always passes the longer structure.
+        let command = unsafe { &*command.cast::<CMINVOKECOMMANDINFOEX>() };
+        let entry = command.lpVerb.0 as usize;
+        if self.does("refuse") {
+            return Err(E_INVALIDARG.into());
+        }
+        if self.does("window") {
+            open_window();
+        }
+        // SAFETY: a text or null.
+        let folder = unsafe { command.lpDirectoryW.to_string() }.unwrap_or_default();
+        let mark = self.file.borrow().with_extension("ran");
+        std::fs::write(mark, format!("{entry} {folder}"))?;
+        Ok(())
     }
 
     fn GetCommandString(
@@ -240,5 +254,43 @@ impl IContextMenu3_Impl for Extension_Impl {
             }
         }
         Ok(())
+    }
+}
+
+/// Stays open after the command has returned, without telling anybody.
+fn open_window() {
+    thread_local! {
+        static OPENED: Cell<Option<Instant>> = const { Cell::new(None) };
+    }
+    OPENED.with(|opened| opened.set(Some(Instant::now())));
+    let place = POINT { x: 10, y: 10 };
+    // SAFETY: plain calls; the timer ends with the window.
+    unsafe {
+        let window = CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            None,
+            WS_POPUP,
+            place.x,
+            place.y,
+            50,
+            50,
+            None,
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+        let _ = ShowWindow(window, SW_SHOWNOACTIVATE);
+        SetTimer(Some(window), 1, 1500, Some(close));
+    }
+    unsafe extern "system" fn close(
+        window: windows::Win32::Foundation::HWND,
+        _: u32,
+        _: usize,
+        _: u32,
+    ) {
+        // SAFETY: our own window.
+        let _ = unsafe { DestroyWindow(window) };
     }
 }

@@ -1,6 +1,6 @@
 //! A menu of Windows with all extensions, in the separate process.
 
-use super::calls::Subject;
+use super::calls::{Owner, Subject};
 use super::{Through, entries, own};
 use crate::items::{self, Place, places};
 use crate::stand::Stand;
@@ -8,35 +8,49 @@ use gf_contracts::ErrorCode;
 use gf_contracts::shell::ShellVerb;
 use gf_runtime::Result;
 use gf_worker::Task;
-use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicI32, Ordering};
+use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{IBindCtx, IDataObject};
+use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, BHID_SFUIObject, CMF_ITEMMENU, CMF_NODEFAULT, CMF_NORMAL, IContextMenu,
-    IContextMenu2, IContextMenu3, IShellFolder, IShellItemArray, SHBindToObject, SHBindToParent,
-    SHCreateShellItemArrayFromIDLists, SHGetDesktopFolder,
+    BHID_DataObject, BHID_SFUIObject, CMF_ITEMMENU, CMF_NODEFAULT, CMF_NORMAL, CMIC_MASK_PTINVOKE,
+    CMINVOKECOMMANDINFOEX, IContextMenu, IContextMenu2, IContextMenu3, IShellFolder,
+    IShellItemArray, SHBindToObject, SHBindToParent, SHCreateShellItemArrayFromIDLists,
+    SHCreateThreadRef, SHGetDesktopFolder, SHSetInstanceExplorer, SHSetThreadRef,
 };
-use windows::Win32::UI::WindowsAndMessaging::{CreatePopupMenu, DestroyMenu, HMENU, WM_MENUCHAR};
-use windows::core::Interface;
+use windows::Win32::UI::WindowsAndMessaging::{
+    CreatePopupMenu, DestroyMenu, DispatchMessageW, EnumWindows, GetForegroundWindow,
+    GetWindowThreadProcessId, HMENU, IsWindowVisible, MSG, MWMO_INPUTAVAILABLE,
+    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, TranslateMessage,
+    WM_MENUCHAR,
+};
+use windows::core::{BOOL, HSTRING, Interface, PCSTR, PCWSTR};
 
 /// Numbers of the entries for Windows; zero means that nothing was chosen.
 pub const FIRST: u32 = 1;
 pub const LAST: u32 = 0x7FFF;
+/// The first is `CMIC_MASK_UNICODE`. With the other one, a command does not return while it
+/// still needs this thread.
+const UNICODE_AND_WAIT: u32 = 0x4000 | 0x100;
 /// Looked up before the application hears that the menu makes progress.
 const PART: usize = 200;
 
 /// The menu and what it needs. Lives on one thread.
 pub struct Open {
+    pub number: u32,
     pub verbs: IContextMenu,
     pub menu: HMENU,
     /// For the handlers of Windows itself, see [`own`].
     pub data: Option<IDataObject>,
     pub folder: Option<Place>,
-    /// Owner of what extensions show meanwhile.
-    _stand: Stand,
+    place: Option<PathBuf>,
+    stand: Stand,
 }
 
 impl Open {
-    pub fn new(subject: &Subject, through: Through, task: &Task) -> Result<Self> {
+    pub fn new(number: u32, subject: &Subject, through: Through, task: &Task) -> Result<Self> {
         let stand = Stand::at(0)?;
         let paths = subject.paths()?;
         let folder = subject.folder.as_ref();
@@ -66,13 +80,16 @@ impl Open {
         };
         // SAFETY: a plain call. The menu belongs to the result from here on.
         let menu = unsafe { CreatePopupMenu() }.map_err(|cause| items::error(&cause))?;
+        let place = subject.place();
         let verbs = through(verbs, data.as_ref());
         let open = Self {
+            number,
             verbs,
             menu,
             data,
             folder,
-            _stand: stand,
+            place,
+            stand,
         };
         // SAFETY: a plain call on live objects.
         unsafe { open.verbs.QueryContextMenu(menu, 0, FIRST, LAST, flags) }
@@ -84,6 +101,71 @@ impl Open {
     /// What other applications have added.
     pub fn read(&self) -> Vec<ShellVerb> {
         entries::read(self, &own::Handlers)
+    }
+
+    /// Returns when the command and everything that it has started in this process has ended.
+    pub fn run(&self, entry: u32, owner: &Owner) -> Result<()> {
+        self.move_to(owner);
+        let users = Users::count()?;
+        let result = self.invoke(entry, owner);
+        users.wait();
+        self.give_back(owner);
+        result
+    }
+
+    fn invoke(&self, entry: u32, owner: &Owner) -> Result<()> {
+        let folder = self.place.as_deref().map(HSTRING::from);
+        // For older extensions: only what the code page of Windows can say.
+        let narrow = folder.as_ref().map(ansi);
+        let command = CMINVOKECOMMANDINFOEX {
+            cbSize: size_of::<CMINVOKECOMMANDINFOEX>() as u32,
+            fMask: UNICODE_AND_WAIT | CMIC_MASK_PTINVOKE,
+            hwnd: self.stand.0,
+            lpVerb: PCSTR(entry as usize as *const u8),
+            lpVerbW: PCWSTR(entry as usize as *const u16),
+            lpDirectory: narrow
+                .as_ref()
+                .map_or(PCSTR::null(), |text| PCSTR(text.as_ptr())),
+            lpDirectoryW: folder
+                .as_ref()
+                .map_or(PCWSTR::null(), |text| PCWSTR(text.as_ptr())),
+            nShow: SW_SHOWNORMAL.0,
+            ptInvoke: POINT {
+                x: owner.x,
+                y: owner.y,
+            },
+            ..Default::default()
+        };
+        // SAFETY: the structure and its texts live until the call returns. A number in the place
+        // of a verb means the entry with this number.
+        let result = unsafe { self.verbs.InvokeCommand((&raw const command).cast()) };
+        match result {
+            // The person has said no to a question.
+            Err(cause) if cause.code() == ERROR_CANCELLED.to_hresult() => {
+                Err(ErrorCode::Cancelled.into())
+            }
+            Err(cause) => Err(items::error(&cause)),
+            Ok(()) => Ok(()),
+        }
+    }
+
+    /// Dialogs open over their owner.
+    fn move_to(&self, owner: &Owner) {
+        let flags = SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE;
+        // SAFETY: a plain call with our own window.
+        let _ = unsafe { SetWindowPos(self.stand.0, None, owner.x, owner.y, 0, 0, flags) };
+    }
+
+    /// The window of the application gets the focus again, unless something else has it.
+    fn give_back(&self, owner: &Owner) {
+        let window = HWND(owner.window as *mut _);
+        // SAFETY: plain calls; a window that is gone is refused.
+        unsafe {
+            let front = GetForegroundWindow();
+            if owner.window != 0 && (front == self.stand.0 || front.is_invalid()) {
+                let _ = SetForegroundWindow(window);
+            }
+        }
     }
 }
 
@@ -144,4 +226,85 @@ pub fn message(verbs: &IContextMenu, what: u32, w: WPARAM, l: LPARAM) -> Option<
         verbs.HandleMenuMsg(what, w, l).ok()?;
         Some(LRESULT(0))
     }
+}
+
+/// Threads and objects of extensions that need this process.
+struct Users(Option<windows::core::IUnknown>);
+
+static USERS: AtomicI32 = AtomicI32::new(0);
+
+impl Users {
+    fn count() -> Result<Self> {
+        let mut reference = None;
+        // SAFETY: the counter lives as long as the process.
+        let made = unsafe { SHCreateThreadRef(USERS.as_ptr(), &mut reference) };
+        // SAFETY: plain calls; both keep a reference of their own.
+        made.and_then(|()| unsafe {
+            SHSetInstanceExplorer(reference.as_ref());
+            SHSetThreadRef(reference.as_ref())
+        })
+        .map_err(|cause| items::error(&cause))?;
+        Ok(Self(reference))
+    }
+
+    /// Handles messages meanwhile. An extension may leave a window open without a reference.
+    fn wait(mut self) {
+        // SAFETY: plain calls.
+        unsafe {
+            let _ = SHSetThreadRef(None);
+            SHSetInstanceExplorer(None);
+        }
+        self.0 = None;
+        loop {
+            handle_messages(0);
+            if USERS.load(Ordering::Acquire) <= 0 && !has_window() {
+                return;
+            }
+            handle_messages(1000);
+        }
+    }
+}
+
+/// Handles what has arrived, after waiting for it for at most this many milliseconds.
+fn handle_messages(limit: u32) {
+    let mut message = MSG::default();
+    // SAFETY: the usual loop; `message` lives through each call.
+    unsafe {
+        MsgWaitForMultipleObjectsEx(None, limit, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+            let _ = TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
+    }
+}
+
+/// Whether this process shows a window.
+fn has_window() -> bool {
+    unsafe extern "system" fn look(window: HWND, found: LPARAM) -> BOOL {
+        let mut process = 0;
+        // SAFETY: plain calls; the caller passes the place of a `bool`, which lives through
+        // the search.
+        unsafe {
+            GetWindowThreadProcessId(window, Some(&mut process));
+            if process == GetCurrentProcessId() && IsWindowVisible(window).as_bool() {
+                *(found.0 as *mut bool) = true;
+            }
+            BOOL::from(!*(found.0 as *mut bool))
+        }
+    }
+    let mut found = false;
+    // SAFETY: `found` lives until the call returns. It fails when the search ends early.
+    let _ = unsafe { EnumWindows(Some(look), LPARAM(&raw mut found as isize)) };
+    found
+}
+
+fn ansi(text: &HSTRING) -> Vec<u8> {
+    use windows::Win32::Globalization::{CP_ACP, WideCharToMultiByte};
+    let mut bytes = vec![0; text.len() * 2 + 1];
+    // SAFETY: the texts live until the call returns.
+    let length =
+        unsafe { WideCharToMultiByte(CP_ACP, 0, text, Some(&mut bytes), PCSTR::null(), None) };
+    bytes.truncate(length.max(0) as usize);
+    bytes.push(0);
+    bytes
 }

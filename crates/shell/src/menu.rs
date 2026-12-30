@@ -7,20 +7,32 @@ mod open;
 mod own;
 mod picture;
 
+#[cfg(test)]
+mod tests;
+
+use crate::execute::handle;
 use crate::items;
-use calls::{Opening, ReadMenu, Subject};
-use gf_contracts::shell::{DriveRemoval, GetMenu, MenuParams, RemovalPhase, ShellMenu};
+use calls::{Opening, Owner, Ran, ReadMenu, RunEntry, Running, Subject};
+use gf_contracts::shell::{
+    DriveRemoval, GetMenu, InvokeMenu, MenuParams, RemovalPhase, ShellMenu, ShellVerb,
+};
+use gf_contracts::{Empty, ErrorCode};
 use gf_runtime::{Builder, CancelToken, Context, Module, Result, WindowId};
 use gf_worker::{Answer, Failure, Profile, Services, Worker, Workers};
 use open::Open;
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
+use windows::Win32::Foundation::POINT;
+use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::IDataObject;
 use windows::Win32::UI::Shell::IContextMenu;
+use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
+/// A command with an open dialog keeps its process.
 const MOST: usize = 8;
 /// A process without calls. The next menu is much faster when the extensions are loaded.
 const IDLE: Duration = Duration::from_secs(60);
@@ -35,14 +47,22 @@ pub fn serve(services: &mut Services) {
 pub type Through = fn(IContextMenu, Option<&IDataObject>) -> IContextMenu;
 
 pub fn serve_through(services: &mut Services, through: Through) {
-    let menu = RefCell::new(None::<Open>);
+    let kept = Rc::new(RefCell::new(None::<Open>));
+    let menu = kept.clone();
     services.add::<ReadMenu>(move |task, params| {
         // The one before goes first, so that an extension never has two.
         menu.replace(None);
-        let open = Open::new(&params.subject, through, task)?;
+        let open = Open::new(params.number, &params.subject, through, task)?;
         let verbs = open.read();
         menu.replace(Some(open));
         Ok(verbs.into())
+    });
+    services.add::<RunEntry>(move |_, params| match &*kept.borrow() {
+        Some(open) if open.number == params.number => {
+            open.run(params.entry, &params.owner)?;
+            Ok(Ran::Done.into())
+        }
+        _ => Ok(Ran::Missing.into()),
     });
 }
 
@@ -56,6 +76,14 @@ pub struct Menus {
 #[derive(Default)]
 struct Window {
     reading: CancelToken,
+    menu: Option<Arc<Known>>,
+}
+
+/// A menu that the interface has. The process that has built it may have ended since then.
+struct Known {
+    number: u32,
+    subject: Subject,
+    verbs: Vec<ShellVerb>,
 }
 
 impl Default for Menus {
@@ -95,6 +123,11 @@ impl Menus {
         let menus = self.clone();
         builder.command::<GetMenu>(move |context, params| menus.get(context, &params));
         let menus = self.clone();
+        builder.command::<InvokeMenu>(move |context, params| {
+            menus.invoke(context, params.menu, params.verb)?;
+            Ok(Empty {})
+        });
+        let menus = self.clone();
         builder.on::<DriveRemoval>(move |_, removal| {
             if removal.phase == RemovalPhase::Requested {
                 menus.let_go();
@@ -108,13 +141,15 @@ impl Menus {
         }
     }
 
+    /// Commands that are running stay until their dialogs are closed.
     pub(crate) fn end(&self) {
         for (_, window) in self.windows().drain() {
             window.reading.cancel();
         }
     }
 
-    /// Extensions keep files open that they have looked at. Processes without a call end now.
+    /// Extensions keep files open that they have looked at. Processes without a call end now;
+    /// a menu that is used later is built again.
     fn let_go(&self) {
         for window in self.windows().values() {
             window.reading.cancel();
@@ -154,15 +189,57 @@ impl Menus {
     fn get(&self, context: &Context, params: &MenuParams) -> Result<ShellMenu> {
         let cancel = self.enter(context);
         let subject = subject(context, params)?;
-        let opening = Opening { subject };
+        let number = self.number();
+        let opening = Opening { number, subject };
         let (_, verbs) = first(&self.workers(), &cancel, |worker| {
             worker.call::<ReadMenu>(&opening, &cancel)
         })?;
         cancel.check()?;
+        let menu = Known {
+            number,
+            subject: opening.subject,
+            verbs: verbs.clone(),
+        };
+        if let Some(window) = self.windows().get_mut(&context.window()) {
+            window.menu = Some(Arc::new(menu));
+        }
         Ok(ShellMenu {
-            menu: self.number(),
+            menu: number,
             verbs,
         })
+    }
+
+    fn invoke(&self, context: &Context, number: u32, entry: u32) -> Result<()> {
+        let known = self.windows().get(&context.window()).and_then(|window| {
+            let menu = window.menu.as_ref()?;
+            (menu.number == number).then(|| menu.clone())
+        });
+        let known = known.ok_or(ErrorCode::NotFound)?;
+        let trail = trail(&known.verbs, entry).ok_or(ErrorCode::NotFound)?;
+        let owner = owner(context)?;
+        // Nobody can take a command back that may have begun.
+        let never = CancelToken::new();
+        let mut worker = self.workers().reserve(&never)?;
+        allow_focus(&worker);
+        let mut running = Running {
+            number,
+            entry,
+            owner,
+        };
+        if worker.call::<RunEntry>(&running, &never)?.result == Ran::Done {
+            return Ok(());
+        }
+        // The process with the menu has ended, or shows the menu of another window.
+        let opening = Opening {
+            number,
+            subject: known.subject.clone(),
+        };
+        let verbs = worker.call::<ReadMenu>(&opening, &never)?.result;
+        running.entry = follow(&verbs, &trail).ok_or(ErrorCode::NotFound)?;
+        match worker.call::<RunEntry>(&running, &never)?.result {
+            Ran::Done => Ok(()),
+            Ran::Missing => Err(ErrorCode::Internal.into()),
+        }
     }
 }
 
@@ -196,4 +273,56 @@ fn subject(context: &Context, params: &MenuParams) -> Result<Subject> {
         context.path_of(&gf_contracts::ItemRef::Path { path })
     });
     Subject::new(&paths, folder.transpose()?)
+}
+
+/// The window that asks, and its corner.
+fn owner(context: &Context) -> Result<Owner> {
+    context.on_window_thread(|window| {
+        // SAFETY: plain calls; `point` lives until they return and stays as it is without a
+        // window.
+        unsafe {
+            let mut point = POINT::default();
+            let _ = ClientToScreen(handle(window), &mut point);
+            Owner {
+                window,
+                x: point.x,
+                y: point.y,
+            }
+        }
+    })
+}
+
+/// Lets the windows of the process come to the front. Windows allows this only while one of
+/// ours is there; otherwise their button in the taskbar flashes.
+fn allow_focus(worker: &Worker) {
+    if let Some(process) = worker.process_id() {
+        // SAFETY: a plain call.
+        let _ = unsafe { AllowSetForegroundWindow(process) };
+    }
+}
+
+/// Labels on the way to an entry that can be used.
+fn trail(verbs: &[ShellVerb], entry: u32) -> Option<Vec<String>> {
+    verbs.iter().find_map(|verb| {
+        let mut rest = if verb.children.is_empty() {
+            (verb.id == entry && verb.enabled).then(Vec::new)?
+        } else {
+            trail(&verb.children, entry)?
+        };
+        rest.insert(0, verb.label.clone());
+        Some(rest)
+    })
+}
+
+/// The entry at the end of the way in a menu that was built again. Never another one: numbers
+/// can change when a file has changed.
+fn follow(verbs: &[ShellVerb], trail: &[String]) -> Option<u32> {
+    let (label, rest) = trail.split_first()?;
+    verbs
+        .iter()
+        .filter(|verb| verb.label == *label && verb.enabled)
+        .find_map(|verb| match (rest, verb.children.as_slice()) {
+            ([], []) => Some(verb.id),
+            (rest, children) => follow(children, rest),
+        })
 }
