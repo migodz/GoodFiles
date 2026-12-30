@@ -16,7 +16,7 @@ pub fn run(work: &dyn Work, arguments: &Arguments) -> u8 {
             let choice = Choice {
                 // An update stays where the application is.
                 folder: match (&arguments.folder, installed) {
-                    (Some(folder), Installed::No) => folder.clone(),
+                    (Some(folder), Installed::No) => work.folder_in(folder),
                     _ => start.folder,
                 },
                 desktop_shortcut: !arguments.no_desktop_shortcut,
