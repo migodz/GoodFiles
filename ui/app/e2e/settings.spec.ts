@@ -107,20 +107,34 @@ test("the theme changes at once, everywhere in the same frame, and stays", async
   await expect(dialog(page).getByRole("radio", { name: "跟随系统" })).toBeChecked();
 });
 
+test("the theme follows the system until one is chosen", async ({ page }) => {
+  await start(page, { settings: "settings.appearance" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  await expect.poll(() => theme(page)).toBe("dark");
+  await dialog(page).getByText("浅色").click();
+  await expect.poll(() => theme(page)).toBe("light");
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.emulateMedia({ colorScheme: "dark" });
+  // Long enough for the news of the system to arrive.
+  await page.waitForTimeout(100);
+  expect(await theme(page)).toBe("light");
+  await dialog(page).getByText("跟随系统").first().click();
+  await expect.poll(() => theme(page)).toBe("dark");
+});
+
 test("the language changes at once and keeps page, position and keyboard", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 480 });
   await start(page, appearance);
   const language = dialog(page).getByRole("combobox", { name: "语言" });
   await language.focus();
   await page.keyboard.press("Enter");
-  const view = page.locator("#settings-panel [data-scroll-area]");
-  const before = await view.evaluate((element) => element.scrollTop);
+  const before = await view(page).evaluate((element) => element.scrollTop);
   await page.keyboard.press("End");
   await page.keyboard.press("Enter");
   await expect(dialog(page).getByRole("heading", { name: "Appearance" })).toBeVisible();
   await expect(page.locator("html")).toHaveAttribute("lang", "en");
   await expect(dialog(page).getByRole("combobox", { name: "Language" })).toBeFocused();
-  expect(await view.evaluate((element) => element.scrollTop)).toBe(before);
+  expect(await view(page).evaluate((element) => element.scrollTop)).toBe(before);
   await page.reload();
   await expect(dialog(page).getByRole("heading", { name: "Appearance" })).toBeVisible();
 });
@@ -143,6 +157,10 @@ test("less motion follows the system until it is chosen here", async ({ page }) 
   const duration = () =>
     dialog(page).evaluate((element) => getComputedStyle(element).transitionDuration);
   expect(new Set((await duration()).split(", "))).toEqual(new Set(["0s"]));
+  const behind = await dialog(page).evaluate(
+    (element) => getComputedStyle(element, "::backdrop").transitionDuration,
+  );
+  expect(new Set(behind.split(", "))).toEqual(new Set(["0s"]));
 });
 
 test("a value that could not be stored returns, and the window says so", async ({ page }) => {
@@ -184,6 +202,64 @@ test("the search finds a setting by its first letters and leads to it", async ({
   await expect(page.locator("[data-found]")).toHaveCount(0);
 });
 
+const view = (page: Page) => page.locator("#settings-panel [data-scroll-area]");
+
+test("the result for a page shows its beginning", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 480 });
+  await start(page, appearance);
+  await view(page).evaluate((element) => element.scrollTo(0, element.scrollHeight));
+  await search(page).fill("外观");
+  await expect(page.getByRole("option")).toHaveText(["外观设置"]);
+  await page.keyboard.press("Enter");
+  expect(await view(page).evaluate((element) => element.scrollTop)).toBe(0);
+  await expect(dialog(page).getByRole("radio", { name: "跟随系统" })).toBeFocused();
+});
+
+test("a choice of a setting can be found as well", async ({ page }) => {
+  await start(page, appearance);
+  await search(page).fill("深色");
+  await expect(page.getByRole("option")).toHaveText(["主题外观"]);
+  await search(page).fill("english");
+  await expect(page.getByRole("option")).toHaveText(["语言外观"]);
+});
+
+test("Enter waits for the results of what has been typed", async ({ page }) => {
+  await start(page, { settings: "settings.appearance", state: "slow-search" });
+  await page.keyboard.press("Control+f");
+  await expect(search(page)).toBeFocused();
+  await search(page).fill("动态");
+  await expect(page.getByRole("option")).toHaveText(["减少动态效果外观"]);
+  await search(page).fill("语言");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page).getByRole("combobox", { name: "语言" })).toBeFocused();
+  await expect(page.locator("[data-found]")).toContainText("语言");
+});
+
+test("what has the keyboard is never under the faded end", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 560 });
+  await start(page, { ...appearance, lang: "en" });
+  await dialog(page).getByRole("button", { name: "Close settings" }).focus();
+  for (let i = 0; i < 6; i++) {
+    await page.keyboard.press("Tab");
+    const room = await view(page).evaluate((element) => {
+      const end = element.scrollHeight - element.clientHeight - element.scrollTop;
+      const focused = document.activeElement?.getBoundingClientRect().bottom ?? 0;
+      return end > 1 ? element.getBoundingClientRect().bottom - focused : 56;
+    });
+    expect(room).toBeGreaterThanOrEqual(56);
+  }
+});
+
+test("high contrast tells the keyboard from the current page of the settings", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await start(page);
+  await page.keyboard.press("Control+,");
+  await expect(tab(page)).toBeFocused();
+  await expect(tab(page)).toHaveCSS("outline-width", "2px");
+  await page.keyboard.press("Tab");
+  await expect(tab(page)).toHaveCSS("outline-width", "1px");
+});
+
 test("every result leads to a setting", async ({ page }) => {
   await start(page, { ...appearance, lang: "en" });
   for (const letter of ["e", "a"]) {
@@ -216,6 +292,28 @@ test("Esc closes one thing at a time", async ({ page }) => {
   await expect(dialog(page)).toBeHidden();
 });
 
+test("Esc clears the search before it closes, wherever the keyboard is", async ({ page }) => {
+  await start(page, appearance);
+  await search(page).fill("动态");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  const control = dialog(page).getByRole("combobox", { name: "减少动态效果" });
+  await expect(control).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(search(page)).toHaveValue("");
+  await expect(control).toBeFocused();
+  await search(page).fill("动态");
+  await page.keyboard.press("Tab");
+  await expect(dialog(page).getByRole("button", { name: "清除输入内容" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(search(page)).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeHidden();
+  // What was typed is not there any more when they open again.
+  await page.keyboard.press("Control+,");
+  await expect(search(page)).toHaveValue("");
+});
+
 for (const { width, height } of [
   { width: 1440, height: 900 },
   { width: 1280, height: 720 },
@@ -234,8 +332,7 @@ for (const { width, height } of [
       height: high,
     });
     const panel = page.locator("#settings-panel");
-    const view = panel.locator("[data-scroll-area]");
-    const hidden = await view.evaluate((each) => [
+    const hidden = await view(page).evaluate((each) => [
       each.scrollWidth - each.clientWidth,
       each.scrollHeight - each.clientHeight,
     ]);
@@ -244,7 +341,7 @@ for (const { width, height } of [
     else {
       // The end fades until it is reached.
       await expect(panel).toHaveAttribute("data-more", "true");
-      await view.evaluate((each) => each.scrollTo(0, each.scrollHeight));
+      await view(page).evaluate((each) => each.scrollTo(0, each.scrollHeight));
     }
     await expect(panel).not.toHaveAttribute("data-more");
   });

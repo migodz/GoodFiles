@@ -46,10 +46,13 @@ export default {
     sessionStorage.setItem(STORED, JSON.stringify({ ...stored(), ...values }));
     return {};
   },
-  "search.matchTexts": ({ text, candidates }) => ({
-    matches: [
-      ...plainMatches(text, candidates).map((match) => ({ ...match, method: "exact" as const })),
-      ...byInitials(text, candidates),
-    ],
-  }),
+  "search.matchTexts": async ({ text, candidates }) => {
+    if (startParams.state === "slow-search") await new Promise((done) => setTimeout(done, 200));
+    return {
+      matches: [
+        ...plainMatches(text, candidates).map((match) => ({ ...match, method: "exact" as const })),
+        ...byInitials(text, candidates),
+      ],
+    };
+  },
 } satisfies MockHandlers;
