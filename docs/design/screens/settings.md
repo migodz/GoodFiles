@@ -152,7 +152,7 @@
 |---|---|---|---|---|---|---|
 | “设为默认文件管理器”（`settings.general.defaultManager.title`） | 开关 | 开、关 | 关 | 立即。启用后 Win E 打开 GoodFiles，关闭后还原 Windows 原有设置 | 无 | `shell.setIntegration` |
 | “启动时显示”（`settings.general.startup.title`） | 下拉列表 | “上次打开的标签页”（`settings.general.startup.lastTabs`）、“主页”（`settings.general.startup.home`） | 上次打开的标签页 | 下次启动 | 无 | `settings.startWith` |
-| “登录 Windows 后在后台运行”（`settings.general.background.title`） | 开关 | 开、关 | 开 | 立即。关闭后，最后一个窗口关闭时退出应用 | 无 | `settings.runInBackground` |
+| “登录 Windows 后在后台运行”（`settings.general.background.title`） | 开关 | 开、关 | 开 | 立即。关闭后，最后一个窗口关闭时退出应用。两项存储值均为开时，开关显示为开；更改时同时写入两项 | 无 | `settings.runInBackground`，以及 `Integration.start_with_windows`（由 `shell.setIntegration` 写入） |
 | “全局搜索快捷键”（`settings.general.globalShortcut.title`） | 键帽与修改按钮 | 含 Ctrl 或 Alt 的组合键、功能键，或“未设置”（`settings.shortcuts.notSet`） | Ctrl Alt F | 立即 | 应用未运行时无效 | `shell.setGlobalShortcut` |
 | “从其他应用打开文件夹”（`settings.general.openFrom.title`） | 下拉列表 | “在新标签页中打开”（`settings.general.openFrom.newTab`）、“在新窗口中打开”（`settings.general.openFrom.newWindow`） | 在新标签页中打开 | 立即，用于之后打开的文件夹 | 没有已打开的窗口时，始终新建窗口 | `settings.openFoldersIn` |
 | “关闭最后一个标签页时”（`settings.general.lastTab.title`） | 下拉列表 | “关闭窗口”（`settings.general.lastTab.closeWindow`）、“打开主页”（`settings.general.lastTab.openHome`） | 关闭窗口 | 立即 | 无 | — |
@@ -312,7 +312,7 @@
 | 状态 | 图标 | 标题 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “索引已是最新”（`settings.index.status.upToDate`） | “重建索引”（`settings.index.rebuild`） |
-| 建立中 | 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`）。百分比为建立中各位置 `progress` 的平均值，向下取整；任一位置没有进度时，显示“正在建立索引”（`settings.index.status.buildingUnknown`） | “暂停索引”（`settings.index.pause`） |
+| 建立中 | 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`）。百分比为本次建立索引的各位置 `progress` 的平均值，已完成的位置按 100% 计算，向下取整；任一未完成的位置没有进度时，显示“正在建立索引”（`settings.index.status.buildingUnknown`） | “暂停索引”（`settings.index.pause`） |
 | 更新中 | 进度环，`text-secondary` | “正在更新索引”（`settings.index.status.updating`） | “暂停索引” |
 | 已暂停 | `pause`（fill），16 px，`text-secondary` | “索引已暂停”（`settings.index.status.paused`） | “继续索引”（`settings.index.resume`） |
 | 失败 | `warning-circle`，20 px，`danger` | “索引未能更新”（`settings.index.status.failed`） | “重建索引” |

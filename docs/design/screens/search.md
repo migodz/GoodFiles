@@ -39,7 +39,7 @@
 
 - 首个结果始终为当前结果，结果更新后重新定位到首项。使用 ↑ 或 ↓ 选择后，结果更新时保留当前项；该项已不在结果中时回到首项。
 - 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），页脚左侧显示 `search.searching`，结果陆续加入。搜索结束后，如有无法读取的文件夹，横幅改为警告样式，内容为“{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`），没有操作按钮。搜索提前中止时，保留已有结果，横幅内容为“搜索未完成，结果可能不完整。”（`search.stoppedEarly`），操作为“重试”（`common.retry`）；两种情况同时出现时，只显示后者。
-- 索引正在更新时，列表顶部显示 `search.indexingNotice`；索引暂停、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。
+- 索引正在更新时，列表顶部显示 `search.indexingNotice`；索引暂停、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。
 - 横幅宽 492，样式见[横幅](../components.md#22-选项卡横幅与设置行)，随列表滚动。
 - 结果更新的规则见[反馈与读取](../interaction.md#7-反馈与读取)。更新后以 `aria.live.searchResults` 播报数量。
 

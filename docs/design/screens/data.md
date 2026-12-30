@@ -80,7 +80,7 @@
 | 界面 | 使用的契约命令与事件 | 尚缺的数据、参数或取值 |
 |---|---|---|
 | [设置的共用框架](settings.md#共用框架) | `settings.get`、`settings.set`、`settings.changed`；`app.getInfo`；`search.matchTexts` | — |
-| [常规](settings.md#常规-settings-general) | `settings.get`、`settings.set`、`settings.changed`；`shell.integration`、`shell.setIntegration`、`shell.setGlobalShortcut` | 没有读取当前全局快捷键的命令，`shell.setGlobalShortcut` 也不返回组合是否已被其他应用占用；没有规定 `Integration.start_with_windows` 与 `settings.runInBackground` 的对应关系 |
+| [常规](settings.md#常规-settings-general) | `settings.get`、`settings.set`、`settings.changed`；`shell.integration`、`shell.setIntegration`、`shell.setGlobalShortcut` | 没有读取当前全局快捷键的命令，`shell.setGlobalShortcut` 也不返回组合是否已被其他应用占用 |
 | [外观](settings.md#外观-settings-appearance) | `settings.get`、`settings.set`、`settings.changed`；`app.getInfo`、`app.environmentChanged` | — |
 | [文件与视图](settings.md#文件与视图-settings-files) | `settings.get`、`settings.set`、`settings.changed` | — |
 | [搜索与索引](settings.md#搜索与索引-settings-index) | `settings.get`、`settings.set`、`settings.changed`；`search.indexStatus`、`search.indexStatusChanged`、`search.setLocations`、`search.pauseIndexing`、`search.rebuild`；`browse.locations`、`browse.locationsChanged`；`shell.pick` | `IndexState` 没有“更新中”；`IndexLocations` 只有路径，不能保存已添加但停用的位置 |

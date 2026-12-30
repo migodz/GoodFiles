@@ -1863,5 +1863,6 @@
   "settings.about.download": "Download",
   "settings.index.status.buildingUnknown": "Building the index",
   "settings.about.waitingForTransfers": "GoodFiles will restart when all transfers finish.",
+  "error.indexRebuildingUnknown": "Rebuilding the index. Search results may be incomplete.",
   "error.accessNotAllowed": "You don’t have permission to access “{name}”. Access to protected folders is turned off in Settings."
 }
