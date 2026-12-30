@@ -1,8 +1,24 @@
-.keys {
+.control {
   display: flex;
   flex: none;
   align-items: center;
-  gap: 6px;
+  gap: var(--edit-gap, 6px);
+}
+
+.question {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+/* It stands on a coloured row. */
+.question > :nth-child(2) {
+  background: var(--surface-raised);
+}
+
+.keys {
+  display: flex;
 }
 
 .none {

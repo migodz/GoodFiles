@@ -98,16 +98,19 @@ export function plainMatches(text: string, candidates: readonly string[]) {
   });
 }
 
+export async function matchTexts(text: string, candidates: readonly string[]) {
+  try {
+    return (await call("search.matchTexts", { text, candidates: [...candidates] })).matches;
+  } catch (error) {
+    if (!(error instanceof HostError)) throw error;
+    return plainMatches(text, candidates);
+  }
+}
+
 export async function searchSettings(
   text: string,
   candidates: readonly Candidate[],
 ): Promise<Found[]> {
   const texts = candidates.map((candidate) => candidate.text);
-  try {
-    const { matches } = await call("search.matchTexts", { text, candidates: texts });
-    return resultsOf(candidates, matches);
-  } catch (error) {
-    if (!(error instanceof HostError)) throw error;
-    return resultsOf(candidates, plainMatches(text, texts));
-  }
+  return resultsOf(candidates, await matchTexts(text, texts));
 }

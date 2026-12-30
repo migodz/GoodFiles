@@ -20,38 +20,40 @@ interface Props {
   /** The combination cannot be used. */
   onProblem: (problem: Problem | null) => void;
   onCancel: () => void;
-  /** The one that it has by default, when it has another one now. */
-  usual?: string | undefined;
+  /** Goes back to what it has by default. Left out when it has that now. */
+  onRestore?: (() => Promise<Problem | null>) | undefined;
+  /** The keys that work everywhere were pressed. They never reach the page. */
+  onGlobal: () => void;
 }
 
 /** Stands in the place of the keys and waits for new ones. No command runs meanwhile. */
 export function Recorder(props: Props) {
-  const { label, describedBy, everywhere = false, onRecord, onProblem, onCancel, usual } = props;
+  const { label, describedBy, everywhere = false, onRecord, onProblem, onCancel } = props;
+  const { onRestore, onGlobal } = props;
   const { t } = useText();
   const field = useRef<HTMLButtonElement>(null);
   const [shown, setShown] = useState("");
   /** Codes of the keys that are down, without those that only change others. */
   const down = useRef(new Set<string>());
   const wanted = useRef<string | null>(null);
-  const cancel = useRef(onCancel);
-  cancel.current = onCancel;
+  const global = useRef(onGlobal);
+  global.current = onGlobal;
   const [storing, setStoring] = useState(false);
   useEffect(() => {
     field.current?.focus();
     const stop = startRecording();
-    // The one that works everywhere goes past the page. Pressed again, it stays what it is.
-    const quit = on("shell.globalShortcutPressed", () => cancel.current());
+    const quit = on("shell.globalShortcutPressed", () => global.current());
     return () => {
       stop();
       quit();
     };
   }, []);
 
-  const store = async (shortcut: string | null) => {
+  const store = async (change: () => Promise<Problem | null>) => {
     // The button beside it may go.
     field.current?.focus();
     setStoring(true);
-    const problem = await onRecord(shortcut);
+    const problem = await change();
     setStoring(false);
     if (problem) setShown("");
   };
@@ -64,7 +66,7 @@ export function Recorder(props: Props) {
     event.stopPropagation();
     if (event.repeat || storing) return;
     if (alone && key === "Escape") return onCancel();
-    if (alone && key === "Backspace") return void store(null);
+    if (alone && key === "Backspace") return void store(() => onRecord(null));
     const { shortcut, complete } = pressedOf(event.nativeEvent);
     if (complete && !isUsable(event.nativeEvent, everywhere)) return onProblem("key");
     if (complete) {
@@ -89,7 +91,7 @@ export function Recorder(props: Props) {
     const problem = problemOf(shortcut, { everywhere });
     onProblem(problem);
     if (problem) setShown("");
-    else void store(shortcut);
+    else void store(() => onRecord(shortcut));
   };
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: only watches whether the keyboard leaves
@@ -117,8 +119,8 @@ export function Recorder(props: Props) {
       >
         {shown ? <Keys shortcut={shown} /> : t("settings.shortcuts.record")}
       </button>
-      {usual && (
-        <Button variant="ghost" busy={storing} onClick={() => void store(usual)}>
+      {onRestore && (
+        <Button variant="ghost" busy={storing} onClick={() => void store(onRestore)}>
           {t("settings.shortcuts.restore")}
         </Button>
       )}
