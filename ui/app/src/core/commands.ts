@@ -74,6 +74,11 @@ const isTextField = (target: EventTarget | null) =>
 /** Text fields keep every key that types or edits; only Ctrl, Alt and F keys pass. */
 const EDITING = new Set(["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Y", "Ctrl+Z"]);
 
+/** Mouse buttons on the side, by number. */
+const MOUSE: Record<number, string> = { 3: "frame.back", 4: "frame.forward" };
+
+const dialogOpen = () => document.querySelector("dialog:modal") !== null;
+
 export function listenForShortcuts(): void {
   const listen = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
@@ -81,7 +86,9 @@ export function listenForShortcuts(): void {
     if (isTextField(event.target)) {
       if (EDITING.has(pressed) || !/^(Ctrl|Alt|F\d)/.test(pressed)) return;
     }
+    const behind = dialogOpen();
     for (const command of commands()) {
+      if (behind && !command.overDialog?.()) continue;
       if (shortcutsOf(command).includes(pressed) && runCommand(command.id)) {
         event.preventDefault();
         return;
@@ -89,4 +96,10 @@ export function listenForShortcuts(): void {
     }
   };
   addEventListener("keydown", listen);
+  addEventListener("mouseup", (event) => {
+    const id = MOUSE[event.button];
+    if (!id) return;
+    event.preventDefault();
+    if (!dialogOpen()) runCommand(id);
+  });
 }

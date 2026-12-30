@@ -19,6 +19,11 @@ export interface CommandSpec {
   enabled?: () => boolean;
   /** Stores that `enabled` reads, so that buttons and menus follow. */
   watch?: readonly Watched[];
+  /**
+   * True lets the shortcut work now although a dialog is open. By default a dialog keeps all
+   * keys from the page behind it.
+   */
+  overDialog?: () => boolean;
   run: () => void | Promise<void>;
 }
 

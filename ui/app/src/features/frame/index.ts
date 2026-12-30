@@ -1,16 +1,18 @@
 import { ArrowLeft, ArrowRight, Plus, SidebarSimple, X } from "@phosphor-icons/react";
 import { defineFeature } from "../../core/feature";
+import { keepFocus, stepArea } from "../../core/focus";
+import { followLocations } from "../../core/locations";
 import { activeTab, navigate, useNavigation } from "../../core/navigation";
 import { setSetting, useSettings } from "../../core/settings";
 import { closeFloating, useFloating } from "./floating-sidebar";
-import { loadLocations } from "./locations";
+import { leaveSidebar } from "./sidebar";
 import { isFloating } from "./use-layout-steps";
 
 export default defineFeature({
   id: "frame",
   settings: { "frame.sidebarOpen": true },
   setup() {
-    loadLocations();
+    followLocations();
     useNavigation.subscribe(closeFloating);
   },
   commands: [
@@ -40,7 +42,10 @@ export default defineFeature({
       id: "frame.closeTab",
       icon: X,
       shortcuts: ["Ctrl+W"],
-      run: () => navigate.closeTab(),
+      run: () => {
+        navigate.closeTab();
+        keepFocus();
+      },
     },
     {
       id: "frame.nextTab",
@@ -52,16 +57,20 @@ export default defineFeature({
       shortcuts: ["Ctrl+Shift+Tab"],
       run: () => navigate.step(-1),
     },
+    { id: "frame.nextArea", shortcuts: ["F6"], run: () => stepArea(1) },
+    { id: "frame.previousArea", shortcuts: ["Shift+F6"], run: () => stepArea(-1) },
     {
       id: "frame.toggleSidebar",
       icon: SidebarSimple,
       shortcuts: ["Ctrl+B"],
+      overDialog: () => useFloating.getState().open,
       run: async () => {
         if (isFloating()) {
           useFloating.setState(({ open }) => ({ open: !open }));
           return;
         }
         const open = useSettings.getState()["frame.sidebarOpen"];
+        if (open) leaveSidebar();
         await setSetting("frame.sidebarOpen", !open);
       },
     },

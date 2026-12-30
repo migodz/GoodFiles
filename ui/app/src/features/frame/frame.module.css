@@ -18,12 +18,29 @@
   min-height: 0;
 }
 
-.empty {
-  display: grid;
-  place-items: center;
+.noPage {
+  display: flex;
+  flex-direction: column;
   height: 100%;
-  margin: 0;
-  padding: 0 32px 48px;
-  color: var(--text-secondary);
-  text-align: center;
+}
+
+/* The page has its final width at once and slides the last part of the way. */
+.page[data-moves="open"] {
+  animation: from-left var(--motion-normal) var(--motion-ease-out);
+}
+
+.page[data-moves="closed"] {
+  animation: from-right var(--motion-normal) var(--motion-ease-out);
+}
+
+@keyframes from-left {
+  from {
+    transform: translateX(-24px);
+  }
+}
+
+@keyframes from-right {
+  from {
+    transform: translateX(24px);
+  }
 }

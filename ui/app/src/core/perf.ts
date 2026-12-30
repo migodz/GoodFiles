@@ -27,6 +27,8 @@ function flush(): void {
   scheduled = false;
   const sent = marks;
   marks = [];
+  // The browser would keep its copies for as long as the window is open.
+  for (const { name } of sent) performance.clearMarks(name);
   // Timing is a diagnostic; the interface works the same without it.
   call("app.recordPerf", { marks: sent }).catch(() => undefined);
 }

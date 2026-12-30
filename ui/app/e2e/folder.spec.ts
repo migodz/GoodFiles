@@ -239,6 +239,8 @@ test("switching tabs draws the rows of the other folder", async ({ page }) => {
   await page.locator("#folder-row-0").waitFor();
   await page.keyboard.press("Control+t");
   await expect(page.getByRole("tab")).toHaveCount(2);
+  await page.getByRole("button", { name: "Data (D:)" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("工作");
   await expect(page.locator("#folder-row-0")).toBeVisible();
   await page.keyboard.press("Control+Tab");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("工作");

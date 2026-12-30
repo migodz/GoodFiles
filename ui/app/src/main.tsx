@@ -8,7 +8,7 @@ import { listenForShortcuts } from "./core/commands";
 import { loadEnvironment } from "./core/environment";
 import { type Feature, features, installFeatures } from "./core/feature";
 import { hostTransport, inHost } from "./core/host";
-import { navigate, type Place } from "./core/navigation";
+import { navigate } from "./core/navigation";
 import { startParams } from "./core/params";
 import { mark, markDrawn } from "./core/perf";
 import { loadSettings } from "./core/settings";
@@ -25,9 +25,7 @@ await Promise.all([loadEnvironment(), loadSettings()]);
 for (const feature of features()) feature.setup?.();
 listenForShortcuts();
 
-const { page, path } = startParams;
-if (page === "folder" && path) navigate.replace({ kind: "folder", path });
-else if (page) navigate.replace({ kind: page } as Place);
+if (startParams.place) navigate.replace(startParams.place);
 
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<App frame={Frame} />);
