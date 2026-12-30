@@ -54,6 +54,10 @@ interface Mark {
   durationMs?: number;
 }
 
+if (options.memory && options.budgets) {
+  throw new Error("--memory shows how the memory is used and checks no budget");
+}
+
 const add = (samples: Samples, name: string, ...values: (number | undefined)[]) => {
   samples[name] ??= [];
   samples[name].push(...values.filter((value) => value !== undefined));
@@ -175,7 +179,7 @@ async function lookAtRows({ exe, samples }: Build, files: string, data: string) 
 }
 
 /**
- * Shows what fills the memory. The reading after ten quiet seconds tells what stays from what the
+ * Shows what fills the memory. The reading after some quiet seconds is lower mainly by what the
  * browser had not collected yet.
  */
 async function memorySteps({ exe, memory }: Build, files: string, data: string) {
@@ -184,6 +188,9 @@ async function memorySteps({ exe, memory }: Build, files: string, data: string) 
     const { page } = app;
     const read = (step: string) => addMemory(memory, step, privateMemory(app.pid));
     await page.locator('[role=grid][aria-rowcount="2"]').waitFor();
+    uncover(app.pid);
+    await page.bringToFront();
+    await checkDrawing(page);
     read("1 started");
     await page.getByRole("row").getByText("files-100k", { exact: true }).dblclick();
     await page.locator('[role=grid][aria-rowcount="100000"] #folder-row-20').waitFor();
@@ -192,8 +199,8 @@ async function memorySteps({ exe, memory }: Build, files: string, data: string) 
     read("3 dragged");
     await refresh(page);
     read("4 refreshed");
-    await page.waitForTimeout(10_000);
-    read("5 quiet for 10 s");
+    await page.waitForTimeout(5000);
+    read("5 quiet for 5 s");
   } catch (error) {
     await app.close().catch(() => undefined);
     throw error;
@@ -261,9 +268,9 @@ try {
   }
   const [candidate, base] = builds;
   if (!candidate) throw new Error("Nothing was measured");
-  const met = report(candidate.name, candidate.samples);
+  const met = options.memory || report(candidate.name, candidate.samples);
   let failed = options.budgets && !met;
-  if (base) {
+  if (base && !options.memory) {
     report(base.name, base.samples);
     const changes = compare(base.samples, candidate.samples);
     // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
