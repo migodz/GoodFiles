@@ -73,6 +73,22 @@ export type ChangeTarget = { task: TaskId,
  */
 target: string, };
 
+export type CharacterReading = { character: string, 
+/**
+ * Where it is in the name.
+ */
+range: TextRange, 
+/**
+ * The reading that was meant, with its tone, such as `xiàng`. Of several that are spelled
+ * alike, the usual one.
+ */
+pinyin: string, 
+/**
+ * The letters of `pinyin` that were typed, or that the letters typed stand for. Empty
+ * when another character of the same sound was typed.
+ */
+highlights: Array<TextRange>, };
+
 /**
  * Checks new names without changing anything, as they are when all of the changes are made:
  * items can exchange their names, and a name is taken when another item of the folder keeps it
@@ -132,23 +148,26 @@ export type CompressionLevel = "store" | "fast" | "normal" | "best";
  * The name of an item is taken at the target.
  *
  * Before anything is written, all chosen items are compared with the target; for `Extract`, what
- * lies outermost in the archives. When that finds conflicts, the operation waits in `needsDecision`, with `OperationStatus::has_changes` still
- * `false`, until all of them are decided. Only operations of MCP clients, which no window
- * began, do not wait: they do the other items first.
+ * lies outermost in the archives. When that finds conflicts, the operation waits in
+ * `needsDecision`, with `OperationStatus::has_changes` still `false`, until all of them are
+ * decided. Only operations of MCP clients, which no window began, do not wait: they do the other
+ * items first.
  *
  * Conflicts that come up later, inside of folders that are united or because a file has
  * appeared meanwhile, do not stop the other items either.
  */
 export type Conflict = { 
 /**
- * No decision applies to a file that the user has not seen. When one of the two is changed
- * before the decision is carried out, however late that is, nothing is replaced and the
- * conflict comes back with another `id` and the new facts. Only a decision for that `id`
- * settles it: neither the former one nor `ResolveConflicts::rest` nor `on_conflict` does.
+ * No decision outlives a change of the files. When one of the two is changed before the
+ * decision is carried out, however late that is, nothing is replaced and the conflict comes
+ * back with another `id` and the new facts. Only a decision for that `id` settles it:
+ * neither the former one nor `ResolveConflicts::rest` nor `on_conflict` does. A folder has
+ * changed when another item has its name, whatever happened to its contents.
  *
  * When the existing item is gone, so is the conflict, and the name is free, except that an
- * item for which `skip` was chosen stays where it is. An incoming item that is gone fails
- * with `notFound`.
+ * item for which `skip` was chosen stays where it is. Should something else take the name
+ * after all, that is a changed file as above. An incoming item that is gone fails with
+ * `notFound`.
  */
 id: number, incoming: FileFacts, existing: FileFacts, 
 /**
@@ -156,6 +175,15 @@ id: number, incoming: FileFacts, existing: FileFacts,
  * folders.
  */
 identical: boolean | null, 
+/**
+ * Whether undo can bring the existing item back after `replace`. `false` where there is no
+ * recycle bin, as on network locations, where it is switched off, and when the item is too
+ * big for it. The user has to be told before `replace` can be chosen, also for `rest`.
+ *
+ * When it is `true` and the bin refuses the item nevertheless, nothing is replaced, and the
+ * incoming item fails with `noRecycleBin`.
+ */
+replacedIsKept: boolean, 
 /**
  * Name that the incoming item gets with `keepBoth`, a different one for each open conflict.
  * It gets another one only if this one is taken before the decision is carried out.
@@ -301,6 +329,12 @@ path?: string,
  * Windows error code as HRESULT, such as 0x80070005; shown behind "copy details".
  */
 osCode?: number, };
+
+export type EstimateParams = { 
+/**
+ * Locations that may be indexed.
+ */
+paths: Array<string>, };
 
 export type Excerpt = { text: string, highlights: Array<TextRange>, page: number | null, };
 
@@ -450,11 +484,29 @@ perspectiveX: number, perspectiveY: number,
  */
 crop: Crop | null, outputWidth: number | null, outputHeight: number | null, adjust: Adjustments, };
 
-export type IndexLocations = { paths: Array<string>, excluded: Array<string>, };
+export type IndexEstimates = { 
+/**
+ * For each path, about how many minutes it takes until all names in it can be searched, 1
+ * at least. The contents of documents follow in the background and are not included.
+ * `null` when the location cannot be read.
+ */
+minutes: Array<number | null>, };
+
+export type IndexLocation = { path: string, 
+/**
+ * A location that is switched off stays in the list. Its index is deleted, unless it is
+ * part of another location that is switched on.
+ */
+enabled: boolean, };
+
+/**
+ * Replaces all locations and excluded folders.
+ */
+export type IndexLocations = { locations: Array<IndexLocation>, excluded: Array<string>, };
 
 export type IndexPause = { paused: boolean, };
 
-export type IndexState = "notIndexed" | "building" | "paused" | "ready" | "offline" | "failed";
+export type IndexState = "notIndexed" | "building" | "rebuilding" | "paused" | "updating" | "ready" | "offline" | "failed";
 
 export type IndexStatus = { locations: Array<IndexedLocation>, 
 /**
@@ -472,13 +524,20 @@ paused: boolean, diskBytes: number, };
 
 export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, 
 /**
- * Estimate from 0 to 1 while the state is `building`, if there is one.
+ * Estimate from 0 to 1 while the state is `building`, `rebuilding` or `updating`, if there
+ * is one.
  */
 progress: number | null, updatedMs: number | null, 
 /**
  * Minutes between checks for changes. `null` when changes arrive at once.
  */
-checkMinutes: number | null, };
+checkMinutes: number | null, 
+/**
+ * The outermost location that contains this one and is switched on. This one is indexed
+ * with it and has its state, also when it is switched off itself; its items are counted
+ * there, so `items` is 0. Leave this location out when adding up items or progress.
+ */
+partOf: string | null, };
 
 export type Integration = { defaultFileManager: boolean, startWithWindows: boolean, };
 
@@ -598,7 +657,11 @@ verified: boolean,
 /**
  * Number and size of what was finished.
  */
-items: number, bytes: number, undone: boolean, canUndo: boolean, };
+items: number, bytes: number, 
+/**
+ * As in `OperationStatus`.
+ */
+skippedItems: number, undone: boolean, canUndo: boolean, };
 
 export type JournalEntryParams = { 
 /**
@@ -1010,7 +1073,7 @@ recursive: boolean, } | { "kind": "checksum", items: Array<ItemRef>, algorithm: 
 contents: boolean, 
 /**
  * Also what is inside of folders that both sides have. Without it, those folders are
- * not looked into.
+ * not looked into and never among the differences, whatever they contain.
  */
 recursive: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, } | { "kind": "restore", 
 /**
@@ -1078,8 +1141,8 @@ skippedItems: number, failedItems: number,
  */
 failures: Array<ItemFailure>, canUndo: boolean, 
 /**
- * `JournalEntry::id` for `ops.undoEntry`, once the operation has ended. `null` before, and
- * when it is not in the journal.
+ * `JournalEntry::id` for `ops.undoEntry`. `null` while the operation runs, also while failed
+ * items are tried again, and when it is not in the journal.
  */
 entry: string | null, };
 
@@ -1266,9 +1329,30 @@ session: number,
  */
 number: number, };
 
+/**
+ * Asks how a name on the screen was matched by its sound.
+ */
+export type ReadingParams = { 
+/**
+ * The text that was searched for, as in `SearchParams`.
+ */
+text: string, 
+/**
+ * The name that was found.
+ */
+name: string, };
+
+export type Readings = { 
+/**
+ * The Chinese characters that were found by their sound, in the order of the name. Empty
+ * when the name matches in another way or not at all.
+ */
+characters: Array<CharacterReading>, };
+
 export type RebuildParams = { 
 /**
- * Locations to index again. Empty means all.
+ * Locations to index again. Empty means all. Fails with `notFound` when one is not
+ * switched on.
  */
 paths: Array<string>, };
 
@@ -1451,8 +1535,9 @@ decisions: Array<ConflictDecision>,
  *   or `keepBoth`.
  *
  * Nor does it replace what the operation itself has brought: when two of its items get the
- * same name, both are kept. It does not settle a conflict that came back because a file was
- * changed.
+ * same name, `replace` and `keepNewer` keep both. The others mean what they always do: the
+ * second is skipped, gets another name, or is united with the first. It does not settle a
+ * conflict that came back because a file was changed.
  */
 rest: Resolution | null, };
 
@@ -1492,7 +1577,35 @@ export type SearchFilters = {
  * Search below this folder only. Folders that the user excluded are never searched, also
  * when one of them is named here: it has no results then.
  */
-within: string | null, kinds: Array<FileKind>, extensions: Array<string>, tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
+within: string | null, 
+/**
+ * Folders that are left out with everything below them, such as a read-only location when
+ * looking for a folder to move to.
+ */
+outside: Array<string>, 
+/**
+ * Items that are left out themselves, such as the folder that the items to move are in.
+ * What is below them is found all the same.
+ */
+without: Array<string>, 
+/**
+ * Also hidden items, and those in hidden folders. What is in `within` counts as hidden
+ * only when it is so below that folder.
+ */
+showHidden: boolean, 
+/**
+ * Also items that are both hidden and system, and those in such folders. Has no effect
+ * unless `show_hidden` is set.
+ */
+showProtected: boolean, kinds: Array<FileKind>, extensions: Array<string>, 
+/**
+ * Ids of tags. Items with one of them are enough; empty means any item.
+ */
+tags: Array<string>, 
+/**
+ * Ids of tags. Items with one of them are left out.
+ */
+withoutTags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
 
 /**
  * What was searched for, the latest first and nothing twice.
@@ -1505,7 +1618,14 @@ export type SearchHit = { path: string, name: string, kind: FileKind, size: numb
  */
 excerpt: Excerpt | null, };
 
-export type SearchParams = { id: QueryId, text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
+export type SearchParams = { id: QueryId, 
+/**
+ * What the user typed, conditions such as `ext:pdf` included. Without words, all items that
+ * meet the conditions and pass the filters are found, the newest first when the order is
+ * by relevance. Without conditions and filters as well, nothing is; `show_hidden` and
+ * `show_protected` do not count as filters.
+ */
+text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
 /**
  * Has no effect on `SearchSort::Relevance`, which is always best first.
  */
@@ -1538,7 +1658,7 @@ folder: string, };
  * index, or looking for similar names when few match as typed. More results follow then as
  * `search.resultsChanged`, sent to the window that asked, at most five times a second, each
  * replacing the one before. Similar names come after all others, whatever the order, and so move
- * none of them.
+ * none of them. The recycle bin and what is in it are never found.
  * Results of the event can overtake the answer, which is out of date then.
  *
  * A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
@@ -1570,14 +1690,19 @@ skipped: number,
 /**
  * Reading a folder outside the index stopped early; the results so far stay valid.
  */
-error: ErrorInfo | null, };
+error: ErrorInfo | null, 
+/**
+ * Conditions in the text that are not understood, as they were typed, such as
+ * `date:soon`. They have no effect, so that nothing jumps while one is typed.
+ */
+ignored: Array<string>, };
 
 export type SearchScope = "names" | "contents";
 
 /**
  * Items without the property come last in both directions. Equal ones are sorted by name.
  */
-export type SearchSort = "relevance" | "name" | "modified" | "size";
+export type SearchSort = "relevance" | "name" | "modified" | "kind" | "size";
 
 export type SearchText = { text: string, };
 
@@ -1790,7 +1915,8 @@ export type TagParams = { tag: string, };
 export type TargetNames = { 
 /**
  * Same order as the request: whether something else has the name of the item in the
- * target. `false` for an item that is there itself.
+ * target. `false` for an item that is there itself. Among several of the chosen items with
+ * the same name, `true` for all but the first.
  */
 taken: Array<boolean>, };
 
@@ -1992,8 +2118,10 @@ export interface Commands {
   "search.cancel": { params: QueryId; result: Empty };
   "search.matchTexts": { params: MatchTexts; result: TextMatches };
   "search.highlightListing": { params: ListingHighlights; result: Highlights };
+  "search.readings": { params: ReadingParams; result: Readings };
   "search.indexStatus": { params: Empty; result: IndexStatus };
   "search.setLocations": { params: IndexLocations; result: Empty };
+  "search.estimateIndexing": { params: EstimateParams; result: IndexEstimates };
   "search.rebuild": { params: RebuildParams; result: Empty };
   "search.pauseIndexing": { params: IndexPause; result: Empty };
   "media.visuals": { params: ItemsParams; result: Visuals };

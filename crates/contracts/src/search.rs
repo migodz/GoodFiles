@@ -11,9 +11,29 @@ pub struct SearchFilters {
     /// Search below this folder only. Folders that the user excluded are never searched, also
     /// when one of them is named here: it has no results then.
     pub within: Option<String>,
+    /// Folders that are left out with everything below them, such as a read-only location when
+    /// looking for a folder to move to.
+    #[serde(default)]
+    pub outside: Vec<String>,
+    /// Items that are left out themselves, such as the folder that the items to move are in.
+    /// What is below them is found all the same.
+    #[serde(default)]
+    pub without: Vec<String>,
+    /// Also hidden items, and those in hidden folders. What is in `within` counts as hidden
+    /// only when it is so below that folder.
+    #[serde(default)]
+    pub show_hidden: bool,
+    /// Also items that are both hidden and system, and those in such folders. Has no effect
+    /// unless `show_hidden` is set.
+    #[serde(default)]
+    pub show_protected: bool,
     pub kinds: Vec<FileKind>,
     pub extensions: Vec<String>,
+    /// Ids of tags. Items with one of them are enough; empty means any item.
     pub tags: Vec<String>,
+    /// Ids of tags. Items with one of them are left out.
+    #[serde(default)]
+    pub without_tags: Vec<String>,
     pub modified_after_ms: Option<TimestampMs>,
     pub modified_before_ms: Option<TimestampMs>,
     pub min_bytes: Option<f64>,
@@ -43,6 +63,10 @@ pub struct QueryId {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SearchParams {
     pub id: QueryId,
+    /// What the user typed, conditions such as `ext:pdf` included. Without words, all items that
+    /// meet the conditions and pass the filters are found, the newest first when the order is
+    /// by relevance. Without conditions and filters as well, nothing is; `show_hidden` and
+    /// `show_protected` do not count as filters.
     pub text: String,
     pub scope: SearchScope,
     pub filters: SearchFilters,
@@ -68,6 +92,8 @@ pub enum SearchSort {
     Relevance,
     Name,
     Modified,
+    /// In the order of `FileKind`, as in a folder.
+    Kind,
     Size,
 }
 
@@ -122,7 +148,7 @@ pub struct Excerpt {
 /// index, or looking for similar names when few match as typed. More results follow then as
 /// `search.resultsChanged`, sent to the window that asked, at most five times a second, each
 /// replacing the one before. Similar names come after all others, whatever the order, and so move
-/// none of them.
+/// none of them. The recycle bin and what is in it are never found.
 /// Results of the event can overtake the answer, which is out of date then.
 ///
 /// A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
@@ -147,6 +173,9 @@ pub struct SearchResults {
     pub skipped: u32,
     /// Reading a folder outside the index stopped early; the results so far stay valid.
     pub error: Option<ErrorInfo>,
+    /// Conditions in the text that are not understood, as they were typed, such as
+    /// `date:soon`. They have no effect, so that nothing jumps while one is typed.
+    pub ignored: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -191,13 +220,49 @@ pub struct Highlights {
     pub ranges: Vec<Vec<TextRange>>,
 }
 
+/// Asks how a name on the screen was matched by its sound.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ReadingParams {
+    /// The text that was searched for, as in `SearchParams`.
+    pub text: String,
+    /// The name that was found.
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Readings {
+    /// The Chinese characters that were found by their sound, in the order of the name. Empty
+    /// when the name matches in another way or not at all.
+    pub characters: Vec<CharacterReading>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct CharacterReading {
+    pub character: String,
+    /// Where it is in the name.
+    pub range: TextRange,
+    /// The reading that was meant, with its tone, such as `xiàng`. Of several that are spelled
+    /// alike, the usual one.
+    pub pinyin: String,
+    /// The letters of `pinyin` that were typed, or that the letters typed stand for. Empty
+    /// when another character of the same sound was typed.
+    pub highlights: Vec<TextRange>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum IndexState {
     NotIndexed,
+    /// Read for the first time.
     Building,
+    /// Read from the start after `search.rebuild`. `ready` afterwards.
+    Rebuilding,
     /// By the user, before all of it was indexed. What is indexed can be searched.
     Paused,
+    /// Complete, and read again to catch up with changes that were missed, for example while
+    /// GoodFiles was closed. Pausing leads back to `ready`; `IndexStatus::paused` tells the
+    /// difference.
+    Updating,
     Ready,
     Offline,
     Failed,
@@ -210,11 +275,16 @@ pub struct IndexedLocation {
     pub enabled: bool,
     pub state: IndexState,
     pub items: u32,
-    /// Estimate from 0 to 1 while the state is `building`, if there is one.
+    /// Estimate from 0 to 1 while the state is `building`, `rebuilding` or `updating`, if there
+    /// is one.
     pub progress: Option<f64>,
     pub updated_ms: Option<TimestampMs>,
     /// Minutes between checks for changes. `null` when changes arrive at once.
     pub check_minutes: Option<u32>,
+    /// The outermost location that contains this one and is switched on. This one is indexed
+    /// with it and has its state, also when it is switched off itself; its items are counted
+    /// there, so `items` is 0. Leave this location out when adding up items or progress.
+    pub part_of: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -230,15 +300,39 @@ pub struct IndexStatus {
     pub disk_bytes: f64,
 }
 
+/// Replaces all locations and excluded folders.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct IndexLocations {
-    pub paths: Vec<String>,
+    pub locations: Vec<IndexLocation>,
     pub excluded: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct IndexLocation {
+    pub path: String,
+    /// A location that is switched off stays in the list. Its index is deleted, unless it is
+    /// part of another location that is switched on.
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EstimateParams {
+    /// Locations that may be indexed.
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct IndexEstimates {
+    /// For each path, about how many minutes it takes until all names in it can be searched, 1
+    /// at least. The contents of documents follow in the background and are not included.
+    /// `null` when the location cannot be read.
+    pub minutes: Vec<Option<u32>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct RebuildParams {
-    /// Locations to index again. Empty means all.
+    /// Locations to index again. Empty means all. Fails with `notFound` when one is not
+    /// switched on.
     pub paths: Vec<String>,
 }
 
@@ -255,8 +349,17 @@ contract! {
         CancelSearch = "search.cancel" (QueryId) -> Empty;
         MatchTextList = "search.matchTexts" (MatchTexts) -> TextMatches;
         HighlightListing = "search.highlightListing" (ListingHighlights) -> Highlights;
+        /// For the item whose details are shown, not for every row.
+        GetReadings = "search.readings" (ReadingParams) -> Readings;
         GetIndexStatus = "search.indexStatus" (Empty) -> IndexStatus;
+        /// Fails with `invalidRequest` and changes nothing when a path is not absolute. One that
+        /// does not exist is accepted and is `offline`, since it may be on a drive that is not
+        /// connected.
         SetIndexLocations = "search.setLocations" (IndexLocations) -> Empty;
+        /// Reads a part of each location, which takes up to five seconds for all of them. Does
+        /// not change the index. Ends early with `cancelled` when the window asks again, changes
+        /// the locations or is closed.
+        EstimateIndexing = "search.estimateIndexing" (EstimateParams) -> IndexEstimates;
         RebuildIndex = "search.rebuild" (RebuildParams) -> Empty;
         /// While paused, no files are read and changes are not followed; afterwards they are
         /// caught up with. A rebuild ends the pause.

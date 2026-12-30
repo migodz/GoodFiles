@@ -123,13 +123,13 @@ pub enum Operation {
         /// Reads files of equal size to their end. Without it, size and date decide.
         contents: bool,
         /// Also what is inside of folders that both sides have. Without it, those folders are
-        /// not looked into.
+        /// not looked into and never among the differences, whatever they contain.
         recursive: bool,
     },
-    /// Copies the chosen differences to the other folder. A replaced file is kept for undo;
-    /// nothing is deleted. A change fails with `changed` when a side is no longer as it was
-    /// compared, and with `alreadyExists` when a file would take the place of a folder or a
-    /// folder that of a file.
+    /// Copies the chosen differences to the other folder. Nothing is deleted. A replaced file is
+    /// kept for undo, or gone for good where `Resolution::Replace` says so. A change fails with
+    /// `changed` when a side is no longer as it was compared, and with `alreadyExists` when a file
+    /// would take the place of a folder or a folder that of a file.
     Synchronise {
         left: String,
         right: String,
@@ -138,7 +138,8 @@ pub enum Operation {
     },
     /// Takes items out of the recycle bin. Folders that are missing are created, and names that
     /// are taken are conflicts as with `Move`. When several of the items had the same path, the
-    /// one that was deleted last gets it, and the others are conflicts.
+    /// one that was deleted last gets it. The others are conflicts, which arise when that one is
+    /// in its place.
     Restore {
         /// `RecycledItem::id`.
         items: Vec<String>,
@@ -154,7 +155,11 @@ pub enum Operation {
     /// replaced file goes to the recycle bin and is kept for undo. One that cannot, because
     /// there is no bin or it is too small, is not replaced and fails with `noRecycleBin`; that
     /// is always so for files on network locations. Fails with `alreadyExists` when one of the
-    /// two states is a folder and the other a file.
+    /// two states is a folder and the other a file, and with `notFound` when the earlier state is
+    /// not there any more. Its `OperationKind` is `restore`.
+    ///
+    /// Whether `version` is a state of `target` is not checked, because its path does not tell.
+    /// Only what `shell.versions` lists for `target` may be sent.
     RestoreVersion {
         /// `Version::path`. A folder is united with the present one: files of the same name are
         /// replaced, and those that came later stay.
@@ -335,7 +340,8 @@ pub enum PauseReason {
         path: String,
     },
     /// The drive `path` does not have enough space for the rest. Goes on with `ops.resume`, or
-    /// elsewhere with `ops.changeTarget`.
+    /// elsewhere with `ops.changeTarget` where that is possible. Found out before anything is
+    /// written, but only after the user has decided about the names that are taken.
     DiskFull {
         path: String,
         /// How much more has to be free.
@@ -384,8 +390,8 @@ pub struct OperationStatus {
     /// The first 100 of them; `ops.failures` returns all.
     pub failures: Vec<ItemFailure>,
     pub can_undo: bool,
-    /// `JournalEntry::id` for `ops.undoEntry`, once the operation has ended. `null` before, and
-    /// when it is not in the journal.
+    /// `JournalEntry::id` for `ops.undoEntry`. `null` while the operation runs, also while failed
+    /// items are tried again, and when it is not in the journal.
     pub entry: Option<String>,
 }
 
@@ -438,29 +444,39 @@ pub struct FileFacts {
 /// The name of an item is taken at the target.
 ///
 /// Before anything is written, all chosen items are compared with the target; for `Extract`, what
-/// lies outermost in the archives. When that finds conflicts, the operation waits in `needsDecision`, with `OperationStatus::has_changes` still
-/// `false`, until all of them are decided. Only operations of MCP clients, which no window
-/// began, do not wait: they do the other items first.
+/// lies outermost in the archives. When that finds conflicts, the operation waits in
+/// `needsDecision`, with `OperationStatus::has_changes` still `false`, until all of them are
+/// decided. Only operations of MCP clients, which no window began, do not wait: they do the other
+/// items first.
 ///
 /// Conflicts that come up later, inside of folders that are united or because a file has
 /// appeared meanwhile, do not stop the other items either.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Conflict {
-    /// No decision applies to a file that the user has not seen. When one of the two is changed
-    /// before the decision is carried out, however late that is, nothing is replaced and the
-    /// conflict comes back with another `id` and the new facts. Only a decision for that `id`
-    /// settles it: neither the former one nor `ResolveConflicts::rest` nor `on_conflict` does.
+    /// No decision outlives a change of the files. When one of the two is changed before the
+    /// decision is carried out, however late that is, nothing is replaced and the conflict comes
+    /// back with another `id` and the new facts. Only a decision for that `id` settles it:
+    /// neither the former one nor `ResolveConflicts::rest` nor `on_conflict` does. A folder has
+    /// changed when another item has its name, whatever happened to its contents.
     ///
     /// When the existing item is gone, so is the conflict, and the name is free, except that an
-    /// item for which `skip` was chosen stays where it is. An incoming item that is gone fails
-    /// with `notFound`.
+    /// item for which `skip` was chosen stays where it is. Should something else take the name
+    /// after all, that is a changed file as above. An incoming item that is gone fails with
+    /// `notFound`.
     pub id: u32,
     pub incoming: FileFacts,
     pub existing: FileFacts,
     /// Whether both files have the same content; `null` as long as that is not known, and for
     /// folders.
     pub identical: Option<bool>,
+    /// Whether undo can bring the existing item back after `replace`. `false` where there is no
+    /// recycle bin, as on network locations, where it is switched off, and when the item is too
+    /// big for it. The user has to be told before `replace` can be chosen, also for `rest`.
+    ///
+    /// When it is `true` and the bin refuses the item nevertheless, nothing is replaced, and the
+    /// incoming item fails with `noRecycleBin`.
+    pub replaced_is_kept: bool,
     /// Name that the incoming item gets with `keepBoth`, a different one for each open conflict.
     /// It gets another one only if this one is taken before the decision is carried out.
     pub keep_both_name: String,
@@ -473,8 +489,9 @@ pub enum Resolution {
     /// turn. For anything but two folders it decides nothing, so with it as `rest` they are still
     /// asked about, too.
     Merge,
-    /// The existing item goes to the recycle bin and is kept for undo. Where there is none, as on
-    /// network locations, it is gone for good, and `can_undo` is `false` for it.
+    /// The existing item goes to the recycle bin and is kept for undo. A file that the bin does
+    /// not take is gone for good, as `Conflict::replaced_is_kept` says beforehand. A folder is
+    /// never deleted that way: it stays, and the incoming item fails with `noRecycleBin`.
     Replace,
     KeepBoth,
     /// Replaces only when the incoming file is newer, otherwise skips it.
@@ -495,8 +512,9 @@ pub struct ResolveConflicts {
     ///   or `keepBoth`.
     ///
     /// Nor does it replace what the operation itself has brought: when two of its items get the
-    /// same name, both are kept. It does not settle a conflict that came back because a file was
-    /// changed.
+    /// same name, `replace` and `keepNewer` keep both. The others mean what they always do: the
+    /// second is skipped, gets another name, or is united with the first. It does not settle a
+    /// conflict that came back because a file was changed.
     pub rest: Option<Resolution>,
 }
 
@@ -753,7 +771,8 @@ pub struct CheckTarget {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct TargetNames {
     /// Same order as the request: whether something else has the name of the item in the
-    /// target. `false` for an item that is there itself.
+    /// target. `false` for an item that is there itself. Among several of the chosen items with
+    /// the same name, `true` for all but the first.
     pub taken: Vec<bool>,
 }
 
@@ -772,6 +791,8 @@ pub struct JournalEntry {
     /// Number and size of what was finished.
     pub items: u32,
     pub bytes: f64,
+    /// As in `OperationStatus`.
+    pub skipped_items: u32,
     pub undone: bool,
     pub can_undo: bool,
 }
@@ -787,8 +808,9 @@ pub enum JournalPart {
     All,
     /// Changes that AI and MCP clients made.
     Automated,
-    /// Everything except `create`, `rename` and `setAttributes`, also operations that ended
-    /// before they changed anything. Without the ones that `ops.clearTransfers` removed.
+    /// Everything except `create`, `rename`, `setAttributes`, and what only reads: `checksum` and
+    /// `compare`. Also operations that ended before they changed anything. Without the ones that
+    /// `ops.clearTransfers` removed.
     Transfers,
 }
 
@@ -894,7 +916,8 @@ contract! {
         GetFailures = "ops.failures" (FailuresQuery) -> Failures;
         /// Tries failed items of a `partial` or `failed` operation again, also while others are
         /// being tried again. Those that are not chosen stay in `failures`. Fails with
-        /// `invalidRequest` for an operation that has no failures.
+        /// `invalidRequest` for an operation that has no failures. One that was undone has none
+        /// any more.
         RetryFailed = "ops.retryFailed" (RetryFailures) -> Empty;
         /// Gives failed items up: they are no longer in `failures` and cannot be tried again.
         /// Nothing happens to the files. Without any left, the operation is `done`, or
@@ -912,7 +935,8 @@ contract! {
         ///
         /// It begins anew with `preparing`: names and space are checked at the new place, and all
         /// decisions about the former one are void, including `ResolveConflicts::rest` and
-        /// `on_conflict`. The user is asked about every name that is taken there.
+        /// `on_conflict`. The user is asked about every name that is taken there; an archive that
+        /// is written gets the next free one, as always.
         Redirect = "ops.changeTarget" (ChangeTarget) -> Empty;
         Resolve = "ops.resolve" (ResolveConflicts) -> Empty;
         ListOperations = "ops.list" (Empty) -> OperationList;

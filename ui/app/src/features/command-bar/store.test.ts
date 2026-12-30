@@ -71,6 +71,7 @@ const results = (request: Request, files: string[], more = false): SearchResults
   incomplete: false,
   reading: null,
   skipped: 0,
+  ignored: [],
   error: null,
 });
 
