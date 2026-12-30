@@ -218,7 +218,8 @@ fn bundle(setup: &str, release: &str, package: &str, key: &str, out: &str) -> Re
     let release = Release::open(&bundle.release()?, &[trusted])?;
     let length = bundle.package_size();
     install(&release, &mut bundle, length)?;
-    println!("{out}: {} bytes", fs::metadata(out)?.len());
+    let line = format!("{out}: {} bytes", fs::metadata(out)?.len());
+    println!("{}", without_keys(&line));
     Ok(())
 }
 
