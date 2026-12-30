@@ -67,12 +67,26 @@ export function shortcutOf(event: KeyboardEvent): string {
   return [...held, key.length === 1 ? key.toUpperCase() : key].join("+");
 }
 
-const isTextField = (target: EventTarget | null) =>
-  target instanceof HTMLElement &&
-  (target.isContentEditable || target.matches("input, textarea, select"));
-
 /** Text fields keep every key that types or edits; only Ctrl, Alt and F keys pass. */
 const EDITING = new Set(["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Y", "Ctrl+Z"]);
+/** What presses a button, or changes a switch, a choice or a slider. */
+const PRESSING = /^(Shift\+)?(Enter|Space)$/;
+const CHANGING = /^(Shift\+)?(Up|Down|Left|Right|Home|End|PageUp|PageDown)$/;
+
+/** Whether what has the keyboard needs the pressed combination for itself. */
+export function needsKey(
+  target: { matches: (selector: string) => boolean } | null,
+  pressed: string,
+): boolean {
+  const is = (selector: string) => target?.matches(selector) === true;
+  if (is("input:is([type='checkbox'], [type='radio'], [type='range']), [role='radio']")) {
+    return PRESSING.test(pressed) || CHANGING.test(pressed);
+  }
+  if (is("input, textarea, select, [contenteditable]")) {
+    return EDITING.has(pressed) || !/^(Ctrl|Alt|F\d)/.test(pressed);
+  }
+  return is("button, a[href]") && PRESSING.test(pressed);
+}
 
 /** Mouse buttons on the side, by number. */
 const MOUSE: Record<number, string> = { 3: "frame.back", 4: "frame.forward" };
@@ -82,10 +96,10 @@ const dialogOpen = () => document.querySelector("dialog:modal") !== null;
 export function listenForShortcuts(): void {
   const listen = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
+    // One press closes one thing.
+    if (event.repeat && event.key === "Escape") return;
     const pressed = shortcutOf(event);
-    if (isTextField(event.target)) {
-      if (EDITING.has(pressed) || !/^(Ctrl|Alt|F\d)/.test(pressed)) return;
-    }
+    if (event.target instanceof Element && needsKey(event.target, pressed)) return;
     const behind = dialogOpen();
     for (const command of commands()) {
       if (behind && !command.overDialog?.()) continue;

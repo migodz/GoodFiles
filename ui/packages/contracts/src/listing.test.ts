@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
-import { Attribute, decodeFrame, Listing } from "./listing";
+import { Attribute, decodeFrame, type EntriesFrame, Listing } from "./listing";
 import { encodeEntries, encodeOrder } from "./testing";
 
 const fixture = (name: string) => {
@@ -75,4 +75,21 @@ test("items of an earlier visit are found by their names in a large folder", () 
   expect([...listing.find(names)]).toEqual([77_777, 5]);
   expect(listing.find(new Set(["照片.jpg"]))).toHaveLength(0);
   expect(listing.find(listing.names(listing.ids()))).toHaveLength(count);
+});
+
+test("the memory of replaced and closed entries is given back at once", () => {
+  const entries = (revision: number, name: string) =>
+    decodeFrame(encodeEntries(1, revision, 0, [{ name, kind: "text" }])) as EntriesFrame;
+  const listing = new Listing(1);
+  const [first, second] = [entries(1, "a"), entries(2, "b")];
+  listing.apply(first);
+  listing.apply(second);
+  expect(first.names.buffer.byteLength).toBe(0);
+  expect(listing.entry(0)?.name).toBe("b");
+  listing.close();
+  expect(second.names.buffer.byteLength).toBe(0);
+  expect(listing.entry(0)).toBeNull();
+  // The host may have sent more before it heard that the folder is closed.
+  expect(listing.apply(entries(3, "c"))).toBe(false);
+  expect(listing.entry(0)).toBeNull();
 });

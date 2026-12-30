@@ -40,6 +40,14 @@
   background: none;
 }
 
+/* Shadows are gone there. */
+@media (forced-colors: active) {
+  .dialog {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
+
 .dialog > nav {
   height: 100%;
   background: none;

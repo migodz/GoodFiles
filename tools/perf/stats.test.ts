@@ -51,8 +51,53 @@ test("a key press that is slow every now and then is worse, one slow press is no
     compare({ "key to picture": mixed(200, 4.4, 4.4, 0) }, { "key to picture": after })[0]?.worse;
   expect(worse(mixed(200, 4.4, 60, 1 / 4))).toBe(true);
   expect(worse(mixed(200, 4.4, 60, 1 / 100))).toBe(false);
-  // With few samples the 95th percentile is the slowest one.
   expect(worse([4.4, 4.4, 4.4, 4.4, 60])).toBe(false);
+});
+
+test("key presses that wait for the next frame are worse only when there are more of them", () => {
+  const worse = (before: number, after: number) =>
+    compare(
+      { "key to picture": mixed(400, 3.4, 14, before) },
+      { "key to picture": mixed(400, 3.4, 14, after) },
+    )[0]?.worse;
+  // The 95th percentile is 3.4 for the first build and 14 for the second.
+  expect(worse(0.04, 0.06)).toBe(false);
+  expect(worse(0.06, 0.04)).toBe(false);
+  expect(worse(0.05, 0.1)).toBe(true);
+  expect(worse(0, 0.05)).toBe(true);
+  // More than chance, but fewer than 4 percentage points.
+  expect(worse(0.01, 0.04)).toBe(false);
+});
+
+test("the same share of slow key presses is worse when they become slower", () => {
+  const worse = (slow: number) =>
+    compare(
+      { "key to picture": mixed(400, 3.4, 14, 0.05) },
+      { "key to picture": mixed(400, 3.4, slow, 0.05) },
+    )[0]?.worse;
+  expect(worse(15)).toBe(false);
+  expect(worse(30)).toBe(true);
+});
+
+test("a few more slow samples among few are chance, many more are not", () => {
+  const name = "scroll bar at rest: work";
+  const worse = (before: number, after: number) =>
+    compare(
+      { [name]: mixed(60, 20, 38, before / 60) },
+      { [name]: mixed(60, 20, 38, after / 60) },
+    )[0]?.worse;
+  expect(worse(2, 6)).toBe(false);
+  expect(worse(6, 10)).toBe(false);
+  expect(worse(2, 14)).toBe(true);
+});
+
+test("one stop of the computer changes nothing, whichever build it happens in", () => {
+  const worse = (before: number[], after: number[]) =>
+    compare({ "key to picture": before }, { "key to picture": after })[0]?.worse;
+  const usual = mixed(399, 3.4, 14, 0.05);
+  const slower = mixed(399, 3.4, 30, 0.05);
+  expect(worse([...usual, 3.4], [...usual, 500])).toBe(false);
+  expect(worse([...usual, 500], [...slower, 3.4])).toBe(true);
 });
 
 test("a measurement that is new has nothing to compare with", () => {
@@ -62,4 +107,26 @@ test("a measurement that is new has nothing to compare with", () => {
 test("a measurement that is gone counts as worse", () => {
   expect(compare({ start: [1] }, {})[0]?.worse).toBe(true);
   expect(compare({ start: [1] }, { start: [] })[0]?.worse).toBe(true);
+});
+
+test("half a millisecond more work in every frame is worse, although no frame is late yet", () => {
+  const name = "scroll: work per frame";
+  const worse = (before: number[], after: number[]) =>
+    compare({ [name]: before }, { [name]: after })[0]?.worse;
+  expect(worse([2.9, 3, 3, 3.1, 3.2], [3.7, 3.8, 3.8, 3.9, 4])).toBe(true);
+  expect(worse([2.9, 3, 3, 3.1, 3.2], [3, 3.2, 3.3, 3.3, 3.4])).toBe(false);
+});
+
+test("a few samples with missing rows are worse than none", () => {
+  const name = "scroll bar: missing rows";
+  const worse = (before: number, after: number) =>
+    compare({ [name]: mixed(1500, 0, 40, before) }, { [name]: mixed(1500, 0, 40, after) })[0]
+      ?.worse;
+  expect(worse(0, 0.1)).toBe(true);
+  expect(worse(0, 4 / 1500)).toBe(true);
+  // One stop of the computer.
+  expect(worse(0, 3 / 1500)).toBe(false);
+  expect(worse(0, 0)).toBe(false);
+  expect(worse(0.01, 0.015)).toBe(false);
+  expect(worse(0.01, 0.03)).toBe(true);
 });

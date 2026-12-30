@@ -73,6 +73,8 @@
   display: block;
   width: 196px;
   height: 134px;
+  /* A drawing, whose gradients would go in high contrast. */
+  forced-color-adjust: none;
 }
 
 .front {
@@ -85,4 +87,9 @@
     0 -2px 8px var(--folder-ring),
     inset 0 1px 0 var(--folder-edge),
     inset 0 0 0 0.5px var(--folder-ring);
+}
+
+/* What is seen through the front is darker there. */
+:global([data-theme="dark"]) .front {
+  background: var(--folder-front), color-mix(in srgb, var(--folder-back-bottom) 62%, black);
 }
