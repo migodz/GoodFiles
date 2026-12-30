@@ -1,52 +1,201 @@
 use std::ffi::OsString;
-use std::path::PathBuf;
+use std::path::Path;
 
-/// Command line: `goodfiles [--page <address>] [<folder>]`.
+/// Command line:
+/// `goodfiles [--select <item>] [--page <address>] [<path>…]`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
-    pub folder: Option<PathBuf>,
+    pub request: Request,
     /// Loads the interface from here instead of the installed files. Development builds only:
     /// the page can use every command.
     pub page: Option<String>,
 }
 
+/// What a start asks for.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Request {
+    pub locations: Vec<Location>,
+}
+
+/// What one tab shows. Whether the path is a file is found out later, because that can take long.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Location {
+    /// A folder to show, or a file to select in its folder. Without it, the folder that contains
+    /// the first item of `select`.
+    pub path: Option<String>,
+    pub select: Vec<String>,
+}
+
 impl Args {
     pub fn from_env() -> Self {
-        Self::parse(std::env::args_os().skip(1))
+        Self::parse(std::env::args_os().skip(1), absolute)
     }
 
-    fn parse(args: impl IntoIterator<Item = OsString>) -> Self {
+    fn parse(args: impl IntoIterator<Item = OsString>, absolute: impl Fn(&str) -> String) -> Self {
         let mut parsed = Self::default();
+        let request = &mut parsed.request;
+        let (mut paths, mut select) = (Vec::new(), Vec::new());
+        let add = |to: &mut Vec<String>, path: &str| {
+            let path = unquoted(path);
+            if !path.is_empty() {
+                to.push(absolute(&path));
+            }
+        };
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
-            if arg == "--page" {
-                let page = args.next().and_then(|page| page.into_string().ok());
-                parsed.page = page.filter(|_| cfg!(debug_assertions));
-            } else {
-                parsed.folder = Some(arg.into());
+            let text = arg.to_string_lossy();
+            let mut next = || Some(args.next()?.to_string_lossy().into_owned());
+            // As File Explorer takes it, so that programs which know only that work as well.
+            if let Some(item) = after("/select", &text) {
+                let item = item.trim_start_matches(',').to_owned();
+                let item = if item.is_empty() { next() } else { Some(item) };
+                add(&mut select, item.as_deref().unwrap_or_default());
+                continue;
+            }
+            match &*text {
+                "--page" => parsed.page = next().filter(|_| cfg!(debug_assertions)),
+                "--select" => add(&mut select, next().as_deref().unwrap_or_default()),
+                // Of a later version, or for File Explorer. No path of Windows begins like this.
+                other if other.starts_with("--") || other.starts_with('/') => {}
+                path => add(&mut paths, path),
             }
         }
+        let mut paths = paths.into_iter();
+        if !select.is_empty() {
+            let path = paths.next();
+            request.locations.push(Location { path, select });
+        }
+        request.locations.extend(paths.map(|path| Location {
+            path: Some(path),
+            select: Vec::new(),
+        }));
         parsed
     }
+}
+
+/// The rest of a switch such as `/select,D:\a`, or nothing when it is another one.
+fn after<'a>(switch: &str, text: &'a str) -> Option<&'a str> {
+    let start = text.get(..switch.len())?;
+    let rest = &text[switch.len()..];
+    let whole = rest.is_empty() || rest.starts_with(',');
+    (whole && start.eq_ignore_ascii_case(switch)).then_some(rest)
+}
+
+/// In `"D:\"` the backslash escapes the quotation mark, so the mark arrives as part of the path.
+fn unquoted(path: &str) -> String {
+    let mut path = path.trim_matches('"').to_owned();
+    if path.len() == 2 && path.ends_with(':') {
+        path.push('\\');
+    }
+    path
+}
+
+/// The copy that runs has another working folder. Reads nothing from the disk.
+fn absolute(path: &str) -> String {
+    // Locations of Windows, the home folder and variables are not relative.
+    if path.starts_with(['~', '%', ':'])
+        || path
+            .get(..6)
+            .is_some_and(|p| p.eq_ignore_ascii_case("shell:"))
+    {
+        return path.to_owned();
+    }
+    std::path::absolute(Path::new(path)).map_or_else(
+        |_| path.to_owned(),
+        |path| path.to_string_lossy().into_owned(),
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn parse(args: &[&str]) -> Args {
+        Args::parse(args.iter().map(Into::into), str::to_owned)
+    }
+
+    fn folder(path: &str) -> Location {
+        Location {
+            path: Some(path.into()),
+            select: Vec::new(),
+        }
+    }
+
     #[test]
     fn a_folder_and_the_page_are_read_in_any_order() {
-        let expected = Args {
-            folder: Some("D:\\工作".into()),
-            page: Some("http://localhost:5173".into()),
-        };
         let address = "http://localhost:5173";
+        let expected = Args {
+            request: Request {
+                locations: vec![folder("D:\\工作")],
+            },
+            page: Some(address.into()),
+        };
+        assert_eq!(parse(&["--page", address, "D:\\工作"]), expected);
+        assert_eq!(parse(&["D:\\工作", "--page", address]), expected);
+        assert_eq!(parse(&["--page"]), Args::default());
+    }
+
+    #[test]
+    fn items_are_selected_with_our_syntax_and_that_of_file_explorer() {
         for args in [
-            ["--page", address, "D:\\工作"],
-            ["D:\\工作", "--page", address],
+            &["--select", "D:\\工作\\a, b.txt"] as &[&str],
+            &["/select,D:\\工作\\a, b.txt"],
+            &["/SELECT,\"D:\\工作\\a, b.txt\""],
+            &["/select,", "D:\\工作\\a, b.txt"],
+            &["/select", "D:\\工作\\a, b.txt"],
         ] {
-            assert_eq!(Args::parse(args.map(Into::into)), expected);
+            let expected = Location {
+                path: None,
+                select: vec!["D:\\工作\\a, b.txt".into()],
+            };
+            assert_eq!(parse(args).request.locations, [expected]);
         }
-        assert_eq!(Args::parse(["--page".into()]), Args::default());
+        for args in [&["--select"] as &[&str], &["/select,"]] {
+            assert_eq!(parse(args).request, Request::default());
+        }
+    }
+
+    #[test]
+    fn every_path_is_opened() {
+        let locations = parse(&["D:\\a", "--new-window", "D:\\b", ""])
+            .request
+            .locations;
+        assert_eq!(locations, [folder("D:\\a"), folder("D:\\b")]);
+        let locations = parse(&["D:\\a", "D:\\b", "--select", "D:\\a\\c"])
+            .request
+            .locations;
+        let first = Location {
+            select: vec!["D:\\a\\c".into()],
+            ..folder("D:\\a")
+        };
+        assert_eq!(locations, [first, folder("D:\\b")]);
+    }
+
+    #[test]
+    fn a_quoted_drive_keeps_no_quotation_mark() {
+        assert_eq!(parse(&["D:\""]).request.locations, [folder("D:\\")]);
+    }
+
+    #[test]
+    fn switches_are_not_paths() {
+        // Unknown ones, and one with a character across the end of a known one.
+        let unknown = ["--help", "--new-windows", "/n,D:\\a", "/e", "/selec工"];
+        assert_eq!(parse(&unknown).request, Request::default());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn relative_paths_are_completed_and_locations_stay() {
+        let here = std::env::current_dir().unwrap().join("a");
+        assert_eq!(absolute("a"), here.to_str().unwrap());
+        for path in [
+            "shell:Downloads",
+            "::{20D04FE0-3AEA-1069-A2D8-08002B30309D}",
+            "~",
+            "%TEMP%",
+        ] {
+            assert_eq!(absolute(path), path);
+        }
+        assert_eq!(absolute("\\\\server\\share"), "\\\\server\\share");
     }
 }

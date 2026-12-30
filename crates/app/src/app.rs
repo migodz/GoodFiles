@@ -3,15 +3,17 @@
 use crate::args::Args;
 use crate::environment;
 use crate::outbox::{Outbox, Outgoing};
+use crate::prefs::Prefs;
 use crate::state::{self, Store};
 use crate::webview::Pages;
 use crate::window::{self, Windows};
 use gf_contracts::app::{
-    CheckForUpdate, GetInfo, GetUpdateStatus, OpenWindow, PerformWindowAction, RecordPerf,
-    UpdateStatus, WindowAction,
+    CheckForUpdate, GetInfo, GetStart, GetUpdateStatus, OpenWindow, PerformWindowAction,
+    RecordPerf, SaveSession, UpdateStatus, WindowAction,
 };
+use gf_contracts::settings::SettingsChanged;
 use gf_contracts::{Empty, ErrorCode};
-use gf_runtime::{Builder, Module, data_folder, perf};
+use gf_runtime::{Builder, Context, Module, data_folder, perf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,7 +31,7 @@ pub fn run(args: Args) -> webview2_com::Result<()> {
     let windows = Windows::new(outbox.clone(), pages, store.clone())?;
 
     // Modules read their data while WebView2 starts; both take most of the time.
-    windows.open_first(loaded.saved, args.folder)?;
+    windows.open_first(loaded.saved, args.request)?;
     let runtime = Arc::new(modules(&outbox).build(outbox.clone()));
     perf::mark("app:modules");
     windows.attach(runtime.clone());
@@ -93,13 +95,25 @@ impl Module for App {
             Ok(Empty {})
         });
 
+        builder.command::<GetStart>(|context, _| window::answer_start(context));
+
+        // In order, so that the last state of the tabs is the one that stays.
+        builder.ordered::<SaveSession>(
+            "app.session",
+            |_| 0,
+            |context, params| {
+                context.on_window_thread(|window| window::save_session(window, params.session))?;
+                Ok(Empty {})
+            },
+        );
+
         let outbox = self.outbox.clone();
         builder.command::<OpenWindow>(move |_, params| {
-            outbox.push(Outgoing::Do(Box::new(|| {
-                window::open_another(params.path.map(Into::into));
-            })));
+            outbox.push(Outgoing::Do(Box::new(|| window::open_another(params.path))));
             Ok(Empty {})
         });
+
+        builder.on::<SettingsChanged>(move |context, _| self.apply_settings(context));
 
         builder.command::<RecordPerf>(|context, params| {
             if !perf::kept() {
@@ -116,5 +130,22 @@ impl Module for App {
         // Updates are not part of this build yet.
         builder.command::<GetUpdateStatus>(|_, _| Ok(UpdateStatus::Idle));
         builder.command::<CheckForUpdate>(|_, _| Err(ErrorCode::Unavailable.into()));
+    }
+
+    fn start(&self, context: &Context) {
+        let app = Self {
+            outbox: self.outbox.clone(),
+        };
+        let context = context.clone();
+        // The settings are read from the disk.
+        std::thread::spawn(move || app.apply_settings(&context));
+    }
+}
+
+impl App {
+    fn apply_settings(&self, context: &Context) {
+        let prefs = Prefs::read(context);
+        self.outbox
+            .push(Outgoing::Do(Box::new(move || window::set_prefs(prefs))));
     }
 }

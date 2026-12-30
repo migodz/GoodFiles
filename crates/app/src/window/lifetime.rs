@@ -3,9 +3,10 @@
 
 use super::opening::Opening;
 use super::{Problem, Window, Windows, show_error, windows};
+use crate::args::{Location, Request};
+use crate::prefs::Prefs;
 use crate::state::{Saved, SavedWindow};
 use std::cmp::Reverse;
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 use windows::Win32::UI::WindowsAndMessaging::*;
@@ -15,28 +16,34 @@ const SAVE_DELAY_MS: u32 = 500;
 pub const SAVE_TIMER: usize = 2;
 
 /// Opens one more window. Call on the window thread.
-pub fn open_another(folder: Option<PathBuf>) {
-    let Some(windows) = windows() else { return };
-    let place = windows.last_used().and_then(|window| window.next_place());
-    let opened = windows.open(Opening {
-        saved: SavedWindow { placement: place },
-        folder,
-        ..Opening::default()
-    });
-    if let Err(error) = opened {
-        show_error(None, Problem::Window, &error.to_string());
+pub fn open_another(path: Option<String>) {
+    if let Some(windows) = windows() {
+        let location = path.map(|path| Location {
+            path: Some(path),
+            select: Vec::new(),
+        });
+        windows.open_windows(location.into_iter().collect());
+    }
+}
+
+/// Applies the settings. Call on the window thread.
+pub fn set_prefs(prefs: Prefs) {
+    if let Some(windows) = windows() {
+        windows.set_prefs(prefs);
     }
 }
 
 impl Windows {
-    /// The first window, at the place of the last run. The others follow when it has appeared.
-    pub fn open_first(&self, saved: Saved, folder: Option<PathBuf>) -> windows::core::Result<()> {
+    /// The first window, at the place of the last run and, unless the person prefers the home
+    /// page, with its tabs. The others follow when it has appeared and the settings are known.
+    pub fn open_first(&self, saved: Saved, request: Request) -> windows::core::Result<()> {
         let mut saved = saved.windows.into_iter();
         let first = saved.next().unwrap_or_default();
         self.rest.replace(saved.collect());
         let opened = self.open(Opening {
             saved: first,
-            folder,
+            previous_run: true,
+            locations: request.locations,
             quiet: false,
         });
         // Without a window an error follows, and the notice must not appear beside it.
@@ -44,15 +51,55 @@ impl Windows {
         opened.map(drop)
     }
 
-    /// Opens the further windows of the last run, once there is one that they are behind.
+    fn set_prefs(&self, prefs: Prefs) {
+        self.prefs.set(Some(prefs));
+        self.open_rest();
+    }
+
+    /// Opens the further windows of the last run, once the settings are known and there is a
+    /// window that they are behind.
     pub fn open_rest(&self) {
+        let shown = self.all().iter().any(|window| window.contents.shown.get());
+        let Some(prefs) = self.prefs.get().filter(|_| shown) else {
+            return;
+        };
         for saved in self.rest.take() {
-            // One window less is no reason to stop; where it was is only a convenience.
+            if prefs.start_home {
+                break;
+            }
+            // One window less is no reason to stop; what it showed is only a convenience.
             let _ = self.open(Opening {
                 saved,
+                previous_run: true,
                 quiet: true,
                 ..Opening::default()
             });
+        }
+    }
+
+    /// Opens a window for each location, or an empty one.
+    fn open_windows(&self, locations: Vec<Location>) {
+        let mut place = self.last_used().and_then(|window| window.next_place());
+        let mut each: Vec<_> = locations.into_iter().map(|it| vec![it]).collect();
+        if each.is_empty() {
+            each.push(Vec::new());
+        }
+        for locations in each {
+            let opened = self.open(Opening {
+                saved: SavedWindow {
+                    placement: place,
+                    session: None,
+                },
+                locations,
+                ..Opening::default()
+            });
+            match opened {
+                Ok(window) => place = window.next_place(),
+                Err(error) => {
+                    show_error(None, Problem::Window, &error.to_string());
+                    return;
+                }
+            }
         }
     }
 
@@ -127,6 +174,7 @@ impl Window {
     pub fn saved(&self) -> SavedWindow {
         SavedWindow {
             placement: self.placement(),
+            session: self.contents.session.borrow().clone(),
         }
     }
 }
@@ -134,92 +182,90 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::Placement;
     use crate::window::tests::TestWindows;
+    use serde_json::{Value, json};
     use windows::Win32::Foundation::WPARAM;
 
-    /// Tells the windows of a test apart.
-    fn at(left: i32) -> Placement {
-        Placement {
-            left,
-            top: 40,
-            width: 900,
-            height: 620,
-            dpi: 96,
-            maximized: false,
+    fn sessions(test: &TestWindows) -> Vec<Option<Value>> {
+        test.stored().into_iter().map(|w| w.session).collect()
+    }
+
+    fn numbers(numbers: &[i32]) -> Vec<Option<Value>> {
+        numbers.iter().map(|&number| Some(json!(number))).collect()
+    }
+
+    fn saved(numbers: &[i32]) -> Saved {
+        let windows = numbers.iter().map(|&number| SavedWindow {
+            placement: None,
+            session: Some(json!(number)),
+        });
+        Saved {
+            windows: windows.collect(),
         }
-    }
-
-    fn open(test: &TestWindows, left: i32) -> Rc<Window> {
-        let window = test.open();
-        assert!(window.place(at(left)));
-        window
-    }
-
-    fn places(windows: impl IntoIterator<Item = SavedWindow>) -> Vec<i32> {
-        let places = windows.into_iter().filter_map(|window| window.placement);
-        places.map(|place| place.left).collect()
     }
 
     #[test]
     fn a_window_that_was_closed_before_the_others_does_not_return() {
-        let test = TestWindows::new("several");
-        let first = open(&test, 10);
-        open(&test, 20);
-        let third = open(&test, 30);
+        let test = TestWindows::new("several", Prefs::default());
+        let first = test.open(Some(json!(1)));
+        test.open(Some(json!(2)));
+        let third = test.open(Some(json!(3)));
         test.windows.used(&first);
         test.windows.save();
         // The one used last comes first, because it is in front.
-        assert_eq!(places(test.stored()), [10, 30, 20]);
+        assert_eq!(sessions(&test), numbers(&[1, 3, 2]));
 
         test.windows.close(&third);
         // Windows may have activated either of them.
         test.windows.used(&first);
         test.windows.save();
-        assert_eq!(places(test.stored()), [10, 20]);
+        assert_eq!(sessions(&test), numbers(&[1, 2]));
         // The process may be gone after this, so all of them are kept, as they are now.
-        assert!(first.place(at(40)));
+        first.contents.session.replace(Some(json!(4)));
         test.windows.session_ends();
-        assert_eq!(places(test.stored()), [40, 20]);
+        assert_eq!(sessions(&test), numbers(&[4, 2]));
     }
 
     #[test]
     fn all_windows_of_the_last_run_come_back_behind_the_first() {
-        let test = TestWindows::new("rest");
-        let windows = [10, 20, 30].map(|left| SavedWindow {
-            placement: Some(at(left)),
-        });
-        let saved = Saved {
-            windows: windows.into(),
-        };
-        test.windows.open_first(saved, None).unwrap();
+        let test = TestWindows::new("rest", Prefs::default());
+        test.windows.prefs.set(None);
+        test.windows
+            .open_first(saved(&[1, 2, 3]), Request::default())
+            .unwrap();
         let [first] = &test.windows.all()[..] else {
             panic!("the others must wait")
         };
         // Nothing is lost when the application ends before they are there.
         test.windows.save();
-        assert_eq!(places(test.stored()), [10, 20, 30]);
-
+        assert_eq!(sessions(&test), numbers(&[1, 2, 3]));
         test.ready(first);
+        assert_eq!(test.windows.all().len(), 1);
+
+        test.windows.set_prefs(Prefs::default());
         let all = test.windows.all();
-        assert_eq!(places(all.iter().map(|w| w.saved())), [10, 20, 30]);
-        assert!(!all[1].contents.shown.get());
+        let sessions: Vec<_> = all
+            .iter()
+            .map(|w| w.contents.session.borrow().clone())
+            .collect();
+        assert_eq!(sessions, numbers(&[1, 2, 3]));
     }
 
     #[test]
     fn the_end_of_the_session_stores_what_is_open() {
-        let test = TestWindows::new("session");
-        let window = open(&test, 10);
+        let test = TestWindows::new("session", Prefs::default());
+        let window = test.open(Some(json!(1)));
         // SAFETY: a plain call on a live window.
         unsafe { SendMessageW(window.handle, WM_ENDSESSION, Some(WPARAM(1)), None) };
         // Already on the disk: the process may be gone now.
-        assert_eq!(places(crate::state::load(&test.file).saved.windows), [10]);
+        let saved = crate::state::load(&test.file).saved;
+        assert_eq!(saved.windows[0].session, Some(json!(1)));
     }
 
     #[test]
     fn changing_the_size_is_stored_when_it_is_over() {
-        let test = TestWindows::new("moving");
-        let window = test.open();
+        let test = TestWindows::new("moving", Prefs::default());
+        let window = test.open(None);
         test.windows.save();
         // SAFETY: plain calls on a live window.
         unsafe {

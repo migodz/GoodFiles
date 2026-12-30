@@ -180,6 +180,7 @@ fn in_work_area(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefs::Prefs;
     use crate::state::SavedWindow;
     use crate::window::opening::Opening;
     use crate::window::tests::TestWindows;
@@ -203,8 +204,8 @@ mod tests {
 
     #[test]
     fn a_window_returns_to_its_place_unless_the_monitor_is_gone() {
-        let test = TestWindows::new("place");
-        let window = test.open();
+        let test = TestWindows::new("place", Prefs::default());
+        let window = test.open(None);
         let away = Placement {
             left: 90_000,
             ..PLACE
@@ -217,7 +218,7 @@ mod tests {
         assert_eq!((next.left, next.top), (60 + STEP, 40 + STEP));
 
         // The application then takes the size and place of a first start, in the middle.
-        let first = area(&test.open());
+        let first = area(&test.open(None));
         let work = monitor_of(window.handle).rcWork;
         let beside = (first.left - work.left) - (work.right - first.right);
         let above = (first.top - work.top) - (work.bottom - first.bottom);
@@ -228,6 +229,7 @@ mod tests {
         let opening = Opening {
             saved: SavedWindow {
                 placement: Some(away),
+                session: None,
             },
             ..Opening::default()
         };
@@ -248,8 +250,8 @@ mod tests {
 
     #[test]
     fn a_window_from_other_monitors_can_be_seen_as_a_whole() {
-        let test = TestWindows::new("view");
-        let window = test.open();
+        let test = TestWindows::new("view", Prefs::default());
+        let window = test.open(None);
         let work = monitor_of(window.handle).rcWork;
         for (left, top, width, height, dpi) in [
             (80, 40, work.right + 640, work.bottom + 400, 96),
@@ -295,8 +297,8 @@ mod tests {
 
     #[test]
     fn a_window_is_not_smaller_than_the_design_allows_nor_larger_than_the_screen() {
-        let test = TestWindows::new("smallest");
-        let window = test.open();
+        let test = TestWindows::new("smallest", Prefs::default());
+        let window = test.open(None);
         assert!(window.place(Placement {
             width: 100,
             height: 100,
@@ -329,13 +331,14 @@ mod tests {
     /// The page would otherwise be laid out twice, and the second time in view.
     #[test]
     fn a_window_that_will_be_maximised_has_that_size_before_it_appears() {
-        let test = TestWindows::new("maximised");
+        let test = TestWindows::new("maximised", Prefs::default());
         let window = test.loading(Opening {
             saved: SavedWindow {
                 placement: Some(Placement {
                     maximized: true,
                     ..PLACE
                 }),
+                session: None,
             },
             ..Opening::default()
         });
@@ -349,8 +352,8 @@ mod tests {
 
     #[test]
     fn a_window_in_full_screen_keeps_its_place_from_before() {
-        let test = TestWindows::new("full");
-        let window = test.open();
+        let test = TestWindows::new("full", Prefs::default());
+        let window = test.open(None);
         assert!(window.place(PLACE));
         window.toggle_fullscreen();
         assert_ne!(area(&window).left, PLACE.left);

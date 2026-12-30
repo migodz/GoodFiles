@@ -1,4 +1,4 @@
-//! Which windows are open and where they are. Kept for the next start.
+//! Which windows are open, where they are and what they show. Kept for the next start.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -16,6 +16,8 @@ pub struct Saved {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SavedWindow {
     pub placement: Option<Placement>,
+    /// Belongs to the interface.
+    pub session: Option<Value>,
 }
 
 /// In the coordinates of `WINDOWPLACEMENT`.
@@ -97,6 +99,7 @@ pub fn load(file: &Path) -> Loaded {
                 if window.is_object() {
                     windows.push(SavedWindow {
                         placement: field(&mut window, "placement", &mut content),
+                        session: field(&mut window, "session", &mut content),
                     });
                 } else {
                     content = Content::Unread;
@@ -281,6 +284,7 @@ mod tests {
                     left,
                     ..placement()
                 }),
+                session: Some(serde_json::json!({ "tabs": [left] })),
             }],
         }
     }

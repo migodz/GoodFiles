@@ -1,51 +1,208 @@
-//! How a window begins, and when it appears.
+//! How a window begins: what its page starts with, and when it appears.
 
-use super::{Window, windows};
+use super::location::{resolve, resolve_soon};
+use super::{Window, Windows, windows};
+use crate::args::Location;
 use crate::environment;
+use crate::prefs::Prefs;
 use crate::state::SavedWindow;
 use crate::webview::WebView;
-use gf_contracts::Event;
-use gf_contracts::app::{EnvironmentChanged, WindowStateChanged};
-use gf_runtime::perf;
-use std::cell::Cell;
-use std::path::PathBuf;
+use gf_contracts::app::{EnvironmentChanged, OpenRequested, WindowStart, WindowStateChanged};
+use gf_contracts::{ErrorCode, Event};
+use gf_runtime::{Context, NativeWindow, perf};
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
 use windows::Win32::UI::WindowsAndMessaging::*;
+
+/// The interface starts without a folder when it is not known this soon what to show. Long
+/// enough for any disk that is awake.
+const START_PATIENCE: Duration = Duration::from_millis(100);
 
 #[derive(Default)]
 pub struct Opening {
     pub saved: SavedWindow,
-    pub folder: Option<PathBuf>,
+    /// `saved` is from the previous run, so the person can choose not to see its tabs.
+    pub previous_run: bool,
+    pub locations: Vec<Location>,
     /// Appear without taking the keyboard from another window.
     pub quiet: bool,
 }
 
+type Waiting = Box<dyn FnOnce(&Context)>;
+
 /// Part of a window that follows its page.
 #[derive(Default)]
 pub struct Contents {
-    pub folder: Option<PathBuf>,
+    /// Last known session: the restored one, then what the page stored.
+    pub session: RefCell<Option<Value>>,
+    pub previous_run: Cell<bool>,
+    /// What the page has not been told yet, because it has not started.
+    pub locations: RefCell<Vec<Location>>,
     pub shown: Cell<bool>,
     pub quiet: Cell<bool>,
     maximized: Cell<bool>,
     /// The person moves the window or changes its size right now.
     pub moving: Cell<bool>,
+    /// The page has asked for `app.start` at some time.
+    pub asked: Cell<bool>,
+    /// The page that is loaded has the answer, so it knows what events are about.
+    pub started: Cell<bool>,
+    waiting: RefCell<Vec<Waiting>>,
     /// Counts up; the largest number is the window that was used last.
     pub used: Cell<u32>,
+}
+
+/// Whether a page can be told to show something.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hears {
+    Now,
+    /// It asks when it starts.
+    Later,
+    /// An interface that only reads its address. Goes away when it asks for `app.start`.
+    Never,
 }
 
 impl Contents {
     pub fn new(opening: Opening) -> Self {
         Self {
-            folder: opening.folder,
+            session: RefCell::new(opening.saved.session),
+            previous_run: Cell::new(opening.previous_run),
+            locations: RefCell::new(opening.locations),
             quiet: Cell::new(opening.quiet),
             maximized: Cell::new(opening.saved.placement.is_some_and(|p| p.maximized)),
             ..Self::default()
         }
     }
+
+    /// Folder for the address of the page, for an interface that does not ask for `app.start`.
+    pub fn address(&self) -> Option<String> {
+        self.locations.borrow().first()?.path.clone()
+    }
+}
+
+/// `app.start` has no parameters. Longer messages, which can have thousands of file names, are
+/// others and need not be searched.
+const LONGEST_START: usize = 256;
+
+/// Whether a message of the page asks for `app.start`. Quotation marks within a value have a
+/// backslash before them, so no text of the person looks like this.
+pub fn is_start(json: &str) -> bool {
+    json.len() <= LONGEST_START && json.contains(r#""method":"app.start""#)
+}
+
+/// Answers `app.start`. For a worker thread.
+pub fn answer_start(context: &Context) -> gf_runtime::Result<WindowStart> {
+    let mut locations = context.on_window_thread(|window| {
+        let (_, window) = of(window)?;
+        window.contents.asked.set(true);
+        window.contents.started.set(false);
+        Some(window.contents.locations.take())
+    })?;
+    let mut locations = locations.take().ok_or(ErrorCode::Unavailable)?;
+    let first = (!locations.is_empty()).then(|| resolve_soon(locations.remove(0)));
+    let known = first.as_ref().map(|it| it.recv_timeout(START_PATIENCE));
+    let late = first.filter(|_| matches!(known, Some(Err(_))));
+    let open = known.and_then(Result::ok).flatten();
+    let prefs = Prefs::read(context);
+    let start = context
+        .on_window_thread(move |window| start(window, prefs, open))?
+        .ok_or(ErrorCode::Unavailable)?;
+    if late.is_some() || !locations.is_empty() {
+        let new_tab = start.session.is_some();
+        let context = context.clone();
+        std::thread::spawn(move || {
+            if let Some(open) = late.and_then(|late| late.recv().ok()).flatten() {
+                show_in(&context, OpenRequested { new_tab, ..open });
+            }
+            for open in locations.iter().filter_map(resolve) {
+                show_in(&context, open);
+            }
+        });
+    }
+    Ok(start)
+}
+
+/// Asks the page of the window of this context to show a folder. The person may have closed the
+/// window in the meantime; then they do not want to see it any more.
+fn show_in(context: &Context, open: OpenRequested) {
+    let _ = context.on_window_thread(|window| {
+        if let Some((windows, window)) = of(window) {
+            windows.tell(&window, open);
+        }
+    });
+}
+
+fn start(window: NativeWindow, prefs: Prefs, open: Option<OpenRequested>) -> Option<WindowStart> {
+    let (_, window) = of(window)?;
+    let contents = &window.contents;
+    if contents.previous_run.take() && prefs.start_home {
+        contents.session.take();
+    }
+    Some(WindowStart {
+        session: contents.session.borrow().clone(),
+        open,
+        state: window.state(),
+    })
+}
+
+/// Keeps what the tabs of a window show. Call on the window thread.
+pub fn save_session(window: NativeWindow, session: Value) {
+    if let Some((windows, window)) = of(window) {
+        window.contents.session.replace(Some(session));
+        windows.expect_save();
+    }
+}
+
+fn of(window: NativeWindow) -> Option<(Rc<Windows>, Rc<Window>)> {
+    let windows = windows()?;
+    let window = windows.of_handle(window)?;
+    Some((windows, window))
+}
+
+impl Windows {
+    /// Sends an event to one window, after its page has learned what it starts with.
+    pub(super) fn tell(&self, window: &Window, event: impl Event) {
+        let id = window.id;
+        let send: Waiting = Box::new(move |context| context.for_window(id).emit_to_window(event));
+        if !window.contents.started.get() {
+            window.contents.waiting.borrow_mut().push(send);
+        } else if let Some(runtime) = self.runtime.get() {
+            send(runtime.context());
+        }
+    }
+
+    /// The page has the answer to `app.start`.
+    pub(super) fn started(&self, window: &Window) {
+        window.contents.started.set(true);
+        // They may have changed after the answer was put together.
+        window.report_state();
+        window.report_environment();
+        if let Some(runtime) = self.runtime.get() {
+            for send in window.contents.waiting.take() {
+                send(runtime.context());
+            }
+        }
+    }
 }
 
 impl Window {
+    pub fn hears(&self) -> Hears {
+        if self.contents.started.get() {
+            Hears::Now
+        } else if self.contents.asked.get() || !self.ready.get() {
+            Hears::Later
+        } else {
+            Hears::Never
+        }
+    }
+
     /// The page has drawn itself, so its window appears.
     pub fn page_ready(&self) {
+        if self.hears() == Hears::Never {
+            self.report_environment();
+        }
         if !self.contents.shown.get() {
             self.appear();
         }
@@ -117,10 +274,89 @@ impl Window {
         });
     }
 
+    /// Sends what the page gets again when it starts, so it is not kept for one that has not.
     fn report(&self, event: impl Event) {
+        if self.hears() == Hears::Later {
+            return;
+        }
         if let Some(runtime) = windows().and_then(|windows| windows.runtime.get().cloned()) {
             let context = runtime.context().for_window(self.id);
             context.emit_to_window(event);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::window::tests::{TestWindows, folder, native};
+    use gf_contracts::Command;
+    use gf_contracts::app::GetStart;
+    use serde_json::json;
+
+    #[test]
+    fn who_starts_with_the_home_page_gets_only_moved_tabs_back() {
+        let home = Prefs { start_home: true };
+        let test = TestWindows::new("home", Prefs::default());
+        let window = test.open(Some(json!("moved")));
+        let session = start(native(&window), home, None).unwrap().session;
+        assert_eq!(session, Some(json!("moved")));
+
+        window.contents.previous_run.set(true);
+        assert_eq!(start(native(&window), home, None).unwrap().session, None);
+        // A page that loads again continues where it was.
+        save_session(native(&window), json!("new"));
+        let session = start(native(&window), home, None).unwrap().session;
+        assert_eq!(session, Some(json!("new")));
+    }
+
+    #[test]
+    fn the_first_question_of_a_page_is_recognised() {
+        let message = |method: &str, params| {
+            json!({ "id": 1, "method": method, "params": params }).to_string()
+        };
+        assert!(is_start(&message(GetStart::NAME, json!({}))));
+        let text = json!({ "path": message(GetStart::NAME, json!({})) });
+        assert!(!is_start(&message("browse.open", text)));
+        // Nobody searches a long message, not even this one.
+        let long = json!({ "names": "a".repeat(LONGEST_START) });
+        assert!(!is_start(&message(GetStart::NAME, long)));
+    }
+
+    #[test]
+    fn a_page_hears_nothing_before_it_has_the_answer_to_its_start() {
+        let test = TestWindows::new("start", Prefs::default());
+        let window = test.loading(Opening {
+            locations: vec![folder("D:\\a"), folder("D:\\b")],
+            ..Opening::default()
+        });
+        let answer = test.ask_start(&window);
+        assert_eq!(answer.open.unwrap().path, "D:\\a");
+        test.windows.tell(
+            &window,
+            OpenRequested {
+                path: "D:\\d".into(),
+                select: Vec::new(),
+                new_tab: true,
+            },
+        );
+        window.report_state();
+        test.settle();
+        assert_eq!(test.heard(), [] as [&str; 0]);
+
+        test.windows.started(&window);
+        test.settle_until(|| test.heard().len() >= 4);
+        let mut heard = test.heard();
+        heard.retain(|event| event.starts_with("open"));
+        heard.sort();
+        assert_eq!(heard, ["open D:\\b", "open D:\\d"]);
+        assert!(test.heard().contains(&"state".to_owned()));
+
+        // The same page loads again.
+        window.contents.started.set(false);
+        window.report_state();
+        test.settle();
+        assert_eq!(test.heard().len(), heard.len() + 2);
+        assert!(test.ask_start(&window).open.is_none());
     }
 }

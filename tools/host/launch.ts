@@ -19,6 +19,8 @@ export interface RunningApp {
 export interface LaunchOptions {
   exe: string;
   folder?: string;
+  /** Further arguments. */
+  args?: string[];
   /** Keeps the data folder of an earlier run, to measure a second start. */
   data?: string;
   env?: Record<string, string>;
@@ -128,7 +130,8 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
   const data = options.data ?? newDataFolder();
   // One from an earlier start would explain the wrong failure.
   rmSync(join(data, "error.log"), { force: true });
-  const app = spawn(options.exe, options.folder ? [options.folder] : [], {
+  const args = [...(options.args ?? []), ...(options.folder ? [options.folder] : [])];
+  const app = spawn(options.exe, args, {
     stdio: "ignore",
     env: {
       ...process.env,
