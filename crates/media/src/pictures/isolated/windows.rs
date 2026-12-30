@@ -93,9 +93,15 @@ pub fn decode(
         let file = imaging.open(contents)?;
         let pixels = imaging.pixels(&file, header, place, step)?;
         let orientation = file.orientation(header)?;
-        imaging.encode(&pixels.without_needless_alpha().turned(orientation))
+        imaging.encode(&pixels.without_needless_alpha().turned(orientation), false)
     };
     decode().map_err(refused)
+}
+
+/// `sharp` keeps every pixel as it is, which is short only for pages of text.
+pub fn encode(pixels: &Pixels, sharp: bool) -> std::result::Result<Encoded, ErrorInfo> {
+    let encode = || Imaging::new()?.encode(pixels, sharp);
+    encode().map_err(refused)
 }
 
 /// A picture file and the one of its pictures that is shown.
@@ -436,13 +442,16 @@ impl Imaging {
         }
     }
 
-    fn encode(&self, pixels: &Pixels) -> Result<Encoded> {
-        let (encoding, container, format) = if pixels.channels == 4 {
-            let format = GUID_WICPixelFormat32bppBGRA;
-            (Encoding::Png, &GUID_ContainerFormatPng, format)
+    fn encode(&self, pixels: &Pixels, sharp: bool) -> Result<Encoded> {
+        let format = if pixels.channels == 4 {
+            GUID_WICPixelFormat32bppBGRA
         } else {
-            let format = GUID_WICPixelFormat24bppBGR;
-            (Encoding::Jpeg, &GUID_ContainerFormatJpeg, format)
+            GUID_WICPixelFormat24bppBGR
+        };
+        let (encoding, container) = if pixels.channels == 4 || sharp {
+            (Encoding::Png, &GUID_ContainerFormatPng)
+        } else {
+            (Encoding::Jpeg, &GUID_ContainerFormatJpeg)
         };
         // SAFETY: Pointers refer to local values that live through the calls. The option names
         // a property of the encoder with the type that it expects.
@@ -583,7 +592,7 @@ fn take_cover(path: &Path, step: u32) -> Result<Shown> {
             };
         }
     }
-    let picture = Imaging::new()?.encode(&pixels)?;
+    let picture = Imaging::new()?.encode(&pixels, false)?;
     Ok(Shown {
         facts,
         picture: Some(picture),

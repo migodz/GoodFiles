@@ -130,6 +130,74 @@ def camera_raw():
     return out + sensor + preview
 
 
+def photoshop(big):
+    """Layers of every kind over a merged picture. `big` makes the format for large documents,
+    with 16 bits and without compression, which keeps its layers in another place."""
+
+    def sized(data, wide=False):
+        return struct.pack(">Q" if big and wide else ">I", len(data)) + data
+
+    def block(key, data=bytes(4)):
+        data += bytes(-len(data) % 4)
+        return b"8BIM" + key + sized(data, key == b"Lr16")
+
+    def divider(kind):
+        return block(b"lsct", struct.pack(">I", kind))
+
+    def unicode_name(name):
+        text = name.encode("utf-16-be")
+        return block(b"luni", struct.pack(">I", len(text) // 2) + text)
+
+    def packed(line):
+        """Each line as runs of up to 128 equal bytes."""
+        out, at = b"", 0
+        while at < len(line):
+            run = 1
+            while run < 128 and line[at + run : at + run + 1] == line[at : at + 1]:
+                run += 1
+            out += bytes([(257 - run) % 256 if run > 1 else 0, line[at]])
+            at += run
+        return out
+
+    # From the bottom to the top, as the format has them.
+    layers = [
+        (b"Background", b""),
+        (b"</Layer group>", divider(3)),
+        (b"shape", unicode_name("形状") + block(b"SoCo") + block(b"vmsk") + block(b"vscg")),
+        (b"text", unicode_name("标题") + block(b"TySh")),
+        (b"group", unicode_name("分组") + divider(1)),
+        (b"curves", unicode_name("曲线") + block(b"curv")),
+        (b"object", unicode_name("嵌入") + block(b"SoLd")),
+    ]
+    records, pixels = b"", b""
+    for name, blocks in layers:
+        channel = bytes(2 + 1)
+        length = struct.pack(">Q" if big else ">I", len(channel))
+        records += struct.pack(">4IHh", 0, 0, 1, 1, 1, 0) + length + b"8BIMnorm\xff\0\0\0"
+        name = bytes([len(name)]) + name
+        records += sized(sized(b"") + sized(b"") + name + bytes(-len(name) % 4) + blocks)
+        pixels += channel
+    layers = struct.pack(">h", len(layers)) + records + pixels
+    layers += bytes(-len(layers) % 4)
+    if big:
+        layers = sized(b"", True) + sized(b"") + block(b"Lr16", layers)
+    else:
+        layers = sized(layers) + sized(b"")
+
+    width, height = 48, 32
+    planes = [plane.tobytes() for plane in quarters(width, height).split()]
+    if big:
+        merged = b"\0\0" + b"".join(bytes([value, 0]) for plane in planes for value in plane)
+    else:
+        lines = [packed(plane[at : at + width]) for plane in planes for at in range(0, len(plane), width)]
+        lengths = b"".join(struct.pack(">H", len(line)) for line in lines)
+        merged = b"\0\1" + lengths + b"".join(lines)
+    depth = 16 if big else 8
+    head = b"8BPS" + struct.pack(">H6x", 2 if big else 1)
+    head += struct.pack(">H2I2H", 3, height, width, depth, 3)
+    return head + sized(b"") + sized(b"") + sized(layers, True) + merged
+
+
 def ffmpeg(name, *arguments):
     same_every_time = ("-map_metadata", "-1", "-fflags", "+bitexact", "-flags", "+bitexact")
     command = ("ffmpeg", "-v", "error", "-y", *arguments, *same_every_time, HERE / name)
@@ -200,7 +268,12 @@ def main():
     small.save(HERE / "simple.bmp")
     quarters(64, 64).save(HERE / "sizes.ico", sizes=[(16, 16), (32, 32), (64, 64)])
     as_stored(quarters(40, 60)).save(HERE / "turned.tif", compression="tiff_lzw", exif=turned())
+    first, second = (Image.new("RGB", (20, 10), color) for color in (RED, BLUE))
+    for name in ("pages.tif", "moving.png", "moving.webp"):
+        first.save(HERE / name, save_all=True, append_images=[second])
     (HERE / "camera.dng").write_bytes(camera_raw())
+    (HERE / "layers.psd").write_bytes(photoshop(big=False))
+    (HERE / "layers.psb").write_bytes(photoshop(big=True))
 
 
 if __name__ == "__main__":

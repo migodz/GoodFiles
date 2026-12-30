@@ -19,6 +19,8 @@ pub enum Format {
     Tiff,
     /// RAW of Fujifilm.
     Raf,
+    /// Photoshop, also the format for large documents (PSB).
+    Photoshop,
 }
 
 impl Format {
@@ -71,6 +73,7 @@ impl Format {
             | [b'M', b'M', 0, 42, ..]
             | [b'I', b'I', b'U', 0, ..]
             | [b'I', b'I', b'R', b'O' | b'S', ..] => Self::Tiff,
+            [b'8', b'B', b'P', b'S', 0, 1 | 2, ..] => Self::Photoshop,
             _ if head.starts_with(b"FUJIFILMCCD-RAW ") => Self::Raf,
             _ if is_drawing(head) => Self::Svg,
             _ => return None,
@@ -88,9 +91,21 @@ impl Format {
             Self::Bmp => "image/bmp",
             Self::Icon => "image/x-icon",
             Self::Svg => "image/svg+xml",
-            Self::Heif | Self::Tiff | Self::Raf => return None,
+            Self::Heif | Self::Tiff | Self::Raf | Self::Photoshop => return None,
         })
     }
+}
+
+/// What the page loads as a font. `None` for anything else.
+pub fn font_type(head: &[u8]) -> Option<&'static str> {
+    Some(match head.first_chunk()? {
+        [0, 1, 0, 0] | b"true" => "font/ttf",
+        b"OTTO" => "font/otf",
+        b"ttcf" => "font/collection",
+        b"wOFF" => "font/woff",
+        b"wOF2" => "font/woff2",
+        _ => return None,
+    })
 }
 
 /// AVIF and HEIF share their container. The brands say what is inside.
@@ -146,6 +161,7 @@ mod tests {
                 Some(Format::Bmp),
             ),
             (b"BMW and other makers", None),
+            (b"8BPS\0\x02\0\0", Some(Format::Photoshop)),
             (
                 b"\xEF\xBB\xBF<?xml version='1.0'?>\n<svg width='1'>",
                 Some(Format::Svg),

@@ -60,7 +60,7 @@ pub fn read(format: Format, file: &mut (impl Read + Seek)) -> Option<Header> {
         Format::Bmp => bmp(file)?,
         Format::Icon => icon(file)?,
         Format::Svg => drawing(file)?,
-        Format::Tiff | Format::Raf => return None,
+        Format::Tiff | Format::Raf | Format::Photoshop => return None,
     };
     (header.width > 0 && header.height > 0).then_some(header)
 }
@@ -73,40 +73,96 @@ pub fn bytes<const N: usize>(file: &mut impl Read) -> Option<[u8; N]> {
 
 /// Left and top of the first picture of a GIF, which may cover only a part of the whole.
 pub fn first_of_gif(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
-    let colors = |packed: u8| {
-        if packed & 0x80 == 0 {
-            0
-        } else {
-            3 << ((packed & 7) + 1)
-        }
-    };
     file.rewind().ok()?;
     let head: [u8; 13] = bytes(file)?;
     skip(file, colors(head[10]))?;
+    next_in_gif(file)?;
+    let [x1, x2, y1, y2] = bytes(file)?;
+    Some((
+        u16::from_le_bytes([x1, x2]).into(),
+        u16::from_le_bytes([y1, y2]).into(),
+    ))
+}
+
+/// Goes behind the mark with which the next picture of a GIF begins.
+fn next_in_gif(file: &mut (impl Read + Seek)) -> Option<()> {
     for _ in 0..MOST_PARTS {
         match bytes(file)? {
-            [0x2C] => {
-                let [x1, x2, y1, y2] = bytes(file)?;
-                return Some((
-                    u16::from_le_bytes([x1, x2]).into(),
-                    u16::from_le_bytes([y1, y2]).into(),
-                ));
-            }
-            // An extension: a label, then blocks up to an empty one.
+            [0x2C] => return Some(()),
+            // An extension begins with a label.
             [0x21] => {
                 skip(file, 1)?;
-                loop {
-                    let [length] = bytes(file)?;
-                    if length == 0 {
-                        break;
-                    }
-                    skip(file, length.into())?;
-                }
+                skip_blocks(file)?;
             }
             _ => return None,
         }
     }
     None
+}
+
+/// Blocks of a GIF, of which the last is empty.
+fn skip_blocks(file: &mut (impl Read + Seek)) -> Option<()> {
+    loop {
+        let [length] = bytes(file)?;
+        if length == 0 {
+            return Some(());
+        }
+        skip(file, length.into())?;
+    }
+}
+
+/// Whether a picture moves when WebView2 shows it.
+pub fn moves(format: Format, file: &mut (impl Read + Seek)) -> bool {
+    file.rewind().is_ok() && has_several(format, file).unwrap_or(false)
+}
+
+fn has_several(format: Format, file: &mut (impl Read + Seek)) -> Option<bool> {
+    match format {
+        Format::Gif => second_of_gif(file),
+        Format::Png => {
+            let _: [u8; 8] = bytes(file)?;
+            for _ in 0..MOST_PARTS {
+                let length = u32::from_be_bytes(bytes(file)?);
+                match &bytes(file)? {
+                    b"acTL" => return Some(u32::from_be_bytes(bytes(file)?) > 1),
+                    b"IDAT" | b"IEND" => return Some(false),
+                    _ => skip(file, length as usize + 4)?,
+                }
+            }
+            None
+        }
+        Format::WebP => {
+            let head: [u8; 21] = bytes(file)?;
+            Some(&head[12..16] == b"VP8X" && head[20] & 2 != 0)
+        }
+        Format::Avif => {
+            let head: [u8; 12] = bytes(file)?;
+            Some(head.ends_with(b"avis"))
+        }
+        _ => None,
+    }
+}
+
+/// Whether there is a second picture. Damage behind the first one does not matter.
+fn second_of_gif(file: &mut (impl Read + Seek)) -> Option<bool> {
+    let head: [u8; 13] = bytes(file)?;
+    skip(file, colors(head[10]))?;
+    next_in_gif(file)?;
+    let [.., packed] = bytes::<9>(file)?;
+    skip(file, colors(packed))?;
+    // How long the codes are at first.
+    skip(file, 1)?;
+    skip_blocks(file)?;
+    Some(next_in_gif(file).is_some())
+}
+
+/// Length of the table with the colors of a GIF, or of one of its pictures.
+fn colors(packed: u8) -> usize {
+    if packed & 0x80 == 0 {
+        0
+    } else {
+        3 << ((packed & 7) + 1)
+    }
 }
 
 fn some_bytes(file: &mut impl Read, length: usize) -> Option<Vec<u8>> {
@@ -502,6 +558,34 @@ mod tests {
         for end in 0..gif.len() {
             let _ = first_of_gif(&mut Cursor::new(&gif[..end]));
         }
+    }
+
+    #[test]
+    fn animations_are_told_from_pictures_that_stand_still() {
+        for (name, expected) in [
+            ("moving.gif", true),
+            ("moving.png", true),
+            ("moving.webp", true),
+            ("clear.png", false),
+            ("simple.webp", false),
+            ("turned.webp", false),
+            ("turned.avif", false),
+            ("turned.jpg", false),
+        ] {
+            let contents = picture(name);
+            let format = Format::of(&contents).unwrap();
+            assert_eq!(
+                moves(format, &mut Cursor::new(&contents)),
+                expected,
+                "{name}"
+            );
+            for end in 0..contents.len().min(600) {
+                moves(format, &mut Cursor::new(&contents[..end]));
+            }
+        }
+        let gif = picture("moving.gif");
+        let second = gif.iter().rposition(|&byte| byte == 0x2C).unwrap();
+        assert!(!moves(Format::Gif, &mut Cursor::new(&gif[..second - 8])));
     }
 
     #[test]

@@ -2,9 +2,13 @@
 //! run: pictures are not made smaller but passed on as they are.
 
 use super::headers::Header;
+use super::pixels::Pixels;
 use super::{Encoded, Encoding, Shown};
 use crate::pictures::contents::Format;
+use flate2::Compression;
+use flate2::write::ZlibEncoder;
 use gf_contracts::{ErrorCode, ErrorInfo};
+use std::io::Write;
 use std::path::Path;
 
 pub fn size(contents: &[u8]) -> Result<Header, ErrorInfo> {
@@ -32,6 +36,41 @@ pub fn decode(
     Ok(Encoded {
         encoding,
         bytes: contents.to_owned(),
+    })
+}
+
+/// Always as PNG.
+pub fn encode(pixels: &Pixels, _: bool) -> Result<Encoded, ErrorInfo> {
+    let line = pixels.width as usize * pixels.channels;
+    let mut lines = ZlibEncoder::new(Vec::new(), Compression::fast());
+    let mut write = || {
+        for line in pixels.data.chunks_exact(line.max(1)) {
+            // Not compared with the line above.
+            lines.write_all(&[0])?;
+            let mut line = line.to_vec();
+            line.chunks_exact_mut(pixels.channels)
+                .for_each(|pixel| pixel.swap(0, 2));
+            lines.write_all(&line)?;
+        }
+        lines.try_finish()
+    };
+    write().map_err(|error| ErrorInfo::from_io(&error))?;
+    let mut head = [pixels.width.to_be_bytes(), pixels.height.to_be_bytes()].concat();
+    head.extend([8, if pixels.channels == 4 { 6 } else { 2 }, 0, 0, 0]);
+    let data = lines.get_ref();
+    let mut bytes = b"\x89PNG\r\n\x1A\n".to_vec();
+    for (kind, contents) in [(b"IHDR", &head), (b"IDAT", data), (b"IEND", &vec![])] {
+        let mut sum = flate2::Crc::new();
+        sum.update(kind);
+        sum.update(contents);
+        bytes.extend((contents.len() as u32).to_be_bytes());
+        bytes.extend(kind);
+        bytes.extend(contents);
+        bytes.extend(sum.sum().to_be_bytes());
+    }
+    Ok(Encoded {
+        encoding: Encoding::Png,
+        bytes,
     })
 }
 
