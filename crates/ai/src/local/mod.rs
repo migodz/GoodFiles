@@ -2,11 +2,15 @@
 //! asked.
 
 pub mod catalog;
+mod chat;
 pub mod install;
-pub mod program;
+mod program;
+pub mod server;
 mod system;
 
+pub use chat::LocalChat;
 pub use install::Installer;
+pub use server::{Endpoint, Lease, Server};
 
 use catalog::ProgramFile;
 use gf_contracts::ErrorInfo;

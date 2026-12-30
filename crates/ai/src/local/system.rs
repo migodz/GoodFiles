@@ -12,13 +12,25 @@ mod of_windows {
     use std::io;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
+    use std::process::Child;
+    use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Globalization::GetUserDefaultGeoName;
     use windows::Win32::Security::Cryptography::{
-        BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCryptCreateHash, BCryptDestroyHash,
-        BCryptFinishHash, BCryptHashData,
+        BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
+        BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash, BCryptGenRandom, BCryptHashData,
     };
     use windows::Win32::Storage::FileSystem::{FILE_SHARE_READ, GetDiskFreeSpaceExW};
+    use windows::Win32::System::Diagnostics::Debug::{
+        GetErrorMode, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SetErrorMode,
+        THREAD_ERROR_MODE,
+    };
+    use windows::Win32::System::JobObjects::{
+        AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+        JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JobObjectExtendedLimitInformation,
+        SetInformationJobObject,
+    };
     use windows::core::PCWSTR;
 
     /// Bytes that the user may still write to the disk of `folder`.
@@ -38,6 +50,20 @@ mod of_windows {
             .open(path)
     }
 
+    /// For the start of a program. It inherits the error mode, so that Windows ends it when a
+    /// library is blocked or missing, and does not show a dialog and wait.
+    pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
+        // SAFETY: Plain values. Other threads see the mode for a moment, which only keeps them
+        // from showing such dialogs as well.
+        unsafe {
+            let before = THREAD_ERROR_MODE(GetErrorMode());
+            SetErrorMode(before | SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX);
+            let result = start();
+            SetErrorMode(before);
+            result
+        }
+    }
+
     /// The mirror that is probably the faster one, by the region set in Windows.
     pub fn nearest() -> Mirror {
         let mut name = [0; 16];
@@ -50,6 +76,14 @@ mod of_windows {
         } else {
             Mirror::HuggingFace
         }
+    }
+
+    /// Fit for a key.
+    pub fn random() -> io::Result<[u8; 32]> {
+        let mut bytes = [0; 32];
+        // SAFETY: The buffer carries its length.
+        unsafe { BCryptGenRandom(None, &mut bytes, BCRYPT_USE_SYSTEM_PREFERRED_RNG) }.ok()?;
+        Ok(bytes)
     }
 
     pub struct Sha256(BCRYPT_HASH_HANDLE);
@@ -85,13 +119,40 @@ mod of_windows {
             let _ = unsafe { BCryptDestroyHash(self.0) };
         }
     }
+
+    /// Its processes end when it is dropped, and also when the application crashes, because
+    /// Windows closes the handle then.
+    pub struct Job {
+        _handle: OwnedHandle,
+    }
+
+    impl Job {
+        pub fn around(child: &Child) -> io::Result<Self> {
+            let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+            // SAFETY: The new handle has no other owner and is not inherited by processes. The
+            // structure lives through the call and its size is given.
+            unsafe {
+                let job = CreateJobObjectW(None, None)?;
+                let handle = OwnedHandle::from_raw_handle(job.0);
+                SetInformationJobObject(
+                    job,
+                    JobObjectExtendedLimitInformation,
+                    (&raw const limits).cast(),
+                    size_of_val(&limits) as u32,
+                )?;
+                AssignProcessToJobObject(job, HANDLE(child.as_raw_handle()))?;
+                Ok(Self { _handle: handle })
+            }
+        }
+    }
 }
 
 #[cfg(not(windows))]
 mod elsewhere {
     use crate::local::catalog::Mirror;
     use std::fs::File;
-    use std::io;
+    use std::io::{self, Read};
     use std::path::Path;
 
     pub fn free_space(_folder: &Path) -> Option<u64> {
@@ -102,8 +163,18 @@ mod elsewhere {
         File::open(path)
     }
 
+    pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
+        start()
+    }
+
     pub fn nearest() -> Mirror {
         Mirror::HuggingFace
+    }
+
+    pub fn random() -> io::Result<[u8; 32]> {
+        let mut bytes = [0; 32];
+        File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        Ok(bytes)
     }
 
     /// As in FIPS 180-4.
