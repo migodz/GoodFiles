@@ -398,7 +398,7 @@ const CERTIFY: &str = r#"
 $ErrorActionPreference = 'Stop'
 $store = 'Cert:\CurrentUser\My'
 $code = @{ CertStoreLocation = $store; Type = 'CodeSigningCert' }
-$root = New-SelfSignedCertificate -CertStoreLocation $store -Subject 'CN=GF Test Root' `
+$root = New-SelfSignedCertificate -CertStoreLocation $store -Type Custom -Subject 'CN=GF Test Root' `
   -KeyUsage CertSign -TextExtension '2.5.29.19={critical}{text}ca=1'
 Export-Certificate -Cert $root -FilePath root.cer | Out-Null
 Import-Certificate -FilePath root.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
