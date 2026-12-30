@@ -9,6 +9,23 @@ export interface Watched {
   subscribe(changed: () => void): () => void;
 }
 
+/**
+ * What a command belongs to in the lists of shortcuts, and where it works. The first six are the
+ * window and the files in it, where a shortcut can have only one meaning. Each of the others is
+ * a place of its own.
+ */
+export type CommandGroup =
+  | "search"
+  | "files"
+  | "navigation"
+  | "windows"
+  | "view"
+  | "split"
+  | "quickPreview"
+  | "palette"
+  | "viewer"
+  | "editor";
+
 export type CommandSpec = CommandBase & (Always | Sometimes);
 
 interface Always {
@@ -29,12 +46,23 @@ interface CommandBase {
   icon?: Icon;
   /** Default shortcuts, for example `Ctrl+Shift+F`. People can change them. */
   shortcuts?: readonly string[];
+  /** Without one, the feature decides; see `features/shortcuts/items.ts`. */
+  group?: CommandGroup;
   /**
    * True lets the shortcut work now although a dialog is open. By default a dialog keeps all
    * keys from the page behind it.
    */
   overDialog?: () => boolean;
   run: () => void | Promise<void>;
+}
+
+/** Keys that work in one place and cannot be changed, such as the arrow keys in a list. */
+export interface FixedKeys {
+  /** `<feature>.<name>`. The title is the message `<feature>.keys.<name>`. */
+  id: string;
+  group: CommandGroup;
+  /** Left out when any text can be typed. */
+  shortcuts?: readonly string[];
 }
 
 /** Fixed positions in the window where a feature can add something. */
@@ -102,6 +130,8 @@ export interface ScreenState {
 export interface Feature {
   id: string;
   commands?: readonly CommandSpec[];
+  /** Listed with the shortcuts of the commands. The feature listens for them itself. */
+  keys?: readonly FixedKeys[];
   pages?: { [K in PlaceKind]?: ComponentType<{ place: Extract<Place, { kind: K }> }> };
   slots?: { [S in Slot]?: ComponentType };
   folderViews?: readonly FolderView[];

@@ -7,11 +7,24 @@ import { useSettings } from "./settings";
 export const commands = (): readonly CommandSpec[] => features().flatMap((f) => f.commands ?? []);
 
 /** Changed shortcuts by command, `{ "folder.refresh": ["F6"] }`. */
-const CUSTOM = "shortcuts.custom";
+export const CUSTOM = "shortcuts.custom";
+/** With `custom` they are in use. Otherwise they are only kept. */
+export const SCHEME = "shortcuts.scheme";
+
+/** Another version may have stored anything. */
+export const isShortcuts = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((each) => typeof each === "string" && each !== "");
 
 export function shortcutsOf(command: CommandSpec): readonly string[] {
-  const custom = useSettings.getState()[CUSTOM] as Record<string, readonly string[]> | undefined;
-  return custom?.[command.id] ?? command.shortcuts ?? [];
+  const { [CUSTOM]: custom, [SCHEME]: scheme } = useSettings.getState();
+  const own = scheme === "custom" && (custom as Record<string, unknown> | null)?.[command.id];
+  return isShortcuts(own) ? own : (command.shortcuts ?? []);
+}
+
+/** Draws again when any shortcut has changed. */
+export function useShortcutChanges(): void {
+  useSettings((all) => all[CUSTOM]);
+  useSettings((all) => all[SCHEME]);
 }
 
 /** First shortcut of a command, as it is now. */
