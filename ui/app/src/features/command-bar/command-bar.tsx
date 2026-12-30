@@ -127,20 +127,21 @@ export function CommandBar() {
       }}
     >
       <Field input={input} />
-      <Conditions />
+      <Conditions onLeft={() => input.current?.focus()} />
       <Content />
       <Footer />
     </dialog>
   );
 }
 
-function Conditions() {
+function Conditions({ onLeft }: { onLeft: () => void }) {
   const conditions = useCommandBar((bar) => bar.conditions);
   return (
     <ConditionsRow
       conditions={conditions}
       onChange={setConditions}
       onFocused={(focused) => useCommandBar.setState({ focused })}
+      onLeft={onLeft}
     />
   );
 }

@@ -18,6 +18,7 @@ import {
 } from "@phosphor-icons/react";
 import {
   type ComponentProps,
+  type FocusEvent,
   type KeyboardEvent,
   type MouseEvent,
   useEffect,
@@ -52,14 +53,18 @@ interface Props {
   onChange: (change: Partial<Conditions>) => void;
   /** What has the keyboard now. */
   onFocused?: (focused: Focused) => void;
+  /** The choices were opened with a press and are closed, so the keyboard belongs elsewhere. */
+  onLeft?: () => void;
 }
 
 /** One stop for Tab. The arrow keys go from one to the next, and Delete removes one. */
-export function ConditionsRow({ conditions, onChange, onFocused }: Props) {
+export function ConditionsRow({ conditions, onChange, onFocused, onLeft }: Props) {
   const { t } = useText();
   const hasTags = useTags(({ tags }) => tags.length > 0) || conditions.tags.length > 0;
   const [at, setAt] = useState(0);
   const row = useRef<HTMLDivElement>(null);
+  /** Whether a condition had the keyboard before its choices, and whether they have it now. */
+  const keyboard = useRef({ own: false, opened: false });
   useEffect(followTags, []);
 
   const chips = () => [...(row.current?.querySelectorAll<HTMLElement>("[data-condition]") ?? [])];
@@ -76,6 +81,18 @@ export function ConditionsRow({ conditions, onChange, onFocused }: Props) {
     } else return;
     event.preventDefault();
   };
+  const onFocus = ({ target }: FocusEvent<HTMLElement>) => {
+    const id = target.dataset.condition as keyof Conditions | undefined;
+    const { own, opened } = keyboard.current;
+    onFocused?.(id ?? "opened");
+    keyboard.current = id ? { own: own || !opened, opened: false } : { own, opened: true };
+    if (id && opened && !own) onLeft?.();
+  };
+  const onBlur = ({ relatedTarget }: FocusEvent) => {
+    onFocused?.(null);
+    const leaves = relatedTarget && !relatedTarget.closest("[data-condition], [popover]");
+    if (leaves) keyboard.current = { own: false, opened: false };
+  };
   const place = (index: number) => ({
     // Without tags there is one chip less.
     tabIndex: index === Math.min(at, hasTags ? 3 : 2) ? 0 : -1,
@@ -88,10 +105,8 @@ export function ConditionsRow({ conditions, onChange, onFocused }: Props) {
       aria-label={t("search.conditions")}
       className={css.row}
       onKeyDown={onKeyDown}
-      onFocus={({ target }) =>
-        onFocused?.((target.dataset.condition as keyof Conditions | undefined) ?? "opened")
-      }
-      onBlur={() => onFocused?.(null)}
+      onFocus={onFocus}
+      onBlur={onBlur}
       // What opens has the keyboard now, and not what surrounds the row.
       onClick={(event) => event.stopPropagation()}
     >
