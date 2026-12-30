@@ -434,6 +434,11 @@ fn probe() {
         .unwrap();
     println!("{}", String::from_utf8_lossy(&out.stdout));
     let files = workers(1);
+    println!("PROBE exfat own {:?}", std::fs::write("X:\\b.txt", "x"));
+    println!(
+        "PROBE exfat existing {:?}",
+        go::<Write>(&files, FilePath("X:\\b.txt".into()))
+    );
     println!(
         "PROBE exfat {:?}",
         go::<Write>(&files, FilePath("X:\\a.txt".into()))
@@ -480,6 +485,7 @@ fn extensions_find_what_they_need() {
     std::thread::sleep(SHORT);
     let text = menu.call::<UseWindow>(&(), &cancel).unwrap().result;
     assert_eq!(text, "图片");
+    drop(menu);
 
     let ours = windows_only::error_mode();
     assert!(go::<InheritsErrorMode>(&workers, ours).unwrap());
