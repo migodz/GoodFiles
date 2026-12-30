@@ -1,0 +1,165 @@
+# query<TAB>name<TAB>readings of the characters that match by their sound
+# The letters that were typed are in [ ]. "-": none.
+
+# Full pinyin
+xiangmu	项目计划.docx	项[xiàng] 目[mù]
+xiangmu	旧项目.docx	项[xiàng] 目[mù]
+huaceb	画册版式 V3.pdf	画[huà] 册[cè] 版[b]ǎn
+xiangm	项目.docx	项[xiàng] 目[m]ù
+xiangmujih	项目计划.docx	项[xiàng] 目[mù] 计[jì] 划[h]uà
+baogaozhongg	报告终稿.docx	报[bào] 告[gào] 终[zhōng] 稿[g]ǎo
+shangha	上海.jpg	上[shàng] 海[hǎ]i
+xi'an	西安.jpg	西[xī] 安[ān]
+xian	西安.jpg	西[xī] 安[ān]
+xian	先生.txt	先[xiān]
+xiang mu	项目.docx	项[xiàng] 目[mù]
+
+# Characters with several readings
+chongqing	重庆.docx	重[chóng] 庆[qìng]
+zhongyao	重要.docx	重[zhòng] 要[yào]
+yinyue	音乐.mp3	音[yīn] 乐[yuè]
+kuaile	快乐.mp3	快[kuài] 乐[lè]
+yinhang	银行.pdf	银[yín] 行[háng]
+xingren	行人.jpg	行[xíng] 人[rén]
+cq	重庆.docx	重[c]hóng 庆[q]ìng
+zy	重要.docx	重[z]hòng 要[y]ào
+yh	银行.pdf	银[y]ín 行[h]áng
+haoren	好人.txt	好[hǎo] 人[rén]
+wode	我的.txt	我[wǒ] 的[de]
+women	我们.txt	我[wǒ] 们[men]
+erling	二〇二六.txt	二[èr] 〇[líng]
+panda	胖大.txt	胖[pán] 大[dà]
+chenxin	称心.txt	称[chèn] 心[xīn]
+nawu	南无.txt	南[nā] 无[wú]
+# The usual tone for what was typed
+mudi	目的.docx	目[mù] 的[dì]
+zhaoji	着急.txt	着[zháo] 急[jí]
+shuizhao	睡着.jpg	睡[shuì] 着[zháo]
+huyu	呼吁.docx	呼[hū] 吁[yù]
+pangguang	膀胱.pdf	膀[páng] 胱[guāng]
+kuangjia	框架.docx	框[kuàng] 架[jià]
+jizhu	脊柱.jpg	脊[jǐ] 柱[zhù]
+xiaochuan	哮喘.pdf	哮[xiào] 喘[chuǎn]
+# A neutral tone only where the character has no other one
+dianzi	电子.pdf	电[diàn] 子[zǐ]
+zimulu	子目录.txt	子[zǐ] 目[mù] 录[lù]
+women	我们的.txt	我[wǒ] 们[men]
+kanzhe	看着.jpg	看[kàn] 着[zhe]
+# By character, not by word: `杠杆` itself is `gànggǎn`
+ganggan	杠杆.docx	杠[gàng] 杆[gān]
+
+# Initials
+xm	项目.docx	项[x]iàng 目[m]ù
+xmjh	项目计划.docx	项[x]iàng 目[m]ù 计[j]ì 划[h]uà
+xm	2026 项目.docx	项[x]iàng 目[m]ù
+zg	中国.png	中[z]hōng 国[g]uó
+zhg	中国.png	中[zh]ōng 国[g]uó
+z	中国.png	中[z]hōng
+xm	项_目.docx	项[x]iàng 目[m]ù
+# With something left out between them
+xmbg	项目季度报告.docx	项[x]iàng 目[m]ù 报[b]ào 告[g]ào
+xmpan	项目报告胖.docx	项[x]iàng 目[m]ù 胖[pán]
+xmcho	项目报告重.docx	项[x]iàng 目[m]ù 重[chó]ng
+
+# Names in the design
+xmjh	项目激活清单.xlsx	项[x]iàng 目[m]ù 激[j]ī 活[h]uó
+xmjh	新媒介画册.pdf	新[x]īn 媒[m]éi 介[j]iè 画[h]uà
+xmjh	小满节画面.png	小[x]iǎo 满[m]ǎn 节[j]ié 画[h]uà
+xmjh	厦门交互设计展.pptx	厦[x]ià 门[m]én 交[j]iāo 互[h]ù
+xmjh	厦门集美海湾.jpg	厦[x]ià 门[m]én 集[j]í 海[h]ǎi
+bssj	版式设计	版[b]ǎn 式[s]hì 设[s]hè 计[j]ì
+zy	摘要.docx	摘[z]hāi 要[y]ào
+
+# Mixed, also with text
+xmujh	项目计划.docx	项[x]iàng 目[mù] 计[j]ì 划[h]uà
+项mu	项目.docx	目[mù]
+项m	项目.docx	目[m]ù
+xiang目	项目.docx	项[xiàng]
+hcv3	画册V3终稿.pdf	画[h]uà 册[c]è
+hetong2024	合同2024.docx	合[hé] 同[tóng]
+xm.docx	项目.docx	项[x]iàng 目[m]ù
+gfsm	GF说明.md	说[s]huō 明[m]íng
+
+# Several words, in any order
+jihua xiangmu	项目计划.docx	项[xiàng] 目[mù] 计[jì] 划[huà]
+2024 bg	报告 2024.docx	报[b]ào 告[g]ào
+计划 xm	项目计划.docx	项[x]iàng 目[m]ù
+jihua 项目	项目计划.docx	计[jì] 划[huà]
+xiang xm	旧项目.docx	项[xiàng] 目[m]ù
+# One of them only similar, or with a typing error
+jihua zhongjie	总结计划.docx	总[zǒng] 结[jié] 计[jì] 划[huà]
+xm reprot	report 项目.docx	项[x]iàng 目[m]ù
+
+# The letter ü
+lvse	绿色.png	绿[lǜ] 色[sè]
+LÜse	绿色.png	绿[lǜ] 色[sè]
+lyuse	绿色.png	绿[lǜ] 色[sè]
+nver	女儿.jpg	女[nǚ] 儿[ér]
+nuer	女儿.jpg	女[nǚ] 儿[ér]
+lvyou	旅游.docx	旅[lǚ] 游[yóu]
+luyou	旅游.docx	旅[lǚ] 游[yóu]
+celue	策略.docx	策[cè] 略[lüè]
+celve	策略.docx	策[cè] 略[lüè]
+celu	策略.docx	策[cè] 略[lü]è
+ls	绿色.png	绿[l]ǜ 色[s]è
+# `lu` is a reading of its own, as in `绿林`
+luse	绿色.png	绿[lù] 色[sè]
+
+# Another character of the same sound
+项木	项目.docx	目[]mù
+向目	项目.docx	项[]xiàng
+向木	项目.docx	项[]xiàng 目[]mù
+虫庆	重庆.docx	重[]chóng
+向mu	项目.docx	项[]xiàng 目[mù]
+
+# Similar sounds
+zhongjie	总结.docx	总[zǒng] 结[jié]
+zongjie	钟杰.docx	钟[zhōng] 杰[jié]
+sanghai	上海.jpg	上[shàng] 海[hǎi]
+chenji	成绩.xlsx	成[chéng] 绩[jì]
+zsanghai	中上海.jpg	中[zh]ōng 上[shàng] 海[hǎi]
+zhsanghai	总上海.jpg	总[z]ǒng 上[shàng] 海[hǎi]
+cangq	长期.docx	长[cháng] 期[q]ī
+zaxinzong	扎新中.docx	扎[zā] 新[xīn] 中[zhōng]
+
+# Traditional characters
+xiangmu	專案項目.docx	項[xiàng] 目[mù]
+zuankong	鉆孔.jpg	鉆[zuān] 孔[kǒng]
+zhongqing	重慶.jpg	重[zhòng] 慶[qìng]
+fapiao	發票.pdf	發[fā] 票[piào]
+qianlong	乾隆.docx	乾[qián] 隆[lóng]
+# With a tone of their own where one simplified form stands for several characters
+toufa	頭髮.jpg	頭[tóu] 髮[fà]
+yizhi	一隻.jpg	一[yī] 隻[zhī]
+angzang	骯髒.txt	骯[āng] 髒[zāng]
+huyu	呼籲.docx	呼[hū] 籲[yù]
+gongpu	公僕.docx	公[gōng] 僕[pú]
+zhengjie	癥結.docx	癥[zhēng] 結[jié]
+# As in mainland China
+chengji	成績.xlsx	成[chéng] 績[jì]
+zuji	足跡.jpg	足[zú] 跡[jì]
+项mu	項目.docx	目[mù]
+
+# Among other characters
+xm	😀项目.docx	项[x]iàng 目[m]ù
+xm	café 项目.docx	项[x]iàng 目[m]ù
+hong	𬭎.txt	𬭎[hóng]
+xm	ガイド 项目.docx	项[x]iàng 目[m]ù
+
+# Typed as they are, by the first letters of words, with typing errors, or not found
+项目	项目.docx	-
+项目	項目.docx	-
+計劃	项目计划.docx	-
+目	项目.docx	-
+计划 项目	项目计划.docx	-
+合同张三	合同-张三.docx	-
+项目计划	项目_计划.docx	-
+项报	项目报告.docx	-
+xm	xm 项目.docx	-
+report	report 报告.docx	-
+gfs	GoodFilesSetup.exe	-
+xiagnmu	项目.docx	-
+reprot	report.docx	-
+huace	项目.docx	-
+xiangmu	向日葵.jpg	-
+	项目.docx	-
