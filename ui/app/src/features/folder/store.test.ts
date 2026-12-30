@@ -233,6 +233,17 @@ describe("while the rest of a folder arrives that was seen before", () => {
     expect(chosen()).toEqual([0, 3]);
   });
 
+  test("another order also counts while the folder is still being opened", async () => {
+    void openFolder(work);
+    void sortBy("size");
+    await answer(sent("browse.setView").at(-1));
+    listing = await arrive("D:", names.slice(0, 2), false);
+    await answer(sent("browse.setView").at(-1));
+    const { reveal } = get();
+    order(listing, 2, names);
+    expect(get().reveal).toBe(reveal);
+  });
+
   test("scrolling in one folder does not count for the next", async () => {
     chosePosition();
     void openFolder(place("E:"));

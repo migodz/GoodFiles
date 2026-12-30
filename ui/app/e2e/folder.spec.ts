@@ -337,7 +337,7 @@ test("rows do not move when reading ends", async ({ page }) => {
     return (await page.locator("#folder-row-0").boundingBox())?.y;
   };
   const reading = await topOfRows("loading");
-  await expect(page.getByText("正在读取，已载入 16 个项目")).toBeVisible();
+  await expect(page.getByText("正在读取，已读取 16 个项目")).toBeVisible();
   expect(await topOfRows("")).toBe(reading);
 });
 
@@ -580,9 +580,9 @@ test("a folder whose reading was interrupted says so and keeps its rows", async 
   await expect(page.getByText("正在读取")).toBeVisible();
 
   await expect(banner(page)).toContainText("无法连接到此位置");
-  await expect(banner(page)).toContainText("仅显示已载入的项目");
+  await expect(banner(page)).toContainText("仅显示已读取的项目");
   await expect(page.getByText("正在读取")).toHaveCount(0);
-  await expect(page.getByText("已载入 400 个项目")).toBeVisible();
+  await expect(page.getByText("已读取 400 个项目")).toBeVisible();
   // Nobody loses the row they point at, or the keyboard.
   expect(await last.boundingBox()).toEqual(before);
   await expect(page.getByRole("grid")).toBeFocused();
@@ -602,7 +602,7 @@ test("reading can be stopped, and what was read stays", async ({ page }) => {
   await stop.focus();
   await page.keyboard.press("Enter");
   await expect(banner(page)).toContainText("已停止读取");
-  await expect(page.getByText("已载入 16 个项目")).toBeVisible();
+  await expect(page.getByText("已读取 16 个项目")).toBeVisible();
   await expect(page.locator("#folder-row-0")).toBeVisible();
   await expect(page.getByRole("grid")).toBeFocused();
 });
@@ -719,18 +719,48 @@ test("scrolling with the space bar while the rest arrives chooses the position",
   expect(Math.abs((await topOf(page)) - chosen)).toBeLessThan(400);
 });
 
-test("the current row stays in view when the banner appears below it", async ({ page }) => {
+test("the current row stays completely in view above the banner", async ({ page }) => {
   await page.goto(open({ state: "interrupted", rows: "400" }));
   await expect(page.getByRole("grid")).toBeFocused();
+  /** How much of the current row is covered, with the rows that fade out above the banner. */
+  const covered = () =>
+    page.evaluate(() => {
+      const current = document.querySelector("[role=grid]")?.getAttribute("aria-activedescendant");
+      const row = document.getElementById(current ?? "")?.getBoundingClientRect();
+      const fade = document.querySelector("[class*=interrupted]");
+      if (!row || !fade) throw new Error("No row or no banner");
+      const height = Number.parseFloat(getComputedStyle(fade, "::before").height);
+      return row.bottom - (fade.getBoundingClientRect().top - height);
+    });
   await page.keyboard.press("End");
   await expect(page.locator("#folder-row-399")).toBeInViewport({ ratio: 1 });
   await expect(banner(page)).toBeVisible();
-  const top = async () => (await banner(page).boundingBox())?.y ?? 0;
-  const bottom = async () => {
-    const box = await page.locator("#folder-row-399").boundingBox();
-    return (box?.y ?? 0) + (box?.height ?? 0);
-  };
-  await expect.poll(async () => (await bottom()) <= (await top())).toBe(true);
+  await expect.poll(covered).toBeLessThanOrEqual(0);
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowDown");
+  await expect.poll(covered).toBeLessThanOrEqual(0);
+  await page.keyboard.press("End");
+  await expect.poll(covered).toBeLessThanOrEqual(0);
+});
+
+test("the banner leaves the rows alone for those who use the mouse", async ({ page }) => {
+  await page.goto(open({ state: "interrupted", rows: "400" }));
+  await page.locator("#folder-row-3").click();
+  await page.mouse.wheel(0, 1000);
+  await expect.poll(() => topOf(page)).toBe(1000);
+  await expect(banner(page)).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(await topOf(page)).toBe(1000);
+});
+
+test("a held Esc only lets go of the selection", async ({ page }) => {
+  await page.goto(open({ state: "loading" }));
+  await page.locator("#folder-row-2").click();
+  for (let i = 0; i < 5; i++) await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await expect(selected(page)).toHaveCount(0);
+  await page.waitForTimeout(100);
+  await expect(page.getByText("正在读取")).toBeVisible();
 });
 
 test("the banner gives the reason when only the code is known", async ({ page }) => {
@@ -738,7 +768,7 @@ test("the banner gives the reason when only the code is known", async ({ page })
   await expect(banner(page)).toContainText("读取已中断");
   await expect(banner(page)).toContainText("网络连接失败");
   await page.locator("#folder-row-2").click();
-  await expect(page.getByText("已载入 16 个项目，已选择 1 个")).toBeVisible();
+  await expect(page.getByText("已读取 16 个项目，已选择 1 个")).toBeVisible();
 });
 
 test("going through the column headings with Tab does not scroll", async ({ page }) => {
