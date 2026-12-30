@@ -482,17 +482,21 @@ pub struct OperationList {
 /// and `created` are paths after it. Two items that exchange their names are two entries of
 /// `moved`. What depends on an earlier change comes in a later event.
 ///
-/// The contents of a folder are not listed, except when it is merged into a folder that was
-/// there: then each item is listed, and the source folder is in `removed` once it is deleted.
+/// The contents of a folder are not listed when all of it was copied, moved, restored or
+/// deleted. They are when it was merged into a folder that was there, and when only a part of
+/// it is done, for example after a failure or `ops.cancel`: then each item that has arrived or
+/// is gone is listed, and the source folder is in `removed` once it is deleted.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ItemsChanged {
     pub task: TaskId,
     /// When the operation last began to work, not when it was put in the queue: undoing, redoing
-    /// and trying again each begin anew. Nothing was at a target that is not in `removed`. So
-    /// what the user wrote about that path since then is meant for the item that arrived there.
+    /// and trying again each begin anew. When a target is neither in `removed` nor a source in
+    /// the same event, nothing was there. So what the user wrote about that path since then is
+    /// meant for the item that arrived there.
     pub started_ms: TimestampMs,
-    /// The folder that the user copied or moved to. `null` for other operations, and when one
+    /// The folder that the user chose in `Copy`, `Move` or `Extract`, or that `CreateFolder`
+    /// made for the items. `null` for other operations, for those of an assistant, and when one
     /// is undone or redone.
     pub destination: Option<String>,
     /// New and copied items.
@@ -502,11 +506,12 @@ pub struct ItemsChanged {
     /// Items that are back after they were deleted: restored from the recycle bin, or by undoing
     /// or redoing an operation, also folders that this creates again. From where they were
     /// deleted, and to where they are now. They are not in `created`.
-    pub restored: Vec<PathChange>,
+    pub restored: Vec<RestoredItem>,
     /// Deleted or recycled, but not what is deleted from the recycle bin: another item can have
     /// its former path. An item that `created`, `moved` or `restored` has replaced is here as
     /// well, with the path that both have, and all that was written about it until now belongs
-    /// to it.
+    /// to it. When it goes long before the other arrives, as a folder that is replaced from
+    /// another drive, an event of its own says so at once.
     pub removed: Vec<String>,
 }
 
@@ -544,6 +549,16 @@ pub struct RecycleBins {
 pub struct RecycleBinChanged {
     /// `RecycleBin::drive`.
     pub drives: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredItem {
+    pub from: String,
+    pub to: String,
+    /// Tells apart several items that were deleted at the same path. `null` for a folder that
+    /// is created again.
+    pub deleted_ms: Option<TimestampMs>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

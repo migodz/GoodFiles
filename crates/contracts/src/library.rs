@@ -49,8 +49,8 @@ pub struct MergeTagsParams {
 /// Answer of the commands that change tags or what has them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct TagChange {
-    /// For `library.revertTags`, at least until the application ends and as long as the
-    /// operation journal keeps entries. `null` when nothing changed.
+    /// For `library.revertTags`, also after a restart: for as long as `settings.historyDays`
+    /// says, or until `library.clearTagChanges`. `null` when nothing changed.
     pub change: Option<String>,
 }
 
@@ -76,6 +76,8 @@ pub struct PathsParams {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct ItemRecord {
     pub path: String,
+    /// Whether it is a folder, or was when it was last there. `null` when nothing is known.
+    pub folder: Option<bool>,
     /// Tag identifiers.
     pub tags: Vec<String>,
     /// Note on a file, or description of a folder.
@@ -126,8 +128,21 @@ pub struct SetFolderView {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Favorite {
+    pub path: String,
+    /// As in `ItemRecord`.
+    pub folder: Option<bool>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Favorites {
     /// In display order.
+    pub items: Vec<Favorite>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SetFavoritesParams {
+    /// In display order. What is not here is no longer a favourite.
     pub paths: Vec<String>,
 }
 
@@ -174,7 +189,8 @@ pub struct ClearRecentParams {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct ForgottenRecent {
     /// For `library.restoreRecent`. Kept in memory only, so that nothing of it stays on the
-    /// disk. `null` when nothing was forgotten.
+    /// disk, and until `library.clearRecent` or until the user excludes a folder or turns the
+    /// setting off. `null` when nothing was forgotten.
     pub forgotten: Option<String>,
 }
 
@@ -268,14 +284,21 @@ pub struct LibraryChanged {
 contract! {
     commands {
         GetTags = "library.tags" (Empty) -> TagList;
-        /// A tag that is no longer in the list is deleted, and removed from its items.
+        /// Adds and changes tags, and puts them in this order. Tags that are not in the list
+        /// stay, behind the others, so that a window that does not know of a new tag yet cannot
+        /// delete it.
         SetTags = "library.setTags" (TagList) -> TagChange;
+        /// Its items lose the tag; the files stay.
+        DeleteTag = "library.deleteTag" (TagParams) -> TagChange;
         MergeTags = "library.mergeTags" (MergeTagsParams) -> TagChange;
         AssignItemTags = "library.assignTags" (AssignTags) -> TagChange;
-        /// Undoes one change of tags: names, colours, order and items are as before it, and what
-        /// changed since then and has nothing to do with it stays. Fails with `changed` when that
-        /// is not possible, and with `notFound` when the change is no longer kept.
+        /// Undoes one change of tags. A tag gets back all that it had: identifier, name, colour,
+        /// place in the order and in the sidebar, view and items. What changed since then and
+        /// has nothing to do with it stays. Fails with `changed` when that is not possible, and
+        /// with `notFound` when the change is no longer kept.
         RevertTags = "library.revertTags" (RevertTagsParams) -> Empty;
+        /// Forgets how to undo changes of tags; the tags stay. Goes with `ops.clearJournal`.
+        ClearTagChanges = "library.clearTagChanges" (Empty) -> Empty;
         GetTagUses = "library.tagUses" (Empty) -> TagUses;
         /// Everything that has this tag, for the tag page and for searches by tag.
         FindTagged = "library.tagged" (TagParams) -> TaggedItems;
@@ -289,11 +312,12 @@ contract! {
         /// Returns every folder to the default view.
         ClearViews = "library.clearFolderViews" (Empty) -> Empty;
         GetFavorites = "library.favorites" (Empty) -> Favorites;
-        SetFavorites = "library.setFavorites" (Favorites) -> Empty;
+        SetFavorites = "library.setFavorites" (SetFavoritesParams) -> Empty;
         /// Empty while the setting `settings.keepRecent` is off, like `library.frequent`.
         GetRecent = "library.recent" (RecentItemsQuery) -> RecentItems;
         RecordOpened = "library.recordOpened" (PathsParams) -> Empty;
-        /// Removes single items from the recent and the frequent ones; the files stay.
+        /// Removes single items from the recent ones, the frequent ones and the recent
+        /// destinations; the files stay.
         ForgetRecent = "library.forgetRecent" (PathsParams) -> ForgottenRecent;
         /// Undoes `library.forgetRecent`, with the former times and how often a folder was used.
         /// Fails with `notFound` when it is no longer kept.

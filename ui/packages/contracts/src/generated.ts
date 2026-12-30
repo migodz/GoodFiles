@@ -67,28 +67,10 @@ export type ChangeKind = { "kind": "rename", newName: string, } | { "kind": "mov
 
 export type ChangePlan = { id: string, model: string, changes: Array<ProposedChange>, };
 
-export type ChangeTarget = { task: TaskId, 
 /**
- * The new folder, or the new path of an archive that is written.
- */
-target: string, };
-
-/**
- * Checks new names without changing anything, as they are when all of the changes are made:
- * items can exchange their names, and a name is taken when another item of the folder keeps it
- * or gets it as well. Each item is judged in its own folder, along with the items there that are
- * not in the request.
+ * Checks new names without changing anything.
  */
 export type CheckRename = { changes: Array<RenameChange>, };
-
-/**
- * Looks for conflicts of a copy or move without starting it.
- */
-export type CheckTarget = { items: Array<ItemRef>, 
-/**
- * A folder. Nothing is taken in one that does not exist yet.
- */
-target: string, };
 
 export type ChecksumAlgorithm = "md5" | "sha1" | "sha256" | "sha512";
 
@@ -134,34 +116,11 @@ export type CloudCredentials = { provider: string, model: string, baseUrl: strin
 
 export type CompressionLevel = "store" | "fast" | "normal" | "best";
 
+export type Conflict = { id: number, incoming: FileFacts, existing: FileFacts, 
 /**
- * The name of an item is taken at the target.
- *
- * Before anything is written, all chosen items are compared with the target. When that finds
- * conflicts, the operation waits in `needsDecision`, with `OperationStatus::has_changes` still
- * `false`, until all of them are decided. Only operations of MCP clients, which no window
- * began, do not wait: they do the other items first.
- *
- * Conflicts that come up later, inside of folders that are united or because a file has
- * appeared meanwhile, do not stop the other items either.
+ * Both files have the same content.
  */
-export type Conflict = { 
-/**
- * When one of the two is changed before the decision, the conflict gets another `id` along
- * with the new facts, so that no decision applies to a file that the user has not seen.
- * When one of them is gone, so is the conflict.
- */
-id: number, incoming: FileFacts, existing: FileFacts, 
-/**
- * Whether both files have the same content; `null` as long as that is not known, and for
- * folders.
- */
-identical: boolean | null, 
-/**
- * Name that the incoming item gets with `keepBoth`. Another one only if this one is taken
- * before the decision is carried out.
- */
-keepBothName: string, };
+identical: boolean | null, };
 
 export type ConflictDecision = { conflict: number, resolution: Resolution, };
 
@@ -329,7 +288,7 @@ truncated: boolean, };
 
 export type Extraction = { extraction: number, };
 
-export type Failures = { items: Array<ItemFailure>, };
+export type Failures = { items: Array<ErrorInfo>, };
 
 export type FailuresQuery = { task: TaskId, 
 /**
@@ -341,11 +300,17 @@ offset: number,
  */
 limit: number, };
 
+export type Favorite = { path: string, 
+/**
+ * As in `ItemRecord`.
+ */
+folder: boolean | null, };
+
 export type Favorites = { 
 /**
  * In display order.
  */
-paths: Array<string>, };
+items: Array<Favorite>, };
 
 export type FileChecksum = { path: string, 
 /**
@@ -399,7 +364,8 @@ samples: Array<string>, };
 export type ForgottenRecent = { 
 /**
  * For `library.restoreRecent`. Kept in memory only, so that nothing of it stays on the
- * disk. `null` when nothing was forgotten.
+ * disk, and until `library.clearRecent` or until the user excludes a folder or turns the
+ * setting off. `null` when nothing was forgotten.
  */
 forgotten: string | null, };
 
@@ -496,7 +462,8 @@ export type InvokeVerb = { menu: number, verb: number, };
 
 export type ItemDetails = { path: string, state: ItemState, 
 /**
- * By the extension while the item cannot be read.
+ * By the extension while the item cannot be read, so never `folder` then; `library` knows
+ * what was a folder.
  */
 kind: FileKind, 
 /**
@@ -519,18 +486,13 @@ export type ItemFacts = {
  */
 typeName: string | null, createdMs: number | null, modifiedMs: number | null, accessedMs: number | null, readOnly: boolean | null, hidden: boolean | null, };
 
-/**
- * An item that an operation could not deal with.
- */
-export type ItemFailure = { 
-/**
- * Unique in the task. A failure of a later attempt has another one.
- */
-id: number, error: ErrorInfo, };
-
 export type ItemParams = { item: ItemRef, };
 
 export type ItemRecord = { path: string, 
+/**
+ * Whether it is a folder, or was when it was last there. `null` when nothing is known.
+ */
+folder: boolean | null, 
 /**
  * Tag identifiers.
  */
@@ -570,18 +532,22 @@ export type ItemState = "present" | "missing" | "offline";
  * and `created` are paths after it. Two items that exchange their names are two entries of
  * `moved`. What depends on an earlier change comes in a later event.
  *
- * The contents of a folder are not listed, except when it is merged into a folder that was
- * there: then each item is listed, and the source folder is in `removed` once it is deleted.
+ * The contents of a folder are not listed when all of it was copied, moved, restored or
+ * deleted. They are when it was merged into a folder that was there, and when only a part of
+ * it is done, for example after a failure or `ops.cancel`: then each item that has arrived or
+ * is gone is listed, and the source folder is in `removed` once it is deleted.
  */
 export type ItemsChanged = { task: TaskId, 
 /**
  * When the operation last began to work, not when it was put in the queue: undoing, redoing
- * and trying again each begin anew. Nothing was at a target that is not in `removed`. So
- * what the user wrote about that path since then is meant for the item that arrived there.
+ * and trying again each begin anew. When a target is neither in `removed` nor a source in
+ * the same event, nothing was there. So what the user wrote about that path since then is
+ * meant for the item that arrived there.
  */
 startedMs: number, 
 /**
- * The folder that the user copied or moved to. `null` for other operations, and when one
+ * The folder that the user chose in `Copy`, `Move` or `Extract`, or that `CreateFolder`
+ * made for the items. `null` for other operations, for those of an assistant, and when one
  * is undone or redone.
  */
 destination: string | null, 
@@ -598,12 +564,13 @@ moved: Array<PathChange>,
  * or redoing an operation, also folders that this creates again. From where they were
  * deleted, and to where they are now. They are not in `created`.
  */
-restored: Array<PathChange>, 
+restored: Array<RestoredItem>, 
 /**
  * Deleted or recycled, but not what is deleted from the recycle bin: another item can have
  * its former path. An item that `created`, `moved` or `restored` has replaced is here as
  * well, with the path that both have, and all that was written about it until now belongs
- * to it.
+ * to it. When it goes long before the other arrives, as a folder that is replaced from
+ * another drive, an event of its own says so at once.
  */
 removed: Array<string>, };
 
@@ -640,24 +607,7 @@ offset: number,
  */
 limit: number, };
 
-export type JournalEntry = { id: string, 
-/**
- * When it ended.
- */
-atMs: number, operation: OperationSummary, 
-/**
- * How it ended: `done`, `partial`, `failed` or `cancelled`. Retrying the failed items, or
- * skipping them, changes this entry and adds none.
- */
-state: OperationState, 
-/**
- * The copies were compared with the originals.
- */
-verified: boolean, 
-/**
- * Number and size of what was finished.
- */
-items: number, bytes: number, undone: boolean, canUndo: boolean, };
+export type JournalEntry = { id: string, atMs: number, operation: OperationSummary, items: number, undone: boolean, canUndo: boolean, };
 
 export type JournalEntryParams = { 
 /**
@@ -665,9 +615,11 @@ export type JournalEntryParams = {
  */
 entry: string, };
 
-export type JournalPart = "all" | "automated" | "transfers";
-
-export type JournalQuery = { limit: number, part: JournalPart, 
+export type JournalQuery = { limit: number, 
+/**
+ * Only changes that AI and MCP clients made.
+ */
+automatedOnly: boolean, 
 /**
  * Return entries older than this one.
  */
@@ -1015,13 +967,9 @@ export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string,
  */
 folders: Array<string>, moves: Array<Relocation>, options: TransferOptions, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, 
 /**
- * Put into the new folder. Creating it is undone together with this.
+ * Moved into the new folder.
  */
-items: Array<ItemRef>, 
-/**
- * Copies the items instead of moving them.
- */
-copy: boolean, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createFromClipboard", parent: string, 
+items: Array<ItemRef>, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createFromClipboard", parent: string, 
 /**
  * Without extension, which follows from the content. `null` chooses a name.
  */
@@ -1039,23 +987,13 @@ password: Secret | null, } | { "kind": "extract", archives: Array<ItemRef>, targ
  */
 entries: Array<string>, 
 /**
- * Each archive gets a new folder in `target`, named after it. When that name is taken,
- * it is the next free one, such as `name (2)`, whatever `on_conflict` says.
+ * Each archive gets a folder of its own in `target`, named after it.
  */
 ownFolder: boolean, 
-/**
- * As in `TransferOptions`, for what is placed in `target`.
- */
-onConflict: Resolution | null, 
 /**
  * Fails with `passwordRequired` when it is missing or wrong.
  */
 password: Secret | null, } | { "kind": "setAttributes", items: Array<ItemRef>, 
-/**
- * Also renames the item, so that both changes are undone together. Only for a single
- * item; `null` keeps the name.
- */
-newName: string | null, 
 /**
  * `null` leaves an attribute as it is.
  */
@@ -1067,34 +1005,16 @@ recursive: boolean, } | { "kind": "checksum", items: Array<ItemRef>, algorithm: 
 /**
  * Reads files of equal size to their end. Without it, size and date decide.
  */
-contents: boolean, 
-/**
- * Also what is inside of folders that both sides have. Without it, those folders are
- * not looked into.
- */
-recursive: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, } | { "kind": "restore", 
+contents: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, } | { "kind": "restore", 
 /**
  * `RecycledItem::id`.
  */
-items: Array<string>, 
-/**
- * Folder for all of them. `null` puts each one back where it was.
- */
-target: string | null, } | { "kind": "restoreAll", scope: RecycleScope, } | { "kind": "restoreVersion", 
-/**
- * `Version::path`. A folder is united with the present one: files of the same name are
- * replaced, and those that came later stay.
- */
-version: string, 
-/**
- * New path of the item, including the name, which can be missing by now.
- */
-target: string, } | { "kind": "purge", 
+items: Array<string>, } | { "kind": "purge", 
 /**
  * `RecycledItem::id`. An empty list is invalid, so that a mistake cannot delete
  * everything.
  */
-items: Array<string>, } | { "kind": "emptyRecycleBin", scope: RecycleScope, };
+items: Array<string>, } | { "kind": "emptyRecycleBin" };
 
 export type OperationKind = "copy" | "move" | "arrange" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore" | "purge" | "setAttributes" | "checksum" | "compare" | "synchronise";
 
@@ -1102,53 +1022,27 @@ export type OperationList = { items: Array<OperationStatus>, };
 
 export type OperationState = "queued" | "preparing" | "running" | "paused" | "needsDecision" | "verifying" | "done" | "partial" | "failed" | "cancelled";
 
-/**
- * Sent as `ops.statusChanged` whenever the state or the conflicts change, and otherwise at most
- * every 100 ms for each operation.
- */
 export type OperationStatus = { task: TaskId, operation: OperationSummary, 
 /**
  * Whether this makes the change, or undoes or repeats an earlier one.
  */
-step: OperationStep, state: OperationState, 
-/**
- * Why, while the state is `paused`.
- */
-paused: PauseReason | null, 
-/**
- * Something was written, moved or deleted. Until then, `ops.cancel` leaves everything as
- * it was.
- */
-hasChanges: boolean, doneItems: number, totalItems: number, doneBytes: number, totalBytes: number, bytesPerSecond: number, remainingMs: number | null, current: string | null, 
+step: OperationStep, state: OperationState, doneItems: number, totalItems: number, doneBytes: number, totalBytes: number, bytesPerSecond: number, remainingMs: number | null, current: string | null, 
 /**
  * Undecided ones, at most 100; more follow when these are decided.
  */
-conflicts: Array<Conflict>, 
-/**
- * All undecided ones that were found so far.
- */
-openConflicts: number, failedItems: number, 
+conflicts: Array<Conflict>, failedItems: number, 
 /**
  * The first 100 of them; `ops.failures` returns all.
  */
-failures: Array<ItemFailure>, canUndo: boolean, };
+failures: Array<ErrorInfo>, canUndo: boolean, };
 
 export type OperationStep = "do" | "undo" | "redo";
 
 export type OperationSummary = { kind: OperationKind, origin: Origin, source: string | null, target: string | null, 
 /**
- * Items that were chosen: 5 for five folders, whatever they contain. 0 when the operation
- * has none, as for `EmptyRecycleBin`.
- */
-chosenItems: number, 
-/**
  * Name of the first item, for labels such as "3 items including …".
  */
-sample: string | null, 
-/**
- * Kind of that item. `null` when it is not known, such as before `preparing` is over.
- */
-sampleKind: FileKind | null, };
+sample: string | null, };
 
 export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "kind": "mcp", client: string, plan: string, };
 
@@ -1182,16 +1076,6 @@ export type PathParams = { path: string, };
 export type PathSuggestions = { paths: Array<string>, };
 
 export type PathsParams = { paths: Array<string>, };
-
-/**
- * Copies, moves to another drive, archives and synchronisation pause for the reasons that are
- * not up to the user, and lose nothing of what is done. Other operations are short and fail.
- */
-export type PauseReason = { "kind": "user" } | { "kind": "connectionLost", path: string, } | { "kind": "driveRemoved", path: string, } | { "kind": "diskFull", path: string, 
-/**
- * How much more has to be free.
- */
-missingBytes: number, };
 
 /**
  * Timing marks recorded by the interface; see docs/architecture/performance.md.
@@ -1372,67 +1256,11 @@ folders?: boolean, };
 
 export type RecentQuery = { limit: number, };
 
-/**
- * The recycle bin of this user on one drive.
- */
-export type RecycleBin = { 
-/**
- * Root folder of the drive, such as `C:\`.
- */
-drive: string, 
-/**
- * `false` when Windows is set to delete at once on this drive. What was recycled before is
- * still there and counted.
- */
-enabled: boolean, items: number, bytes: number, 
-/**
- * Limit in the settings of Windows. `Recycle` fails with `noRecycleBin` for larger items.
- * `null` when Windows does not tell.
- */
-capacity: number | null, };
-
-/**
- * Items were recycled, restored or deleted, by whichever application. Sent at most once a
- * second, from the first `ops.recycleBins` or `ops.recycled` on.
- */
-export type RecycleBinChanged = { 
-/**
- * `RecycleBin::drive`.
- */
-drives: Array<string>, };
-
-export type RecycleBins = { 
-/**
- * In the order of the drive letters. Drives that cannot have a bin are left out.
- */
-bins: Array<RecycleBin>, };
-
-/**
- * Which recycle bins an operation or a query concerns. It has to be stated: a request without
- * it is invalid and never means all.
- */
-export type RecycleScope = { "kind": "all" } | { "kind": "drive", drive: string, };
-
 export type RecycledItem = { 
 /**
- * Identifies the item in the recycle bin. It is also the path of the item there: an
- * `ItemRef::Path` with it serves for thumbnails, previews, properties and sizes. Operations
- * other than `Restore` and `Purge` refuse it with `invalidRequest`.
+ * Identifies the item in the recycle bin.
  */
-id: string, name: string, originalPath: string, kind: FileKind, 
-/**
- * Of everything inside, for a folder. `null` when it is not known.
- */
-size: number | null, deletedMs: number, 
-/**
- * Whether the folder that contained it is still there. This and `name_taken` tell the
- * state at the time of the answer.
- */
-originalFolderExists: boolean, 
-/**
- * Whether something else has its name in that folder now.
- */
-nameTaken: boolean, };
+id: string, name: string, originalPath: string, kind: FileKind, size: number | null, deletedMs: number, };
 
 export type RecycledItems = { items: Array<RecycledItem>, 
 /**
@@ -1441,40 +1269,20 @@ export type RecycledItems = { items: Array<RecycledItem>,
  */
 next: string | null, 
 /**
- * Number and size of everything that meets the conditions, on all pages.
+ * Number and size of everything in the recycle bin.
  */
-totalItems: number, totalBytes: number, 
-/**
- * How many items of each kind meet the conditions other than `kinds`. Kinds without any
- * are left out.
- */
-kinds: Array<RecycledKind>, };
+totalItems: number, totalBytes: number, };
 
-export type RecycledKind = { kind: FileKind, items: number, };
-
-/**
- * Items must meet every condition that is set.
- */
-export type RecycledQuery = { scope: RecycleScope, sort: RecycledSortKey, descending: boolean, collation: ChineseCollation, 
-/**
- * Text in the name; matched like a search, pinyin included. Empty means all.
- */
-filter: string, 
-/**
- * Only these kinds. Empty means all.
- */
-kinds: Array<FileKind>, deletedAfterMs: number | null, deletedBeforeMs: number | null, 
+export type RecycledQuery = { 
 /**
  * At most 200 are returned.
  */
 limit: number, 
 /**
- * `RecycledItems::next` of the previous answer to the same query. `null` starts with the
- * first item.
+ * `RecycledItems::next` of the previous answer. `null` starts with the most recently
+ * deleted item.
  */
 after: string | null, };
-
-export type RecycledSortKey = "name" | "originalPath" | "deleted" | "kind" | "size";
 
 export type ReleaseParams = { 
 /**
@@ -1502,11 +1310,7 @@ problems: Array<ErrorInfo | null>, };
 
 export type Resolution = "merge" | "replace" | "keepBoth" | "keepNewer" | "skip";
 
-export type ResolveConflicts = { task: TaskId, 
-/**
- * Those about conflicts that are no longer there are passed over.
- */
-decisions: Array<ConflictDecision>, 
+export type ResolveConflicts = { task: TaskId, decisions: Array<ConflictDecision>, 
 /**
  * Decides all other conflicts of the operation, also those still to come. A folder is
  * never replaced this way, only by a decision of its own:
@@ -1521,11 +1325,12 @@ export type ResolvedTheme = "light" | "dark";
 
 export type RestoreRecentParams = { forgotten: string, };
 
-export type RetryFailures = { task: TaskId, 
+export type RestoredItem = { from: string, to: string, 
 /**
- * `ItemFailure::id`. `null` means all.
+ * Tells apart several items that were deleted at the same path. `null` for a folder that
+ * is created again.
  */
-failures: Array<number> | null, };
+deletedMs: number | null, };
 
 export type RevertTagsParams = { change: string, 
 /**
@@ -1656,6 +1461,12 @@ export type Secret = string;
 
 export type SetClipboard = { items: Array<ItemRef>, effect: TransferEffect, };
 
+export type SetFavoritesParams = { 
+/**
+ * In display order. What is not here is no longer a favourite.
+ */
+paths: Array<string>, };
+
 export type SetFileDetails = { 
 /**
  * At most 100. The interface sends more in several requests, which gives the progress and
@@ -1765,22 +1576,7 @@ export type Side = "left" | "right";
 
 export type SizeRange = "small" | "medium" | "large" | "huge" | "unknown";
 
-export type SkipFailures = { task: TaskId, 
-/**
- * `ItemFailure::id`.
- */
-failures: Array<number>, };
-
 export type SortKey = "name" | "modified" | "created" | "size" | "kind" | "tag";
-
-/**
- * The speed of an operation since it began.
- */
-export type SpeedHistory = { 
-/**
- * In the order of `done_bytes`, at most 200, spread evenly.
- */
-points: Array<SpeedPoint>, };
 
 /**
  * One limit for all transfers together, kept until it is changed.
@@ -1790,8 +1586,6 @@ export type SpeedLimit = {
  * `null` means no limit.
  */
 bytesPerSecond: number | null, };
-
-export type SpeedPoint = { doneBytes: number, bytesPerSecond: number, };
 
 /**
  * Counts items with everything inside. Answered at once; `shell.measured` follows.
@@ -1859,8 +1653,8 @@ sidebar: boolean, };
  */
 export type TagChange = { 
 /**
- * For `library.revertTags`, at least until the application ends and as long as the
- * operation journal keeps entries. `null` when nothing changed.
+ * For `library.revertTags`, also after a restart: for as long as `settings.historyDays`
+ * says, or until `library.clearTagChanges`. `null` when nothing changed.
  */
 change: string | null, };
 
@@ -1913,13 +1707,6 @@ items: Array<ItemRecord>,
  * Set by `library.setTagView`.
  */
 view: unknown, };
-
-export type TargetNames = { 
-/**
- * Same order as the request: whether something else has the name of the item in the
- * target. `false` for an item that is there itself.
- */
-taken: Array<boolean>, };
 
 /**
  * A long-running piece of work that reports progress and can be cancelled.
@@ -2094,28 +1881,22 @@ export interface Commands {
   "ops.resume": { params: TaskParams; result: Empty };
   "ops.cancel": { params: TaskParams; result: Empty };
   "ops.failures": { params: FailuresQuery; result: Failures };
-  "ops.retryFailed": { params: RetryFailures; result: Empty };
-  "ops.skipFailed": { params: SkipFailures; result: Empty };
-  "ops.retryElevated": { params: RetryFailures; result: Empty };
-  "ops.changeTarget": { params: ChangeTarget; result: Empty };
+  "ops.retryFailed": { params: TaskParams; result: Empty };
+  "ops.retryElevated": { params: TaskParams; result: Empty };
   "ops.resolve": { params: ResolveConflicts; result: Empty };
   "ops.list": { params: Empty; result: OperationList };
-  "ops.speedHistory": { params: TaskParams; result: SpeedHistory };
   "ops.speedLimit": { params: Empty; result: SpeedLimit };
   "ops.setSpeedLimit": { params: SpeedLimit; result: Empty };
   "ops.blockers": { params: BlockersParams; result: Blockers };
   "ops.checkRename": { params: CheckRename; result: RenameProblems };
-  "ops.checkTarget": { params: CheckTarget; result: TargetNames };
   "ops.undo": { params: Empty; result: TaskParams };
   "ops.undoEntry": { params: JournalEntryParams; result: TaskParams };
   "ops.redo": { params: Empty; result: TaskParams };
-  "ops.recycleBins": { params: Empty; result: RecycleBins };
   "ops.recycled": { params: RecycledQuery; result: RecycledItems };
   "ops.readProtected": { params: ProtectedFolder; result: ProtectedEntries };
   "ops.journal": { params: JournalQuery; result: Journal };
   "ops.journalChanges": { params: JournalChangesQuery; result: JournalChanges };
   "ops.clearJournal": { params: Empty; result: Empty };
-  "ops.clearTransfers": { params: Empty; result: Empty };
   "search.query": { params: SearchParams; result: SearchResults };
   "search.cancel": { params: QueryId; result: Empty };
   "search.matchTexts": { params: MatchTexts; result: TextMatches };
@@ -2138,9 +1919,11 @@ export interface Commands {
   "media.clearCache": { params: Empty; result: CacheInfo };
   "library.tags": { params: Empty; result: TagList };
   "library.setTags": { params: TagList; result: TagChange };
+  "library.deleteTag": { params: TagParams; result: TagChange };
   "library.mergeTags": { params: MergeTagsParams; result: TagChange };
   "library.assignTags": { params: AssignTags; result: TagChange };
   "library.revertTags": { params: RevertTagsParams; result: Empty };
+  "library.clearTagChanges": { params: Empty; result: Empty };
   "library.tagUses": { params: Empty; result: TagUses };
   "library.tagged": { params: TagParams; result: TaggedItems };
   "library.setTagView": { params: SetTagViewParams; result: Empty };
@@ -2150,7 +1933,7 @@ export interface Commands {
   "library.setFolderView": { params: SetFolderView; result: Empty };
   "library.clearFolderViews": { params: Empty; result: Empty };
   "library.favorites": { params: Empty; result: Favorites };
-  "library.setFavorites": { params: Favorites; result: Empty };
+  "library.setFavorites": { params: SetFavoritesParams; result: Empty };
   "library.recent": { params: RecentItemsQuery; result: RecentItems };
   "library.recordOpened": { params: PathsParams; result: Empty };
   "library.forgetRecent": { params: PathsParams; result: ForgottenRecent };
@@ -2238,7 +2021,6 @@ export interface Events {
   "ops.itemsChanged": ItemsChanged;
   "ops.checksums": Checksums;
   "ops.differences": Differences;
-  "ops.recycleBinChanged": RecycleBinChanged;
   "search.resultsChanged": SearchResults;
   "search.indexStatusChanged": IndexStatus;
   "media.editProgress": EditProgress;

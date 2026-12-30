@@ -316,7 +316,8 @@ pub enum ItemState {
 pub struct ItemDetails {
     pub path: String,
     pub state: ItemState,
-    /// By the extension while the item cannot be read.
+    /// By the extension while the item cannot be read, so never `folder` then; `library` knows
+    /// what was a folder.
     pub kind: FileKind,
     /// `null` for folders and for items that cannot be read.
     pub size: Option<f64>,
