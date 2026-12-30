@@ -1,6 +1,4 @@
 //! `media.preview` and what belongs to it, on the side of the application.
-//!
-//! Sound and video are still answered with `Preview::None`.
 
 use super::desks::{Desks, Purpose};
 use super::rich::web_link;
@@ -36,8 +34,7 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     let this = media.clone();
     builder.command::<GetPreview>(move |context, params| {
         this.requests.run(context, params.request, |cancel| {
-            this.previews
-                .show(context, &this.pictures, &params.item, cancel)
+            show(&this, context, &params.item, cancel)
         })
     });
     let this = media.clone();
@@ -127,6 +124,45 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     });
 }
 
+fn show(
+    media: &Media,
+    context: &Context,
+    item: &ItemRef,
+    cancel: &CancelToken,
+) -> Result<Previewed> {
+    if !may_read(&context.path_of(item)?) {
+        return Ok(Previewed {
+            version: String::new(),
+            preview: Preview::None,
+        });
+    }
+    let previews = &media.previews;
+    let purpose = Purpose::Show;
+    let (path, answer) =
+        previews.call::<ReadPreview>(context, item, purpose, cancel, |file| file)?;
+    let failed = |error: ErrorInfo| error.at(path.to_string_lossy());
+    let version = answer.result.stamp.clone();
+    let preview = if answer.result.playable {
+        match media.preview_playable(&path, cancel) {
+            Err(error) if error.code == ErrorCode::Unsupported => shown_by_others(&path),
+            shown => shown.map_err(failed)?,
+        }
+    } else {
+        let shown = finish(answer, &media.pictures, &path);
+        shown.ok_or_else(|| failed(ErrorCode::Corrupt.into()))?
+    };
+    Ok(Previewed { version, preview })
+}
+
+/// Of a file that this module cannot show.
+fn shown_by_others(path: &Path) -> Preview {
+    if program::shows(path) {
+        Preview::Program
+    } else {
+        Preview::None
+    }
+}
+
 impl Previews {
     /// `program` is another one than `goodfiles-worker.exe` beside the application, for tests.
     pub fn new(program: Option<PathBuf>) -> Self {
@@ -166,28 +202,6 @@ impl Previews {
     ) -> Result<(PathBuf, C::Result)> {
         let (path, answer) = self.call::<C>(context, item, Purpose::Show, cancel, params)?;
         Ok((path, answer.result))
-    }
-
-    fn show(
-        &self,
-        context: &Context,
-        pictures: &Pictures,
-        item: &ItemRef,
-        cancel: &CancelToken,
-    ) -> Result<Previewed> {
-        if !may_read(&context.path_of(item)?) {
-            return Ok(Previewed {
-                version: String::new(),
-                preview: Preview::None,
-            });
-        }
-        let purpose = Purpose::Show;
-        let (path, answer) =
-            self.call::<ReadPreview>(context, item, purpose, cancel, |file| file)?;
-        let corrupt = || ErrorInfo::from(ErrorCode::Corrupt).at(path.to_string_lossy());
-        let version = answer.result.stamp.clone();
-        let preview = finish(answer, pictures, &path).ok_or_else(corrupt)?;
-        Ok(Previewed { version, preview })
     }
 
     /// Draws a page of a PDF in the process that has it.
@@ -257,7 +271,7 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
         }
         Preview::Pages { url, .. } => *url = address()?.pages(),
         Preview::Font { url, .. } => *url = address()?.file(),
-        Preview::None if !folder && program::shows(path) => preview = Preview::Program,
+        Preview::None if !folder => preview = shown_by_others(path),
         // Never the answer of this process.
         Preview::Media { .. } | Preview::Program => return None,
         Preview::None | Preview::Sheets { .. } | Preview::Archive { .. } => {}

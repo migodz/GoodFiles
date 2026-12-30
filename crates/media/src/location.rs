@@ -57,9 +57,11 @@ pub fn look(path: &Path, alive: &dyn Fn()) -> Result<Found, ErrorInfo> {
 
 fn ask(path: &Path) -> io::Result<Found> {
     let metadata = std::fs::metadata(path)?;
+    // Some locations bring the contents as soon as a file is opened.
+    let is_here = !only_in_cloud(&metadata);
     Ok(Found {
         version: Version::of(&metadata),
-        identity: identity_of(path, &metadata),
+        identity: is_here.then(|| identity_of(path, &metadata)).flatten(),
         metadata,
     })
 }

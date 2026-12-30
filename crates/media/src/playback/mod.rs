@@ -14,7 +14,7 @@ use crate::pictures::isolated::Encoding;
 use crate::pictures::turns::{Flights, Turns};
 use crate::pictures::{Key, Missing, Pictures, Stored, Version, key_of, may_read};
 use crate::source::{PATIENCE, only_in_cloud};
-pub use contents::media_type;
+pub use contents::{Container, media_type};
 use gf_contracts::media::{
     GetKeyFrames, GetWaveform, KeyFrame, KeyFrames, Preview, Subtitles, VisualInfo, Waveform,
 };

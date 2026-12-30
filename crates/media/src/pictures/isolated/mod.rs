@@ -234,6 +234,7 @@ pub fn encode_page(width: u32, height: u32, drawn: &[u8]) -> Result<Encoded, Err
     let pixels = Pixels::of_page(width, height, drawn);
     platform::encode(&pixels, pixels.is_plain())
 }
+
 /// Decodes a picture that lies inside another file, such as the cover of an album.
 pub fn from_memory(contents: &[u8], step: u32) -> Result<Encoded, ErrorInfo> {
     let format = Format::of(&contents[..contents.len().min(HEAD)]);

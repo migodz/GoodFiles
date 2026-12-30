@@ -2,8 +2,8 @@
 //! process and back.
 
 use gf_contracts::media::{
-    CancelPreview, GetKeyFrames, GetWaveform, Preview, PreviewParams, PreviewRequest, Release,
-    ReleaseParams, Waveform,
+    CancelPreview, GetKeyFrames, GetPreview, GetProperties, GetWaveform, Preview, PreviewParams,
+    PreviewRequest, PropertiesParams, PropertyKey, PropertyValue, Release, ReleaseParams, Waveform,
 };
 use gf_contracts::{ErrorCode, ItemRef, path_text};
 use gf_media::Media;
@@ -76,6 +76,11 @@ impl Setup {
     fn preview(&self, path: &Path) -> Result<Preview, ErrorCode> {
         let found = self.media.preview_playable(path, &CancelToken::new());
         found.map_err(|error| error.code)
+    }
+
+    fn show(&self, path: &Path) -> Result<Preview, ErrorCode> {
+        let found = self.runtime.context().call::<GetPreview>(item(path));
+        found.map(|found| found.preview).map_err(|error| error.code)
     }
 
     fn waveform(&self, path: &Path) -> Result<Waveform, ErrorCode> {
@@ -160,6 +165,87 @@ fn a_video_comes_with_everything_that_the_player_asks_for() {
     assert_eq!(chinese.language.as_deref(), Some("zh-CN"));
     let text = setup.load(&chinese.url, None).body;
     assert!(String::from_utf8_lossy(&text).contains("你好"));
+}
+
+/// With `media.preview`, as for every other file.
+#[test]
+fn contents_decide_what_the_panel_shows() {
+    let setup = Setup::new("panel");
+    for (name, shown_as, is_video) in [
+        ("upright.mp4", "a.mp4", true),
+        ("tagged.mkv", "b.mkv", true),
+        ("recorded.webm", "c.dat", true),
+        ("tagged.flac", "d.txt", false),
+        ("tagged.mp3", "e.mp3", false),
+        ("plain.aac", "f.aac", false),
+        ("old.avi", "g.avi", true),
+    ] {
+        let path = setup.copy(name, shown_as);
+        let shown = setup.show(&path);
+        let Ok(Preview::Media { url, video, .. }) = &shown else {
+            panic!("{name}: {shown:?}");
+        };
+        assert_eq!(*video, is_video, "{name}");
+        let again = setup.show(&path);
+        assert!(matches!(again, Ok(Preview::Media { url: same, .. }) if same == *url));
+    }
+    let write = |name: &str, contents: &[u8]| {
+        let path = setup.folder.join(name);
+        std::fs::write(&path, contents).map(|()| setup.show(&path))
+    };
+    let list = write("list.mp3", "#EXTM3U\n歌曲.mp3\n".as_bytes()).unwrap();
+    assert!(matches!(list, Ok(Preview::Text { .. })), "{list:?}");
+    let other = write("other.mp4", b"\x01\x02\0\0 no video").unwrap();
+    assert!(matches!(other, Ok(Preview::None)), "{other:?}");
+    let empty = write("empty.mp3", b"").unwrap();
+    assert_eq!(empty.err(), Some(ErrorCode::Corrupt));
+    let broken = write("broken.flac", b"fLaC\0\0\0\x22abc").unwrap();
+    assert_eq!(broken.err(), Some(ErrorCode::Corrupt));
+}
+
+#[test]
+fn columns_show_what_sound_video_and_photos_say() {
+    let setup = Setup::new("columns");
+    let names = ["tagged.mp3", "upright.mp4", "photo.jpg", "missing.mp3"];
+    let params = PropertiesParams {
+        items: names.map(|name| item(&sample(name)).item).into(),
+        keys: vec![
+            PropertyKey::Artist,
+            PropertyKey::Dimensions,
+            PropertyKey::Duration,
+        ],
+        request: 1000,
+    };
+    let context = setup.runtime.context();
+    let found = context.call::<GetProperties>(params).unwrap().items;
+    let value = |file: usize, key| {
+        let mut items = found[file].items.iter();
+        items
+            .find(|property| property.key == key)
+            .map(|property| &property.value)
+    };
+    assert!(matches!(
+        value(0, PropertyKey::Artist),
+        Some(PropertyValue::Text(_))
+    ));
+    assert!(matches!(
+        value(0, PropertyKey::Duration),
+        Some(PropertyValue::DurationMs(_))
+    ));
+    assert!(value(0, PropertyKey::Dimensions).is_none());
+    assert!(matches!(
+        value(1, PropertyKey::Dimensions),
+        Some(PropertyValue::Dimensions {
+            width: 96,
+            height: 64
+        })
+    ));
+    assert!(matches!(
+        value(2, PropertyKey::Dimensions),
+        Some(PropertyValue::Dimensions { .. })
+    ));
+    let error = found[3].error.as_ref().map(|error| error.code);
+    assert_eq!(error, Some(ErrorCode::NotFound));
 }
 
 #[test]
