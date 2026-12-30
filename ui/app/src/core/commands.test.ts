@@ -35,6 +35,9 @@ test("what has the keyboard keeps only the keys that it needs", () => {
   expect(needsKey(at("text"), "Esc")).toBe(true);
   expect(needsKey(at("text"), "Ctrl+A")).toBe(true);
   expect(needsKey(at("text"), "Ctrl+K")).toBe(false);
+  expect(needsKey(at("text"), "F6")).toBe(false);
+  expect(needsKey(at("text"), "Shift+F6")).toBe(false);
+  expect(needsKey(at("text"), "Shift+F")).toBe(true);
   expect(needsKey(at("choice"), "Space")).toBe(true);
   expect(needsKey(at("choice"), "Shift+Left")).toBe(true);
   expect(needsKey(at("choice"), "Esc")).toBe(false);

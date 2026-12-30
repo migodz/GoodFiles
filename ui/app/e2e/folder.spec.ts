@@ -20,6 +20,27 @@ test("the keyboard moves through a folder of 100,000 items", async ({ page }) =>
   await expect(page.locator("#folder-row-0")).toBeInViewport();
 });
 
+test("the scroll bar shows how much there is before anything is scrolled", async ({ page }) => {
+  const measure = () =>
+    scrollerOf(page).evaluate((view) => {
+      const bar = view.nextElementSibling;
+      const thumb = bar?.firstElementChild;
+      if (!bar || !thumb) throw new Error("No scroll bar");
+      const expected = (bar.clientHeight * view.clientHeight) / view.scrollHeight;
+      return { track: bar.clientHeight, thumb: thumb.clientHeight, expected };
+    });
+  await page.setViewportSize({ width: 1200, height: 1600 });
+  await page.goto(open());
+  await expect(page.getByRole("row")).not.toHaveCount(0);
+  expect((await measure()).track).toBe(0);
+  // Now there is something to scroll.
+  await page.setViewportSize({ width: 1200, height: 420 });
+  await expect.poll(async () => (await measure()).track).toBeGreaterThan(200);
+  const { thumb, expected } = await measure();
+  expect(expected).toBeGreaterThan(40);
+  expect(Math.abs(thumb - expected)).toBeLessThan(1.5);
+});
+
 test("scrolling reuses rows instead of creating elements", async ({ page }) => {
   await page.goto(open({ rows: "100000" }));
   // The rows outside the window follow after the first picture.
