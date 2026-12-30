@@ -1897,8 +1897,19 @@
   "error.diskFullStartedAction": "继续传输",
   "error.notReplaced": "现有文件不能移到回收站，因此未替换。",
   "properties.detailsNotUndone": "标题、作者和评分的更改不能撤销。",
-  "properties.versionRestoreUnavailable": "当前文件不能移到回收站，因此不能还原。可打开此版本并另存。",
+  "properties.versionRestoreUnavailable": "当前文件不能移到回收站，因此不能还原。请打开此版本后另存。",
   "search.contentsPlaceholder": "输入要查找的文字",
   "search.contentsHistoryDescription": "在文件内容中搜索此文字。",
-  "aria.searchActions": "可用操作"
+  "aria.searchActions": "可用操作",
+  "conflict.applyToRestForGood": "对其余全部文件执行相同操作，包括文件夹中和之后发现的文件",
+  "conflict.incomingFolder": "要复制的文件夹",
+  "conflict.incomingFolderMove": "要移动的文件夹",
+  "conflict.existingFolder": "现有文件夹",
+  "conflict.replaceIncomingFolder": "使用要复制的文件夹",
+  "conflict.replaceIncomingFolderMove": "使用要移动的文件夹",
+  "conflict.keepBothItems": "保留两个项目",
+  "conflict.keepBothFolderDescription": "新文件夹命名为“{name}”",
+  "conflict.skipFolderDescription": "不复制此文件夹",
+  "conflict.skipFolderDescriptionMove": "不移动此文件夹",
+  "split.tooNarrow": "窗口宽度不足，不能使用双窗格"
 }

@@ -30,7 +30,7 @@
 - **范围与条件行：** 有所选项目，并且输入为空、首个结果为命令或正在选择移动、复制的目标时，显示所选项目；其他情况显示筛选条件。
 - **所选项目：** 高 28，`surface-selected` 底，无描边，依次为 18 px 文件图标和完整文件名（13 / 20 / 500 `text-primary`）。选中多项时显示 `common.itemCount`。文字最宽 240，超出时在中间截断。
 - **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过[搜索语法](#搜索语法)输入。点击已选中条件的 `x` 移除该条件，点击其余部分打开选项菜单。
-- **搜索范围内的内容：** 默认只搜索名称与位置。搜索文件内容须按 Ctrl Shift F，或选择命令“搜索文件内容”，见[拼音搜索](#拼音搜索-search-pinyin)。
+- **搜索范围内的内容：** 默认只搜索名称。搜索文件内容须按 Ctrl Shift F，或选择命令“搜索文件内容”，见[拼音搜索](#拼音搜索-search-pinyin)。
 - **范围：** 选项依次为“全部位置”（`search.scopeAll`，默认）、当前文件夹（显示文件夹名称，没有当前文件夹时不显示）、侧栏中的各个磁盘与网络位置、“选择文件夹…”（`search.scopeChoose`）。选择文件夹时，范围包括其子文件夹。
 - **在文件夹中搜索：** 执行“在“秋季画册项目”中搜索”（`toolbar.searchHere`，`magnifying-glass`）时打开指令栏，范围为该文件夹。该命令在文件夹的右键菜单中位于“在双窗格中打开”（`menu.context.openInSplitView`）之后，在空白处的右键菜单中位于“粘贴快捷方式”（`menu.context.pasteShortcut`）之后。
 - 启用类型、修改日期或标签条件后，只显示文件和文件夹，不显示命令与设置。
@@ -408,7 +408,7 @@
 
 | 区域 | 位置与尺寸 | 内容 |
 |---|---|---|
-| 范围 | 280, 152，136 × 28 | 已选中，`folder-simple` 与文件夹名称，末尾为 11 px `x`。其后为“类型”“修改日期”“标签” |
+| 范围 | 280, 152，136 × 28 | 已选中，`folder-simple` 与文件夹名称，末尾为 11 px `x`，点击区域 24 × 28。其后为“类型”“修改日期”“标签” |
 | 图标 | 688, 247，64 × 64 | 圆角 20，`surface-selected` 底，`magnifying-glass` 28 `text-secondary`。上边距 52 |
 | 标题 | y 329 | “没有与“htzx”匹配的项目”（`search.emptyTitle`），18 / 26 / 600，上间距 18 |
 | 说明 | y 359 | “搜索范围为“秋季画册项目”及其子文件夹。”（`search.emptyScope`），14 px `text-secondary`，上间距 4 |
@@ -445,4 +445,5 @@
 ### 窗口尺寸与语言
 
 - 1280 × 720：图标位于 608, 211，首个操作项位于 400, 371，尺寸与间距不变。有 4 个操作项时，图标的上边距由 52 改为 32，其后内容相应上移。
+- 指令栏高度小于 540 时，不显示图标，标题的上边距为 20，操作项在标题与说明下方独立滚动，↑ ↓ 选中的操作项始终完整可见。搜索失败时相同。
 - 英文界面的操作项尺寸不变，名称与说明各为一行，在末尾截断。
