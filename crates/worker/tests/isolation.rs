@@ -422,6 +422,35 @@ fn processes_end_with_the_application() {
 }
 
 #[cfg(windows)]
+fn probe() {
+    let folder = std::env::temp_dir();
+    let disk = folder.join("probe.vhd");
+    let script = folder.join("probe.txt");
+    std::fs::write(&script, format!("create vdisk file=\"{}\" maximum=64 type=fixed\r\nattach vdisk\r\ncreate partition primary\r\nformat fs=exfat quick\r\nassign letter=X\r\n", disk.display())).unwrap();
+    let out = Command::new("diskpart")
+        .arg("/s")
+        .arg(&script)
+        .output()
+        .unwrap();
+    println!("{}", String::from_utf8_lossy(&out.stdout));
+    let files = workers(1);
+    println!(
+        "PROBE exfat {:?}",
+        go::<Write>(&files, FilePath("X:\\a.txt".into()))
+    );
+    let temp = folder
+        .join("probe-share.txt")
+        .to_string_lossy()
+        .replacen(":", "$", 1);
+    let share = format!("\\\\localhost\\{temp}");
+    println!("PROBE share {share} own {:?}", std::fs::write(&share, "x"));
+    println!(
+        "PROBE share {:?}",
+        go::<Write>(&files, FilePath(share.into()))
+    );
+}
+
+#[cfg(windows)]
 fn the_files_process_has_few_rights() {
     let path = std::env::temp_dir().join(format!("gf-worker-{}.txt", std::process::id()));
     std::fs::write(&path, "original").unwrap();
@@ -588,6 +617,8 @@ fn main() -> ExitCode {
         idle_processes_end,
         a_program_that_does_not_start_is_an_error,
         processes_end_with_the_application,
+        #[cfg(windows)]
+        probe,
         #[cfg(windows)]
         the_files_process_has_few_rights,
         #[cfg(windows)]
