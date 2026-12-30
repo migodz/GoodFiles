@@ -1,0 +1,60 @@
+.bar {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  margin-top: 12px;
+  gap: 10px;
+}
+
+.modes {
+  display: flex;
+  flex: 1;
+  margin-left: -12px;
+  gap: 2px;
+}
+
+.modes button {
+  display: flex;
+  align-items: center;
+  height: 32px;
+  padding: 0 12px;
+  border-radius: 16px;
+  color: var(--text-secondary);
+  gap: 7px;
+  transition: background var(--motion-fast);
+}
+
+.modes button:hover {
+  background: var(--surface-hover);
+}
+
+.modes [aria-pressed="true"] {
+  background: var(--surface-selected);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.sizes {
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+  gap: 9px;
+}
+
+.sizes > :nth-child(2) {
+  width: 90px;
+}
+
+.nothing {
+  display: grid;
+  padding-top: 32px;
+  margin-block: auto;
+  justify-items: center;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .bar {
+    margin-top: 10px;
+  }
+}

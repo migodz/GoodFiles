@@ -1,0 +1,211 @@
+.grid {
+  margin-top: var(--space-block);
+}
+
+.grid:focus-visible {
+  outline: none;
+}
+
+.heading {
+  position: absolute;
+  top: 0;
+  display: flex;
+  align-items: center;
+  height: 24px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.heading button {
+  flex: 0 1 auto;
+  overflow: hidden;
+  border-radius: var(--radius-tag);
+  color: var(--text-primary);
+  font-size: var(--text-size-body);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
+
+.heading button:hover {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.above {
+  flex: 1 1 0;
+  min-width: 0;
+  margin-left: 4px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.number {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.tile {
+  position: absolute;
+  bottom: 0;
+}
+
+.ground {
+  position: relative;
+  display: grid;
+  overflow: hidden;
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+  place-items: center;
+}
+
+.ground[data-page]:has(img) {
+  padding-top: 18px;
+  align-items: start;
+}
+
+.tile[aria-selected="true"] .ground {
+  box-shadow:
+    0 0 0 2px var(--surface-content),
+    0 0 0 4px var(--accent);
+}
+
+.grid[data-keyboard]:focus [data-current] .ground {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  border-radius: 50%;
+  background: #fff;
+  color: var(--accent);
+}
+
+.caption {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  margin-top: 9px;
+  padding: 0 3px;
+  font-weight: 500;
+  gap: 8px;
+}
+
+.caption > :first-child {
+  flex: 1;
+  min-width: 0;
+}
+
+[data-away] {
+  color: var(--text-tertiary);
+}
+
+.heading[data-away] button {
+  color: inherit;
+}
+
+.columns,
+.row {
+  display: flex;
+  align-items: center;
+  margin: 0 -10px;
+  padding: 0 10px;
+  gap: 12px;
+}
+
+.columns {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  height: 36px;
+  background: var(--surface-content);
+}
+
+.columns > * {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.columns [data-sorted] {
+  color: var(--text-primary);
+}
+
+.columns button:hover {
+  color: var(--text-primary);
+}
+
+.row {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: var(--size-row);
+  border-radius: var(--radius-control);
+}
+
+.row:hover {
+  background: var(--surface-hover);
+}
+
+.row[aria-selected="true"] {
+  --text-tertiary: var(--text-secondary);
+
+  background: var(--surface-selected);
+}
+
+.row[data-many] {
+  background: var(--accent-soft);
+}
+
+.grid[data-keyboard]:focus .row[data-current] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.name {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  gap: 12px;
+}
+
+.place,
+.date,
+.size {
+  flex: none;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.place {
+  display: flex;
+  width: 204px;
+}
+
+.date {
+  width: 132px;
+}
+
+.size {
+  width: 72px;
+  text-align: right;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .row {
+    height: var(--size-row-compact);
+  }
+}

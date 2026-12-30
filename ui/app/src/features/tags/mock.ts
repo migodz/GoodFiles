@@ -1,4 +1,11 @@
-import type { FileKind, Tag, TagColor, TaggedItem, TagUse } from "@goodfiles/contracts";
+import type {
+  FileKind,
+  ItemDetails,
+  Tag,
+  TagColor,
+  TaggedItem,
+  TagUse,
+} from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { now, startParams } from "../../core/params";
@@ -19,6 +26,7 @@ interface Sample {
   latest: Item[];
 }
 
+const state = startParams.state ?? "";
 const ALBUM = "D:\\工作\\秋季画册项目";
 const MORE = "D:\\工作\\参考资料";
 const SAMPLES: Sample[] = [
@@ -115,13 +123,54 @@ for (const [path, , , picture] of SAMPLES.flatMap(({ latest }) => latest)) {
   if (picture) samplePictures.push([path.slice(path.lastIndexOf("\\") + 1), picture]);
 }
 
-const itemOf = ([path, kind, daysAgo]: Item): TaggedItem => {
+/** Every item of the first tag: name, folder, kind, size, days ago and picture. */
+type File = [
+  name: string,
+  folder: string,
+  kind: FileKind,
+  size: number,
+  ago: number,
+  look?: string,
+];
+const MB = 1024 ** 2;
+const NAS = "\\\\studio-nas\\projects\\客户交付";
+const FILES: File[] = [
+  ["画册版式 V3.pdf", ALBUM, "pdf", 24.6 * MB, 2],
+  ["封面备选.png", ALBUM, "image", 8.4 * MB, 3],
+  ["章节页_湖湾.psd", `${ALBUM}\\版式设计`, "design", 192 * MB, 4, "fjord"],
+  ["章节页_林海.psd", `${ALBUM}\\版式设计`, "design", 186 * MB, 5],
+  ["章节页_雪山.psd", `${ALBUM}\\版式设计`, "design", 178 * MB, 6, "peak"],
+  ["计划书_V2.docx", `${ALBUM}\\归档`, "document", 1.1 * MB, 7],
+  ["画册样章.pdf", "D:\\工作\\春季画册项目", "pdf", 18.2 * MB, 8, "poppy"],
+  ["跨页_田野.psd", "D:\\工作\\春季画册项目", "design", 164 * MB, 9, "field"],
+  ["展览海报.png", "D:\\工作\\展览", "image", 12.6 * MB, 10, "sunset"],
+  ["布展清单.xlsx", "D:\\工作\\展览", "spreadsheet", 42 * 1024, 11],
+  ["交付样张_01.pdf", NAS, "pdf", 9.8 * MB, 12, "harbor"],
+  ["交付样张_02.pdf", NAS, "pdf", 9.6 * MB, 13, "ridge"],
+  ["交付样张_03.pdf", NAS, "pdf", 9.7 * MB, 14, "dawn"],
+  ["木船.jpg", "C:\\用户\\下载", "image", 5.8 * MB, 15, "boats"],
+  ["拍摄脚本_扫描件.pdf", "C:\\用户\\下载", "pdf", 6.2 * MB, 16],
+];
+for (const [name, , , , , look] of FILES) if (look) samplePictures.push([name, look]);
+
+const daysAgo = (days: number): number => {
   const date = new Date(now());
-  date.setDate(date.getDate() - daysAgo);
-  return { path, kind, taggedMs: date.setHours(18, 30, 0, 0) };
+  date.setDate(date.getDate() - days);
+  return date.setHours(18, 30, 0, 0);
+};
+const detailsOf = (path: string): ItemDetails => {
+  const own = FILES.findIndex(([name, folder]) => path.endsWith(`${folder}\\${name}`));
+  const [, folder, kind, size, days] = FILES[own] ?? ["", "", "other" as const, 0, 0];
+  if (state === "tag-away" && folder === NAS) {
+    return { path, kind, state: "offline", size: null, modifiedMs: null };
+  }
+  return { path, kind, state: "present", size: Math.round(size), modifiedMs: daysAgo(days) };
 };
 
-const state = startParams.state ?? "";
+const itemOf = ([path, kind, ago]: Item): TaggedItem => {
+  return { path, kind, taggedMs: daysAgo(ago) };
+};
+
 const samples = { "tags-empty": 0, "tags-single": 1 }[state] ?? SAMPLES.length;
 
 interface Library {
@@ -147,11 +196,22 @@ let library: Library = {
   items: new Map(),
 };
 
+const isReviewed = (path: string) =>
+  FILES.some(([name, folder]) => path === `${folder}\\${name}`) || path.endsWith("画册版式 V3.pdf");
+
 /** The sample folder is shown at any path, so its file is known by the name. */
 const tagsOf = (path: string): readonly string[] =>
-  library.items.get(path) ?? (path.endsWith("画册版式 V3.pdf") ? ["review"] : []);
+  library.items.get(path) ?? (isReviewed(path) ? ["review"] : []);
 
 const useOf = (tag: string): TagUse => library.uses.get(tag) ?? nothingUsed(tag);
+
+const views = new Map<string, unknown>();
+
+/** In 1,000 folders. */
+const MANY = Array.from({ length: startParams.rows || 10_000 }, (_, i) => {
+  const [name, folder] = FILES[i % FILES.length] as File;
+  return `D:\\${Math.floor(i / 10)}\\${folder}\\${name}`;
+});
 
 /** What was there before each change. */
 const before = new Map<string, Library>();
@@ -215,6 +275,19 @@ export default {
       tags: library.tags.filter(({ id }) => id !== from),
       uses: new Map(library.uses).set(into, use),
     });
+  },
+  "browse.itemDetails": ({ paths }) => ({ items: paths.map(detailsOf) }),
+  "library.tagged": ({ tag }) => {
+    const all = state === "tag-many" ? MANY : FILES.map(([name, folder]) => `${folder}\\${name}`);
+    const paths = new Set(tag === "review" ? all : []);
+    for (const path of library.items.keys()) paths.delete(path);
+    for (const [path, tags] of library.items) if (tags.includes(tag)) paths.add(path);
+    const items = [...paths].map((path) => ({ path, tags: [tag], note: null, view: null }));
+    return { items, view: views.get(tag) ?? null };
+  },
+  "library.setTagView": ({ tag, view }) => {
+    views.set(tag, view);
+    return {};
   },
   "library.records": ({ paths }) => ({
     items: paths.flatMap((path) => {

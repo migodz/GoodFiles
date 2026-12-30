@@ -95,17 +95,20 @@ export function selectWhenListed(paths: readonly string[]): void {
   const [first] = paths;
   if (!first) return;
   const wanted = norm(parentPath(first));
-  const look = (): boolean => {
+  const isOpen = () => {
     const folder = openedFolder();
-    if (!folder || norm(folder.path) !== wanted) return false;
-    selectIn(folder.path, paths);
-    return true;
+    return folder !== null && norm(folder.path) === wanted;
   };
-  if (look()) return;
+  if (isOpen()) {
+    selectIn(wanted, paths);
+    return;
+  }
   const stop = useFolder.subscribe(() => {
-    if (!look()) return;
+    if (!isOpen()) return;
+    // First, because selecting changes the store again.
     stop();
     clearTimeout(timer);
+    selectIn(wanted, paths);
   });
   const timer = setTimeout(stop, PATIENCE_MS);
 }

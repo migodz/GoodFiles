@@ -8,6 +8,8 @@ import css from "./page.module.css";
 
 interface Props {
   title: string;
+  /** Before the title, such as the color of a tag. */
+  mark?: ReactNode;
   /** Beside the title, for example how many there are. */
   summary?: ReactNode;
   /** Buttons at the right end of the title. */
@@ -36,6 +38,7 @@ export function Page(props: Props) {
     <div
       className={css.page}
       data-aside={aside !== undefined || undefined}
+      data-footer={Boolean(footer) || undefined}
       data-headings={props.headings || undefined}
     >
       <div className={css.toolbar}>
@@ -57,7 +60,10 @@ export function Page(props: Props) {
       </div>
       <ScrollArea scroller={props.scroller ?? own} className={css.scroller}>
         <header className={css.head}>
-          <h1 className={css.title}>{title}</h1>
+          <h1 className={css.title}>
+            {props.mark && <span className={css.mark}>{props.mark}</span>}
+            {title}
+          </h1>
           <span className={css.summary} role="status">
             {summary}
           </span>

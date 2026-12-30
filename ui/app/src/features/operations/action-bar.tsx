@@ -7,11 +7,19 @@ import { useText } from "../../core/environment";
 import css from "./action-bar.module.css";
 import { KeyGroup } from "./key-group";
 
+export interface BarAction {
+  command: string;
+  /** Instead of the one of the command, for a key that only the list knows. */
+  shortcut?: string;
+  /** Message with a shorter name. */
+  label?: string;
+}
+
 interface Props {
   /** For example how many are selected. It is read out when it changes. */
   summary: string;
   /** Commands, the most important one first. */
-  actions: readonly string[];
+  actions: readonly (string | BarAction)[];
   more: readonly MenuEntry[];
 }
 
@@ -25,9 +33,10 @@ export function ActionBar({ summary, actions, more }: Props) {
         </span>
         <span className={css.divider} />
         <KeyGroup className={css.actions}>
-          {actions.map((command) => (
-            <Action key={command} command={command} />
-          ))}
+          {actions.map((action) => {
+            const own = typeof action === "string" ? { command: action } : action;
+            return <Action key={own.command} {...own} />;
+          })}
           <Opener
             kind="menu"
             content={({ anchor, byKey, onClose }) => (
@@ -51,13 +60,13 @@ export function ActionBar({ summary, actions, more }: Props) {
   );
 }
 
-function Action({ command: id }: { command: string }) {
+function Action({ command: id, shortcut: own, label }: BarAction) {
   const { t } = useText();
   const enabled = useCommandEnabled(id);
   const command = findCommand(id);
   if (!command) return null;
   const { icon: Glyph } = command;
-  const [shortcut] = shortcutsOf(command);
+  const shortcut = own ?? shortcutsOf(command)[0];
   return (
     <button
       type="button"
@@ -66,7 +75,7 @@ function Action({ command: id }: { command: string }) {
       onClick={() => runCommand(id)}
     >
       {Glyph && <Glyph size={16} aria-hidden />}
-      {commandTitle(id, t)}
+      {label ? t(label) : commandTitle(id, t)}
       {shortcut && <span className={css.keys}>{shortcut}</span>}
     </button>
   );

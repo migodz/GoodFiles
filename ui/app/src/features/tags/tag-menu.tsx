@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { useText } from "../../core/environment";
 import { placeOfCurrent } from "../operations/place";
 import { selectedEntries } from "../operations/selected";
+import { countSelected as countTagged, selectedItems } from "./items/store";
 import { TagPicker } from "./tag-picker";
 
 interface Props {
@@ -28,12 +29,14 @@ interface Opened extends Pick<Props, "paths" | "anchor"> {
 }
 const useOpened = create<{ opened: Opened | null }>(() => ({ opened: null }));
 
-/** For what is selected in the folder on screen. */
+/** For what is selected in the folder, or among the items of a tag. */
 export function openTagMenu(): void {
-  const paths = selectedEntries().map(({ path }) => path);
+  const tagged = countTagged() > 0;
+  const paths = (tagged ? selectedItems() : selectedEntries()).map(({ path }) => path);
   if (paths.length === 0) return;
+  const anchor = tagged ? (document.activeElement ?? document.body) : placeOfCurrent();
   useOpened.setState(({ opened }) => ({
-    opened: { paths, anchor: placeOfCurrent(), count: (opened?.count ?? 0) + 1 },
+    opened: { paths, anchor, count: (opened?.count ?? 0) + 1 },
   }));
 }
 
