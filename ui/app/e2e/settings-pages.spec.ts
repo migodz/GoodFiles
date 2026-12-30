@@ -15,7 +15,14 @@ async function start(page: Page, section: string, query: Record<string, string> 
 }
 const dialog = (page: Page) => page.getByRole("dialog", { name: /^(设置|Settings)$/ });
 const row = (page: Page, name: string) => page.locator(`[id="settings.${name}"]`);
-const pages = { general: "常规", appearance: "外观", files: "文件与视图", preview: "预览" };
+const pages = {
+  general: "常规",
+  appearance: "外观",
+  files: "文件与视图",
+  index: "搜索与索引",
+  preview: "预览",
+  privacy: "隐私与权限",
+};
 const names = Object.values(pages);
 
 test.use({ locale: "zh-CN", colorScheme: "light" });
@@ -33,16 +40,16 @@ test("the arrow keys go through the pages, and each starts at its top", async ({
     expect(await view.evaluate((element) => element.scrollTop)).toBe(0);
   }
   await page.keyboard.press("End");
-  await expect(heading).toHaveText("预览");
+  await expect(heading).toHaveText("隐私与权限");
   await page.keyboard.press("Home");
   await expect(heading).toHaveText("常规");
   await page.keyboard.press("ArrowUp");
-  await expect(heading).toHaveText("预览");
+  await expect(heading).toHaveText("隐私与权限");
   // They open again where they were.
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
   await page.keyboard.press("Control+,");
-  await expect(heading).toHaveText("预览");
+  await expect(heading).toHaveText("隐私与权限");
 });
 
 test("the first time, the settings open with the general ones", async ({ page }) => {
@@ -64,14 +71,17 @@ for (const [section, name] of Object.entries(pages)) {
     test.setTimeout(30_000);
     await start(page, section);
     await expect(dialog(page).getByRole("heading", { level: 3 }).first()).toBeVisible();
-    const rows = await page.locator("#settings-panel [id^='settings.']").evaluateAll((elements) =>
+    // The card at the top is found by what can be done there.
+    const found = "[id^='settings.'], [id$='-status']:has(button)";
+    const rows = await page.locator(`#settings-panel :is(${found})`).evaluateAll((elements) =>
       elements
         // Controls and explanations belong to their rows.
         .filter(({ id }) => !/\.(switch|note|title)$/.test(id))
         // The title of a group leads to its settings, see below.
         .filter((element) => !element.querySelector("h3"))
         .map((element) => {
-          const title = ["h3", "label", "span"].map((tag) => element.querySelector(tag));
+          const tags = element.id.endsWith("-status") ? ["button"] : ["h3", "label", "span"];
+          const title = tags.map((tag) => element.querySelector(tag));
           const first = title.find((each) => each)?.firstChild;
           return { id: element.id, title: (first ?? element).textContent ?? "" };
         }),

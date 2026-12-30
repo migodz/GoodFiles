@@ -4,6 +4,21 @@ const folder = { page: "folder", path: "D:\\工作\\秋季画册项目" };
 
 const every = { ...folder, state: "every-setting" };
 
+/** What the card at the top of the page says in each of them. */
+const indexStates = [
+  ["", "settings.index.status.upToDate"],
+  ["building", "settings.index.status.building"],
+  ["beginning", "settings.index.status.buildingUnknown"],
+  ["rebuilding", "settings.index.status.rebuilding"],
+  ["updating", "settings.index.status.updating"],
+  ["paused", "settings.index.status.paused"],
+  ["failed", "settings.index.status.failed"],
+  ["offline", "settings.index.status.offline"],
+  ["none", "settings.index.status.none"],
+  ["nested", "settings.index.status.upToDate"],
+  ["unavailable", "settings.index.status.unknown"],
+] as const;
+
 export default [
   {
     name: "settings-general",
@@ -24,5 +39,20 @@ export default [
     name: "settings-appearance",
     query: { ...every, settings: "settings.appearance" },
     shows: { role: "radiogroup", message: "settings.appearance.theme.title" },
+  },
+  ...indexStates.map(([state, message]) => ({
+    name: `settings-index${state && `-${state}`}`,
+    query: { ...folder, settings: "settings.index", state: state ? `index-${state}` : "" },
+    shows: { message },
+  })),
+  {
+    name: "settings-privacy",
+    query: { ...folder, settings: "settings.privacy", state: "apps-connected" },
+    shows: { message: "settings.privacy.status.title" },
+  },
+  {
+    name: "settings-privacy-cloud",
+    query: { ...folder, settings: "settings.privacy", state: "apps-cloud" },
+    shows: { message: "settings.privacy.status.cloudTitle" },
   },
 ] satisfies ScreenState[];

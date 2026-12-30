@@ -185,8 +185,8 @@ test("the search finds a setting by its first letters and leads to it", async ({
   await expect(page.locator("[data-found]")).toHaveCount(0);
   await expect(dialog(page).getByText("没有与“qz”匹配的设置")).toBeVisible();
   await search(page).fill("zt");
-  await expect(page.getByRole("option")).toHaveText(["主题外观"]);
-  await expect(page.getByRole("option").locator("mark")).toHaveText("主题");
+  await expect(page.getByRole("option")).toHaveText(["主题外观", "重建索引搜索与索引 · 暂停索引"]);
+  await expect(page.getByRole("option").locator("mark")).toHaveText(["主题", "暂停"]);
   await search(page).fill("动");
   await expect(page.getByRole("option")).toHaveText([
     "启动时显示常规",
@@ -196,9 +196,10 @@ test("the search finds a setting by its first letters and leads to it", async ({
     "全局搜索快捷键常规 · 启动",
     "语言外观 · 更改后立即生效，无需重新启动。",
     "选中音频或视频时预览 · 不自动播放",
+    "操作记录隐私与权限 · 不自动清除",
   ]);
   await page.keyboard.press("ArrowUp");
-  await expect(page.getByRole("option", { selected: true })).toHaveText(/^选中音频或视频时/);
+  await expect(page.getByRole("option", { selected: true })).toHaveText(/^操作记录/);
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("option", { selected: true })).toHaveText("启动时显示常规");
   await page.keyboard.press("ArrowDown");
@@ -432,7 +433,7 @@ for (const { width, height } of [
       width: wide,
       height: high,
     });
-    const panel = page.locator("#settings-panel");
+    const shown = page.locator("#settings-panel > *");
     const hidden = await view(page).evaluate((each) => [
       each.scrollWidth - each.clientWidth,
       each.scrollHeight - each.clientHeight,
@@ -441,10 +442,10 @@ for (const { width, height } of [
     if (height >= 720) expect(hidden[1]).toBe(0);
     else {
       // The end fades until it is reached.
-      await expect(panel).toHaveAttribute("data-more", "true");
+      await expect(shown).toHaveAttribute("data-more", "true");
       await view(page).evaluate((each) => each.scrollTo(0, each.scrollHeight));
     }
-    await expect(panel).not.toHaveAttribute("data-more");
+    await expect(shown).not.toHaveAttribute("data-more");
   });
 }
 
@@ -452,7 +453,7 @@ for (const look of ["light", "dark"] as const) {
   test(`the search in pictures, ${look}`, async ({ page }) => {
     await start(page, { ...appearance, theme: look });
     await search(page).fill("动");
-    await expect(page.getByRole("option")).toHaveCount(7);
+    await expect(page.getByRole("option")).toHaveCount(8);
     await picture(page, `settings-search-${look}`);
     await page.keyboard.press("Enter");
     await picture(page, `settings-found-${look}`);
