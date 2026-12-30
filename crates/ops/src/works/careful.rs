@@ -112,6 +112,9 @@ impl Disk for Careful<'_> {
     fn volume(&self, path: &Path) -> Option<u64> {
         self.disk.volume(path)
     }
+    fn free(&self, folder: &Path) -> Option<u64> {
+        self.disk.free(folder)
+    }
     fn list(&self, folder: &Path) -> io::Result<Entries> {
         self.disk.list(folder)
     }

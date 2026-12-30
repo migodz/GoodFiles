@@ -2,7 +2,7 @@
 
 use super::commit::Job;
 use super::commit::{Cleared, NotPlaced};
-use super::conflicts::Action;
+use super::conflicts::{Action, is_kept};
 use super::{Entry, Item, Mode, NUMBERS, Opened, Phase, Root, Run, Share, Transfer, lock};
 
 use crate::disk::{Facts, FileId};
@@ -403,7 +403,9 @@ impl<'a> Walk<'a> {
             self.run.leave(item);
             return None;
         }
-        let (item, action) = match with.conflicts.judge(item, &existing) {
+        let kept = (!existing.is_folder() && with.conflicts.spares())
+            .then(|| is_kept(&existing, self.bin_limit(&item.target)));
+        let (item, action) = match with.conflicts.judge(item, &existing, kept) {
             Ok(judged) => judged,
             Err(mut item) => {
                 let folder = item.facts.is_folder();

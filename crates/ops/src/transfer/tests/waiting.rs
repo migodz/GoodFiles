@@ -876,17 +876,18 @@ fn a_file_that_would_be_lost_is_asked_about_unless_the_user_agreed() {
                 ("new".into(), 2)
             );
             // Another attempt remembers what the user agreed to.
-            place.put_old("b/big", "existing again", 60);
-            let entries = vec![place.entry("a/big", "b/big")];
+            place.put_old("a/later", "new", 5);
+            place.put_old("b/later", "existing", 60);
+            let entries = vec![place.entry("a/later", "b/later")];
             let again = conflicts.again();
             (outcome, _) = beside(&disk, COPY, entries, &again, |_, _| {
                 if !agreed {
                     until(&|| again.count() == 1);
-                    decide(&again, "big", Resolution::Skip);
+                    decide(&again, "later", Resolution::Skip);
                 }
             });
             assert!(outcome.failures.is_empty());
-            assert_eq!(place.text("b/big") == "new", agreed);
+            assert_eq!(place.text("b/later") == "new", agreed);
         }
     }
 }

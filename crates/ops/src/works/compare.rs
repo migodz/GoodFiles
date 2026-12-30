@@ -1,3 +1,4 @@
+use super::careful::Careful;
 use super::{count_one, split};
 use crate::disk::{Disk, Facts, ItemKind};
 use crate::names::key;
@@ -433,6 +434,37 @@ impl Synchronise {
         };
         Ok((entry, now))
     }
+
+    /// Fails for a file that would be lost although the user has not agreed. `limits` are those
+    /// of the folders, see [`Disk::bin_limit`].
+    fn keep(
+        &self,
+        tools: &Tools<'_>,
+        (entry, facts): (Entry, Facts),
+        limits: &mut HashMap<PathBuf, Option<u64>>,
+    ) -> Result<(Entry, Facts)> {
+        let replaced = entry.decision.and_then(|decision| decision.about);
+        if let Some(replaced) = replaced.filter(|replaced| !self.for_good && !replaced.is_folder())
+        {
+            let folder = entry.target.parent().unwrap_or(&entry.target);
+            let limit = match limits.get(folder) {
+                Some(limit) => *limit,
+                None => {
+                    let limit = tools.disk.bin_limit(&entry.target);
+                    limits.insert(folder.to_owned(), limit);
+                    limit
+                }
+            };
+            if limit.is_none_or(|limit| replaced.size > limit) {
+                return Err(no_bin(&entry.target));
+            }
+        }
+        Ok((entry, facts))
+    }
+}
+
+fn no_bin(path: &Path) -> ErrorInfo {
+    ErrorInfo::new(ErrorCode::NoRecycleBin).at(shown(path))
 }
 
 /// The path of an item in one of the two folders, where the letter case of its name and of the
@@ -481,6 +513,7 @@ impl Work for Synchronise {
         let mut entries = vec![];
         let mut confirmed = Confirmed::new();
         let mut running = HashMap::new();
+        let mut limits = HashMap::new();
         for todo in std::mem::take(&mut self.todo) {
             tools.control.check()?;
             let change = match todo {
@@ -490,7 +523,8 @@ impl Work for Synchronise {
                     continue;
                 }
             };
-            match self.entry(tools, &change) {
+            let entry = self.entry(tools, &change);
+            match entry.and_then(|entry| self.keep(tools, entry, &mut limits)) {
                 Ok((entry, facts)) => {
                     confirmed.insert(entry.source.clone(), facts);
                     running.insert(entry.source.clone(), change);
@@ -510,16 +544,25 @@ impl Work for Synchronise {
                 }
             }
         }
+        // The recycle bin may have become smaller since.
+        let disk = Careful::losing_nothing(tools.disk);
+        let careful = Tools {
+            disk: &disk,
+            ..*tools
+        };
         let outcome = Transfer {
             verify: self.verify,
             exact: Some(&confirmed),
-            ..Transfer::new(tools, Mode::Copy)
+            ..Transfer::new(if self.for_good { tools } else { &careful }, Mode::Copy)
         }
         .run(entries, vec![]);
         let (failures, failed) = split(outcome);
         for (mut error, entry) in failures.into_iter().zip(failed) {
             let merge = |decision: Decision| decision.resolution == Resolution::Merge;
             let begun = entry.decision.is_some_and(merge);
+            if disk.has_kept(&entry.target) {
+                error = no_bin(&entry.target);
+            }
             match running.remove(&entry.source) {
                 Some(change) if !begun => {
                     if error.code == ErrorCode::NotFound {

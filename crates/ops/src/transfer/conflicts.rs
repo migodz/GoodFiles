@@ -30,6 +30,17 @@ pub struct Rest {
     pub for_good: bool,
 }
 
+impl Rest {
+    /// `kept` tells whether the recycle bin takes the existing file, as far as that is known.
+    fn allows(&self, action: &Action, kept: Option<bool>) -> bool {
+        self.for_good || !matches!(action, Action::Replace(_)) || kept == Some(true)
+    }
+
+    fn may_replace(&self) -> bool {
+        matches!(self.resolution, Resolution::Replace | Resolution::KeepNewer)
+    }
+}
+
 impl From<Resolution> for Rest {
     fn from(resolution: Resolution) -> Self {
         Self {
@@ -175,8 +186,9 @@ impl Conflicts {
     /// Decisions about conflicts that are no longer open are ignored. `rest` applies to all
     /// others, now and later, but never replaces a folder, anything by a folder, or what this
     /// operation itself has brought: of two sources with the same name both are kept. Neither
-    /// does it apply to a conflict that came back because a file was changed. Nothing is decided
-    /// when one of the decisions cannot be carried out.
+    /// does it apply to a conflict that came back because a file was changed, or lose a file that
+    /// the recycle bin does not take, unless the user agreed. Nothing is decided when one of the
+    /// decisions cannot be carried out.
     pub fn decide(&self, decisions: &[ConflictDecision], rest: Option<Rest>) -> Result<()> {
         let mut state = self.lock();
         let chosen = |held: &Held| {
@@ -194,9 +206,12 @@ impl Conflicts {
         for mut held in std::mem::take(&mut state.open) {
             let own = chosen(&held);
             let by_rest = rest
-                .map(|rest| rest.resolution)
                 .filter(|_| own.is_none() && !held.item.alone)
-                .filter(|rest| held.action(*rest, false).is_some());
+                .filter(|rest| {
+                    let action = held.action(rest.resolution, false);
+                    action.is_some_and(|action| rest.allows(&action, Some(held.keeps())))
+                })
+                .map(|rest| rest.resolution);
             held.item.decision = own.or(by_rest).map(|resolution| Decision {
                 resolution,
                 about: Some(held.existing.facts),
@@ -219,13 +234,21 @@ impl Conflicts {
     }
 
     /// Says what to do with an item whose name `existing` has. `Err` gives the item back when
-    /// the user is to be asked, see [`Conflicts::ask`].
+    /// the user is to be asked, see [`Conflicts::ask`]. `kept` tells whether the recycle bin
+    /// takes the existing file, as far as that is known.
     pub(super) fn judge(
         &self,
         item: Item,
         existing: &Facts,
+        kept: Option<bool>,
     ) -> std::result::Result<(Item, Action), Box<Item>> {
-        self.lock().judge(item, existing)
+        self.lock().judge(item, existing, kept)
+    }
+
+    /// Whether [`Conflicts::judge`] has to know what the recycle bin takes.
+    pub(super) fn spares(&self) -> bool {
+        let rest = self.lock().rest;
+        rest.is_some_and(|rest| rest.may_replace() && !rest.for_good)
     }
 
     /// Asks the user, who sees the source as `known`. `both` is the name that the item gets
@@ -243,7 +266,7 @@ impl Conflicts {
             return Err(Box::new(item));
         }
         // The decision for all others may have come in the last moment.
-        match state.judge(item, &existing) {
+        match state.judge(item, &existing, Some(is_kept(&existing, limit))) {
             Ok((mut item, _)) => {
                 item.both = Some(both);
                 state.decided.push(item);
@@ -455,6 +478,7 @@ impl State {
         &self,
         mut item: Item,
         existing: &Facts,
+        kept: Option<bool>,
     ) -> std::result::Result<(Item, Action), Box<Item>> {
         let own = self.has_brought(&item.target);
         let mut existing = Existing {
@@ -480,17 +504,25 @@ impl State {
         if let Some(action) = chosen {
             return Ok((item, action));
         }
-        let earlier = item.decision.filter(|d| d.for_all).map(|d| d.resolution);
-        let rest = self.rest.filter(|_| self.silent || !item.alone);
-        let rest = earlier.or(rest.map(|rest| rest.resolution));
-        let action = rest.and_then(|rest| {
+        let by = |resolution, existing: &Existing| {
             if own {
-                spare(rest, &item.facts, &existing)
+                spare(resolution, &item.facts, existing)
             } else {
-                action(rest, false, &item.facts, &existing)
+                action(resolution, false, &item.facts, existing)
             }
+        };
+        // What the recycle bin takes was considered when this was decided.
+        let earlier = item.decision.filter(|d| d.for_all).map(|d| d.resolution);
+        let decided = earlier.and_then(|earlier| Some((by(earlier, &existing)?, earlier)));
+        let rest = self.rest.filter(|_| self.silent || !item.alone);
+        let rest = rest.filter(|_| earlier.is_none()).and_then(|rest| {
+            // Nobody was asked, so a file that should be kept must not be lost.
+            existing.promised = !rest.for_good || kept == Some(true);
+            let action = by(rest.resolution, &existing);
+            let action = action.filter(|action| rest.allows(action, kept))?;
+            Some((action, rest.resolution))
         });
-        let Some((action, resolution)) = action.zip(rest) else {
+        let Some((action, resolution)) = decided.or(rest) else {
             return Err(Box::new(item));
         };
         // Until it is carried out, it holds for these two and nothing else.
@@ -532,8 +564,7 @@ impl Held {
 
     /// Whether undo can bring the existing item back when it is replaced.
     fn keeps(&self) -> bool {
-        let limit = self.limit;
-        limit.is_some_and(|limit| self.existing.facts.size <= limit)
+        is_kept(&self.existing.facts, self.limit)
     }
 
     fn describe(&self) -> Conflict {
@@ -546,6 +577,11 @@ impl Held {
             keep_both_name: self.both.file_name().map(path_text).unwrap_or_default(),
         }
     }
+}
+
+/// Whether a recycle bin with this limit, see [`Disk::bin_limit`], takes an item.
+pub(super) fn is_kept(existing: &Facts, limit: Option<u64>) -> bool {
+    limit.is_some_and(|limit| existing.size <= limit)
 }
 
 /// Whether two items have the same contents, as far as their facts tell.

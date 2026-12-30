@@ -345,8 +345,9 @@ impl Shared {
             if step == Step::Do {
                 inner.next = Step::Again(entry);
             }
+            let skipped = inner.skipped + inner.attempt.skipped();
             Amount {
-                items: inner.items,
+                items: inner.items.saturating_sub(skipped),
                 bytes: inner.bytes,
                 verified: inner.verified,
                 skipped: inner.all_skipped(),
