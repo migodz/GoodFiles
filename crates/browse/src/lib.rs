@@ -158,6 +158,9 @@ impl Module for Browse {
 
         let this = self.clone();
         builder.command::<OpenListing>(move |context, params| {
+            if params.elevated {
+                return Err(ErrorCode::Unavailable.into());
+            }
             let path = std::path::absolute(&params.path)
                 .map_err(|e| ErrorInfo::from_io(&e).at(&params.path))?;
             let id = ListingId(this.last.fetch_add(1, Ordering::Relaxed) + 1);
@@ -192,6 +195,7 @@ impl Module for Browse {
                     can_write: std::fs::metadata(&path).is_ok_and(|m| !m.permissions().readonly()),
                     has_recycle_bin: true,
                     is_network: path.as_os_str().as_encoded_bytes().starts_with(b"\\\\"),
+                    is_virtual: false,
                 },
                 cached_at_ms: None,
             })
@@ -263,6 +267,8 @@ fn locations() -> Locations {
             .filter(|path| cfg!(windows) && Path::new(path).exists())
             .map(|path| Location {
                 kind: LocationKind::Fixed,
+                known: None,
+                checking: false,
                 label: path.trim_end_matches('\\').to_owned(),
                 path,
                 online: true,
