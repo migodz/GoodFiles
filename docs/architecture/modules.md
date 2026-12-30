@@ -105,7 +105,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.theme` | `system`、`light`、`dark` | J | A；F 用于窗口边框和首次绘制前的背景 |
   | `settings.language` | `system`、`zh-CN`、`en` | J | A；F 用于系统对话框与通知 |
   | `settings.reduceMotion` | `system`、`on`、`off` | J | A |
-  | `settings.runInBackground` | `false`、`true` | J | F |
+  | `settings.runInBackground` | `true`、`false` | J | F |
   | `settings.openFoldersIn` | `tab`、`window` | J | F，从其他应用打开文件夹时使用（2.13） |
   | `settings.verifyCopies` | `false`、`true` | J | I，随操作请求传给 C（5.15） |
   | `settings.historyDays` | `30`，正整数；`0` 表示不自动清除 | J | B、C（12.11） |
