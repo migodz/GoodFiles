@@ -1,31 +1,12 @@
 //! Text extraction from the command to the separate process and back.
 
+mod common;
+
+use common::{context, document, slow};
 use gf_contracts::media::{CancelExtraction, ExtractText, ExtractTextParams, Extraction};
 use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
-use gf_media::Media;
-use gf_runtime::{Builder, Context, EventData, Sink, WindowId, WindowTask};
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::path::Path;
 use std::time::{Duration, Instant};
-
-struct NoWindows;
-
-impl Sink for NoWindows {
-    fn event(&self, _: Option<WindowId>, _: &'static str, _: EventData) {}
-    fn frame(&self, _: WindowId, _: Vec<u8>) {}
-    fn run(&self, _: WindowId, _: WindowTask) {}
-}
-
-fn context() -> Context {
-    let media = Media::with_worker(env!("CARGO_BIN_EXE_goodfiles-worker").into());
-    let runtime = Builder::new().module(media).build(Arc::new(NoWindows));
-    runtime.context().clone()
-}
-
-fn document(name: &str) -> PathBuf {
-    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
-    folder.join("../media/tests/documents").join(name)
-}
 
 fn params(path: &Path, extraction: u32) -> ExtractTextParams {
     ExtractTextParams {
@@ -33,23 +14,6 @@ fn params(path: &Path, extraction: u32) -> ExtractTextParams {
             path: path.to_string_lossy().into_owned(),
         },
         extraction,
-    }
-}
-
-struct Scratch(PathBuf);
-
-impl Scratch {
-    fn new(name: &str, contents: &[u8]) -> std::io::Result<Self> {
-        let name = format!("gf-extract-{}-{name}", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        std::fs::write(&path, contents)?;
-        Ok(Self(path))
-    }
-}
-
-impl Drop for Scratch {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
     }
 }
 
