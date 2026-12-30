@@ -27,7 +27,8 @@ gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
 
 # Archives, used by gf-ops only. lzma-rust2 and sevenz-rust2 stay at the versions that share one
-# LZMA implementation with zip.
+# LZMA implementation with zip. The encryption defaults of sevenz-rust2 0.29 are weak: whoever
+# writes with it sets the rounds, salt and initialisation vectors.
 bzip2 = "0.6"
 chardetng = "1"
 encoding_rs = "0.8"
