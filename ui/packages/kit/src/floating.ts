@@ -92,8 +92,8 @@ export function placeAt(element: HTMLElement, box: Box, placement: Placement): b
 
 /** Closes each one that is open, by what it floats beside. */
 const openAt = new Map<Anchor, () => void>();
-/** The presses that closed one, by what it floated beside. */
-const closedWith = new WeakMap<Event, Anchor>();
+/** The press that closed each one last. One press can close several, one in the other. */
+const closedWith = new WeakMap<Anchor, Event>();
 
 /** Closes what is open beside a button. Returns whether there was something. */
 export function closeAt(anchor: Anchor): boolean {
@@ -104,7 +104,7 @@ export function closeAt(anchor: Anchor): boolean {
 
 /** Whether this press on a button has closed what was open beside it. */
 export const hasClosed = (press: Event, anchor: Anchor): boolean =>
-  closedWith.get(press) === anchor;
+  closedWith.get(anchor) === press;
 
 const WRITTEN = "input:is([type='text'], [type='search'], :not([type])), textarea";
 
@@ -178,7 +178,7 @@ export function useFloating(
 
     const elsewhere = (event: Event) => {
       if (state.current.closing || element.contains(event.target as Node)) return;
-      closedWith.set(event, anchor);
+      closedWith.set(anchor, event);
       close();
     };
     const options = { capture: true, passive: true };
