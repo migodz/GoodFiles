@@ -1,0 +1,884 @@
+//! Which rows are shown, and in what order.
+
+use crate::folder::Folder;
+use crate::tags::Tags;
+use gf_contracts::FileKind;
+use gf_contracts::browse::{ChineseCollation, SortKey, ViewSpec};
+use gf_runtime::CancelToken;
+use rayon::prelude::*;
+use std::collections::HashMap;
+
+/// Whether tags play a part in the view.
+pub fn needs_tags(view: &ViewSpec) -> bool {
+    view.sort == SortKey::Tag || !view.tags.is_empty()
+}
+
+/// Numbers of the entries to show, in display order. `None` when `cancel` was cancelled.
+pub fn order(
+    folder: &mut Folder,
+    view: &ViewSpec,
+    tags: &Tags,
+    cancel: &CancelToken,
+) -> Option<Vec<u32>> {
+    folder.sort_names(view.collation, cancel)?;
+    if view.sort == SortKey::Kind {
+        folder.sort_extensions();
+    }
+    let folder = &*folder;
+    let shown = Conditions::new(view, tags);
+    let mut rows: Vec<Row> = folder
+        .names_sorted()
+        .par_iter()
+        .with_min_len(PARALLEL)
+        .filter(|&&entry| shown.include(folder, entry as usize))
+        .map(|&entry| row(folder, view, tags, entry))
+        .collect();
+    if view.sort == SortKey::Name && view.descending {
+        rows.reverse();
+    }
+    if cancel.is_cancelled() {
+        return None;
+    }
+    // Rows that are equal here stay in the order of their names.
+    let by_key = |a: &Row, b: &Row| (a.class, a.key).cmp(&(b.class, b.key));
+    if rows.len() < PARALLEL {
+        rows.sort_by(by_key);
+    } else {
+        rows.par_sort_by(by_key);
+    }
+    Some(rows.into_iter().map(|row| row.entry).collect())
+}
+
+/// Smaller folders are not worth waking other threads for.
+pub const PARALLEL: usize = 4096;
+
+struct Row {
+    /// Folders before files, when they are kept apart.
+    class: u32,
+    key: u64,
+    entry: u32,
+}
+
+/// The sort key becomes a number.
+fn row(folder: &Folder, view: &ViewSpec, tags: &Tags, entry: u32) -> Row {
+    let i = entry as usize;
+    // Unknown comes before everything else. Flipping the sign bit keeps the order.
+    let time = |time: Option<i64>| (time.unwrap_or(i64::MIN) as u64) ^ (1 << 63);
+    let key = match view.sort {
+        SortKey::Name => 0,
+        SortKey::Modified => time(folder.modified_ms(i)),
+        SortKey::Created => time(folder.created_ms(i)),
+        SortKey::Size => folder.size(i).map_or(0, |size| size + 1),
+        SortKey::Kind => {
+            u64::from(kind_place(folder.kind(i))) << 32 | u64::from(folder.extension_place(i))
+        }
+        // Items without a tag are last in both directions.
+        SortKey::Tag => match tags.of(entry).first() {
+            Some(&position) => u64::from(position) + 1,
+            None if view.descending => 0,
+            None => u64::MAX,
+        },
+    };
+    let turned = view.descending && view.sort != SortKey::Name;
+    Row {
+        class: u32::from(view.folders_first && folder.kind(i) != FileKind::Folder),
+        key: if turned { !key } else { key },
+        entry,
+    }
+}
+
+/// Place of a kind among the others: as in the type filter of the design, where some kinds
+/// share an entry. Kinds that it does not name come before `Other`, which is last.
+pub fn kind_place(kind: FileKind) -> u32 {
+    match kind {
+        FileKind::Folder => 0,
+        FileKind::Document => 1,
+        FileKind::Pdf => 2,
+        FileKind::Spreadsheet => 3,
+        FileKind::Presentation => 4,
+        FileKind::Text => 5,
+        FileKind::Image => 6,
+        FileKind::Design => 7,
+        FileKind::Audio => 8,
+        FileKind::Video => 9,
+        FileKind::Archive => 10,
+        FileKind::Code => 11,
+        FileKind::Font => 12,
+        FileKind::Application => 13,
+        FileKind::Shortcut => 14,
+        FileKind::Other => 15,
+    }
+}
+
+/// What an item must meet to be shown.
+struct Conditions<'a> {
+    view: &'a ViewSpec,
+    name: NameFilter,
+    /// Positions of the tags of which an item needs one.
+    wanted: Vec<u32>,
+    tags: &'a Tags,
+}
+
+impl<'a> Conditions<'a> {
+    fn new(view: &'a ViewSpec, tags: &'a Tags) -> Self {
+        Self {
+            view,
+            name: NameFilter::new(&view.filter),
+            wanted: (0..)
+                .zip(&tags.list)
+                .filter(|(_, tag)| view.tags.contains(tag))
+                .map(|(position, _)| position)
+                .collect(),
+            tags,
+        }
+    }
+
+    fn include(&self, folder: &Folder, entry: usize) -> bool {
+        let view = self.view;
+        let modified = folder.modified_ms(entry);
+        folder.exists(entry)
+            && (view.show_hidden || !folder.is_hidden(entry))
+            && (view.show_protected || !folder.is_protected(entry))
+            && (view.kinds.is_empty() || view.kinds.contains(&folder.kind(entry)))
+            && view
+                .modified_after_ms
+                .is_none_or(|after| modified.is_some_and(|time| time >= after))
+            && view
+                .modified_before_ms
+                .is_none_or(|before| modified.is_some_and(|time| time < before))
+            && (view.tags.is_empty() || self.has_tag(entry as u32))
+            && self.name.matches(folder.units(entry))
+    }
+
+    fn has_tag(&self, entry: u32) -> bool {
+        let mut has = self.tags.of(entry).iter();
+        has.any(|tag| self.wanted.contains(tag))
+    }
+}
+
+/// The text typed to filter a folder, in lower case. The only place that decides which names
+/// match it.
+struct NameFilter(Vec<u16>);
+
+impl NameFilter {
+    fn new(text: &str) -> Self {
+        Self(text.encode_utf16().map(lower_case).collect())
+    }
+
+    fn matches(&self, name: &[u16]) -> bool {
+        let [first, rest @ ..] = &self.0[..] else {
+            return true;
+        };
+        (0..name.len().saturating_sub(rest.len())).any(|start| {
+            lower_case(name[start]) == *first
+                && name[start + 1..]
+                    .iter()
+                    .zip(rest)
+                    .all(|(&unit, &wanted)| lower_case(unit) == wanted)
+        })
+    }
+}
+
+/// Unit by unit like Windows, so that names keep their lengths, and without memory of its own,
+/// because it runs for every name of a folder with every key that is pressed.
+pub fn lower_case(unit: u16) -> u16 {
+    if unit < 0x80 {
+        return u16::from((unit as u8).to_ascii_lowercase());
+    }
+    // From here to the full-width letters nothing has a case.
+    if (0x2E80..0xA640).contains(&unit) {
+        return unit;
+    }
+    let mut lower = char::from_u32(u32::from(unit))
+        .into_iter()
+        .flat_map(char::to_lowercase);
+    match (lower.next(), lower.next()) {
+        (Some(one), None) => u16::try_from(u32::from(one)).unwrap_or(unit),
+        _ => unit,
+    }
+}
+
+/// For every entry the place of its extension in the alphabet, in any letter case.
+pub fn by_extension(folder: &Folder) -> Vec<u32> {
+    let mut numbers: HashMap<&[u16], u32> = HashMap::new();
+    let mut places: Vec<u32> = (folder.numbers())
+        .map(|entry| {
+            let next = numbers.len() as u32;
+            *numbers.entry(folder.extension(entry)).or_insert(next)
+        })
+        .collect();
+    let mut all: Vec<(Vec<u16>, u32)> = numbers
+        .into_iter()
+        .map(|(units, number)| (units.iter().map(|&u| lower_case(u)).collect(), number))
+        .collect();
+    all.sort_unstable();
+    let mut place_of = vec![0; all.len()];
+    for same in (0..).zip(all.chunk_by(|a, b| a.0 == b.0)) {
+        for (_, number) in same.1 {
+            place_of[*number as usize] = same.0;
+        }
+    }
+    for place in &mut places {
+        *place = place_of[*place as usize];
+    }
+    places
+}
+
+/// Numbers of the items that exist, in the order of File Explorer: numbers inside names count
+/// as numbers, and Chinese follows `collation`. `None` when `cancel` was cancelled.
+pub fn by_name(
+    folder: &Folder,
+    collation: ChineseCollation,
+    cancel: &CancelToken,
+) -> Option<Vec<u32>> {
+    let entries: Vec<u32> = (folder.numbers())
+        .filter(|&entry| folder.exists(entry))
+        .map(|entry| entry as u32)
+        .collect();
+    // Comparing two names takes Windows about 100 times as long as comparing two keys.
+    let keys = SortKeys::new(folder, &entries, collation, cancel)?;
+    let mut order: Vec<(u64, u32)> = (0..entries.len())
+        .map(|i| (keys.start(i), i as u32))
+        .collect();
+    let compare = |a: &(u64, u32), b: &(u64, u32)| {
+        let name = |i: u32| folder.units(entries[i as usize] as usize);
+        a.0.cmp(&b.0)
+            .then_with(|| keys.key(a.1 as usize).cmp(keys.key(b.1 as usize)))
+            // Names that Windows sorts as equal still need a fixed order.
+            .then_with(|| name(a.1).cmp(name(b.1)))
+    };
+    if cancel.is_cancelled() {
+        return None;
+    }
+    if order.len() < PARALLEL {
+        order.sort_unstable_by(compare);
+    } else {
+        order.par_sort_unstable_by(compare);
+    }
+    Some(
+        order
+            .into_iter()
+            .map(|(_, i)| entries[i as usize])
+            .collect(),
+    )
+}
+
+/// Sort keys of some entries. Comparing the bytes of two keys gives the order of the names.
+struct SortKeys(Vec<Block>);
+
+impl SortKeys {
+    fn new(
+        folder: &Folder,
+        entries: &[u32],
+        collation: ChineseCollation,
+        cancel: &CancelToken,
+    ) -> Option<Self> {
+        let block = |entries: &[u32]| {
+            (!cancel.is_cancelled()).then(|| Block::new(folder, entries, collation))
+        };
+        let blocks: Option<Vec<Block>> = if entries.len() < PARALLEL {
+            entries.chunks(BLOCK).map(block).collect()
+        } else {
+            entries.par_chunks(BLOCK).map(block).collect()
+        };
+        blocks.map(Self)
+    }
+
+    fn key(&self, i: usize) -> &[u8] {
+        self.0[i / BLOCK].key(i % BLOCK)
+    }
+
+    /// Decides most comparisons without looking up the keys.
+    fn start(&self, i: usize) -> u64 {
+        let mut start = [0; 8];
+        for (to, from) in start.iter_mut().zip(self.key(i)) {
+            *to = *from;
+        }
+        u64::from_be_bytes(start)
+    }
+}
+
+const BLOCK: usize = 2048;
+
+struct Block {
+    bytes: Vec<u8>,
+    ends: Vec<u32>,
+}
+
+impl Block {
+    fn new(folder: &Folder, entries: &[u32], collation: ChineseCollation) -> Self {
+        let mut block = Self {
+            bytes: Vec::with_capacity(entries.len() * 64),
+            ends: Vec::with_capacity(entries.len()),
+        };
+        let mut writer = KeyWriter::new(collation);
+        for &entry in entries {
+            writer.write(folder.units(entry as usize), &mut block.bytes);
+            block.ends.push(block.bytes.len() as u32);
+        }
+        block
+    }
+
+    fn key(&self, i: usize) -> &[u8] {
+        let start = if i == 0 { 0 } else { self.ends[i - 1] };
+        &self.bytes[start as usize..self.ends[i] as usize]
+    }
+}
+
+#[cfg(windows)]
+struct KeyWriter {
+    locale: windows::core::PCWSTR,
+    buffer: Vec<u16>,
+}
+
+#[cfg(windows)]
+impl KeyWriter {
+    fn new(collation: ChineseCollation) -> Self {
+        Self {
+            locale: match collation {
+                ChineseCollation::Pinyin => windows::core::w!("zh-CN"),
+                ChineseCollation::Stroke => windows::core::w!("zh-CN_stroke"),
+            },
+            buffer: vec![0; 4096],
+        }
+    }
+
+    fn write(&mut self, name: &[u16], out: &mut Vec<u8>) {
+        use windows::Win32::Foundation::LPARAM;
+        use windows::Win32::Globalization::{LCMAP_SORTKEY, LCMapStringEx, SORT_DIGITSASNUMBERS};
+        if name.is_empty() {
+            return;
+        }
+        loop {
+            // SAFETY: Windows writes at most as many bytes as the buffer has units, and reads
+            // the name only as far as its length says.
+            let length = unsafe {
+                LCMapStringEx(
+                    self.locale,
+                    LCMAP_SORTKEY | SORT_DIGITSASNUMBERS.0,
+                    name,
+                    Some(&mut self.buffer),
+                    None,
+                    None,
+                    LPARAM(0),
+                )
+            } as usize;
+            if length > 0 {
+                let units = self.buffer[..length.div_ceil(2)].iter();
+                let start = out.len();
+                out.extend(units.flat_map(|unit| unit.to_le_bytes()));
+                out.truncate(start + length);
+                return;
+            }
+            // A name has at most 255 units, which take far less than this.
+            if self.buffer.len() >= 1 << 16 {
+                out.extend(name.iter().flat_map(|unit| unit.to_be_bytes()));
+                return;
+            }
+            self.buffer.resize(self.buffer.len() * 4, 0);
+        }
+    }
+}
+
+/// Only for development and tests: numbers count as numbers, everything else follows Unicode,
+/// from its end when Chinese goes by strokes, so that the two orders differ.
+#[cfg(not(windows))]
+struct KeyWriter(ChineseCollation);
+
+#[cfg(not(windows))]
+impl KeyWriter {
+    fn new(collation: ChineseCollation) -> Self {
+        Self(collation)
+    }
+
+    fn write(&mut self, name: &[u16], out: &mut Vec<u8>) {
+        let text = String::from_utf16_lossy(name).to_lowercase();
+        let turned = self.0 == ChineseCollation::Stroke;
+        let mut rest = text.as_str();
+        while let Some(first) = rest.chars().next() {
+            let digits = rest.len() - rest.trim_start_matches(|c: char| c.is_ascii_digit()).len();
+            if digits == 0 {
+                let (character, after) = rest.split_at(first.len_utf8());
+                let turned = turned && !first.is_ascii();
+                out.extend(
+                    character
+                        .bytes()
+                        .map(|b| if turned { !b | 0x80 } else { b }),
+                );
+                rest = after;
+                continue;
+            }
+            let (number, after) = rest.split_at(digits);
+            let number = number.trim_start_matches('0');
+            // A longer number is a larger one.
+            out.extend([b'0', number.len() as u8]);
+            out.extend_from_slice(number.as_bytes());
+            rest = after;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::read::row;
+    use gf_contracts::listing::attributes;
+
+    fn view(sort: SortKey) -> ViewSpec {
+        ViewSpec {
+            sort,
+            descending: false,
+            folders_first: true,
+            group: None,
+            show_hidden: false,
+            show_protected: false,
+            collation: ChineseCollation::Pinyin,
+            filter: String::new(),
+            kinds: vec![],
+            tags: vec![],
+            modified_after_ms: None,
+            modified_before_ms: None,
+        }
+    }
+
+    type Item = (&'static str, Option<u64>, Option<i64>, u32);
+
+    fn folder(items: &[Item]) -> Folder {
+        let mut folder = Folder::default();
+        for &(name, size, modified_ms, attributes) in items {
+            let units: Vec<u16> = name.encode_utf16().collect();
+            let mut row = row(&units, size.is_none());
+            row.size = size;
+            row.modified_ms = modified_ms;
+            row.attributes = attributes;
+            folder.push(&row);
+        }
+        folder
+    }
+
+    fn order_of(folder: &mut Folder, view: &ViewSpec, tags: &Tags) -> Vec<u32> {
+        order(folder, view, tags, &CancelToken::new()).unwrap()
+    }
+
+    fn shown(folder: &mut Folder, view: &ViewSpec, tags: &Tags) -> Vec<String> {
+        let order = order_of(folder, view, tags);
+        let names = order.into_iter().map(|entry| folder.name(entry).unwrap());
+        names.map(|name| name.into_string().unwrap()).collect()
+    }
+
+    /// Two tags, `later` and `todo`, and the items that have some.
+    fn tags(folder: &Folder, items: &[(&str, &[&str])]) -> Tags {
+        let text = |text: &&str| (*text).to_owned();
+        let items = items.iter().map(|(name, tags)| {
+            let name = name.encode_utf16().collect();
+            (name, tags.iter().map(text).collect())
+        });
+        let mut tags = Tags::new(vec!["later".into(), "todo".into()], items);
+        tags.look_up(folder);
+        tags
+    }
+
+    const ITEMS: [Item; 6] = [
+        ("b10.txt", Some(3), Some(20), 0),
+        ("样片", None, Some(30), 0),
+        ("b9.jpg", Some(5), None, 0),
+        ("a.TXT", Some(3), Some(-10), 0),
+        ("归档", None, Some(10), 0),
+        ("c.jpg", Some(1), Some(40), 0),
+    ];
+
+    #[test]
+    fn every_key_sorts_in_both_directions_and_equal_rows_follow_their_names() {
+        let mut all = folder(&ITEMS);
+        let mut check = |sort, descending, expected: [&str; 4]| {
+            let view = ViewSpec {
+                descending,
+                ..view(sort)
+            };
+            let names = shown(&mut all, &view, &Tags::default());
+            assert_eq!(names[2..], expected, "{sort:?} {descending}");
+        };
+        check(
+            SortKey::Name,
+            false,
+            ["a.TXT", "b9.jpg", "b10.txt", "c.jpg"],
+        );
+        check(SortKey::Name, true, ["c.jpg", "b10.txt", "b9.jpg", "a.TXT"]);
+        check(
+            SortKey::Size,
+            false,
+            ["c.jpg", "a.TXT", "b10.txt", "b9.jpg"],
+        );
+        check(SortKey::Size, true, ["b9.jpg", "a.TXT", "b10.txt", "c.jpg"]);
+        check(
+            SortKey::Modified,
+            false,
+            ["b9.jpg", "a.TXT", "b10.txt", "c.jpg"],
+        );
+        check(
+            SortKey::Modified,
+            true,
+            ["c.jpg", "b10.txt", "a.TXT", "b9.jpg"],
+        );
+        check(
+            SortKey::Kind,
+            false,
+            ["a.TXT", "b10.txt", "b9.jpg", "c.jpg"],
+        );
+        check(SortKey::Kind, true, ["b9.jpg", "c.jpg", "a.TXT", "b10.txt"]);
+        // Nothing is known about it here.
+        check(
+            SortKey::Created,
+            true,
+            ["a.TXT", "b9.jpg", "b10.txt", "c.jpg"],
+        );
+
+        let mixed = ViewSpec {
+            folders_first: false,
+            descending: true,
+            ..view(SortKey::Modified)
+        };
+        let names = shown(&mut all, &mixed, &Tags::default());
+        assert_eq!(names[..2], ["c.jpg", "样片"]);
+    }
+
+    #[test]
+    fn items_are_sorted_by_the_time_of_their_creation() {
+        let mut all = Folder::default();
+        for (name, created) in [
+            ("a", Some(20)),
+            ("b", None),
+            ("c", Some(-5)),
+            ("d", Some(3)),
+        ] {
+            let units: Vec<u16> = name.encode_utf16().collect();
+            let mut row = row(&units, false);
+            row.created_ms = created;
+            all.push(&row);
+        }
+        let mut view = view(SortKey::Created);
+        assert_eq!(shown(&mut all, &view, &Tags::default()).concat(), "bcda");
+        view.descending = true;
+        assert_eq!(shown(&mut all, &view, &Tags::default()).concat(), "adcb");
+    }
+
+    #[test]
+    fn kinds_are_in_the_order_of_the_design_and_inside_them_extensions() {
+        let mut sorted = vec![
+            "z",
+            "a.docx",
+            "a.pdf",
+            "a.xlsx",
+            "a.pptx",
+            "d.log",
+            "b.txt",
+            "c.TXT",
+            "a.png",
+            "a.psd",
+            "a.mp3",
+            "a.mp4",
+            "a.zip",
+            "a.rs",
+            "a.ttf",
+            "a.exe",
+            "a.lnk",
+            "a",
+            "z.unknown",
+        ];
+        let items = sorted.iter().rev();
+        let size = |name: &str| (name != "z").then_some(0);
+        let items: Vec<Item> = items.map(|&name| (name, size(name), None, 0)).collect();
+        let mut all = folder(&items);
+        let mut view = view(SortKey::Kind);
+        view.folders_first = false;
+        assert_eq!(shown(&mut all, &view, &Tags::default()), sorted);
+        // What was sorted before is up to date after a change.
+        let units: Vec<u16> = "a.gif".encode_utf16().collect();
+        all.push(&row(&units, false));
+        sorted.insert(8, "a.gif");
+        assert_eq!(shown(&mut all, &view, &Tags::default()), sorted);
+    }
+
+    #[test]
+    fn names_follow_the_way_chinese_is_sorted_when_that_changes() {
+        // One stroke and two; in pinyin and in Unicode the other way round.
+        let mut all = folder(&["一", "丁"].map(|name| (name, Some(0), None, 0)));
+        let mut names = |collation| {
+            let view = ViewSpec {
+                collation,
+                ..view(SortKey::Name)
+            };
+            shown(&mut all, &view, &Tags::default()).concat()
+        };
+        let pinyin = names(ChineseCollation::Pinyin);
+        let stroke = names(ChineseCollation::Stroke);
+        assert_ne!(pinyin, stroke);
+        assert_eq!(names(ChineseCollation::Pinyin), pinyin);
+        if cfg!(windows) {
+            assert_eq!(stroke, "一丁");
+        }
+    }
+
+    #[test]
+    fn names_that_sort_as_equal_have_a_fixed_order() {
+        let names = ["a01", "a1", "a001"];
+        let mut first = None;
+        for shift in 0..3 {
+            let mut names = names.map(|name| (name, Some(0), None, 0));
+            names.rotate_left(shift);
+            let mut all = folder(&names);
+            let shown = shown(&mut all, &view(SortKey::Name), &Tags::default());
+            assert_eq!(first.get_or_insert_with(|| shown.clone()), &shown);
+        }
+    }
+
+    #[test]
+    fn sorting_ends_when_the_listing_is_closed() {
+        let mut all = folder(&ITEMS);
+        let cancel = CancelToken::new();
+        cancel.cancel();
+        let name = view(SortKey::Name);
+        assert!(order(&mut all, &name, &Tags::default(), &cancel).is_none());
+        // Nothing unfinished is taken for the order.
+        assert_eq!(order_of(&mut all, &name, &Tags::default()).len(), 6);
+    }
+
+    #[test]
+    fn hidden_and_protected_items_are_shown_on_request() {
+        let protected = attributes::HIDDEN | attributes::SYSTEM;
+        let mut all = folder(&[
+            ("a", Some(0), None, 0),
+            ("b", Some(0), None, attributes::HIDDEN),
+            ("c", Some(0), None, protected),
+            ("d", Some(0), None, attributes::SYSTEM),
+        ]);
+        for (show_hidden, show_protected, expected) in [
+            (false, false, "ad"),
+            (true, false, "abd"),
+            (false, true, "ad"),
+            (true, true, "abcd"),
+        ] {
+            let view = ViewSpec {
+                show_hidden,
+                show_protected,
+                ..view(SortKey::Name)
+            };
+            assert_eq!(shown(&mut all, &view, &Tags::default()).concat(), expected);
+        }
+    }
+
+    #[test]
+    fn a_row_meets_every_condition() {
+        let mut all = folder(&ITEMS);
+        let tags = tags(
+            &all,
+            &[
+                ("b10.txt", &["todo", "later"]),
+                ("a.txt", &["todo"]),
+                ("c.jpg", &["deleted"]),
+            ],
+        );
+        let mut check = |view: ViewSpec, expected: &[&str]| {
+            assert_eq!(shown(&mut all, &view, &tags), expected, "{view:?}");
+        };
+        let name = || view(SortKey::Name);
+        let mut text = name();
+        text.filter = "TXT".into();
+        check(text.clone(), &["a.TXT", "b10.txt"]);
+        text.modified_after_ms = Some(20);
+        check(text.clone(), &["b10.txt"]);
+        text.modified_before_ms = Some(20);
+        check(text, &[]);
+
+        let mut image = name();
+        image.kinds = vec![FileKind::Image, FileKind::Folder];
+        check(image.clone(), &["归档", "样片", "b9.jpg", "c.jpg"]);
+        image.modified_before_ms = Some(100);
+        check(image, &["归档", "样片", "c.jpg"]);
+
+        let mut tagged = view(SortKey::Tag);
+        check(
+            tagged.clone(),
+            &["归档", "样片", "b10.txt", "a.TXT", "b9.jpg", "c.jpg"],
+        );
+        tagged.descending = true;
+        check(
+            tagged.clone(),
+            &["归档", "样片", "a.TXT", "b10.txt", "b9.jpg", "c.jpg"],
+        );
+        tagged.tags = vec!["later".into()];
+        check(tagged.clone(), &["b10.txt"]);
+        // A tag that no longer exists is on nothing.
+        tagged.tags = vec!["deleted".into()];
+        check(tagged, &[]);
+    }
+
+    #[test]
+    fn the_filter_ignores_letter_case_and_finds_any_part() {
+        let found = |filter: &str, name: &str| {
+            let name: Vec<u16> = name.encode_utf16().collect();
+            NameFilter::new(filter).matches(&name)
+        };
+        for (filter, name) in [
+            ("", ""),
+            ("终稿", "画册终稿.PDF"),
+            (".pdf", "画册终稿.PDF"),
+            ("ÀB", "xàb"),
+            ("Ａ", "ａ"),
+            ("aab", "aaab"),
+            ("😀", "a😀"),
+        ] {
+            assert!(found(filter, name), "{filter} {name}");
+        }
+        for (filter, name) in [("a", ""), ("abc", "ab"), ("b.txt", "b-txt")] {
+            assert!(!found(filter, name), "{filter} {name}");
+        }
+    }
+
+    #[test]
+    fn a_large_folder_is_sorted_like_a_small_one() {
+        let mut folder = Folder::default();
+        for i in 0..20_000_u32 {
+            let number = i.wrapping_mul(7919) % 20_000;
+            let name: Vec<u16> = format!("照片 {number}.jpg").encode_utf16().collect();
+            let mut row = row(&name, false);
+            row.size = Some(u64::from(number % 7));
+            folder.push(&row);
+        }
+        let names = shown(&mut folder, &view(SortKey::Name), &Tags::default());
+        assert!((0..20_000).map(|i| format!("照片 {i}.jpg")).eq(names));
+        let sizes = shown(&mut folder, &view(SortKey::Size), &Tags::default());
+        assert_eq!(sizes[..3], ["照片 0.jpg", "照片 7.jpg", "照片 14.jpg"]);
+    }
+
+    #[cfg(windows)]
+    fn sorted(names: &[&str], collation: ChineseCollation) -> Vec<String> {
+        let mut folder = Folder::default();
+        for name in names {
+            let units: Vec<u16> = name.encode_utf16().collect();
+            folder.push(&row(&units, false));
+        }
+        let order = by_name(&folder, collation, &CancelToken::new()).unwrap();
+        let names = order.into_iter().map(|entry| folder.name(entry).unwrap());
+        names.map(|name| name.into_string().unwrap()).collect()
+    }
+
+    /// Neighbours that `is_order` says are the wrong way round.
+    #[cfg(windows)]
+    fn wrong(names: &[String], is_order: impl Fn(&str, &str) -> bool) -> Vec<&[String]> {
+        let pairs = names.windows(2);
+        pairs.filter(|pair| !is_order(&pair[0], &pair[1])).collect()
+    }
+
+    /// The same order as Windows gives to pairs of names.
+    #[cfg(windows)]
+    #[test]
+    fn keys_give_the_order_of_windows() {
+        use windows::Win32::Globalization::{CompareStringEx, SORT_DIGITSASNUMBERS};
+        use windows::core::w;
+        let chinese = [
+            "重庆",
+            "安排",
+            "北京",
+            "一",
+            "丁",
+            "三",
+            "长城",
+            "银行",
+            "行业",
+            "调整",
+            "项目 10",
+            "项目 9",
+            "项目 09",
+            "项目2",
+            "Ａ",
+            "a",
+            "B",
+            "图片(2)",
+            "图片(10)",
+            "图片 - 副本",
+            "ß",
+            "é",
+            "カ",
+            "か",
+            "😀",
+        ];
+        for (collation, locale) in [
+            (ChineseCollation::Pinyin, w!("zh-CN")),
+            (ChineseCollation::Stroke, w!("zh-CN_stroke")),
+        ] {
+            let is_order = |a: &str, b: &str| {
+                let [a, b] = [a, b].map(|name| name.encode_utf16().collect::<Vec<u16>>());
+                // SAFETY: both texts live until the call returns.
+                let result = unsafe {
+                    CompareStringEx(locale, SORT_DIGITSASNUMBERS, &a, &b, None, None, None)
+                };
+                result.0 == 1 || result.0 == 2
+            };
+            for names in [&chinese[..], &LATIN] {
+                let names = sorted(names, collation);
+                assert!(wrong(&names, is_order).is_empty(), "{names:?}");
+            }
+        }
+        let place = |names: &[String], name: &str| names.iter().position(|n| n == name).unwrap();
+        let pinyin = sorted(&chinese, ChineseCollation::Pinyin);
+        let stroke = sorted(&chinese, ChineseCollation::Stroke);
+        assert!(place(&pinyin, "安排") < place(&pinyin, "北京"));
+        assert!(place(&pinyin, "北京") < place(&pinyin, "一"));
+        assert!(place(&stroke, "一") < place(&stroke, "丁"));
+        assert!(place(&stroke, "丁") < place(&stroke, "三"));
+        assert!(place(&stroke, "三") < place(&stroke, "安排"));
+    }
+
+    /// Without Chinese characters: File Explorer sorts in the language of the user, which is
+    /// another one elsewhere.
+    #[cfg(windows)]
+    const LATIN: [&str; 31] = [
+        "a1.txt",
+        "a10.txt",
+        "a2.txt",
+        "A3.txt",
+        "a 1",
+        "a-1",
+        "a_1",
+        "a.b",
+        "a'b",
+        "ab",
+        "a-b",
+        "co-op",
+        "coop",
+        "Z",
+        "z1",
+        "001",
+        "1",
+        "01",
+        "10",
+        "2",
+        "#1",
+        "!x",
+        "(1)",
+        "[1]",
+        "~temp",
+        "2026-12-30",
+        "2026-2-3",
+        "v1.10.0",
+        "v1.9.0",
+        "é1",
+        "e2",
+    ];
+
+    #[cfg(windows)]
+    #[test]
+    fn names_are_in_the_order_of_file_explorer() {
+        use windows::Win32::UI::Shell::StrCmpLogicalW;
+        use windows::core::{HSTRING, PCWSTR};
+        let names = sorted(&LATIN, ChineseCollation::Pinyin);
+        let wrong = wrong(&names, |a, b| {
+            let [a, b] = [a, b].map(HSTRING::from);
+            // SAFETY: both texts end with zero and live until the call returns.
+            let result = unsafe { StrCmpLogicalW(PCWSTR(a.as_ptr()), PCWSTR(b.as_ptr())) };
+            result <= 0
+        });
+        assert!(wrong.is_empty(), "{wrong:?} in {names:?}");
+    }
+}
