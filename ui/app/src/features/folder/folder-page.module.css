@@ -85,6 +85,12 @@
   }
 }
 
+/* As wide as the rows with their background. */
+.interrupted {
+  flex: none;
+  padding: 8px calc(var(--layout-padding) - 10px) 12px;
+}
+
 .grid,
 .placeholder {
   flex: none;

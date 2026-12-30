@@ -14,6 +14,8 @@ interface Props {
   scroller: RefObject<HTMLDivElement | null>;
   className?: string | undefined;
   onMouseDown?: MouseEventHandler;
+  /** The reader scrolls with the wheel, by touch or with the scroll bar, and not the page. */
+  onReaderScroll?: () => void;
   children: ReactNode;
 }
 
@@ -25,7 +27,8 @@ const MIN_THUMB = 36;
  * position changes on the page's side, so rows and position always appear together. The wheel
  * and touch keep the browser's own scrolling.
  */
-export function ScrollArea({ scroller, className, onMouseDown, children }: Props) {
+export function ScrollArea(props: Props) {
+  const { scroller, className, onMouseDown, onReaderScroll, children } = props;
   const bar = useRef<HTMLDivElement>(null);
   const thumb = useRef<HTMLDivElement>(null);
   /** Distance from the top of the thumb to the pointer while dragging. */
@@ -82,6 +85,7 @@ export function ScrollArea({ scroller, className, onMouseDown, children }: Props
     // A press beside the thumb brings the thumb to the pointer.
     grip.current = inside ? event.clientY - box.top : box.height / 2;
     scroller.current?.toggleAttribute("data-dragged", true);
+    onReaderScroll?.();
     drag(event);
   };
   const stop = () => {
@@ -97,6 +101,11 @@ export function ScrollArea({ scroller, className, onMouseDown, children }: Props
         data-scroll-area
         className={`${css.scroller} ${className ?? ""}`}
         onMouseDown={onMouseDown}
+        // With Ctrl it changes the size of the page.
+        onWheel={(event) => !event.ctrlKey && onReaderScroll?.()}
+        onTouchMove={onReaderScroll}
+        // The middle button starts to scroll by moving the mouse.
+        onPointerDown={(event) => event.button === 1 && onReaderScroll?.()}
       >
         {children}
       </div>

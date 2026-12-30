@@ -10,20 +10,14 @@ import { keepFocus } from "../../core/focus";
 import { locationAt, useLocations } from "../../core/locations";
 import { folderName, navigate, type Place, placeOf, useNavigation } from "../../core/navigation";
 import { locationIcon, placeIcons } from "./place";
+import { enterSidebar } from "./sidebar";
 import css from "./title-bar.module.css";
 
 export function TitleBar({ showSidebarButton }: { showSidebarButton: boolean }) {
   const { t } = useText();
   return (
     <header className={css.bar}>
-      {showSidebarButton && (
-        <IconButton
-          icon={SidebarSimple}
-          label={t("frame.command.toggleSidebar")}
-          size={18}
-          onClick={() => runCommand("frame.toggleSidebar")}
-        />
-      )}
+      {showSidebarButton && <SidebarButton />}
       <Tabs />
       <IconButton
         icon={Plus}
@@ -36,6 +30,19 @@ export function TitleBar({ showSidebarButton }: { showSidebarButton: boolean }) 
       </div>
       <WindowControls />
     </header>
+  );
+}
+
+function SidebarButton() {
+  const { t } = useText();
+  useEffect(() => enterSidebar, []);
+  return (
+    <IconButton
+      icon={SidebarSimple}
+      label={t("frame.command.toggleSidebar")}
+      size={18}
+      onClick={() => runCommand("frame.toggleSidebar")}
+    />
   );
 }
 

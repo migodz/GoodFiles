@@ -1,5 +1,12 @@
 // The folder on screen. Rows are read from `listing` while drawing, without waiting.
-import type { ErrorInfo, Frame, ListingOpened, SortKey, ViewSpec } from "@goodfiles/contracts";
+import type {
+  ErrorInfo,
+  Frame,
+  ListingOpened,
+  ListingProgress,
+  SortKey,
+  ViewSpec,
+} from "@goodfiles/contracts";
 import { Listing } from "@goodfiles/contracts";
 import type { Reveal } from "@goodfiles/kit";
 import { create } from "zustand";
@@ -69,7 +76,7 @@ let request = 0;
 let openedAt = 0;
 
 /** What arrives before the answer to `browse.open`, `null` while nothing is opened. */
-let early: { frames: Frame[]; errors: Map<number, ErrorInfo> } | null = null;
+let early: { frames: Frame[]; errors: Map<number, ErrorInfo | null> } | null = null;
 let patience: ReturnType<typeof setTimeout> | undefined;
 
 /** Entry of the last single choice, where a range starts. */
@@ -92,9 +99,16 @@ let shown: FolderPlace | null = null;
 let returning = false;
 /** Whoever scrolls while the items arrive has chosen a position, which then stays. */
 let moved = false;
+export const chosePosition = (): void => {
+  moved = true;
+};
 
 /** Where the reader was, by history entry. */
 const visits = new WeakMap<Place, Visit>();
+
+/** The error to show after a report. One that is over goes only when everything is there. */
+const errorAfter = (before: ErrorInfo | null, { error, complete }: ListingProgress) =>
+  error ?? (complete ? null : before);
 
 const errorInfo = (error: unknown): ErrorInfo =>
   error instanceof HostError ? error.info : { code: "internal" };
@@ -182,7 +196,13 @@ function restored(listing: Listing, place: Place): Partial<FolderState> {
 /** Remembers the position in a folder that is about to be left. */
 export function leaveFolder(place: FolderPlace, top: number): void {
   const { listing, current: row, selection } = getState();
-  if (place !== shown || !listing || returning) return;
+  if (place !== shown || !listing) return;
+  if (returning) {
+    // Not all of the selected items are here yet.
+    const visit = visits.get(place);
+    if (visit && moved) visits.set(place, { ...visit, top });
+    return;
+  }
   visits.set(place, {
     selected: listing.names(selection.in(listing.ids())),
     current: listing.entryAt(row)?.name ?? null,
@@ -229,6 +249,16 @@ export async function refresh(): Promise<void> {
   }
 }
 
+/** What was read so far stays. The host answers with a report that says `cancelled`. */
+export async function stopReading(): Promise<void> {
+  const { opened } = getState();
+  if (opened) await call("browse.stop", { listing: opened.listing });
+}
+
+/** More items of the folder on screen are still to come. */
+export const isReading = ({ listing, error }: FolderState): boolean =>
+  listing?.complete === false && error === null;
+
 /** Keys that move around or open something. */
 const MOVES = /^(Arrow|Page|Home$|End$|Enter$|Tab$| $)/;
 
@@ -248,27 +278,26 @@ export function setup(): void {
       returning = false;
       const { reveal, ...rest } = restored(listing, shown);
       setState(moved ? rest : { ...rest, reveal: reveal ?? null });
-    } else if (frame.type === "order") follow(listing, id, selection);
+    } else if (frame.type === "order") {
+      follow(listing, id, selection);
+      // As far down as the items reach by now.
+      const top = returning && !moved && shown ? visits.get(shown)?.top : undefined;
+      if (top !== undefined) setState({ reveal: { top } });
+    }
     if (wasEmpty && listing.rows > 0) markDrawn("folder:first-screen", openedAt);
   });
   // After the list has handled the key, which depends on what was marked before.
   addEventListener("keydown", ({ key }) => {
     if (MOVES.test(key)) setState({ keyboard: true });
   });
-  const scrolls = () => {
-    moved = true;
-  };
-  // A press may take hold of the scroll bar.
-  const pressed = () => {
-    scrolls();
-    setState({ keyboard: false });
-  };
-  addEventListener("pointerdown", pressed, { capture: true });
-  addEventListener("wheel", scrolls, { capture: true, passive: true });
-  on("browse.progress", ({ listing, error }) => {
-    if (!error) return;
-    if (listing === getState().listing?.id) setState({ error });
-    else early?.errors.set(listing, error);
+  addEventListener("pointerdown", () => setState({ keyboard: false }), { capture: true });
+  on("browse.progress", (progress) => {
+    const { listing, error } = getState();
+    if (progress.listing === listing?.id) setState({ error: errorAfter(error, progress) });
+    else if (early) {
+      const before = early.errors.get(progress.listing) ?? null;
+      early.errors.set(progress.listing, errorAfter(before, progress));
+    }
   });
 }
 

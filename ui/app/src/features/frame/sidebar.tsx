@@ -1,17 +1,27 @@
-import { IconButton, Keys } from "@goodfiles/kit";
+import { IconButton, ignoreHeldKey, Keys } from "@goodfiles/kit";
 import { ArrowClockwise, type Icon, SidebarSimple } from "@phosphor-icons/react";
 import { useEffect } from "react";
 import { SlotContent } from "../../core/app";
 import { findCommand, runCommand, shortcutsOf } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { pageOf } from "../../core/feature";
-import { focusPage, keepFocus } from "../../core/focus";
+import { focusPage, keepFocus, usesKeyboard } from "../../core/focus";
 import { loadLocations, locationOf, useLocations } from "../../core/locations";
 import { navigate, type Place, type PlaceKind, placeOf, useActiveTab } from "../../core/navigation";
 import { closeFloating } from "./floating-sidebar";
 import { Logo } from "./logo";
 import { locationIcon, placeIcons } from "./place";
 import css from "./sidebar.module.css";
+
+/** Gives the keyboard to the sidebar when the button that showed it is gone. */
+export function enterSidebar(): void {
+  requestAnimationFrame(() => {
+    if (document.activeElement !== document.body) return;
+    // After a press with the mouse, the keys go on working in the page.
+    if (!usesKeyboard()) return focusPage();
+    document.querySelector<HTMLElement>("[data-sidebar-toggle]")?.focus();
+  });
+}
 
 /** Hands the keyboard to the page before the sidebar goes. */
 export function leaveSidebar(): void {
@@ -32,6 +42,7 @@ export function Sidebar() {
           icon={SidebarSimple}
           label={t("frame.command.toggleSidebar")}
           size={18}
+          data-sidebar-toggle
           onClick={() => runCommand("frame.toggleSidebar")}
         />
       </div>
@@ -70,7 +81,12 @@ function Retry() {
   // The sidebar goes on having the keyboard when the button is no longer needed.
   useEffect(() => () => keepFocus("sidebar"), []);
   return (
-    <button type="button" className={css.entry} onClick={() => void loadLocations()}>
+    <button
+      type="button"
+      className={css.entry}
+      onKeyDown={ignoreHeldKey}
+      onClick={() => void loadLocations()}
+    >
       <ArrowClockwise size={18} aria-hidden />
       <span className={css.label}>{t("frame.retry")}</span>
     </button>
@@ -114,6 +130,7 @@ function Entry({ icon: Glyph, place, label, detail, shortcut, inside }: EntryPro
       type="button"
       className={css.entry}
       aria-current={current ? "page" : inside ? "location" : undefined}
+      onKeyDown={ignoreHeldKey}
       onClick={() => {
         navigate.to(place);
         closeFloating();

@@ -1,4 +1,5 @@
 import {
+  Banner,
   Button,
   EmptyState,
   FileGlyph,
@@ -19,6 +20,7 @@ import {
   FolderDashed,
   type Icon,
   LockKey,
+  StopCircle,
   WarningCircle,
   WifiSlash,
 } from "@phosphor-icons/react";
@@ -44,9 +46,11 @@ import { formatDate } from "./format-date";
 import { breadcrumbsOf } from "./path";
 import { PathBar } from "./path-bar";
 import {
+  chosePosition,
   clearSelection,
   closeFolder,
   descendingNext,
+  isReading,
   leaveFolder,
   openFolder,
   openRow,
@@ -64,7 +68,8 @@ const watchCompact = (changed: () => void) => {
 
 export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }> }) {
   const { t, number } = useText();
-  const { path, opened, listing, loading, error, selection } = useFolder();
+  const folder = useFolder();
+  const { path, opened, listing, loading, error, selection } = folder;
   const scroller = useRef<HTMLDivElement>(null);
 
   // Before the old rows leave the page, while the scroll position can still be read.
@@ -84,7 +89,8 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   const crumbs = root ? [{ ...root, label: rootName ?? root.label }, ...below] : [];
   const title = crumbs.at(-1)?.label ?? shown;
   const rows = listing?.rows ?? 0;
-  const reading = loading || listing?.complete === false;
+  const more = isReading(folder);
+  const reading = loading || more;
   return (
     <div className={css.page}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is */}
@@ -98,6 +104,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
       <ScrollArea
         scroller={scroller}
         className={css.scroller}
+        onReaderScroll={chosePosition}
         onMouseDown={(event) => {
           const target = event.target as Element;
           if (target.closest("[id^='folder-row']")) return;
@@ -111,18 +118,20 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
           <span className={`${css.count} ${reading ? css.reading : ""}`} role="status">
             {reading && <ProgressLine />}
             {reading && (rows > 0 ? t("folder.loading", { count: rows }) : t("folder.opening"))}
+            {more && <StopButton />}
             {!reading &&
               rows > 0 &&
               (selection.size > 0
                 ? t("folder.selected", { count: rows, selected: number(selection.size) })
-                : t("folder.items", { count: rows }))}
+                : t(error ? "folder.loaded" : "folder.items", { count: rows }))}
           </span>
         </header>
         {rows > 0 && <Rows title={title} scroller={scroller} />}
         {reading && rows === 0 && <Placeholder />}
-        {error && <Problem code={error.code} osCode={error.osCode} path={shown} />}
+        {error && rows === 0 && <Problem code={error.code} osCode={error.osCode} path={shown} />}
         {listing?.complete && rows === 0 && !error && <Empty />}
       </ScrollArea>
+      {error && rows > 0 && <Interrupted code={error.code} />}
     </div>
   );
 }
@@ -151,15 +160,59 @@ function ToolButton(props: { icon: Icon; command: string; label: string }) {
   );
 }
 
-/**
- * Where the list was, its button takes over from it for people who use the keyboard. A list
- * that stays below an error has the keyboard again when the error goes.
- */
+/** The list has the keyboard again when a button that had it goes. */
+function useKeyboardAfterwards() {
+  useEffect(() => () => keepKeyboard(), []);
+}
+
+/** Where the list was, its button takes over from it for people who use the keyboard. */
 function useKeyboardOnButton() {
   useEffect(() => {
     if (usesKeyboard()) keepKeyboard();
-    return () => keepKeyboard();
   }, []);
+  useKeyboardAfterwards();
+}
+
+function StopButton() {
+  const { t } = useText();
+  useKeyboardAfterwards();
+  return (
+    <Button size="small" onClick={() => runCommand("folder.stop")}>
+      {t("folder.stop")}
+    </Button>
+  );
+}
+
+/**
+ * Says that rows are missing. Below the list and not above it: the rows stay under the pointer
+ * when it appears, and it can be seen from every position.
+ */
+function Interrupted({ code }: { code: string }) {
+  const { t } = useText();
+  useKeyboardAfterwards();
+  const stopped = code === "cancelled";
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is
+    <div className={css.interrupted} onMouseDown={keepFocus}>
+      <Banner
+        alert
+        tone={stopped ? "neutral" : "warning"}
+        icon={problems[code] ?? WarningCircle}
+        title={t(code in problems ? `folder.${code}` : "folder.interrupted")}
+        actions={
+          <Button
+            variant="primary"
+            icon={ArrowClockwise}
+            onClick={() => runCommand("folder.refresh")}
+          >
+            {t(stopped ? "folder.readAgain" : "folder.retry")}
+          </Button>
+        }
+      >
+        {t("folder.interruptedHint")}
+      </Banner>
+    </div>
+  );
 }
 
 function Empty() {
@@ -182,6 +235,7 @@ function Empty() {
 
 const problems: Record<string, Icon> = {
   accessDenied: LockKey,
+  cancelled: StopCircle,
   notFound: FolderDashed,
   offline: WifiSlash,
 };
