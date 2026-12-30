@@ -154,7 +154,8 @@ impl Key {
         let parts = split(text);
         let is_rooted = |value: &String| is_rooted(value);
         let condition = match &parts[..] {
-            [] => None,
+            // Only commas.
+            [] => return vec![],
             [part] => read(part),
             // Nobody adds the name of a folder to a whole path.
             [first, rest @ ..] if is_rooted(first) && !rest.iter().all(is_rooted) => {
@@ -706,6 +707,7 @@ impl<'a> Tokens<'a> {
         // Windows allows the one of full width in names, so these are read as text when they make
         // no sense as a condition.
         let in_name = colon != ':';
+        let negated = matches!(self.tokens.last(), Some(Token::Not));
         self.take(end);
         self.skip(colon);
         let after = self.rest;
@@ -740,8 +742,10 @@ impl<'a> Tokens<'a> {
                 let value = self.value(key, spaced);
                 let values = key.values(value);
                 if spaced && !values.iter().all(|word| key.is_value(word, self.today)) {
-                    self.rest = if in_name { typed } else { after };
-                    return (!in_name).then(|| self.no_condition());
+                    // What follows `-标签： ` is excluded, also after this colon.
+                    let is_text = in_name && !negated;
+                    self.rest = if is_text { typed } else { after };
+                    return (!is_text).then(|| self.no_condition());
                 }
                 key.conditions(value, false, self.today)
             }
@@ -751,7 +755,8 @@ impl<'a> Tokens<'a> {
         }
         let is_titled =
             matches!(key, Key::Extension | Key::Type) && conditions.iter().flatten().any(is_title);
-        if in_name && (conditions.contains(&None) || is_titled) {
+        let is_text = in_name && !(negated && spaced);
+        if is_text && (conditions.contains(&None) || is_titled) {
             self.rest = typed;
             return None;
         }
@@ -873,7 +878,7 @@ impl<'a> Tokens<'a> {
         if let Some(end) = longest.filter(|_| !cut) {
             // While `5MB or more` is typed, `or` is not a word to look for.
             self.rest = &start[end..];
-            if begins_with_or(self.rest) {
+            if begins_with_or(self.rest) || begins_other_end(start, self.rest) {
                 self.rest = "";
             }
             return &start[..end];
@@ -1027,6 +1032,13 @@ fn begins_with_or(text: &str) -> bool {
     !text.is_empty() && signs.any(|sign| sign.starts_with(text))
 }
 
+/// The same for `Nov to Dec` and `between Jan and Feb`.
+fn begins_other_end(value: &str, text: &str) -> bool {
+    let is_between = value.to_lowercase().starts_with("between ");
+    let text = text.trim();
+    !text.is_empty() && if is_between { "and" } else { "to" }.starts_with(text)
+}
+
 /// `value` is in lower case.
 fn limit<'a, T>(value: &'a str, read: impl Fn(&'a str) -> Option<T>) -> Option<Limit<T>> {
     let read = |text: &'a str| read(text.trim());
@@ -1176,18 +1188,39 @@ fn date(value: &str, today: Day) -> Option<(Option<Day>, Option<Day>)> {
     {
         value = format!("{rest}前以前");
     }
+    // `5 days or older` is `5 days ago or older`.
+    for end in [" or older", " or newer"] {
+        if let Some(rest) = value.strip_suffix(end)
+            && days(rest, today).is_none()
+        {
+            value = format!("{rest} ago{end}");
+        }
+    }
     let value = with_units(&value, today).unwrap_or(value);
     let read = |text| days(text, today).map(|days| (days, text));
     Some(match limit(&value, read)? {
         Limit::At((days, _)) => (Some(days.first), Some(days.end)),
         Limit::Between(Some((mut from, start)), Some((mut to, end))) => {
             if let Some(again) = to.again {
-                // The next such days, which can have begun before.
-                let next = |after: i64| {
-                    let days = days(end, from.first.plus(after));
-                    days.filter(|days| days.end > from.first)
+                // The first ones that end after this day, which can have begun before.
+                let next = |day: Day| {
+                    // A year can have a day more.
+                    let mut all = [0, again - 1, again].into_iter();
+                    all.find_map(|after| days(end, day.plus(after)).filter(|days| days.end > day))
                 };
-                to = next(0).or_else(|| next(again - 1))?;
+                // In `上周到周三` there is such a day in the first part itself. The last one is
+                // meant, unless less than the first part would be left.
+                let is_now = from.first <= today && today < from.end;
+                let least = if is_now {
+                    from.first
+                } else {
+                    from.end.plus(-1)
+                };
+                if from.end < from.first.plus(again) {
+                    to = next(from.first)?;
+                } else if to.end <= least {
+                    to = next(least)?;
+                }
             } else if to.end <= from.first {
                 match from.again {
                     Some(_) => from = days(start, to.end.plus(-1))?,
@@ -1694,6 +1727,22 @@ mod tests {
 
     #[test]
     fn what_follows_the_name_of_a_condition_stays_excluded() {
+        for name in ["标签", "日期", "类型", "大小", "位置"] {
+            for (sign, colon) in [("-", ":"), ("-", "："), ("NOT ", ":"), ("NOT ", "：")] {
+                let text = format!("报告 {sign}{name}{colon} 草稿");
+                assert_eq!(parse(&text, TODAY), parse("报告 -草稿", TODAY), "{text}");
+            }
+        }
+        // Without the sign it can be a part of a name.
+        assert_eq!(read("日期： 待定"), words("日期： 待定"));
+        assert_eq!(read("-标签： \"草稿\""), Not(Box::new(Tag("草稿".into()))));
+        for text in [
+            "位置:\"项目\",\"图片\"",
+            "标签:\"重要\",\"草稿\"",
+            "类型:图片,",
+        ] {
+            assert_eq!(parse(text, TODAY).ignored, [""; 0], "{text}");
+        }
         for text in [
             "-标签: 草稿",
             "NOT tag: 草稿",
@@ -2337,6 +2386,19 @@ mod tests {
                 assert!(found.contains("Words(\"报告\")"), "{}", &whole[..end]);
             }
         }
+        for text in [
+            "date:Nov t",
+            "date:Nov to",
+            "date:between Jan a",
+            "date:between Jan and",
+            "size:1MB to",
+        ] {
+            let found = read(&format!("报告 {text}"));
+            assert!(
+                matches!(&found, All(parts) if parts.len() == 2 && parts.contains(&words("报告"))),
+                "{text}: {found:?}"
+            );
+        }
         for whole in [
             "报告 size:less than",
             "报告 date:2 weeks ag",
@@ -2622,6 +2684,30 @@ mod tests {
             ("date:in 2025", day(2025, 1, 1), day(2026, 1, 1)),
             ("date:2025 or later", day(2025, 1, 1), None),
             ("date:2025 or earlier", None, day(2026, 1, 1)),
+            // The end is not in the first part itself.
+            ("日期:上周到周三", day(2026, 12, 21), day(2026, 12, 31)),
+            ("日期:上周到周一", day(2026, 12, 21), day(2026, 12, 29)),
+            ("日期:上周到周日", day(2026, 12, 21), day(2026, 12, 28)),
+            ("日期:本周到周一", day(2026, 12, 28), day(2026, 12, 29)),
+            ("日期:本月到周五", day(2026, 12, 1), day(2026, 12, 26)),
+            ("日期:12月到周五", day(2026, 12, 1), day(2026, 12, 26)),
+            ("日期:去年到周五", day(2025, 1, 1), day(2026, 12, 26)),
+            ("日期:去年到3月", day(2025, 1, 1), day(2026, 4, 1)),
+            ("日期:今年到3月", day(2026, 1, 1), day(2026, 4, 1)),
+            ("date:last year to feb", day(2025, 1, 1), day(2026, 3, 1)),
+            (
+                "date:2 weeks ago to friday",
+                day(2026, 12, 14),
+                day(2026, 12, 26),
+            ),
+            // There it is meant.
+            ("日期:上周一到周三", day(2026, 12, 21), day(2026, 12, 24)),
+            ("日期:上周到12月25日", day(2026, 12, 21), day(2026, 12, 26)),
+            ("日期:12月到12月5日", day(2026, 12, 1), day(2026, 12, 6)),
+            ("日期:去年12月到3月", day(2025, 12, 1), day(2026, 4, 1)),
+            ("日期:2025年3月到5月", day(2025, 3, 1), day(2025, 6, 1)),
+            ("date:5 days or older", None, day(2026, 12, 26)),
+            ("date:5 days or newer", day(2026, 12, 25), None),
             // The other way round.
             ("日期:今天..昨天", day(2026, 12, 29), day(2026, 12, 31)),
             ("日期:今天..3天前", day(2026, 12, 27), day(2026, 12, 31)),
@@ -2734,6 +2820,19 @@ mod tests {
             .chain((4..1100).step_by(61))
             .map(|days| begin.plus(days));
         for today in days {
+            for text in [
+                "日期:1-1~12-31",
+                "日期:1月1日到12月31日",
+                "date:Jan 1 - Dec 31",
+            ] {
+                let (from, to) = range(text, today);
+                assert_eq!((from.month, from.day), (1, 1), "{text} on {today:?}");
+                assert_eq!(
+                    to,
+                    Day::new(from.year, 12, 31).unwrap(),
+                    "{text} on {today:?}"
+                );
+            }
             for (first, (from, monday)) in WEEK.into_iter().enumerate() {
                 for (last, (to, friday)) in WEEK.into_iter().enumerate() {
                     let texts = (

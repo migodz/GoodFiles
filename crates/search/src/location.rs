@@ -174,11 +174,9 @@ impl Pace {
             .insert(known.unwrap_or_else(|| (disk::on_battery(), Instant::now())));
         if battery {
             1
-        } else if idle.is_some() {
-            // Not everything that keeps the window busy is known here.
-            (processors() / 4).max(1)
         } else {
-            usize::MAX
+            // Not everything that keeps a window busy is known here.
+            (processors() / 4).max(1)
         }
     }
 }
@@ -593,6 +591,9 @@ impl Worker {
         let removed = remove_excluded(&mut store, &self.excluded);
         if self.complete {
             store.chosen = Some(self.setup.excluded.0.clone());
+        } else if !store.left_out.contains(&self.setup.path) {
+            // For the next start, should the file be saved before everything was read.
+            store.left_out.push(self.setup.path.clone());
         }
         if removed {
             store.compact();

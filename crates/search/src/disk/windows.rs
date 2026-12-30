@@ -317,8 +317,10 @@ pub fn idle_in_front() -> Option<Duration> {
         if process != GetCurrentProcessId() || !GetLastInputInfo(&mut last).as_bool() {
             return None;
         }
-        // Both start again at zero after 49 days.
+        // Both start again at zero after 49 days. Input that a program makes can have a time that
+        // is still to come.
         let idle = GetTickCount().wrapping_sub(last.dwTime);
+        let idle = if idle > i32::MAX as u32 { 0 } else { idle };
         Some(Duration::from_millis(idle.into()))
     }
 }

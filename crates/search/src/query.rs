@@ -14,6 +14,7 @@ use rayon::prelude::*;
 use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::ops::Range;
+use std::path::MAIN_SEPARATOR;
 
 /// With fewer results than this, also similar names are looked for.
 pub const ENOUGH: u32 = 200;
@@ -23,8 +24,8 @@ pub struct Plan {
     tree: Node,
     /// Folders that a part of the query refers to.
     folders: Vec<Folders>,
-    /// For each [`Expression::Listed`] the folders of its first part.
-    listed: Vec<Range<usize>>,
+    /// How many [`Node::Either`] there are.
+    listed: usize,
     /// Items that a part of the query refers to, such as those with a tag.
     items: Vec<Vec<String>>,
     /// Whether what is added now rules items out.
@@ -285,7 +286,7 @@ impl Plan {
         let mut plan = Self {
             tree: Node::All(vec![]),
             folders: vec![],
-            listed: vec![],
+            listed: 0,
             items: vec![],
             excluding: false,
             hidden: match (filters.show_hidden, filters.show_protected) {
@@ -419,12 +420,10 @@ impl Plan {
                         false => Some(self.among(items)),
                     };
                 }
-                let start = self.folders.len();
                 let whole = self.node(whole, options, tagged)?;
-                let folders = start..self.folders.len();
                 let parts = self.node(parts, options, tagged)?;
-                self.listed.push(folders);
-                Node::Either(self.listed.len() - 1, Box::new([whole, parts]))
+                self.listed += 1;
+                Node::Either(self.listed - 1, Box::new([whole, parts]))
             }
         })
     }
@@ -441,6 +440,11 @@ impl Plan {
             may_match: impl Fn(Fingerprint) -> bool + Sync,
             matches: impl Fn(&Name) -> bool + Sync,
         ) -> Ids {
+            // The entry of the location itself has no name.
+            let root = store.root().trim_end_matches(MAIN_SEPARATOR);
+            let root = root.rsplit(MAIN_SEPARATOR).next().unwrap_or(root);
+            let is_named = !root.is_empty() && !root.ends_with(':');
+            let root = (is_named && matches(&Name::new(root))).then_some(ROOT);
             let found: Vec<Id> = (1..store.slots())
                 .into_par_iter()
                 .with_min_len(4096)
@@ -452,7 +456,7 @@ impl Plan {
                 })
                 .flatten()
                 .collect();
-            found.into_iter().collect()
+            root.into_iter().chain(found).collect()
         }
         let folders = self.folders.iter().map(|folders| match folders {
             Folders::Path(path) => store.find(path).into_iter().collect(),
@@ -475,6 +479,34 @@ impl Plan {
         }
     }
 
+    /// Decides which part of each [`Node::Either`] counts, and whether there is what a node
+    /// refers to.
+    fn choose(&self, node: &Node, bound: &[Bound], chosen: &mut [usize]) -> bool {
+        // Each node is looked at, whatever the others say.
+        match node {
+            Node::All(nodes) => {
+                let nodes = nodes.iter().map(|node| self.choose(node, bound, chosen));
+                nodes.fold(true, |all, one| all & one)
+            }
+            Node::Any(nodes) => {
+                let nodes = nodes.iter().map(|node| self.choose(node, bound, chosen));
+                nodes.fold(false, |any, one| any | one)
+            }
+            Node::Either(number, nodes) => {
+                let [whole, parts] = &**nodes;
+                let whole = self.choose(whole, bound, chosen);
+                let parts = self.choose(parts, bound, chosen);
+                chosen[*number] = usize::from(!whole);
+                whole | parts
+            }
+            Node::Not(node) => self.choose(node, bound, chosen),
+            Node::Below(number) => bound.iter().any(|bound| !bound.folders[*number].is_empty()),
+            // The items of a tag count also where nothing is indexed.
+            Node::Among(number) => !self.items[*number].is_empty(),
+            _ => true,
+        }
+    }
+
     /// Looks through the stores. `None` when it was cancelled.
     pub fn run(
         &self,
@@ -487,11 +519,8 @@ impl Plan {
         const PIECE: u32 = 1 << 14;
         let bound = stores.iter().map(|store| self.bind(store, cancel));
         let mut bound: Vec<Bound> = bound.collect();
-        let exists = |at: usize| bound.iter().any(|bound| !bound.folders[at].is_empty());
-        let chosen = self.listed.iter();
-        let chosen: Vec<usize> = chosen
-            .map(|folders| usize::from(!folders.clone().all(exists)))
-            .collect();
+        let mut chosen = vec![0; self.listed];
+        self.choose(&self.tree, &bound, &mut chosen);
         for bound in &mut bound {
             bound.chosen.clone_from(&chosen);
         }
@@ -744,7 +773,11 @@ mod tests {
     /// With folders before what is in them, and `/` between the names. A name with an
     /// extension is a file.
     fn store(paths: &[&str]) -> Store {
-        let mut store = Store::new(ROOT_PATH);
+        store_of(ROOT_PATH, paths)
+    }
+
+    fn store_of(root: &str, paths: &[&str]) -> Store {
+        let mut store = Store::new(root);
         for path in paths {
             let mut parent = ROOT;
             for name in path.split('/') {
@@ -800,6 +833,48 @@ mod tests {
         assert_eq!(search("txt 位置:caogao"), ["a.txt", "b.txt"]);
         assert_eq!(search("txt -位置:草稿"), ["b.txt", "c.txt"]);
         assert_eq!(search("txt -(位置:草稿 OR 位置:其他)"), ["b.txt"]);
+        assert_eq!(search("txt -位置:caogao"), ["a.txt", "b.txt", "c.txt"]);
+        // Only in the part that is left out.
+        assert_eq!(search("-位置:草稿 位置:caogao"), ["b.txt"]);
+    }
+
+    #[test]
+    fn several_folders_and_tags_can_follow_a_full_width_colon() {
+        let store = store(&[
+            "北京/a.txt",
+            "上海/b.txt",
+            "草稿/d.txt",
+            "项目/a.txt",
+            "标签：甲、乙.txt",
+            "位置：天津、重庆.txt",
+            "位置：天津、重庆 2.txt",
+        ]);
+        let search = |text: &str| found(&[&store], text, &SearchFilters::default());
+        for colon in [":", "："] {
+            let search = |text: &str| search(&text.replace(':', colon));
+            assert_eq!(search("位置:北京、上海"), ["a.txt", "b.txt"]);
+            assert_eq!(search("位置:北京，上海"), ["a.txt", "b.txt"]);
+            assert_eq!(search("位置:北京|旧版"), ["a.txt"]);
+            assert_eq!(search("位置:草稿、旧版"), ["d.txt"]);
+            let rest = search("txt -位置:草稿、旧版");
+            assert!(!rest.contains(&"d.txt".into()) && rest.contains(&"a.txt".into()));
+            assert_eq!(search("标签:重要、紧急"), ["a.txt"]);
+        }
+        // Names, because there is no such tag or folder.
+        assert_eq!(search("标签：甲、乙"), ["标签：甲、乙.txt"]);
+        let names = ["位置：天津、重庆 2.txt", "位置：天津、重庆.txt"];
+        assert_eq!(search("位置：天津、重庆"), names);
+    }
+
+    #[test]
+    fn the_name_of_the_location_counts_too() {
+        let store = store_of(&full("工作/项目"), &["a.txt", "图片/b.txt"]);
+        let search = |text| found(&[&store], text, &SearchFilters::default());
+        assert_eq!(search("txt 位置:项目"), ["a.txt", "b.txt"]);
+        assert_eq!(search("txt 位置:xiangmu"), ["a.txt", "b.txt"]);
+        assert_eq!(search("txt 位置:图片"), ["b.txt"]);
+        assert_eq!(search("txt 位置:工作"), Vec::<String>::new());
+        assert_eq!(search("txt -位置:项目"), Vec::<String>::new());
     }
 
     #[test]

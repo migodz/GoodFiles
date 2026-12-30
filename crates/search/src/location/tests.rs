@@ -584,6 +584,42 @@ fn what_was_excluded_stays_missing_until_it_was_read() {
     }
 }
 
+/// The file is read as it is after the next start.
+#[test]
+fn a_file_that_is_saved_before_everything_was_read_is_incomplete() {
+    let folder = Folder::new();
+    folder.write("公开/a.txt");
+    folder.write("私人/b.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    let path = worker.setup.path.clone();
+    let (public, private) = (join(&path, "公开"), join(&path, "私人"));
+    let saved = || read(&fs::read(&folder.setup().file).unwrap()).unwrap();
+    let is_complete_after_start = |excluded: &str| {
+        let mut worker = self::worker(folder.setup());
+        worker.setup.excluded = Excluded(vec![excluded.to_owned()]);
+        assert!(worker.load());
+        worker.complete
+    };
+    // As if the reading had been interrupted.
+    worker.complete = false;
+    worker.write().chosen = None;
+    worker.setup.excluded = Excluded(vec![private.clone()]);
+    assert!(worker.choose());
+    assert_eq!(saved().chosen, None);
+    assert!(!is_complete_after_start(&private));
+    // With everything read, only what was left out is missing.
+    assert_eq!(worker.read(), Step::Follow);
+    worker.save();
+    assert_eq!(saved().chosen, Some(vec![private.clone()]));
+    assert!(is_complete_after_start(&private));
+    // Saves the file again, now without the other folder.
+    assert!(!is_complete_after_start(&public));
+    assert_eq!(saved().chosen, None);
+    assert_eq!(saved().len(), 0);
+    assert!(!is_complete_after_start(&private));
+}
+
 #[test]
 fn a_folder_that_comes_back_while_everything_is_read_has_only_its_new_items() {
     let folder = Folder::new();
@@ -715,23 +751,24 @@ fn the_first_moments_belong_to_the_user_but_not_for_ever() {
 
 #[test]
 fn the_user_goes_first() {
+    let share = (processors() / 4).max(1);
     let mut pace = Pace::default();
-    assert_eq!(pace.readers(Duration::from_secs(1), None), usize::MAX);
+    assert_eq!(pace.readers(Duration::from_secs(1), None), share);
     assert_eq!(pace.readers(Duration::ZERO, None), 0);
     assert_eq!(pace.readers(Duration::from_millis(100), None), 0);
     // Who never pauses gets an index as well.
     pace.waiting = Instant::now().checked_sub(Duration::from_secs(4));
     assert_eq!(pace.readers(Duration::ZERO, None), 1);
     // Also when there are short breaks, in which more is read.
-    assert_eq!(pace.readers(Duration::from_millis(400), None), usize::MAX);
+    assert_eq!(pace.readers(Duration::from_millis(400), None), share);
     assert_eq!(pace.readers(Duration::ZERO, None), 1);
-    assert_eq!(pace.readers(Duration::from_secs(1), None), usize::MAX);
+    assert_eq!(pace.readers(Duration::from_secs(1), None), share);
     assert_eq!(pace.readers(Duration::ZERO, None), 0);
     pace.waiting = None;
     // Scrolling sends no request.
     let quiet = Duration::from_secs(1);
     assert_eq!(pace.readers(quiet, Some(Duration::ZERO)), 0);
-    assert_eq!(pace.readers(quiet, Some(quiet)), (processors() / 4).max(1));
+    assert_eq!(pace.readers(quiet, Some(quiet)), share);
     assert_eq!(pace.readers(Duration::ZERO, Some(quiet)), 0);
     pace.battery = Some((true, Instant::now()));
     assert_eq!(pace.readers(Duration::from_secs(1), None), 1);
