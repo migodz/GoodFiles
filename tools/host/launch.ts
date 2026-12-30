@@ -86,7 +86,7 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
   page.on("console", (message) => messages.push(message.text()));
   page.on("pageerror", (error) => messages.push(String(error)));
   try {
-    await page.locator("#root > *").first().waitFor({ timeout: 20_000 });
+    await page.getByRole("main").waitFor({ timeout: 20_000 });
   } catch (cause) {
     const shown = await page.content().catch(() => "");
     app.kill();
