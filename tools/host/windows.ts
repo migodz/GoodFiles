@@ -14,6 +14,12 @@ Add-Type -Namespace Tests -Name Native -MemberDefinition @'
 [DllImport("user32.dll")] public static extern IntPtr GetAncestor(IntPtr window, uint which);
 [DllImport("user32.dll")] public static extern bool SetWindowPos(
   IntPtr window, IntPtr after, int x, int y, int width, int height, uint flags);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(
+  IntPtr parent, IntPtr after, string type, string title);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(
+  IntPtr window, out uint process);
 '@
 `;
 
@@ -72,6 +78,55 @@ foreach ($x in 0.1, 0.5, 0.9) { foreach ($y in 0.1, 0.5, 0.9) {
   }
 } }
 @{ titleBar = $client.Y - $area.Top; covered = $covered } | ConvertTo-Json`) as WindowState;
+}
+
+export interface AppWindow {
+  handle: number;
+  visible: boolean;
+  maximized: boolean;
+  left: number;
+  top: number;
+  width: number;
+  height: number;
+}
+
+/** All windows of the application, also those that wait in the background. */
+export function appWindows(pid: number): AppWindow[] {
+  return powershell(`${FUNCTIONS}
+$all = @()
+$window = [IntPtr]::Zero
+while ($true) {
+  $window = [Tests.Native]::FindWindowEx([IntPtr]::Zero, $window, 'GoodFiles.Window', [NullString]::Value)
+  if ($window -eq [IntPtr]::Zero) { break }
+  $process = [uint32]0
+  [void][Tests.Native]::GetWindowThreadProcessId($window, [ref]$process)
+  if ($process -ne ${pid}) { continue }
+  $area = New-Object Tests.Native+Area
+  [void][Tests.Native]::GetWindowRect($window, [ref]$area)
+  $all += @{
+    handle = $window.ToInt64()
+    visible = [Tests.Native]::IsWindowVisible($window)
+    maximized = [Tests.Native]::IsZoomed($window)
+    left = $area.Left
+    top = $area.Top
+    width = $area.Right - $area.Left
+    height = $area.Bottom - $area.Top
+  }
+}
+ConvertTo-Json -InputObject @($all)`) as AppWindow[];
+}
+
+/** Moves a window without activating it. */
+export function moveWindow(
+  handle: number,
+  left: number,
+  top: number,
+  width: number,
+  height: number,
+) {
+  powershell(`${FUNCTIONS}
+[Tests.Native]::SetWindowPos([IntPtr]${handle}, [IntPtr]::Zero, ${left}, ${top}, ${width}, ${height}, 0x14) |
+  ConvertTo-Json`);
 }
 
 export interface Raiser {

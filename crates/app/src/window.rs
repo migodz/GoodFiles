@@ -2,36 +2,41 @@
 //! which does no file work: requests go to the command pool and answers come back through
 //! the outbox.
 
+mod lifetime;
 mod notice;
+mod opening;
+mod placement;
 
-use notice::{Reactions, Wait};
+pub use lifetime::open_another;
 
 use crate::outbox::{Outbox, Outgoing, WM_OUTBOX};
+use crate::state::{SavedWindow, Store};
 use crate::webview::{self, Environment, Listener, Pages, ResourceQuestion, WebView};
 use crate::{colors, environment};
-use gf_contracts::app::{EnvironmentChanged, WindowAction, WindowStateChanged};
+use gf_contracts::app::WindowAction;
 use gf_runtime::{NativeWindow, Runtime, WindowId, perf};
+use notice::{Reactions, Wait};
+use opening::Opening;
 use std::cell::{Cell, OnceCell, RefCell};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW, HMONITOR,
     InvalidateRect, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, PAINTSTRUCT,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi,
-    SetProcessDpiAwarenessContext,
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
@@ -39,8 +44,7 @@ use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 const CLASS: PCWSTR = w!("GoodFiles.Window");
 const DISPATCHER_CLASS: PCWSTR = w!("GoodFiles.Dispatcher");
 
-/// Smallest and first window size, at 100% scaling. The interface is designed from 720 × 480.
-const MIN_SIZE: (i32, i32) = (720, 480);
+/// First window size, at 100% scaling.
 const FIRST_SIZE: (i32, i32) = (1440, 900);
 
 /// After this time without a window, a notice says that it is still being opened. Being slow is
@@ -49,25 +53,70 @@ const FIRST_SIZE: (i32, i32) = (1440, 900);
 /// person closes the notice.
 const PATIENCE: Duration = Duration::from_secs(4);
 
+const FIRST_WINDOW: WindowId = WindowId(1);
+
 thread_local! {
     static WINDOWS: OnceCell<Rc<Windows>> = const { OnceCell::new() };
 }
 
 fn windows() -> Option<Rc<Windows>> {
-    // Windows still sends messages while a thread that owns windows ends.
+    // Also asked by windows that are destroyed while the thread ends.
     WINDOWS.try_with(|cell| cell.get().cloned()).ok().flatten()
+}
+
+/// How long the first window may still take, `passed` milliseconds after the process has started.
+fn patience_left(passed: f64) -> Duration {
+    PATIENCE.saturating_sub(Duration::from_secs_f64(passed / 1e3))
+}
+
+/// Begins to wait for a window to appear.
+fn start_wait(
+    outbox: Arc<Outbox>,
+    started: Arc<AtomicBool>,
+    id: WindowId,
+    patience: Duration,
+) -> Wait {
+    let starting = !started.load(Ordering::Relaxed);
+    let give_up = move || {
+        if !started.load(Ordering::Relaxed) {
+            // Ending in order could wait for WebView2, which may not answer. No page has shown
+            // or changed anything, so `windows.json` still has all there is to keep.
+            // SAFETY: a plain call.
+            let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+        }
+        outbox.push(Outgoing::Do(Box::new(move || {
+            if let Some(windows) = windows() {
+                windows.give_up(id);
+            }
+        })));
+    };
+    let reactions = Reactions {
+        log: Box::new(log_wait),
+        give_up: Box::new(give_up),
+    };
+    Wait::start(patience, starting, reactions)
 }
 
 pub struct Windows {
     instance: HINSTANCE,
+    /// Receives messages for the application as a whole.
+    dispatcher: HWND,
     outbox: Arc<Outbox>,
     pages: Rc<Pages>,
+    store: Store,
+    save_expected: Cell<bool>,
+    /// Windows of the last run that are not open yet.
+    rest: RefCell<Vec<SavedWindow>>,
+    /// Counts how often a window was activated.
+    clock: Cell<u32>,
+    /// The application is ending; nothing is stored any more.
+    leaving: Cell<bool>,
     runtime: OnceCell<Arc<Runtime>>,
     environment: RefCell<Option<Environment>>,
-    open: RefCell<HashMap<u32, Rc<Window>>>,
+    open: RefCell<BTreeMap<u32, Rc<Window>>>,
     last: Cell<u32>,
     /// A window has appeared, so an error is no longer one of the start.
-    started: Cell<bool>,
+    started: Arc<AtomicBool>,
     /// Begins with the process, long before the first window, which takes it over.
     first_wait: RefCell<Option<Wait>>,
     /// The message loop is over; only the box with an error may follow.
@@ -78,11 +127,13 @@ pub struct Windows {
 struct Window {
     id: WindowId,
     handle: HWND,
-    folder: Option<PathBuf>,
+    contents: opening::Contents,
     view: OnceCell<WebView>,
     /// The interface has drawn its first frame.
     ready: Cell<bool>,
-    /// Until it appears.
+    /// What comes next on the way to the first drawing.
+    step: Cell<&'static str>,
+    /// While somebody waits for it to appear.
     wait: RefCell<Option<Wait>>,
     /// The person was told that something does not work here; once is enough.
     reported: Cell<bool>,
@@ -91,7 +142,7 @@ struct Window {
 }
 
 impl Windows {
-    pub fn new(outbox: Arc<Outbox>, pages: Pages) -> webview2_com::Result<Rc<Self>> {
+    pub fn new(outbox: Arc<Outbox>, pages: Pages, store: Store) -> webview2_com::Result<Rc<Self>> {
         // SAFETY: plain calls that set up this thread and the process, in the required order.
         let instance: HINSTANCE = unsafe {
             // Fails only when a manifest already set it.
@@ -99,7 +150,9 @@ impl Windows {
             OleInitialize(None)?;
             GetModuleHandleW(None)?.into()
         };
-        let first_wait = await_start(perf::now_ms());
+        let started = Arc::new(AtomicBool::new(false));
+        let patience = patience_left(perf::now_ms());
+        let first_wait = start_wait(outbox.clone(), started.clone(), FIRST_WINDOW, patience);
         for (name, procedure) in [
             (CLASS, window_procedure as WndProc),
             (DISPATCHER_CLASS, dispatcher_procedure),
@@ -126,13 +179,19 @@ impl Windows {
         outbox.attach(dispatcher);
         let this = Rc::new(Self {
             instance,
+            dispatcher,
             outbox,
             pages: Rc::new(pages),
+            store,
+            save_expected: Cell::new(false),
+            rest: RefCell::default(),
+            clock: Cell::new(0),
+            leaving: Cell::new(false),
             runtime: OnceCell::new(),
             environment: RefCell::new(None),
-            open: RefCell::new(HashMap::new()),
+            open: RefCell::new(BTreeMap::new()),
             last: Cell::new(0),
-            started: Cell::new(false),
+            started,
             first_wait: RefCell::new(Some(first_wait)),
             ended: Cell::new(false),
             failure: RefCell::new(None),
@@ -158,27 +217,33 @@ impl Windows {
     }
 
     /// Opens a window. It appears when the interface has drawn its first frame.
-    pub fn open(&self, folder: Option<&Path>) -> Result<()> {
+    fn open(&self, opening: Opening) -> Result<Rc<Window>> {
         let id = self.last.get() + 1;
         self.last.set(id);
         let handle = create_window(self.instance, id)?;
-        let first = self.first_wait.take();
+        let place = opening.saved.placement;
         let window = Rc::new(Window {
             id: WindowId(id),
             handle,
-            folder: folder.map(Path::to_owned),
+            contents: opening::Contents::new(opening),
             view: OnceCell::new(),
             ready: Cell::new(false),
-            wait: RefCell::new(Some(first.unwrap_or_else(|| self.wait_for(id)))),
+            step: Cell::new("WebView2"),
+            wait: RefCell::new(None),
             reported: Cell::new(false),
             before_fullscreen: RefCell::new(None),
         });
-        window.scale_first_size();
+        if !place.is_some_and(|place| window.place(place)) {
+            window.scale_first_size();
+        }
         window.apply_theme();
+        if !window.contents.quiet.get() {
+            self.expect(&window);
+        }
         self.open.borrow_mut().insert(id, window.clone());
         perf::mark("window:created");
         self.create_view(&window);
-        Ok(())
+        Ok(window)
     }
 
     /// Does nothing until the environment exists; its arrival calls this again.
@@ -205,7 +270,7 @@ impl Windows {
         let hosts = self.runtime.get().into_iter();
         view.load(
             &self.pages,
-            window.folder.as_deref(),
+            window.contents.folder.as_deref(),
             environment::prefers_dark(),
             hosts.flat_map(|runtime| runtime.resource_hosts()),
             Page(window.id),
@@ -281,7 +346,7 @@ impl Windows {
     /// Ends the message loop with an error of the start.
     fn fail(&self, error: windows::core::Error) {
         // WebView2 answers for a window that is gone, too.
-        if self.ended.get() {
+        if self.ended.get() || self.leaving.get() {
             return;
         }
         self.failure.borrow_mut().get_or_insert(error);
@@ -292,7 +357,10 @@ impl Windows {
     /// A window cannot show the interface. If it is the first one, the application could not
     /// start. Later, only this window closes, after a message.
     fn window_failed(&self, id: WindowId, error: &windows::core::Error) {
-        if !self.started.get() {
+        if self.leaving.get() {
+            return;
+        }
+        if !self.started.load(Ordering::Relaxed) {
             self.fail(error.clone());
             return;
         }
@@ -334,10 +402,7 @@ impl Windows {
                 runtime.window_closed(window.id);
             }
         }
-        if self.open.borrow().is_empty() && !self.ended.get() {
-            // SAFETY: posts a message to this thread.
-            unsafe { PostQuitMessage(0) };
-        }
+        self.end_when_empty();
     }
 
     /// Closes what is still open when the start failed. The box with the error runs a message
@@ -350,24 +415,14 @@ impl Windows {
         }
     }
 
-    /// Begins to wait for a window that opens while others are there.
-    fn wait_for(&self, id: u32) -> Wait {
-        let outbox = self.outbox.clone();
-        let give_up = move || {
-            outbox.push(Outgoing::Do(Box::new(move || {
-                if let Some(windows) = windows() {
-                    windows.give_up(WindowId(id));
-                }
-            })));
-        };
-        Wait::start(
-            PATIENCE,
-            false,
-            Reactions {
-                log: Box::new(log_wait),
-                give_up: Box::new(give_up),
-            },
-        )
+    /// Somebody waits for this window from now on.
+    fn expect(&self, window: &Window) {
+        let wait = self.first_wait.take().unwrap_or_else(|| {
+            let started = self.started.clone();
+            start_wait(self.outbox.clone(), started, window.id, PATIENCE)
+        });
+        wait.reaches(window.step.get());
+        window.wait.replace(Some(wait));
     }
 
     /// Closes a window whose notice the person has closed, unless it has appeared before the
@@ -395,33 +450,6 @@ impl Windows {
             .borrow_mut()
             .take()
             .map_or(Ok(()), |error| Err(error.into()))
-    }
-}
-
-/// Begins to wait for the first window, `passed` milliseconds after the process has started.
-fn await_start(passed: f64) -> Wait {
-    let give_up = || {
-        // Ending in order could wait for WebView2, which may not answer. Nothing has been shown
-        // or changed, so nothing is lost.
-        // SAFETY: a plain call.
-        let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
-    };
-    Wait::start(
-        PATIENCE.saturating_sub(Duration::from_secs_f64(passed / 1e3)),
-        true,
-        Reactions {
-            log: Box::new(log_wait),
-            give_up: Box::new(give_up),
-        },
-    )
-}
-
-/// Opens one more window. Call on the window thread.
-pub fn open_another(folder: Option<&str>) {
-    if let Some(windows) = windows()
-        && let Err(error) = windows.open(folder.map(Path::new))
-    {
-        show_error(None, Problem::Window, &error.to_string());
     }
 }
 
@@ -488,15 +516,8 @@ pub fn act(window: NativeWindow, action: WindowAction) {
         match action {
             WindowAction::Ready => {
                 window.ready.set(true);
-                windows.started.set(true);
-                if let Some(wait) = &*window.wait.borrow() {
-                    wait.settle();
-                }
-                let _ = ShowWindow(handle, SW_SHOWNORMAL);
-                let _ = SetForegroundWindow(handle);
-                window.wait.take();
-                window.with_view(WebView::focus);
-                perf::mark("window:shown");
+                windows.started.store(true, Ordering::Relaxed);
+                window.page_ready();
             }
             WindowAction::Minimize => {
                 let _ = ShowWindow(handle, SW_MINIMIZE);
@@ -530,12 +551,23 @@ impl Window {
 
     /// What comes next on the way to the first drawing.
     fn reaches(&self, step: &'static str) {
+        self.step.set(step);
         if let Some(wait) = &*self.wait.borrow() {
             wait.reaches(step);
         }
     }
 
+    /// The area of the interface. A window that will be maximised has that size before, so that
+    /// its page is laid out once.
     fn client(&self) -> RECT {
+        if self.will_be_maximized() {
+            let work = monitor_of(self.handle).rcWork;
+            return RECT {
+                right: work.right - work.left,
+                bottom: work.bottom - work.top,
+                ..RECT::default()
+            };
+        }
         let mut bounds = RECT::default();
         // SAFETY: `bounds` lives until the call returns. A failure leaves it empty.
         let _ = unsafe { GetClientRect(self.handle, &mut bounds) };
@@ -585,6 +617,13 @@ impl Window {
         }
     }
 
+    /// Its place is stored, but not at every step while the person drags it.
+    fn moved(&self) {
+        if !self.contents.moving.get() {
+            windows().inspect(|windows| windows.expect_save());
+        }
+    }
+
     fn toggle_fullscreen(&self) {
         let before = self.before_fullscreen.borrow_mut().take();
         // SAFETY: plain calls on a live window; the structures live until the calls return.
@@ -618,25 +657,6 @@ impl Window {
                 );
             }
         }
-    }
-
-    fn report_state(&self) {
-        let Some(runtime) = windows().and_then(|w| w.runtime.get().cloned()) else {
-            return;
-        };
-        // SAFETY: plain calls on a live window.
-        let (maximized, focused) = unsafe {
-            (
-                IsZoomed(self.handle).as_bool(),
-                GetForegroundWindow() == self.handle,
-            )
-        };
-        let state = WindowStateChanged {
-            maximized,
-            focused,
-            fullscreen: self.before_fullscreen.borrow().is_some(),
-        };
-        runtime.context().for_window(self.id).emit_to_window(state);
     }
 }
 
@@ -677,17 +697,18 @@ fn register_class(instance: HINSTANCE, name: PCWSTR, procedure: WndProc) -> Resu
 }
 
 fn monitor_of(window: HWND) -> MONITORINFO {
+    // SAFETY: a plain call.
+    monitor_info(unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) })
+}
+
+/// Empty areas without a monitor.
+fn monitor_info(monitor: HMONITOR) -> MONITORINFO {
     let mut info = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..Default::default()
     };
     // SAFETY: `info` has its size set and lives until the call returns.
-    let _ = unsafe {
-        GetMonitorInfoW(
-            MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
-            &mut info,
-        )
-    };
+    let _ = unsafe { GetMonitorInfoW(monitor, &mut info) };
     info
 }
 
@@ -702,6 +723,12 @@ unsafe extern "system" fn dispatcher_procedure(
     if message == WM_OUTBOX {
         if let Some(windows) = windows() {
             windows.deliver();
+        }
+        return LRESULT(0);
+    }
+    if message == WM_TIMER && w.0 == lifetime::SAVE_TIMER {
+        if let Some(windows) = windows() {
+            windows.save();
         }
         return LRESULT(0);
     }
@@ -733,11 +760,9 @@ unsafe extern "system" fn window_procedure(
                 return LRESULT(0);
             }
             WM_GETMINMAXINFO => {
-                let dpi = GetDpiForWindow(handle) as i32;
-                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize = POINT {
-                    x: MIN_SIZE.0 * dpi / 96,
-                    y: MIN_SIZE.1 * dpi / 96,
-                };
+                let work = monitor_of(handle).rcWork;
+                (*(l.0 as *mut MINMAXINFO)).ptMinTrackSize =
+                    placement::smallest(GetDpiForWindow(handle), work);
                 return LRESULT(0);
             }
             WM_ERASEBKGND => return LRESULT(1),
@@ -761,12 +786,14 @@ unsafe extern "system" fn window_procedure(
                         view.set_visible(!minimized);
                     });
                     window.report_state();
+                    window.moved();
                 }
                 return LRESULT(0);
             }
             WM_MOVE | WM_MOVING => {
                 if let Some(window) = window {
                     window.with_view(WebView::moved);
+                    window.moved();
                 }
             }
             WM_DPICHANGED => {
@@ -782,10 +809,29 @@ unsafe extern "system" fn window_procedure(
                 );
                 return LRESULT(0);
             }
-            WM_ACTIVATE => {
+            WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
                 if let Some(window) = window {
+                    window.contents.moving.set(message == WM_ENTERSIZEMOVE);
+                    window.moved();
+                }
+            }
+            WM_ACTIVATE => {
+                if let (Some(window), Some(windows)) = (window, windows()) {
+                    if w.0 as u32 & 0xFFFF != WA_INACTIVE {
+                        windows.used(&window);
+                    }
                     window.report_state();
                 }
+            }
+            WM_CLOSE => {
+                if let (Some(window), Some(windows)) = (window, windows()) {
+                    windows.close(&window);
+                    return LRESULT(0);
+                }
+            }
+            WM_ENDSESSION if w.0 != 0 => {
+                windows().inspect(|windows| windows.session_ends());
+                return LRESULT(0);
             }
             WM_SETFOCUS => {
                 if let Some(window) = window {
@@ -794,14 +840,9 @@ unsafe extern "system" fn window_procedure(
                 return LRESULT(0);
             }
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
-                if let (Some(window), Some(windows)) = (window, windows()) {
+                if let Some(window) = window {
                     window.apply_theme();
-                    if let Some(runtime) = windows.runtime.get() {
-                        let context = runtime.context().for_window(window.id);
-                        context.emit_to_window(EnvironmentChanged {
-                            info: environment::info(),
-                        });
-                    }
+                    window.report_environment();
                 }
             }
             WM_DESTROY => {
@@ -828,17 +869,14 @@ unsafe fn remove_title_bar(handle: HWND, size: &mut NCCALCSIZE_PARAMS) {
         if style & WS_THICKFRAME.0 == 0 {
             return;
         }
-        let dpi = GetDpiForWindow(handle);
-        let edge = |metric| {
-            GetSystemMetricsForDpi(metric, dpi) + GetSystemMetricsForDpi(SM_CXPADDEDBORDER, dpi)
-        };
+        let (side, below) = placement::borders(GetDpiForWindow(handle));
         let area = &mut size.rgrc[0];
-        area.left += edge(SM_CXSIZEFRAME);
-        area.right -= edge(SM_CXSIZEFRAME);
-        area.bottom -= edge(SM_CYSIZEFRAME);
+        area.left += side;
+        area.right -= side;
+        area.bottom -= below;
         if IsZoomed(handle).as_bool() {
             // A maximised window reaches past the monitor by the width of its frame.
-            area.top += edge(SM_CYSIZEFRAME);
+            area.top += below;
         }
     }
 }
@@ -853,7 +891,7 @@ pub enum Problem {
     Contents,
 }
 
-/// Whether `error.log` has an error of this run. Locked while a wait is written to it.
+/// Whether `error.log` has an error of this run. Locked while something else is written to it.
 fn failed() -> MutexGuard<'static, bool> {
     static FAILED: Mutex<bool> = Mutex::new(false);
     FAILED.lock().unwrap_or_else(|e| e.into_inner())
@@ -931,31 +969,25 @@ fn show_box(owner: Option<HWND>, text: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use std::time::Instant;
-    use windows::Win32::Foundation::E_FAIL;
+    use windows::Win32::Foundation::{E_FAIL, POINT};
     use windows::Win32::Graphics::Gdi::ClientToScreen;
     use windows::Win32::System::Threading::GetCurrentThreadId;
 
     /// The windows of this thread, with `window` as the only one.
     fn windows_with(window: &Rc<Window>, started: bool) -> Rc<Windows> {
-        let windows = Rc::new(Windows {
-            instance: instance(),
-            outbox: Arc::default(),
-            pages: Rc::new(Pages::Folder(PathBuf::new())),
-            runtime: OnceCell::new(),
-            environment: RefCell::new(None),
-            open: RefCell::new(HashMap::from([(window.id.0, window.clone())])),
-            last: Cell::new(1),
-            started: Cell::new(started),
-            first_wait: RefCell::new(None),
-            ended: Cell::new(false),
-            failure: RefCell::new(None),
-        });
-        assert!(WINDOWS.with(|cell| cell.set(windows.clone())).is_ok());
+        let windows = without_pages("goodfiles-unused.json");
+        windows
+            .open
+            .borrow_mut()
+            .insert(window.id.0, window.clone());
+        windows.last.set(window.id.0);
+        windows.started.store(started, Ordering::Relaxed);
         windows
     }
 
-    fn exists(window: &Window) -> bool {
+    pub(super) fn exists(window: &Window) -> bool {
         // SAFETY: a plain call.
         unsafe { IsWindow(Some(window.handle)) }.as_bool()
     }
@@ -982,22 +1014,42 @@ mod tests {
     }
 
     #[test]
-    fn every_new_window_is_awaited_until_it_appears_or_closes() {
-        let first = Rc::new(window());
-        let windows = windows_with(&first, true);
-        let open = || {
-            windows.open(None).unwrap();
-            windows.get(WindowId(windows.last.get())).unwrap()
-        };
-        let window = open();
+    fn a_window_that_should_appear_is_awaited_until_it_does_or_closes() {
+        let test = TestWindows::new("awaited");
+        let window = test.loading(Opening::default());
         assert!(window.wait.borrow().is_some());
-        act(window.handle.0 as NativeWindow, WindowAction::Ready);
+        test.ready(&window);
         assert!(window.wait.borrow().is_none());
 
-        let window = open();
+        let window = test.loading(Opening::default());
         // SAFETY: a plain call on a window of this thread.
         unsafe { DestroyWindow(window.handle) }.unwrap();
         assert!(window.wait.borrow().is_none());
+
+        // Nobody has asked for this one now.
+        let window = test.loading(Opening {
+            quiet: true,
+            ..Opening::default()
+        });
+        assert!(window.wait.borrow().is_none());
+    }
+
+    #[test]
+    fn closing_the_notice_closes_only_the_window_that_is_late() {
+        let test = TestWindows::new("late");
+        let other = test.open();
+        let late = test.loading(Opening::default());
+        let windows = &test.windows;
+        let started = windows.started.clone();
+        let wait = start_wait(windows.outbox.clone(), started, late.id, Duration::ZERO);
+        let notice = notice::tests::notice(&wait);
+        late.wait.replace(Some(wait));
+        // SAFETY: a plain call.
+        unsafe { PostMessageW(Some(notice), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+        test.settle_until(|| !exists(&late));
+        // It may have appeared before the message loop came to this.
+        windows.give_up(other.id);
+        assert!(exists(&other));
     }
 
     /// The box with the error runs a message loop, in which a window that is still there would
@@ -1075,7 +1127,9 @@ mod tests {
         const STARTING: &str = "GOODFILES_TEST_STARTING";
         if std::env::var_os(STARTING).is_some() {
             // Nearly all of the patience has passed. Meant as a start that never ends.
-            let wait = await_start(3_990.0);
+            let started = Arc::new(AtomicBool::new(false));
+            let patience = patience_left(3_990.0);
+            let wait = start_wait(Arc::default(), started, FIRST_WINDOW, patience);
             let start = Instant::now();
             let notice = notice::tests::notice(&wait);
             assert!(start.elapsed() < PATIENCE);
@@ -1101,21 +1155,6 @@ mod tests {
         assert!(log.unwrap().contains("it waits for WebView2"));
     }
 
-    #[test]
-    fn closing_the_notice_of_a_later_window_closes_only_a_window_that_has_not_appeared() {
-        let first = Rc::new(window());
-        let windows = windows_with(&first, true);
-        // Another window goes on, or the message loop would end.
-        windows.open(None).unwrap();
-        first.ready.set(true);
-        windows.give_up(first.id);
-        assert!(exists(&first));
-
-        first.ready.set(false);
-        windows.give_up(first.id);
-        assert!(!exists(&first));
-    }
-
     fn instance() -> HINSTANCE {
         /// The tests run side by side, and the class belongs to the process.
         static CLASS_EXISTS: std::sync::Once = std::sync::Once::new();
@@ -1125,14 +1164,98 @@ mod tests {
         instance
     }
 
+    /// The windows of this thread, whose pages never load.
+    fn without_pages(file: &str) -> Rc<Windows> {
+        let windows = Rc::new(Windows {
+            instance: instance(),
+            dispatcher: HWND::default(),
+            outbox: Arc::default(),
+            pages: Rc::new(Pages::Folder(Default::default())),
+            store: Store::new(std::env::temp_dir().join(file), &Default::default()),
+            save_expected: Cell::new(false),
+            rest: RefCell::default(),
+            clock: Cell::new(0),
+            leaving: Cell::new(false),
+            runtime: OnceCell::new(),
+            environment: RefCell::new(None),
+            open: RefCell::default(),
+            last: Cell::new(0),
+            started: Arc::new(AtomicBool::new(true)),
+            first_wait: RefCell::new(None),
+            ended: Cell::new(false),
+            failure: RefCell::new(None),
+        });
+        assert!(WINDOWS.with(|cell| cell.set(windows.clone())).is_ok());
+        windows
+    }
+
+    pub(super) fn native(window: &Window) -> NativeWindow {
+        window.handle.0 as NativeWindow
+    }
+
+    /// The windows of this thread, whose pages never load, with a file of their own.
+    pub(super) struct TestWindows {
+        pub(super) windows: Rc<Windows>,
+        pub(super) file: PathBuf,
+    }
+
+    impl Drop for TestWindows {
+        fn drop(&mut self) {
+            self.windows.store.finish(Duration::from_secs(5));
+            let _ = std::fs::remove_file(&self.file);
+        }
+    }
+
+    impl TestWindows {
+        pub(super) fn new(test: &str) -> Self {
+            let name = format!("goodfiles-{test}-{}.json", std::process::id());
+            let windows = without_pages(&name);
+            Self {
+                windows,
+                file: std::env::temp_dir().join(name),
+            }
+        }
+
+        pub(super) fn open(&self) -> Rc<Window> {
+            let window = self.loading(Opening::default());
+            self.ready(&window);
+            self.windows.used(&window);
+            window
+        }
+
+        pub(super) fn loading(&self, opening: Opening) -> Rc<Window> {
+            self.windows.open(opening).unwrap()
+        }
+
+        /// As after the first drawing of the page.
+        pub(super) fn ready(&self, window: &Window) {
+            act(native(window), WindowAction::Ready);
+        }
+
+        pub(super) fn settle_until(&self, done: impl Fn() -> bool) {
+            let limit = Instant::now() + Duration::from_secs(10);
+            while !done() {
+                assert!(Instant::now() < limit, "nothing happened");
+                self.windows.deliver();
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
+
+        pub(super) fn stored(&self) -> Vec<SavedWindow> {
+            self.windows.store.finish(Duration::from_secs(5));
+            crate::state::load(&self.file).saved.windows
+        }
+    }
+
     /// A window without a page.
     fn window() -> Window {
         Window {
             id: WindowId(1),
             handle: create_window(instance(), 1).unwrap(),
-            folder: None,
+            contents: opening::Contents::default(),
             view: OnceCell::new(),
             ready: Cell::new(false),
+            step: Cell::new("WebView2"),
             wait: RefCell::new(None),
             reported: Cell::new(false),
             before_fullscreen: RefCell::new(None),

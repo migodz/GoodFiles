@@ -494,6 +494,7 @@ dependencies = [
  "gf-search",
  "gf-settings",
  "gf-shell",
+ "serde",
  "serde_json",
  "webview2-com",
  "windows",
