@@ -1,5 +1,6 @@
 //! Pause, cancel, speed and progress of one operation.
 
+use gf_contracts::ops::PauseReason;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -68,6 +69,14 @@ impl Control {
         } else {
             Ok(())
         }
+    }
+
+    /// Pauses for a reason that is not up to the user, and waits until the operation goes on.
+    /// Then the step that failed is made again. Fails with `cancelled` once it is cancelled.
+    #[expect(dead_code, reason = "its callers follow")]
+    pub fn halt(&self, _reason: PauseReason) -> Result<()> {
+        self.pause();
+        self.check()
     }
 
     /// Counts bytes that were transferred, and waits as long as the speed limit asks for.

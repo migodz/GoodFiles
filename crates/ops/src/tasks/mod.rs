@@ -15,8 +15,8 @@ use crate::journal::{End, Journal, Running, Step};
 use crate::transfer::Conflicts;
 use crate::work::{Tools, Work};
 use gf_contracts::ops::{
-    Checksums, ConflictDecision, Differences, ItemsChanged, OperationState, OperationStatus,
-    OperationStep, OperationSummary, Resolution,
+    Checksums, ConflictDecision, Differences, ItemFailure, ItemsChanged, OperationState,
+    OperationStatus, OperationStep, OperationSummary, Resolution,
 };
 use gf_contracts::{ErrorCode, ErrorInfo, TaskId};
 use gf_runtime::Result;
@@ -243,11 +243,10 @@ impl Tasks {
         tasks.iter().map(|task| task.status()).collect()
     }
 
-    pub fn failures(&self, task: TaskId, offset: usize, limit: usize) -> Result<Vec<ErrorInfo>> {
+    pub fn failures(&self, task: TaskId, offset: usize, limit: usize) -> Result<Vec<ItemFailure>> {
         let task = self.get(task)?;
         let inner = task.lock();
-        let failures = inner.failures.iter().skip(offset).take(limit);
-        Ok(failures.cloned().collect())
+        Ok(listed(&inner.failures, offset, limit))
     }
 
     /// Waits until quick changes and other undoing are over, because the latest change is not
@@ -617,6 +616,8 @@ impl Task {
             operation: self.summary.clone(),
             step: self.step,
             state: progress.state,
+            paused: None,
+            has_changes: false,
             done_items: small(progress.done_items),
             total_items: small(progress.total_items),
             done_bytes: progress.done_bytes as f64,
@@ -624,9 +625,10 @@ impl Task {
             bytes_per_second: progress.bytes_per_second,
             remaining_ms: progress.remaining_ms,
             current: progress.current,
+            open_conflicts: small(progress.conflicts.len() as u64),
             conflicts: progress.conflicts,
             failed_items: small(inner.failures.len() as u64),
-            failures: inner.failures.iter().take(SHOWN).cloned().collect(),
+            failures: listed(&inner.failures, 0, SHOWN),
             can_undo: inner.can_undo,
         }
     }
@@ -634,6 +636,15 @@ impl Task {
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
+}
+
+fn listed(failures: &[ErrorInfo], offset: usize, limit: usize) -> Vec<ItemFailure> {
+    let numbered = failures.iter().enumerate().skip(offset).take(limit);
+    let failure = |(number, error): (usize, &ErrorInfo)| ItemFailure {
+        id: u32::try_from(number).unwrap_or(u32::MAX),
+        error: error.clone(),
+    };
+    numbered.map(failure).collect()
 }
 
 /// For operations that only read.

@@ -267,6 +267,7 @@ impl Held {
             incoming: describe(&self.known, &self.item.facts),
             existing: describe(&self.item.target, &self.existing.facts),
             identical: self.identical,
+            keep_both_name: String::new(),
         }
     }
 }

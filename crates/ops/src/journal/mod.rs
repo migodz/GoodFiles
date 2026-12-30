@@ -19,7 +19,7 @@ use crate::effects::{Effect, Recorder, Stamp};
 use crate::{names, paths};
 use gf_contracts::ops::{
     Journal as Entries, JournalChange, JournalChanges, JournalChangesQuery, JournalEntry,
-    JournalQuery, OperationSummary, Origin,
+    JournalPart, JournalQuery, OperationState, OperationSummary, Origin,
 };
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -335,12 +335,19 @@ impl Journal {
                  FROM operations o WHERE o.step = 0 AND o.state != 0 AND o.id < ?1
                  AND o.automated >= ?2 ORDER BY o.id DESC LIMIT ?3"
             ),
-            params![before, query.automated_only, query.limit.min(PAGE)],
+            params![
+                before,
+                query.part == JournalPart::Automated,
+                query.limit.min(PAGE)
+            ],
             |row| {
                 Ok(JournalEntry {
                     id: row.get::<_, i64>(0)?.to_string(),
                     at_ms: row.get(1)?,
                     operation: summary(row.get_ref(2)?.as_str()?)?,
+                    state: OperationState::Done,
+                    verified: false,
+                    bytes: 0.0,
                     items: row.get(3)?,
                     undone: row.get(4)?,
                     can_undo: row.get(5)?,

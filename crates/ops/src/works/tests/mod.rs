@@ -184,7 +184,9 @@ fn summary() -> OperationSummary {
         origin: Origin::User,
         source: None,
         target: None,
+        chosen_items: 0,
         sample: None,
+        sample_kind: None,
     }
 }
 

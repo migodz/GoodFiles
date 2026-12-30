@@ -247,14 +247,20 @@ fn by(origin: Origin) -> OperationSummary {
         origin,
         source: None,
         target: None,
+        chosen_items: 0,
         sample: None,
+        sample_kind: None,
     }
 }
 
 fn query(automated_only: bool) -> JournalQuery {
     JournalQuery {
         limit: 10,
-        automated_only,
+        part: if automated_only {
+            JournalPart::Automated
+        } else {
+            JournalPart::All
+        },
         before: None,
     }
 }

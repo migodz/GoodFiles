@@ -280,7 +280,9 @@ fn carry_out(
         origin: Origin::User,
         source: None,
         target: None,
+        chosen_items: 0,
         sample: None,
+        sample_kind: None,
     };
     let running = journal.begin(&summary, step).unwrap();
     let notes = Notes {

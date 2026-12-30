@@ -15,7 +15,8 @@ use crate::works::{
     Synchronise, Transfers,
 };
 use gf_contracts::ops::{
-    Operation, OperationKind, OperationSummary, Origin, RecycledItem, RecycledItems, RenameChange,
+    Operation, OperationKind, OperationSummary, Origin, RecycleScope, RecycledItem, RecycledItems,
+    RenameChange,
 };
 use gf_contracts::{ErrorCode, FileKind, ItemRef, path_text};
 use gf_runtime::{Context, Result};
@@ -124,7 +125,11 @@ pub fn plan(
             parent,
             name,
             items,
+            copy,
         } => {
+            if copy {
+                return Err(ErrorCode::Unsupported.into());
+            }
             kind = OperationKind::Create;
             let parent = from_text(&parent)?;
             let items = paths(&items)?;
@@ -183,8 +188,10 @@ pub fn plan(
             target: folder,
             entries,
             own_folder,
+            on_conflict,
             password,
         } => {
+            rest = on_conflict;
             kind = OperationKind::Extract;
             sources = some(&archives)?;
             heavy = true;
@@ -195,10 +202,14 @@ pub fn plan(
         }
         Operation::SetAttributes {
             items,
+            new_name,
             read_only,
             hidden,
             recursive,
         } => {
+            if new_name.is_some() {
+                return Err(ErrorCode::Unsupported.into());
+            }
             kind = OperationKind::SetAttributes;
             sources = some(&items)?;
             Box::new(SetAttributes::new(
@@ -218,7 +229,11 @@ pub fn plan(
             left,
             right,
             contents,
+            recursive,
         } => {
+            if !recursive {
+                return Err(ErrorCode::Unsupported.into());
+            }
             kind = OperationKind::Compare;
             let (left, right) = (from_text(&left)?, from_text(&right)?);
             (heavy, recorded) = (contents, false);
@@ -237,7 +252,16 @@ pub fn plan(
             (sources, target) = (vec![left.clone()], Some(right.clone()));
             Box::new(Synchronise::new(left, right, changes, verify)?)
         }
-        Operation::Restore { items } => {
+        Operation::RestoreAll { .. } | Operation::RestoreVersion { .. } => {
+            return Err(ErrorCode::Unsupported.into());
+        }
+        Operation::Restore {
+            items,
+            target: folder,
+        } => {
+            if folder.is_some() {
+                return Err(ErrorCode::Unsupported.into());
+            }
             kind = OperationKind::Restore;
             if items.is_empty() {
                 return Err(ErrorCode::InvalidRequest.into());
@@ -248,7 +272,10 @@ pub fn plan(
             kind = OperationKind::Purge;
             Box::new(Purge::new(&items)?)
         }
-        Operation::EmptyRecycleBin => {
+        Operation::EmptyRecycleBin { scope } => {
+            if scope != RecycleScope::All {
+                return Err(ErrorCode::Unsupported.into());
+            }
             kind = OperationKind::Purge;
             Box::new(EmptyRecycleBin)
         }
@@ -259,6 +286,8 @@ pub fn plan(
             origin,
             source: common_folder(&sources).as_deref().map(shown),
             target: target.as_deref().map(shown),
+            chosen_items: u32::try_from(sources.len()).unwrap_or(u32::MAX),
+            sample_kind: None,
             sample: sources
                 .first()
                 .map(|path| path.file_name().map_or_else(|| shown(path), path_text)),
@@ -345,6 +374,7 @@ pub fn recycled(all: &[Recycled], limit: usize, after: Option<&str>) -> Result<R
         items: page.iter().map(describe).collect(),
         next,
         total_items: u32::try_from(all.len()).unwrap_or(u32::MAX),
+        kinds: vec![],
         total_bytes: all.iter().map(|item| item.size as f64).sum(),
     })
 }
@@ -365,5 +395,7 @@ fn describe(item: &Recycled) -> RecycledItem {
         },
         size: Some(item.size as f64),
         deleted_ms: crate::disk::since_1970(item.deleted),
+        original_folder_exists: false,
+        name_taken: false,
     }
 }

@@ -65,7 +65,9 @@ impl Fixture {
                 origin: Origin::User,
                 source: None,
                 target: None,
+                chosen_items: 0,
                 sample: None,
+                sample_kind: None,
             },
             step: Step::Do,
             work: Box::new(Steps {
@@ -171,7 +173,8 @@ fn failures_are_listed_and_tried_again() {
     f.wait(task, OperationState::Partial);
     let status = f.tasks.list().remove(0);
     assert_eq!((status.failed_items, status.done_items), (2, 3));
-    assert_eq!(f.tasks.failures(task, 1, 5).unwrap(), [failure("b")]);
+    let page = f.tasks.failures(task, 1, 5).unwrap();
+    assert!(page.len() == 1 && page[0].error == failure("b"));
     f.tasks.retry(task, None).unwrap();
     f.wait(task, OperationState::Done);
     assert!(f.tasks.retry(task, None).is_err(), "nothing is left");

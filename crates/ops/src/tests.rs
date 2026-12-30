@@ -4,8 +4,8 @@ use super::*;
 use crate::testing::Place;
 use gf_contracts::ItemRef;
 use gf_contracts::ops::{
-    ConflictDecision, ItemsChanged, JournalChangesQuery, JournalQuery, Operation, OperationState,
-    OperationStatus, OperationStep, Origin, RecycledQuery, Relocation, RenameChange, Resolution,
+    ConflictDecision, ItemsChanged, JournalChangesQuery, JournalPart, JournalQuery, Operation,
+    OperationState, OperationStatus, OperationStep, Origin, Relocation, RenameChange, Resolution,
     ResolveConflicts, StartOperation, TransferOptions,
 };
 use gf_runtime::{EventData, Runtime, Sink, WindowId, WindowTask};
@@ -95,7 +95,11 @@ impl Fixture {
     fn journal(&self, automated_only: bool) -> Vec<gf_contracts::ops::JournalEntry> {
         let query = JournalQuery {
             limit: 100,
-            automated_only,
+            part: if automated_only {
+                JournalPart::Automated
+            } else {
+                JournalPart::All
+            },
             before: None,
         };
         self.call::<GetJournal>(query).unwrap().entries
@@ -257,8 +261,8 @@ fn a_changed_file_stops_undoing_and_the_change_before_is_next() {
     std::fs::write(f.place.at("b2"), "something new and longer").unwrap();
     let task = f.call::<Undo>(Empty {}).unwrap().task;
     let status = f.wait(task, OperationState::Failed);
-    assert_eq!(status.failures[0].code, ErrorCode::Changed);
-    assert_eq!(status.failures[0].path, Some(f.path("b2")));
+    assert_eq!(status.failures[0].error.code, ErrorCode::Changed);
+    assert_eq!(status.failures[0].error.path, Some(f.path("b2")));
     f.undo(None);
     let tree = f.place.tree();
     assert_eq!(tree.keys().collect::<Vec<_>>(), ["a", "b2"]);
@@ -281,13 +285,14 @@ fn a_password_is_told_to_nobody() {
         target: f.path("out"),
         entries: vec![],
         own_folder: false,
+        on_conflict: None,
         password,
     };
     std::fs::create_dir(f.place.at("out")).unwrap();
     let wrong = gf_contracts::Secret(format!("{PASSWORD}?"));
     let task = f.begin(extract(Some(wrong)), Origin::User);
     let status = f.wait(task, OperationState::Failed);
-    assert_eq!(status.failures[0].code, ErrorCode::PasswordRequired);
+    assert_eq!(status.failures[0].error.code, ErrorCode::PasswordRequired);
     f.run(extract(secret()));
     let content = std::fs::read_to_string(f.place.at("out/a")).unwrap();
     assert_eq!(content, "contents of a");
@@ -312,7 +317,10 @@ fn requests_that_make_no_sense_are_refused() {
     for operation in [
         Operation::Recycle { items: vec![] },
         Operation::Purge { items: vec![] },
-        Operation::Restore { items: vec![] },
+        Operation::Restore {
+            items: vec![],
+            target: None,
+        },
         Operation::Rename { changes: vec![] },
         Operation::Move {
             items: vec![f.item("a")],
@@ -383,9 +391,5 @@ fn the_recycle_bin_is_read_in_pages() {
     all.remove(9);
     let second = recycled(&all, 10, first.next.as_deref()).unwrap();
     assert_eq!(second.items[0].id, ids(&all)[9]);
-    let query = RecycledQuery {
-        limit: 5,
-        after: Some("nonsense".into()),
-    };
-    assert!(recycled(&all, 5, query.after.as_deref()).is_err());
+    assert!(recycled(&all, 5, Some("nonsense")).is_err());
 }

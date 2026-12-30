@@ -642,7 +642,9 @@ fn a_move_survives_the_end_of_the_helper_at_every_step() {
                 origin: Origin::User,
                 source: None,
                 target: None,
+                chosen_items: 0,
                 sample: None,
+                sample_kind: None,
             };
             let running = journal.begin(&summary, Step::Do).unwrap();
             let tools = Tools {
