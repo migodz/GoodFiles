@@ -36,8 +36,8 @@ export interface Change {
   before: number;
   after: number;
   /**
-   * What the slow end looks like: the 95th percentile, the share of late frames in %, or the
-   * number of samples with missing rows.
+   * What the slow end looks like: the mean of the slowest tenth, the share of late frames in
+   * %, or the number of samples with missing rows.
    */
   slowBefore: number;
   slowAfter: number;
@@ -46,6 +46,16 @@ export interface Change {
 
 /** More samples than a busy computer spoils by chance. */
 const FEW = 3;
+
+/**
+ * Mean of the slowest tenth. The 95th percentile is no steady measure when about one sample in
+ * twenty waits for the next frame, as key presses do: it is then sometimes a usual value and
+ * sometimes a slow one, with the same build.
+ */
+function slowest(values: readonly number[]): number {
+  const tail = values.toSorted((a, b) => b - a).slice(0, Math.ceil(values.length / 10));
+  return tail.reduce((sum, value) => sum + value, 0) / tail.length;
+}
 
 /**
  * Compares two builds measured in turns on one computer. A build is worse when one of these
@@ -58,8 +68,10 @@ const FEW = 3;
  *   after more than 1.5 times the other build's median interval.
  * - Rows are missing in more than three samples, and in more than twice as many as in the other
  *   build. None may be missing, but a computer that stops for a moment misses some as well.
- * - In any other measure, the 95th percentile is more than 50% and 2 ms slower. At least three
- *   samples must be that slow, so that single outliers do not count.
+ * - In any other measure, the mean of the slowest tenth is more than 50% and 2 ms slower, or 4
+ *   percentage points more of the samples and half as many again are that much slower than the
+ *   other build's median. At least three samples must be that slow, so that single outliers do
+ *   not count.
  * - It lacks a measure that the other build has: a broken timing point must not pass.
  */
 export function compare(before: Samples, after: Samples): Change[] {
@@ -78,14 +90,21 @@ export function compare(before: Samples, after: Samples): Change[] {
       const isMissing = name.endsWith("missing rows");
       const slow = (of: readonly number[]) => {
         if (isMissing) return of.filter((value) => value > 0).length;
-        return isFrames ? share(of, median * 1.5) * 100 : percentile(of, 0.95);
+        return isFrames ? share(of, median * 1.5) * 100 : slowest(of);
       };
       const [slowBefore, slowAfter] = [slow(old), slow(values)];
-      const limit = isFrames ? median * 1.5 : slowBefore * 1.5 + 2;
+      const few = (limit: number) => values.filter((value) => value > limit).length < FEW;
+      /** More samples above `limit`: `points` percentage points and half as many again. */
+      const more = (limit: number, points: number) => {
+        const [was, is] = [share(old, limit) * 100, share(values, limit) * 100];
+        return !few(limit) && is > Math.max(was * 1.5, was + points);
+      };
+      const later = slowBefore * 1.5 + 2;
       const tail = isMissing
         ? slowAfter > Math.max(FEW, slowBefore * 2)
-        : values.filter((value) => value > limit).length >= FEW &&
-          slowAfter > (isFrames ? Math.max(slowBefore * 1.5, slowBefore + 3) : limit);
+        : isFrames
+          ? more(median * 1.5, 3)
+          : (!few(later) && slowAfter > later) || more(median * 1.5 + 2, 4);
       return {
         name,
         before: median,
