@@ -1,0 +1,92 @@
+.slider {
+  /* The thumb never leaves the bar, so its middle does not reach the ends. */
+  --thumb: 16px;
+  --rest: var(--slider-track);
+  --fill: var(--text-secondary);
+  --from: 0%;
+  --to: calc(var(--thumb) / 2 + var(--end) * (100% - var(--thumb)));
+
+  width: 100%;
+  min-width: 0;
+  height: var(--size-hit-min);
+  margin: 0;
+  background: none;
+  appearance: none;
+}
+
+.slider[data-size="small"] {
+  --thumb: 14px;
+}
+
+.slider[data-from-zero] {
+  --from: calc(var(--thumb) / 2 + var(--start) * (100% - var(--thumb)));
+}
+
+.slider::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--rest) var(--from),
+    var(--fill) var(--from) var(--to),
+    var(--rest) var(--to)
+  );
+}
+
+.slider::-webkit-slider-thumb {
+  width: var(--thumb);
+  height: var(--thumb);
+  margin-top: calc((4px - var(--thumb)) / 2);
+  border-radius: 50%;
+  background: var(--slider-thumb);
+  box-shadow:
+    0 0 0 0.5px var(--ring),
+    0 1px 3px rgba(0, 0, 0, 0.25);
+  appearance: none;
+}
+
+.slider:focus-visible {
+  outline: none;
+}
+
+.slider:focus-visible::-webkit-slider-thumb {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.slider[aria-disabled] {
+  opacity: 0.7;
+}
+
+.slider[aria-disabled]::-webkit-slider-thumb {
+  background: var(--slider-track);
+}
+
+@media (forced-colors: active) {
+  .slider {
+    --rest: ButtonBorder;
+    --fill: Highlight;
+
+    forced-color-adjust: none;
+  }
+
+  .slider::-webkit-slider-thumb {
+    background: ButtonText;
+    box-shadow: 0 0 0 2px Canvas;
+  }
+
+  .slider[aria-disabled] {
+    --rest: GrayText;
+    --fill: GrayText;
+
+    opacity: 1;
+  }
+
+  .slider[aria-disabled]::-webkit-slider-thumb {
+    background: GrayText;
+  }
+
+  .slider:focus-visible::-webkit-slider-thumb {
+    outline-color: Highlight;
+  }
+}

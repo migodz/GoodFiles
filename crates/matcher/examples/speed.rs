@@ -59,7 +59,9 @@ fn main() {
         })
         .collect();
     println!("{NAMES} fingerprints: {:.0?}", began.elapsed());
-    println!("query          results  candidates  p50 ms  p95 ms");
+    println!(
+        "query              results  candidates  p50 ms  p95 ms  loosely: results  candidates  ms"
+    );
     for text in [
         "z",
         "zy",
@@ -76,27 +78,54 @@ fn main() {
         "chongqingyinhang",
         "e i n",
         "nothing",
+        // Only found loosely.
+        "xiagnmu",
+        "reprot",
+        "confgi_2024",
+        "xmbg",
+        "项木",
+        "chongqignyinhnag",
+        "zonjie",
     ] {
         let mut times = vec![];
-        let (mut results, mut candidates) = (0, 0);
+        let mut counts = (0, 0);
         for _ in 0..ROUNDS {
             let began = Instant::now();
             let query = Query::new(text);
-            (results, candidates) = (0, 0);
+            counts = (0, 0);
             for (text, print) in names.iter().zip(&index) {
                 if query.may_match(*print) {
-                    candidates += 1;
+                    counts.1 += 1;
                     name.set(text);
-                    results += usize::from(black_box(query.find(&name)).is_some());
+                    counts.0 += usize::from(black_box(query.find(&name)).is_some());
                 }
             }
             times.push(began.elapsed().as_secs_f64() * 1e3);
         }
         times.sort_by(f64::total_cmp);
-        println!(
-            "{text:<14} {results:>7}  {candidates:>10}  {:>6.1}  {:>6.1}",
+        print!(
+            "{text:<18} {:>7}  {:>10}  {:>6.1}  {:>6.1}",
+            counts.0,
+            counts.1,
             times[ROUNDS / 2],
             times[ROUNDS * 19 / 20]
         );
+        // Enough for a page: nothing is looked for loosely.
+        if counts.0 >= 200 {
+            println!();
+            continue;
+        }
+        let began = Instant::now();
+        let query = Query::new(text);
+        let mut loose = (0, 0);
+        for (text, print) in names.iter().zip(&index) {
+            if query.may_match_loosely(*print) {
+                loose.1 += 1;
+                name.set(text);
+                loose.0 += usize::from(black_box(query.find_loosely(&name)).is_some());
+            }
+        }
+        let time = began.elapsed().as_secs_f64() * 1e3;
+        println!("           {:>7}  {:>10}  {time:>4.0}", loose.0, loose.1);
     }
 }

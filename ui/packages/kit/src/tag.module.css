@@ -1,0 +1,137 @@
+.tag {
+  display: inline-block;
+  flex: none;
+  max-width: 160px;
+  height: 22px;
+  padding: 0 9px;
+  overflow: hidden;
+  border-radius: var(--radius-tag);
+  background: var(--soft);
+  color: var(--strong);
+  font-size: var(--text-size-caption);
+  font-weight: 500;
+  line-height: 22px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.dot {
+  flex: none;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--dot);
+  /* The colour is what it is there for. */
+  forced-color-adjust: none;
+}
+
+[data-color="amber"] {
+  --soft: var(--tag-amber-soft);
+  --strong: var(--tag-amber);
+  --dot: var(--tag-amber-dot);
+}
+
+[data-color="green"] {
+  --soft: var(--tag-green-soft);
+  --strong: var(--tag-green);
+  --dot: var(--tag-green-dot);
+}
+
+[data-color="rose"] {
+  --soft: var(--tag-rose-soft);
+  --strong: var(--tag-rose);
+  --dot: var(--tag-rose-dot);
+}
+
+[data-color="blue"] {
+  --soft: var(--tag-blue-soft);
+  --strong: var(--tag-blue);
+  --dot: var(--tag-blue-dot);
+}
+
+[data-color="violet"] {
+  --soft: var(--tag-violet-soft);
+  --strong: var(--tag-violet);
+  --dot: var(--tag-violet-dot);
+}
+
+[data-color="gray"] {
+  --soft: var(--tag-gray-soft);
+  --strong: var(--tag-gray);
+  --dot: var(--tag-gray-dot);
+}
+
+.chip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  gap: 6px;
+  border-radius: var(--radius-row);
+  box-shadow: inset 0 0 0 1px var(--ring);
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+  white-space: nowrap;
+  transition:
+    background-color var(--motion-fast) var(--motion-ease-out),
+    color var(--motion-fast) var(--motion-ease-out);
+}
+
+.chip:hover {
+  transition: none;
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.chip:active {
+  background: var(--surface-selected);
+}
+
+.chip[aria-pressed="true"] {
+  box-shadow: none;
+}
+
+.chip[aria-pressed="true"]:hover,
+button.tag:hover {
+  opacity: 0.86;
+}
+
+.chip[aria-pressed="true"]:active,
+button.tag:active {
+  opacity: 0.76;
+}
+
+.chip:focus-visible,
+button.tag:focus-visible {
+  outline-offset: 2px;
+}
+
+.chip[data-kind="filter"][aria-pressed="true"] {
+  background: var(--surface-selected);
+  color: var(--text-primary);
+  font-weight: 500;
+}
+
+.chip[data-kind="single"][aria-pressed="true"] {
+  background: var(--action);
+  color: var(--action-text);
+}
+
+.chip[data-kind="multiple"][aria-pressed="true"] {
+  background: var(--accent-soft);
+  color: var(--match-text);
+}
+
+@media (forced-colors: active) {
+  .tag,
+  .chip {
+    border: 1px solid ButtonBorder;
+    line-height: 20px;
+  }
+
+  .chip[aria-pressed="true"] {
+    border-color: Highlight;
+    outline: 1px solid Highlight;
+  }
+}
