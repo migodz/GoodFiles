@@ -282,7 +282,8 @@
 | 权限不足 | 部分项目没有权限时，其他项目先完成，随后显示外观与“同名文件”相同的横幅，标题“{count} 个项目需要管理员权限” `transfer.elevateTitle`，说明 `transfer.elevateDescription`，操作为“以管理员身份重试” `error.accessDeniedAction`（`ops.retryElevated`）。等待授权和执行期间按钮为处理中状态，全部完成后移除横幅。不允许访问受保护的文件夹时，操作改为“查看详细信息” `common.viewDetails`。其他规则见 [管理员权限](#管理员权限) |
 | 校验未通过 | 未通过校验的副本已移除，源文件和目标位置的原有文件保持不变。任务结束后显示外观与“部分失败”相同的横幅，标题 `error.transferVerifyFailed`，操作为“重新复制” `error.transferVerifyFailedAction`。多个文件未通过时按“部分失败”显示，各文件的原因为 `error.transferVerifyFailed`。记录的状态为“未完成” `transfer.statusFailed` |
 | 多种待处理情况 | 同一任务的横幅依次为同名文件、权限不足、部分失败、校验未通过，上下间距 14 |
-| 暂时中断 | 网络断开为 `error.networkLost`，磁盘移除为 `error.driveRemoved`，空间不足为 `error.diskFull`，在任务行下方显示原因与对应操作，任务为已暂停 |
+| 暂时中断 | 网络断开为 `error.networkLost`，磁盘移除为 `error.driveRemoved`，空间不足为 `error.diskFull`，在任务行下方显示原因与对应操作，任务为已暂停。空间不足而已有项目写入目标位置时，不能更改目标位置，改为 `error.diskFullStarted`，操作为“继续传输” `error.diskFullStartedAction` |
+| 现有文件不能移到回收站 | 未经用户同意永久删除的现有文件不替换，计入失败的项目，原因为“现有文件不能移到回收站，因此未替换。” `error.notReplaced` |
 | 文件被占用 | `error.fileInUseBy`，无法确定应用时为 `error.fileInUse` |
 | 已取消、未完成 | 记录的状态为“已取消” `transfer.statusCanceled`（`text-tertiary`）或“未完成” `transfer.statusFailed`（`danger`，`warning-circle`） |
 | 没有任务和记录 | 标题下为“没有传输任务” `state.transfersEmpty.title` 和 `state.transfersEmpty.description`，版式与 [空文件夹](states.md#空文件夹-state-empty) 相同，图标底板内为 `arrows-left-right`，不显示速度限制和全部暂停 |
@@ -346,6 +347,13 @@
 - 内容比对的结果由文件操作引擎提供。内容相同时为 `check` 与“两个文件的内容相同” `conflict.contentSame`。
 - 两侧日期相同时，不显示“较新”和“较旧”，“使用较新的文件”的结果为跳过。
 - 同名文件夹使用标题 `conflict.folderTitle`，首个选项为“合并文件夹” `conflict.folderMerge` 与 `conflict.folderMergeDescription`，其后为“保留两个文件”和“跳过”，对应数字键 1 至 3。不显示预览图、内容比对和“使用较新的文件”。
+- 一侧为文件、另一侧为文件夹时，标题按现有项目为 `conflict.title` 或 `conflict.folderTitle`，不显示预览图、内容比对和“使用较新的文件”。现有项目为文件夹时，首个选项为“替换现有文件夹” `conflict.replaceFolder`，说明为“文件夹及其全部内容将移到回收站” `conflict.replaceFolderDescription`。
+
+**不能移到回收站的现有项目：** 位于网络位置、已停用回收站的磁盘，或超过回收站的容量上限时，替换后不能恢复，按以下规则显示：
+
+- “替换现有文件”的说明改为“现有文件将永久删除，无法撤销” `conflict.replaceForGood`，“使用较新的文件”的说明改为“现有文件较旧时将其永久删除并替换，否则跳过” `conflict.useNewerForGood`，颜色均为 `danger`。选中其中一项时，“继续”改为危险按钮。
+- 选中其中一项时，复选框改为未选中，由用户决定是否用于其余项目；改选其他选项后，恢复原来的状态。重新选中复选框后，其文字下方显示“不能移到回收站的现有文件将永久删除” `conflict.restForGood`，12 / 16 `danger`，文字行高改为 20，底部高度不变。
+- 现有项目为文件夹时，不提供“替换现有文件夹”，其余选项的数字键依次提前。
 
 ### 状态
 
@@ -354,6 +362,7 @@
 - **选中：** 1.5 px `accent` 描边和 `accent-soft` 底。
 - **读取预览：** 预览图位置为 `surface-track` 占位，属性读取完成后即响应操作，不等待预览图。
 - **只有一项或为最后一项：** 不显示复选框，底部按钮位置不变。
+- **其余项目：** 未显示 `conflict.restForGood` 时，对其余项目执行替换或使用较新的文件，不包括不能移到回收站的现有文件，这些文件仍逐个询问。现有的文件夹始终不按此方式替换：两侧均为文件夹时合并，一侧为文件时仍逐个询问。
 - **文件已变化：** 点击“继续”前文件被更改时，更新对比内容并保留所选选项。文件已不存在时跳过该项。
 
 ### 操作
@@ -361,7 +370,8 @@
 - 初始焦点位于选中的选项。Tab 顺序为选项组、复选框、取消、继续。上下方向键切换选项，1、2、3、4 直接选中对应选项（`conflict.choose`），Enter 执行“继续”。
 - 选择“继续”后显示下一个同名文件，对话框位置和尺寸不变。复选框选中时，其余项目全部按所选方式处理并关闭。
 - 开始传输前打开时，“取消”和 Esc 取消整个操作（`ops.cancel`），不更改任何文件。由传输页或通知打开时，“取消”和 Esc 只关闭对话框，未处理的项目保留在横幅中，已处理的结果不撤回。点击遮罩不关闭。
-- 由文件区域的操作打开时，关闭后焦点回到文件区域。由传输页打开时，焦点回到“处理”按钮；横幅已消失时回到主要任务。替换操作支持撤销，撤销后恢复原文件。
+- 由文件区域的操作打开时，关闭后焦点回到文件区域。由传输页打开时，焦点回到“处理”按钮；横幅已消失时回到主要任务。
+- 替换操作支持撤销，撤销后从回收站恢复原文件。已永久删除的文件不能恢复，撤销时保留该位置的新文件，不使两者都不存在；操作中没有可撤销的内容时，通知不含“撤销”。
 
 ### 窗口尺寸与语言
 
@@ -452,13 +462,13 @@
 | 选项卡 | 内容 |
 |---|---|
 | 权限 | “所有者” `properties.owner`；表格列为“用户或组” `properties.permissionAccount`、“完全控制” `properties.permissionFull`、“修改” `properties.permissionModify`、“读取” `properties.permissionRead`，允许为 16 px `check`；末尾为“高级权限设置…” `properties.permissionAdvanced` 次要按钮，打开 Windows 的权限窗口 |
-| 历史版本 | 每行为时间与大小，右侧为“打开此版本” `properties.versionOpen` 和“还原此版本” `properties.versionRestore`；没有版本时显示“没有可用的历史版本” `properties.versionsEmpty` |
+| 历史版本 | 每行为时间与大小，右侧为“打开此版本” `properties.versionOpen` 和“还原此版本” `properties.versionRestore`；没有版本时显示“没有可用的历史版本” `properties.versionsEmpty`。当前文件不能移到回收站时，“还原此版本”不可用，工具提示为 `properties.versionRestoreUnavailable` |
 | 校验值 | MD5、SHA-1、SHA-256、SHA-512 各一行，值使用等宽字体，右侧为复制按钮；“计算校验值” `properties.checksumCalculate` 按钮；输入框的占位文字为“粘贴校验值以进行比对” `properties.checksumCompare` |
 
 ### 状态
 
 - **读取中：** 名称、位置、日期立即显示，大小、权限和历史版本在读取完成后填入，300 ms 后仍未完成的值显示 `surface-track` 占位。
-- **保存：** 名称、标题、作者、评分、只读和隐藏的更改在按下“保存”后一次提交，记录为一次可撤销的操作。没有更改时，“保存”只关闭对话框。
+- **保存：** 名称、标题、作者、评分、只读和隐藏的更改在按下“保存”后一次提交，记录为一次可撤销的操作。没有更改时，“保存”只关闭对话框。标题、作者和评分的撤销须先补充契约；补充之前，更改其中任意一项后，底部左侧显示“标题、作者和评分的更改不能撤销。” `properties.detailsNotUndone`，12 / 20 `text-tertiary`，撤销只恢复名称、只读和隐藏。
 - **位置只读或未连接：** 重命名按钮、输入框、评分和开关不可用，工具提示见 [只读与未连接](#只读与未连接)。
 - **没有权限：** 各控件保持可用，按下“保存”后按 [管理员权限](#管理员权限) 处理，确认对话框叠放在属性之上。取消后属性保持打开，未保存的更改保留。
 - **放弃更改：** 有未保存的更改时，关闭前显示确认对话框，叠放在属性之上，两者之间显示遮罩。标题“放弃未保存的更改？” `properties.discardTitle`，说明 `properties.discardDescription`，选中多项时不显示说明；按钮为“取消” `common.cancel` 和主要按钮“放弃更改” `properties.discardConfirm`，默认焦点为“取消”。“取消”和 Esc 返回属性，焦点回到原控件，更改保留；“放弃更改”关闭两个对话框。

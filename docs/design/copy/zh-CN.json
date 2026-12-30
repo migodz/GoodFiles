@@ -1884,5 +1884,21 @@
   "search.failedTitle": "搜索未完成",
   "search.failedDescription": "暂时无法读取搜索结果，请重试。",
   "settings.privacy.crashReports.open": "打开文件夹",
-  "settings.privacy.crashReports.empty": "没有错误报告"
+  "settings.privacy.crashReports.empty": "没有错误报告",
+  "conflict.replaceForGood": "现有文件将永久删除，无法撤销",
+  "conflict.useNewerForGood": "现有文件较旧时将其永久删除并替换，否则跳过",
+  "conflict.restForGood": "不能移到回收站的现有文件将永久删除",
+  "conflict.replaceFolder": "替换现有文件夹",
+  "conflict.replaceFolderDescription": "文件夹及其全部内容将移到回收站",
+  "split.syncReplaceForGood": "同时替换 {count} 个较旧的文件",
+  "split.syncReplaceForGoodDescription": "被替换的文件不会移到回收站，将永久删除，无法撤销。",
+  "split.syncSummaryReplace": "复制到右侧 {toRight} 项，复制到左侧 {toLeft} 项。",
+  "error.diskFullStarted": "“{drive}”空间不足，还需要 {needed}。请释放空间后继续。",
+  "error.diskFullStartedAction": "继续传输",
+  "error.notReplaced": "现有文件不能移到回收站，因此未替换。",
+  "properties.detailsNotUndone": "标题、作者和评分的更改不能撤销。",
+  "properties.versionRestoreUnavailable": "当前文件不能移到回收站，因此不能还原。可打开此版本并另存。",
+  "search.contentsPlaceholder": "输入要查找的文字",
+  "search.contentsHistoryDescription": "在文件内容中搜索此文字。",
+  "aria.searchActions": "可用操作"
 }

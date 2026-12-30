@@ -29,7 +29,8 @@
 
 - **范围与条件行：** 有所选项目，并且输入为空、首个结果为命令或正在选择移动、复制的目标时，显示所选项目；其他情况显示筛选条件。
 - **所选项目：** 高 28，`surface-selected` 底，无描边，依次为 18 px 文件图标和完整文件名（13 / 20 / 500 `text-primary`）。选中多项时显示 `common.itemCount`。文字最宽 240，超出时在中间截断。
-- **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过[搜索语法](#搜索语法)输入。
+- **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过[搜索语法](#搜索语法)输入。点击已选中条件的 `x` 移除该条件，点击其余部分打开选项菜单。
+- **搜索范围内的内容：** 默认只搜索名称与位置。搜索文件内容须按 Ctrl Shift F，或选择命令“搜索文件内容”，见[拼音搜索](#拼音搜索-search-pinyin)。
 - **范围：** 选项依次为“全部位置”（`search.scopeAll`，默认）、当前文件夹（显示文件夹名称，没有当前文件夹时不显示）、侧栏中的各个磁盘与网络位置、“选择文件夹…”（`search.scopeChoose`）。选择文件夹时，范围包括其子文件夹。
 - **在文件夹中搜索：** 执行“在“秋季画册项目”中搜索”（`toolbar.searchHere`，`magnifying-glass`）时打开指令栏，范围为该文件夹。该命令在文件夹的右键菜单中位于“在双窗格中打开”（`menu.context.openInSplitView`）之后，在空白处的右键菜单中位于“粘贴快捷方式”（`menu.context.pasteShortcut`）之后。
 - 启用类型、修改日期或标签条件后，只显示文件和文件夹，不显示命令与设置。
@@ -61,13 +62,14 @@
 | 索引建立中（包括尚未开始）或更新中 | 一般，14 px 进度环 | “索引正在更新，结果可能不完整。”（`search.indexingNotice`） | 无 |
 
 - 采用列表内部的[横幅](../components.md#22-选项卡横幅与设置行)样式。一般样式为 `tag-gray-soft` 底、`tag-gray` 文字，警告样式为 `tag-amber-soft` 底、`tag-amber` 文字，图标与文字颜色相同。图标为 20 px，表中另有规定的除外，均在 20 px 宽的区域内居中。
-- 宽度与结果行相同，1440 × 900 时为 492，1280 × 720 时为 440，与上方内容间隔 10。左内边距 14，右内边距 12，间距 12。文字为 14 / 20 / 500，最多两行，超出时在末尾截断，工具提示显示全部内容。操作为高 32 的次要按钮，垂直居中。
+- 宽度与结果行相同，1440 × 900 时为 492，1280 × 720 时为 440，与上方内容间隔 10。左内边距 14，右内边距 12，间距 12。文字为 14 / 20 / 500，最多两行。`{folder}` 超过 20 个字符时在末尾截断，工具提示显示全部内容。操作为高 32 的次要按钮，垂直居中。
+- 横幅显示或自行移除后，结果的位置随之改变，不使用过渡效果。此后 500 ms 内，在结果上按下的鼠标按键不执行操作，以免误选；键盘操作不受影响。
 - 横幅随列表滚动。搜索完成且没有匹配项时不显示横幅，改用[无搜索结果](#无搜索结果-search-empty)中的说明。
 
 ### 操作
 
 - 打开时焦点位于输入框，选择结果时保持在输入框内；当前结果以 `aria-activedescendant` 标明。对话框的名称为 `aria.commandBar`。
-- Tab 的顺序为输入框、范围与条件、预览，然后回到输入框。范围与条件为一个停留位置，左右方向键在其中移动，Enter 打开选项菜单，Delete 移除已选中的条件。
+- Tab 的顺序为输入框、范围与条件、预览，然后回到输入框。范围与条件为一个停留位置，左右方向键在其中移动，Enter 打开选项菜单，Delete 移除已选中的条件。焦点位于已选中的条件时，页脚为“更改”（`common.change`，Enter）和“移除”（`common.remove`，Delete）。
 - 在输入框中按 Shift Tab，焦点直接移至预览中的最后一个控件，显示所选项目时同样有效。预览为一个停留位置，方向键在页码、按钮等控件之间移动，Enter 执行，Tab 或 Esc 返回输入框。预览中没有控件时，两个方向均跳过预览。
 - 范围与条件显示所选项目时，在输入框中按 Tab 为“更改对象”：输入框清空，结果列表改为供选择的文件与文件夹，输入为空时显示 `palette.groupRecent`，输入后显示 `palette.groupFiles` 和 `palette.groupFolders`，没有匹配时显示 `palette.noResults`。Enter 替换处理对象并恢复原输入，Esc 返回且不更改。页脚显示“选择”（`palette.keySelect`）和“更改对象”（`palette.keyChangeTarget`）。
 - 单击结果等同于选中该项后按 Enter。鼠标悬停显示 `surface-hover`，不改变当前结果。右键单击文件或文件夹，或按菜单键，显示与文件区域相同的[右键菜单](operations.md#右键菜单-context-menu)；菜单键作用于当前结果。
@@ -135,7 +137,7 @@
 
 ### 数据
 
-- 结果依次分为“最佳匹配”（`search.groupBest`，仅 1 项）、“拼音匹配”（`search.groupPinyin`）、“原文与模糊匹配”（`search.groupFuzzy`，包括单词首字母匹配与近似匹配）和“文件内容匹配”（`search.groupContent`），组内按匹配程度排列，指令栏中不提供其他排序方式。没有结果的分组不显示。匹配的命令与设置位于文件分组之后，标题为 `palette.groupCommands` 和 `palette.groupSettings`。
+- 结果依次分为“最佳匹配”（`search.groupBest`，仅 1 项）、“拼音匹配”（`search.groupPinyin`）、“原文与模糊匹配”（`search.groupFuzzy`，包括单词首字母匹配与近似匹配）和“文件内容匹配”（`search.groupContent`，只在搜索文件内容时显示），组内按匹配程度排列，指令栏中不提供其他排序方式。没有结果的分组不显示。匹配的命令与设置位于文件分组之后，标题为 `palette.groupCommands` 和 `palette.groupSettings`。
 - 名称中的匹配文字分段标出。例如输入“xmjh”时，“厦门集美海湾.jpg”标出“厦门集”和“海”。
 - 第二行为所在位置。文件内容匹配的第二行为匹配段落，单行，匹配文字居于可见范围，右侧以 `preview.page` 代替日期。
 - 拼音对照只显示匹配的文字，拼音带声调。匹配文字超过 6 个时自动换行，匹配方式移至对照下方。
@@ -166,7 +168,7 @@
 - 页脚依次为“选择”（`palette.keySelect`，↑ ↓）、“预览”（`palette.keyPreview`，空格键）、“打开所在位置”（`search.openLocation`，Ctrl Enter）、“打开”（`palette.keyOpen`，Enter）。当前行为“在标签页中显示全部结果”时，只显示“选择”和“打开”。
 - Enter 使用默认应用打开文件，或在当前标签页中打开文件夹。Ctrl Enter 打开所在文件夹并选中该项。
 - 选中“在标签页中显示全部结果”后按 Enter，或随时按 Ctrl Shift Enter，在[结果标签页](#结果标签页)中显示全部结果，并关闭指令栏。
-- Ctrl Shift F 打开指令栏并只搜索文件内容，“搜索文件内容”（`search.searchContents`）以标签显示在输入内容之前，标签样式见[移动到文件夹](#移动到文件夹-palette-move)。输入为空时按 Backspace 移除标签，恢复搜索全部类别。
+- Ctrl Shift F 打开指令栏并只搜索文件内容，“搜索文件内容”（`search.searchContents`）以标签显示在输入内容之前，标签样式见[移动到文件夹](#移动到文件夹-palette-move)，占位文字为“输入要查找的文字”（`search.contentsPlaceholder`）。指令栏已打开时保留输入内容；输入内容用于查找该命令本身时除外，此时清空输入。搜索记录的说明改为“在文件内容中搜索此文字。”（`search.contentsHistoryDescription`）。输入为空时按 Backspace 移除标签，恢复为搜索名称。
 
 ### 窗口尺寸与语言
 
@@ -422,13 +424,13 @@
 | 使用 AI 查找 | `sparkle` | `search.searchAi`、`search.searchAiDescription` | Ctrl J |
 
 - 标题中的输入内容超过 24 个字符时，在末尾截断。
-- 存在应以[横幅](#横幅)显示的情况时，说明优先显示横幅的内容，不再显示搜索范围。横幅有操作时，该操作作为首个操作项，图标为 `warning-circle`，只有名称，在行内垂直居中，没有键帽。位置未编入索引时除外，说明仍为搜索范围，也不列出“编入索引”。
+- 存在应以[横幅](#横幅)显示的情况时，说明优先显示横幅的内容，不再显示搜索范围。横幅有操作时，该操作作为首个操作项，图标与横幅相同，颜色为 `text-secondary`，只有名称，在行内垂直居中，没有键帽。位置未编入索引时除外，说明仍为搜索范围，也不列出“编入索引”。
 - 范围为全部位置时，搜索范围的说明为 `search.emptyScopeAll`，不显示“搜索全部位置”，Ctrl Enter 不执行操作。
 - 已搜索文件内容时，不显示“搜索文件内容”。AI 功能关闭时，不显示“使用 AI 查找”。
 
 ### 状态
 
-- 操作项悬停为 `surface-hover`，当前项为 `surface-selected`，描边不变。显示时没有当前项。
+- 操作项悬停为 `surface-hover`，当前项为 `surface-selected`，描边不变。显示时没有当前项。操作项列表的无障碍名称为 `aria.searchActions`。
 - **搜索失败：** 搜索提前中止，并且没有任何匹配项时，沿用本页图标、标题与说明的位置和样式，图标改为 28 px `warning-circle`，颜色仍为 `text-secondary`。标题为“搜索未完成”（`search.failedTitle`），说明为“暂时无法读取搜索结果，请重试。”（`search.failedDescription`），操作项改为居中的“重试”次要按钮（`common.retry`），高 32，上间距 28。页脚左侧不显示数量，右侧为 Enter 与“重试”、Esc 与“清除”。在输入框中按 Enter 执行“重试”，焦点保持在输入框；Ctrl Enter、Ctrl Shift F、Ctrl J 不执行操作。已有部分匹配项时，以列表与[横幅](#横幅)显示。
 - 继续输入并得到结果后，立即改为结果列表，对话框尺寸不变。
 

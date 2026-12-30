@@ -724,9 +724,9 @@
 | 有可用更新 | `info`，`text-secondary` | “有可用更新：{version}”（`settings.about.available`） | “下载”（`settings.about.download`）。“自动更新”开启时直接进入“下载中”，不显示此状态 |
 | 下载中 | 14 px 进度环 | “正在下载更新，已完成 {percent}”（`settings.about.downloading`） | 不显示 |
 | 已下载 | `check-circle`（fill），`success` | “更新已下载，重新启动 GoodFiles 后安装。”（`settings.about.ready`） | “重新启动”（`settings.about.restart`） |
-| 失败 | `warning-circle`，`danger` | `error.updateCheckFailed` 或 `error.updateFailed` | “重试”（`common.retry`） |
+| 失败 | 14 px `warning-circle`，`danger` | `error.updateCheckFailed` 或 `error.updateFailed` | “重试”（`common.retry`） |
 
-尚未检查过更新时，不显示状态行，版本卡片的高度不变。
+图标的区域宽 16，进度环和 14 px 图标在其中居中，文字位置不变。尚未检查过更新时，不显示状态行，版本卡片的高度不变。
 
 ### 操作
 
