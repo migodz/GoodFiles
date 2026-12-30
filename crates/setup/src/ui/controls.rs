@@ -184,6 +184,8 @@ unsafe extern "system" fn procedure(handle: HWND, message: u32, w: WPARAM, l: LP
             return pass_on();
         };
         match message {
+            // The picture has everything, so no frame either; Windows gives one to the bar.
+            WM_NCCALCSIZE | WM_NCPAINT => LRESULT(0),
             WM_ERASEBKGND => LRESULT(1),
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
