@@ -284,6 +284,59 @@ mod tests {
         assert_eq!(read('鉆')[0], "zuān");
         assert_eq!(read('縝')[0], "zhěn");
         assert_eq!(read('乾'), ["qián", "gān"]);
+        // Its own, where the simplified form stands for several characters.
+        assert_eq!(read('髮'), ["fà"]);
+        assert_eq!(read('籲')[1], "yù");
+        // Neutral only where there is no other tone, or as a particle.
+        assert_eq!(read('子'), ["zǐ"]);
+        assert_eq!(read('的'), ["de", "dì"]);
+        assert_eq!(read('吗'), ["ma"]);
+    }
+
+    #[test]
+    fn tone_marks_are_on_the_right_vowel() {
+        const MARKED: [(char, &str); 7] = [
+            ('a', "āáǎà"),
+            ('e', "ēéěè"),
+            ('i', "īíǐì"),
+            ('o', "ōóǒò"),
+            ('u', "ūúǔù"),
+            ('ü', "ǖǘǚǜ"),
+            ('ê', "ếề"),
+        ];
+        // `瓲` is read as two syllables.
+        let forms = TONES
+            .forms
+            .iter()
+            .flatten()
+            .filter(|&&form| form != "túnwǎ");
+        for form in forms {
+            let mut marked = None;
+            let mut plain = String::new();
+            for c in form.chars() {
+                match MARKED.iter().find(|(_, all)| all.contains(c)) {
+                    Some(&(letter, _)) => {
+                        marked = Some(plain.chars().count());
+                        plain.push(letter);
+                    }
+                    // `ê̄` and `ê̌` are two characters each.
+                    None if ('\u{300}'..='\u{36F}').contains(&c) => {
+                        marked = Some(plain.chars().count() - 1);
+                    }
+                    None => plain.push(c),
+                }
+            }
+            let letters: Vec<char> = plain.chars().collect();
+            let right = letters
+                .iter()
+                .position(|c| "aeê".contains(*c))
+                .or_else(|| letters.windows(2).position(|pair| pair == ['o', 'u']))
+                .or_else(|| letters.iter().rposition(|c| "iouü".contains(*c)));
+            // Without a vowel, as in `ńg`, or without a tone there is nothing to compare.
+            if let (Some(marked), Some(right)) = (marked, right) {
+                assert_eq!(marked, right, "{form}");
+            }
+        }
     }
 
     #[test]

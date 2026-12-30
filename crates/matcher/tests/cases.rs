@@ -478,7 +478,7 @@ fn matches_by_sound_are_explained() {
             failures.push(format!("{text} | {name}: {is}, not {readings}"));
         }
     }
-    assert!(count >= 80, "{count} cases");
+    assert!(count >= 120, "{count} cases");
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
