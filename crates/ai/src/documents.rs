@@ -482,17 +482,18 @@ struct Tables {
 impl Tables {
     /// Adds those of the next part.
     fn append(&mut self, more: Tables) {
-        let mut tables = more.all.into_iter().peekable();
+        let mut tables = more.all.into_iter();
         if self.open
             && more.continues
             && let Some(open) = self.all.last_mut()
-            && let width = open.rows[0].len()
-            && let Some(rest) = tables.next_if(|table| table.rows[0].len() <= width)
+            && let Some(rest) = tables.next()
         {
-            open.rows.extend(rest.rows.into_iter().map(|mut row| {
+            open.rows.extend(rest.rows);
+            // Either part can lack the last columns, when nothing is in them there.
+            let width = open.rows.iter().map(Vec::len).max().unwrap_or(0);
+            for row in &mut open.rows {
                 row.resize(width, String::new());
-                row
-            }));
+            }
         }
         self.all.extend(tables);
         self.open = more.open;
