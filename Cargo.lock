@@ -569,6 +569,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-mcp-server"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "gf-media"
 version = "0.1.0"
 dependencies = [
