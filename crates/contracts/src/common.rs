@@ -150,6 +150,11 @@ pub enum ErrorCode {
     QuotaExceeded,
     /// The user has to allow what the request would read.
     ConsentRequired,
+    /// The settings do not allow AI to read what the request needs.
+    NotAllowed,
+    /// The user excluded the folder from the search, which also closes it to AI and to other
+    /// applications.
+    Excluded,
 }
 
 /// Points at a file or folder. Paths are written as [`crate::path`] says.

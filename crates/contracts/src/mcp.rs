@@ -35,7 +35,8 @@ pub struct McpClient {
     pub program: Option<String>,
     pub access: McpAccess,
     /// Folders it may use, with everything inside. Never those that the user excluded from the
-    /// search.
+    /// search: choosing one of those fails with `excluded`. Empty when all of them were excluded
+    /// later.
     pub folders: Vec<String>,
     /// `null` until it is used for the first time.
     pub last_used_ms: Option<TimestampMs>,
@@ -72,6 +73,8 @@ pub struct McpClientParams {
 #[serde(rename_all = "camelCase")]
 pub struct McpApproval {
     pub id: String,
+    /// While it asks to connect, `folders` is empty and `access` is what it gets when the user
+    /// changes nothing.
     pub client: McpClient,
     /// `null` when the application asks to connect.
     pub plan: Option<ChangePlan>,

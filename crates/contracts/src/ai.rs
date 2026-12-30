@@ -2,7 +2,11 @@
 //! that `ops` then carries out, so it can be undone.
 //!
 //! Stored settings decide what may happen, see docs/architecture/modules.md. While `ai.enabled`
-//! is not set, nothing here uses the network, and tasks that run are cancelled when it is reset.
+//! is not set, nothing here uses the network. Resetting it cancels the tasks that run and pauses
+//! the download of the local model, which goes on when the user starts it again.
+//!
+//! Folders that the user excluded from the search are never read: requests for something inside
+//! fail with `excluded`, and what is excluded inside of a folder is left out.
 
 use crate::ops::TaskParams;
 use crate::search::{SearchFilters, SearchHit, TextRange};
@@ -40,6 +44,8 @@ pub enum ReadCategory {
     Images,
 }
 
+/// The local model consists of its data and of the program that runs it. Both are downloaded
+/// together, and all sizes include both.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
 #[serde(
     tag = "state",
@@ -54,15 +60,21 @@ pub enum LocalModel {
         done_bytes: f64,
         total_bytes: f64,
     },
-    /// By the user or by the end of the application. What was downloaded is kept.
+    /// By the user, by turning AI off or by the end of the application. What was downloaded is
+    /// kept.
     Paused {
         done_bytes: f64,
         total_bytes: f64,
     },
-    /// Compares the download with its known checksum.
+    /// Compares the download with its known checksums.
     Verifying,
     Installed {
         bytes: f64,
+    },
+    /// This version of the application needs another version of the model. `ai.installLocal`
+    /// replaces it; tasks fail with `modelMissing` until then.
+    Outdated {
+        download_bytes: f64,
     },
     /// The download ended early. What was downloaded is kept, unless it was damaged.
     Failed {
@@ -170,17 +182,24 @@ pub enum AiRequest {
     },
     Translate {
         item: ItemRef,
-        /// BCP 47 tag, such as `en` or `zh-CN`.
-        target: String,
+        /// BCP 47 tag, such as `en` or `zh-CN`. `null` means `AskParams::language`, or the other
+        /// language of the interface when the document is written in that one.
+        target: Option<String>,
     },
     ExtractTables {
+        item: ItemRef,
+    },
+    /// Writes down what is said in a recording or video, and keeps it for `ai.transcript`.
+    /// Fails with `unsupported` when the model cannot listen.
+    Transcribe {
         item: ItemRef,
     },
     /// Three names for one file.
     SuggestNames {
         item: ItemRef,
     },
-    /// Decides which command does what the user describes. Reads no files.
+    /// Decides which command does what the user describes. The model is told how many items of
+    /// which kinds there are, but not their names, so this needs no consent.
     Interpret {
         description: String,
         items: Vec<ItemRef>,
@@ -191,8 +210,13 @@ pub enum AiRequest {
 pub struct AskParams {
     pub request: AiRequest,
     /// Categories set to `ask` that the user allowed for this request. The others are not read;
-    /// when the request needs one of them, it fails with `consentRequired`.
+    /// when the request needs one of them, it fails with `consentRequired`, or with `notAllowed`
+    /// when it is set to `deny`.
     pub allowed: Vec<ReadCategory>,
+    /// The model as the user saw it: `CloudModel::base_url`, or `null` for the local model. Fails
+    /// with `changed` when another one was chosen since, so that nothing goes to a service that
+    /// the user did not see.
+    pub service: Option<String>,
     /// Language of what the model writes for the user, as a BCP 47 tag.
     pub language: String,
 }
@@ -232,6 +256,7 @@ pub enum AiUpdate {
         title: String,
         conditions: FindConditions,
     },
+    /// The best match first.
     Found {
         items: Vec<FoundItem>,
     },
@@ -241,11 +266,17 @@ pub enum AiUpdate {
     },
     /// Follows the blocks of the earlier updates.
     Translation {
+        /// The language that was chosen, as a BCP 47 tag.
+        target: String,
         blocks: Vec<TextBlock>,
     },
     /// Follows the tables of the earlier updates.
     Tables {
         tables: Vec<ExtractedTable>,
+    },
+    /// Follows the segments of the earlier updates.
+    Transcript {
+        segments: Vec<SpokenText>,
     },
     /// The user picks one and passes the plan with this name to `ai.apply`.
     Names {
@@ -283,6 +314,7 @@ pub enum AiCommand {
         target: Option<String>,
     },
     ExtractTables,
+    Transcribe,
     SuggestNames,
     FindSimilar,
 }
@@ -314,9 +346,11 @@ pub struct PageRange {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FoundItem {
+    /// Its excerpt is the passage that meets `FindConditions::about`, if there is one.
     pub hit: SearchHit,
     /// Why the item fits the description.
     pub reason: String,
+    /// Parts of `reason` to emphasise.
     pub highlights: Vec<TextRange>,
     /// How the item meets `FindConditions::about`; `null` without that condition.
     pub about: Option<String>,
@@ -351,6 +385,33 @@ pub struct ExtractedTable {
     pub page: Option<u32>,
     /// Every row has the same number of cells.
     pub rows: Vec<Vec<String>>,
+}
+
+/// Something that was said without a longer pause.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SpokenText {
+    pub start_ms: f64,
+    pub end_ms: f64,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Transcript {
+    /// Where the model ran that wrote it.
+    pub place: ModelPlace,
+    pub segments: Vec<SpokenText>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct AiItem {
+    pub item: ItemRef,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct StoredTranscript {
+    /// `null` when there is none, or when the file was changed since.
+    pub transcript: Option<Transcript>,
 }
 
 /// One part of a new name. Parts follow each other in the order of the rules, joined by `_`;
@@ -403,13 +464,25 @@ pub struct ChangePlan {
     /// Rules of a plan for new names; empty for others.
     pub rules: Vec<NameRule>,
     /// Items that were looked at and stay where they are.
-    pub kept: Vec<String>,
+    pub kept: Vec<KeptItem>,
+}
+
+/// The user can still move it: `ApplyPlan` then contains a change with its `id`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct KeptItem {
+    /// Not used by any change of the plan.
+    pub id: u32,
+    pub path: String,
+    pub kind: FileKind,
+    /// `null` for folders.
+    pub size: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposedChange {
     pub id: u32,
+    /// The item as it is now, or the folder to create.
     pub path: String,
     pub change: ChangeKind,
     pub kind: FileKind,
@@ -443,14 +516,14 @@ pub enum ChangeKind {
     Rename {
         new_name: String,
     },
-    /// `target` is the folder.
+    /// `target` is the folder: one that exists, or the `path` of a `createFolder` in the plan.
     Move {
         target: String,
     },
     CreateFolder,
 }
 
-/// Composes the names of a plan anew without the model.
+/// Composes the names of a plan anew without the model. The plan keeps its `id`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ArrangeNames {
     pub plan: String,
@@ -469,7 +542,11 @@ pub struct OwnName {
 }
 
 /// The user's decision on a plan: which changes to make, with the names and targets that they
-/// corrected. A change can only concern an item of the plan.
+/// corrected.
+///
+/// Renaming and moving can only concern items of the plan, `ChangePlan::kept` included. Folders
+/// to create are free: the user can rename them, by changing `path` and the targets that name it,
+/// and add others with an `id` that the plan does not use.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ApplyPlan {
     pub plan: String,
@@ -505,16 +582,24 @@ contract! {
         RemoveCloud = "ai.removeCloud" (Empty) -> AiStatus;
         /// Returns at once; results arrive as `ai.progress`. Fails with `unavailable` while AI is
         /// turned off, with `modelMissing` when the model is not set up, and with
-        /// `consentRequired`.
+        /// `consentRequired`, `notAllowed`, `excluded` or `changed` as described at `AskParams`.
         Ask = "ai.ask" (AskParams) -> AiTask;
         /// The task then fails with `cancelled`. Its results stay valid. Closing the window
         /// cancels its tasks.
         CancelAsk = "ai.cancel" (AiTask) -> Empty;
+        /// Plans exist until the application ends or many newer ones were made. This and
+        /// `ai.apply` fail with `notFound` afterwards.
         Arrange = "ai.arrangeNames" (ArrangeNames) -> ChangePlan;
+        /// Fails with `superseded` when the plan was applied before.
         Apply = "ai.apply" (ApplyPlan) -> Applied;
         /// Saves a finished translation or its tables as a new file beside the original, under a
-        /// name that is free. Returns the `ops` task.
+        /// name that is free. Returns the `ops` task; its origin is the user, who asked for exactly
+        /// this file. Fails with `notFound` when the task has no finished result.
         SaveResult = "ai.saveResult" (AiTask) -> TaskParams;
+        /// Also works while AI is turned off.
+        GetTranscript = "ai.transcript" (AiItem) -> StoredTranscript;
+        /// Saves the stored transcript as a text file, like `ai.saveResult`.
+        SaveTranscript = "ai.saveTranscript" (AiItem) -> TaskParams;
     }
     events {
         AiStatus = "ai.statusChanged";
