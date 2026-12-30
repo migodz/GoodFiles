@@ -1,0 +1,12 @@
+[package]
+name = "search-spike"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+pinyin = { version = "0.10", features = ["heteronym","plain","compat"] }
+rayon = "1"
+[profile.release]
+debug = 1
+lto = "thin"
+
+[workspace]
