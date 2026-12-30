@@ -326,3 +326,120 @@ fn what_does_not_fit_or_has_no_bin_is_never_deleted() {
         assert!(refused.contains("NoRecycleBin"), "{results:?}");
     }
 }
+
+#[test]
+fn experiment_child() {
+    let Some(script) = std::env::var_os("GF_OPS_SCRIPT").filter(|s| !s.is_empty()) else { return };
+    let root = PathBuf::from(std::env::var_os("GF_OPS_ROOT").unwrap());
+    let mut places: std::collections::BTreeMap<String, PathBuf> = Default::default();
+    let state = |places: &std::collections::BTreeMap<String, PathBuf>| {
+        places.iter().map(|(n, p)| {
+            let i = record_of(p).is_some_and(|r| exists(&r));
+            format!("{n}{}{}", if exists(p) { "" } else { "(R gone)" }, if i { "" } else { "(I gone)" })
+        }).collect::<Vec<_>>().join(" ")
+    };
+    for step in script.to_str().unwrap().split_whitespace() {
+        let (what, name) = step.split_once(':').unwrap();
+        let start = std::time::Instant::now();
+        let note = match what {
+            "del" => match recycle(&root.join(name)) {
+                Ok(p) => { places.insert(name.into(), p); "ok".into() }
+                Err(e) => format!("{:?} {:x?}", e.code, e.os_code),
+            },
+            "out" => format!("{:?}", std::fs::rename(&places[name], root.join(format!("kept-{name}")))),
+            "back" => format!("{:?}", std::fs::rename(root.join(format!("kept-{name}")), &places[name])),
+            "sleep" => { std::thread::sleep(std::time::Duration::from_secs(3)); String::new() }
+            "old" => {
+                // Makes the item look as if it was modified long ago.
+                let f = std::fs::OpenOptions::new().write(true).open(root.join(name)).unwrap();
+                format!("{:?}", f.set_modified(std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000)))
+            }
+            _ => unreachable!(),
+        };
+        println!("  {step:<10} {note:<30} {:>4} ms | {}", start.elapsed().as_millis(), state(&places));
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+}
+
+#[test]
+fn experiment() {
+    if std::env::var_os("CI").is_none() { return; }
+    let folder = Folder::new("purge-limits");
+    let disk = shown(&folder.0.join("disk.vhdx"));
+    let letter = ('H'..='Y').find(|l| !Path::new(&format!("{l}:\\")).exists()).unwrap();
+    let script = |text: &str| {
+        let file = shown(&folder.0.join("diskpart.txt"));
+        std::fs::write(&file, text).unwrap();
+        run("diskpart", &["/s", &file]);
+    };
+    script(&format!(
+        "create vdisk file=\"{disk}\" maximum=2000 type=expandable\nselect vdisk file=\"{disk}\"\n\
+         attach vdisk\ncreate partition primary\nformat fs=ntfs quick\nassign letter={letter}\n"
+    ));
+    let root = PathBuf::from(format!("\\\\?\\{letter}:\\"));
+    let mut volume = [0; 64];
+    let name = com::wide(&format!("{letter}:\\"));
+    unsafe { windows::Win32::Storage::FileSystem::GetVolumeNameForVolumeMountPointW(PCWSTR(name.as_ptr()), &mut volume).unwrap(); }
+    let volume = String::from_utf16_lossy(&volume);
+    let guid = &volume[volume.find('{').unwrap()..=volume.find('}').unwrap()];
+    let key = format!(r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\BitBucket\Volume\{guid}");
+    let set = |n: &str, v: &str| run("reg", &["add", &key, "/v", n, "/t", "REG_DWORD", "/d", v, "/f"]);
+    println!("usual capacity here {:?}", drives::usual_capacity(&root));
+    // What Windows itself writes for a bin nobody has set up.
+    std::fs::write(root.join("first"), "1").unwrap();
+    let go = |title: &str, text: &str| {
+        println!("== {title}");
+        let done = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "recycle::windows_only::tests::experiment_child", "--nocapture"])
+            .env("GF_OPS_SCRIPT", text).env("GF_OPS_ROOT", &root).output().unwrap();
+        for line in String::from_utf8_lossy(&done.stdout).lines().filter(|l| l.starts_with("  ") || l.contains("panicked")) { println!("{line}"); }
+        if !done.status.success() { println!("{}", String::from_utf8_lossy(&done.stderr)); }
+    };
+    go("no settings yet", "del:first");
+    println!("{}", String::from_utf8_lossy(&Command::new("reg").args(["query", &key]).output().unwrap().stdout));
+    set("MaxCapacity", "20");
+    set("NukeOnDelete", "0");
+    let make = |names: &[(&str, usize)]| for (n, kb) in names {
+        let path = root.join(n);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, vec![1; kb << 10]).unwrap();
+    };
+    let empty = || { let _ = std::fs::remove_dir_all(root.join("$RECYCLE.BIN")); };
+    let m = 1024;
+    make(&[("a", 5*m), ("b", 5*m), ("c", 5*m), ("d", 5*m), ("e", 5*m), ("f", 1*m), ("g", 1), ("h", 12*m)]);
+    go("5 5 5 5 5 1 0.001 12 of 20", "del:a del:b del:c del:d del:e del:f del:g del:h sleep:x");
+    empty();
+    make(&[("a", 1*m), ("b", 15*m), ("c", 6*m), ("d", 19*m), ("e", 20*m), ("f", 21*m)]);
+    go("small old, big, then 6, 19, 20, 21", "del:a del:b del:c sleep:x del:d del:e del:f");
+    empty();
+    make(&[("a", 8*m), ("b", 8*m), ("c", 8*m)]);
+    go("modified long ago does not matter?", "old:b del:a del:b del:c");
+    empty();
+    make(&[("a", 8*m), ("b", 8*m), ("c", 8*m), ("d", 8*m)]);
+    go("one taken out while others come", "del:a out:a del:b del:c del:d sleep:x back:a sleep:x");
+    make(&[("e", 1)]);
+    go("and with the next", "del:e");
+    println!("bin after: {:?}", list(root_of(&root.join("x")).unwrap(), &|| Ok(())).map(|l| l.into_iter().map(|i| (i.original, i.size)).collect::<Vec<_>>()));
+    empty();
+    make(&[("a/1", 6*m), ("a/2", 6*m), ("b/1", 6*m), ("b/2", 6*m), ("c", 6*m)]);
+    go("folders of 12", "del:a del:b del:c");
+    empty();
+    for n in ["a", "b", "c"] {
+        let path = root.join(n);
+        std::fs::write(&path, "").unwrap();
+        run("fsutil", &["sparse", "setflag", &shown(&path)]);
+        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(if n == "c" { 50 << 20 } else { 15 << 20 }).unwrap();
+    }
+    go("sparse 15 15 50", "del:a del:b del:c");
+    empty();
+    std::fs::create_dir_all(root.join("a")).unwrap();
+    for n in 0..100_000 { std::fs::write(root.join("a").join(n.to_string()), "").unwrap(); }
+    make(&[("b", 1), ("c", 1)]);
+    let start = std::time::Instant::now();
+    let mut n = 0u64; let mut s = 0u64;
+    for e in std::fs::read_dir(root.join("a")).unwrap() { let e = e.unwrap(); s += e.metadata().unwrap().len(); n += 1; }
+    println!("walking {n} files ({s}) takes {} ms", start.elapsed().as_millis());
+    go("100000 files", "del:b del:a del:c");
+    let _ = Command::new("reg").args(["delete", &key, "/f"]).output();
+    script(&format!("select vdisk file=\"{disk}\"\ndetach vdisk\n"));
+}
