@@ -54,7 +54,7 @@ export function TextField(props: Props) {
   const note = error ?? hint;
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     onKeyDown?.(event);
-    if (event.defaultPrevented || event.key !== "Enter" || !onSubmit) return;
+    if (event.defaultPrevented || event.key !== "Enter" || !onSubmit || disabled) return;
     if (event.nativeEvent.isComposing || event.repeat) return;
     event.preventDefault();
     onSubmit();
@@ -90,6 +90,8 @@ export function TextField(props: Props) {
             className={css.clear}
             aria-label={clearLabel}
             onKeyDown={ignoreHeldKey}
+            // The field does not lose the keyboard, not even for a moment.
+            onMouseDown={(event) => event.preventDefault()}
             onClick={() => {
               onChange("");
               // The button goes, and the field goes on.

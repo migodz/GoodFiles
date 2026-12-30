@@ -60,7 +60,7 @@ export function Slider(props: Props) {
     onChange(Number(next.toFixed(6)));
   };
   const reset = () => {
-    if (initial === undefined || disabled) return;
+    if (initial === undefined || initial === value || disabled) return;
     onChange(initial);
     onCommit?.(initial);
   };

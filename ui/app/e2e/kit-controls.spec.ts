@@ -28,6 +28,7 @@ test("what is not available can be reached, but does nothing", async ({ page }) 
       await page.keyboard.press("Shift+ArrowRight");
     await each.dispatchEvent("click");
   }
+  await expect(page.getByRole("status", { name: "误触发次数" })).toHaveText("0");
   expect(await page.getByRole("main").innerHTML()).toBe(before);
   await expect(page.getByRole("button", { name: "排序方式" }).last()).toHaveAccessibleDescription(
     "此位置为只读，无法新建文件夹",
@@ -210,6 +211,11 @@ test("fields and sliders look different with the keyboard in them", async ({ pag
     await page.keyboard.press("Shift");
     expect(await each.screenshot({ animations: "disabled", caret: "hide" })).not.toEqual(before);
   }
+});
+
+test("a tag can be pressed", async ({ page }) => {
+  await page.getByRole("button", { name: "已完成" }).click();
+  await expect(page.getByRole("status", { name: "已打开的标签" })).toHaveText("已完成");
 });
 
 test("a filter does not come and go while Enter is held", async ({ page }) => {

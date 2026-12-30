@@ -83,6 +83,8 @@ const texts = {
     paused: "已暂停",
     failed: "未完成",
     unknown: "正在读取",
+    fired: "误触发次数",
+    openedTag: "已打开的标签",
     capacity: "磁盘容量",
     nearlyFull: "空间不足",
   },
@@ -142,23 +144,32 @@ const texts = {
     paused: "Paused",
     failed: "Incomplete",
     unknown: "Loading",
+    fired: "Wrongly run",
+    openedTag: "Opened tag",
     capacity: "Drive capacity",
     nearlyFull: "Almost full",
   },
 };
 
+interface Off {
+  fire: () => void;
+}
+
 export default function Controls() {
+  // What is not available must not call back. The tests read the number.
+  const [fired, setFired] = useState(0);
+  const fire = () => setFired((before) => before + 1);
   return (
     <>
-      <Buttons />
-      <Fields />
-      <Choices />
-      <Marks />
+      <Buttons fire={fire} />
+      <Fields fire={fire} />
+      <Choices fire={fire} />
+      <Marks fired={fired} />
     </>
   );
 }
 
-function Buttons() {
+function Buttons({ fire }: Off) {
   const t = useSample(texts);
   const [busy, setBusy] = useState(false);
   return (
@@ -170,7 +181,7 @@ function Buttons() {
         <Button variant="primary" size="large">
           {t.choose}
         </Button>
-        <Button variant="primary" disabled>
+        <Button variant="primary" onClick={fire} disabled>
           {t.disabled}
         </Button>
       </Line>
@@ -179,7 +190,7 @@ function Buttons() {
           {t.create}
         </Button>
         <Button size="large">{t.cancel}</Button>
-        <Button disabled reason={t.reason}>
+        <Button onClick={fire} disabled reason={t.reason}>
           {t.disabled}
         </Button>
       </Line>
@@ -187,13 +198,13 @@ function Buttons() {
         <Button variant="danger" size="large" icon={Trash}>
           {t.remove}
         </Button>
-        <Button variant="danger" disabled>
+        <Button variant="danger" onClick={fire} disabled>
           {t.disabled}
         </Button>
       </Line>
       <Line name={t.quiet}>
         <Button variant="ghost">{t.reset}</Button>
-        <Button variant="ghost" disabled>
+        <Button variant="ghost" onClick={fire} disabled>
           {t.disabled}
         </Button>
       </Line>
@@ -201,13 +212,13 @@ function Buttons() {
         <IconButton icon={SortAscending} label={t.sort} />
         <IconButton icon={FunnelSimple} label={t.filter} marked />
         <IconButton icon={GridFour} label={t.gallery} aria-pressed />
-        <IconButton icon={Plus} label={t.sort} disabled reason={t.reason} />
+        <IconButton icon={Plus} label={t.sort} onClick={fire} disabled reason={t.reason} />
       </Line>
     </Section>
   );
 }
 
-function Choices() {
+function Choices({ fire }: Off) {
   const t = useSample(texts);
   const [on, setOn] = useState(true);
   const [kinds, setKinds] = useState({ images: true, documents: false });
@@ -222,7 +233,7 @@ function Choices() {
       <Line name={t.switch}>
         <label htmlFor="sheet-switch">{t.toggle}</label>
         <Switch id="sheet-switch" checked={on} onChange={setOn} />
-        <Switch label={t.disabled} checked={false} onChange={setOn} disabled />
+        <Switch label={t.disabled} checked={false} onChange={fire} disabled />
       </Line>
       <Line name={t.checkbox}>
         <Checkbox
@@ -246,10 +257,10 @@ function Choices() {
         </Checkbox>
       </Line>
       <Line name="">
-        <Checkbox checked onChange={() => undefined} disabled>
+        <Checkbox checked onChange={fire} disabled>
           {t.disabled}
         </Checkbox>
-        <Checkbox checked={false} onChange={() => undefined} disabled>
+        <Checkbox checked={false} onChange={fire} disabled>
           {t.disabled}
         </Checkbox>
       </Line>
@@ -262,6 +273,7 @@ function Choices() {
           options={[
             { value: "both", label: t.keepBoth },
             { value: "replace", label: t.replace, detail: t.replaceDetail },
+            { value: "skip", label: t.skip, detail: t.reason, disabled: true },
           ]}
         />
       </Line>
@@ -325,13 +337,13 @@ function Choices() {
         />
       </Line>
       <Line name={t.disabled}>
-        <Slider label={t.disabled} min={0} max={1} value={0} onChange={() => undefined} disabled />
+        <Slider label={t.disabled} min={0} max={1} value={0} onChange={fire} disabled />
       </Line>
     </Section>
   );
 }
 
-function Fields() {
+function Fields({ fire }: Off) {
   const t = useSample(texts);
   const [name, setName] = useState(t.nameValue);
   const [wrong, setWrong] = useState("2026/12");
@@ -360,7 +372,8 @@ function Fields() {
       <TextField
         label={t.disabled}
         value={t.nameValue}
-        onChange={setName}
+        onChange={fire}
+        onSubmit={fire}
         clearLabel={t.clear}
         disabled
       />
@@ -370,17 +383,22 @@ function Fields() {
 
 const colors = ["amber", "green", "rose", "blue", "violet", "gray"] as const;
 
-function Marks() {
+function Marks({ fired }: { fired: number }) {
   const t = useSample(texts);
   const [scoped, setScoped] = useState(true);
   const [single, setSingle] = useState(true);
+  const [opened, setOpened] = useState<string>();
   const [several, setSeveral] = useState(true);
   return (
     <Section title={t.marks}>
       {[0, 3].map((from) => (
         <Line key={from} name={from ? "" : t.tags}>
           {colors.slice(from, from + 3).map((color, index) => (
-            <TagLabel key={color} color={color} {...(from === 0 && { onClick: () => undefined })}>
+            <TagLabel
+              key={color}
+              color={color}
+              {...(from === 0 && { onClick: () => setOpened(t.tagNames[index]) })}
+            >
               {t.tagNames[from + index]}
             </TagLabel>
           ))}
@@ -427,6 +445,12 @@ function Marks() {
       <Line name={t.unknown}>
         <ProgressBar value={null} label={t.unknown} />
         <Spinner />
+      </Line>
+      <Line name={t.fired}>
+        <output aria-label={t.fired}>{fired}</output>
+      </Line>
+      <Line name={t.openedTag}>
+        <output aria-label={t.openedTag}>{opened}</output>
       </Line>
       <Line name={t.capacity}>
         <CapacityBar used={0.62} label={t.capacity} />

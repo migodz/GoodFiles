@@ -66,4 +66,13 @@
   .switch[aria-checked="true"] .thumb {
     background: HighlightText;
   }
+
+  .switch[aria-disabled] {
+    border-color: GrayText;
+    opacity: 1;
+  }
+
+  .switch[aria-disabled] .thumb {
+    background: GrayText;
+  }
 }
