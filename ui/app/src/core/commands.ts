@@ -92,7 +92,7 @@ export function needsKey(
     return PRESSING.test(pressed) || CHANGING.test(pressed);
   }
   if (is("input, textarea, select, [contenteditable]")) {
-    return EDITING.has(pressed) || !/^(Ctrl|Alt|F\d)/.test(pressed);
+    return EDITING.has(pressed) || !/^(Ctrl|Alt|(Shift\+)?F\d)/.test(pressed);
   }
   return is("button, a[href]") && PRESSING.test(pressed);
 }

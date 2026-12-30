@@ -21,3 +21,11 @@
   background: var(--match);
   color: var(--match-text);
 }
+
+@media (forced-colors: active) {
+  .name mark {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}

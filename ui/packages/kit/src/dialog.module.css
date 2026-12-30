@@ -67,10 +67,13 @@
 }
 
 .body {
-  flex: 1;
-  min-height: 0;
   padding: var(--dialog-top, 26px) 28px 6px;
-  overflow: hidden auto;
+  overflow-x: hidden;
+}
+
+.body:focus-visible {
+  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
+  outline-offset: -2px;
 }
 
 .title {

@@ -1,4 +1,4 @@
-import { Button, IconButton, Keys, ProgressBar, play, useTopDialog } from "@goodfiles/kit";
+import { Button, IconButton, Keys, ProgressBar, play, tip, useTopDialog } from "@goodfiles/kit";
 import { CheckCircle, Info, WarningCircle, X } from "@phosphor-icons/react";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -91,6 +91,8 @@ function Item({ notice, held }: { notice: ShownNotice; held: boolean }) {
     kind === "progress" ? "info" : kind
   ];
   const working = kind === "progress";
+  const text = t(notice.text, notice.values);
+  const detail = notice.detail && t(notice.detail, notice.detailValues);
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: a key for the buttons in it
     <div
@@ -110,17 +112,19 @@ function Item({ notice, held }: { notice: ShownNotice; held: boolean }) {
     >
       {!working && <Glyph className={css.icon} size={18} aria-hidden />}
       <div className={css.text}>
-        <span className={css.line}>
+        <span className={css.line} {...tip(text, { cut: true })}>
           {onOpen ? (
             <button type="button" className={css.open} onClick={onOpen}>
-              {t(notice.text, notice.values)}
+              {text}
             </button>
           ) : (
-            t(notice.text, notice.values)
+            text
           )}
         </span>
-        {notice.detail && (
-          <span className={css.detail}>{t(notice.detail, notice.detailValues)}</span>
+        {detail && (
+          <span className={css.detail} {...tip(detail, { cut: true })}>
+            {detail}
+          </span>
         )}
       </div>
       {working && typeof progress === "number" && (
@@ -145,7 +149,7 @@ function Item({ notice, held }: { notice: ShownNotice; held: boolean }) {
       )}
       {working && (
         <span className={css.progress}>
-          <ProgressBar value={progress ?? null} label={t(notice.text, notice.values)} />
+          <ProgressBar value={progress ?? null} label={text} />
         </span>
       )}
     </div>
