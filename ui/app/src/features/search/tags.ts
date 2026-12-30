@@ -3,11 +3,16 @@ import type { Tag } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
 
-export const useTags = create<{ tags: readonly Tag[] }>(() => ({ tags: [] }));
+interface Tags {
+  tags: readonly Tag[];
+  loaded: boolean;
+}
+
+export const useTags = create<Tags>(() => ({ tags: [], loaded: false }));
 
 const load = () =>
   call("library.tags").then(
-    ({ tags }) => useTags.setState({ tags }),
+    ({ tags }) => useTags.setState({ tags, loaded: true }),
     // Those from before stay.
     () => undefined,
   );
@@ -16,10 +21,12 @@ let followed = false;
 
 /** Reads them the first time that they are needed, and follows them from then on. */
 export function followTags(): void {
-  if (followed) return;
+  if (!followed) {
+    on("library.changed", ({ tags }) => {
+      if (tags) void load();
+    });
+  }
   followed = true;
-  on("library.changed", ({ tags }) => {
-    if (tags) void load();
-  });
-  void load();
+  // Again, when it failed the last time.
+  if (!useTags.getState().loaded) void load();
 }

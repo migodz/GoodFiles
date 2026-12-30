@@ -17,6 +17,7 @@ import { markDrawn } from "../../core/perf";
 import { closeFloating } from "../frame/floating-sidebar";
 import { type Conditions, filtersOf, noConditions, onlyFiles } from "../search/conditions";
 import { type Query, SearchSession } from "../search/session";
+import { followTags } from "../search/tags";
 import {
   type ActionItem,
   type Candidate,
@@ -56,6 +57,8 @@ interface CommandBar extends Asked {
   searching: boolean;
   /** `key` of the current item. */
   current: string | null;
+  /** The condition that has the keyboard, instead of the field. */
+  focused: keyof Conditions | null;
   /** The current item was chosen with the arrow keys and stays when the results change. */
   chosen: boolean;
 }
@@ -73,6 +76,7 @@ export const useCommandBar = create<CommandBar>(() => ({
   incomplete: false,
   searching: false,
   current: null,
+  focused: null,
   chosen: false,
 }));
 
@@ -242,6 +246,7 @@ export function openCommandBar({ text = "", within = null }: Opening = {}): void
   markDrawn("command-bar:open");
   // In a narrow window the sidebar floats above the page, and would stay above it.
   closeFloating();
+  followTags();
   // The files may have changed since the last time.
   forgetPictures();
   const conditions = { ...noConditions, within };

@@ -11,10 +11,36 @@
   display: contents;
 }
 
-/* All of them fit beside each other, also with long names in a narrow window. */
+/* Those that are set share the room that there is. The names of the others stay readable. */
+.row [data-condition][aria-pressed="true"] {
+  flex: 0 1 auto;
+  min-width: 72px;
+}
+
+/* Names of tags are short: next to the others they would lose most of what they say. */
+.row [data-condition="tags"][aria-pressed="true"] {
+  flex-shrink: 0;
+  max-width: 240px;
+}
+
+.row [data-condition] > svg {
+  flex: none;
+}
+
+/* It does something else than the rest of the chip. */
+.row [data-condition][aria-pressed="true"] > svg:last-child {
+  box-sizing: content-box;
+  margin: -5px;
+  padding: 5px;
+  border-radius: var(--radius-key);
+}
+
+.row [data-condition][aria-pressed="true"] > svg:last-child:hover {
+  background: var(--surface-selected);
+}
+
 .value {
   overflow: hidden;
-  max-width: clamp(80px, 13vw, 220px);
   text-overflow: ellipsis;
 }
 
@@ -25,9 +51,15 @@
   gap: 12px 10px;
 }
 
-/* As quiet as the other icons in fields. */
+/* The same icon as on the chip. */
 .days ::-webkit-calendar-picker-indicator {
-  opacity: 0.6;
+  width: 15px;
+  height: 15px;
+  padding: 0;
+  background: var(--text-secondary);
+  mask:
+    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M208,32H184V24a8,8,0,0,0-16,0v8H88V24a8,8,0,0,0-16,0v8H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32ZM72,48v8a8,8,0,0,0,16,0V48h80v8a8,8,0,0,0,16,0V48h24V80H48V48ZM208,208H48V96H208V208Z'/%3E%3C/svg%3E")
+    center / 15px no-repeat;
 }
 
 .reversed {

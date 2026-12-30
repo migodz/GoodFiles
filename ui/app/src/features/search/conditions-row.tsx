@@ -7,6 +7,7 @@ import {
   TagDot,
   TextField,
   type Trigger,
+  tip,
 } from "@goodfiles/kit";
 import {
   CalendarBlank,
@@ -33,8 +34,9 @@ import { now } from "../../core/params";
 import {
   type Between,
   type Conditions,
-  hasDays,
+  daysOf,
   isReversed,
+  isSet,
   noConditions,
   PERIODS,
   TYPES,
@@ -45,10 +47,12 @@ import { followTags, useTags } from "./tags";
 interface Props {
   conditions: Conditions;
   onChange: (change: Partial<Conditions>) => void;
+  /** Which one has the keyboard, `null` when none has it any more. */
+  onFocused?: (id: keyof Conditions | null) => void;
 }
 
 /** One stop for Tab. The arrow keys go from one to the next, and Delete removes one. */
-export function ConditionsRow({ conditions, onChange }: Props) {
+export function ConditionsRow({ conditions, onChange, onFocused }: Props) {
   const { t } = useText();
   const hasTags = useTags(({ tags }) => tags.length > 0) || conditions.tags.length > 0;
   const [at, setAt] = useState(0);
@@ -65,7 +69,7 @@ export function ConditionsRow({ conditions, onChange }: Props) {
     if (by) all.at((from + by) % all.length)?.focus();
     else if (event.key === "Delete" && !event.repeat) {
       const id = all[from]?.dataset.condition as keyof Conditions;
-      onChange({ [id]: noConditions[id] });
+      if (isSet(conditions, id)) onChange({ [id]: noConditions[id] });
     } else return;
     event.preventDefault();
   };
@@ -81,6 +85,10 @@ export function ConditionsRow({ conditions, onChange }: Props) {
       aria-label={t("search.conditions")}
       className={css.row}
       onKeyDown={onKeyDown}
+      onFocus={({ target }) =>
+        onFocused?.((target.dataset.condition as keyof Conditions | undefined) ?? null)
+      }
+      onBlur={() => onFocused?.(null)}
       // What opens has the keyboard now, and not what surrounds the row.
       onClick={(event) => event.stopPropagation()}
     >
@@ -110,8 +118,8 @@ interface ConditionProps extends Place {
   onChange: Props["onChange"];
 }
 
-/** Room for the cross at the end of a chip that is set. */
-const CROSS = 28;
+/** Room for the cross at the end of a chip that is set, as in the style sheet. */
+const CROSS = 26;
 
 function Condition(props: ConditionProps) {
   const { id, icon: Glyph, name, value, otherwise = name, entries, onChange, ...place } = props;
@@ -139,7 +147,9 @@ function Condition(props: ConditionProps) {
           }
         >
           <Glyph size={15} aria-hidden />
-          <span className={css.value}>{value ?? otherwise}</span>
+          <span className={css.value} {...tip(value ?? undefined, { cut: true })}>
+            {value ?? otherwise}
+          </span>
         </Chip>
       )}
     </MenuButton>
@@ -164,9 +174,14 @@ function Within({ value, onChange, ...place }: Of<"within">) {
   const locations = useLocations(({ items }) => items);
   const tab = placeOf(useActiveTab());
   const labelOf = (path: string) => locationAt(path, locations)?.label ?? folderName(path);
-  const entryOf = (path: string): MenuEntry => ({
+  const entryOf = (path: string, _: number, all: readonly string[]): MenuEntry => ({
     id: path,
     label: labelOf(path),
+    // Folders of the same name are told apart by where they are.
+    note:
+      all.filter((other) => labelOf(other) === labelOf(path)).length > 1
+        ? labelOf(path.slice(0, path.lastIndexOf("\\")))
+        : undefined,
     checked: path === value,
     onSelect: () => onChange({ within: path }),
   });
@@ -195,7 +210,7 @@ function Within({ value, onChange, ...place }: Of<"within">) {
     },
     ...folders.map(entryOf),
     "divider",
-    ...locations.map(({ path }) => entryOf(path)),
+    ...locations.map(({ path }) => path).map(entryOf),
     ...(locations.length > 0 ? ["divider" as const] : []),
     { id: "choose", label: t("search.scopeChoose"), onSelect: () => void choose() },
   ];
@@ -274,19 +289,17 @@ function Modified({ value, onChange, ...place }: Of<"modified">) {
   const [days, setDays] = useState<{ anchor: Element; byKey: boolean } | null>(null);
   const box = useRef<HTMLSpanElement>(null);
   const between = typeof value === "object" ? value : null;
-  const dayText = (text: string) => {
-    const date = new Date(`${text}T00:00`);
-    return day(date, date.getFullYear() !== now().getFullYear());
-  };
+  const dayText = (date: Date) => day(date, date.getFullYear() !== now().getFullYear());
   const text = () => {
     if (typeof value === "string") return t(`search.modified.${value}`);
-    if (!between || !hasDays(between)) return null;
-    const { from, to } = between;
-    if (from === to) return dayText(from);
-    if (from && to) return t("search.modified.between", { from: dayText(from), to: dayText(to) });
-    return from
-      ? t("search.modified.since", { day: dayText(from) })
-      : t("search.modified.until", { day: dayText(to) });
+    const { from, to } = daysOf(value);
+    if (from && to) {
+      return from.getTime() === to.getTime()
+        ? dayText(from)
+        : t("search.modified.between", { from: dayText(from), to: dayText(to) });
+    }
+    if (from) return t("search.modified.since", { day: dayText(from) });
+    return to && t("search.modified.until", { day: dayText(to) });
   };
   const askDays = () => {
     const anchor = box.current?.querySelector("[data-condition]");
@@ -303,7 +316,7 @@ function Modified({ value, onChange, ...place }: Of<"modified">) {
     {
       id: "custom",
       label: t("search.modified.custom"),
-      checked: between !== null && hasDays(between),
+      checked: typeof value === "object" && text() !== null,
       onSelect: askDays,
     },
   ];
@@ -346,19 +359,22 @@ function Days(props: {
 }) {
   const { value, onChange, onDone } = props;
   const { t } = useText();
+  const reversed = isReversed(value);
   const field = (part: keyof Between): ComponentProps<typeof TextField> => ({
     type: "date",
     size: "compact",
     label: t(`search.modified.${part}`),
     value: value[part],
     onChange: (day) => onChange({ ...value, [part]: day }),
-    onSubmit: onDone,
+    // Without it, a year can have six digits, and typing never gets to the month.
+    max: "9999-12-31",
+    onSubmit: () => !reversed && onDone(),
   });
-  const reversed = isReversed(value);
   return (
     <div className={css.days}>
-      <TextField {...field("from")} max={value.to || undefined} />
-      <TextField {...field("to")} min={value.from || undefined} />
+      <TextField {...field("from")} />
+      {/* What is wrong stands below both. */}
+      <TextField {...field("to")} error={reversed ? "" : undefined} />
       {reversed && (
         <p role="alert" className={css.reversed}>
           {t("search.modified.reversed")}

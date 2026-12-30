@@ -15,6 +15,7 @@ import { needsKey, shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { locationAt, useLocations } from "../../core/locations";
 import { folderName } from "../../core/navigation";
+import { isSet } from "../search/conditions";
 import { ConditionsRow } from "../search/conditions-row";
 import css from "./command-bar.module.css";
 import type { ActionItem, Item } from "./items";
@@ -48,6 +49,11 @@ const watchNarrow = (changed: () => void) => {
   return () => narrowQuery.removeEventListener("change", changed);
 };
 
+/** What floats above the bar and is closed by a press elsewhere. */
+const OPENED = "[popover]:is([role='menu'], [role='dialog'])";
+/** Where a press also does what it does without a menu: in what floats, and on the conditions. */
+const KEEPS_CLICKS = "[popover], [role='toolbar'], input";
+
 const useNarrow = () => useSyncExternalStore(watchNarrow, () => narrowQuery.matches);
 
 /** Searches files, commands and settings from anywhere. */
@@ -59,6 +65,8 @@ export function CommandBar() {
   const input = useRef<HTMLInputElement>(null);
   /** Whether the last press began beside the dialog, and not in it. */
   const pressedOutside = useRef(false);
+  /** Whether it closes a menu, and nothing else. */
+  const closesMenu = useRef(false);
 
   // Before the next key arrives, so that none is lost.
   // biome-ignore lint/correctness/useExhaustiveDependencies: each call counts
@@ -95,6 +103,16 @@ export function CommandBar() {
       // It is told late: a command may have opened the bar again by now.
       onClose={() => !dialog.current?.open && closeCommandBar()}
       onKeyDown={(event) => onKeyDown(event, input)}
+      onPointerDownCapture={({ currentTarget }) => {
+        // It is still there while it fades out.
+        closesMenu.current = currentTarget.querySelector(OPENED) !== null;
+      }}
+      onClickCapture={(event) => {
+        const target = event.target as Element;
+        if (closesMenu.current && event.detail > 0 && !target.closest(KEEPS_CLICKS)) {
+          event.stopPropagation();
+        }
+      }}
       onMouseDown={onMouseDown}
       onClick={(event) => {
         if (pressedOutside.current && event.target === event.currentTarget) closeCommandBar();
@@ -112,13 +130,23 @@ export function CommandBar() {
 
 function Conditions() {
   const conditions = useCommandBar((bar) => bar.conditions);
-  return <ConditionsRow conditions={conditions} onChange={setConditions} />;
+  return (
+    <ConditionsRow
+      conditions={conditions}
+      onChange={setConditions}
+      onFocused={(focused) => useCommandBar.setState({ focused })}
+    />
+  );
 }
 
 function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | null>): void {
   // Whoever types means the field. It has the keyboard before the letter arrives.
   const types = event.key.length === 1 && event.key !== " " && !event.ctrlKey && !event.metaKey;
-  if ((types && !event.altKey) || event.keyCode === 229) input.current?.focus();
+  const edits = (types && !event.altKey) || event.key === "Backspace" || event.keyCode === 229;
+  if (edits && event.target !== input.current) {
+    input.current?.focus();
+    return;
+  }
   // These belong to the input method; the last one only ends its composition.
   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
   const pressed = shortcutOf(event.nativeEvent);
@@ -133,9 +161,11 @@ function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | nul
   const once = (action: () => void) => {
     if (!event.repeat) action();
   };
-  if (pressed === "Down") step(1);
-  else if (pressed === "Up") step(-1);
-  else if (pressed === "Enter") once(() => runCurrent());
+  if (pressed === "Down" || pressed === "Up") {
+    step(pressed === "Down" ? 1 : -1);
+    // Enter means the result now.
+    input.current?.focus();
+  } else if (pressed === "Enter") once(() => runCurrent());
   else if (pressed === "Ctrl+Enter") once(() => runCurrent("location"));
   else if (pressed === "Esc") {
     once(() => (useCommandBar.getState().text ? setText("") : closeCommandBar()));
@@ -419,6 +449,13 @@ function Failed() {
   );
 }
 
+/** While a condition has the keyboard. */
+const conditionHints = (set: boolean): [keys: string, label: string][] => [
+  ["←+→", "select"],
+  ...(set ? [["Delete", "remove"] as [string, string]] : []),
+  ["Enter", "change"],
+];
+
 /** Keys that can be used now, and what they do. */
 function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label: string][] {
   if (!item) return [["Esc", typed ? "clear" : "close"]];
@@ -438,13 +475,15 @@ function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label:
 
 function Footer() {
   const { t } = useText();
-  const { shown, groups, current, typed, behind } = useCommandBar(
+  const { shown, groups, current, typed, behind, focused, set } = useCommandBar(
     useShallow((bar) => ({
       shown: bar.shown,
       groups: bar.groups,
       current: bar.current,
       typed: bar.text !== "",
       behind: bar.searching && isBehind(bar),
+      focused: bar.focused !== null,
+      set: bar.focused !== null && isSet(bar.conditions, bar.focused),
     })),
   );
   // While the list still belongs to an earlier text, Enter waits for the new one.
@@ -456,7 +495,7 @@ function Footer() {
       </span>
       {/* From right to left, so that the first ones go when there is no room. */}
       <span className={css.hints}>
-        {hintsFor(item, typed)
+        {(focused ? conditionHints(set) : hintsFor(item, typed))
           .toReversed()
           .map(([keys, label]) => (
             <span key={label} className={css.hint}>

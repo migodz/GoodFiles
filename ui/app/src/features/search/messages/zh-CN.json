@@ -12,7 +12,7 @@
   "search.modified.last30Days": "过去 30 天",
   "search.modified.last7Days": "过去 7 天",
   "search.modified.reversed": "结束日期不能早于开始日期。",
-  "search.modified.since": "{day}起",
+  "search.modified.since": "{day}至今",
   "search.modified.to": "结束日期",
   "search.modified.today": "今天",
   "search.modified.until": "截至 {day}",

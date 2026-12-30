@@ -45,24 +45,26 @@ const startOf = (day: Date, later = 0): number =>
   new Date(day.getFullYear(), day.getMonth(), day.getDate() + later).getTime();
 
 /** While `2026` is being typed, the field goes through the years 2, 20 and 202. */
-const isTyped = (day: string): boolean => day >= "1000";
+const dayOf = (text: string): Date | null =>
+  /^[1-9]\d{3}-\d\d-\d\d$/.test(text) ? new Date(`${text}T00:00`) : null;
 
 /** The end comes before the start. Then the days are not used. */
 export const isReversed = ({ from, to }: Between): boolean =>
-  isTyped(from) && isTyped(to) && to < from;
+  dayOf(from) !== null && dayOf(to) !== null && to < from;
 
-export const hasDays = (between: Between): boolean =>
-  (isTyped(between.from) || isTyped(between.to)) && !isReversed(between);
-
-const dayOf = (text: string): Date | null => (isTyped(text) ? new Date(`${text}T00:00`) : null);
+/** The days that are used, `null` for a side that is open. */
+export function daysOf(modified: Conditions["modified"]): { from: Date | null; to: Date | null } {
+  if (modified === null || typeof modified === "string" || isReversed(modified)) {
+    return { from: null, to: null };
+  }
+  return { from: dayOf(modified.from), to: dayOf(modified.to) };
+}
 
 function timesOf(modified: Conditions["modified"]): Partial<SearchFilters> {
-  if (modified === null) return {};
   if (typeof modified === "string") {
     return { modifiedAfterMs: startOf(now(), 1 - DAYS[modified]) };
   }
-  if (!hasDays(modified)) return {};
-  const [from, to] = [dayOf(modified.from), dayOf(modified.to)];
+  const { from, to } = daysOf(modified);
   return {
     modifiedAfterMs: from && startOf(from),
     // The last moment of that day.
@@ -79,9 +81,15 @@ export const filtersOf = ({ within, types, modified, tags }: Conditions): Search
   tags: [...tags],
 });
 
+/** Whether this one narrows the search now. */
+export function isSet(conditions: Conditions, id: keyof Conditions): boolean {
+  const { within, modified } = conditions;
+  if (id === "within") return within !== null;
+  if (id !== "modified") return conditions[id].length > 0;
+  const { from, to } = daysOf(modified);
+  return typeof modified === "string" || from !== null || to !== null;
+}
+
 /** Commands and settings have no type, date or tags, so only files are looked for. */
-export const onlyFiles = ({ types, modified, tags }: Conditions): boolean =>
-  types.length > 0 ||
-  tags.length > 0 ||
-  typeof modified === "string" ||
-  (modified !== null && hasDays(modified));
+export const onlyFiles = (conditions: Conditions): boolean =>
+  isSet(conditions, "types") || isSet(conditions, "modified") || isSet(conditions, "tags");

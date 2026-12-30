@@ -177,3 +177,119 @@ test("the current folder can be searched with a command", async ({ page }) => {
   await expect(chip(page, "范围：工作")).toBeVisible();
   await expect(field(page)).toBeFocused();
 });
+
+test("a date can be typed in one go, and a year has four digits", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await chip(page, "修改日期").click();
+  await menuItem(page, "自定义…").click();
+  const from = page.getByLabel("开始日期");
+  await expect(from).toBeFocused();
+  // The language of the browser gives the order: here it is month, day, year.
+  await page.keyboard.type("0801202612");
+  await expect(from).toHaveValue(/^\d{4}-08-01$/);
+  await expect(row(page)).toBeVisible();
+  await from.fill("2026-08-01");
+  await expect(chip(page, "修改日期：8 月 1 日至今")).toBeVisible();
+});
+
+test("days in the wrong order stay open to be corrected", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await chip(page, "修改日期").click();
+  await menuItem(page, "自定义…").click();
+  await page.getByLabel("开始日期").fill("2026-08-10");
+  const to = page.getByLabel("结束日期");
+  await to.fill("2026-07-01");
+  await page.keyboard.press("Enter");
+  await expect(to).toBeFocused();
+  await expect(to).toHaveAttribute("aria-invalid", "true");
+});
+
+for (const lang of ["zh-CN", "en"]) {
+  test(`all conditions fit into the smallest window: ${lang}`, async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 560 });
+    const within = "D:\\工作\\秋季画册项目的全部参考资料与往来文件";
+    await start(page, { bar: "xmjh", lang, within });
+    const button = (id: string) => page.locator(`[data-condition='${id}']`);
+    for (const id of ["types", "tags"]) {
+      await button(id).focus();
+      for (const key of ["Enter", "Space", "ArrowDown", "Space", "Escape"]) {
+        await page.keyboard.press(key);
+      }
+      await expect(page.getByRole("menu")).toHaveCount(0);
+    }
+    await button("modified").focus();
+    for (const key of ["Enter", "End", "Enter"]) await page.keyboard.press(key);
+    await page.locator("input[type='date']").nth(0).fill("2024-11-22");
+    await page.locator("input[type='date']").nth(1).fill("2025-12-28");
+    await page.keyboard.press("Escape");
+    const box = await page.getByRole("toolbar").boundingBox();
+    const last = await button("tags").boundingBox();
+    if (!box || !last) throw new Error("not drawn");
+    expect(last.x + last.width).toBeLessThanOrEqual(box.x + box.width - 20);
+    // What is cut off can be read in full.
+    await button("modified").hover();
+    await expect(page.locator("[data-tip-cut]").filter({ hasText: "2025" }).last()).toBeVisible();
+    await expect(page.locator("[popover]:popover-open")).toContainText("2025");
+  });
+}
+
+test("long days are shown in full when there is room", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await chip(page, "修改日期").click();
+  await menuItem(page, "自定义…").click();
+  await page.getByLabel("开始日期").fill("2024-11-22");
+  await page.getByLabel("结束日期").fill("2025-12-28");
+  const text = chip(page, "修改日期：2024 年 11 月 22 日至 2025 年 12 月 28 日").locator("span");
+  expect(await text.evaluate((each) => each.scrollWidth <= each.clientWidth)).toBe(true);
+});
+
+test("Backspace on a condition edits the text and runs nothing", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Backspace");
+  await expect(field(page)).toBeFocused();
+  await expect(field(page)).toHaveValue("xmj");
+});
+
+test("Delete on a condition that is not set changes nothing", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await expect(options(page)).toHaveCount(8);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Delete");
+  await expect(options(page).nth(2)).toHaveAttribute("aria-selected", "true");
+});
+
+test("the footer says what the keys do on a condition", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await expect(options(page)).toHaveCount(8);
+  const footer = page.getByRole("dialog").locator("footer");
+  await page.keyboard.press("Tab");
+  await expect(footer).toContainText("更改");
+  await expect(footer).not.toContainText("移除");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(footer).toContainText("移除");
+  // Back to the results, and so to the field: Enter means the result again.
+  await page.keyboard.press("ArrowUp");
+  await expect(field(page)).toBeFocused();
+  await expect(footer).toContainText("打开");
+});
+
+test("a press elsewhere only closes the menu", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await expect(options(page)).toHaveCount(8);
+  const presses = [() => page.mouse.click(10, 500), () => options(page).nth(5).click()];
+  for (const press of presses) {
+    await chip(page, "类型").click();
+    await expect(page.getByRole("menu")).toBeVisible();
+    await press();
+    await menuGone(page);
+    await expect(field(page)).toBeFocused();
+  }
+  // Without a menu, it closes the bar.
+  await page.mouse.click(10, 500);
+  await expect(page.getByRole("dialog")).toBeHidden();
+});
