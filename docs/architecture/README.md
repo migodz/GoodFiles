@@ -6,6 +6,7 @@
 | --- | --- |
 | 本文 | 技术选型、进程、数据流、仓库结构 |
 | [modules.md](modules.md) | 模块清单、目录与负责方、依赖顺序、各模块验收条件 |
+| [features.md](features.md) | 功能清单：每项功能的快捷键、负责模块和验证方式 |
 | [performance.md](performance.md) | 性能预算、测量方法、实测数据、编码规则 |
 
 ## 1. 技术选型
