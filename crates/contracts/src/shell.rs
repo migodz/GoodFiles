@@ -307,6 +307,9 @@ pub struct ShellVerb {
     /// PNG as a data URL.
     pub icon: Option<String>,
     pub enabled: bool,
+    pub checked: bool,
+    /// A line separates it from the entry above. Never set for the first one.
+    pub separated: bool,
     pub children: Vec<ShellVerb>,
 }
 
@@ -629,18 +632,33 @@ pub struct Measured {
 }
 
 /// Area for the preview program of another application, in CSS pixels. Its window lies over the
-/// page, so the interface moves it with the page and hides it below menus and dialogs.
+/// page, so the interface moves it with the page and hides it below menus and dialogs, and while
+/// the person drags the edge of the window or of a pane.
+///
+/// The program runs in a separate process. A request for another item is answered when the
+/// contents are visible, so that the interface can replace its own view without a gap; one for
+/// the item that is already shown only moves it. `cancelled` means that a later request has
+/// taken its place.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PlacePreview {
     /// `null` closes the preview.
     pub item: Option<ItemRef>,
     pub x: f64,
     pub y: f64,
-    /// 0 hides it for a moment and keeps it open.
+    /// 0 hides it for a moment and keeps it open; so does a `height` of 0.
     pub width: f64,
     pub height: f64,
-    /// Moves the keyboard into the preview. Esc and F6 bring it back to the page.
+    /// `true` moves the keyboard into the preview. `false` leaves it where it is, also when the
+    /// program tries to take it at the start. A click on the contents moves it there as well.
+    /// Esc and F6 bring it back to the page.
     pub focus: bool,
+}
+
+/// The preview program crashed or stopped responding after its contents were visible. Its area
+/// is empty now.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct PreviewEnded {
+    pub item: ItemRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -652,12 +670,16 @@ pub struct GlobalShortcutState {
 
 contract! {
     commands {
+        /// Fails with `tooManyItems` when more than 15 programs would start; none does then.
         Open = "shell.open" (OpenItems) -> Empty;
         GetOpenWithApps = "shell.openWithApps" (ShellItems) -> OpenWithApps;
+        /// Fails with `tooManyItems` when more than 15 windows would open.
         ShowInExplorer = "shell.showInExplorer" (ShellItems) -> Empty;
         ShowSystemProperties = "shell.systemProperties" (SystemProperties) -> Empty;
         /// The actions that apply to these items on this computer.
         GetSystemActions = "shell.systemActions" (ShellItems) -> SystemActions;
+        /// Fails with `unsafePath` when an action with administrator rights cannot take the path of
+        /// a batch file, and with `cancelled` when the person refuses the rights.
         PerformSystemAction = "shell.performAction" (PerformAction) -> ActionDone;
         SetClipboardFiles = "shell.setClipboard" (SetClipboard) -> Empty;
         SetClipboardText = "shell.setClipboardText" (ClipboardText) -> Empty;
@@ -668,7 +690,9 @@ contract! {
         FinishPaste = "shell.finishPaste" (PasteFinished) -> Empty;
         BeginItemDrag = "shell.beginDrag" (BeginDrag) -> DragEnded;
         SetDropTarget = "shell.setDropTarget" (DropTarget) -> Empty;
+        /// This and the two below fail with `notResponding` when an extension crashes or hangs.
         GetMenu = "shell.menu" (MenuParams) -> ShellMenu;
+        /// Answered when the command has closed its windows.
         InvokeMenu = "shell.invokeVerb" (InvokeVerb) -> Empty;
         /// Answered when the menu closes.
         ShowMenu = "shell.showSystemMenu" (ShowSystemMenu) -> SystemMenuClosed;
@@ -691,9 +715,17 @@ contract! {
         /// Folders pinned in File Explorer, to be taken over at the first start.
         GetQuickAccess = "shell.quickAccess" (Empty) -> ShellPaths;
         GetFacts = "shell.facts" (ShellItems) -> ItemFacts;
+        /// Ends `shell.facts`, `shell.fileDetails`, `shell.permissions` and `shell.versions` of
+        /// this window within 200 ms; they fail with `cancelled`. Call when the properties close
+        /// before all of them are answered.
+        StopReading = "shell.stopReading" (Empty) -> Empty;
         Measure = "shell.measure" (StartMeasure) -> Empty;
         StopMeasuring = "shell.stopMeasure" (StopMeasure) -> Empty;
-        /// Fails with `unsupported` when no preview program is installed for the item.
+        /// Fails with `unsupported` when no preview program is installed for the item or the file
+        /// comes from the internet (zone 3 or 4 in `Zone.Identifier`), because a program could
+        /// give away the person's credentials. Fails with `notResponding` when nothing is
+        /// visible after 5 seconds or the program crashes. The interface then shows what it can
+        /// read itself. What goes wrong later arrives as `shell.previewEnded`.
         PlacePreviewProgram = "shell.placePreview" (PlacePreview) -> Empty;
         GetNewFileTypes = "shell.newFileTypes" (Empty) -> NewFileTypes;
         GetPermissions = "shell.permissions" (ShellItem) -> Permissions;
@@ -710,6 +742,7 @@ contract! {
         GlobalShortcutPressed = "shell.globalShortcutPressed";
         DriveRemoval = "shell.driveRemoval";
         Measured = "shell.measured";
+        PreviewEnded = "shell.previewEnded";
         Received = "shell.received";
     }
 }

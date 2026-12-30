@@ -127,6 +127,8 @@ pub enum ErrorCode {
     Unsupported,
     Corrupt,
     TooLarge,
+    /// The command takes fewer items at once than it was given, and has done nothing.
+    TooManyItems,
     /// A network service rejected the credentials.
     Unauthorized,
     /// The archive or document is encrypted, and the password is missing or wrong.
@@ -142,6 +144,12 @@ pub enum ErrorCode {
     Superseded,
     RateLimited,
     Network,
+    /// Windows would read a part of the path as a command, for example `%` in the path of a
+    /// batch file. It is therefore not started with administrator rights.
+    UnsafePath,
+    /// A program or extension of another application has crashed or gave no answer in time.
+    /// GoodFiles has ended it.
+    NotResponding,
 }
 
 /// Points at a file or folder. Paths are written as [`crate::path`] says.

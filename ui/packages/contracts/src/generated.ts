@@ -126,6 +126,22 @@ content: ClipboardContent | null, };
 export type ClipboardText = { text: string, };
 
 /**
+ * The person closes the last window while file operations have not finished, including paused
+ * ones and those that wait for a decision. The window stays until `app.closeAnyway`;
+ * when the person keeps it open, nothing needs to be called. Closing it again sends this again.
+ *
+ * Not sent when Windows shuts down, when there are other windows, or when the page has not
+ * loaded or does not respond. The operations then go on without a window.
+ */
+export type CloseRequested = { 
+/**
+ * Operations that have not finished.
+ */
+operations: number, };
+
+export type CloseWithOperations = { operations: UnfinishedOperations, };
+
+/**
  * The key goes straight to Windows Credential Manager and is never sent back.
  */
 export type CloudCredentials = { provider: string, model: string, baseUrl: string | null, apiKey: string, };
@@ -262,7 +278,7 @@ export type Empty = Record<symbol, never>;
  */
 export type EnvironmentChanged = { info: AppInfo, };
 
-export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "onlyInCloud" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network";
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "onlyInCloud" | "unsupported" | "corrupt" | "tooLarge" | "tooManyItems" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network" | "unsafePath" | "notResponding";
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
@@ -277,6 +293,18 @@ path?: string,
  * Windows error code as HRESULT, such as 0x80070005; shown behind "copy details".
  */
 osCode?: number, };
+
+/**
+ * Reports about crashes. They are written whenever the application ends unexpectedly, stay on
+ * this computer and are never sent. A report has the time, the versions of GoodFiles and
+ * Windows, the kind of failure and where in the program it happened; never the name, path or
+ * contents of a file. At most 10 are kept, each for 30 days; the host deletes the others.
+ */
+export type ErrorReports = { count: number, 
+/**
+ * Where they are, to be opened like any other folder. It may not exist while `count` is 0.
+ */
+folder: string, };
 
 export type EstimateParams = { 
 /**
@@ -971,8 +999,9 @@ export type OpenRequested = { path: string,
  */
 select: Array<string>, 
 /**
- * `false` shows it in the current tab, because the window has appeared for this folder and
- * has nothing else to show.
+ * `true` opens a further tab and shows it. `false` shows the folder in the current tab,
+ * because the window has appeared for this folder and has nothing else to show; when the
+ * person has opened something there in the meantime, a further tab is right as well.
  */
 newTab: boolean, };
 
@@ -1167,7 +1196,13 @@ export type Picked = { path: string | null, };
 
 /**
  * Area for the preview program of another application, in CSS pixels. Its window lies over the
- * page, so the interface moves it with the page and hides it below menus and dialogs.
+ * page, so the interface moves it with the page and hides it below menus and dialogs, and while
+ * the person drags the edge of the window or of a pane.
+ *
+ * The program runs in a separate process. A request for another item is answered when the
+ * contents are visible, so that the interface can replace its own view without a gap; one for
+ * the item that is already shown only moves it. `cancelled` means that a later request has
+ * taken its place.
  */
 export type PlacePreview = { 
 /**
@@ -1175,17 +1210,25 @@ export type PlacePreview = {
  */
 item: ItemRef | null, x: number, y: number, 
 /**
- * 0 hides it for a moment and keeps it open.
+ * 0 hides it for a moment and keeps it open; so does a `height` of 0.
  */
 width: number, height: number, 
 /**
- * Moves the keyboard into the preview. Esc and F6 bring it back to the page.
+ * `true` moves the keyboard into the preview. `false` leaves it where it is, also when the
+ * program tries to take it at the start. A click on the contents moves it there as well.
+ * Esc and F6 bring it back to the page.
  */
 focus: boolean, };
 
 export type Point = { x: number, y: number, };
 
 export type Preview = { "kind": "none" } | { "kind": "image", url: string, width: number, height: number, histogram: Histogram | null, } | { "kind": "pages", url: string, count: number, outline: Array<OutlineItem>, } | { "kind": "text", text: string, language: string | null, truncated: boolean, } | { "kind": "sheet", sheets: Array<Sheet>, } | { "kind": "media", url: string, video: boolean, width: number, height: number, peaks: Array<number>, cover: string | null, } | { "kind": "archive", entries: Array<ArchiveEntry>, truncated: boolean, } | { "kind": "font", url: string, family: string, weights: Array<number>, } | { "kind": "folder", items: number, bytes: number, };
+
+/**
+ * The preview program crashed or stopped responding after its contents were visible. Its area
+ * is empty now.
+ */
+export type PreviewEnded = { item: ItemRef, };
 
 export type Properties = { items: Array<Property>, };
 
@@ -1656,7 +1699,11 @@ export type ShellVerb = { id: number, label: string,
 /**
  * PNG as a data URL.
  */
-icon: string | null, enabled: boolean, children: Array<ShellVerb>, };
+icon: string | null, enabled: boolean, checked: boolean, 
+/**
+ * A line separates it from the entry above. Never set for the first one.
+ */
+separated: boolean, children: Array<ShellVerb>, };
 
 /**
  * Contents of a `.lnk` file.
@@ -1853,6 +1900,8 @@ verify: boolean,
  */
 onConflict: Resolution | null, };
 
+export type UnfinishedOperations = "continue" | "stop";
+
 export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest" } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "failed" };
 
 /**
@@ -1968,6 +2017,9 @@ export interface Commands {
   "app.updateStatus": { params: Empty; result: UpdateStatus };
   "app.checkForUpdate": { params: Empty; result: UpdateStatus };
   "app.installUpdate": { params: Empty; result: Empty };
+  "app.closeAnyway": { params: CloseWithOperations; result: Empty };
+  "app.errorReports": { params: Empty; result: ErrorReports };
+  "app.clearErrorReports": { params: Empty; result: Empty };
   "app.recordPerf": { params: PerfMarks; result: Empty };
   "settings.get": { params: Empty; result: SettingsMap };
   "settings.set": { params: SettingsMap; result: Empty };
@@ -2092,6 +2144,7 @@ export interface Commands {
   "shell.renameDrive": { params: RenameDrive; result: Empty };
   "shell.quickAccess": { params: Empty; result: ShellPaths };
   "shell.facts": { params: ShellItems; result: ItemFacts };
+  "shell.stopReading": { params: Empty; result: Empty };
   "shell.measure": { params: StartMeasure; result: Empty };
   "shell.stopMeasure": { params: StopMeasure; result: Empty };
   "shell.placePreview": { params: PlacePreview; result: Empty };
@@ -2123,6 +2176,7 @@ export interface Events {
   "app.openRequested": OpenRequested;
   "app.tabReceived": TabReceived;
   "app.maximizeButtonChanged": MaximizeButtonState;
+  "app.closeRequested": CloseRequested;
   "app.updateStatusChanged": UpdateStatus;
   "settings.changed": SettingsChanged;
   "browse.progress": ListingProgress;
@@ -2144,6 +2198,7 @@ export interface Events {
   "shell.globalShortcutPressed": GlobalShortcutPressed;
   "shell.driveRemoval": DriveRemoval;
   "shell.measured": Measured;
+  "shell.previewEnded": PreviewEnded;
   "shell.received": Received;
   "ai.statusChanged": AiStatus;
   "ai.progress": AiProgress;
