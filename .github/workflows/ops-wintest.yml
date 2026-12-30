@@ -1,0 +1,42 @@
+# Only on this branch, not to be merged.
+name: Operations on Windows
+on:
+  push:
+    branches: [claude/ops-wintest]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [all, all2, stress]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: ops-wintest
+      - run: cargo test --locked -p gf-ops --no-run
+      - name: Test
+        shell: bash
+        env:
+          PART: ${{ matrix.part }}
+          RUSTC_BOOTSTRAP: 1
+        run: |
+          options="-Z unstable-options --report-time"
+          if [ "$PART" != stress ]; then
+            cargo test --locked -p gf-ops --no-fail-fast -- $options
+          else
+            test=$(ls -t target/debug/deps/gf_ops-*.exe | head -1)
+            for i in $(seq 12); do
+              for name in many_processes a_transfer_goes_on_when what_changes_at_any a_file_that_is_deleted_at a_decision_for_all_stays chosen_items_are; do
+                "$test" --nocapture $name > "out-$name" 2>&1 &
+              done
+              wait
+              cat out-*
+            done | grep -E "SQLITE|panicked|FAILED|test result|left|right" -A2 || true
+          fi
