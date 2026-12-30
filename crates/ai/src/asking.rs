@@ -220,7 +220,7 @@ pub fn visible(text: &str) -> impl Iterator<Item = char> {
 mod tests {
     use super::*;
     use crate::testing::World;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn marks_are_never_the_same() {
@@ -298,5 +298,37 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().code, ErrorCode::Network);
         assert!(done.into_inner() < 100);
+    }
+
+    #[test]
+    fn a_failure_ends_the_questions_that_run() {
+        let world = World::new(|_| "x");
+        let hang = |job: &Job| {
+            let began = Instant::now();
+            while !job.cancel.is_cancelled() && began.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(ErrorCode::Cancelled.into())
+        };
+        let began = Instant::now();
+        let (result, _) = world.run(&[], |job| {
+            let work = |n: &i32| match n {
+                0 => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    Err(ErrorCode::Unauthorized.into())
+                }
+                _ => hang(job),
+            };
+            in_order(job, 4, &[0, 1, 2, 3, 4, 5], work, |()| Ok(()))
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::Unauthorized);
+        assert!(began.elapsed() < Duration::from_millis(500));
+        // Only this group of questions.
+        assert!(!world.cancel.is_cancelled());
+
+        world.assert_cancels(|job| {
+            let result = in_order(job, 4, &[1, 2, 3, 4, 5], |_| hang(job), |()| Ok(()));
+            result.map(|()| false)
+        });
     }
 }
