@@ -119,6 +119,7 @@ impl Module for Module_ {
             let hits = lock(&o.hits).clone();
             let hits: Vec<SearchHit> = hits.iter().map(|path| hit(path)).collect();
             Ok(SearchResults {
+                ignored: vec![],
                 id: search.id,
                 total: hits.len() as u32,
                 hits,
