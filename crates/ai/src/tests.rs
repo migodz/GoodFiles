@@ -14,6 +14,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread::ThreadId;
 use std::time::{Duration, Instant};
 
 const KEY: &str = "sk-very-secret";
@@ -144,8 +145,11 @@ struct Preferences {
     read: AtomicUsize,
     /// The file cannot be written.
     stuck: AtomicBool,
-    /// What was read arrives only when this is over.
+    /// What was read arrives only when this is over, except where the module follows an earlier
+    /// change: it would keep the request from reading at all.
     slow: AtomicBool,
+    /// The threads that have read the values.
+    readers: Mutex<Vec<ThreadId>>,
 }
 
 struct Shared<T>(Arc<T>);
@@ -160,7 +164,10 @@ impl Module for Shared<Preferences> {
         builder.command::<GetSettings>(move |_, _| {
             let values = lock(&this.values).clone();
             this.read.fetch_add(1, Ordering::SeqCst);
-            while this.slow.load(Ordering::SeqCst) {
+            let reader = std::thread::current();
+            lock(&this.readers).push(reader.id());
+            let follows = reader.name() == Some("ai settings");
+            while !follows && this.slow.load(Ordering::SeqCst) {
                 std::thread::sleep(Duration::from_millis(1));
             }
             Ok(SettingsMap { values })
@@ -795,6 +802,109 @@ fn other_changes_do_not_end_a_task() {
     assert_eq!(world.end(task)["kind"], "done");
 }
 
+/// Asks for a summary, and changes something after the settings were read for it and before its
+/// task is in the list.
+fn summary_during(
+    world: &World,
+    allowed: &[ReadCategory],
+    change: impl Fn(&World),
+) -> Result<TaskId> {
+    let item = world.item("a.txt");
+    let preferences = &world.preferences;
+    preferences.slow.store(true, Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let request = AiRequest::Summarise { item };
+        let asking = scope.spawn(|| world.ask_of(request, allowed, Some(LOOPBACK)));
+        let asker = asking.thread().id();
+        world.until(|| lock(&preferences.readers).contains(&asker));
+        change(world);
+        preferences.slow.store(false, Ordering::SeqCst);
+        asking.join().unwrap()
+    })
+}
+
+#[test]
+fn withdrawing_a_permission_counts_for_a_task_that_is_not_in_the_list_yet() {
+    let withdraw: [(&[ReadCategory], &dyn Fn(&World)); 4] = [
+        (&[], &|world| world.set(json!({"ai.readContents": "ask"}))),
+        (&[], &|world| world.set(json!({"ai.readContents": "deny"}))),
+        (&[], &|world| {
+            let keys = vec!["ai.readContents".into()];
+            world.call::<ResetSettings>(SettingsKeys { keys }).unwrap();
+        }),
+        // Also what was allowed only once.
+        (CONTENTS, &|world| {
+            world.set(json!({"ai.readContents": "deny"}));
+        }),
+    ];
+    for (number, (allowed, withdraw)) in withdraw.into_iter().enumerate() {
+        let world = World::answering(|_| json!("Short."));
+        if allowed.is_empty() {
+            world.set(json!({"ai.readContents": "allow"}));
+        }
+        let refused = match summary_during(&world, allowed, withdraw) {
+            Ok(task) => failed(&world.end(task)).clone(),
+            Err(error) => json!(error.code),
+        };
+        assert_eq!(refused, "consentRequired", "{number}");
+        assert!(world.idle());
+        assert_eq!(world.sent(), 0);
+        assert!(lock(&world.files.read).is_empty());
+    }
+}
+
+#[test]
+fn withdrawing_what_a_new_task_does_not_use_does_not_end_it() {
+    let withdraw = [
+        json!({"ai.readImages": "ask"}),
+        json!({"ai.readImages": "deny"}),
+        // This one was allowed for the task itself.
+        json!({"ai.readContents": "ask"}),
+    ];
+    for change in withdraw {
+        let world = World::answering(|_| json!("Short."));
+        world.set(json!({"ai.readImages": "allow"}));
+        let task = summary_during(&world, CONTENTS, |world| world.set(change.clone()));
+        assert_eq!(world.end(task.unwrap())["kind"], "done", "{change}");
+    }
+}
+
+#[test]
+fn only_the_waiting_tasks_that_use_a_withdrawn_permission_end() {
+    for (withdrawn, ends) in [("Images", false), ("Contents", true)] {
+        let world = World::answering(|_| json!("Short."));
+        world.set(json!({"ai.readContents": "allow", "ai.readImages": "allow"}));
+        let (running, go_on) = <(Arc<AtomicUsize>, Arc<AtomicBool>)>::default();
+        let others = [(); 3].map(|()| {
+            let (running, go_on) = (running.clone(), go_on.clone());
+            world.begin(None, move |_, cancel, _| {
+                running.fetch_add(1, Ordering::SeqCst);
+                while !go_on.load(Ordering::SeqCst) {
+                    cancel.check()?;
+                    std::thread::sleep(Duration::from_millis(2));
+                }
+                Ok(false)
+            })
+        });
+        world.until(|| running.load(Ordering::SeqCst) == 3);
+        let item = world.item("a.txt");
+        let waiting = world.ask_of(AiRequest::Summarise { item }, &[], Some(LOOPBACK));
+        world.set(json!({format!("ai.read{withdrawn}"): "ask"}));
+        go_on.store(true, Ordering::SeqCst);
+
+        let end = world.end(waiting.unwrap());
+        if ends {
+            assert_eq!(failed(&end), "cancelled");
+            assert_eq!(world.sent(), 0);
+        } else {
+            assert_eq!(end["kind"], "done", "{end}");
+        }
+        for other in others {
+            assert_eq!(world.end(other)["kind"], "done");
+        }
+    }
+}
+
 #[test]
 fn a_permission_for_the_local_model_is_not_one_for_a_service() {
     let world = World::answering(|_| json!("Short."));
@@ -1068,6 +1178,84 @@ fn a_permission_is_for_one_service_only() {
             (left.map(Value::from), None)
         );
     }
+}
+
+/// `settings.import` stores the values of the file and tells them like those of a click.
+#[test]
+fn an_imported_permission_counts_only_for_its_own_service() {
+    let world = World::answering(|_| json!("Short."));
+    let item = world.item("a.txt");
+    let summary = || AiRequest::Summarise { item: item.clone() };
+    let ask = || code(world.ask_of(summary(), &[], Some(LOOPBACK)));
+    let needed = Some(ErrorCode::ConsentRequired);
+    let server = |base_url: &str| {
+        let base_url = base_url.into();
+        setup::server(&CloudSetup {
+            base_url,
+            ..setup(None)
+        })
+    };
+    let (current, other) = (server(LOOPBACK), server(OWN));
+    let click = |contents: &str| world.set(json!({"ai.readContents": contents}));
+    let import = |place: &str, more: Value| {
+        let mut file = json!({"ai.enabled": true, "ai.model": place, "general.theme": "dark"});
+        let more = more.as_object().unwrap().clone();
+        file.as_object_mut().unwrap().extend(more);
+        world.set(file);
+    };
+    let works = || {
+        click("allow");
+        assert_eq!(ask(), None);
+        world.until(|| world.idle());
+        click("ask");
+        assert_eq!(ask(), needed);
+        world.sent()
+    };
+    let mut sent = works();
+    let mut refuses = |file: &str| {
+        assert_eq!(ask(), needed, "{file}");
+        assert_eq!(world.sent(), sent, "{file}");
+        assert_eq!(world.permissions()[1], "ask", "{file}");
+        // What the user allows here counts.
+        sent = works();
+    };
+
+    let (allow, both) = (
+        json!({"ai.readContents": "allow"}),
+        json!({"ai.readContents": "allow", "ai.readImages": "allow"}),
+    );
+    let with = |permissions: &Value, server: &Option<String>| {
+        let mut values = permissions.clone();
+        values["ai.allowedFor"] = json!(server);
+        values
+    };
+    import("cloud", with(&allow, &other));
+    refuses("for another service");
+    import("cloud", with(&both, &None));
+    refuses("for this computer");
+    // The user allowed it earlier for the service of now, but the file does not say for which.
+    import("cloud", allow.clone());
+    refuses("for an unknown service");
+
+    // The same while the model on this computer is chosen, which needs no question.
+    world.set(json!({"ai.model": "local"}));
+    import("local", allow.clone());
+    world.set(json!({"ai.model": "cloud"}));
+    refuses("for an unknown service, chosen later");
+    world.set(json!({"ai.model": "local"}));
+    import("local", with(&allow, &other));
+    world.set(json!({"ai.model": "cloud"}));
+    refuses("for another service, chosen later");
+    // Nor does a file make a service of what the user allowed for this computer.
+    world.set(json!({"ai.model": "local"}));
+    click("allow");
+    import("local", with(&json!({}), &current));
+    world.set(json!({"ai.model": "cloud"}));
+    refuses("without a permission");
+
+    import("cloud", with(&allow, &current));
+    assert_eq!(ask(), None);
+    world.until(|| world.idle());
 }
 
 #[test]
