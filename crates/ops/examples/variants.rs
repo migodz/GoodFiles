@@ -31,12 +31,11 @@ mod windows {
     use ::windows::core::{HSTRING, PCWSTR, s, w};
     use std::ffi::c_void;
     use std::fs::{self, File, OpenOptions};
-    use std::io::{Read, Write};
+    use std::io::{Read, Write as _};
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
     use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Instant;
 
@@ -49,35 +48,21 @@ mod windows {
     ) -> NTSTATUS;
 
     #[derive(Clone, Copy, Debug, PartialEq)]
-    enum How {
-        /// CopyFileExW to the final name.
+    enum Write {
+        /// CopyFileExW, opened again when it is to be flushed.
         Copy,
-        /// CopyFileExW and MoveFileExW.
-        CopyRename,
-        /// As before: opened again to write out, one flush for a group.
-        CopyFlushRename,
-        /// One handle for everything, nothing is flushed.
-        Handle,
-        /// One handle, written out, one flush for a group, renamed by the open handle.
-        HandleFlush,
-        /// As before, but written past the memory of the system.
+        /// One handle for everything.
+        Own,
+        /// The same, past the memory of the system.
         Direct,
-        /// As `HandleFlush` with one flush at a time for all threads, shared.
-        Shared,
     }
 
-    struct Shared {
-        /// Number of the last flush that began and of the last that ended.
-        began: AtomicUsize,
-        ended: AtomicUsize,
-        turn: Mutex<()>,
-    }
-
-    static SHARED: Shared = Shared {
-        began: AtomicUsize::new(0),
-        ended: AtomicUsize::new(0),
-        turn: Mutex::new(()),
-    };
+    /// Flags for `NtFlushBuffersFileEx`, one pass over the group each, then one flush for all.
+    type Passes = &'static [u32];
+    const DATA: u32 = 1;
+    const ALL: u32 = 2;
+    /// Really `FlushFileBuffers`.
+    const SYNC: u32 = 0;
 
     fn handle(file: &File) -> HANDLE {
         HANDLE(file.as_raw_handle())
@@ -145,6 +130,7 @@ mod windows {
             .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
             .custom_flags(if direct { FILE_FLAG_NO_BUFFERING.0 } else { 0 })
             .attributes(FILE_ATTRIBUTE_ARCHIVE.0)
+            .write(true)
             .create_new(true)
             .open(to)
             .unwrap();
@@ -164,26 +150,9 @@ mod windows {
         unsafe { FlushFileBuffers(handle(file)) }.unwrap();
     }
 
-    fn shared(file: &File) {
-        // A flush that begins after this moment is enough.
-        let needed = SHARED.began.load(Ordering::SeqCst) + 1;
-        let _turn = SHARED.turn.lock().unwrap();
-        if SHARED.ended.load(Ordering::SeqCst) >= needed {
-            return;
-        }
-        let own = SHARED.began.fetch_add(1, Ordering::SeqCst) + 1;
-        sync(file);
-        SHARED.ended.store(own, Ordering::SeqCst);
-    }
-
-    fn run(how: How, threads: usize, group: usize, files: &[(PathBuf, PathBuf)]) {
+    fn run(how: Write, passes: Passes, threads: usize, group: usize, files: &[(PathBuf, PathBuf)]) {
         let next = AtomicUsize::new(0);
         let flush = write_out();
-        let written = |file: &File| {
-            let mut status = IO_STATUS_BLOCK::default();
-            // SAFETY: open for writing.
-            assert!(unsafe { flush(handle(file), 2, std::ptr::null(), 0, &mut status) }.is_ok());
-        };
         std::thread::scope(|scope| {
             for _ in 0..threads {
                 scope.spawn(|| {
@@ -194,54 +163,44 @@ mod windows {
                             return;
                         }
                         let files = &files[first..(first + group).min(files.len())];
-                        let temporary = |number: usize| {
-                            let name = format!("~gf-{}.tmp", first + number);
-                            files[number].1.with_file_name(name)
-                        };
                         let mut open = vec![];
                         for (number, (from, to)) in files.iter().enumerate() {
-                            match how {
-                                How::Copy => copy_api(from, to),
-                                How::CopyRename | How::CopyFlushRename => {
-                                    copy_api(from, &temporary(number));
-                                }
-                                _ => {
-                                    let to = temporary(number);
-                                    let direct = how == How::Direct;
-                                    open.push(copy_handle(from, &to, direct, &mut buffer));
-                                }
-                            }
-                        }
-                        match how {
-                            How::CopyFlushRename => {
-                                for number in 0..files.len() {
+                            let new = to.with_file_name(format!("~gf-{}.tmp", first + number));
+                            if how == Write::Copy {
+                                copy_api(from, &new);
+                                if passes.is_empty() {
+                                    fs::rename(&new, to).unwrap();
+                                } else {
+                                    let access =
+                                        GENERIC_WRITE.0 | DELETE.0 | FILE_READ_ATTRIBUTES.0;
                                     let mut options = OpenOptions::new();
-                                    let file = options
-                                        .access_mode(GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0)
-                                        .open(temporary(number))
-                                        .unwrap();
-                                    written(&file);
-                                    if number + 1 == files.len() {
-                                        sync(&file);
-                                    }
+                                    open.push(options.access_mode(access).open(new).unwrap());
                                 }
+                            } else {
+                                open.push(copy_handle(
+                                    from,
+                                    &new,
+                                    how == Write::Direct,
+                                    &mut buffer,
+                                ));
                             }
-                            How::HandleFlush | How::Shared => open.iter().for_each(written),
-                            _ => {}
                         }
-                        match how {
-                            How::HandleFlush | How::Direct => sync(&open[0]),
-                            How::Shared => shared(&open[0]),
-                            _ => {}
-                        }
-                        for (number, (_, to)) in files.iter().enumerate() {
-                            match how {
-                                How::Copy => {}
-                                How::CopyRename | How::CopyFlushRename => {
-                                    fs::rename(temporary(number), to).unwrap();
-                                }
-                                _ => rename(&open[number], to),
+                        for pass in passes {
+                            if *pass == SYNC {
+                                sync(&open[0]);
+                                continue;
                             }
+                            for file in &open {
+                                let mut status = IO_STATUS_BLOCK::default();
+                                // SAFETY: open for writing.
+                                let done = unsafe {
+                                    flush(handle(file), *pass, std::ptr::null(), 0, &mut status)
+                                };
+                                assert!(done.is_ok(), "{done:?}");
+                            }
+                        }
+                        for (file, (_, to)) in open.iter().zip(files) {
+                            rename(file, to);
                         }
                     }
                 });
@@ -308,9 +267,9 @@ mod windows {
             let end = File::create(folder.join("end")).unwrap();
             sync(&end);
         };
-        let variant = |how: How, threads: usize, group: usize| {
+        let variant = |how: Write, passes: Passes, threads: usize, group: usize| {
             measure(
-                format!("{how:?} threads {threads} group {group}"),
+                format!("{how:?} {passes:?} threads {threads} group {group}"),
                 &|target| {
                     for inner in 0..folders {
                         fs::create_dir(target.join(format!("folder {inner}"))).unwrap();
@@ -318,31 +277,24 @@ mod windows {
                     let files: Vec<_> = (names.iter())
                         .map(|name| (source.join(name), target.join(name)))
                         .collect();
-                    run(how, threads, group, &files);
+                    run(how, passes, threads, group, &files);
                 },
             );
         };
         for _ in 0..2 {
             measure("File Explorer".into(), &|target| explorer(&source, target));
         }
-        for threads in [1, 8] {
-            variant(How::Copy, threads, 64);
+        variant(Write::Copy, &[], 8, 64);
+        variant(Write::Own, &[], 8, 64);
+        variant(Write::Own, &[ALL], 8, 64);
+        variant(Write::Own, &[ALL, SYNC], 8, 64);
+        variant(Write::Own, &[DATA, SYNC], 8, 64);
+        for (threads, group) in [(4, 64), (8, 64), (16, 64), (8, 256)] {
+            variant(Write::Own, &[DATA, ALL, SYNC], threads, group);
+            variant(Write::Direct, &[ALL, SYNC], threads, group);
         }
-        variant(How::CopyRename, 8, 64);
-        variant(How::CopyFlushRename, 8, 64);
-        for threads in [1, 4, 8, 16] {
-            variant(How::Handle, threads, 64);
-            variant(How::HandleFlush, threads, 64);
-        }
-        for group in [16, 256] {
-            variant(How::HandleFlush, 8, group);
-        }
-        for threads in [4, 8, 16] {
-            variant(How::Direct, threads, 64);
-            variant(How::Shared, threads, 64);
-        }
-        variant(How::Shared, 8, 256);
-        variant(How::CopyRename, 4, 64);
+        variant(Write::Direct, &[SYNC], 8, 64);
+        variant(Write::Copy, &[DATA, ALL, SYNC], 8, 64);
         measure("File Explorer".into(), &|target| explorer(&source, target));
         fs::remove_dir_all(&folder).unwrap();
     }
