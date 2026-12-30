@@ -58,10 +58,14 @@ fn refused(error: windows::core::Error) -> ErrorInfo {
         WINCODEC_ERR_COMPONENTINITIALIZEFAILURE,
         WINCODEC_ERR_UNKNOWNIMAGEFORMAT,
     ];
-    if missing.contains(&error.code()) {
-        ErrorCode::Unsupported.into()
+    let code = if missing.contains(&error.code()) {
+        ErrorCode::Unsupported
     } else {
-        ErrorCode::Corrupt.into()
+        ErrorCode::Corrupt
+    };
+    ErrorInfo {
+        os_code: Some(error.code().0.cast_unsigned()),
+        ..code.into()
     }
 }
 
@@ -147,6 +151,12 @@ impl Imaging {
     }
 
     fn open<'a>(&self, contents: &'a [u8]) -> Result<File<'a>> {
+        let format = Format::of(contents);
+        if format == Some(Format::Icon)
+            && let Some(picture) = super::headers::png_in_icon(contents)
+        {
+            return self.open(picture);
+        }
         // SAFETY: The stream refers to `contents` without a copy, and only for reading. The
         // result carries its lifetime, and nothing keeps the decoder longer.
         unsafe {
@@ -154,7 +164,6 @@ impl Imaging {
             stream.InitializeFromMemory(contents)?;
             let options = WICDecodeMetadataCacheOnDemand;
             let decoder = self.0.CreateDecoderFromStream(&stream, null(), options)?;
-            let format = Format::of(contents);
             let mut frame = decoder.GetFrame(0)?;
             if format == Some(Format::Icon) {
                 let mut largest = dimensions(&frame)?;
@@ -501,7 +510,10 @@ pub fn cover(path: &Path, step: u32) -> std::result::Result<Shown, ErrorInfo> {
     let thread = std::thread::Builder::new().name("cover".into()).spawn(work);
     let thread = thread.map_err(|error| ErrorInfo::from_io(&error))?;
     match thread.join() {
-        Ok(result) => result.map_err(|_| ErrorCode::Unsupported.into()),
+        Ok(result) => result.map_err(|error| ErrorInfo {
+            code: ErrorCode::Unsupported,
+            ..refused(error)
+        }),
         Err(_) => Err(ErrorCode::Internal.into()),
     }
 }
@@ -611,6 +623,7 @@ fn picture_of(item: &IShellItem2, step: u32) -> Result<Pixels> {
 mod tests {
     use super::super::with_file;
     use super::*;
+    use windows::Win32::Graphics::Imaging::{IWICBitmapCodecInfo, WICDecoder};
     use windows::Win32::System::Com::COINIT_MULTITHREADED;
 
     const RED: [u8; 3] = [220, 30, 30];
@@ -731,6 +744,63 @@ mod tests {
         let at = (16 * 48 + 32) * 4;
         let [b, g, r, alpha] = *pixels.data[at..].first_chunk().unwrap();
         assert_close(&[r, g, b, alpha], &[220, 30, 30, 255], "first picture");
+    }
+
+    /// Past the test harness, which shows what a test prints only when it fails.
+    fn say(text: &str) {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "[pictures] {text}");
+    }
+
+    /// Which formats Windows can decode depends on the system and on what the user installed.
+    #[test]
+    fn the_decoders_of_this_system_are_named() {
+        // SAFETY: As in `shown`. The buffer is as long as the call is told by its type, and
+        // the numbers live through the calls.
+        let names = unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            let imaging = Imaging::new().unwrap();
+            let kinds = WICDecoder.0.cast_unsigned();
+            let all = imaging.0.CreateComponentEnumerator(kinds, 0).unwrap();
+            let mut names = vec![];
+            let mut next = [None];
+            while all.Next(&mut next, None).is_ok()
+                && let Some(one) = next[0].take()
+            {
+                let one: IWICBitmapCodecInfo = one.cast().unwrap();
+                let (mut text, mut length) = ([0; 200], 0);
+                one.GetFileExtensions(&mut text, &mut length).unwrap();
+                let length = (length as usize).clamp(1, text.len());
+                names.push(String::from_utf16_lossy(&text[..length - 1]));
+            }
+            names
+        };
+        assert!(names.iter().any(|name| name.contains(".jpg")), "{names:?}");
+        say(&format!("decoders: {}", names.join(" | ")));
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures");
+        for name in ["simple.webp", "exact.webp", "turned.avif"] {
+            let result = with_file(&folder.join(name), &|| {}, |file| file.decode(128));
+            let result = result.map(|encoded| encoded.bytes.len());
+            say(&format!("{name}: {result:?}"));
+        }
+    }
+
+    #[test]
+    fn the_shell_says_what_it_can_show() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures");
+        for name in ["video.mp4", "album.mp3", "report.docx"] {
+            let path = folder.join(name);
+            let work = move || {
+                let _apartment = Apartment::enter().unwrap();
+                // SAFETY: As in `take_cover`.
+                let item: Result<IShellItem2> =
+                    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) };
+                let result = item.and_then(|item| picture_of(&item, 256));
+                result.map(|pixels| (pixels.width, pixels.height, pixels.channels))
+            };
+            let result = std::thread::spawn(work).join().unwrap();
+            say(&format!("{name} without a separate process: {result:?}"));
+        }
     }
 
     #[test]

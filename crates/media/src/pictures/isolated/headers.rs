@@ -7,6 +7,7 @@ use crate::pictures::contents::Format;
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
 
 /// More parts than this has no real picture.
 const MOST_PARTS: usize = 4096;
@@ -246,6 +247,11 @@ fn bmp(file: &mut impl Read) -> Option<Header> {
 
 /// The size of the largest picture.
 fn icon(file: &mut impl Read) -> Option<Header> {
+    largest_in_icon(file).map(|(header, _)| header)
+}
+
+/// Size and place of the largest picture of an icon.
+fn largest_in_icon(file: &mut impl Read) -> Option<(Header, Range<usize>)> {
     let [_, _, _, _, count, _] = bytes(file)?;
     let size = |side: u8| if side == 0 { 256 } else { u32::from(side) };
     let mut largest = 0;
@@ -255,10 +261,24 @@ fn icon(file: &mut impl Read) -> Option<Header> {
         let (width, height) = (size(entry[0]), size(entry[1]));
         if width * height > largest {
             largest = width * height;
-            found = Some(Header::upright(width, height));
+            let [.., a, b, c, d, e, f, g, h] = entry;
+            let length = u32::from_le_bytes([a, b, c, d]) as usize;
+            let start = u32::from_le_bytes([e, f, g, h]) as usize;
+            let place = start..start.saturating_add(length);
+            found = Some((Header::upright(width, height), place));
         }
     }
     found
+}
+
+/// The largest picture of an icon when it is a PNG file. Windows refuses such a picture inside
+/// an icon unless it has an alpha channel, but many programs write it without one.
+#[cfg(any(windows, test))]
+pub fn png_in_icon(mut contents: &[u8]) -> Option<&[u8]> {
+    let whole = contents;
+    let (_, place) = largest_in_icon(&mut contents)?;
+    let picture = whole.get(place)?;
+    picture.starts_with(b"\x89PNG").then_some(picture)
 }
 
 /// A box of an AVIF or HEIF file, and what follows it.
@@ -463,6 +483,16 @@ mod tests {
         ] {
             assert_eq!(size(&picture(name)), Some(expected), "{name}");
         }
+    }
+
+    #[test]
+    fn the_largest_picture_of_an_icon_may_be_a_file_of_its_own() {
+        let icon = picture("sizes.ico");
+        let largest = png_in_icon(&icon).unwrap();
+        assert_eq!(size(largest), Some((64, 64, 1)));
+        // Its end lies outside.
+        assert_eq!(png_in_icon(&icon[..icon.len() - 1]), None);
+        assert_eq!(png_in_icon(b""), None);
     }
 
     #[test]

@@ -1,10 +1,14 @@
-"""Makes the pictures in this folder: python3 make.py. Needs Pillow with AVIF and WebP.
+"""Makes the pictures in this folder: python3 make.py. Needs Pillow with AVIF and WebP, and
+ffmpeg.
 
 Colours are flat, so that a test can compare them after scaling and compression.
 """
 
 import io
 import struct
+import subprocess
+import tempfile
+import zipfile
 import zlib
 from pathlib import Path
 
@@ -126,7 +130,55 @@ def camera_raw():
     return out + sensor + preview
 
 
+def ffmpeg(name, *arguments):
+    same_every_time = ("-map_metadata", "-1", "-fflags", "+bitexact", "-flags", "+bitexact")
+    command = ("ffmpeg", "-v", "error", "-y", *arguments, *same_every_time, HERE / name)
+    subprocess.run(command, check=True)
+
+
+def recordings():
+    """Two seconds of video, and a sound with the cover of an album."""
+    with tempfile.TemporaryDirectory() as folder:
+        frame, cover = Path(folder) / "frame.png", Path(folder) / "cover.png"
+        quarters(320, 180).save(frame)
+        quarters(200, 200).save(cover)
+        looks = ("-c:v", "libx264", "-profile:v", "baseline", "-pix_fmt", "yuv420p", "-r", "10")
+        ffmpeg("video.mp4", "-loop", "1", "-t", "2", "-i", frame, *looks, "-movflags", "+faststart")
+        silence = ("-f", "lavfi", "-t", "1", "-i", "anullsrc=r=22050:cl=mono", "-i", cover)
+        tags = ("-id3v2_version", "3", "-metadata:s:v", "comment=Cover (front)")
+        ffmpeg("album.mp3", *silence, "-map", "0", "-map", "1", "-c:a", "libmp3lame", "-b:a", "32k", "-c:v", "mjpeg", "-pix_fmt", "yuvj420p", "-disposition:v", "attached_pic", *tags)
+
+
+def document():
+    """A text document that contains a picture of its first page."""
+    office = "http://schemas.openxmlformats.org"
+    head = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    types = "application/vnd.openxmlformats-"
+    word = f"{office}/wordprocessingml/2006/main"
+    page = io.BytesIO()
+    quarters(200, 260).save(page, "JPEG", quality=80)
+    parts = {
+        "[Content_Types].xml": f'{head}<Types xmlns="{office}/package/2006/content-types">'
+        f'<Default Extension="rels" ContentType="{types}package.relationships+xml"/>'
+        '<Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/word/document.xml"'
+        f' ContentType="{types}officedocument.wordprocessingml.document.main+xml"/></Types>',
+        "_rels/.rels": f'{head}<Relationships xmlns="{office}/package/2006/relationships">'
+        f'<Relationship Id="rId1" Type="{office}/officeDocument/2006/relationships/officeDocument"'
+        ' Target="word/document.xml"/>'
+        f'<Relationship Id="rId2" Type="{office}/package/2006/relationships/metadata/thumbnail"'
+        ' Target="docProps/thumbnail.jpeg"/></Relationships>',
+        "word/document.xml": f'{head}<w:document xmlns:w="{word}"><w:body><w:p><w:r><w:t>Page</w:t></w:r></w:p>'
+        "</w:body></w:document>",
+        "docProps/thumbnail.jpeg": page.getvalue(),
+    }
+    with zipfile.ZipFile(HERE / "report.docx", "w") as file:
+        for name, contents in parts.items():
+            file.writestr(zipfile.ZipInfo(name), contents, zipfile.ZIP_DEFLATED)
+
+
 def main():
+    recordings()
+    document()
     quarters(2400, 1600).save(HERE / "large.jpg", quality=80)
     as_stored(quarters(200, 300)).save(HERE / "turned.jpg", quality=90, exif=turned())
     quarters(300, 200).save(HERE / "exchanged.jpg", quality=90, icc_profile=profile())
