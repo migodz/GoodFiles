@@ -14,6 +14,7 @@ export type PlaceKind = Place["kind"];
 
 export interface Tab {
   id: number;
+  /** Every step has an object of its own, so that pages can remember a position by it. */
   history: readonly Place[];
   at: number;
 }
@@ -40,7 +41,7 @@ export function setStartPlace(place: Place): void {
   setState(({ tabs }) => ({
     tabs: tabs.map((tab) => ({
       ...tab,
-      history: tab.history.map((item) => (item.kind === "home" ? place : item)),
+      history: tab.history.map((item) => (item.kind === "home" ? { ...place } : item)),
     })),
   }));
 }
@@ -53,6 +54,9 @@ export const placeOf = (tab: Tab): Place => tab.history[tab.at] ?? { kind: "home
 /** Last part of a path, or the drive. */
 export const folderName = (path: string): string => path.split("\\").filter(Boolean).at(-1) ?? path;
 
+const own = (place: Place): Place =>
+  getState().tabs.some((tab) => tab.history.includes(place)) ? { ...place } : place;
+
 const same = (a: Place, b: Place) => JSON.stringify(a) === JSON.stringify(b);
 
 export const navigate = {
@@ -60,13 +64,13 @@ export const navigate = {
   to(place: Place) {
     change(getState().active, (tab) => {
       if (same(placeOf(tab), place)) return tab;
-      const history = [...tab.history.slice(0, tab.at + 1), place];
+      const history = [...tab.history.slice(0, tab.at + 1), own(place)];
       return { ...tab, history, at: history.length - 1 };
     });
   },
   /** Shows a place instead of the current one, without a step back to it. */
   replace(place: Place) {
-    change(getState().active, (tab) => ({ ...tab, history: tab.history.with(tab.at, place) }));
+    change(getState().active, (tab) => ({ ...tab, history: tab.history.with(tab.at, own(place)) }));
   },
   /** Moves through the history of the active tab, -1 for back. */
   go(step: number) {
@@ -75,11 +79,12 @@ export const navigate = {
       return at === tab.at ? tab : { ...tab, at };
     });
   },
-  openTab(place: Place = startPlace) {
+  openTab(place: Place = { ...startPlace }) {
     const id = ++lastTab;
+    const history = [own(place)];
     setState(({ tabs, active }) => {
       const at = tabs.findIndex((tab) => tab.id === active) + 1;
-      return { tabs: tabs.toSpliced(at, 0, { id, history: [place], at: 0 }), active: id };
+      return { tabs: tabs.toSpliced(at, 0, { id, history, at: 0 }), active: id };
     });
   },
   /** The last tab stays open and returns to the start. */
@@ -89,7 +94,7 @@ export const navigate = {
       if (at < 0) return {};
       const rest = tabs.toSpliced(at, 1);
       const next = rest[Math.min(at, rest.length - 1)];
-      if (!next) return { tabs: [{ id, history: [startPlace], at: 0 }] };
+      if (!next) return { tabs: [{ id, history: [{ ...startPlace }], at: 0 }] };
       return { tabs: rest, active: active === id ? next.id : active };
     });
   },

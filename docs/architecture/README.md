@@ -106,12 +106,12 @@ flowchart LR
 ### 添加功能
 
 1. **Rust 模块：** 在对应的 crate 中实现 `Module`，用 `builder.command::<命令>()` 注册。注册表由类型约束，参数或返回值不符时无法编译。
-2. **界面功能：** 新建 `features/<功能>/index.ts` 并导出 `defineFeature({ … })`。页面、命令、快捷键、设置默认值、设置分区和窗口中的位置均在此声明，无需修改其他文件。没有功能提供页面的入口不会显示。命令执行失败时统一显示通知；`enabled` 依赖的状态在 `watch` 中列出，按钮据此启用或停用。
+2. **界面功能：** 新建 `features/<功能>/index.ts` 并导出 `defineFeature({ … })`。页面、命令、快捷键、设置默认值、设置分区和窗口中的位置均在此声明，无需修改其他文件。没有功能提供页面的入口不会显示。命令执行失败时统一显示通知；`enabled` 依赖的状态在 `watch` 中列出，按钮据此启用或停用。对话框打开时，其后方命令的快捷键不生效；需要继续生效的命令使用 `overDialog` 声明。页面中接收键盘操作的元素标记 `data-page-focus`，隐藏侧栏、关闭标签页或按 `F6` 时由它获得焦点。位置的显示名称由 `core/locations.ts` 中的 `useLocationName` 提供。
 3. **文案：** 写入 `features/<功能>/messages/zh-CN.json` 与 `en.json`，键名以功能名开头。测试检查两种语言的键与参数是否一致。
 4. **示例数据：** 写入 `features/<功能>/mock.ts`，使界面在宿主尚未实现时即可开发和截图。
-5. **截图：** 在 `features/<功能>/states.ts` 中登记每个界面状态及其必须显示的内容，自动检查并生成浅色、深色、中文、英文、不同缩放和窗口宽度的截图。
+5. **截图：** 在 `features/<功能>/states.ts` 中登记每个界面状态及其必须显示的内容，对话框、菜单等浮层同样适用，自动检查并生成浅色、深色、中文、英文、不同缩放和窗口宽度的截图。
 
-地址参数用于复现状态：`?theme=dark&lang=en&page=folder&path=D:\示例&state=loading&rows=100000&now=2026-12-30T11:00`。
+地址参数用于复现状态：`?theme=dark&lang=en&page=folder&path=D:\示例&state=loading&rows=100000&now=2026-12-30T11:00`。`page` 为页面类型，`path`、`tag`、`text` 和 `section` 对应该页面的各项参数，例如 `?page=search&text=报告`。
 
 ### 契约变更
 

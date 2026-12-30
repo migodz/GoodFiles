@@ -58,3 +58,16 @@ test("stepping through the tabs goes around the ends", () => {
   navigate.step(-1);
   expect(active()).toEqual(folder("D:\\A"));
 });
+
+test("every step is an object of its own", () => {
+  const place = folder("D:\\A");
+  setStartPlace(folder("C:\\"));
+  navigate.to(place);
+  navigate.openTab(place);
+  navigate.openTab();
+  navigate.openTab();
+  const steps = useNavigation.getState().tabs.flatMap((tab) => tab.history);
+  expect(steps).toHaveLength(5);
+  expect(new Set(steps).size).toBe(5);
+  setStartPlace({ kind: "home" });
+});
