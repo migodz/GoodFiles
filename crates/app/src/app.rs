@@ -1,0 +1,102 @@
+//! Puts the modules together and runs the window thread.
+
+use crate::args::Args;
+use crate::environment;
+use crate::outbox::{Outbox, Outgoing};
+use crate::webview::Pages;
+use crate::window::Windows;
+use gf_contracts::app::{
+    CheckForUpdate, GetInfo, GetUpdateStatus, OpenWindow, PerformWindowAction, RecordPerf,
+    UpdateStatus, WindowAction,
+};
+use gf_contracts::{Empty, ErrorCode};
+use gf_runtime::{Builder, Module, data_folder, perf};
+use std::sync::Arc;
+
+pub fn run(args: Args) -> webview2_com::Result<()> {
+    perf::mark("app:main");
+    let outbox = Arc::new(Outbox::default());
+    let windows = Windows::new(outbox.clone(), Pages::find(args.page))?;
+
+    // Modules read their data while WebView2 starts; both take most of the time.
+    windows.open(args.folder.as_deref())?;
+    let runtime = Arc::new(modules(&outbox).build(outbox.clone()));
+    perf::mark("app:modules");
+    windows.attach(runtime.clone());
+
+    let result = windows.run();
+    runtime.stop();
+    write_perf_log();
+    result
+}
+
+/// Every module of the application. Order matters only for `start` and `stop`.
+fn modules(outbox: &Arc<Outbox>) -> Builder {
+    Builder::new()
+        .module(App {
+            outbox: outbox.clone(),
+        })
+        .module(gf_settings::Settings::open(
+            data_folder().join("settings.json"),
+        ))
+        .module(gf_library::Library::default())
+        .module(gf_browse::Browse::default())
+        .module(gf_ops::Ops::default())
+        .module(gf_search::Search::default())
+        .module(gf_media::Media::default())
+        .module(gf_shell::Shell::default())
+        .module(gf_ai::Ai::default())
+        .module(gf_mcp::Mcp::default())
+}
+
+/// `GOODFILES_PERF_LOG` names a file that receives all timing marks when the process ends.
+fn write_perf_log() {
+    let Some(file) = std::env::var_os("GOODFILES_PERF_LOG") else {
+        return;
+    };
+    if let Ok(text) = serde_json::to_vec_pretty(&perf::take()) {
+        let _ = std::fs::write(file, text);
+    }
+}
+
+/// Windows, version and updates.
+struct App {
+    outbox: Arc<Outbox>,
+}
+
+impl Module for App {
+    fn name(&self) -> &'static str {
+        "app"
+    }
+
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        builder.command::<GetInfo>(|_, _| Ok(environment::info()));
+
+        builder.command::<PerformWindowAction>(|context, params| {
+            if params.action == WindowAction::Ready {
+                perf::mark("app:ready");
+            }
+            context.on_window_thread(move |window| crate::window::act(window, params.action))?;
+            Ok(Empty {})
+        });
+
+        builder.command::<OpenWindow>(move |_, params| {
+            self.outbox.push(Outgoing::Do(Box::new(move || {
+                crate::window::open_another(params.path.as_deref());
+            })));
+            Ok(Empty {})
+        });
+
+        builder.command::<RecordPerf>(|_, params| {
+            for mut mark in params.marks {
+                mark.at_ms += crate::webview::page_start_ms();
+                perf::record(mark);
+            }
+            Ok(Empty {})
+        });
+
+        // Updates are not part of this build yet.
+        builder.command::<GetUpdateStatus>(|_, _| Ok(UpdateStatus::Idle));
+        builder.command::<CheckForUpdate>(|_, _| Err(ErrorCode::Unavailable.into()));
+    }
+}
