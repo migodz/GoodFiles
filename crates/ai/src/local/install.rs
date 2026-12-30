@@ -252,6 +252,7 @@ impl Work {
         let begun = pieces.iter().any(|piece| length(&piece.part) > 0);
         if !begun && self.older().iter().any(|path| was_installed(path)) {
             LocalModel::Outdated {
+                bytes: bytes_in(&self.root) as f64,
                 download_bytes: (total - done) as f64,
             }
         } else if done == 0 {
@@ -531,6 +532,14 @@ fn target(from: &str, location: &str) -> Option<String> {
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Of a file, or of everything in a folder.
+fn bytes_in(path: &Path) -> u64 {
+    match fs::read_dir(path) {
+        Ok(entries) => entries.flatten().map(|entry| bytes_in(&entry.path())).sum(),
+        Err(_) => length(path),
+    }
 }
 
 #[cfg(test)]
