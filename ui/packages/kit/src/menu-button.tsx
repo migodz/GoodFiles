@@ -4,6 +4,7 @@ import { Button } from "./button";
 import { Menu, type MenuEntry } from "./menu";
 import css from "./menu-button.module.css";
 import { Opener, type Trigger } from "./opener";
+import { tip } from "./tooltip";
 
 interface Props {
   /** Names the menu. */
@@ -15,7 +16,7 @@ interface Props {
 }
 
 /** `<MenuButton …>{(trigger) => <IconButton icon={Plus} label={…} {...trigger} />}</MenuButton>` */
-export function MenuButton({ label, entries, align = "start", children }: Props) {
+export function MenuButton({ label, entries, align = "end", children }: Props) {
   return (
     <Opener
       kind="menu"
@@ -26,6 +27,7 @@ export function MenuButton({ label, entries, align = "start", children }: Props)
           anchor={anchor}
           align={align}
           start={byKey ? "first" : undefined}
+          byKey={byKey}
           onClose={onClose}
         />
       )}
@@ -43,21 +45,23 @@ type SplitProps = ComponentProps<typeof Button> & {
 
 /** An action, and beside it a menu with other ways to do the same. */
 export function SplitButton({ menuLabel, entries, ...button }: SplitProps) {
-  const { variant = "secondary", size = "normal", disabled } = button;
+  const { variant = "secondary", size = "normal", disabled, reason } = button;
   return (
     <span className={css.split} data-variant={variant}>
       <Button {...button} />
       <span className={css.line} />
-      <MenuButton label={menuLabel} entries={entries} align="end">
+      <MenuButton label={menuLabel} entries={entries}>
         {(trigger) => (
           <Button
             variant={variant}
             size={size}
             disabled={disabled}
+            reason={reason}
             aria-label={menuLabel}
+            {...tip(menuLabel)}
             {...trigger}
           >
-            <CaretDown size={14} aria-hidden />
+            <CaretDown size={12} weight="bold" aria-hidden />
           </Button>
         )}
       </MenuButton>
