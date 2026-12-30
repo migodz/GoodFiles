@@ -31,10 +31,12 @@ pub enum SearchScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
 pub struct QueryId {
     /// A place that shows results, such as a search page or the command bar; unique within its
-    /// window. The interface uses numbers below 1,000, modules of the host the others.
+    /// window. The interface uses numbers below 1,000. Modules of the host use the others, a
+    /// different one for each piece of work.
     pub session: u32,
     /// Grows with every query of the session. A query replaces those with smaller numbers, and
-    /// one that arrives after its successor is dropped, whatever the order of arrival.
+    /// one that arrives after its successor is dropped, whatever the order of arrival. Starts
+    /// at the current time in seconds, so that it also grows when the page is loaded again.
     pub number: u32,
 }
 
@@ -48,7 +50,10 @@ pub struct SearchParams {
     /// Has no effect on `SearchSort::Relevance`, which is always best first.
     pub descending: bool,
     pub collation: ChineseCollation,
-    /// The first ones in this order are returned. At most 200 are.
+    /// Leaves out this many from the start of the order. 0 unless the user scrolls further
+    /// down.
+    pub offset: u32,
+    /// How many are returned from there on, 200 at most.
     pub limit: u32,
 }
 
@@ -125,12 +130,13 @@ pub struct SearchResults {
     /// All matches, not only the ones returned.
     pub total: u32,
     pub elapsed_ms: f64,
-    /// Some of the locations searched are not completely indexed yet. The same query finds more
-    /// once `search.indexStatusChanged` says that they are.
+    /// Some of the names or contents searched are not completely indexed yet. The same query
+    /// finds more once `search.indexStatusChanged` says that they are.
     pub incomplete: bool,
     /// Set while a folder outside the index is being read. `null` in the last results.
     pub reading: Option<SearchProgress>,
-    /// Folders that could not be read, for example without permission. Their items are missing.
+    /// Folders that could not be read while this query looked through a folder outside the
+    /// index, for example without permission. Their items are missing.
     pub skipped: u32,
     /// Reading a folder outside the index stopped early; the results so far stay valid.
     pub error: Option<ErrorInfo>,
@@ -183,7 +189,7 @@ pub struct Highlights {
 pub enum IndexState {
     NotIndexed,
     Building,
-    /// By the user, see `search.pauseIndexing`. What is indexed can be searched.
+    /// By the user, before all of it was indexed. What is indexed can be searched.
     Paused,
     Ready,
     Offline,
@@ -200,8 +206,8 @@ pub struct IndexedLocation {
     /// Estimate from 0 to 1 while the state is `building`, if there is one.
     pub progress: Option<f64>,
     pub updated_ms: Option<TimestampMs>,
-    /// Whether changes arrive at once or by periodic checks.
-    pub live: bool,
+    /// Minutes between checks for changes. `null` when changes arrive at once.
+    pub check_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -212,6 +218,7 @@ pub struct IndexStatus {
     pub excluded: Vec<String>,
     /// Documents whose contents are still to be read.
     pub pending_contents: u32,
+    /// By the user, see `search.pauseIndexing`. Stays so after a restart.
     pub paused: bool,
     pub disk_bytes: f64,
 }
@@ -244,6 +251,8 @@ contract! {
         GetIndexStatus = "search.indexStatus" (Empty) -> IndexStatus;
         SetIndexLocations = "search.setLocations" (IndexLocations) -> Empty;
         RebuildIndex = "search.rebuild" (RebuildParams) -> Empty;
+        /// While paused, no files are read and changes are not followed; afterwards they are
+        /// caught up with. A rebuild ends the pause.
         PauseIndexing = "search.pauseIndexing" (IndexPause) -> Empty;
     }
     events {

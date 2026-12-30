@@ -282,7 +282,11 @@ excluded: Array<string>,
 /**
  * Documents whose contents are still to be read.
  */
-pendingContents: number, paused: boolean, diskBytes: number, };
+pendingContents: number, 
+/**
+ * By the user, see `search.pauseIndexing`. Stays so after a restart.
+ */
+paused: boolean, diskBytes: number, };
 
 export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, 
 /**
@@ -290,9 +294,9 @@ export type IndexedLocation = { path: string, enabled: boolean, state: IndexStat
  */
 progress: number | null, updatedMs: number | null, 
 /**
- * Whether changes arrive at once or by periodic checks.
+ * Minutes between checks for changes. `null` when changes arrive at once.
  */
-live: boolean, };
+checkMinutes: number | null, };
 
 export type Integration = { defaultFileManager: boolean, startWithWindows: boolean, };
 
@@ -690,12 +694,14 @@ export type ProtectedFolder = { path: string, };
 export type QueryId = { 
 /**
  * A place that shows results, such as a search page or the command bar; unique within its
- * window. The interface uses numbers below 1,000, modules of the host the others.
+ * window. The interface uses numbers below 1,000. Modules of the host use the others, a
+ * different one for each piece of work.
  */
 session: number, 
 /**
  * Grows with every query of the session. A query replaces those with smaller numbers, and
- * one that arrives after its successor is dropped, whatever the order of arrival.
+ * one that arrives after its successor is dropped, whatever the order of arrival. Starts
+ * at the current time in seconds, so that it also grows when the page is loaded again.
  */
 number: number, };
 
@@ -795,7 +801,12 @@ export type SearchParams = { id: QueryId, text: string, scope: SearchScope, filt
  */
 descending: boolean, collation: ChineseCollation, 
 /**
- * The first ones in this order are returned. At most 200 are.
+ * Leaves out this many from the start of the order. 0 unless the user scrolls further
+ * down.
+ */
+offset: number, 
+/**
+ * How many are returned from there on, 200 at most.
  */
 limit: number, };
 
@@ -824,8 +835,8 @@ export type SearchResults = { id: QueryId, hits: Array<SearchHit>,
  */
 total: number, elapsedMs: number, 
 /**
- * Some of the locations searched are not completely indexed yet. The same query finds more
- * once `search.indexStatusChanged` says that they are.
+ * Some of the names or contents searched are not completely indexed yet. The same query
+ * finds more once `search.indexStatusChanged` says that they are.
  */
 incomplete: boolean, 
 /**
@@ -833,7 +844,8 @@ incomplete: boolean,
  */
 reading: SearchProgress | null, 
 /**
- * Folders that could not be read, for example without permission. Their items are missing.
+ * Folders that could not be read while this query looked through a folder outside the
+ * index, for example without permission. Their items are missing.
  */
 skipped: number, 
 /**
