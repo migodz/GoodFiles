@@ -5,7 +5,7 @@ import css from "./button.module.css";
 type Native = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className">;
 
 /** A key that is still held from the page before does not press what appears under it. */
-const ignoreHeldKey = (event: KeyboardEvent) => {
+export const ignoreHeldKey = (event: KeyboardEvent) => {
   if (event.repeat && event.key === "Enter") event.preventDefault();
 };
 
@@ -13,16 +13,19 @@ interface ButtonProps extends Native {
   icon?: Icon;
   /** One primary button per view. */
   variant?: "primary" | "secondary" | "ghost" | "danger";
+  /** Small ones stand within a line of text. */
+  size?: "small" | "normal";
   /** Receives the keyboard when it moves to the page. */
   "data-page-focus"?: boolean | undefined;
   children: ReactNode;
 }
 
-export function Button({ icon: Glyph, variant = "secondary", children, ...rest }: ButtonProps) {
+export function Button(props: ButtonProps) {
+  const { icon: Glyph, variant = "secondary", size = "normal", children, ...rest } = props;
   return (
     <button
       type="button"
-      className={`${css.button} ${css[variant]}`}
+      className={`${css.button} ${css[variant]} ${css[size]}`}
       onKeyDown={ignoreHeldKey}
       {...rest}
     >
@@ -41,7 +44,14 @@ interface IconButtonProps extends Native {
 
 export function IconButton({ icon: Glyph, label, size = 17, ...rest }: IconButtonProps) {
   return (
-    <button type="button" className={css.icon} aria-label={label} title={label} {...rest}>
+    <button
+      type="button"
+      className={css.icon}
+      aria-label={label}
+      title={label}
+      onKeyDown={ignoreHeldKey}
+      {...rest}
+    >
       <Glyph size={size} aria-hidden />
     </button>
   );

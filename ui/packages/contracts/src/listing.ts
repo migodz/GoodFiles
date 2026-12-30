@@ -133,14 +133,18 @@ export class Listing {
   #chunks: EntriesFrame[] = [];
   #order: OrderFrame | null = null;
   #revision = 0;
+  #closed = false;
 
   constructor(id: number) {
     this.id = id;
   }
 
-  /** Returns false for a frame that is older than what is shown. */
+  /**
+   * Returns false for a frame that is older than what is shown, or that comes after `close`.
+   * The listing owns the frames that it takes, and frees them.
+   */
   apply(frame: Frame): boolean {
-    if (frame.listing !== this.id) return false;
+    if (this.#closed || frame.listing !== this.id) return false;
     if (frame.type === "order") {
       if (this.#order && frame.revision < this.#order.revision) return false;
       this.#order = frame;
@@ -150,13 +154,21 @@ export class Listing {
       if (this.#chunks.some((chunk) => chunk.revision > frame.revision && replaces(chunk, frame))) {
         return false;
       }
-      // Replaced chunks are let go, so that refreshing does not use more and more memory.
-      this.#chunks = [...this.#chunks.filter((chunk) => !replaces(frame, chunk)), frame].sort(
-        (a, b) => a.revision - b.revision,
-      );
+      const kept = this.#chunks.filter((chunk) => !replaces(frame, chunk));
+      const gone = this.#chunks.filter((chunk) => !kept.includes(chunk) && chunk !== frame);
+      this.#chunks = [...kept, frame].sort((a, b) => a.revision - b.revision);
+      gone.forEach(free);
     }
     this.#revision = Math.max(this.#revision, frame.revision);
     return true;
+  }
+
+  /** Gives the memory back. The rows keep their numbers, but have no entries any more. */
+  close(): void {
+    this.#closed = true;
+    const gone = this.#chunks;
+    this.#chunks = [];
+    gone.forEach(free);
   }
 
   get revision(): number {
@@ -235,6 +247,14 @@ export class Listing {
     }
     return undefined;
   }
+}
+
+/**
+ * Gives the memory of a frame back at once. The garbage collector hardly notices it: it sees
+ * a small object that refers to several megabytes, and with every refresh there is another one.
+ */
+function free({ names }: EntriesFrame): void {
+  (names.buffer as ArrayBuffer).transfer(0);
 }
 
 const decoder = new TextDecoder("utf-16le", { ignoreBOM: true });
