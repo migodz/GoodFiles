@@ -4,7 +4,7 @@
 use crate::FetchError;
 use gf_install::ARCHITECTURE;
 use semver::Version;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 const RELEASES: &str = "https://github.com/migodz/GoodFiles/releases";
 /// Drafts are not part of the answer without an account. 60 requests an hour for each address.
@@ -15,8 +15,9 @@ const ENVELOPE: &str = "release.json";
 const LARGEST_LIST: usize = 8 << 20;
 const LARGEST_ENVELOPE: usize = 1 << 20;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Channel {
+    #[default]
     Stable,
     /// Whatever is newest, also when that is a stable version.
     Preview,

@@ -218,9 +218,13 @@ fn an_interrupted_range_goes_on_where_it_stopped() {
     );
 }
 
-/// Every connection ends after so many bytes.
+/// Every connection ends after so many bytes, and nothing comes any more after 50 of them, so
+/// that a client without a limit fails, too.
 fn unreliable(most: usize) -> Server {
-    Server::new(move |request, _, stream| {
+    Server::new(move |request, before, stream| {
+        if before >= 50 {
+            return respond(stream, "404 Not Found", "", b"");
+        }
         let (first, last) = range(request);
         let length = last - first + 1;
         let head = format!(
