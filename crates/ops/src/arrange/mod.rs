@@ -5,21 +5,31 @@
 //! is free when it is needed, see [`plan`]. They are announced together, so that even a long
 //! list costs only a few writes to the journal. The transfer engine does the rest: items that
 //! go to another drive, and those whose name is taken by something that stays.
+//!
+//! What gets a new name in a folder whose own new name is taken gets it first. So it goes
+//! wherever the folder goes, and stays with it when the folder stays.
 
+mod legal;
 mod plan;
 mod round;
 #[cfg(test)]
 mod tests;
+mod track;
 
+pub use legal::contradictions;
+
+use crate::disk::Disk;
 use crate::names::{folders, key};
 use crate::paths::shown;
 use crate::transfer::{Entry, Mode, Opened, Phase, Transfer};
 use crate::work::{Tools, Work};
+use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use round::Round;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use track::{Track, Tracking, join};
 
 /// Both paths are exact and include the name.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -33,8 +43,11 @@ pub struct Arrange {
     list: List,
     /// Compares copies on another drive with the original.
     verify: bool,
-    /// Items that never had a chance.
+    /// Why nothing is done at all.
     refused: Vec<ErrorInfo>,
+    /// The plan was found to be possible.
+    checked: bool,
+    track: Track,
     /// What the transfer engine could not do in the last attempt.
     entries: Vec<Entry>,
     opened: Vec<Opened>,
@@ -52,16 +65,23 @@ struct List {
 impl Arrange {
     /// `folders` are created first, each after the one that contains it. One that exists
     /// already is used as it is.
+    ///
+    /// When some of this cannot be done together, whatever is on the disk, the first attempt
+    /// changes nothing and says which items are to blame.
     pub fn new(folders: Vec<PathBuf>, moves: Vec<Relocation>, verify: bool) -> Self {
-        let folders = folders.into_iter().map(|path| (path, 0)).collect();
-        let mut arrange = Self::reversing(folders, vec![]);
-        arrange.verify = verify;
-        arrange.add(moves);
-        arrange
+        Self {
+            list: List {
+                folders: folders.into_iter().map(|path| (path, 0)).collect(),
+                moves,
+                ..List::default()
+            },
+            verify,
+            ..Self::default()
+        }
     }
 
-    /// For taking back an earlier operation. `folders` come with their attributes, `removals`
-    /// are folders that are deleted once everything has left them.
+    /// For taking back an earlier operation, which was possible. `folders` come with their
+    /// attributes, `removals` are folders that are deleted once everything has left them.
     pub fn reversing(folders: Vec<(PathBuf, u32)>, removals: Vec<PathBuf>) -> Self {
         Self {
             list: List {
@@ -69,30 +89,17 @@ impl Arrange {
                 removals,
                 ..List::default()
             },
+            checked: true,
             ..Self::default()
         }
     }
 
     /// Adds moves before the next attempt.
-    pub fn add(&mut self, moves: Vec<Relocation>) {
-        let moves_now = self.list.moves.iter();
-        let mut known: HashSet<Vec<u16>> = moves_now.map(|m| key(m.from.as_os_str())).collect();
-        for relocation in moves {
-            let from = key(relocation.from.as_os_str());
-            let to = key(relocation.to.as_os_str());
-            let refuse = |code| ErrorInfo::new(code).at(shown(&relocation.from));
-            if folders(&to).any(|folder| folder == from) {
-                // A folder cannot contain itself.
-                self.refused.push(refuse(ErrorCode::Unsupported));
-            } else if !known.insert(from) {
-                self.refused.push(refuse(ErrorCode::InvalidRequest));
-            } else {
-                self.list.moves.push(relocation);
-            }
-        }
+    pub fn add(&mut self, mut moves: Vec<Relocation>) {
+        self.list.moves.append(&mut moves);
     }
 
-    /// Reports an item for which there is no move.
+    /// Refuses everything because of one item.
     pub fn refuse(&mut self, error: ErrorInfo) {
         self.refused.push(error);
     }
@@ -115,61 +122,81 @@ impl Arrange {
 
 impl Work for Arrange {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
-        let mut errors = std::mem::take(&mut self.refused);
-        tools.watch.total(errors.len() as i64, 0);
-        errors.iter().for_each(|_| tools.control.finished_item());
+        if !self.checked {
+            tools.watch.phase(Phase::Preparing);
+            self.refused.extend(legal::problems(tools.disk, &self.list));
+            self.checked = self.refused.is_empty();
+        }
+        if !self.refused.is_empty() {
+            // Another attempt finds the same.
+            self.checked = true;
+            tools.watch.total(self.refused.len() as i64, 0);
+            self.refused
+                .iter()
+                .for_each(|_| tools.control.finished_item());
+            return Ok(self.refused.clone());
+        }
+        let result = self.attempt(tools);
+        let mut left: HashSet<&Path> = self.entries.iter().map(|entry| &*entry.source).collect();
+        let moves = self.list.moves.iter().map(|relocation| &*relocation.from);
+        left.extend(moves);
+        let again = |path: &Path| left.contains(path);
+        self.track.close(tools.recorder, again);
+        result
+    }
+}
 
+/// What the user decided about a source and a target.
+type Decisions = HashMap<(PathBuf, PathBuf), Resolution>;
+
+impl Arrange {
+    fn attempt(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
+        let mut errors = vec![];
         let mut todo = std::mem::take(&mut self.list);
-        // What was not decided yet may have to wait for others again.
-        let all = std::mem::take(&mut self.entries).into_iter();
-        let (mut entries, again) = all.partition::<Vec<_>, _>(|entry| entry.decision.is_some());
-        todo.moves.extend(again.into_iter().map(|entry| Relocation {
-            from: entry.source,
-            to: entry.target,
-        }));
+        // These may have to wait for others again, or others for them.
+        let mut decisions = Decisions::new();
+        for entry in std::mem::take(&mut self.entries) {
+            if let Some(decision) = entry.decision {
+                decisions.insert((entry.source.clone(), entry.target.clone()), decision);
+            }
+            todo.moves.push(Relocation {
+                from: entry.source,
+                to: entry.target,
+            });
+        }
         let mut opened = std::mem::take(&mut self.opened);
         tools.watch.total(todo.len() as i64, 0);
-        let source = |entry: &Entry| key(entry.source.as_os_str());
         // Names that nobody can get for now, because their items could not leave.
-        let mut stuck: HashSet<Vec<u16>> = entries.iter().map(source).collect();
+        let of_folder = |folder: &Opened| key(folder.source().as_os_str());
+        let mut stuck: HashSet<Vec<u16>> = opened.iter().map(of_folder).collect();
         loop {
             tools.watch.phase(Phase::Preparing);
-            let mut round = Round::new(tools, &todo, &stuck, self.verify);
+            let mut round = Round::new(tools, &todo, &stuck, &decisions, &self.track, self.verify);
             let result = round.go();
-            let done = round.finish();
+            let mut done = round.finish();
             self.list.append(done.failed);
             self.entries.extend(done.failed_entries);
             self.opened.extend(done.opened);
             errors.extend(done.errors);
-            entries.extend(done.entries);
-            if result.is_err() {
-                self.entries.extend(entries);
+            if let Err(error) = result {
+                self.entries.extend(done.entries);
                 self.opened.extend(opened);
                 self.list.append(done.blocked);
-                result?;
-                return Ok(errors);
+                return Err(error);
             }
-            let tried = entries.len();
             let mut moved = 0;
-            if !entries.is_empty() || !opened.is_empty() {
-                let transfer = Transfer {
-                    verify: self.verify,
-                    ..Transfer::new(tools, Mode::Move)
-                };
-                let outcome =
-                    transfer.run(std::mem::take(&mut entries), std::mem::take(&mut opened));
-                moved = tried.saturating_sub(outcome.failures.len());
-                self.opened.extend(outcome.folders);
-                for failure in outcome.failures {
-                    errors.push(failure.error);
-                    self.entries.push(failure.entry);
-                }
+            if !done.entries.is_empty() || !opened.is_empty() {
+                let folders = std::mem::take(&mut opened);
+                let blocked = (&mut done.blocked, &mut done.blocked_errors);
+                moved = self.transfer(tools, done.entries, folders, blocked, &mut errors);
             }
             if let Err(error) = tools.control.check() {
                 self.list.append(done.blocked);
                 return Err(error);
             }
-            stuck.extend(self.entries.iter().map(source));
+            let source = |entry: &Entry| key(entry.source.as_os_str());
+            stuck = self.entries.iter().map(source).collect();
+            stuck.extend(self.opened.iter().map(of_folder));
             let failed = self.list.moves.iter();
             stuck.extend(failed.map(|relocation| key(relocation.from.as_os_str())));
             if moved == 0 || done.blocked.len() == 0 {
@@ -184,11 +211,204 @@ impl Work for Arrange {
             todo = done.blocked;
         }
     }
+
+    /// Hands items to the transfer engine, those first that go into folders which it moves, too.
+    /// Returns the number of those that did not fail.
+    fn transfer(
+        &mut self,
+        tools: &Tools<'_>,
+        mut entries: Vec<Entry>,
+        mut folders: Vec<Opened>,
+        blocked: (&mut List, &mut Vec<ErrorInfo>),
+        errors: &mut Vec<ErrorInfo>,
+    ) -> usize {
+        let mut moved = 0;
+        while !entries.is_empty() || !folders.is_empty() {
+            let (waits, able) = self.without_failed(entries);
+            for entry in waits {
+                // As when it would have moved at once.
+                tools.watch.total(1, 0);
+                let error = ErrorInfo::new(ErrorCode::AlreadyExists).at(shown(&entry.source));
+                blocked.1.push(error);
+                blocked.0.moves.push(Relocation {
+                    from: entry.source,
+                    to: entry.target,
+                });
+            }
+            let (later, now) = in_order(able);
+            entries = later;
+            let targets: HashMap<PathBuf, PathBuf> = now
+                .iter()
+                .map(|entry| (entry.source.clone(), entry.target.clone()))
+                .collect();
+            let sources = entries.iter().map(|entry| entry.source.clone()).collect();
+            self.track.begin(targets, sources);
+            let emptied: Vec<PathBuf> = folders.iter().map(|f| f.source().to_owned()).collect();
+            let outcome = Transfer {
+                verify: self.verify,
+                ..Transfer::new(
+                    &Tools {
+                        recorder: &Tracking {
+                            tools,
+                            track: &self.track,
+                        },
+                        ..*tools
+                    },
+                    Mode::Move,
+                )
+            }
+            .run(now.clone(), folders);
+            let cancelled = tools.control.check().is_err();
+            moved += now.len().saturating_sub(outcome.failures.len());
+            let gone = |path: &&PathBuf| tools.disk.facts(path).is_err();
+            moved += emptied.iter().filter(gone).count();
+            let mut failed: HashSet<PathBuf> = HashSet::new();
+            for failure in outcome.failures {
+                failed.insert(failure.entry.source.clone());
+                errors.push(failure.error);
+                self.entries.push(failure.entry);
+            }
+            for entry in &now {
+                let went = self.track.went(&entry.source);
+                if failed.contains(&entry.source) {
+                    continue;
+                }
+                if cancelled && tools.disk.facts(&entry.source).is_ok() {
+                    // Nobody says so of what was not tried.
+                    let rest = unfinished(tools.disk, entry.clone(), &outcome.folders);
+                    let rest = rest.into_iter();
+                    self.entries
+                        .extend(rest.filter(|entry| !failed.contains(&entry.source)));
+                    continue;
+                }
+                // What belongs into a folder goes where the folder is now.
+                let place = went.unwrap_or_else(|| entry.source.clone());
+                if place != entry.target {
+                    blocked.0.follow(&entry.target, &place);
+                    self.list.follow(&entry.target, &place);
+                }
+            }
+            // Of a folder that went to another drive in part, some items are where they were.
+            let find = |path: &mut PathBuf| {
+                if let Some(now) = self.track.now(path)
+                    && tools.disk.facts(path).is_err()
+                {
+                    self.track.followed(path, &now);
+                    *path = now;
+                }
+            };
+            let lists = [&mut *blocked.0, &mut self.list];
+            for relocation in lists.into_iter().flat_map(|list| &mut list.moves) {
+                find(&mut relocation.from);
+            }
+            for entry in &mut self.entries {
+                find(&mut entry.source);
+                if let Some(now) = self.track.now(&entry.target) {
+                    entry.target = now;
+                }
+            }
+            folders = outcome.folders;
+            if entries.is_empty() || cancelled {
+                break;
+            }
+        }
+        self.entries.append(&mut entries);
+        self.opened.append(&mut folders);
+        moved
+    }
+}
+
+impl Arrange {
+    /// Splits off folders in which something could not get its new name. They would take it
+    /// along under the old one.
+    fn without_failed(&self, entries: Vec<Entry>) -> (Vec<Entry>, Vec<Entry>) {
+        let moves = self.list.moves.iter().map(|relocation| &relocation.from);
+        let failed = moves.chain(self.entries.iter().map(|entry| &entry.source));
+        let above = above(failed);
+        entries
+            .into_iter()
+            .partition(|entry| above.contains(&key(entry.source.as_os_str())))
+    }
+}
+
+/// Keys of all folders around the paths.
+fn above<'a>(paths: impl Iterator<Item = &'a PathBuf>) -> HashSet<Vec<u16>> {
+    let mut above = HashSet::new();
+    for path in paths {
+        for folder in folders(&key(path.as_os_str())) {
+            if !above.insert(folder.to_vec()) {
+                break;
+            }
+        }
+    }
+    above
+}
+
+/// What is left of an entry whose transfer was cancelled, for another attempt. Of a folder that
+/// is there in part these are the items that did not follow it yet.
+fn unfinished(disk: &dyn Disk, entry: Entry, opened: &[Opened]) -> Vec<Entry> {
+    let inside = |folder: &&Opened| folder.source().starts_with(&entry.source);
+    let opened: Vec<&Opened> = opened.iter().filter(inside).collect();
+    if opened.is_empty() {
+        return vec![entry];
+    }
+    let sources: HashSet<&Path> = opened.iter().map(|folder| folder.source()).collect();
+    let mut rest = vec![];
+    for folder in opened {
+        let Ok(children) = disk.list(folder.source()) else {
+            rest.push(Entry {
+                source: folder.source().to_owned(),
+                target: folder.target().to_owned(),
+                decision: Some(Resolution::Merge),
+            });
+            continue;
+        };
+        for (name, _) in children {
+            let source = folder.source().join(&name);
+            if !sources.contains(&*source) {
+                rest.push(Entry {
+                    source,
+                    target: folder.target().join(&name),
+                    decision: None,
+                });
+            }
+        }
+    }
+    rest
+}
+
+/// Splits off entries that have to wait: folders into which, or out of which, others go.
+fn in_order(entries: Vec<Entry>) -> (Vec<Entry>, Vec<Entry>) {
+    let paths = entries
+        .iter()
+        .flat_map(|entry| [&entry.source, &entry.target]);
+    let above = above(paths);
+    let waits = |entry: &Entry| above.contains(&key(entry.source.as_os_str()));
+    let (later, now): (Vec<_>, Vec<_>) = entries.into_iter().partition(waits);
+    // Cannot happen: they would be inside each other.
+    if now.is_empty() {
+        (now, later)
+    } else {
+        (later, now)
+    }
 }
 
 impl List {
     fn len(&self) -> usize {
         self.folders.len() + self.removals.len() + self.moves.len()
+    }
+
+    /// Changes new paths in the folder `planned`, which is at `now` instead.
+    fn follow(&mut self, planned: &Path, now: &Path) {
+        let targets = self.moves.iter_mut().map(|relocation| &mut relocation.to);
+        let targets = targets.chain(self.folders.iter_mut().map(|(path, _)| path));
+        for path in targets {
+            if let Ok(below) = path.strip_prefix(planned)
+                && !below.as_os_str().is_empty()
+            {
+                *path = join(now, below);
+            }
+        }
     }
 
     fn append(&mut self, mut other: Self) {

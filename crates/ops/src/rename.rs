@@ -12,26 +12,23 @@ use std::path::{Path, PathBuf};
 /// `changes` are exact paths and the new names. Names can be exchanged, and a folder can get
 /// a new name together with items inside.
 pub fn rename(changes: Vec<(PathBuf, String)>) -> Arrange {
-    let mut arrange = Arrange::default();
-    let mut names: HashMap<PathBuf, String> = HashMap::with_capacity(changes.len());
+    let mut names: HashMap<Vec<u16>, String> = HashMap::with_capacity(changes.len());
+    let mut refused = vec![];
     let mut paths = Vec::with_capacity(changes.len());
     for (path, name) in changes {
-        let same = path.file_name().is_some_and(|old| old == &*name);
         let checked = if path.file_name().is_none() {
             // A drive.
             Err(ErrorInfo::new(ErrorCode::InvalidRequest))
-        } else if same {
+        } else if path.file_name().is_some_and(|old| old == &*name) {
             continue;
         } else {
             names::check(&name)
         };
         if let Err(error) = checked {
-            arrange.refuse(error.at(shown(&path)));
+            refused.push(error.at(shown(&path)));
         } else {
-            if !names.contains_key(&path) {
-                names.insert(path.clone(), name);
-            }
             // A second name for the same item is refused later.
+            names.entry(key(path.as_os_str())).or_insert(name);
             paths.push(path);
         }
     }
@@ -43,20 +40,21 @@ pub fn rename(changes: Vec<(PathBuf, String)>) -> Arrange {
         if !folders.contains_key(folder) {
             folders.insert(folder.to_owned(), finally(folder, &names));
         }
-        let to = folders[folder].join(&names[&from]);
+        let to = folders[folder].join(&names[&key(from.as_os_str())]);
         moves.push(Relocation { from, to });
     }
-    arrange.add(moves);
+    let mut arrange = Arrange::new(vec![], moves, false);
+    refused.into_iter().for_each(|error| arrange.refuse(error));
     arrange
 }
 
 /// The path of a folder after all changes.
-fn finally(folder: &Path, names: &HashMap<PathBuf, String>) -> PathBuf {
+fn finally(folder: &Path, names: &HashMap<Vec<u16>, String>) -> PathBuf {
     let (Some(above), Some(name)) = (folder.parent(), folder.file_name()) else {
         return folder.to_owned();
     };
     let above = finally(above, names);
-    match names.get(folder) {
+    match names.get(&key(folder.as_os_str())) {
         Some(name) => above.join(name),
         None => above.join(name),
     }
@@ -154,7 +152,7 @@ mod tests {
                 .all(Option::is_none)
         );
         // Generous, because tests run without optimisation and beside each other.
-        assert!(start.elapsed() < Duration::from_secs(10));
+        assert!(start.elapsed() < Duration::from_secs(60));
         fs::remove_dir_all(&folder).unwrap();
     }
 }

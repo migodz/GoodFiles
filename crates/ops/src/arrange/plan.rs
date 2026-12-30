@@ -96,6 +96,11 @@ impl Plan {
         self.before[event].iter().map(|before| *before as usize)
     }
 
+    /// What waits for an event, with the same exception.
+    pub fn after(&self, event: usize) -> impl Iterator<Item = usize> {
+        self.after[event].iter().map(|after| *after as usize)
+    }
+
     /// Whether nothing else has to wait for a move.
     pub fn is_last(&self, index: usize) -> bool {
         self.after[self.leave(index)].is_empty() && self.after[self.arrive(index)].is_empty()
@@ -133,8 +138,9 @@ impl Plan {
 
     fn connect_two(&mut self, first: Option<u32>, then: usize) {
         let Some(first) = first else { return };
+        let own = (first as usize) < self.moves && first as usize + self.moves == then;
         // A change of the letter case arrives where it leaves.
-        if first as usize != then && first as usize + self.moves != then {
+        if first as usize != then && !own {
             self.before[then].push(first);
             self.after[first as usize].push(then as u32);
         }
@@ -379,6 +385,8 @@ mod tests {
         // The new folder takes the name of the old one, and the item stays in it.
         let steps = plan(&[("/a", "/b"), ("/a/x", "/a/x")], &["/a"], &[]);
         assert_eq!(steps, [Leave(1), Go(0), Create(0), Arrive(1)]);
+        let steps = plan(&[("/a", "/b")], &["/b/c"], &[]);
+        assert_eq!(steps, [Go(0), Create(0)]);
         let steps = plan(&[("/a", "/b"), ("/a/x", "/b/y")], &[], &[]);
         assert_eq!(steps, [Leave(1), Go(0), Arrive(1)]);
     }
@@ -426,13 +434,6 @@ mod tests {
                 }
             };
             let targets: Vec<String> = (0..items.len()).map(path).collect();
-            let into_itself = |index: usize| {
-                let (from, to) = (&items[index], &targets[index]);
-                to.starts_with(&format!("{from}/"))
-            };
-            if (0..items.len()).any(into_itself) {
-                continue;
-            }
             let moves: Vec<(&str, &str)> = items
                 .iter()
                 .zip(&targets)

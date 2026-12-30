@@ -251,6 +251,21 @@ pub fn cancelled(work: &mut dyn Work, disk: &Faulty<Real>, journal: &Journal) ->
     notes
 }
 
+/// One attempt that is cancelled at a step of the disk.
+pub fn cancelled_at(
+    work: &mut dyn Work,
+    disk: &Faulty<Real>,
+    journal: &Journal,
+    step: Step,
+    rest: Option<Resolution>,
+    at: usize,
+) -> (Result<Vec<ErrorInfo>>, Notes) {
+    let control = Arc::new(Control::new(Arc::default()));
+    let cancel = control.clone();
+    disk.at_step(at, move || cancel.cancel());
+    carry_out(work, disk, journal, step, rest, &control, None)
+}
+
 fn carry_out(
     work: &mut dyn Work,
     disk: &Faulty<Real>,
