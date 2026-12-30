@@ -95,9 +95,9 @@ fn extension(name: &[u16]) -> (u16, FileKind) {
 }
 
 #[cfg(windows)]
-pub use windows_impl::identity;
-#[cfg(windows)]
 use windows_impl::{each, item};
+#[cfg(windows)]
+pub use windows_impl::{identity, os_error};
 
 #[cfg(windows)]
 mod windows_impl {
@@ -215,7 +215,7 @@ mod windows_impl {
         Ok(())
     }
 
-    fn os_error(error: &windows::core::Error) -> std::io::Error {
+    pub fn os_error(error: &windows::core::Error) -> std::io::Error {
         let code = WIN32_ERROR::from_error(error).map_or(error.code().0, |e| e.0 as i32);
         std::io::Error::from_raw_os_error(code)
     }

@@ -9,6 +9,8 @@
 mod changes;
 mod folder;
 mod group;
+#[cfg(any(windows, test))]
+mod notify;
 mod open;
 mod read;
 mod schedule;

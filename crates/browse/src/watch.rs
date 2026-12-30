@@ -41,6 +41,14 @@ impl Listener {
 /// Reports from Windows.
 pub struct System;
 
+#[cfg(windows)]
+impl Source for System {
+    fn watch(&self, folder: &Path, listener: Listener) -> Result<Box<dyn Send>> {
+        crate::notify::watch(folder, listener)
+    }
+}
+
+#[cfg(not(windows))]
 impl Source for System {
     fn watch(&self, _: &Path, _: Listener) -> Result<Box<dyn Send>> {
         Err(std::io::ErrorKind::Unsupported.into())

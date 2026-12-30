@@ -1986,3 +1986,132 @@ fn operations_of_the_application_show_at_once_without_reports() {
     assert_eq!([number(0), number(3), number(4)], renamed);
     live.end();
 }
+
+/// With the reports of Windows.
+#[cfg(windows)]
+mod windows_reports {
+    use super::*;
+
+    fn live(name: &str, files: &[&str]) -> Live {
+        // Checks come too late to be mistaken for reports.
+        Live::new(name, files, Some(Arc::new(System)), LONG * 10)
+    }
+
+    #[test]
+    fn changes_show_within_half_a_second() {
+        let live = live("reported", &["a.txt", "b.txt"]);
+        let number = live.rows()[0].0;
+        let path = |name: &str| live.folder.join(name);
+        let mut times = vec![];
+        let mut wait = |names: &[&str]| {
+            let began = std::time::Instant::now();
+            live.wait("a change", |live| live.names() == names);
+            times.push(began.elapsed());
+        };
+        fs::write(path("c.txt"), "").unwrap();
+        wait(&["a.txt", "b.txt", "c.txt"]);
+        fs::rename(path("a.txt"), path("新.txt")).unwrap();
+        wait(&["b.txt", "c.txt", "新.txt"]);
+        assert_eq!(live.rows()[2].0, number);
+        fs::remove_file(path("b.txt")).unwrap();
+        wait(&["c.txt", "新.txt"]);
+        fs::create_dir(path("folder")).unwrap();
+        wait(&["folder", "c.txt", "新.txt"]);
+        fs::rename(path("folder"), path("文件夹")).unwrap();
+        wait(&["文件夹", "c.txt", "新.txt"]);
+        // A runner that others use as well can be slow now and then.
+        times.sort();
+        assert!(times[2] < Duration::from_millis(500), "{times:?}");
+        live.end();
+    }
+
+    #[test]
+    fn ten_thousand_files_at_once_all_arrive() {
+        let live = live("burst", &[]);
+        std::thread::scope(|scope| {
+            for writer in 0..4 {
+                let folder = &live.folder;
+                scope.spawn(move || {
+                    for i in 0..2500 {
+                        let path = folder.join(format!("{writer}-{i}.txt"));
+                        fs::write(&path, "").unwrap();
+                        if i % 2 == 0 {
+                            fs::remove_file(path).unwrap();
+                        }
+                    }
+                });
+            }
+        });
+        live.wait("all files", |live| live.rows().len() == 5000);
+        live.end();
+    }
+
+    #[test]
+    fn an_open_folder_can_be_deleted_and_comes_back() {
+        let live = live("deleted", &["a"]);
+        fs::remove_dir_all(&live.folder).unwrap();
+        let missing = [Some("notFound".into())];
+        live.wait("an error", |live| live.progress().ends_with(&missing));
+        live.wait("its name to be free", |live| {
+            fs::create_dir(&live.folder).is_ok()
+        });
+        fs::write(live.folder.join("b"), "").unwrap();
+        live.runtime
+            .context()
+            .for_window(WindowId(1))
+            .call::<RefreshListing>(ListingParams {
+                listing: live.listing,
+            })
+            .unwrap();
+        fs::write(live.folder.join("c"), "").unwrap();
+        live.wait("the new folder", |live| live.names() == ["b", "c"]);
+        live.end();
+    }
+
+    #[test]
+    fn an_open_folder_can_be_moved_away_and_exchanged() {
+        let check = Duration::from_millis(200);
+        let live = Live::new("exchanged", &["a"], Some(Arc::new(System)), check);
+        let elsewhere = live.folder.with_extension("moved");
+        move_folder(&live.folder, &elsewhere);
+        let missing = [Some("notFound".into())];
+        live.wait("an error", |live| live.progress().ends_with(&missing));
+        fs::create_dir(&live.folder).unwrap();
+        live.wait("the new folder", |live| live.names().is_empty());
+        // Reported by the new one, not by the one that is elsewhere.
+        fs::write(elsewhere.join("b"), "").unwrap();
+        fs::write(live.folder.join("c"), "").unwrap();
+        live.wait("a new file", |live| live.names() == ["c"]);
+        fs::remove_dir_all(elsewhere).unwrap();
+        live.end();
+    }
+
+    #[test]
+    fn closing_lets_go_of_the_folder() {
+        let live = live("released", &[]);
+        fs::create_dir(live.folder.join("inner")).unwrap();
+        let context = live.runtime.context().for_window(WindowId(1));
+        let inner = context
+            .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+                path: path_text(live.folder.join("inner")),
+                view: view(""),
+                elevated: false,
+            })
+            .unwrap();
+        context
+            .call::<CloseListing>(ListingParams {
+                listing: inner.listing,
+            })
+            .unwrap();
+        context
+            .call::<CloseListing>(ListingParams {
+                listing: live.listing,
+            })
+            .unwrap();
+        // Not possible while something inside is open.
+        let moved = live.folder.with_extension("moved");
+        move_folder(&live.folder, &moved);
+        fs::remove_dir_all(moved).unwrap();
+        live.end();
+    }
+}
