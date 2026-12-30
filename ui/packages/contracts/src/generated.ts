@@ -118,7 +118,7 @@ export type Empty = Record<symbol, never>;
  */
 export type EnvironmentChanged = { info: AppInfo, };
 
-export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "rateLimited" | "network";
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "rateLimited" | "network";
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
@@ -130,7 +130,7 @@ export type ErrorInfo = { code: ErrorCode,
  */
 path?: string, 
 /**
- * Windows error code (HRESULT), shown behind "copy details".
+ * Windows error code as HRESULT, such as 0x80070005; shown behind "copy details".
  */
 osCode?: number, };
 

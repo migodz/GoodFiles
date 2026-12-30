@@ -1,10 +1,13 @@
-use crate::{Result, perf};
+use crate::pool::Lanes;
+use crate::resource::{Resource, ResourceHandler, ResourceRequest};
+use crate::{CancelToken, Pool, Result, perf};
 use gf_contracts::{Command, ErrorCode, ErrorInfo, Event, ItemRef, ListingId};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, Weak, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
+use std::time::Duration;
 
 /// A part of the application with its own commands. See docs/architecture/modules.md.
 pub trait Module: Send + Sync + 'static {
@@ -19,7 +22,8 @@ pub trait Module: Send + Sync + 'static {
     /// A window closed; release what was opened for it.
     fn window_closed(&self, _window: WindowId) {}
 
-    /// Called once before the process ends. Finish writes within one second.
+    /// Called once before the process ends. Finish writes within one second. Ordered requests
+    /// that arrived before have been answered, unless they took longer than a second.
     fn stop(&self) {}
 }
 
@@ -53,7 +57,18 @@ pub trait Sink: Send + Sync + 'static {
     fn run(&self, on: WindowId, task: WindowTask);
 }
 
-type Handler = Box<dyn Fn(&Context, Value) -> Result<Value> + Send + Sync>;
+type Run = Box<dyn Fn(&Context, Value) -> Result<Value> + Send + Sync>;
+/// Name and number of the lane in which a request waits.
+type Lane = (&'static str, u32);
+/// Finds nothing when the parameters do not match the contract.
+type FindLane = Box<dyn Fn(&Value) -> Option<Lane> + Send + Sync>;
+
+struct Handler {
+    run: Run,
+    /// `None` for requests that run at once.
+    lane: Option<FindLane>,
+}
+
 type Listener = Box<dyn Fn(&Context, &Value) + Send + Sync>;
 
 #[derive(Default)]
@@ -62,6 +77,7 @@ pub struct Builder {
     handlers: HashMap<&'static str, Handler>,
     listeners: HashMap<&'static str, Vec<Listener>>,
     listings: Option<Arc<dyn Listings>>,
+    resources: HashMap<&'static str, ResourceHandler>,
 }
 
 impl Builder {
@@ -76,21 +92,85 @@ impl Builder {
         self
     }
 
-    /// Handlers may block: they run on worker threads, never on the window's thread.
+    /// Handlers may block: they run on worker threads, never on the window's thread. Requests
+    /// run side by side and may overtake each other, so that a slow one holds up nothing. Use
+    /// [`Builder::ordered`] where a later request must not be overtaken by an earlier one.
     pub fn command<C: Command>(
         &mut self,
         handler: impl Fn(&Context, C::Params) -> Result<C::Result> + Send + Sync + 'static,
     ) {
-        let previous = self.handlers.insert(
-            C::NAME,
-            Box::new(move |context, params| {
-                let params = serde_json::from_value(params)
-                    .map_err(|_| ErrorInfo::new(ErrorCode::InvalidRequest))?;
-                let result = handler(context, params)?;
-                serde_json::to_value(result).map_err(|_| ErrorInfo::new(ErrorCode::Internal))
-            }),
+        self.add::<C>(handler, None);
+    }
+
+    /// Like [`Builder::command`], but requests of one window that have the same lane run one
+    /// after another, in the order in which the interface sent them. A lane is a name, which
+    /// commands may share, and a number, such as the listing that is changed; keep it narrow,
+    /// because everything in it waits for a slow request. Calls from other modules run at once.
+    pub fn ordered<C: Command>(
+        &mut self,
+        name: &'static str,
+        number: impl Fn(&C::Params) -> u32 + Send + Sync + 'static,
+        handler: impl Fn(&Context, C::Params) -> Result<C::Result> + Send + Sync + 'static,
+    ) {
+        self.add::<C>(
+            handler,
+            Some(Box::new(move |params| {
+                let params = serde_json::from_value(params.clone()).ok()?;
+                Some((name, number(&params)))
+            })),
         );
+    }
+
+    fn add<C: Command>(
+        &mut self,
+        handler: impl Fn(&Context, C::Params) -> Result<C::Result> + Send + Sync + 'static,
+        lane: Option<FindLane>,
+    ) {
+        let run: Run = Box::new(move |context, params| {
+            let params = serde_json::from_value(params)
+                .map_err(|_| ErrorInfo::new(ErrorCode::InvalidRequest))?;
+            let result = handler(context, params)?;
+            serde_json::to_value(result).map_err(|_| ErrorInfo::new(ErrorCode::Internal))
+        });
+        let previous = self.handlers.insert(C::NAME, Handler { run, lane });
         debug_assert!(previous.is_none(), "{} is registered twice", C::NAME);
+    }
+
+    /// Answers every `https://<host>/…` address that a page loads, such as the source of a
+    /// picture. `host` is one of the reserved names in the contracts.
+    ///
+    /// The media module registers its host like this:
+    ///
+    /// ```
+    /// use gf_contracts::media::PICTURE_HOST;
+    /// use gf_runtime::{Builder, Resource};
+    ///
+    /// # let mut builder = Builder::new();
+    /// builder.resources(PICTURE_HOST, |_context, request| {
+    ///     // `/<token>?w=<px>`; tokens are given out with `media.visuals`.
+    ///     let Some(token) = request.path.strip_prefix('/') else {
+    ///         return Resource::status(404);
+    ///     };
+    ///     // Between units of work: the window may be gone.
+    ///     if request.cancel.is_cancelled() {
+    ///         return Resource::status(404);
+    ///     }
+    ///     let _ = (token, &request.query, &request.range);
+    ///     Resource::bytes("image/webp", vec![])
+    /// });
+    /// ```
+    ///
+    /// Handlers run on worker threads, as many at once as the computer has processors; the
+    /// others wait in the order in which they arrived. WebView2 takes an answer only as a
+    /// whole, so there are no streams: answer a `range` in parts of a few megabytes with
+    /// status 206, and the player asks for the next one.
+    pub fn resources(
+        &mut self,
+        host: &'static str,
+        handler: impl Fn(&Context, &ResourceRequest) -> Resource + Send + Sync + 'static,
+    ) {
+        let previous = self.resources.insert(host, Box::new(handler));
+        debug_assert!(previous.is_none(), "{host} is registered twice");
     }
 
     /// Listeners run on the thread that emits the event; hand long work to another thread.
@@ -115,16 +195,24 @@ impl Builder {
                 handlers: self.handlers,
                 listeners: self.listeners,
                 listings: self.listings,
+                resources: self.resources,
                 sink,
             }),
             window: WindowId::NONE,
+            arrived_ms: perf::now_ms(),
         };
         for module in &self.modules {
             module.start(&context);
         }
+        let pool = Pool::new();
+        let processors = std::thread::available_parallelism().map_or(4, Into::into);
         Runtime {
             context,
             modules: self.modules,
+            waiting: Arc::new(Lanes::new(pool.clone(), 1)),
+            loading: Lanes::new(pool.clone(), processors),
+            pages: Mutex::default(),
+            pool,
         }
     }
 }
@@ -133,6 +221,7 @@ struct Shared {
     handlers: HashMap<&'static str, Handler>,
     listeners: HashMap<&'static str, Vec<Listener>>,
     listings: Option<Arc<dyn Listings>>,
+    resources: HashMap<&'static str, ResourceHandler>,
     sink: Arc<dyn Sink>,
 }
 
@@ -142,6 +231,7 @@ struct Shared {
 pub struct Context {
     shared: Arc<Shared>,
     window: WindowId,
+    arrived_ms: f64,
 }
 
 /// Handle that does not keep the runtime alive, for long-lived threads.
@@ -156,6 +246,7 @@ impl WeakContext {
         self.shared.upgrade().map(|shared| Context {
             shared,
             window: self.window,
+            arrived_ms: perf::now_ms(),
         })
     }
 }
@@ -174,8 +265,21 @@ impl Context {
 
     pub fn for_window(&self, window: WindowId) -> Self {
         Self {
-            shared: self.shared.clone(),
             window,
+            ..self.clone()
+        }
+    }
+
+    /// When the request that is being handled arrived, on the clock of [`perf::now_ms`]. It
+    /// may have waited since then. Work that began later already has its effect.
+    pub fn arrived_ms(&self) -> f64 {
+        self.arrived_ms
+    }
+
+    fn arrived_now(&self) -> Self {
+        Self {
+            arrived_ms: perf::now_ms(),
+            ..self.clone()
         }
     }
 
@@ -183,7 +287,7 @@ impl Context {
     pub fn call<C: Command>(&self, params: C::Params) -> Result<C::Result> {
         let params =
             serde_json::to_value(params).map_err(|_| ErrorInfo::new(ErrorCode::InvalidRequest))?;
-        let result = self.dispatch(C::NAME, params)?;
+        let result = self.arrived_now().dispatch(C::NAME, params)?;
         serde_json::from_value(result).map_err(|_| ErrorInfo::new(ErrorCode::Internal))
     }
 
@@ -249,14 +353,62 @@ impl Context {
             .handlers
             .get(name)
             .ok_or_else(|| ErrorInfo::new(ErrorCode::UnknownCommand))?;
-        catch_unwind(AssertUnwindSafe(|| handler(self, params)))
+        catch_unwind(AssertUnwindSafe(|| (handler.run)(self, params)))
             .unwrap_or_else(|_| Err(ErrorInfo::new(ErrorCode::Internal)))
     }
+}
+
+/// What waits for its turn: messages to be read, then ordered requests.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Turn {
+    Reading(WindowId),
+    Ordered(WindowId, Lane),
 }
 
 pub struct Runtime {
     context: Context,
     modules: Vec<Arc<dyn Module>>,
+    pool: Pool,
+    waiting: Arc<Lanes<Turn>>,
+    loading: Lanes<()>,
+    /// Cancelled when the window closes.
+    pages: Mutex<HashMap<WindowId, CancelToken>>,
+}
+
+struct Request {
+    id: u64,
+    method: String,
+    params: Value,
+}
+
+impl Request {
+    fn read(message: &str) -> Option<Self> {
+        let mut message: Value = serde_json::from_str(message).ok()?;
+        Some(Self {
+            id: message.get("id")?.as_u64()?,
+            method: message
+                .get("method")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned(),
+            params: message.get_mut("params").map_or(json!({}), Value::take),
+        })
+    }
+
+    fn answer(self, context: &Context) -> String {
+        let answer = match context.dispatch(&self.method, self.params) {
+            Ok(result) => json!({ "id": self.id, "result": result }),
+            Err(error) => json!({ "id": self.id, "error": error }),
+        };
+        if perf::kept() {
+            perf::record(gf_contracts::app::PerfMark {
+                name: format!("command:{}", self.method),
+                at_ms: context.arrived_ms,
+                duration_ms: Some(perf::now_ms() - context.arrived_ms),
+            });
+        }
+        answer.to_string()
+    }
 }
 
 impl Runtime {
@@ -264,37 +416,84 @@ impl Runtime {
         &self.context
     }
 
-    /// Answers one message from a window: `{ id, method, params }` in, `{ id, result }`
-    /// or `{ id, error }` out. Every request that has an id gets exactly one answer.
-    pub fn handle(&self, window: WindowId, message: &str) -> Option<String> {
-        let mut message: Value = serde_json::from_str(message).ok()?;
-        let id = message.get("id")?.as_u64()?;
-        let start = perf::now_ms();
-        let method = message
-            .get("method")
-            .and_then(Value::as_str)
-            .unwrap_or("")
-            .to_owned();
-        let params = message.get_mut("params").map_or(json!({}), Value::take);
-        let answer = match self.context.for_window(window).dispatch(&method, params) {
-            Ok(result) => json!({ "id": id, "result": result }),
-            Err(error) => json!({ "id": id, "error": error }),
-        };
-        perf::record(gf_contracts::app::PerfMark {
-            name: format!("command:{method}"),
-            at_ms: start,
-            duration_ms: Some(perf::now_ms() - start),
+    /// Takes one message from a window and returns at once: `{ id, method, params }` in,
+    /// `{ id, result }` or `{ id, error }` out. Every request that has an id gets exactly one
+    /// answer, on a worker thread. Which requests keep their order is said where they are
+    /// registered, see [`Builder::command`] and [`Builder::ordered`].
+    pub fn receive(
+        &self,
+        window: WindowId,
+        message: String,
+        answer: impl FnOnce(String) + Send + 'static,
+    ) {
+        let context = self.context.for_window(window).arrived_now();
+        let (pool, waiting) = (self.pool.clone(), self.waiting.clone());
+        // Messages can be long, so they are read here; one at a time to keep their order.
+        self.waiting.run(Turn::Reading(window), move || {
+            let Some(request) = Request::read(&message) else {
+                return;
+            };
+            let handler = context.shared.handlers.get(request.method.as_str());
+            let lane = handler
+                .and_then(|handler| handler.lane.as_ref())
+                .and_then(|lane| lane(&request.params));
+            let job = move || answer(request.answer(&context));
+            match lane {
+                Some(lane) => waiting.run(Turn::Ordered(window, lane), job),
+                None => pool.run(job),
+            }
         });
-        Some(answer.to_string())
+    }
+
+    /// Host names that modules answer for.
+    pub fn resource_hosts(&self) -> impl Iterator<Item = &'static str> {
+        self.context.shared.resources.keys().copied()
+    }
+
+    /// Answers a request for an address below one of [`Runtime::resource_hosts`] on a worker
+    /// thread. `answer` always runs.
+    pub fn load(
+        &self,
+        window: WindowId,
+        address: &str,
+        range: Option<String>,
+        answer: impl FnOnce(Resource) + Send + 'static,
+    ) {
+        let context = self.context.for_window(window).arrived_now();
+        let cancel = self.pages().entry(window).or_default().clone();
+        let request = ResourceRequest::read(address, range, cancel);
+        self.loading.run((), move || {
+            let found = request.as_ref().and_then(|(host, request)| {
+                let handler = context.shared.resources.get(host.as_str())?;
+                (!request.cancel.is_cancelled()).then_some((handler, request))
+            });
+            answer(match found {
+                Some((handler, request)) => {
+                    catch_unwind(AssertUnwindSafe(|| handler(&context, request)))
+                        .unwrap_or_else(|_| Resource::status(500))
+                }
+                None => Resource::status(404),
+            });
+        });
+    }
+
+    fn pages(&self) -> MutexGuard<'_, HashMap<WindowId, CancelToken>> {
+        self.pages.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn window_closed(&self, window: WindowId) {
+        if let Some(page) = self.pages().remove(&window) {
+            page.cancel();
+        }
         for module in &self.modules {
             module.window_closed(window);
         }
     }
 
+    /// Ends the modules. Ordered requests that already arrived, such as a setting changed just
+    /// before the window closed, are finished first.
     pub fn stop(&self) {
+        self.waiting.wait(Duration::from_secs(1));
         for module in self.modules.iter().rev() {
             module.stop();
         }
@@ -305,8 +504,8 @@ impl Runtime {
 mod tests {
     use super::*;
     use gf_contracts::app::{GetInfo, OpenRequested, OpenWindow, OpenWindowParams};
-    use gf_contracts::{Empty, library::GetTags};
-    use std::sync::Mutex;
+    use gf_contracts::browse::{ListingParams, OpenListing, RefreshListing};
+    use gf_contracts::{Empty, ListingId, library::GetTags};
 
     const WINDOW: WindowId = WindowId(7);
 
@@ -358,15 +557,22 @@ mod tests {
         (runtime, seen, sink)
     }
 
+    fn ask(runtime: &Runtime, message: &str) -> Option<String> {
+        let (send, answer) = mpsc::channel();
+        runtime.receive(WINDOW, message.to_owned(), move |text| {
+            let _ = send.send(text);
+        });
+        answer.recv_timeout(Duration::from_secs(5)).ok()
+    }
+
     #[test]
     fn a_command_answers_and_its_event_reaches_modules_and_the_interface() {
         let (runtime, seen, sink) = runtime();
-        let answer = runtime
-            .handle(
-                WINDOW,
-                r#"{"id":1,"method":"app.openWindow","params":{"path":"D:\\工作"}}"#,
-            )
-            .unwrap();
+        let answer = ask(
+            &runtime,
+            r#"{"id":1,"method":"app.openWindow","params":{"path":"D:\\工作"}}"#,
+        )
+        .unwrap();
         assert_eq!(answer, r#"{"id":1,"result":{}}"#);
         assert_eq!(*seen.lock().unwrap(), ["D:\\工作"]);
         assert_eq!(
@@ -379,8 +585,7 @@ mod tests {
     fn every_failure_is_answered_with_a_code() {
         let (runtime, ..) = runtime();
         let code = |message: &str| {
-            let answer: Value =
-                serde_json::from_str(&runtime.handle(WINDOW, message).unwrap()).unwrap();
+            let answer: Value = serde_json::from_str(&ask(&runtime, message).unwrap()).unwrap();
             answer["error"]["code"].as_str().unwrap().to_owned()
         };
         assert_eq!(code(r#"{"id":1,"method":"app.nothing"}"#), "unknownCommand");
@@ -396,7 +601,7 @@ mod tests {
             code(r#"{"id":1,"method":"app.getInfo","params":{}}"#),
             "internal"
         );
-        assert!(runtime.handle(WINDOW, "not json").is_none());
+        assert!(ask(&runtime, "not json").is_none());
     }
 
     #[test]
@@ -421,5 +626,166 @@ mod tests {
         assert_eq!(open.on_window_thread(|handle| handle).unwrap(), 1234);
         let gone = context.on_window_thread(|handle| handle).unwrap_err();
         assert_eq!(gone.code, ErrorCode::Unavailable);
+    }
+
+    /// Records refreshes in the order in which they run; opening waits for `release`.
+    struct Slow {
+        ran: Arc<Mutex<Vec<u32>>>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl Module for Slow {
+        fn name(&self) -> &'static str {
+            "browse"
+        }
+
+        fn register(self: Arc<Self>, builder: &mut Builder) {
+            let this = self.clone();
+            builder.ordered::<RefreshListing>(
+                "browse.refresh",
+                |params| params.listing.0 % 2,
+                move |context, params| {
+                    assert!(context.arrived_ms() <= perf::now_ms());
+                    this.ran.lock().unwrap().push(params.listing.0);
+                    Ok(Empty {})
+                },
+            );
+            builder.command::<OpenListing>(move |_, _| {
+                let _ = self.release.lock().unwrap().recv();
+                Err(ErrorCode::NotFound.into())
+            });
+        }
+    }
+
+    #[test]
+    fn ordered_requests_keep_their_order_and_wait_for_no_others() {
+        let ran = Arc::new(Mutex::new(vec![]));
+        let (release, blocked) = mpsc::channel();
+        let runtime = Builder::new()
+            .module(Slow {
+                ran: ran.clone(),
+                release: Mutex::new(blocked),
+            })
+            .build(Arc::new(Recorder::default()));
+        let (send, answers) = mpsc::channel();
+        let ask = |method: &str, params: Value| {
+            let send = send.clone();
+            let message = json!({ "id": 1, "method": method, "params": params });
+            runtime.receive(WINDOW, message.to_string(), move |text| {
+                let _ = send.send(text);
+            });
+        };
+        let view = json!({
+            "sort": "name", "descending": false, "foldersFirst": true,
+            "showHidden": false, "collation": "pinyin", "filter": "",
+        });
+        ask("browse.open", json!({ "path": "a", "view": view }));
+        for listing in 0..400 {
+            ask("browse.refresh", json!({ "listing": listing }));
+        }
+        for _ in 0..400 {
+            answers.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        let ran = ran.lock().unwrap().clone();
+        for lane in 0..2 {
+            assert!(ran.iter().copied().filter(|i| i % 2 == lane).is_sorted());
+        }
+        assert_eq!(ran.len(), 400);
+        // Only now the first request ends.
+        drop(release);
+        let text = answers.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(text.contains("notFound"), "{text}");
+    }
+
+    #[test]
+    fn requests_that_arrived_are_finished_before_the_modules_stop() {
+        struct Stopping(Mutex<Vec<u32>>, Arc<Mutex<Vec<u32>>>);
+        impl Module for Stopping {
+            fn name(&self) -> &'static str {
+                "browse"
+            }
+            fn register(self: Arc<Self>, builder: &mut Builder) {
+                builder.ordered::<RefreshListing>(
+                    "browse.refresh",
+                    |_| 0,
+                    move |_,
+                          ListingParams {
+                              listing: ListingId(id),
+                          }| {
+                        std::thread::sleep(Duration::from_millis(5));
+                        self.0.lock().unwrap().push(id);
+                        Ok(Empty {})
+                    },
+                );
+            }
+            fn stop(&self) {
+                self.1.lock().unwrap().clone_from(&self.0.lock().unwrap());
+            }
+        }
+        let at_stop = Arc::new(Mutex::new(vec![]));
+        let runtime = Builder::new()
+            .module(Stopping(Mutex::default(), at_stop.clone()))
+            .build(Arc::new(Recorder::default()));
+        for listing in 0..5 {
+            let message =
+                json!({ "id": 1, "method": "browse.refresh", "params": { "listing": listing } });
+            runtime.receive(WINDOW, message.to_string(), |_| {});
+        }
+        runtime.stop();
+        assert_eq!(*at_stop.lock().unwrap(), [0, 1, 2, 3, 4]);
+    }
+
+    struct Pictures;
+
+    impl Module for Pictures {
+        fn name(&self) -> &'static str {
+            "media"
+        }
+        fn register(self: Arc<Self>, builder: &mut Builder) {
+            builder.resources("picture.example", |context, request| {
+                assert_eq!(context.window(), WINDOW);
+                match request.path.as_str() {
+                    "/broken" => panic!("broken decoder"),
+                    "/long" => {
+                        while !request.cancel.is_cancelled() {
+                            std::thread::yield_now();
+                        }
+                        Resource::status(410)
+                    }
+                    path => Resource::bytes(
+                        "text/plain",
+                        format!("{path} {} {:?}", request.query, request.range).into_bytes(),
+                    ),
+                }
+            });
+        }
+    }
+
+    #[test]
+    fn an_address_is_answered_by_its_module_and_a_closed_window_cancels() {
+        let runtime = Builder::new()
+            .module(Pictures)
+            .build(Arc::new(Recorder::default()));
+        assert!(runtime.resource_hosts().eq(["picture.example"]));
+        let (send, answers) = mpsc::channel();
+        let load = |address: &str, range: Option<&str>| {
+            let send = send.clone();
+            runtime.load(WINDOW, address, range.map(Into::into), move |resource| {
+                let _ = send.send((resource.status, resource.body));
+            });
+        };
+        let answer = || answers.recv_timeout(Duration::from_secs(5)).unwrap();
+        load("https://picture.example/a/b?w=96", Some("bytes=0-"));
+        assert_eq!(answer(), (200, b"/a/b w=96 Some(\"bytes=0-\")".to_vec()));
+        load("https://picture.example/broken", None);
+        assert_eq!(answer().0, 500);
+        for address in ["https://other.example/a", "nonsense"] {
+            load(address, None);
+            assert_eq!(answer().0, 404);
+        }
+        load("https://picture.example/long", None);
+        // The handler may not have begun; then the request ends without it.
+        runtime.window_closed(WINDOW);
+        assert!([410, 404].contains(&answer().0));
     }
 }

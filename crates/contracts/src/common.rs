@@ -18,7 +18,7 @@ pub struct ErrorInfo {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,
-    /// Windows error code (HRESULT), shown behind "copy details".
+    /// Windows error code as HRESULT, such as 0x80070005; shown behind "copy details".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub os_code: Option<u32>,
@@ -35,38 +35,61 @@ impl ErrorInfo {
 
     /// Classifies a failed file system call.
     pub fn from_io(error: &std::io::Error) -> Self {
-        use std::io::ErrorKind as Kind;
-        let os_code = error.raw_os_error();
-        // Windows codes that have no `ErrorKind` of their own.
-        let code = match os_code.filter(|_| cfg!(windows)) {
-            Some(32 | 33) => ErrorCode::InUse,
-            Some(19) => ErrorCode::ReadOnly,
-            Some(206) => ErrorCode::PathTooLong,
-            Some(21 | 53 | 64 | 67 | 1231) => ErrorCode::Offline,
-            _ => match error.kind() {
-                Kind::NotFound | Kind::NotADirectory => ErrorCode::NotFound,
-                Kind::PermissionDenied => ErrorCode::AccessDenied,
-                Kind::AlreadyExists => ErrorCode::AlreadyExists,
-                Kind::InvalidFilename | Kind::InvalidInput => ErrorCode::InvalidName,
-                Kind::StorageFull => ErrorCode::DiskFull,
-                Kind::ReadOnlyFilesystem => ErrorCode::ReadOnly,
-                Kind::ResourceBusy => ErrorCode::InUse,
-                Kind::HostUnreachable | Kind::NetworkUnreachable | Kind::NetworkDown => {
-                    ErrorCode::Offline
-                }
-                _ => ErrorCode::Internal,
-            },
-        };
+        let os_code = error.raw_os_error().filter(|_| cfg!(windows)).map(hresult);
         Self {
-            code,
+            code: os_code
+                .and_then(win32)
+                .map_or_else(|| of_kind(error.kind()), of_win32),
             path: None,
-            os_code: os_code.map(i32::cast_unsigned),
+            os_code,
         }
     }
 
     pub fn at(mut self, path: impl Into<String>) -> Self {
         self.path = Some(path.into());
         self
+    }
+}
+
+/// Win32 functions report plain numbers, COM functions an HRESULT that may contain one.
+fn hresult(code: i32) -> u32 {
+    let code = code.cast_unsigned();
+    if code <= 0xFFFF {
+        0x8007_0000 | code
+    } else {
+        code
+    }
+}
+
+fn win32(hresult: u32) -> Option<u32> {
+    (hresult >> 16 == 0x8007).then_some(hresult & 0xFFFF)
+}
+
+fn of_win32(code: u32) -> ErrorCode {
+    match code {
+        19 => ErrorCode::ReadOnly,
+        32 | 33 => ErrorCode::InUse,
+        // Drive not ready; network path, name or connection gone, or no answer in time.
+        21 | 53 | 64 | 67 | 121 | 1231 => ErrorCode::Offline,
+        206 => ErrorCode::PathTooLong,
+        267 => ErrorCode::NotAFolder,
+        _ => of_kind(std::io::Error::from_raw_os_error(code.cast_signed()).kind()),
+    }
+}
+
+fn of_kind(kind: std::io::ErrorKind) -> ErrorCode {
+    use std::io::ErrorKind as Kind;
+    match kind {
+        Kind::NotFound => ErrorCode::NotFound,
+        Kind::NotADirectory => ErrorCode::NotAFolder,
+        Kind::PermissionDenied => ErrorCode::AccessDenied,
+        Kind::AlreadyExists => ErrorCode::AlreadyExists,
+        Kind::InvalidFilename | Kind::InvalidInput => ErrorCode::InvalidName,
+        Kind::StorageFull => ErrorCode::DiskFull,
+        Kind::ReadOnlyFilesystem => ErrorCode::ReadOnly,
+        Kind::ResourceBusy => ErrorCode::InUse,
+        Kind::HostUnreachable | Kind::NetworkUnreachable | Kind::NetworkDown => ErrorCode::Offline,
+        _ => ErrorCode::Internal,
     }
 }
 
@@ -87,6 +110,8 @@ pub enum ErrorCode {
     Cancelled,
     Internal,
     NotFound,
+    /// A folder was expected and the path is a file.
+    NotAFolder,
     AccessDenied,
     AlreadyExists,
     /// Another application has the file open.
@@ -193,6 +218,38 @@ impl FileKind {
             b"exe" | b"msi" | b"msix" | b"appx" | b"com" | b"scr" => Self::Application,
             b"lnk" | b"url" => Self::Shortcut,
             _ => Self::Other,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_errors_become_codes_with_the_next_step() {
+        for (windows, code) in [
+            (32, ErrorCode::InUse),
+            (121, ErrorCode::Offline),
+            (267, ErrorCode::NotAFolder),
+        ] {
+            assert_eq!(of_win32(windows), code);
+        }
+        let denied = 0x8007_0005;
+        assert_eq!(hresult(5), denied);
+        assert_eq!(hresult(denied.cast_signed()), denied);
+        assert_eq!(win32(denied), Some(5));
+        // An error of COM itself holds no Win32 number.
+        assert_eq!(win32(0x8000_4005), None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_system_code_is_an_hresult() {
+        for raw in [112, 0x8007_0070_u32.cast_signed()] {
+            let info = ErrorInfo::from_io(&std::io::Error::from_raw_os_error(raw));
+            assert_eq!(info.code, ErrorCode::DiskFull);
+            assert_eq!(info.os_code, Some(0x8007_0070));
         }
     }
 }

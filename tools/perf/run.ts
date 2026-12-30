@@ -3,6 +3,7 @@
 //   pnpm perf                         measures target/release/goodfiles.exe
 //   pnpm perf --base <exe>            also measures another build, in turns, and compares
 //   pnpm perf --budgets               fails when a budget of the reference computer is missed
+//   pnpm perf --rounds 20             starts of each build; an acceptance run needs 20
 //
 // Creates its files in a new folder under --work (default: the temporary folder) and removes
 // that folder at the end.
@@ -11,9 +12,10 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import type { Page } from "@playwright/test";
 import { appPath, launch } from "../host/launch.ts";
+import { privateMemory, windowState } from "../host/windows.ts";
 import { takePerfLock } from "./lock.ts";
+import { checkDrawing, dragScrollBar, keys, refresh, scroll, selectAll, sort } from "./measures.ts";
 import { budgets, compare, percentile, type Samples } from "./stats.ts";
 
 const { values: options } = parseArgs({
@@ -38,14 +40,27 @@ const add = (samples: Samples, name: string, ...values: (number | undefined)[]) 
   samples[name].push(...values.filter((value) => value !== undefined));
 };
 
+/** Brings the window above others if one covers it, and says whether that was so. */
+function uncover(pid: number): boolean {
+  if (!windowState(pid).covered) return false;
+  if (windowState(pid, true).covered) {
+    throw new Error("Another window covers the application. Close or minimise it and start again.");
+  }
+  return true;
+}
+
 /** One start of the application with everything measured in it. */
 async function round(exe: string, files: string, data: string, samples: Samples) {
+  let covered = false;
   const log = join(data, "perf.json");
   const app = await launch({ exe, data, folder: files, env: { GOODFILES_PERF_LOG: log } });
   try {
     const { page } = app;
     const rows = (count: number) => page.locator(`[role=grid][aria-rowcount="${count}"]`);
     await rows(2).waitFor();
+    covered = uncover(app.pid);
+    await page.bringToFront();
+    await checkDrawing(page);
     for (const [name, count] of [
       ["files-1k", 1000],
       ["files-100k", 100_000],
@@ -55,6 +70,11 @@ async function round(exe: string, files: string, data: string, samples: Samples)
       if (count === 100_000) {
         add(samples, "key to picture", ...(await keys(page)));
         add(samples, "scroll: frame interval", ...(await scroll(page)));
+        add(samples, "scroll bar: frame interval", ...(await dragScrollBar(page)));
+        add(samples, "select all", ...(await selectAll(page)));
+        add(samples, "sort", ...(await sort(page)));
+        await refresh(page);
+        add(samples, "memory", privateMemory(app.pid));
       }
       await page.keyboard.press("Alt+ArrowLeft");
       await rows(2).waitFor();
@@ -71,69 +91,14 @@ async function round(exe: string, files: string, data: string, samples: Samples)
   const at = (name: string) => marks.find((mark) => mark.name === name)?.atMs;
   add(samples, "start: window", at("window:created"));
   const first = marks.find((mark) => mark.name === "folder:first-screen");
-  if (first) add(samples, "start: usable", first.atMs + (first.durationMs ?? 0));
+  // Windows draws a covered window later, so such a start says nothing about the application.
+  if (first && !covered) add(samples, "start: usable", first.atMs + (first.durationMs ?? 0));
+  const refreshes = marks.filter((mark) => mark.name === "command:browse.refresh");
+  add(samples, "refresh", ...refreshes.map((mark) => mark.durationMs));
   const opened = marks.filter((mark) => mark.name === "folder:first-screen");
   // In the order opened: start, 1,000, back, 100,000, back.
   add(samples, "folder of 1,000: first screen", opened[1]?.durationMs);
   add(samples, "folder of 100,000: first screen", opened[3]?.durationMs);
-}
-
-/** From the key event until the frame that shows the new row is finished. */
-async function keys(page: Page): Promise<number[]> {
-  await page.getByRole("grid").focus();
-  await page.evaluate(() => {
-    const times: number[] = [];
-    (globalThis as { keyTimes?: number[] }).keyTimes = times;
-    addEventListener(
-      "keydown",
-      (event) =>
-        requestAnimationFrame(() => {
-          const channel = new MessageChannel();
-          channel.port1.onmessage = () => times.push(performance.now() - event.timeStamp);
-          channel.port2.postMessage(null);
-        }),
-      true,
-    );
-  });
-  for (let i = 0; i < 40; i++) {
-    await page.keyboard.press("ArrowDown");
-    await page.waitForTimeout(15);
-  }
-  return page.evaluate(() => (globalThis as { keyTimes?: number[] }).keyTimes ?? []);
-}
-
-/** Frame intervals during three seconds of scrolling by browser gesture. */
-async function scroll(page: Page): Promise<number[]> {
-  const box = await page.getByRole("grid").locator("..").boundingBox();
-  if (!box) throw new Error("The list is not visible");
-  const session = await page.context().newCDPSession(page);
-  await page.evaluate(() => {
-    const times: number[] = [];
-    const state = { times, running: true };
-    (globalThis as { perfFrames?: typeof state }).perfFrames = state;
-    const next = (time: number) => {
-      times.push(time);
-      if (state.running) requestAnimationFrame(next);
-    };
-    requestAnimationFrame(next);
-  });
-  await session.send("Input.synthesizeScrollGesture", {
-    x: Math.round(box.x + box.width / 2),
-    y: Math.round(box.y + box.height / 2),
-    yDistance: -18_000,
-    speed: 6000,
-    gestureSourceType: "mouse",
-  });
-  const times = await page.evaluate(() => {
-    const { perfFrames: frames } = globalThis as {
-      perfFrames?: { times: number[]; running: boolean };
-    };
-    if (!frames) return [];
-    frames.running = false;
-    return frames.times;
-  });
-  await session.detach();
-  return times.slice(1).map((time, i) => time - (times[i] ?? time));
 }
 
 function report(name: string, samples: Samples) {
@@ -146,8 +111,8 @@ function report(name: string, samples: Samples) {
       median: percentile(values, 0.5).toFixed(1),
       p95: percentile(values, 0.95).toFixed(1),
       p99: percentile(values, 0.99).toFixed(1),
-      budget: budget ? `p${budget.p * 100} <= ${budget.ms}` : "",
-      met: budget ? value <= budget.ms : "",
+      budget: budget ? `p${budget.p * 100} <= ${budget.limit}` : "",
+      met: budget ? value <= budget.limit : "",
     };
   });
   process.stdout.write(`\n${name}\n`);
@@ -188,6 +153,9 @@ try {
       mkdirSync(data, { recursive: true });
       await round(build.exe, files, data, i === 0 ? {} : build.samples);
     }
+  }
+  if (builds.some(({ samples }) => !samples["start: usable"]?.length)) {
+    throw new Error("A window covered the application at every start. Close or minimise it.");
   }
   const [candidate, base] = builds;
   if (!candidate) throw new Error("Nothing was measured");

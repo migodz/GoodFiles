@@ -9,6 +9,7 @@
   "error.invalidName": "The name has characters or a reserved word that aren’t allowed. Use a different name.",
   "error.invalidRequest": "The request isn’t valid. Try again. If the problem continues, update GoodFiles.",
   "error.network": "The connection failed. Check your network and try again.",
+  "error.notAFolder": "This is a file, not a folder. Open the folder that contains it.",
   "error.notFound": "This item can’t be found. It may have been moved or deleted. Check the parent folder.",
   "error.offline": "This location is offline. Reconnect it and try again.",
   "error.pathTooLong": "The path is too long. Shorten the name or choose another location.",

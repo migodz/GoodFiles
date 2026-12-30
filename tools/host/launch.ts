@@ -3,11 +3,12 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type Browser, chromium, type Page } from "@playwright/test";
 
 export interface RunningApp {
   page: Page;
+  pid: number;
   /** Folder that this run uses for settings, caches and WebView2 data. */
   data: string;
   /** Closes the window and waits until the process has ended. */
@@ -65,10 +66,13 @@ async function connect(port: number, app: ChildProcess, data: string): Promise<B
   }
 }
 
+/** The interface numbers its requests from 1; these stay apart. */
+let lastRequest = 1_000_000_000;
+
 /** Sends a command from the page, past the interface, and waits for the answer. */
 export const request = (page: Page, method: string, params: object): Promise<unknown> =>
   page.evaluate(
-    ([name, values]) => {
+    ([id, name, values]) => {
       interface WebView extends EventTarget {
         postMessage(message: unknown): void;
       }
@@ -76,20 +80,24 @@ export const request = (page: Page, method: string, params: object): Promise<unk
       return new Promise((resolve, reject) => {
         const listen = (event: Event) => {
           const { data } = event as MessageEvent;
-          // The interface numbers its requests from 1.
-          if (data.id !== 0) return;
+          if (data.id !== id) return;
           webview.removeEventListener("message", listen);
           if (data.error) reject(new Error(data.error.code));
           else resolve(data.result);
         };
         webview.addEventListener("message", listen);
-        webview.postMessage({ id: 0, method: name, params: values });
+        webview.postMessage({ id, method: name, params: values });
       });
     },
-    [method, params] as const,
+    [++lastRequest, method, params] as const,
   );
 
 export async function launch(options: LaunchOptions): Promise<RunningApp> {
+  // Release builds look nowhere else, see `Pages::find` in crates/app.
+  const pages = join(dirname(options.exe), "ui");
+  if (!existsSync(join(pages, "index.html"))) {
+    throw new Error(`No interface in ${pages}. Run "pnpm build" and copy ui/app/dist there.`);
+  }
   const port = await freePort();
   const data = options.data ?? newDataFolder();
   const app = spawn(options.exe, options.folder ? [options.folder] : [], {
@@ -117,8 +125,10 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
     const details = [page.url(), ...messages, shown.slice(0, 2000), errorLog(data)];
     throw new Error(`The interface did not appear:\n${details.join("\n")}`, { cause });
   }
+  if (app.pid === undefined) throw new Error("The application did not start");
   return {
     page,
+    pid: app.pid,
     data,
     async close() {
       // The page can be gone before the answer arrives.

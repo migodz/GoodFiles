@@ -1,19 +1,20 @@
 //! One WebView2 per window, all from one environment.
 
 use crate::colors;
-use gf_runtime::{data_folder, perf};
-use std::cell::Cell;
+use gf_runtime::{Resource, data_folder, perf};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoTaskMemPWSTR, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
     NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
-    take_pwstr,
+    WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_FAIL, E_POINTER, HWND, RECT};
+use windows::Win32::UI::Shell::SHCreateMemStream;
 use windows::core::{BOOL, Error, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 /// Reserved name (RFC 6761): it never resolves, so nothing outside can answer for it.
@@ -35,15 +36,17 @@ impl Pages {
         let installed = std::env::current_exe()
             .ok()
             .and_then(|exe| Some(exe.parent()?.join("ui")))
-            .filter(|folder| folder.is_dir());
-        Self::Folder(installed.unwrap_or_else(|| {
+            .unwrap_or_else(|| "ui".into());
+        #[cfg(debug_assertions)]
+        if !installed.is_dir() {
             // Development builds run from the repository. WebView2 opens no file whose path
             // contains `..`, so the parent folders are resolved here.
             let mut folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
             folder.pop();
             folder.pop();
-            folder.join("ui").join("app").join("dist")
-        }))
+            return Self::Folder(folder.join("ui").join("app").join("dist"));
+        }
+        Self::Folder(installed)
     }
 
     fn address(&self) -> String {
@@ -69,13 +72,6 @@ impl Pages {
         uri.strip_prefix(&origin)
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
     }
-}
-
-static PAGE_START: AtomicU64 = AtomicU64::new(0);
-
-/// Process time at which the last page load began; the page counts its own marks from there.
-pub fn page_start_ms() -> f64 {
-    f64::from_bits(PAGE_START.load(Ordering::Relaxed))
 }
 
 pub type Environment = ICoreWebView2Environment;
@@ -106,6 +102,32 @@ pub struct WebView {
     environment: Environment,
     controller: ICoreWebView2Controller,
     core: ICoreWebView2,
+    page_start_ms: Cell<f64>,
+    /// Requests that wait for a module's answer.
+    loading: Rc<RefCell<HashMap<u32, Loading>>>,
+}
+
+type Loading = (
+    ICoreWebView2WebResourceRequestedEventArgs,
+    ICoreWebView2Deferral,
+);
+
+/// A request for an address that a module answers.
+pub struct ResourceQuestion {
+    pub number: u32,
+    pub address: String,
+    pub range: Option<String>,
+}
+
+/// What a page tells its window.
+pub trait Listener: 'static {
+    fn message(&self, json: String);
+    /// The contents are in place; the scripts run next.
+    fn loaded(&self);
+    /// The interface cannot be shown.
+    fn failed(&self, error: Error);
+    /// To be answered with [`WebView::answer`], also when there is no such resource.
+    fn resource(&self, question: ResourceQuestion);
 }
 
 impl WebView {
@@ -127,6 +149,8 @@ impl WebView {
                         environment: kept,
                         controller,
                         core,
+                        page_start_ms: Cell::new(0.0),
+                        loading: Rc::default(),
                     })
                 }));
                 Ok(())
@@ -136,17 +160,19 @@ impl WebView {
         unsafe { environment.CreateCoreWebView2Controller(window, &handler) }
     }
 
-    /// Applies settings, connects `receive` and loads the interface. `failed` runs when it
-    /// cannot be loaded; nothing would show the window then.
+    /// Applies settings, connects the listener and loads the interface. The listener is asked
+    /// for everything below the names in `hosts`.
     pub fn load(
         &self,
         pages: &Rc<Pages>,
         folder: Option<&Path>,
         dark: bool,
-        receive: impl Fn(String) + 'static,
-        failed: impl Fn(Error) + 'static,
+        hosts: impl Iterator<Item = &'static str>,
+        listener: impl Listener,
     ) -> Result<()> {
         self.configure(dark)?;
+        let listener = Rc::new(listener);
+        self.connect_resources(hosts, listener.clone())?;
         let mut token = 0;
 
         let allowed = pages.clone();
@@ -163,6 +189,7 @@ impl WebView {
             Ok(())
         }));
         let loaded = Cell::new(false);
+        let outcome = listener.clone();
         let completed = NavigationCompletedEventHandler::create(Box::new(move |_, event| {
             let Some(event) = event else { return Ok(()) };
             let mut success = BOOL::default();
@@ -175,9 +202,10 @@ impl WebView {
             // Later failures are refused addresses; the interface stays as it is.
             if success.as_bool() {
                 loaded.set(true);
+                outcome.loaded();
             } else if !loaded.get() {
                 let text = format!("The interface cannot be loaded (status {}).", status.0);
-                failed(Error::new(E_FAIL, text));
+                outcome.failed(Error::new(E_FAIL, text));
             }
             Ok(())
         }));
@@ -191,7 +219,7 @@ impl WebView {
                 let mut text = PWSTR::null();
                 // SAFETY: the event is live during its handler, and `text` is ours to free.
                 unsafe { event.WebMessageAsJson(&mut text) }?;
-                receive(take_pwstr(text));
+                listener.message(take_pwstr(text));
             }
             Ok(())
         }));
@@ -216,9 +244,87 @@ impl WebView {
             address.push_str("?page=folder&path=");
             address.push_str(&percent_encoded(&folder.to_string_lossy()));
         }
-        PAGE_START.store(perf::now_ms().to_bits(), Ordering::Relaxed);
+        self.page_start_ms.set(perf::now_ms());
         // SAFETY: as above.
         unsafe { self.core.Navigate(&HSTRING::from(address)) }
+    }
+
+    /// Process time at which the page load began; the page counts its own marks from there.
+    pub fn page_start_ms(&self) -> f64 {
+        self.page_start_ms.get()
+    }
+
+    fn connect_resources(
+        &self,
+        hosts: impl Iterator<Item = &'static str>,
+        listener: Rc<impl Listener>,
+    ) -> Result<()> {
+        let mut asked = false;
+        for host in hosts {
+            let addresses = HSTRING::from(format!("https://{host}/*"));
+            // SAFETY: COM call on a live object, on its thread; the text outlives it.
+            unsafe {
+                self.core.AddWebResourceRequestedFilter(
+                    &addresses,
+                    COREWEBVIEW2_WEB_RESOURCE_CONTEXT_ALL,
+                )?;
+            }
+            asked = true;
+        }
+        if !asked {
+            return Ok(());
+        }
+        let (loading, last) = (self.loading.clone(), Cell::new(0));
+        let requested = WebResourceRequestedEventHandler::create(Box::new(move |_, event| {
+            let Some(event) = event else { return Ok(()) };
+            let mut address = PWSTR::null();
+            let mut range = PWSTR::null();
+            // SAFETY: the event is live during its handler and, with a deferral, until that is
+            // completed. Both texts are ours to free.
+            let deferral = unsafe {
+                let request = event.Request()?;
+                request.Uri(&mut address)?;
+                // Fails when there is no such header.
+                let _ = request.Headers()?.GetHeader(w!("Range"), &mut range);
+                event.GetDeferral()?
+            };
+            let number = last.get() + 1;
+            last.set(number);
+            loading.borrow_mut().insert(number, (event, deferral));
+            listener.resource(ResourceQuestion {
+                number,
+                address: take_pwstr(address),
+                range: (!range.is_null()).then(|| take_pwstr(range)),
+            });
+            Ok(())
+        }));
+        let mut token = 0;
+        // SAFETY: as above.
+        unsafe { self.core.add_WebResourceRequested(&requested, &mut token) }
+    }
+
+    /// Answers a [`ResourceQuestion`].
+    pub fn answer(&self, number: u32, resource: &Resource) -> Result<()> {
+        let Some((event, deferral)) = self.loading.borrow_mut().remove(&number) else {
+            return Ok(());
+        };
+        let headers = HSTRING::from(header_lines(resource));
+        // SAFETY: COM calls on live objects, on their thread. The stream copies the bytes.
+        unsafe {
+            let body = SHCreateMemStream(Some(&resource.body));
+            let answered = self
+                .environment
+                .CreateWebResourceResponse(
+                    body.as_ref(),
+                    i32::from(resource.status),
+                    w!(""),
+                    &headers,
+                )
+                .and_then(|response| event.SetResponse(&response));
+            // Without a response the page sees a failed request.
+            deferral.Complete()?;
+            answered
+        }
     }
 
     fn configure(&self, dark: bool) -> Result<()> {
@@ -316,7 +422,16 @@ impl WebView {
     pub fn close(&self) {
         // SAFETY: COM call on a live object, on its thread.
         let _ = unsafe { self.controller.Close() };
+        self.loading.borrow_mut().clear();
     }
+}
+
+fn header_lines(resource: &Resource) -> String {
+    let lines = resource.headers.iter();
+    let lines: Vec<_> = lines
+        .map(|(name, value)| format!("{name}: {value}"))
+        .collect();
+    lines.join("\r\n")
 }
 
 fn percent_encoded(text: &str) -> String {
@@ -356,5 +471,22 @@ mod tests {
     #[test]
     fn paths_survive_the_address() {
         assert_eq!(percent_encoded("D:\\a b&工"), "D%3A%5Ca%20b%26%E5%B7%A5");
+    }
+
+    #[test]
+    fn only_development_builds_look_for_the_interface_elsewhere() {
+        let Pages::Folder(folder) = Pages::find(None) else {
+            panic!("no address was given");
+        };
+        // Tests have no interface beside them.
+        assert_eq!(folder.ends_with("dist"), cfg!(debug_assertions));
+    }
+
+    #[test]
+    fn headers_are_sent_one_per_line() {
+        let mut picture = Resource::bytes("image/webp", vec![]);
+        picture.headers.push(("Cache-Control", "no-store".into()));
+        let expected = "Content-Type: image/webp\r\nCache-Control: no-store";
+        assert_eq!(header_lines(&picture), expected);
     }
 }

@@ -14,6 +14,9 @@ use gf_runtime::{Builder, Module, data_folder, perf};
 use std::sync::Arc;
 
 pub fn run(args: Args) -> webview2_com::Result<()> {
+    if std::env::var_os(PERF_LOG).is_some() {
+        perf::keep();
+    }
     perf::mark("app:main");
     let outbox = Arc::new(Outbox::default());
     let windows = Windows::new(outbox.clone(), Pages::find(args.page))?;
@@ -49,9 +52,11 @@ fn modules(outbox: &Arc<Outbox>) -> Builder {
         .module(gf_mcp::Mcp::default())
 }
 
-/// `GOODFILES_PERF_LOG` names a file that receives all timing marks when the process ends.
+/// Names a file that receives all timing marks when the process ends. Without it none are kept.
+const PERF_LOG: &str = "GOODFILES_PERF_LOG";
+
 fn write_perf_log() {
-    let Some(file) = std::env::var_os("GOODFILES_PERF_LOG") else {
+    let Some(file) = std::env::var_os(PERF_LOG) else {
         return;
     };
     if let Ok(text) = serde_json::to_vec_pretty(&perf::take()) {
@@ -87,9 +92,13 @@ impl Module for App {
             Ok(Empty {})
         });
 
-        builder.command::<RecordPerf>(|_, params| {
+        builder.command::<RecordPerf>(|context, params| {
+            if !perf::kept() {
+                return Ok(Empty {});
+            }
+            let start = context.on_window_thread(crate::window::page_start_ms)?;
             for mut mark in params.marks {
-                mark.at_ms += crate::webview::page_start_ms();
+                mark.at_ms += start;
                 perf::record(mark);
             }
             Ok(Empty {})
