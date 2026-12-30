@@ -139,7 +139,8 @@ test("an input method can compose without searching or running anything", async 
       windowsVirtualKeyCode: 229,
     });
   }
-  await expect(dialog(page)).toBeVisible();
+  await expect(field(page)).toHaveValue("xiang'mu");
+  await expect(current(page)).toContainText("画册版式");
   await expect(group(page, "最近打开")).toBeVisible();
   await client.send("Input.insertText", { text: "项目" });
   await expect(field(page)).toHaveValue("项目");
@@ -237,4 +238,145 @@ test("a narrow window leaves out the preview and the hints that have no room", a
   const hints = dialog(page).locator("footer");
   await expect(hints.getByText("打开", { exact: true })).toBeInViewport({ ratio: 1 });
   await expect(hints.getByText("选择")).not.toBeInViewport({ ratio: 0.5 });
+});
+
+test("what runs has the page behind it, wherever the bar was opened", async ({ page }) => {
+  await start(page);
+  await page.keyboard.press("Shift+F6");
+  await expect(page.getByRole("tab")).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("刷新");
+  await expect(current(page)).toContainText("刷新");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+test("a command that moves the keyboard works", async ({ page }) => {
+  await start(page);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("下一个区域");
+  await expect(current(page)).toContainText("切换到下一个区域");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toBeHidden();
+  await expect(page.locator("[data-area='sidebar'] :focus")).toHaveCount(1);
+});
+
+test("Tab goes around the field and the buttons, and typing is never lost", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await expect(page.getByRole("option")).toHaveCount(8);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.press("Shift+Tab");
+  await page.keyboard.type("q");
+  await expect(field(page)).toHaveValue("xmjhq");
+  await page.keyboard.press("Escape");
+  const clear = page.getByRole("button", { name: "清除搜索记录" });
+  for (const key of ["Tab", "Shift+Tab"]) {
+    await page.keyboard.press(key);
+    await expect(clear).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(field(page)).toBeFocused();
+  }
+});
+
+test("the floating sidebar gives way to the bar", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 720 });
+  await start(page);
+  await page.keyboard.press("Control+b");
+  const sidebar = page.getByRole("dialog", { name: "侧栏" });
+  await expect(sidebar).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(field(page)).toBeFocused();
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+test("a key that is held does one thing", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await page.keyboard.down("Escape");
+  await expect(field(page)).toHaveValue("");
+  await page.keyboard.down("Escape");
+  await expect(dialog(page)).toBeVisible();
+});
+
+/** What the preview shows in each picture while `keys` are pressed. */
+async function previewWhile(page: Page, key: string, ms: number) {
+  const seen = page.evaluate(
+    (ms) =>
+      new Promise<string[]>((resolve) => {
+        const seen: string[] = [];
+        const end = performance.now() + ms;
+        const look = () => {
+          const well = document.querySelector<HTMLElement>("[data-preview]");
+          const drawn = well?.firstElementChild;
+          const opacity = drawn ? Number(getComputedStyle(drawn).opacity).toFixed(1) : "none";
+          const now = `${well?.dataset.preview} ${opacity}`;
+          if (seen.at(-1) !== now) seen.push(now);
+          if (performance.now() < end) requestAnimationFrame(look);
+          else resolve(seen);
+        };
+        look();
+      }),
+    ms,
+  );
+  await page.keyboard.press(key);
+  return seen;
+}
+
+test("the preview before stays until the next one is ready", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  const preview = page.locator("[data-preview]");
+  // From a page to an icon, and from an icon to an icon.
+  for (const _ of ["xlsx", "pdf"]) {
+    await expect(preview).toHaveAttribute("data-preview", "ready");
+    const seen = await previewWhile(page, "ArrowDown", 250);
+    expect(seen.filter((state) => state.endsWith("none"))).toEqual([]);
+    expect(seen.at(-1)).toBe("ready 1.0");
+  }
+});
+
+test("a preview that takes long makes room for a placeholder", async ({ page }) => {
+  await start(page, { bar: "xmjh", state: "preview-slow" });
+  const preview = page.locator("[data-preview]");
+  await expect(preview).toHaveAttribute("data-preview", "ready");
+  const states = (await previewWhile(page, "ArrowDown", 1000)).map((state) => state.split(" ")[0]);
+  const order = states.filter((state, index) => state !== states[index - 1]);
+  expect(order.slice(order.indexOf("old"))).toEqual(["old", "waiting", "ready"]);
+  await expect(preview).toHaveAttribute("data-preview", "ready");
+  // Back again, the time counts anew.
+  const seen = await previewWhile(page, "ArrowUp", 200);
+  expect(seen.filter((state) => state.startsWith("waiting"))).toEqual([]);
+});
+
+test("a folder is drawn at once", async ({ page }) => {
+  await start(page, { bar: "zyzl", state: "preview-slow" });
+  await expect(current(page)).toContainText("展映资料");
+  await expect(page.locator("[data-preview=ready]")).toBeVisible();
+});
+
+test("a slow search says that it goes on", async ({ page }) => {
+  await start(page, { state: "search-slow" });
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("xmjh");
+  await expect(dialog(page).getByText("正在搜索")).toBeVisible();
+  await expect(dialog(page).getByText("8 项结果", { exact: true })).toBeVisible();
+});
+
+test("the footer says when not all results are listed", async ({ page }) => {
+  await start(page, { bar: "山谷" });
+  await expect(dialog(page).getByText("显示前 40 项，共 60 项结果")).toBeVisible();
+});
+
+test("at first use the bar shows some commands", async ({ page }) => {
+  await start(page, { state: "nothing-yet" });
+  await page.keyboard.press("Control+k");
+  await expect(group(page, "命令").getByRole("option")).toHaveCount(3);
+  await expect(current(page)).toContainText("新建标签页");
+});
+
+test("while the index is not complete, nothing found is not certain", async ({ page }) => {
+  await start(page, { bar: "htzx", state: "not-indexed" });
+  await expect(page.getByText("索引正在更新，结果可能不完整。")).toBeVisible();
+  await expect(page.getByText("搜索范围为全部位置。")).toHaveCount(0);
 });

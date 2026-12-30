@@ -1,7 +1,7 @@
 import type { Location, LocationKind } from "@goodfiles/contracts";
 import { Translator } from "@goodfiles/i18n";
 import { expect, test, vi } from "vitest";
-import { fullDate, parentFolder, placeText, shortDate } from "./place-text";
+import { fullDate, parentFolder, placeText, shortDate, shortName } from "./place-text";
 
 vi.mock("../../core/params", () => ({ now: () => new Date("2026-12-30T11:00") }));
 
@@ -46,4 +46,11 @@ test("dates are short in results and complete in the preview", () => {
   expect(shortDate(new Date("2025-09-12T09:30"), zh)).toBe("2025 年 9 月");
   expect(shortDate(new Date("2025-09-12T09:30"), en)).toBe("Sep 2025");
   expect(fullDate(new Date("2025-09-12T09:30"), zh)).toBe("2025 年 9 月 12 日 09:30");
+});
+
+test("a long name keeps its end", () => {
+  expect(shortName("项目计划书.docx", 30)).toBe("项目计划书.docx");
+  expect(shortName("2026-10-22_湖边日出与远山的倒影_最终版本.jpg", 30)).toBe(
+    "2026-10-22_湖边日出…终版本.jpg",
+  );
 });

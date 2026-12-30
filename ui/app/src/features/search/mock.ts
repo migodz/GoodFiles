@@ -88,12 +88,20 @@ function page(): string {
   return `data:image/svg+xml,${encodeURIComponent(svg)}#`;
 }
 
-let history = startParams.state === "no-history" ? [] : ["画册版式", "报价 2026", "扫描件"];
+let history = ["no-history", "nothing-yet"].includes(startParams.state ?? "")
+  ? []
+  : ["画册版式", "报价 2026", "扫描件"];
+const RECENT = [
+  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false },
+  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false },
+  { path: "D:\\工作\\秋季画册项目\\样片", folder: true },
+];
 let failures = startParams.state === "search-fails" ? 1 : 0;
 
 /**
  * States, given as `state` in the address: `search-fails` (works on the second try),
- * `search-slow` (each answer takes a second), `no-history`.
+ * `search-slow` (each answer takes a second), `no-history`,
+ * `nothing-yet` (neither history nor recent files), `preview-slow`, `not-indexed`.
  */
 export default {
   "search.query": async ({ id, text, offset, limit }) => {
@@ -106,7 +114,7 @@ export default {
       total: hits.length,
       elapsedMs: 2,
       more: false,
-      incomplete: false,
+      incomplete: startParams.state === "not-indexed",
       reading: null,
       skipped: 0,
       error: null,
@@ -132,11 +140,7 @@ export default {
     return {};
   },
   "library.recent": ({ limit }) => ({
-    items: [
-      { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false },
-      { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false },
-      { path: "D:\\工作\\秋季画册项目\\样片", folder: true },
-    ]
+    items: (startParams.state === "nothing-yet" ? [] : RECENT)
       .slice(0, limit)
       .map((item) => ({ ...item, openedMs: now().getTime() })),
   }),
@@ -155,7 +159,8 @@ export default {
     }),
   }),
   "media.release": () => ({}),
-  "media.preview": ({ item }) => {
+  "media.preview": async ({ item }) => {
+    if (startParams.state === "preview-slow") await pause(600);
     const found = fileAt(item);
     if (!found) return { kind: "none" };
     if (found.kind === "folder") return { kind: "folder", items: 24, bytes: 380 * MB };

@@ -1,5 +1,5 @@
 // The right half of the bar: what the current item is.
-import type { Preview as Media } from "@goodfiles/contracts";
+import type { FileKind, Preview as Media } from "@goodfiles/contracts";
 import { FileGlyph, FolderArt } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
 import { type ReactNode, useEffect, useState } from "react";
@@ -7,13 +7,19 @@ import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
 import type { FileItem, Item } from "./items";
-import { fullDate, parentFolder, placeText } from "./place-text";
+import { pictureAsked, pictureSettled, releasePictures } from "./pictures";
+import { fullDate, parentFolder, placeText, shortName } from "./place-text";
 import css from "./preview.module.css";
 
-export function Preview({ item }: { item: Item | undefined }) {
+/** `open`: closed, the bar loads nothing any more. */
+export function Preview({ item, open }: { item: Item | undefined; open: boolean }) {
   return (
     <div className={css.preview}>
-      {item?.kind === "file" ? <FilePreview item={item} /> : item && <About item={item} />}
+      {item?.kind === "file" ? (
+        <FilePreview item={item} open={open} />
+      ) : (
+        item && <About item={item} />
+      )}
     </div>
   );
 }
@@ -40,6 +46,7 @@ const PATIENCE_MS = Number.parseInt(tokens.delay.progress, 10);
 /** What can be drawn: a picture that is ready, or none. */
 interface Shown {
   path: string;
+  type: FileKind;
   media: Media;
   address: string | null;
 }
@@ -57,58 +64,84 @@ function addressOf(media: Media): string | null {
   return media.kind === "pages" ? `${media.url}/1?w=${pixels(PAGE_WIDTH)}` : null;
 }
 
-async function load(path: string): Promise<Shown> {
+/** `null` once nobody waits for it any more. */
+async function load({ path, type }: FileItem, left: AbortSignal): Promise<Shown | null> {
   const media = await call("media.preview", { item: { kind: "path", path } }).catch(() => NONE);
+  if (left.aborted) return null;
   const address = addressOf(media);
-  if (!address) return { path, media, address };
+  if (!address) return { path, type, media, address };
   const picture = new Image();
+  pictureAsked(address);
+  left.addEventListener("abort", () => releasePictures([address]));
   picture.src = address;
   // Drawn only when it is complete, so that nothing flashes.
   const ready = await picture.decode().then(
     () => true,
     () => false,
   );
-  return { path, media, address: ready ? address : null };
+  pictureSettled(address);
+  return left.aborted ? null : { path, type, media, address: ready ? address : null };
 }
 
 /**
  * The preview of a file, once the user has stayed on it for a moment. Until then the one before
  * stays, and `late` says that this takes long enough to show that it is not ready.
  */
-function useMedia(path: string): { shown: Shown | null; late: boolean } {
+function useMedia(item: FileItem, open: boolean): { shown: Shown | null; late: boolean } {
   const [shown, setShown] = useState<Shown | null>(null);
-  const [late, setLate] = useState<string | null>(null);
+  const [late, setLate] = useState(false);
+  const { path, type } = item;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the other properties change nothing
   useEffect(() => {
-    let left = false;
+    if (!open) return;
+    const leaving = new AbortController();
+    // A folder looks the same before its contents are known.
+    if (type === "folder") setShown({ path, type, media: NONE, address: null });
+    const patience = setTimeout(() => setLate(true), PATIENCE_MS);
     const rest = setTimeout(async () => {
-      const next = await load(path);
-      if (!left) setShown(next);
+      const next = await load(item, leaving.signal);
+      if (!next) return;
+      clearTimeout(patience);
+      setLate(false);
+      setShown(next);
     }, REST_MS);
-    const patience = setTimeout(() => setLate(path), PATIENCE_MS);
     return () => {
-      left = true;
+      leaving.abort();
       clearTimeout(rest);
       clearTimeout(patience);
+      setLate(false);
     };
-  }, [path]);
-  return { shown, late: late === path && shown?.path !== path };
+  }, [path, type, open]);
+  return { shown, late };
 }
 
-function FilePreview({ item }: { item: FileItem }) {
+/** Letters that fit into the two lines of the title. */
+const TITLE_ROOM = 66;
+
+function FilePreview({ item, open }: { item: FileItem; open: boolean }) {
   const text = useText();
   const { t, bytes } = text;
   const locations = useLocations((state) => state.items);
   const { path, name, type, size, modifiedMs } = item;
-  const { shown, late } = useMedia(path);
+  const { shown, late } = useMedia(item, open);
   const media = shown?.path === path ? shown.media : null;
+  const state = type === "folder" || media ? "ready" : late ? "waiting" : "old";
   const folder = parentFolder(path);
   return (
     <>
-      <div className={css.well} data-old={(shown !== null && !media && !late) || undefined}>
-        <Drawing shown={late ? null : shown} late={late} item={item} />
+      <div className={css.well} data-preview={state}>
+        {type === "folder" ? (
+          <Folder />
+        ) : state === "waiting" ? (
+          <span className={css.waiting} />
+        ) : (
+          shown && <Drawing {...shown} />
+        )}
       </div>
       <div className={css.about}>
-        <h2 className={css.title}>{name}</h2>
+        <h2 className={css.title} title={name}>
+          {shortName(name, TITLE_ROOM)}
+        </h2>
         <dl className={css.details}>
           {folder && (
             <Detail name={t("command-bar.location")} title={folder}>
@@ -142,12 +175,15 @@ function Detail(props: { name: string; title?: string; children: ReactNode }) {
   );
 }
 
-function Drawing({ shown, late, item }: { shown: Shown | null; late: boolean; item: FileItem }) {
-  if (item.type === "folder") return <FolderArt />;
-  if (late) return <span className={css.waiting} />;
-  if (!shown) return null;
-  const { address, media, path } = shown;
-  if (!address) return path === item.path && <FileGlyph kind={item.type} size={96} />;
+const Folder = () => (
+  <span className={css.folder}>
+    <FolderArt />
+  </span>
+);
+
+function Drawing({ type, media, address }: Shown) {
+  if (type === "folder") return <Folder />;
+  if (!address) return <FileGlyph kind={type} size={96} />;
   return (
     <img
       className={media.kind === "pages" ? css.page : css.picture}

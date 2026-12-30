@@ -1,4 +1,4 @@
-import { Banner, Button, Keys, ScrollArea } from "@goodfiles/kit";
+import { Banner, Button, Keys, ScrollArea, Spinner } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
 import { Info, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
 import {
@@ -54,10 +54,16 @@ export function CommandBar() {
   const pressedOutside = useRef(false);
 
   // Before the next key arrives, so that none is lost.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each call counts
   useLayoutEffect(() => {
     const element = dialog.current;
     const field = input.current;
-    if (!open || calls === 0) element?.close();
+    if (!open) {
+      element?.close();
+      // When what had the keyboard before is gone, such as the floating sidebar, the field keeps
+      // it for as long as it can be seen.
+      field?.blur();
+    }
     // Asked for again while it is open: the text is marked, ready to be replaced.
     else if (element?.open) field?.select();
     else {
@@ -72,6 +78,8 @@ export function CommandBar() {
     if (event.target !== input.current) event.preventDefault();
   };
 
+  // Not in the page before it is needed.
+  if (calls === 0) return null;
   return (
     <dialog
       ref={dialog}
@@ -86,13 +94,9 @@ export function CommandBar() {
         else if (useCommandBar.getState().open) input.current?.focus();
       }}
     >
-      {calls > 0 && (
-        <>
-          <Field input={input} />
-          <Content />
-          <Footer />
-        </>
-      )}
+      <Field input={input} />
+      <Content />
+      <Footer />
     </dialog>
   );
 }
@@ -102,6 +106,11 @@ function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | nul
   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
   const pressed = shortcutOf(event.nativeEvent);
   const target = event.target as Element;
+  if (pressed === "Tab" || pressed === "Shift+Tab") {
+    event.preventDefault();
+    stepFocus(event.currentTarget, pressed === "Tab" ? 1 : -1);
+    return;
+  }
   if (target !== input.current && needsKey(target, pressed)) return;
   // One press runs or closes one thing.
   const once = (action: () => void) => {
@@ -123,12 +132,18 @@ function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | nul
   event.preventDefault();
 }
 
+/** Around the field and the buttons. The list is no stop: the arrow keys choose in it. */
+function stepFocus(dialog: Element, by: 1 | -1): void {
+  const stops = [...dialog.querySelectorAll<HTMLElement>("input, button:not(:disabled)")];
+  const at = stops.indexOf(document.activeElement as HTMLElement);
+  stops[(Math.max(at, 0) + by + stops.length) % stops.length]?.focus();
+}
+
 function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
   const { t } = useText();
   const text = useCommandBar((bar) => bar.text);
   const groups = useCommandBar((bar) => bar.groups);
   const current = useCommandBar((bar) => bar.current);
-  const narrow = useNarrow();
   const at = itemsOf(groups).findIndex(({ key }) => key === current);
   return (
     <div className={css.field}>
@@ -145,7 +160,7 @@ function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
         aria-activedescendant={at < 0 ? undefined : optionId(at)}
         autoComplete="off"
         spellCheck={false}
-        placeholder={t(narrow ? "command-bar.placeholderShort" : "command-bar.placeholder")}
+        placeholder={t("command-bar.placeholder")}
         value={text}
         // While an input method is composing, the letters are not yet what is meant.
         onChange={({ target, nativeEvent }) =>
@@ -161,16 +176,17 @@ function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
 function Content() {
   const { t } = useText();
   // Typing alone draws nothing here, only what it finds.
-  const { shown, nothing, total, more, failed } = useCommandBar(
-    useShallow(({ shown, groups, total, more, failed }) => ({
+  const { shown, nothing, total, more, failed, incomplete } = useCommandBar(
+    useShallow(({ shown, groups, total, more, failed, incomplete }) => ({
       shown,
       nothing: shown !== "" && groups.length === 0 && !more,
       total,
       more,
       failed,
+      incomplete,
     })),
   );
-  const empty = failed ? <Failed /> : <Nothing text={shown} />;
+  const empty = failed ? <Failed /> : <Nothing text={shown} incomplete={incomplete} />;
   return (
     <>
       {nothing ? empty : <Results />}
@@ -187,8 +203,9 @@ function Content() {
 
 function Results() {
   const { t } = useText();
-  const { groups, current, shown, failed, chosen } = useCommandBar(
-    useShallow(({ groups, current, shown, failed, chosen }) => ({
+  const { open, groups, current, shown, failed, chosen } = useCommandBar(
+    useShallow(({ open, groups, current, shown, failed, chosen }) => ({
+      open,
       groups,
       current,
       shown,
@@ -211,10 +228,30 @@ function Results() {
     else if (chosen) document.getElementById(optionId(at))?.scrollIntoView({ block: "nearest" });
   }, [at, items, chosen]);
 
+  // Only for rows that can be seen or are next, once the list has stood still for a moment.
   useLayoutEffect(() => {
-    const timer = setTimeout(() => void loadPictures(items), REST_MS);
-    return () => clearTimeout(timer);
-  }, [items]);
+    const view = scroller.current;
+    if (!view || !open) return;
+    let timer: ReturnType<typeof setTimeout>;
+    const load = () => {
+      const { top, bottom, height } = view.getBoundingClientRect();
+      const near = items.filter((_, index) => {
+        const row = document.getElementById(optionId(index))?.getBoundingClientRect();
+        return row && row.bottom > top - height / 2 && row.top < bottom + height / 2;
+      });
+      void loadPictures(near);
+    };
+    const wait = () => {
+      clearTimeout(timer);
+      timer = setTimeout(load, REST_MS);
+    };
+    wait();
+    view.addEventListener("scroll", wait, { passive: true });
+    return () => {
+      clearTimeout(timer);
+      view.removeEventListener("scroll", wait);
+    };
+  }, [items, open]);
 
   // Counted, not named by their item: the next results are drawn into the same rows.
   let index = 0;
@@ -258,18 +295,17 @@ function Results() {
           </div>
         </div>
       </ScrollArea>
-      {!narrow && <Preview item={items[at]} />}
+      {!narrow && items.length > 0 && <Preview item={items[at]} open={open} />}
     </div>
   );
 }
 
-/** Pictures are read once the list has not changed for so long. */
 const REST_MS = Number.parseInt(tokens.delay.preview, 10);
 
 /** So much of a long search fits in the title. */
 const TITLE_LENGTH = 24;
 
-function Nothing({ text }: { text: string }) {
+function Nothing({ text, incomplete }: { text: string; incomplete: boolean }) {
   const { t } = useText();
   const letters = [...text.trim()];
   const query =
@@ -282,7 +318,9 @@ function Nothing({ text }: { text: string }) {
         <MagnifyingGlass size={28} aria-hidden />
       </span>
       <h2 className={css.nothingTitle}>{t("command-bar.emptyTitle", { query })}</h2>
-      <p className={css.nothingScope}>{t("command-bar.emptyScopeAll")}</p>
+      <p className={css.nothingScope}>
+        {t(incomplete ? "command-bar.indexing" : "command-bar.emptyScopeAll")}
+      </p>
     </div>
   );
 }
@@ -296,6 +334,7 @@ function Failed() {
         <WarningCircle size={28} aria-hidden />
       </span>
       <h2 className={css.nothingTitle}>{t("command-bar.failedTitle")}</h2>
+      <p className={css.nothingScope}>{t("command-bar.failedText")}</p>
       <div className={css.again}>
         <Button onClick={searchAgain}>{t("command-bar.retry")}</Button>
       </div>
@@ -304,8 +343,8 @@ function Failed() {
 }
 
 /** Keys that can be used now, and what they do. */
-function hintsFor(item: Item | undefined): [keys: string, label: string][] {
-  if (!item) return [["Esc", "clear"]];
+function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label: string][] {
+  if (!item) return [["Esc", typed ? "clear" : "close"]];
   if (item.kind !== "file") {
     return [
       ["↑+↓", "select"],
@@ -321,32 +360,21 @@ function hintsFor(item: Item | undefined): [keys: string, label: string][] {
 
 function Footer() {
   const { t } = useText();
-  const { shown, groups, total, current, failed } = useCommandBar(
-    useShallow(({ shown, groups, total, current, failed }) => ({
+  const { shown, groups, current, typed } = useCommandBar(
+    useShallow(({ shown, groups, current, text }) => ({
       shown,
       groups,
-      total,
       current,
-      failed,
+      typed: text !== "",
     })),
   );
   const item = itemsOf(groups).find(({ key }) => key === current);
   return (
     <footer className={css.footer}>
-      <span className={css.count}>
-        {shown === "" ? (
-          <>
-            <Info size={15} aria-hidden />
-            {t("command-bar.hint")}
-          </>
-        ) : (
-          // Nothing found and not everything searched is no result.
-          (total > 0 || !failed) && t("command-bar.count", { count: total })
-        )}
-      </span>
+      <span className={css.count}>{shown === "" ? <Start /> : <Count />}</span>
       {/* From right to left, so that the first ones go when there is no room. */}
       <span className={css.hints}>
-        {hintsFor(item)
+        {hintsFor(item, typed)
           .toReversed()
           .map(([keys, label]) => (
             <span key={label} className={css.hint}>
@@ -357,4 +385,42 @@ function Footer() {
       </span>
     </footer>
   );
+}
+
+function Start() {
+  const { t } = useText();
+  const searching = useCommandBar((bar) => bar.searching);
+  return (
+    <>
+      {searching ? <Spinner /> : <Info size={15} aria-hidden />}
+      {t(searching ? "command-bar.searching" : "command-bar.hint")}
+    </>
+  );
+}
+
+function Count() {
+  const { t } = useText();
+  const { groups, total, more, failed, searching } = useCommandBar(
+    useShallow(({ groups, total, more, failed, searching }) => ({
+      groups,
+      total,
+      more,
+      failed,
+      searching,
+    })),
+  );
+  if (searching) {
+    return (
+      <>
+        <Spinner />
+        {t("command-bar.searchingFound", { count: total })}
+      </>
+    );
+  }
+  // Nothing found and not everything searched is no result.
+  if (total === 0 && (failed || more)) return null;
+  const listed = itemsOf(groups).length;
+  return listed < total
+    ? t("command-bar.countListed", { listed, count: total })
+    : t("command-bar.count", { count: total });
 }

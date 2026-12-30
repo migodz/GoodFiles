@@ -33,4 +33,14 @@ export default [
     query: { ...folder, bar: "b", state: "search-fails" },
     shows: { role: "dialog", message: "command-bar.stoppedEarly" },
   },
+  {
+    name: "command-bar-searching",
+    query: { ...folder, bar: "xmjh", state: "search-slow" },
+    shows: { role: "dialog", message: "command-bar.searching" },
+  },
+  {
+    name: "command-bar-first-use",
+    query: { ...folder, bar: "", state: "nothing-yet" },
+    shows: { role: "dialog", message: "command-bar.hint" },
+  },
 ] satisfies ScreenState[];

@@ -1,5 +1,5 @@
 import { FileGlyph, FileName, Keys } from "@goodfiles/kit";
-import { AppWindow, ClockCounterClockwise, type Icon } from "@phosphor-icons/react";
+import { ClockCounterClockwise, type Icon, Lightning } from "@phosphor-icons/react";
 import { memo, type ReactNode } from "react";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
@@ -57,7 +57,7 @@ function NamedParts(props: {
   const keys = shortcut ?? (current && detailed ? "Enter" : undefined);
   return (
     <Line
-      icon={icon ?? AppWindow}
+      icon={icon ?? Lightning}
       name={<FileName name={title} highlights={highlights} />}
       detail={detailed && from}
       end={keys && <Keys shortcut={keys} />}
@@ -85,6 +85,7 @@ function FileParts({ item, detailed }: { item: FileItem; detailed: boolean }) {
         />
       }
       detail={detailed && folder && placeText(folder, locations)}
+      place={folder ?? undefined}
       end={modifiedMs !== null && shortDate(new Date(modifiedMs), text)}
     />
   );
@@ -95,15 +96,21 @@ function Line(props: {
   glyph?: ReactNode;
   name: ReactNode;
   detail?: ReactNode;
+  /** The detail in full. */
+  place?: string | undefined;
   end?: ReactNode;
 }) {
-  const { icon: Glyph, glyph, name, detail, end } = props;
+  const { icon: Glyph, glyph, name, detail, place, end } = props;
   return (
     <>
       <span className={css.icon}>{Glyph ? <Glyph size={18} aria-hidden /> : glyph}</span>
       <span className={css.text}>
         {name}
-        {detail && <span className={css.detail}>{detail}</span>}
+        {detail && (
+          <span className={css.detail} title={place}>
+            {detail}
+          </span>
+        )}
       </span>
       {end && <span className={css.end}>{end}</span>}
     </>

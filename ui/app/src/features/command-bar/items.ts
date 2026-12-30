@@ -69,6 +69,9 @@ const METHODS: readonly MatchMethod[] = [
   "content",
 ];
 
+/** So many commands, and so many settings, are shown. More than that is no longer an answer. */
+const OTHERS = 20;
+
 const BY_SOUND: ReadonlySet<MatchMethod | null> = new Set([
   "pinyinFull",
   "pinyinInitials",
@@ -193,7 +196,7 @@ export function groupResults(hits: readonly SearchHit[], found: readonly Found[]
     : [{ id: "files", items: files }];
   const otherGroups = others.map(({ id, found: items }) => ({
     id,
-    items: items.map(({ item }) => item),
+    items: items.slice(0, OTHERS).map(({ item }) => item),
   }));
   return (fileLeads ? [...fileGroups, ...otherGroups] : [...otherGroups, ...fileGroups]).filter(
     ({ items }) => items.length > 0,

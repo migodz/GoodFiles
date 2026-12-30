@@ -22,9 +22,13 @@
 }
 
 /* What is ready soon takes the place of the one before at once. */
-.well[data-old] > * {
+.well[data-preview="old"] > * {
   opacity: 0.4;
   transition-delay: var(--motion-fast);
+}
+
+.folder {
+  transform: scale(1.15);
 }
 
 .picture {

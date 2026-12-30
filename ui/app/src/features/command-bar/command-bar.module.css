@@ -215,6 +215,8 @@
   flex-flow: row-reverse wrap;
   min-width: 0;
   height: 22px;
+  /* Room for the outlines of the keys. */
+  margin-right: -1px;
   padding: 1px;
   overflow: hidden;
   gap: 18px;

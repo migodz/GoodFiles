@@ -1,6 +1,6 @@
 // Small pictures of images in the list. The type icon stands there until they are ready.
 import type { VisualInfo } from "@goodfiles/contracts";
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useState } from "react";
 import { create } from "zustand";
 import { call } from "../../core/bridge";
 import type { Item } from "./items";
@@ -10,6 +10,17 @@ import css from "./pictures.module.css";
 const usePictures = create<Record<string, VisualInfo | null>>(() => ({}));
 
 export const forgetPictures = (): void => usePictures.setState({}, true);
+
+/** Addresses of pictures that are being loaded. */
+const pending = new Set<string>();
+export const pictureAsked = (address: string): void => void pending.add(address);
+export const pictureSettled = (address: string): void => void pending.delete(address);
+
+/** The host stops decoding what nobody is waiting for: all of them, or only this one. */
+export function releasePictures(addresses: readonly string[] = [...pending]): void {
+  const urls = addresses.filter((address) => pending.delete(address));
+  if (urls.length > 0) call("media.release", { urls }).catch(() => undefined);
+}
 
 export async function loadPictures(items: readonly Item[]): Promise<void> {
   const known = usePictures.getState();
@@ -49,16 +60,12 @@ export function Picture(props: { path: string; size: number; children: ReactNode
 function Loading(props: { address: string; size: number; children: ReactNode }) {
   const { address, size, children } = props;
   const [state, setState] = useState<"loading" | "ready" | "failed">("loading");
-  const pending = useRef(true);
-  useEffect(
-    () => () => {
-      // The host stops decoding what nobody is waiting for.
-      if (pending.current) call("media.release", { urls: [address] }).catch(() => undefined);
-    },
-    [address],
-  );
+  useLayoutEffect(() => {
+    pictureAsked(address);
+    return () => releasePictures([address]);
+  }, [address]);
   const settle = (next: "ready" | "failed") => {
-    pending.current = false;
+    pictureSettled(address);
     setState(next);
   };
   return (

@@ -231,3 +231,69 @@ test("folders open here, and the location of a file is its folder", async () => 
   expect(placeOf(activeTab())).toEqual({ kind: "folder", path: "D:\\" });
   expect(last("library.recordSearch").params.text).toBe("a");
 });
+
+test("Enter does not run what is left when a part of the search failed", async () => {
+  openCommandBar({ text: "r" });
+  runCurrent();
+  receive({ id: last("search.query").id, error: { code: "internal" } });
+  await answerNames([{ candidate: 0, method: "prefix", highlights: [{ start: 0, end: 1 }] }]);
+  expect(refresh).not.toHaveBeenCalled();
+  expect(get().open).toBe(true);
+});
+
+test("typing on after Enter opens nothing by itself", async () => {
+  openCommandBar({ text: "a" });
+  runCurrent();
+  setText("ab");
+  await answerFiles(["ab.txt"]);
+  await answerNames();
+  expect(sent("shell.open")).toEqual([]);
+  expect(get().open).toBe(true);
+});
+
+test("a drive has no location to open", async () => {
+  receive({ event: "library.changed", data: { recent: true, searches: false } });
+  const items = [{ path: "D:\\", folder: true }];
+  receive({ id: last("library.recent").id, result: { items } });
+  await settle();
+  openCommandBar();
+  runCurrent("location");
+  expect(get().open).toBe(true);
+});
+
+test("what an input method ends with after closing is not searched", async () => {
+  openCommandBar();
+  setText("x", true);
+  closeCommandBar();
+  setText("x");
+  expect(sent("search.query")).toEqual([]);
+  openCommandBar();
+  setText("x");
+  expect(sent("search.query")).toHaveLength(1);
+});
+
+test("only searches for files are remembered", async () => {
+  openCommandBar({ text: "r" });
+  await answerFiles([]);
+  await answerNames([{ candidate: 0, method: "prefix", highlights: [{ start: 0, end: 1 }] }]);
+  runCurrent();
+  expect(sent("library.recordSearch")).toEqual([]);
+});
+
+test("a search that takes long says so until all results are there", async () => {
+  vi.useFakeTimers();
+  try {
+    openCommandBar({ text: "a" });
+    vi.advanceTimersByTime(299);
+    expect(get().searching).toBe(false);
+    vi.advanceTimersByTime(1);
+    expect(get().searching).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+  await answerFiles(["a.txt"], true);
+  await answerNames();
+  expect(get().searching).toBe(true);
+  receive({ event: "search.resultsChanged", data: results(last("search.query"), ["a.txt"]) });
+  expect(get().searching).toBe(false);
+});
