@@ -105,22 +105,16 @@ pub enum DateRange {
     Unknown,
 }
 
-/// The ranges of File Explorer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SizeRange {
-    Empty,
-    /// Up to 16 KB.
-    Tiny,
-    /// Up to 1 MB.
+    /// Below 1 MB, also empty files.
     Small,
-    /// Up to 128 MB.
+    /// Below 100 MB.
     Medium,
-    /// Up to 1 GB.
+    /// Below 1 GB.
     Large,
-    /// Up to 4 GB.
     Huge,
-    Gigantic,
     /// Folders, for example.
     Unknown,
 }
@@ -307,6 +301,35 @@ pub struct FolderSummary {
     pub samples: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ItemState {
+    Present,
+    /// Moved or deleted: its location is there, and the item is not.
+    Missing,
+    /// Its location is not connected, or does not answer in time.
+    Offline,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemDetails {
+    pub path: String,
+    pub state: ItemState,
+    /// By the extension while the item cannot be read, so never `folder` then; `library` knows
+    /// what was a folder.
+    pub kind: FileKind,
+    /// `null` for folders and for items that cannot be read.
+    pub size: Option<f64>,
+    pub modified_ms: Option<TimestampMs>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ItemDetailsList {
+    /// Same order as the request.
+    pub items: Vec<ItemDetails>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PathSuggestions {
     pub paths: Vec<String>,
@@ -325,6 +348,10 @@ contract! {
         /// For items of a folder with `isVirtual`. Same order as the request; fails with
         /// `notFound` when one of them is gone.
         GetItemPaths = "browse.itemPaths" (ItemsParams) -> PathsParams;
+        /// What rows from different folders show: recent items, favourites and items with a tag.
+        /// The lists themselves come from `library` without a wait for the disk. Answers within
+        /// about two seconds, also when a location does not.
+        GetItemDetails = "browse.itemDetails" (PathsParams) -> ItemDetailsList;
         /// Answers when everything is added up; `browse.measureProgress` tells the sums so far.
         Measure = "browse.measure" (MeasureItems) -> Measured;
         /// The measurement ends with `cancelled`, also when it begins only after this. Closing
