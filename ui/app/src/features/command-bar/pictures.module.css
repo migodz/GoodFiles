@@ -1,0 +1,20 @@
+.place {
+  display: grid;
+  flex: none;
+  place-items: center;
+}
+
+.place > * {
+  grid-area: 1 / 1;
+}
+
+.picture {
+  border-radius: var(--radius-key);
+  box-shadow: 0 0 0 0.5px var(--paper-ring);
+  object-fit: cover;
+  opacity: 0;
+}
+
+.picture[data-ready] {
+  opacity: 1;
+}
