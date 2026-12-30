@@ -401,6 +401,42 @@ fn similar_pictures_need_permission() {
     assert_eq!((asked[0].pictures, asked[1].pictures), (1, 1));
 }
 
+/// The table of docs/design/screens/ai.md, whatever else the user allows.
+#[test]
+fn similar_files_are_judged_only_by_what_the_command_reads() {
+    let world = World::new(|asked| {
+        if is_judging(asked) {
+            return judged(asked, |_| Some("strong"));
+        }
+        json!({"about": "一份合同", "words": ["合同"]})
+    });
+    let all = [NAMES, CONTENTS, IMAGES];
+    let document = world.document("合同.docx", &[("采购合同正文", None)]);
+    let (video, picture) = (world.file("合同.mp4"), world.file("合同.jpg"));
+    world.file("合同 2.jpg");
+    world.file("合同 2.mp4");
+
+    for item in [&document, &video] {
+        let (result, updates) = world.run(&all, |job| similar(job, item, None));
+        result.unwrap();
+        assert!(!found(&updates).is_empty());
+        let asked = std::mem::take(&mut *world.model.asked.lock().unwrap());
+        assert!(asked.iter().all(|asked| asked.pictures == 0), "{asked:?}");
+    }
+    let read = std::mem::take(&mut *world.files.read.lock().unwrap());
+    assert!(!read.is_empty());
+    assert!(read.iter().all(|path| path.ends_with(".docx")), "{read:?}");
+
+    let (result, _) = world.run(&all, |job| similar(job, &picture, None));
+    result.unwrap();
+    assert!(!world.seen().contains("采购合同正文"));
+    let read = world.files.read.lock().unwrap();
+    assert!(read.iter().all(|path| path.ends_with(".jpg")), "{read:?}");
+    let searches = world.files.searches.lock().unwrap();
+    let names = |search: &SearchParams| search.scope == SearchScope::Names;
+    assert!(searches.last().is_some_and(names));
+}
+
 #[test]
 fn highlights_count_as_javascript_does() {
     let range = range_of("图😀合同", "合同").unwrap();

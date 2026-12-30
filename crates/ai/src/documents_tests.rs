@@ -409,6 +409,33 @@ fn a_table_whose_answers_are_too_long_stays_one() {
     }
 }
 
+/// Such as a column for remarks. Which part of the table has one depends on where the answers
+/// were too long.
+#[test]
+fn a_table_whose_last_column_is_rarely_filled_stays_one() {
+    let world = World::new(|asked| {
+        let rows = rows_in(asked);
+        if rows.iter().map(Vec::len).sum::<usize>() > 400 {
+            return json!(CUT);
+        }
+        let continues = rows[0][0] != "行 0";
+        json!({"tables": [{"page": null, "continues": continues, "rows": rows}]})
+    });
+    let remark = |n| if n % 90 == 89 { "备注" } else { "" };
+    let cells = |n| format!("行 {n}|{n}|b|c|d|e|{}", remark(n));
+    let lines: Vec<_> = (0..301).map(cells).collect();
+    let paragraphs: Vec<_> = lines.iter().map(|line| (&**line, None)).collect();
+    let item = world.document("a.txt", &paragraphs);
+    let (result, updates) = world.run(&[CONTENTS], |job| tables(job, &item));
+    result.unwrap();
+    let tables = found_tables(&updates);
+    let sizes: Vec<_> = tables.iter().map(|table| table.rows.len()).collect();
+    assert_eq!(sizes, [301]);
+    for (row, line) in tables[0].rows.iter().zip(&lines) {
+        assert_eq!(&row.join("|"), line);
+    }
+}
+
 #[test]
 fn only_neighbouring_parts_make_one_table() {
     let long = "数据".repeat(150);
@@ -446,6 +473,21 @@ fn only_neighbouring_parts_make_one_table() {
         let found = tables_of(narrow(rows));
         assert_eq!(found, [[["a", "b", "c"], filled, ["g", "h", "i"]]]);
     }
+    // One that is the first with something in the last column.
+    let found = tables_of(narrow(json!([["d", "e", "f", "x"]])));
+    let all = [
+        ["a", "b", "c", ""],
+        ["d", "e", "f", "x"],
+        ["g", "h", "i", ""],
+    ];
+    assert_eq!(found, [all]);
+    // Another table, however wide it is.
+    let other = json!({"tables": [
+        {"page": null, "continues": false, "rows": [["d", "e", "f", "x"]]},
+    ]});
+    let found = tables_of(other);
+    assert_eq!(found.len(), 2);
+    assert_eq!(found[0], [["a", "b", "c"]]);
 }
 
 #[test]
