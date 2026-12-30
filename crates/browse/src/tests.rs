@@ -140,6 +140,9 @@ impl Module for Shared {
     fn register(self: Arc<Self>, builder: &mut Builder) {
         self.0.clone().register(builder);
     }
+    fn window_closed(&self, window: WindowId) {
+        self.0.window_closed(window);
+    }
 }
 
 /// Opens a new folder with these files in window 1.
@@ -332,6 +335,49 @@ fn a_listing_closed_while_it_is_read_stays_closed() {
     });
     let item = gf_contracts::ItemRef::Entry { listing, entry: 0 };
     assert!(context.path_of(&item).is_err());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_window_that_closes_before_its_request_runs_leaves_no_listing() {
+    let folder = std::env::temp_dir().join(format!("gf-browse-late-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let browse = Arc::new(Browse::default());
+    let runtime = Builder::new()
+        .module(Shared(browse.clone()))
+        .build(Arc::new(Frames::default()));
+    let path = path_text(&folder);
+    let message = format!(
+        r#"{{"id":1,"method":"browse.open","params":{{"path":{path:?},"view":{{
+        "sort":"name","descending":false,"foldersFirst":true,"group":null,"showHidden":false,
+        "showProtected":false,"collation":"pinyin","filter":"","kinds":[],"tags":[],
+        "modifiedAfterMs":null,"modifiedBeforeMs":null}}}}}}"#
+    );
+    let (send, answers) = std::sync::mpsc::channel();
+    for number in 1..=200 {
+        let window = WindowId(number);
+        let send = send.clone();
+        runtime.receive(window, message.clone(), move |answer| {
+            let _ = send.send(answer);
+        });
+        runtime.window_closed(window);
+    }
+    for _ in 0..200 {
+        let limit = std::time::Duration::from_secs(10);
+        let answer = answers.recv_timeout(limit).unwrap();
+        assert!(!answer.contains("invalidRequest"), "{answer}");
+    }
+    assert_eq!(lock(&browse.open).len(), 0);
+
+    // The same without chance: the window is gone before the request begins.
+    let late = runtime.context().for_window(WindowId(1));
+    let params = gf_contracts::browse::OpenListingParams {
+        path,
+        view: view(""),
+    };
+    let error = late.call::<OpenListing>(params).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert_eq!(lock(&browse.open).len(), 0);
     fs::remove_dir_all(folder).unwrap();
 }
 
