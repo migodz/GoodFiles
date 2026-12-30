@@ -30,6 +30,8 @@ interface Props extends Native {
   hint?: ReactNode;
   /** Shows a button that empties the field, with this name. */
   clearLabel?: string;
+  /** At the right end, such as a button that shows a password. */
+  end?: ReactNode;
   /** The lower one searches a page or a panel. */
   size?: "compact" | "normal";
   /** Enter, but not the one that ends the composition of an input method. */
@@ -46,6 +48,7 @@ export function TextField(props: Props) {
     error,
     hint,
     clearLabel,
+    end,
     size = "normal",
     ...more
   } = props;
@@ -112,6 +115,7 @@ export function TextField(props: Props) {
             <X size={12} aria-hidden />
           </button>
         )}
+        {end && <span className={css.end}>{end}</span>}
       </div>
       {note && (
         <p id={`${id}-note`} className={css.note} role={error ? "alert" : undefined}>

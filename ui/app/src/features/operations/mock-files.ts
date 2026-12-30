@@ -5,6 +5,7 @@ import { now } from "../../core/params";
 import { putIn, rename, showChanges, takeOut } from "../folder/mock";
 import { childPath } from "../folder/path";
 import { select, useFolder } from "../folder/store";
+import { compressAs, extractHere, extractTo } from "./archive/actions";
 import { deletePermanently, recycle } from "./deletion";
 
 const KINDS: Record<string, FileKind> = { txt: "text", md: "text", zip: "archive", png: "image" };
@@ -26,6 +27,8 @@ function made(operation: Operation): { path: string; kind: FileKind }[] {
       return [file(childPath(operation.parent, "剪贴板图片.png"))];
     case "compress":
       return [file(operation.archive)];
+    case "extract":
+      return operation.ownFolder ? [] : [{ path: operation.target, kind: "folder" }];
     case "copy":
     case "move":
       return copies(operation.items, operation.target);
@@ -65,7 +68,7 @@ export function changeFiles(operation: Operation, host: MockHost) {
   const removed = gone
     .map((item) => typeof item !== "string" && takeOut(item))
     .filter((name) => typeof name === "string");
-  const created = made(operation);
+  const created = made(operation).filter(isInFolder(folder));
   for (const { path, kind } of created) {
     putIn({
       name: nameOf(path),
@@ -78,6 +81,10 @@ export function changeFiles(operation: Operation, host: MockHost) {
   showChanges(host);
   return { created: created.map(({ path }) => path), removed };
 }
+
+/** Only what is directly in the folder on screen. */
+const isInFolder = (folder: string | null) => (each: { path: string }) =>
+  folder !== null && each.path === childPath(folder, nameOf(each.path));
 
 /** Opens a menu or a question, for the pictures of `states.ts`. */
 export function openSampleMenu(state: string | null): void {
@@ -108,10 +115,21 @@ const selectAnd = (first: number, last: number, run: () => Promise<void>) => () 
   void run();
 };
 
+const selectNamed = (name: string, run: () => Promise<void>) => () => {
+  const { listing } = useFolder.getState();
+  const [id] = listing?.find(new Set([name])) ?? [];
+  if (!listing || id === undefined) return;
+  select(listing.rowOf(id));
+  void run();
+};
+
 const SHOWS: Record<string, () => void> = {
   "context-menu": openMenuAt("#folder-row-9"),
   "folder-menu": openMenuAt("h1"),
   delete: selectAnd(9, 11, deletePermanently),
   "delete-many": selectAnd(1, 12, deletePermanently),
+  compress: selectAnd(9, 11, compressAs),
+  extract: selectNamed("印刷素材.zip", extractTo),
+  password: selectNamed("印刷素材.zip", extractHere),
   denied: selectAnd(9, 9, recycle),
 };

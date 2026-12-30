@@ -1,5 +1,5 @@
 // Starts an operation, waits for its end, and tells what came of it.
-import type { Operation, OperationStatus } from "@goodfiles/contracts";
+import type { ItemFailure, Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { call, HostError, on } from "../../core/bridge";
 import { showError, showNotice } from "../../core/notice";
 import { useSettings } from "../../core/settings";
@@ -27,7 +27,10 @@ export async function perform(operation: Operation): Promise<Outcome> {
 }
 
 /** Leaves it to the caller to deal with what failed. Asks for administrator rights if needed. */
-export async function attempt(operation: Operation): Promise<Outcome> {
+export async function attempt(
+  operation: Operation,
+  onStart?: (task: TaskId) => void,
+): Promise<Outcome> {
   // They can arrive before the number of the task is known.
   const arrived = new Map<number, string[]>();
   const stop = on("ops.itemsChanged", ({ task, created, moved }) => {
@@ -36,6 +39,7 @@ export async function attempt(operation: Operation): Promise<Outcome> {
   });
   try {
     const task = await startOperation(operation);
+    onStart?.(task);
     const status = await withRights(operation, await whenEnded(task));
     return { status, created: arrived.get(task) ?? [] };
   } finally {
@@ -75,17 +79,24 @@ async function withRights(operation: Operation, status: OperationStatus): Promis
       showNotice({ kind: "error", text: "operations.notElevated" });
     }
   }
-  // Given up: it does not stay in the list of transfers as a failure.
-  const failures = status.failures.map(({ id }) => id);
-  await call("ops.skipFailed", { task, failures }).catch(() => undefined);
+  await forgetFailures(status);
   return { ...status, state: "cancelled" };
+}
+
+/** Given up, or tried again in another way: they do not stay in the list of transfers. */
+export async function forgetFailures(
+  { task, failures: all }: OperationStatus,
+  those: readonly ItemFailure[] = all,
+): Promise<void> {
+  const failures = those.map(({ id }) => id);
+  await call("ops.skipFailed", { task, failures }).catch(() => undefined);
 }
 
 /** New items appear in the list a moment later than they are made. */
 const PATIENCE_MS = 5000;
 
 /** Selects them as soon as the list has them, unless the reader has gone on to something else. */
-export const selectCreated = ({ created }: Outcome): void => {
+export const selectCreated = ({ created }: Pick<Outcome, "created">): void => {
   const folder = openedFolder();
   if (folder) selectIn(folder.path, created);
 };

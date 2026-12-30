@@ -34,6 +34,21 @@ export default [
     shows: { role: "dialog", message: "operations.command.deletePermanently" },
   },
   {
+    name: "compress",
+    query: { page: "folder", path, state: "compress" },
+    shows: { role: "dialog", message: "operations.archive.level" },
+  },
+  {
+    name: "extract",
+    query: { page: "folder", path, state: "extract" },
+    shows: { role: "dialog", message: "operations.archive.openWhenDone" },
+  },
+  {
+    name: "password",
+    query: { page: "folder", path, state: "password" },
+    shows: { role: "dialog", message: "operations.archive.passwordHint" },
+  },
+  {
     name: "elevate",
     query: { page: "folder", path, state: "denied" },
     shows: { role: "dialog", message: "operations.elevate" },

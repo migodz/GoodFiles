@@ -131,6 +131,7 @@ function ItemsMenu({ at, onClose }: Props) {
       },
     },
     archives ? maybe("operations.extractHere") : maybe("operations.compress"),
+    maybe("operations.extractTo", { icon: BLANK }),
     maybe("operations.share"),
     maybe("operations.pinToStart"),
     maybe("operations.pinToTaskbar"),

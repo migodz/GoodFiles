@@ -11,9 +11,16 @@ import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
 import { reviewConflicts } from "./conflict/store";
+import { archiveDelay, archiveFailure, archivePreview } from "./mock-archives";
 import { changeFiles, openSampleMenu } from "./mock-files";
 import { sampleVisual } from "./mock-pictures";
-import { sampleConflicts, sampleRecords, sampleTransfers, speedsBefore } from "./mock-transfers";
+import {
+  sampleConflicts,
+  sampleRecord,
+  sampleRecords,
+  sampleTransfers,
+  speedsBefore,
+} from "./mock-transfers";
 import { isEnded } from "./progress";
 import { sampleStatus } from "./sample";
 
@@ -76,9 +83,11 @@ function begin(
   kind: OperationKind,
   totalItems: number,
   end: (task: TaskId) => ErrorInfo | undefined,
+  target: string | null = null,
+  delay = 60,
 ) {
   const task = ++lastTask;
-  const operation = { ...sampleStatus().operation, kind };
+  const operation = { ...sampleStatus().operation, kind, target };
   tasks.set(task, sampleStatus({ task, operation, totalItems, hasChanges: false }));
   update(host, task, {});
   const finish = () => {
@@ -86,11 +95,13 @@ function begin(
     if (failure) {
       const failures = [{ id: 1, error: failure }];
       update(host, task, { state: "failed", failedItems: 1, failures });
-    } else
+    } else {
       update(host, task, { state: "done", hasChanges: true, doneItems: totalItems, canUndo: true });
+      records = [sampleRecord(`task-${task}`, operation), ...records];
+    }
   };
   const conflicts = kind === "copy" || kind === "move" ? sampleConflicts(startParams.state) : [];
-  if (conflicts.length === 0) setTimeout(finish, 60);
+  if (conflicts.length === 0) setTimeout(finish, delay);
   else {
     goOn.set(task, finish);
     update(host, task, {
@@ -220,6 +231,8 @@ export default {
       KINDS[operation.kind] ?? (operation.kind as OperationKind),
       countOf(operation),
       (task) => {
+        const failure = archiveFailure(operation);
+        if (failure) return failure;
         const changed = effects.map((effect) => effect(operation, host)).find(Boolean);
         if (changed) {
           host.emit("ops.itemsChanged", {
@@ -235,7 +248,22 @@ export default {
         }
         return undefined;
       },
+      operation.kind === "compress"
+        ? operation.archive
+        : "target" in operation
+          ? operation.target
+          : null,
+      archiveDelay(operation),
     ),
+  "ops.undoEntry": ({ entry }, host) => {
+    const record = records.find(({ id }) => id === entry);
+    if (!record) throw new HostError({ code: "notFound" });
+    records = records.map((each) =>
+      each === record ? { ...each, undone: true, canUndo: false } : each,
+    );
+    return begin(host, "recycle", 1, () => undefined);
+  },
+  "media.preview": archivePreview,
   "ops.undo": (_, host) => {
     if (startParams.state === "undo-fails")
       return begin(host, "move", 1, () => ({ code: "changed" }));

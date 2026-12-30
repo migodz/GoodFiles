@@ -4,7 +4,7 @@ import { call, HostError } from "../../core/bridge";
 import { useEnvironment } from "../../core/environment";
 import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
-import { archiveName, freeName, hasSeveralAtTop } from "./new-names";
+import { freeName } from "./new-names";
 import { parentPath } from "./paths";
 import { attempt, type Outcome, perform, selectCreated } from "./perform";
 import { isTaken, openedFolder, selectedEntries, selectedRefs } from "./selected";
@@ -145,49 +145,6 @@ export function openInTabs(): void {
   for (const { kind, path } of selectedEntries()) {
     if (kind === "folder") navigate.openTab({ kind: "folder", path });
   }
-}
-
-/** Beside what is selected. The host chooses another name when this one is taken. */
-export async function compress(): Promise<void> {
-  const folder = openedFolder()?.path;
-  if (!folder) return;
-  const items = selectedRefs();
-  const named = selectedEntries(2).map(({ name, kind }) => ({ name, isFolder: kind === "folder" }));
-  const archive = `${folder.replace(/\\$/, "")}\\${archiveName(named, folder)}`;
-  selectCreated(
-    await perform({ kind: "compress", items, archive, level: "normal", password: null }),
-  );
-}
-
-/** Each archive for itself: into a new folder, when it would leave several items lying about. */
-export async function extractHere(): Promise<void> {
-  const target = openedFolder()?.path;
-  if (!target) return;
-  const archives = selectedRefs();
-  const several = await Promise.all(archives.map(leavesSeveral));
-  const groups = [true, false].map((ownFolder) => ({
-    ownFolder,
-    archives: archives.filter((_, i) => several[i] === ownFolder),
-  }));
-  for (const group of groups) {
-    if (group.archives.length === 0) continue;
-    selectCreated(
-      await perform({
-        kind: "extract",
-        ...group,
-        target,
-        entries: [],
-        onConflict: "keepBoth",
-        password: null,
-      }),
-    );
-  }
-}
-
-async function leavesSeveral(item: ItemRef): Promise<boolean> {
-  const preview = await call("media.preview", { item }).catch(() => null);
-  if (preview?.kind !== "archive" || preview.truncated) return true;
-  return hasSeveralAtTop(preview.entries.map(({ path }) => path));
 }
 
 export async function share(): Promise<void> {

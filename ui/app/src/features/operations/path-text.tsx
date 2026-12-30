@@ -3,13 +3,22 @@ import { useLocations } from "../../core/locations";
 import css from "./path-text.module.css";
 import { lastSteps, pathSteps, shortSteps } from "./paths";
 
+interface PathProps {
+  path: string;
+  /** The last two folders alone. */
+  short?: boolean;
+  /** Without it, the drive is left out when folders follow. */
+  withDrive?: boolean;
+}
+
 /** Where something is, for example `Data (D:) / Work / … / Album`, or shorter `Work / Album`. */
-export function PathText({ path, short = false }: { path: string; short?: boolean }) {
+export function PathText({ path, short = false, withDrive = true }: PathProps) {
   const locations = useLocations((state) => state.items);
   const steps = pathSteps(path, locations);
+  const shown = withDrive || steps.length < 2 ? steps : steps.slice(1);
   return (
     <span className={css.path} title={path}>
-      {(short ? lastSteps(steps) : shortSteps(steps)).join(" / ")}
+      {(short ? lastSteps(steps) : shortSteps(shown)).join(" / ")}
     </span>
   );
 }

@@ -9,6 +9,15 @@
   box-shadow: inset 0 0 0 1px var(--line);
 }
 
+.group[data-wide] {
+  display: flex;
+}
+
+.group[data-wide] > * {
+  flex: 1 1 auto;
+  justify-content: center;
+}
+
 .group[data-size="small"] {
   --height: 24px;
 }

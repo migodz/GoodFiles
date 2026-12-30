@@ -246,3 +246,6 @@ export function speedsBefore({ task, doneBytes }: OperationStatus): SpeedPoint[]
     bytesPerSecond: (112 * MB * speed) / 85,
   }));
 }
+
+export const sampleRecord = (id: string, operation: OperationSummary): JournalEntry =>
+  record(id, operation, 0, 0);

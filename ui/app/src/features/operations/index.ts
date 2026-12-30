@@ -20,10 +20,8 @@ import { useEnvironment } from "../../core/environment";
 import { type CommandSpec, defineFeature } from "../../core/feature";
 import { showError } from "../../core/notice";
 import {
-  compress,
   copyPath,
   createShortcut,
-  extractHere,
   newFile,
   newFolder,
   newFromClipboard,
@@ -35,6 +33,7 @@ import {
   share,
   transferTo,
 } from "./actions";
+import { compress, compressAs, extractHere, extractTo } from "./archive/actions";
 import { followClipboard, useClipboard } from "./clipboard";
 import { watchConflicts } from "./conflict/store";
 import { deletePermanently, recycle } from "./deletion";
@@ -127,11 +126,19 @@ export default defineFeature({
         run: () => newFolder(true),
       },
       { id: "operations.compress", icon: FileZip, enabled: anyToChange, run: compress },
+      // Also from a place where nothing can be written, because the dialog asks for another.
+      { id: "operations.compressAs", icon: FileZip, enabled: any, run: compressAs },
       {
         id: "operations.extractHere",
         icon: FileZip,
         enabled: () => anyToChange() && only("archive"),
         run: extractHere,
+      },
+      {
+        id: "operations.extractTo",
+        icon: FileZip,
+        enabled: () => countSelected() === 1 && only("archive"),
+        run: extractTo,
       },
       {
         id: "operations.share",
