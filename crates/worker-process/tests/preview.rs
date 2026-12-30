@@ -4,8 +4,10 @@ mod common;
 
 use common::{Scratch, context, document, slow};
 use gf_contracts::media::{
-    Block, CancelPreview, FindInPages, FindParams, GetPageText, GetPreview, GetSheetRows,
-    PICTURE_HOST, PageParams, Preview, PreviewParams, PreviewRequest, SheetQuery,
+    ArchiveQuery, Block, CancelPreview, FindInPages, FindParams, GetArchiveEntries, GetPageText,
+    GetPreview, GetProperties, GetRichText, GetSheetCells, PICTURE_HOST, PageParams, Preview,
+    PreviewParams, PreviewRequest, PropertiesParams, PropertyKey, PropertyValue, RichTextQuery,
+    SheetQuery,
 };
 use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
 use std::path::Path;
@@ -39,7 +41,13 @@ fn previews_come_from_the_separate_process() {
         other => panic!("{other:?}"),
     }
     match show(&document("styled.docx")) {
-        Preview::Document { contents, cover } => {
+        Preview::Document {
+            contents,
+            cover,
+            outline,
+        } => {
+            let outline: Vec<_> = outline.iter().map(|h| (h.level, h.block)).collect();
+            assert_eq!(outline, [(0, 0), (0, 1), (1, 3)]);
             let pictures = contents.blocks.iter().filter_map(|block| match block {
                 Block::Picture { visual, .. } => Some(visual),
                 _ => None,
@@ -63,26 +71,33 @@ fn previews_come_from_the_separate_process() {
 }
 
 #[test]
-fn rows_pages_and_matches_are_read_on_request() {
+fn the_contents_are_read_part_by_part() {
     let context = context();
-    let rows = |sheet| {
-        let query = SheetQuery {
+    let cells = |sheet| {
+        context.call::<GetSheetCells>(SheetQuery {
             item: item(&document("formats.xlsx")),
             sheet,
-            offset: 999,
-            limit: 200,
-        };
-        context.call::<GetSheetRows>(query)
+            first_row: 999,
+            first_column: 1,
+            rows: 200,
+            columns: 50,
+            request: 1,
+        })
     };
-    let found = rows(1).unwrap().rows;
-    assert_eq!(found.len(), 1);
-    assert_eq!(found[0][1].text, "第 1000 行");
-    assert_eq!(rows(2).unwrap_err().code, ErrorCode::NotFound);
+    let found = cells(1).unwrap().rows;
+    assert_eq!((found.len(), found[0].len()), (1, 1));
+    assert_eq!(found[0][0].text, "第 1000 行");
+    assert_eq!(cells(2).unwrap_err().code, ErrorCode::NotFound);
 
     let pdf = document("outline.pdf");
     let page = |page| {
         let item = item(&pdf);
-        context.call::<GetPageText>(PageParams { item, page })
+        let request = 1;
+        context.call::<GetPageText>(PageParams {
+            item,
+            page,
+            request,
+        })
     };
     assert_eq!(page(2).unwrap().lines[0].text, "第一节");
     assert_eq!(page(4).unwrap_err().code, ErrorCode::NotFound);
@@ -90,8 +105,108 @@ fn rows_pages_and_matches_are_read_on_request() {
         item: item(&pdf),
         request: 1,
         text: "COLOURS".into(),
+        offset: 1,
     });
-    assert_eq!(found.unwrap().items.len(), 3);
+    let found = found.unwrap();
+    assert_eq!((found.items.len(), found.total), (2, 3));
+
+    let long = "# 标题\n\n文字 [链接](https://example.com)\n\n".repeat(300);
+    let long = Scratch::new("long.md", long.as_bytes()).unwrap();
+    let preview = context.call::<GetPreview>(params(&long.0, 1)).unwrap();
+    let Preview::Text { formatted, .. } = preview else {
+        panic!("{preview:?}");
+    };
+    assert_eq!(formatted.unwrap().next, Some(200));
+    let more = context.call::<GetRichText>(RichTextQuery {
+        item: item(&long.0),
+        from: 599,
+        request: 1,
+    });
+    let more = more.unwrap();
+    let [Block::Paragraph { text }] = more.blocks.as_slice() else {
+        panic!("{more:?}");
+    };
+    assert_eq!(text[1].link.as_deref(), Some("https://example.com"));
+    assert_eq!(more.next, None);
+}
+
+#[test]
+fn an_archive_is_read_folder_by_folder() {
+    let context = context();
+    let mut contents = Vec::from(b"PK\x03\x04");
+    contents.extend([0; 26]);
+    let name = b"a/b.txt";
+    contents[26] = name.len() as u8;
+    contents.extend(name);
+    let start = contents.len() as u32;
+    contents.extend(b"PK\x01\x02");
+    contents.extend([0; 42]);
+    contents[start as usize + 28] = name.len() as u8;
+    contents.extend(name);
+    let length = contents.len() as u32 - start;
+    contents.extend(b"PK\x05\x06\0\0\0\0\x01\0\x01\0");
+    contents.extend([length.to_le_bytes(), start.to_le_bytes()].concat());
+    contents.extend([0, 0]);
+    let file = Scratch::new("a.zip", &contents).unwrap();
+    let preview = context.call::<GetPreview>(params(&file.0, 1)).unwrap();
+    assert!(matches!(preview, Preview::Archive { items: 2, .. }));
+    let open = |folder: &str| {
+        let query = ArchiveQuery {
+            item: item(&file.0),
+            folder: folder.into(),
+            offset: 0,
+            limit: 200,
+            password: None,
+            request: 1,
+        };
+        let entries = context.call::<GetArchiveEntries>(query)?.entries;
+        Ok::<_, ErrorInfo>(entries[0].path.clone())
+    };
+    assert_eq!(open("").unwrap(), "a");
+    assert_eq!(open("a").unwrap(), "a/b.txt");
+    assert_eq!(open("c").unwrap_err().code, ErrorCode::NotFound);
+}
+
+#[test]
+fn properties_of_many_files_come_together() {
+    let context = context();
+    let read = |keys: Vec<PropertyKey>, names: &[&str]| {
+        let items = names.iter().map(|name| item(&document(name))).collect();
+        let params = PropertiesParams {
+            items,
+            keys,
+            request: 1,
+        };
+        context.call::<GetProperties>(params)
+    };
+    let names = [
+        "styled.docx",
+        "missing.pdf",
+        "locked.pdf",
+        "",
+        "outline.pdf",
+    ];
+    let found = read(vec![PropertyKey::Pages], &names).unwrap().items;
+    let codes: Vec<_> = found
+        .iter()
+        .map(|file| file.error.as_ref().map(|error| error.code))
+        .collect();
+    let (missing, locked) = (ErrorCode::NotFound, ErrorCode::PasswordRequired);
+    assert_eq!(codes, [None, Some(missing), Some(locked), None, None]);
+    let path = found[1].error.as_ref().unwrap().path.as_deref();
+    assert_eq!(path, document("missing.pdf").to_str());
+    assert!(found[3].items.is_empty());
+    let [pages] = found[4].items.as_slice() else {
+        panic!("{found:?}");
+    };
+    assert!(matches!(pages.value, PropertyValue::Number(3.0)));
+
+    let many = vec!["sheets.xls"; 200];
+    let found = read(vec![], &many).unwrap().items;
+    assert_eq!(found.len(), 200);
+    assert!(found.iter().all(|file| file.items.len() == 2));
+    let error = read(vec![], &["a"; 201]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
 }
 
 #[test]
