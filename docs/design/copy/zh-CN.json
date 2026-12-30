@@ -1936,5 +1936,12 @@
   "settings.unavailable.cloudIncomplete": "需要先填写接口地址、密钥和模型。",
   "toast.aiPermissionReset": "文件内容和图片画面的读取权限已恢复为“每次询问”",
   "common.showOptions": "显示选项",
-  "settings.shortcuts.conflictInUse": "此快捷键已被其他应用占用，请使用其他组合。"
+  "settings.shortcuts.conflictInUse": "此快捷键已被其他应用占用，请使用其他组合。",
+  "palette.placeholderBasic": "搜索文件、命令和设置",
+  "palette.historyDescription": "以此内容搜索文件、命令和设置。",
+  "palette.keySearch": "搜索",
+  "search.inProgress": "正在搜索",
+  "search.resultCountListed": "显示前 {listed} 项，共 {count} 项结果",
+  "search.failedTitle": "搜索未完成",
+  "search.failedDescription": "暂时无法读取搜索结果，请重试。"
 }

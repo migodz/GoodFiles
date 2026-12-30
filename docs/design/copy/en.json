@@ -1936,5 +1936,12 @@
   "settings.unavailable.cloudIncomplete": "Enter the endpoint, key and model first.",
   "toast.aiPermissionReset": "File and image content permissions were reset to “Ask”",
   "common.showOptions": "Show options",
-  "settings.shortcuts.conflictInUse": "Another app uses this shortcut. Choose a different one."
+  "settings.shortcuts.conflictInUse": "Another app uses this shortcut. Choose a different one.",
+  "palette.placeholderBasic": "Search files, commands and settings",
+  "palette.historyDescription": "Search files, commands and settings for this text.",
+  "palette.keySearch": "Search",
+  "search.inProgress": "Searching",
+  "search.resultCountListed": "Showing {listed} of {count, plural, one {# result} other {# results}}",
+  "search.failedTitle": "The search didn’t finish",
+  "search.failedDescription": "Search results aren’t available right now. Try again."
 }

@@ -137,7 +137,7 @@
     "translate": {"weights": {"regular": [17]}, "examples": []},
     "trash": {"weights": {"regular": [16, 17, 18]}, "examples": ["删除", "回收站", "永久删除", "删除标签"]},
     "user-circle": {"weights": {"regular": [16]}, "examples": ["作者"]},
-    "warning-circle": {"weights": {"regular": [14, 18, 20]}, "examples": ["序号已顺延"]},
+    "warning-circle": {"weights": {"regular": [14, 18, 20, 28]}, "examples": ["序号已顺延"]},
     "wifi-slash": {"weights": {"regular": [22]}, "examples": []},
     "x": {"weights": {"regular": [11, 12, 14, 15, 16, 17]}, "examples": ["关闭", "关闭此窗格", "取消", "移除条件"]},
     "x-square": {"weights": {"regular": [17]}, "examples": []}

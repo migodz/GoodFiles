@@ -39,9 +39,10 @@
 
 - 首个结果始终为当前结果，结果更新后重新定位到首项。使用 ↑ 或 ↓ 选择后，结果更新时保留当前项；该项已不在结果中时回到首项。
 - 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），页脚左侧显示 `search.searching`，结果陆续加入。搜索结束后，如有无法读取的文件夹，横幅改为警告样式，内容为“{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`），没有操作按钮。搜索提前中止时，保留已有结果，横幅内容为“搜索未完成，结果可能不完整。”（`search.stoppedEarly`），操作为“重试”（`common.retry`）；两种情况同时出现时，只显示后者。
-- 索引正在更新时，列表顶部显示 `search.indexingNotice`；索引暂停（`IndexStatus.paused` 为真）、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。重建期间使用原有索引，可以继续搜索。
+- 索引正在更新时，列表顶部显示 `search.indexingNotice`，没有操作按钮；索引暂停（`IndexStatus.paused` 为真）、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。重建期间使用原有索引，可以继续搜索。
 - 输入中有未识别的条件时，页脚左侧在结果数量之后间隔 12 显示“未识别的条件：{conditions}”（`search.ignoredConditions`），12 px `text-secondary`，多个条件按[列表](../copy.md#3-消息与参数)的格式连接。为避免输入过程中闪烁，停止输入 500 ms 后显示，条件有效后立即移除。超出可用宽度时在末尾截断，工具提示显示全部内容。这些条件不影响结果。[结果标签页](#结果标签页)中显示在摘要行的结果数量之后。
-- 横幅宽 492，样式见[横幅](../components.md#22-选项卡横幅与设置行)，随列表滚动。
+- 横幅宽 492，样式见[横幅](../components.md#22-选项卡横幅与设置行)，随列表滚动。搜索完成且没有匹配项时不显示横幅，改用[无搜索结果](#无搜索结果-search-empty)中的说明。
+- 页脚左侧为结果数量（`search.resultCount`）。已显示的行少于全部匹配项时，改为“显示前 40 项，共 60 项结果”（`search.resultCountListed`）。超过 300 ms 仍未得到新结果时，改为 14 px 进度环与“正在搜索”（`search.inProgress`），间距 6；已得到部分结果时，文字为 `search.searching`。
 - 结果更新的规则见[反馈与读取](../interaction.md#7-反馈与读取)。更新后以 `aria.live.searchResults` 播报数量。
 
 ### 操作
@@ -127,7 +128,7 @@
 | “文件内容匹配”（`search.matchContent`） | `Content` | 匹配位于文件内容中 |
 
 - 属性依次为“位置”（`palette.detailLocation`）、“修改日期”（`palette.detailModified`，含时间）、“大小”（`palette.detailSize`）。文件夹以 `palette.detailContents` 代替大小，值为 `common.itemCountSize`。
-- 页脚左侧为“7 项结果”（`search.resultCount`），数量为全部匹配项，不限于已显示的行，不含“在标签页中显示全部结果”。
+- 页脚左侧为“7 项结果”（`search.resultCount`），数量为全部匹配项，不含“在标签页中显示全部结果”。未全部显示时的文字见[共同规则](#状态)。
 - 有匹配的文件或文件夹时，列表最后始终为“在标签页中显示全部结果”，随列表滚动。
 
 ### 状态
@@ -189,7 +190,7 @@
 
 | 区域 | 位置与尺寸 | 内容 |
 |---|---|---|
-| 输入 | 312, 111 | 光标 2 × 22，其后为占位文字“搜索文件、执行命令，或描述需要完成的操作”（`palette.placeholder`），18 / 20 / 400 `text-tertiary` |
+| 输入 | 312, 111 | 光标 2 × 22，其后为占位文字“搜索文件、执行命令，或描述需要完成的操作”（`palette.placeholder`），18 / 20 / 400 `text-tertiary`。AI 功能关闭时，占位文字为“搜索文件、命令和设置”（`palette.placeholderBasic`） |
 | 所选项目 | 280, 152，141.5 × 28 | “画册版式 V3.pdf” |
 | 命令行 | 270, 233，492 × 40 | 图标 18，名称，右侧为快捷键[键帽](../components.md#20-键帽) |
 | 文件行 | 270, 431，492 × 40 | 单行。文件与文件夹图标 22，名称，右侧为修改日期 |
@@ -207,15 +208,15 @@
 
 ### 状态
 
-- 预览区随当前行改变。“移动到…”和“复制到…”显示说明（`palette.moveDescription`、`palette.copyDescription`）与最近使用的目标；其他命令只显示名称与说明；文件和文件夹与[拼音搜索](#拼音搜索-search-pinyin)相同，不显示拼音对照和匹配方式。
-- 页脚左侧为 15 px `info` 和“输入内容即可同时搜索文件、命令和设置”（`palette.hintType`），间距 7。
+- 预览区随当前行改变。搜索记录显示该内容与说明“以此内容搜索文件、命令和设置。”（`palette.historyDescription`）。“移动到…”和“复制到…”显示说明（`palette.moveDescription`、`palette.copyDescription`）与最近使用的目标；其他命令只显示名称与说明；文件和文件夹与[拼音搜索](#拼音搜索-search-pinyin)相同，不显示拼音对照和匹配方式。
+- 页脚左侧为 15 px `info` 和“输入内容即可同时搜索文件、命令和设置”（`palette.hintType`），间距 7。占位文字为 `palette.placeholderBasic` 时，两处文字含义相同，页脚左侧不显示内容。
 
 ### 操作
 
-- 页脚依次为“选择”（`palette.keySelect`，↑ ↓）、“更改对象”（`palette.keyChangeTarget`，Tab）、“执行”（`palette.keyRun`，Enter）。没有所选项目时不显示“更改对象”。当前行为文件或文件夹时，“执行”改为“打开所在位置”（`search.openLocation`，Ctrl Enter）和“打开”（`palette.keyOpen`，Enter）。
+- 页脚依次为“选择”（`palette.keySelect`，↑ ↓）、“更改对象”（`palette.keyChangeTarget`，Tab）、“执行”（`palette.keyRun`，Enter）。没有所选项目时不显示“更改对象”。当前行为文件或文件夹时，“执行”改为“打开所在位置”（`search.openLocation`，Ctrl Enter）和“打开”（`palette.keyOpen`，Enter）；当前行为搜索记录时，改为“搜索”（`palette.keySearch`，Enter）。
 - 执行“移动到…”进入[移动到文件夹](#移动到文件夹-palette-move)。点击最近使用的目标，直接移动到该文件夹。
 - 选择搜索记录后按 Enter，以该内容搜索，指令栏不关闭。
-- 显示快捷键的命令，在指令栏打开时按其快捷键同样执行。
+- 显示快捷键的命令，在指令栏打开时按其快捷键同样执行。Ctrl A、Ctrl C、Ctrl X、Ctrl V、Ctrl Z、Ctrl Y、Delete、方向键等文字编辑按键始终作用于输入框，Esc、Enter、Tab 等[指令栏的按键](../keyboard.md#指令栏与搜索)始终作用于指令栏。使用这些按键的命令仍可选择后执行，但在指令栏中不显示快捷键。
 
 ### 窗口尺寸与语言
 
@@ -396,12 +397,14 @@
 | 使用 AI 查找 | `sparkle` | `search.searchAi`、`search.searchAiDescription` | Ctrl J |
 
 - 标题中的输入内容超过 24 个字符时，在末尾截断。
+- 有匹配项时应显示横幅的，说明改为横幅的内容，搜索范围以范围与条件行为准；`search.notIndexedNotice` 除外。横幅有操作时，该操作作为首个操作项，图标为 `warning-circle`，只有名称，在行内垂直居中，没有键帽。
 - 范围为全部位置时，说明改为 `search.emptyScopeAll`，不显示“搜索全部位置”，Ctrl Enter 不执行操作。
 - 已搜索文件内容时，不显示“搜索文件内容”。AI 功能关闭时，不显示“使用 AI 查找”。
 
 ### 状态
 
 - 操作项悬停为 `surface-hover`，当前项为 `surface-selected`，描边不变。显示时没有当前项。
+- **搜索失败：** 搜索提前中止，并且没有任何匹配项时，沿用本页的图标、标题与说明的位置。图标为 `warning-circle`，标题为“搜索未完成”（`search.failedTitle`），说明为“暂时无法读取搜索结果，请重试。”（`search.failedDescription`），操作项改为居中的“重试”次要按钮（`common.retry`），上间距 28。页脚左侧不显示数量，右侧为 Enter 与“重试”、Esc 与“清除”。在输入框中按 Enter 执行“重试”，焦点保持在输入框。已有部分匹配项时，以列表与[横幅](#状态)显示。
 - 继续输入并得到结果后，立即改为结果列表，对话框尺寸不变。
 
 ### 操作
