@@ -67,6 +67,12 @@ fn a_request_without_items_is_invalid() {
     assert_eq!(code::<Open>(open), invalid);
     assert_eq!(code::<GetOpenWithApps>(none()), invalid);
     assert_eq!(code::<ShowInExplorer>(none()), invalid);
+    assert_eq!(code::<Share>(none()), invalid);
+    let properties = SystemProperties {
+        items: vec![],
+        page: SystemPage::General,
+    };
+    assert_eq!(code::<ShowSystemProperties>(properties), invalid);
 }
 
 #[test]
@@ -85,6 +91,11 @@ fn an_item_that_is_gone_is_named() {
         code::<ShowInExplorer>(ShellItems { items: items() }),
         not_found
     );
+    let properties = SystemProperties {
+        items: items(),
+        page: SystemPage::Security,
+    };
+    assert_eq!(code::<ShowSystemProperties>(properties), not_found);
 }
 
 #[test]
@@ -98,9 +109,9 @@ fn a_path_can_be_longer_than_260_characters() {
         items: items(&[&file]),
     };
     assert_eq!(code::<GetOpenWithApps>(one()), None);
-    // Windows may not be able to do the rest. It must not say that the file is gone.
+    // The other commands would open windows. They look the path up as `items::places` does.
     let gone = Some(ErrorCode::NotFound);
-    assert_ne!(code::<ShowInExplorer>(one()), gone);
+    assert_ne!(code::<Share>(one()), gone);
     let batch = deep.join("说明.cmd");
     std::fs::rename(&file, &batch).unwrap();
     let open = code::<Open>(OpenItems {
@@ -150,6 +161,30 @@ fn many_windows_do_not_open_at_once() {
             .iter()
             .all(|file| !file.with_file_name("ran.txt").exists())
     );
+}
+
+#[test]
+fn folders_cannot_be_shared() {
+    let folder = Folder::new("share");
+    let params = ShellItems {
+        items: items(&[&folder.file(), &folder.0]),
+    };
+    let error = runtime().context().call::<Share>(params).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert_eq!(error.path.as_deref(), folder.0.to_str());
+}
+
+#[test]
+fn a_dialog_needs_a_window_and_valid_types() {
+    let pick = |extension: &str| {
+        code::<Pick>(PickParams {
+            kind: PickKind::File,
+            suggested_name: None,
+            extensions: vec![extension.to_owned()],
+        })
+    };
+    assert_eq!(pick("a;b"), Some(ErrorCode::InvalidRequest));
+    assert_eq!(pick("png"), Some(ErrorCode::Unavailable));
 }
 
 #[test]

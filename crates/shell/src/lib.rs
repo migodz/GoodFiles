@@ -13,9 +13,17 @@ mod items;
 #[cfg(windows)]
 mod open;
 #[cfg(windows)]
+mod pick;
+#[cfg(windows)]
+mod properties;
+#[cfg(windows)]
 mod registry;
 #[cfg(windows)]
+mod share;
+#[cfg(windows)]
 mod sta;
+#[cfg(windows)]
+mod stand;
 #[cfg(windows)]
 mod system;
 #[cfg(test)]
@@ -40,6 +48,9 @@ impl Module for Shell {
             apps::register(builder);
             explorer::register(builder);
             open::register(builder);
+            pick::register(builder);
+            properties::register(builder);
+            share::register(builder);
         }
     }
 }
