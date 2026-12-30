@@ -294,7 +294,7 @@
 
 | 操作 | 图标 | 快捷键 | 出现条件 |
 |---|---|---|---|
-| “AI 批量重命名”（`ai.renamePanel`） | `sparkle` | 无 | AI 功能已启用 |
+| “AI 批量重命名”（`ai.renamePanel`） | `sparkle` | 无 | AI 功能已启用，且所选项目不含文件夹 |
 | “对比所选图片”（`preview.multiCompare`） | `columns` | 无 | 选中 2 至 4 张图片，且不含其他项目 |
 | “压缩为 ZIP 文件”（`preview.multiCompress`） | `file-zip` | 无 | 始终 |
 | “复制路径”（`menu.context.copyPath`） | `copy` | Ctrl Shift C | 始终 |

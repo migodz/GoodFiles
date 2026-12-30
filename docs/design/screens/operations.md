@@ -32,7 +32,7 @@
 
 - 选择“继续”或“以管理员身份重试”后，由 Windows 显示授权窗口，获准后只处理未完成的项目（`ops.retryElevated`）。权限仅对该次操作有效，再次执行时重新请求。
 - 选择“取消”后不执行操作，不显示通知，选择不变。对话框显示时，已先行更新的名称和位置恢复原状。在 Windows 的授权窗口中取消时，显示错误通知 `error.elevationCanceled`。
-- “访问受保护的文件夹” `settings.privacy.protected.title` 为“不允许” `settings.privacy.protected.never` 时，不显示对话框，改为显示没有操作按钮的错误通知 `error.accessDenied`；横幅和通知中不提供“以管理员身份重试”。
+- “访问受保护的文件夹” `settings.privacy.protected.title` 为“不允许” `settings.privacy.protected.never` 时，不显示对话框，改为显示没有操作按钮的错误通知 `error.accessNotAllowed`；横幅和通知中不提供“以管理员身份重试”。
 
 ## 右键菜单 `context-menu`
 
@@ -381,7 +381,7 @@
 
 | 区域 | 位置与尺寸 | 内容 |
 |---|---|---|
-| 对话框 | 470, 287.5，500 × 325 | `surface-raised`、`radius-dialog`，遮罩为 `scrim`，背景为双窗格。高度由内容决定，内边距 26、28、0 |
+| 对话框 | 470, 287，500 × 325 | `surface-raised`、`radius-dialog`，遮罩为 `scrim`，背景为双窗格。高度由内容决定，内边距 26、28、0 |
 | 标题 | 高 28 | “永久删除 {count} 个项目？” `dialog.delete.title`，单项为 `dialog.delete.titleOne`，`text-size-panel` |
 | 说明 | 上间距 6，行高 22 | `dialog.delete.descriptionNetwork`，`text-size-body`，`text-secondary` |
 | 项目列表 | 上间距 14，1 px `line` 后内边距 8；每行高 48，间距 12 | 缩略图 46 × 34，圆角 7；名称 `text-size-body`，500；右侧大小 `text-size-label`，`text-tertiary` |
@@ -408,7 +408,7 @@
 
 ### 窗口尺寸与语言
 
-- 1280 × 720：对话框位于 390, 197.5，尺寸不变。
+- 1280 × 720：对话框位于 390, 197，尺寸不变。
 - 英文说明为两行，对话框高 347。“取消”宽 74.5，“永久删除”宽 186。
 
 ## 属性 `properties`

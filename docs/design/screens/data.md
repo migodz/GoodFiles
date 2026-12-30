@@ -20,6 +20,7 @@
 | [多选](browse.md#多选-browse-multiselect) | `browse.measure`、`browse.measureProgress`、`browse.stopMeasure`、`browse.itemPaths`；`library.records`、`library.tags`、`library.assignTags`、`library.changed`；`media.visuals`、`media.release`；`ops.start`（`Copy`、`Move`、`Rename`、`Compress`）、`ops.statusChanged`、`ops.itemsChanged`、`ops.undo`；`shell.open`、`shell.setClipboardText`；`ai.status`、`ai.statusChanged` | `library.assignTags` 不计入 `ops` 的操作记录，不能以 `ops.undo` 撤销标签更改 |
 | [双窗格](browse.md#双窗格-browse-split) | 每个窗格各一次 `browse.open`，以及 `browse.setView`、`browse.close`、`browse.progress`、`browse.sourceChanged`；`media.visuals`、`media.release`；`ops.start`（`Compare`、`Synchronise`、`Copy`、`Move`）、`ops.differences`、`ops.statusChanged`、`ops.itemsChanged`、`ops.cancel`、`ops.undo` | `Compare` 始终比较全部子文件夹，没有只比较当前一级的参数；列表数据帧没有拍摄日期，`SortKey` 没有按拍摄日期排序 |
 | [主页](browse.md#主页-home) | `library.recent`、`library.frequent`、`library.favorites`、`library.recordOpened`、`library.forgetRecent`、`library.changed`；`browse.locations`、`browse.locationsChanged`、`browse.folderSummary`；`media.visuals`、`media.release`；`search.indexStatus`、`search.indexStatusChanged`；`settings.get`、`settings.set`、`settings.changed`；`shell.open` | `library.recent` 只有打开时间，没有修改时间，不能列出最近编辑的文件；`library.favorites` 只有路径，不能区分文件与文件夹 |
+| [侧栏](../components.md#5-侧栏) | `browse.locations`、`browse.locationsChanged`、`library.favorites`、`library.setFavorites`、`library.tags`、`library.setTags`、`library.changed`、`shell.menu`、`shell.invokeVerb` | 没有弹出设备、断开和重新连接网络位置的命令 |
 
 ## 图片与预览
 

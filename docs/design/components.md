@@ -67,7 +67,7 @@
 - 含有子文件夹的收藏项在悬停或获得焦点时，图标处显示 `caret-right`，展开后为 `caret-down`。展开状态会保留。
 - 分组标题悬停时右侧显示操作：收藏、标签为 `plus`，位置为 `link-simple`（添加网络位置）。点击标题折叠分组。标签标题的右键菜单包含“新建标签”和“管理标签”。
 - 收藏可包含文件夹和文件。单击文件夹时在当前标签页中打开，单击文件时使用默认应用打开。
-- 磁盘的右键菜单包含打开、在新标签页中打开、弹出（`menu.sidebar.eject`，仅可移动设备与光盘）、属性（`menu.sidebar.properties`）和显示系统菜单（`menu.context.showSystemMenu`，格式化、检查磁盘等由此进入）；网络位置包含重新连接（`menu.sidebar.reconnect`，仅未连接时）、断开网络位置（`menu.sidebar.disconnect`）和属性。弹出成功后显示 `toast.ejected`，设备正在使用时显示 `error.ejectInUse`，并列出占用的应用。
+- 磁盘的右键菜单包含打开、在新标签页中打开、弹出（`menu.sidebar.eject`，仅可移动设备与光盘）、属性（`menu.sidebar.properties`）和显示系统菜单（`menu.context.showSystemMenu`，格式化、检查磁盘等由此进入）；网络位置包含重新连接（`menu.sidebar.reconnect`，仅未连接时）、断开网络位置（`menu.sidebar.disconnect`）和属性。弹出成功后显示 `toast.driveEjected`，设备正在使用时显示 `error.ejectInUse`，并列出占用的应用。
 - 收藏与标签可以拖动排序。右键菜单包含打开、在新标签页中打开、重命名、移除。移除收藏不影响文件夹本身。
 - 磁盘剩余空间低于 10% 时，数字使用 `danger`，并显示 `warning-circle` 图标。未连接的网络位置显示 `cloud-slash`，文字使用 `text-tertiary`。
 - 当前文件夹不在侧栏中时，不选中任何项。

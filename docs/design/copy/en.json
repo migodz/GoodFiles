@@ -688,7 +688,7 @@
   "dialog.clearHistory.description": "Recent files, searches and activity will be deleted, and earlier actions can no longer be undone. Files aren’t affected.",
   "dialog.clearHistory.confirm": "Clear history",
   "dialog.restoreDefaults.title": "Restore default settings?",
-  "dialog.restoreDefaults.description": "Appearance, views, shortcuts and privacy settings return to their defaults. Tags, favorites and files aren’t affected.",
+  "dialog.restoreDefaults.description": "Appearance, views, shortcuts and privacy settings return to their defaults, and AI features and the MCP server are turned off. Tags, favorites, activity and files aren’t affected.",
   "dialog.restoreDefaults.confirm": "Restore defaults",
   "dialog.restoreShortcuts.title": "Restore default shortcuts?",
   "dialog.restoreShortcuts.description": "Your custom shortcuts will be replaced.",
@@ -1858,5 +1858,6 @@
   "menu.sidebar.properties": "Properties",
   "search.matchFuzzy": "Approximate match",
   "settings.about.download": "Download",
-  "toast.ejected": "“{drive}” can now be safely removed"
+  "settings.about.waitingForTransfers": "GoodFiles will restart when all transfers finish.",
+  "error.accessNotAllowed": "You don’t have permission to access “{name}”. Access to protected folders is turned off in Settings."
 }

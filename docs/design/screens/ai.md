@@ -26,6 +26,7 @@ AI 功能关闭时，不显示任何 AI 入口、菜单项和按钮，Ctrl J 不
 | 含有文件夹的多个项目 | “AI 整理”、“描述其他操作…” |
 
 - “描述其他操作…”之前为分隔线。图标依次为：`text-align-left`（生成摘要）、`translate`（翻译文档）、`table`（提取表格）、`text-aa`（建议名称）、`files`（查找相似文件）、`chat-circle-text`（描述其他操作），其余为 `sparkle`。菜单项均不显示快捷键。样式见[菜单](../components.md#13-菜单)。
+- 主页、最近使用、标签、搜索结果和回收站等页面没有当前文件夹，没有选择时不显示“AI 整理”。
 - 可提取文字的文档包括文本、Word 文档、PDF、演示文稿和表格。没有文字的扫描件按其他文件处理。
 - 按 Ctrl J 打开时，菜单位于可见的“AI 操作”按钮旁；同时显示多个按钮时，依次以操作栏、预览面板、视图栏中的为准；没有该按钮时，位于键盘位置的项目旁。右键菜单中的“AI 操作”（`menu.context.aiActions`）子菜单内容与之相同。
 - 在指令栏中按 Ctrl J，与执行命令“AI 操作”（`ai.actions`）相同：关闭指令栏，随后打开该菜单。
@@ -113,7 +114,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 类别 | 300, 100，高 20 | `sparkle` 15 和“AI 搜索”（`ai.searchLabel`），13 / 20 `text-tertiary`，间距 7 |
 | 标题 | 300, 126，716 × 36 | 查询内容，`text-size-query`，26 / 36 / 700，单行，在末尾截断 |
 | 条件 | 300, 178，高 34 | 间距 8，超出宽度时换行，行间距 8 |
-| 摘要行 | 300, 232，716 × 45 | 上间距 20，下内边距 12，下沿 1 px `line`，与首个结果间隔 10。左侧为结果数量与范围，13 / 20 `text-tertiary`；右侧依次为排序按钮（`arrows-down-up` 17，32 × 32 的图标按钮，工具提示为 `tooltip.sortAndGroup`）和“保存为智能文件夹…”（`search.saveSmartFolder`，`folder-simple-star` 16，高 32 的[次要按钮](../components.md#2-按钮)），间隔 8 |
+| 摘要行 | 300, 232，716 × 45 | 上间距 20，下内边距 12，下沿 1 px `line`，与首个结果间隔 10。左侧为结果数量与范围，13 / 20 `text-tertiary`；右侧依次为排序按钮（`arrows-down-up` 17，28 × 28 的图标按钮，工具提示为 `tooltip.sortAndGroup`）和“保存为智能文件夹…”（`search.saveSmartFolder`，`folder-simple-star` 16，高 32 的[次要按钮](../components.md#2-按钮)），间隔 8 |
 | 结果行 | 288, 287，740 × 92 | `radius-preview`，左右内边距 12，间距 16，行间无间距 |
 | 预览面板 | 1044, 56，384 × 832 | 见[预览面板](../components.md#10-预览面板)，其后为匹配依据 |
 
