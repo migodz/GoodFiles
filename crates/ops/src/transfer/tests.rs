@@ -7,7 +7,7 @@ use gf_runtime::Result;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::symlink;
-use std::sync::atomic::AtomicI64;
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::Duration;
 
 const PREFIX: &str = "~gf-test-";
@@ -287,7 +287,7 @@ fn a_folder_is_copied_with_everything_inside() {
 
     let entry = place.entry("from/照片", "to/照片");
     let (outcome, notes) = COPY.run(&place.disk(), vec![entry]);
-    assert!(outcome.failures.is_empty() && outcome.undoable);
+    assert!(outcome.failures.is_empty() && !notes.done().is_empty());
     assert_eq!(place.text("to/照片/deep/b.txt"), "bb");
     assert!(place.at("to/照片/empty").is_dir());
     // Links stay links and are not followed.
@@ -382,8 +382,8 @@ fn a_copy_beside_the_original_gets_a_number_and_a_move_there_does_nothing() {
     place.put("a (2).txt", "other");
     place.put("f/x", "x");
     let entries = || vec![place.entry("a.txt", "a.txt"), place.entry("f", "f")];
-    let (outcome, _) = MOVE.run(&place.disk(), entries());
-    assert!(outcome.failures.is_empty() && !outcome.undoable);
+    let (outcome, notes) = MOVE.run(&place.disk(), entries());
+    assert!(outcome.failures.is_empty() && notes.done().is_empty());
     let (outcome, notes) = COPY.run(&place.disk(), entries());
     assert!(outcome.failures.is_empty());
     assert_eq!(place.text("a (3).txt"), "a");
@@ -449,7 +449,7 @@ fn decisions_for_all_conflicts() {
                 }
                 Skip => {
                     assert!(!place.has("b/f/new.txt") && place.has("a/f/new.txt"));
-                    assert!(!outcome.undoable);
+                    assert!(notes.done().is_empty());
                 }
             }
         }
@@ -570,7 +570,7 @@ fn without_a_recycle_bin_files_are_replaced_and_folders_are_not() {
         let entry = place.entry("a/f/same.txt", "b/f/same.txt");
         let way = way.rest(Resolution::Replace);
         let (outcome, notes) = way.run(&disk, vec![entry]);
-        assert!(outcome.failures.is_empty() && !outcome.undoable);
+        assert!(outcome.failures.is_empty() && notes.done().is_empty());
         assert!(notes.done().is_empty());
         assert_eq!(place.text("b/f/same.txt"), "incoming same");
     }

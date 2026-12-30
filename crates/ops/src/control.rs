@@ -57,10 +57,6 @@ impl Control {
         self.lock().paused
     }
 
-    pub fn is_cancelled(&self) -> bool {
-        self.lock().cancelled
-    }
-
     /// Waits while the operation is paused.
     pub fn check(&self) -> Result<()> {
         let wish = self
@@ -192,7 +188,7 @@ mod tests {
             assert!(early.is_err(), "still paused");
             end(&control);
             let result = receive.recv_timeout(Duration::from_secs(5)).unwrap();
-            assert_eq!(result.is_err(), control.is_cancelled());
+            assert_eq!(result.is_err(), control.lock().cancelled);
             assert_eq!(control.bytes(), 5);
         }
     }

@@ -25,12 +25,12 @@ use crate::names::numbered;
 use crate::paths::shown;
 use crate::work::Tools;
 use commit::Job;
-use gf_contracts::ops::{Difference, FileChecksum, Resolution};
+use gf_contracts::ops::{ChecksumAlgorithm, Difference, FileChecksum, Resolution};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use queue::Queue;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32};
 use std::sync::{Arc, Mutex, MutexGuard};
 use walk::Walk;
 
@@ -79,13 +79,16 @@ pub trait Watch: Send + Sync {
     /// An item is there; the contents of a new folder may still follow.
     fn created(&self, path: &Path);
     fn moved(&self, from: &Path, to: &Path);
+    /// While this is `true`, items exchange their names: what [`Watch::moved`] tells is then
+    /// meant all at once and not one after another.
+    fn together(&self, _open: bool) {}
     fn removed(&self, path: &Path);
     /// Results of an operation that only reads.
     fn found(&self, _found: Found) {}
 }
 
 pub enum Found {
-    Checksum(FileChecksum),
+    Checksum(ChecksumAlgorithm, FileChecksum),
     Difference(Difference),
 }
 
@@ -96,8 +99,6 @@ pub enum Phase {
     Running,
     /// Only undecided conflicts are left.
     NeedsDecision,
-    /// Reading again what was written.
-    Verifying,
 }
 
 /// One item to transfer. `target` is the full new path, not the folder.
@@ -121,8 +122,6 @@ pub struct Outcome {
     /// Emptied source folders that could not be deleted yet, to be passed on when the failures
     /// are tried again.
     pub folders: Vec<Opened>,
-    /// At least one change was made and recorded.
-    pub undoable: bool,
 }
 
 /// A source folder whose contents were transferred one by one.
@@ -173,7 +172,6 @@ struct Run<'a> {
     staged: Mutex<HashSet<PathBuf>>,
     /// Large files are copied one at a time, which hard disks need and others do not mind.
     large: Mutex<()>,
-    undoable: AtomicBool,
 }
 
 /// Threads that copy files. More bring little even on fast drives.
@@ -261,7 +259,6 @@ impl<'a> Transfer<'a> {
             temporary: AtomicU32::new(0),
             staged: Mutex::default(),
             large: Mutex::default(),
-            undoable: AtomicBool::new(false),
         };
         let folders = std::thread::scope(|scope| {
             // Lets the threads end, also when this one panics.
@@ -278,7 +275,6 @@ impl<'a> Transfer<'a> {
         Outcome {
             failures: std::mem::take(&mut lock(&run.failures)),
             folders,
-            undoable: run.undoable.into_inner(),
         }
     }
 }
@@ -384,9 +380,6 @@ impl Run<'_> {
     /// The disk is changed already, so a record that cannot be completed is left to the check
     /// that follows a crash.
     fn settle(&self, results: Vec<(u64, Option<Effect>)>) {
-        if results.iter().any(|(_, effect)| effect.is_some()) {
-            self.undoable.store(true, Ordering::Relaxed);
-        }
         if !results.is_empty() {
             let _ = self.with.recorder.settle(&results);
         }

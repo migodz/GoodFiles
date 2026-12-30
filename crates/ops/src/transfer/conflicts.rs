@@ -92,7 +92,8 @@ impl Conflicts {
         Ok(())
     }
 
-    pub(super) fn rest(&self) -> Option<Resolution> {
+    /// The decision for all others that was made last.
+    pub fn rest(&self) -> Option<Resolution> {
         self.lock().rest
     }
 

@@ -28,8 +28,6 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use store::{COLUMNS, Stored, database};
 
-pub use recover::Recovered;
-
 #[derive(Clone)]
 pub struct Journal(Arc<Inner>);
 
@@ -69,7 +67,6 @@ const DO: i64 = 0;
 const UNDO: i64 = 1;
 const REDO: i64 = 2;
 const AGAIN: i64 = 3;
-const RUNNING: i64 = 0;
 
 /// Largest answer to one query of the interface.
 const PAGE: u32 = 200;
@@ -110,8 +107,14 @@ impl Journal {
     /// Records a new operation. [`Running::finish`] ends it; one that is dropped before is
     /// treated like one that a crash ended.
     ///
-    /// Undoing fails with `inUse` while the entry is being undone or redone already.
-    pub fn begin(&self, summary: &OperationSummary, step: Step) -> Result<Running> {
+    /// Undoing fails with `inUse` while the entry is being undone or redone already. `disk` is
+    /// the one that the operation uses, such as one with more rights.
+    pub fn begin_on(
+        &self,
+        summary: &OperationSummary,
+        step: Step,
+        disk: Arc<dyn Disk>,
+    ) -> Result<Running> {
         let text = serde_json::to_string(summary).map_err(|_| ErrorCode::Internal)?;
         let automated = summary.origin != Origin::User;
         let (number, entry) = match step {
@@ -133,6 +136,10 @@ impl Journal {
                     )
                     .optional()
                     .map_err(fail)?;
+                if found.is_none() && number == AGAIN && !self.exists(db, entry)? {
+                    // The journal was cleared in the meantime, or nothing worked before.
+                    return self.insert(db, DO, None, &text, automated, &disk);
+                }
                 let fits = found.is_some_and(|(undone, latest)| match number {
                     AGAIN => true,
                     _ => latest == number || undone == (number == REDO),
@@ -141,35 +148,62 @@ impl Journal {
                     return Err(ErrorCode::InUse.into());
                 }
             }
-            let prefix: String = db
-                .query_row(
-                    "INSERT INTO operations (entry, step, at_ms, summary, automated, prefix, owner)
-                     VALUES (?1, ?2, ?3, ?4, ?5, '~gf-' || lower(hex(randomblob(8))) || '-', ?6)
-                     RETURNING prefix",
-                    params![
-                        entry.map(u64::cast_signed),
-                        number,
-                        now_ms(),
-                        text,
-                        automated,
-                        self.0.owner
-                    ],
-                    |row| row.get(0),
-                )
+            self.insert(db, number, entry, &text, automated, &disk)
+        })
+    }
+
+    #[cfg(test)]
+    pub fn begin(&self, summary: &OperationSummary, step: Step) -> Result<Running> {
+        self.begin_on(summary, step, self.0.disk.clone())
+    }
+
+    fn exists(&self, db: &Connection, entry: u64) -> Result<bool> {
+        db.query_row(
+            "SELECT EXISTS (SELECT 1 FROM operations WHERE id = ?1)",
+            [entry.cast_signed()],
+            |row| row.get(0),
+        )
+        .map_err(fail)
+    }
+
+    fn insert(
+        &self,
+        db: &Connection,
+        number: i64,
+        entry: Option<u64>,
+        text: &str,
+        automated: bool,
+        disk: &Arc<dyn Disk>,
+    ) -> Result<Running> {
+        let prefix: String = db
+            .query_row(
+                "INSERT INTO operations (entry, step, at_ms, summary, automated, prefix, owner)
+                 VALUES (?1, ?2, ?3, ?4, ?5, '~gf-' || lower(hex(randomblob(8))) || '-', ?6)
+                 RETURNING prefix",
+                params![
+                    entry.map(u64::cast_signed),
+                    number,
+                    now_ms(),
+                    text,
+                    automated,
+                    self.0.owner
+                ],
+                |row| row.get(0),
+            )
+            .map_err(fail)?;
+        let id = db.last_insert_rowid();
+        if entry.is_none() {
+            db.execute("UPDATE operations SET entry = id WHERE id = ?1", [id])
                 .map_err(fail)?;
-            let id = db.last_insert_rowid();
-            if entry.is_none() {
-                db.execute("UPDATE operations SET entry = id WHERE id = ?1", [id])
-                    .map_err(fail)?;
-            }
-            Ok(Running {
-                journal: self.0.clone(),
-                id,
-                entry: entry.map_or(id, u64::cast_signed),
-                step: number,
-                prefix,
-                finished: false,
-            })
+        }
+        Ok(Running {
+            journal: self.0.clone(),
+            disk: disk.clone(),
+            id,
+            entry: entry.map_or(id, u64::cast_signed),
+            step: number,
+            prefix,
+            finished: false,
         })
     }
 
@@ -455,6 +489,7 @@ fn touched(effect: &Effect) -> impl Iterator<Item = (&PathBuf, bool)> {
 /// An operation that is being carried out.
 pub struct Running {
     journal: Arc<Inner>,
+    disk: Arc<dyn Disk>,
     id: i64,
     entry: i64,
     step: i64,
@@ -463,9 +498,9 @@ pub struct Running {
 }
 
 impl Running {
-    /// `JournalEntry::id` of the entry that this makes, undoes or redoes.
-    pub fn entry(&self) -> String {
-        self.entry.to_string()
+    /// The entry that this makes, undoes or redoes.
+    pub fn entry(&self) -> u64 {
+        self.entry.cast_unsigned()
     }
 
     /// Ends the operation. `items` is the number that the journal shows. Returns whether the
@@ -485,7 +520,13 @@ impl Running {
             if open {
                 return Err(ErrorCode::Internal.into());
             }
-            close(db, self.id, self.entry, end, items).map_err(fail)
+            let can_undo = close(db, self.id, self.entry, end, items).map_err(fail)?;
+            if self.step == DO && items == 0 && !can_undo {
+                // Nothing happened, so there is nothing to tell.
+                db.execute("DELETE FROM operations WHERE id = ?1", [self.id])
+                    .map_err(fail)?;
+            }
+            Ok(can_undo)
         })?;
         self.finished = true;
         Ok(done)
@@ -498,7 +539,7 @@ impl Recorder for Running {
     }
 
     fn staging(&self, folder: &Path) -> Result<()> {
-        let id = self.journal.disk.facts(folder).ok().and_then(|f| f.id);
+        let id = self.disk.facts(folder).ok().and_then(|f| f.id);
         self.journal.write(|db| {
             db.prepare_cached("INSERT OR IGNORE INTO staging VALUES (?1, ?2, ?3)")
                 .and_then(|mut insert| {
@@ -514,7 +555,7 @@ impl Recorder for Running {
         // Files are looked up before the database is locked.
         let mut rows = Vec::with_capacity(changes.len());
         for (effect, through) in changes {
-            let waiting = match through.as_ref().map(|path| self.journal.disk.facts(path)) {
+            let waiting = match through.as_ref().map(|path| self.disk.facts(path)) {
                 Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
                     // Whether that is a complete copy must not be recorded wrongly.
                     return Err(ErrorInfo::from_io(&e));
@@ -531,7 +572,7 @@ impl Recorder for Running {
                     | Effect::Moved { to, stamp, .. },
                     None,
                 ) if stamp.items == 0 => {
-                    let above = to.parent().and_then(|p| self.journal.disk.facts(p).ok());
+                    let above = to.parent().and_then(|p| self.disk.facts(p).ok());
                     let volume = above.and_then(|facts| facts.id).map(|id| id.volume);
                     rows.push((Stored::new(effect), through, false, volume, None));
                     continue;

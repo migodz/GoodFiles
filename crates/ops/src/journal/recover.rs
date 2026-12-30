@@ -53,9 +53,15 @@ impl Journal {
     /// ended, and operations of this one that were dropped. Leaves running ones alone. Can be
     /// called again, for example when a drive was connected.
     pub fn recover(&self) -> Result<Recovered> {
+        self.recover_on(&*self.0.disk)
+    }
+
+    /// Like [`Journal::recover`], for what can only be reached in another way, such as with
+    /// more rights.
+    pub fn recover_on(&self, disk: &dyn Disk) -> Result<Recovered> {
         let mut result = Recovered::default();
         for operation in self.abandoned()? {
-            if self.recover_one(&operation)? {
+            if self.recover_one(&operation, disk)? {
                 result.finished += 1;
             } else {
                 result.waiting += 1;
@@ -116,7 +122,7 @@ impl Journal {
     }
 
     /// Returns whether the operation is finished now.
-    fn recover_one(&self, operation: &Unfinished) -> Result<bool> {
+    fn recover_one(&self, operation: &Unfinished, disk: &dyn Disk) -> Result<bool> {
         let mut open: Vec<Open> = select(
             &self.0.lock(),
             &format!(
@@ -138,7 +144,7 @@ impl Journal {
                 })
             },
         )?;
-        let mut disk = Reachable::new(&*self.0.disk);
+        let mut disk = Reachable::new(disk);
         disk.arrivals = select(
             &self.0.lock(),
             "SELECT iif(kind = ?2, other, path) FROM effects
@@ -259,7 +265,7 @@ impl Journal {
         )?
         .into_iter()
         .collect();
-        let Ok(stamp) = stamp_without(&*self.0.disk, from, &own, &mut || Ok(())) else {
+        let Ok(stamp) = stamp_without(disk.disk, from, &own, &mut || Ok(())) else {
             return Ok(false);
         };
         self.0.write(|db| {

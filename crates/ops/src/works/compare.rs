@@ -5,7 +5,7 @@ use crate::paths::{failed, shown};
 use crate::transfer::{Entry, Found, Mode, Phase, TOLERANCE, describe};
 use crate::work::{Tools, Work};
 use gf_contracts::ops::{Difference, DifferenceKind, FileFacts, Resolution, Side, SyncChange};
-use gf_contracts::{ErrorCode, ErrorInfo, FileKind};
+use gf_contracts::{ErrorCode, ErrorInfo, FileKind, path_from_text, path_text};
 use gf_runtime::Result;
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -50,7 +50,7 @@ impl Compare {
     ) {
         let describe = |root: &Path, facts: &Facts| describe(&below(root, path), facts);
         tools.watch.found(Found::Difference(Difference {
-            path: path.to_string_lossy().into_owned(),
+            path: path_text(path),
             kind,
             left: left.map(|facts| describe(&self.left, facts)),
             right: right.map(|facts| describe(&self.right, facts)),
@@ -246,7 +246,7 @@ impl Synchronise {
         verify: bool,
     ) -> Result<Self> {
         let changes = changes.into_iter().map(|change| {
-            let path = Path::new(&change.difference.path);
+            let path = path_from_text(&change.difference.path);
             let inside = |part: Component<'_>| match part {
                 // A colon would lead to alternate data.
                 Component::Normal(name) => !name.as_encoded_bytes().contains(&b':'),

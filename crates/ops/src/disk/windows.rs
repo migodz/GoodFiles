@@ -1043,7 +1043,7 @@ mod tests {
         for target in [&theirs, &ours] {
             WindowsDisk.create_folder(target, None).unwrap();
         }
-        with_explorer(&source, &theirs, false);
+        copy_with_explorer(&source, &theirs);
         copy_tree(&source, &ours.join("source"));
 
         for item in [
@@ -1078,21 +1078,6 @@ mod tests {
             };
             assert_eq!(of(&ours), of(&theirs), "{item}");
         }
-        let far = Path::new(r"\\?\D:\gf-parity");
-        if fs::create_dir(far).is_ok() {
-            with_explorer(&source, far, true);
-            for item in ["source", r"source\plain.txt", r"source\inner"] {
-                let path = far.join(item);
-                println!(
-                    "MOVED {item} {:?} {:?} {}",
-                    WindowsDisk.facts(&path),
-                    streams(&path),
-                    permissions(&path)
-                );
-            }
-        }
-        println!("DRIVES {:?}", fs::exists(far));
-        panic!("look");
     }
 
     fn copy_tree(from: &Path, to: &Path) {
@@ -1111,7 +1096,7 @@ mod tests {
         WindowsDisk.finish_folder(to, &like).unwrap();
     }
 
-    fn with_explorer(from: &Path, to: &Path, moving: bool) {
+    fn copy_with_explorer(from: &Path, to: &Path) {
         use windows::Win32::System::Com::{
             CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
         };
@@ -1137,12 +1122,9 @@ mod tests {
                     )
                     .unwrap();
                 let (from, to) = (item(from), item(to));
-                if moving {
-                    operation.MoveItem(&from, &to, PCWSTR::null(), None)
-                } else {
-                    operation.CopyItem(&from, &to, PCWSTR::null(), None)
-                }
-                .unwrap();
+                operation
+                    .CopyItem(&from, &to, PCWSTR::null(), None)
+                    .unwrap();
                 operation.PerformOperations().unwrap();
                 assert!(!operation.GetAnyOperationsAborted().unwrap().as_bool());
             }

@@ -27,7 +27,7 @@ pub use windows_only::{
 };
 
 #[cfg(not(windows))]
-pub use elsewhere::{empty, forget, list, original, place, purge, recycle, unrecycle};
+pub use elsewhere::{empty, forget, list, original, place, purge};
 
 /// Contents of an `$I…` file: size, time of deletion and original path. `None` when it is
 /// damaged or of an unknown version.
@@ -121,7 +121,7 @@ mod elsewhere {
 mod windows_only {
     use super::*;
     use crate::com;
-    use crate::paths::{exact, failed, shown};
+    use crate::paths::{exact, failed, from_text, shown};
     use gf_contracts::ErrorInfo;
     use std::ffi::OsString;
     use std::io;
@@ -279,7 +279,7 @@ mod windows_only {
     /// Checks an identifier that the interface sent back. It names an item in the recycle bin
     /// of this user and nothing else.
     pub fn place(id: &str) -> Result<PathBuf> {
-        let path = exact(Path::new(id))?;
+        let path = from_text(id)?;
         if is_place(&path) {
             Ok(path)
         } else {

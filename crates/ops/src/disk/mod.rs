@@ -16,6 +16,14 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Path, PathBuf};
 
+/// The disks of this computer.
+pub fn system() -> std::sync::Arc<dyn Disk> {
+    #[cfg(windows)]
+    return std::sync::Arc::new(windows::WindowsDisk);
+    #[cfg(not(windows))]
+    return std::sync::Arc::new(portable::Portable::new(None));
+}
+
 /// All paths are exact, see [`crate::paths`].
 pub trait Disk: Send + Sync {
     /// What is stored under this name; a link itself, not what it points to. Includes

@@ -1,16 +1,22 @@
 use super::*;
 use crate::clipboard::Content;
 use crate::control::Control;
-use crate::effects::{Effect, Recorder};
-use crate::journal::{End, Journal, Running, Step};
+use crate::effects::Effect;
+#[cfg(not(windows))]
+use crate::effects::Recorder;
+#[cfg(not(windows))]
+use crate::journal::Running;
+use crate::journal::{End, Journal, Step};
 use crate::stamp::stamp_of;
 use crate::transfer::{Found, Phase, Watch};
 use crate::work::Work;
 use gf_contracts::Secret;
 use gf_contracts::ops::{
-    ChecksumAlgorithm, CompressionLevel, ConflictDecision, Difference, DifferenceKind,
-    OperationKind, OperationSummary, Origin, Side, SyncChange,
+    ChecksumAlgorithm, CompressionLevel, Difference, DifferenceKind, OperationKind,
+    OperationSummary, Origin,
 };
+#[cfg(not(windows))]
+use gf_contracts::ops::{ConflictDecision, Side, SyncChange};
 use std::ffi::OsStr;
 use std::fs;
 use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
@@ -221,7 +227,7 @@ impl Watch for Notes {
     }
     fn found(&self, found: Found) {
         match found {
-            Found::Checksum(found) => lock(&self.checksums).push((found.path, found.value)),
+            Found::Checksum(_, found) => lock(&self.checksums).push((found.path, found.value)),
             Found::Difference(found) => lock(&self.differences).push(found),
         }
     }
@@ -496,6 +502,7 @@ fn comparing_finds_every_difference_once() {
     assert_eq!(result.unwrap_err().code, ErrorCode::NotAFolder);
 }
 
+#[cfg(not(windows))]
 fn change(difference: &Difference, to: Side) -> SyncChange {
     SyncChange {
         difference: difference.clone(),

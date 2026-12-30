@@ -91,10 +91,13 @@ impl Work for Checksum {
             let unread = walk(tools, &item, &facts, &mut |path, facts| {
                 if facts.kind == ItemKind::File {
                     match self.of(tools, path, &mut piece) {
-                        Ok(value) => tools.watch.found(Found::Checksum(FileChecksum {
-                            path: shown(path),
-                            value,
-                        })),
+                        Ok(value) => tools.watch.found(Found::Checksum(
+                            self.algorithm,
+                            FileChecksum {
+                                path: shown(path),
+                                value,
+                            },
+                        )),
                         Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
                         Err(error) => {
                             tools.watch.total(0, -size(facts));

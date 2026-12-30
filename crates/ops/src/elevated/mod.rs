@@ -224,15 +224,25 @@ impl Elevated {
     }
 }
 
-impl Drop for Elevated {
-    fn drop(&mut self) {
-        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+impl Elevated {
+    /// Ends the helper. Every step fails from now on.
+    pub fn end(&self) {
+        let mut state = self.lock();
         state.idle.clear();
-        if state.broken {
+        let broken = std::mem::replace(&mut state.broken, true);
+        drop(state);
+        self.changed.notify_all();
+        if broken {
             // It may still be in the middle of steps whose answers nobody hears. The disk can
             // only be asked what happened when these are over.
             (self.ended)();
         }
+    }
+}
+
+impl Drop for Elevated {
+    fn drop(&mut self) {
+        self.end();
     }
 }
 

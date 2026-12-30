@@ -5,7 +5,7 @@
 //! `\\?\`, reaches every item under the name that is stored. All file work here uses it, and
 //! it is turned back before anything is shown.
 
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_from_text, path_text};
 use gf_runtime::Result;
 use std::path::{Path, PathBuf};
 
@@ -72,9 +72,14 @@ pub fn exact(path: &Path) -> Result<PathBuf> {
     Ok(path.components().collect())
 }
 
+/// Exact form of a path that the interface or another module sent.
+pub fn from_text(text: &str) -> Result<PathBuf> {
+    exact(&path_from_text(text))
+}
+
 /// The path as the interface and other modules write it.
 pub fn shown(path: &Path) -> String {
-    let text = path.to_string_lossy();
+    let text = path_text(path);
     if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
         format!(r"\\{rest}")
     } else if let Some(rest) = text.strip_prefix(r"\\?\")
@@ -82,7 +87,7 @@ pub fn shown(path: &Path) -> String {
     {
         rest.to_owned()
     } else {
-        text.into_owned()
+        text
     }
 }
 

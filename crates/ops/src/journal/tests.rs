@@ -1,3 +1,4 @@
+use super::recover::Recovered;
 use super::*;
 use crate::disk::{Facts, ItemKind};
 use crate::effects::Stamp;
@@ -208,7 +209,7 @@ impl Fixture {
             .settle(&ids.into_iter().zip(done).collect::<Vec<_>>())
             .unwrap();
         let entry = running.entry();
-        (entry, running.finish(End::Done, 1).unwrap())
+        (entry.to_string(), running.finish(End::Done, 1).unwrap())
     }
 
     fn files(&self, folder: &str) -> Vec<String> {
@@ -410,7 +411,7 @@ fn the_list_shows_what_ai_did_and_every_item() {
     assert_eq!(entries[0].operation.origin, ai.origin);
     let page = |offset| {
         let query = JournalChangesQuery {
-            entry: entry.clone(),
+            entry: entry.to_string(),
             offset,
             limit: 500,
         };
@@ -432,7 +433,7 @@ fn clearing_and_expiry_leave_running_operations() {
     assert_eq!(f.journal.entries(&query(false)).unwrap().entries.len(), 1);
     f.journal.clear().unwrap();
     assert!(f.journal.entries(&query(false)).unwrap().entries.is_empty());
-    running.finish(End::Done, 0).unwrap();
+    running.finish(End::Done, 1).unwrap();
     assert_eq!(f.journal.entries(&query(false)).unwrap().entries.len(), 1);
 }
 

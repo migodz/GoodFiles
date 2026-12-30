@@ -19,8 +19,8 @@ mod text;
 mod unpack;
 mod zip;
 
-pub use pack::{Packed, pack};
-pub use unpack::{Renamed, Unpacked, unpack};
+pub use pack::pack;
+pub use unpack::unpack;
 
 use crate::control::Control;
 use crate::paths::{failed, shown};

@@ -6,7 +6,7 @@ use crate::disk::{Disk, Facts};
 use crate::effects::{Effect, Recorder, Stamp};
 use crate::names::{self, key};
 use crate::paths::{failed, shown};
-use crate::transfer::{Conflicts, Entry, Found, Mode, Opened, Phase, Transfer, Watch};
+use crate::transfer::{Entry, Found, Mode, Opened, Phase, Transfer, Watch};
 use crate::work::Tools;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -173,6 +173,7 @@ impl<'a, 't> Round<'a, 't> {
                 Step::Create(index) => self.create(index),
                 Step::Remove(index) => self.remove(index),
             }
+            self.tools.watch.together(self.hidden > 0);
         }
         // Items that wait under a visible name when it was cancelled.
         for index in 0..self.moves.len() {

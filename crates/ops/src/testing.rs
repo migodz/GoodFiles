@@ -51,6 +51,11 @@ impl Place {
             .fold(files, |folder, name| folder.join(name))
     }
 
+    /// Something of the application, not of the user.
+    pub fn beside(&self, name: &str) -> PathBuf {
+        self.all.join(name)
+    }
+
     /// Creates files, and folders where the path ends with a slash.
     pub fn put(&self, items: &[&str]) {
         for item in items {
@@ -264,7 +269,7 @@ fn carry_out(
     };
     let running = journal.begin(&summary, step).unwrap();
     let notes = Notes {
-        entry: running.entry(),
+        entry: running.entry().to_string(),
         cancel,
         ..Notes::default()
     };

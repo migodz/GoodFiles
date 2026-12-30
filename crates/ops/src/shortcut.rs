@@ -65,11 +65,6 @@ pub fn contents(_target: &Path) -> Result<Vec<u8>> {
     Err(gf_contracts::ErrorCode::Unsupported.into())
 }
 
-/// Creates a shortcut under a name that does not exist yet.
-pub fn create(target: &Path, link: &Path) -> Result<()> {
-    write_new(link, &contents(target)?)
-}
-
 /// Writes a small file under a name that does not exist yet.
 pub fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
     use std::io::Write;
@@ -114,7 +109,7 @@ mod tests {
         let target = folder.join("报告.txt");
         std::fs::write(&target, "").unwrap();
         let link = folder.join("报告.lnk");
-        create(&target, &link).unwrap();
+        write_new(&link, &contents(&target).unwrap()).unwrap();
         let shown = com::wide(&crate::paths::shown(&link));
         let found = com::run(move || {
             // SAFETY: The buffers outlive the calls.
