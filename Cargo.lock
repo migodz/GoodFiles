@@ -648,6 +648,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-setup"
+version = "0.1.0"
+dependencies = [
+ "gf-install",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "gf-shell"
 version = "0.1.0"
 dependencies = [

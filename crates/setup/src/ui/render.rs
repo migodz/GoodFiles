@@ -1,0 +1,113 @@
+//! Writes pictures of every state, so that people and tests can look at them.
+
+use super::arguments::Arguments;
+use super::environment;
+use super::folder::Folder;
+use super::layout::{HEIGHT, Layout, WIDTH};
+use super::messages::{Language, Messages};
+use super::model::Model;
+use super::pixels::{Pixels, Studio};
+use super::scene::{Moment, Scene};
+use super::simulate::{NAMES, Simulation};
+use super::surface::Surface;
+use super::text::Fonts;
+use super::theme::{Theme, theme};
+use super::work::Work;
+use windows::Win32::Foundation::E_INVALIDARG;
+use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
+use windows::core::Result;
+
+const LANGUAGES: [&str; 2] = ["zh-CN", "en"];
+const THEMES: [&str; 2] = ["light", "dark"];
+const SCALES: [f32; 4] = [1.0, 1.25, 1.5, 2.0];
+
+pub fn run(arguments: &Arguments) -> Result<()> {
+    // SAFETY: once for this thread, before anything uses it.
+    unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()? };
+    let test = &arguments.test;
+    let path = test.render.clone().unwrap_or_default();
+    std::fs::create_dir_all(&path)?;
+    let studio = Studio::new()?;
+    let mut folder = Folder::new(studio.clone())?;
+    let chosen = |given: &Option<String>, all: &[&str]| match given {
+        Some(given) => vec![given.clone()],
+        None => all.iter().map(|&name| name.to_owned()).collect(),
+    };
+    for language in chosen(&arguments.language, &LANGUAGES) {
+        let fonts = Fonts::new(Language::named(&language))?;
+        for theme in chosen(&test.theme, &THEMES) {
+            let colors = named_theme(&theme).ok_or(E_INVALIDARG)?;
+            for name in chosen(&test.simulate, NAMES) {
+                let model = model(&name, &language).ok_or(E_INVALIDARG)?;
+                for scale in test.scale.map_or(SCALES.to_vec(), |scale| vec![scale]) {
+                    let pixels = picture(
+                        &studio,
+                        &fonts,
+                        &mut folder,
+                        &colors,
+                        &model,
+                        name.ends_with("-focus"),
+                        scale,
+                    )?;
+                    let percent = (scale * 100.0).round();
+                    let file = format!("{name}-{language}-{theme}-{percent}.png");
+                    studio.save(&pixels, &path.join(file))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn named_theme(name: &str) -> Option<Theme> {
+    match name {
+        "light" => Some(theme(false)),
+        "dark" => Some(theme(true)),
+        "contrast" => Some(environment::high_contrast()),
+        _ => None,
+    }
+}
+
+/// The model of a state in simulate.rs.
+pub fn model(name: &str, language: &str) -> Option<Model> {
+    let simulation = Simulation::named(name)?;
+    let messages = Messages::new(Language::named(language));
+    let mut model = Model::new(messages, simulation.start());
+    simulation.advance(name, &mut model);
+    Some(model)
+}
+
+/// What the window shows at rest. With `keyboard`, as after its first keys.
+fn picture(
+    studio: &Studio,
+    fonts: &Fonts,
+    folder: &mut Folder,
+    theme: &Theme,
+    model: &Model,
+    keyboard: bool,
+    scale: f32,
+) -> Result<Pixels> {
+    let view = model.view();
+    let layout = Layout::new(&view, fonts)?;
+    let mut moment = Moment::of(&view);
+    if keyboard {
+        moment.focus = view.first_focus();
+        moment.keys = true;
+    }
+    let surface = Surface::new(
+        studio,
+        (WIDTH * scale).round() as i32,
+        (HEIGHT * scale).round() as i32,
+    )?;
+    surface.draw(scale, |target| {
+        let scene = Scene {
+            view: &view,
+            layout: &layout,
+            fonts,
+            theme,
+            moment: &moment,
+        };
+        scene.draw(target, scale, folder)
+    })?;
+    Ok(surface.pixels())
+}
