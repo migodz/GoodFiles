@@ -781,8 +781,18 @@ mod tests {
         begun.recv_timeout(long).unwrap();
         // Messages are read in order, so the second one waits for its turn once a later one is
         // answered.
-        ask(&runtime, r#"{"id":2,"method":"app.nothing"}"#).unwrap();
-        wait_until_open(2);
+        let (send, count) = mpsc::channel();
+        let counted = context.clone();
+        runtime.receive(
+            WINDOW,
+            r#"{"id":2,"method":"app.nothing"}"#.to_owned(),
+            move |_| {
+                let open = counted.shared.requests.open.load(Ordering::Acquire);
+                send.send(open).unwrap();
+            },
+        );
+        // It counts itself as well.
+        assert_eq!(count.recv_timeout(long), Ok(3));
         assert_eq!(context.quiet_for(), Duration::ZERO);
         for _ in 0..2 {
             release.send(()).unwrap();
