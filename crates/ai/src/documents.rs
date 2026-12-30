@@ -44,7 +44,7 @@ pub fn summarise(job: &Job, item: &ItemRef) -> Result<bool> {
             job,
             job.model.parallel(),
             &parts,
-            |part| note(job, &language, part, text.pages > 0),
+            |job, part| note(job, &language, part, text.pages > 0),
             |part| {
                 notes.push(Paragraph {
                     text: part,
@@ -79,7 +79,7 @@ fn note(job: &Job, language: &str, part: &[Paragraph], pages: bool) -> Result<St
         schema: None,
         longest: 700,
     };
-    let answer = job.model.ask(&prompt, job.cancel, &mut |_| {})?;
+    let answer = job.ask(&prompt, &mut |_| {})?;
     Ok(without_thoughts(&answer.text).to_owned())
 }
 
@@ -108,7 +108,7 @@ fn summary(job: &Job, language: &str, data: &Data, document: Part, pages: u32) -
     let report = |(text, points)| (job.report)(AiUpdate::Summary { text, points });
     let mut written = String::new();
     let mut reported = Instant::now();
-    let answer = job.model.ask(&prompt, job.cancel, &mut |piece| {
+    let answer = job.ask(&prompt, &mut |piece| {
         written.push_str(piece);
         if reported.elapsed() >= REPORT_EVERY {
             reported = Instant::now();
@@ -334,7 +334,7 @@ fn translate_text(job: &Job, text: &Text, target: &str) -> Result<()> {
         job,
         job.model.parallel(),
         &batches,
-        |batch| {
+        |job, batch| {
             let asked: Vec<&str> = batch.iter().filter(|p| p.is_text).map(|p| p.text).collect();
             let mut answers = translate_pieces(job, &language, &asked)?.into_iter();
             let answers = batch.iter().map(|piece| {
@@ -532,7 +532,7 @@ pub fn tables(job: &Job, item: &ItemRef) -> Result<bool> {
         job,
         job.model.parallel(),
         &parts,
-        |part| tables_in(job, part),
+        |job, part| tables_in(job, part),
         |found| {
             let mut ready = vec![];
             for (index, (table, continues)) in found.into_iter().enumerate() {

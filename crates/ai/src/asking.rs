@@ -1,15 +1,15 @@
 //! What all requests to a model have in common.
 
-use crate::job::Job;
+use crate::job::{CHECK_EVERY, Job};
 use crate::model::{Part, Prompt};
 use crate::schema;
 use gf_contracts::ErrorCode;
-use gf_runtime::Result;
+use gf_runtime::{CancelToken, Result};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::hash::{BuildHasher, RandomState};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 
 /// 128 bits that nobody can guess, as text.
 pub fn random() -> String {
@@ -95,7 +95,7 @@ pub fn ask<T: DeserializeOwned>(
         schema: Some(schema),
         longest,
     };
-    let answer = job.model.ask(&prompt, job.cancel, &mut |_| {})?;
+    let answer = job.ask(&prompt, &mut |_| {})?;
     job.cancel.check()?;
     if answer.cut {
         return Ok(None);
@@ -126,29 +126,32 @@ pub fn list(items: Value) -> Value {
 
 /// Works on as many inputs at the same time as there are threads, and hands the results on in
 /// the order of the inputs, each as soon as those before it are there. The first failure ends
-/// the work.
+/// all of the work, also what is running: `work` gets a job that is cancelled then.
 pub fn in_order<I: Sync, T: Send>(
     job: &Job,
     threads: usize,
     inputs: &[I],
-    work: impl Fn(&I) -> Result<T> + Sync,
+    work: impl Fn(&Job, &I) -> Result<T> + Sync,
     mut done: impl FnMut(T) -> Result<()>,
 ) -> Result<()> {
     let next = AtomicUsize::new(0);
-    let stopped = AtomicBool::new(false);
+    let stop = CancelToken::new();
+    let group = Job {
+        cancel: &stop,
+        ..job.clone()
+    };
     let (send, results) = mpsc::channel();
     std::thread::scope(|scope| {
         for _ in 0..threads.clamp(1, inputs.len().max(1)) {
             let send = send.clone();
-            let (next, stopped, work) = (&next, &stopped, &work);
+            let (next, group, work) = (&next, &group, &work);
             scope.spawn(move || {
-                while !stopped.load(Ordering::Relaxed) {
+                while !group.cancel.is_cancelled() {
                     let index = next.fetch_add(1, Ordering::Relaxed);
                     let Some(input) = inputs.get(index) else {
                         break;
                     };
-                    let result = job.cancel.check().and_then(|()| work(input));
-                    if send.send((index, result)).is_err() {
+                    if send.send((index, work(group, input))).is_err() {
                         break;
                     }
                 }
@@ -157,8 +160,17 @@ pub fn in_order<I: Sync, T: Send>(
         drop(send);
         let mut waiting: Vec<Option<T>> = inputs.iter().map(|_| None).collect();
         let mut first = 0;
-        let finish = || {
-            for (index, result) in results {
+        let mut finish = || {
+            loop {
+                let (index, result) = match results.recv_timeout(CHECK_EVERY / 5) {
+                    Ok(result) => result,
+                    Err(RecvTimeoutError::Timeout) => {
+                        job.cancel.check()?;
+                        continue;
+                    }
+                    Err(RecvTimeoutError::Disconnected) => break,
+                };
+                job.cancel.check()?;
                 waiting[index] = Some(result?);
                 while let Some(result) = waiting.get_mut(first).and_then(Option::take) {
                     first += 1;
@@ -172,7 +184,7 @@ pub fn in_order<I: Sync, T: Send>(
             Ok(())
         };
         let result = finish();
-        stopped.store(true, Ordering::Relaxed);
+        stop.cancel();
         result
     })
 }
@@ -220,7 +232,7 @@ pub fn visible(text: &str) -> impl Iterator<Item = char> {
 mod tests {
     use super::*;
     use crate::testing::World;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     #[test]
     fn marks_are_never_the_same() {
@@ -270,7 +282,7 @@ mod tests {
                 job,
                 4,
                 &inputs,
-                |n| {
+                |_, n| {
                     std::thread::sleep(Duration::from_millis(12 - n));
                     Ok(*n)
                 },
@@ -285,7 +297,7 @@ mod tests {
 
         let done = AtomicUsize::new(0);
         let (result, _) = world.run(&[], |job| {
-            let work = |n: &u64| {
+            let work = |_: &Job, n: &u64| {
                 done.fetch_add(1, Ordering::Relaxed);
                 std::thread::sleep(Duration::from_millis(5));
                 if *n == 1 {
@@ -298,5 +310,37 @@ mod tests {
         });
         assert_eq!(result.unwrap_err().code, ErrorCode::Network);
         assert!(done.into_inner() < 100);
+    }
+
+    #[test]
+    fn a_failure_ends_the_questions_that_run() {
+        let world = World::new(|_| "x");
+        let hang = |job: &Job| {
+            let began = Instant::now();
+            while !job.cancel.is_cancelled() && began.elapsed() < Duration::from_secs(3) {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            Err(ErrorCode::Cancelled.into())
+        };
+        let began = Instant::now();
+        let (result, _) = world.run(&[], |job| {
+            let work = |job: &Job, n: &i32| match n {
+                0 => {
+                    std::thread::sleep(Duration::from_millis(20));
+                    Err(ErrorCode::Unauthorized.into())
+                }
+                _ => hang(job),
+            };
+            in_order(job, 4, &[0, 1, 2, 3, 4, 5], work, |()| Ok(()))
+        });
+        assert_eq!(result.unwrap_err().code, ErrorCode::Unauthorized);
+        assert!(began.elapsed() < Duration::from_millis(500));
+        // Only this group of questions.
+        assert!(!world.cancel.is_cancelled());
+
+        world.assert_cancels(|job| {
+            let result = in_order(job, 4, &[1, 2, 3, 4, 5], |job, _| hang(job), |()| Ok(()));
+            result.map(|()| false)
+        });
     }
 }

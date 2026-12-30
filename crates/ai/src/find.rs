@@ -490,7 +490,7 @@ fn judge(job: &Job, hits: Vec<SearchHit>, about: Option<&str>, tell_about: bool)
         job,
         job.model.parallel(),
         &batches,
-        |batch| Ok((batch.len(), verdicts(job, batch, about)?)),
+        |job, batch| Ok((batch.len(), verdicts(job, batch, about)?)),
         |(count, verdicts)| {
             for (index, verdict) in verdicts {
                 let hit = &hits[index];
