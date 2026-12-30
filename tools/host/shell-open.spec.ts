@@ -1,5 +1,5 @@
 // What the application learns from Windows about files. Nothing here opens a window of Windows.
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -21,6 +21,7 @@ const refused = (sent: Promise<unknown>) =>
 
 test.beforeAll(async () => {
   folder = mkdtempSync(join(tmpdir(), "goodfiles-files-"));
+  mkdirSync(join(folder, "样片"));
   writeFileSync(join(folder, "说明.txt"), "sample");
   app = await launch({ exe: appPath(), folder, data });
 });
@@ -51,8 +52,9 @@ test("a name without an extension never means the program next to it", async () 
   expect(existsSync(join(folder, "ran.txt"))).toBe(false);
 });
 
-test("what is gone is named as such", async () => {
+test("what does not apply is refused and says why", async () => {
   const { page } = app;
+  expect(await refused(request(page, "shell.share", items("样片")))).toContain("unsupported");
   expect(await refused(request(page, "shell.open", { ...items("没有.txt"), app: null }))).toContain(
     "notFound",
   );
