@@ -90,6 +90,19 @@ pub fn put(root: &Path, ending: &str, original: &Path, deleted: i64) -> PathBuf 
     put_sized(root, ending, original, deleted, 7)
 }
 
+/// Changes the bin of a drive, which then has another time also where files are written faster
+/// than times change.
+fn noticeably(root: &Path, change: impl FnOnce()) {
+    let before = records::stamp(root);
+    change();
+    let probe = root.join(BIN).join(user().unwrap()).join("probe");
+    while records::stamp(root) == before {
+        std::thread::sleep(Duration::from_millis(1));
+        fs::write(&probe, "").unwrap();
+        fs::remove_file(&probe).unwrap();
+    }
+}
+
 fn query() -> RecycledQuery {
     RecycledQuery {
         scope: RecycleScope::All {},
@@ -190,10 +203,13 @@ fn pages_continue_for_every_order_also_when_the_last_item_is_gone() {
                 fs::read(&record).unwrap(),
                 fs::metadata(&record).unwrap().modified(),
             );
+            let root = last.ancestors().nth(3).unwrap();
             let paged = ids(&bins, &query, |pages| {
                 if pages == 1 {
-                    fs::remove_file(&last).unwrap();
-                    fs::remove_file(&record).unwrap();
+                    noticeably(root, || {
+                        fs::remove_file(&last).unwrap();
+                        fs::remove_file(&record).unwrap();
+                    });
                     let whole = RecycledQuery {
                         after: None,
                         ..query.clone()
@@ -203,10 +219,12 @@ fn pages_continue_for_every_order_also_when_the_last_item_is_gone() {
                 }
             });
             assert_eq!(paged, all, "{sort:?}");
-            fs::write(&last, "").unwrap();
-            fs::write(&record, kept.0).unwrap();
-            let file = fs::File::options().write(true).open(record).unwrap();
-            file.set_modified(kept.1.unwrap()).unwrap();
+            noticeably(root, || {
+                fs::write(&last, "").unwrap();
+                fs::write(&record, kept.0).unwrap();
+                let file = fs::File::options().write(true).open(&record).unwrap();
+                file.set_modified(kept.1.unwrap()).unwrap();
+            });
         }
     }
     let nonsense = RecycledQuery {
