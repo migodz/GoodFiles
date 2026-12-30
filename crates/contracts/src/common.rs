@@ -142,6 +142,14 @@ pub enum ErrorCode {
     Superseded,
     RateLimited,
     Network,
+    /// The model that is chosen for AI is not installed or not set up.
+    ModelMissing,
+    /// Not enough memory to start the local model.
+    OutOfMemory,
+    /// The account at a network service has no credit left.
+    QuotaExceeded,
+    /// The user has to allow what the request would read.
+    ConsentRequired,
 }
 
 /// Points at a file or folder. Paths are written as [`crate::path`] says.

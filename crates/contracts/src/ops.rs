@@ -204,6 +204,7 @@ pub enum Origin {
         plan: String,
     },
     Mcp {
+        /// Name of the application, so that it can be shown after its access was removed.
         client: String,
         plan: String,
     },
