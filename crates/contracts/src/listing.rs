@@ -43,6 +43,16 @@ pub mod attributes {
     pub const ENCRYPTED: u32 = 1 << 6;
     /// The folder has at least one visible item.
     pub const HAS_CHILDREN: u32 = 1 << 7;
+    /// Managed by a cloud service like the next three, and always kept on this device.
+    pub const ALWAYS_KEEP: u32 = 1 << 8;
+    /// The cloud service is transferring it. This and the rest are found after the rows have
+    /// been sent; the rows then follow again.
+    pub const SYNCING: u32 = 1 << 9;
+    pub const SYNC_ERROR: u32 = 1 << 10;
+    /// The copy on this device is current. It may be removed to free up space.
+    pub const IN_SYNC: u32 = 1 << 11;
+    /// Others can open it over the network.
+    pub const SHARED: u32 = 1 << 12;
 }
 
 #[derive(Debug, Clone, PartialEq)]

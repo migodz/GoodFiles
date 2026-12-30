@@ -1,6 +1,8 @@
 //! Folder contents, drives and locations.
 
-use crate::{Empty, ErrorInfo, FileKind, ListingId, TimestampMs, contract};
+use crate::library::PathsParams;
+use crate::media::ItemsParams;
+use crate::{Empty, ErrorInfo, FileKind, ItemRef, ListingId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -125,8 +127,16 @@ pub enum SizeRange {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct OpenListingParams {
+    /// As the user may type it: also with quotation marks, `~`, `%VARIABLES%`, or a location of
+    /// Windows such as `shell:Downloads`.
     pub path: String,
     pub view: ViewSpec,
+    /// Reads the folder with administrator rights through `ops.readProtected`, after
+    /// `accessDenied` and only when the user asks for it. Windows asks for permission at every
+    /// reading, so changes appear only with `browse.refresh`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub elevated: bool,
 }
 
 /// Rows follow as binary frames (`listing` module), the first of them as soon as the first
@@ -155,6 +165,12 @@ pub struct FolderCapabilities {
     pub can_write: bool,
     pub has_recycle_bin: bool,
     pub is_network: bool,
+    /// The path of the folder and the name of an item do not lead to the item; ask
+    /// `browse.itemPaths` instead. So it is in a library, in the list of network computers and
+    /// on a phone.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub is_virtual: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -180,6 +196,45 @@ pub struct ListingProgress {
     pub error: Option<ErrorInfo>,
 }
 
+/// The connection to a location was lost or is back, while its listing is open. Rows follow
+/// when they differ from those on screen.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingSource {
+    pub listing: ListingId,
+    /// As in `ListingOpened`; `null` when the rows are current again.
+    pub cached_at_ms: Option<TimestampMs>,
+}
+
+/// Adds up files and folders with everything inside. Links are counted, not followed.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct MeasureItems {
+    /// Number chosen by the interface, unique in the window.
+    pub measure: u32,
+    pub items: Vec<ItemRef>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct MeasureParams {
+    pub measure: u32,
+}
+
+/// The answer to `browse.measure`, and the sums so far in the event, which is sent several
+/// times a second to the window that asked.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Measured {
+    pub measure: u32,
+    pub files: u32,
+    /// Folders inside the items, not the items themselves.
+    pub folders: u32,
+    pub bytes: f64,
+    /// Space that is taken on the disk: less for compressed files and files in the cloud.
+    pub disk_bytes: f64,
+    /// Folders whose contents are missing from the sum, for example for lack of rights.
+    pub unreadable: u32,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum LocationKind {
@@ -190,15 +245,44 @@ pub enum LocationKind {
     /// A cloud provider registered with Windows.
     Cloud,
     KnownFolder,
+    /// Shows the contents of several folders together. Its path is that of the library file.
+    Library,
+    /// The files of a Linux distribution on this computer.
+    Linux,
+    /// A phone or camera; virtual.
+    Portable,
+}
+
+/// Folders of the user that Windows keeps track of, wherever they are. The interface owns the
+/// names, because its language can differ from that of Windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum KnownFolder {
+    Home,
+    Desktop,
+    Documents,
+    Downloads,
+    Pictures,
+    Music,
+    Videos,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Location {
     pub kind: LocationKind,
+    /// Which one, for `knownFolder`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub known: Option<KnownFolder>,
     pub path: String,
     pub label: String,
+    /// `false` also while `checking`.
     pub online: bool,
+    /// Whether it can be reached is not known yet. `browse.locationsChanged` follows.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub checking: bool,
     pub total_bytes: Option<f64>,
     pub free_bytes: Option<f64>,
 }
@@ -236,7 +320,18 @@ contract! {
         /// Stops reading but keeps the rows already sent.
         StopListing = "browse.stop" (ListingParams) -> Empty;
         CloseListing = "browse.close" (ListingParams) -> Empty;
+        /// Answers at once with what is known; `browse.locationsChanged` completes it.
         GetLocations = "browse.locations" (Empty) -> Locations;
+        /// For items of a folder with `isVirtual`. Same order as the request; fails with
+        /// `notFound` when one of them is gone.
+        GetItemPaths = "browse.itemPaths" (ItemsParams) -> PathsParams;
+        /// Answers when everything is added up; `browse.measureProgress` tells the sums so far.
+        Measure = "browse.measure" (MeasureItems) -> Measured;
+        /// The measurement ends with `cancelled`, also when it begins only after this. Closing
+        /// the window stops its measurements too.
+        StopMeasure = "browse.stopMeasure" (MeasureParams) -> Empty;
+        /// Deletes the stored contents of network and removable locations.
+        ClearCached = "browse.clearCached" (Empty) -> Empty;
         GetFolderSummary = "browse.folderSummary" (PathParams) -> FolderSummary;
         /// Completes a partly typed path in the address field.
         SuggestPaths = "browse.suggestPaths" (PathParams) -> PathSuggestions;
@@ -244,6 +339,8 @@ contract! {
     events {
         ListingProgress = "browse.progress";
         ListingGroups = "browse.groups";
+        ListingSource = "browse.sourceChanged";
+        Measured = "browse.measureProgress";
         Locations = "browse.locationsChanged";
     }
 }

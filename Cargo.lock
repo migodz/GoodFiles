@@ -370,6 +370,15 @@ version = "0.1.0"
 dependencies = [
  "gf-contracts",
  "gf-runtime",
+ "rusqlite",
+]
+
+[[package]]
+name = "gf-matcher"
+version = "0.1.0"
+dependencies = [
+ "gf-contracts",
+ "serde_json",
 ]
 
 [[package]]

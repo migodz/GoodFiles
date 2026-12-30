@@ -11,6 +11,7 @@ publish.workspace = true
 [dependencies]
 gf-contracts.workspace = true
 gf-runtime.workspace = true
+rusqlite.workspace = true
 
 [lints]
 workspace = true
