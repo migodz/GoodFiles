@@ -1,19 +1,27 @@
 // Measures the built application on Windows. See docs/architecture/performance.md.
 //
 //   pnpm perf                         measures target/release/goodfiles.exe
-//   pnpm perf --base <exe>            also measures another build, in turns, and compares
+//   pnpm perf --base <exe>            also measures another build, in turns, and compares;
+//                                     measures again what seems worse before it says so
 //   pnpm perf --budgets               fails when a budget of the reference computer is missed
+//   pnpm perf --memory                shows only the memory, step by step and by process
 //   pnpm perf --rounds 20             starts of each build; an acceptance run needs 20
 //
 // Creates its files in a new folder under --work (default: the temporary folder) and removes
 // that folder at the end.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { appPath, type LaunchOptions, launch, type RunningApp } from "../host/launch.ts";
-import { prepareRaise, privateMemory, windowState } from "../host/windows.ts";
+import {
+  appPath,
+  type LaunchOptions,
+  launch,
+  type RunningApp,
+  removeFolder,
+} from "../host/launch.ts";
+import { type Memory, prepareRaise, privateMemory, windowState } from "../host/windows.ts";
 import { takePerfLock } from "./lock.ts";
 import {
   checkDrawing,
@@ -34,6 +42,7 @@ const { values: options } = parseArgs({
     app: { type: "string", default: appPath() },
     base: { type: "string" },
     budgets: { type: "boolean", default: false },
+    memory: { type: "boolean", default: false },
     out: { type: "string", default: "test-results/perf.json" },
     rounds: { type: "string", default: "5" },
     work: { type: "string", default: tmpdir() },
@@ -44,6 +53,10 @@ interface Mark {
   name: string;
   atMs: number;
   durationMs?: number;
+}
+
+if (options.memory && options.budgets) {
+  throw new Error("--memory shows how the memory is used and checks no budget");
 }
 
 const add = (samples: Samples, name: string, ...values: (number | undefined)[]) => {
@@ -73,8 +86,21 @@ function uncover(pid: number): boolean {
   return true;
 }
 
+/** What is shown but not compared: which process uses the memory. */
+interface Build {
+  name: string;
+  exe: string;
+  samples: Samples;
+  memory: Samples;
+}
+
+function addMemory(memory: Samples, step: string, { total, kinds }: Memory) {
+  add(memory, `${step}: total`, total);
+  for (const [kind, size] of Object.entries(kinds)) add(memory, `${step}: ${kind}`, size);
+}
+
 /** One start of the application with everything measured in it. */
-async function round(exe: string, files: string, data: string, samples: Samples) {
+async function round({ exe, samples, memory }: Build, files: string, data: string) {
   let covered = false;
   const log = join(data, "perf.json");
   const app = await launchOnTop({ exe, data, folder: files, env: { GOODFILES_PERF_LOG: log } });
@@ -103,7 +129,9 @@ async function round(exe: string, files: string, data: string, samples: Samples)
         add(samples, "select all", ...(await selectAll(page)));
         add(samples, "sort", ...(await sort(page)));
         await refresh(page);
-        add(samples, "memory", privateMemory(app.pid));
+        const used = privateMemory(app.pid);
+        add(samples, "memory", used.total);
+        addMemory(memory, "at the end", used);
       }
       await page.keyboard.press("Alt+ArrowLeft");
       await rows(2).waitFor();
@@ -135,7 +163,7 @@ const ofRows = (name: string) =>
   name.startsWith("scroll bar at rest") || name.endsWith("missing rows");
 
 /** Another start for what else can go wrong in a long list. Each start keeps its window short. */
-async function lookAtRows(exe: string, files: string, data: string, samples: Samples) {
+async function lookAtRows({ exe, samples }: Build, files: string, data: string) {
   const app = await launchOnTop({ exe, data, folder: join(files, "files-100k") });
   try {
     const { page } = app;
@@ -148,6 +176,36 @@ async function lookAtRows(exe: string, files: string, data: string, samples: Sam
     add(samples, "scroll bar at rest: work", ...rests.work);
     add(samples, "scroll: missing rows", ...(await scrollMissing(page)));
     add(samples, "scroll bar: missing rows", ...(await dragMissing(page)));
+  } catch (error) {
+    await app.close().catch(() => undefined);
+    throw error;
+  }
+  await app.close();
+}
+
+/**
+ * Shows what fills the memory. The reading after some quiet seconds is lower mainly by what the
+ * browser had not collected yet.
+ */
+async function memorySteps({ exe, memory }: Build, files: string, data: string) {
+  const app = await launchOnTop({ exe, data, folder: files });
+  try {
+    const { page } = app;
+    const read = (step: string) => addMemory(memory, step, privateMemory(app.pid));
+    await page.locator('[role=grid][aria-rowcount="2"]').waitFor();
+    uncover(app.pid);
+    await page.bringToFront();
+    await checkDrawing(page);
+    read("1 started");
+    await page.getByRole("row").getByText("files-100k", { exact: true }).dblclick();
+    await page.locator('[role=grid][aria-rowcount="100000"] #folder-row-20').waitFor();
+    read("2 opened 100,000");
+    await dragScrollBar(page);
+    read("3 dragged");
+    await refresh(page);
+    read("4 refreshed");
+    await page.waitForTimeout(5000);
+    read("5 quiet for 5 s");
   } catch (error) {
     await app.close().catch(() => undefined);
     throw error;
@@ -197,57 +255,76 @@ try {
     ],
     { stdio: "inherit" },
   );
-  const builds = [
-    { name: "candidate", exe: options.app, samples: {} as Samples },
-    ...(options.base ? [{ name: "base", exe: options.base, samples: {} as Samples }] : []),
-  ];
-  const measure = async (rounds: number, parts: { round: boolean; rows: boolean }) => {
-    for (let i = 0; i < rounds; i++) {
-      for (const { name, exe, samples } of builds) {
-        const data = join(work, name);
-        if (parts.round) await round(exe, files, data, samples);
-        if (parts.rows) await lookAtRows(exe, files, data, samples);
+  const build = (name: string, exe: string): Build => ({ name, exe, samples: {}, memory: {} });
+  const candidate = build("candidate", options.app);
+  const base = options.base ? build("base", options.base) : undefined;
+  const builds = base ? [candidate, base] : [candidate];
+  const folderOf = ({ name }: Build) => join(work, name);
+  const measure = async (parts: { round: boolean; rows: boolean }) => {
+    for (let i = 0; i < Number(options.rounds); i++) {
+      for (const build of builds) {
+        if (options.memory) await memorySteps(build, files, folderOf(build));
+        else {
+          if (parts.round) await round(build, files, folderOf(build));
+          if (parts.rows) await lookAtRows(build, files, folderOf(build));
+        }
       }
     }
   };
+  /** Shows and stores everything measured so far, and says whether the budgets are met. */
+  const showAll = () => {
+    const met = options.memory || report(candidate.name, candidate.samples);
+    if (base && !options.memory) report(base.name, base.samples);
+    for (const { name, memory } of builds) report(`${name}: memory in MB by process`, memory);
+    mkdirSync(join(options.out, ".."), { recursive: true });
+    const memory = Object.fromEntries(builds.map((b) => [b.name, b.memory]));
+    const samples = Object.fromEntries(builds.map((b) => [b.name, b.samples]));
+    writeFileSync(options.out, JSON.stringify({ ...samples, memory }, null, 2));
+    return met;
+  };
+
   // The first start of each build fills the caches and is not counted.
-  for (const { name, exe } of builds) {
-    const data = join(work, name);
-    mkdirSync(data, { recursive: true });
-    await round(exe, files, data, {});
+  for (const build of builds) {
+    mkdirSync(folderOf(build), { recursive: true });
+    const unused = { ...build, samples: {}, memory: {} };
+    if (options.memory) await memorySteps(unused, files, folderOf(build));
+    else await round(unused, files, folderOf(build));
   }
-  await measure(Number(options.rounds), { round: true, rows: true });
-  const [candidate, base] = builds;
-  if (!candidate) throw new Error("Nothing was measured");
-  const met = report(candidate.name, candidate.samples);
-  let failed = options.budgets && !met;
-  if (base) {
-    report(base.name, base.samples);
-    const { comparisons, worse } = await judge(base.samples, candidate.samples, async (names) => {
-      process.stdout.write(`\nPerhaps worse, so measured again: ${names.join(", ")}\n`);
-      const rows = names.filter(ofRows);
-      await measure(Number(options.rounds), {
-        round: rows.length < names.length,
-        rows: rows.length > 0,
-      });
-    });
-    for (const changes of comparisons) {
-      // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
-      console.table(changes);
-    }
-    if (comparisons.length > 1) {
+  await measure({ round: true, rows: true });
+  // Before the comparison, so that the results are there even if measuring again fails.
+  let met = showAll();
+  let failed = false;
+  if (base && !options.memory) {
+    const { suspects, worse, changes } = await judge(
+      base.samples,
+      candidate.samples,
+      async (names, first) => {
+        // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
+        console.table(first);
+        process.stdout.write(`\nPerhaps worse, so measured again: ${names.join(", ")}\n`);
+        const rows = names.filter(ofRows);
+        await measure({ round: rows.length < names.length, rows: rows.length > 0 });
+        met = showAll();
+      },
+    );
+    // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
+    console.table(changes);
+    if (suspects.length > 0) {
       const result = worse.length > 0 ? `worse: ${worse.join(", ")}` : "nothing is worse";
       process.stdout.write(`\nWith all samples of both measurements, ${result}\n`);
+      const cleared = suspects.filter((name) => !worse.includes(name));
+      if (cleared.length > 0 && process.env.GITHUB_ACTIONS) {
+        const text = `Seemed worse, but not with twice the samples: ${cleared.join(", ")}`;
+        process.stdout.write(`::warning title=Speed::${text}\n`);
+      }
     }
-    failed ||= worse.length > 0;
+    failed = worse.length > 0;
   }
-  mkdirSync(join(options.out, ".."), { recursive: true });
-  writeFileSync(
-    options.out,
-    JSON.stringify(Object.fromEntries(builds.map((b) => [b.name, b.samples])), null, 2),
-  );
+  failed ||= options.budgets && !met;
   // Last, so that the other results are there all the same.
-  const covered = builds.filter(({ samples }) => !samples["start: usable"]?.length);
+  const covered = builds.filter(
+    ({ samples }) => !options.memory && !samples["start: usable"]?.length,
+  );
   if (covered.length > 0) {
     const names = covered.map(({ name }) => name).join(", ");
     process.stderr.write(
@@ -258,6 +335,5 @@ try {
   }
   process.exitCode = failed ? 1 : 0;
 } finally {
-  rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
-  release();
+  await removeFolder(work).finally(release);
 }
