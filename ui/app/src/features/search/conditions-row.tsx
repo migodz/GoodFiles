@@ -20,7 +20,6 @@ import {
   type ComponentProps,
   type FocusEvent,
   type KeyboardEvent,
-  type MouseEvent,
   useEffect,
   useRef,
   useState,
@@ -136,38 +135,39 @@ interface ConditionProps extends Place {
   onChange: Props["onChange"];
 }
 
-/** Room for the cross at the end of a chip that is set, as in the style sheet. */
-const CROSS = 26;
-
 function Condition(props: ConditionProps) {
   const { id, icon: Glyph, name, value, otherwise = name, entries, onChange, ...place } = props;
   const { t } = useText();
-  const onCross = (event: MouseEvent<HTMLElement>) =>
-    value !== null &&
-    // A key is nowhere.
-    event.clientX > 0 &&
-    event.clientX >= event.currentTarget.getBoundingClientRect().right - CROSS;
   return (
     <MenuButton label={name} entries={entries} align="start">
       {(trigger: Trigger) => (
-        <Chip
-          kind="filter"
-          selected={value !== null}
-          data-condition={id}
-          aria-label={value === null ? undefined : t("search.conditionIs", { name, value })}
-          aria-keyshortcuts={value === null ? undefined : "Delete"}
-          {...tip(value ?? undefined, { cut: true })}
-          {...place}
-          {...trigger}
-          // The cross removes the condition, everything else opens its menu.
-          onPointerDown={(event) => !onCross(event) && trigger.onPointerDown(event)}
-          onClick={(event) =>
-            onCross(event) ? onChange({ [id]: noConditions[id] }) : trigger.onClick(event)
-          }
-        >
-          <Glyph size={15} aria-hidden />
-          <span className={css.value}>{value ?? otherwise}</span>
-        </Chip>
+        <span className={css.condition} data-id={id} data-set={value !== null || undefined}>
+          <Chip
+            kind="filter"
+            selected={value !== null}
+            data-condition={id}
+            aria-label={value === null ? undefined : t("search.conditionIs", { name, value })}
+            aria-keyshortcuts={value === null ? undefined : "Delete"}
+            {...tip(value ?? undefined, { cut: true })}
+            {...place}
+            {...trigger}
+          >
+            <Glyph size={15} aria-hidden />
+            <span className={css.value}>{value ?? otherwise}</span>
+          </Chip>
+          {value !== null && (
+            // Over the cross of the chip. With the keyboard, Delete does the same.
+            // biome-ignore lint/a11y/noStaticElementInteractions: see above
+            // biome-ignore lint/a11y/useKeyWithClickEvents: see above
+            <span
+              className={css.cross}
+              {...tip(t("search.removeCondition"))}
+              // The keyboard stays where it is.
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => onChange({ [id]: noConditions[id] })}
+            />
+          )}
+        </span>
       )}
     </MenuButton>
   );

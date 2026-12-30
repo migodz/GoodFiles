@@ -16,6 +16,7 @@
   "search.modified.to": "End date",
   "search.modified.today": "Today",
   "search.modified.until": "Until {day}",
+  "search.removeCondition": "Remove condition",
   "search.scope": "Location",
   "search.scopeAll": "All locations",
   "search.scopeChoose": "Choose folder…",

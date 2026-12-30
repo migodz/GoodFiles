@@ -85,7 +85,10 @@ test("with a press, the menu opens, and the cross removes the condition", async 
   const images = chip(page, "类型：图片");
   await expect(images).toBeVisible();
   const { width } = (await images.boundingBox()) ?? { width: 0 };
-  await images.click({ position: { x: width - 12, y: 14 } });
+  await images.hover({ position: { x: width - 2, y: 14 }, force: true });
+  await expect(page.getByText("移除条件", { exact: true })).toBeVisible();
+  await page.mouse.down();
+  await page.mouse.up();
   await menuGone(page);
   await expect(chip(page, "类型")).toHaveAttribute("aria-pressed", "false");
   await expect(options(page)).toHaveCount(8);

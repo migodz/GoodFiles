@@ -11,38 +11,56 @@
   display: contents;
 }
 
+.condition {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-self: flex-start;
+}
+
 /* Those that are set share the room that there is. The names of the others stay readable. */
-.row [data-condition][aria-pressed="true"] {
+.condition[data-set] {
   flex: 0 1 auto;
   min-width: 72px;
 }
 
 /* The first part of a path or of days says more than that of a type. */
-.row [data-condition="within"][aria-pressed="true"],
-.row [data-condition="modified"][aria-pressed="true"] {
+.condition[data-set][data-id="within"],
+.condition[data-set][data-id="modified"] {
   flex-shrink: 4;
 }
 
 /* Names of tags are short: next to the others they would lose most of what they say. */
-.row [data-condition="tags"][aria-pressed="true"] {
+.condition[data-set][data-id="tags"] {
   flex-shrink: 0;
   max-width: 240px;
 }
 
-.row [data-condition] > svg {
+.condition > [data-condition] {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.condition > [data-condition] > svg {
   flex: none;
 }
 
 /* It does something else than the rest of the chip. */
-.row [data-condition][aria-pressed="true"] > svg:last-child {
+.cross {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 24px;
+}
+
+.condition[data-set] > [data-condition] > svg:last-child {
   box-sizing: content-box;
-  margin: -5px;
-  padding: 5px;
+  margin: -3.5px;
+  padding: 3.5px;
   border-radius: var(--radius-key);
 }
 
-.row [data-condition][aria-pressed="true"] > svg:last-child:hover {
-  background: var(--surface-selected);
+.condition:has(> .cross:hover) > [data-condition] > svg:last-child {
+  background: var(--surface-content);
 }
 
 .value {

@@ -16,6 +16,7 @@
   "search.modified.to": "结束日期",
   "search.modified.today": "今天",
   "search.modified.until": "截至 {day}",
+  "search.removeCondition": "移除条件",
   "search.scope": "范围",
   "search.scopeAll": "全部位置",
   "search.scopeChoose": "选择文件夹…",
