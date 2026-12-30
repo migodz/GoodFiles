@@ -88,6 +88,14 @@ pub fn find(
 pub fn similar(job: &Job, item: &ItemRef, within: Option<&str>) -> Result<bool> {
     allowed(job, within)?;
     let item = job.item(item)?;
+    // Of the item and of what is compared with it.
+    let unused = match item.kind {
+        FileKind::Image => ReadCategory::Contents,
+        _ => ReadCategory::Images,
+    };
+    let mut job = job.clone();
+    job.allowed.retain(|category| *category != unused);
+    let job = &job;
     let (about, words) = describe(job, &item)?;
     let mut candidates = Candidates::new(job, &[])?;
     candidates.leave_out(&item)?;
@@ -287,19 +295,14 @@ fn describe(job: &Job, item: &Item) -> Result<(String, Vec<String>)> {
     let schema = object(json!({"about": {"type": "string"}, "words": strings()}));
     let known = json!({"name": line(&item.name, 150), "kind": kind_name(item.kind)});
     let mut parts = vec![Part::Text(data.wrap("file", &known.to_string()))];
-    let mut pictures = vec![];
     // The name of a photo says nothing, so there is no way around looking at it.
     if item.kind == FileKind::Image {
         parts.push(Part::Picture(job.picture(item)?));
-    } else {
-        match readable(job.glimpse(item, room(job, 3_000)))? {
-            Some(Part::Text(text)) => parts.push(Part::Text(data.wrap("beginning", &text))),
-            picture => pictures.extend(picture),
-        }
+    } else if let Some(Part::Text(text)) = readable(job.glimpse(item, room(job, 3_000)))? {
+        parts.push(Part::Text(data.wrap("beginning", &text)));
     }
     let system = system + &data.rule();
-    let answer = ask_seeing::<Answer>(job, system, parts, pictures, schema, 600)?
-        .ok_or(ErrorCode::Internal)?;
+    let answer = ask::<Answer>(job, system, parts, schema, 600)?.ok_or(ErrorCode::Internal)?;
     Ok((line(&answer.about, 300), usable_words(answer.words)))
 }
 
