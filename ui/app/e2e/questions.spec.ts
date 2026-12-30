@@ -1,0 +1,175 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const FOLDER = "D:\\工作\\秋季画册项目";
+const NETWORK = "\\\\nas\\studio\\画册备份";
+const open = async (page: Page, query: string) => {
+  await page.goto(`/?lang=en&now=2026-12-30T10:20&${query}`);
+};
+const openFolder = async (page: Page, state = "", path = FOLDER) => {
+  await open(page, `page=folder&path=${encodeURIComponent(path)}&state=${state}`);
+  await expect(page.getByRole("grid")).toBeVisible();
+};
+const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name });
+const dialog = (page: Page) => page.getByRole("dialog");
+const button = (page: Page, name: string) =>
+  dialog(page).getByRole("button", { name, exact: true });
+const option = (page: Page, name: string) =>
+  page.getByRole("radio", { name: new RegExp(`^${name}`) });
+
+test("nothing is deleted for good by Enter, Esc or a press beside the question", async ({
+  page,
+}) => {
+  await openFolder(page);
+  for (const answer of ["Enter", "Escape", "outside"]) {
+    await row(page, "拍摄脚本").click();
+    await page.keyboard.press("Shift+Delete");
+    await expect(dialog(page)).toContainText("Permanently delete “拍摄脚本.md”?");
+    await expect(button(page, "Cancel")).toBeFocused();
+    if (answer === "outside") {
+      await page.mouse.click(20, 400);
+      await expect(dialog(page)).toBeVisible();
+      await button(page, "Cancel").click();
+    } else await page.keyboard.press(answer);
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(page.getByRole("grid")).toBeFocused();
+    await expect(row(page, "拍摄脚本")).toHaveCount(1);
+  }
+});
+
+test("a confirmed deletion removes exactly what was selected", async ({ page }) => {
+  await openFolder(page);
+  await row(page, "拍摄脚本").click();
+  await row(page, "封面备选").click({ modifiers: ["ControlOrMeta"] });
+  await page.keyboard.press("Shift+Delete");
+  await expect(dialog(page)).toContainText("Permanently delete 2 items?");
+  await page.keyboard.press("ArrowRight");
+  await expect(button(page, "Delete permanently")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(row(page, "拍摄脚本")).toHaveCount(0);
+  await expect(row(page, "封面备选")).toHaveCount(0);
+  await expect(row(page, "封面设计")).toHaveCount(1);
+});
+
+test("where there is no recycle bin, Delete asks as well and says why", async ({ page }) => {
+  await openFolder(page, "", NETWORK);
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("Delete");
+  await expect(dialog(page)).toContainText("“画册备份” is a network location.");
+  await page.keyboard.press("Escape");
+  await expect(row(page, "拍摄脚本")).toHaveCount(1);
+});
+
+test("what the recycle bin refuses is not deleted without a question", async ({ page }) => {
+  await openFolder(page, "too-large");
+  await row(page, "画册版式 V3").click();
+  await page.keyboard.press("Delete");
+  await expect(dialog(page)).toContainText("too large for the Recycle Bin");
+  await expect(row(page, "画册版式 V3")).toHaveCount(1);
+  await button(page, "Delete permanently").click();
+  await expect(row(page, "画册版式 V3")).toHaveCount(0);
+});
+
+test("the recycle bin is emptied for the chosen drive only", async ({ page }) => {
+  await open(page, "page=recycleBin&state=chosen");
+  await expect(page.getByText("23 items").first()).toBeVisible();
+  await page.getByRole("radio", { name: /Windows/ }).click();
+  await page.getByRole("button", { name: "Empty for this drive…" }).click();
+  await expect(dialog(page)).toContainText("8 items");
+  await button(page, "Empty Recycle Bin").click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByText("15 items").first()).toBeVisible();
+});
+
+test("selected items of the recycle bin are deleted after a question", async ({ page }) => {
+  await open(page, "page=recycleBin&state=selection");
+  await expect(page.locator("[role='row'][aria-selected='true']")).toHaveCount(3);
+  await page.getByRole("grid").focus();
+  await page.keyboard.press("Delete");
+  await expect(dialog(page)).toContainText("Permanently delete 3 items?");
+  await button(page, "Delete permanently").click();
+  await expect(row(page, "合同草稿")).toHaveCount(0);
+});
+
+test("same names are asked about before a copy begins, with the safe choice first", async ({
+  page,
+}) => {
+  await openFolder(page, "conflicts");
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  await expect(option(page, "Keep both files")).toBeFocused();
+  await expect(option(page, "Keep both files")).toBeChecked();
+  await dialog(page).getByRole("checkbox").click();
+  await page.keyboard.press("1");
+  await expect(option(page, "Replace the existing file")).toBeChecked();
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toContainText("(2 of 3)");
+  await expect(option(page, "Keep both files")).toBeChecked();
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toContainText("(3 of 3)");
+  await expect(dialog(page).getByRole("checkbox")).toHaveCount(0);
+  await page.keyboard.press("3");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+test("one answer can stand for all other files", async ({ page }) => {
+  await open(page, "page=transfers&state=conflict");
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  await page.keyboard.press("ArrowDown");
+  await expect(option(page, "Skip")).toBeChecked();
+  await button(page, "Continue").click();
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Review" })).toHaveCount(0);
+});
+
+test("closing the review of a running transfer decides nothing", async ({ page }) => {
+  await open(page, "page=transfers");
+  const review = page.getByRole("button", { name: "Review" });
+  await review.click();
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  await dialog(page).getByRole("checkbox").click();
+  await button(page, "Continue").click();
+  await expect(dialog(page)).toContainText("(2 of 3)");
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(review).toBeFocused();
+  await review.click();
+  await expect(dialog(page)).toContainText("(2 of 3)");
+});
+
+test("closing before anything is written gives up the whole operation", async ({ page }) => {
+  await openFolder(page, "conflicts");
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(row(page, "项目 1")).toHaveCount(0);
+});
+
+test("administrator rights are only used after a question", async ({ page }) => {
+  await openFolder(page, "denied");
+  await expect(dialog(page)).toContainText("Administrator permission needed");
+  await expect(button(page, "Continue")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByText("You don’t have access")).toHaveCount(0);
+});
+
+test("the keyboard stays in the dialog", async ({ page }) => {
+  await open(page, "page=transfers&state=conflict");
+  await expect(option(page, "Keep both files")).toBeFocused();
+  for (const next of [
+    dialog(page).getByRole("checkbox"),
+    button(page, "Cancel"),
+    button(page, "Continue"),
+    option(page, "Keep both files"),
+  ]) {
+    await page.keyboard.press("Tab");
+    await expect(next).toBeFocused();
+  }
+});

@@ -71,7 +71,7 @@ function follow(key: string, item: ItemRef, changed: () => void): () => void {
 const PICTURED = new Set<FileKind>(["image", "video", "pdf", "design"]);
 
 /** `undefined` until the host has answered, and for what never has a picture. */
-function useVisual(of: Pictured): VisualInfo | undefined {
+export function useVisual(of: Pictured): VisualInfo | undefined {
   const key = keyOf(of);
   const has = PICTURED.has(of.kind);
   // biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the item
@@ -94,14 +94,20 @@ interface Props {
   height: number;
   /** Of the icon for what has no picture. */
   glyph: number;
+  /** Class that decides the size on screen, for a large one with a ground of its own. */
+  ground?: string | undefined;
 }
 
-export function Picture({ of, width, height, glyph }: Props) {
+export function Picture({ of, width, height, glyph, ground }: Props) {
   const visual = useVisual(of);
   const has = PICTURED.has(of.kind);
   const url = visual?.url && addressOf(visual, visual.url, width, height);
   return (
-    <span className={css.picture} style={{ width, height }}>
+    <span
+      className={`${css.picture} ${ground ? `${css.ground} ${ground}` : ""}`}
+      data-waiting={(has && (!visual || Boolean(url))) || undefined}
+      style={ground ? undefined : { width, height }}
+    >
       {url ? (
         <Loaded key={url} url={url} />
       ) : (

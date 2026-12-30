@@ -15,6 +15,7 @@ import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
+import { reviewConflicts } from "../operations/conflict/store";
 import { useFolderLabel } from "../operations/path-text";
 import type { Task } from "../operations/tasks";
 import { changeTarget, elevate, resumeTask, retry, skip } from "./actions";
@@ -62,6 +63,11 @@ function ProblemBanner({ problem, status }: { problem: Problem; status: Operatio
         <Note
           tone="warning"
           title={t(moves ? "transfers.conflictsMove" : "transfers.conflicts", values)}
+          action={
+            <Button variant="primary" onClick={() => reviewConflicts(task)}>
+              {t("transfers.review")}
+            </Button>
+          }
         >
           {doneItems > 0 &&
             t(moves ? "transfers.othersMoved" : "transfers.othersCopied", { count: doneItems })}

@@ -2,19 +2,12 @@ import type { TaskId } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { navigate } from "../../core/navigation";
 import { showError, showNotice } from "../../core/notice";
-import { isEnded } from "../operations/progress";
-import { useTasks } from "../operations/tasks";
+import { cancelTask, unlessEnded, useTasks } from "../operations/tasks";
 import { transfersOf } from "./model";
 
-/** An operation can end while its button is pressed; that is no failure. */
-const unlessEnded = (task: TaskId) => (error: unknown) => {
-  const status = useTasks.getState().tasks.get(task)?.status;
-  if (status && !isEnded(status.state)) showError(error);
-};
-
+export { cancelTask };
 export const pauseTask = (task: TaskId) => call("ops.pause", { task }).catch(unlessEnded(task));
 export const resumeTask = (task: TaskId) => call("ops.resume", { task }).catch(unlessEnded(task));
-export const cancelTask = (task: TaskId) => call("ops.cancel", { task }).catch(unlessEnded(task));
 
 /** `null` stands for all items that failed. */
 export const retry = (task: TaskId, failures: number[] | null) =>

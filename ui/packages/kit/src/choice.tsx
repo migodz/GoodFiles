@@ -74,6 +74,8 @@ export interface Option<T extends string> {
   /** What the choice means, for `RadioGroup`. */
   detail?: string;
   icon?: Icon;
+  /** Key that chooses it, at the end of a card of `RadioGroup`. */
+  hint?: string;
   disabled?: boolean;
   /** Why it is not available, for `Segmented`. A detail says so itself. */
   reason?: string;
@@ -110,6 +112,11 @@ export function RadioGroup<T extends string>(props: RadioGroupProps<T>) {
             {option.label}
             {option.detail && <span className={css.detail}>{option.detail}</span>}
           </span>
+          {option.hint && (
+            <span className={css.hint} aria-hidden>
+              {option.hint}
+            </span>
+          )}
         </label>
       ))}
     </div>

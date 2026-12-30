@@ -10,9 +10,10 @@ import type {
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
+import { reviewConflicts } from "./conflict/store";
 import { changeFiles, openSampleMenu } from "./mock-files";
 import { sampleVisual } from "./mock-pictures";
-import { sampleRecords, sampleTransfers, speedsBefore } from "./mock-transfers";
+import { sampleConflicts, sampleRecords, sampleTransfers, speedsBefore } from "./mock-transfers";
 import { isEnded } from "./progress";
 import { sampleStatus } from "./sample";
 
@@ -30,6 +31,7 @@ if (startParams.place?.kind === "transfers") {
 let records = sampleRecords(startParams.state);
 let lastTask = 100;
 openSampleMenu(startParams.state);
+if (startParams.state?.startsWith("conflict") && tasks.has(3)) reviewConflicts(3);
 let clipboard: ClipboardFiles = { paths: [], effect: "copy" };
 let limit: number | null = null;
 
@@ -64,6 +66,9 @@ function settle(host: MockHost, task: TaskId, ids: number[] | null) {
   return {};
 }
 
+/** How the operations go on that wait for decisions. */
+const goOn = new Map<TaskId, () => void>();
+
 const ended = { bytesPerSecond: 0, remainingMs: null, current: null };
 
 function begin(
@@ -76,16 +81,47 @@ function begin(
   const operation = { ...sampleStatus().operation, kind };
   tasks.set(task, sampleStatus({ task, operation, totalItems, hasChanges: false }));
   update(host, task, {});
-  setTimeout(() => {
+  const finish = () => {
     const failure = end(task);
     if (failure) {
       const failures = [{ id: 1, error: failure }];
       update(host, task, { state: "failed", failedItems: 1, failures });
     } else
       update(host, task, { state: "done", hasChanges: true, doneItems: totalItems, canUndo: true });
-  }, 60);
+  };
+  const conflicts = kind === "copy" || kind === "move" ? sampleConflicts(startParams.state) : [];
+  if (conflicts.length === 0) setTimeout(finish, 60);
+  else {
+    goOn.set(task, finish);
+    update(host, task, {
+      state: "needsDecision",
+      totalItems: conflicts.length,
+      conflicts,
+      openConflicts: conflicts.length,
+    });
+  }
   return { task };
 }
+
+/**
+ * Nothing can be deleted without administrator rights in the state `denied`, and the recycle bin
+ * takes nothing in `too-large`.
+ */
+function refuse(host: MockHost, operation: Operation) {
+  const { state } = startParams;
+  const code = state === "denied" ? "accessDenied" : state === "too-large" ? "noRecycleBin" : null;
+  if (code === null || operation.kind !== "recycle") return undefined;
+  const task = ++lastTask;
+  const failures = operation.items.map((_, id) => ({
+    id,
+    error: { code, path: `D:\\工作\\秋季画册项目\\${REFUSED[id] ?? id}` } as const,
+  }));
+  tasks.set(task, sampleStatus({ task, hasChanges: false }));
+  update(host, task, { state: "failed", failures, failedItems: failures.length });
+  return { task };
+}
+
+const REFUSED = ["画册版式 V3.pdf", "印刷报价.xlsx"];
 
 /** Fails to undo in the state `undo-fails`, and other apps answer late in `slow-apps`; there is nothing to undo at first. */
 export default {
@@ -139,6 +175,7 @@ export default {
     return {};
   },
   "ops.start": ({ operation }, host) =>
+    refuse(host, operation) ??
     begin(
       host,
       KINDS[operation.kind] ?? (operation.kind as OperationKind),
@@ -176,6 +213,26 @@ export default {
     update(host, task, { state: "cancelled", ...ended });
     return {};
   },
+  "ops.resolve": ({ task, decisions, rest }, host) => {
+    const decided = new Set(decisions.map(({ conflict }) => conflict));
+    const conflicts = rest ? [] : find(task).conflicts.filter(({ id }) => !decided.has(id));
+    const state = conflicts.length > 0 ? "needsDecision" : "running";
+    update(host, task, { conflicts, openConflicts: conflicts.length, state });
+    if (state === "running") {
+      const finish = goOn.get(task) ?? (() => update(host, task, { state: "done", ...ended }));
+      setTimeout(finish, 60);
+    }
+    return {};
+  },
+  "browse.measure": ({ measure, items }) => ({
+    measure,
+    files: 12 * items.length,
+    folders: 0,
+    bytes: 96.4 * 1024 ** 2 * items.length,
+    diskBytes: 96.4 * 1024 ** 2 * items.length,
+    unreadable: 0,
+  }),
+  "browse.stopMeasure": () => ({}),
   "ops.changeTarget": ({ task, target }, host) => {
     const { operation } = find(task);
     update(host, task, { operation: { ...operation, target }, state: "running", paused: null });

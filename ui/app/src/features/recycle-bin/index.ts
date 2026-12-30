@@ -1,6 +1,7 @@
-import { ArrowUUpLeft, CheckSquare, FolderSimple, X } from "@phosphor-icons/react";
+import { ArrowUUpLeft, CheckSquare, FolderSimple, Trash, X } from "@phosphor-icons/react";
 import { defineFeature } from "../../core/feature";
 import { activeTab, placeOf, useNavigation } from "../../core/navigation";
+import { emptyBin, purgeSelected } from "./purge";
 import { RecyclePage } from "./recycle-page";
 import {
   clearSelection,
@@ -40,6 +41,21 @@ export default defineFeature({
       watch,
       enabled: () => isOpen() && usageOf(useBin.getState()).items > 0,
       run: restoreAll,
+    },
+    {
+      id: "recycle-bin.deletePermanently",
+      icon: Trash,
+      shortcuts: ["Delete", "Shift+Delete"],
+      watch,
+      enabled: hasSelection,
+      run: purgeSelected,
+    },
+    {
+      id: "recycle-bin.empty",
+      icon: Trash,
+      watch,
+      enabled: () => isOpen() && usageOf(useBin.getState()).items > 0,
+      run: emptyBin,
     },
     {
       id: "recycle-bin.selectAll",

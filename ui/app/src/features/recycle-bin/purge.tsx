@@ -1,0 +1,81 @@
+// Deleting for good what is in the recycle bin. Always asks first.
+import type { ItemRef } from "@goodfiles/contracts";
+import { HardDrive, Trash } from "@phosphor-icons/react";
+import { useEnvironment, useText } from "../../core/environment";
+import { useLocations } from "../../core/locations";
+import { type Asking, ask } from "../operations/ask";
+import { ConfirmDialog } from "../operations/confirm-dialog";
+import { DeleteDialog, type Doomed } from "../operations/delete-dialog";
+import { perform } from "../operations/perform";
+import css from "./purge.module.css";
+import { picturedOf, scopeOf, selectedOf, usageOf, useBin } from "./store";
+
+const pathRef = (path: string): ItemRef => ({ kind: "path", path });
+
+export async function purgeSelected(): Promise<void> {
+  const items = selectedOf(useBin.getState());
+  const ids = items.map(({ id }) => id);
+  if (ids.length === 0) return;
+  const shown = items
+    .slice(0, 3)
+    .map((item): Doomed => ({ ...picturedOf(item), name: item.name, size: item.size }));
+  const total = items.some(({ size }) => size === null)
+    ? ids.map(pathRef)
+    : items.reduce((sum, { size }) => sum + (size ?? 0), 0);
+  const { t } = useEnvironment.getState().translator;
+  const yes = await ask((asking) => (
+    <DeleteDialog
+      asking={asking}
+      items={shown}
+      count={ids.length}
+      description={t("operations.deleteHint")}
+      total={total}
+    />
+  ));
+  if (yes) await perform({ kind: "purge", items: ids });
+}
+
+/** Everything on the chosen drives. */
+export async function emptyBin(): Promise<void> {
+  // The drive that was named in the question, whatever is chosen when it is answered.
+  const { drive } = useBin.getState();
+  const yes = await ask((asking) => <EmptyDialog asking={asking} drive={drive} />);
+  if (yes) await perform({ kind: "emptyRecycleBin", scope: scopeOf(drive) });
+}
+
+function EmptyDialog({ asking, drive }: { asking: Asking; drive: string | null }) {
+  const { t, bytes } = useText();
+  // Follows what other apps put into the bin meanwhile.
+  const bins = useBin((state) => state.bins);
+  const locations = useLocations((state) => state.items);
+  const usage = usageOf({ bins, drive });
+  const filled = (bins ?? []).filter(({ items }) => items > 0);
+  return (
+    <ConfirmDialog
+      asking={asking}
+      title={t("recycle-bin.emptyTitle")}
+      description={t("recycle-bin.emptyDescription", {
+        count: usage.items,
+        size: bytes(usage.bytes),
+      })}
+      confirm={t("recycle-bin.emptyConfirm")}
+      icon={Trash}
+      danger
+    >
+      {drive === null && filled.length > 1 && (
+        <ul className={css.drives}>
+          {filled.map((bin) => (
+            <li key={bin.drive}>
+              <HardDrive size={18} aria-hidden />
+              <span className={css.name}>
+                {locations.find(({ path }) => path === bin.drive)?.label ?? bin.drive}
+              </span>
+              <span className={css.count}>{t("recycle-bin.items", { count: bin.items })}</span>
+              <span className={css.size}>{bytes(bin.bytes)}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </ConfirmDialog>
+  );
+}

@@ -6,6 +6,15 @@
   border-radius: var(--radius-tag);
 }
 
+.ground {
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+}
+
+.ground[data-waiting] {
+  background: var(--surface-track);
+}
+
 .picture img,
 .paper img {
   width: 100%;

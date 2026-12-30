@@ -31,14 +31,15 @@ import {
   openInTabs,
   paste,
   pasteShortcut,
-  recycle,
   setClipboard,
   share,
   transferTo,
 } from "./actions";
 import { followClipboard, useClipboard } from "./clipboard";
-import { FolderMenu } from "./folder-menu";
+import { watchConflicts } from "./conflict/store";
+import { deletePermanently, recycle } from "./deletion";
 import { NewButton } from "./new-button";
+import { Overlay } from "./overlay";
 import { canWrite, countSelected, openedFolder, selectedKinds, watch } from "./selected";
 import { followTasks } from "./tasks";
 import { reverse } from "./undo";
@@ -62,10 +63,11 @@ export default defineFeature({
   id: "operations",
   setup: () => {
     followTasks().catch(showError);
+    watchConflicts();
     // Without it, only the entries for pasting are missing.
     followClipboard().catch(() => undefined);
   },
-  slots: { overlay: FolderMenu, toolbar: NewButton },
+  slots: { overlay: Overlay, toolbar: NewButton },
   commands: [
     {
       id: "operations.undo",
@@ -152,9 +154,15 @@ export default defineFeature({
         id: "operations.recycle",
         icon: Trash,
         shortcuts: ["Delete", "Ctrl+D"],
-        // Without a bin it would delete for good, which has to be confirmed first.
-        enabled: () => anyToChange() && openedFolder()?.hasRecycleBin === true,
+        enabled: anyToChange,
         run: recycle,
+      },
+      {
+        id: "operations.deletePermanently",
+        icon: Trash,
+        shortcuts: ["Shift+Delete"],
+        enabled: anyToChange,
+        run: deletePermanently,
       },
       {
         id: "operations.newFolder",

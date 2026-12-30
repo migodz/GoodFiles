@@ -12,14 +12,15 @@ export interface OpenFolder {
   path: string;
   canWrite: boolean;
   hasRecycleBin: boolean;
+  isNetwork: boolean;
 }
 
 /** `null` on a page without a folder, and until the folder is open. */
 export function openedFolder(): OpenFolder | null {
   const { opened } = useFolder.getState();
   if (!opened || placeOf(activeTab()).kind !== "folder") return null;
-  const { canWrite, hasRecycleBin } = opened.capabilities;
-  return { path: opened.path, canWrite, hasRecycleBin };
+  const { canWrite, hasRecycleBin, isNetwork } = opened.capabilities;
+  return { path: opened.path, canWrite, hasRecycleBin, isNetwork };
 }
 
 export const canWrite = (): boolean => openedFolder()?.canWrite === true;
@@ -52,6 +53,23 @@ export function selectedEntries(most = Number.POSITIVE_INFINITY): SelectedEntry[
   return Array.from(selectedIds().subarray(0, most), (id) => listing.entry(id))
     .filter((entry) => entry !== null)
     .map((entry) => ({ ...entry, path: childPath(opened.path, entry.name) }));
+}
+
+/** Of the files alone, without what is in folders. */
+export function selectedBytes(): number {
+  return useFolder.getState().listing?.bytes(selectedIds()) ?? 0;
+}
+
+/** Those of these paths that the folder on screen shows. */
+export function entriesNamed(paths: readonly string[]): SelectedEntry[] {
+  const { listing, opened } = useFolder.getState();
+  if (!listing || !opened) return [];
+  const wanted = new Set(paths);
+  const names = new Set(paths.map((path) => path.slice(path.lastIndexOf("\\") + 1)));
+  return Array.from(listing.find(names), (id) => listing.entry(id))
+    .filter((entry) => entry !== null)
+    .map((entry) => ({ ...entry, path: childPath(opened.path, entry.name) }))
+    .filter(({ path }) => wanted.has(path));
 }
 
 /** Asked by every command of a menu, and there can be 100,000 items. */

@@ -1,9 +1,12 @@
 // Starts an operation, waits for its end, and tells what came of it.
 import type { Operation, OperationStatus } from "@goodfiles/contracts";
-import { HostError, on } from "../../core/bridge";
-import { showError } from "../../core/notice";
+import { call, HostError, on } from "../../core/bridge";
+import { showError, showNotice } from "../../core/notice";
+import { useSettings } from "../../core/settings";
 import { Selection } from "../folder/selection";
 import { useFolder } from "../folder/store";
+import { ask } from "./ask";
+import { ElevateDialog } from "./confirm-dialog";
 import { parentPath } from "./paths";
 import { openedFolder } from "./selected";
 import { startOperation, whenEnded } from "./tasks";
@@ -23,7 +26,7 @@ export async function perform(operation: Operation): Promise<Outcome> {
   return outcome;
 }
 
-/** Leaves it to the caller to deal with what failed. */
+/** Leaves it to the caller to deal with what failed. Asks for administrator rights if needed. */
 export async function attempt(operation: Operation): Promise<Outcome> {
   // They can arrive before the number of the task is known.
   const arrived = new Map<number, string[]>();
@@ -33,11 +36,49 @@ export async function attempt(operation: Operation): Promise<Outcome> {
   });
   try {
     const task = await startOperation(operation);
-    const status = await whenEnded(task);
+    const status = await withRights(operation, await whenEnded(task));
     return { status, created: arrived.get(task) ?? [] };
   } finally {
     stop();
   }
+}
+
+/** Nothing at all could be done, for lack of rights alone. */
+const isDenied = ({ state, hasChanges, failures, failedItems }: OperationStatus): boolean =>
+  (state === "failed" || state === "partial") &&
+  !hasChanges &&
+  failedItems > 0 &&
+  failures.length === failedItems &&
+  failures.every(({ error }) => error.code === "accessDenied");
+
+/** The item when it is a single one, or else the folder that the change was meant for. */
+function nameOfDenied(operation: Operation, { failures }: OperationStatus): string {
+  const path = failures[0]?.error.path ?? "";
+  const target = "target" in operation ? operation.target : null;
+  const named = target ?? (failures.length === 1 ? path : parentPath(path));
+  return named.split("\\").findLast(Boolean) ?? named;
+}
+
+async function withRights(operation: Operation, status: OperationStatus): Promise<OperationStatus> {
+  if (!isDenied(status) || useSettings.getState()["settings.protectedFolders"] === "never") {
+    return status;
+  }
+  const { task } = status;
+  const name = nameOfDenied(operation, status);
+  if (await ask((asking) => <ElevateDialog asking={asking} name={name} />)) {
+    try {
+      const ended = whenEnded(task, status);
+      await call("ops.retryElevated", { task, failures: null });
+      return await ended;
+    } catch (error) {
+      if (!(error instanceof HostError) || error.info.code !== "cancelled") throw error;
+      showNotice({ kind: "error", text: "operations.notElevated" });
+    }
+  }
+  // Given up: it does not stay in the list of transfers as a failure.
+  const failures = status.failures.map(({ id }) => id);
+  await call("ops.skipFailed", { task, failures }).catch(() => undefined);
+  return { ...status, state: "cancelled" };
 }
 
 /** New items appear in the list a moment later than they are made. */

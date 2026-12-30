@@ -11,4 +11,9 @@ export default [
   state("selection", "recycle-bin.totalSize"),
   state("empty", "recycle-bin.empty"),
   state("full", "recycle-bin.nearlyFull"),
+  {
+    name: "recycle-bin-empty-confirm",
+    query: { page: "recycleBin", state: "emptying" },
+    shows: { role: "dialog", message: "recycle-bin.emptyTitle" },
+  },
 ] satisfies ScreenState[];

@@ -4,7 +4,8 @@ import type { MockHost } from "../../core/mock";
 import { now } from "../../core/params";
 import { putIn, showChanges, takeOut } from "../folder/mock";
 import { childPath } from "../folder/path";
-import { useFolder } from "../folder/store";
+import { select, useFolder } from "../folder/store";
+import { deletePermanently, recycle } from "./deletion";
 
 const KINDS: Record<string, FileKind> = { txt: "text", md: "text", zip: "archive", png: "image" };
 const nameOf = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
@@ -33,7 +34,12 @@ function made(operation: Operation): { path: string; kind: FileKind }[] {
   }
 }
 
-const REMOVES = new Set<Operation["kind"]>(["recycle", "move", "createFolder"]);
+const REMOVES = new Set<Operation["kind"]>([
+  "recycle",
+  "deletePermanently",
+  "move",
+  "createFolder",
+]);
 
 export function changeFiles(operation: Operation, host: MockHost) {
   const gone = REMOVES.has(operation.kind) && "items" in operation ? operation.items : [];
@@ -54,28 +60,39 @@ export function changeFiles(operation: Operation, host: MockHost) {
   return { created: created.map(({ path }) => path), removed };
 }
 
-/** Opens a menu as the right mouse button does, for the pictures of `states.ts`. */
+/** Opens a menu or a question, for the pictures of `states.ts`. */
 export function openSampleMenu(state: string | null): void {
-  if (state !== "context-menu" && state !== "folder-menu") return;
+  const show = SHOWS[state ?? ""];
+  if (!show) return;
   const stop = useFolder.subscribe(({ listing }) => {
-    const rows = listing?.complete ? listing.rows : 0;
-    if (rows === 0) return;
+    if (!listing?.complete || listing.rows === 0) return;
     stop();
-    setTimeout(() => {
-      const target =
-        state === "context-menu"
-          ? document.getElementById("folder-row-9")
-          : document.querySelector("h1");
-      const [clientX, clientY] = [470, 264];
-      target?.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          button: 2,
-          clientX,
-          clientY,
-        }),
-      );
-    }, 100);
+    setTimeout(show, 100);
   });
 }
+
+/** As the right mouse button does. */
+const openMenuAt = (selector: string) => () =>
+  document.querySelector(selector)?.dispatchEvent(
+    new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 470,
+      clientY: 264,
+    }),
+  );
+
+const selectAnd = (first: number, last: number, run: () => Promise<void>) => () => {
+  select(first);
+  select(last, "range");
+  void run();
+};
+
+const SHOWS: Record<string, () => void> = {
+  "context-menu": openMenuAt("#folder-row-9"),
+  "folder-menu": openMenuAt("h1"),
+  delete: selectAnd(9, 11, deletePermanently),
+  "delete-many": selectAnd(1, 12, deletePermanently),
+  denied: selectAnd(9, 9, recycle),
+};

@@ -78,6 +78,7 @@
   "transfers.resumeAll": "全部继续",
   "transfers.retryAll": "全部重试",
   "transfers.retryName": "重试“{name}”",
+  "transfers.review": "处理",
   "transfers.showDetails": "查看详细信息",
   "transfers.skipName": "跳过“{name}”",
   "transfers.speed": "速度",

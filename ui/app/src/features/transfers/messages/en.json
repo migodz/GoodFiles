@@ -78,6 +78,7 @@
   "transfers.resumeAll": "Resume all",
   "transfers.retryAll": "Retry all",
   "transfers.retryName": "Retry “{name}”",
+  "transfers.review": "Review",
   "transfers.showDetails": "View details",
   "transfers.skipName": "Skip “{name}”",
   "transfers.speed": "Speed",

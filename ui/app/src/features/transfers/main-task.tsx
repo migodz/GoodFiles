@@ -1,9 +1,9 @@
 import { ProgressBar } from "@goodfiles/kit";
 import { useText } from "../../core/environment";
+import { MiddleName } from "../operations/middle-name";
 import { percentOf } from "../operations/progress";
 import type { Task } from "../operations/tasks";
 import css from "./main-task.module.css";
-import { MiddleName } from "./middle-name";
 import { verbOf } from "./model";
 import { OperationGlyph, Route } from "./route";
 import { SpeedChart } from "./speed-chart";

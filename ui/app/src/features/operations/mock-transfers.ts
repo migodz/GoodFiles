@@ -1,5 +1,6 @@
 // The transfers of the design, with the numbers that it shows.
 import type {
+  Conflict,
   JournalEntry,
   OperationKind,
   OperationStatus,
@@ -7,6 +8,7 @@ import type {
   SpeedPoint,
 } from "@goodfiles/contracts";
 import { now } from "../../core/params";
+import { samplePictures } from "./mock-pictures";
 import { sampleFailures, sampleStatus } from "./sample";
 
 const MB = 1024 ** 2;
@@ -80,6 +82,47 @@ const undecided = sampleStatus({
   })),
 });
 
+samplePictures.push(
+  ["2026-10-19_公路", "road", 4672, 7008],
+  ["2026-10-20_林间", "beam", 7008, 4672],
+  ["2026-10-21_雪山", "peak", 7008, 4672],
+  ["2026-10-22_湖畔", "lake", 7008, 4672],
+);
+
+/**
+ * Of what is copied or moved in the states `conflict` (as in the design), `conflict-comparing`,
+ * `conflict-folder` and `conflicts`, in which other operations have them as well.
+ */
+export function sampleConflicts(state: string | null): Conflict[] {
+  if (!state?.startsWith("conflict")) return [];
+  const isFolder = state === "conflict-folder";
+  const names = isFolder
+    ? ["版式设计"]
+    : ["2026-10-19_公路_01.jpg", "2026-10-20_林间_01.jpg", "2026-10-21_雪山_01.jpg"];
+  return names.map((name, i) => {
+    const dot = isFolder ? name.length : name.lastIndexOf(".");
+    const own = { kind: isFolder ? ("folder" as const) : ("image" as const) };
+    const same = state === "conflict-comparing";
+    return {
+      id: i + 1,
+      incoming: {
+        ...own,
+        path: `${ALBUM}\\样片\\${name}`,
+        modifiedMs: new Date(2026, 11, 27, 21, 6).getTime(),
+        size: isFolder ? null : 10.6 * MB,
+      },
+      existing: {
+        ...own,
+        path: `${BACKUP}\\${name}`,
+        modifiedMs: new Date(2026, 10, 3, 19, 40).getTime(),
+        size: isFolder ? null : (same ? 10.6 : 9.8) * MB,
+      },
+      identical: null,
+      keepBothName: `${name.slice(0, dot)} (2)${name.slice(dot)}`,
+    };
+  });
+}
+
 const failed = sampleStatus({
   task: 4,
   operation: about("copy", "合同与报价", ALBUM, BACKUP),
@@ -133,6 +176,12 @@ export function sampleTransfers(state: string | null): OperationStatus[] {
       ];
     case "failed":
       return [main, failed];
+    case "conflict":
+    case "conflict-comparing":
+    case "conflict-folder": {
+      const conflicts = sampleConflicts(state);
+      return [main, second, { ...undecided, conflicts, openConflicts: conflicts.length }];
+    }
     default:
       return [main, second, undecided];
   }

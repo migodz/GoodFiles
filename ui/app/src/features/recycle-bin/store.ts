@@ -53,7 +53,7 @@ const { getState, setState } = useBin;
 /** Being restored: they are not shown, unless that fails. */
 const leaving = new Set<string>();
 
-const scopeOf = (drive: string | null): RecycleScope =>
+export const scopeOf = (drive: string | null): RecycleScope =>
   drive === null ? { kind: "all" } : { kind: "drive", drive };
 export const currentScope = (): RecycleScope => scopeOf(getState().drive);
 

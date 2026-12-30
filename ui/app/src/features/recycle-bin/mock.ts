@@ -3,6 +3,7 @@ import type { MockHandlers } from "../../core/mock";
 import { now, startParams } from "../../core/params";
 import { effects } from "../operations/mock";
 import { samplePictures } from "../operations/mock-pictures";
+import { emptyBin } from "./purge";
 import { useBin } from "./store";
 
 const KB = 1024;
@@ -102,15 +103,18 @@ function find(query: RecycledQuery): RecycledItem[] {
 }
 
 effects.push((operation, host) => {
-  if (operation.kind !== "restore" && operation.kind !== "restoreAll") return undefined;
+  const { kind } = operation;
+  const some = kind === "restore" || kind === "purge";
+  if (!some && kind !== "restoreAll" && kind !== "emptyRecycleBin") return undefined;
   const gone = items.filter((item) =>
-    operation.kind === "restore"
+    some
       ? operation.items.includes(item.id)
       : operation.scope.kind === "all" || operation.scope.drive === driveOf(item),
   );
   items = items.filter((item) => !gone.includes(item));
   host.emit("ops.recycleBinChanged", { drives: [...new Set(gone.map(driveOf))] });
-  return { created: gone.map(({ originalPath }) => originalPath) };
+  const back = kind === "restore" || kind === "restoreAll";
+  return { created: back ? gone.map(({ originalPath }) => originalPath) : [] };
 });
 
 // What the pictures of the design have selected.
@@ -125,6 +129,14 @@ if (startParams.place?.kind === "recycleBin" && chosen) {
     stop();
     const ids = shown.filter(({ name }) => chosen.includes(name)).map(({ id }) => id);
     useBin.setState({ selection: new Set(ids.slice(0, chosen.length)) });
+  });
+}
+
+if (state === "emptying") {
+  const stop = useBin.subscribe(({ bins }) => {
+    if (!bins) return;
+    stop();
+    setTimeout(emptyBin);
   });
 }
 

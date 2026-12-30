@@ -231,6 +231,16 @@ export class Listing {
     return kinds;
   }
 
+  /** Size of these entries together, as far as it is known; folders have none. */
+  bytes(ids: Uint32Array): number {
+    let sum = 0;
+    for (const id of ids) {
+      const chunk = this.#chunkOf(id);
+      if (chunk) sum += known(chunk.size[id - chunk.first]) ?? 0;
+    }
+    return sum;
+  }
+
   /** Entry numbers of the items that are shown and have one of these names. */
   find(names: ReadonlySet<string>): Uint32Array {
     const found = new Set<number>();

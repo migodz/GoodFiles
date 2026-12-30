@@ -13,4 +13,29 @@ export default [
     query: { page: "folder", path, state: "folder-menu" },
     shows: { role: "menu", message: "folder.command.selectAll" },
   },
+  {
+    name: "conflict",
+    query: { page: "transfers", state: "conflict" },
+    shows: { role: "dialog", message: "operations.conflict.title" },
+  },
+  {
+    name: "conflict-folder",
+    query: { page: "transfers", state: "conflict-folder" },
+    shows: { role: "dialog", message: "operations.conflict.folderTitle" },
+  },
+  {
+    name: "delete-confirm",
+    query: { page: "folder", path: "\\\\nas\\studio\\画册备份", state: "delete" },
+    shows: { role: "dialog", message: "operations.command.deletePermanently" },
+  },
+  {
+    name: "delete-confirm-many",
+    query: { page: "folder", path, state: "delete-many" },
+    shows: { role: "dialog", message: "operations.command.deletePermanently" },
+  },
+  {
+    name: "elevate",
+    query: { page: "folder", path, state: "denied" },
+    shows: { role: "dialog", message: "operations.elevate" },
+  },
 ] satisfies ScreenState[];

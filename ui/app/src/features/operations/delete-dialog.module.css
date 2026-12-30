@@ -1,0 +1,33 @@
+.rows {
+  margin: 14px 0 0;
+  padding: 8px 0 0;
+  border-top: 1px solid var(--line);
+  list-style: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  height: 48px;
+  gap: 12px;
+}
+
+.name {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.size,
+.more,
+.total {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.more {
+  height: 32px;
+  line-height: 32px;
+}

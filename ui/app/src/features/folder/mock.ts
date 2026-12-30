@@ -112,7 +112,14 @@ function send(host: MockHost, listing: number, withEntries: boolean): void {
 
 /** Name of an item that an operation is about, when it is in an open folder. */
 export function takeOut(item: ItemRef): string | null {
-  if (item.kind !== "entry") return null;
+  if (item.kind === "path") {
+    const wanted = item.path.slice(item.path.lastIndexOf("\\") + 1);
+    for (const { entries } of listings.values()) {
+      const at = entries.findIndex((entry) => entry?.name === wanted);
+      if (at >= 0) entries[at] = null;
+    }
+    return wanted;
+  }
   const open = listings.get(item.listing);
   const { name } = open?.entries[item.entry] ?? {};
   if (open) open.entries[item.entry] = null;
@@ -156,6 +163,7 @@ export default {
     if (failures-- > 0) throw new HostError({ code: "offline", path });
     if (state === "slow") await pause(1000);
     if (state === "opening") await new Promise(() => undefined);
+    const isNetwork = path.startsWith("\\\\");
     const listing = ++lastListing;
     listings.set(listing, { revision: 0, entries: entries(), view });
     send(host, listing, true);
@@ -163,7 +171,7 @@ export default {
       listing,
       path,
       breadcrumbs: breadcrumbsOf(path),
-      capabilities: { canWrite: true, hasRecycleBin: true, isNetwork: false },
+      capabilities: { canWrite: true, hasRecycleBin: !isNetwork, isNetwork },
       cachedAtMs: null,
     };
   },

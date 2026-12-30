@@ -3,6 +3,7 @@
 import type { Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
+import { showError } from "../../core/notice";
 import { now } from "../../core/params";
 import { advance, isEnded, type Progress, withHistory } from "./progress";
 
@@ -18,9 +19,15 @@ interface Tasks {
   tasks: ReadonlyMap<TaskId, Task>;
   /** False until the host has told what was there before this window. */
   loaded: boolean;
+  /** Started from this window, so that it may ask about them right away. */
+  own: ReadonlySet<TaskId>;
 }
 
-export const useTasks = create<Tasks>(() => ({ tasks: new Map(), loaded: false }));
+export const useTasks = create<Tasks>(() => ({
+  tasks: new Map(),
+  loaded: false,
+  own: new Set(),
+}));
 
 /** Numbers that only move on are drawn at most four times a second. */
 const DRAW_MS = 250;
@@ -104,15 +111,20 @@ export const forgetEnded = (): void =>
 
 export async function startOperation(operation: Operation): Promise<TaskId> {
   const { task } = await call("ops.start", { operation, origin: { kind: "user" } });
+  return adopt(task);
+}
+
+export function adopt(task: TaskId): TaskId {
+  useTasks.setState(({ own }) => ({ own: new Set(own).add(task) }));
   return task;
 }
 
-/** The last status of an operation, once it has ended. */
-export function whenEnded(task: TaskId): Promise<OperationStatus> {
+/** The last status of an operation, once it has ended; again after `before` when it is given. */
+export function whenEnded(task: TaskId, before?: OperationStatus): Promise<OperationStatus> {
   return new Promise((resolve) => {
     const look = ({ tasks }: Tasks): boolean => {
       const status = tasks.get(task)?.status;
-      if (!status || !isEnded(status.state)) return false;
+      if (!status || status === before || !isEnded(status.state)) return false;
       resolve(status);
       return true;
     };
@@ -122,3 +134,11 @@ export function whenEnded(task: TaskId): Promise<OperationStatus> {
     });
   });
 }
+
+/** An operation can end while its button is pressed; that is no failure. */
+export const unlessEnded = (task: TaskId) => (error: unknown) => {
+  const status = latest(task)?.status;
+  if (status && !isEnded(status.state)) showError(error);
+};
+
+export const cancelTask = (task: TaskId) => call("ops.cancel", { task }).catch(unlessEnded(task));

@@ -128,7 +128,7 @@ function useDeletedAt(): (ms: number) => string {
     );
     if (days === 0) return t("operations.todayAt", { time: time(date) });
     if (days === 1) return t("operations.yesterdayAt", { time: time(date) });
-    return t("recycle-bin.dateTime", { day: day(date, true), time: time(date) });
+    return t("operations.dateTime", { day: day(date, true), time: time(date) });
   };
 }
 
@@ -151,7 +151,7 @@ function One({ item }: { item: RecycledItem }) {
           </Fact>
           {dimensions && kind !== "pdf" && (
             <Fact icon={FrameCorners} label={t("recycle-bin.dimensions")}>
-              {t("recycle-bin.dimensionsValue", {
+              {t("operations.dimensionsValue", {
                 width: String(dimensions.width),
                 height: String(dimensions.height),
               })}

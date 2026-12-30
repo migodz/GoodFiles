@@ -58,10 +58,6 @@ export async function transferTo(kind: "copy" | "move"): Promise<void> {
   if (path) await perform({ kind, items, target: path, options: ASK });
 }
 
-export async function recycle(): Promise<void> {
-  await perform({ kind: "recycle", items: selectedRefs() });
-}
-
 /** Of what is selected, or of the folder itself. */
 export async function copyPath(): Promise<void> {
   const paths = selectedEntries().map(({ path }) => path);
