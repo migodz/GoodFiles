@@ -33,13 +33,31 @@ gf-worker = { path = "crates/worker" }
 ed25519-dalek = { version = "3", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 
+# The unpacked size of a web font is limited by its reader, so nothing but the decoder is used.
+# The version is that of hayro-cmap, so that there is one in the program.
+brotli-decompressor = "~5.0"
+calamine = "0.41"
+cfb = "0.17"
+chardetng = "1"
+encoding_rs = "0.8"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
+# hayro draws what hayro-interpret reads; raise both together.
+hayro = "0.10"
+hayro-interpret = "0.10"
+pulldown-cmark = { version = "0.13", default-features = false }
+# calamine is built on this version; raise both together.
+quick-xml = "0.42"
 rayon = "1"
 # The one SQLite of the application, built from source so that every computer has the same.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# The version is that of hayro.
+skrifa = "0.50"
 ts-rs = "12"
+unicode-normalization = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate"] }
 
 # webview2-com is built on this version of windows; raise both together.
 webview2-com = "0.39"
