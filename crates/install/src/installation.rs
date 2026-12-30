@@ -1,3 +1,4 @@
+use crate::manifest::{RELEASE, Release};
 use crate::{PROGRAM, State, Trial, version_of};
 use semver::Version;
 use std::fs::{self, File, OpenOptions, TryLockError};
@@ -93,12 +94,96 @@ impl Installation {
         })
     }
 
+    fn is_in_use(&self, name: &str) -> bool {
+        let files = fs::read_dir(self.version(name)).into_iter().flatten();
+        files.flatten().any(|file| in_use(&file.path()))
+    }
+
     /// The folders of versions, complete or damaged.
     fn names(&self) -> io::Result<Vec<String>> {
         let names = fs::read_dir(self.versions())?
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .filter(|name| is_name(name));
         Ok(names.collect())
+    }
+
+    /// Whether this folder in `versions` was certainly made by the application: it has the
+    /// release that its name tells. Other programs and users keep versions there too, so nothing
+    /// is ours because of its name.
+    fn is_ours(&self, name: &str) -> bool {
+        let release = self.version(name).join(RELEASE);
+        self.is_folder(name)
+            && patiently(BRIEFLY, || fs::read(&release))
+                .ok()
+                .and_then(|envelope| Release::unverified(&envelope).ok())
+                .is_some_and(|manifest| {
+                    version_of(name.strip_prefix('~').unwrap_or(name)) == Some(manifest.version)
+                })
+    }
+
+    /// Never a link: whoever has made it, what it leads to is not ours.
+    fn is_folder(&self, name: &str) -> bool {
+        fs::symlink_metadata(self.version(name)).is_ok_and(|found| found.is_dir())
+    }
+
+    /// Whether the application was installed here, or an installation began. It may be damaged.
+    pub fn exists(&self) -> bool {
+        self.folders().iter().any(|(name, _)| self.is_ours(name))
+    }
+
+    /// What has the name of a version, complete or not, and for each whether [`remove`] would
+    /// remove it.
+    ///
+    /// [`remove`]: Installation::remove
+    pub fn folders(&self) -> Vec<(String, bool)> {
+        fs::read_dir(self.versions())
+            .into_iter()
+            .flatten()
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| is_name(name.strip_prefix('~').unwrap_or(name)))
+            .map(|name| {
+                let is_removable = self.is_removable(&name);
+                (name, is_removable)
+            })
+            .collect()
+    }
+
+    /// Empty ones were interrupted at their first or last step.
+    pub(crate) fn is_removable(&self, name: &str) -> bool {
+        let is_empty = || {
+            let mut files = fs::read_dir(self.version(name)).into_iter().flatten();
+            self.is_folder(name) && files.next().is_none()
+        };
+        self.is_ours(name) || is_empty()
+    }
+
+    /// Removes the folder of a version, but never one of others. When that stops halfway, nothing
+    /// takes the rest for a complete version any more, and it can still be removed later.
+    pub fn remove(&self, name: &str) -> io::Result<()> {
+        if !self.is_removable(name) {
+            return Err(ErrorKind::InvalidInput.into());
+        }
+        let folder = self.version(name);
+        let gone = |result: io::Result<()>| match result {
+            Err(error) if error.kind() != ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        };
+        gone(fs::remove_file(folder.join(PROGRAM)))?;
+        for entry in fs::read_dir(&folder)? {
+            let (path, kind) = entry.and_then(|entry| Ok((entry.path(), entry.file_type()?)))?;
+            gone(match kind {
+                // Tells whose the folder is, so it goes last.
+                _ if path.ends_with(RELEASE) => Ok(()),
+                kind if kind.is_dir() => fs::remove_dir_all(path),
+                // Windows removes links to folders in another way than links to files.
+                kind if kind.is_symlink() => {
+                    fs::remove_dir(&path).or_else(|_| fs::remove_file(&path))
+                }
+                _ => fs::remove_file(path),
+            })?;
+        }
+        gone(fs::remove_file(folder.join(RELEASE)))?;
+        patiently(BRIEFLY, || fs::remove_dir(&folder))
     }
 
     /// Without a usable file, this is what [`Installation::other`] finds.
@@ -209,7 +294,8 @@ impl Installation {
         })
     }
 
-    /// Removes versions that nothing needs any more, and what an interrupted download left.
+    /// Removes versions that nothing needs any more, and what an interrupted download left, but
+    /// only what [`Installation::remove`] accepts.
     /// What is still in use stays until the next time, and so does everything while a version
     /// is being prepared, which may copy from any of them.
     pub fn tidy(&self) -> io::Result<()> {
@@ -218,14 +304,11 @@ impl Installation {
         };
         let _lock = self.lock("state.lock")?;
         let state = self.state()?;
-        for entry in fs::read_dir(self.versions())?.flatten() {
-            let name = entry.file_name();
-            // Anything else in there is not ours.
-            let unused = name
-                .to_str()
-                .is_some_and(|name| is_name(name.trim_start_matches('~')) && !state.uses(name));
-            if unused {
-                let _ = remove_version(&entry.path());
+        for (name, is_removable) in self.folders() {
+            // As a whole or not at all: other programs may still run from it, such as the one
+            // that serves an assistant.
+            if is_removable && !state.uses(&name) && !self.is_in_use(&name) {
+                let _ = self.remove(&name);
             }
         }
         Ok(())
@@ -256,26 +339,6 @@ fn is_brief(error: &io::Error) -> bool {
             && (error.raw_os_error() == Some(SHARING_VIOLATION)
                 // A file that was removed stays in its folder until the others close it.
                 || error.kind() == ErrorKind::DirectoryNotEmpty))
-}
-
-/// Removes the folder as a whole or not at all: other programs may still run from it, such as
-/// the one that serves an assistant.
-fn remove_version(folder: &Path) -> io::Result<()> {
-    // Never one of ours, and what it leads to is not either.
-    if fs::symlink_metadata(folder)?.is_symlink() {
-        return Ok(());
-    }
-    for entry in fs::read_dir(folder)? {
-        if in_use(&entry?.path()) {
-            return Err(ErrorKind::ResourceBusy.into());
-        }
-    }
-    // Without it, nothing takes the folder for a version when removing stops halfway.
-    match fs::remove_file(folder.join(PROGRAM)) {
-        Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-        _ => {}
-    }
-    fs::remove_dir_all(folder)
 }
 
 /// The system refuses to open a program for writing while it runs. Nothing is written.

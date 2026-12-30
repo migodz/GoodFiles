@@ -163,7 +163,14 @@ impl Installation {
             };
             let folder = self.version(&name);
             if !folder.try_exists().map_err(Write)? {
-                break name;
+                let unfinished = format!("~{name}");
+                let is_free = self.is_removable(&unfinished)
+                    || !self.version(&unfinished).try_exists().map_err(Write)?;
+                if is_free {
+                    break name;
+                }
+                repair += 1;
+                continue;
             }
             if is_intact(&folder, release, &reporter)? {
                 return Ok(name);
@@ -171,8 +178,14 @@ impl Installation {
             repair += 1;
         };
 
-        let unfinished = Unfinished::new(self.version(&format!("~{name}"))).map_err(Write)?;
+        let unfinished = Unfinished::new(self, &format!("~{name}")).map_err(Write)?;
         let folder = &unfinished.0;
+        // First of all, because it tells whose the folder is if this is interrupted.
+        let mut file = File::create_new(folder.join(RELEASE)).map_err(Write)?;
+        file.write_all(release.envelope())
+            .and_then(|()| file.sync_all())
+            .map_err(Write)?;
+        drop(file);
         for file in &manifest.files {
             if let Some(parent) = folder.join(&file.path).parent() {
                 fs::create_dir_all(parent).map_err(Write)?;
@@ -180,11 +193,6 @@ impl Installation {
         }
         let missing = self.copy_installed(manifest, folder, &reporter)?;
         unpack(&missing, folder, source, &reporter)?;
-        let mut file = File::create_new(folder.join(RELEASE)).map_err(Write)?;
-        file.write_all(release.envelope())
-            .and_then(|()| file.sync_all())
-            .map_err(Write)?;
-        drop(file);
         patiently(PATIENCE, || fs::rename(folder, self.version(&name))).map_err(Write)?;
         Ok(name)
     }
@@ -277,11 +285,11 @@ impl Installation {
 struct Unfinished(PathBuf);
 
 impl Unfinished {
-    fn new(folder: PathBuf) -> io::Result<Self> {
+    fn new(installation: &Installation, name: &str) -> io::Result<Self> {
+        let folder = installation.version(name);
         patiently(PATIENCE, || {
-            match fs::remove_dir_all(&folder) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-                _ => {}
+            if installation.is_removable(name) {
+                installation.remove(name)?;
             }
             fs::create_dir(&folder)
         })?;
