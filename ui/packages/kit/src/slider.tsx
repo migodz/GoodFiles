@@ -1,7 +1,8 @@
 import { type KeyboardEvent, useEffect, useRef } from "react";
+import { type Described, describe } from "./available";
 import css from "./slider.module.css";
 
-interface Props {
+interface Props extends Described {
   label: string;
   value: number;
   min: number;
@@ -15,14 +16,15 @@ interface Props {
   initial?: number;
   /** The value as it is read out, for example `150%`. */
   valueText?: string;
-  disabled?: boolean;
   size?: "small" | "normal";
+  /** Colours from one end to the other, for example from cold to warm. Nothing is filled then. */
+  track?: readonly string[];
 }
 
 /** Where the values go below and above zero, the bar is filled from zero. */
 export function Slider(props: Props) {
   const { label, value, min, max, step = 1, onChange, onCommit, initial, valueText } = props;
-  const { disabled = false, size = "normal" } = props;
+  const { disabled = false, size = "normal", track } = props;
   const input = useRef<HTMLInputElement>(null);
   const commit = useRef(onCommit);
   const key = useRef({ held: false, moved: false });
@@ -75,10 +77,14 @@ export function Slider(props: Props) {
       className={css.slider}
       data-size={size}
       data-from-zero={zero !== null || undefined}
-      style={{ "--start": ends[0], "--end": ends[1] }}
+      style={{
+        "--start": ends[0],
+        "--end": ends[1],
+        "--track": track && `linear-gradient(to right, ${track.join(", ")})`,
+      }}
       aria-label={label}
       aria-valuetext={valueText}
-      aria-disabled={disabled || undefined}
+      {...describe(props)}
       min={min}
       max={max}
       step={step}
