@@ -124,10 +124,14 @@ function Get-Snapshot {
   ) -notmatch '\\Local\\(D3DSCache$|Temp\\goodfiles-uninstall-)'
 
   # Every place where programs register, and whatever names the application anywhere else.
-  # Windows itself notes which programs have run in the keys that are left out.
-  foreach ($key in 'HKCU:\Software', 'HKCU:\Software\Classes') {
-    Get-ChildItem $key -ErrorAction Ignore | ForEach-Object Name
-  }
+  # Windows itself notes which programs have run in the keys that are left out, and may install
+  # one of its own packages at any time, such as Windows Security.
+  $packages = '\\AppX\w+|\\\.all$|\\windowsdefender$|\\PackagedApps '
+  @(
+    foreach ($key in 'HKCU:\Software', 'HKCU:\Software\Classes') {
+      Get-ChildItem $key -ErrorAction Ignore | ForEach-Object Name
+    }
+  ) -notmatch $packages
   $current = 'HKCU\Software\Microsoft\Windows\CurrentVersion'
   $searches = @(
     @('HKCU', '/f', 'goodfiles'), @('HKCU\Environment'), @('HKCU\Software\RegisteredApplications'),
@@ -138,7 +142,9 @@ function Get-Snapshot {
     $key = ''
     foreach ($line in reg.exe query @search /s 2>$null) {
       if ($line -like 'HKEY_*') { $key = $line }
-      if ($line -match '^(HKEY_| {4})' -and $key -notmatch $notes) { "$key : $($line.Trim())" }
+      if ($line -match '^(HKEY_| {4})' -and $key -notmatch $notes) {
+        "$key : $($line.Trim())" | Where-Object { $_ -notmatch "$packages|RegisteredApplications : AppX" }
+      }
     }
   }
   # Finds nothing on most computers, which is no failure of this script.
