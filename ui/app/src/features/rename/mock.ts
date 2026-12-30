@@ -2,6 +2,7 @@ import type { FileKind, RenameChange } from "@goodfiles/contracts";
 import type { MockHandlers } from "../../core/mock";
 import { activeTab, placeOf, useNavigation } from "../../core/navigation";
 import { startParams } from "../../core/params";
+import { samplePictures } from "../operations/mock-pictures";
 import { openBatchRename } from "./batch-rename";
 import type { RuleSpec } from "./rules";
 import type { RenameItem } from "./session";
@@ -81,23 +82,8 @@ function problemsOf(changes: readonly RenameChange[]) {
   );
 }
 
-const samples = import.meta.glob<string>("../../../../../docs/design/assets/samples/*.jpg", {
-  eager: true,
-  import: "default",
-  query: "?url",
-});
-const addressOf = (sample: string) =>
-  Object.entries(samples).find(([path]) => path.endsWith(`/${sample}.jpg`))?.[1] ?? null;
+for (const [name, , sample] of pictures) samplePictures.push([name.slice(0, 8), sample]);
 
 export default {
   "ops.checkRename": ({ changes }) => ({ problems: problemsOf(changes) }),
-  "media.visuals": ({ items: asked }) => ({
-    items: asked.map((item) => {
-      const name = item.kind === "path" ? (item.path.split("\\").at(-1) ?? "") : "";
-      const known = pictures.find(([own]) => name.startsWith(own.slice(0, 8)));
-      const url = known ? addressOf(known[2]) : null;
-      return { url, width: 900, height: 600, durationMs: null };
-    }),
-  }),
-  "media.release": () => ({}),
 } satisfies MockHandlers;

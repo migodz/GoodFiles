@@ -19,6 +19,8 @@ interface Props {
   here?: string;
   /** For content that scrolls itself into view or draws only what can be seen. */
   scroller?: RefObject<HTMLDivElement | null>;
+  /** Column headings stay at the top while the rows below them move. */
+  headings?: boolean;
   /** Stands below the content and does not scroll. */
   footer?: ReactNode;
   /** A panel on the right, beside the content. */
@@ -31,7 +33,11 @@ export function Page(props: Props) {
   const { t } = useText();
   const own = useRef<HTMLDivElement>(null);
   return (
-    <div className={css.page} data-aside={aside !== undefined || undefined}>
+    <div
+      className={css.page}
+      data-aside={aside !== undefined || undefined}
+      data-headings={props.headings || undefined}
+    >
       <div className={css.toolbar}>
         <CommandButton command="frame.back" />
         <CommandButton command="frame.forward" />

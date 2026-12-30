@@ -1,4 +1,10 @@
 .page {
+  /* As `layout.steps` of the tokens. */
+  --space-end: 24px;
+  /* Between the parts of a page. */
+  --space-block: 20px;
+  --space-top: 20px;
+
   position: relative;
   display: flex;
   flex-direction: column;
@@ -45,10 +51,6 @@
 }
 
 .scroller {
-  --space-top: 20px;
-  /* As `layout.steps` of the tokens. */
-  --space-end: 24px;
-
   display: flex;
   flex-direction: column;
   padding: 0 var(--space-end) 40px var(--layout-padding);
@@ -60,15 +62,19 @@
   --aside: 384px;
 
   /* The panel and its distance to the window. */
-  padding-right: calc(var(--aside) + 12px);
+  --beside: calc(var(--aside) + 12px);
+  --space-end: 28px;
+
+  padding-right: var(--beside);
 }
 
 .page[data-aside] .toolbar {
   padding-right: 28px;
 }
 
-.page[data-aside] .scroller {
-  --space-end: 28px;
+/* Read by the rows, so that none stays hidden behind the headings. */
+.page[data-headings] .scroller {
+  --covered-top: 36px;
 }
 
 .aside {
@@ -132,8 +138,13 @@
 
 /* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
 @media (max-height: 799px) {
-  .scroller {
+  .page {
+    --space-block: 12px;
     --space-top: 12px;
+  }
+
+  .page[data-headings] .scroller {
+    --covered-top: 32px;
   }
 
   .title {
@@ -147,19 +158,19 @@
 }
 
 @media (min-width: 1100px) {
-  .scroller {
+  .page {
     --space-end: 32px;
   }
 }
 
 @media (min-width: 1360px) {
-  .scroller {
+  .page {
     --space-end: 40px;
   }
 }
 
 @media (min-width: 1700px) {
-  .scroller {
+  .page {
     --space-end: 72px;
   }
 }

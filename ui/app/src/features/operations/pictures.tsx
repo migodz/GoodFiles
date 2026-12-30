@@ -70,6 +70,24 @@ function follow(key: string, item: ItemRef, changed: () => void): () => void {
 
 const PICTURED = new Set<FileKind>(["image", "video", "pdf", "design"]);
 
+/** `undefined` until the host has answered, and for what never has a picture. */
+function useVisual(of: Pictured): VisualInfo | undefined {
+  const key = keyOf(of);
+  const has = PICTURED.has(of.kind);
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the item
+  const subscribe = useCallback(
+    (changed: () => void) => (has ? follow(key, of.item, changed) : () => undefined),
+    [key, has],
+  );
+  return useSyncExternalStore(subscribe, () => known.get(key));
+}
+
+/** Size of the original in pixels, once it is known. */
+export function useDimensions(of: Pictured): { width: number; height: number } | null {
+  const visual = useVisual(of);
+  return visual && visual.width > 0 && visual.height > 0 ? visual : null;
+}
+
 interface Props {
   of: Pictured;
   width: number;
@@ -79,14 +97,8 @@ interface Props {
 }
 
 export function Picture({ of, width, height, glyph }: Props) {
-  const key = keyOf(of);
+  const visual = useVisual(of);
   const has = PICTURED.has(of.kind);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the key stands for the item
-  const subscribe = useCallback(
-    (changed: () => void) => (has ? follow(key, of.item, changed) : () => undefined),
-    [key, has],
-  );
-  const visual = useSyncExternalStore(subscribe, () => known.get(key));
   const url = visual?.url && addressOf(visual, visual.url, width, height);
   return (
     <span className={css.picture} style={{ width, height }}>
@@ -95,6 +107,41 @@ export function Picture({ of, width, height, glyph }: Props) {
       ) : (
         (!has || visual) && <FileGlyph kind={of.kind} size={glyph} />
       )}
+    </span>
+  );
+}
+
+interface PaperProps {
+  of: Pictured;
+  /** The most that it may take. */
+  width: number;
+  height: number;
+  /** Of the icon for what has no picture. */
+  glyph: number;
+  /** Puts that icon on a sheet, so that it can lie in a stack of pictures. */
+  sheet?: boolean;
+}
+
+/** The whole picture, in its own shape. */
+export function Paper({ of, width: most, height: highest, glyph, sheet }: PaperProps) {
+  const visual = useVisual(of);
+  if (!visual?.url || visual.width <= 0 || visual.height <= 0) {
+    if (PICTURED.has(of.kind) && !visual) return null;
+    const icon = <FileGlyph kind={of.kind} size={glyph} />;
+    if (!sheet) return icon;
+    return (
+      <span className={css.sheet} style={{ width: Math.round(highest * 0.71), height: highest }}>
+        {icon}
+      </span>
+    );
+  }
+  const scale = Math.min(most / visual.width, highest / visual.height);
+  const width = Math.round(visual.width * scale);
+  const height = Math.round(visual.height * scale);
+  const url = addressOf(visual, visual.url, width, height);
+  return (
+    <span className={css.paper} style={{ width, height }}>
+      <Loaded key={url} url={url} />
     </span>
   );
 }

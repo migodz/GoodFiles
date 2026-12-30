@@ -9,12 +9,16 @@ import type {
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
+import { sampleVisual } from "./mock-pictures";
 import { sampleRecords, sampleTransfers, speedsBefore } from "./mock-transfers";
 import { isEnded } from "./progress";
 import { sampleStatus } from "./sample";
 
 /** Sample data of other features changes with an operation. Returns what it changed. */
-export type Effect = (operation: Operation) => Partial<Omit<ItemsChanged, "task">> | undefined;
+export type Effect = (
+  operation: Operation,
+  host: MockHost,
+) => Partial<Omit<ItemsChanged, "task">> | undefined;
 export const effects: Effect[] = [];
 
 const tasks = new Map<TaskId, OperationStatus>();
@@ -81,6 +85,8 @@ function begin(
 
 /** Fails to undo in the state `undo-fails`; there is nothing to undo at first. */
 export default {
+  "media.visuals": ({ items }) => ({ items: items.map(sampleVisual) }),
+  "media.release": () => ({}),
   "ops.list": () => ({ items: [...tasks.values()] }),
   "ops.speedHistory": ({ task }) => ({ points: speedsBefore(find(task)) }),
   "ops.journal": ({ before, limit: most }) => {
@@ -98,7 +104,7 @@ export default {
       KINDS[operation.kind] ?? (operation.kind as OperationKind),
       countOf(operation),
       (task) => {
-        const changed = effects.map((effect) => effect(operation)).find(Boolean);
+        const changed = effects.map((effect) => effect(operation, host)).find(Boolean);
         if (changed) {
           host.emit("ops.itemsChanged", { task, created: [], moved: [], removed: [], ...changed });
         }

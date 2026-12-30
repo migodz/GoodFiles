@@ -1,0 +1,86 @@
+/* In the middle of the content, above rows that fade out. */
+.place {
+  position: absolute;
+  right: calc(var(--beside, 0px) + var(--space-end));
+  bottom: 0;
+  left: var(--layout-padding);
+  display: flex;
+  justify-content: center;
+  height: 96px;
+  background: var(--fade-content);
+  pointer-events: none;
+}
+
+.bar {
+  display: flex;
+  align-items: center;
+  align-self: flex-end;
+  max-width: 100%;
+  height: 46px;
+  margin-bottom: 12px;
+  padding: 0 8px 0 18px;
+  border-radius: var(--radius-menu);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+  font-size: var(--text-size-label);
+  pointer-events: auto;
+}
+
+.summary {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.divider {
+  flex: none;
+  width: 1px;
+  height: 18px;
+  margin: 0 10px;
+  background: var(--line);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 2px;
+}
+
+.action {
+  display: flex;
+  align-items: center;
+  height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  font-weight: 500;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.action:hover {
+  background: var(--surface-hover);
+}
+
+.action:active {
+  background: var(--surface-selected);
+}
+
+.action[aria-disabled] {
+  background: none;
+  color: var(--text-tertiary);
+  opacity: 0.7;
+}
+
+.keys {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+/* One less than the width from which there is room for them. */
+@media (max-width: 1359px) {
+  .keys {
+    display: none;
+  }
+}

@@ -1,0 +1,167 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  height: 48px;
+  padding: 0 10px;
+}
+
+.well {
+  display: grid;
+  flex: none;
+  height: 290px;
+  margin: 0 12px;
+  overflow: hidden;
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+  color: var(--text-tertiary);
+  place-items: center;
+}
+
+.stack {
+  display: grid;
+  width: 300px;
+  height: 220px;
+  place-items: center;
+}
+
+.stack > * {
+  grid-area: 1 / 1;
+}
+
+.stack > :nth-last-child(1) {
+  z-index: 1;
+  transform: rotate(-1deg) translateY(8px);
+}
+
+.stack > :nth-last-child(2) {
+  transform: translate(-28px, -12px) rotate(-7deg);
+}
+
+.stack > :nth-last-child(3) {
+  transform: translate(48px, -4px) rotate(7deg);
+}
+
+.about {
+  flex: 1;
+  min-height: 0;
+  padding: 22px 24px 16px;
+  overflow: hidden auto;
+}
+
+.title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-size-panel);
+  font-weight: 600;
+  line-height: 28px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.facts {
+  display: grid;
+  margin: 16px 0 0;
+  font-size: var(--text-size-label);
+  gap: 12px;
+}
+
+.facts > div {
+  display: flex;
+  align-items: center;
+  height: 22px;
+  gap: 12px;
+}
+
+.facts dt {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 92px;
+  color: var(--text-secondary);
+  gap: 8px;
+}
+
+.facts dt:lang(en) {
+  width: 138px;
+}
+
+.facts dd {
+  display: flex;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  user-select: text;
+  white-space: nowrap;
+}
+
+.note {
+  display: flex;
+  align-items: flex-start;
+  margin: 18px 0 0;
+  padding: 11px 14px;
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+  gap: 10px;
+}
+
+.note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 24px 20px;
+  gap: 8px;
+}
+
+/* The text and not its background ends where the content does. */
+.last {
+  margin-left: auto;
+}
+
+.last button {
+  margin-right: -10px;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .well {
+    height: 226px;
+  }
+
+  .well > * {
+    zoom: 0.8;
+  }
+
+  .about {
+    padding: 16px 18px 12px;
+  }
+
+  .facts {
+    margin-top: 12px;
+    gap: 6px;
+  }
+
+  .note {
+    margin-top: 12px;
+  }
+
+  .footer {
+    padding: 0 18px 14px;
+  }
+}

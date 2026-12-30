@@ -1,0 +1,267 @@
+// What is in the recycle bins, and which of it is selected.
+import type {
+  ErrorInfo,
+  RecycleBin,
+  RecycledItem,
+  RecycledItems,
+  RecycledQuery,
+  RecycledSortKey,
+  RecycleScope,
+} from "@goodfiles/contracts";
+import { create } from "zustand";
+import { call, HostError, on } from "../../core/bridge";
+import { showError, showNotice } from "../../core/notice";
+import type { Pictured } from "../operations/pictures";
+import { startOperation, whenEnded } from "../operations/tasks";
+
+/** The host returns at most so many at once. */
+const PART = 200;
+
+interface Bin {
+  /** `null` until the host has answered. */
+  bins: readonly RecycleBin[] | null;
+  /** Root folder of a drive, `null` for all of them. */
+  drive: string | null;
+  sort: RecycledSortKey;
+  descending: boolean;
+  /** In the order of the list; more of them follow until `complete`. */
+  items: readonly RecycledItem[];
+  complete: boolean;
+  error: ErrorInfo | null;
+  /** `RecycledItem::id` */
+  selection: ReadonlySet<string>;
+  /** Row that the keyboard is at, and the one where a range begins. */
+  current: number;
+  anchor: number;
+}
+
+export const useBin = create<Bin>(() => ({
+  bins: null,
+  drive: null,
+  sort: "deleted",
+  descending: true,
+  items: [],
+  complete: false,
+  error: null,
+  selection: new Set(),
+  current: 0,
+  anchor: 0,
+}));
+
+const { getState, setState } = useBin;
+
+/** Being restored: they are not shown, unless that fails. */
+const leaving = new Set<string>();
+
+const scopeOf = (drive: string | null): RecycleScope =>
+  drive === null ? { kind: "all" } : { kind: "drive", drive };
+export const currentScope = (): RecycleScope => scopeOf(getState().drive);
+
+/** Answers to earlier questions are of no use any more. */
+let latest = 0;
+
+/** Reads all parts. With `keep`, the list on screen stays until the new one is complete. */
+async function load(keep: boolean): Promise<void> {
+  const own = ++latest;
+  const { drive, sort, descending } = getState();
+  const query: Omit<RecycledQuery, "after"> = {
+    scope: scopeOf(drive),
+    sort,
+    descending,
+    collation: "pinyin",
+    filter: "",
+    kinds: [],
+    deletedAfterMs: null,
+    deletedBeforeMs: null,
+    limit: PART,
+  };
+  try {
+    let after: string | null = null;
+    let items: RecycledItem[] = [];
+    do {
+      const answer: RecycledItems = await call("ops.recycled", { ...query, after });
+      if (own !== latest) return;
+      items = [...items, ...answer.items.filter(({ id }) => !leaving.has(id))];
+      after = answer.next;
+      if (!keep || after === null) show(items, after === null);
+    } while (after !== null);
+  } catch (error) {
+    if (own !== latest) return;
+    const info = error instanceof HostError ? error.info : { code: "internal" as const };
+    setState({ error: info, complete: true });
+  }
+}
+
+function show(items: readonly RecycledItem[], complete: boolean): void {
+  const { selection, current, items: before } = getState();
+  const kept = complete ? keptOf(selection, items) : selection;
+  // The keyboard stays with its item, or at its place when the item is gone.
+  const id = before[current]?.id;
+  const at = id === undefined ? -1 : items.findIndex((item) => item.id === id);
+  const row = at < 0 ? Math.min(current, Math.max(items.length - 1, 0)) : at;
+  setState({ items, complete, error: null, selection: kept, current: row, anchor: row });
+}
+
+function keptOf(selection: ReadonlySet<string>, items: readonly RecycledItem[]) {
+  if (selection.size === 0) return selection;
+  return new Set(items.flatMap(({ id }) => (selection.has(id) ? [id] : [])));
+}
+
+async function loadBins(): Promise<void> {
+  const { bins } = await call("ops.recycleBins");
+  const { drive } = getState();
+  // A drive can be removed while its bin is open.
+  const gone = drive !== null && !bins.some((bin) => bin.drive === drive);
+  setState({ bins, ...(gone && { drive: null }) });
+  if (gone) await load(false);
+}
+
+/** Reads the bins while the page is open. */
+export function followBin(): () => void {
+  setState({
+    drive: null,
+    items: [],
+    complete: false,
+    selection: new Set(),
+    current: 0,
+    anchor: 0,
+  });
+  const failed = (error: unknown) => showError(error);
+  loadBins().catch(failed);
+  void load(false);
+  const stop = on("ops.recycleBinChanged", ({ drives }) => {
+    loadBins().catch(failed);
+    const { drive } = getState();
+    if (drive === null || drives.includes(drive)) void load(true);
+  });
+  return () => {
+    latest++;
+    stop();
+  };
+}
+
+export function reload(): void {
+  loadBins().catch((error) => showError(error));
+  void load(false);
+}
+
+export function chooseDrive(drive: string | null): void {
+  if (drive === getState().drive) return;
+  setState({ drive, selection: new Set(), current: 0, anchor: 0 });
+  void load(true);
+}
+
+/** The same key again changes the direction. */
+export function sortBy(sort: RecycledSortKey, descending?: boolean): void {
+  const before = getState();
+  const turned = before.sort === sort ? !before.descending : sort === "deleted" || sort === "size";
+  setState({ sort, descending: descending ?? turned });
+  void load(true);
+}
+
+export type SelectHow = "only" | "toggle" | "range" | "none";
+
+export function select(row: number, how: SelectHow): void {
+  const { items, selection, anchor } = getState();
+  const at = Math.max(0, Math.min(row, items.length - 1));
+  const id = items[at]?.id;
+  if (id === undefined) return;
+  if (how === "none") {
+    setState({ current: at });
+    return;
+  }
+  if (how === "range") {
+    const [from, to] = [Math.min(anchor, at), Math.max(anchor, at)];
+    const ids = items.slice(from, to + 1).map((item) => item.id);
+    setState({ selection: new Set(ids), current: at });
+    return;
+  }
+  const next = how === "only" ? new Set([id]) : new Set(selection);
+  if (how === "toggle" && !next.delete(id)) next.add(id);
+  setState({ selection: next, current: at, anchor: at });
+}
+
+export const selectAll = (): void =>
+  setState(({ items }) => ({ selection: new Set(items.map(({ id }) => id)) }));
+export const clearSelection = (): void => setState({ selection: new Set() });
+
+/** In the order of the list. */
+export const selectedOf = ({ items, selection }: Pick<Bin, "items" | "selection">) =>
+  selection.size === 0 ? [] : items.filter(({ id }) => selection.has(id));
+
+/** To where they were, or into `target`. */
+export async function restore(ids: readonly string[], target: string | null = null): Promise<void> {
+  if (ids.length === 0) return;
+  for (const id of ids) leaving.add(id);
+  hideLeaving();
+  try {
+    const task = await startOperation({ kind: "restore", items: [...ids], target });
+    const { failures, state } = await whenEnded(task);
+    const [first] = failures;
+    if (first) showError(new HostError(first.error), "recycle-bin.notRestored");
+    else if (state === "cancelled") showNotice({ kind: "info", text: "recycle-bin.cancelled" });
+  } catch (error) {
+    showError(error);
+  } finally {
+    for (const id of ids) leaving.delete(id);
+    // Shows again what is still there.
+    await Promise.all([load(true), loadBins()]).catch(showError);
+  }
+}
+
+function hideLeaving(): void {
+  const { items, current } = getState();
+  const rest = items.filter(({ id }) => !leaving.has(id));
+  const row = Math.min(current, Math.max(rest.length - 1, 0));
+  setState({ items: rest, selection: new Set(), current: row, anchor: row });
+}
+
+export async function restoreSelected(): Promise<void> {
+  await restore([...getState().selection]);
+}
+
+export async function restoreTo(): Promise<void> {
+  const ids = [...getState().selection];
+  const { path } = await call("shell.pick", {
+    kind: "folder",
+    suggestedName: null,
+    extensions: [],
+  });
+  if (path) await restore(ids, path);
+}
+
+/** Everything on the chosen drives, also what has not been read yet. */
+export async function restoreAll(): Promise<void> {
+  const task = await startOperation({ kind: "restoreAll", scope: currentScope() });
+  const { failures } = await whenEnded(task);
+  const [first] = failures;
+  if (first) showError(new HostError(first.error), "recycle-bin.notRestored");
+}
+
+export interface Usage {
+  items: number;
+  bytes: number;
+}
+
+/** What the title says about the chosen drives. */
+export function usageOf({ bins, drive }: Pick<Bin, "bins" | "drive">): Usage {
+  const usage = { items: 0, bytes: 0 };
+  for (const bin of bins ?? []) {
+    if (drive !== null && bin.drive !== drive) continue;
+    usage.items += bin.items;
+    usage.bytes += bin.bytes;
+  }
+  return usage;
+}
+
+/** Windows then begins to delete the oldest items by itself. */
+export const nearlyFull = ({ bytes, capacity }: RecycleBin): boolean =>
+  capacity !== null && capacity > 0 && bytes > capacity * 0.9;
+
+/** What was deleted lies in the bin under its `id`, which is a path. */
+export const picturedOf = ({ id, kind, deletedMs }: RecycledItem): Pictured => ({
+  item: { kind: "path", path: id },
+  id,
+  kind,
+  modifiedMs: deletedMs,
+});

@@ -35,3 +35,7 @@ export const pathSteps = (path: string, locations: readonly Location[]): string[
 /** Keeps the first step and the last two. */
 export const shortSteps = (steps: readonly string[]): readonly string[] =>
   steps.length > 4 ? [steps[0] ?? "", "…", ...steps.slice(-2)] : steps;
+
+/** The last two folders, as a list has room for. The drive only when there is nothing else. */
+export const lastSteps = (steps: readonly string[]): readonly string[] =>
+  steps.length > 1 ? steps.slice(1).slice(-2) : steps;

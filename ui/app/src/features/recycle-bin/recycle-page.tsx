@@ -1,0 +1,131 @@
+import type { RecycledSortKey } from "@goodfiles/contracts";
+import { Button, EmptyState, IconButton, MenuButton } from "@goodfiles/kit";
+import { ArrowClockwise, ArrowsDownUp, Trash, WarningCircle } from "@phosphor-icons/react";
+import { useEffect, useRef } from "react";
+import { commandEntry, commandTitle } from "../../core/command-items";
+import { runCommand, useCommandEnabled } from "../../core/commands";
+import { useText } from "../../core/environment";
+import { ActionBar } from "../operations/action-bar";
+import { Page } from "../operations/page";
+import { BinList } from "./bin-list";
+import { DriveCards } from "./drive-cards";
+import { Panel } from "./panel";
+import css from "./recycle-page.module.css";
+import { followBin, nearlyFull, reload, sortBy, usageOf, useBin } from "./store";
+
+export function RecyclePage() {
+  const { t, bytes } = useText();
+  const { bins, drive, items, complete, error, selection } = useBin();
+  const scroller = useRef<HTMLDivElement>(null);
+  useEffect(followBin, []);
+
+  // Drives without a bin have nothing to show, unless something is left in it from before.
+  const shown = (bins ?? []).filter(({ enabled, items: count }) => enabled || count > 0);
+  const usage = usageOf({ bins: shown, drive });
+  const full = shown.some((bin) => (drive === null || bin.drive === drive) && nearlyFull(bin));
+  const nothing = complete && items.length === 0;
+  const canEmpty = useCommandEnabled("recycle-bin.empty");
+  const canRestoreAll = useCommandEnabled("recycle-bin.restoreAll");
+  return (
+    <Page
+      title={t("recycle-bin.title")}
+      summary={bins && t("recycle-bin.summary", { count: usage.items, size: bytes(usage.bytes) })}
+      description={t("recycle-bin.description")}
+      scroller={scroller}
+      headings
+      aside={nothing ? undefined : <Panel />}
+      footer={
+        selection.size > 1 && (
+          <ActionBar
+            summary={t("recycle-bin.selectedShort", { count: selection.size })}
+            actions={[
+              "recycle-bin.restore",
+              "recycle-bin.restoreTo",
+              "recycle-bin.deletePermanently",
+            ]}
+            more={[
+              commandEntry("recycle-bin.selectAll", t),
+              commandEntry("recycle-bin.clearSelection", t),
+            ]}
+          />
+        )
+      }
+    >
+      <div className={css.bar}>
+        <SortButton />
+        <Button disabled={!canRestoreAll} onClick={() => runCommand("recycle-bin.restoreAll")}>
+          {commandTitle("recycle-bin.restoreAll", t)}
+        </Button>
+        <Button destructive disabled={!canEmpty} onClick={() => runCommand("recycle-bin.empty")}>
+          {t(drive === null ? "recycle-bin.emptyAll" : "recycle-bin.emptyDrive")}
+        </Button>
+      </div>
+      {shown.length > 1 && <DriveCards bins={shown} drive={drive} />}
+      {full && (
+        <p className={css.full}>
+          <WarningCircle size={14} aria-hidden />
+          {t("recycle-bin.nearlyFull")}
+        </p>
+      )}
+      {items.length > 0 && <BinList scroller={scroller} />}
+      {nothing && !error && (
+        <div className={css.nothing}>
+          <EmptyState icon={Trash} title={t("recycle-bin.empty")}>
+            {t("recycle-bin.emptyHint")}
+          </EmptyState>
+        </div>
+      )}
+      {nothing && error && (
+        <EmptyState
+          alert
+          icon={WarningCircle}
+          title={t("recycle-bin.failed")}
+          actions={
+            <Button variant="primary" icon={ArrowClockwise} onClick={reload}>
+              {t("recycle-bin.retry")}
+            </Button>
+          }
+        >
+          {t(`error.${error.code}`)}
+        </EmptyState>
+      )}
+    </Page>
+  );
+}
+
+const SORTS: { sort: RecycledSortKey; label: string }[] = [
+  { sort: "name", label: "recycle-bin.name" },
+  { sort: "originalPath", label: "recycle-bin.originalPath" },
+  { sort: "deleted", label: "recycle-bin.deleted" },
+  { sort: "kind", label: "recycle-bin.kind" },
+  { sort: "size", label: "recycle-bin.size" },
+];
+
+function SortButton() {
+  const { t } = useText();
+  const { sort, descending } = useBin();
+  return (
+    <MenuButton
+      label={t("recycle-bin.sort")}
+      align="end"
+      entries={[
+        { heading: t("recycle-bin.sortBy") },
+        ...SORTS.map(({ sort: key, label }) => ({
+          id: key,
+          label: t(label),
+          checked: key === sort,
+          onSelect: () => key !== sort && sortBy(key),
+        })),
+        "divider",
+        ...[false, true].map((down) => ({
+          id: down ? "descending" : "ascending",
+          label: t(down ? "recycle-bin.descending" : "recycle-bin.ascending"),
+          checked: down === descending,
+          onSelect: () => sortBy(sort, down),
+        })),
+      ]}
+    >
+      {(trigger) => <IconButton icon={ArrowsDownUp} label={t("recycle-bin.sort")} {...trigger} />}
+    </MenuButton>
+  );
+}

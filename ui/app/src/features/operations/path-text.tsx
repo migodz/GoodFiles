@@ -1,15 +1,15 @@
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
 import css from "./path-text.module.css";
-import { pathSteps, shortSteps } from "./paths";
+import { lastSteps, pathSteps, shortSteps } from "./paths";
 
-/** Where something is, for example `Data (D:) / Work / … / Album`. */
-export function PathText({ path }: { path: string }) {
+/** Where something is, for example `Data (D:) / Work / … / Album`, or shorter `Work / Album`. */
+export function PathText({ path, short = false }: { path: string; short?: boolean }) {
   const locations = useLocations((state) => state.items);
   const steps = pathSteps(path, locations);
   return (
     <span className={css.path} title={path}>
-      {shortSteps(steps).join(" / ")}
+      {(short ? lastSteps(steps) : shortSteps(steps)).join(" / ")}
     </span>
   );
 }
