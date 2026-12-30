@@ -203,9 +203,10 @@ fn look_of(style: &Style) -> Look {
     let number = format
         .format_id
         .and_then(|number| u16::try_from(number).ok());
-    match number.map(Look::built_in) {
-        Some(look) if look != Look::Plain => look,
-        _ => Look::of(&format.format_code),
+    // The library has a code for each format of the file, and for most built-in ones.
+    match Look::of(&format.format_code) {
+        Look::Plain => number.map_or(Look::Plain, Look::built_in),
+        look => look,
     }
 }
 
