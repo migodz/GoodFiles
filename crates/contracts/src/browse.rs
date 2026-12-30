@@ -1,6 +1,6 @@
 //! Folder contents, drives and locations.
 
-use crate::{Empty, ErrorInfo, ListingId, TimestampMs, contract};
+use crate::{Empty, ErrorInfo, FileKind, ListingId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -23,16 +23,104 @@ pub enum ChineseCollation {
     Stroke,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum GroupKey {
+    Modified,
+    Kind,
+    Size,
+    Tag,
+    /// First letter; the pinyin initial for Chinese names.
+    Initial,
+}
+
+/// Rows must meet every condition that is set.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ViewSpec {
     pub sort: SortKey,
     pub descending: bool,
     pub folders_first: bool,
+    /// Groups come first in the row order, `folders_first` and `sort` apply inside them.
+    pub group: Option<GroupKey>,
     pub show_hidden: bool,
+    /// Also items that are both hidden and system.
+    pub show_protected: bool,
     pub collation: ChineseCollation,
     /// Text typed to filter the folder; matched like a search, pinyin included.
     pub filter: String,
+    /// Only these kinds. Empty means all.
+    pub kinds: Vec<FileKind>,
+    /// Only items with at least one of these tag identifiers. Empty means all.
+    pub tags: Vec<String>,
+    pub modified_after_ms: Option<TimestampMs>,
+    pub modified_before_ms: Option<TimestampMs>,
+}
+
+/// Where the groups of a listing start. Sent just before the `Order` frame with the same
+/// revision, and drawn once both are there; groups of another revision no longer apply. Without
+/// grouping nothing is sent. Folding a group is up to the interface, which has all rows.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ListingGroups {
+    pub listing: ListingId,
+    pub revision: u32,
+    /// Top to bottom; the first one starts at row 0.
+    pub groups: Vec<ListingGroup>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ListingGroup {
+    pub first_row: u32,
+    pub label: GroupLabel,
+}
+
+/// The interface owns the wording.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(tag = "by", content = "value", rename_all = "camelCase")]
+pub enum GroupLabel {
+    Modified(DateRange),
+    Kind(FileKind),
+    Size(SizeRange),
+    /// Tag identifier; `null` for items without a tag.
+    Tag(Option<String>),
+    /// Upper case letter, or `#` for anything else.
+    Initial(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum DateRange {
+    Future,
+    Today,
+    Yesterday,
+    ThisWeek,
+    LastWeek,
+    ThisMonth,
+    LastMonth,
+    ThisYear,
+    Earlier,
+    Unknown,
+}
+
+/// The ranges of File Explorer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SizeRange {
+    Empty,
+    /// Up to 16 KB.
+    Tiny,
+    /// Up to 1 MB.
+    Small,
+    /// Up to 128 MB.
+    Medium,
+    /// Up to 1 GB.
+    Large,
+    /// Up to 4 GB.
+    Huge,
+    Gigantic,
+    /// Folders, for example.
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -155,6 +243,7 @@ contract! {
     }
     events {
         ListingProgress = "browse.progress";
+        ListingGroups = "browse.groups";
         Locations = "browse.locationsChanged";
     }
 }

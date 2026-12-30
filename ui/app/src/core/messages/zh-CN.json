@@ -12,6 +12,7 @@
   "error.notAFolder": "这是文件，不是文件夹。请打开它所在的文件夹。",
   "error.notFound": "找不到该项目。它可能已被移动或删除，请返回上级文件夹查看。",
   "error.offline": "该位置处于离线状态。请重新连接后重试。",
+  "error.passwordRequired": "压缩包已加密。请输入正确的密码后重试。",
   "error.pathTooLong": "路径过长。请缩短名称或选择其他位置。",
   "error.rateLimited": "请求过于频繁。请稍后重试。",
   "error.readOnly": "该位置为只读，无法更改。请解除只读或选择其他位置。",

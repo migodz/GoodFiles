@@ -1,8 +1,8 @@
 //! Binary frames for folder contents.
 //!
 //! JSON is too slow for folders with 100,000 items, so rows travel in two kinds of frames:
-//! `Entries` carries the items in columns, `Order` carries the row order after sorting and
-//! filtering. Sorting or filtering therefore resends only `Order` (4 bytes per row), and the
+//! `Entries` carries the items in columns, `Order` carries the row order after grouping,
+//! sorting and filtering. Changing these therefore resends only `Order` (4 bytes per row), and the
 //! interface can draw any row without asking the host, which rules out blank rows while
 //! scrolling. The decoder is `ui/packages/contracts/src/listing.ts`; both sides are tested
 //! against `crates/contracts/fixtures/listing-*.bin`.
