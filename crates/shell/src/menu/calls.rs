@@ -1,7 +1,7 @@
 //! What the application asks of the separate process.
 
 use gf_contracts::ErrorCode;
-use gf_contracts::shell::ShellVerb;
+use gf_contracts::shell::{MenuCommand, ShellVerb};
 use gf_runtime::Result;
 use gf_worker::{Call, FilePath};
 use serde::{Deserialize, Serialize};
@@ -93,6 +93,35 @@ impl Call for ReadMenu {
     const LIMIT: Option<Duration> = LIMIT;
     type Params = Opening;
     type Result = Vec<ShellVerb>;
+}
+
+/// Builds the complete menu and keeps it in place of the one before.
+pub enum OpenMenu {}
+
+impl Call for OpenMenu {
+    const NAME: &'static str = "shell.openMenu";
+    const LIMIT: Option<Duration> = LIMIT;
+    type Params = Opening;
+    type Result = ();
+}
+
+/// Shows the complete menu until the person has chosen.
+pub enum TrackMenu {}
+
+impl Call for TrackMenu {
+    const NAME: &'static str = "shell.trackMenu";
+    const LIMIT: Option<Duration> = None;
+    type Params = Owner;
+    type Result = Chosen;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Chosen {
+    Nothing,
+    /// A command that the application carries out itself.
+    Ours(MenuCommand),
+    /// For `RunEntry`.
+    Entry(u32),
 }
 
 /// Runs an entry of the kept menu, until all windows that it opens in the separate process are

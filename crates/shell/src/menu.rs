@@ -12,14 +12,17 @@ mod tests;
 
 use crate::execute::handle;
 use crate::items;
-use calls::{Opening, Owner, Ran, ReadMenu, RunEntry, Running, Subject};
+use calls::{
+    Chosen, OpenMenu, Opening, Owner, Ran, ReadMenu, RunEntry, Running, Subject, TrackMenu,
+};
 use gf_contracts::shell::{
-    DriveRemoval, GetMenu, InvokeMenu, MenuParams, RemovalPhase, ShellMenu, ShellVerb,
+    DriveRemoval, GetMenu, InvokeMenu, MenuParams, RemovalPhase, ShellMenu, ShellVerb, ShowMenu,
+    ShowSystemMenu, SystemMenuClosed,
 };
 use gf_contracts::{Empty, ErrorCode};
 use gf_runtime::{Builder, CancelToken, Context, Module, Result, WindowId};
 use gf_worker::{Answer, Failure, Profile, Services, Worker, Workers};
-use open::Open;
+use open::{Extent, Open};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
@@ -29,6 +32,7 @@ use std::time::Duration;
 use windows::Win32::Foundation::POINT;
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::IDataObject;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Shell::IContextMenu;
 use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
 
@@ -52,10 +56,28 @@ pub fn serve_through(services: &mut Services, through: Through) {
     services.add::<ReadMenu>(move |task, params| {
         // The one before goes first, so that an extension never has two.
         menu.replace(None);
-        let open = Open::new(params.number, &params.subject, through, task)?;
+        let open = Open::new(params.number, &params.subject, Extent::Usual, through, task)?;
         let verbs = open.read();
         menu.replace(Some(open));
         Ok(verbs.into())
+    });
+    let menu = kept.clone();
+    services.add::<OpenMenu>(move |task, params| {
+        menu.replace(None);
+        let open = Open::new(
+            params.number,
+            &params.subject,
+            Extent::Complete,
+            through,
+            task,
+        )?;
+        menu.replace(Some(open));
+        Ok(().into())
+    });
+    let menu = kept.clone();
+    services.add::<TrackMenu>(move |_, owner| match &*menu.borrow() {
+        Some(open) => Ok(open.show(&owner).into()),
+        None => Err(ErrorCode::NotFound.into()),
     });
     services.add::<RunEntry>(move |_, params| match &*kept.borrow() {
         Some(open) if open.number == params.number => {
@@ -76,6 +98,7 @@ pub struct Menus {
 #[derive(Default)]
 struct Window {
     reading: CancelToken,
+    showing: CancelToken,
     menu: Option<Arc<Known>>,
 }
 
@@ -128,6 +151,8 @@ impl Menus {
             Ok(Empty {})
         });
         let menus = self.clone();
+        builder.command::<ShowMenu>(move |context, params| menus.show(context, params));
+        let menus = self.clone();
         builder.on::<DriveRemoval>(move |_, removal| {
             if removal.phase == RemovalPhase::Requested {
                 menus.let_go();
@@ -138,6 +163,7 @@ impl Menus {
     pub(crate) fn forget(&self, window: WindowId) {
         if let Some(window) = self.windows().remove(&window) {
             window.reading.cancel();
+            window.showing.cancel();
         }
     }
 
@@ -145,6 +171,7 @@ impl Menus {
     pub(crate) fn end(&self) {
         for (_, window) in self.windows().drain() {
             window.reading.cancel();
+            window.showing.cancel();
         }
     }
 
@@ -170,11 +197,11 @@ impl Menus {
     }
 
     /// Ends the earlier request of the window, which nobody waits for any more.
-    fn enter(&self, context: &Context) -> CancelToken {
+    fn enter(&self, context: &Context, which: fn(&mut Window) -> &mut CancelToken) -> CancelToken {
         let token = CancelToken::new();
         let mut windows = self.windows();
-        let window = windows.entry(context.window()).or_default();
-        std::mem::replace(&mut window.reading, token.clone()).cancel();
+        let place = which(windows.entry(context.window()).or_default());
+        std::mem::replace(place, token.clone()).cancel();
         drop(windows);
         if context.window_closed() {
             self.forget(context.window());
@@ -187,7 +214,7 @@ impl Menus {
     }
 
     fn get(&self, context: &Context, params: &MenuParams) -> Result<ShellMenu> {
-        let cancel = self.enter(context);
+        let cancel = self.enter(context, |window| &mut window.reading);
         let subject = subject(context, params)?;
         let number = self.number();
         let opening = Opening { number, subject };
@@ -216,7 +243,7 @@ impl Menus {
         });
         let known = known.ok_or(ErrorCode::NotFound)?;
         let trail = trail(&known.verbs, entry).ok_or(ErrorCode::NotFound)?;
-        let owner = owner(context)?;
+        let owner = owner(context, None)?;
         // Nobody can take a command back that may have begun.
         let never = CancelToken::new();
         let mut worker = self.workers().reserve(&never)?;
@@ -240,6 +267,41 @@ impl Menus {
             Ran::Done => Ok(()),
             Ran::Missing => Err(ErrorCode::Internal.into()),
         }
+    }
+
+    fn show(&self, context: &Context, params: ShowSystemMenu) -> Result<SystemMenuClosed> {
+        let cancel = self.enter(context, |window| &mut window.showing);
+        let owner = owner(context, Some((params.x, params.y)))?;
+        let subject = subject(
+            context,
+            &MenuParams {
+                items: params.items,
+                folder: params.folder,
+            },
+        )?;
+        let number = self.number();
+        let opening = Opening { number, subject };
+        let (mut worker, ()) = first(&self.workers(), &cancel, |worker| {
+            worker.call::<OpenMenu>(&opening, &cancel)
+        })?;
+        allow_focus(&worker);
+        let command = match worker.call::<TrackMenu>(&owner, &cancel)?.result {
+            Chosen::Nothing => None,
+            Chosen::Ours(command) => Some(command),
+            Chosen::Entry(entry) => {
+                let running = Running {
+                    number,
+                    entry,
+                    owner,
+                };
+                // Its dialogs may stay open for long after the menu.
+                std::thread::spawn(move || {
+                    let _ = worker.call::<RunEntry>(&running, &CancelToken::new());
+                });
+                None
+            }
+        };
+        Ok(SystemMenuClosed { command })
     }
 }
 
@@ -275,13 +337,18 @@ fn subject(context: &Context, params: &MenuParams) -> Result<Subject> {
     Subject::new(&paths, folder.transpose()?)
 }
 
-/// The window that asks, and its corner.
-fn owner(context: &Context) -> Result<Owner> {
-    context.on_window_thread(|window| {
+/// The window that asks, and a place in it in CSS pixels; its corner without one.
+fn owner(context: &Context, place: Option<(f64, f64)>) -> Result<Owner> {
+    context.on_window_thread(move |window| {
+        let (x, y) = place.unwrap_or_default();
         // SAFETY: plain calls; `point` lives until they return and stays as it is without a
         // window.
         unsafe {
-            let mut point = POINT::default();
+            let scale = f64::from(GetDpiForWindow(handle(window)).max(96)) / 96.0;
+            let mut point = POINT {
+                x: (x * scale).round() as i32,
+                y: (y * scale).round() as i32,
+            };
             let _ = ClientToScreen(handle(window), &mut point);
             Owner {
                 window,

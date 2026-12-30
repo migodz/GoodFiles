@@ -1,4 +1,5 @@
-// Context menus of Windows in the real application.
+// Context menus of Windows in the real application. Messages go only to the menu that a test has
+// opened. Nothing here moves the pointer or presses keys.
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -33,6 +34,36 @@ const unregister = () =>
 Remove-Item -Recurse -ErrorAction SilentlyContinue '${CLASSES}\\.${TYPE}'
 Remove-Item -Recurse -ErrorAction SilentlyContinue '${CLASSES}\\GoodFiles.HostTest'
 ConvertTo-Json $true`);
+
+/** Waits for a menu on the screen, sends it these keys, and returns whose menu it was. */
+const answerMenu = (keys: number[]) =>
+  powershell(`
+$ErrorActionPreference = 'Stop'
+Add-Type -Namespace Tests -Name Menu -MemberDefinition @'
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(
+  IntPtr parent, IntPtr after, string type, string title);
+[DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+[DllImport("user32.dll")] public static extern bool PostMessage(
+  IntPtr window, uint message, IntPtr w, IntPtr l);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(
+  IntPtr window, out uint process);
+'@
+$limit = [DateTime]::UtcNow.AddSeconds(30)
+$menu = [IntPtr]::Zero
+while ($true) {
+  $menu = [Tests.Menu]::FindWindowEx([IntPtr]::Zero, $menu, '#32768', [NullString]::Value)
+  if ($menu -ne [IntPtr]::Zero -and [Tests.Menu]::IsWindowVisible($menu)) { break }
+  if ($menu -eq [IntPtr]::Zero) {
+    if ([DateTime]::UtcNow -gt $limit) { throw 'No menu appeared' }
+    Start-Sleep -Milliseconds 50
+  }
+}
+$process = [uint32]0
+[void][Tests.Menu]::GetWindowThreadProcessId($menu, [ref]$process)
+foreach ($key in ${keys.join(", ")}) {
+  [void][Tests.Menu]::PostMessage($menu, 0x100, [IntPtr]$key, [IntPtr]::Zero)
+}
+ConvertTo-Json (Get-Process -Id $process).ProcessName`);
 
 const item = (path: string) => ({ kind: "path" as const, path });
 
@@ -92,4 +123,20 @@ test("a folder, a drive and the empty part of a folder have menus", async () => 
     test.info().annotations.push({ type: "entries", description });
     expect(flat(verbs).every(({ label }) => label !== "")).toBe(true);
   }
+});
+
+test("the complete menu of Windows belongs to another process", async () => {
+  const { page } = app;
+  const path = join(folder, "a.txt");
+  writeFileSync(path, "x");
+  const params = { items: [item(path)], folder, x: 200, y: 200 };
+  const closed = request(page, "shell.showSystemMenu", params);
+  // Escape.
+  expect(answerMenu([0x1b])).toBe("goodfiles-worker");
+  expect(await closed).toEqual({ command: null });
+  // The interface has answered all the time, and does so now.
+  const next = request(page, "shell.showSystemMenu", params);
+  // Down and Enter: the first entry, which is "Open".
+  answerMenu([0x28, 0x0d]);
+  expect(await next).toEqual({ command: "open" });
 });

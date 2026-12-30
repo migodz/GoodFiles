@@ -1,6 +1,7 @@
 use crate::extension::CLASS;
 use gf_contracts::shell::{
-    DriveRemoval, GetMenu, InvokeMenu, InvokeVerb, MenuParams, RemovalPhase, ShellMenu, ShellVerb,
+    DriveRemoval, GetMenu, InvokeMenu, InvokeVerb, MenuCommand, MenuParams, RemovalPhase,
+    ShellMenu, ShellVerb, ShowMenu, ShowSystemMenu, SystemMenuClosed,
 };
 use gf_contracts::{ErrorCode, ItemRef};
 use gf_runtime::{Builder, Context, EventData, Result, Runtime, Sink, WindowId, WindowTask};
@@ -9,10 +10,15 @@ use gf_worker::{Profile, Workers};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Registry::{
     HKEY_CURRENT_USER, REG_SZ, RegDeleteTreeW, RegSetKeyValueW,
 };
-use windows::core::HSTRING;
+use windows::Win32::UI::Input::KeyboardAndMouse::{VIRTUAL_KEY, VK_DOWN, VK_ESCAPE, VK_RETURN};
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowExW, IsWindowVisible, PostMessageW, WM_KEYDOWN,
+};
+use windows::core::{HSTRING, w};
 
 const TYPE: &str = "gfmenutest";
 const CLASSES: &str = "Software\\Classes";
@@ -30,7 +36,7 @@ pub fn all() {
         return;
     }
     let _registered = Registered::new();
-    let tests: [Test; 7] = [
+    let tests: [Test; 9] = [
         (
             "entries_of_an_extension_arrive",
             entries_of_an_extension_arrive,
@@ -51,6 +57,14 @@ pub fn all() {
         (
             "a_command_lasts_until_its_window_closes",
             a_command_lasts_until_its_window_closes,
+        ),
+        (
+            "the_complete_menu_answers_with_the_choice",
+            the_complete_menu_answers_with_the_choice,
+        ),
+        (
+            "a_second_complete_menu_closes_the_first",
+            a_second_complete_menu_closes_the_first,
         ),
         ("other_menus_have_answers_too", other_menus_have_answers_too),
     ];
@@ -164,6 +178,15 @@ impl Place {
         self.window(1).call::<GetMenu>(MenuParams {
             items: files.iter().map(|file| item(file)).collect(),
             folder: Some(self.folder.to_string_lossy().into()),
+        })
+    }
+
+    fn show(&self, file: &Path) -> Result<SystemMenuClosed> {
+        self.window(1).call::<ShowMenu>(ShowSystemMenu {
+            items: vec![item(file)],
+            folder: None,
+            x: 100.0,
+            y: 100.0,
         })
     }
 
@@ -301,6 +324,86 @@ fn a_command_lasts_until_its_window_closes(place: &Place) {
         "{:?}",
         start.elapsed()
     );
+}
+
+fn the_complete_menu_answers_with_the_choice(place: &Place) {
+    let file = place.file("complete");
+    let show = |file: &Path, keys: &[VIRTUAL_KEY]| {
+        std::thread::scope(|threads| {
+            let shown = threads.spawn(|| place.show(file));
+            let menu = popup(|window| window.is_some()).unwrap();
+            for key in keys {
+                // SAFETY: a plain call. The message goes to the menu alone and not through the
+                // keyboard.
+                unsafe { PostMessageW(Some(menu.0), WM_KEYDOWN, WPARAM(key.0.into()), LPARAM(0)) }
+                    .unwrap();
+            }
+            shown.join().unwrap()
+        })
+    };
+    assert_eq!(show(&file, &[VK_ESCAPE]).unwrap().command, None);
+    // The first entry of Windows is ours to carry out.
+    let plain = place.folder.join("a.txt");
+    std::fs::write(&plain, "x").unwrap();
+    let chosen = show(&plain, &[VK_DOWN, VK_RETURN]).unwrap().command;
+    assert_eq!(chosen, Some(MenuCommand::Open));
+    // There, the menu consists of the extension.
+    if on_wine() {
+        assert_eq!(show(&file, &[VK_DOWN, VK_RETURN]).unwrap().command, None);
+        let start = Instant::now();
+        while !file.with_extension("ran").exists() {
+            assert!(start.elapsed() < Duration::from_secs(10));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+fn a_second_complete_menu_closes_the_first(place: &Place) {
+    let file = place.file("twice");
+    std::thread::scope(|threads| {
+        let first = threads.spawn(|| place.show(&file));
+        let before = popup(|window| window.is_some());
+        let second = threads.spawn(|| place.show(&file));
+        let cancelled = first.join().unwrap().unwrap_err();
+        assert_eq!(cancelled.code, ErrorCode::Cancelled);
+        popup(|window| window.is_some() && window != before);
+        // Closing the window of the application closes its menu.
+        place.runtime.window_closed(WindowId(1));
+        assert_eq!(
+            second.join().unwrap().unwrap_err().code,
+            ErrorCode::Cancelled
+        );
+        popup(|window| window.is_none());
+    });
+}
+
+/// A menu on the screen.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Popup(HWND);
+// SAFETY: only a number for other calls.
+unsafe impl Send for Popup {}
+
+/// Waits until the visible menu is as wanted.
+fn popup(wanted: impl Fn(Option<Popup>) -> bool) -> Option<Popup> {
+    let start = Instant::now();
+    loop {
+        let mut found = None;
+        // SAFETY: plain calls.
+        unsafe {
+            let mut window = HWND::default();
+            while let Ok(next) = FindWindowExW(None, Some(window), w!("#32768"), None) {
+                if IsWindowVisible(next).as_bool() {
+                    found = Some(Popup(next));
+                }
+                window = next;
+            }
+        }
+        if wanted(found) {
+            return found;
+        }
+        assert!(start.elapsed() < Duration::from_secs(15), "{found:?}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 fn other_menus_have_answers_too(place: &Place) {

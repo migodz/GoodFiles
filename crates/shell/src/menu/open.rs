@@ -1,6 +1,6 @@
 //! A menu of Windows with all extensions, in the separate process.
 
-use super::calls::{Owner, Subject};
+use super::calls::{Chosen, Owner, Subject};
 use super::{Through, entries, own};
 use crate::items::{self, Place, places};
 use crate::stand::Stand;
@@ -8,23 +8,26 @@ use gf_contracts::ErrorCode;
 use gf_contracts::shell::ShellVerb;
 use gf_runtime::Result;
 use gf_worker::Task;
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI32, Ordering};
 use windows::Win32::Foundation::{ERROR_CANCELLED, HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::Com::{IBindCtx, IDataObject};
 use windows::Win32::System::Threading::GetCurrentProcessId;
 use windows::Win32::UI::Shell::{
-    BHID_DataObject, BHID_SFUIObject, CMF_ITEMMENU, CMF_NODEFAULT, CMF_NORMAL, CMIC_MASK_PTINVOKE,
-    CMINVOKECOMMANDINFOEX, IContextMenu, IContextMenu2, IContextMenu3, IShellFolder,
-    IShellItemArray, SHBindToObject, SHBindToParent, SHCreateShellItemArrayFromIDLists,
-    SHCreateThreadRef, SHGetDesktopFolder, SHSetInstanceExplorer, SHSetThreadRef,
+    BHID_DataObject, BHID_SFUIObject, CMF_CANRENAME, CMF_EXTENDEDVERBS, CMF_ITEMMENU,
+    CMF_NODEFAULT, CMF_NORMAL, CMIC_MASK_PTINVOKE, CMINVOKECOMMANDINFOEX, DefSubclassProc,
+    IContextMenu, IContextMenu2, IContextMenu3, IShellFolder, IShellItemArray, SHBindToObject,
+    SHBindToParent, SHCreateShellItemArrayFromIDLists, SHCreateThreadRef, SHGetDesktopFolder,
+    SHSetInstanceExplorer, SHSetThreadRef, SetWindowSubclass,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, DispatchMessageW, EnumWindows, GetForegroundWindow,
     GetWindowThreadProcessId, HMENU, IsWindowVisible, MSG, MWMO_INPUTAVAILABLE,
     MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, TranslateMessage,
-    WM_MENUCHAR,
+    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, TPM_RETURNCMD,
+    TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_DRAWITEM, WM_INITMENUPOPUP,
+    WM_MEASUREITEM, WM_MENUCHAR,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCSTR, PCWSTR};
 
@@ -36,6 +39,15 @@ pub const LAST: u32 = 0x7FFF;
 const UNICODE_AND_WAIT: u32 = 0x4000 | 0x100;
 /// Looked up before the application hears that the menu makes progress.
 const PART: usize = 200;
+
+/// Which entries a menu has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Extent {
+    /// As with a click.
+    Usual,
+    /// Also what File Explorer shows only with the Shift key.
+    Complete,
+}
 
 /// The menu and what it needs. Lives on one thread.
 pub struct Open {
@@ -49,12 +61,28 @@ pub struct Open {
     stand: Stand,
 }
 
+thread_local! {
+    /// The menu that is on the screen, for messages of Windows about its entries.
+    static SHOWN: RefCell<Option<IContextMenu>> = const { RefCell::new(None) };
+}
+
 impl Open {
-    pub fn new(number: u32, subject: &Subject, through: Through, task: &Task) -> Result<Self> {
+    pub fn new(
+        number: u32,
+        subject: &Subject,
+        extent: Extent,
+        through: Through,
+        task: &Task,
+    ) -> Result<Self> {
         let stand = Stand::at(0)?;
+        // SAFETY: the function lives as long as the process; the window belongs to this thread.
+        let _ = unsafe { SetWindowSubclass(stand.0, Some(forward), 1, 0) };
         let paths = subject.paths()?;
         let folder = subject.folder.as_ref();
         let mut flags = CMF_NORMAL;
+        if extent == Extent::Complete {
+            flags |= CMF_EXTENDEDVERBS;
+        }
         let (verbs, data, folder) = if paths.is_empty() {
             let folder = &folder.ok_or(ErrorCode::InvalidRequest)?.0;
             flags |= CMF_NODEFAULT;
@@ -68,6 +96,9 @@ impl Open {
             (verbs, None, Some(place))
         } else {
             flags |= CMF_ITEMMENU;
+            if extent == Extent::Complete {
+                flags |= CMF_CANRENAME;
+            }
             let mut all = Vec::with_capacity(paths.len());
             for part in paths.chunks(PART) {
                 all.extend(places(part)?);
@@ -101,6 +132,35 @@ impl Open {
     /// What other applications have added.
     pub fn read(&self) -> Vec<ShellVerb> {
         entries::read(self, &own::Handlers)
+    }
+
+    pub fn show(&self, owner: &Owner) -> Chosen {
+        self.move_to(owner);
+        SHOWN.with(|shown| *shown.borrow_mut() = Some(self.verbs.clone()));
+        // SAFETY: plain calls with our own window and menu. The window has to be in the
+        // foreground, or the menu stays when the person clicks elsewhere.
+        let chosen = unsafe {
+            let _ = SetForegroundWindow(self.stand.0);
+            let flags = TPM_RETURNCMD | TPM_RIGHTBUTTON;
+            TrackPopupMenuEx(self.menu, flags.0, owner.x, owner.y, self.stand.0, None).0
+        };
+        SHOWN.with(|shown| *shown.borrow_mut() = None);
+        let entry = u32::try_from(chosen)
+            .ok()
+            .and_then(|id| id.checked_sub(FIRST));
+        let chosen = match entry {
+            None => Chosen::Nothing,
+            Some(entry) => {
+                match entries::verb(&self.verbs, entry).and_then(|verb| own::ours(&verb)) {
+                    Some(ours) => Chosen::Ours(ours),
+                    None => Chosen::Entry(entry),
+                }
+            }
+        };
+        if !matches!(chosen, Chosen::Entry(_)) {
+            self.give_back(owner);
+        }
+        chosen
     }
 
     /// Returns when the command and everything that it has started in this process has ended.
@@ -226,6 +286,34 @@ pub fn message(verbs: &IContextMenu, what: u32, w: WPARAM, l: LPARAM) -> Option<
         verbs.HandleMenuMsg(what, w, l).ok()?;
         Some(LRESULT(0))
     }
+}
+
+unsafe extern "system" fn forward(
+    window: HWND,
+    what: u32,
+    w: WPARAM,
+    l: LPARAM,
+    _: usize,
+    _: usize,
+) -> LRESULT {
+    let about_menu = matches!(
+        what,
+        WM_INITMENUPOPUP | WM_DRAWITEM | WM_MEASUREITEM | WM_MENUCHAR
+    );
+    // The extension may send messages itself, so nothing stays borrowed.
+    let shown = about_menu.then(|| SHOWN.with(|shown| shown.borrow().clone()));
+    if let Some(verbs) = shown.flatten()
+        && let Some(result) = message(&verbs, what, w, l)
+    {
+        // What a dialog or a window answers after it has handled a message about a menu.
+        return match what {
+            WM_INITMENUPOPUP => LRESULT(0),
+            WM_MENUCHAR => result,
+            _ => LRESULT(1),
+        };
+    }
+    // SAFETY: passes on what Windows has sent.
+    unsafe { DefSubclassProc(window, what, w, l) }
 }
 
 /// Threads and objects of extensions that need this process.
