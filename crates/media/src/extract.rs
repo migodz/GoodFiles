@@ -1,6 +1,7 @@
 //! `media.extractText`: text for the content index.
 
 use crate::Media;
+use crate::source::only_in_cloud;
 use crate::text::ReadText;
 use gf_contracts::media::{CancelExtraction, ExtractText, ExtractTextParams, ExtractedText};
 use gf_contracts::{Empty, ErrorCode, ErrorInfo};
@@ -96,20 +97,4 @@ fn of_file(failure: Failure) -> ErrorInfo {
         Failure::Refused(error) if error.code == ErrorCode::Internal => ErrorCode::Corrupt.into(),
         failure => failure.into(),
     }
-}
-
-/// Reading such a file would download it.
-#[cfg(windows)]
-fn only_in_cloud(metadata: &std::fs::Metadata) -> bool {
-    use std::os::windows::fs::MetadataExt;
-    use windows::Win32::Storage::FileSystem::{
-        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
-    };
-    let recalled = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0;
-    metadata.file_attributes() & recalled != 0
-}
-
-#[cfg(not(windows))]
-fn only_in_cloud(_: &std::fs::Metadata) -> bool {
-    false
 }

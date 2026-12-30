@@ -11,21 +11,26 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
 use std::time::Duration;
 
 const BLOCK: usize = 256 << 10;
+/// Enough for the size of most pictures. Reading on doubles it, up to [`BLOCK`].
+const FIRST_BLOCK: usize = 32 << 10;
 /// A sleeping disk or a slow connection needs some seconds.
 const PATIENCE: u32 = 30;
 
-type Work = Box<dyn FnMut(&mut Vec<u8>, u64) -> io::Result<()> + Send>;
+/// A buffer, where to begin and how much to read.
+type Ask = (Vec<u8>, u64, usize);
+type Work = Box<dyn FnMut(&mut Vec<u8>, u64, usize) -> io::Result<()> + Send>;
 
 /// The file is read on a thread of its own, because nothing can interrupt a read. While it
 /// waits, the process says that it is alive.
 pub struct Source<'a> {
-    ask: SyncSender<(Vec<u8>, u64)>,
+    ask: SyncSender<Ask>,
     answer: Receiver<(Vec<u8>, io::Result<()>)>,
     alive: &'a dyn Fn(),
     length: u64,
     position: u64,
     block: Vec<u8>,
     block_start: u64,
+    next_block: usize,
     trouble: Trouble,
 }
 
@@ -62,9 +67,9 @@ impl<'a> Source<'a> {
             work(
                 &asked,
                 &reply,
-                Box::new(move |block, start| {
+                Box::new(move |block, start, length| {
                     file.seek(SeekFrom::Start(start))?;
-                    file.by_ref().take(BLOCK as u64).read_to_end(block)?;
+                    file.by_ref().take(length as u64).read_to_end(block)?;
                     Ok(())
                 }),
             );
@@ -77,8 +82,9 @@ impl<'a> Source<'a> {
             alive,
             length: length.map_err(|error| ErrorInfo::from_io(&error))?,
             position: 0,
-            block: Vec::with_capacity(BLOCK),
+            block: Vec::with_capacity(FIRST_BLOCK),
             block_start: 0,
+            next_block: FIRST_BLOCK,
             trouble,
         })
     }
@@ -100,22 +106,20 @@ impl<'a> Source<'a> {
         let mut block = std::mem::take(&mut self.block);
         block.clear();
         let gone = |_| io::Error::from(io::ErrorKind::BrokenPipe);
-        self.ask.send((block, self.position)).map_err(gone)?;
+        let ask = (block, self.position, self.next_block);
+        self.ask.send(ask).map_err(gone)?;
         let (block, result) = wait(&self.answer, self.alive)?;
         result?;
         self.block = block;
         self.block_start = self.position;
+        self.next_block = (self.next_block * 2).min(BLOCK);
         Ok(())
     }
 }
 
-fn work(
-    asked: &Receiver<(Vec<u8>, u64)>,
-    reply: &SyncSender<(Vec<u8>, io::Result<()>)>,
-    mut read: Work,
-) {
-    while let Ok((mut block, start)) = asked.recv() {
-        let result = read(&mut block, start);
+fn work(asked: &Receiver<Ask>, reply: &SyncSender<(Vec<u8>, io::Result<()>)>, mut read: Work) {
+    while let Ok((mut block, start, length)) = asked.recv() {
+        let result = read(&mut block, start, length);
         if reply.send((block, result)).is_err() {
             return;
         }
@@ -170,6 +174,22 @@ pub fn whole(source: &mut Source, limit: u64) -> io::Result<Result<Vec<u8>, Erro
     let mut bytes = Vec::with_capacity(usize::try_from(source.len()).unwrap_or(0));
     source.take(limit).read_to_end(&mut bytes)?;
     Ok(Ok(bytes))
+}
+
+/// Reading such a file would download it.
+#[cfg(windows)]
+pub fn only_in_cloud(metadata: &std::fs::Metadata) -> bool {
+    use std::os::windows::fs::MetadataExt;
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN,
+    };
+    let recalled = FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS.0 | FILE_ATTRIBUTE_RECALL_ON_OPEN.0;
+    metadata.file_attributes() & recalled != 0
+}
+
+#[cfg(not(windows))]
+pub fn only_in_cloud(_: &std::fs::Metadata) -> bool {
+    false
 }
 
 #[cfg(test)]
