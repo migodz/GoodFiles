@@ -10,6 +10,8 @@ export interface Notice {
   /** For `text`. */
   values?: MessageValues;
   detail?: string;
+  /** One thing to do about it, such as undoing what was done. It closes the notice. */
+  action?: { label: string; run: () => void | Promise<void> };
 }
 
 interface State {

@@ -38,6 +38,10 @@
   color: var(--danger);
 }
 
+.bar[data-kind="success"] .icon {
+  color: var(--success);
+}
+
 .text {
   flex: 1;
   min-width: 0;

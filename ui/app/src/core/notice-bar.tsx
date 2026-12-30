@@ -1,8 +1,9 @@
-import { IconButton } from "@goodfiles/kit";
+import { Button, IconButton } from "@goodfiles/kit";
 import { CheckCircle, Info, WarningCircle, X } from "@phosphor-icons/react";
 import { useEffect } from "react";
 import { useText } from "./environment";
-import { closeNotice, holdNotice, useNotice } from "./notice";
+import { focusPage } from "./focus";
+import { closeNotice, holdNotice, showError, useNotice } from "./notice";
 import css from "./notice-bar.module.css";
 
 const VISIBLE_MS = 6000;
@@ -20,7 +21,18 @@ export function NoticeBar() {
   }, [notice, open, held]);
 
   const Glyph = ICONS[notice?.kind ?? "info"];
+  const act = async () => {
+    closeNotice();
+    // Its button goes, and the keyboard with it.
+    focusPage();
+    try {
+      await notice?.action?.run();
+    } catch (error) {
+      showError(error);
+    }
+  };
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: it only waits while someone is at it
     <div
       role={notice?.kind === "error" ? "alert" : "status"}
       className={css.bar}
@@ -28,6 +40,8 @@ export function NoticeBar() {
       data-kind={notice?.kind}
       onPointerEnter={() => holdNotice(true)}
       onPointerLeave={() => holdNotice(false)}
+      onFocus={() => holdNotice(true)}
+      onBlur={() => holdNotice(false)}
     >
       {notice && (
         <>
@@ -36,6 +50,11 @@ export function NoticeBar() {
             {t(notice.text, notice.values)}
             {notice.detail && <p className={css.detail}>{t(notice.detail)}</p>}
           </div>
+          {notice.action && (
+            <Button size="small" onClick={() => void act()}>
+              {t(notice.action.label)}
+            </Button>
+          )}
           <IconButton icon={X} label={t("notice.close")} size={13} onClick={closeNotice} />
         </>
       )}
