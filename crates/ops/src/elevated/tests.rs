@@ -3,6 +3,7 @@ use super::serve::{Busy, Serve};
 use super::*;
 use crate::disk::{FileId, ItemKind};
 use gf_contracts::ops::ProtectedEntry;
+use std::collections::BTreeMap;
 use std::fs;
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
@@ -20,128 +21,7 @@ fn local() -> crate::disk::windows::WindowsDisk {
 
 /// The real helper in a process of its own, only without administrator rights.
 #[cfg(windows)]
-mod real {
-    use super::super::{helper, process, start};
-    use super::*;
-    use std::os::windows::io::OwnedHandle;
-    use std::process::Command;
-    use std::time::Duration;
-    use windows::Win32::Foundation::{WAIT_OBJECT_0, WAIT_TIMEOUT};
-    use windows::Win32::System::Threading::WaitForSingleObject;
-
-    const PIPE: &str = "GF_TEST_PIPE";
-    const EXPECTED: &str = "GF_TEST_EXPECTED";
-
-    pub fn spawn(name: &str, expected: &Path) -> OwnedHandle {
-        Command::new(std::env::current_exe().unwrap())
-            .args(["elevated::tests::real::as_helper", "--exact"])
-            .env(PIPE, name)
-            .env(EXPECTED, expected)
-            .spawn()
-            .unwrap()
-            .into()
-    }
-
-    /// Does nothing unless another test started this program as the helper.
-    #[test]
-    fn as_helper() {
-        if let Some(name) = std::env::var_os(PIPE) {
-            let expected = std::env::var_os(EXPECTED).unwrap();
-            helper::serve(name.to_str().unwrap(), Path::new(&expected)).unwrap();
-        }
-    }
-
-    pub fn connected() -> Elevated {
-        let own = process::own_program().unwrap();
-        start::connect(|name| Ok(spawn(&name, &own))).unwrap()
-    }
-
-    #[test]
-    fn the_helper_ends_with_the_operation() {
-        let own = process::own_program().unwrap();
-        let mut helper = None;
-        let elevated = start::connect(|name| {
-            let started = spawn(&name, &own);
-            helper = Some(started.try_clone().unwrap());
-            Ok(started)
-        })
-        .unwrap();
-        let helper = helper.unwrap();
-        let wait = |time: Duration| {
-            // SAFETY: The handle is open.
-            unsafe { WaitForSingleObject(process::handle(&helper), time.as_millis() as u32) }
-        };
-        assert_eq!(wait(Duration::from_millis(100)), WAIT_TIMEOUT);
-        drop(elevated);
-        assert_eq!(wait(Duration::from_secs(20)), WAIT_OBJECT_0);
-    }
-
-    #[test]
-    fn neither_side_talks_to_a_stranger() {
-        // The helper expects another program.
-        let other = Path::new(r"C:\Windows\notepad.exe");
-        let refused = start::connect(|name| Ok(spawn(&name, other)));
-        assert_eq!(refused.err().unwrap().code, ErrorCode::Unavailable);
-
-        // The application expects another process: this one ends without connecting, while
-        // the helper offers itself.
-        let own = process::own_program().unwrap();
-        let mut stranger = None;
-        let refused = start::connect(|name| {
-            stranger = Some(spawn(&name, &own));
-            Ok(Command::new("cmd")
-                .args(["/c", "exit"])
-                .spawn()
-                .unwrap()
-                .into())
-        });
-        assert_eq!(refused.err().unwrap().code, ErrorCode::Unavailable);
-        assert!(helper::serve(r"\\server\pipe\x", &own).is_err());
-    }
-
-    #[test]
-    fn a_declined_question_is_told_from_a_missing_helper() {
-        // Beside the test program there is no helper, so Windows does not ask.
-        let found = process::own_program().unwrap();
-        assert!(!found.with_file_name("goodfiles-elevated.exe").exists());
-        let code = Elevated::start(None).err().unwrap().code;
-        assert_eq!(code, ErrorCode::Unavailable);
-    }
-
-    #[test]
-    fn a_folder_is_read_with_the_kind_of_its_links() {
-        let place = Place::new();
-        let file = place.0.join("说明 😀.txt");
-        fs::write(&file, "12345").unwrap();
-        fs::create_dir(place.0.join("folder")).unwrap();
-        let link = place.0.join("link");
-        let made = Command::new("cmd")
-            .args(["/c", "mklink", "/J"])
-            .arg(crate::paths::shown(&link))
-            .arg(crate::paths::shown(&place.0.join("folder")))
-            .output()
-            .unwrap();
-        assert!(made.status.success(), "{made:?}");
-        let elevated = connected();
-        let mut found = elevated.read(&place.0).unwrap().entries;
-        found.sort_by(|a, b| a.name.cmp(&b.name));
-        let names: Vec<_> = found
-            .iter()
-            .map(|e| String::from_utf16(&e.name).unwrap())
-            .collect();
-        assert_eq!(names, ["folder", "link", "说明 😀.txt"]);
-        assert_eq!(found[2].size, Some(5.0));
-        let facts = local().facts(&file).unwrap();
-        assert_eq!(found[2].modified_ms, facts.modified_ms());
-        assert_eq!(found[2].created_ms, facts.created_ms());
-        assert_eq!((found[0].size, found[0].reparse_tag), (None, 0));
-        // `IO_REPARSE_TAG_MOUNT_POINT`.
-        assert_eq!((found[1].size, found[1].reparse_tag), (None, 0xA000_0003));
-        let missing = elevated.read(&place.0.join("missing")).err().unwrap();
-        assert_eq!(missing.code, ErrorCode::NotFound);
-        assert!(elevated.read(&file).is_err());
-    }
-}
+mod real;
 
 #[cfg(windows)]
 use real::connected;
@@ -153,15 +33,27 @@ fn connected() -> Elevated {
 }
 
 /// The part of the helper that answers, on threads of this process.
-struct Server(Arc<dyn Disk>);
+struct Server {
+    disk: Arc<dyn Disk>,
+    busy: Arc<Busy>,
+    sign_of_life: Duration,
+}
 
 impl Default for Server {
     fn default() -> Self {
-        Self(Arc::new(local()))
+        Self::of(Arc::new(local()))
     }
 }
 
 impl Server {
+    fn of(disk: Arc<dyn Disk>) -> Self {
+        Self {
+            disk,
+            busy: Arc::new(Busy::new()),
+            sign_of_life: SIGN_OF_LIFE,
+        }
+    }
+
     /// The connections break when the answer number `limit` would be sent: its step happened.
     fn connect(&self, user: &str, limit: usize) -> io::Result<Elevated> {
         let left = Arc::new(AtomicUsize::new(limit));
@@ -169,13 +61,14 @@ impl Server {
         let links = (0..CONNECTIONS)
             .map(|_| {
                 let (link, stream) = pair();
-                let (disk, left) = (self.0.clone(), left.clone());
+                let (disk, left) = (self.disk.clone(), left.clone());
+                let busy = self.busy.clone();
                 let thread = std::thread::spawn(move || {
                     let serve = Serve {
                         disk: &*disk,
                         read: portable_read,
                         user: "me",
-                        busy: &Busy::new(),
+                        busy: &busy,
                     };
                     let _ = serve.serve(Cut { stream, left });
                 });
@@ -183,10 +76,11 @@ impl Server {
                 Box::new(link) as Box<dyn Link>
             })
             .collect();
-        Elevated::new(links, user, move || {
+        Elevated::new(links, user, self.sign_of_life, move |_| {
             for thread in threads.lock().unwrap().drain(..) {
                 thread.join().unwrap();
             }
+            true
         })
     }
 }
@@ -312,6 +206,7 @@ fn requests_arrive_as_they_were_sent() {
         Request::Recycle(path("/a")),
         Request::Unrecycle(path("/a"), path("/b")),
         Request::Read(path("/a")),
+        Request::Wait,
     ];
     let mut stream = vec![];
     for request in &requests {
@@ -536,7 +431,65 @@ fn nothing_goes_to_the_recycle_bin_of_someone_else() {
     let elevated = Server::default().connect("other", usize::MAX).unwrap();
     let error = elevated.recycle(&file).unwrap_err();
     assert_eq!(error.code, ErrorCode::NoRecycleBin);
+    let error = elevated.unrecycle(&file, &place.0.join("b")).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     assert!(file.exists());
+}
+
+#[test]
+fn an_operation_that_waits_for_the_user_keeps_its_helper() {
+    let server = Server {
+        sign_of_life: Duration::from_millis(5),
+        ..Server::default()
+    };
+    let elevated = server.connect("me", usize::MAX).unwrap();
+    let begun = std::time::Instant::now();
+    while server.busy.idle_since().is_none_or(|since| since <= begun) {
+        assert!(begun.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(!elevated.is_broken());
+}
+
+#[test]
+fn a_helper_that_does_not_end_is_told() {
+    let (_other, link) = pair();
+    let tries = Arc::new(AtomicUsize::new(0));
+    let asked = tries.clone();
+    let elevated = Elevated {
+        links: Arc::new(Links {
+            state: Mutex::new(State {
+                idle: vec![Box::new(link)],
+                broken: true,
+            }),
+            changed: Condvar::new(),
+        }),
+        ended: Box::new(move |_| asked.fetch_add(1, Ordering::SeqCst) >= 3),
+    };
+    assert!(!elevated.end());
+    elevated.wait();
+    assert_eq!(tries.load(Ordering::SeqCst), 4);
+    assert!(elevated.end());
+}
+
+#[test]
+fn errors_name_items_as_the_user_knows_them() {
+    let sep = std::path::MAIN_SEPARATOR;
+    let names = || {
+        [
+            (format!("{sep}server{sep}share"), "Z:".to_owned()),
+            (format!("{sep}server{sep}share 2"), "Y:".to_owned()),
+        ]
+    };
+    let name = |path: String| named(path, names());
+    assert_eq!(name(format!("{sep}server{sep}share")), "Z:");
+    assert_eq!(
+        name(format!("{sep}server{sep}share{sep}a")),
+        format!("Z:{sep}a")
+    );
+    assert_eq!(name(format!("{sep}server{sep}share 2")), "Y:");
+    let other = format!("{sep}server{sep}share 3");
+    assert_eq!(name(other.clone()), other);
 }
 
 #[test]
@@ -545,6 +498,76 @@ fn paths_that_are_not_exact_break_the_connection() {
         let elevated = connected();
         assert!(elevated.remove_folder(Path::new(path)).is_err());
         assert!(elevated.is_broken());
+    }
+}
+
+/// Moves a folder, takes that back into a folder of the same name that appeared meanwhile, and
+/// does it again, all with the helper.
+#[test]
+fn undoing_and_redoing_work_through_the_helper() {
+    use crate::control::Control;
+    use crate::journal::{End, Journal, Step};
+    use crate::testing::{self, Notes, Transferring, reversal};
+    use crate::transfer::{Conflicts, Entry, Mode};
+    use crate::work::{Tools, Work};
+
+    let place = testing::Place::new();
+    place.put(&["src/folder/one", "src/folder/two", "dst/"]);
+    let elevated = Server::of(place.disk()).connect("me", usize::MAX).unwrap();
+    let journal: Journal = place.journal(place.disk());
+    let run = |work: &mut dyn Work, step: Step| {
+        let running = journal.begin(&summary(), step).unwrap();
+        let result = work.run(&Tools {
+            disk: &elevated,
+            control: &Control::new(Arc::default()),
+            recorder: &Records {
+                recorder: &running,
+                elevated: &elevated,
+            },
+            watch: &Notes::default(),
+            conflicts: &Conflicts::new(None),
+        });
+        assert_eq!(result, Ok(vec![]));
+        running.finish(End::Done, 1).unwrap();
+    };
+    let entries = vec![Entry {
+        source: place.at("src/folder"),
+        target: place.at("dst/folder"),
+        decision: None,
+    }];
+    let mode = Mode::Move;
+    run(&mut Transferring { mode, entries }, Step::Do);
+    let moved = place.tree();
+    assert!(moved.contains_key("dst/folder/two"));
+
+    place.put(&["src/folder/new"]);
+    let (step, mut work) = reversal(journal.undoable().unwrap().unwrap(), false);
+    run(&mut work, step);
+    let files = |tree: BTreeMap<String, String>| {
+        let files = tree.into_keys().filter(|name| !name.ends_with('/'));
+        files.collect::<Vec<_>>()
+    };
+    let merged = ["src/folder/new", "src/folder/one", "src/folder/two"];
+    assert_eq!(files(place.tree()), merged);
+    // Nothing is left to undo: the journal knows that all of it was taken back.
+    assert!(journal.undoable().unwrap().is_none());
+
+    let (step, mut work) = reversal(journal.redoable().unwrap().unwrap(), true);
+    run(&mut work, step);
+    let again = ["dst/folder/one", "dst/folder/two", "src/folder/new"];
+    assert_eq!(files(place.tree()), again);
+    assert!(!elevated.is_broken());
+}
+
+fn summary() -> gf_contracts::ops::OperationSummary {
+    gf_contracts::ops::OperationSummary {
+        kind: gf_contracts::ops::OperationKind::Move,
+        origin: gf_contracts::ops::Origin::User,
+        source: None,
+        target: None,
+        chosen_items: 0,
+        sample: None,
+        sample_kind: None,
     }
 }
 
@@ -565,6 +588,18 @@ impl Recorder for Notes {
         *self.0.lock().unwrap() += 1;
         Ok(())
     }
+    fn reversed(&self, _: &[u64]) -> Result<()> {
+        *self.0.lock().unwrap() += 1;
+        Ok(())
+    }
+    fn kept(&self, _: u64, _: Stamp) -> Result<()> {
+        *self.0.lock().unwrap() += 1;
+        Ok(())
+    }
+    fn refine(&self, _: u64, _: &[Effect]) -> Result<Vec<u64>> {
+        *self.0.lock().unwrap() += 1;
+        Ok(vec![2])
+    }
 }
 
 #[test]
@@ -581,6 +616,10 @@ fn after_a_lost_answer_nothing_is_tried_or_recorded() {
     };
     elevated.facts(&from).unwrap();
     assert!(records.settle(&[(1, None)]).is_ok());
+    let stamp = Stamp::of(Path::new(""), &facts());
+    records.reversed(&[1]).unwrap();
+    records.kept(1, stamp).unwrap();
+    assert_eq!(records.refine(1, &[]).unwrap(), [2]);
     let error = elevated.rename(&from, &to).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::BrokenPipe);
     // It happened all the same, which only the disk can tell.
@@ -591,7 +630,10 @@ fn after_a_lost_answer_nothing_is_tried_or_recorded() {
     assert!(records.settle(&[(1, None)]).is_err());
     assert!(records.announce(&[]).is_err());
     assert!(records.staging(&place.0).is_err());
-    assert_eq!(*notes.0.lock().unwrap(), 1);
+    assert!(records.reversed(&[1]).is_err());
+    assert!(records.kept(1, stamp).is_err());
+    assert!(records.refine(1, &[]).is_err());
+    assert_eq!(*notes.0.lock().unwrap(), 4);
 }
 
 /// Moves files while the helper disappears after every possible answer, then recovers without
@@ -605,7 +647,6 @@ fn a_move_survives_the_end_of_the_helper_at_every_step() {
     use crate::journal::{End, Journal, Step};
     use crate::transfer::{Conflicts, Entry, Mode, Phase, Transfer, Watch};
     use crate::work::Tools;
-    use gf_contracts::ops::{OperationKind, OperationSummary, Origin};
 
     struct Silent;
     impl Watch for Silent {
@@ -634,19 +675,10 @@ fn a_move_survives_the_end_of_the_helper_at_every_step() {
                     disk
                 }
             };
-            let server = Server(Arc::new(disk(drives)));
+            let server = Server::of(Arc::new(disk(drives)));
             let elevated = server.connect("me", limit).unwrap();
             let journal = Journal::open(&place.0.join("journal"), Arc::new(disk(drives))).unwrap();
-            let summary = OperationSummary {
-                kind: OperationKind::Move,
-                origin: Origin::User,
-                source: None,
-                target: None,
-                chosen_items: 0,
-                sample: None,
-                sample_kind: None,
-            };
-            let running = journal.begin(&summary, Step::Do).unwrap();
+            let running = journal.begin(&summary(), Step::Do).unwrap();
             let tools = Tools {
                 disk: &elevated,
                 control: &Control::new(Arc::default()),

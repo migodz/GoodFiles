@@ -33,9 +33,10 @@ mod transfer;
 mod work;
 mod works;
 
-/// Main function of the helper `goodfiles-elevated.exe`, see `elevated`.
+/// Main function of the helper `goodfiles-elevated.exe`, and the check that a release is signed,
+/// see `elevated`.
 #[cfg(windows)]
-pub use elevated::run_helper;
+pub use elevated::{is_signed, run_helper};
 
 use commands::{plan, recycled, renames, resolve, reversal};
 use control::Speed;

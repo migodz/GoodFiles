@@ -1,6 +1,6 @@
 //! The helper itself: a program without a window that ends with its operation.
 
-use super::pipe::{NAME, beside, open};
+use super::pipe::{NAME, application, beside, open};
 use super::serve::{Busy, Serve};
 use super::{CONNECTIONS, folder};
 use crate::disk::windows::WindowsDisk;
@@ -17,6 +17,7 @@ use windows::Win32::System::LibraryLoader::{
 /// The only program that may give orders.
 const APPLICATION: &str = "goodfiles.exe";
 
+/// The application says at shorter intervals that it is still there.
 const IDLE: Duration = Duration::from_secs(30 * 60);
 
 /// Main function of the program. Its one argument is the name of the pipe.
@@ -42,24 +43,25 @@ pub fn run() -> ExitCode {
     }
 }
 
-/// Returns when the application has closed all connections.
+/// Returns when the application has closed all connections. Obeys nobody but a process that runs
+/// the program `expected`, see `trust`.
 pub fn serve(name: &str, expected: &Path) -> io::Result<()> {
     let number = name.strip_prefix(NAME).unwrap_or_default();
     if number.is_empty() || !number.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let pipes = (0..CONNECTIONS)
-        .map(|_| open(name, expected))
+        .map(|_| open(name))
         .collect::<io::Result<Vec<_>>>()?;
+    // `trust` holds the file until the end.
+    let (peer, _file) = application(&pipes, expected)?;
     let busy = Arc::new(Busy::new());
     let watched = busy.clone();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(60));
-            if watched
-                .idle_since()
-                .is_some_and(|since| since.elapsed() > IDLE)
-            {
+            let idle = watched.idle_since();
+            if !peer.is_running() || idle.is_some_and(|since| since.elapsed() > IDLE) {
                 std::process::exit(0);
             }
         }
