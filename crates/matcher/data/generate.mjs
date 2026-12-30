@@ -52,17 +52,9 @@ for (const [rank, name] of DICTIONARIES.entries()) {
   }
 }
 
-const ascending = (a, b) => (a < b ? -1 : 1);
-const pinyin = [...syllables]
-  .sort(([a], [b]) => ascending(a, b))
-  .map(([syllable, codes]) => {
-    const sorted = [...codes].sort((a, b) => a - b);
-    const [first, others] = [true, false].map((first) =>
-      sorted.filter((code) => (usual.get(code) === syllable) === first),
-    );
-    return `${syllable} ${String.fromCodePoint(...first)} ${String.fromCodePoint(...others)}\n`;
-  });
-writeFileSync(new URL("pinyin.txt", import.meta.url), pinyin.join(""));
+// A reading from the time when these were rare characters of their own. Nobody types it, and
+// `gongan` would find `工厂`.
+for (const c of "广厂") syllables.get("an").delete(c.codePointAt(0));
 
 // Two forms of one character in everyday use, which the list below keeps apart.
 const simplified = new Map([
@@ -82,6 +74,25 @@ writeFileSync(
   new URL("simplified.txt", import.meta.url),
   pairs.map((pair) => `${pair.join("")}\n`).join(""),
 );
+// Both forms count as one character, so what is said of one holds for the other: `鉆石` is read
+// like `钻石`.
+for (const codes of syllables.values()) {
+  for (const [from, to] of pairs) {
+    if (codes.has(to.codePointAt(0))) codes.add(from.codePointAt(0));
+  }
+}
+
+const ascending = (a, b) => (a < b ? -1 : 1);
+const pinyin = [...syllables]
+  .sort(([a], [b]) => ascending(a, b))
+  .map(([syllable, codes]) => {
+    const sorted = [...codes].sort((a, b) => a - b);
+    const [first, others] = [true, false].map((first) =>
+      sorted.filter((code) => (usual.get(code) === syllable) === first),
+    );
+    return `${syllable} ${String.fromCodePoint(...first)} ${String.fromCodePoint(...others)}\n`;
+  });
+writeFileSync(new URL("pinyin.txt", import.meta.url), pinyin.join(""));
 
 // Lower case letters with an accent, and characters of half or full width. The Unicode data is
 // part of the JavaScript engine.

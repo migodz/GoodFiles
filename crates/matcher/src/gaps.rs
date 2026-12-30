@@ -2,7 +2,7 @@
 //! `项目季度报告`, `gfs` in `GoodFilesSetup`. Every piece starts where a word does.
 
 use crate::name::{Cell, Class, Name};
-use crate::pattern::{Pattern, Positions, Typing};
+use crate::pattern::{Pattern, Positions, SPACE, Typing};
 
 /// Most places at which something may be left out.
 const MOST: usize = 2;
@@ -37,7 +37,8 @@ fn allowed(pattern: &Pattern) -> Option<usize> {
     let units = pattern.units();
     let spoken = units.iter().filter(|&&unit| unit >= 0x3000).count();
     match units.len() {
-        _ if pattern.is_long() => None,
+        // Several words have their own way of leaving something out.
+        _ if pattern.is_long() || units.contains(&SPACE) => None,
         0 | 1 => None,
         2 => Some(usize::from(spoken == 2)),
         3 => Some(1),
@@ -142,7 +143,7 @@ pub fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) {
             return;
         };
         let symbol = name.cells[at].is_symbol();
-        marked[at] |= position != after.0 && !(symbol && pattern.units()[position] == 0x20);
+        marked[at] |= position != after.0 && !(symbol && pattern.units()[position] == SPACE);
         if position == 0 || at == 0 {
             return;
         }
@@ -160,7 +161,10 @@ pub fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) {
             layers.is_some_and(|active| active.all() & bit != 0)
         };
         let is_initial = |at: usize| name.cells[at].word && name.cells[at].is_letter();
-        let initial = (0..at).rev().find(|&at| is_initial(at));
+        // Only where a word starts can the word before have been left out.
+        let initial = (is_initial(at) && at < name.stem)
+            .then(|| (0..at).rev().find(|&at| is_initial(at)))
+            .flatten();
         if let Some(initial) = initial.filter(|&initial| ends(initial, gaps)) {
             at = initial;
         } else if let Some(end) = (0..at).rev().find(|&at| gaps > 0 && ends(at, gaps - 1)) {

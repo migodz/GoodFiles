@@ -197,7 +197,7 @@ dzfp	电子发票2024.pdf	pinyinInitials	[电子发票]2024.pdf
 bxd	3月报销单.xlsx	pinyinInitials	3月[报销单].xlsx
 kqb	7月考勤表.xls	pinyinInitials	7月[考勤表].xls
 gsgz	公司规章制度.docx	pinyinInitials	[公司规章]制度.docx
-zhzh	制作流程.docx	fuzzy	-
+zhzh	制作流程.docx	similarSound	[制作]流程.docx
 szh	深圳办公室.jpg	pinyinInitials	[深圳]办公室.jpg
 
 # Mixed
@@ -592,132 +592,132 @@ lian'ai	恋爱日记.txt	pinyinFull	[恋爱]日记.txt
 yan'an	延安红色之旅.pptx	pinyinFull	[延安]红色之旅.pptx
 
 # Typing errors in Latin words
-reprot	report.docx	fuzzy	-
-reprot	annual_report.docx	fuzzy	-
-word	world.png	fuzzy	-
-raport	report_q3.xlsx	fuzzy	-
-reeport	report.pdf	fuzzy	-
-reort	report2024.docx	fuzzy	-
-invocie	invoice_0423.pdf	fuzzy	-
-invioce	Invoice-Amazon.pdf	fuzzy	-
-invoce	invoice.xlsx	fuzzy	-
-invoicce	invoice.docx	fuzzy	-
-shcedule	schedule.xlsx	fuzzy	-
-schedle	Schedule_2025.ics	fuzzy	-
-calender	calendar.ics	fuzzy	-
-budegt	budget.xlsx	fuzzy	-
-bugdet	budget_final.xlsx	fuzzy	-
-pasport	passport.jpg	fuzzy	-
-passsport	passport_scan.pdf	fuzzy	-
-recipt	receipt_starbucks.jpg	fuzzy	-
-reciept	receipt.pdf	fuzzy	-
-screnshot	Screenshot 2024-05-01.png	fuzzy	-
-screeenshot	Screenshot_12.png	fuzzy	-
-picutre	picture.png	fuzzy	-
-presntation	presentation.pptx	fuzzy	-
-presentaton	final_presentation.pptx	fuzzy	-
+reprot	report.docx	fuzzy	[report].docx
+reprot	annual_report.docx	fuzzy	annual_[report].docx
+word	world.png	fuzzy	[world].png
+raport	report_q3.xlsx	fuzzy	[report]_q3.xlsx
+reeport	report.pdf	fuzzy	[report].pdf
+reort	report2024.docx	fuzzy	[report]2024.docx
+invocie	invoice_0423.pdf	fuzzy	[invoice]_0423.pdf
+invioce	Invoice-Amazon.pdf	fuzzy	[Invoice]-Amazon.pdf
+invoce	invoice.xlsx	fuzzy	[invoice].xlsx
+invoicce	invoice.docx	fuzzy	[invoice].docx
+shcedule	schedule.xlsx	fuzzy	[schedule].xlsx
+schedle	Schedule_2025.ics	fuzzy	[Schedule]_2025.ics
+calender	calendar.ics	fuzzy	[calendar].ics
+budegt	budget.xlsx	fuzzy	[budget].xlsx
+bugdet	budget_final.xlsx	fuzzy	[budget]_final.xlsx
+pasport	passport.jpg	fuzzy	[passport].jpg
+passsport	passport_scan.pdf	fuzzy	[passport]_scan.pdf
+recipt	receipt_starbucks.jpg	fuzzy	[receipt]_starbucks.jpg
+reciept	receipt.pdf	fuzzy	[receipt].pdf
+screnshot	Screenshot 2024-05-01.png	fuzzy	[Screenshot] 2024-05-01.png
+screeenshot	Screenshot_12.png	fuzzy	[Screenshot]_12.png
+picutre	picture.png	fuzzy	[picture].png
+presntation	presentation.pptx	fuzzy	[presentation].pptx
+presentaton	final_presentation.pptx	fuzzy	final_[presentation].pptx
 instal	install.sh	prefix	[instal]l.sh
-isntall	install.sh	fuzzy	-
-insatll	install.log	fuzzy	-
-downlods	Downloads	fuzzy	-
-dowloads	Downloads	fuzzy	-
-contarct	contract_signed.pdf	fuzzy	-
-contrct	contract.pdf	fuzzy	-
-contrakt	contract.docx	fuzzy	-
-rusume	resume.docx	fuzzy	-
-resmue	my-resume.pdf	fuzzy	-
-dcoument	document.docx	fuzzy	-
-bakcup	backup.zip	fuzzy	-
-bacup	backup_2024.zip	fuzzy	-
-certifcate	certificate.pdf	fuzzy	-
-cetrificate	certificate_ielts.pdf	fuzzy	-
-dictoinary	dictionary.txt	fuzzy	-
-certfiacte	certificate.pdf	fuzzy	-
-docmuentaton	documentation.md	fuzzy	-
-wallapper	wallpaper.jpg	fuzzy	-
-packge	package.json	fuzzy	-
-cnofig	config.yaml	fuzzy	-
-setings	settings.json	fuzzy	-
-thseis	thesis_final.docx	fuzzy	-
-tset	test.js	fuzzy	-
-phtoo	photo.png	fuzzy	-
-pohto	photo.png	fuzzy	-
+isntall	install.sh	fuzzy	[install].sh
+insatll	install.log	fuzzy	[install].log
+downlods	Downloads	fuzzy	[Downloads]
+dowloads	Downloads	fuzzy	[Downloads]
+contarct	contract_signed.pdf	fuzzy	[contract]_signed.pdf
+contrct	contract.pdf	fuzzy	[contract].pdf
+contrakt	contract.docx	fuzzy	[contract].docx
+rusume	resume.docx	fuzzy	[resume].docx
+resmue	my-resume.pdf	fuzzy	my-[resume].pdf
+dcoument	document.docx	fuzzy	[document].docx
+bakcup	backup.zip	fuzzy	[backup].zip
+bacup	backup_2024.zip	fuzzy	[backup]_2024.zip
+certifcate	certificate.pdf	fuzzy	[certificate].pdf
+cetrificate	certificate_ielts.pdf	fuzzy	[certificate]_ielts.pdf
+dictoinary	dictionary.txt	fuzzy	[dictionary].txt
+certfiacte	certificate.pdf	fuzzy	[certificate].pdf
+docmuentaton	documentation.md	fuzzy	[documentation].md
+wallapper	wallpaper.jpg	fuzzy	[wallpaper].jpg
+packge	package.json	fuzzy	[package].json
+cnofig	config.yaml	fuzzy	[config].yaml
+setings	settings.json	fuzzy	[settings].json
+thseis	thesis_final.docx	fuzzy	[thesis]_final.docx
+tset	test.js	fuzzy	[test].js
+phtoo	photo.png	fuzzy	[photo].png
+pohto	photo.png	fuzzy	[photo].png
 
 # Typing errors in full pinyin
-xiagnmu	项目计划.docx	fuzzy	-
-xinagmu	项目报告.docx	fuzzy	-
-xingmu	项目.docx	fuzzy	-
-xiamgmu	项目预算.xlsx	fuzzy	-
-xiangnmu	项目.docx	fuzzy	-
-zhonguo	中国地图.png	fuzzy	-
-zhongugo	中国.png	fuzzy	-
-zhognguo	中国历史.pdf	fuzzy	-
-xianmu	项目预算.xlsx	fuzzy	-
-heotng	合同.docx	fuzzy	-
-hetomg	合同.docx	fuzzy	-
-cangcheng	长城.jpg	fuzzy	-
-baogso	报告_终稿.docx	fuzzy	-
-baoago	报告.docx	fuzzy	-
-fapaio	发票.pdf	fuzzy	-
-faipao	发票汇总.xlsx	fuzzy	-
-jinali	简历.docx	fuzzy	-
-jiamli	简历.pdf	fuzzy	-
-zhoapian	照片	fuzzy	-
-zhaopain	照片备份.zip	fuzzy	-
+xiagnmu	项目计划.docx	fuzzy	[项目]计划.docx
+xinagmu	项目报告.docx	fuzzy	[项目]报告.docx
+xingmu	项目.docx	fuzzy	[项目].docx
+xiamgmu	项目预算.xlsx	fuzzy	[项目]预算.xlsx
+xiangnmu	项目.docx	fuzzy	[项目].docx
+zhonguo	中国地图.png	fuzzy	[中国]地图.png
+zhongugo	中国.png	fuzzy	[中国].png
+zhognguo	中国历史.pdf	fuzzy	[中国]历史.pdf
+xianmu	项目预算.xlsx	fuzzy	[项目]预算.xlsx
+heotng	合同.docx	fuzzy	[合同].docx
+hetomg	合同.docx	fuzzy	[合同].docx
+cangcheng	长城.jpg	similarSound	-
+baogso	报告_终稿.docx	fuzzy	[报告]_终稿.docx
+baoago	报告.docx	fuzzy	[报告].docx
+fapaio	发票.pdf	fuzzy	[发票].pdf
+faipao	发票汇总.xlsx	fuzzy	[发票]汇总.xlsx
+jinali	简历.docx	fuzzy	[简历].docx
+jiamli	简历.pdf	fuzzy	[简历].pdf
+zhoapian	照片	fuzzy	[照片]
+zhaopain	照片备份.zip	fuzzy	[照片]备份.zip
 xiangmujhua	项目计划.docx	pinyinMixed	[项目计划].docx
-xiangmujiuha	项目计划.docx	fuzzy	-
-chenji	学生成绩单.xlsx	fuzzy	-
-xiagnmujuhua	项目计划.docx	fuzzy	-
+xiangmujiuha	项目计划.docx	fuzzy	[项目计划].docx
+chenji	学生成绩单.xlsx	similarSound	-
+xiagnmujuhua	项目计划.docx	fuzzy	[项目计划].docx
 huiyijyao	会议纪要.docx	pinyinMixed	[会议纪要].docx
-hiuyi	会议纪要.docx	fuzzy	-
-huiyyi	会议记录.docx	fuzzy	-
-shenfengzheng	身份证.jpg	fuzzy	-
-shnefenzheng	身份证正反面.jpg	fuzzy	-
-gongsiguzhang	公司规章制度.docx	fuzzy	-
-biyelnuwen	毕业论文.docx	fuzzy	-
+hiuyi	会议纪要.docx	fuzzy	[会议]纪要.docx
+huiyyi	会议记录.docx	fuzzy	[会议]记录.docx
+shenfengzheng	身份证.jpg	similarSound	-
+shnefenzheng	身份证正反面.jpg	fuzzy	[身份证]正反面.jpg
+gongsiguzhang	公司规章制度.docx	fuzzy	[公司规章]制度.docx
+biyelnuwen	毕业论文.docx	fuzzy	[毕业论文].docx
 biylunwen	毕业论文_初稿.docx	pinyinMixed	[毕业论文]_初稿.docx
-yinhnag	银行流水.pdf	fuzzy	-
-yihnang	银行对账单.pdf	fuzzy	-
-shangahi	上海租房合同.pdf	fuzzy	-
-chnogqing	重庆火锅.jpg	fuzzy	-
-kuiaji	会计实务.pdf	fuzzy	-
-anzhunagbao	安装包.zip	fuzzy	-
-anzhaungbao	安装包v2.zip	fuzzy	-
-yinuye	音乐	fuzzy	-
-jeitu	截图_0501.png	fuzzy	-
-jieetu	截图.png	fuzzy	-
-wenjanjia	文件夹说明.txt	fuzzy	-
-wnejian	文件清单.xlsx	fuzzy	-
-gognzuo	工作计划.docx	fuzzy	-
-gongzhuo	工作总结.docx	fuzzy	-
-shujvku	数据库备份.sql	fuzzy	-
-shuujku	数据库.sql	fuzzy	-
-fnagan	方案.pptx	fuzzy	-
+yinhnag	银行流水.pdf	fuzzy	[银行]流水.pdf
+yihnang	银行对账单.pdf	fuzzy	[银行]对账单.pdf
+shangahi	上海租房合同.pdf	fuzzy	[上海]租房合同.pdf
+chnogqing	重庆火锅.jpg	fuzzy	[重庆]火锅.jpg
+kuiaji	会计实务.pdf	fuzzy	[会计]实务.pdf
+anzhunagbao	安装包.zip	fuzzy	[安装包].zip
+anzhaungbao	安装包v2.zip	fuzzy	[安装包]v2.zip
+yinuye	音乐	fuzzy	[音乐]
+jeitu	截图_0501.png	fuzzy	[截图]_0501.png
+jieetu	截图.png	fuzzy	[截图].png
+wenjanjia	文件夹说明.txt	fuzzy	[文件夹]说明.txt
+wnejian	文件清单.xlsx	fuzzy	[文件]清单.xlsx
+gognzuo	工作计划.docx	fuzzy	[工作]计划.docx
+gongzhuo	工作总结.docx	similarSound	-
+shujvku	数据库备份.sql	fuzzy	[数据库]备份.sql
+shuujku	数据库.sql	fuzzy	[数据库].sql
+fnagan	方案.pptx	fuzzy	[方案].pptx
 
 # Same sound, other characters
-画侧	画册版式.pdf	fuzzy	[画册]版式.pdf
-向目	项目计划.docx	fuzzy	[项目]计划.docx
-香木	项目.docx	fuzzy	[项目].docx
-和同	租房合同.pdf	fuzzy	租房[合同].pdf
-暴告	年度报告.docx	fuzzy	年度[报告].docx
-发漂	发票.pdf	fuzzy	[发票].pdf
-见立	简历.docx	fuzzy	[简历].docx
-会仪纪要	会议纪要.docx	fuzzy	[会议纪要].docx
-必业论文	毕业论文.docx	fuzzy	[毕业论文].docx
-报消单	3月报销单.xlsx	fuzzy	3月[报销单].xlsx
+画侧	画册版式.pdf	similarSound	[画册]版式.pdf
+向目	项目计划.docx	similarSound	[项目]计划.docx
+香木	项目.docx	similarSound	[项目].docx
+和同	租房合同.pdf	similarSound	租房[合同].pdf
+暴告	年度报告.docx	similarSound	年度[报告].docx
+发漂	发票.pdf	similarSound	[发票].pdf
+见立	简历.docx	similarSound	[简历].docx
+会仪纪要	会议纪要.docx	similarSound	[会议纪要].docx
+必业论文	毕业论文.docx	similarSound	[毕业论文].docx
+报消单	3月报销单.xlsx	similarSound	3月[报销单].xlsx
 帐号	账号密码.txt	prefix	[账号]密码.txt
 帐单	信用卡账单.pdf	substring	信用卡[账单].pdf
-登陆	登录页面.html	fuzzy	[登录]页面.html
-其他	其它资料	fuzzy	[其它]资料
-做业	数学作业.docx	fuzzy	数学[作业].docx
-重新	崇信租赁合同.pdf	fuzzy	[崇信]租赁合同.pdf
-音月	音乐	fuzzy	[音乐]
-策化案	活动策划案.docx	fuzzy	活动[策划案].docx
-截屠	截图2024.png	fuzzy	[截图]2024.png
-身分证	身份证.jpg	fuzzy	[身份证].jpg
-录象	婚礼录像.mp4	fuzzy	婚礼[录像].mp4
-計化	项目计划.docx	fuzzy	项目[计划].docx
-项目几划	项目计划.docx	fuzzy	[项目计划].docx
+登陆	登录页面.html	similarSound	[登录]页面.html
+其他	其它资料	similarSound	[其它]资料
+做业	数学作业.docx	similarSound	数学[作业].docx
+重新	崇信租赁合同.pdf	similarSound	[崇信]租赁合同.pdf
+音月	音乐	similarSound	[音乐]
+策化案	活动策划案.docx	similarSound	活动[策划案].docx
+截屠	截图2024.png	similarSound	[截图]2024.png
+身分证	身份证.jpg	similarSound	[身份证].jpg
+录象	婚礼录像.mp4	similarSound	婚礼[录像].mp4
+計化	项目计划.docx	similarSound	项目[计划].docx
+项目几划	项目计划.docx	similarSound	[项目计划].docx
 
 # Gaps: skipped characters, every piece starts at a hanzi or a word start
 xmbg	项目季度报告.docx	fuzzy	[项目]季度[报告].docx
@@ -733,9 +733,9 @@ huaceyinshua	画册V3_印刷.pdf	fuzzy	[画册]V3_[印刷].pdf
 2024bg	2024项目季度报告.pdf	fuzzy	[2024]项目季度[报告].pdf
 合同张三	合同-张三.docx	substring	[合同]-[张三].docx
 hetongzhangsan	合同终稿-张三.docx	fuzzy	[合同]终稿-[张三].docx
-htzs	合同终稿-张三.docx	fuzzy	-
+htzs	合同终稿-张三.docx	fuzzy	[合同]终稿-[张三].docx
 fpjd	发票_京东_2024年11月.pdf	pinyinInitials	[发票]_[京东]_2024年11月.pdf
-fapiao11	发票_京东_2024年11月.pdf	fuzzy	-
+fapiao11	发票_京东_2024年11月.pdf	fuzzy	[发票]_京东_2024年[11]月.pdf
 xmpdf	项目计划.pdf	fuzzy	[项目]计划.[pdf]
 hetongdocx	租房合同终稿.docx	fuzzy	租房[合同]终稿.[docx]
 xmv2	项目计划v2.docx	fuzzy	[项目]计划[v2].docx
@@ -743,7 +743,7 @@ xiangmuv2	项目报告_v2.docx	fuzzy	[项目]报告_[v2].docx
 bjdxzl	北京大学_学习资料	fuzzy	-
 cqhg	重庆老火锅店.jpg	fuzzy	[重庆]老[火锅]店.jpg
 yhmx	银行流水明细.xlsx	fuzzy	[银行]流水[明细].xlsx
-zhls	招商银行流水.pdf	fuzzy	-
+zhls	招商银行流水.pdf	fuzzy	[招]商银[行流水].pdf
 pyrm	Python入门.pdf	fuzzy	[Py]thon[入门].pdf
 szht	深圳租房合同.pdf	fuzzy	-
 shanghaizfht	上海市租房合同.pdf	fuzzy	[上海]市[租房合同].pdf
@@ -753,33 +753,33 @@ lvxingzhaopian	旅行_云南_照片	fuzzy	[旅行]_云南_[照片]
 sjbf	数据库备份.sql	fuzzy	[数据]库[备份].sql
 shujubeifen	数据库备份.sql	fuzzy	[数据]库[备份].sql
 wdbj	文献阅读笔记.md	fuzzy	[文]献阅[读笔记].md
-qmsj	期末数学试卷.pdf	fuzzy	-
+qmsj	期末数学试卷.pdf	fuzzy	[期末]数学[试卷].pdf
 项目2024	项目总结_2024.docx	fuzzy	[项目]总结_[2024].docx
 周报12	周报(第12周).docx	fuzzy	[周报](第[12]周).docx
 zb12	周报(第12周).docx	fuzzy	[周报](第[12]周).docx
 imgsunset	img_0042_sunset.jpg	fuzzy	[img]_0042_[sunset].jpg
 
 # Word initials and joined words
-mrd	meeting_report_draft.docx	fuzzy	[m]eeting_[r]eport_[d]raft.docx
-mrdraft	meeting_report_draft.docx	fuzzy	[m]eeting_[r]eport_[draft].docx
-gfs	GoodFilesSetup.exe	fuzzy	[G]ood[F]iles[S]etup.exe
+mrd	meeting_report_draft.docx	wordInitials	[m]eeting_[r]eport_[d]raft.docx
+mrdraft	meeting_report_draft.docx	wordInitials	[m]eeting_[r]eport_[draft].docx
+gfs	GoodFilesSetup.exe	wordInitials	[G]ood[F]iles[S]etup.exe
 goodsetup	GoodFilesSetup.exe	fuzzy	[Good]Files[Setup].exe
-gfsetup	GoodFilesSetup.exe	fuzzy	[G]ood[F]iles[Setup].exe
-fsr	financial-statement-review.xlsx	fuzzy	[f]inancial-[s]tatement-[r]eview.xlsx
+gfsetup	GoodFilesSetup.exe	wordInitials	[G]ood[F]iles[Setup].exe
+fsr	financial-statement-review.xlsx	wordInitials	[f]inancial-[s]tatement-[r]eview.xlsx
 meetdraft	meeting_report_draft.docx	fuzzy	[meet]ing_report_[draft].docx
 projectplan	project_plan.docx	substring	[project]_[plan].docx
 annreport	annual_sales_report.xlsx	fuzzy	[ann]ual_sales_[report].xlsx
-mn	Meeting Notes.md	fuzzy	[M]eeting [N]otes.md
-vsc	VisualStudioCode.exe	fuzzy	[V]isual[S]tudio[C]ode.exe
-vscode	VisualStudioCode.exe	fuzzy	[V]isual[S]tudio[Code].exe
-npk	new_product_kickoff.pptx	fuzzy	[n]ew_[p]roduct_[k]ickoff.pptx
-tdl	to-do-list.txt	fuzzy	[t]o-[d]o-[l]ist.txt
+mn	Meeting Notes.md	wordInitials	[M]eeting [N]otes.md
+vsc	VisualStudioCode.exe	wordInitials	[V]isual[S]tudio[C]ode.exe
+vscode	VisualStudioCode.exe	wordInitials	[V]isual[S]tudio[Code].exe
+npk	new_product_kickoff.pptx	wordInitials	[n]ew_[p]roduct_[k]ickoff.pptx
+tdl	to-do-list.txt	wordInitials	[t]o-[d]o-[l]ist.txt
 finalthesis	final_v3_thesis.docx	fuzzy	[final]_v3_[thesis].docx
-ucs	UserControllerService.java	fuzzy	[U]ser[C]ontroller[S]ervice.java
+ucs	UserControllerService.java	wordInitials	[U]ser[C]ontroller[S]ervice.java
 khgl	客户信息管理系统.docx	fuzzy	[客户]信息[管理]系统.docx
-htgtm	how to go to market.pdf	fuzzy	[h]ow [t]o [g]o [t]o [m]arket.pdf
-dsf	Design System Foundations.fig	fuzzy	[D]esign [S]ystem [F]oundations.fig
-bdrp	Birthday Dinner Restaurant Plan.docx	fuzzy	[B]irthday [D]inner [R]estaurant [P]lan.docx
+htgtm	how to go to market.pdf	wordInitials	[h]ow [t]o [g]o [t]o [m]arket.pdf
+dsf	Design System Foundations.fig	wordInitials	[D]esign [S]ystem [F]oundations.fig
+bdrp	Birthday Dinner Restaurant Plan.docx	wordInitials	[B]irthday [D]inner [R]estaurant [P]lan.docx
 
 # No match: wrong order, crossed syllable borders
 cehua	画册版式.pdf	none	-
@@ -962,3 +962,95 @@ xmd	项目.docx	none	-
 
 # A number after a dot is not an extension
 方案v2	方案V2.1	prefix	[方案V2].1
+
+# Typing errors next to an extension, digits, characters and at the end
+reprot.docx	report.docx	fuzzy	[report].[docx]
+pakcage.json	package.json	fuzzy	[package].[json]
+raedme.md	README.md	fuzzy	[README].[md]
+mian.rs	main.rs	fuzzy	[main].[rs]
+index.hmtl	index.html	fuzzy	[index].[html]
+vite.confg.ts	vite.config.ts	fuzzy	[vite].[config].[ts]
+usercontorller.java	UserController.java	fuzzy	[UserController].[java]
+invocie_1024.pdf	Invoice_1024.pdf	fuzzy	[Invoice]_[1024].[pdf]
+xiagnmu.docx	项目.docx	fuzzy	[项目].[docx]
+xiagnmujihuashu.docx	项目计划书.docx	fuzzy	[项目计划书].[docx]
+report.dcox	report.docx	fuzzy	[report].[docx]
+项目jihau	项目计划书.docx	fuzzy	[项目计划]书.docx
+会议jiyoa	会议纪要.docx	fuzzy	[会议纪要].docx
+项目baogoa	项目报告.docx	fuzzy	[项目报告].docx
+2025yusuna	2025预算.xlsx	fuzzy	[2025预算].xlsx
+2025reprot	2025 report.docx	fuzzy	[2025] [report].docx
+reprotv2	report_v2.docx	fuzzy	[report]_[v2].docx
+.gitingore	.gitignore	fuzzy	.[gitignore]
+repory	report.docx	fuzzy	[report].docx
+invoicw	Invoice_1024.pdf	fuzzy	[Invoice]_1024.pdf
+hetonh	合同终稿.docx	fuzzy	[合同]终稿.docx
+xiangmi	项目计划书.docx	fuzzy	[项目]计划书.docx
+confgi	config.yaml	fuzzy	[config].yaml
+repotr	report.docx	fuzzy	[report].docx
+mülelr	Müller.txt	fuzzy	[Müller].txt
+mulelr	Müller.txt	fuzzy	[Müller].txt
+beijinggl	北京旅游攻略.docx	fuzzy	[北京]旅游[攻略].docx
+reprot old	old_report.docx	fuzzy	[old]_[report].docx
+main.rs	main.js	none	-
+photo.png	photo.jpg	none	-
+data.xlsx	data.xls	none	-
+invocie_1024	invoice_1025.pdf	none	-
+reprot.pdf	report.docx	none	-
+teport	report.docx	none	-
+repo	resume.docx	none	-
+reportw	report_final.docx	none	-
+
+# The letters of ü, and characters of which one form has other readings
+luyou	旅游攻略.docx	similarSound	[旅游]攻略.docx
+nuer	女儿生日.mp4	similarSound	[女儿]生日.mp4
+lvyou	旅游攻略.docx	pinyinFull	[旅游]攻略.docx
+钻时	鉆石.jpg	similarSound	[鉆石].jpg
+zuanshi	鉆石.jpg	pinyinFull	[鉆石].jpg
+匮法	匱乏.docx	similarSound	[匱乏].docx
+缜蜜	縝密.docx	similarSound	[縝密].docx
+钻头 皮	鉆头 啤.docx	similarSound	[鉆头 啤].docx
+gongan	工厂.docx	none	-
+anzhou	广州.docx	none	-
+
+# Other separators than in the name
+user_manual	User Manual.pdf	fuzzy	[User Manual].pdf
+presentation-final	presentation_final.pptx	fuzzy	[presentation_final].pptx
+report-v2	report_v2.docx	fuzzy	[report_v2].docx
+main_window	MainWindow.xaml	fuzzy	[MainWindow].xaml
+项目_计划	项目计划书.docx	fuzzy	[项目计划]书.docx
+xm_jh	项目 计划.docx	fuzzy	[项目 计划].docx
+_test	test.js	none	-
+
+# Something left out in one of several words
+xmbg docx	项目季度报告.docx	fuzzy	[项目]季度[报告].[docx]
+项目报告 docx	项目季度报告.docx	fuzzy	[项目]季度[报告].[docx]
+gszd 2025	公司规章制度2025.docx	fuzzy	[公司]规章[制度2025].docx
+bjgl 2025	北京旅游攻略2025.docx	fuzzy	[北京]旅游[攻略2025].docx
+uc java	UserController.java	wordInitials	[U]ser[C]ontroller.[java]
+gfs exe	GoodFilesSetup.exe	wordInitials	[G]ood[F]iles[S]etup.[exe]
+dl pdf	Deep Learning with Python.pdf	wordInitials	[D]eep [L]earning with Python.[pdf]
+xmbg pdf	项目季度报告.docx	none	-
+
+# Word initials
+osi	OrderServiceImpl.java	wordInitials	[O]rder[S]ervice[I]mpl.java
+cv	Curriculum Vitae.pdf	wordInitials	[C]urriculum [V]itae.pdf
+pm	2024 Project-Manager.java	wordInitials	2024 [P]roject-[M]anager.java
+us	项目UserStory.docx	substring	项目[Us]erStory.docx
+sc	UserServiceController.java	wordInitials	User[S]ervice[C]ontroller.java
+
+# Where gaps may be
+xbg	项目季度报告.docx	fuzzy	[项]目季度[报告].docx
+xjbg	项目季度内部报告.docx	fuzzy	[项]目[季]度内部[报告].docx
+xjb	项目季度内部报告.docx	none	-
+xjbgao	项目季度报告.docx	fuzzy	[项]目[季]度[报告].docx
+appbg	app-Plan 项目报告.docx	fuzzy	[app]-Plan 项目[报告].docx
+xmbaog	项目季度报告.docx	fuzzy	[项目]季度[报告].docx
+nb	note项目book.txt	none	-
+
+# Limits of what may be wrong
+shcedlue	schedule.xlsx	none	-
+areport	report.docx	none	-
+xiagnm	项目.docx	none	-
+jeit	截图.png	none	-
+jiehu	计划.docx	none	-

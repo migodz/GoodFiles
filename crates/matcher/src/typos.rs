@@ -1,8 +1,10 @@
 //! Finds a text with typing errors: `reprot` in `report`, `xiagnmu` in `项目`.
 //!
-//! The first letter is always right, and so is the last one typed; digits are never wrong.
+//! The first letter is always right, digits and Chinese characters are too, and the last letter
+//! typed is only wrong in longer words that end there. In an extension no letter stands for
+//! another one: `main.rs` is not `main.js`.
 
-use crate::name::{Class, Fingerprint, Name};
+use crate::name::{Fingerprint, Name};
 use crate::options::Options;
 use crate::pattern::{APOSTROPHE, SPACE, U_UMLAUT};
 use crate::tables::TABLES;
@@ -19,6 +21,8 @@ pub struct Typos {
     neighbours: [u64; 26],
     letters: u64,
     last: u64,
+    /// What every name must have.
+    certain: Fingerprint,
     in_words: Rules,
     in_syllables: Option<Rules>,
     /// How many readings of a character count.
@@ -34,6 +38,8 @@ struct Rules {
     extra: u64,
     /// Letters that may be typed instead of the right one.
     wrong: Which,
+    /// The last letter may be wrong.
+    wrong_end: bool,
     /// The match ends with a word or a syllable.
     complete: bool,
 }
@@ -50,21 +56,28 @@ impl Rules {
     /// Short texts resemble too many names, above all in pinyin.
     fn new(units: &[u32], spoken: bool) -> Option<Self> {
         use Which::{All, Likely, None as Never};
-        let length = units.iter().filter(|&&unit| is_letter(unit)).count();
+        // An extension is often typed as well, but says little.
+        let dot = units.iter().rposition(|&unit| unit == u32::from('.'));
+        let stem = &units[..dot.filter(|&dot| dot > 0).unwrap_or(units.len())];
+        let letters = stem.iter().filter(|&&unit| is_letter(unit)).count();
+        let characters = stem.iter().filter(|&&unit| unit >= 0x3000).count();
+        let length = letters + characters;
         let (missing, extra, wrong) = match (length, spoken) {
-            (0..4, _) | (4, true) => return None,
+            _ if letters < 4 => return None,
+            (..=3, _) | (4, true) => return None,
             (4, false) => (All, Never, Never),
             (5, true) => (Likely, Likely, Never),
             (6, true) => (All, All, Likely),
             _ => (All, All, All),
         };
         Some(Self {
-            errors: if length >= 9 { 2 } else { 1 },
+            errors: if letters >= 9 { 2 } else { 1 },
             missing,
             extra: units.iter().enumerate().fold(0, |all, (at, &unit)| {
                 all | u64::from(extra.letter(unit)) << at
             }),
             wrong,
+            wrong_end: length >= 6,
             complete: length < if spoken { 7 } else { 5 },
         })
     }
@@ -138,7 +151,11 @@ impl Positions {
 #[derive(Clone, Copy)]
 pub struct Found {
     pub errors: usize,
-    end: usize,
+    /// Whether it starts where the name does.
+    pub at_start: bool,
+    /// Whether a word or a syllable ends with it.
+    pub complete: bool,
+    pub end: usize,
 }
 
 impl Typos {
@@ -146,7 +163,7 @@ impl Typos {
     pub fn new(units: &[u32], options: &Options) -> Option<Self> {
         // An apostrophe says exactly where a syllable ends.
         let borders = units.contains(&SPACE) || units.contains(&APOSTROPHE);
-        if borders || units.len() > LONGEST || !is_letter(*units.first()?) {
+        if borders || units.len() > LONGEST || units.is_empty() {
             return None;
         }
         let mut typos = Self {
@@ -156,16 +173,26 @@ impl Typos {
             neighbours: [0; 26],
             letters: 0,
             last: 1 << (units.len() - 1),
+            certain: Fingerprint::default(),
             in_words: Rules::new(units, false)?,
             in_syllables: Rules::new(units, true).filter(|_| options.pinyin),
             readings: options.readings(),
         };
         for (at, &unit) in units.iter().enumerate() {
-            let unit = if unit == U_UMLAUT { 0x76 } else { unit };
             let bit = 1 << at;
-            typos.fingerprint.add(unit);
             if is_letter(unit) {
                 typos.letters |= bit;
+            }
+            if unit == U_UMLAUT {
+                // Of `绿` or of a name such as `Müller`.
+                typos.ascii[20] |= bit;
+                typos.ascii[21] |= bit;
+                continue;
+            }
+            typos.fingerprint.add(unit);
+            let is_last = bit == typos.last && !typos.in_words.wrong_end;
+            if at == 0 || is_last || !is_letter(unit) {
+                typos.certain.add(unit);
             }
             match index(unit) {
                 Some(index) => typos.ascii[index] |= bit,
@@ -182,7 +209,8 @@ impl Typos {
 
     /// Every error leaves at most one letter of the text without its like in the name.
     pub fn may_match(&self, name: Fingerprint) -> bool {
-        (self.fingerprint.0 & !name.0).count_ones() as usize <= self.in_words.errors
+        let missing = self.fingerprint.0 & !name.0;
+        self.certain.is_in(name) && missing.count_ones() as usize <= self.in_words.errors
     }
 
     fn same(&self, unit: u32) -> u64 {
@@ -205,13 +233,15 @@ impl Typos {
         }
     }
 
-    /// Moves over one letter of the name. The second result tells with how many errors the
-    /// whole text ends right here.
-    fn step(&self, rules: &Rules, letter: u32, from: &Positions) -> (Positions, Option<usize>) {
+    /// Moves over one letter of the name.
+    fn step(&self, rules: &Rules, letter: u32, in_extension: bool, from: &Positions) -> Positions {
         let same = self.same(letter);
         // Neither the first letter nor the last one is wrong.
         let (first, last) = (1, self.last);
-        let wrong = self.instead(rules.wrong, letter) & !first & !last;
+        let wrong = match in_extension {
+            true => 0,
+            false => self.instead(rules.wrong, letter) & !first & !last,
+        };
         let extra = rules.extra & !first & !last;
         let missing = if rules.missing.letter(letter) {
             !first
@@ -220,19 +250,34 @@ impl Typos {
         };
         let swapped_letters = self.letters & self.letters >> 1 & !first;
         let mut to = Positions::default();
-        let mut ends = 0_u8;
         for errors in 0..=rules.errors {
             let (reached, swapped) = (from.reached[errors], from.swapped[errors]);
-            let here = (reached & same) << 1 | (swapped & same) << 2;
-            ends |= u8::from(here & last << 1 != 0) << errors;
-            to.reached[errors] |= here;
+            to.reached[errors] |= (reached & same) << 1 | (swapped & same) << 2;
             if errors < rules.errors {
                 to.reached[errors + 1] =
                     (reached & wrong) << 1 | reached & missing | (to.reached[errors] & extra) << 1;
                 to.swapped[errors + 1] = reached & same >> 1 & swapped_letters;
             }
         }
-        (to, (ends != 0).then(|| ends.trailing_zeros() as usize))
+        to
+    }
+
+    /// With how many errors the whole text ends with this letter of the name. `complete` says
+    /// that a word or a syllable ends there as well.
+    fn end(&self, rules: &Rules, letter: u32, complete: bool, before: &Positions) -> Option<usize> {
+        if rules.complete && !complete {
+            return None;
+        }
+        let same = self.same(letter);
+        let wrong = match rules.wrong_end && complete {
+            true => self.instead(Which::Likely, letter),
+            false => 0,
+        };
+        (0..=rules.errors).find(|&errors| {
+            let right = before.reached[errors] & same | (before.swapped[errors] & same) << 1;
+            let less = errors.checked_sub(1).map_or(0, |less| before.reached[less]);
+            (right | less & wrong) & self.last != 0
+        })
     }
 
     /// Looks in Latin words, or with `spoken` also in the syllables of Chinese characters. A
@@ -244,45 +289,52 @@ impl Typos {
         };
         let mut found: Option<Found> = None;
         let mut positions = Positions::default();
-        for (at, cell) in name.cells[..name.stem].iter().enumerate() {
-            if cell.is_symbol() {
-                // The text may leave it out.
-                let (to, _) = self.step(rules, cell.code, &positions);
-                positions.join(&to);
-                continue;
-            }
+        for (at, cell) in name.cells.iter().enumerate() {
             positions.reached[0] &= !1;
-            if cell.word && starts(at) {
+            if cell.word && at < name.stem && starts(at) {
                 positions.reached[0] |= 1;
             } else if positions.is_none() {
                 continue;
             }
-            let mut ends = None;
-            let mut to = Positions::default();
-            if cell.class != Class::Ideograph {
-                (to, ends) = self.step(rules, cell.code, &positions);
-                ends = ends.filter(|_| !rules.complete || name.is_word_end(at));
-            } else if spoken {
+            let is_end = name.is_word_end(at);
+            // Fewest errors and whether something ends there as well.
+            let mut ends = self
+                .end(rules, cell.code, is_end, &positions)
+                .map(|errors| (errors, !is_end));
+            let mut to = self.step(rules, cell.code, at > name.stem, &positions);
+            if cell.is_symbol() && at != name.stem {
+                // The text may leave it out.
+                to.join(&positions);
+            }
+            if spoken {
                 for &reading in cell.readings.iter().take(self.readings) {
                     let mut within = positions;
                     let spelling = &TABLES.syllables[reading as usize].spellings[0];
                     for (i, &letter) in spelling.iter().enumerate() {
-                        let end;
-                        (within, end) = self.step(rules, u32::from(letter), &within);
-                        if !rules.complete || i + 1 == spelling.len() {
-                            ends = [ends, end].into_iter().flatten().min();
-                        }
+                        let letter = u32::from(letter);
+                        let is_end = i + 1 == spelling.len();
+                        let end = self.end(rules, letter, is_end, &within);
+                        let end = end.map(|errors| (errors, !is_end));
+                        ends = [ends, end].into_iter().flatten().min();
+                        within = self.step(rules, letter, false, &within);
                     }
                     to.join(&within);
                 }
             }
             positions = to;
             // Without any error it is not for this kind of match to say.
-            if let Some(errors @ 1..) = ends
-                && found.is_none_or(|found| errors < found.errors)
-            {
-                found = Some(Found { errors, end: at });
-                if errors == 1 {
+            if let Some((errors @ 1.., incomplete)) = ends {
+                let is_better =
+                    |found: Found| (errors, incomplete) < (found.errors, !found.complete);
+                if found.is_none_or(is_better) {
+                    found = Some(Found {
+                        errors,
+                        at_start: false,
+                        complete: !incomplete,
+                        end: at,
+                    });
+                }
+                if errors == 1 && !incomplete {
                     break;
                 }
             }
@@ -299,7 +351,10 @@ impl Typos {
     }
 
     pub fn find(&self, name: &Name) -> Option<Found> {
-        self.best(name, |_| true)
+        let first = self.best(name, |at| at == name.first || at == 0);
+        let at_start = first.is_some();
+        let found = first.or_else(|| self.best(name, |_| true))?;
+        Some(Found { at_start, ..found })
     }
 
     /// Marks everything between the start and the end of the match.
@@ -307,15 +362,19 @@ impl Typos {
         let Some(best) = self.find(name) else {
             return;
         };
-        for start in (0..name.stem).filter(|&at| name.cells[at].word) {
+        let is_best = |start: usize| {
             let found = self.best(name, |at| at == start);
-            if let Some(found) = found.filter(|found| found.errors == best.errors) {
-                let cells = name.cells.iter().zip(marked).take(found.end + 1);
-                for (cell, marked) in cells.skip(start) {
-                    *marked |= !cell.is_symbol();
-                }
-                return;
-            }
+            found.is_some_and(|found| (found.errors, found.end) == (best.errors, best.end))
+        };
+        // The nearest one, unless the match starts with the name.
+        let start = [name.first, 0]
+            .into_iter()
+            .filter(|_| best.at_start)
+            .chain((0..=best.end).rev())
+            .find(|&start| is_best(start));
+        let cells = name.cells.iter().zip(marked).take(best.end + 1);
+        for (cell, marked) in cells.skip(start.unwrap_or(best.end)) {
+            *marked |= !cell.is_symbol();
         }
     }
 }

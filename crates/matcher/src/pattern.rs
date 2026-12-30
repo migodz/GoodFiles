@@ -4,8 +4,8 @@
 //! are matched so far. Every character of the name moves all positions at once, so the time
 //! depends on the length of the name alone.
 
-use crate::name::{Cell, Fingerprint, Name};
-use crate::options::{Options, variants};
+use crate::name::{Cell, Class, Fingerprint, Name};
+use crate::options::{Options, pairs, variants};
 use crate::tables::{Syllable, TABLES, initial_len};
 
 pub const SPACE: u32 = 0x20;
@@ -68,6 +68,8 @@ pub struct Pattern {
     /// How many readings of a character count, the usual one first.
     readings: usize,
     goal: u64,
+    /// Whether it can consist of the first letters of Latin words.
+    initials: bool,
 }
 
 /// Positions at which a syllable can follow.
@@ -115,6 +117,7 @@ impl Pattern {
             row_of: vec![0; TABLES.syllables.len()],
             readings: options.readings(),
             goal: 0,
+            initials: units.len() > 1 && units.iter().all(|unit| (0x61..=0x7A).contains(unit)),
             units,
         };
         if pattern.is_long() {
@@ -240,24 +243,17 @@ impl Pattern {
 
     /// The same for a pattern made with similar sounds.
     pub fn similar_fingerprint(&self, options: &Options) -> Fingerprint {
-        let mut changing: Vec<u32> = vec![];
-        for (one, other) in options
-            .sounds
-            .iter()
-            .filter_map(|pair| pair.split_once('/'))
-        {
-            let only = |a: &str, b: &str| a.chars().filter(|&c| !b.contains(c)).collect::<String>();
-            changing.extend(
-                (only(one, other) + &only(other, one))
-                    .chars()
-                    .map(u32::from),
-            );
+        let mut changing = String::new();
+        for (one, other) in pairs(&options.sounds) {
+            changing.extend(one.chars().filter(|&c| !other.contains(c)));
+            changing.extend(other.chars().filter(|&c| !one.contains(c)));
         }
+        let is_changing = |unit| changing.chars().any(|c| u32::from(c) == unit);
         let mut all = Fingerprint::default();
         for &unit in &self.units {
             let readings = self.of(TABLES.readings(unit));
             if readings.is_empty() {
-                if ![SPACE, APOSTROPHE, U_UMLAUT].contains(&unit) && !changing.contains(&unit) {
+                if ![SPACE, APOSTROPHE, U_UMLAUT].contains(&unit) && !is_changing(unit) {
                     all.add(unit);
                 }
                 continue;
@@ -289,6 +285,31 @@ impl Pattern {
     /// Adds the positions after a space or an apostrophe that the name does not have.
     fn pass_optional(&self, positions: u64) -> u64 {
         positions | (positions & self.optional) << 1
+    }
+
+    /// Whether these are the first letters of the Latin words with which the name starts: `gfs`
+    /// for `GoodFilesSetup`. Tells the cell of each.
+    pub fn find_initials(&self, name: &Name, mut found: impl FnMut(usize)) -> bool {
+        if !self.initials {
+            return false;
+        }
+        let mut units = self.units.iter();
+        for (at, cell) in name.cells[..name.stem].iter().enumerate() {
+            if cell.class == Class::Ideograph {
+                return false;
+            }
+            if !cell.word || !cell.is_letter() {
+                continue;
+            }
+            if units.next() != Some(&cell.code) {
+                return false;
+            }
+            found(at);
+            if units.len() == 0 {
+                return true;
+            }
+        }
+        false
     }
 
     /// Moves all positions over one character. The second result says whether the pattern ends

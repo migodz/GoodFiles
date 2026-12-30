@@ -220,8 +220,9 @@ fn read(tables: &'static Tables, code: u32) -> (Class, u32, &'static [u16]) {
         return (class, u32::from(folded), &[]);
     }
     let readings = tables.readings(code);
-    if !readings.is_empty() {
-        return (Class::Ideograph, tables.simplified(code), readings);
+    let simplified = tables.simplified(code);
+    if !readings.is_empty() || simplified != code {
+        return (Class::Ideograph, simplified, readings);
     }
     let Some(c) = char::from_u32(code) else {
         return (Class::Symbol, code, &[]);

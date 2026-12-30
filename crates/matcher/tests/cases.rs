@@ -53,6 +53,7 @@ fn names_match_as_people_type_them() {
             };
             assert!(may_match, "{text} | {name}");
             let is = marked(&query, name);
+            assert!(is.contains('['), "{text} | {name}");
             if highlight != "-" && is != highlight {
                 failures.push(format!("{text}: {is}, not {highlight}"));
             }
@@ -163,6 +164,14 @@ mod reference {
         }
         (start, inside)
     }
+
+    /// Whether the query is made of the first letters of the words before any hanzi.
+    pub fn is_initials(name: &str, query: &str) -> bool {
+        let words = name.split(|c: char| c >= '\u{80}').next().unwrap_or("");
+        let words = words.split('_').filter(|word| !word.is_empty());
+        let initials: String = words.filter_map(|word| word.chars().next()).collect();
+        query.len() > 1 && initials.starts_with(query)
+    }
 }
 
 #[test]
@@ -180,7 +189,9 @@ fn random_names_agree_with_trying_every_way() {
         "han", "zho", "n", "g", "中", "先", "x", "z",
     ];
     let mut kinds = std::collections::BTreeMap::new();
-    for _ in 0..20_000 {
+    let mut worst = Query::new("x").find(&Name::new("x")).unwrap().rank;
+    let mut best_loose = None;
+    for round in 0..20_000 {
         let name: String = (0..1 + random(5))
             .map(|_| parts[random(parts.len())])
             .collect();
@@ -196,7 +207,10 @@ fn random_names_agree_with_trying_every_way() {
             // cases check them.
             continue;
         }
-        let possible = if start.is_empty() { inside } else { start };
+        let mut possible = if start.is_empty() { inside } else { start };
+        if reference::is_initials(&name, &text) {
+            possible.push(MatchMethod::WordInitials);
+        }
         let method = found.map(|found| found.method);
         // Which one is best also depends on whether it covers the whole name.
         assert!(
@@ -204,15 +218,48 @@ fn random_names_agree_with_trying_every_way() {
             "{text} | {name}: {method:?}, not {possible:?}"
         );
         *kinds.entry(method.map(|method| method as u8)).or_insert(0) += 1;
-        if found.is_some() {
-            assert!(query.may_match(prepared.fingerprint()), "{text} | {name}");
+        let print = prepared.fingerprint();
+        if let Some(found) = found {
+            worst = worst.min(found.rank);
+            assert!(query.may_match(print), "{text} | {name}");
             assert!(!query.highlight(&prepared).is_empty(), "{text} | {name}");
+        } else if round % 8 == 0
+            && let Some(found) = query.find_loosely(&prepared)
+        {
+            best_loose = Some(found.rank).max(best_loose);
+            assert!(query.may_match_loosely(print), "{text} | {name}");
         }
     }
+    assert!(best_loose.is_some_and(|loose| loose < worst));
+    kinds.remove(&Some(MatchMethod::WordInitials as u8));
     assert!(
         kinds.len() == 4 && kinds.values().all(|&n| n > 100),
         "{kinds:?}"
     );
+}
+
+#[test]
+fn first_letters_of_words_are_found_from_the_start_only() {
+    let queries = ["xg", "gx", "xx", "zgx"].map(|text| (text, Query::new(text)));
+    let mut count = 0;
+    for name in 0..6_u32.pow(5) {
+        let name: String = (0..5)
+            .map(|at| ["x", "g", "z", "_", "", "安"][(name / 6_u32.pow(at) % 6) as usize])
+            .collect();
+        let prepared = Name::new(&name);
+        for (text, query) in &queries {
+            let found = query.find(&prepared).map(|found| found.method);
+            if name.contains(text) {
+                // At the start of a word the text itself is the better match.
+                continue;
+            }
+            let expected = reference::is_initials(&name, text);
+            let is = found == Some(MatchMethod::WordInitials);
+            assert_eq!(is, expected, "{text} | {name}");
+            count += usize::from(is);
+        }
+    }
+    assert!(count > 100, "{count}");
 }
 
 #[test]
@@ -240,14 +287,21 @@ fn any_text_can_be_matched_and_highlighted() {
         let mut name = Name::default();
         name.set_wide(&wide);
         let ranges = query.highlight(&name);
-        assert_eq!(
-            ranges.is_empty(),
-            query
-                .find(&name)
-                .or_else(|| query.find_loosely(&name))
-                .is_none(),
-            "{typed:?} | {wide:?}"
-        );
+        let print = name.fingerprint();
+        let matches = match (query.find(&name), query.find_loosely(&name)) {
+            (Some(strict), loose) => {
+                assert!(query.may_match(print), "{typed:?} | {wide:?}");
+                let above = loose.is_none_or(|loose| loose.rank < strict.rank);
+                assert!(above, "{typed:?} | {wide:?}");
+                true
+            }
+            (None, Some(_)) => {
+                assert!(query.may_match_loosely(print), "{typed:?} | {wide:?}");
+                true
+            }
+            (None, None) => false,
+        };
+        assert_eq!(!ranges.is_empty(), matches, "{typed:?} | {wide:?}");
         assert!(ranges.iter().all(|range| range.start < range.end));
         assert!(ranges.is_sorted_by(|a, b| a.end < b.start));
         assert!(
@@ -326,10 +380,13 @@ fn similar_sounds_follow_the_options() {
         let query = Query::with(text, &with(&[sounds]));
         assert_eq!(
             found(&query, name),
-            Some(MatchMethod::Fuzzy),
+            Some(MatchMethod::SimilarSound),
             "{text} | {name}"
         );
         assert!(query.may_match_loosely(Name::new(name).fingerprint()));
+        // Alone, so that no other kind of match hides a mistake.
+        let short = Query::with("zi si", &with(&["z/zh", "s/sh"]));
+        assert!(short.may_match_loosely(Name::new("只是.txt").fingerprint()));
         // Without it, another kind of error at best.
         let query = Query::with(text, &with(&[]));
         let strict = query.find(&Name::new(name));
@@ -352,4 +409,28 @@ fn long_and_unusual_text_is_treated_as_one_piece() {
     assert!(Query::new("(2").find(&Name::new("(-2) a.txt")).is_some());
     assert!(Query::new("NǙER").find(&Name::new("女儿.jpg")).is_some());
     assert!(Query::new("ΟΔΟΣ").find(&Name::new("οδος.txt")).is_some());
+}
+
+/// Both forms of a character count as one, also before a name is looked at.
+#[test]
+fn all_forms_of_a_character_are_found() {
+    for all_readings in [true, false] {
+        let options = Options {
+            all_readings,
+            ..Options::default()
+        };
+        for pair in include_str!("../data/simplified.txt").lines() {
+            let mut forms = pair.chars();
+            let (other, usual) = (forms.next().unwrap(), forms.next().unwrap());
+            let name = Name::new(&format!("{other}石.jpg"));
+            let query = Query::with(&format!("{usual}石"), &options);
+            assert!(query.find(&name).is_some(), "{pair}");
+            assert!(query.may_match(name.fingerprint()), "{pair}");
+            // `时` sounds like `石`.
+            let query = Query::with(&format!("{usual}时"), &options);
+            let found = query.find_loosely(&name).map(|found| found.method);
+            assert_eq!(found, Some(MatchMethod::SimilarSound), "{pair}");
+            assert!(query.may_match_loosely(name.fingerprint()), "{pair}");
+        }
+    }
 }

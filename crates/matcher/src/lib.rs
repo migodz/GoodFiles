@@ -56,6 +56,8 @@ struct Loose {
 }
 
 struct Similar {
+    /// With any separators where `_` or `-` was typed, or none.
+    separated: Option<Pattern>,
     sounds: Pattern,
     fingerprint: Fingerprint,
     typos: Option<Typos>,
@@ -68,15 +70,16 @@ pub struct Match {
     pub rank: Rank,
 }
 
-/// Compares names that match the same query: first by the kind of match, then by how much of
-/// the name it covers.
+/// Compares names that match the same query: first by the kind of match, then by its place and
+/// by how much of the name it covers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Rank(u16);
 
 impl Rank {
-    fn new(tier: Tier, complete: bool, name: &Name) -> Self {
+    fn new(score: Score, name: &Name) -> Self {
         let brevity = 127 - name.cells.len().min(127) as u16;
-        Self((tier as u16) << 8 | u16::from(complete) << 7 | brevity)
+        let place = (score.tier as u16) << 2 | score.place as u16;
+        Self(place << 8 | u16::from(score.complete) << 7 | brevity)
     }
 
     pub fn value(self) -> u16 {
@@ -90,15 +93,19 @@ impl Rank {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
     ScatteredSimilar,
-    TwoTypos,
+    /// Two of them, or before the end of a word.
+    Typos,
     TwoGaps,
     OneGap,
-    WordInitials,
+    /// Some words whole, others by their first letter: `vscode`.
+    PartialInitials,
     OneTypo,
     SimilarSound,
+    OtherSeparators,
     Scattered,
     Middle,
     ExtensionPart,
+    WordInitials,
     SpacedInside,
     MixedInside,
     InitialsInside,
@@ -134,13 +141,14 @@ impl Tier {
                 MatchMethod::PinyinInitials
             }
             Self::MixedStart | Self::MixedInside => MatchMethod::PinyinMixed,
+            Self::WordInitials | Self::PartialInitials => MatchMethod::WordInitials,
+            Self::SimilarSound => MatchMethod::SimilarSound,
             Self::ScatteredSimilar
+            | Self::Typos
             | Self::TwoGaps
             | Self::OneGap
-            | Self::WordInitials
-            | Self::TwoTypos
             | Self::OneTypo
-            | Self::SimilarSound => MatchMethod::Fuzzy,
+            | Self::OtherSeparators => MatchMethod::Fuzzy,
         }
     }
 
@@ -164,9 +172,54 @@ impl Tier {
     }
 }
 
-/// The best way in which a pattern is found in a name, and whether its last syllable is
-/// complete.
-fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
+/// How good a match is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Score {
+    tier: Tier,
+    place: Place,
+    /// Whether the last syllable is complete.
+    complete: bool,
+}
+
+/// Where a similar text is found. All others have tiers for that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Inside,
+    Start,
+    Whole,
+}
+
+impl Score {
+    fn new(tier: Tier, complete: bool) -> Self {
+        Self {
+            tier,
+            place: Place::Inside,
+            complete,
+        }
+    }
+
+    /// The same place, but only for a similar text.
+    fn similar(self, tier: Tier) -> Self {
+        let place = match self.tier {
+            Tier::Exact | Tier::WholeFull | Tier::WholeInitials => Place::Whole,
+            Tier::Prefix
+            | Tier::FullStart
+            | Tier::InitialsStart
+            | Tier::MixedStart
+            | Tier::SpacedStart
+            | Tier::WordInitials => Place::Start,
+            _ => Place::Inside,
+        };
+        Self {
+            tier,
+            place,
+            ..self
+        }
+    }
+}
+
+/// The best way in which a pattern is found in a name.
+fn best(pattern: &Pattern, name: &Name) -> Option<Score> {
     let literal = pattern
         .find_literal(name)
         .map(|(start, found)| match start {
@@ -178,9 +231,12 @@ fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
             Start::Extension => Tier::ExtensionPart,
             Start::Anywhere => Tier::Middle,
         });
-    let mut best = literal.map(|tier| (tier, true));
+    let mut best = literal.map(|tier| Score::new(tier, true));
     if literal >= Some(Tier::Prefix) {
         return best;
+    }
+    if literal < Some(Tier::WordInitials) && pattern.find_initials(name, |_| {}) {
+        best = Some(Score::new(Tier::WordInitials, true));
     }
     let find = |typing, start| pattern.find(name, typing, start);
     // The mixed kind includes the others.
@@ -218,7 +274,7 @@ fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
                 Tier::MixedInside,
             ),
         ] {
-            if best.is_some_and(|(found, _)| found > whole) {
+            if best.is_some_and(|best| best.tier > whole) {
                 break;
             }
             if let Some(found) = find(typing, start) {
@@ -227,7 +283,7 @@ fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
                 } else {
                     tier
                 };
-                best = best.max(Some((tier, found.complete)));
+                best = best.max(Some(Score::new(tier, found.complete)));
             }
         }
     }
@@ -239,7 +295,7 @@ fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
         } else {
             Tier::SpacedInside
         };
-        best = Some((tier, true));
+        best = Some(Score::new(tier, true));
     }
     best
 }
@@ -247,24 +303,52 @@ fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
 /// Marks the cells that a pattern covers. False if it is not found.
 fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) -> bool {
     let found = best(pattern, name);
-    if let Some((tier, _)) = found {
-        let (typing, start) = tier.place();
-        pattern.mark(name, typing, start, marked);
+    match found.map(|score| score.tier) {
+        Some(Tier::WordInitials) => {
+            pattern.find_initials(name, |at| marked[at] = true);
+        }
+        Some(tier) => {
+            let (typing, start) = tier.place();
+            pattern.mark(name, typing, start, marked);
+        }
+        None => {}
     }
     found.is_some()
 }
 
+/// In which way a text is similar.
+#[derive(Clone, Copy)]
+enum Similarity {
+    Separators,
+    Sounds,
+    Typos,
+    Gaps,
+}
+
 impl Similar {
     fn new(pattern: &Pattern, options: &Options) -> Self {
-        let units = pattern.units();
-        let sounds = Pattern::with_sounds(units.to_vec(), options, true);
+        let is_separator = |unit| [0x5F, 0x2D].contains(&unit);
+        let mut units = pattern.units().to_vec();
+        let mut separated = None;
+        // At the ends they are meant.
+        if let [_, inside @ .., _] = &mut units[..]
+            && inside.iter().any(|&unit| is_separator(unit))
+        {
+            for unit in inside.iter_mut().filter(|unit| is_separator(**unit)) {
+                *unit = SPACE;
+            }
+            separated = Some(Pattern::new(units.clone(), options));
+        }
+        let sounds = Pattern::with_sounds(units, options, true);
         Self {
             fingerprint: sounds.similar_fingerprint(options),
+            separated,
             sounds,
-            typos: Typos::new(units, options),
+            typos: Typos::new(pattern.units(), options),
         }
     }
 
+    /// Without the names that only leave something out, which match the text itself as well.
     fn may_match(&self, name: Fingerprint) -> bool {
         self.fingerprint.is_in(name)
             || self
@@ -273,33 +357,67 @@ impl Similar {
                 .is_some_and(|typos| typos.may_match(name))
     }
 
-    /// A single character has too many others with its sound.
-    fn has_sound(&self) -> bool {
-        self.sounds.units().len() > 1
-    }
-
-    fn find(&self, name: &Name) -> Option<(Tier, bool)> {
-        if self.has_sound()
-            && let Some((_, complete)) = best(&self.sounds, name)
+    /// `pattern` is the text itself.
+    fn find(&self, pattern: &Pattern, name: &Name) -> Option<(Score, Similarity)> {
+        if let Some(separated) = &self.separated
+            && let Some(score) = best(separated, name)
         {
-            return Some((Tier::SimilarSound, complete));
+            let score = score.similar(Tier::OtherSeparators);
+            return Some((score, Similarity::Separators));
         }
-        let found = self.typos.as_ref()?.find(name)?;
-        let tier = if found.errors == 1 {
-            Tier::OneTypo
-        } else {
-            Tier::TwoTypos
-        };
-        Some((tier, true))
+        // A single character has too many others with its sound.
+        if self.sounds.units().len() > 1
+            && let Some(score) = best(&self.sounds, name)
+        {
+            return Some((score.similar(Tier::SimilarSound), Similarity::Sounds));
+        }
+        let typos = self.typos.as_ref().and_then(|typos| typos.find(name));
+        let typos = typos.map(|found| Score {
+            tier: if found.errors == 1 && found.complete {
+                Tier::OneTypo
+            } else {
+                Tier::Typos
+            },
+            place: match found.at_start {
+                true if name.is_whole(found.end) => Place::Whole,
+                true => Place::Start,
+                false => Place::Inside,
+            },
+            complete: found.complete,
+        });
+        if let Some(score) = typos.filter(|score| score.tier == Tier::OneTypo) {
+            return Some((score, Similarity::Typos));
+        }
+        let gaps = gaps::find(pattern, name).map(|found| {
+            let tier = match found.gaps {
+                0 => Tier::PartialInitials,
+                1 => Tier::OneGap,
+                _ => Tier::TwoGaps,
+            };
+            Score::new(tier, true)
+        });
+        match gaps > typos {
+            true => gaps.map(|score| (score, Similarity::Gaps)),
+            false => typos.map(|score| (score, Similarity::Typos)),
+        }
     }
 
-    fn mark(&self, name: &Name, marked: &mut [bool]) {
-        if self.has_sound() && mark(&self.sounds, name, marked) {
-            return;
+    /// False if it is not found.
+    fn mark(&self, pattern: &Pattern, name: &Name, marked: &mut [bool]) -> bool {
+        let Some((_, similarity)) = self.find(pattern, name) else {
+            return false;
+        };
+        match (similarity, &self.separated, &self.typos) {
+            (Similarity::Separators, Some(separated), _) => {
+                mark(separated, name, marked);
+            }
+            (Similarity::Typos, _, Some(typos)) => typos.mark(name, marked),
+            (Similarity::Gaps, ..) => gaps::mark(pattern, name, marked),
+            _ => {
+                mark(&self.sounds, name, marked);
+            }
         }
-        if let Some(typos) = &self.typos {
-            typos.mark(name, marked);
-        }
+        true
     }
 }
 
@@ -363,22 +481,22 @@ impl Query {
 
     pub fn find(&self, name: &Name) -> Option<Match> {
         let phrase = self.phrase.as_ref()?;
-        if let Some((tier, complete)) = best(phrase, name) {
+        if let Some(score) = best(phrase, name) {
             return Some(Match {
-                method: tier.method(),
-                rank: Rank::new(tier, complete, name),
+                method: score.tier.method(),
+                rank: Rank::new(score, name),
             });
         }
         let mut all = None;
         for word in &self.words {
-            let (tier, complete) = best(word, name)?;
-            let (method, all_complete) = all.unwrap_or((MatchMethod::Exact, true));
-            all = Some((tier.method().max(method), complete && all_complete));
+            let score = best(word, name)?;
+            let (method, complete) = all.unwrap_or((MatchMethod::Exact, true));
+            all = Some((score.tier.method().max(method), score.complete && complete));
         }
         all.map(|(method, complete)| Match {
             // No single word is the whole of what was typed.
             method: method.max(MatchMethod::Substring),
-            rank: Rank::new(Tier::Scattered, complete, name),
+            rank: Rank::new(Score::new(Tier::Scattered, complete), name),
         })
     }
 
@@ -395,32 +513,17 @@ impl Query {
     /// does not accept, when these are not enough.
     pub fn find_loosely(&self, name: &Name) -> Option<Match> {
         let (phrase, loose) = (self.phrase.as_ref()?, self.loose()?);
-        let found = |tier: Tier, complete| Match {
-            method: tier.method(),
-            rank: Rank::new(tier, complete, name),
-        };
-        let similar = loose.phrase.find(name);
-        if let Some((tier, complete)) = similar.max(self.gaps(phrase, name)) {
-            return Some(found(tier, complete));
+        let mut score = loose.phrase.find(phrase, name).map(|(score, _)| score);
+        if score.is_none() && !self.words.is_empty() {
+            let all = self.words.iter().zip(&loose.words).all(|(word, similar)| {
+                best(word, name).is_some() || similar.find(word, name).is_some()
+            });
+            score = all.then(|| Score::new(Tier::ScatteredSimilar, true));
         }
-        let mut words = self.words.iter().zip(&loose.words);
-        let all = !self.words.is_empty()
-            && words
-                .all(|(word, similar)| best(word, name).is_some() || similar.find(name).is_some());
-        all.then(|| found(Tier::ScatteredSimilar, true))
-    }
-
-    /// Several words have their own way of leaving something out.
-    fn gaps(&self, phrase: &Pattern, name: &Name) -> Option<(Tier, bool)> {
-        if !self.words.is_empty() {
-            return None;
-        }
-        let tier = match gaps::find(phrase, name)?.gaps {
-            0 => Tier::WordInitials,
-            1 => Tier::OneGap,
-            _ => Tier::TwoGaps,
-        };
-        Some((tier, true))
+        score.map(|score| Match {
+            method: score.tier.method(),
+            rank: Rank::new(score, name),
+        })
     }
 
     /// The parts of a name that match, also loosely; none when it does not. The rows on the
@@ -442,7 +545,7 @@ impl Query {
     }
 
     fn mark(&self, name: &Name, marked: &mut [bool]) -> Option<()> {
-        let (phrase, loose) = (self.phrase.as_ref()?, self.loose()?);
+        let phrase = self.phrase.as_ref()?;
         if self.find(name).is_some() {
             if !mark(phrase, name, marked) {
                 for word in &self.words {
@@ -451,15 +554,11 @@ impl Query {
             }
             return Some(());
         }
-        let (similar, gaps) = (loose.phrase.find(name), self.gaps(phrase, name));
-        if gaps > similar {
-            gaps::mark(phrase, name, marked);
-        } else if similar.is_some() {
-            loose.phrase.mark(name, marked);
-        } else if self.find_loosely(name).is_some() {
+        let loose = self.loose()?;
+        if !loose.phrase.mark(phrase, name, marked) && self.find_loosely(name).is_some() {
             for (word, similar) in self.words.iter().zip(&loose.words) {
                 if !mark(word, name, marked) {
-                    similar.mark(name, marked);
+                    similar.mark(word, name, marked);
                 }
             }
         }
