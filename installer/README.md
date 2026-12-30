@@ -177,7 +177,7 @@ goodfiles-release bundle --setup goodfiles-setup.exe --release release.json --pa
 
 ### 卸载
 
-`uninstall.exe` 将自身复制到临时文件夹，由副本完成卸载，因此可以删除安装文件夹中的全部内容。依次关闭应用、运行 `goodfiles.exe --remove-integration` 以撤销应用写入系统的设置、删除快捷方式与注册表项，最后删除文件。安装文件夹中不属于应用的文件保留。
+`uninstall.exe` 将自身复制到临时文件夹，由副本完成卸载，因此可以删除安装文件夹中的全部内容。依次关闭应用、运行 `goodfiles.exe --remove-integration` 以撤销应用写入系统的设置、删除快捷方式与注册表项，最后删除文件。安装文件夹中不属于应用的文件保留。安装时创建的上级文件夹（例如新用户的 `%LOCALAPPDATA%\Programs`）为空时一并删除；安装前已有的不删除。
 
 应用写入系统的设置都在 `HKEY_CURRENT_USER` 中，由应用自行还原。应用无法运行（例如文件损坏）时，由卸载程序清理，因此无论应用是否成功，卸载程序都检查一次以下各项（`crates/setup/src/system/entries.rs`）：
 
@@ -186,7 +186,7 @@ goodfiles-release bundle --setup goodfiles-setup.exe --release release.json --pa
 | 登录时运行 | `…\CurrentVersion\Run` 与 `…\Explorer\StartupApproved\Run` 的 `GoodFiles` 值 |
 | 默认文件管理器 | `Software\Classes` 中 `Directory`、`Drive` 与“新建窗口”的命令。有备份时（`Software\GoodFiles\DefaultFileManager`）还原为原来的值 |
 | 通知 | `Software\Classes\AppUserModelId\GoodFiles.GoodFiles`、通知的启动命令，以及通知中心中的通知 |
-| 跳转列表 | GoodFiles 的任务与最近使用的项目 |
+| 跳转列表 | GoodFiles 的任务与最近使用的项目，以及 Windows 在 `…\CurrentVersion\Search\JumplistData` 中为其写入的值 |
 
 只有仍指向本安装位置的值才会更改或删除，其他程序或其他安装写入的值保持不变。应用增加新的系统设置时，须同时更新此处。
 

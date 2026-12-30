@@ -7,6 +7,9 @@ use std::path::PathBuf;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
+/// See [`Registration::set_made_folders`].
+const MADE_FOLDERS: &str = "MadeFolders";
+
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
 /// The entry in the list of installed programs, for the current user.
@@ -66,6 +69,19 @@ impl Registration {
             set_version(&Key::open(&self.key)?, version, size)?;
         }
         Ok(())
+    }
+
+    /// How many folders around that of the installation were not there before, such as
+    /// `%LOCALAPPDATA%\Programs` for the first program of a user. They go with it if they are
+    /// empty then. Later updates leave the number as it is.
+    pub(super) fn set_made_folders(&self, count: usize) -> io::Result<()> {
+        Key::open(&self.key)?.set_text(MADE_FOLDERS, count.to_string())
+    }
+
+    pub(super) fn made_folders(&self) -> usize {
+        read_text(HKEY_CURRENT_USER, &self.key, MADE_FOLDERS)
+            .and_then(|text| text.to_str()?.parse().ok())
+            .unwrap_or(0)
     }
 
     /// The installation that Windows knows of, if it is still there.

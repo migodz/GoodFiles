@@ -93,7 +93,9 @@ impl Uninstall<'_> {
 
         let mut is_complete = left.len() == shortcuts;
         if is_complete {
+            let mut made_folders = 0;
             if is_registered {
+                made_folders = self.registration.made_folders();
                 self.registration.remove().map_err(UninstallError::Failed)?;
             }
             // Last, because it may let `uninstall.exe` end, and others wait for that.
@@ -103,6 +105,8 @@ impl Uninstall<'_> {
             }
             // Fails when the user has put something there, which is the intention.
             let _ = patiently(Duration::from_secs(1), || fs::remove_dir(root));
+            let around = root.ancestors().skip(1).take(made_folders);
+            around.map(fs::remove_dir).take_while(Result::is_ok).count();
         }
         Ok(Removal {
             integration,

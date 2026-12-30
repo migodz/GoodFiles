@@ -23,6 +23,8 @@ use windows::core::HSTRING;
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 /// Whether the user has turned that off in the Task Manager.
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+/// Where Windows itself notes when a jump list has changed, by the name of the application.
+const JUMP_LISTS: &str = r"Software\Microsoft\Windows\CurrentVersion\Search\JumplistData";
 const CLASSES: &str = r"Software\Classes";
 /// Of folders and drives. The verb is the default one of the class while it is ours.
 const OPEN: [&str; 2] = [r"Directory\shell", r"Drive\shell"];
@@ -83,17 +85,11 @@ impl Entries {
 
     /// The menu of the icon on the taskbar, with the names of folders. It belongs to all copies.
     pub(super) fn remove_jump_list(&self) -> io::Result<()> {
-        if !self.below.is_empty() {
-            return Ok(());
-        }
-        let _com = Com::new()?;
-        // SAFETY: Plain calls; the text lives until they return.
-        unsafe {
-            let list: ICustomDestinationList =
-                CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
-            list.DeleteList(&HSTRING::from(APP_ID))?;
-        }
-        Ok(())
+        let list = match self.below.is_empty() {
+            true => delete_jump_list(),
+            false => Ok(()),
+        };
+        list.and(delete_value(&self.key(JUMP_LISTS), APP_ID))
     }
 
     fn key(&self, key: &str) -> String {
@@ -177,6 +173,17 @@ impl Entries {
         delete_tree(&format!(r"{classes}\AppUserModelId\{APP_ID}"))?;
         delete_tree(&activator)
     }
+}
+
+fn delete_jump_list() -> io::Result<()> {
+    let _com = Com::new()?;
+    // SAFETY: Plain calls; the text lives until they return.
+    unsafe {
+        let list: ICustomDestinationList =
+            CoCreateInstance(&DestinationList, None, CLSCTX_INPROC_SERVER)?;
+        list.DeleteList(&HSTRING::from(APP_ID))?;
+    }
+    Ok(())
 }
 
 struct Note {

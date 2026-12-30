@@ -89,7 +89,7 @@ impl Install<'_> {
             return Err(InstallError::Newer(newer.clone()));
         }
         let before = Before::new(self.installation);
-        let result = self.place(installed.as_ref(), progress);
+        let result = self.place(installed.as_ref(), &before, progress);
         if result.is_err() {
             self.undo(&before, installed.is_none());
         }
@@ -99,6 +99,7 @@ impl Install<'_> {
     fn place(
         &mut self,
         installed: Option<&Version>,
+        before: &Before,
         progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<(), InstallError> {
         let Self {
@@ -125,6 +126,9 @@ impl Install<'_> {
         let register = || registration.write(installation, &version.to_string(), size);
         if installed.is_none() {
             register()?;
+            let root = installation.root();
+            let made = before.missing.iter().filter(|made| root.starts_with(made));
+            registration.set_made_folders(made.count().saturating_sub(1))?;
             match shortcuts.create(Place::StartMenu, installation) {
                 // The user already has something else called GoodFiles there.
                 Ok(()) | Err(ShortcutError::Taken) => {}
