@@ -651,3 +651,41 @@ test("the scroll bar while the rest arrives chooses the position", async ({ page
   await complete(page);
   expect(await topOf(page)).toBeLessThan(100);
 });
+
+test("only the rows in view are drawn while the scroll bar is dragged", async ({ page }) => {
+  await page.goto(open({ rows: "100000" }));
+  await expect(page.locator("#folder-row-30")).toBeAttached();
+  const view = page.locator("[data-scroll-area]");
+  const bar = await page.locator('[data-scroll-area] + [aria-hidden="true"]').boundingBox();
+  if (!bar) throw new Error("No scroll bar");
+  const x = bar.x + bar.width / 2;
+  await page.mouse.move(x, bar.y + 5);
+  await page.mouse.down();
+  await expect(view).toHaveAttribute("data-dragged", "");
+  await view.evaluate((element) => {
+    const rows = () => [...element.querySelectorAll('[id^="folder-row"]')];
+    const before = new Set(rows().map(({ id }) => id));
+    // In the frame of the first step, before the rows around the visible part follow.
+    element.addEventListener(
+      "scroll",
+      () => {
+        const box = element.getBoundingClientRect();
+        const now = rows();
+        const seen = now.filter((row) => {
+          const { top, bottom } = row.getBoundingClientRect();
+          return bottom > box.top && top < box.bottom;
+        });
+        const drawn = now.filter(({ id }) => !before.has(id)).length;
+        element.setAttribute("data-test", JSON.stringify({ drawn, seen: seen.length }));
+      },
+      { once: true },
+    );
+  });
+  await page.mouse.move(x, bar.y + 300);
+  await expect(view).toHaveAttribute("data-test", /drawn/);
+  const { drawn, seen } = JSON.parse((await view.getAttribute("data-test")) ?? "{}");
+  expect(seen).toBeGreaterThan(10);
+  expect(drawn).toBeLessThanOrEqual(seen + 2);
+  await page.mouse.up();
+  await expect(view).not.toHaveAttribute("data-dragged");
+});

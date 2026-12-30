@@ -189,6 +189,18 @@ describe("while the rest of a folder arrives that was seen before", () => {
     expect(get().reveal).toEqual({ top: 70 });
   });
 
+  test("scrolling in one folder does not count for the next", async () => {
+    chosePosition();
+    void openFolder(place("E:"));
+    await arrive("E:");
+    void openFolder(work);
+    listing = await arrive("D:", names.slice(0, 2), false);
+    const { reveal } = get();
+    order(listing, 2, names);
+    expect(get().reveal).not.toBe(reveal);
+    expect(get().reveal).toEqual({ top: 70 });
+  });
+
   test("leaving again remembers where the reader went, and the whole selection", async () => {
     chosePosition();
     leaveFolder(work, 30);

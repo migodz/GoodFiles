@@ -172,7 +172,7 @@ test("many tabs leave the window buttons free", async ({ page }) => {
   await expect(page.locator("[role=tab][aria-selected=true]")).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Control+Tab");
   await expect(tabs(page).nth(0)).toBeInViewport({ ratio: 1 });
-  for (const icon of await page.locator("[role=tab] svg").all()) {
+  for (const icon of await page.locator("[role=tab] :is(svg, [data-glyph])").all()) {
     expect((await icon.boundingBox())?.width).toBeGreaterThanOrEqual(17);
   }
   await picture(page, "frame-many-tabs");
