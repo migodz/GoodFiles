@@ -9,16 +9,26 @@ export interface Watched {
   subscribe(changed: () => void): () => void;
 }
 
-export interface CommandSpec {
+export type CommandSpec = CommandBase & (Always | Sometimes);
+
+interface Always {
+  enabled?: undefined;
+  watch?: undefined;
+}
+
+interface Sometimes {
+  /** False hides the command and lets its shortcut pass through. */
+  enabled: () => boolean;
+  /** Stores that `enabled` reads, so that buttons and menus follow. */
+  watch: readonly Watched[];
+}
+
+interface CommandBase {
   /** `<feature>.<name>`. Its title is the message `<feature>.command.<name>`. */
   id: string;
   icon?: Icon;
   /** Default shortcuts, for example `Ctrl+Shift+F`. People can change them. */
   shortcuts?: readonly string[];
-  /** False hides the command and lets its shortcut pass through. */
-  enabled?: () => boolean;
-  /** Stores that `enabled` reads, so that buttons and menus follow. */
-  watch?: readonly Watched[];
   /**
    * True lets the shortcut work now although a dialog is open. By default a dialog keeps all
    * keys from the page behind it.

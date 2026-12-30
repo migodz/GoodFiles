@@ -120,7 +120,7 @@ jobs:
           if [ -n "$BASE_EXE" ]; then
             pnpm perf --rounds 5 --base "$BASE_EXE"
           else
-            pnpm perf --rounds 3
+            pnpm perf --rounds 5
           fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()

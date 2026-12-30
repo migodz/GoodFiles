@@ -8,6 +8,13 @@ pub const fn background(dark: bool) -> [u8; 3] {
     }
 }
 
+/// `DWMWA_BORDER_COLOR` of a window. The shadow marks a light window well enough; a dark one
+/// needs a line to stand out from a dark desktop.
+#[cfg(any(windows, test))]
+pub const fn border(dark: bool) -> u32 {
+    if dark { 0x003C_3F40 } else { 0xFFFF_FFFE }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -23,5 +30,12 @@ mod tests {
                 format!("#{r:02X}{g:02X}{b:02X}")
             );
         }
+    }
+
+    #[test]
+    fn only_dark_windows_have_a_line_around_them() {
+        const NONE: u32 = 0xFFFF_FFFE;
+        assert_eq!(border(false), NONE);
+        assert_ne!(border(true), NONE);
     }
 }

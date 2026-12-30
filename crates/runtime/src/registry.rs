@@ -676,8 +676,10 @@ mod tests {
             });
         };
         let view = json!({
-            "sort": "name", "descending": false, "foldersFirst": true,
-            "showHidden": false, "collation": "pinyin", "filter": "",
+            "sort": "name", "descending": false, "foldersFirst": true, "group": null,
+            "showHidden": false, "showProtected": false, "collation": "pinyin",
+            "filter": "", "kinds": [], "tags": [],
+            "modifiedAfterMs": null, "modifiedBeforeMs": null,
         });
         ask("browse.open", json!({ "path": "a", "view": view }));
         for listing in 0..400 {

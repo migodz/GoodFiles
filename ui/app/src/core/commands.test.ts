@@ -30,7 +30,7 @@ test("a command that fails says why, and one that does not apply does nothing", 
     {
       id: "test",
       commands: [
-        { id: "test.off", enabled: () => false, run },
+        { id: "test.off", enabled: () => false, watch: [], run },
         { id: "test.later", run: async () => run() },
         { id: "test.now", run },
       ],
