@@ -114,9 +114,10 @@ hetogn	合同.pdf	合同终稿.docx	入职合同.docx
 reprot	report.docx	report_final.docx	my report.docx
 项目 计划	计划_项目.docx	向目计划.docx
 zhaopian	照片.jpg	zhaopain.jpg	照相机名片.jpg
-main_window	main_window.rs	MainWindow.xaml
+main_window	main_window.rs	MainWindow.xaml	MainWindowHelpers.cpp	OldMainWindow.xaml	main_windwo.rs
 
 # First letters of words before the middle of one, after pinyin
 osi	OrderServiceImpl.java	posix.h
 pm	拼命.txt	产品名单.txt	ProjectManager.java	jpmorgan.pdf
 js	main.js	j_s.txt
+7z	7z.txt	a.7z	7-z.txt

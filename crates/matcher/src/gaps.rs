@@ -161,9 +161,12 @@ pub fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) {
             layers.is_some_and(|active| active.all() & bit != 0)
         };
         let is_initial = |at: usize| name.cells[at].word && name.cells[at].is_letter();
-        // Only where a word starts can the word before have been left out.
+        // Only the word right before this one can have been left out but for its first letter.
         let initial = (is_initial(at) && at < name.stem)
-            .then(|| (0..at).rev().find(|&at| is_initial(at)))
+            .then(|| {
+                let words = |&at: &usize| name.cells[at].class != Class::Ideograph;
+                (0..at).rev().take_while(words).find(|&at| is_initial(at))
+            })
             .flatten();
         if let Some(initial) = initial.filter(|&initial| ends(initial, gaps)) {
             at = initial;

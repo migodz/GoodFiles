@@ -355,6 +355,11 @@ fn only_the_usual_reading_can_be_accepted() {
         ("xiangmu", "项目.docx", true),
         // The typing error does not bring the reading back.
         ("yinyeu", "音乐.docx", false),
+        ("虫生", "重生.docx", false),
+        ("重生", "虫生.docx", false),
+        ("zhenmi", "縝密.docx", true),
+        ("jiyu", "鯽魚.jpg", true),
+        ("zhuzuo", "著作.docx", true),
     ] {
         let query = Query::with(text, &options);
         assert_eq!(found(&query, name).is_some(), usual, "{text} | {name}");

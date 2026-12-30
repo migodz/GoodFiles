@@ -265,7 +265,9 @@ impl Typos {
     /// With how many errors the whole text ends with this letter of the name. `complete` says
     /// that a word or a syllable ends there as well.
     fn end(&self, rules: &Rules, letter: u32, complete: bool, before: &Positions) -> Option<usize> {
-        if rules.complete && !complete {
+        let near = before.reached.iter().chain(&before.swapped);
+        let near = near.fold(0, |all, &positions| all | positions);
+        if near & (self.last | self.last >> 1) == 0 || rules.complete && !complete {
             return None;
         }
         let same = self.same(letter);
@@ -351,10 +353,15 @@ impl Typos {
     }
 
     pub fn find(&self, name: &Name) -> Option<Found> {
+        let anywhere = self.best(name, |_| true)?;
         let first = self.best(name, |at| at == name.first || at == 0);
-        let at_start = first.is_some();
-        let found = first.or_else(|| self.best(name, |_| true))?;
-        Some(Found { at_start, ..found })
+        Some(match first {
+            Some(found) => Found {
+                at_start: true,
+                ..found
+            },
+            None => anywhere,
+        })
     }
 
     /// Marks everything between the start and the end of the match.

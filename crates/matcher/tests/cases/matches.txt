@@ -1054,3 +1054,16 @@ areport	report.docx	none	-
 xiagnm	项目.docx	none	-
 jeit	截图.png	none	-
 jiehu	计划.docx	none	-
+project.rs	project.js	none	-
+repory	reporting.docx	none	-
+reporz	report.docx	none	-
+indez	index.html	none	-
+direcotyr	directory.txt	fuzzy	[directory].txt
+direcotyr	directory_old.txt	fuzzy	[directory]_old.txt
+shcedlue.docx	schedule.docx	none	-
+lüyuo	旅游攻略.docx	fuzzy	[旅游]攻略.docx
+yiyue	音乐.mp3	fuzzy	[音乐].mp3
+rwport xm	项目 report.docx	fuzzy	[项目] [report].docx
+2026.03.01	Screenshot 2026-03-01.png	fuzzy	Screenshot [2026-03-01].png
+2026/03/01	Screenshot 2026-03-01.png	fuzzy	Screenshot [2026-03-01].png
+zhg	中先h西g.txt	fuzzy	[中]先h西[g].txt

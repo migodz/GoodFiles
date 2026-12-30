@@ -56,7 +56,7 @@ struct Loose {
 }
 
 struct Similar {
-    /// With any separators where `_` or `-` was typed, or none.
+    /// With any separators, or none, where one was typed.
     separated: Option<Pattern>,
     sounds: Pattern,
     fingerprint: Fingerprint,
@@ -327,24 +327,27 @@ enum Similarity {
 
 impl Similar {
     fn new(pattern: &Pattern, options: &Options) -> Self {
-        let is_separator = |unit| [0x5F, 0x2D].contains(&unit);
-        let mut units = pattern.units().to_vec();
-        let mut separated = None;
-        // At the ends they are meant.
-        if let [_, inside @ .., _] = &mut units[..]
-            && inside.iter().any(|&unit| is_separator(unit))
-        {
-            for unit in inside.iter_mut().filter(|unit| is_separator(**unit)) {
+        let typed = pattern.units();
+        let is_digit = |unit: u32| (0x30..=0x39).contains(&unit);
+        // At the ends they are meant. A dot is one only in a date.
+        let is_separator = |around: &[u32]| match char::from_u32(around[1]) {
+            Some('_' | '-' | '/') => true,
+            Some('.') => is_digit(around[0]) && is_digit(around[2]),
+            _ => false,
+        };
+        let mut units = typed.to_vec();
+        for (unit, around) in units.iter_mut().skip(1).zip(typed.windows(3)) {
+            if is_separator(around) {
                 *unit = SPACE;
             }
-            separated = Some(Pattern::new(units.clone(), options));
         }
+        let separated = (units != typed).then(|| Pattern::new(units.clone(), options));
         let sounds = Pattern::with_sounds(units, options, true);
         Self {
             fingerprint: sounds.similar_fingerprint(options),
             separated,
             sounds,
-            typos: Typos::new(pattern.units(), options),
+            typos: Typos::new(typed, options),
         }
     }
 

@@ -57,11 +57,12 @@ for (const [rank, name] of DICTIONARIES.entries()) {
 for (const c of "广厂") syllables.get("an").delete(c.codePointAt(0));
 
 // Two forms of one character in everyday use, which the list below keeps apart.
-const simplified = new Map([
+const EVERYDAY = [
   ["著", "着"],
   ["帐", "账"],
   ["甚", "什"],
-]);
+];
+const simplified = new Map(EVERYDAY);
 for (const line of await lines(OPENCC)) {
   const [from, to] = line.split("\t");
   if (!common(from.codePointAt(0))) continue;
@@ -80,6 +81,12 @@ for (const codes of syllables.values()) {
   for (const [from, to] of pairs) {
     if (codes.has(to.codePointAt(0))) codes.add(from.codePointAt(0));
   }
+}
+
+// `縝` is mostly read `zhen`, like `缜`. The characters in everyday use have their own reading.
+for (const [from, to] of pairs) {
+  const reading = usual.get(to.codePointAt(0));
+  if (reading && !EVERYDAY.some(([c]) => c === from)) usual.set(from.codePointAt(0), reading);
 }
 
 const ascending = (a, b) => (a < b ? -1 : 1);
