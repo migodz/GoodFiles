@@ -1,0 +1,78 @@
+import { ProgressBar } from "@goodfiles/kit";
+import { useText } from "../../core/environment";
+import { percentOf } from "../operations/progress";
+import type { Task } from "../operations/tasks";
+import css from "./main-task.module.css";
+import { MiddleName } from "./middle-name";
+import { verbOf } from "./model";
+import { Route, TaskGlyph } from "./route";
+import { SpeedChart } from "./speed-chart";
+import { TaskButtons } from "./task-buttons";
+import { useWords } from "./words";
+
+/** The task that was started first, with the course of its speed. */
+export function MainTask({ task }: { task: Task }) {
+  const { t } = useText();
+  const words = useWords();
+  const { status, progress } = task;
+  const { fraction } = progress;
+  const paused = status.state === "paused";
+  const known = fraction !== null;
+  const name = words.name(status);
+  return (
+    <section className={css.card} aria-label={name}>
+      <div className={css.head}>
+        <TaskGlyph status={status} size={36} />
+        <div className={css.what}>
+          <h2 className={css.name} title={name}>
+            {name}
+          </h2>
+          <Route operation={status.operation} />
+        </div>
+        <div className={css.how}>
+          {known && <span className={css.percent}>{words.percent(percentOf(fraction))}</span>}
+          <span className={css.left}>{words.note(task)}</span>
+        </div>
+        <TaskButtons status={status} large />
+      </div>
+      <SpeedChart curve={progress.curve} fraction={fraction} paused={paused} />
+      <dl className={css.facts}>
+        {status.state === "preparing" && (
+          <div className={css.searching}>
+            <ProgressBar value={null} />
+          </div>
+        )}
+        {status.bytesPerSecond > 0 && (
+          <Fact name={t("transfers.speed")}>{words.speed(status.bytesPerSecond)}</Fact>
+        )}
+        {known && status.totalBytes > 0 && (
+          <Fact name={t("transfers.completed")}>{words.sizes(status)}</Fact>
+        )}
+        {known && status.totalItems > 1 && (
+          <Fact name={t("transfers.items")}>{words.items(status)}</Fact>
+        )}
+        {status.current && !paused && (
+          <div className={css.current}>
+            <dt>
+              {t(
+                status.state === "verifying"
+                  ? "transfers.current.verify"
+                  : `transfers.current.${verbOf(status) ?? "copy"}`,
+              )}
+            </dt>
+            <dd>
+              <MiddleName name={status.current.split("\\").at(-1) ?? ""} />
+            </dd>
+          </div>
+        )}
+      </dl>
+    </section>
+  );
+}
+
+const Fact = ({ name, children }: { name: string; children: string }) => (
+  <div>
+    <dt>{name}</dt>
+    <dd>{children}</dd>
+  </div>
+);

@@ -184,3 +184,23 @@ export function sampleTransfers(state: string | null): OperationStatus[] {
       return [...finished, main, second, waiting].map(make);
   }
 }
+
+/** Heights of the curve in the design, in percent. */
+const SPEEDS = [
+  40, 52, 66, 78, 82, 94, 98, 100, 96, 84, 74, 64, 62, 66, 72, 78, 74, 71, 72, 50, 57, 64, 66, 98,
+  92, 82, 86, 90, 90, 84, 77, 62, 63, 64, 70, 76, 86, 82, 82, 83, 88, 96, 100, 99, 92,
+];
+
+/** What the main transfer has told so far, up to its present status. */
+export function speedsBefore(status: OperationStatus): OperationStatus[] {
+  const { state, doneBytes, bytesPerSecond, totalItems } = status;
+  if ((state !== "running" && state !== "paused") || totalItems !== main.items?.[1]) return [];
+  const top = (bytesPerSecond || 112 * MB) / 92;
+  const steps = SPEEDS.map((speed, i) => ({
+    ...status,
+    state: "running" as const,
+    doneBytes: (doneBytes * i) / (SPEEDS.length - 1),
+    bytesPerSecond: speed * top,
+  }));
+  return [...steps, status];
+}

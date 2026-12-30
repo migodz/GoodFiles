@@ -1,0 +1,98 @@
+.title {
+  margin: 26px 0 6px;
+  font-size: var(--text-size-heading);
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.title:first-child {
+  margin-top: 0;
+}
+
+.records {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.record {
+  display: flex;
+  align-items: center;
+  height: 61px;
+  border-bottom: 1px solid var(--line);
+  contain-intrinsic-height: 61px;
+  content-visibility: auto;
+  gap: 14px;
+}
+
+.record:focus-visible {
+  border-radius: var(--radius-control);
+  outline-offset: -2px;
+}
+
+.what {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.size,
+.date {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.size {
+  width: 90px;
+}
+
+.date {
+  width: 92px;
+}
+
+:global(:root:lang(en)) .date {
+  width: 138px;
+}
+
+.state {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 28px;
+  color: var(--success);
+}
+
+.state[data-state="cancelled"] {
+  color: var(--text-tertiary);
+}
+
+.state:is([data-state="failed"], [data-state="partial"]) {
+  color: var(--danger);
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .record {
+    height: 55px;
+    contain-intrinsic-height: 55px;
+  }
+}
+
+@container page (max-width: 560px) {
+  .size {
+    display: none;
+  }
+}

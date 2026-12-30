@@ -1,0 +1,54 @@
+.chart {
+  position: relative;
+  height: 120px;
+  overflow: hidden;
+  color: var(--accent);
+}
+
+.chart[data-paused] {
+  color: var(--text-tertiary);
+}
+
+.chart svg {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+}
+
+.line {
+  fill: none;
+  stroke: currentColor;
+  stroke-linejoin: round;
+  stroke-width: 2px;
+  vector-effect: non-scaling-stroke;
+}
+
+.rest {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  background: var(--surface-well);
+}
+
+.now {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 1.5px;
+  margin-left: -1px;
+  background: currentColor;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .chart {
+    height: 94px;
+  }
+}
+
+@media (forced-colors: active) {
+  .chart {
+    color: CanvasText;
+  }
+}

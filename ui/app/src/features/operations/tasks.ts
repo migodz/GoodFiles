@@ -16,43 +16,37 @@ export interface Task {
 interface Tasks {
   /** In the order in which they were started. */
   tasks: ReadonlyMap<TaskId, Task>;
+  /** False until the host has told what was there before this window. */
+  loaded: boolean;
 }
 
-export const useTasks = create<Tasks>(() => ({ tasks: new Map() }));
+export const useTasks = create<Tasks>(() => ({ tasks: new Map(), loaded: false }));
 
 /** Numbers that only move on are drawn at most four times a second. */
 const DRAW_MS = 250;
 
-const waiting = new Map<TaskId, OperationStatus>();
+/** Received, and not drawn yet. */
+const waiting = new Map<TaskId, Task>();
 let scheduled = false;
 
-function put(statuses: Iterable<OperationStatus>): void {
-  const time = now().getTime();
-  // The clock of the page stands still in screenshots.
-  const clock = performance.now();
-  useTasks.setState(({ tasks }) => {
-    const next = new Map(tasks);
-    for (const status of statuses) {
-      const before = tasks.get(status.task);
-      const ended = isEnded(status.state);
-      // Trying again starts from the beginning.
-      const again = before !== undefined && isEnded(before.status.state) && !ended;
-      next.set(status.task, {
-        status,
-        progress: advance(again ? undefined : before?.progress, status, clock),
-        endedMs: ended ? (before?.endedMs ?? time) : null,
-      });
-    }
-    return { tasks: next };
-  });
+const latest = (task: TaskId) => waiting.get(task) ?? useTasks.getState().tasks.get(task);
+
+function next(before: Task | undefined, status: OperationStatus): Task {
+  const ended = isEnded(status.state);
+  // Trying again starts from the beginning.
+  const again = before !== undefined && isEnded(before.status.state) && !ended;
+  return {
+    status,
+    // Not `now`, which stands still in screenshots.
+    progress: advance(again ? undefined : before?.progress, status, performance.now()),
+    endedMs: ended ? (before?.endedMs ?? now().getTime()) : null,
+  };
 }
 
-function drawWaiting(): void {
-  scheduled = false;
+function draw(): void {
   if (waiting.size === 0) return;
-  const statuses = [...waiting.values()];
+  useTasks.setState(({ tasks }) => ({ tasks: new Map([...tasks, ...waiting]) }));
   waiting.clear();
-  put(statuses);
 }
 
 /** Only numbers differ, so that it can wait a moment. */
@@ -65,24 +59,29 @@ const movesOn = (a: OperationStatus, b: OperationStatus) =>
   a.conflicts.every(({ id }, i) => id === b.conflicts[i]?.id);
 
 export function receiveStatus(status: OperationStatus): void {
-  const before = waiting.get(status.task) ?? useTasks.getState().tasks.get(status.task)?.status;
-  if (before && movesOn(before, status)) {
-    waiting.set(status.task, status);
-    if (!scheduled) setTimeout(drawWaiting, DRAW_MS);
-    scheduled = true;
+  const before = latest(status.task);
+  waiting.set(status.task, next(before, status));
+  if (!before || !movesOn(before.status, status)) {
+    draw();
     return;
   }
-  waiting.delete(status.task);
-  put([status]);
+  if (scheduled) return;
+  scheduled = true;
+  setTimeout(() => {
+    scheduled = false;
+    draw();
+  }, DRAW_MS);
 }
 
 export async function followTasks(): Promise<void> {
   on("ops.statusChanged", receiveStatus);
   const { items } = await call("ops.list");
   // What has arrived in the meantime is newer.
-  const { tasks } = useTasks.getState();
-  const missing = items.filter(({ task }) => !tasks.has(task));
-  if (missing.length > 0) put(missing);
+  for (const status of items) {
+    if (!latest(status.task)) waiting.set(status.task, next(undefined, status));
+  }
+  draw();
+  useTasks.setState({ loaded: true });
 }
 
 export async function startOperation(operation: Operation): Promise<TaskId> {

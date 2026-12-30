@@ -25,7 +25,7 @@ const shown = (task: number) => useTasks.getState().tasks.get(task);
 
 beforeEach(() => {
   vi.useFakeTimers();
-  useTasks.setState({ tasks: new Map() });
+  useTasks.setState({ tasks: new Map(), loaded: false });
 });
 afterEach(() => {
   vi.runAllTimers();
@@ -49,6 +49,14 @@ test("numbers are drawn at most four times a second, a new state at once", () =>
   vi.advanceTimersByTime(1000);
   expect(shown(1)?.status.state).toBe("done");
   stop();
+});
+
+test("the curve keeps speeds that were never drawn", () => {
+  receiveStatus(status(1, "running", 0));
+  for (let done = 10; done <= 50; done += 10) receiveStatus(status(1, "running", done));
+  vi.advanceTimersByTime(250);
+  const seen = shown(1)?.progress.curve.filter((speed) => speed !== undefined);
+  expect(seen).toHaveLength(6);
 });
 
 test("trying again starts the progress from the beginning", () => {

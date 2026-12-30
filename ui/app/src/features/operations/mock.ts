@@ -9,7 +9,7 @@ import type {
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
-import { sampleTransfers } from "./mock-transfers";
+import { sampleTransfers, speedsBefore } from "./mock-transfers";
 
 /** Sample data of other features changes with an operation. Returns what it changed. */
 export type Effect = (operation: Operation) => Partial<Omit<ItemsChanged, "task">> | undefined;
@@ -80,7 +80,12 @@ function begin(
 
 /** Fails to undo in the state `undo-fails`; there is nothing to undo at first. */
 export default {
-  "ops.list": () => ({ items: [...tasks.values()] }),
+  "ops.list": (_, host) => {
+    for (const status of tasks.values()) {
+      for (const earlier of speedsBefore(status)) host.emit("ops.statusChanged", earlier);
+    }
+    return { items: [...tasks.values()] };
+  },
   "ops.start": ({ operation }, host) =>
     begin(
       host,
@@ -125,6 +130,7 @@ export default {
   "ops.failures": ({ task, offset, limit: most }) => ({
     items: find(task).failures.slice(offset, offset + most),
   }),
+  "ops.blockers": () => ({ apps: [{ name: "Microsoft Excel", processId: 4120 }] }),
   "ops.speedLimit": () => ({ bytesPerSecond: limit }),
   "ops.setSpeedLimit": ({ bytesPerSecond }) => {
     limit = bytesPerSecond;

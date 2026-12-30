@@ -1,0 +1,39 @@
+.problem {
+  margin-top: 14px;
+}
+
+.failures {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.failures li {
+  display: flex;
+  align-items: baseline;
+  padding: 9px 12px 9px 52px;
+  border-bottom: 1px solid var(--line);
+  contain-intrinsic-height: 39px;
+  content-visibility: auto;
+  gap: 14px;
+}
+
+.name {
+  flex: 0 1 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.reason {
+  flex: 1;
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+}
+
+.actions {
+  display: flex;
+  align-items: center;
+  margin: 12px 0 0 52px;
+  gap: 10px;
+}

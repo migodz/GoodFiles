@@ -1,0 +1,27 @@
+.route {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+  gap: 8px;
+}
+
+.arrow {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* As wide for every row, so that the names stand below each other. */
+.glyph {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  min-width: 30px;
+}
