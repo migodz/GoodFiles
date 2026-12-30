@@ -163,9 +163,68 @@ fn a_private_key_is_never_printed() {
         run(None, &[&"sign", &"--key", &private]),
         run(None, &[&"sign", &key]),
         run(None, &[&"sign", &private]),
+        run(
+            None,
+            &[
+                &"pack",
+                &"--version",
+                &private,
+                &"--folder",
+                &private,
+                &"--out",
+                &private,
+            ],
+        ),
+        run(
+            None,
+            &[
+                &"pack",
+                &"--version",
+                &"1.2.0",
+                &"--folder",
+                &private,
+                &"--out",
+                &missing,
+            ],
+        ),
+        run(
+            None,
+            &[
+                &"verify",
+                &"--release",
+                &private,
+                &"--package",
+                &missing,
+                &"--key",
+                &private,
+            ],
+        ),
+        run(
+            Some(&private),
+            &[&"sign", &"--manifest", &private, &"--out", &missing],
+        ),
+        run(
+            Some(&private),
+            &[
+                &"sign",
+                &"--manifest",
+                &missing.join(&private[1..]),
+                &"--out",
+                &missing,
+            ],
+        ),
     ] {
-        assert!(!fails(output).contains(&private));
+        assert!(!fails(output).contains(&private[1..]));
     }
+
+    // Also when everything works.
+    let out = folder.0.join("out");
+    succeeds(pack(&folder.application("app", &[0]), &out));
+    let manifest = out.join("GoodFiles-1.2.0-x64.json");
+    let release = out.join(&private);
+    let args: [&dyn AsRef<_>; 5] = [&"sign", &"--manifest", &manifest, &"--out", &release];
+    assert!(!succeeds(run(Some(&private), &args)).contains(&private));
+    assert!(release.exists());
 }
 
 #[test]
@@ -174,4 +233,20 @@ fn a_folder_without_the_program_is_not_packed() {
     let out = folder.0.join("out");
     fails(pack(&folder.application("app", &[1, 2]), &out));
     assert!(!out.exists());
+}
+
+#[test]
+fn a_package_never_contains_an_earlier_one() {
+    let folder = Folder::new("inside");
+    let application = folder.application("app", &[0, 1]);
+    for out in [
+        application.clone(),
+        application.join("ui"),
+        application.join("new/out"),
+        folder.0.join("app/../app/out"),
+    ] {
+        assert!(fails(pack(&application, &out)).contains("--out"));
+    }
+    assert!(!application.join("new").exists());
+    succeeds(pack(&application, &folder.0.join("app-out")));
 }

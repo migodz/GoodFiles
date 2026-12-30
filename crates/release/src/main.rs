@@ -2,7 +2,7 @@
 
 mod pack;
 
-use gf_install::{Installation, PublicKey, Release, Source, hex};
+use gf_install::{ARCHITECTURE, Installation, PublicKey, Release, Source, hex};
 use std::error;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -29,10 +29,25 @@ fn main() -> ExitCode {
     match run(&args) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("{error}");
+            eprintln!("{}", without_keys(&error.to_string()));
             ExitCode::FAILURE
         }
     }
+}
+
+/// Errors and results name the files, and somebody may have passed a key as one of them.
+fn without_keys(text: &str) -> String {
+    // More than the hash of a commit has, and still most of a key that was not copied whole.
+    const LENGTH: usize = 41;
+    text.split_inclusive(|c: char| !c.is_ascii_hexdigit())
+        .map(|part| {
+            let end = part.trim_end_matches(|c: char| !c.is_ascii_hexdigit());
+            match end.len() {
+                LENGTH.. => format!("<hidden>{}", &part[end.len()..]),
+                _ => part.to_owned(),
+            }
+        })
+        .collect()
 }
 
 fn run(args: &[String]) -> Result<(), Error> {
@@ -92,20 +107,34 @@ fn read(path: &str) -> Result<Vec<u8>, Error> {
 fn write(path: impl AsRef<Path>, content: &[u8]) -> Result<(), Error> {
     let path = path.as_ref();
     fs::write(path, content).map_err(|error| format!("{}: {error}", path.display()))?;
-    println!("{}: {} bytes", path.display(), content.len());
+    let line = format!("{}: {} bytes", path.display(), content.len());
+    println!("{}", without_keys(&line));
     Ok(())
 }
 
 fn pack(version: &str, folder: &str, out: &str, notes: Option<&str>) -> Result<(), Error> {
     let version = semver::Version::parse(version).map_err(|error| format!("--version: {error}"))?;
-    let out = Path::new(out);
-    let name = format!("GoodFiles-{version}-x64");
-    let package = pack::pack(Path::new(folder), version, notes.map(str::to_owned))?;
+    let (folder, out) = (Path::new(folder), Path::new(out));
+    if is_inside(out, folder)? {
+        return Err("--out is inside of --folder: the next package would contain this one".into());
+    }
+    let name = format!("GoodFiles-{version}-{ARCHITECTURE}");
+    let package = pack::pack(folder, version, notes.map(str::to_owned))?;
     let mut manifest = serde_json::to_vec_pretty(&package.manifest)?;
     manifest.push(b'\n');
     fs::create_dir_all(out)?;
     write(out.join(format!("{name}.pkg")), &package.content)?;
     write(out.join(format!("{name}.json")), &manifest)
+}
+
+/// Also when `path` does not exist yet.
+fn is_inside(path: &Path, folder: &Path) -> Result<bool, Error> {
+    let folder = folder
+        .canonicalize()
+        .map_err(|error| pack::at(folder, error))?;
+    let path = std::path::absolute(path)?;
+    let existing = path.ancestors().find_map(|path| path.canonicalize().ok());
+    Ok(existing.is_some_and(|path| path.starts_with(folder)))
 }
 
 fn sign(manifest: &str, out: &str) -> Result<(), Error> {
@@ -132,11 +161,12 @@ fn verify(release: &str, package: &str, key: &str) -> Result<(), Error> {
     fs::create_dir(&folder)?;
     let prepared = Installation::at(&folder)
         .prepare(&release, &mut package, &mut |_| ControlFlow::Continue(()));
-    fs::remove_dir_all(&folder)?;
+    let removed = fs::remove_dir_all(&folder);
+    let name = prepared?;
+    removed?;
     let size: u64 = manifest.files.iter().map(|file| file.size).sum();
     println!(
-        "{}: {} files, {size} bytes, {packed} packed",
-        prepared?,
+        "{name}: {} files, {size} bytes, {packed} packed",
         manifest.files.len()
     );
     Ok(())
