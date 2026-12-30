@@ -235,13 +235,20 @@ function Problem({
 function Placeholder() {
   return (
     <div aria-hidden="true" className={css.placeholder}>
+      {/* The place of the column headings, so that nothing moves when the rows appear. */}
+      <div className={css.columns} />
       {[210, 164, 238, 142, 196, 176, 220].map((width, i) => (
         <div key={width} className={css.row} style={{ opacity: 1 - i * 0.12 }}>
-          <span className={css.block} style={{ width: 24, height: 24 }} />
-          <span className={css.block} style={{ width }} />
-          <span className={css.space} />
-          <span className={css.block} style={{ width: 64 }} />
-          <span className={css.block} style={{ width: 48 }} />
+          <span className={css.name}>
+            <span className={css.block} style={{ width: 24, height: 24 }} />
+            <span className={css.block} style={{ width }} />
+          </span>
+          <span className={css.modified}>
+            <span className={css.block} style={{ width: 64 }} />
+          </span>
+          <span className={css.size}>
+            <span className={css.block} style={{ width: 48 }} />
+          </span>
         </div>
       ))}
     </div>

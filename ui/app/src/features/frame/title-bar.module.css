@@ -73,7 +73,6 @@
   min-width: 112px;
   max-width: 220px;
   height: 32px;
-  padding-right: 4px;
   border-radius: var(--radius-control);
   color: var(--text-secondary);
   font-size: var(--text-size-label);
@@ -96,6 +95,7 @@
 
 .tab[data-current] {
   min-width: 144px;
+  padding-right: 4px;
   background: var(--surface-selected);
   color: var(--text-primary);
   font-weight: 500;
@@ -107,13 +107,18 @@
   align-items: center;
   min-width: 0;
   height: 100%;
-  padding-left: 10px;
+  padding: 0 10px;
   gap: 8px;
   border-radius: inherit;
 }
 
 .open:focus-visible {
   outline: none;
+}
+
+/* The button to close stands there. */
+.tab[data-current] .open {
+  padding-right: 0;
 }
 
 .open svg {

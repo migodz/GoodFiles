@@ -110,7 +110,7 @@
 }
 
 /* Beside the page. It leaves the row at once, so that the page is laid out only once, and
-   fades out above it. */
+   slides out above it. */
 .docked {
   flex: none;
   height: 100%;
@@ -134,11 +134,13 @@
   }
 }
 
+/* Covers the page until it is gone: text that shines through would mix with the text below. */
 .docked[inert] {
   position: absolute;
-  z-index: 1;
+  z-index: 2;
   inset: 0 auto 0 0;
   display: none;
   opacity: 0;
-  transform: translateX(-12px);
+  transform: translateX(-100%);
+  transition-timing-function: step-end, var(--motion-ease-out);
 }
