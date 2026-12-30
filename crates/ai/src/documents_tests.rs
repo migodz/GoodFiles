@@ -1,5 +1,5 @@
 use super::*;
-use crate::testing::{Asked, CONTENTS, CUT, IMAGES, World, data};
+use crate::testing::{Asked, CONTENTS, CUT, IMAGES, NAMES, World, data};
 use serde_json::Value;
 
 fn last_summary(updates: &[AiUpdate]) -> (String, Vec<SummaryPoint>) {
@@ -143,16 +143,19 @@ fn a_document_cannot_leave_its_marks_or_reach_the_task() {
 }
 
 #[test]
-fn a_scan_is_read_as_a_picture_only_with_permission() {
-    let world = World::new(|_| "一张发票。");
-    let scan = world.document("scan.pdf", &[]);
-    let (refused, updates) = world.run(&[CONTENTS], |job| summarise(job, &scan));
-    assert_eq!(refused.unwrap_err().code, ErrorCode::Unsupported);
-    assert!(updates.is_empty() && world.seen().is_empty());
-    let (seen, _) = world.run(&[CONTENTS, IMAGES], |job| summarise(job, &scan));
-    // Only the first page.
-    assert!(seen.unwrap());
-    assert_eq!(world.model.asked.lock().unwrap()[0].pictures, 1);
+fn pictures_are_never_read_for_their_text() {
+    let world = World::new(|_| "x");
+    for item in [world.document("scan.pdf", &[]), world.file("menu.jpg")] {
+        let all = [NAMES, CONTENTS, IMAGES];
+        for result in [
+            world.run(&all, |job| summarise(job, &item)).0,
+            world.run(&all, |job| translate(job, &item, None)).0,
+            world.run(&all, |job| tables(job, &item)).0,
+        ] {
+            assert_eq!(result.unwrap_err().code, ErrorCode::Unsupported);
+        }
+    }
+    assert_eq!(world.seen(), "");
 }
 
 #[test]
@@ -321,23 +324,6 @@ fn a_very_long_document_is_translated_up_to_a_limit() {
 }
 
 #[test]
-fn text_in_a_picture_is_translated() {
-    let world = World::new(|_| {
-        json!({"target": "en", "blocks": [
-            {"level": 2, "list": false, "text": " Menu "},
-            {"level": -3, "list": true, "text": "Tea"},
-            {"level": 0, "list": false, "text": " "},
-        ]})
-    });
-    let item = world.file("menu.jpg");
-    let (_, updates) = world.run(&[CONTENTS, IMAGES], |job| translate(job, &item, None));
-    let (target, blocks) = blocks(&updates);
-    assert_eq!(target, "en");
-    assert_eq!(texts(&blocks), ["Menu", "Tea"]);
-    assert_eq!(blocks[0].style, BlockStyle::Heading { level: 2 });
-}
-
-#[test]
 fn tables_have_rows_of_one_length_and_a_known_page() {
     let world = World::new(|_| {
         json!({"tables": [
@@ -390,4 +376,103 @@ fn a_workbook_needs_no_model() {
     assert_eq!(tables[0].rows, [["月份", "金额"], ["一月", "5"]]);
     assert_eq!(tables[0].page, Some(1));
     assert_eq!(world.seen(), "");
+}
+
+/// Finds the lines of a table with `|` in a text, as a model does that sees only this text.
+fn rows_in(asked: &Asked) -> Vec<Vec<String>> {
+    let lines = asked.text.lines().filter(|line| line.contains('|'));
+    lines
+        .map(|line| line.split('|').map(str::to_owned).collect())
+        .collect()
+}
+
+#[test]
+fn a_table_whose_answers_are_too_long_stays_one() {
+    let world = World::new(|asked| {
+        let rows = rows_in(asked);
+        if rows.iter().map(Vec::len).sum::<usize>() > 400 {
+            return json!(CUT);
+        }
+        let continues = rows[0][0] != "行 0";
+        json!({"tables": [{"page": null, "continues": continues, "rows": rows}]})
+    });
+    let lines: Vec<_> = (0..301).map(|n| format!("行 {n}|{n}")).collect();
+    let lines: Vec<_> = lines.iter().map(|line| (&**line, None)).collect();
+    let item = world.document("a.txt", &lines);
+    let (result, updates) = world.run(&[CONTENTS], |job| tables(job, &item));
+    result.unwrap();
+    let tables = found_tables(&updates);
+    assert_eq!(tables.len(), 1);
+    assert_eq!(tables[0].rows.len(), 301);
+    for (n, row) in tables[0].rows.iter().enumerate() {
+        assert_eq!(row, &[format!("行 {n}"), n.to_string()]);
+    }
+}
+
+#[test]
+fn only_neighbouring_parts_make_one_table() {
+    let long = "数据".repeat(100);
+    let tables_of = |second: Value| {
+        let mut world = World::new(move |asked| {
+            let table = |continues, rows| json!({"tables": [{"page": null, "continues": continues, "rows": rows}]});
+            if asked.text.contains("first") {
+                table(false, json!([["a", "b", "c"]]))
+            } else if asked.text.contains("second") {
+                second.clone()
+            } else {
+                table(true, json!([["g", "h", "i"]]))
+            }
+        });
+        world.model.room = 1_300;
+        let paragraphs = ["first", &long, "second", &long, "third", &long];
+        let item = world.document("a.txt", &paragraphs.map(|text| (text, None)));
+        let (result, updates) = world.run(&[CONTENTS], |job| tables(job, &item));
+        result.unwrap();
+        assert_eq!(world.model.asked.lock().unwrap().len(), 3);
+        found_tables(&updates)
+            .into_iter()
+            .map(|table| table.rows)
+            .collect::<Vec<_>>()
+    };
+    // No table in between.
+    let found = tables_of(json!({"tables": []}));
+    assert_eq!(found, [[["a", "b", "c"]], [["g", "h", "i"]]]);
+    // A part without the last columns.
+    let narrow = |rows| json!({"tables": [{"page": null, "continues": true, "rows": rows}]});
+    for (rows, filled) in [
+        (json!([["d", "e"]]), ["d", "e", ""]),
+        (json!([["d"]]), ["d", "", ""]),
+    ] {
+        let found = tables_of(narrow(rows));
+        assert_eq!(found, [[["a", "b", "c"], filled, ["g", "h", "i"]]]);
+    }
+}
+
+#[test]
+fn a_number_that_is_no_position_is_left_out() {
+    let world = World::new(|asked| {
+        let mut answer = translated(asked, |text| Some(text.to_uppercase()));
+        let extra = json!({"id": -1, "level": 0, "text": "nowhere"});
+        answer["blocks"].as_array_mut().unwrap().insert(0, extra);
+        answer
+    });
+    let item = world.document("a.txt", &[("one", None), ("two", None)]);
+    let (result, updates) = world.run(&[CONTENTS], |job| translate(job, &item, Some("de")));
+    result.unwrap();
+    assert_eq!(texts(&blocks(&updates).1), ["ONE", "TWO"]);
+}
+
+#[test]
+fn all_references_at_the_end_count() {
+    let pages = |first, last| Some(PageRange { first, last });
+    for (point, text, found) in [
+        ("交付时间 [3][5]", "交付时间", pages(3, 5)),
+        ("交付时间。[4], [2]、[3]。", "交付时间。", pages(2, 4)),
+        ("Terms [3] [99]", "Terms", pages(3, 3)),
+        ("Terms [a][3]", "Terms [a]", pages(3, 3)),
+        ("Terms [3] and [a]", "Terms [3] and [a]", None),
+    ] {
+        let (left, range) = split_pages(point, 9);
+        assert_eq!((left.trim_end(), range), (text, found), "{point}");
+    }
 }

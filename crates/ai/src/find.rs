@@ -28,6 +28,8 @@ const OPENED: usize = 60;
 const WORDS: usize = 6;
 /// How long the search may look for more after its first answer.
 const PATIENCE: Duration = Duration::from_secs(15);
+/// How long all searches of a task may take together.
+const SEARCHING: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 30 });
 
 const NAME_LENGTH: usize = 100;
 const PASSAGE_TOKENS: usize = 80;
