@@ -1,9 +1,11 @@
 import type { ViewSpec } from "@goodfiles/contracts";
 import { encodeEntries, encodeOrder } from "@goodfiles/contracts/testing";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
 import { activeTab, navigate, placeOf } from "../../core/navigation";
 import {
+  chosePosition,
+  clearSelection,
   closeFolder,
   leaveFolder,
   openFolder,
@@ -12,6 +14,7 @@ import {
   select,
   setup,
   sortBy,
+  stopReading,
   useFolder,
 } from "./store";
 
@@ -43,8 +46,11 @@ async function fail(request: Request | undefined, code = "offline"): Promise<voi
   await settle();
 }
 
-const progress = (listing: number, code: string) =>
-  receive.message({ event: "browse.progress", data: { listing, error: { code } } });
+const progress = (listing: number, code: string | null, complete = false) =>
+  receive.message({
+    event: "browse.progress",
+    data: { listing, complete, error: code === null ? null : { code } },
+  });
 
 function order(listing: number, revision: number, names: string[], complete = true): void {
   const entries = names.map((name) => ({ name, kind: "text" as const }));
@@ -146,25 +152,119 @@ test("coming back restores the selection when the items arrive in parts", async 
   expect(get()).toMatchObject({ current: 3, reveal: { top: 70 } });
 });
 
-test.each(["wheel", "pointerdown"])(
-  "a %s while the rest arrives keeps the position and restores the selection",
-  async (type) => {
-    const work = place("D:");
-    const names = ["a", "b", "c", "d"];
+describe("while the rest of a folder arrives that was seen before", () => {
+  const work = place("D:");
+  const names = ["a", "b", "c", "d"];
+  const chosen = () => [...get().selection.in(Uint32Array.of(0, 1, 2, 3))];
+  let listing: number;
+
+  beforeEach(async () => {
     void openFolder(work);
     await arrive("D:", names);
     select(0);
     select(3, "toggle");
     leaveFolder(work, 70);
     void openFolder(work);
-    const listing = await arrive("D:", names.slice(0, 2), false);
+    listing = await arrive("D:", names.slice(0, 2), false);
+  });
+
+  test("scrolling keeps the position and restores the selection", () => {
     const { reveal } = get();
-    listeners.get(type)?.();
+    chosePosition();
     order(listing, 2, names);
-    expect([...get().selection.in(Uint32Array.of(0, 1, 2, 3))]).toEqual([0, 3]);
+    expect(chosen()).toEqual([0, 3]);
     expect(get().reveal).toBe(reveal);
-  },
-);
+  });
+
+  test("a press does not count as scrolling", () => {
+    const { reveal } = get();
+    listeners.get("pointerdown")?.();
+    order(listing, 2, names);
+    expect(get().reveal).not.toBe(reveal);
+    expect(get().reveal).toEqual({ top: 70 });
+  });
+
+  test("the position is reached as soon as there are enough rows", () => {
+    const { reveal } = get();
+    order(listing, 2, names.slice(0, 3), false);
+    expect(get().reveal).not.toBe(reveal);
+    expect(get().reveal).toEqual({ top: 70 });
+  });
+
+  test("whoever scrolled is not taken back by any of the parts", () => {
+    const { reveal } = get();
+    chosePosition();
+    order(listing, 2, names.slice(0, 3), false);
+    order(listing, 3, names);
+    expect(get().reveal).toBe(reveal);
+  });
+
+  test("moving with the keyboard chooses the position", () => {
+    select(0, "only", true);
+    const { reveal } = get();
+    order(listing, 2, names);
+    expect(get().reveal).toBe(reveal);
+    expect(chosen()).toEqual([0]);
+  });
+
+  test("letting go of the selection keeps the way back to the position", async () => {
+    clearSelection();
+    order(listing, 2, names);
+    expect(get().reveal).toEqual({ top: 70 });
+    expect(chosen()).toEqual([]);
+
+    leaveFolder(work, 70);
+    void openFolder(work);
+    await arrive("D:", names.slice(0, 2), false);
+    clearSelection();
+    leaveFolder(work, 0);
+    void openFolder(work);
+    await arrive("D:", names);
+    expect(get().reveal).toEqual({ top: 70 });
+    expect(chosen()).toEqual([]);
+  });
+
+  test("another order leaves the old position behind", async () => {
+    void sortBy("size");
+    await answer(sent("browse.setView").at(-1));
+    const { reveal } = get();
+    order(listing, 2, names);
+    expect(get().reveal).toBe(reveal);
+    expect(chosen()).toEqual([0, 3]);
+  });
+
+  test("another order also counts while the folder is still being opened", async () => {
+    void openFolder(work);
+    void sortBy("size");
+    await answer(sent("browse.setView").at(-1));
+    listing = await arrive("D:", names.slice(0, 2), false);
+    await answer(sent("browse.setView").at(-1));
+    const { reveal } = get();
+    order(listing, 2, names);
+    expect(get().reveal).toBe(reveal);
+  });
+
+  test("scrolling in one folder does not count for the next", async () => {
+    chosePosition();
+    void openFolder(place("E:"));
+    await arrive("E:");
+    void openFolder(work);
+    listing = await arrive("D:", names.slice(0, 2), false);
+    const { reveal } = get();
+    order(listing, 2, names);
+    expect(get().reveal).not.toBe(reveal);
+    expect(get().reveal).toEqual({ top: 70 });
+  });
+
+  test("leaving again remembers where the reader went, and the whole selection", async () => {
+    chosePosition();
+    leaveFolder(work, 30);
+    void openFolder(work);
+    await arrive("D:", names);
+    expect(chosen()).toEqual([0, 3]);
+    expect(get().reveal).toEqual({ top: 30 });
+  });
+});
 
 test("answers that come after another folder was chosen change nothing", async () => {
   void openFolder(place("D:"));
@@ -225,6 +325,19 @@ test("an error while reading is shown whenever it comes, until the folder is rea
   expect(get()).toMatchObject({ error: null, listing: { rows: 2 } });
   progress(listing, "accessDenied");
   expect(get().error).toEqual({ code: "accessDenied" });
+  // The host went on by itself, and has everything now.
+  progress(listing, null);
+  expect(get().error).toEqual({ code: "accessDenied" });
+  progress(listing, null, true);
+  expect(get().error).toBeNull();
+});
+
+test("an error that was over before the folder is on screen is not shown", async () => {
+  void openFolder(place("D:"));
+  progress(lastListing + 1, "offline");
+  progress(lastListing + 1, null, true);
+  await arrive("D:");
+  expect(get().error).toBeNull();
 });
 
 test("going up twice goes up twice, also while the first folder is being read", async () => {
@@ -234,4 +347,55 @@ test("going up twice goes up twice, also while the first folder is being read", 
   openParent();
   openParent();
   expect(placeOf(activeTab())).toMatchObject({ path: "D:\\A" });
+});
+
+test("trying again in vain keeps what was read", async () => {
+  void openFolder(place("D:"));
+  const listing = await arrive("D:", ["a", "b"], false);
+  progress(listing, "offline");
+  void refresh();
+  await fail(sent("browse.refresh")[0], "offline");
+  expect(get()).toMatchObject({ error: { code: "offline" }, listing: { rows: 2 } });
+
+  // Nothing of it is there any more.
+  void refresh();
+  await fail(sent("browse.refresh")[1], "notFound");
+  expect(get()).toMatchObject({ error: { code: "notFound" }, listing: null });
+});
+
+test("after stopping, the folder can be read again at once", async () => {
+  void openFolder(place("D:"));
+  const listing = await arrive("D:", ["a", "b"], false);
+  progress(listing, "offline");
+  void refresh();
+  void stopReading();
+  progress(listing, "cancelled");
+  void refresh();
+  expect(sent("browse.refresh")).toHaveLength(2);
+  expect(get().error).toBeNull();
+  await fail(sent("browse.refresh")[0], "cancelled");
+  expect(get()).toMatchObject({ error: null, listing: { rows: 2 } });
+  await fail(sent("browse.refresh")[1], "cancelled");
+  expect(get()).toMatchObject({ error: { code: "cancelled" }, listing: { rows: 2 } });
+});
+
+test("a folder that does not answer can be stopped", async () => {
+  void openFolder(place("D:"));
+  await vi.advanceTimersByTimeAsync(400);
+  expect(get().loading).toBe(true);
+  await stopReading();
+  expect(get()).toMatchObject({ path: "D:", loading: false, error: { code: "cancelled" } });
+  await arrive("D:");
+  expect(get()).toMatchObject({ listing: null, error: { code: "cancelled" } });
+  void refresh();
+  await arrive("D:");
+  expect(get()).toMatchObject({ error: null, listing: { rows: 4 } });
+});
+
+test("a report without news draws nothing", async () => {
+  void openFolder(place("D:"));
+  const listing = await arrive("D:", ["a"], false);
+  const before = get();
+  progress(listing, null);
+  expect(get()).toBe(before);
 });

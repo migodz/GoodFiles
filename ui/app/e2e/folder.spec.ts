@@ -337,7 +337,7 @@ test("rows do not move when reading ends", async ({ page }) => {
     return (await page.locator("#folder-row-0").boundingBox())?.y;
   };
   const reading = await topOfRows("loading");
-  await expect(page.getByText("正在读取，已载入 16 个项目")).toBeVisible();
+  await expect(page.getByText("正在读取，已读取 16 个项目")).toBeVisible();
   expect(await topOfRows("")).toBe(reading);
 });
 
@@ -568,4 +568,219 @@ test("dragging the scroll bar never leaves a gap, whether fast or slow", async (
     expect(gaps).toBe(0);
   }
   await page.mouse.up();
+});
+
+const banner = (page: Page) => page.getByRole("alert");
+
+test("a folder whose reading was interrupted says so and keeps its rows", async ({ page }) => {
+  await page.goto(open({ state: "interrupted", rows: "400" }));
+  const last = page.locator("#folder-row-5");
+  await expect(last).toBeVisible();
+  const before = await last.boundingBox();
+  await expect(page.getByText("正在读取")).toBeVisible();
+
+  await expect(banner(page)).toContainText("无法连接到此位置");
+  await expect(banner(page)).toContainText("仅显示已读取的项目");
+  await expect(page.getByText("正在读取")).toHaveCount(0);
+  await expect(page.getByText("已读取 400 个项目")).toBeVisible();
+  // Nobody loses the row they point at, or the keyboard.
+  expect(await last.boundingBox()).toEqual(before);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await expect(banner(page)).toBeInViewport({ ratio: 1 });
+
+  await page.keyboard.press("End");
+  await expect(page.locator("#folder-row-399")).toBeInViewport({ ratio: 1 });
+  await expect(banner(page)).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect(banner(page)).toHaveCount(0);
+  await expect(page.getByText("400 个项目，已选择 1 个")).toBeVisible();
+});
+
+test("reading can be stopped, and what was read stays", async ({ page }) => {
+  await page.goto(open({ state: "loading" }));
+  const stop = page.getByRole("button", { name: "停止" });
+  await stop.focus();
+  await page.keyboard.press("Enter");
+  await expect(banner(page)).toContainText("已停止读取");
+  await expect(page.getByText("已读取 16 个项目")).toBeVisible();
+  await expect(page.locator("#folder-row-0")).toBeVisible();
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+/** Leaves a long folder that was scrolled down, and comes back while only half of it is there. */
+async function comeBack(page: Page) {
+  await page.goto(open({ state: "parts", rows: "400" }));
+  await expect(page.getByText("400 个项目", { exact: true })).toBeVisible();
+  await page.locator("#folder-row-0").hover();
+  await page.mouse.wheel(0, 12_000);
+  await expect.poll(() => topOf(page)).toBe(12_000);
+  await page.getByRole("navigation").first().getByText("Data (D:)").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Data (D:)");
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("工作");
+  await expect(page.getByText("正在读取")).toBeVisible();
+}
+const complete = (page: Page) =>
+  expect(page.getByText("400 个项目", { exact: true })).toBeVisible();
+
+test("a press while the rest arrives does not keep the old position away", async ({ page }) => {
+  await comeBack(page);
+  const box = await page.getByRole("tablist").boundingBox();
+  await page.mouse.click((box?.x ?? 0) + 40, (box?.y ?? 0) + 10);
+  await complete(page);
+  await expect.poll(() => topOf(page)).toBe(12_000);
+});
+
+test("scrolling while the rest arrives chooses the position", async ({ page }) => {
+  await comeBack(page);
+  await page.locator("[data-scroll-area]").hover();
+  const start = await topOf(page);
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(() => topOf(page)).toBe(start - 2000);
+  await complete(page);
+  expect(await topOf(page)).toBe(start - 2000);
+});
+
+test("the scroll bar while the rest arrives chooses the position", async ({ page }) => {
+  await comeBack(page);
+  const bar = await page.locator('[data-scroll-area] + [aria-hidden="true"]').boundingBox();
+  if (!bar) throw new Error("No scroll bar");
+  await page.mouse.move(bar.x + bar.width / 2, bar.y + 1);
+  await page.mouse.down();
+  await page.mouse.up();
+  await complete(page);
+  expect(await topOf(page)).toBeLessThan(100);
+});
+
+test("only the rows in view are drawn while the scroll bar is dragged", async ({ page }) => {
+  await page.goto(open({ rows: "100000" }));
+  await expect(page.locator("#folder-row-30")).toBeAttached();
+  const view = page.locator("[data-scroll-area]");
+  const bar = await page.locator('[data-scroll-area] + [aria-hidden="true"]').boundingBox();
+  if (!bar) throw new Error("No scroll bar");
+  const x = bar.x + bar.width / 2;
+  await page.mouse.move(x, bar.y + 5);
+  await page.mouse.down();
+  await expect(view).toHaveAttribute("data-dragged", "");
+  await view.evaluate((element) => {
+    const rows = () => [...element.querySelectorAll('[id^="folder-row"]')];
+    const before = new Set(rows().map(({ id }) => id));
+    // In the frame of the first step, before the rows around the visible part follow.
+    element.addEventListener(
+      "scroll",
+      () => {
+        const box = element.getBoundingClientRect();
+        const now = rows();
+        const seen = now.filter((row) => {
+          const { top, bottom } = row.getBoundingClientRect();
+          return bottom > box.top && top < box.bottom;
+        });
+        const drawn = now.filter(({ id }) => !before.has(id)).length;
+        element.setAttribute("data-test", JSON.stringify({ drawn, seen: seen.length }));
+      },
+      { once: true },
+    );
+  });
+  await page.mouse.move(x, bar.y + 300);
+  await expect(view).toHaveAttribute("data-test", /drawn/);
+  const { drawn, seen } = JSON.parse((await view.getAttribute("data-test")) ?? "{}");
+  expect(seen).toBeGreaterThan(10);
+  expect(drawn).toBeLessThanOrEqual(seen + 2);
+  await page.mouse.up();
+  await expect(view).not.toHaveAttribute("data-dragged");
+});
+
+test("Esc stops reading, after it let go of the selection", async ({ page }) => {
+  await page.goto(open({ state: "loading" }));
+  await page.locator("#folder-row-2").click();
+  await page.keyboard.press("Escape");
+  await expect(selected(page)).toHaveCount(0);
+  await expect(page.getByText("正在读取")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(banner(page)).toContainText("已停止读取");
+});
+
+test("a folder that does not answer can be stopped", async ({ page }) => {
+  await page.goto(open({ state: "opening" }));
+  await page.getByRole("button", { name: "停止" }).click();
+  await expect(banner(page)).toContainText("已停止读取");
+  await expect(page.getByRole("button", { name: "重新读取" })).toBeVisible();
+});
+
+test("scrolling with the space bar while the rest arrives chooses the position", async ({
+  page,
+}) => {
+  await comeBack(page);
+  const start = await topOf(page);
+  await page.keyboard.press("Shift+Space");
+  await expect.poll(() => topOf(page)).toBeLessThan(start - 500);
+  const chosen = await topOf(page);
+  await complete(page);
+  expect(Math.abs((await topOf(page)) - chosen)).toBeLessThan(400);
+});
+
+test("the current row stays completely in view above the banner", async ({ page }) => {
+  await page.goto(open({ state: "interrupted", rows: "400" }));
+  await expect(page.getByRole("grid")).toBeFocused();
+  /** How much of the current row is covered, with the rows that fade out above the banner. */
+  const covered = () =>
+    page.evaluate(() => {
+      const current = document.querySelector("[role=grid]")?.getAttribute("aria-activedescendant");
+      const row = document.getElementById(current ?? "")?.getBoundingClientRect();
+      const fade = document.querySelector("[class*=interrupted]");
+      // A row that was jumped to is drawn with the next frame.
+      if (!row || !fade) return Number.POSITIVE_INFINITY;
+      const height = Number.parseFloat(getComputedStyle(fade, "::before").height);
+      return row.bottom - (fade.getBoundingClientRect().top - height);
+    });
+  await page.keyboard.press("End");
+  await expect(page.locator("#folder-row-399")).toBeInViewport({ ratio: 1 });
+  await expect(banner(page)).toBeVisible();
+  await expect.poll(covered).toBeLessThanOrEqual(0);
+  await page.keyboard.press("Home");
+  for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowDown");
+  await expect.poll(covered).toBeLessThanOrEqual(0);
+  await page.keyboard.press("End");
+  await expect.poll(covered).toBeLessThanOrEqual(0);
+});
+
+test("the banner leaves the rows alone for those who use the mouse", async ({ page }) => {
+  await page.goto(open({ state: "interrupted", rows: "400" }));
+  await page.locator("#folder-row-3").click();
+  await page.mouse.wheel(0, 1000);
+  await expect.poll(() => topOf(page)).toBe(1000);
+  await expect(banner(page)).toBeVisible();
+  await page.waitForTimeout(100);
+  expect(await topOf(page)).toBe(1000);
+});
+
+test("a held Esc only lets go of the selection", async ({ page }) => {
+  await page.goto(open({ state: "loading" }));
+  await page.locator("#folder-row-2").click();
+  for (let i = 0; i < 5; i++) await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await expect(selected(page)).toHaveCount(0);
+  await page.waitForTimeout(100);
+  await expect(page.getByText("正在读取")).toBeVisible();
+});
+
+test("the banner gives the reason when only the code is known", async ({ page }) => {
+  await page.goto(open({ state: "failing" }));
+  await expect(banner(page)).toContainText("读取已中断");
+  await expect(banner(page)).toContainText("网络连接失败");
+  await page.locator("#folder-row-2").click();
+  await expect(page.getByText("已读取 16 个项目，已选择 1 个")).toBeVisible();
+});
+
+test("going through the column headings with Tab does not scroll", async ({ page }) => {
+  await page.goto(open({ rows: "400" }));
+  await page.locator("#folder-row-0").hover();
+  await page.mouse.wheel(0, 4000);
+  await expect.poll(() => topOf(page)).toBe(4000);
+  for (const name of ["名称", "修改日期", "大小"]) {
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name })).toBeFocused();
+  }
+  await page.waitForTimeout(100);
+  expect(await topOf(page)).toBe(4000);
 });
