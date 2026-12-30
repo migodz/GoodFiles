@@ -339,6 +339,41 @@ fn a_listing_closed_while_it_is_read_stays_closed() {
 }
 
 #[test]
+fn closing_a_listing_ends_its_reading() {
+    let folder = std::env::temp_dir().join(format!("gf-browse-ends-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("a"), "").unwrap();
+    let browse = Arc::new(Browse::default());
+    let frames = Arc::new(Frames::default());
+    let runtime = Builder::new()
+        .module(Shared(browse.clone()))
+        .build(frames.clone());
+    let context = runtime.context().for_window(WindowId(1));
+    let listing = context
+        .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+            path: path_text(&folder),
+            view: view(""),
+        })
+        .unwrap()
+        .listing;
+    // A request that found the listing just before it was closed.
+    let open = browse.get(listing).unwrap();
+    let sent = frames.0.lock().unwrap().len();
+    context
+        .call::<CloseListing>(ListingParams { listing })
+        .unwrap();
+    // Arrives now, so the first reading does not answer it.
+    let request = context.downgrade().upgrade().unwrap();
+    let error = open.refresh(&request).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    // The part that was read is not shown as if it were the whole folder.
+    assert_eq!(frames.0.lock().unwrap().len(), sent);
+    // The items that remain are not read.
+    assert_eq!(Folder::read(&folder, &open.closed).unwrap().len(), 0);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
 fn a_window_that_closes_before_its_request_runs_leaves_no_listing() {
     let folder = std::env::temp_dir().join(format!("gf-browse-late-{}", std::process::id()));
     fs::create_dir_all(&folder).unwrap();
