@@ -369,8 +369,9 @@ progress: number | null, updatedMs: number | null,
  */
 checkMinutes: number | null, 
 /**
- * Another location that contains this one and is switched on. This one is indexed with it
- * and has its state; its items are counted there, so `items` is 0.
+ * The outermost location that contains this one and is switched on. This one is indexed
+ * with it and has its state, also when it is switched off itself; its items are counted
+ * there, so `items` is 0. Leave it out when adding up items or progress.
  */
 partOf: string | null, };
 
@@ -1004,7 +1005,8 @@ without: Array<string>,
  */
 showHidden: boolean, 
 /**
- * Also items that are both hidden and system, and those in such folders.
+ * Also items that are both hidden and system, and those in such folders. Has no effect
+ * unless `show_hidden` is set.
  */
 showProtected: boolean, kinds: Array<FileKind>, extensions: Array<string>, 
 /**
@@ -1029,10 +1031,10 @@ excerpt: Excerpt | null, };
 
 export type SearchParams = { id: QueryId, 
 /**
- * What the user typed, conditions such as `ext:pdf` included. Without words or
- * conditions, all items that pass the filters are found, the newest first when the order
- * is by relevance; without filters as well, nothing is. `show_hidden` and `show_protected` do
- * not count as filters.
+ * What the user typed, conditions such as `ext:pdf` included. Without words, all items that
+ * meet the conditions and pass the filters are found, the newest first when the order is
+ * by relevance. Without conditions and filters as well, nothing is; `show_hidden` and
+ * `show_protected` do not count as filters.
  */
 text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
 /**

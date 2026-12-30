@@ -23,7 +23,8 @@ pub struct SearchFilters {
     /// only when it is so below that folder.
     #[serde(default)]
     pub show_hidden: bool,
-    /// Also items that are both hidden and system, and those in such folders.
+    /// Also items that are both hidden and system, and those in such folders. Has no effect
+    /// unless `show_hidden` is set.
     #[serde(default)]
     pub show_protected: bool,
     pub kinds: Vec<FileKind>,
@@ -62,10 +63,10 @@ pub struct QueryId {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SearchParams {
     pub id: QueryId,
-    /// What the user typed, conditions such as `ext:pdf` included. Without words or
-    /// conditions, all items that pass the filters are found, the newest first when the order
-    /// is by relevance; without filters as well, nothing is. `show_hidden` and `show_protected` do
-    /// not count as filters.
+    /// What the user typed, conditions such as `ext:pdf` included. Without words, all items that
+    /// meet the conditions and pass the filters are found, the newest first when the order is
+    /// by relevance. Without conditions and filters as well, nothing is; `show_hidden` and
+    /// `show_protected` do not count as filters.
     pub text: String,
     pub scope: SearchScope,
     pub filters: SearchFilters,
@@ -280,8 +281,9 @@ pub struct IndexedLocation {
     pub updated_ms: Option<TimestampMs>,
     /// Minutes between checks for changes. `null` when changes arrive at once.
     pub check_minutes: Option<u32>,
-    /// Another location that contains this one and is switched on. This one is indexed with it
-    /// and has its state; its items are counted there, so `items` is 0.
+    /// The outermost location that contains this one and is switched on. This one is indexed
+    /// with it and has its state, also when it is switched off itself; its items are counted
+    /// there, so `items` is 0. Leave it out when adding up items or progress.
     pub part_of: Option<String>,
 }
 
