@@ -223,6 +223,23 @@ fn the_controls_tell_what_the_picture_shows() {
     }
 }
 
+/// Windows would draw one around the bar, over the picture.
+#[test]
+fn no_control_has_a_frame_of_its_own() {
+    with(Arc::new(Hasty::new("install")), "install", "en", |window| {
+        window.act(Action::Begin);
+        for control in &*window.controls.borrow() {
+            let (mut whole, mut inside) = (RECT::default(), RECT::default());
+            unsafe {
+                GetWindowRect(control.handle, &mut whole).unwrap();
+                GetClientRect(control.handle, &mut inside).unwrap();
+            }
+            let size = (whole.right - whole.left, whole.bottom - whole.top);
+            assert_eq!((inside.right, inside.bottom), size, "{:?}", control.part);
+        }
+    });
+}
+
 #[test]
 fn nothing_is_drawn_while_nothing_moves() {
     with(simulated("install"), "install", "en", |window| {
