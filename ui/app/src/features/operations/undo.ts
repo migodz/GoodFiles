@@ -1,6 +1,7 @@
-import type { OperationStatus, OperationSummary, TaskParams } from "@goodfiles/contracts";
+import type { JournalEntry, OperationStatus, TaskParams } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { type Notice, showError, showNotice } from "../../core/notice";
+import type { Outcome } from "./perform";
 import { reversedText } from "./results";
 import { adopt, whenEnded } from "./tasks";
 
@@ -12,30 +13,54 @@ export async function reverse(method: "ops.undo" | "ops.redo"): Promise<void> {
 
 /** Entries that may have been added since, which are more than anyone makes during a notice. */
 const RECENT = 50;
+/** Between the clock of the host and that of the interface. */
+const TOLERANCE_MS = 1500;
 
-/** For the notice about an operation that the host can take back. */
-export const undoable = ({ canUndo, operation }: OperationStatus): Pick<Notice, "action"> =>
-  canUndo ? undoOf(operation) : {};
+/** For the notice about an operation that the host can take back, whatever was done after it. */
+export const undoable = (
+  outcome: Pick<Outcome, "status" | "startedMs" | "endedMs">,
+): Pick<Notice, "action"> =>
+  outcome.status.canUndo
+    ? {
+        action: {
+          label: "operations.command.undo",
+          run: () =>
+            carryOut(async () => {
+              const journal = await call("ops.journal", {
+                limit: RECENT,
+                part: "all",
+                before: null,
+              });
+              const entry = entryOf(journal.entries, outcome);
+              if (!entry) throw new HostError({ code: "notFound" });
+              return call("ops.undoEntry", { entry: entry.id });
+            }, "operations.nothingToUndo"),
+        },
+      }
+    : {};
 
-/** Undoes this one, whatever was done after it. */
-export const undoOf = ({ kind, target, sample }: OperationSummary): Pick<Notice, "action"> => ({
-  action: {
-    label: "operations.command.undo",
-    run: () =>
-      carryOut(async () => {
-        const { entries } = await call("ops.journal", { limit: RECENT, part: "all", before: null });
-        const entry = entries.find(
-          ({ operation, canUndo }) =>
-            canUndo &&
-            operation.kind === kind &&
-            operation.target === target &&
-            operation.sample === sample,
-        );
-        if (!entry) throw new HostError({ code: "notFound" });
-        return call("ops.undoEntry", { entry: entry.id });
-      }, "operations.nothingToUndo"),
-  },
-});
+/**
+ * The record of an operation, by everything that is known about it: another window can have done
+ * something similar. `null` when more than one could be meant, so that nothing else is undone.
+ */
+export function entryOf(
+  entries: readonly JournalEntry[],
+  { status, startedMs, endedMs }: Pick<Outcome, "status" | "startedMs" | "endedMs">,
+): JournalEntry | null {
+  const own = status.operation;
+  const [entry, ...more] = entries.filter(
+    ({ operation, atMs }) =>
+      atMs >= startedMs - TOLERANCE_MS &&
+      atMs <= endedMs + TOLERANCE_MS &&
+      operation.kind === own.kind &&
+      operation.origin.kind === own.origin.kind &&
+      operation.source === own.source &&
+      operation.target === own.target &&
+      operation.sample === own.sample &&
+      operation.chosenItems === own.chosenItems,
+  );
+  return entry && more.length === 0 && entry.canUndo && !entry.undone ? entry : null;
+}
 
 async function carryOut(start: () => Promise<TaskParams>, nothing: string): Promise<void> {
   let task: number;

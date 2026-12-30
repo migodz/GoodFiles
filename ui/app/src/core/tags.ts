@@ -1,5 +1,5 @@
 // The tags that exist, in the order in which they are shown everywhere.
-import type { Tag, TagChange } from "@goodfiles/contracts";
+import type { Tag } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "./bridge";
 
@@ -15,14 +15,34 @@ export const useTags = create<Tags>(() => ({ tags: [], loaded: false }));
 export const useTag = (id: string | null): Tag | undefined =>
   useTags(({ tags }) => tags.find((tag) => tag.id === id));
 
-/** Changes on their way to the host. What it reports until then is older than the screen. */
-let changing = 0;
-let last: Promise<unknown> = Promise.resolve();
+/** Returns the same list when there is nothing to change in it. */
+type Change = (tags: readonly Tag[]) => readonly Tag[];
 
-export async function loadTags(): Promise<void> {
+/** As the host reported them last. */
+let reported: readonly Tag[] = [];
+/** On their way to the host. They show already. */
+let waiting: readonly Change[] = [];
+let last: Promise<unknown> = Promise.resolve();
+/** Older answers are of no use. */
+let reading = 0;
+
+const draw = (): void =>
+  useTags.setState({ tags: waiting.reduce<readonly Tag[]>((tags, next) => next(tags), reported) });
+
+async function read(): Promise<readonly Tag[]> {
+  const own = ++reading;
   const { tags } = await call("library.tags");
-  if (changing === 0) useTags.setState({ tags, loaded: true });
+  if (own === reading) {
+    reported = tags;
+    useTags.setState({ loaded: true });
+    draw();
+  }
+  return tags;
 }
+
+export const loadTags = async (): Promise<void> => {
+  await read();
+};
 
 export function followTags(): void {
   on("library.changed", ({ tags }) => {
@@ -32,29 +52,49 @@ export function followTags(): void {
   loadTags().catch(() => undefined);
 }
 
-/** Shows the change at once, one after the other. After a failure, everything is as it was. */
+/**
+ * Shows the change at once, and carries out one after the other. The host gets a whole list, in
+ * which a missing tag means that it is deleted. So a change is always applied to what is stored
+ * at that moment, and never to what an earlier change was only expected to leave behind.
+ */
 async function send(
-  change: () => Promise<TagChange>,
-  tags: readonly Tag[],
+  change: Change,
+  carryOut: (tags: readonly Tag[]) => Promise<string | null>,
 ): Promise<string | null> {
-  useTags.setState({ tags });
-  changing += 1;
-  const own = last.then(change);
+  waiting = [...waiting, change];
+  draw();
+  const own = last.then(async () => {
+    try {
+      const result = await carryOut(await read());
+      // Until the new list has been read.
+      reported = change(reported);
+      return result;
+    } finally {
+      waiting = waiting.filter((each) => each !== change);
+      draw();
+    }
+  });
   last = own.catch(() => undefined);
   try {
-    return (await own).change;
+    return await own;
   } finally {
-    changing -= 1;
-    if (changing === 0) await loadTags().catch(() => undefined);
+    if (waiting.length === 0) await loadTags().catch(() => undefined);
   }
 }
 
-/** Those that are missing are deleted. Returns what `library.revertTags` undoes. */
-export const setTags = (tags: readonly Tag[]): Promise<string | null> =>
-  send(() => call("library.setTags", { tags: [...tags] }), tags);
+/** Returns what `library.revertTags` undoes, `null` when there was nothing to change. */
+export const changeTags = (change: Change): Promise<string | null> =>
+  send(change, async (stored) => {
+    const tags = change(stored);
+    if (tags === stored || isSame(tags, stored)) return null;
+    return (await call("library.setTags", { tags: [...tags] })).change;
+  });
+
+const isSame = (tags: readonly Tag[], others: readonly Tag[]): boolean =>
+  tags.length === others.length && tags.every((tag, i) => tag === others[i]);
 
 export const mergeTags = (from: string, into: string): Promise<string | null> =>
   send(
-    () => call("library.mergeTags", { from, into }),
-    useTags.getState().tags.filter(({ id }) => id !== from),
+    (tags) => tags.filter(({ id }) => id !== from),
+    async () => (await call("library.mergeTags", { from, into })).change,
   );

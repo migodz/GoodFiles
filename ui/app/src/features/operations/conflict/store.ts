@@ -2,16 +2,20 @@
 import type { Conflict, OperationStatus, Resolution, TaskId } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call } from "../../../core/bridge";
-import { showError } from "../../../core/notice";
-import { useAsked } from "../ask";
+import { activeTab, placeOf } from "../../../core/navigation";
+import { showError, showNotice } from "../../../core/notice";
+import { askNext, useAsked, waitForDialog } from "../ask";
+import { shortName } from "../short-name";
 import { cancelTask, useTasks } from "../tasks";
-import { hasQuestions } from "./model";
+import { hasQuestions, isMove } from "./model";
 
 interface Conflicts {
   open: boolean;
   task: TaskId | null;
   /** Nothing has been written yet: closing gives up the whole operation. */
   before: boolean;
+  /** Another number each time that it opens. */
+  time: number;
   /** `Conflict::id` of this operation. */
   answered: ReadonlySet<number>;
 }
@@ -20,18 +24,27 @@ export const useConflicts = create<Conflicts>(() => ({
   open: false,
   task: null,
   before: false,
+  time: 0,
   answered: new Set(),
 }));
 
 const { getState, setState } = useConflicts;
 
-/** Answered as a whole or given up. Not asked about again until the host says what is left. */
-const quiet = new Map<TaskId, OperationStatus | undefined>();
+/**
+ * Answered as a whole or given up. Not asked about again until the host has taken the answer and
+ * then says what is left.
+ */
+const quiet = new Map<TaskId, OperationStatus | "sending" | undefined>();
 const statusOf = (task: TaskId) => useTasks.getState().tasks.get(task)?.status;
 
 function show(task: TaskId, before: boolean): void {
-  const again = getState().task === task;
-  setState({ open: true, task, before, ...(!again && { answered: new Set() }) });
+  setState((state) => ({
+    open: true,
+    task,
+    before,
+    time: state.time + 1,
+    ...(state.task !== task && { answered: new Set() }),
+  }));
 }
 
 /** For what waits in the list of transfers. */
@@ -51,17 +64,49 @@ export function watchConflicts(): void {
     for (const task of own) {
       const status = tasks.get(task)?.status;
       if (status?.state !== "needsDecision" || status.hasChanges) continue;
-      if (quiet.get(task) === status) continue;
+      const silent = quiet.get(task);
+      if (silent === "sending" || silent === status) continue;
       if (!hasQuestions(status, task === shown ? answered : new Set())) continue;
       show(task, true);
       return;
     }
   };
+  waitForDialog(() => getState().open);
   useTasks.subscribe(look);
+  useTasks.subscribe(tellLate);
   useAsked.subscribe(look);
   useConflicts.subscribe(({ open }, before) => {
-    if (before.open && !open) look();
+    if (!before.open || open) return;
+    look();
+    askNext();
   });
+}
+
+/** Of this window, and told already. */
+const told = new Set<TaskId>();
+
+/** Names that were found taken only after something had been written. The rest is done first. */
+function tellLate(): void {
+  const { tasks, own } = useTasks.getState();
+  for (const task of own) {
+    const status = tasks.get(task)?.status;
+    if (status?.state !== "needsDecision" || !status.hasChanges) {
+      told.delete(task);
+      continue;
+    }
+    if (told.has(task)) continue;
+    told.add(task);
+    const isReviewed = getState().open && getState().task === task;
+    if (isReviewed || placeOf(activeTab()).kind === "transfers") continue;
+    const { sample } = status.operation;
+    const text = isMove(status) ? "operations.conflict.foundMove" : "operations.conflict.found";
+    showNotice({
+      kind: "error",
+      text,
+      values: { name: shortName(sample ?? ""), count: status.openConflicts },
+      action: { label: "operations.conflict.review", run: () => reviewConflicts(task) },
+    });
+  }
 }
 
 /** With `rest`, all others get the same answer. */
@@ -70,10 +115,10 @@ export async function decide(
   resolution: Resolution,
   rest: boolean,
 ): Promise<void> {
-  const { task, answered } = getState();
+  const { task, answered, before } = getState();
   if (task === null) return;
   const status = statusOf(task);
-  if (rest) quiet.set(task, status);
+  if (rest) quiet.set(task, "sending");
   const now = new Set(answered).add(id);
   const goesOn = !rest && status !== undefined && hasQuestions(status, now);
   setState({ answered: now, open: goesOn });
@@ -83,6 +128,7 @@ export async function decide(
       decisions: [{ conflict: id, resolution }],
       rest: rest ? resolution : null,
     });
+    if (rest) quiet.set(task, statusOf(task));
   } catch (error) {
     quiet.delete(task);
     setState((state) => ({
@@ -90,6 +136,9 @@ export async function decide(
         state.task === task ? new Set([...state.answered].filter((x) => x !== id)) : state.answered,
     }));
     showError(error);
+    const left = statusOf(task);
+    const isWaiting = left?.state === "needsDecision";
+    if (isWaiting && !getState().open && !useAsked.getState().asking.open) show(task, before);
   }
 }
 

@@ -148,6 +148,7 @@ const SHOWS: Record<string, () => void> = {
   extract: selectNamed("印刷素材.zip", extractTo),
   password: selectNamed("印刷素材.zip", extractHere),
   denied: selectAnd(9, 9, recycle),
+  "verify-copies": () => useSettings.setState({ "settings.verifyCopies": true }),
   "confirm-recycle": () => {
     useSettings.setState({ "operations.confirmRecycle": true });
     selectAnd(9, 11, recycle)();

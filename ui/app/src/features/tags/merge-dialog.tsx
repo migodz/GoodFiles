@@ -17,6 +17,14 @@ export const askToMerge = (tag: Tag): Promise<boolean> =>
 /** Letters typed in quick succession belong together. */
 const TYPING_MS = 700;
 
+async function find(text: string, tags: readonly Tag[]): Promise<Tag | undefined> {
+  const { matches } = await call("search.matchTexts", {
+    text,
+    candidates: tags.map(({ name }) => name),
+  });
+  return tags[matches[0]?.candidate ?? -1];
+}
+
 function MergeDialog({ asking: { open, answer }, tag }: { asking: Asking; tag: Tag }) {
   const { t } = useText();
   const tags = useTags((state) => state.tags);
@@ -27,7 +35,10 @@ function MergeDialog({ asking: { open, answer }, tag }: { asking: Asking; tag: T
   const { items } = useOf(tag.id);
   const [count] = useState(items);
   const group = useId();
+  const merging = useRef(false);
   const typed = useRef({ text: "", at: 0 });
+  /** What the letters that were typed last stand for. Enter waits for it. */
+  const looking = useRef<Promise<Tag | undefined>>(undefined);
 
   const choose = (id: string) => {
     setChosen(id);
@@ -35,23 +46,26 @@ function MergeDialog({ asking: { open, answer }, tag }: { asking: Asking; tag: T
     field?.focus();
     field?.closest("label")?.scrollIntoView({ block: "nearest" });
   };
-  const onKeyDown = async (event: KeyboardEvent) => {
+  const onKeyDown = (event: KeyboardEvent) => {
     if (event.key.length !== 1 || event.key === " " || event.ctrlKey || event.altKey) return;
     event.preventDefault();
     const { text, at } = typed.current;
     const again = event.timeStamp - at < TYPING_MS ? text : "";
     typed.current = { text: again + event.key, at: event.timeStamp };
     // Also finds Chinese names by the first letters of their reading.
-    const { matches } = await call("search.matchTexts", {
-      text: typed.current.text,
-      candidates: others.map(({ name }) => name),
+    const own = find(typed.current.text, others).catch(() => undefined);
+    looking.current = own;
+    void own.then((found) => {
+      if (looking.current !== own) return;
+      looking.current = undefined;
+      if (found) choose(found.id);
     });
-    const found = others[matches[0]?.candidate ?? -1];
-    if (found) choose(found.id);
   };
-  const merge = () => {
-    if (!into) return;
-    mergeInto(tag, into).catch(showError);
+  const merge = async () => {
+    const target = (await looking.current) ?? into;
+    if (!target || merging.current) return;
+    merging.current = true;
+    mergeInto(tag, target).catch(showError);
     answer(true);
   };
   return (
@@ -61,7 +75,7 @@ function MergeDialog({ asking: { open, answer }, tag }: { asking: Asking; tag: T
       description={t("tags.mergeDescription", { count })}
       width={480}
       onClose={() => answer(false)}
-      onSubmit={merge}
+      onSubmit={() => void merge()}
       footer={
         <>
           <Button size="large" onClick={() => answer(false)}>
@@ -77,7 +91,7 @@ function MergeDialog({ asking: { open, answer }, tag }: { asking: Asking; tag: T
         role="radiogroup"
         aria-label={t("tags.mergeTitle", { name: tag.name })}
         className={css.targets}
-        onKeyDown={(event) => void onKeyDown(event).catch(() => undefined)}
+        onKeyDown={onKeyDown}
       >
         {others.map((other) => (
           <Target

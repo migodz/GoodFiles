@@ -156,6 +156,7 @@ export default defineFeature({
       },
       {
         id: "operations.recycle",
+        within: "files",
         icon: Trash,
         shortcuts: ["Delete", "Ctrl+D"],
         enabled: anyToChange,
@@ -163,6 +164,7 @@ export default defineFeature({
       },
       {
         id: "operations.deletePermanently",
+        within: "files",
         icon: Trash,
         shortcuts: ["Shift+Delete"],
         enabled: anyToChange,

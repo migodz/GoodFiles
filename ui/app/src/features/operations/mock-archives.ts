@@ -25,6 +25,7 @@ export const archivePreview = (): Preview => {
 export function archiveFailure(operation: Operation): ErrorInfo | undefined {
   if (operation.kind !== "extract") return undefined;
   if (startParams.state === "corrupt") return { code: "corrupt" };
+  if (startParams.state === "locked-partly") return { code: "passwordRequired" };
   const isLocked =
     /^(password|locked)/.test(startParams.state ?? "") && operation.password !== PASSWORD;
   return isLocked ? { code: "passwordRequired" } : undefined;

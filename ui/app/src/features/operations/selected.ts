@@ -1,5 +1,6 @@
 // What the commands for files act on: the folder on screen, and what is selected in it.
 import type { FileKind, ItemRef, Listing } from "@goodfiles/contracts";
+import { call } from "../../core/bridge";
 import { activeTab, placeOf, useNavigation } from "../../core/navigation";
 import { childPath } from "../folder/path";
 import type { Selection } from "../folder/selection";
@@ -13,14 +14,16 @@ export interface OpenFolder {
   canWrite: boolean;
   hasRecycleBin: boolean;
   isNetwork: boolean;
+  /** Names in it do not lead to the items: only the host knows their paths. */
+  isVirtual: boolean;
 }
 
 /** `null` on a page without a folder, and until the folder is open. */
 export function openedFolder(): OpenFolder | null {
   const { opened } = useFolder.getState();
   if (!opened || placeOf(activeTab()).kind !== "folder") return null;
-  const { canWrite, hasRecycleBin, isNetwork } = opened.capabilities;
-  return { path: opened.path, canWrite, hasRecycleBin, isNetwork };
+  const { canWrite, hasRecycleBin, isNetwork, isVirtual = false } = opened.capabilities;
+  return { path: opened.path, canWrite, hasRecycleBin, isNetwork, isVirtual };
 }
 
 export const canWrite = (): boolean => openedFolder()?.canWrite === true;
@@ -53,6 +56,13 @@ export function selectedEntries(most = Number.POSITIVE_INFINITY): SelectedEntry[
   return Array.from(selectedIds().subarray(0, most), (id) => listing.entry(id))
     .filter((entry) => entry !== null)
     .map((entry) => ({ ...entry, path: childPath(opened.path, entry.name) }));
+}
+
+/** Where they are on the disk, in the order of the list. Those without a path are left out. */
+export async function selectedPaths(): Promise<string[]> {
+  if (!openedFolder()?.isVirtual) return selectedEntries().map(({ path }) => path);
+  const { paths } = await call("browse.itemPaths", { items: selectedRefs() });
+  return paths.filter((path) => path !== "");
 }
 
 /** Of the files alone, without what is in folders. */

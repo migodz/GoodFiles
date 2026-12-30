@@ -1,0 +1,171 @@
+// What must not go wrong when several things happen at the same time.
+import { expect, type Page, test } from "@playwright/test";
+import { sentTo, started } from "./host";
+
+const FOLDER = "D:\\工作\\秋季画册项目";
+const openFolder = async (page: Page, state = "") => {
+  const query = `page=folder&path=${encodeURIComponent(FOLDER)}&state=${state}`;
+  await page.goto(`/?lang=en&now=2026-12-30T10:20&${query}`);
+  await expect(page.getByRole("grid")).toBeVisible();
+};
+const row = (page: Page, name: string) => page.getByRole("row").filter({ hasText: name });
+const selected = (page: Page) => page.locator("[role='row'][aria-selected='true']");
+const dialog = (page: Page) => page.getByRole("dialog");
+const button = (page: Page, name: string) =>
+  dialog(page).getByRole("button", { name, exact: true });
+const item = (page: Page, name: string) => page.getByRole("menuitem", { name, exact: true });
+const copyAndPaste = async (page: Page) => {
+  await row(page, "图片清单").click();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+};
+
+test("what is pasted does not take the selection from what was chosen meanwhile", async ({
+  page,
+}) => {
+  await openFolder(page, "slow-operations");
+  await copyAndPaste(page);
+  await row(page, "拍摄脚本").click();
+  await expect(row(page, "项目 1")).toHaveCount(1);
+  await page.waitForTimeout(200);
+  await expect(selected(page)).toHaveCount(1);
+  await expect(selected(page)).toContainText("拍摄脚本");
+});
+
+test("a menu keeps what it was opened for", async ({ page }) => {
+  await openFolder(page, "slow-operations");
+  await copyAndPaste(page);
+  await row(page, "图片清单").click({ button: "right" });
+  await expect(row(page, "项目 1")).toHaveCount(1);
+  await item(page, "Delete").click();
+  await expect(page.getByText("Moved “图片清单.json” to the Recycle Bin")).toBeVisible();
+  await expect(row(page, "项目 1")).toHaveCount(1);
+});
+
+test("a key that is held down creates or deletes once", async ({ page }) => {
+  await openFolder(page);
+  await page.getByRole("grid").focus();
+  await page.keyboard.down("Control");
+  await page.keyboard.down("Shift");
+  for (let i = 0; i < 4; i++) await page.keyboard.down("N");
+  await page.keyboard.up("N");
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Control");
+  await expect(row(page, "New folder")).toHaveCount(1);
+  await page.waitForTimeout(200);
+  expect(await started(page)).toHaveLength(1);
+});
+
+test("Delete twice in quick succession deletes once", async ({ page }) => {
+  await openFolder(page, "slow-operations");
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Delete");
+  await expect(page.getByText("Moved “拍摄脚本.md” to the Recycle Bin")).toBeVisible();
+  expect(await started(page)).toHaveLength(1);
+});
+
+test("Delete works in the page and not in the bars around it", async ({ page }) => {
+  await openFolder(page);
+  await row(page, "拍摄脚本").click();
+  await page.getByRole("button", { name: "工作" }).first().focus();
+  await page.keyboard.press("Delete");
+  await page.waitForTimeout(200);
+  expect(await started(page)).toHaveLength(0);
+});
+
+test("missing rights do not take the place of a question", async ({ page }) => {
+  await openFolder(page, "denied-paste");
+  await copyAndPaste(page);
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("Shift+Delete");
+  await expect(button(page, "Cancel")).toBeFocused();
+  await expect(page.getByRole("alert")).toContainText("administrator", { timeout: 4000 });
+  await expect(dialog(page)).toContainText("Permanently delete “拍摄脚本.md”?");
+  await expect(button(page, "Cancel")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Retry as administrator" }).click();
+  await expect.poll(() => sentTo(page, "ops.retryElevated")).toHaveLength(1);
+});
+
+test("in a read-only folder, nothing can be pasted into a folder either", async ({ page }) => {
+  await openFolder(page, "read-only");
+  await row(page, "图片清单").click();
+  await page.keyboard.press("Control+c");
+  await row(page, "版式设计").click({ button: "right" });
+  await expect(item(page, "Paste")).toHaveAttribute("aria-disabled", "true");
+});
+
+test("copies are compared when the settings say so", async ({ page }) => {
+  await openFolder(page, "verify-copies");
+  await row(page, "图片清单").click();
+  await page.waitForTimeout(300);
+  await copyAndPaste(page);
+  await expect
+    .poll(() => started(page))
+    .toEqual([expect.objectContaining({ options: { verify: true, onConflict: null } })]);
+});
+
+test("each answer about a taken name goes to the host as it was given", async ({ page }) => {
+  await openFolder(page, "conflicts");
+  await copyAndPaste(page);
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  await dialog(page).getByRole("checkbox").click();
+  await page.keyboard.press("3");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toContainText("(2 of 3)");
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toContainText("(3 of 3)");
+  await page.keyboard.press("4");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toHaveCount(0);
+  const answers = await sentTo(page, "ops.resolve");
+  const one = (conflict: number, resolution: string) =>
+    expect.objectContaining({ decisions: [{ conflict, resolution }], rest: null });
+  expect(answers).toEqual([one(1, "skip"), one(2, "replace"), one(3, "keepNewer")]);
+});
+
+test("one answer for all others is sent as such", async ({ page }) => {
+  await openFolder(page, "conflicts");
+  await copyAndPaste(page);
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  await page.keyboard.press("3");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toHaveCount(0);
+  expect(await sentTo(page, "ops.resolve")).toEqual([
+    expect.objectContaining({ decisions: [{ conflict: 1, resolution: "skip" }], rest: "skip" }),
+  ]);
+});
+
+test("a file is never offered to replace a folder", async ({ page }) => {
+  await openFolder(page, "conflicts-mixed");
+  await copyAndPaste(page);
+  await expect(dialog(page)).toContainText("folder with this name");
+  await expect(dialog(page).getByRole("radio")).toHaveCount(2);
+  await expect(dialog(page).getByText("Replace")).toHaveCount(0);
+});
+
+test("taken names that are found late are told with a way to answer", async ({ page }) => {
+  await openFolder(page, "conflicts-late");
+  await copyAndPaste(page);
+  await expect(page.getByRole("alert")).toContainText("3");
+  await expect(dialog(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Review" }).click();
+  await page.keyboard.press("1");
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  expect(await sentTo(page, "ops.cancel")).toHaveLength(0);
+});
+
+test("files with another password are not passed over in silence", async ({ page }) => {
+  await openFolder(page, "locked-partly");
+  await row(page, "印刷素材").click({ button: "right" });
+  await item(page, "Extract here").click();
+  await expect(dialog(page).getByLabel("Password", { exact: true })).toBeFocused();
+  await page.keyboard.type("autumn");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByRole("alert")).toContainText("1");
+  await expect(page.getByText("Extracted to")).toHaveCount(0);
+});

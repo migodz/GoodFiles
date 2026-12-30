@@ -3,7 +3,7 @@ import { type Anchor, Popover } from "@goodfiles/kit";
 import { create } from "zustand";
 import { useText } from "../../core/environment";
 import { placeOfCurrent } from "../operations/place";
-import { selectedEntries } from "../operations/selected";
+import { selectedPaths } from "../operations/selected";
 import { countSelected as countTagged, selectedItems } from "./items/store";
 import { TagPicker } from "./tag-picker";
 
@@ -30,11 +30,11 @@ interface Opened extends Pick<Props, "paths" | "anchor"> {
 const useOpened = create<{ opened: Opened | null }>(() => ({ opened: null }));
 
 /** For what is selected in the folder, or among the items of a tag. */
-export function openTagMenu(): void {
+export async function openTagMenu(): Promise<void> {
   const tagged = countTagged() > 0;
-  const paths = (tagged ? selectedItems() : selectedEntries()).map(({ path }) => path);
-  if (paths.length === 0) return;
   const anchor = tagged ? (document.activeElement ?? document.body) : placeOfCurrent();
+  const paths = tagged ? selectedItems().map(({ path }) => path) : await selectedPaths();
+  if (paths.length === 0) return;
   useOpened.setState(({ opened }) => ({
     opened: { paths, anchor, count: (opened?.count ?? 0) + 1 },
   }));

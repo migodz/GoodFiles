@@ -14,10 +14,12 @@ import { useNewEntries } from "./new-button";
 import { useOtherApps } from "./other-apps";
 import { type OpenedAt, placeOfCurrent, ROW_LIST } from "./place";
 import {
+  canWrite,
   countSelected,
   openedFolder,
   selectedEntries,
   selectedKinds,
+  selectedPaths,
   selectedRefs,
 } from "./selected";
 import { showSystemMenu } from "./system";
@@ -85,6 +87,12 @@ function ItemsMenu({ at, onClose }: Props) {
   }));
   // There can be 100,000 of them, so they are only collected for what needs them.
   const paths = useRef<readonly string[]>(undefined);
+  // Only the host knows them in a library, for example.
+  const [isVirtual] = useState(() => openedFolder()?.isVirtual === true);
+  const [found, setFound] = useState<readonly string[] | null>(null);
+  useEffect(() => {
+    if (isVirtual) selectedPaths().then(setFound, () => setFound([]));
+  }, [isVirtual]);
   const hasFolder = kinds.has("folder");
   const { verbs, apps } = useOtherApps(selectedRefs, !hasFolder);
   const files = useClipboard((state) => state.paths.length);
@@ -113,8 +121,8 @@ function ItemsMenu({ at, onClose }: Props) {
     command("operations.cut"),
     command("operations.copy"),
     folder !== null && {
-      ...command("operations.paste", { icon: BLANK, disabled: files === 0 }),
-      onSelect: () => void paste(folder.path),
+      ...command("operations.paste", { icon: BLANK, disabled: files === 0 || !canWrite() }),
+      onSelect: () => void paste(folder.path).catch(showError),
     },
     count > 1 && command("rename.open"),
     command("operations.moveTo"),
@@ -125,8 +133,9 @@ function ItemsMenu({ at, onClose }: Props) {
       id: "tags",
       label: t("tags.tags"),
       icon: Tag,
+      disabled: isVirtual && !found?.length,
       panel: (panel) => {
-        paths.current ??= selectedEntries().map(({ path }) => path);
+        paths.current ??= found ?? selectedEntries().map(({ path }) => path);
         return <TagPicker paths={paths.current} {...panel} />;
       },
     },

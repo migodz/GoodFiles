@@ -1,10 +1,9 @@
 // What is said when an operation has ended: what was changed, or why it was not.
-import type { Operation, OperationKind, OperationStatus } from "@goodfiles/contracts";
+import type { ItemFailure, Operation, OperationKind, OperationStatus } from "@goodfiles/contracts";
 import type { MessageValues } from "@goodfiles/i18n";
 import { useEnvironment } from "../../core/environment";
 import { useLocations } from "../../core/locations";
-import { showNotice } from "../../core/notice";
-import { useSettings } from "../../core/settings";
+import type { Notice } from "../../core/notice";
 import { pathSteps } from "./paths";
 import { shortName } from "./short-name";
 
@@ -139,14 +138,20 @@ const COUNTED: Partial<Record<OperationKind, string>> = {
   restore: "restore",
 };
 
-export function tellFailure(status: OperationStatus): void {
-  if (status.failures.length === 0 || status.state === "cancelled") return;
-  const mayElevate = useSettings.getState()["settings.protectedFolders"] !== "never";
-  const reason = failedText(status, mayElevate);
+/** `failedItems` can be more than the failures that are known here. */
+export function failureNotice(
+  status: OperationStatus,
+  failures: readonly ItemFailure[],
+  failedItems: number,
+  mayElevate: boolean,
+): Notice | null {
+  const [first] = failures;
+  if (!first || status.state === "cancelled") return null;
   const counted = COUNTED[status.operation.kind];
-  if (status.failedItems > 1 && counted) {
-    const values = { count: status.failedItems };
-    const detail = `error.${status.failures[0]?.error.code ?? "internal"}`;
-    showNotice({ kind: "error", text: `transfers.not.${counted}`, values, detail });
-  } else showNotice({ kind: "error", ...reason });
+  if (failedItems > 1 && counted) {
+    const values = { count: failedItems };
+    const detail = `error.${first.error.code}`;
+    return { kind: "error", text: `transfers.not.${counted}`, values, detail };
+  }
+  return { kind: "error", ...failedText({ ...status, failures: [first] }, mayElevate) };
 }

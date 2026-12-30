@@ -29,6 +29,10 @@ interface CommandBase {
   icon?: Icon;
   /** Default shortcuts, for example `Ctrl+Shift+F`. People can change them. */
   shortcuts?: readonly string[];
+  /** Runs again and again while the shortcut is held down, as for moving. */
+  repeats?: boolean;
+  /** `files` leaves the shortcut alone while the keyboard is outside the page. */
+  within?: "files";
   /**
    * True lets the shortcut work now although a dialog is open. By default a dialog keeps all
    * keys from the page behind it.

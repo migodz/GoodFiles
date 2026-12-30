@@ -110,6 +110,15 @@ function send(host: MockHost, listing: number, withEntries: boolean): void {
   if (code) setTimeout(() => interrupt(host, listing, code), PART_MS);
 }
 
+/** Entries can only be meant while their folder is open. */
+export function checkRefs(items: readonly unknown[]): void {
+  for (const item of items as ItemRef[]) {
+    if (item.kind === "entry" && !listings.has(item.listing)) {
+      throw new HostError({ code: "notFound" });
+    }
+  }
+}
+
 /** The entry that an operation is about, when it is in an open folder. */
 export function entryOf(item: ItemRef): SampleEntry | null {
   if (item.kind !== "path") return listings.get(item.listing)?.entries[item.entry] ?? null;
@@ -193,6 +202,7 @@ export default {
     if (state === "slow") await pause(1000);
     if (state === "opening") await new Promise(() => undefined);
     const isNetwork = path.startsWith("\\\\");
+    const isVirtual = path.startsWith("::");
     const listing = ++lastListing;
     listings.set(listing, { revision: 0, entries: entries(), view });
     send(host, listing, true);
@@ -200,7 +210,12 @@ export default {
       listing,
       path,
       breadcrumbs: breadcrumbsOf(path),
-      capabilities: { canWrite: state !== "read-only", hasRecycleBin: !isNetwork, isNetwork },
+      capabilities: {
+        canWrite: state !== "read-only",
+        hasRecycleBin: !isNetwork,
+        isNetwork,
+        isVirtual,
+      },
       cachedAtMs: null,
     };
   },
@@ -220,6 +235,14 @@ export default {
     send(host, listing, true);
     return {};
   },
+  "browse.itemPaths": ({ items }) => ({
+    paths: items.map((item) => {
+      if (item.kind === "path") return item.path;
+      const name = listings.get(item.listing)?.entries[item.entry]?.name;
+      if (!name) throw new HostError({ code: "notFound" });
+      return `C:\\Users\\Public\\${name}`;
+    }),
+  }),
   "browse.stop": ({ listing }, host) => {
     const open = listings.get(listing);
     if (open) open.stopped = true;

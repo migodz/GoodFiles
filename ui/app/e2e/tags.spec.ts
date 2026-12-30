@@ -191,3 +191,43 @@ test("the panel closes and comes back with a press on a row", async ({ page }) =
   await names(page).nth(2).click();
   await expect(field(page)).toHaveValue("印刷");
 });
+
+test("after saving a name, the keyboard stays in the field", async ({ page }) => {
+  await open(page);
+  await page.keyboard.press("F2");
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type("客户确认");
+  await page.keyboard.press("Enter");
+  await expect(names(page).first()).toHaveText("客户确认");
+  await expect(field(page)).toBeFocused();
+});
+
+test("a name that is being typed is not lost when the page closes", async ({ page }) => {
+  await open(page);
+  await page.keyboard.press("F2");
+  await expect(field(page)).toBeFocused();
+  await page.keyboard.type("客户确认");
+  await page.keyboard.press("Control+t");
+  await expect(page.getByRole("tab")).toHaveCount(2);
+  await page.keyboard.press("Control+w");
+  await expect(names(page).first()).toHaveText("客户确认");
+});
+
+test("a merge asked for with letters and Enter takes the tag that was typed", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Merge into…" }).click();
+  await expect(dialog(page).getByRole("radio").first()).toBeFocused();
+  await page.keyboard.type("dbp");
+  await page.keyboard.press("Enter");
+  await expect(page.getByText("Merged “待审核” into “待补拍”")).toBeVisible();
+});
+
+test("the notice about a deletion waits for the keyboard", async ({ page }) => {
+  await page.clock.install({ time: new Date("2026-12-30T10:20") });
+  await open(page);
+  await page.getByRole("region").getByRole("button", { name: "Delete tag" }).click();
+  const undo = page.getByRole("button", { name: "Undo" });
+  await undo.focus();
+  await page.clock.runFor(20_000);
+  await expect(undo).toBeFocused();
+});

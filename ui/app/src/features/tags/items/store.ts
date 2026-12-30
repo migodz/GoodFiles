@@ -126,7 +126,8 @@ export function changeView(change: Partial<TagView>): void {
   call("library.setTagView", { tag, view }).catch(showError);
 }
 
-export type SelectHow = "only" | "toggle" | "range" | "none";
+/** `add` is a range as well, and keeps what is selected already. */
+export type SelectHow = "only" | "toggle" | "range" | "add" | "none";
 
 /** `none` only moves the keyboard. */
 export function select(index: number, how: SelectHow): void {
@@ -136,10 +137,10 @@ export function select(index: number, how: SelectHow): void {
   const path = items[current]?.path ?? "";
   if (how === "none") setState({ current });
   else if (how === "only") setState({ current, anchor: current, selection: new Set([path]) });
-  else if (how === "range") {
+  else if (how === "range" || how === "add") {
     const [from, to] = anchor < current ? [anchor, current] : [current, anchor];
     const range = items.slice(from, to + 1).map((item) => item.path);
-    setState({ current, selection: new Set(range) });
+    setState({ current, selection: new Set(how === "add" ? [...selection, ...range] : range) });
   } else {
     const next = new Set(selection);
     if (!next.delete(path)) next.add(path);
@@ -210,9 +211,10 @@ export async function copyFiles(): Promise<void> {
 
 /** They leave at once, and come back when that fails or is undone. */
 export async function removeTag(): Promise<void> {
-  const { tag: id, items, view, selection } = getState();
+  const { tag: id, items, view } = getState();
   const tag = useTags.getState().tags.find((each) => each.id === id);
-  const paths = selectedItems().map(({ path }) => path);
+  const removed = selectedItems();
+  const paths = removed.map(({ path }) => path);
   if (!tag || paths.length === 0) return;
   for (const path of paths) leaving.add(path);
   show(
@@ -225,8 +227,10 @@ export async function removeTag(): Promise<void> {
   } catch (error) {
     for (const path of paths) leaving.delete(path);
     if (getState().tag === id) {
-      show(items, view);
-      setState({ selection });
+      const { items: rest, view: now, selection } = getState();
+      const missing = removed.filter(({ path }) => !rest.some((item) => item.path === path));
+      show([...rest, ...missing], now);
+      if (selection.size === 0) setState({ selection: new Set(paths) });
     }
     throw error;
   }

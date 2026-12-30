@@ -16,6 +16,7 @@ import { useTag, useTags } from "../../../core/tags";
 import { ActionBar } from "../../operations/action-bar";
 import { KeyGroup } from "../../operations/key-group";
 import { Page } from "../../operations/page";
+import { mergedInto } from "../store";
 import { ItemGrid } from "./item-grid";
 import { DEFAULT_VIEW, type Sort } from "./layout";
 import { changeView, followItems, reload, useTagItems } from "./store";
@@ -30,10 +31,12 @@ export function TagPage({ place }: { place: { tag: string } }) {
   useEffect(() => followItems(place.tag), [place.tag]);
   useEffect(() => {
     if (!tagsLoaded || tag) return;
+    const target = mergedInto(place.tag);
+    if (target) navigate.replace({ kind: "tag", tag: target });
     // It was deleted, perhaps in another window.
-    if (activeTab().at > 0) navigate.go(-1);
+    else if (activeTab().at > 0) navigate.go(-1);
     else navigate.replace({ kind: "tags" });
-  }, [tagsLoaded, tag]);
+  }, [tagsLoaded, tag, place.tag]);
   if (!tag) return null;
 
   const ready = loaded && shown === tag.id;

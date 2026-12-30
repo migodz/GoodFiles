@@ -4,13 +4,17 @@ import { call } from "../../core/bridge";
 import { useEnvironment } from "../../core/environment";
 import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
+import { useSettings } from "../../core/settings";
 import { freeName } from "./new-names";
 import { parentPath } from "./paths";
 import { attempt, type Outcome, perform, selectCreated, tell } from "./perform";
-import { isTaken, openedFolder, selectedEntries, selectedRefs } from "./selected";
+import { isTaken, openedFolder, selectedEntries, selectedPaths, selectedRefs } from "./selected";
 
 /** Asks about names that are taken. */
-const ASK = { verify: false, onConflict: null };
+const options = () => ({
+  verify: useSettings.getState()["settings.verifyCopies"] === true,
+  onConflict: null,
+});
 const t = (key: string) => useEnvironment.getState().translator.t(key);
 
 export const setClipboard = async (effect: "copy" | "move"): Promise<void> => {
@@ -37,15 +41,15 @@ export async function paste(into?: string): Promise<void> {
     // They are there already.
     if (paths.every((path) => samePath(parentPath(path), target))) return;
     const items = paths.map(pathRef);
-    await pasted(await perform({ kind: "move", items, target, options: ASK }));
+    await pasted(await perform({ kind: "move", items, target, options: options() }));
   } else {
     const items = paths.map(pathRef);
-    await pasted(await perform({ kind: "copy", items, target, options: ASK }));
+    await pasted(await perform({ kind: "copy", items, target, options: options() }));
   }
 }
 
-export async function pasteShortcut(): Promise<void> {
-  const target = openedFolder()?.path;
+export async function pasteShortcut(into?: string): Promise<void> {
+  const target = into ?? openedFolder()?.path;
   const { paths } = await call("shell.clipboard");
   if (!target || paths.length === 0) return;
   const items = paths.map(pathRef);
@@ -67,12 +71,12 @@ export async function transferTo(kind: "copy" | "move"): Promise<void> {
     suggestedName: null,
     extensions: [],
   });
-  if (path) await perform({ kind, items, target: path, options: ASK });
+  if (path) await perform({ kind, items, target: path, options: options() });
 }
 
 /** Of what is selected, or of the folder itself. */
 export async function copyPath(): Promise<void> {
-  const paths = selectedEntries().map(({ path }) => path);
+  const paths = await selectedPaths();
   const text = paths.length > 0 ? paths.join("\r\n") : openedFolder()?.path;
   if (!text) return;
   await call("shell.setClipboardText", { text });

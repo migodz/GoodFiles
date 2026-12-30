@@ -68,7 +68,15 @@ export function shortcutOf(event: KeyboardEvent): string {
 }
 
 /** Text fields keep every key that types or edits; only Ctrl, Alt and F keys pass. */
-const EDITING = new Set(["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Y", "Ctrl+Z"]);
+const EDITING = new Set([
+  "Ctrl+A",
+  "Ctrl+C",
+  "Ctrl+V",
+  "Ctrl+X",
+  "Ctrl+Y",
+  "Ctrl+Z",
+  "Ctrl+Shift+Z",
+]);
 /** What presses a button, or changes a switch, a choice or a slider. */
 const PRESSING = /^(Shift\+)?(Enter|Space)$/;
 const CHANGING = /^(Shift\+)?(Up|Down|Left|Right|Home|End|PageUp|PageDown)$/;
@@ -91,6 +99,12 @@ export function needsKey(
 /** Mouse buttons on the side, by number. */
 const MOUSE: Record<number, string> = { 3: "frame.back", 4: "frame.forward" };
 
+/** In the page itself, or nowhere in particular. The bars around it have their own keys. */
+const isInFiles = (target: EventTarget | null): boolean =>
+  !(target instanceof Element) ||
+  target === document.body ||
+  target.closest("[data-scroll-area]") !== null;
+
 const dialogOpen = () => document.querySelector("dialog:modal") !== null;
 
 export function listenForShortcuts(): void {
@@ -103,7 +117,11 @@ export function listenForShortcuts(): void {
     const behind = dialogOpen();
     for (const command of commands()) {
       if (behind && !command.overDialog?.()) continue;
-      if (shortcutsOf(command).includes(pressed) && runCommand(command.id)) {
+      if (!shortcutsOf(command).includes(pressed)) continue;
+      if (command.within === "files" && !isInFiles(event.target)) continue;
+      // Held down, a key deletes, pastes or creates only once.
+      const isHeld = event.repeat && !command.repeats;
+      if (isHeld ? isEnabled(command) : runCommand(command.id)) {
         event.preventDefault();
         return;
       }

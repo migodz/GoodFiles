@@ -16,6 +16,7 @@ import { runCommand } from "../../core/commands";
 import type { CommandSpec } from "../../core/feature";
 import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
+import { paste, pasteShortcut } from "./actions";
 import { parentPath } from "./paths";
 import { selectWhenListed } from "./perform";
 import { placeOfCurrent } from "./place";
@@ -85,9 +86,9 @@ async function changeTarget(): Promise<void> {
   const [entry] = selectedEntries(1);
   if (!item || !entry) return;
   const shortcut = await call("shell.shortcut", { item });
-  const isFile = /\.[^\\.]+$/.test(shortcut.target);
+  const { items } = await call("browse.itemDetails", { paths: [shortcut.target] });
   const { path: target } = await call("shell.pick", {
-    kind: isFile ? "file" : "folder",
+    kind: items[0]?.kind === "folder" ? "folder" : "file",
     suggestedName: null,
     extensions: [],
   });
@@ -120,7 +121,11 @@ export async function showSystemMenu({ x, y }: { x: number; y: number }): Promis
   const folder = openedFolder()?.path ?? null;
   const items = selectedRefs();
   const { command } = await call("shell.showSystemMenu", { items, folder, x, y });
-  if (command) runCommand(CHOSEN[command]);
+  const [into] = single("folder") ? selectedEntries(1) : [];
+  // Into the folder that the menu was opened for.
+  if (command === "paste" && into) await paste(into.path);
+  else if (command === "pasteShortcut" && into) await pasteShortcut(into.path);
+  else if (command) runCommand(CHOSEN[command]);
 }
 
 type FileCommand = Omit<Extract<CommandSpec, { watch: unknown }>, "watch">;

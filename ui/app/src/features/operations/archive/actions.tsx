@@ -8,7 +8,7 @@ import { ask } from "../ask";
 import { archiveName, hasSeveralAtTop, unpackedName } from "../new-names";
 import { perform, selectCreated } from "../perform";
 import { openedFolder, selectedEntries, selectedRefs } from "../selected";
-import { undoOf } from "../undo";
+import { undoable } from "../undo";
 import { CompressDialog, type Wanted } from "./compress-dialog";
 import { type Destination, ExtractDialog } from "./extract-dialog";
 import { type Archive, type Extracted, extract } from "./unlock";
@@ -82,12 +82,13 @@ async function leavesSeveral({ item }: Archive): Promise<boolean> {
 }
 
 function showExtracted({ created, done, isIncomplete }: Extracted, target: string): void {
-  selectCreated({ created });
   const [first] = done;
-  if (!first || isIncomplete) return;
+  if (!first) return;
+  selectCreated({ ...first, created });
+  if (isIncomplete) return;
   const values = { folder: nameOf(target) || target };
   // One press undoes everything or is not offered.
-  const undo = done.length === 1 && undoOf(first);
+  const undo = done.length === 1 && undoable(first);
   showNotice({ kind: "success", text: "operations.archive.extracted", values, ...undo });
 }
 
@@ -112,9 +113,13 @@ export async function extractTo(): Promise<void> {
   if (!yes || !destination) return;
   const how = { target: destination.target, ownFolder: false, onConflict: null };
   const extracted = await extract([archive], how);
-  showExtracted(extracted, destination.target);
-  if (!destination.openWhenDone || extracted.done.length === 0) return;
-  const there = { kind: "folder", path: destination.target } as const;
+  const [done] = extracted.done;
+  if (!done) return;
+  // Another place may have been chosen when the first one was full.
+  const path = done.status.operation.target ?? destination.target;
+  showExtracted(extracted, path);
+  if (!destination.openWhenDone) return;
+  const there = { kind: "folder", path } as const;
   // Whoever has gone on to something else keeps it.
   if (placeOf(activeTab()) === place) navigate.to(there);
   else navigate.openTab(there);

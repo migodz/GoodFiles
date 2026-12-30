@@ -12,6 +12,7 @@ import type {
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
+import { checkRefs } from "../folder/mock";
 import { reviewConflicts } from "./conflict/store";
 import { archiveDelay, archiveFailure, archivePreview } from "./mock-archives";
 import { changeFiles, openSampleMenu, summaryOf } from "./mock-files";
@@ -99,7 +100,15 @@ function begin(
     const failure = end(task);
     if (failure) {
       const failures = [{ id: 1, error: failure }];
-      update(host, task, { state: "failed", failedItems: 1, failures });
+      // With the right password for some of the files only, those are there.
+      const isPart = startParams.state === "locked-partly" && failure.code === "passwordRequired";
+      const hasChanges = isPart && find(task).operation.kind === "extract" && isSecondTry;
+      update(host, task, {
+        state: hasChanges ? "partial" : "failed",
+        failedItems: 1,
+        failures,
+        hasChanges,
+      });
     } else {
       update(host, task, {
         state: "done",
@@ -116,6 +125,7 @@ function begin(
     goOn.set(task, finish);
     update(host, task, {
       state: "needsDecision",
+      hasChanges: startParams.state === "conflicts-late",
       totalItems: conflicts.length,
       conflicts,
       openConflicts: conflicts.length,
@@ -162,7 +172,56 @@ function reverse(host: MockHost, step: "undo" | "redo") {
   return begin(host, found.operation.kind, found.items, () => undefined, found.operation, 60, step);
 }
 
+let isSecondTry = false;
 const REFUSED = ["画册版式 V3.pdf", "印刷报价.xlsx"];
+
+function start(operation: Operation, host: MockHost) {
+  return (
+    refuse(host, operation) ??
+    begin(
+      host,
+      KINDS[operation.kind] ?? (operation.kind as OperationKind),
+      countOf(operation),
+      (task) => {
+        isSecondTry = operation.kind === "extract" && operation.password !== null;
+        if (startParams.state === "denied-paste" && operation.kind === "copy") {
+          return { code: "accessDenied", path: operation.target };
+        }
+        const failure = archiveFailure(operation);
+        if (failure) return failure;
+        if (operation.kind === "restoreVersion" && startParams.state === "no-bin") {
+          return { code: "noRecycleBin" };
+        }
+        const changed = effects.map((effect) => effect(operation, host)).find(Boolean);
+        if (changed) {
+          host.emit("ops.itemsChanged", {
+            task,
+            startedMs: 0,
+            destination: null,
+            created: [],
+            moved: [],
+            removed: [],
+            restored: [],
+            ...changed,
+          });
+        }
+        return undefined;
+      },
+      {
+        ...summaryOf(operation),
+        target:
+          operation.kind === "compress"
+            ? operation.archive
+            : "target" in operation
+              ? operation.target
+              : null,
+      },
+      startParams.state === "slow-operations" || startParams.state === "denied-paste"
+        ? 800
+        : archiveDelay(operation),
+    )
+  );
+}
 
 /** Fails to undo in the state `undo-fails`, and other apps answer late in `slow-apps`; there is nothing to undo at first. */
 export default {
@@ -248,44 +307,10 @@ export default {
     for (const [task, { state }] of tasks) if (isEnded(state)) tasks.delete(task);
     return {};
   },
-  "ops.start": ({ operation }, host) =>
-    refuse(host, operation) ??
-    begin(
-      host,
-      KINDS[operation.kind] ?? (operation.kind as OperationKind),
-      countOf(operation),
-      (task) => {
-        const failure = archiveFailure(operation);
-        if (failure) return failure;
-        if (operation.kind === "restoreVersion" && startParams.state === "no-bin") {
-          return { code: "noRecycleBin" };
-        }
-        const changed = effects.map((effect) => effect(operation, host)).find(Boolean);
-        if (changed) {
-          host.emit("ops.itemsChanged", {
-            task,
-            startedMs: 0,
-            destination: null,
-            created: [],
-            moved: [],
-            removed: [],
-            restored: [],
-            ...changed,
-          });
-        }
-        return undefined;
-      },
-      {
-        ...summaryOf(operation),
-        target:
-          operation.kind === "compress"
-            ? operation.archive
-            : "target" in operation
-              ? operation.target
-              : null,
-      },
-      archiveDelay(operation),
-    ),
+  "ops.start": ({ operation }, host) => {
+    if ("items" in operation) checkRefs(operation.items);
+    return start(operation, host);
+  },
   "ops.undoEntry": ({ entry }, host) => {
     const record = records.find(({ id }) => id === entry);
     if (!record?.canUndo) throw new HostError({ code: "notFound" });

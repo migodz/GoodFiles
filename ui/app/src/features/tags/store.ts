@@ -3,8 +3,8 @@ import type { Tag, TagColor, TagUse } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
 import { type Notice, showError, showNotice } from "../../core/notice";
-import { mergeTags, setTags, useTags } from "../../core/tags";
-import { moved, neighbour, nothingUsed } from "./names";
+import { changeTags, mergeTags, useTags } from "../../core/tags";
+import { moved, neighbour, nothingUsed, tagKey } from "./names";
 
 interface Page {
   /** By tag. */
@@ -67,7 +67,7 @@ const report = (promise: Promise<unknown>): void => {
 };
 
 export function changeTag(id: string, change: Partial<Omit<Tag, "id">>): void {
-  report(setTags(tagsNow().map((tag) => (tag.id === id ? { ...tag, ...change } : tag))));
+  report(changeTags((tags) => tags.map((tag) => (tag.id === id ? { ...tag, ...change } : tag))));
 }
 
 /** Returns its new place, `null` when it stays where it is. */
@@ -75,23 +75,30 @@ export function moveTag(id: string, to: number): number | null {
   const before = tagsNow();
   const tags = moved(before, id, to);
   if (tags === before) return null;
-  report(setTags(tags));
+  report(changeTags((all) => moved(all, id, to)));
   return tags.findIndex((tag) => tag.id === id);
 }
 
-/** At the end of the list. Resolves to its identifier. */
-export async function addTag(name: string, color: TagColor, sidebar: boolean): Promise<string> {
-  const id = crypto.randomUUID();
-  await setTags([...tagsNow(), { id, name: name.trim(), color, sidebar }]);
-  return id;
+/** At the end of the list. Resolves to its identifier, or to that of one with the same name. */
+export async function addTag(
+  name: string,
+  color: TagColor,
+  sidebar: boolean,
+  id: string = crypto.randomUUID(),
+): Promise<string> {
+  const same = (tags: readonly Tag[]) => tags.find((tag) => tagKey(tag.name) === tagKey(name));
+  await changeTags((tags) =>
+    same(tags) ? tags : [...tags, { id, name: name.trim(), color, sidebar }],
+  );
+  return same(tagsNow())?.id ?? id;
 }
 
 /** The same, and selects it on the page. */
 export async function createTag(name: string, color: TagColor, sidebar: boolean): Promise<void> {
-  const added = addTag(name, color, sidebar);
-  const id = tagsNow().at(-1)?.id;
-  if (id) selectTag(id);
-  await added;
+  const id = crypto.randomUUID();
+  const added = addTag(name, color, sidebar, id);
+  selectTag(id);
+  selectTag(await added);
 }
 
 export const undoable = (change: string | null): Pick<Notice, "action"> =>
@@ -110,13 +117,28 @@ export const undoable = (change: string | null): Pick<Notice, "action"> =>
 export async function deleteTag({ id, name }: Tag): Promise<void> {
   const tags = tagsNow();
   if (selectedOf(tags, getState().selected)?.id === id) setState({ selected: neighbour(tags, id) });
-  const change = await setTags(tags.filter((tag) => tag.id !== id));
+  const change = await changeTags((all) => all.filter((tag) => tag.id !== id));
   showNotice({ kind: "success", text: "tags.deleted", values: { name }, ...undoable(change) });
+}
+
+/** For the pages of those that were merged. */
+const merged = new Map<string, string>();
+
+/** The tag that has the items of a merged one, `null` when it was not merged. */
+export function mergedInto(id: string): string | null {
+  const exists = (tag: string) => tagsNow().some((each) => each.id === tag);
+  let target = merged.get(id);
+  while (target !== undefined && !exists(target)) target = merged.get(target);
+  return target ?? null;
 }
 
 export async function mergeInto(from: Tag, into: Tag): Promise<void> {
   setState({ selected: into.id });
-  const change = await mergeTags(from.id, into.id);
+  merged.set(from.id, into.id);
+  const change = await mergeTags(from.id, into.id).catch((error: unknown) => {
+    merged.delete(from.id);
+    throw error;
+  });
   const values = { name: from.name, target: into.name };
   showNotice({ kind: "success", text: "tags.merged", values, ...undoable(change) });
 }

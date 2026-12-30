@@ -36,6 +36,10 @@ const coreHandlers: MockHandlers = {
   },
 };
 
+/** Everything the interface has asked for, so that tests can look at it. */
+const sent: { method: string; params: unknown }[] = [];
+Object.assign(globalThis, { sentToHost: sent });
+
 export async function mockTransport(): Promise<Transport> {
   const files = import.meta.glob<{ default: MockHandlers }>("../features/*/mock.ts");
   const loaded = await Promise.all(Object.values(files).map((load) => load()));
@@ -51,6 +55,7 @@ export async function mockTransport(): Promise<Transport> {
       receive = target;
     },
     async send({ id, method, params }) {
+      sent.push({ method, params: structuredClone(params) });
       const handler = handlers[method as keyof Commands] as
         | ((params: unknown, host: MockHost) => unknown)
         | undefined;

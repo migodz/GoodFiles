@@ -1,5 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
+import { sentTo } from "./host";
+
 const open = async (page: Page) => {
   await page.goto("/?lang=en&now=2026-12-30T10:20&state=plain");
   await expect(row(page, "画册版式 V3")).toBeVisible();
@@ -92,4 +94,28 @@ test("a new tag is created by its name and given at once", async ({ page }) => {
   await option(page, "Manage tags").click();
   await expect(page.getByRole("heading", { level: 1, name: "Manage tags" })).toBeVisible();
   await expect(page.getByRole("grid").getByText("客户 2")).toBeVisible();
+});
+
+test("in a library, the tag goes to where the file really is", async ({ page }) => {
+  const path = encodeURIComponent("::{031E4825-7B94-4DC3-B131-E946B44C8DD5}\\Documents.library-ms");
+  await page.goto(`/?page=folder&path=${path}&lang=en&now=2026-12-30T10:20`);
+  await page.getByRole("row").filter({ hasText: "拍摄脚本" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Tags" }).click();
+  await page.getByRole("option", { name: "印刷" }).click();
+  await expect
+    .poll(() => sentTo(page, "library.assignTags"))
+    .toEqual([expect.objectContaining({ paths: ["C:\\Users\\Public\\拍摄脚本.md"] })]);
+});
+
+test("Enter twice in quick succession creates one tag", async ({ page }) => {
+  await page.goto(
+    `/?page=folder&path=${encodeURIComponent("D:\\工作")}&lang=en&now=2026-12-30T10:20`,
+  );
+  await page.getByRole("row").filter({ hasText: "拍摄脚本" }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Tags" }).click();
+  await page.getByRole("combobox").fill("客户确认");
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("option", { name: "客户确认" })).toHaveCount(1);
+  await expect.poll(() => sentTo(page, "library.setTags")).toHaveLength(1);
 });

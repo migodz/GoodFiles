@@ -14,7 +14,7 @@ import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { navigate } from "../../core/navigation";
 import { showError } from "../../core/notice";
-import { useTags } from "../../core/tags";
+import { loadTags, useTags } from "../../core/tags";
 import { type Share, shareOf, useAssigned } from "./assigned";
 import { LONGEST_TAG, rarestColor, tagKey } from "./names";
 import { addTag } from "./store";
@@ -68,7 +68,12 @@ export function TagPicker({ paths, onClose, onBack }: Props) {
   const [active, setActive] = useState<string | null>(null);
   /** The search for what the field holds. */
   const latest = useRef<Promise<Found>>(undefined);
+  /** Enter was pressed before that search had its result. */
+  const entered = useRef(false);
   const base = useId();
+  useEffect(() => {
+    if (!useTags.getState().loaded) loadTags().catch(showError);
+  }, []);
 
   useEffect(() => {
     let wanted = true;
@@ -143,7 +148,10 @@ export function TagPicker({ paths, onClose, onBack }: Props) {
           if (event.repeat) return;
           if (shown.text === text) return choose(current);
           // What was typed has not been looked for yet.
+          if (entered.current) return;
+          entered.current = true;
           void latest.current?.then((result) => {
+            entered.current = false;
             const own = rowsOf(result, tags);
             choose(currentOf(own, tagKey(result.text) !== ""));
           });

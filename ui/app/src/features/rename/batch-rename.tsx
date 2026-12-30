@@ -66,7 +66,7 @@ function showRenamed(operation: Operation, outcome: Outcome): void {
     return;
   }
   const values = { done: doneItems, failed: failedItems };
-  showNotice({ kind: "error", text: "rename.partial", values, ...undoable(outcome.status) });
+  showNotice({ kind: "error", text: "rename.partial", values, ...undoable(outcome) });
 }
 
 function BatchRename({ session }: { session: SessionStore }) {

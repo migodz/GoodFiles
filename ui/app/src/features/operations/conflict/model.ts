@@ -17,7 +17,8 @@ export function pairOf({ incoming, existing }: Conflict): Pair {
 const CHOICES: Record<Pair, readonly Resolution[]> = {
   files: ["replace", "keepBoth", "skip", "keepNewer"],
   folders: ["merge", "keepBoth", "skip"],
-  mixed: ["replace", "keepBoth", "skip"],
+  // A file never takes the place of a whole folder, nor the other way round.
+  mixed: ["keepBoth", "skip"],
 };
 
 export const choicesOf = (conflict: Conflict): readonly Resolution[] => CHOICES[pairOf(conflict)];

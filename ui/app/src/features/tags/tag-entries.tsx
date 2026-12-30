@@ -16,10 +16,11 @@ import { showError } from "../../core/notice";
 import { useTags } from "../../core/tags";
 import { askToMerge } from "./merge-dialog";
 import { COLORS } from "./names";
-import { changeTag, deleteTag } from "./store";
+import { changeTag, deleteTag, useOf } from "./store";
 
 export function useTagEntries(tag: Tag, rename: () => void): MenuEntry[] {
   const { t } = useText();
+  const { items } = useOf(tag.id);
   const single = useTags(({ tags }) => tags.length < 2);
   return [
     {
@@ -52,7 +53,7 @@ export function useTagEntries(tag: Tag, rename: () => void): MenuEntry[] {
       id: "merge",
       label: t("tags.merge"),
       icon: ArrowsMerge,
-      disabled: single,
+      disabled: single || items === 0,
       onSelect: () => void askToMerge(tag),
     },
     "divider",

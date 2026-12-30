@@ -306,7 +306,7 @@ interface ItemProps {
 }
 
 const howOf = (event: MouseEvent): SelectHow =>
-  event.shiftKey ? "range" : event.ctrlKey ? "toggle" : "only";
+  event.shiftKey ? (event.ctrlKey ? "add" : "range") : event.ctrlKey ? "toggle" : "only";
 
 const handlers = ({ index, item, selected, current }: ItemProps) => ({
   id: `tagged-${index}`,

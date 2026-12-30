@@ -11,7 +11,9 @@ const ICONS = { info: Info, success: CheckCircle, error: WarningCircle };
 export function NoticeBar() {
   const { t } = useText();
   const { notice, open } = useNotice();
-  const [held, setHeld] = useState(false);
+  const [over, setOver] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const held = over || focused;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new notice starts the time again
   useEffect(() => {
@@ -30,13 +32,16 @@ export function NoticeBar() {
     }
   };
   return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: it only waits while someone is at it
     <div
       role={notice?.kind === "error" ? "alert" : "status"}
       className={css.bar}
       data-open={open || undefined}
       data-kind={notice?.kind}
-      onPointerEnter={() => setHeld(true)}
-      onPointerLeave={() => setHeld(false)}
+      onPointerEnter={() => setOver(true)}
+      onPointerLeave={() => setOver(false)}
+      onFocus={() => setFocused(true)}
+      onBlur={() => setFocused(false)}
     >
       {notice && (
         <>

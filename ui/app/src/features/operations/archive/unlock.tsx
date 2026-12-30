@@ -1,14 +1,9 @@
 // Unpacking, with a question for the password when an archive has one. The password goes to the
 // host with the operation and is kept nowhere else.
-import type {
-  ItemFailure,
-  ItemRef,
-  Operation,
-  OperationStatus,
-  OperationSummary,
-} from "@goodfiles/contracts";
+import type { ItemFailure, ItemRef, Operation, OperationStatus } from "@goodfiles/contracts";
 import { HostError } from "../../../core/bridge";
 import { showError, showNotice } from "../../../core/notice";
+import { useFolder } from "../../folder/store";
 import { ask } from "../ask";
 import { attempt, forgetFailures, type Outcome } from "../perform";
 import { isEnded } from "../progress";
@@ -28,11 +23,17 @@ export type How = Omit<
 
 const unpack = (archives: readonly Archive[], how: How, password: string | null): Operation => ({
   kind: "extract",
-  archives: archives.map(({ item }) => item),
+  archives: archives.map(refOf),
   entries: [],
   ...how,
   password,
 });
+
+/** Its number in the list means something only while that folder is open. */
+function refOf({ item, path }: Archive): ItemRef {
+  const isOpen = item.kind === "path" || useFolder.getState().opened?.listing === item.listing;
+  return isOpen ? item : { kind: "path", path };
+}
 
 const needsPassword = ({ error }: ItemFailure) => error.code === "passwordRequired";
 const norm = (path: string | null | undefined) => path?.toLowerCase();
@@ -48,8 +49,8 @@ export function lockedOf(archives: readonly Archive[], status: OperationStatus):
 
 export interface Extracted {
   created: string[];
-  /** Operations that placed something, so that they can be undone. */
-  done: OperationSummary[];
+  /** Those that placed something. */
+  done: Outcome[];
   /** Something is missing, and the reader knows it. */
   isIncomplete: boolean;
 }
@@ -69,10 +70,13 @@ export async function extract(archives: readonly Archive[], how: How): Promise<E
     else isIncomplete = true;
   }
   const names = new Map(archives.map(({ path, name }) => [norm(path), name]));
-  const done: OperationSummary[] = [];
-  for (const { status } of outcomes) {
-    if (status.hasChanges) done.push(status.operation);
-    const failures = status.failures.filter((each) => locked.length === 0 || !needsPassword(each));
+  const done: Outcome[] = [];
+  for (const each of outcomes) {
+    const { status } = each;
+    if (status.hasChanges) done.push(each);
+    // Of the first attempt, those were asked about. Files with another password are missing.
+    const isAsked = each === outcome && locked.length > 0;
+    const failures = status.failures.filter((failure) => !isAsked || !needsPassword(failure));
     if (failures.length > 0) report(names, status, failures);
     if (failures.length > 0 || status.state === "cancelled") isIncomplete = true;
   }
@@ -87,7 +91,7 @@ function report(
   if (!first || state === "cancelled") return;
   const { code, path } = first.error;
   const name = names.get(norm(path)) ?? [...names.values()][0] ?? "";
-  if (code === "corrupt" && hasChanges) {
+  if ((code === "corrupt" || code === "passwordRequired") && hasChanges) {
     const values = { failed: failedItems };
     showNotice({ kind: "error", text: "operations.archive.partial", values });
   } else if (code === "corrupt" || code === "unsupported") {

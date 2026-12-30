@@ -1,8 +1,9 @@
 import { Button, EmptyState } from "@goodfiles/kit";
-import { Plus, Tag as TagIcon } from "@phosphor-icons/react";
-import { useEffect, useRef } from "react";
+import { ArrowClockwise, Plus, Tag as TagIcon, WarningCircle } from "@phosphor-icons/react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { HostError } from "../../core/bridge";
 import { useText } from "../../core/environment";
-import { useTags } from "../../core/tags";
+import { loadTags, useTags } from "../../core/tags";
 import { Page } from "../operations/page";
 import { askForNewTag } from "./new-tag-dialog";
 import { followUses, keepSelected, showPanel, useSelectedTag, useTagPage } from "./store";
@@ -17,6 +18,16 @@ export function TagsPage() {
   const selected = useSelectedTag();
   const field = useRef<HTMLInputElement>(null);
   useEffect(followUses, []);
+  const [failed, setFailed] = useState<string | null>(null);
+  const load = useCallback(() => {
+    setFailed(null);
+    loadTags().catch((error: unknown) =>
+      setFailed(error instanceof HostError ? error.info.code : "internal"),
+    );
+  }, []);
+  useEffect(() => {
+    if (!useTags.getState().loaded) load();
+  }, [load]);
   // The first one stays selected when it moves.
   useEffect(() => keepSelected(selected?.id), [selected?.id]);
   const rename = () => {
@@ -45,6 +56,20 @@ export function TagsPage() {
       }
     >
       {tags.length > 0 && <TagList onRename={rename} />}
+      {!loaded && failed && (
+        <div className={css.nothing}>
+          <EmptyState
+            alert
+            icon={WarningCircle}
+            title={t(`error.${failed}`)}
+            actions={
+              <Button variant="primary" icon={ArrowClockwise} onClick={load}>
+                {t("tags.retry")}
+              </Button>
+            }
+          />
+        </div>
+      )}
       {nothing && (
         <div className={css.nothing}>
           <EmptyState icon={TagIcon} title={t("tags.emptyTitle")} actions={create}>

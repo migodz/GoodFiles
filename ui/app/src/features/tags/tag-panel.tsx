@@ -10,7 +10,7 @@ import {
   TextField,
 } from "@goodfiles/kit";
 import { CaretDoubleRight, DotsThree, Trash } from "@phosphor-icons/react";
-import { type Ref, useId, useRef, useState } from "react";
+import { type Ref, useEffect, useId, useRef, useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { navigate } from "../../core/navigation";
@@ -73,7 +73,7 @@ export function TagPanel({ tag, field, onRename }: Props) {
         <TagLabel color={tag.color}>{tag.name}</TagLabel>
       </div>
       <div className={css.form}>
-        <NameField key={`${tag.id} ${tag.name}`} tag={tag} field={field} />
+        <NameField key={tag.id} tag={tag} field={field} />
         <div className={css.line}>
           <span className={css.label}>{t("tags.color")}</span>
           <ColorPicker value={tag.color} onChange={(color) => changeTag(tag.id, { color })} />
@@ -127,15 +127,20 @@ function NameField({ tag, field }: { tag: Tag; field: Ref<HTMLInputElement> }) {
   const { t } = useText();
   const [name, setName] = useState(tag.name);
   const tags = useTags((state) => state.tags);
-  const given = useRef(false);
   const problem = tagProblem(name, tags, tag.id);
   const save = () => {
-    if (given.current) return;
-    if (problem) return setName(tag.name);
-    if (name.trim() === tag.name) return setName(tag.name);
-    given.current = true;
-    changeTag(tag.id, { name: name.trim() });
+    const now = useTags.getState().tags.find(({ id }) => id === tag.id);
+    if (!now || problem || name.trim() === now.name) setName(now?.name ?? tag.name);
+    else changeTag(tag.id, { name: name.trim() });
   };
+  // Also what another window has changed.
+  useEffect(() => setName(tag.name), [tag.name]);
+  // A page can close without the field losing the keyboard first.
+  const leave = useRef(save);
+  useEffect(() => {
+    leave.current = save;
+  });
+  useEffect(() => () => leave.current(), []);
   return (
     <div className={css.line}>
       <span className={css.label}>{t("tags.name")}</span>

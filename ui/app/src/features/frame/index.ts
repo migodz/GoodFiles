@@ -54,16 +54,18 @@ export default defineFeature({
     },
     {
       id: "frame.nextTab",
+      repeats: true,
       shortcuts: ["Ctrl+Tab"],
       run: () => navigate.step(1),
     },
     {
       id: "frame.previousTab",
+      repeats: true,
       shortcuts: ["Ctrl+Shift+Tab"],
       run: () => navigate.step(-1),
     },
-    { id: "frame.nextArea", shortcuts: ["F6"], run: () => stepArea(1) },
-    { id: "frame.previousArea", shortcuts: ["Shift+F6"], run: () => stepArea(-1) },
+    { id: "frame.nextArea", repeats: true, shortcuts: ["F6"], run: () => stepArea(1) },
+    { id: "frame.previousArea", repeats: true, shortcuts: ["Shift+F6"], run: () => stepArea(-1) },
     {
       id: "frame.toggleSidebar",
       icon: SidebarSimple,

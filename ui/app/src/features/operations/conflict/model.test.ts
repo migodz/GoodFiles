@@ -23,7 +23,8 @@ test("nothing is lost by the choice that is made at first", () => {
 
 test("two folders cannot replace each other, and a file cannot be united with a folder", () => {
   expect(choicesOf(conflict(1, "folder"))).toEqual(["merge", "keepBoth", "skip"]);
-  expect(choicesOf(conflict(1, "folder", "text"))).toEqual(["replace", "keepBoth", "skip"]);
+  // A whole folder would be lost with one key.
+  expect(choicesOf(conflict(1, "folder", "text"))).toEqual(["keepBoth", "skip"]);
 });
 
 test("the count goes on while the host still reports what was answered", () => {

@@ -16,7 +16,7 @@ import { decide, leaveConflicts, useConflicts } from "./store";
 
 /** What to do with an item whose name is taken at the target. */
 export function ConflictDialog() {
-  const { open, task, answered } = useConflicts();
+  const { open, task, answered, time } = useConflicts();
   const status = useTasks(({ tasks }) => (task === null ? undefined : tasks.get(task)?.status));
   const next = status ? questionOf(status, answered) : null;
   // The last one stays while the dialog fades out, or until the host tells the next.
@@ -26,7 +26,7 @@ export function ConflictDialog() {
   if (!status || !shown) return null;
   return (
     <Ask
-      key={task}
+      key={`${task} ${time}`}
       open={open}
       waiting={open && !next}
       question={next ?? shown}

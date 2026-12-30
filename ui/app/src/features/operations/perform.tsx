@@ -2,18 +2,24 @@
 import type { ItemFailure, Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { call, HostError, on } from "../../core/bridge";
 import { showNotice } from "../../core/notice";
+import { now } from "../../core/params";
 import { useSettings } from "../../core/settings";
 import { Selection } from "../folder/selection";
 import { useFolder } from "../folder/store";
-import { ask } from "./ask";
+import { ask, useAsked } from "./ask";
 import { ElevateDialog } from "./confirm-dialog";
 import { parentPath } from "./paths";
-import { doneText, type Ended, tellFailure } from "./results";
+import { doneText, type Ended, failureNotice } from "./results";
 import { openedFolder } from "./selected";
 import { startOperation, whenEnded } from "./tasks";
 import { undoable } from "./undo";
 
-export type Outcome = Ended;
+export interface Outcome extends Ended {
+  startedMs: number;
+  endedMs: number;
+  /** What was selected when it began. */
+  selection: Selection;
+}
 
 /** Says what came of it, and offers to undo it. */
 export async function perform(operation: Operation): Promise<Outcome> {
@@ -22,14 +28,56 @@ export async function perform(operation: Operation): Promise<Outcome> {
   return outcome;
 }
 
-export function tell(operation: Operation, outcome: Outcome): void {
+/** `failures` are those that the caller has not dealt with. */
+export function tell(
+  operation: Operation,
+  outcome: Outcome,
+  failures: readonly ItemFailure[] = outcome.status.failures,
+): void {
   const { status } = outcome;
-  if (status.failures.length > 0) {
-    tellFailure(status);
+  const failed = failures.length < status.failures.length ? failures.length : status.failedItems;
+  if (failures.length > 0) {
+    const mayElevate = useSettings.getState()["settings.protectedFolders"] !== "never";
+    const notice = failureNotice(status, failures, failed, mayElevate);
+    const denied = failures.filter(({ error }) => error.code === "accessDenied");
+    const action = {
+      label: "operations.retryElevated",
+      run: () => retryElevated(operation, outcome, denied),
+    };
+    if (notice) showNotice({ ...notice, ...(mayElevate && denied.length > 0 && { action }) });
     return;
   }
   const text = status.state === "done" ? doneText(operation, outcome) : null;
-  if (text) showNotice({ kind: "success", ...text, ...undoable(status) });
+  if (text) showNotice({ kind: "success", ...text, ...undoable(outcome) });
+}
+
+/** The first 100 failures are known here, so all are meant when there are more. */
+async function retryElevated(
+  operation: Operation,
+  outcome: Outcome,
+  denied: readonly ItemFailure[],
+): Promise<void> {
+  const { status } = outcome;
+  const { failures, failedItems } = status;
+  const isAll = failedItems > failures.length || denied.length === failures.length;
+  const next = await elevate(status, isAll ? null : denied.map(({ id }) => id));
+  if (next) tell(operation, { ...outcome, status: next, endedMs: now().getTime() });
+}
+
+/** `null` when the rights were not given. */
+async function elevate(
+  status: OperationStatus,
+  failures: number[] | null,
+): Promise<OperationStatus | null> {
+  try {
+    const ended = whenEnded(status.task, status);
+    await call("ops.retryElevated", { task: status.task, failures });
+    return await ended;
+  } catch (error) {
+    if (!(error instanceof HostError) || error.info.code !== "cancelled") throw error;
+    showNotice({ kind: "error", text: "operations.notElevated" });
+    return null;
+  }
 }
 
 /** Leaves it to the caller to deal with what failed. Asks for administrator rights if needed. */
@@ -39,6 +87,8 @@ export async function attempt(
 ): Promise<Outcome> {
   // They can arrive before the number of the task is known.
   const arrived = new Map<number, string[]>();
+  const startedMs = now().getTime();
+  const { selection } = useFolder.getState();
   const stop = on("ops.itemsChanged", ({ task, created, moved }) => {
     const paths = [...created, ...moved.map(({ to }) => to)];
     arrived.set(task, [...(arrived.get(task) ?? []), ...paths]);
@@ -46,8 +96,9 @@ export async function attempt(
   try {
     const task = await startOperation(operation);
     onStart?.(task);
-    const status = await withRights(operation, await whenEnded(task));
-    return { status, created: arrived.get(task) ?? [] };
+    const status = await withRights(operation, await whenEnded(task), startedMs);
+    const created = arrived.get(task) ?? [];
+    return { status, created, startedMs, endedMs: now().getTime(), selection };
   } finally {
     stop();
   }
@@ -69,21 +120,23 @@ function nameOfDenied(operation: Operation, { failures }: OperationStatus): stri
   return named.split("\\").findLast(Boolean) ?? named;
 }
 
-async function withRights(operation: Operation, status: OperationStatus): Promise<OperationStatus> {
-  if (!isDenied(status) || useSettings.getState()["settings.protectedFolders"] === "never") {
-    return status;
-  }
-  const { task } = status;
+/** Whoever has waited longer may be busy with something else, so a notice tells it instead. */
+const ATTENTION_MS = 2000;
+const isBusy = () =>
+  useAsked.getState().asking.open || document.querySelector("[role='menu'], dialog:modal") !== null;
+
+async function withRights(
+  operation: Operation,
+  status: OperationStatus,
+  startedMs: number,
+): Promise<OperationStatus> {
+  const mayAsk = useSettings.getState()["settings.protectedFolders"] !== "never";
+  if (!mayAsk || !isDenied(status) || isBusy()) return status;
+  if (now().getTime() - startedMs > ATTENTION_MS) return status;
   const name = nameOfDenied(operation, status);
   if (await ask((asking) => <ElevateDialog asking={asking} name={name} />)) {
-    try {
-      const ended = whenEnded(task, status);
-      await call("ops.retryElevated", { task, failures: null });
-      return await ended;
-    } catch (error) {
-      if (!(error instanceof HostError) || error.info.code !== "cancelled") throw error;
-      showNotice({ kind: "error", text: "operations.notElevated" });
-    }
+    const next = await elevate(status, null);
+    if (next) return next;
   }
   await forgetFailures(status);
   return { ...status, state: "cancelled" };
@@ -102,9 +155,12 @@ export async function forgetFailures(
 const PATIENCE_MS = 5000;
 
 /** Selects them as soon as the list has them, unless the reader has gone on to something else. */
-export const selectCreated = ({ created }: Pick<Outcome, "created">): void => {
+export const selectCreated = ({
+  created,
+  selection,
+}: Pick<Outcome, "created" | "selection">): void => {
   const folder = openedFolder();
-  if (folder) selectIn(folder.path, created);
+  if (folder) selectIn(folder.path, created, selection);
 };
 
 /** The same in the folder that is about to open. */
@@ -117,7 +173,7 @@ export function selectWhenListed(paths: readonly string[]): void {
     return folder !== null && norm(folder.path) === wanted;
   };
   if (isOpen()) {
-    selectIn(wanted, paths);
+    selectIn(wanted, paths, useFolder.getState().selection);
     return;
   }
   const stop = useFolder.subscribe(() => {
@@ -125,14 +181,20 @@ export function selectWhenListed(paths: readonly string[]): void {
     // First, because selecting changes the store again.
     stop();
     clearTimeout(timer);
-    selectIn(wanted, paths);
+    selectIn(wanted, paths, useFolder.getState().selection);
   });
   const timer = setTimeout(stop, PATIENCE_MS);
 }
 
 const norm = (path: string) => path.replace(/\\+$/, "").toLowerCase();
 
-function selectIn(folder: string, created: readonly string[]): void {
+/** Apart from items that are gone. */
+const isSame = (before: Selection, after: Selection, ids: Uint32Array): boolean =>
+  before === after ||
+  (after.in(ids).every((id) => before.has(id)) && after.size === before.in(ids).length);
+
+/** Not once something else than `before` is selected, or a menu is open for what is selected. */
+function selectIn(folder: string, created: readonly string[], before: Selection): void {
   const here = norm(folder);
   const names = new Set(
     created
@@ -140,11 +202,11 @@ function selectIn(folder: string, created: readonly string[]): void {
       .map((path) => path.slice(path.lastIndexOf("\\") + 1)),
   );
   if (names.size === 0) return;
-  const { opened, selection } = useFolder.getState();
+  const { opened } = useFolder.getState();
   const look = (): boolean => {
-    const { listing, ...now } = useFolder.getState();
-    if (!listing || now.opened !== opened) return true;
-    if (now.selection.in(listing.ids()).some((id) => !selection.has(id))) return true;
+    const { listing, ...shown } = useFolder.getState();
+    if (!listing || shown.opened !== opened) return true;
+    if (isBusy() || !isSame(before, shown.selection, listing.ids())) return true;
     const ids = listing.find(names);
     if (ids.length < names.size) return false;
     const current = listing.rowOf(ids[0] ?? 0);
