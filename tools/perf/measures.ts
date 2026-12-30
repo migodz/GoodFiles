@@ -40,28 +40,28 @@ async function frames(page: Page, action: () => Promise<unknown>): Promise<numbe
   return times.slice(1).map((time, i) => time - (times[i] ?? time));
 }
 
-/** Runs `action` and says how long the main thread worked meanwhile. */
-async function working<T>(page: Page, action: () => Promise<T>): Promise<[T, number]> {
+/** Tells how long the main thread has worked so far, in ms. */
+async function workMeter(page: Page) {
   const session = await page.context().newCDPSession(page);
-  try {
-    await session.send("Performance.enable", { timeDomain: "threadTicks" });
-    const worked = async () => {
+  await session.send("Performance.enable", { timeDomain: "threadTicks" });
+  return {
+    async worked(): Promise<number> {
       const { metrics } = await session.send("Performance.getMetrics");
       const metric = metrics.find(({ name }) => name === "TaskDuration");
       if (!metric) throw new Error("The browser does not tell how long the main thread worked");
       return metric.value * 1000;
-    };
-    const before = await worked();
-    const result = await action();
-    return [result, (await worked()) - before];
-  } finally {
-    await session.detach();
-  }
+    },
+    close: () => session.detach(),
+  };
 }
 
 async function workPerFrame(page: Page, action: () => Promise<unknown>) {
-  const [intervals, work] = await working(page, () => frames(page, action));
-  return { intervals, work: work / intervals.length };
+  const meter = await workMeter(page);
+  const before = await meter.worked();
+  const intervals = await frames(page, action);
+  const work = ((await meter.worked()) - before) / intervals.length;
+  await meter.close();
+  return { intervals, work };
 }
 
 /**
@@ -97,7 +97,8 @@ async function missingRows(
     };
     let running = true;
     // The browser sends scroll events before it calls this, and draws afterwards. A message or
-    // a timer would come after drawing, when rows that were late are there already.
+    // a timer would come after drawing, when rows that were late are there already. Rows that
+    // the list itself moves in such a callback would count as missing; it uses scroll events.
     const next = () => {
       if (!running) return;
       look();
@@ -117,43 +118,69 @@ async function missingRows(
   );
 }
 
+interface Rests {
+  /** Longest time from one frame to the next, for each rest that has ended. */
+  longest: number[];
+  stop(): void;
+}
+
 /**
- * Longest time from one frame to the next while the pointer rests and the list draws the rows
- * around the visible part. Uses the time at which a frame really begins: the one that
- * `requestAnimationFrame` passes on is the planned one, which hides up to two frames.
+ * Watches the list from now on. A rest begins with every scroll event and ends when the list has
+ * drawn the rows around the visible part, which it does in a task of its own. All of this is
+ * seen in the page, so that a slow computer or a slow connection to it changes nothing.
+ *
+ * Uses the time at which a frame really begins: the one that `requestAnimationFrame` passes on
+ * is the planned one, which hides up to two frames.
  */
-const longestFrameAtRest = (page: Page): Promise<number> =>
-  page.evaluate(
-    () =>
-      new Promise<number>((resolve, reject) => {
-        const view = document.querySelector("[data-scroll-area]:has([role=grid])");
-        if (!view) throw new Error("The list is not visible");
-        const start = performance.now();
-        let changed = start;
-        let drawn = false;
-        // The last step of the drag still draws at first. The rows around come after a pause.
-        const changes = new MutationObserver(() => {
-          const now = performance.now();
-          drawn ||= now - changed > 50;
-          changed = now;
-        });
-        changes.observe(view, { attributes: true, childList: true, subtree: true });
-        let last = start;
-        let longest = 0;
-        let after = 0;
-        const next = () => {
-          const now = performance.now();
-          longest = Math.max(longest, now - last);
-          last = now;
-          if (drawn) after++;
-          if (after < 4 && now - start < 1000) return requestAnimationFrame(next);
-          changes.disconnect();
-          if (drawn) resolve(longest);
-          else reject(new Error("The list did not draw the rows around the visible part"));
-        };
-        requestAnimationFrame(next);
-      }),
-  );
+const watchRests = (page: Page): Promise<void> =>
+  page.evaluate(() => {
+    const view = document.querySelector("[data-scroll-area]:has([role=grid])");
+    const rows = view?.querySelector("[role=row][id]")?.parentElement?.parentElement;
+    if (!view || !rows) throw new Error("The list is not visible");
+    const ended: number[] = [];
+    let scrolling = false;
+    let resting = false;
+    let last = 0;
+    let longest = 0;
+    /** Frames to wait for after the rows were drawn. */
+    let left = Number.POSITIVE_INFINITY;
+    const handled = new MessageChannel();
+    handled.port1.onmessage = () => {
+      scrolling = false;
+    };
+    const scrolled = () => {
+      scrolling = true;
+      resting = true;
+      last = performance.now();
+      longest = 0;
+      left = Number.POSITIVE_INFINITY;
+      handled.port2.postMessage(null);
+    };
+    view.addEventListener("scroll", scrolled, { capture: true });
+    // What changes within the scroll event is the drag itself.
+    const changes = new MutationObserver(() => {
+      if (resting && !scrolling) left = Math.min(left, 3);
+    });
+    changes.observe(rows, { attributes: true, childList: true, subtree: true });
+    let frame = 0;
+    const next = () => {
+      const now = performance.now();
+      longest = Math.max(longest, now - last);
+      last = now;
+      if (resting && left-- === 0) {
+        resting = false;
+        ended.push(longest);
+      }
+      frame = requestAnimationFrame(next);
+    };
+    frame = requestAnimationFrame(next);
+    const stop = () => {
+      cancelAnimationFrame(frame);
+      changes.disconnect();
+      view.removeEventListener("scroll", scrolled, { capture: true });
+    };
+    (globalThis as { perfRests?: Rests }).perfRests = { longest: ended, stop };
+  });
 
 /** From every press of `key` until the frame that shows its effect is finished. */
 async function pressed(
@@ -220,12 +247,13 @@ export const scroll = (page: Page) => workPerFrame(page, () => scrollGesture(pag
 export const scrollMissing = (page: Page) => missingRows(page, false, () => scrollGesture(page));
 
 /**
- * Drags the scroll bar through the whole folder and back in about two seconds. The pointer stops
- * for `rest` at five places on the way and at the end. `record` runs around the movement.
+ * Drags the scroll bar through the whole folder and back in about two seconds. With `rest`, the
+ * pointer stops at five places on the way and at the end: `rest` makes the last step before
+ * that and waits. `record` runs around the movement.
  */
 async function drag<T>(
   page: Page,
-  rest: (() => Promise<void>) | undefined,
+  rest: ((step: () => Promise<void>) => Promise<void>) | undefined,
   record: (action: () => Promise<void>) => Promise<T>,
 ): Promise<T> {
   const bar = page.locator('[data-scroll-area]:has([role="grid"]) + [aria-hidden="true"]');
@@ -241,17 +269,17 @@ async function drag<T>(
     let start = performance.now();
     let rests = 0;
     for (let part = 0; part < 1; part = (performance.now() - start) / 2000) {
-      await page.mouse.move(x, top + travel * (1 - Math.abs(1 - 2 * part)));
-      await page.waitForTimeout(8);
+      const step = () => page.mouse.move(x, top + travel * (1 - Math.abs(1 - 2 * part)));
       if (rest && part * 6 > rests + 1) {
         rests++;
         const stopped = performance.now();
-        await rest();
+        await rest(step);
         start += performance.now() - stopped;
-      }
+      } else await step();
+      await page.waitForTimeout(8);
     }
-    await page.mouse.move(x, top);
-    await rest?.();
+    const last = () => page.mouse.move(x, top);
+    await (rest ? rest(last) : last());
   });
   await page.mouse.up();
   return result;
@@ -260,23 +288,44 @@ async function drag<T>(
 export const dragScrollBar = (page: Page) =>
   drag(page, undefined, (action) => workPerFrame(page, action));
 
-/** One value for each rest, so that hundreds of ordinary frames do not hide it. */
+/**
+ * One value for each rest, so that hundreds of ordinary frames do not hide it. A rest in which
+ * the list draws nothing has none.
+ */
 export async function dragWithRests(page: Page): Promise<{ longest: number[]; work: number[] }> {
   const longest: number[] = [];
   const work: number[] = [];
-  const rest = async () => {
-    const [frame, worked] = await working(page, () => longestFrameAtRest(page));
-    longest.push(frame);
-    work.push(worked);
+  const ended = () =>
+    page.evaluate(() => (globalThis as { perfRests?: Rests }).perfRests?.longest ?? []);
+  await watchRests(page);
+  const meter = await workMeter(page);
+  const rest = async (step: () => Promise<void>) => {
+    const { length } = await ended();
+    const before = await meter.worked();
+    await step();
+    for (let i = 0; i < 40; i++) {
+      await page.waitForTimeout(50);
+      const values = (await ended()).slice(length);
+      if (values.length > 0) {
+        longest.push(Math.max(...values));
+        work.push((await meter.worked()) - before);
+        return;
+      }
+    }
   };
   await drag(page, rest, (action) => action());
+  await meter.close();
+  await page.evaluate(() => (globalThis as { perfRests?: Rests }).perfRests?.stop());
   return { longest, work };
 }
 
 export const dragMissing = (page: Page) =>
   drag(
     page,
-    () => page.waitForTimeout(150),
+    async (step) => {
+      await step();
+      await page.waitForTimeout(150);
+    },
     (action) => missingRows(page, true, action),
   );
 

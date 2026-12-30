@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { compare, percentile } from "./stats";
+import { compare, confirm, percentile, type Samples } from "./stats";
 
 test("percentiles take a measured value", () => {
   const values = [5, 1, 4, 2, 3];
@@ -84,4 +84,19 @@ test("a few samples with missing rows are worse than none", () => {
   expect(worse(0, 0)).toBe(false);
   expect(worse(0.01, 0.015)).toBe(false);
   expect(worse(0.01, 0.03)).toBe(true);
+});
+
+test("only what is worse twice is worse", () => {
+  const usual = { key: [4, 4, 4, 4], start: [700, 700, 700, 700] };
+  const slowKey = { ...usual, key: [9, 9, 9, 9] };
+  const slowStart = { ...usual, start: [900, 900, 900, 900] };
+  const worse = (first: Samples, second: Samples) =>
+    confirm(compare(usual, first), compare(usual, second))
+      .filter((change) => change.worse)
+      .map(({ name }) => name);
+  expect(worse(slowKey, slowKey)).toEqual(["key"]);
+  expect(worse(slowKey, usual)).toEqual([]);
+  expect(worse(slowKey, slowStart)).toEqual([]);
+  expect(worse(slowKey, { start: [700] })).toEqual(["key"]);
+  expect(confirm(compare(usual, slowKey), [])[0]?.worse).toBe(true);
 });

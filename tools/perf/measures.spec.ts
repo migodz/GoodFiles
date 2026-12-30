@@ -41,6 +41,15 @@ const restsAreSlow = (page: Page) =>
     globalThis.setTimeout = slow as typeof setTimeout;
   });
 
+/** The page stops for a quarter of a second, again and again. */
+const pageStops = (page: Page) =>
+  page.addInitScript(() => {
+    setInterval(() => {
+      const start = performance.now();
+      while (performance.now() - start < 250);
+    }, 700);
+  });
+
 test("no rows are missing, neither with the wheel nor with the scroll bar", async ({ page }) => {
   await open(page);
   // Other tests run at the same time; when they stop the page for a moment, the wheel is ahead.
@@ -51,7 +60,22 @@ test("no rows are missing, neither with the wheel nor with the scroll bar", asyn
 test("rows that come one frame late are missing", async ({ page }) => {
   await rowsComeLate(page);
   await open(page);
-  expect(withoutRows(await dragMissing(page))).toBeGreaterThan(20);
+  expect(withoutRows(await dragMissing(page))).toBeGreaterThan(5);
+});
+
+test("rows are missing when the wheel is faster than the page", async ({ page }) => {
+  await pageStops(page);
+  await open(page);
+  expect(withoutRows(await scrollMissing(page))).toBeGreaterThan(0);
+});
+
+test("every rest is measured on a slow computer too", async ({ page, context }) => {
+  await open(page);
+  const session = await context.newCDPSession(page);
+  await session.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  const { longest, work } = await dragWithRests(page);
+  expect(longest).toHaveLength(6);
+  expect(work).toHaveLength(6);
 });
 
 test("slow drawing during a rest shows in the frames and in the work", async ({

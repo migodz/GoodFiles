@@ -96,3 +96,16 @@ export function compare(before: Samples, after: Samples): Change[] {
       };
     });
 }
+
+/**
+ * Joins two comparisons of the same builds, each with its own samples. Something is worse when
+ * both say so: with a few starts and many measures, one of them looks worse by chance now and
+ * then, but hardly the same one twice. Shows the second numbers for what was worse at first.
+ */
+export function confirm(first: readonly Change[], second: readonly Change[]): Change[] {
+  return first.map((change) => {
+    if (!change.worse) return change;
+    // Without the measure in the other build nothing says that the change was chance.
+    return second.find(({ name }) => name === change.name) ?? change;
+  });
+}
