@@ -203,6 +203,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-launcher"
+version = "0.1.0"
+dependencies = [
+ "gf-install",
+ "windows",
+]
+
+[[package]]
 name = "gf-library"
 version = "0.1.0"
 dependencies = [

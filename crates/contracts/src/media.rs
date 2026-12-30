@@ -55,10 +55,13 @@ pub struct ReleaseParams {
 pub struct VisualInfo {
     /// `null` when the item has no picture; the interface draws its type icon.
     pub url: Option<String>,
-    /// After applying the orientation stored in the file.
+    /// After applying the orientation stored in the file. When only a thumbnail is at hand, as
+    /// for a file in the cloud, just the proportions are right: see `approximate`.
     pub width: u32,
     pub height: u32,
     pub duration_ms: Option<f64>,
+    /// Width and height are those of a thumbnail and not to be shown as the size.
+    pub approximate: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -680,9 +683,11 @@ pub struct Crop {
 ///
 /// Originals are kept in the data of the application, apart from the cache, and
 /// `media.clearCache` leaves them alone. They are looked up by the contents of the file first,
-/// so that they also belong to one that was moved, renamed or copied, and then by its path. The
-/// path counts only for a file that Windows still knows as the same one, not for another that
-/// took its place.
+/// so that they also belong to one that was moved, renamed or copied, and then by its path. Many
+/// programs save by putting a new file in the place of the old one, which therefore still counts
+/// as the same file. A path is only forgotten when the file is known to have been moved or
+/// deleted, such as by `ops`. An original that belongs to something else does no harm, since it
+/// can then only be restored as a copy.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EditedImage {
     /// What was done to the original. `null` when another program has changed the file since:
@@ -848,8 +853,8 @@ pub struct EditResults {
 pub struct EditResult {
     /// Position in the request, from 0.
     pub item: u32,
-    /// The file that was written.
-    pub path: Option<String>,
+    /// The files that were written. More than one when several originals were saved as copies.
+    pub paths: Vec<String>,
     pub error: Option<ErrorInfo>,
 }
 
