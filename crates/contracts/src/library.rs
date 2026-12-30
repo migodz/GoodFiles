@@ -1,6 +1,7 @@
 //! What GoodFiles knows about files beyond the file system: tags, favourites, notes, folder
 //! descriptions, remembered views and recent items.
 
+use crate::browse::PathParams;
 use crate::{Empty, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
@@ -74,6 +75,7 @@ pub struct SetNote {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SetFolderView {
     pub path: String,
+    /// `null` returns to the default.
     #[ts(type = "unknown")]
     pub view: serde_json::Value,
 }
@@ -102,14 +104,46 @@ pub struct RecentQuery {
     pub limit: u32,
 }
 
+/// A search that the user keeps, for example in the sidebar.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SavedSearch {
+    pub id: String,
+    pub name: String,
+    /// Owned by the interface.
+    #[ts(type = "unknown")]
+    pub query: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SavedSearches {
+    /// In display order.
+    pub searches: Vec<SavedSearch>,
+}
+
+/// What was searched for, the latest first and nothing twice.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SearchHistory {
+    pub texts: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SearchText {
+    pub text: String,
+}
+
 /// Stored information changed; reload what is on screen.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct LibraryChanged {
     pub tags: bool,
     pub favorites: bool,
+    /// Recent items or frequent folders.
     pub recent: bool,
-    /// Items whose record changed.
+    /// Saved searches or the search history.
+    pub searches: bool,
+    /// Items whose record changed, at most 200.
     pub paths: Vec<String>,
+    /// More records changed than `paths` holds.
+    pub more: bool,
 }
 
 contract! {
@@ -120,13 +154,26 @@ contract! {
         /// Everything that has this tag, for the tag page and for searches by tag.
         FindTagged = "library.tagged" (TagParams) -> ItemRecords;
         GetRecords = "library.records" (PathsParams) -> ItemRecords;
+        /// Records of what is directly in a folder. For `browse`, which sorts and filters by
+        /// tag; the interface asks for the rows on screen with `library.records`.
+        GetFolderRecords = "library.folderRecords" (PathParams) -> ItemRecords;
         SetItemNote = "library.setNote" (SetNote) -> Empty;
         SetView = "library.setFolderView" (SetFolderView) -> Empty;
         GetFavorites = "library.favorites" (Empty) -> Favorites;
         SetFavorites = "library.setFavorites" (Favorites) -> Empty;
         GetRecent = "library.recent" (RecentQuery) -> RecentItems;
         RecordOpened = "library.recordOpened" (PathsParams) -> Empty;
+        /// Removes single items from the recent and the frequent ones; the files stay.
+        ForgetRecent = "library.forgetRecent" (PathsParams) -> Empty;
+        /// Forgets the recent and the frequent ones.
         ClearRecent = "library.clearRecent" (Empty) -> Empty;
+        /// Folders that are opened often and lately, the most used first.
+        GetFrequent = "library.frequent" (RecentQuery) -> RecentItems;
+        GetSavedSearches = "library.savedSearches" (Empty) -> SavedSearches;
+        SetSavedSearches = "library.setSavedSearches" (SavedSearches) -> Empty;
+        GetSearchHistory = "library.searchHistory" (RecentQuery) -> SearchHistory;
+        RecordSearch = "library.recordSearch" (SearchText) -> Empty;
+        ClearSearchHistory = "library.clearSearchHistory" (Empty) -> Empty;
     }
     events {
         LibraryChanged = "library.changed";
