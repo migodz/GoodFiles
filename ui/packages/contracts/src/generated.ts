@@ -909,8 +909,9 @@ descending: boolean, collation: ChineseCollation,
 /**
  * Leaves out this many from the start of the order. 0 unless the user scrolls further
  * down. That is a new query of the session; one with the same `within` goes on with what
- * was read of a folder outside the index. While `more` is set, items can still move from
- * one part of the order to another, so ask for the parts on screen again when it is not.
+ * was read of a folder outside the index, and reads it again when that was more than ten
+ * seconds ago. While `more` is set, items can still move from one part of the order to
+ * another, so ask for the parts on screen again when it is not.
  */
 offset: number, 
 /**
