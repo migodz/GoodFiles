@@ -7,9 +7,15 @@ mod apps;
 #[cfg(windows)]
 mod asked;
 #[cfg(windows)]
+mod blockers;
+#[cfg(windows)]
 mod details;
 #[cfg(windows)]
+mod device;
+#[cfg(windows)]
 mod drives;
+#[cfg(windows)]
+mod eject;
 #[cfg(windows)]
 mod encrypted;
 #[cfg(windows)]
@@ -100,6 +106,7 @@ impl Module for Shell {
             actions::register(builder);
             apps::register(builder);
             details::register(builder, &self.asked, &self.replacer);
+            eject::register(builder, &self.removals);
             explorer::register(builder);
             facts::register(builder, &self.asked);
             network::register(builder, &self.removals);
