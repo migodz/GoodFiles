@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -7,6 +8,7 @@ import {
   useState,
 } from "react";
 import { ignoreHeldKey } from "./button";
+import { closeAt, hasClosed } from "./floating";
 
 /** Goes on the button that opens something. */
 export interface Trigger {
@@ -23,6 +25,8 @@ interface Opened {
   byKey: boolean;
 }
 
+let count = 0;
+
 interface Props {
   kind: Trigger["aria-haspopup"];
   /** The button. */
@@ -36,19 +40,22 @@ interface Props {
  * and choose from it.
  */
 export function Opener({ kind, children, content }: Props) {
-  const [opened, setOpened] = useState<Opened | null>(null);
-  const wasOpen = useRef(false);
+  const [opened, setOpened] = useState<(Opened & { key: number }) | null>(null);
+  const closed = useRef(false);
   const open = (event: { currentTarget: HTMLElement }, byKey: boolean) => {
     if (event.currentTarget.ariaDisabled === "true") return;
-    setOpened({ anchor: event.currentTarget, byKey });
+    // What still fades out does not become the new one.
+    count += 1;
+    setOpened({ anchor: event.currentTarget, byKey, key: count });
   };
   const trigger: Trigger = {
     "aria-haspopup": kind,
     "aria-expanded": opened !== null,
-    // With a second press, what is open closes itself.
+    // With a second press, what is open has closed itself by now.
     onPointerDown: (event) => {
-      wasOpen.current = opened !== null;
-      if (event.button === 0 && event.pointerType === "mouse" && !opened) open(event, false);
+      closed.current = hasClosed(event.nativeEvent, event.currentTarget);
+      if (event.button === 0 && event.pointerType === "mouse" && !closed.current)
+        open(event, false);
     },
     // The keyboard goes to what opens, and afterwards back to where it was before.
     onMouseDown: (event) => event.preventDefault(),
@@ -64,15 +71,19 @@ export function Opener({ kind, children, content }: Props) {
     // From the keyboard, a finger or a screen reader.
     onClick: (event) => {
       const { pointerType } = event.nativeEvent as globalThis.PointerEvent;
-      const byKey = pointerType === "";
-      // It may have been closed while the finger was still down.
-      if (pointerType !== "mouse" && !opened && (byKey || !wasOpen.current)) open(event, byKey);
+      if (pointerType === "mouse") return;
+      if (pointerType !== "") return closed.current ? undefined : open(event, false);
+      if (!closeAt(event.currentTarget)) open(event, true);
     },
   };
   return (
     <>
       {children(trigger)}
-      {opened && content({ ...opened, onClose: () => setOpened(null) })}
+      {opened && (
+        <Fragment key={opened.key}>
+          {content({ ...opened, onClose: () => setOpened(null) })}
+        </Fragment>
+      )}
     </>
   );
 }

@@ -300,6 +300,8 @@ export default function Menus() {
   return startParams.state === "open" ? <Opened /> : <Closed />;
 }
 
+const points = [40, 336, 632, 928].map((x) => ({ x, y: 40 }));
+
 /** Several at the same time, to look at. In the product there is only one. */
 function Opened() {
   const t = useSample(texts);
@@ -310,7 +312,7 @@ function Opened() {
       key={entries.length}
       label={`${t.menus} ${at + 1}`}
       entries={entries}
-      anchor={{ x: 40 + at * 296, y: 40 }}
+      anchor={points[at] ?? { x: 0, y: 0 }}
       start={at % 2 ? "chosen" : "first"}
       onClose={() => {}}
     />
@@ -466,6 +468,12 @@ function Panels() {
                   <Checkbox checked onChange={() => {}}>
                     {t.folder}
                   </Checkbox>
+                  <Select
+                    label={t.type}
+                    options={languages}
+                    value={language}
+                    onChange={setLanguage}
+                  />
                   <Line>
                     <Button variant="ghost">{t.clear}</Button>
                     <Button variant="primary" onClick={close}>
