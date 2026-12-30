@@ -8,6 +8,8 @@ import { windowState } from "./windows";
 
 const OUT = "test-results/host";
 const data = newDataFolder();
+/** When each step of the first start was reached. It is by far the slowest one. */
+const STEPS = join(data, "first-start.json");
 let folder: string;
 let app: RunningApp;
 
@@ -21,7 +23,7 @@ test.beforeAll(async () => {
   for (let i = 0; i < 300; i++) {
     writeFileSync(join(folder, `照片_${String(i).padStart(4, "0")}.jpg`), "");
   }
-  app = await launch({ exe: appPath(), folder, data });
+  app = await launch({ exe: appPath(), folder, data, env: { GOODFILES_PERF_LOG: STEPS } });
 });
 
 test.afterAll(async () => {
@@ -107,6 +109,12 @@ test("settings are stored and survive a restart", async () => {
   await request(app.page, "settings.set", { values });
   expect(JSON.parse(readFileSync(join(data, "settings.json"), "utf8"))).toEqual({ values });
   await app.close();
+  const marks: { name: string; atMs: number }[] = JSON.parse(readFileSync(STEPS, "utf8"));
+  const steps = marks.filter(({ name }) => /^(app|window|webview|page):/.test(name));
+  // Shows which step was slow when a run fails.
+  for (const { name, atMs } of steps.slice(0, 20)) {
+    process.stdout.write(`first start: ${name} after ${Math.round(atMs)} ms\n`);
+  }
   app = await launch({ exe: appPath(), folder, data });
   expect(await request(app.page, "settings.get", {})).toEqual({ values });
 });

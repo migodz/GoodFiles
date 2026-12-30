@@ -2,6 +2,10 @@
 //! which does no file work: requests go to the command pool and answers come back through
 //! the outbox.
 
+mod notice;
+
+use notice::Notice;
+
 use crate::outbox::{Outbox, Outgoing, WM_OUTBOX};
 use crate::webview::{self, Environment, Listener, Pages, ResourceQuestion, WebView};
 use crate::{colors, environment};
@@ -13,9 +17,7 @@ use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use windows::Win32::Foundation::{
-    COLORREF, E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
-};
+use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
@@ -39,9 +41,11 @@ const DISPATCHER_CLASS: PCWSTR = w!("GoodFiles.Dispatcher");
 const MIN_SIZE: (i32, i32) = (720, 480);
 const FIRST_SIZE: (i32, i32) = (1440, 900);
 
-/// A window that has not appeared this long after its last step forward has failed: the script
-/// did not run, or WebView2 does not answer.
-const READY_LIMIT_MS: u32 = 10_000;
+/// After this time without a window, a notice says that it is still being opened. Being slow is
+/// no failure: the first start of WebView2 takes far longer than any later one, and how long
+/// depends on the computer. A start fails when Windows or WebView2 says so, or ends when the
+/// person closes the notice.
+const READY_LIMIT_MS: u32 = 4000;
 const READY_TIMER: usize = 1;
 
 thread_local! {
@@ -62,6 +66,8 @@ pub struct Windows {
     last: Cell<u32>,
     /// A window has appeared, so an error is no longer one of the start.
     started: Cell<bool>,
+    /// The message loop is over; only the box with an error may follow.
+    ended: Cell<bool>,
     failure: RefCell<Option<windows::core::Error>>,
 }
 
@@ -72,6 +78,10 @@ struct Window {
     view: OnceCell<WebView>,
     /// The interface has drawn its first frame.
     ready: Cell<bool>,
+    /// What the first drawing waits for, for the log.
+    step: Cell<&'static str>,
+    /// Shown while the window takes long to appear.
+    notice: RefCell<Option<Notice>>,
     /// The person was told that something does not work here; once is enough.
     reported: Cell<bool>,
     /// Placement before full screen, `None` in a normal window.
@@ -120,6 +130,7 @@ impl Windows {
             open: RefCell::new(HashMap::new()),
             last: Cell::new(0),
             started: Cell::new(false),
+            ended: Cell::new(false),
             failure: RefCell::new(None),
         });
         let _ = WINDOWS.with(|cell| cell.set(this.clone()));
@@ -153,6 +164,8 @@ impl Windows {
             folder: folder.map(Path::to_owned),
             view: OnceCell::new(),
             ready: Cell::new(false),
+            step: Cell::new("WebView2"),
+            notice: RefCell::new(None),
             reported: Cell::new(false),
             before_fullscreen: RefCell::new(None),
         });
@@ -170,7 +183,7 @@ impl Windows {
         let Some(environment) = self.environment.borrow().clone() else {
             return;
         };
-        window.expect_ready();
+        window.step.set("its view");
         let kept = window.clone();
         let created = WebView::create(&environment, window.handle, move |result| {
             let Some(windows) = windows() else { return };
@@ -184,7 +197,7 @@ impl Windows {
     }
 
     fn show_page(&self, window: &Rc<Window>, view: WebView) -> Result<()> {
-        window.expect_ready();
+        window.step.set("the page");
         view.resize(window.client());
         let hosts = self.runtime.get().into_iter();
         view.load(
@@ -264,6 +277,10 @@ impl Windows {
 
     /// Ends the message loop with an error of the start.
     fn fail(&self, error: windows::core::Error) {
+        // WebView2 answers for a window that is gone, too.
+        if self.ended.get() {
+            return;
+        }
         self.failure.borrow_mut().get_or_insert(error);
         // SAFETY: posts a message to this thread.
         unsafe { PostQuitMessage(1) };
@@ -307,15 +324,57 @@ impl Windows {
     fn closed(&self, id: u32) {
         let window = self.open.borrow_mut().remove(&id);
         if let Some(window) = window {
+            window.notice.take();
             window.with_view(WebView::close);
             if let Some(runtime) = self.runtime.get() {
                 runtime.window_closed(window.id);
             }
         }
-        if self.open.borrow().is_empty() {
+        if self.open.borrow().is_empty() && !self.ended.get() {
             // SAFETY: posts a message to this thread.
             unsafe { PostQuitMessage(0) };
         }
+    }
+
+    /// Closes what is still open when the start failed. The box with the error runs a message
+    /// loop too, in which a window would go on starting and appear behind the box.
+    fn end(&self) {
+        self.ended.set(true);
+        for window in self.all() {
+            // SAFETY: a plain call on a window of this thread.
+            let _ = unsafe { DestroyWindow(window.handle) };
+        }
+    }
+
+    /// The window has not appeared after `READY_LIMIT_MS`.
+    fn is_slow(&self, window: &Window) {
+        if window.ready.get() || window.notice.borrow().is_some() {
+            return;
+        }
+        let step = window.step.get();
+        std::thread::spawn(move || {
+            write_error_log(&format!(
+                "Opening a window takes long; it waits for {step}."
+            ));
+        });
+        // Without a notice the window still appears when it is ready.
+        if let Ok(notice) = Notice::new(self.instance, window.handle, window.id) {
+            window.notice.replace(Some(notice));
+            window.notice.borrow().as_ref().inspect(|it| it.appear());
+        }
+    }
+
+    /// The person closes the notice instead of waiting for the window.
+    fn give_up(&self, id: WindowId) {
+        let Some(window) = self.get(id) else { return };
+        window.notice.take();
+        if !self.started.get() {
+            // Closing the window could wait for WebView2, which may not answer. Nothing has been
+            // shown or changed, so nothing is lost.
+            std::process::exit(0);
+        }
+        // SAFETY: a plain call on a window of this thread.
+        let _ = unsafe { DestroyWindow(window.handle) };
     }
 
     pub fn run(&self) -> webview2_com::Result<()> {
@@ -326,6 +385,7 @@ impl Windows {
                 let _ = TranslateMessage(&message);
                 DispatchMessageW(&message);
             }
+            self.end();
             *self.environment.borrow_mut() = None;
             OleUninitialize();
         }
@@ -369,7 +429,7 @@ impl Listener for Page {
 
     fn loaded(&self) {
         if let Some(window) = windows().and_then(|all| all.get(self.0)) {
-            window.expect_ready();
+            window.step.set("the first drawing");
         }
     }
 
@@ -412,6 +472,7 @@ pub fn act(window: NativeWindow, action: WindowAction) {
                 windows.started.set(true);
                 let _ = ShowWindow(handle, SW_SHOWNORMAL);
                 let _ = SetForegroundWindow(handle);
+                window.notice.take();
                 window.with_view(WebView::focus);
                 perf::mark("window:shown");
             }
@@ -445,13 +506,12 @@ impl Window {
         }
     }
 
-    /// Starts the time in which the next step towards the first drawing must come. The page can
-    /// finish loading after that drawing; then nothing is awaited any more.
+    /// Starts the time after which a notice asks for patience.
     fn expect_ready(&self) {
         if self.ready.get() {
             return;
         }
-        // SAFETY: a timer of a live window; one that runs already begins again.
+        // SAFETY: a timer of a live window.
         unsafe { SetTimer(Some(self.handle), READY_TIMER, READY_LIMIT_MS, None) };
     }
 
@@ -726,10 +786,8 @@ unsafe extern "system" fn window_procedure(
             }
             WM_TIMER if w.0 == READY_TIMER => {
                 let _ = KillTimer(Some(handle), READY_TIMER);
-                if let Some(windows) = windows() {
-                    let text = "The interface did not report that it is ready.";
-                    let error = windows::core::Error::new(E_FAIL, text);
-                    windows.window_failed(WindowId(id), &error);
+                if let (Some(window), Some(windows)) = (window, windows()) {
+                    windows.is_slow(&window);
                 }
                 return LRESULT(0);
             }
@@ -782,11 +840,15 @@ pub enum Problem {
     Contents,
 }
 
-/// Shows an error in a box of Windows and keeps it in `error.log`.
-pub fn show_error(owner: Option<HWND>, problem: Problem, error: &str) {
+fn write_error_log(text: &str) {
     let data = gf_runtime::data_folder();
     let _ = std::fs::create_dir_all(&data);
-    let _ = std::fs::write(data.join("error.log"), error);
+    let _ = std::fs::write(data.join("error.log"), text);
+}
+
+/// Shows an error in a box of Windows and keeps it in `error.log`.
+pub fn show_error(owner: Option<HWND>, problem: Problem, error: &str) {
+    write_error_log(error);
     let chinese = environment::info().locale.starts_with("zh");
     let missing = webview::runtime_version().is_none();
     let text = match (problem, missing, chinese) {
@@ -829,6 +891,7 @@ pub fn show_error(owner: Option<HWND>, problem: Problem, error: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
 
     /// The windows of this thread, with `window` as the only one.
@@ -842,6 +905,7 @@ mod tests {
             open: RefCell::new(HashMap::from([(window.id.0, window.clone())])),
             last: Cell::new(1),
             started: Cell::new(started),
+            ended: Cell::new(false),
             failure: RefCell::new(None),
         });
         assert!(WINDOWS.with(|cell| cell.set(windows.clone())).is_ok());
@@ -863,11 +927,28 @@ mod tests {
         // SAFETY: plain calls on a window of this thread.
         unsafe {
             SendMessageW(window.handle, WM_TIMER, Some(WPARAM(READY_TIMER)), None);
+            assert!(!IsWindowVisible(window.handle).as_bool());
+            assert!(window.notice.borrow().is_some());
             act(window.handle.0 as NativeWindow, WindowAction::Ready);
             assert!(IsWindowVisible(window.handle).as_bool());
+            assert!(window.notice.borrow().is_none());
         }
         act(window.handle.0 as NativeWindow, WindowAction::Close);
         assert!(windows.run().is_ok());
+        assert!(!exists(&window));
+    }
+
+    #[test]
+    fn closing_the_notice_gives_up_its_window() {
+        let window = Rc::new(window());
+        let windows = windows_with(&window, true);
+        windows.is_slow(&window);
+        let notice = window.notice.borrow().as_ref().unwrap().handle();
+        // SAFETY: plain calls on a window of this thread.
+        unsafe {
+            SendMessageW(notice, WM_CLOSE, None, None);
+            assert!(!IsWindow(Some(notice)).as_bool());
+        }
         assert!(!exists(&window));
     }
 
@@ -908,6 +989,8 @@ mod tests {
             folder: None,
             view: OnceCell::new(),
             ready: Cell::new(false),
+            step: Cell::new("WebView2"),
+            notice: RefCell::new(None),
             reported: Cell::new(false),
             before_fullscreen: RefCell::new(None),
         }
