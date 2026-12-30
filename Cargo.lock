@@ -657,6 +657,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-updater"
+version = "0.1.0"
+dependencies = [
+ "gf-install",
+ "semver",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
 name = "gf-worker"
 version = "0.1.0"
 dependencies = [
