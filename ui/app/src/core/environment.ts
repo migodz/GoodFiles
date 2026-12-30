@@ -31,7 +31,7 @@ function chosen(key: string): string | undefined {
   return typeof value === "string" && value !== "system" ? value : undefined;
 }
 
-const stillMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const stillMotion = () => matchMedia("(prefers-reduced-motion: reduce)");
 let last = 0;
 
 async function apply(info: AppInfo): Promise<void> {
@@ -54,7 +54,7 @@ async function apply(info: AppInfo): Promise<void> {
     root.dataset.theme = theme;
     getComputedStyle(root).getPropertyValue("color");
   }
-  root.dataset.motion = (motion ? motion === "on" : stillMotion.matches) ? "reduced" : "full";
+  root.dataset.motion = (motion ? motion === "on" : stillMotion().matches) ? "reduced" : "full";
   useEnvironment.setState({ info, translator });
 }
 
@@ -64,7 +64,7 @@ export async function loadEnvironment(settings: Promise<void>): Promise<void> {
   await apply(info);
   const again = () => void apply(useEnvironment.getState().info ?? info);
   on("app.environmentChanged", (changed) => void apply(changed.info));
-  stillMotion.addEventListener("change", again);
+  stillMotion().addEventListener("change", again);
   useSettings.subscribe((now, before) => {
     const keys = ["settings.theme", "settings.language", "settings.reduceMotion"];
     if (keys.some((key) => now[key] !== before[key])) again();

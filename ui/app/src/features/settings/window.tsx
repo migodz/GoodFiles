@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { useText } from "../../core/environment";
+import { NoticeBar } from "../../core/notice-bar";
 import { Navigation, PANEL } from "./navigation";
 import { closeSettings, sectionTitle, useSettingsWindow } from "./store";
 import css from "./window.module.css";
@@ -67,6 +68,8 @@ export function SettingsWindow() {
         <>
           <Navigation />
           <Page />
+          {/* The one of the page stands behind this window and cannot be reached. */}
+          <NoticeBar />
         </>
       )}
     </dialog>

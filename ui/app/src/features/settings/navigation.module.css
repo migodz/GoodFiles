@@ -18,14 +18,8 @@
 }
 
 .search {
-  /* The lower field of a panel. */
-  --size-button: 32px;
-
   flex: none;
   margin: 13px 0;
-  border-radius: var(--radius-control);
-  background: var(--surface-content);
-  font-size: var(--text-size-label);
 }
 
 .empty {

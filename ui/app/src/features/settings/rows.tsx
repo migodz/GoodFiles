@@ -93,6 +93,12 @@ export function SettingRow({ name, values, note, control, disabled, children }: 
   );
 }
 
+/** Connects a control with the explanation of its row, for screen readers. */
+export function useNote(name: string): { describedBy?: string } {
+  const { has } = useText();
+  return has(`${name}.description`) ? { describedBy: `${name}.note` } : {};
+}
+
 interface SwitchRowProps {
   name: string;
   checked: boolean;
@@ -103,7 +109,7 @@ interface SwitchRowProps {
 }
 
 export function SwitchRow({ name, checked, onChange, unavailable, busy = false }: SwitchRowProps) {
-  const { t, has } = useText();
+  const { t } = useText();
   const control = `${name}.switch`;
   return (
     <SettingRow name={name} control={control} disabled={Boolean(unavailable)}>
@@ -111,7 +117,7 @@ export function SwitchRow({ name, checked, onChange, unavailable, busy = false }
         id={control}
         checked={checked}
         onChange={onChange}
-        {...(has(`${name}.description`) && { describedBy: `${name}.note` })}
+        {...useNote(name)}
         disabled={Boolean(unavailable)}
         reason={unavailable ? t(unavailable) : undefined}
         busy={busy}
@@ -166,6 +172,7 @@ export function SegmentedSetting<T extends string>({ name, setting, options }: C
         options={options}
         value={useSetting<T>(setting)}
         onChange={(value) => void setSetting(setting, value)}
+        {...useNote(name)}
       />
     </SettingRow>
   );

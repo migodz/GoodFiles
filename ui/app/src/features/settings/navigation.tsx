@@ -55,6 +55,7 @@ export function Navigation() {
         <TextField
           label={t("settings.searchPlaceholder")}
           hideLabel
+          size="compact"
           placeholder={t("settings.searchPlaceholder")}
           icon={MagnifyingGlass}
           clearLabel={t("settings.clearSearch")}

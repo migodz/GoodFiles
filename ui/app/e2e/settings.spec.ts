@@ -146,11 +146,17 @@ test("less motion follows the system until it is chosen here", async ({ page }) 
 });
 
 test("a value that could not be stored returns, and the window says so", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
   await start(page, { settings: "settings.appearance", state: "disk-full" });
   await dialog(page).getByText("深色").click();
-  await expect(page.getByText("设置未能保存，已恢复为原来的值。")).toBeVisible();
+  const notice = dialog(page).getByRole("alert");
+  await expect(notice).toContainText("设置未能保存，已恢复为原来的值。");
+  await picture(page, "settings-not-saved");
   await expect(dialog(page).getByRole("radio", { name: "跟随系统" })).toBeChecked();
   expect(await theme(page)).toBe("light");
+  await notice.getByRole("button", { name: "关闭通知" }).click();
+  await expect(notice).toBeHidden();
+  await expect(dialog(page)).toBeVisible();
 });
 
 test("the search finds a setting by its first letters and leads to it", async ({ page }) => {
