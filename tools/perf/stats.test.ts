@@ -160,10 +160,7 @@ test("a build that is not worse is measured once", async () => {
 
 test("a chance difference is gone with twice the samples", async () => {
   // The shares of two measurements of the same build.
-  const { asked, first, worse } = await twice(keys(0.035), keys(0.085), [
-    keys(0.07),
-    keys(0.06),
-  ]);
+  const { asked, first, worse } = await twice(keys(0.035), keys(0.085), [keys(0.07), keys(0.06)]);
   expect(asked).toEqual([["key"]]);
   expect(first.find(({ name }) => name === "key")?.worse).toBe(true);
   expect(worse).toEqual([]);
