@@ -187,7 +187,14 @@ impl<P: Painter> Saver<P> {
                 modified: file.version.modified,
                 after,
             };
-            self.exchange(file, &New::Bytes(&new), None, after, made, cancel)?;
+            self.exchange(
+                file,
+                &New::Bytes(&new),
+                None,
+                (*contents, after),
+                made,
+                cancel,
+            )?;
             return Ok(Saved {
                 paths: vec![path.to_owned()],
                 replaced: Some(replaced),
@@ -217,7 +224,14 @@ impl<P: Painter> Saver<P> {
         let after = Contents::of(&new);
         let modified = file.version.modified;
         let made = Some((source, &edit));
-        let kept = self.exchange(file, &New::Bytes(&new), None, after, made, cancel)?;
+        let kept = self.exchange(
+            file,
+            &New::Bytes(&new),
+            None,
+            (contents, after),
+            made,
+            cancel,
+        )?;
         Ok(Saved {
             paths: vec![path.to_owned()],
             replaced: Some(Replaced {
@@ -241,7 +255,7 @@ impl<P: Painter> Saver<P> {
             return Ok(None);
         }
         let contents = file.contents(cancel)?;
-        let kept = self.originals.find(&file.path, file.identity, &contents)?;
+        let kept = self.originals.find(&file.path, &contents)?;
         Ok(kept.map(|kept| (kept, contents)))
     }
 
@@ -295,7 +309,7 @@ impl<P: Painter> Saver<P> {
         file: Target,
         new: &New,
         modified: Option<i64>,
-        after: Contents,
+        (before, after): (Contents, Contents),
         made: Option<(Source, &ImageEdit)>,
         cancel: &CancelToken,
     ) -> Result<Option<PathBuf>, ErrorInfo> {
@@ -305,6 +319,7 @@ impl<P: Painter> Saver<P> {
         let begun = self.originals.begin(Plan {
             path: &path,
             beside: &beside,
+            before,
             after,
             made,
         })?;
@@ -315,7 +330,7 @@ impl<P: Painter> Saver<P> {
         };
         match exchanged {
             Exchanged::Yes => {
-                self.originals.finish(&begun, &path, &beside, &after);
+                self.originals.finish(&begun, &path, &beside);
                 Ok(begun.original)
             }
             Exchanged::No(error) => {
@@ -355,7 +370,14 @@ impl<P: Painter> Saver<P> {
         };
         let new = New::Kept(&kept.file, kept.contents);
         let modified = Some(kept.modified);
-        self.exchange(file, &new, modified, kept.contents, None, cancel)?;
+        self.exchange(
+            file,
+            &new,
+            modified,
+            (*contents, kept.contents),
+            None,
+            cancel,
+        )?;
         Ok(Saved {
             paths: vec![path.to_owned()],
             replaced: Some(replaced),
@@ -377,7 +399,14 @@ impl<P: Painter> Saver<P> {
         };
         let new = New::Kept(&change.before.path, change.contents);
         let modified = Some(change.modified);
-        self.exchange(file, &new, modified, change.contents, None, cancel)?;
+        self.exchange(
+            file,
+            &new,
+            modified,
+            (change.after, change.contents),
+            None,
+            cancel,
+        )?;
         Ok(Saved {
             paths: vec![change.path.clone()],
             replaced: Some(replaced),

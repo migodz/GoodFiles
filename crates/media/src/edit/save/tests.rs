@@ -1,5 +1,6 @@
 //! Nothing here touches a file outside of a temporary folder.
 
+mod cleaning;
 mod following;
 
 use super::*;
@@ -535,6 +536,7 @@ fn a_file_that_the_system_had_moved_away_is_put_back() {
         let plan = Plan {
             path,
             beside: &beside,
+            before: Contents::of(&photo("one")),
             after: Contents::of(b"new"),
             made: None,
         };

@@ -1,20 +1,25 @@
 //! Keeps the originals of edited pictures, and knows which files were made of them.
 //!
 //! The folder holds every original as it was, byte for byte, and a database that says which
-//! contents are which edit of which original. Nothing here removes an original: there is no
-//! function for it. An exchange that has begun is noted as well, so that a crash leaves
-//! nothing behind that the next start does not put in order.
+//! contents are which edit of which original. An exchange that has begun is noted as well, so
+//! that a crash leaves nothing behind that the next start does not put in order.
+//!
+//! `following` keeps up with what `ops` does to the files. `cleaning` alone removes originals,
+//! and only those that no file can belong to any more.
+
+mod cleaning;
+mod following;
 
 use super::disk::{
-    Beside, Contents, Identity, Step, Target, behind_links, failed, identity, put_back,
-    random_name, reach, rename_durably,
+    Beside, Contents, Step, Target, behind_links, failed, put_back, random_name, reach,
+    rename_durably,
 };
 use crate::pictures::Version;
 use gf_contracts::media::{EditedImage, ImageEdit};
-use gf_contracts::ops::ItemsChanged;
 use gf_contracts::{ErrorCode, ErrorInfo, path_from_text, path_text};
 use gf_runtime::CancelToken;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
+use std::collections::HashSet;
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -36,7 +41,7 @@ const REMEMBERED: usize = 256;
 
 const CREATE: &str = "
     CREATE TABLE originals (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         name TEXT NOT NULL UNIQUE,
         length INTEGER NOT NULL,
         hash BLOB NOT NULL,
@@ -44,32 +49,47 @@ const CREATE: &str = "
         width INTEGER NOT NULL,
         height INTEGER NOT NULL,
         created INTEGER NOT NULL,
-        previous INTEGER REFERENCES originals (id)
+        previous INTEGER REFERENCES originals (id),
+        -- Known from a backup, which does not say all that has happened since: never removed.
+        pinned INTEGER NOT NULL DEFAULT 0
     );
     CREATE INDEX originals_by_length ON originals (length);
     -- Contents that belong to an original. Without an edit, another program made them of it.
-    -- `place` is the file that has them, or had them before another program changed it.
+    -- `place` is the file that has or had them. Of those for the same place, the last one is
+    -- the latest. `state` is
+    --   0 when the file has them, or had them before another program changed it. Without a
+    --     place, nobody knows where it is.
+    --   1 when something was saved here instead of them, or they were never written.
+    --   2 when the file was deleted at the time `ended`, perhaps to the recycle bin.
     CREATE TABLE files (
-        id INTEGER PRIMARY KEY,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
         length INTEGER NOT NULL,
         hash BLOB NOT NULL,
         original INTEGER NOT NULL REFERENCES originals (id),
         edit TEXT,
         place TEXT,
-        volume BLOB,
-        number BLOB
+        state INTEGER NOT NULL DEFAULT 1,
+        ended INTEGER
     );
     CREATE INDEX files_by_length ON files (length);
     CREATE INDEX files_by_place ON files (place);
-    -- Exchanges and copies that have begun.
+    CREATE INDEX files_by_original ON files (original);
+    -- Exchanges and copies that have begun. `file` gets a place when the exchange is done.
     CREATE TABLE pending (
         id INTEGER PRIMARY KEY,
         path TEXT NOT NULL,
         temporary TEXT NOT NULL,
         backup TEXT NOT NULL,
-        length INTEGER,
-        hash BLOB
+        before_length INTEGER,
+        before_hash BLOB,
+        after_length INTEGER,
+        after_hash BLOB,
+        file INTEGER
     );
+    -- New files and folders that may be copies of edited files.
+    CREATE TABLE created (path TEXT PRIMARY KEY);
+    -- Files of originals that are forgotten.
+    CREATE TABLE unused (name TEXT PRIMARY KEY);
     PRAGMA user_version = 1;";
 
 /// An original, and how a file came from it.
@@ -125,6 +145,7 @@ pub enum Source {
 pub struct Plan<'a> {
     pub path: &'a Path,
     pub beside: &'a Beside,
+    pub before: Contents,
     pub after: Contents,
     /// `None` when the contents are known already or belong to nothing.
     pub made: Option<(Source, &'a ImageEdit)>,
@@ -134,6 +155,7 @@ pub struct Plan<'a> {
 pub struct Begun {
     pending: i64,
     file: Option<i64>,
+    exchange: Option<(Contents, Contents)>,
     /// The original, if it is a new one.
     pub original: Option<PathBuf>,
 }
@@ -144,6 +166,10 @@ pub struct Originals {
     /// Raised by every change, so that what was looked up before is looked up again.
     changes: AtomicU64,
     remembered: Mutex<Vec<Remembered>>,
+    /// Originals that this run has looked up or made. A task may still need them, or undoing
+    /// it. Only changed while the database is locked.
+    used: Mutex<HashSet<i64>>,
+    looking: following::Looking,
 }
 
 struct Remembered {
@@ -203,6 +229,8 @@ impl Originals {
             state: Mutex::default(),
             changes: AtomicU64::new(0),
             remembered: Mutex::default(),
+            used: Mutex::default(),
+            looking: following::Looking::default(),
         }
     }
 
@@ -270,15 +298,28 @@ impl Originals {
         &self,
         work: impl FnOnce(&Connection) -> rusqlite::Result<T>,
     ) -> Result<T, ErrorInfo> {
+        let result = self.change_quietly(work);
+        self.changes.fetch_add(1, Ordering::Relaxed);
+        result
+    }
+
+    /// A change after which every file still belongs to the same original.
+    fn change_quietly<T>(
+        &self,
+        work: impl FnOnce(&Connection) -> rusqlite::Result<T>,
+    ) -> Result<T, ErrorInfo> {
         let result = self.with(|database| {
             let work_on = database.transaction()?;
             let result = work(&work_on)?;
             work_on.commit()?;
             Ok(result)
         });
-        self.changes.fetch_add(1, Ordering::Relaxed);
         self.lock().changed = true;
         result
+    }
+
+    fn used(&self) -> MutexGuard<'_, HashSet<i64>> {
+        self.used.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Whether looking for the contents of this file may find something: reading them all
@@ -290,7 +331,7 @@ impl Originals {
         self.with(|database| {
             let mut find = database.prepare_cached(
                 "SELECT EXISTS (SELECT 1 FROM files WHERE length = ?1)
-                     OR EXISTS (SELECT 1 FROM files WHERE place = ?2)",
+                     OR EXISTS (SELECT 1 FROM files WHERE place = ?2 AND state = 0)",
             )?;
             find.query_row(params![length.cast_signed(), place_of(path)], |row| {
                 row.get(0)
@@ -298,13 +339,10 @@ impl Originals {
         })
     }
 
-    /// The latest original of a file with these contents. One that is lost does not count.
-    pub fn find(
-        &self,
-        path: &Path,
-        identity: Option<Identity>,
-        contents: &Contents,
-    ) -> Result<Option<Kept>, ErrorInfo> {
+    /// The latest original of a file with these contents, or else of the file that was last
+    /// known to have this path: many programs save by putting a new file in the place of the
+    /// old one. An original that is lost does not count.
+    pub fn find(&self, path: &Path, contents: &Contents) -> Result<Option<Kept>, ErrorInfo> {
         if !self.exist() {
             return Ok(None);
         }
@@ -318,23 +356,48 @@ impl Originals {
             let by_contents = params![contents.length.cast_signed(), contents.hash, place];
             let found = find.query_map(by_contents, |row| self.kept(row))?;
             let mut all = found.collect::<rusqlite::Result<Vec<_>>>()?;
-            if let Some((volume, number)) = identity {
-                let mut find = database.prepare_cached(&format!(
-                    "SELECT {COLUMNS}, NULL FROM files JOIN originals ON originals.id = original
-                     WHERE place = ?1 AND volume = ?2 AND number = ?3 ORDER BY files.id DESC",
-                ))?;
-                let by_place = params![place, volume.to_le_bytes(), number.to_le_bytes()];
-                for kept in find.query_map(by_place, |row| self.kept(row))? {
-                    all.push(kept?);
-                }
+            let mut find = database.prepare_cached(&format!(
+                "SELECT {COLUMNS}, NULL FROM files JOIN originals ON originals.id = original
+                 WHERE place = ?1 AND state = 0 ORDER BY files.id DESC",
+            ))?;
+            for kept in find.query_map([&place], |row| self.kept(row))? {
+                // Another program may have put the original itself back.
+                all.push(kept?.filter(|kept| kept.contents != *contents));
             }
             Ok(all)
         })?;
         Ok(all.into_iter().flatten().find(is_there))
     }
 
+    /// Remembers that this file has these contents too, so that its original is still found
+    /// after another program has changed it, and is not removed as long as the file exists.
+    fn notice(&self, path: &Path, contents: &Contents, original: i64) -> Result<(), ErrorInfo> {
+        let place = place_of(path);
+        let same = (contents.length.cast_signed(), contents.hash);
+        let files = "FROM files WHERE length = ?1 AND hash = ?2 AND original = ?3";
+        let known = self.with(|database| {
+            let question = format!("SELECT EXISTS (SELECT 1 {files} AND place = ?4 AND state = 0)");
+            let same = params![same.0, same.1, original, place];
+            database.query_row(&question, same, |row| row.get(0))
+        })?;
+        if known {
+            return Ok(());
+        }
+        self.change_quietly(|database| {
+            let question = format!("SELECT id {files} ORDER BY place IS ?4 DESC, id DESC LIMIT 1");
+            let same = params![same.0, same.1, original, place];
+            let file = database.query_row(&question, same, |row| row.get(0));
+            match file.optional()? {
+                Some(file) => put(database, file, &place),
+                None => Ok(()),
+            }
+        })
+    }
+
     /// `None` for an edit that this version cannot read.
     fn kept(&self, row: &Row) -> rusqlite::Result<Option<Kept>> {
+        let id = row.get(0)?;
+        self.used().insert(id);
         let edit: Option<String> = row.get(8)?;
         let edit = match edit.map(|edit| serde_json::from_str(&edit)) {
             Some(Err(_)) => return Ok(None),
@@ -343,7 +406,7 @@ impl Originals {
         };
         let name: String = row.get(1)?;
         Ok(Some(Kept {
-            id: row.get(0)?,
+            id,
             file: self.folder.join(name),
             contents: Contents {
                 length: row.get::<_, i64>(2)?.cast_unsigned(),
@@ -403,7 +466,12 @@ impl Originals {
                 let mut file = Target::for_preview(path)?;
                 let contents = file.contents(cancel)?;
                 file.check_unchanged()?;
-                self.find(&file.path, file.identity, &contents)?
+                let kept = self.find(&file.path, &contents)?;
+                if let Some(kept) = kept.as_ref().filter(|kept| kept.contents != contents) {
+                    // Without it, the preview is still right.
+                    let _ = self.notice(&file.path, &contents, kept.id);
+                }
+                kept
             }
         };
         let mut remembered = self.remembered();
@@ -481,20 +549,25 @@ impl Originals {
         };
         let edit = edit.map(serde_json::to_string).transpose();
         let edit = edit.map_err(|_| ErrorCode::Internal)?;
-        let after = &plan.after;
+        let exchange = (plan.before, plan.after);
         let note = |original: Option<&Part>, name: &str| {
             reach(Step::Record).map_err(|error| failed(&error))?;
             self.change(|database| {
                 let original = match (&source, original) {
-                    (_, Some(part)) => Some(insert_original(database, part, name)?),
+                    (_, Some(part)) => {
+                        let id = insert_original(database, part, name)?;
+                        self.used().insert(id);
+                        Some(id)
+                    }
                     (Some(Source::Kept(id)), _) => Some(*id),
                     _ => None,
                 };
                 let file = match original {
-                    Some(original) => Some(insert_file(database, after, original, &edit)?),
+                    Some(original) => Some(insert_file(database, &plan.after, original, &edit)?),
                     None => None,
                 };
-                let pending = insert_pending(database, plan.path, plan.beside, Some(after))?;
+                let pending =
+                    insert_pending(database, plan.path, plan.beside, Some(&exchange), file)?;
                 Ok((pending, file))
             })
         };
@@ -503,6 +576,7 @@ impl Originals {
             return Ok(Begun {
                 pending,
                 file,
+                exchange: Some(exchange),
                 original: None,
             });
         };
@@ -515,6 +589,7 @@ impl Originals {
             Ok((pending, file)) => Ok(Begun {
                 pending,
                 file,
+                exchange: Some(exchange),
                 original: Some(original),
             }),
             Err(error) => {
@@ -527,10 +602,11 @@ impl Originals {
 
     /// Notes a copy, of which a crash leaves at most a temporary file.
     pub fn begin_copy(&self, path: &Path, beside: &Beside) -> Result<Begun, ErrorInfo> {
-        let pending = self.change(|database| insert_pending(database, path, beside, None))?;
+        let pending = self.change(|database| insert_pending(database, path, beside, None, None))?;
         Ok(Begun {
             pending,
             file: None,
+            exchange: None,
             original: None,
         })
     }
@@ -552,12 +628,14 @@ impl Originals {
 
     /// The file has its new contents. A failure changes nothing for the user, and the next
     /// start does the same again.
-    pub fn finish(&self, begun: &Begun, path: &Path, beside: &Beside, after: &Contents) {
-        let identity = identity(path);
+    pub fn finish(&self, begun: &Begun, path: &Path, beside: &Beside) {
+        let Some(exchange) = &begun.exchange else {
+            return;
+        };
         let _ = reach(Step::Finish).is_ok()
             && self
                 .change(|database| {
-                    settle(database, path, identity, after)?;
+                    settle(database, path, exchange, begun.file)?;
                     if !beside.temporary.exists() && !beside.backup.exists() {
                         forget(database, begun.pending)?;
                     }
@@ -573,21 +651,30 @@ impl Originals {
             return;
         }
         let pending = self.with(|database| {
-            let mut find = database
-                .prepare("SELECT id, path, temporary, backup, length, hash FROM pending")?;
+            let mut find = database.prepare("SELECT * FROM pending")?;
             let path = |text: String| path_from_text(&text);
-            let rows = find.query_map([], |row| {
-                let length: Option<i64> = row.get(4)?;
-                let hash: Option<[u8; 32]> = row.get(5)?;
-                let beside = Beside {
-                    temporary: path(row.get(2)?),
-                    backup: path(row.get(3)?),
-                };
-                let after = length.zip(hash).map(|(length, hash)| Contents {
+            let contents = |row: &Row, length: &str, hash: &str| -> rusqlite::Result<_> {
+                let length: Option<i64> = row.get(length)?;
+                let hash: Option<[u8; 32]> = row.get(hash)?;
+                Ok(length.zip(hash).map(|(length, hash)| Contents {
                     length: length.cast_unsigned(),
                     hash,
-                });
-                Ok((row.get(0)?, path(row.get(1)?), beside, after))
+                }))
+            };
+            let rows = find.query_map([], |row| {
+                let beside = Beside {
+                    temporary: path(row.get("temporary")?),
+                    backup: path(row.get("backup")?),
+                };
+                let before = contents(row, "before_length", "before_hash")?;
+                let after = contents(row, "after_length", "after_hash")?;
+                let begun = Begun {
+                    pending: row.get("id")?,
+                    file: row.get("file")?,
+                    exchange: before.zip(after),
+                    original: None,
+                };
+                Ok((begun, path(row.get("path")?), beside))
             })?;
             rows.collect::<rusqlite::Result<Vec<_>>>()
         });
@@ -595,12 +682,12 @@ impl Originals {
             // The other one may be in the middle of it.
             return;
         }
-        for (id, path, beside, after) in pending.unwrap_or_default() {
-            self.recover_one(id, &path, &beside, after.as_ref());
+        for (begun, path, beside) in pending.unwrap_or_default() {
+            self.recover_one(&begun, &path, &beside);
         }
     }
 
-    fn recover_one(&self, id: i64, path: &Path, beside: &Beside, after: Option<&Contents>) {
+    fn recover_one(&self, begun: &Begun, path: &Path, beside: &Beside) {
         if !Beside::is_own(&beside.temporary) || !Beside::is_own(&beside.backup) {
             return;
         }
@@ -621,25 +708,26 @@ impl Originals {
                 return;
             }
         }
-        let has_changed = || {
-            let after = after?;
+        let now = begun.exchange.and_then(|(before, after)| {
             let mut file = Target::for_preview(path).ok()?;
-            let changed = file.version.size == after.length
-                && file.contents(&CancelToken::new()).ok()? == *after;
-            changed.then_some((file.path.clone(), file.identity, after))
-        };
-        let changed = has_changed();
+            let known = [before.length, after.length].contains(&file.version.size);
+            known.then(|| file.contents(&CancelToken::new()).ok())?
+        });
         let _ = self.change(|database| {
-            if let Some((path, identity, after)) = &changed {
-                settle(database, path, *identity, after)?;
+            match (begun.exchange, begun.file) {
+                (Some(exchange), file) if now == Some(exchange.1) => {
+                    settle(database, path, &exchange, file)?;
+                }
+                (Some(exchange), Some(file)) if now == Some(exchange.0) => {
+                    database.execute("DELETE FROM files WHERE id = ?1", [file])?;
+                }
+                // Another program has changed it since. Nobody knows which one it changed.
+                (_, Some(file)) => put_new(database, file, &place_of(path))?,
+                _ => {}
             }
-            forget(database, id)
+            forget(database, begun.pending)
         });
     }
-
-    /// Follows what `ops` does to the files.
-    #[allow(dead_code)]
-    pub fn follow(&self, _changed: &ItemsChanged) {}
 
     /// Copies the database, so that a damaged one can be replaced. For when nothing else is
     /// to be done.
@@ -705,21 +793,32 @@ fn insert_pending(
     database: &Connection,
     path: &Path,
     beside: &Beside,
-    after: Option<&Contents>,
+    exchange: Option<&(Contents, Contents)>,
+    file: Option<i64>,
 ) -> rusqlite::Result<i64> {
+    let (before, after) = (
+        exchange.map(|(before, _)| before),
+        exchange.map(|(_, after)| after),
+    );
     database.execute(
-        "INSERT INTO pending (path, temporary, backup, length, hash) VALUES (?1, ?2, ?3, ?4, ?5)",
+        "INSERT INTO pending (path, temporary, backup, before_length, before_hash, after_length,
+             after_hash, file)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             path_text(path),
             path_text(&beside.temporary),
             path_text(&beside.backup),
+            before.map(|before| before.length.cast_signed()),
+            before.map(|before| before.hash),
             after.map(|after| after.length.cast_signed()),
-            after.map(|after| after.hash)
+            after.map(|after| after.hash),
+            file
         ],
     )?;
     Ok(database.last_insert_rowid())
 }
 
+/// Contents that no file has yet.
 fn insert_file(
     database: &Connection,
     contents: &Contents,
@@ -738,49 +837,69 @@ fn forget(database: &Connection, pending: i64) -> rusqlite::Result<()> {
     Ok(())
 }
 
-/// Notes which file has these contents now. Others that were in its place are gone, and the
-/// system may give their numbers to new files.
+/// Notes that the file has other contents now, those of the line `file` if it is given.
 fn settle(
     database: &Connection,
     path: &Path,
-    identity: Option<Identity>,
-    contents: &Contents,
+    (before, after): &(Contents, Contents),
+    file: Option<i64>,
 ) -> rusqlite::Result<()> {
     let place = place_of(path);
-    let contents = (contents.length.cast_signed(), contents.hash);
-    let own = database.query_row(
-        "SELECT id, place FROM files WHERE length = ?1 AND hash = ?2
-         ORDER BY place IS ?3 DESC, place IS NULL DESC, id DESC LIMIT 1",
-        params![contents.0, contents.1, place],
-        |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Option<String>>(1)?)),
-    );
-    let own = own.optional()?;
     database.execute(
-        "UPDATE files SET place = NULL, volume = NULL, number = NULL WHERE place = ?1",
-        [&place],
+        "UPDATE files SET state = 1
+         WHERE place = ?1 AND state = 0 AND length = ?2 AND hash = ?3",
+        params![place, before.length.cast_signed(), before.hash],
     )?;
-    let Some((mut id, before)) = own else {
-        return Ok(());
+    let find = || {
+        let found = database.query_row(
+            "SELECT id FROM files WHERE length = ?1 AND hash = ?2
+             ORDER BY place IS ?3 DESC, id DESC LIMIT 1",
+            params![after.length.cast_signed(), after.hash, place],
+            |row| row.get(0),
+        );
+        found.optional()
     };
-    if before.is_some_and(|before| before != place) {
-        // Another file has the same contents and keeps its line.
-        database.execute(
-            "INSERT INTO files (length, hash, original, edit)
-             SELECT length, hash, original, edit FROM files WHERE id = ?1",
-            [id],
-        )?;
-        id = database.last_insert_rowid();
+    match file {
+        Some(file) => put_new(database, file, &place),
+        None => match find()? {
+            Some(file) => put(database, file, &place),
+            None => Ok(()),
+        },
     }
+}
+
+/// The same for the line of an exchange that has begun, which had no place yet.
+fn put_new(database: &Connection, file: i64, place: &str) -> rusqlite::Result<()> {
+    put(database, file, place)?;
+    database.execute("DELETE FROM files WHERE id = ?1", [file])?;
+    Ok(())
+}
+
+/// The file at this place has the contents of the line `file`. When another file has them as
+/// well, it keeps its line.
+fn put(database: &Connection, file: i64, place: &str) -> rusqlite::Result<()> {
+    let copied = database.execute(
+        "INSERT INTO files (length, hash, original, edit, place, state)
+         SELECT length, hash, original, edit, ?2, 0 FROM files WHERE id = ?1",
+        params![file, place],
+    )?;
+    if copied == 0 {
+        return Ok(());
+    }
+    // The new line says the same.
     database.execute(
-        "UPDATE files SET place = ?2, volume = ?3, number = ?4 WHERE id = ?1",
-        params![
-            id,
-            place,
-            identity.map(|(volume, _)| volume.to_le_bytes()),
-            identity.map(|(_, number)| number.to_le_bytes())
-        ],
+        "DELETE FROM files WHERE id IN (
+             SELECT old.id FROM files AS old JOIN files AS new ON new.id = ?1
+             WHERE old.id != new.id AND old.original = new.original AND old.length = new.length
+                 AND old.hash = new.hash AND old.edit IS new.edit AND old.place = new.place)",
+        [database.last_insert_rowid()],
     )?;
     Ok(())
+}
+
+fn now_ms() -> i64 {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    now.map_or(0, |now| i64::try_from(now.as_millis()).unwrap_or(i64::MAX))
 }
 
 fn names_in(folder: &Path) -> Vec<PathBuf> {
@@ -826,12 +945,24 @@ fn restore(folder: &Path) -> Result<(), ErrorInfo> {
         return Ok(());
     }
     let part = folder.join("originals.restored.part");
-    let copy = || {
-        std::fs::copy(&backup, &part)?;
+    let place = || {
         File::options().write(true).open(&part)?.sync_all()?;
         std::fs::rename(&part, folder.join(DATABASE))
     };
-    copy().map_err(|error| failed(&error))
+    let pin = || {
+        let database = open_file(&part)?;
+        database.execute("UPDATE originals SET pinned = 1", [])?;
+        // All of it has to be in the one file that gets the name.
+        database.execute_batch("PRAGMA journal_mode = DELETE;")?;
+        database.close().map_err(|(_, error)| error)
+    };
+    // The log of one that a crash has left does not belong to this one.
+    for end in ["-wal", "-shm"] {
+        let _ = std::fs::remove_file(folder.join(format!("originals.restored.part{end}")));
+    }
+    std::fs::copy(&backup, &part).map_err(|error| failed(&error))?;
+    pin().map_err(|error| error_of(&error))?;
+    place().map_err(|error| failed(&error))
 }
 
 /// Fails with [`is_damage`] for one that cannot be trusted.

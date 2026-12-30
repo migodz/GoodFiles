@@ -16,6 +16,12 @@ fn nothing() -> ItemsChanged {
     }
 }
 
+fn now() -> i64 {
+    let now = std::time::SystemTime::now();
+    let since = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+    since.as_millis().try_into().unwrap()
+}
+
 /// Moves files as `ops` does, and tells about it.
 fn move_all(scratch: &Scratch, moves: &[(&Path, &Path)], removed: &[&Path]) {
     let between = |number: usize| scratch.folder.join(format!("between-{number}"));
@@ -203,4 +209,59 @@ fn other_names_of_the_same_file_keep_what_they_have() {
         assert_eq!(scratch.edited(path).unwrap().edit, None);
         assert_eq!(originals(&scratch, path), ["one"]);
     }
+}
+
+#[test]
+fn copies_that_are_made_here_need_the_original_too() {
+    let scratch = Scratch::new("copied");
+    let path = scratch.write("a.jpg", &photo("one"));
+    scratch.turn(&path).unwrap();
+    let folder = scratch.path("copies");
+    std::fs::create_dir_all(folder.join("deep")).unwrap();
+    let copy = folder.join("deep").join("b.jpg");
+    std::fs::copy(&path, &copy).unwrap();
+    // Of the same length, but another file.
+    let mut other = std::fs::read(&path).unwrap();
+    other[4000] ^= 1;
+    let other = scratch.write("copies/other.jpg", &other);
+    let kept = &scratch.saver.originals;
+    kept.follow(&ItemsChanged {
+        created: vec![path_text(&folder), path_text(scratch.path("gone"))],
+        ..nothing()
+    });
+    kept.look_at_new(&CancelToken::new());
+    // Nobody has shown the copy before another program changes it.
+    for path in [&copy, &other] {
+        std::fs::write(path, photo("two")).unwrap();
+    }
+    assert_eq!(originals(&scratch, &copy), ["one"]);
+    assert!(scratch.edited(&other).is_none());
+}
+
+#[test]
+fn of_several_files_deleted_at_one_place_the_right_one_comes_back() {
+    let scratch = Scratch::new("which one");
+    let mut times = vec![];
+    for tag in ["first", "second"] {
+        let path = scratch.write("a.jpg", &photo(tag));
+        scratch.turn(&path).unwrap();
+        std::fs::write(&path, photo("changed since")).unwrap();
+        times.push(now());
+        move_all(&scratch, &[], &[&path]);
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let restore = |time: i64, name: &str| {
+        let to = scratch.write(name, &photo("changed since"));
+        scratch.saver.originals.follow(&ItemsChanged {
+            restored: vec![RestoredItem {
+                from: path_text(scratch.path("a.jpg")),
+                to: path_text(&to),
+                deleted_ms: Some(time),
+            }],
+            ..nothing()
+        });
+        originals(&scratch, &to)
+    };
+    assert_eq!(restore(times[0], "b.jpg"), ["first"]);
+    assert_eq!(restore(times[1], "c.jpg"), ["second"]);
 }

@@ -30,13 +30,15 @@ use gf_contracts::media::{
     ApplyEdit, CancelEdit, Convert, EditFrame, EditTask, EditedImage, GetEditFrame, GetEditResults,
     GetHistogram, ImageEdit, RestoreOriginal, SuggestEdit, UndoEdit,
 };
-use gf_contracts::{Empty, ErrorCode, ErrorInfo, ItemRef, TaskId};
+use gf_contracts::ops::{GetRecycled, ItemsChanged, RecycledItem, RecycledQuery};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo, ItemRef, TaskId, path_from_text};
 use gf_runtime::{Builder, CancelToken, Context, Result};
 use gf_worker::{Failure, Profile, Workers};
 use isolated::{Look, Looked, Made, Make, Wanted};
-use originals::Originals;
+use originals::{Originals, place_of};
 use preview::Viewer;
 use save::{Painter, Saver, Work};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -48,11 +50,17 @@ const MOST_PROCESSES: usize = 4;
 const MOST_ITEMS: usize = 100_000;
 /// Requests that change files begin in the order in which they were sent.
 const LANE: &str = "media.edit";
+/// How long the interface has asked for nothing before the originals are cleaned up.
+const QUIET: Duration = Duration::from_secs(30);
+/// Between two looks at whether it is quiet.
+const LOOK: Duration = Duration::from_millis(500);
 
 pub struct Edits {
     program: Option<PathBuf>,
     data: Option<PathBuf>,
     parts: OnceLock<Parts>,
+    /// Cancelled when the application ends.
+    ending: CancelToken,
 }
 
 /// Made when they are first needed.
@@ -87,6 +95,7 @@ impl Edits {
             program,
             data,
             parts: OnceLock::new(),
+            ending: CancelToken::new(),
         }
     }
 
@@ -109,16 +118,43 @@ impl Edits {
         })
     }
 
-    /// Finishes what a crash has interrupted.
-    pub fn start(&self) {
-        let originals = self.parts().originals.clone();
-        let recover = move || originals.recover();
+    /// Finishes what a crash has interrupted, and later removes the originals that nobody needs
+    /// any more.
+    pub fn start(&self, context: &Context) {
+        let (originals, ending) = (self.parts().originals.clone(), self.ending.clone());
+        let context = context.downgrade();
+        let work = move || {
+            originals.recover();
+            originals.look_at_new(&ending);
+            while !ending.is_cancelled() {
+                match context.upgrade() {
+                    Some(context) if context.quiet_for() >= QUIET => {
+                        return originals.clean(|| recycled(&context, &ending));
+                    }
+                    Some(_) => {}
+                    None => return,
+                }
+                std::thread::sleep(LOOK);
+            }
+        };
         let thread = std::thread::Builder::new().name("recover edits".into());
         // Without the thread, the next start does it.
-        let _ = thread.spawn(recover);
+        let _ = thread.spawn(work);
+    }
+
+    /// Keeps the originals together with files that are moved, deleted or copied.
+    fn follow(&self, changed: &ItemsChanged) {
+        let originals = &self.parts().originals;
+        originals.follow(changed);
+        if !changed.created.is_empty() && originals.exist() {
+            let (originals, ending) = (originals.clone(), self.ending.clone());
+            let thread = std::thread::Builder::new().name("copies of edits".into());
+            let _ = thread.spawn(move || originals.look_at_new(&ending));
+        }
     }
 
     pub fn stop(&self, limit: Duration) {
+        self.ending.cancel();
         if let Some(parts) = self.parts.get() {
             parts.tasks.stop(limit);
             parts.originals.close();
@@ -136,6 +172,23 @@ impl Edits {
     /// Media type and contents of a picture with an edit.
     pub fn show(&self, asked: &Asked, gone: &dyn Fn() -> bool) -> Result<(&'static str, Vec<u8>)> {
         self.parts().viewer.show(asked, gone)
+    }
+}
+
+/// The places of everything in the recycle bin. `None` when that is not known.
+fn recycled(context: &Context, ending: &CancelToken) -> Option<HashSet<String>> {
+    let mut places = HashSet::new();
+    let mut after = None;
+    loop {
+        ending.check().ok()?;
+        let page = context.call::<GetRecycled>(RecycledQuery { limit: 200, after });
+        let page = page.ok()?;
+        let place = |item: &RecycledItem| place_of(&path_from_text(&item.original_path));
+        places.extend(page.items.iter().map(place));
+        after = page.next;
+        if after.is_none() {
+            return Some(places);
+        }
     }
 }
 
@@ -193,6 +246,8 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
 }
 
 fn register_tasks(media: &Arc<Media>, builder: &mut Builder) {
+    let this = media.clone();
+    builder.on::<ItemsChanged>(move |_, changed| this.edits.follow(&changed));
     let this = media.clone();
     builder.ordered::<ApplyEdit>(
         LANE,

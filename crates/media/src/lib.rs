@@ -72,8 +72,8 @@ impl Module for Media {
         requests::Requests::register(&self.requests, builder);
     }
 
-    fn start(&self, _: &Context) {
-        self.edits.start();
+    fn start(&self, context: &Context) {
+        self.edits.start(context);
     }
 
     fn stop(&self) {

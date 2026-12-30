@@ -204,7 +204,7 @@ fn look(path: &Path) -> io::Result<(Metadata, Option<Identity>)> {
 }
 
 /// `None` when the location has no such numbers.
-pub fn identity(path: &Path) -> Option<Identity> {
+fn identity(path: &Path) -> Option<Identity> {
     look(path).ok()?.1
 }
 
