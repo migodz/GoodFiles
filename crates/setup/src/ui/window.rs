@@ -255,6 +255,13 @@ impl Window {
         window.place(None);
         window.show_controls();
         window.focus_first();
+        #[cfg(any(debug_assertions, feature = "simulate"))]
+        if let Some(name) = &arguments.test.simulate
+            && name.ends_with("-focus")
+        {
+            // As after the first keys, like in the pictures of `--render`.
+            window.use_keyboard(true, true);
+        }
         Ok(window)
     }
 
