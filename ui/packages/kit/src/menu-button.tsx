@@ -45,9 +45,9 @@ type SplitProps = ComponentProps<typeof Button> & {
 export function SplitButton({ menuLabel, entries, ...button }: SplitProps) {
   const { variant = "secondary", size = "normal", disabled } = button;
   return (
-    <span className={css.split}>
+    <span className={css.split} data-variant={variant}>
       <Button {...button} />
-      <span className={css.line} data-variant={variant} />
+      <span className={css.line} />
       <MenuButton label={menuLabel} entries={entries} align="end">
         {(trigger) => (
           <Button

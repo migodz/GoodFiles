@@ -30,6 +30,8 @@ interface Props extends Native {
   hint?: ReactNode;
   /** Shows a button that empties the field, with this name. */
   clearLabel?: string;
+  /** The lower one searches a page or a panel. */
+  size?: "compact" | "normal";
   /** Enter, but not the one that ends the composition of an input method. */
   onSubmit?: () => void;
 }
@@ -44,6 +46,7 @@ export function TextField(props: Props) {
     error,
     hint,
     clearLabel,
+    size = "normal",
     ...more
   } = props;
   const { onSubmit, onKeyDown, disabled = false, ...rest } = more;
@@ -69,8 +72,13 @@ export function TextField(props: Props) {
           {label}
         </label>
       )}
-      <div ref={box} className={css.box} data-error={error !== undefined || undefined}>
-        {Glyph && <Glyph className={css.icon} size={16} aria-hidden />}
+      <div
+        ref={box}
+        className={css.box}
+        data-size={size}
+        data-error={error !== undefined || undefined}
+      >
+        {Glyph && <Glyph className={css.icon} size={size === "compact" ? 15 : 16} aria-hidden />}
         <input
           type="text"
           autoComplete="off"

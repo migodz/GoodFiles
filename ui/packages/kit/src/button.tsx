@@ -1,16 +1,13 @@
 import type { Icon } from "@phosphor-icons/react";
 import type { ButtonHTMLAttributes, KeyboardEvent, MouseEvent, ReactNode } from "react";
+import { type Described, describe } from "./available";
 import css from "./button.module.css";
 import { Spinner } from "./progress";
 import { tip } from "./tooltip";
 
 interface Native
-  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className" | "disabled"> {
-  /** It does nothing, but can still be reached with the keyboard, to learn why. */
-  disabled?: boolean | undefined;
-  /** Why it is not available. */
-  reason?: string | undefined;
-}
+  extends Described,
+    Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className" | "disabled"> {}
 
 /** A key that is still held from the page before does not press what appears under it. */
 export const ignoreHeldKey = (event: KeyboardEvent) => {
@@ -19,13 +16,12 @@ export const ignoreHeldKey = (event: KeyboardEvent) => {
 
 /** What every button does while it is not available. The hint is for one without a text. */
 function pressable(props: Native, hint?: string, keys?: string) {
-  const { disabled, reason, onClick, onKeyDown, ...rest } = props;
+  const { describedBy, disabled, reason, onClick, onKeyDown, ...rest } = props;
   return {
     ...rest,
     type: rest.type ?? "button",
-    "aria-disabled": disabled || undefined,
-    "aria-description": disabled ? reason : undefined,
-    ...(disabled && reason ? tip(reason) : tip(hint, { keys })),
+    ...describe({ describedBy, disabled, reason }),
+    ...(disabled && reason ? null : tip(hint, { keys })),
     onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
       ignoreHeldKey(event);
       onKeyDown?.(event);

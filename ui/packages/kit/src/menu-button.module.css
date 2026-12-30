@@ -26,7 +26,16 @@
   background: var(--ring);
 }
 
-.line[data-variant="primary"],
-.line[data-variant="danger"] {
+.split:not([data-variant="secondary"]) .line {
   background: color-mix(in srgb, var(--action-text) 24%, transparent);
+}
+
+/* One outline around both, or it would be twice as thick between them. */
+.split[data-variant="secondary"] {
+  border-radius: var(--radius-control);
+  box-shadow: inset 0 0 0 1px var(--ring);
+}
+
+.split[data-variant="secondary"] > button {
+  box-shadow: none;
 }

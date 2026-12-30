@@ -123,13 +123,7 @@ export function useFloating(
     element.focus({ preventScroll: true });
 
     const elsewhere = (event: Event) => {
-      const target = event.target as Node;
-      if (element.contains(target)) return;
-      // What it belongs to closes it by itself, and would open it again otherwise.
-      if (event.type === "pointerdown" && anchor instanceof Element && anchor.contains(target)) {
-        return;
-      }
-      close();
+      if (!element.contains(event.target as Node)) close();
     };
     const options = { capture: true, passive: true };
     addEventListener("pointerdown", elsewhere, options);

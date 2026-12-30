@@ -5,6 +5,7 @@ import {
   type ReactNode,
   useState,
 } from "react";
+import { ignoreHeldKey } from "./button";
 
 /** Goes on the button that opens something. */
 export interface Trigger {
@@ -49,6 +50,7 @@ export function Opener({ kind, children, content }: Props) {
     // The keyboard goes to what opens, and afterwards back to where it was before.
     onMouseDown: (event) => event.preventDefault(),
     onKeyDown: (event) => {
+      ignoreHeldKey(event);
       if (event.key !== "ArrowDown" || event.altKey || event.ctrlKey || kind === "dialog") return;
       event.preventDefault();
       event.stopPropagation();
