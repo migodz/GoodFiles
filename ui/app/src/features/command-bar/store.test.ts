@@ -495,3 +495,45 @@ test("nothing found inside files offers no other way", async () => {
   await answerFiles([]);
   expect(names()).toEqual([]);
 });
+
+test("Ctrl Enter means all locations, whichever action is the current one", async () => {
+  openCommandBar({ text: "a", within: "D:\\" });
+  await answerFiles([]);
+  await answerNames();
+  step(-1);
+  runCurrent("location");
+  expect([get().contents, get().conditions.within]).toEqual([false, null]);
+  await answerFiles([]);
+  await answerNames();
+  step(1);
+  runCurrent("location");
+  expect(get().contents).toBe(false);
+});
+
+test("what was chosen by name does not stay when looking inside files", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["first.txt", "both.txt"]);
+  await answerNames();
+  step(1);
+  setContents(true);
+  await answerFiles(["inside.txt", "both.txt"]);
+  runCurrent();
+  expect(last("shell.open").params.items[0]?.path).toBe("D:\\inside.txt");
+});
+
+test("asked for what it does already, it starts nothing", async () => {
+  openCommandBar();
+  setConditions({ types: ["images"] });
+  await answerFiles(["a.jpg", "b.jpg"]);
+  step(1);
+  setContents(false);
+  expect(sent("search.query")).toHaveLength(1);
+  expect(get().current).toBe("file:D:\\b.jpg");
+});
+
+test("without a text, the files are not said to contain something", async () => {
+  openCommandBar({ contents: true });
+  setConditions({ types: ["images"] });
+  await answerFiles(["a.jpg"]);
+  expect(get().groups.map(({ id }) => id)).toEqual(["files"]);
+});

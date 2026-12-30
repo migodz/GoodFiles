@@ -331,7 +331,8 @@ export function setConditions(change: Partial<Conditions>): void {
 }
 
 export function setContents(contents: boolean): void {
-  if (!getState().open) return;
+  const now = getState();
+  if (!now.open || now.contents === contents) return;
   setState({ contents, chosen: false });
   if (isSearch(getState())) void search();
   else showStart();
@@ -381,19 +382,22 @@ const SEARCH_ALL: ActionItem = {
   shortcut: "Ctrl+Enter",
 };
 
-const SEARCH_CONTENTS: ActionItem = {
-  kind: "action",
-  key: "action:searchContents",
-  id: "searchContents",
-  icon: FileMagnifyingGlass,
-  shortcut: "Ctrl+Shift+F",
+const searchContents = (): ActionItem => {
+  const command = findCommand("search.contents");
+  return {
+    kind: "action",
+    key: "action:searchContents",
+    id: "searchContents",
+    icon: FileMagnifyingGlass,
+    shortcut: command && shortcutsOf(command)[0],
+  };
 };
 
 /** What else can be done when nothing was found. */
 function actionsFor({ text, conditions, contents }: Asked): Group[] {
   const items = [
     ...(conditions.within === null ? [] : [SEARCH_ALL]),
-    ...(contents || text.trim() === "" ? [] : [SEARCH_CONTENTS]),
+    ...(contents || text.trim() === "" ? [] : [searchContents()]),
   ];
   return items.length > 0 ? [{ id: "actions", items }] : [];
 }
@@ -420,11 +424,12 @@ async function search(): Promise<void> {
     const stopped = failed || (found?.error ?? null) !== null;
     const hits = found?.hits ?? [];
     // Without a text nothing matches better than the rest.
-    const groups = contents
-      ? filesOnly("contents", hits)
-      : text.trim() === ""
+    const groups =
+      text.trim() === ""
         ? filesOnly("files", hits)
-        : groupResults(hits, others);
+        : contents
+          ? filesOnly("contents", hits)
+          : groupResults(hits, others);
     const nothing = groups.length === 0 && !more && !stopped;
     if (!more) answered();
     setState({
@@ -480,9 +485,10 @@ export function runCurrent(how: How = "open"): void {
     return;
   }
   const item = currentItem();
-  if (item) run(item, how);
-  // Nothing was found there, so there is no place to open.
-  else if (how === "location" && itemsOf(state.groups).includes(SEARCH_ALL)) run(SEARCH_ALL);
+  // Nothing was found there, so there is no place to open, whichever action is the current one.
+  if (how === "location" && state.groups[0]?.id === "actions") {
+    if (itemsOf(state.groups).includes(SEARCH_ALL)) run(SEARCH_ALL);
+  } else if (item) run(item, how);
 }
 
 const record = (text: string) => call("library.recordSearch", { text }).catch(() => undefined);
@@ -536,9 +542,11 @@ function openFile({ path, type }: FileItem): void {
 /** The command in the list that has this shortcut. */
 export const itemWithShortcut = (pressed: string): CommandItem | undefined =>
   itemsOf(getState().groups).find((item): item is CommandItem => {
-    // This one keeps the text, and is run from outside.
-    const other = item.kind === "command" && item.id !== "search.contents";
-    const command = other ? findCommand(item.id) : undefined;
+    if (item.kind !== "command") return false;
+    // Unless it is what was looked for, this one keeps the text, and is run from outside.
+    const meant = item.key === getState().current && !isBehind(getState());
+    if (item.id === "search.contents" && !meant) return false;
+    const command = findCommand(item.id);
     return command !== undefined && shortcutsOf(command).includes(pressed);
   });
 

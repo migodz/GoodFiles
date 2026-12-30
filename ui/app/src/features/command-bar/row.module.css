@@ -59,8 +59,8 @@
 /* What the ellipsis leaves out goes as a whole, and not all but its background. */
 .detail mark ~ mark {
   display: inline-block;
-  /* As high as the first one. */
-  line-height: normal;
+  /* As high as the first one, whose height comes from the font alone. */
+  line-height: 15px;
 }
 
 .end {

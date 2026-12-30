@@ -91,7 +91,7 @@ function FileParts({ item, detailed }: { item: FileItem; detailed: boolean }) {
       detail={
         excerpt ? <Passage excerpt={excerpt} /> : detailed && folder && placeText(folder, locations)
       }
-      place={excerpt ? excerpt.text : (folder ?? undefined)}
+      place={excerpt ? [folder, excerpt.text].join("\n") : (folder ?? undefined)}
       end={
         excerpt && excerpt.page !== null
           ? text.t("command-bar.page", { page: excerpt.page })

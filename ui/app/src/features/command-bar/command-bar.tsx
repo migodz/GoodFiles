@@ -64,6 +64,7 @@ export function CommandBar() {
   const { t } = useText();
   const open = useCommandBar((bar) => bar.open);
   const calls = useCommandBar((bar) => bar.calls);
+  const contents = useCommandBar((bar) => bar.contents);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
   /** Whether the last press began beside the dialog, and not in it. */
@@ -89,6 +90,12 @@ export function CommandBar() {
       field?.setSelectionRange(field.value.length, field.value.length);
     }
   }, [open, calls]);
+
+  // What is typed next, or Enter, is meant for the new results.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each change counts
+  useLayoutEffect(() => {
+    if (dialog.current?.open) input.current?.focus();
+  }, [contents]);
 
   useEffect(() => {
     // Listens before the menu does, which is closed by the same press.
@@ -402,8 +409,14 @@ function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
     letters.length > TITLE_LENGTH
       ? `${letters.slice(0, TITLE_LENGTH).join("")}…`
       : letters.join("");
+  const scroller = useRef<HTMLDivElement>(null);
+  const items = itemsOf(groups);
+  const at = items.findIndex(({ key }) => key === current);
+  useLayoutEffect(() => {
+    if (at >= 0) document.getElementById(optionId(at))?.scrollIntoView({ block: "nearest" });
+  }, [at]);
   return (
-    <div className={css.nothing}>
+    <ScrollArea scroller={scroller} className={css.nothing}>
       <span className={css.badge}>
         <MagnifyingGlass size={28} aria-hidden />
       </span>
@@ -419,9 +432,9 @@ function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
                 folder: locationAt(within, locations)?.label ?? folderName(within),
               })}
       </p>
-      {groups.length > 0 && (
+      {items.length > 0 && (
         <div id={LIST} role="listbox" aria-label={t("command-bar.actions")} className={css.actions}>
-          {itemsOf(groups).map(
+          {items.map(
             (item, index) =>
               item.kind === "action" && (
                 <Action
@@ -434,7 +447,7 @@ function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
           )}
         </div>
       )}
-    </div>
+    </ScrollArea>
   );
 }
 
@@ -455,7 +468,7 @@ function Action({ id, item, current }: { id: string; item: ActionItem; current: 
         <strong>{t(`command-bar.action.${item.id}`)}</strong>
         <span>{t(`command-bar.action.${item.id}Text`)}</span>
       </span>
-      <Keys shortcut={shortcut} />
+      {shortcut && <Keys shortcut={shortcut} />}
     </div>
   );
 }

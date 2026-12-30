@@ -31,7 +31,7 @@ function About({ item }: { item: Exclude<Item, FileItem | ActionItem> }) {
   const contents = useCommandBar((bar) => bar.contents);
   const lead =
     item.kind === "history"
-      ? !contents && t("command-bar.searchThis")
+      ? t(contents ? "command-bar.searchThisContents" : "command-bar.searchThis")
       : item.kind === "setting"
         ? item.page
         : null;

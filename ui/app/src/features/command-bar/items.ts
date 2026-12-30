@@ -61,7 +61,7 @@ export interface ActionItem extends Base {
   kind: "action";
   id: "searchAll" | "searchContents";
   icon: Icon;
-  shortcut: string;
+  shortcut: string | undefined;
 }
 
 export type Item = CommandItem | SettingItem | FileItem | HistoryItem | ActionItem;

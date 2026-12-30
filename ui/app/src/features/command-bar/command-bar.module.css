@@ -169,8 +169,13 @@
   flex-direction: column;
   align-items: center;
   min-height: 0;
-  padding: 52px 20px 0;
+  padding: 52px 20px 16px;
   text-align: center;
+}
+
+/* Where there is no room for all, they scroll and do not become smaller. */
+.nothing > * {
+  flex: none;
 }
 
 .badge {
@@ -311,6 +316,26 @@
   .dialog {
     top: 56px;
     height: min(640px, 100vh - 110px);
+  }
+}
+
+@media (max-height: 639px) {
+  .nothing {
+    padding-top: 28px;
+  }
+
+  .badge {
+    width: 48px;
+    height: 48px;
+    border-radius: 16px;
+  }
+
+  .nothingTitle {
+    margin-top: 14px;
+  }
+
+  .actions {
+    margin-top: 18px;
   }
 }
 

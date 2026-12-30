@@ -87,3 +87,49 @@ test("conditions also apply to what is inside files", async ({ page }) => {
   // Already inside files, only the scope can be wider.
   await expect(options(page)).toHaveText([/搜索全部位置/]);
 });
+
+test("the keyboard goes back to the field when the bar starts to look inside files", async ({
+  page,
+}) => {
+  await start(page, { bar: "纸张" });
+  await page.keyboard.press("Tab");
+  await expect(field(page)).not.toBeFocused();
+  await page.keyboard.press("Control+Shift+F");
+  await expect(inside(page)).toBeFocused();
+  await expect(options(page)).toHaveCount(4);
+  // Typing goes on where it was.
+  await page.keyboard.type("x");
+  await expect(field(page)).toHaveValue("纸张x");
+});
+
+test("the shortcut of the chosen command does the same as Enter", async ({ page }) => {
+  await start(page, { bar: "ssnr" });
+  await expect(options(page).first()).toHaveAttribute("aria-selected", "true");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(inside(page)).toBeFocused();
+  await expect(field(page)).toHaveValue("");
+});
+
+test("the preview shows the page of the passage", async ({ page }) => {
+  await start(page, { bar: "纸张", contents: "" });
+  await expect(options(page).first()).toContainText("第 4 页");
+  await expect(page.locator("[data-preview='ready'] img")).toHaveAttribute("src", /\/4\?w=/);
+});
+
+test("in the smallest window, the ways out stay above the keys", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 560 });
+  await start(page, { bar: "供应商名称", within: "D:\\工作\\秋季画册项目" });
+  await expect(options(page)).toHaveCount(2);
+  await page.keyboard.press("ArrowUp");
+  const last = (await options(page).last().boundingBox()) ?? { y: 0, height: 0 };
+  const keys = (await page.getByRole("dialog").locator("footer").boundingBox()) ?? { y: 0 };
+  expect(last.y + last.height).toBeLessThan(keys.y);
+});
+
+test("all marks of a passage are equally high", async ({ page }) => {
+  await start(page, { bar: "纸张", contents: "" });
+  const heights = await options(page)
+    .locator("mark")
+    .evaluateAll((marks) => marks.map((mark) => Math.round(mark.getBoundingClientRect().height)));
+  expect(new Set(heights).size).toBe(1);
+});

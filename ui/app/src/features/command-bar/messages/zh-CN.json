@@ -47,6 +47,7 @@
   "command-bar.results": "结果",
   "command-bar.retry": "重试",
   "command-bar.searchThis": "以此内容搜索文件、命令和设置。",
+  "command-bar.searchThisContents": "在文件内容中搜索此文字。",
   "command-bar.searching": "正在搜索",
   "command-bar.searchingFound": "正在搜索，已找到 {count} 项",
   "command-bar.size": "大小",

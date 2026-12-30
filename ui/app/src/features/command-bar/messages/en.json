@@ -47,6 +47,7 @@
   "command-bar.results": "Results",
   "command-bar.retry": "Retry",
   "command-bar.searchThis": "Search files, commands and settings for this text.",
+  "command-bar.searchThisContents": "Search file contents for this text.",
   "command-bar.searching": "Searching",
   "command-bar.searchingFound": "Searching, {count, plural, other {# found}}",
   "command-bar.size": "Size",
