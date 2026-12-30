@@ -1,6 +1,6 @@
 # 设计规范
 
-本目录是界面的开发依据，内容来自已批准的 46 个界面。开发、审核与验收均以此为准。
+本目录是界面的开发依据，内容来自已批准的 55 个界面。开发、审核与验收均以此为准。
 
 ## 1. 内容
 
@@ -13,13 +13,26 @@
 | [motion.md](motion.md) | 动效令牌、各场景的动画、减少动态效果 |
 | [keyboard.md](keyboard.md)、[keymap.json](keymap.json) | 键盘操作规则与快捷键 |
 | [copy.md](copy.md)、[copy/](copy/) | 文案写作规则、术语表、日期与数字格式，中英文界面文案 |
+| [screens/](screens/) | 各页面的规范：尺寸、内容、状态、操作、快捷键与数据来源 |
+| [screenshots/](screenshots/) | 55 个界面及组件页的参考截图，浅色为 `<编号>.webp`，深色为 `<编号>-dark.webp` |
 | [visual-review.md](visual-review.md) | 界面审核的步骤、检查项与允许误差 |
 | [tokens.json](tokens.json) | 颜色、文字、圆角、尺寸、层级与动效的取值 |
 | [icons.json](icons.json)、[icons/](icons/) | 界面图标清单，本项目绘制的文件夹、文件类型与应用图标 |
-| [prototypes/](prototypes/) | 46 个界面及组件页的 HTML 原型 |
+| [prototypes/](prototypes/) | 55 个界面及组件页的 HTML 原型 |
 | [tools/](tools/) | 令牌生成与比对、截图、尺寸测量、示例图片生成 |
 
-各页面的规范与参考截图将在后续合并请求中加入。
+各页面的规范按功能分为八个文件：
+
+| 文件 | 页面 |
+|---|---|
+| [browse.md](screens/browse.md) | 窗口框架、文件夹、紧凑列表、分栏、时间线、多选、主页、双窗格 |
+| [images.md](screens/images.md) | 图片库、等高排列、瀑布流、图片查看、裁剪、调整、比较，以及各类型文件的预览 |
+| [search.md](screens/search.md) | 全局搜索、命令、移动到文件夹、无结果、拼音匹配、文件夹内筛选 |
+| [ai.md](screens/ai.md) | 用描述查找文件、整理建议、AI 重命名 |
+| [operations.md](screens/operations.md) | 右键菜单、同名文件处理、删除确认、传输任务、属性、各类菜单 |
+| [library.md](screens/library.md) | 最近使用、回收站、标签、快速预览、按规则批量重命名，以及补充对话框 |
+| [states.md](screens/states.md) | 首次使用、空文件夹、正在读取、没有权限、网络位置不可用 |
+| [settings.md](screens/settings.md) | 设置的各个页面、快捷键速查表 |
 
 ## 2. 依据的先后顺序
 
