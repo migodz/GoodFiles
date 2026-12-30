@@ -242,6 +242,7 @@ fn the_application_talks_to_nobody_but_the_program_it_started() {
         },
         LONG,
     );
+    let own = crate::paths::exact(&own).unwrap();
     assert!(connected.unwrap().facts(&own).is_ok());
 }
 
@@ -399,8 +400,8 @@ $store = 'Cert:\CurrentUser\My'
 $code = @{ CertStoreLocation = $store; Type = 'CodeSigningCert' }
 $root = New-SelfSignedCertificate -CertStoreLocation $store -Subject 'CN=GF Test Root' `
   -KeyUsage CertSign -TextExtension '2.5.29.19={critical}{text}ca=1'
-Export-Certificate $root root.cer | Out-Null
-Import-Certificate root.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+Export-Certificate -Cert $root -FilePath root.cer | Out-Null
+Import-Certificate -FilePath root.cer -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
 $first = New-SelfSignedCertificate @code -Subject 'CN=GF Test' -Signer $root
 $renewed = New-SelfSignedCertificate @code -Subject 'CN=GF Test' -Signer $root
 $other = New-SelfSignedCertificate @code -Subject 'CN=GF Other' -Signer $root
@@ -408,7 +409,7 @@ $self = New-SelfSignedCertificate @code -Subject 'CN=GF Test'
 foreach ($pair in @(@('first.exe', $first), @('renewed.exe', $renewed), @('other.exe', $other),
     @('self.exe', $self))) {
   Copy-Item unsigned.exe $pair[0]
-  Set-AuthenticodeSignature $pair[0] $pair[1] -HashAlgorithm SHA256 | Out-Null
+  Set-AuthenticodeSignature -FilePath $pair[0] -Certificate $pair[1] -HashAlgorithm SHA256 | Out-Null
 }
 Get-ChildItem $store | Where-Object Subject -like 'CN=GF *' | Remove-Item
 "#;
