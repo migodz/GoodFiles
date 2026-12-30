@@ -547,7 +547,7 @@
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
 | 方案 | 下拉列表 | “GoodFiles 默认方案”（`settings.shortcuts.schemeDefault`）、“自定义方案”（`settings.shortcuts.schemeCustom`） | GoodFiles 默认方案 | 立即，所有显示快捷键的位置同步更新 | 没有自定义内容时不列出“自定义方案” | — |
-| 各命令的快捷键 | 键帽与修改按钮 | 见“录制” | 见 [keyboard.md](../keyboard.md#4-快捷键表) | 立即 | 由 Windows 处理的快捷键不列出。“在当前文件夹中筛选”（`shortcuts.filterFolder`）不可更改 | `shortcuts.custom`，由多个模块读取，须在 [modules.md](../../architecture/modules.md) 第 2 节登记 |
+| 各命令的快捷键 | 键帽与修改按钮 | 见“录制” | 见 [keyboard.md](../keyboard.md#4-快捷键表) | 立即 | 由 Windows 处理的快捷键不列出。“在当前文件夹中筛选”（`shortcuts.filterFolder`）不可更改 | `shortcuts.custom`，见 [modules.md](../../architecture/modules.md) 第 2 节 |
 
 ### 数据
 
