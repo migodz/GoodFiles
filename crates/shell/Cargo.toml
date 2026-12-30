@@ -16,6 +16,8 @@ gf-runtime.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+gf-worker.workspace = true
+serde.workspace = true
 windows = { workspace = true, features = [
   "ApplicationModel_DataTransfer",
   "Data_Xml_Dom",
@@ -67,6 +69,11 @@ windows = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core.workspace = true
+
+# Starts itself as the separate process, so it needs its own `main`.
+[[test]]
+name = "menus"
+harness = false
 
 [lints]
 workspace = true

@@ -50,6 +50,8 @@ mod jump_list;
 #[cfg(windows)]
 mod language;
 #[cfg(windows)]
+mod menu;
+#[cfg(windows)]
 mod native;
 #[cfg(windows)]
 mod network;
@@ -110,6 +112,8 @@ pub use desktop::Desktop;
 #[cfg(windows)]
 pub use drag::Drops;
 #[cfg(windows)]
+pub use menu::{Menus, serve as serve_menus, serve_through as serve_menus_through};
+#[cfg(windows)]
 pub use unfinished::watch_unfinished;
 
 use desktop::NoDesktop;
@@ -136,6 +140,8 @@ pub struct Shell {
     jump_list: Arc<jump_list::JumpList>,
     #[cfg(windows)]
     language: Arc<language::Language>,
+    #[cfg(windows)]
+    menus: Arc<Menus>,
     #[cfg(windows)]
     notifier: Arc<notify::Notifier>,
     #[cfg(windows)]
@@ -184,6 +190,7 @@ impl Shell {
             integration: Arc::new(integration::Integrated::new(places.clone())),
             jump_list: Arc::new(jump_list::JumpList::new(&places.data)),
             language,
+            menus: Arc::default(),
             real: places.real,
             notifier: Arc::new(notify::Notifier::new(places, desktop)),
             receiver,
@@ -233,6 +240,7 @@ impl Module for Shell {
             self.integration.register(builder);
             self.jump_list.register(builder);
             language::register(&self.language, builder);
+            self.menus.commands(builder);
             network::register(builder, &self.removals);
             new_types::register(builder);
             self.notifier.register(builder);
@@ -278,6 +286,7 @@ impl Module for Shell {
         {
             self.asked.stop(window);
             self.drops.window_closed(window);
+            self.menus.forget(window);
             self.receiver.window_closed(window);
         }
     }
@@ -289,6 +298,7 @@ impl Module for Shell {
             self.hotkey.stop();
             self.jump_list.stop();
             self.notifier.stop();
+            self.menus.end();
             self.watch.stop();
             self.receiver.stop();
             self.removals.stop();

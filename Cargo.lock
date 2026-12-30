@@ -683,6 +683,8 @@ version = "0.1.0"
 dependencies = [
  "gf-contracts",
  "gf-runtime",
+ "gf-worker",
+ "serde",
  "serde_json",
  "windows",
  "windows-core",
@@ -706,6 +708,7 @@ dependencies = [
  "gf-contracts",
  "gf-media",
  "gf-runtime",
+ "gf-shell",
  "gf-worker",
  "serde_json",
 ]
