@@ -51,10 +51,19 @@
   color: var(--text-secondary);
   font-weight: 500;
   text-align: left;
+  transition: background-color var(--motion-fast) var(--motion-ease-out);
 }
 
 .entry:hover {
   background: var(--surface-hover);
+}
+
+.entry:active {
+  background: var(--surface-selected);
+}
+
+.entry svg {
+  flex: none;
 }
 
 .entry[aria-current] {
@@ -79,4 +88,15 @@
 
 .gap {
   flex: 1;
+}
+
+@media (max-height: 799px) {
+  .entry {
+    height: 29px;
+  }
+
+  .heading {
+    padding-top: 12px;
+    padding-bottom: 3px;
+  }
 }

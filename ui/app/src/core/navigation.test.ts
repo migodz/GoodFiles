@@ -1,5 +1,5 @@
 import { beforeEach, expect, test } from "vitest";
-import { navigate, placeOf, useNavigation } from "./navigation";
+import { navigate, placeOf, setStartPlace, useNavigation } from "./navigation";
 
 const start = useNavigation.getState();
 const active = () => {
@@ -39,4 +39,22 @@ test("closing the active tab shows its neighbour, and the last tab stays", () =>
   navigate.closeTab();
   expect(useNavigation.getState().tabs).toHaveLength(1);
   expect(active()).toEqual({ kind: "home" });
+});
+
+test("without a home page, tabs start at the first location", () => {
+  navigate.to(folder("D:\\A"));
+  setStartPlace(folder("C:\\"));
+  navigate.go(-1);
+  expect(active()).toEqual(folder("C:\\"));
+  navigate.openTab();
+  expect(active()).toEqual(folder("C:\\"));
+  setStartPlace({ kind: "home" });
+});
+
+test("stepping through the tabs goes around the ends", () => {
+  navigate.openTab(folder("D:\\A"));
+  navigate.step(1);
+  expect(active()).toEqual({ kind: "home" });
+  navigate.step(-1);
+  expect(active()).toEqual(folder("D:\\A"));
 });
