@@ -152,7 +152,7 @@ fn noise(length: usize) -> Vec<u8> {
 
 fn pack_all(place: &Place, archive: &Path, format: Format) -> Packed {
     let items = [place.path("in")];
-    pack(&items, archive, format, Normal, None, &control()).unwrap()
+    pack(&items, archive, format, Normal, None, &control(), None).unwrap()
 }
 
 fn zipped(place: &Place, files: &[(&str, &str)]) -> PathBuf {
@@ -216,7 +216,16 @@ fn round_trip(format: Format, level: CompressionLevel, password: Option<&str>) {
     let key = secret(password);
     let items = [place.path("in")];
     let steering = control();
-    let packed = pack(&items, &archive, format, level, key.as_ref(), &steering).unwrap();
+    let packed = pack(
+        &items,
+        &archive,
+        format,
+        level,
+        key.as_ref(),
+        &steering,
+        None,
+    )
+    .unwrap();
     assert_eq!((packed.files, packed.failed), (4, vec![]), "{case}");
     assert_eq!(steering.items(), 4, "{case}");
     assert_eq!(steering.bytes(), mixed.len() as u64 + 8, "{case}");
@@ -282,18 +291,18 @@ fn the_archive_leaves_itself_and_impossible_formats_out() {
     let place = Place::new();
     let item = [place.write("in/a.txt", "a").parent().unwrap().to_owned()];
     let output = place.path("in/new.tmp");
-    let packed = pack(&item, &output, Format::Zip, Normal, None, &control()).unwrap();
+    let packed = pack(&item, &output, Format::Zip, Normal, None, &control(), None).unwrap();
     assert_eq!((packed.files, packed.failed.len()), (1, 0));
 
     // An existing file is not touched.
-    let error = pack(&item, &output, Format::Zip, Normal, None, &control()).unwrap_err();
+    let error = pack(&item, &output, Format::Zip, Normal, None, &control(), None).unwrap_err();
     assert_eq!(error.code, ErrorCode::AlreadyExists);
     assert_eq!(place.unpack(&output).unwrap().files, 1);
 
     let key = secret(Some("x"));
     for (format, key) in [(Format::Tar(None), key.as_ref()), (Format::Rar, None)] {
         let output = place.path("other.tmp");
-        let error = pack(&item, &output, format, Normal, key, &control()).unwrap_err();
+        let error = pack(&item, &output, format, Normal, key, &control(), None).unwrap_err();
         assert_eq!(error.code, ErrorCode::Unsupported);
         assert!(!output.exists());
     }
@@ -308,7 +317,16 @@ fn items_with_the_same_name_are_numbered() {
         place.path("in/missing"),
     ];
     let archive = place.path("new.tmp");
-    let packed = pack(&items, &archive, Format::Zip, Normal, None, &control()).unwrap();
+    let packed = pack(
+        &items,
+        &archive,
+        Format::Zip,
+        Normal,
+        None,
+        &control(),
+        None,
+    )
+    .unwrap();
     assert_eq!(codes(&packed.failed), [("missing", ErrorCode::NotFound)]);
     place.unpack(&archive).unwrap();
     let names: Vec<_> = place.out().into_keys().collect();
@@ -328,7 +346,7 @@ fn pack_slowly(
     let control = Control::new(speed.clone());
     let items = [place.path("in")];
     let result = thread::scope(|scope| {
-        let packing = scope.spawn(|| pack(&items, &archive, format, Fast, None, &control));
+        let packing = scope.spawn(|| pack(&items, &archive, format, Fast, None, &control, None));
         while control.bytes() < 100_000 {
             assert!(!packing.is_finished());
             thread::sleep(Duration::from_millis(1));
@@ -431,7 +449,16 @@ fn a_wrong_password_is_not_damage() {
         for format in [Format::Zip, Format::SevenZip] {
             let _ = fs::remove_file(&archive);
             let key = secret(Some("geheim"));
-            pack(&items, &archive, format, level, key.as_ref(), &control()).unwrap();
+            pack(
+                &items,
+                &archive,
+                format,
+                level,
+                key.as_ref(),
+                &control(),
+                None,
+            )
+            .unwrap();
             for key in [None, Some(""), Some("falsch")] {
                 let text = match place.unpack_with(&archive, &[], key) {
                     // The names are encrypted too.
@@ -732,7 +759,7 @@ fn archives_that_expand_too_much_are_stopped() {
     };
     let cases = [
         (small, ErrorCode::TooLarge),
-        (full, ErrorCode::DiskFull),
+        (full, ErrorCode::Cancelled),
         (few, ErrorCode::TooLarge),
     ];
     for format in all_formats() {
@@ -741,7 +768,9 @@ fn archives_that_expand_too_much_are_stopped() {
         for (limits, code) in cases {
             let control = control();
             let out = place.empty_out();
-            let result = unpack_within(&archive, &out, &[], None, &control, limits);
+            let unpack = || unpack_within(&archive, &out, &[], None, &control, limits, None);
+            // Waits for more space on a full drive.
+            let result = while_waiting(&control, Control::cancel, unpack);
             // An uncompressed archive does not expand.
             if limits.ratio == 10 && format == Format::Tar(None) {
                 assert_eq!(result.unwrap().files, 1);
@@ -751,6 +780,61 @@ fn archives_that_expand_too_much_are_stopped() {
             assert!(!place.out().contains_key("in/a.bin"), "{format:?}");
             assert_eq!(control.bytes(), 0, "{format:?}");
         }
+    }
+}
+
+/// Does `end` as soon as the work pauses.
+fn while_waiting<T: Send>(
+    control: &Control,
+    end: impl Fn(&Control) + Sync,
+    work: impl FnOnce() -> T + Send,
+) -> T {
+    thread::scope(|scope| {
+        let work = scope.spawn(work);
+        while !work.is_finished() {
+            if control.is_paused() {
+                end(control);
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        work.join().unwrap()
+    })
+}
+
+#[test]
+fn unpacking_goes_on_when_a_full_drive_has_space_again() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static FREE: AtomicU64 = AtomicU64::new(0);
+    fn space(_: &Path) -> Option<system::Space> {
+        Some(system::Space {
+            free: FREE.load(Ordering::Relaxed),
+            total: 1 << 40,
+        })
+    }
+    let place = Place::new();
+    place.write("in/a.bin", noise(300_000));
+    let limits = Limits { space, ..LIMITS };
+    for format in all_formats() {
+        let archive = place.path(&format!("{format:?}.tmp"));
+        pack_all(&place, &archive, format);
+        FREE.store(0, Ordering::Relaxed);
+        let control = control();
+        let out = place.empty_out();
+        let unpack = || unpack_within(&archive, &out, &[], None, &control, limits, None);
+        let pauses = std::sync::atomic::AtomicUsize::new(0);
+        let result = while_waiting(
+            &control,
+            |control| {
+                // The first time the user makes too little room.
+                let free = [1 << 20, 1 << 30][pauses.fetch_add(1, Ordering::Relaxed)];
+                FREE.store(free, Ordering::Relaxed);
+                control.resume();
+            },
+            unpack,
+        );
+        assert_eq!(result.unwrap().files, 1, "{format:?}");
+        assert_eq!(pauses.load(Ordering::Relaxed), 2, "{format:?}");
+        assert_eq!(place.out()["in/a.bin"].as_deref(), Some(&*noise(300_000)));
     }
 }
 

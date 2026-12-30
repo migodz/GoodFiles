@@ -167,7 +167,16 @@ fn a_damaged_file_in_a_7z_block_spares_the_others() {
         let case = format!("{level:?} {key:?}");
         let _ = fs::remove_file(&archive);
         let secret = secret(key);
-        pack(&items, &archive, format, level, secret.as_ref(), &control()).unwrap();
+        pack(
+            &items,
+            &archive,
+            format,
+            level,
+            secret.as_ref(),
+            &control(),
+            None,
+        )
+        .unwrap();
         let mut bytes = fs::read(&archive).unwrap();
         // The files begin after 32 bytes. Damage to encrypted data spreads to the next 16 bytes.
         bytes[32 + 4500] ^= 1;
@@ -315,7 +324,7 @@ fn skipped_files_of_a_solid_archive_are_counted_and_can_be_stopped() {
             skipped: 0,
             read: 0,
         };
-        let result = read(&archive, Format::Rar, None, &control, &mut watch);
+        let result = read(&archive, Format::Rar, None, (&control, true), &mut watch);
         if cancel {
             assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
             assert!(watch.skipped < before && watch.read == 0);
@@ -345,7 +354,7 @@ fn skipped_files_of_a_solid_archive_are_counted_and_can_be_stopped() {
         };
         for (limits, stopped) in [(LIMITS, false), (little, true)] {
             let (out, chosen) = (place.empty_out(), [chosen.to_owned()]);
-            let result = unpack_within(&archive, &out, &chosen, None, &control(), limits);
+            let result = unpack_within(&archive, &out, &chosen, None, &control(), limits, None);
             let code = result.map(|result| result.files).map_err(|e| e.code);
             let expected = if stopped {
                 Err(ErrorCode::TooLarge)
@@ -412,7 +421,7 @@ fn what_was_packed_can_be_unpacked() {
         assert!(fs::metadata(&archive).unwrap().len() * 2000 < 8 << 20);
         let unpack = |space| {
             let out = place.empty_out();
-            unpack_within(&archive, &out, &[], None, &control(), limits(space))
+            unpack_within(&archive, &out, &[], None, &control(), limits(space), None)
         };
         assert_eq!(unpack(roomy).unwrap().files, 1, "{format:?}");
         // More than half of the drive for an archive of a few hundred bytes.
@@ -613,7 +622,16 @@ fn the_encryption_is_as_strong_as_that_of_other_programs() {
     let key = secret(Some("geheim"));
     let packed = |format| {
         let archive = place.path(&format!("{format:?}.tmp"));
-        pack(&items, &archive, format, Normal, key.as_ref(), &control()).unwrap();
+        pack(
+            &items,
+            &archive,
+            format,
+            Normal,
+            key.as_ref(),
+            &control(),
+            None,
+        )
+        .unwrap();
         fs::read(archive).unwrap()
     };
     let find = |bytes: &[u8], part: &[u8]| -> Vec<usize> {
@@ -660,7 +678,16 @@ fn passwords_are_not_in_errors() {
     let key = secret(Some(KEY));
     for format in [Format::Zip, Format::SevenZip] {
         let archive = place.path(&format!("{format:?}.tmp"));
-        pack(&items, &archive, format, Normal, key.as_ref(), &control()).unwrap();
+        pack(
+            &items,
+            &archive,
+            format,
+            Normal,
+            key.as_ref(),
+            &control(),
+            None,
+        )
+        .unwrap();
         let bytes = fs::read(&archive).unwrap();
         let mut errors = 0;
         for at in (0..bytes.len()).step_by(bytes.len() / 8) {
@@ -773,7 +800,7 @@ fn marked_names_in_a_zip_are_taken_as_they_are() {
     let names = Names::guess_with([raw].iter(), Some(b"cn"));
     assert_ne!(names.decode(raw).as_deref(), Some("é.txt"));
     let control = control();
-    let open = || Input::open(&archive, &control);
+    let open = || Input::open(&archive, &control, false);
     let mut listing = Listing::default();
     zip::read_with(&open, None, Some(b"cn"), &mut listing).unwrap();
     assert_eq!(listing.entries[0].path, "é.txt");

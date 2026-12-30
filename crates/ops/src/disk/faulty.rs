@@ -56,9 +56,38 @@ struct State {
     unflushed: Vec<PathBuf>,
     /// New and former name.
     renamed: Vec<(PathBuf, PathBuf)>,
+    /// Files whose contents survive.
+    flushed: HashSet<PathBuf>,
 }
 
 impl State {
+    /// Files that something else than this disk wrote into a staging folder are only in memory,
+    /// too, unless they were flushed. They count from the time when they leave that folder.
+    fn prepared(&mut self, from: &Path, to: &Path) {
+        let temporary = |name: &std::ffi::OsStr| crate::names::is_temporary(name);
+        if !from
+            .parent()
+            .is_some_and(|above| above.iter().any(temporary))
+        {
+            return;
+        }
+        let mut open = vec![to.to_owned()];
+        while let Some(path) = open.pop() {
+            if fs::symlink_metadata(&path).is_ok_and(|data| data.is_dir()) {
+                let inside = fs::read_dir(&path).into_iter().flatten().flatten();
+                open.extend(inside.map(|entry| entry.path()));
+                continue;
+            }
+            let before = match path.strip_prefix(to) {
+                Ok(below) if !below.as_os_str().is_empty() => from.join(below),
+                _ => from.to_owned(),
+            };
+            if !self.flushed.contains(&before) && !self.unflushed.contains(&before) {
+                self.unflushed.push(before);
+            }
+        }
+    }
+
     /// Contents in memory go along with a file and with the folders around it.
     fn moved(&mut self, from: &Path, to: &Path) {
         for file in &mut self.unflushed {
@@ -93,6 +122,7 @@ impl<D: Disk> Faulty<D> {
                 event: None,
                 unflushed: vec![],
                 renamed: vec![],
+                flushed: HashSet::new(),
             }),
         }
     }
@@ -254,6 +284,7 @@ impl<D: Disk> Faulty<D> {
 
     fn renamed(&self, from: &Path, to: &Path) {
         let mut state = self.state();
+        state.prepared(from, to);
         state.moved(from, to);
         // Other renames are durable: the drive keeps the order of its own changes, so they are
         // only lost together with everything that came after.
@@ -327,6 +358,9 @@ impl<D: Disk> Disk for Faulty<D> {
         }
         let mut state = self.state();
         let files: HashSet<&Path> = files.iter().copied().collect();
+        state
+            .flushed
+            .extend(files.iter().map(|file| file.to_path_buf()));
         state.unflushed.retain(|file| !files.contains(&**file));
         state.renamed.retain(|(new, _)| !files.contains(&**new));
         Ok(())

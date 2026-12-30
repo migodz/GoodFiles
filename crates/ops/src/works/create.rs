@@ -281,7 +281,12 @@ impl CreateShortcut {
         for (number, item) in std::mem::take(&mut self.items).into_iter().enumerate() {
             tools.control.check()?;
             let prepared = staging.path.join(number.to_string());
-            let written = contents(&item).and_then(|bytes| shortcut::write_new(&prepared, &bytes));
+            let written = contents(&item)
+                .and_then(|bytes| shortcut::write_new(&prepared, &bytes))
+                .and_then(|()| {
+                    let flushed = tools.disk.flush(&[&prepared]);
+                    flushed.map_err(|e| failed(&e, &prepared))
+                });
             match written {
                 Ok(()) => {
                     names.insert(prepared.clone(), item.clone());

@@ -285,7 +285,7 @@ fn cancelling_ends_every_operation_and_removes_unfinished_work() {
         Box::new(DeletePermanently::new(all()).unwrap()),
         Box::new(SetAttributes::new(all(), Some(true), None, true)),
         Box::new(Checksum::new(all(), ChecksumAlgorithm::Md5)),
-        Box::new(Compare::new(place.at("in"), place.at("to"), true).unwrap()),
+        Box::new(Compare::new(place.at("in"), place.at("to"), true, true).unwrap()),
         Box::new(EmptyRecycleBin::new(vec![place.at("C")])),
         Box::new(Restore::all(vec![place.at("C")])),
         Box::new(RestoreVersion::new(place.at("in"), place.at("missing/in")).unwrap()),
@@ -363,7 +363,8 @@ pub fn try_again(cases: &[Case]) {
             let place = Place::new();
             (case.prepare)(&place);
             let kind = ErrorKind::PermissionDenied;
-            let disk = Faulty::new(place.disk(), step, Fault::Error(kind));
+            let bin = Some(place.at("bin"));
+            let disk = Faulty::new(place.disk(), step, Fault::Error(kind)).with_bin(bin);
             let mut work = (case.work)(&place);
             let rest = || Conflicts::new(Some(Resolution::Replace));
             let (first, _) = place.run_loosely(&disk, &mut *work, &rest());

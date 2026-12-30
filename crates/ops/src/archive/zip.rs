@@ -270,7 +270,7 @@ fn failed(error: ZipError) -> ErrorInfo {
     }
 }
 
-pub fn write(job: &Job<'_>, file: Output) -> Result<Output> {
+pub fn write<'a>(job: &Job<'_>, file: Output<'a>) -> Result<Output<'a>> {
     let gave_up = |error: ZipError| job.failed(&error.into());
     let mut archive = ZipWriter::new(file);
     for (index, item) in job.items.iter().enumerate() {
@@ -310,7 +310,7 @@ pub fn write(job: &Job<'_>, file: Output) -> Result<Output> {
             archive.abort_file().map_err(gave_up)?;
             // Otherwise the rest of the file stays in the archive.
             if let Some(file) = archive.get_ref() {
-                let mut file = file.get_ref();
+                let mut file = file.get_ref().file();
                 let end = file.stream_position();
                 end.and_then(|end| file.set_len(end))
                     .map_err(|e| job.failed(&e))?;

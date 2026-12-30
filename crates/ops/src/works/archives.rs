@@ -1,5 +1,5 @@
 use super::{Staging, expect, size, split};
-use crate::archive::{self, Format};
+use crate::archive::{self, Again, Format, patiently};
 use crate::disk::Facts;
 use crate::names;
 use crate::paths::{failed, shown};
@@ -8,10 +8,13 @@ use crate::work::{Tools, Work};
 use gf_contracts::ops::{CompressionLevel, Resolution};
 use gf_contracts::{ErrorCode, ErrorInfo, Secret};
 use gf_runtime::Result;
-use std::collections::HashMap;
+use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+/// Names to try before giving up on a drive that calls every name taken.
+const NUMBERS: u32 = 100_000;
 
 /// Unpacks archives into a folder, one after another.
 ///
@@ -30,13 +33,20 @@ struct Open {
     archive: PathBuf,
     entries: Vec<String>,
     own_folder: bool,
-    /// Set after an attempt: only these are missing.
-    missing: Vec<Missing>,
+    /// What an attempt could not put in place.
+    missing: Option<Missing>,
 }
 
 struct Missing {
-    /// Path in the archive.
-    entry: String,
+    /// The archive as it was. Positions and places say nothing about another one.
+    archive: Facts,
+    failed_at: HashSet<usize>,
+    items: Vec<Unplaced>,
+}
+
+struct Unplaced {
+    /// Path in the folder that gets the contents; the empty one is that folder itself.
+    place: PathBuf,
     target: PathBuf,
     decision: Option<Decision>,
 }
@@ -54,7 +64,7 @@ impl Extract {
             archive,
             entries: entries.clone(),
             own_folder,
-            missing: vec![],
+            missing: None,
         };
         Self {
             target: target.to_owned(),
@@ -65,20 +75,37 @@ impl Extract {
     }
 
     fn unpack(&mut self, tools: &Tools<'_>, open: &Open) -> Result<Vec<ErrorInfo>> {
+        let Tools { disk, control, .. } = *tools;
         let password = self.password.as_ref();
-        let chosen: Vec<String> = if open.missing.is_empty() {
-            open.entries.clone()
-        } else {
-            open.missing.iter().map(|m| m.entry.clone()).collect()
-        };
-        let expected = estimate(&open.archive, &chosen, password, tools)?;
-        let staging = Staging::new(tools, &self.target)?;
-        let own = own_folder(open.archive.file_name().unwrap_or_default());
+        let archive = &open.archive;
+        let facts = patiently(control, archive, || {
+            disk.facts(archive).map_err(|e| failed(&e, archive))
+        })?;
+        if let Some(missing) = &open.missing
+            && !facts.is_still(&missing.archive)
+        {
+            return Err(ErrorCode::Changed.into());
+        }
+        let expected = estimate(archive, &open.entries, password, tools)?;
+        let staging = patiently(control, &self.target, || Staging::new(tools, &self.target))?;
+        let own = own_folder(archive.file_name().unwrap_or_default());
         let into = staging.path.join(&own);
-        std::fs::create_dir(&into).map_err(|e| failed(&e, &self.target))?;
+        patiently(control, &self.target, || {
+            std::fs::create_dir(&into).map_err(|e| failed(&e, &self.target))
+        })?;
 
         let progress = Progress::begin(tools, expected);
-        let unpacked = archive::unpack(&open.archive, &into, &chosen, password, tools.control);
+        let unpacked = match &open.missing {
+            None => archive::unpack(archive, &into, &open.entries, password, control),
+            Some(missing) => {
+                let places = missing.items.iter().map(|item| item.place.clone());
+                let again = Again {
+                    places: places.collect(),
+                    failed_at: missing.failed_at.clone(),
+                };
+                archive::unpack_again(archive, &into, &open.entries, password, control, &again)
+            }
+        };
         progress.end();
         let unpacked = unpacked.map_err(|error| known(error, &staging, &self.target))?;
         let locked = |error: &ErrorInfo| error.code == ErrorCode::PasswordRequired;
@@ -86,79 +113,75 @@ impl Extract {
             // Better nothing than a part, which would be in the way of the next attempt.
             return Err(ErrorCode::PasswordRequired.into());
         }
-        staging.flush()?;
+        patiently(control, &self.target, || staging.flush())?;
 
-        let missing = !open.missing.is_empty();
-        let inside = |error: ErrorInfo| {
-            let entry = PathBuf::from_iter(error.path.iter().flat_map(|path| path.split('/')));
-            ErrorInfo {
-                path: Some(shown(&open.archive.join(entry))),
-                ..error
+        let entries = match &open.missing {
+            Some(missing) => {
+                let entry = |item: &Unplaced| Entry {
+                    source: below(&into, &item.place),
+                    target: item.target.clone(),
+                    decision: item.decision,
+                };
+                missing.items.iter().map(entry).collect()
             }
-        };
-        if !missing {
-            let lasting = unpacked.failed.into_iter().map(inside);
-            self.lasting.extend(lasting);
-            self.lasting
-                .extend(unpacked.damaged.map(|e| e.at(shown(&open.archive))));
-        }
-        let renamed: Vec<(String, PathBuf)> = unpacked
-            .renamed
-            .into_iter()
-            .map(|renamed| (renamed.from, renamed.to))
-            .collect();
-        let entries = if missing {
-            let places: HashMap<&str, &Path> =
-                renamed.iter().map(|(from, to)| (&**from, &**to)).collect();
-            let entry = |missing: &Missing| Entry {
-                source: into.join(place_of(&missing.entry, &places)),
-                target: missing.target.clone(),
-                decision: missing.decision,
-            };
-            open.missing.iter().map(entry).collect()
-        } else if open.own_folder {
-            vec![Entry {
+            // Folders alone are not worth it.
+            None if unpacked.files == 0 && !unpacked.failed.is_empty() => vec![],
+            None if open.own_folder => vec![Entry {
                 source: into.clone(),
                 target: self.target.join(&own),
-                decision: None,
-            }]
-        } else {
-            let list = tools.disk.list(&into).map_err(|e| failed(&e, &into))?;
-            let mut names: Vec<_> = list.into_iter().map(|(name, _)| name).collect();
-            names.sort_by_cached_key(|name| names::key(name));
-            let entry = |name| Entry {
-                source: into.join(&name),
-                target: self.target.join(&name),
-                decision: None,
-            };
-            names.into_iter().map(entry).collect()
+                decision: Some(Resolution::KeepBoth.into()),
+            }],
+            None => {
+                let list = disk.list(&into).map_err(|e| failed(&e, &into))?;
+                let mut names: Vec<_> = list.into_iter().map(|(name, _)| name).collect();
+                names.sort_by_cached_key(|name| names::key(name));
+                let entry = |name| Entry {
+                    source: into.join(&name),
+                    target: self.target.join(&name),
+                    decision: None,
+                };
+                names.into_iter().map(entry).collect()
+            }
         };
-        let shown_as = Names::from([(into.clone(), open.archive.clone())]);
-        let (errors, left) = split(staging.place(tools, entries, &shown_as));
-        tools.control.check()?;
-        if left.is_empty() {
-            return Ok(errors);
+        if open.missing.is_none() {
+            let inside = |error: ErrorInfo| {
+                let entry = PathBuf::from_iter(error.path.iter().flat_map(|path| path.split('/')));
+                ErrorInfo {
+                    path: Some(shown(&archive.join(entry))),
+                    ..error
+                }
+            };
+            self.lasting.extend(unpacked.failed.into_iter().map(inside));
+            let damaged = unpacked.damaged.map(|error| error.at(shown(archive)));
+            self.lasting.extend(damaged);
         }
-        let origins: HashMap<&Path, &str> =
-            renamed.iter().map(|(from, to)| (&**to, &**from)).collect();
-        let left: Vec<Missing> = left
-            .into_iter()
-            .filter_map(|entry| {
-                let place = entry.source.strip_prefix(&into).ok()?;
-                (!place.as_os_str().is_empty()).then(|| Missing {
-                    entry: origin_of(place, &origins),
-                    target: entry.target,
-                    decision: entry.decision,
-                })
+        let shown_as = Names::from([(into.clone(), archive.clone())]);
+        let (errors, left) = split(staging.place(tools, entries, &shown_as));
+        control.check()?;
+        let items = left.into_iter().filter_map(|entry| {
+            Some(Unplaced {
+                place: entry.source.strip_prefix(&into).ok()?.to_owned(),
+                target: entry.target,
+                decision: entry.decision,
             })
-            .collect();
-        // Without entries it was the folder as a whole.
-        self.todo.push(Open {
-            archive: open.archive.clone(),
-            entries: open.entries.clone(),
-            own_folder: open.own_folder,
-            missing: left,
         });
+        let items: Vec<Unplaced> = items.collect();
+        if !items.is_empty() {
+            let failed_at = match &open.missing {
+                Some(missing) => missing.failed_at.clone(),
+                None => unpacked.failed_at,
+            };
+            self.todo.push(Open {
+                archive: archive.clone(),
+                entries: open.entries.clone(),
+                own_folder: open.own_folder,
+                missing: Some(Missing {
+                    archive: facts,
+                    failed_at,
+                    items,
+                }),
+            });
+        }
         Ok(errors)
     }
 }
@@ -199,8 +222,10 @@ fn estimate(
     ) {
         return Ok((0, 0));
     }
-    let listing = archive::list(archive, password, tools.control)?;
-    let chosen: std::collections::HashSet<&str> = chosen.iter().map(|path| &**path).collect();
+    let listing = patiently(tools.control, archive, || {
+        archive::list(archive, password, tools.control)
+    })?;
+    let chosen: HashSet<&str> = chosen.iter().map(|path| &**path).collect();
     let mut sum = (0, 0);
     for entry in &listing.entries {
         let mut above = entry
@@ -277,36 +302,13 @@ pub(super) fn own_folder(archive: &OsStr) -> String {
     }
 }
 
-/// Where an entry was unpacked, below the folder. It or a folder above may have a new name.
-fn place_of(entry: &str, renamed: &HashMap<&str, &Path>) -> PathBuf {
-    let ends = entry.match_indices('/').map(|(at, _)| at);
-    let ends: Vec<usize> = ends.chain([entry.len()]).collect();
-    let found = ends.iter().rev().find_map(|end| {
-        let place = renamed.get(&entry[..*end])?;
-        Some((*place, &entry[*end..]))
-    });
-    let (above, rest) = found.unwrap_or((Path::new(""), entry));
-    let mut place = above.to_owned();
-    place.extend(rest.split('/').filter(|part| !part.is_empty()));
-    place
-}
-
-/// The opposite of [`place_of`].
-fn origin_of(place: &Path, origins: &HashMap<&Path, &str>) -> String {
-    let found = place
-        .ancestors()
-        .find_map(|above| Some((above, *origins.get(above)?)));
-    let (above, mut entry) = found.map_or_else(
-        || (Path::new(""), String::new()),
-        |(above, origin)| (above, origin.to_owned()),
-    );
-    for part in place.strip_prefix(above).unwrap_or(place) {
-        if !entry.is_empty() {
-            entry.push('/');
-        }
-        entry.push_str(&part.to_string_lossy());
+/// Joining an empty path would add a separator.
+fn below(folder: &Path, place: &Path) -> PathBuf {
+    if place.as_os_str().is_empty() {
+        folder.to_owned()
+    } else {
+        folder.join(place)
     }
-    entry
 }
 
 /// Packs items into a new archive.
@@ -317,7 +319,7 @@ pub struct Compress {
     level: CompressionLevel,
     password: Option<Secret>,
     /// Where the archive of an earlier attempt is, from which items are missing.
-    placed: Option<(PathBuf, Option<Facts>)>,
+    placed: Option<(PathBuf, Facts)>,
 }
 
 impl Compress {
@@ -349,7 +351,12 @@ impl Compress {
 
     fn pack(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         let folder = self.archive.parent().unwrap_or(&self.archive);
-        let staging = Staging::new(tools, folder)?;
+        // Whatever took its place since belongs to somebody else.
+        let earlier = self.placed.take_if(|(path, facts)| {
+            let now = tools.disk.facts(path);
+            now.is_ok_and(|now| now.is_still(facts))
+        });
+        let staging = patiently(tools.control, folder, || Staging::new(tools, folder))?;
         let output = staging.path.join("archive");
         let count = Count::default();
         for item in &self.items {
@@ -370,42 +377,68 @@ impl Compress {
             self.level,
             self.password.as_ref(),
             tools.control,
+            earlier.as_ref().map(|(path, _)| &**path),
         );
         progress.end();
-        let packed = packed.map_err(|error| known(error, &staging, &self.archive))?;
-        let mut errors = packed.failed;
-        if packed.files == 0 && !errors.is_empty() {
-            return Ok(errors);
+        let packed = match packed {
+            Ok(packed) if packed.files > 0 || packed.failed.is_empty() => packed,
+            result => {
+                self.placed = earlier;
+                let packed = result.map_err(|error| known(error, &staging, &self.archive))?;
+                return Ok(packed.failed);
+            }
+        };
+        let flushed = patiently(tools.control, folder, || staging.flush());
+        let placed = flushed.and_then(|()| self.place(&staging, &output, earlier.as_ref()));
+        match placed {
+            Ok(path) => {
+                if !packed.failed.is_empty() {
+                    let facts = tools.disk.facts(&path).ok();
+                    self.placed = facts.map(|facts| (path, facts));
+                }
+                Ok(packed.failed)
+            }
+            Err(error) => {
+                self.placed = earlier;
+                Err(error)
+            }
         }
-        let names = Names::from([(output.clone(), self.archive.clone())]);
-        let entry = Entry {
-            source: output,
-            target: (self.placed.as_ref())
-                .map_or(&self.archive, |(path, _)| path)
-                .clone(),
-            // Only the incomplete archive of the last attempt.
-            decision: self.placed.as_ref().map(|(_, facts)| Decision {
+    }
+
+    /// Gives the archive the place of the one from an earlier attempt, or the next free name.
+    /// Never asks, and replaces nothing else. Returns the path.
+    fn place(
+        &self,
+        staging: &Staging<'_>,
+        output: &Path,
+        earlier: Option<&(PathBuf, Facts)>,
+    ) -> Result<PathBuf> {
+        let mut result = Err(ErrorCode::AlreadyExists.into());
+        if let Some((path, facts)) = earlier {
+            let decision = Decision {
                 resolution: Resolution::Replace,
-                about: *facts,
-            }),
-        };
-        let arrival = Arrival {
-            watch: tools.watch,
-            path: Mutex::default(),
-        };
-        let watched = Tools {
-            watch: &arrival,
-            ..*tools
-        };
-        let (failures, _) = split(staging.place(&watched, vec![entry], &names));
-        tools.control.check()?;
-        errors.extend(failures);
-        let arrived = arrival.path.into_inner().unwrap_or_else(|e| e.into_inner());
-        if let Some(path) = arrived {
-            let facts = tools.disk.facts(&path).ok();
-            self.placed = Some((path, facts));
+                about: Some(*facts),
+            };
+            result = staging.place_as(output, path, Some(decision));
         }
-        Ok(errors)
+        let name = self.archive.file_name().unwrap_or_default();
+        let mut path = earlier.map_or(&self.archive, |(path, _)| path).clone();
+        for number in 1..NUMBERS {
+            match result {
+                Err(error) if error.code == ErrorCode::AlreadyExists => {}
+                result => return result.map(|()| path),
+            }
+            path = match number {
+                1 => self.archive.clone(),
+                _ => (self.archive).with_file_name(names::numbered_archive(name, number)),
+            };
+            result = if staging.tools.disk.facts(&path).is_ok() {
+                Err(ErrorCode::AlreadyExists.into())
+            } else {
+                staging.place_as(output, &path, None)
+            };
+        }
+        result.map(|()| path)
     }
 }
 
@@ -443,35 +476,4 @@ impl Watch for Count {
     fn created(&self, _: &Path) {}
     fn moved(&self, _: &Path, _: &Path) {}
     fn removed(&self, _: &Path) {}
-}
-
-/// Learns the name that an item got in the end.
-struct Arrival<'a> {
-    watch: &'a dyn Watch,
-    path: Mutex<Option<PathBuf>>,
-}
-
-impl Watch for Arrival<'_> {
-    fn total(&self, items: i64, bytes: i64) {
-        self.watch.total(items, bytes);
-    }
-    fn current(&self, source: &Path) {
-        self.watch.current(source);
-    }
-    fn phase(&self, phase: Phase) {
-        self.watch.phase(phase);
-    }
-    fn conflicts(&self) {
-        self.watch.conflicts();
-    }
-    fn created(&self, path: &Path) {
-        *self.path.lock().unwrap_or_else(|e| e.into_inner()) = Some(path.to_owned());
-        self.watch.created(path);
-    }
-    fn moved(&self, from: &Path, to: &Path) {
-        self.watch.moved(from, to);
-    }
-    fn removed(&self, path: &Path) {
-        self.watch.removed(path);
-    }
 }

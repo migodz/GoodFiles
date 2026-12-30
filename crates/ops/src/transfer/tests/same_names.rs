@@ -115,7 +115,7 @@ fn a_decision_for_all_stays_one_when_the_work_is_tried_again() {
     place.put_old("b/x.txt", "existing", 60);
     let entries = vec![place.entry("a/x.txt", "b/x.txt")];
     // The copy fails after its name was judged.
-    let failing = |at| place.failing(at, Fault::Error(ErrorKind::StorageFull));
+    let failing = |at| place.failing(at, Fault::Error(ErrorKind::PermissionDenied));
     let way = COPY.rest(Resolution::KeepNewer);
     let mut failed = 0;
     for at in 1..12 {
@@ -134,7 +134,7 @@ fn a_decision_for_all_stays_one_when_the_work_is_tried_again() {
         }
         place.put_old("b/x.txt", "existing", 60);
     }
-    assert!(failed > 3);
+    assert!(failed > 3, "{failed}");
 }
 
 #[test]

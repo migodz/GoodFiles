@@ -434,12 +434,8 @@ pub fn read_single(
     filter: Filter,
     visit: &mut dyn Visit,
 ) -> Result<()> {
-    let modified = file
-        .file
-        .get_ref()
-        .file
-        .metadata()
-        .and_then(|data| data.modified());
+    let modified = file.file.get_ref().file().metadata();
+    let modified = modified.and_then(|data| data.modified());
     let mut content = decoder(filter, file).map_err(|e| failed(&e))?;
     let name = archive.file_stem().unwrap_or(archive.as_os_str());
     let entry = Entry {
@@ -465,7 +461,11 @@ fn failed(error: &io::Error) -> ErrorInfo {
 
 /// The size of a file comes before its content, and compressed data cannot be taken back. So when
 /// a file fails halfway, everything is packed again without it.
-pub fn write(job: &Job<'_>, mut file: Output, filter: Option<Filter>) -> Result<Output> {
+pub fn write<'a>(
+    job: &Job<'_>,
+    mut file: Output<'a>,
+    filter: Option<Filter>,
+) -> Result<Output<'a>> {
     loop {
         let writer = encoder(file, filter, job.level).map_err(|e| job.failed(&e))?;
         let (complete, writer) = write_once(job, writer)?;
@@ -478,7 +478,10 @@ pub fn write(job: &Job<'_>, mut file: Output, filter: Option<Filter>) -> Result<
     }
 }
 
-fn write_once(job: &Job<'_>, writer: Box<dyn Encoder>) -> Result<(bool, Box<dyn Encoder>)> {
+fn write_once<'a>(
+    job: &Job<'_>,
+    writer: Box<dyn Encoder<'a> + 'a>,
+) -> Result<(bool, Box<dyn Encoder<'a> + 'a>)> {
     let mut archive = Builder::new(writer);
     let mut complete = true;
     for (index, item) in job.items.iter().enumerate() {
@@ -525,46 +528,46 @@ fn write_once(job: &Job<'_>, writer: Box<dyn Encoder>) -> Result<(bool, Box<dyn 
     Ok((complete, writer))
 }
 
-trait Encoder: Write {
-    fn end(self: Box<Self>) -> io::Result<Output>;
+trait Encoder<'a>: Write {
+    fn end(self: Box<Self>) -> io::Result<Output<'a>>;
 }
 
-impl Encoder for Output {
-    fn end(self: Box<Self>) -> io::Result<Output> {
+impl<'a> Encoder<'a> for Output<'a> {
+    fn end(self: Box<Self>) -> io::Result<Output<'a>> {
         Ok(*self)
     }
 }
 
-impl Encoder for GzEncoder<Output> {
-    fn end(self: Box<Self>) -> io::Result<Output> {
+impl<'a> Encoder<'a> for GzEncoder<Output<'a>> {
+    fn end(self: Box<Self>) -> io::Result<Output<'a>> {
         self.finish()
     }
 }
 
-impl Encoder for BzEncoder<Output> {
-    fn end(self: Box<Self>) -> io::Result<Output> {
+impl<'a> Encoder<'a> for BzEncoder<Output<'a>> {
+    fn end(self: Box<Self>) -> io::Result<Output<'a>> {
         self.finish()
     }
 }
 
-impl Encoder for XzWriterMt<Output> {
-    fn end(self: Box<Self>) -> io::Result<Output> {
+impl<'a> Encoder<'a> for XzWriterMt<Output<'a>> {
+    fn end(self: Box<Self>) -> io::Result<Output<'a>> {
         self.finish()
     }
 }
 
-impl Encoder for zstd::Encoder<'static, Output> {
-    fn end(self: Box<Self>) -> io::Result<Output> {
+impl<'a> Encoder<'a> for zstd::Encoder<'static, Output<'a>> {
+    fn end(self: Box<Self>) -> io::Result<Output<'a>> {
         self.finish()
     }
 }
 
 /// Only gzip can store data without compressing it; the others use their fastest level.
-fn encoder(
-    file: Output,
+fn encoder<'a>(
+    file: Output<'a>,
     filter: Option<Filter>,
     level: CompressionLevel,
-) -> io::Result<Box<dyn Encoder>> {
+) -> io::Result<Box<dyn Encoder<'a> + 'a>> {
     let choose = |[store, fast, normal, best]: [u32; 4]| match level {
         CompressionLevel::Store => store,
         CompressionLevel::Fast => fast,

@@ -359,9 +359,15 @@ impl Run<'_> {
         let file = facts.kind == ItemKind::File;
         // Without comparing, a source is still not deleted for a copy of another size.
         let mut same = !file || !with.moving() || facts.size == copied.expected.size;
+        let source = &copied.item.source;
+        if with.exact.is_some() {
+            let now = with.disk.facts(source).map_err(|e| failed(&e, source))?;
+            if !now.is_still(&copied.expected) {
+                return Err(ErrorInfo::new(ErrorCode::Changed).at(shown(source)));
+            }
+        }
         if same && with.verify {
             let mut step = |_| with.control.check();
-            let source = &copied.item.source;
             same = with.disk.same_contents(source, temporary, &mut step)?;
         }
         if !same {
@@ -614,6 +620,7 @@ impl Run<'_> {
         existing: &Existing,
     ) -> std::result::Result<Cleared, NotPlaced> {
         let disk = self.with.disk;
+        let exact = self.with.exact.is_some();
         let reason = match disk.facts(path) {
             Ok(facts) if !self.is_still(path, &facts, existing) => NotPlaced::Taken,
             Ok(_) => match disk.recycle(path) {
@@ -623,11 +630,14 @@ impl Run<'_> {
                         bin: Some(bin),
                     });
                 }
-                Err(error) if error.code == ErrorCode::NotFound => {
+                Err(error) if error.code == ErrorCode::NotFound && !exact => {
                     return Ok(Cleared { effect, bin: None });
                 }
+                // Another case than the one that was confirmed, which shows at the next look.
+                Err(error) if error.code == ErrorCode::NotFound => NotPlaced::Taken,
                 Err(error) => NotPlaced::Failed(error),
             },
+            Err(e) if e.kind() == ErrorKind::NotFound && exact => NotPlaced::Taken,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Cleared { effect, bin: None }),
             Err(e) => NotPlaced::Failed(failed(&e, path)),
         };
@@ -644,7 +654,8 @@ impl Run<'_> {
     /// again.
     fn may_be_lost(&self, path: &Path, existing: &Existing) -> bool {
         let facts = self.with.disk.facts(path);
-        (!existing.own || self.with.mode == Mode::Place)
+        self.with.exact.is_none()
+            && (!existing.own || self.with.mode == Mode::Place)
             && facts.is_ok_and(|now| !now.is_folder() && self.is_still(path, &now, existing))
     }
 

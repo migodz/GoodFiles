@@ -37,7 +37,10 @@ pub fn plan(
         | Operation::Extract { .. } => Some(operation.clone()),
         _ => None,
     };
-    let paths = |items: &[ItemRef]| items.iter().map(resolve).collect::<Result<Vec<_>>>();
+    let paths = |items: &[ItemRef]| {
+        let resolved = items.iter().map(resolve);
+        outside(resolved.collect::<Result<Vec<_>>>()?)
+    };
     let some = |items: &[ItemRef]| {
         if items.is_empty() {
             return Err(ErrorCode::InvalidRequest.into());
@@ -60,7 +63,7 @@ pub fn plan(
         } => {
             kind = OperationKind::Copy;
             sources = some(&items)?;
-            let folder = from_text(&folder)?;
+            let folder = place_of(&folder)?;
             (rest, heavy) = (options.on_conflict, true);
             verified = options.verify;
             let work = Transfers::copy(sources.clone(), &folder, options.verify)?;
@@ -74,7 +77,7 @@ pub fn plan(
         } => {
             kind = OperationKind::Move;
             sources = some(&items)?;
-            let folder = from_text(&folder)?;
+            let folder = place_of(&folder)?;
             rest = options.on_conflict;
             verified = options.verify;
             heavy = !same_drive(disk, &sources, &folder);
@@ -88,12 +91,12 @@ pub fn plan(
             options,
         } => {
             kind = OperationKind::Arrange;
-            let folders = folders.iter().map(|path| from_text(path));
+            let folders = folders.iter().map(|path| place_of(path));
             let folders = folders.collect::<Result<Vec<_>>>()?;
             let moves = moves.iter().map(|relocation| {
                 Ok(Relocation {
-                    from: resolve(&relocation.item)?,
-                    to: from_text(&relocation.path)?,
+                    from: only(resolve(&relocation.item)?)?,
+                    to: place_of(&relocation.path)?,
                 })
             });
             let moves = moves.collect::<Result<Vec<_>>>()?;
@@ -122,17 +125,17 @@ pub fn plan(
                 return Err(ErrorCode::InvalidRequest.into());
             }
             let changes = renames(changes, resolve)?;
-            sources = changes.iter().map(|(path, _)| path.clone()).collect();
+            sources = outside(changes.iter().map(|(path, _)| path.clone()).collect())?;
             Box::new(rename::rename(changes))
         }
         Operation::Recycle { items } => {
             kind = OperationKind::Recycle;
-            sources = outside(some(&items)?)?;
+            sources = some(&items)?;
             Box::new(Recycle::new(sources.clone()))
         }
         Operation::DeletePermanently { items } => {
             kind = OperationKind::DeletePermanently;
-            sources = outside(some(&items)?)?;
+            sources = some(&items)?;
             Box::new(DeletePermanently::new(sources.clone())?)
         }
         Operation::CreateFolder {
@@ -143,7 +146,7 @@ pub fn plan(
         } => {
             kind = OperationKind::Create;
             let parent = place_of(&parent)?;
-            let items = outside(paths(&items)?)?;
+            let items = paths(&items)?;
             heavy = copy || !same_drive(disk, &items, &parent);
             sources = vec![parent.join(&name)];
             sample_kind = Some(FileKind::Folder);
@@ -180,7 +183,7 @@ pub fn plan(
             target: folder,
         } => {
             kind = OperationKind::Create;
-            sources = outside(some(&items)?)?;
+            sources = some(&items)?;
             let folder = place_of(&folder)?;
             let work = CreateShortcut::new(sources.clone(), &folder);
             target = Some(folder);
@@ -195,7 +198,7 @@ pub fn plan(
             kind = OperationKind::Compress;
             sources = some(&items)?;
             heavy = true;
-            let archive = from_text(&archive)?;
+            let archive = place_of(&archive)?;
             target = Some(archive.clone());
             Box::new(Compress::new(sources.clone(), archive, level, password)?)
         }
@@ -211,7 +214,7 @@ pub fn plan(
             kind = OperationKind::Extract;
             sources = some(&archives)?;
             heavy = true;
-            let folder = from_text(&folder)?;
+            let folder = place_of(&folder)?;
             let work = Extract::new(sources.clone(), &folder, entries, own_folder, password);
             target = Some(folder);
             Box::new(work)
@@ -224,7 +227,7 @@ pub fn plan(
             recursive,
         } => {
             kind = OperationKind::SetAttributes;
-            sources = outside(some(&items)?)?;
+            sources = some(&items)?;
             let work = SetAttributes::new(sources.clone(), read_only, hidden, recursive);
             Box::new(work.renaming(new_name)?)
         }
@@ -240,14 +243,11 @@ pub fn plan(
             contents,
             recursive,
         } => {
-            if !recursive {
-                return Err(ErrorCode::Unsupported.into());
-            }
             kind = OperationKind::Compare;
-            let (left, right) = (from_text(&left)?, from_text(&right)?);
+            let (left, right) = (place_of(&left)?, place_of(&right)?);
             (heavy, recorded) = (contents, false);
             (sources, target) = (vec![left.clone()], Some(right.clone()));
-            Box::new(Compare::new(left, right, contents)?)
+            Box::new(Compare::new(left, right, contents, recursive)?)
         }
         Operation::Synchronise {
             left,
@@ -256,7 +256,7 @@ pub fn plan(
             verify,
         } => {
             kind = OperationKind::Synchronise;
-            let (left, right) = (from_text(&left)?, from_text(&right)?);
+            let (left, right) = (place_of(&left)?, place_of(&right)?);
             heavy = true;
             verified = verify;
             (sources, target) = (vec![left.clone()], Some(right.clone()));
@@ -366,16 +366,19 @@ fn same_folder(disk: &dyn Disk, item: &Path, folder: &Path) -> bool {
 
 /// Refuses items of the recycle bin, see [`recycle::is_inside`].
 fn outside(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
-    match paths.iter().find(|path| recycle::is_inside(path)) {
-        Some(path) => Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(shown(path))),
-        None => Ok(paths),
+    paths.into_iter().map(only).collect()
+}
+
+fn only(path: PathBuf) -> Result<PathBuf> {
+    if recycle::is_inside(&path) {
+        return Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(shown(&path)));
     }
+    Ok(path)
 }
 
 /// The path of a place for new items, which is not in the recycle bin.
 fn place_of(text: &str) -> Result<PathBuf> {
-    let mut paths = outside(vec![from_text(text)?])?;
-    paths.pop().ok_or_else(|| ErrorCode::Internal.into())
+    only(from_text(text)?)
 }
 
 /// Undoes or repeats a change.

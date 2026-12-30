@@ -1,46 +1,79 @@
 //! Which applications have a file open, as Windows Update and installers find out.
 
 use gf_contracts::ops::BlockingApp;
-use std::path::{Path, PathBuf};
+use std::collections::VecDeque;
+use std::fs::ReadDir;
+use std::path::PathBuf;
 
-/// Files that are looked at inside of folders. More would take noticeable time, and a folder
-/// that is in use usually shows with the first files.
+/// Chosen files, and items inside the chosen folders, that are looked at. More would take
+/// noticeable time, and a folder that is in use usually shows with the first files.
 const LIMIT: usize = 1000;
 
 /// Empty when Windows cannot tell, for example for files that another computer has open.
 pub fn find(paths: &[PathBuf]) -> Vec<BlockingApp> {
-    let mut files = vec![];
-    for path in paths {
-        collect(path, &mut files);
-    }
-    let mut apps = if files.is_empty() {
+    let files = collect(paths);
+    let apps = if files.is_empty() {
         vec![]
     } else {
         ask(&files)
     };
-    apps.retain(|app| app.process_id != std::process::id());
-    apps.sort_by(|a, b| (&a.name, a.process_id).cmp(&(&b.name, b.process_id)));
+    others(apps, std::process::id())
+}
+
+/// Each application once, without this one, by name.
+fn others(mut apps: Vec<BlockingApp>, own: u32) -> Vec<BlockingApp> {
+    apps.retain(|app| app.process_id != own);
+    apps.sort_by_key(|app| app.process_id);
     apps.dedup_by_key(|app| app.process_id);
+    apps.sort_by(|a, b| (&a.name, a.process_id).cmp(&(&b.name, b.process_id)));
     apps
 }
 
-/// Windows answers for files only.
-fn collect(path: &Path, files: &mut Vec<PathBuf>) {
-    let mut open = vec![path.to_owned()];
-    while let Some(path) = open.pop() {
-        if files.len() >= LIMIT {
-            return;
-        }
-        // Does not follow links: what they lead to is not part of the folder.
-        match std::fs::symlink_metadata(&path) {
-            Ok(facts) if facts.is_dir() => {
-                let inside = std::fs::read_dir(&path).into_iter().flatten().flatten();
-                open.extend(inside.take(LIMIT).map(|entry| entry.path()));
-            }
-            Ok(facts) if facts.is_file() => files.push(path),
+/// Windows answers for files only. The chosen ones come first, then those in the folders, by
+/// turns, so that a large folder leaves something for the others. Does not follow links: what
+/// they lead to is not part of the folder.
+fn collect(paths: &[PathBuf]) -> Vec<PathBuf> {
+    let mut files = vec![];
+    let mut folders = VecDeque::new();
+    for path in paths.iter().take(LIMIT) {
+        match std::fs::symlink_metadata(path) {
+            Ok(facts) if facts.is_dir() => folders.push_back(Folder::Closed(path.clone())),
+            Ok(facts) if facts.is_file() => files.push(path.clone()),
             _ => {}
         }
     }
+    let mut steps = 0;
+    while let Some(folder) = folders.pop_front()
+        && steps < LIMIT
+    {
+        steps += 1;
+        let mut inside = match folder {
+            Folder::Closed(path) => match std::fs::read_dir(path) {
+                Ok(inside) => Box::new(inside),
+                Err(_) => continue,
+            },
+            Folder::Open(inside) => inside,
+        };
+        let Some(entry) = inside.next() else {
+            continue;
+        };
+        if let Ok(entry) = entry
+            && let Ok(kind) = entry.file_type()
+        {
+            if kind.is_dir() {
+                folders.push_back(Folder::Closed(entry.path()));
+            } else if kind.is_file() {
+                files.push(entry.path());
+            }
+        }
+        folders.push_back(Folder::Open(inside));
+    }
+    files
+}
+
+enum Folder {
+    Closed(PathBuf),
+    Open(Box<ReadDir>),
 }
 
 #[cfg(not(windows))]
@@ -117,20 +150,51 @@ mod tests {
     use super::*;
 
     #[test]
-    fn folders_are_searched_up_to_the_limit() {
+    fn every_chosen_item_gets_its_turn_up_to_the_limit() {
         let folder = std::env::temp_dir().join(format!("gf-ops-blockers-{}", std::process::id()));
-        std::fs::create_dir_all(folder.join("a/b")).unwrap();
-        for name in ["1", "a/2", "a/b/3"] {
+        std::fs::create_dir_all(folder.join("small/b")).unwrap();
+        std::fs::create_dir_all(folder.join("large")).unwrap();
+        for number in 0..LIMIT + 10 {
+            std::fs::write(folder.join(format!("large/{number}")), "").unwrap();
+        }
+        for name in ["chosen", "small/2", "small/b/3"] {
             std::fs::write(folder.join(name), "").unwrap();
         }
-        let mut files = vec![];
-        collect(&folder, &mut files);
-        assert_eq!(files.len(), 3);
-        let mut full = vec![PathBuf::new(); LIMIT];
-        collect(&folder, &mut full);
-        assert_eq!(full.len(), LIMIT);
-        assert!(find(&[folder.join("gone")]).is_empty());
+        let at = |name: &str| {
+            name.split('/')
+                .fold(folder.clone(), |path, part| path.join(part))
+        };
+        let files = collect(&[at("large"), at("small"), at("chosen"), at("gone")]);
+        assert_eq!(files[0], at("chosen"));
+        assert!(files.contains(&at("small/2")) && files.contains(&at("small/b/3")));
+        assert!(files.len() <= LIMIT && files.len() > LIMIT - 20);
+        // Folders count, too.
+        for number in 0..LIMIT + 10 {
+            std::fs::create_dir(folder.join(format!("small/b/{number}-folder"))).unwrap();
+        }
+        assert!(collect(&[at("small")]).len() <= 2);
+        assert!(find(&[at("gone")]).is_empty());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn each_application_is_named_once() {
+        let app = |name: &str, process_id| BlockingApp {
+            name: name.to_owned(),
+            process_id,
+        };
+        // Windows can know a process by several names.
+        let apps = vec![
+            app("Word", 5),
+            app("Editor", 7),
+            app("Word.exe", 5),
+            app("Own", 1),
+        ];
+        let mut found = vec![];
+        for app in others(apps, 1) {
+            found.push((app.name, app.process_id));
+        }
+        assert_eq!(found, [("Editor".to_owned(), 7), ("Word".to_owned(), 5)]);
     }
 
     #[cfg(windows)]

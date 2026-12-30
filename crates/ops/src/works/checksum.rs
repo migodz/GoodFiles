@@ -73,6 +73,12 @@ impl Work for Checksum {
                 Ok(facts)
             });
             match facts {
+                Ok(facts) if facts.kind == (ItemKind::Link { folder: true }) => {
+                    // What it leads to is not what was chosen, and can contain this link again.
+                    count_one(tools);
+                    errors.push(ErrorInfo::new(ErrorCode::Unsupported).at(shown(&item)));
+                    self.items.push(item);
+                }
                 Ok(facts) => {
                     expect(tools, &item, &facts, size)?;
                     found.push((item, facts));

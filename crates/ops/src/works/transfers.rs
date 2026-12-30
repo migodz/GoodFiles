@@ -50,11 +50,6 @@ impl Transfers {
     pub(super) fn left(&self) -> &[Entry] {
         &self.entries
     }
-
-    /// Items for the next run, besides those that failed.
-    pub(super) fn add(&mut self, entries: Vec<Entry>) {
-        self.entries.extend(entries);
-    }
 }
 
 impl Work for Transfers {

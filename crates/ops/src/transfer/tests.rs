@@ -301,6 +301,7 @@ impl Way {
             verify: self.verify,
             workers: self.workers,
             names: None,
+            exact: None,
         }
         .run(entries, folders);
         if !lost() {
@@ -588,6 +589,7 @@ fn the_user_is_asked_and_other_work_goes_on() {
         verify: true,
         workers: 2,
         names: None,
+        exact: None,
     };
     let until = |what: &dyn Fn() -> bool| {
         for _ in 0..500 {
@@ -691,6 +693,7 @@ fn a_cancelled_transfer_leaves_only_complete_files() {
         verify: false,
         workers: 4,
         names: None,
+        exact: None,
     };
     std::thread::scope(|scope| {
         let running = scope.spawn(|| transfer.run(vec![place.entry("a", "b/a")], vec![]));
@@ -936,6 +939,7 @@ fn source_folders_that_stay_are_reported() {
         verify: false,
         workers: 2,
         names: None,
+        exact: None,
     };
     let outcome = transfer.run(vec![place.entry("a/f", "b/f")], vec![]);
     assert_eq!(codes(&outcome), [ErrorCode::DiskFull]);

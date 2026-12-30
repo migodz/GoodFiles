@@ -137,6 +137,11 @@ pub fn numbered(name: &OsStr, folder: bool, number: u32) -> OsString {
         Some(dot) if dot > 0 && !folder && wide.len() - dot <= LONGEST - ROOM => dot,
         _ => wide.len(),
     };
+    numbered_before(&wide, end, number)
+}
+
+/// The name with a number before what is at `end`.
+fn numbered_before(wide: &[u16], end: usize, number: u32) -> OsString {
     let (stem, extension) = wide.split_at(end);
     let (stem, number) = match counted(stem) {
         // `报告 (2)` continues with `报告 (3)`.
@@ -163,6 +168,22 @@ fn room(name: &[u16], most: usize) -> usize {
     match most.checked_sub(1).and_then(|last| name.get(last)) {
         Some(last) if most < name.len() && (0xD800..0xDC00).contains(last) => most - 1,
         _ => most.min(name.len()),
+    }
+}
+
+/// Like [`numbered`] for an archive, whose name can have two extensions: `a.tar.gz` becomes
+/// `a (2).tar.gz`.
+pub fn numbered_archive(name: &OsStr, number: u32) -> OsString {
+    let text = name.to_string_lossy().to_ascii_lowercase();
+    let mut parts = text.rsplitn(3, '.');
+    let last = parts.next().unwrap_or_default().encode_utf16().count();
+    match (parts.next(), parts.next()) {
+        (Some("tar"), Some(stem)) if !stem.is_empty() && last <= 4 => {
+            let wide = wide(name);
+            let end = wide.len().saturating_sub(".tar.".len() + last);
+            numbered_before(&wide, end, number)
+        }
+        _ => numbered(name, false, number),
     }
 }
 

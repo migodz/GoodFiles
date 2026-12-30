@@ -22,6 +22,31 @@ pub fn packed(place: &Place) {
     place.put("in/one.txt", "one");
 }
 
+/// Paths of all entries, sorted.
+pub fn listed(archive: &Path) -> Vec<String> {
+    let control = Control::new(Arc::default());
+    let found = crate::archive::list(archive, None, &control).unwrap();
+    let paths = found.entries.into_iter().map(|entry| entry.path);
+    let mut paths: Vec<String> = paths.collect();
+    paths.sort();
+    paths
+}
+
+pub fn tar(place: &Place, name: &str, files: &[(&str, &str)]) -> PathBuf {
+    let path = place.at(name);
+    let mut archive = ::tar::Builder::new(fs::File::create(&path).unwrap());
+    for (name, text) in files {
+        let mut header = ::tar::Header::new_gnu();
+        header.set_size(text.len() as u64);
+        header.set_mode(0o644);
+        archive
+            .append_data(&mut header, name, text.as_bytes())
+            .unwrap();
+    }
+    archive.finish().unwrap();
+    path
+}
+
 #[test]
 fn an_archive_is_packed_and_unpacked_again() {
     let place = Place::new();
@@ -112,5 +137,342 @@ fn names_of_archives_become_names_of_folders() {
             folder,
             "{name}"
         );
+    }
+}
+
+fn compress(place: &Place, items: &[&str], archive: &str) -> Compress {
+    let items = items.iter().map(|item| place.at(item)).collect();
+    Compress::new(items, place.at(archive), CompressionLevel::Fast, None).unwrap()
+}
+
+/// Carries out work that must neither ask nor report anything but these errors.
+fn quietly(place: &Place, work: &mut dyn Work, expected: &[ErrorCode]) -> Vec<String> {
+    let conflicts = Conflicts::new(None);
+    let (result, notes) = place.run_loosely(&place.disk(), work, &conflicts);
+    let errors = result.unwrap();
+    assert_eq!(codes(&errors), expected, "{errors:?}");
+    place.no_temporary_files();
+    lock(&notes.seen).clone()
+}
+
+#[test]
+fn a_new_archive_gets_the_next_free_name() {
+    let place = Place::new();
+    packed(&place);
+    for (name, others) in [
+        ("a.zip", ["a (2).zip", "a (3).zip"]),
+        ("b.tar.gz", ["b (2).tar.gz", "b (3).tar.gz"]),
+    ] {
+        place.put(name, "existing");
+        for other in others {
+            let mut work = compress(&place, &["in"], name);
+            let seen = quietly(&place, &mut work, &[]);
+            assert_eq!(seen, [format!("created {other}")]);
+            assert!(listed(&place.at(other)).contains(&"in/one.txt".to_owned()));
+        }
+        assert_eq!(place.text(name), "existing");
+    }
+    assert!(place.tree("bin").is_empty());
+}
+
+#[test]
+fn another_attempt_replaces_only_the_archive_that_the_first_one_wrote() {
+    type Change = (&'static str, fn(&Place), &'static [&'static str]);
+    let changes: [Change; 4] = [
+        ("nothing", |_| {}, &["in/a.zip"]),
+        (
+            "edited",
+            |place| {
+                place.put("in/a.zip", "something else");
+            },
+            &["in/a.zip", "in/a (2).zip"],
+        ),
+        (
+            "moved away, and another one is there",
+            |place| {
+                fs::rename(place.at("in/a.zip"), place.at("in/mine.zip")).unwrap();
+                place.put("in/a.zip", "something else");
+            },
+            &["in/mine.zip", "in/a.zip", "in/a (2).zip"],
+        ),
+        (
+            "deleted",
+            |place| fs::remove_file(place.at("in/a.zip")).unwrap(),
+            &["in/a.zip"],
+        ),
+    ];
+    for (what, change, archives) in changes {
+        let place = Place::new();
+        packed(&place);
+        // Inside a folder that it contains.
+        let mut work = compress(&place, &["in", "late.txt"], "in/a.zip");
+        quietly(&place, &mut work, &[ErrorCode::NotFound]);
+        assert!(!listed(&place.at("in/a.zip")).contains(&"late.txt".to_owned()));
+        change(&place);
+        let before = fs::read(place.at(archives[0])).ok();
+        place.put("late.txt", "late");
+        quietly(&place, &mut work, &[]);
+        let (new, others) = archives.split_last().unwrap();
+        let found = listed(&place.at(new));
+        assert!(found.contains(&"late.txt".to_owned()), "{what}");
+        // The new archive is never in itself, nor the incomplete one that it replaces.
+        assert!(!found.contains(&format!("in/{}", &new[3..])), "{what}");
+        let zips = place
+            .tree("in")
+            .into_iter()
+            .filter(|name| name.ends_with(".zip"));
+        assert_eq!(zips.count(), archives.len(), "{what}");
+        for other in others {
+            // Items of the user, which belong into the archive.
+            assert!(found.contains(&other.to_string()), "{what}: {found:?}");
+        }
+        if !others.is_empty() {
+            assert_eq!(fs::read(place.at(archives[0])).ok(), before, "{what}");
+        }
+        let replaced = usize::from(what == "nothing");
+        assert_eq!(place.tree("bin").len(), replaced, "{what}");
+    }
+}
+
+#[test]
+fn an_archive_does_not_contain_itself_through_a_link() {
+    if !can_link() {
+        return;
+    }
+    let place = Place::new();
+    packed(&place);
+    fs::create_dir(place.at("real")).unwrap();
+    fs::rename(place.at("in"), place.at("real/in")).unwrap();
+    link_folder(&place.at("real"), &place.at("link"));
+    let mut work = compress(&place, &["link/in", "late.txt"], "real/in/a.zip");
+    quietly(&place, &mut work, &[ErrorCode::NotFound]);
+    place.put("late.txt", "late");
+    quietly(&place, &mut work, &[]);
+    let found = listed(&place.at("real/in/a.zip"));
+    let foreign = |path: &&String| path.contains("~gf-") || path.contains(".zip");
+    assert_eq!(found.iter().find(foreign), None);
+    assert_eq!(found.len(), 7);
+}
+
+#[test]
+fn an_archive_that_changes_while_it_is_packed_again_is_kept() {
+    let mut recycled = 0;
+    for step in 1.. {
+        let place = Place::new();
+        packed(&place);
+        let mut work = compress(&place, &["in", "late.txt"], "a.zip");
+        quietly(&place, &mut work, &[ErrorCode::NotFound]);
+        place.put("late.txt", "late");
+        let disk = place.disk();
+        let happened = Arc::new(AtomicU32::new(0));
+        let (archive, seen) = (place.at("a.zip"), happened.clone());
+        disk.at_step(step, move || {
+            fs::write(archive, "edited by the user").unwrap();
+            seen.store(1, Ordering::Relaxed);
+        });
+        let conflicts = Conflicts::new(None);
+        let (result, _) = place.run_loosely(&disk, &mut work, &conflicts);
+        assert_eq!(result.unwrap(), [], "{step}");
+        if happened.load(Ordering::Relaxed) == 0 {
+            break;
+        }
+        for name in place.tree("bin") {
+            let kept = fs::read(place.at(&format!("bin/{name}"))).unwrap();
+            recycled += usize::from(kept == b"edited by the user");
+        }
+    }
+    // Nobody can look between the last look and the change itself.
+    assert!(recycled <= 1, "{recycled}");
+}
+
+#[test]
+fn a_folder_for_the_contents_gets_the_next_free_name_and_is_never_empty() {
+    let place = Place::new();
+    packed(&place);
+    let archive = zip(&place, "a.zip", None);
+    place.put("to/a/one.txt", "existing");
+    let to = place.at("to");
+    for rest in [None, Some(Resolution::Replace), Some(Resolution::Skip)] {
+        let mut work = Extract::new(vec![archive.clone()], &to, vec![], true, None);
+        let conflicts = Conflicts::new(rest);
+        let (result, _) = place.run_loosely(&place.disk(), &mut work, &conflicts);
+        assert_eq!(result.unwrap(), []);
+    }
+    assert_eq!(place.text("to/a/one.txt"), "existing");
+    for number in 2..5 {
+        assert_eq!(place.text(&format!("to/a ({number})/one.txt")), "one");
+    }
+    // Nothing in it can be unpacked.
+    let archive = tar(&place, "b.tar", &[("folder/a:b?", ""), ("con/..x", "")]);
+    let entries = vec!["missing".to_owned()];
+    for (entries, own) in [(entries.clone(), true), (entries, false)] {
+        let mut work = Extract::new(vec![archive.clone()], &to, entries, own, None);
+        quietly(&place, &mut work, &[ErrorCode::NotFound]);
+    }
+    assert!(!place.has("to/b"));
+}
+
+#[test]
+fn what_an_archive_lacks_is_told_once_in_every_attempt() {
+    let place = Place::new();
+    let archive = tar(
+        &place,
+        "a.tar",
+        &[("x", "x"), ("x/y", "a file as a folder")],
+    );
+    fs::create_dir(place.at("to")).unwrap();
+    let chosen = || vec!["x".to_owned(), "missing".to_owned()];
+    let lacking = [ErrorCode::AlreadyExists, ErrorCode::NotFound];
+    let mut told = 0;
+    for step in 1.. {
+        let _ = fs::remove_dir_all(place.at("to/a"));
+        let fault = Fault::Error(ErrorKind::PermissionDenied);
+        let disk = Faulty::new(place.disk(), step, fault);
+        let to = place.at("to");
+        let mut work = Extract::new(vec![archive.clone()], &to, chosen(), true, None);
+        let run = |disk: &dyn Disk, work: &mut Extract| {
+            let conflicts = Conflicts::new(None);
+            place.run_loosely(disk, work, &conflicts).0.unwrap()
+        };
+        let first = run(&disk, &mut work);
+        if !disk.reached() {
+            assert_eq!(codes(&first), lacking);
+            break;
+        }
+        if place.has("to/a") {
+            continue;
+        }
+        told += usize::from(first.len() == 3);
+        let second = run(&place.disk(), &mut work);
+        assert_eq!(codes(&second), lacking, "{step}");
+        assert_eq!(place.text("to/a/x"), "x");
+    }
+    assert!(told > 0, "the folder as a whole was never what failed");
+}
+
+#[test]
+fn another_attempt_needs_the_same_archive() {
+    let place = Place::new();
+    let archive = tar(&place, "a.tar", &[("x.txt", "1"), ("x.txt", "2")]);
+    fs::create_dir_all(place.at("to")).unwrap();
+    for step in 1.. {
+        let _ = fs::remove_dir_all(place.at("to"));
+        fs::create_dir(place.at("to")).unwrap();
+        tar(&place, "a.tar", &[("x.txt", "1"), ("x.txt", "2")]);
+        let fault = Fault::Error(ErrorKind::PermissionDenied);
+        let disk = Faulty::new(place.disk(), step, fault);
+        let mut work = Extract::new(vec![archive.clone()], &place.at("to"), vec![], false, None);
+        let _ = place.run_loosely(&disk, &mut work, &Conflicts::new(None));
+        assert!(disk.reached(), "no attempt ended with one of the files");
+        if place.tree("to") == ["x (2).txt"] {
+            tar(
+                &place,
+                "a.tar",
+                &[("y.txt", "other"), ("x.txt", "than before")],
+            );
+            quietly(&place, &mut work, &[ErrorCode::Changed]);
+            assert_eq!(place.tree("to"), ["x (2).txt"]);
+            return;
+        }
+    }
+}
+
+/// Undoes what was done last.
+fn undo(place: &Place) {
+    let next = place.journal().undoable().unwrap().unwrap();
+    let (step, mut work) = crate::testing::reversal(next, false);
+    let running = place.journal().begin(&summary(), step).unwrap();
+    let errors = work.run(&Tools {
+        disk: &place.disk(),
+        control: &Control::new(Arc::default()),
+        recorder: &running,
+        watch: &Notes::default(),
+        conflicts: &Conflicts::new(None),
+    });
+    assert_eq!(errors, Ok(vec![]));
+    running.finish(End::Done, 0).unwrap();
+}
+
+#[test]
+fn unpacking_into_a_folder_that_exists_can_be_undone() {
+    let place = Place::new();
+    packed(&place);
+    let archive = zip(&place, "a.zip", None);
+    place.put("to/文件夹/deep/mine.txt", "mine");
+    let before = place.tree("to");
+    let mut work = Extract::new(vec![archive], &place.at("to"), vec![], false, None);
+    let conflicts = Conflicts::new(Some(Resolution::Merge));
+    let (result, notes) = place.run_on(&place.disk(), &mut work, &conflicts);
+    assert_eq!(result.unwrap(), []);
+    assert_eq!(place.text("to/文件夹/deep/x.txt"), "x");
+    assert_eq!(place.text("to/文件夹/deep/mine.txt"), "mine");
+    let seen = lock(&notes.seen);
+    assert!(
+        !seen.iter().any(|note| note.starts_with("removed")),
+        "{seen:?}"
+    );
+    undo(&place);
+    assert_eq!(place.tree("to"), before);
+}
+
+/// Halts are ended by the test: when the drive is full there, the work waits.
+#[test]
+fn a_full_drive_makes_archives_wait_and_go_on_or_end() {
+    use std::sync::atomic::AtomicUsize;
+    for (end, done) in [
+        (Control::resume as fn(&Control), true),
+        (Control::cancel, false),
+    ] {
+        for pack in [true, false] {
+            let place = Place::new();
+            packed(&place);
+            zip(&place, "a.zip", None);
+            fs::create_dir(place.at("to")).unwrap();
+            let steps = Arc::new(AtomicUsize::new(0));
+            for step in 1.. {
+                let mut work: Box<dyn Work> = if pack {
+                    Box::new(compress(&place, &["in"], "to/b.zip"))
+                } else {
+                    let to = place.at("to");
+                    let archives = vec![place.at("a.zip")];
+                    Box::new(Extract::new(archives, &to, vec![], true, None))
+                };
+                let disk = Faulty::new(place.disk(), step, Fault::Error(ErrorKind::StorageFull));
+                let control = Control::new(Arc::default());
+                let running = place.journal().begin(&summary(), Step::Do).unwrap();
+                let conflicts = Conflicts::new(None);
+                let result = std::thread::scope(|scope| {
+                    let working = scope.spawn(|| {
+                        work.run(&Tools {
+                            disk: &disk,
+                            control: &control,
+                            recorder: &running,
+                            watch: &Notes::default(),
+                            conflicts: &conflicts,
+                        })
+                    });
+                    while !working.is_finished() {
+                        if control.is_paused() {
+                            steps.fetch_add(1, Ordering::Relaxed);
+                            end(&control);
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                    working.join().unwrap()
+                });
+                running.finish(End::Done, 0).unwrap();
+                place.no_temporary_files();
+                if !disk.reached() {
+                    break;
+                }
+                if let Err(error) = result {
+                    assert_eq!((error.code, done), (ErrorCode::Cancelled, false));
+                    assert!(place.tree("to").is_empty());
+                }
+                fs::remove_dir_all(place.at("to")).unwrap();
+                fs::create_dir(place.at("to")).unwrap();
+            }
+            assert!(steps.load(Ordering::Relaxed) >= 2, "{pack} {done}");
+        }
     }
 }

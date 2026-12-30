@@ -168,6 +168,15 @@ impl Place {
         })
     }
 
+    /// Whether the item that had this path is in the recycle bin, and that is recorded.
+    fn is_kept(&self, path: &str) -> bool {
+        let path = self.at(path);
+        self.effects().iter().any(|effect| match effect {
+            Effect::Recycled { path: from, bin } => *from == path && bin.exists(),
+            _ => false,
+        })
+    }
+
     fn no_temporary_files(&self) {
         for path in self.tree("") {
             assert!(!path.contains("~gf-"), "{path}");

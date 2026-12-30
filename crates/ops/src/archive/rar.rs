@@ -1,14 +1,14 @@
 //! RAR 4 and 5, only for reading. The library contains no code of unRAR, whose licence forbids
 //! some uses, and cannot decrypt.
 
+use super::steady::Steady;
 use super::system::{self, Date};
 use super::text::Names;
-use super::{BUFFER, Checked, Entry, Kind, MEMORY, MOST_ENTRIES, Visit, damaged, discard, safe};
+use super::{BUFFER, Entry, Kind, MEMORY, MOST_ENTRIES, Visit, damaged, discard, safe};
 use crate::control::Control;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use rar_reader::{Archive, EntryKind, Error, HostOs, Limits, Method, NameEncoding, volume_path};
-use std::fs::File;
 use std::io::{self, BufReader, ErrorKind};
 use std::path::Path;
 use std::time::{Duration, SystemTime};
@@ -17,7 +17,11 @@ use std::time::{Duration, SystemTime};
 /// does this without asking whether the operation was cancelled.
 const REPEAT: u64 = 1 << 30;
 
-pub fn read(archive: &Path, control: &Control, visit: &mut dyn Visit) -> Result<()> {
+pub fn read(
+    archive: &Path,
+    (control, patient): (&Control, bool),
+    visit: &mut dyn Visit,
+) -> Result<()> {
     let mut limits = Limits::default();
     limits.max_memory = MEMORY;
     limits.max_entries = u32::try_from(MOST_ENTRIES).unwrap_or(u32::MAX);
@@ -26,8 +30,8 @@ pub fn read(archive: &Path, control: &Control, visit: &mut dyn Visit) -> Result<
     limits.max_total_size = u64::MAX;
     limits.max_ratio = u64::MAX;
     let open = |path: &Path| {
-        let file = File::open(path)?;
-        Ok(BufReader::with_capacity(BUFFER, Checked { file, control }))
+        let file = Steady::open(path, control, patient)?;
+        Ok(BufReader::with_capacity(BUFFER, file))
     };
     let first = open(archive).map_err(|e: io::Error| damaged(&e))?;
     let next = |number| {
