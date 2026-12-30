@@ -5,6 +5,7 @@ use crate::group::Grouping;
 use crate::tags::Tags;
 use gf_contracts::FileKind;
 use gf_contracts::browse::{ChineseCollation, GroupKey, ListingGroup, SortKey, ViewSpec};
+use gf_matcher::{Name, Query};
 use gf_runtime::CancelToken;
 use rayon::prelude::*;
 use std::collections::HashMap;
@@ -22,10 +23,11 @@ pub struct Order {
     pub groups: Vec<ListingGroup>,
 }
 
-/// `None` when `cancel` was cancelled.
+/// `query` stands for the text that filters the view. `None` when `cancel` was cancelled.
 pub fn order(
     folder: &mut Folder,
     view: &ViewSpec,
+    query: Option<&Query>,
     tags: &Tags,
     cancel: &CancelToken,
 ) -> Option<Order> {
@@ -33,13 +35,34 @@ pub fn order(
     if view.sort == SortKey::Kind {
         folder.sort_extensions();
     }
+    if query.is_some() {
+        folder.take_fingerprints();
+    }
     let folder = &*folder;
-    let shown = Conditions::new(view, tags);
+    // By entry, because their names lie in memory in this order, and reading them in any other
+    // takes twice as long.
+    let select = |text: Text| -> Vec<bool> {
+        let shown = Conditions::new(view, text, tags);
+        let entries = folder.entries().into_par_iter().with_min_len(PARALLEL);
+        let include = |name: &mut Name, entry| {
+            // Another key can be pressed while this one is answered.
+            !cancel.is_cancelled() && shown.include(folder, entry, name)
+        };
+        entries.map_init(Name::default, include).collect()
+    };
+    let mut included = select(query.map_or(Text::Any, Text::Typed));
+    // Rows stay in the order of the view, where names that are only similar could come first and
+    // nothing would tell them from the others. So they are for when there are no others.
+    if let Some(query) = query
+        && !included.contains(&true)
+    {
+        included = select(Text::Similar(query));
+    }
     let mut rows: Vec<Row> = folder
         .names_sorted()
         .par_iter()
         .with_min_len(PARALLEL)
-        .filter(|&&entry| shown.include(folder, entry as usize))
+        .filter(|&&entry| included[entry as usize])
         .map(|&entry| row(folder, view, tags, entry))
         .collect();
     if view.sort == SortKey::Name && view.descending {
@@ -144,17 +167,17 @@ pub fn kind_place(kind: FileKind) -> u32 {
 /// What an item must meet to be shown.
 struct Conditions<'a> {
     view: &'a ViewSpec,
-    name: NameFilter,
+    text: Text<'a>,
     /// Positions of the tags of which an item needs one.
     wanted: Vec<u32>,
     tags: &'a Tags,
 }
 
 impl<'a> Conditions<'a> {
-    fn new(view: &'a ViewSpec, tags: &'a Tags) -> Self {
+    fn new(view: &'a ViewSpec, text: Text<'a>, tags: &'a Tags) -> Self {
         Self {
             view,
-            name: NameFilter::new(&view.filter),
+            text,
             wanted: (0..)
                 .zip(&tags.list)
                 .filter(|(_, tag)| view.tags.contains(tag))
@@ -164,7 +187,8 @@ impl<'a> Conditions<'a> {
         }
     }
 
-    fn include(&self, folder: &Folder, entry: usize) -> bool {
+    /// `name` is only memory to work with.
+    fn include(&self, folder: &Folder, entry: usize, name: &mut Name) -> bool {
         let view = self.view;
         let modified = folder.modified_ms(entry);
         folder.exists(entry)
@@ -178,7 +202,7 @@ impl<'a> Conditions<'a> {
                 .modified_before_ms
                 .is_none_or(|before| modified.is_some_and(|time| time < before))
             && (view.tags.is_empty() || self.has_tag(entry as u32))
-            && self.name.matches(folder.units(entry))
+            && self.text.matches(folder, entry, name)
     }
 
     fn has_tag(&self, entry: u32) -> bool {
@@ -187,31 +211,44 @@ impl<'a> Conditions<'a> {
     }
 }
 
-/// The text typed to filter a folder, in lower case. The only place that decides which names
-/// match it.
-struct NameFilter(Vec<u16>);
+/// What names must have in common with the text typed to filter the folder.
+#[derive(Clone, Copy)]
+enum Text<'a> {
+    Any,
+    /// The text itself, or its sound.
+    Typed(&'a Query),
+    /// About the same, for example with a typing error.
+    Similar(&'a Query),
+}
 
-impl NameFilter {
-    fn new(text: &str) -> Self {
-        Self(text.encode_utf16().map(lower_case).collect())
-    }
-
-    fn matches(&self, name: &[u16]) -> bool {
-        let [first, rest @ ..] = &self.0[..] else {
-            return true;
+impl Text<'_> {
+    fn matches(self, folder: &Folder, entry: usize, name: &mut Name) -> bool {
+        let query = match self {
+            Self::Any => return true,
+            Self::Typed(query) | Self::Similar(query) => query,
         };
-        (0..name.len().saturating_sub(rest.len())).any(|start| {
-            lower_case(name[start]) == *first
-                && name[start + 1..]
-                    .iter()
-                    .zip(rest)
-                    .all(|(&unit, &wanted)| lower_case(unit) == wanted)
-        })
+        let similar = matches!(self, Self::Similar(_));
+        let fingerprint = folder.fingerprint(entry);
+        let may_match = if similar {
+            query.may_match_loosely(fingerprint)
+        } else {
+            query.may_match(fingerprint)
+        };
+        if !may_match {
+            return false;
+        }
+        name.set_wide(folder.units(entry));
+        let found = if similar {
+            query.find_loosely(name)
+        } else {
+            query.find(name)
+        };
+        found.is_some()
     }
 }
 
 /// Unit by unit like Windows, so that names keep their lengths, and without memory of its own,
-/// because it runs for every name of a folder with every key that is pressed.
+/// because it runs for every name of a folder.
 pub fn lower_case(unit: u16) -> u16 {
     if unit < 0x80 {
         return u16::from((unit as u8).to_ascii_lowercase());
@@ -544,7 +581,9 @@ mod tests {
     }
 
     fn order_of(folder: &mut Folder, view: &ViewSpec, tags: &Tags) -> Order {
-        order(folder, view, tags, &CancelToken::new()).unwrap()
+        let query = Query::new(&view.filter);
+        let query = Some(&query).filter(|query| !query.is_empty());
+        order(folder, view, query, tags, &CancelToken::new()).unwrap()
     }
 
     fn shown(folder: &mut Folder, view: &ViewSpec, tags: &Tags) -> Vec<String> {
@@ -725,7 +764,7 @@ mod tests {
         let cancel = CancelToken::new();
         cancel.cancel();
         let name = view(SortKey::Name);
-        assert!(order(&mut all, &name, &Tags::default(), &cancel).is_none());
+        assert!(order(&mut all, &name, None, &Tags::default(), &cancel).is_none());
         // Nothing unfinished is taken for the order.
         assert_eq!(order_of(&mut all, &name, &Tags::default()).rows.len(), 6);
     }
@@ -950,9 +989,15 @@ mod tests {
 
     #[test]
     fn the_filter_ignores_letter_case_and_finds_any_part() {
-        let found = |filter: &str, name: &str| {
-            let name: Vec<u16> = name.encode_utf16().collect();
-            NameFilter::new(filter).matches(&name)
+        let found = |filter: &str, name: &'static str| {
+            let query = Query::new(filter);
+            let text = match query.is_empty() {
+                true => Text::Any,
+                false => Text::Typed(&query),
+            };
+            let mut all = folder(&[(name, Some(0), None, 0)]);
+            all.take_fingerprints();
+            text.matches(&all, 0, &mut Name::default())
         };
         for (filter, name) in [
             ("", ""),
@@ -968,6 +1013,82 @@ mod tests {
         for (filter, name) in [("a", ""), ("abc", "ab"), ("b.txt", "b-txt")] {
             assert!(!found(filter, name), "{filter} {name}");
         }
+    }
+
+    #[test]
+    fn chinese_names_are_found_by_their_sound() {
+        let names = [
+            "b 画册版式.pdf",
+            "a 重庆.mp3",
+            "huace.txt",
+            "项目计划",
+            "c 滑冰",
+        ];
+        let mut all = folder(&names.map(|name| (name, Some(0), None, 0)));
+        let mut check = |filter: &str, expected: &[&str]| {
+            let view = ViewSpec {
+                filter: filter.into(),
+                descending: true,
+                ..view(SortKey::Name)
+            };
+            assert_eq!(
+                shown(&mut all, &view, &Tags::default()),
+                expected,
+                "{filter}"
+            );
+        };
+        // Whole syllables, their first letters, a mixture, and a part of the last one. Better
+        // matches are not first: rows stay in the order of the view.
+        check("huace", &["huace.txt", "b 画册版式.pdf"]);
+        check("hc", &["b 画册版式.pdf"]);
+        check("huacebs", &["b 画册版式.pdf"]);
+        check("xiangmujih", &["项目计划"]);
+        check("XMJH", &["项目计划"]);
+        // Every reading of a character counts.
+        check("chongqing", &["a 重庆.mp3"]);
+        check("zhongqing", &["a 重庆.mp3"]);
+        // Words in any order.
+        check("pdf 画册", &["b 画册版式.pdf"]);
+    }
+
+    #[test]
+    fn nothing_but_spaces_is_no_filter() {
+        let mut all = folder(&ITEMS);
+        let mut view = view(SortKey::Name);
+        view.filter = " \u{3000}".into();
+        assert_eq!(shown(&mut all, &view, &Tags::default()).len(), ITEMS.len());
+    }
+
+    #[test]
+    fn similar_names_are_found_when_there_are_no_others() {
+        let hidden = attributes::HIDDEN;
+        let mut all = folder(&[
+            ("中国.txt", Some(0), None, 0),
+            ("zongguo.jpg", Some(0), None, 0),
+            ("report.txt", Some(0), None, 0),
+            ("reprot.txt", Some(0), None, hidden),
+        ]);
+        let mut check = |filter: &str, kinds: &[FileKind], show_hidden, expected: &[&str]| {
+            let view = ViewSpec {
+                filter: filter.into(),
+                kinds: kinds.to_vec(),
+                show_hidden,
+                ..view(SortKey::Name)
+            };
+            assert_eq!(
+                shown(&mut all, &view, &Tags::default()),
+                expected,
+                "{filter}"
+            );
+        };
+        // People do not tell `z` and `zh` apart, and letters change places.
+        check("zongguo", &[], false, &["zongguo.jpg"]);
+        check("zonggo", &[], false, &["zongguo.jpg"]);
+        check("reprot", &[], false, &["report.txt"]);
+        // Only what the view shows counts.
+        check("zongguo", &[FileKind::Text], false, &["中国.txt"]);
+        check("reprot", &[], true, &["reprot.txt"]);
+        check("nothing like that", &[], true, &[]);
     }
 
     #[test]

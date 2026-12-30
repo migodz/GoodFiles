@@ -2,6 +2,7 @@ use super::*;
 use crate::folder::Folder;
 use gf_contracts::browse::{ChineseCollation, GetLocations, ListingParams, SortKey, ViewSpec};
 use gf_contracts::library::{GetFolderRecords, GetTags};
+use gf_contracts::settings::{GetSettings, SettingsMap};
 use gf_runtime::{Context, Sink, WindowTask};
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
@@ -1010,6 +1011,98 @@ fn a_view_that_changes_while_tags_are_read_again_stays() {
     test.end();
 }
 
+/// Stands for the settings module, and counts how often it was asked.
+#[derive(Default)]
+struct Preferences(Mutex<SettingsMap>, AtomicU32);
+
+struct SharedPreferences(Arc<Preferences>);
+
+impl Module for SharedPreferences {
+    fn name(&self) -> &'static str {
+        "settings"
+    }
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        builder.command::<GetSettings>(move |_, _| {
+            self.0.1.fetch_add(1, Ordering::Relaxed);
+            Ok(lock(&self.0.0).clone())
+        });
+    }
+}
+
+#[test]
+fn the_filter_follows_the_settings_for_pinyin() {
+    let folder = new_folder("settings");
+    for name in ["a.txt", "重庆.txt"] {
+        fs::write(folder.join(name), "").unwrap();
+    }
+    let preferences = Arc::new(Preferences::default());
+    let frames = Arc::new(Frames::default());
+    let runtime = Builder::new()
+        .module(Browse::default())
+        .module(SharedPreferences(preferences.clone()))
+        .build(frames.clone());
+    let context = runtime.context().for_window(WindowId(1));
+    let opened = context.call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+        path: path_text(&folder),
+        view: view(""),
+        elevated: false,
+    });
+    let listing = opened.unwrap().listing;
+    let asked = || preferences.1.load(Ordering::Relaxed);
+    let sent = || lock(&frames.0).len();
+    let rows = || order(lock(&frames.0).last().unwrap()).len();
+    let change = |key: &str, value: Option<serde_json::Value>| {
+        let mut changed = SettingsChanged {
+            values: BTreeMap::new(),
+            reset: vec![],
+        };
+        let values = &mut lock(&preferences.0).values;
+        match value {
+            Some(value) => {
+                values.insert(key.into(), value.clone());
+                changed.values.insert(key.into(), value);
+            }
+            None => {
+                values.remove(key);
+                changed.reset.push(key.into());
+            }
+        }
+        changed
+    };
+    let wait = |before: usize| {
+        let limit = Instant::now() + Duration::from_secs(10);
+        while sent() == before {
+            assert!(Instant::now() < limit);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    // Nobody needs them without a filter.
+    context.emit(change("settings.matchAllReadings", Some(false.into())));
+    assert_eq!(asked(), 0);
+    // The first character is usually read with a `zh`.
+    set_view(&context, listing, view("c"));
+    set_view(&context, listing, view("cq"));
+    assert_eq!((asked(), rows()), (1, 0));
+    for (key, value, expected) in [
+        ("settings.matchAllReadings", None, 1),
+        ("settings.matchPinyin", Some(false.into()), 0),
+        ("settings.matchPinyin", Some(true.into()), 1),
+    ] {
+        let before = sent();
+        context.emit(change(key, value));
+        wait(before);
+        assert_eq!((sent(), rows()), (before + 1, expected), "{key}");
+    }
+    let before = (asked(), sent());
+    context.emit(change("settings.theme", Some("dark".into())));
+    set_view(&context, listing, view(""));
+    // They are not read again, and views without a filter do not change.
+    context.emit(change("settings.matchPinyin", None));
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!((asked(), sent()), (before.0, before.1 + 1));
+    fs::remove_dir_all(folder).unwrap();
+}
+
 /// Names that are not Unicode are allowed in Windows.
 #[cfg(windows)]
 #[test]
@@ -1923,7 +2016,7 @@ fn described(live: &Live, listing: ListingId, numbers: &[u32]) -> Vec<String> {
 }
 
 fn some_view(random: &mut Random) -> ViewSpec {
-    let mut view = view(["", "", "a", "1"][random.below(4)]);
+    let mut view = view(["", "", "", "a", "1", "bg", "hang", "baogoa"][random.below(8)]);
     view.sort = [SortKey::Name, SortKey::Name, SortKey::Size, SortKey::Kind][random.below(4)];
     view.descending = random.below(2) == 0;
     if random.below(3) == 0 {

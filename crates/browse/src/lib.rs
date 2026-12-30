@@ -2,15 +2,17 @@
 //! frames.
 //!
 //! `read` takes a folder from the disk, `folder` keeps it, `tags` adds what the library knows
-//! about it, and `sort` decides which rows are shown and in what order. `watch` reports what
-//! changes on the disk, `changes` collects that until `schedule` lets `open`, the listing
-//! itself, look at it. `cache` stores folders that are not always there. This file connects
-//! all this with the windows that show the folder.
+//! about it, and `sort` decides which rows are shown and in what order, with the settings from
+//! `matching` for the text typed to filter them. `watch` reports what changes on the disk,
+//! `changes` collects that until `schedule` lets `open`, the listing itself, look at it.
+//! `cache` stores folders that are not always there. This file connects all this with the
+//! windows that show the folder.
 
 mod cache;
 mod changes;
 mod folder;
 mod group;
+mod matching;
 #[cfg(any(windows, test))]
 mod notify;
 mod open;
@@ -28,6 +30,7 @@ use gf_contracts::browse::{
 };
 use gf_contracts::library::LibraryChanged;
 use gf_contracts::ops::ItemsChanged;
+use gf_contracts::settings::SettingsChanged;
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, path_from_text, path_text};
 use gf_runtime::{Builder, Listings, Module, Pool, Result, WindowId};
 use open::{Open, Services};
@@ -75,6 +78,7 @@ impl Browse {
                 check,
                 schedule: Schedule::default(),
                 cache: cache.map(|folder| Arc::new(Cache::new(folder))),
+                matching: Arc::default(),
                 background: Pool::new(),
             },
         }
@@ -229,6 +233,15 @@ impl Module for Browse {
             for open in lock(&this.open).values() {
                 if everywhere || items.iter().any(|item| open.contains(item)) {
                     open.tags_changed(&context.for_window(open.window));
+                }
+            }
+        });
+
+        let this = self.clone();
+        builder.on::<SettingsChanged>(move |context, changed| {
+            if this.services.matching.changed(&changed) {
+                for open in lock(&this.open).values() {
+                    open.match_again(&context.for_window(open.window));
                 }
             }
         });

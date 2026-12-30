@@ -535,8 +535,10 @@ name = "gf-browse"
 version = "0.1.0"
 dependencies = [
  "gf-contracts",
+ "gf-matcher",
  "gf-runtime",
  "rayon",
+ "serde_json",
  "windows",
 ]
 

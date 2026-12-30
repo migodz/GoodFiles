@@ -3,6 +3,7 @@
 use crate::cache::{self, Cache};
 use crate::changes::Changes;
 use crate::folder::{self, Folder, Updated};
+use crate::matching::Matching;
 use crate::place::Place;
 use crate::read::Identity;
 use crate::schedule::{Next, Schedule};
@@ -37,6 +38,7 @@ pub struct Services {
     pub schedule: Schedule,
     /// Nothing is stored without it.
     pub cache: Option<Arc<Cache>>,
+    pub matching: Arc<Matching>,
     /// For work that no request waits for.
     pub background: Pool,
 }
@@ -896,6 +898,10 @@ impl Open {
         if self.views.requests.are_waiting() {
             return Err(ErrorCode::Cancelled.into());
         }
+        if !view.filter.is_empty() {
+            // Usually they are known. If not, they are read before anything is locked.
+            self.services.matching.options(context);
+        }
         let mut shown = self.with_tags(context, Some(&view), false);
         shown.view = view;
         shown.revision += 1;
@@ -903,6 +909,22 @@ impl Open {
         drop(shown);
         self.follow_tags(context);
         sent
+    }
+
+    /// The settings for matching names were changed.
+    pub fn match_again(self: &Arc<Self>, context: &Context) {
+        let (open, context) = (Arc::downgrade(self), context.downgrade());
+        self.services.background.run(move || {
+            let (Some(open), Some(context)) = (open.upgrade(), context.upgrade()) else {
+                return;
+            };
+            let mut shown = lock(&open.shown);
+            if shown.revision > 0 && !shown.view.filter.is_empty() {
+                shown.revision += 1;
+                // When a view overtakes this, it uses the new settings.
+                let _ = open.send_order(&context, &mut shown);
+            }
+        });
     }
 
     /// Tags were changed.
@@ -1030,9 +1052,10 @@ impl Open {
             let _span = perf::span("browse:tags");
             tags.look_up(folder);
         }
+        let query = self.services.matching.query(context, &view.filter);
         let order = {
             let _span = perf::span("browse:sort");
-            sort::order(folder, view, tags, &cancel)
+            sort::order(folder, view, query.as_ref(), tags, &cancel)
         };
         let order = order.ok_or(ErrorCode::Cancelled)?;
         if shown.view.group.is_some() {

@@ -6,7 +6,9 @@ use crate::sort::{self, lower_case};
 use gf_contracts::FileKind;
 use gf_contracts::browse::ChineseCollation;
 use gf_contracts::listing::{EntryRow, attributes};
+use gf_matcher::Fingerprint;
 use gf_runtime::CancelToken;
+use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
 use std::ops::Range;
@@ -41,6 +43,8 @@ pub struct Folder {
     by_name: Option<ByName>,
     /// See [`Folder::extension_place`].
     by_extension: Option<Vec<u32>>,
+    /// See [`Folder::fingerprint`]. Empty until they are needed.
+    fingerprints: Vec<Fingerprint>,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -76,6 +80,8 @@ const GONE: u32 = 1 << 31;
 const NO_SIZE: u64 = u64::MAX;
 const NO_TIME: i64 = i64::MIN;
 pub const NO_FILE: u64 = 0;
+/// Only an empty name has this one. For all others it is not known yet.
+const NO_FINGERPRINT: Fingerprint = Fingerprint(0);
 /// Entries of items that are gone, before those in a small folder make room.
 const GONE_KEPT: usize = 4096;
 
@@ -94,6 +100,9 @@ impl Folder {
         self.attributes.push(GONE);
         self.kind.push(FileKind::Other);
         self.file.push(file);
+        if !self.fingerprints.is_empty() {
+            self.fingerprints.push(NO_FINGERPRINT);
+        }
         self.set_name(entry, row);
         self.set(entry, row);
         entry as u32
@@ -119,6 +128,9 @@ impl Folder {
         };
         self.text.extend_from_slice(row.name);
         self.by_extension = None;
+        if let Some(fingerprint) = self.fingerprints.get_mut(entry) {
+            *fingerprint = NO_FINGERPRINT;
+        }
         self.move_in_order(entry);
     }
 
@@ -379,6 +391,7 @@ impl Folder {
         keep(&mut self.kind, &kept);
         keep(&mut self.file, &kept);
         keep(&mut self.numbers, &kept);
+        keep(&mut self.fingerprints, &kept);
         true
     }
 
@@ -411,6 +424,7 @@ impl Folder {
         fit(&mut self.kind);
         fit(&mut self.file);
         fit(&mut self.numbers);
+        fit(&mut self.fingerprints);
     }
 
     /// Number of items in the folder.
@@ -546,6 +560,28 @@ impl Folder {
         self.by_extension.as_ref().map_or(0, |places| places[entry])
     }
 
+    /// Brings [`Folder::fingerprint`] up to date. Not done while a folder is opened, because
+    /// most are never filtered.
+    pub fn take_fingerprints(&mut self) {
+        self.fingerprints.resize(self.names.len(), NO_FINGERPRINT);
+        let text = &self.text;
+        let take = |name: &mut gf_matcher::Name, (fingerprint, at): (&mut Fingerprint, &Name)| {
+            if *fingerprint == NO_FINGERPRINT {
+                name.set_wide(&text[at.range()]);
+                *fingerprint = name.fingerprint();
+            }
+        };
+        (self.fingerprints.par_iter_mut())
+            .zip(&self.names)
+            .with_min_len(sort::PARALLEL)
+            .for_each_init(Default::default, take);
+    }
+
+    /// Tells most names that do not match a text from the others without reading them.
+    pub fn fingerprint(&self, entry: usize) -> Fingerprint {
+        self.fingerprints[entry]
+    }
+
     pub fn is_hidden(&self, entry: usize) -> bool {
         self.has(entry, attributes::HIDDEN)
     }
@@ -617,6 +653,16 @@ mod tests {
             folder.push(&row(&units, false), NO_FILE);
         }
         folder
+    }
+
+    /// Brings them up to date and compares them with those of a folder that was never changed.
+    fn check_fingerprints(all: &mut Folder) {
+        all.take_fingerprints();
+        for entry in all.entries().filter(|&entry| all.exists(entry)) {
+            let mut name = gf_matcher::Name::default();
+            name.set_wide(all.units(entry));
+            assert_eq!(all.fingerprint(entry), name.fingerprint(), "{entry}");
+        }
     }
 
     fn name(folder: &Folder, number: u32) -> Option<String> {
@@ -786,6 +832,13 @@ mod tests {
             + (all.attributes.capacity() + order) * 4
             + all.kind.capacity();
         assert!(bytes < 100 * all.len(), "{bytes}");
+        // Filtering adds one megabyte at most, also when files follow.
+        assert_eq!(all.fingerprints.capacity(), 0);
+        all.take_fingerprints();
+        let name: Vec<u16> = "new".encode_utf16().collect();
+        all.push(&row(&name, false), NO_FILE);
+        all.shrink();
+        assert!(all.fingerprints.capacity() * size_of::<Fingerprint>() <= 1_000_000);
     }
 
     fn units(name: &str) -> Vec<u16> {
@@ -950,6 +1003,7 @@ mod tests {
                 let sorted: Vec<_> = sorted.map(|e| os_string(all.units(e))).collect();
                 let expected: Vec<OsString> = items.keys().map(Into::into).collect();
                 assert_eq!(sorted, expected, "{round} {step}");
+                check_fingerprints(&mut all);
             }
         }
     }
@@ -965,6 +1019,7 @@ mod tests {
         some.extend(kept);
         let whole = |all: &mut Folder, found| all.update(&found, &Renames::default(), None);
         let mut all = files(&some);
+        check_fingerprints(&mut all);
         whole(&mut all, files(&kept));
         // Also the file, which has another name when they move.
         let renamed = files(&[kept[0], ("c.jpg", 6002, 2)]);
@@ -973,6 +1028,7 @@ mod tests {
         assert_eq!((updated.entries, all.entries()), (vec![1], 0..2));
         assert!((0..2).all(|entry| all.row(entry) == renamed.row(entry)));
         assert_eq!(name(&all, 5001).as_deref(), Some("c.jpg"));
+        check_fingerprints(&mut all);
     }
 
     #[test]

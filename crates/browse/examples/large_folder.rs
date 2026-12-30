@@ -197,8 +197,25 @@ fn views() -> Vec<(&'static str, ViewSpec)> {
             },
         ),
         ("Chinese by pinyin", name()),
-        ("filter, one letter", filtered("a")),
-        ("filter, no result", filtered("no such name")),
+        ("filter: a", filtered("a")),
+        ("filter: h", filtered("h")),
+        ("filter: hc", filtered("hc")),
+        ("filter: hua", filtered("hua")),
+        ("filter: ybao", filtered("ybao")),
+        ("filter: 画", filtered("画")),
+        ("filter: 画册", filtered("画册")),
+        ("filter: scan", filtered("scan")),
+        ("filter: huace", filtered("huace")),
+        // Similar names, and then none.
+        ("filter: huaec", filtered("huaec")),
+        ("filter: no such name", filtered("no such name")),
+        (
+            "filter: hc, by date modified",
+            ViewSpec {
+                filter: "hc".into(),
+                ..view(SortKey::Modified)
+            },
+        ),
         (
             "filter by type",
             ViewSpec {
@@ -289,17 +306,22 @@ impl Measured<'_> {
     fn views(&mut self, listing: ListingId) -> Result<()> {
         for (name, view) in views() {
             let by_tag = view.sort == SortKey::Tag;
-            let start = perf::now_ms();
-            let set = self
-                .context
-                .call::<SetView>(SetViewParams { listing, view });
-            set.map_err(failed)?;
-            self.times.add(name, perf::now_ms() - start);
+            self.set_view(name, listing, view)?;
             if by_tag {
                 self.change_tags()?;
             }
         }
         perf::take();
+        Ok(())
+    }
+
+    fn set_view(&mut self, name: &str, listing: ListingId, view: ViewSpec) -> Result<()> {
+        let start = perf::now_ms();
+        let set = self
+            .context
+            .call::<SetView>(SetViewParams { listing, view });
+        set.map_err(failed)?;
+        self.times.add(name, perf::now_ms() - start);
         Ok(())
     }
 
@@ -379,6 +401,8 @@ fn measure(folder: &Path, rounds: usize, temporary: bool) -> Result<()> {
     let listing = measured.open()?;
     measured.close(listing)?;
     measured.times = Times::default();
+    // What it takes is let go of in the background.
+    std::thread::sleep(Duration::from_millis(500));
 
     let before = USED.load(Ordering::Relaxed);
     PEAK.store(before, Ordering::Relaxed);
@@ -402,6 +426,12 @@ fn measure(folder: &Path, rounds: usize, temporary: bool) -> Result<()> {
     measured.close(listing)?;
     for _ in 1..rounds {
         let listing = measured.open()?;
+        // What the filter needs to know about the names is found out now.
+        let view = ViewSpec {
+            filter: "h".into(),
+            ..view(SortKey::Name)
+        };
+        measured.set_view("first filter", listing, view)?;
         measured.close(listing)?;
     }
     println!("{items} items, times in milliseconds");
