@@ -23,18 +23,34 @@ export function focusPage(): void {
   if (page) focusArea(page);
 }
 
-/** Gives it to the page if the element that had it is gone after the next drawing. */
-export function keepFocus(): void {
+/** Whether a key was the last thing pressed, and not the mouse. */
+let byKey = false;
+export const usesKeyboard = (): boolean => byKey;
+for (const type of ["keydown", "pointerdown"]) {
+  addEventListener(
+    type,
+    () => {
+      byKey = type === "keydown";
+    },
+    { capture: true, passive: true },
+  );
+}
+
+/** Gives it to a part of the window if the element that had it is gone after the next drawing. */
+export function keepFocus(part: "page" | "sidebar" = "page"): void {
   requestAnimationFrame(() => {
-    const target = document.querySelector<HTMLElement>("[data-area='page'] [data-page-focus]");
-    if (document.activeElement === document.body) target?.focus({ preventScroll: true });
+    if (document.activeElement !== document.body) return;
+    const area = document.querySelector(`[data-area='${part}']`);
+    // A page without a target is still being read, and takes the keyboard itself later.
+    if (area && (part !== "page" || area.querySelector("[data-page-focus]"))) focusArea(area);
   });
 }
 
 /** Goes to the next visible part of the window, or back with -1. */
 export function stepArea(by: number): void {
-  const areas = [...document.querySelectorAll("[data-area]")].filter((area) =>
-    area.checkVisibility(),
+  // The sidebar can still be seen while it leaves.
+  const areas = [...document.querySelectorAll("[data-area]")].filter(
+    (area) => area.checkVisibility() && !area.closest("[inert]"),
   );
   const at = areas.findIndex((area) => area.contains(document.activeElement));
   const start = at < 0 ? areas.findIndex((area) => area.matches("[data-area='page']")) : at;

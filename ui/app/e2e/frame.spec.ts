@@ -115,11 +115,12 @@ test("the sidebar beside the page slides", async ({ page }) => {
   expect(await moving()).toEqual([]);
   // Long enough to be looked at.
   await page.addStyleTag({ content: ":root { --motion-normal: 1s !important; }" });
-  for (let i = 0; i < 2; i++) {
+  // It leaves solid, and appears out of nothing.
+  for (const also of [[], ["DIV opacity"]]) {
     await page.keyboard.press("Control+b");
     await expect
       .poll(moving)
-      .toEqual(expect.arrayContaining(["DIV opacity", "DIV transform", "MAIN transform"]));
+      .toEqual(expect.arrayContaining(["DIV transform", "MAIN transform", ...also]));
     for (const each of await moving()) expect(each).toMatch(/ (transform|opacity|display)$/);
     // Turned back halfway, it would take only as long as it had moved.
     await expect.poll(moving).toEqual([]);
@@ -249,7 +250,19 @@ test("the floating sidebar stays while its list is read again", async ({ page })
   await sidebar(page).getByRole("button", { name: "重试" }).click();
   await expect(sidebar(page).getByRole("button", { name: "Data (D:)" })).toBeVisible();
   await expect(sidebar(page).getByText("无法读取位置列表")).toHaveCount(0);
-  await expect(sidebar(page)).toBeVisible();
+  // It stays visible for a moment while it closes.
+  await expect(page.locator("dialog")).toHaveJSProperty("open", true);
+});
+
+test("the sidebar keeps the keyboard when its list could be read again", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 1040 });
+  await start(page, { ...folder, state: "locations-fail" });
+  await page.keyboard.press("Control+b");
+  const retry = sidebar(page).getByRole("button", { name: "重试" });
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(retry).toHaveCount(0);
+  await expect(sidebar(page).locator(":focus")).toHaveCount(1);
 });
 
 test("the list has the keyboard after the window grew under the floating sidebar", async ({

@@ -62,3 +62,17 @@
 .icon:active:not(:disabled) {
   transform: scale(0.96);
 }
+
+/* Backgrounds and shadows are gone there. */
+@media (forced-colors: active) {
+  .button {
+    border: 1px solid ButtonBorder;
+  }
+
+  .primary {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}

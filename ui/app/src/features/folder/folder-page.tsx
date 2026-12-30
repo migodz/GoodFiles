@@ -36,7 +36,7 @@ import {
 import { SlotContent } from "../../core/app";
 import { runCommand, useCommandEnabled } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { keepFocus as keepKeyboard } from "../../core/focus";
+import { keepFocus as keepKeyboard, usesKeyboard } from "../../core/focus";
 import { useLocationName } from "../../core/locations";
 import type { Place } from "../../core/navigation";
 import css from "./folder-page.module.css";
@@ -127,11 +127,14 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   );
 }
 
-/** Keys go on working in the list after a press on a button or an empty place. */
+/**
+ * Keys go on working in the list after a press on a button or an empty place. Where a button
+ * stands for the list, it keeps the keyboard but does not take it: it would look pressed.
+ */
 function keepFocus(event: MouseEvent) {
   if ((event.target as Element).closest("input, textarea")) return;
   const list = document.querySelector<HTMLElement>("[data-page-focus]");
-  if (!list) return;
+  if (!list || (!list.matches("[role='grid']") && document.activeElement !== list)) return;
   event.preventDefault();
   list.focus({ preventScroll: true });
 }
@@ -148,10 +151,14 @@ function ToolButton(props: { icon: Icon; command: string; label: string }) {
   );
 }
 
-/** Where the list was, its button takes over from it for people who use the keyboard. */
+/**
+ * Where the list was, its button takes over from it for people who use the keyboard. A list
+ * that stays below an error has the keyboard again when the error goes.
+ */
 function useKeyboardOnButton() {
   useEffect(() => {
-    if (useFolder.getState().keyboard) keepKeyboard();
+    if (usesKeyboard()) keepKeyboard();
+    return () => keepKeyboard();
   }, []);
 }
 

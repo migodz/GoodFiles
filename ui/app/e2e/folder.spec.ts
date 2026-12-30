@@ -124,6 +124,13 @@ test("the selection stays with its file when a refresh changes the folder", asyn
   await expect(selected(page)).toContainText("封面设计");
 });
 
+test("the button of an error has the keyboard, whichever key was used before", async ({ page }) => {
+  await page.goto(open({ state: "gone" }));
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("F5");
+  await expect(page.getByRole("button", { name: "打开上级文件夹" })).toBeFocused();
+});
+
 test("refreshing a folder that is gone says so and keeps the path", async ({ page }) => {
   await page.goto(open({ state: "gone" }));
   await page.locator("#folder-row-0").waitFor();
@@ -424,19 +431,60 @@ test("switching tabs draws the rows of the other folder", async ({ page }) => {
   await expect(page.locator("#folder-row-0")).toBeVisible();
 });
 
+/** Path of the folder on screen, which tells folders with the same name apart. */
+const pathOf = (page: Page) =>
+  page.locator("[data-area=page] nav [aria-current=page]").getAttribute("title");
+
 test("holding Enter opens one folder only", async ({ page }) => {
   await page.goto(open());
   await expect(page.getByRole("grid")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.down("Enter");
   await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("工作");
-  const title = await page.getByRole("heading", { level: 1 }).textContent();
+  const path = await pathOf(page);
   await expect(page.getByRole("grid")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
   await page.waitForTimeout(200);
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText(title ?? "");
+  expect(await pathOf(page)).toBe(path);
   await page.keyboard.up("Enter");
+});
+
+test("holding Enter does not press the button of the page that it leads to", async ({ page }) => {
+  await page.goto(open({ state: "gone" }));
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("F5");
+  const up = page.getByRole("button", { name: "打开上级文件夹" });
+  await expect(up).toBeFocused();
+  const session = await page.context().newCDPSession(page);
+  const key = { key: "Enter", code: "Enter", text: "\r", windowsVirtualKeyCode: 13 };
+  for (let i = 0; i < 3; i++) {
+    await session.send("Input.dispatchKeyEvent", { type: "keyDown", autoRepeat: true, ...key });
+  }
+  await session.send("Input.dispatchKeyEvent", { type: "keyUp", ...key });
+  await page.waitForTimeout(200);
+  await expect(up).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+test("the list has the keyboard again after an error above it is gone", async ({ page }) => {
+  await page.goto(open({ state: "interrupted" }));
+  const retry = page.getByRole("button", { name: "重试" });
+  await expect(retry).toBeVisible();
+  await expect(page.locator("#folder-row-0")).toBeVisible();
+  await retry.focus();
+  await page.keyboard.press("Enter");
+  await expect(retry).toHaveCount(0);
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+test("a press beside an error does not mark its button", async ({ page }) => {
+  await page.goto(open({ state: "error" }));
+  const retry = page.getByRole("button", { name: "重试" });
+  await expect(retry).toBeVisible();
+  await page.getByRole("heading", { level: 1 }).click();
+  await expect(retry).not.toBeFocused();
 });
 
 test("a jump draws only the rows in view, and the others when it is over", async ({ page }) => {
@@ -449,7 +497,10 @@ test("a jump draws only the rows in view, and the others when it is over", async
         return { id: row.id, top, bottom };
       });
     const before = new Set(rows().map(({ id }) => id));
-    view.scrollTop = 500_000;
+    const key = { key: "End", bubbles: true };
+    view.querySelector("[role=grid]")?.dispatchEvent(new KeyboardEvent("keydown", key));
+    // React draws first, then the page scrolls, and the rows follow in the next frame.
+    await new Promise(requestAnimationFrame);
     // Scroll events come before this in the same frame.
     await new Promise(requestAnimationFrame);
     const box = view.getBoundingClientRect();
@@ -467,7 +518,54 @@ test("a jump draws only the rows in view, and the others when it is over", async
   });
   expect(jump).toMatchObject({ filled: true, unique: true });
   expect(jump.drawn).toBeLessThanOrEqual(jump.seen + 2);
-  await expect(page.locator(`#folder-row-${jump.last + 15}`)).toBeAttached();
   await expect(page.locator(`#folder-row-${jump.last - jump.seen - 15}`)).toBeAttached();
   await expect(page.locator("#folder-row-30")).toHaveCount(0);
+});
+
+test("the wheel keeps the rows around the visible part, however fast it is", async ({ page }) => {
+  await page.goto(open({ rows: "100000" }));
+  await expect(page.locator("#folder-row-30")).toBeAttached();
+  const around = await scrollerOf(page).evaluate(async (view) => {
+    // As the browser does it: the page only learns the new position.
+    view.scrollTop = 500_000;
+    await new Promise(requestAnimationFrame);
+    const box = view.getBoundingClientRect();
+    const rows = [...view.querySelectorAll('[id^="folder-row"]')].map((row) =>
+      row.getBoundingClientRect(),
+    );
+    return {
+      above: box.top - Math.min(...rows.map(({ top }) => top)),
+      below: Math.max(...rows.map(({ bottom }) => bottom)) - box.bottom,
+    };
+  });
+  expect(around.above).toBeGreaterThanOrEqual(700);
+  expect(around.below).toBeGreaterThanOrEqual(700);
+});
+
+test("dragging the scroll bar never leaves a gap, whether fast or slow", async ({ page }) => {
+  await page.goto(open({ rows: "3000" }));
+  await expect(page.locator("#folder-row-30")).toBeAttached();
+  const bar = page.locator('[data-scroll-area] + [aria-hidden="true"]');
+  const track = await bar.boundingBox();
+  if (!track) throw new Error("No scroll bar");
+  const x = track.x + track.width / 2;
+  await page.mouse.move(x, track.y + 5);
+  await page.mouse.down();
+  for (const y of [40, 300, 303, 304, 305, 500, 501, 200, 199, 198, 600, 601]) {
+    await page.mouse.move(x, track.y + y);
+    const gaps = await scrollerOf(page).evaluate(async (view) => {
+      await new Promise(requestAnimationFrame);
+      const box = view.getBoundingClientRect();
+      const tops = [...view.querySelectorAll('[id^="folder-row"]')]
+        .map((row) => row.getBoundingClientRect())
+        .filter(({ top, bottom }) => bottom > box.top && top < box.bottom)
+        .toSorted((a, b) => a.top - b.top);
+      const between = tops.filter((row, i) => i > 0 && row.top - (tops[i - 1]?.bottom ?? 0) > 1);
+      // Below the last item, the page has a margin.
+      const end = view.scrollTop + view.clientHeight >= view.scrollHeight - 1;
+      return between.length + Number(!end && (tops.at(-1)?.bottom ?? 0) < box.bottom - 1);
+    });
+    expect(gaps).toBe(0);
+  }
+  await page.mouse.up();
 });

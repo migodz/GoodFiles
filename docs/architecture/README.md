@@ -92,7 +92,7 @@ flowchart LR
 | `crates/contracts` | 命令、事件与数据类型。模块之间唯一的耦合点 |
 | `crates/runtime` | 模块注册、调用、事件、线程池、取消、计时。不含 Windows 代码 |
 | `crates/app` | 窗口、WebView2 与模块列表 |
-| `crates/<模块>` | 各功能模块，彼此不直接依赖 |
+| `crates/<模块>` | 各功能模块，彼此不直接依赖。`matcher`（文字匹配）与 `worker`（隔离进程的启动与调用）是公共库，可供其他模块引用 |
 | `crates/devtools` | 生成契约类型与测试数据 |
 | `ui/packages/tokens` | 设计令牌，修改 `tokens.json` 后运行 `pnpm tokens` |
 | `ui/packages/i18n` | 文案、数字、日期与大小的格式 |

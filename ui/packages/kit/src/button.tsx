@@ -1,8 +1,13 @@
 import type { Icon } from "@phosphor-icons/react";
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ButtonHTMLAttributes, KeyboardEvent, ReactNode } from "react";
 import css from "./button.module.css";
 
 type Native = Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className">;
+
+/** A key that is still held from the page before does not press what appears under it. */
+const ignoreHeldKey = (event: KeyboardEvent) => {
+  if (event.repeat && event.key === "Enter") event.preventDefault();
+};
 
 interface ButtonProps extends Native {
   icon?: Icon;
@@ -15,7 +20,12 @@ interface ButtonProps extends Native {
 
 export function Button({ icon: Glyph, variant = "secondary", children, ...rest }: ButtonProps) {
   return (
-    <button type="button" className={`${css.button} ${css[variant]}`} {...rest}>
+    <button
+      type="button"
+      className={`${css.button} ${css[variant]}`}
+      onKeyDown={ignoreHeldKey}
+      {...rest}
+    >
       {Glyph && <Glyph size={16} aria-hidden />}
       {children}
     </button>

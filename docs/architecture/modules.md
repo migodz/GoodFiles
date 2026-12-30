@@ -27,6 +27,7 @@ flowchart LR
   E -->|"隔离进程接口"| F
   E -->|"文字提取"| D
   B -->|"SQLite 依赖"| C
+  B -->|"SQLite 依赖"| D
   J -->|"设置页面框架"| K
 ```
 
@@ -48,9 +49,10 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 | 模块 | 需要补充的契约（[功能清单](features.md)编号） |
 | --- | --- |
-| B | 同步状态：始终保留、正在同步、同步错误（3.18）；共享标记（3.19） |
-| C | 以管理员权限浏览受保护的文件夹（1.20）；比较两个窗格（2.10） |
+| B | 同步状态：始终保留、正在同步、同步错误（3.18）；共享标记（3.19）；文件夹总大小的按需计算与取消（3.17），`browse.folderSummary` 目前只返回项目数和示例路径 |
+| C | 以管理员权限浏览受保护的文件夹（1.20）；比较两个窗格（2.10）；复制后校验内容的参数（5.15） |
 | D | 未编入索引的位置的搜索进度（10.17） |
+| E | 供内容索引使用的文字提取，包含完整文字、段落与页码，可取消（10.9）；现有的 `Preview::Text` 只供预览，可能截断 |
 | F | 映射和断开网络驱动器（1.15）、弹出设备（1.16）、标签页移到其他窗口（2.5）、系统登记的新建文档类型（5.10）、传输完成通知（5.20）、权限与历史版本（8.7、8.8）、编辑文件属性（8.10）、装载映像等系统操作（8.12） |
 
 第二批在所依赖的部分合入后即可开始，无需等待第一批全部完成。图片请求的拦截与登记由工程骨架提供，E 直接使用，见[技术架构](README.md#3-数据流)。
@@ -59,7 +61,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 | 模块 | 负责的目录 |
 | --- | --- |
-| A 界面基础 | `ui/packages/{tokens,i18n,kit}`、`ui/app/src/core`、`ui/app/src/main.tsx`、`ui/app/src/features/{frame,folder}`、`ui/app/index.html`、`ui/app/e2e/{folder,frame}.spec.ts` |
+| A 界面基础 | `ui/packages/{tokens,i18n,kit}`、`ui/app/src/core`、`ui/app/src/main.tsx`、`ui/app/src/features/{frame,folder}`、`ui/app/index.html`、`ui/app/src/globals.d.ts`、`ui/app/e2e/{folder,frame,look}.spec.ts` |
 | B 目录、设置与资料 | `crates/{browse,settings,library}` |
 | C 文件操作 | `crates/ops` |
 | D 索引与搜索 | `crates/{matcher,search}` |
@@ -80,6 +82,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - 截图测试：`ui/app/e2e/{screenshots.spec,states}.ts`
 - 契约与公共运行框架：`crates/{contracts,runtime,devtools}`、`ui/packages/contracts`
 - 测量与文档：`tools/perf`、`docs/architecture`
+- 根目录的 `README.md`、`LICENSE`、`.gitignore`、`.gitattributes`
 
 以下情况可在自己的合并请求中直接修改，由审核确认：
 
@@ -103,11 +106,15 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.language` | `system`、`zh-CN`、`en` | J | A；F 用于系统对话框与通知 |
   | `settings.reduceMotion` | `system`、`on`、`off` | J | A |
   | `settings.runInBackground` | `false`、`true` | J | F |
+  | `settings.openFoldersIn` | `tab`、`window` | J | F，从其他应用打开文件夹时使用（2.13） |
+  | `settings.verifyCopies` | `false`、`true` | J | I，随操作请求传给 C（5.15） |
+  | `settings.historyDays` | `30`，正整数；`0` 表示不自动清除 | J | B、C（12.11） |
+  | `settings.sendErrorReports` | `false`、`true` | J | F（12.18） |
 
   值为 `system` 时，以 `app.getInfo` 与 `app.environmentChanged` 提供的 Windows 设置为准。
 - **契约中尚未包含的命令：** 由负责模块提出单独的契约合并请求，由 M 合入。
 
-`docs/process` 与 `.claude/agents` 由规范讨论串负责，`docs/design` 由设计讨论串负责。
+`docs/process`、`.claude/agents`、`CLAUDE.md` 与 `.github/pull_request_template.md` 由规范讨论串负责，`docs/design` 由设计讨论串负责。
 
 ## 3. 通用验收条件
 
@@ -191,7 +198,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 **交付：** 隔离进程 `goodfiles-worker.exe` 及其管理；供内容索引使用的文字提取；缩略图与磁盘缓存；图片、RAW、视频、音频、PDF、文档、表格、代码、字体、压缩包和文件夹的预览数据；属性读取；图片裁剪、旋转与调整，保留原图；5,000 张图片的测试数据集。
 
-**先行合入：** 隔离进程的接口，包括启动、管道、调用、超时和重启，供 F 加载第三方右键菜单。此合并请求不含解码功能，应最先提交。
+**先行合入：** 隔离进程的接口，包括启动、管道、调用、超时和重启，供 F 加载第三方右键菜单。此合并请求不含解码功能，应最先提交。其后提交文字提取，供 D 建立内容索引。
 
 **验收：**
 - 5,000 张图片的文件夹中，首屏缩略图在 500 ms 内显示，再次打开时在 100 ms 内显示；快速滚动时优先处理可见的图片，并取消已离开的请求。
@@ -200,6 +207,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - 图片方向、色彩配置、透明度和动图显示正确。
 - 应用到多张图片时显示进度，可随时取消；已保存的图片予以保留，失败的图片列出原因，原图不受影响。
 - 编辑结果与界面预览一致，原图可以还原，拍摄信息予以保留。
+- 从 PDF、Office 与纯文本文档中提取完整文字，段落与页码正确；加密或损坏的文档返回原因，提取过程可取消。
 - 缓存不超过设定的上限，源文件更改后自动更新。
 
 ### F 窗口与系统集成

@@ -1,10 +1,11 @@
 import { IconButton, Keys } from "@goodfiles/kit";
 import { ArrowClockwise, type Icon, SidebarSimple } from "@phosphor-icons/react";
+import { useEffect } from "react";
 import { SlotContent } from "../../core/app";
 import { findCommand, runCommand, shortcutsOf } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { pageOf } from "../../core/feature";
-import { focusPage } from "../../core/focus";
+import { focusPage, keepFocus } from "../../core/focus";
 import { loadLocations, locationOf, useLocations } from "../../core/locations";
 import { navigate, type Place, type PlaceKind, placeOf, useActiveTab } from "../../core/navigation";
 import { closeFloating } from "./floating-sidebar";
@@ -52,10 +53,7 @@ export function Sidebar() {
       {error ? (
         <>
           <p className={css.note}>{t("frame.locationsFailed")}</p>
-          <button type="button" className={css.entry} onClick={() => void loadLocations()}>
-            <ArrowClockwise size={18} aria-hidden />
-            <span className={css.label}>{t("frame.retry")}</span>
-          </button>
+          <Retry />
         </>
       ) : (
         loaded && items.length === 0 && <p className={css.note}>{t("frame.noLocations")}</p>
@@ -64,6 +62,18 @@ export function Sidebar() {
       <PageEntry kind="recycleBin" />
       <PageEntry kind="settings" command="settings.open" />
     </nav>
+  );
+}
+
+function Retry() {
+  const { t } = useText();
+  // The sidebar goes on having the keyboard when the button is no longer needed.
+  useEffect(() => () => keepFocus("sidebar"), []);
+  return (
+    <button type="button" className={css.entry} onClick={() => void loadLocations()}>
+      <ArrowClockwise size={18} aria-hidden />
+      <span className={css.label}>{t("frame.retry")}</span>
+    </button>
   );
 }
 

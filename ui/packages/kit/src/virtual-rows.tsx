@@ -52,12 +52,15 @@ const SETTLED_MS = 100;
  * so scrolling creates and moves no elements. `scroll-padding-top` of the `ScrollArea` tells
  * how much of it is covered by content that stays in place. With another `key` for other
  * content, only the visible rows have to be drawn before that content appears. The same is
- * true after a jump, which dragging the scroll bar makes in every frame.
+ * true when the page jumps: dragging the scroll bar does so in every frame. The wheel and touch
+ * keep the rows around, because there the browser moves the picture before the page can draw.
  */
 export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 800 }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [drawn, setDrawn] = useState<Drawn>({ first: 0, rows: [], partial: false });
   const latest = useRef(drawn);
+  /** The page has just set the position itself. */
+  const jumping = useRef(false);
   const settled = useRef<ReturnType<typeof setTimeout>>(undefined);
   /** Rows above the visible part, with fractions. Below zero while other content is visible. */
   const above = useRef(0);
@@ -76,10 +79,14 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
       const slots = Math.ceil((view.clientHeight + 2 * margin) / rowHeight) + 1;
       const now = latest.current;
       const same = now.rows.length === slots;
-      const partial = !settling && same && Math.abs(first - now.first) * rowHeight > margin;
+      const jumps = jumping.current || view.hasAttribute("data-dragged");
+      jumping.current = false;
+      // Small steps of the same drag do not end it, or one frame would draw all the others.
+      const far = now.partial || Math.abs(first - now.first) * rowHeight > margin;
+      const partial = !settling && same && jumps && far;
       clearTimeout(settled.current);
       if (partial) settled.current = setTimeout(() => update(true), SETTLED_MS);
-      if (same && now.first === first && (partial || !now.partial)) return;
+      if (same && now.first === first && !partial && !now.partial) return;
       const from = Math.floor(top / rowHeight);
       const to = (top + view.clientHeight) / rowHeight;
       const rowIn = (_: unknown, slot: number) => {
@@ -118,18 +125,20 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
     const rows = box.current;
     if (!reveal || reveal === revealed.current || !view || !rows) return;
     revealed.current = reveal;
-    if ("top" in reveal) {
-      view.scrollTop = reveal.top;
-      return;
-    }
+    const before = view.scrollTop;
+    const scrollTo = (position: number) => {
+      view.scrollTop = position;
+      if (view.scrollTop !== before) jumping.current = true;
+    };
+    if ("top" in reveal) return scrollTo(reveal.top);
     const covered = Number.parseFloat(getComputedStyle(view).scrollPaddingTop) || 0;
     const viewTop = view.getBoundingClientRect().top;
     const top = rows.getBoundingClientRect().top + reveal.row * rowHeight - viewTop;
     const bottom = top + rowHeight;
     // The first row also shows what stands above the list.
-    if (reveal.row === 0) view.scrollTop = 0;
-    else if (top < covered) view.scrollTop += top - covered;
-    else if (bottom > view.clientHeight) view.scrollTop += bottom - view.clientHeight;
+    if (reveal.row === 0) scrollTo(0);
+    else if (top < covered) scrollTo(before + top - covered);
+    else if (bottom > view.clientHeight) scrollTo(before + bottom - view.clientHeight);
   }, [reveal, rowHeight]);
 
   // The effects above come first, so that only rows at the final position are drawn.

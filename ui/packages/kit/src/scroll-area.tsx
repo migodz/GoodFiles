@@ -81,10 +81,12 @@ export function ScrollArea({ scroller, className, onMouseDown, children }: Props
     const inside = event.clientY >= box.top && event.clientY <= box.bottom;
     // A press beside the thumb brings the thumb to the pointer.
     grip.current = inside ? event.clientY - box.top : box.height / 2;
+    scroller.current?.toggleAttribute("data-dragged", true);
     drag(event);
   };
   const stop = () => {
     grip.current = null;
+    scroller.current?.removeAttribute("data-dragged");
   };
 
   return (

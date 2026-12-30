@@ -140,7 +140,13 @@
   z-index: 2;
   inset: 0 auto 0 0;
   display: none;
-  opacity: 0;
   transform: translateX(-100%);
-  transition-timing-function: step-end, var(--motion-ease-out);
+}
+
+/* Solid at once, also when it leaves before it was fully open. A change that turns back is
+   shortened by the browser, so the end gets more time than the movement. */
+.docked[inert][data-moves] {
+  transition:
+    transform var(--motion-normal) var(--motion-ease-out),
+    display calc(2 * var(--motion-normal)) allow-discrete;
 }

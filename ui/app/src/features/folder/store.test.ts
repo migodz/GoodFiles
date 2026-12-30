@@ -62,7 +62,10 @@ async function arrive(path: string, names = ["a", "b", "c", "d"], complete = tru
   return listing;
 }
 
-vi.stubGlobal("addEventListener", () => undefined);
+const listeners = new Map<string, () => void>();
+vi.stubGlobal("addEventListener", (type: string, listener: () => void) => {
+  listeners.set(type, listener);
+});
 vi.stubGlobal("requestAnimationFrame", () => 0);
 connect({
   send: (message) => asked.push(message as Request),
@@ -142,6 +145,26 @@ test("coming back restores the selection when the items arrive in parts", async 
   expect([...get().selection.in(Uint32Array.of(0, 1, 2, 3))]).toEqual([0, 3]);
   expect(get()).toMatchObject({ current: 3, reveal: { top: 70 } });
 });
+
+test.each(["wheel", "pointerdown"])(
+  "a %s while the rest arrives keeps the position and restores the selection",
+  async (type) => {
+    const work = place("D:");
+    const names = ["a", "b", "c", "d"];
+    void openFolder(work);
+    await arrive("D:", names);
+    select(0);
+    select(3, "toggle");
+    leaveFolder(work, 70);
+    void openFolder(work);
+    const listing = await arrive("D:", names.slice(0, 2), false);
+    const { reveal } = get();
+    listeners.get(type)?.();
+    order(listing, 2, names);
+    expect([...get().selection.in(Uint32Array.of(0, 1, 2, 3))]).toEqual([0, 3]);
+    expect(get().reveal).toBe(reveal);
+  },
+);
 
 test("answers that come after another folder was chosen change nothing", async () => {
   void openFolder(place("D:"));

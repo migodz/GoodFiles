@@ -125,6 +125,18 @@
   flex: none;
 }
 
+/* Around the whole tab with its button to close, as the background is otherwise. */
+@media (forced-colors: active) {
+  .tab[data-current] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .open[aria-selected="true"] {
+    outline: none;
+  }
+}
+
 .title {
   overflow: hidden;
   text-overflow: ellipsis;

@@ -12,10 +12,10 @@
   background: var(--surface-sidebar);
   box-shadow: var(--shadow-overlay);
   color: inherit;
-  opacity: 0;
-  transform: translateX(-12px);
+  /* Solid all the way: text that shines through would mix with the text below. The shadow
+     leaves the window as well. */
+  transform: translateX(calc(-100% - 48px));
   transition:
-    opacity var(--motion-normal) var(--motion-ease-out),
     transform var(--motion-normal) var(--motion-ease-out),
     display var(--motion-normal) allow-discrete,
     overlay var(--motion-normal) allow-discrete;
@@ -27,14 +27,12 @@
 }
 
 .dialog[open] {
-  opacity: 1;
   transform: none;
 }
 
 @starting-style {
   .dialog[open] {
-    opacity: 0;
-    transform: translateX(-12px);
+    transform: translateX(calc(-100% - 48px));
   }
 }
 

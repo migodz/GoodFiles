@@ -110,7 +110,7 @@ test("the sidebar covers the page while it leaves", async ({ page }) => {
   await page.keyboard.press("Control+b");
   const opacity = await page.evaluate(async () => {
     const values: string[] = [];
-    const sidebar = document.querySelector("div:has(> nav)");
+    const sidebar = document.querySelector("div:has(> nav[data-area=sidebar])");
     if (!sidebar) throw new Error("No sidebar");
     while (sidebar.checkVisibility() && values.length < 1000) {
       values.push(getComputedStyle(sidebar).opacity);
@@ -120,6 +120,54 @@ test("the sidebar covers the page while it leaves", async ({ page }) => {
   });
   expect(opacity.length).toBeGreaterThan(5);
   expect(new Set(opacity)).toEqual(new Set(["1"]));
+});
+
+/** Opacity of the sidebar in every frame until it is gone. */
+const opacityUntilGone = (page: Page, selector: string) =>
+  page.evaluate(async (wanted) => {
+    const values = new Set<string>();
+    const sidebar = document.querySelector(wanted);
+    if (!sidebar) throw new Error("No sidebar");
+    for (let i = 0; sidebar.checkVisibility() && i < 1000; i++) {
+      values.add(getComputedStyle(sidebar).opacity);
+      await new Promise(requestAnimationFrame);
+    }
+    return [...values];
+  }, selector);
+
+test("the sidebar covers the page also when it leaves before it was open", async ({ page }) => {
+  await page.goto(open());
+  await page.locator("#folder-row-0").waitFor();
+  await page.keyboard.press("Control+b");
+  await expect(page.locator("div:has(> nav[data-area=sidebar])")).toBeHidden();
+  await page.addStyleTag({ content: ":root { --motion-normal: 1s !important; }" });
+  await page.keyboard.press("Control+b");
+  await page.waitForTimeout(200);
+  await page.keyboard.press("Control+b");
+  expect(await opacityUntilGone(page, "div:has(> nav[data-area=sidebar])")).toEqual(["1"]);
+});
+
+test("the floating sidebar covers the page while it comes and goes", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 1040 });
+  await page.goto(open());
+  await page.locator("#folder-row-0").waitFor();
+  await page.addStyleTag({ content: ":root { --motion-normal: 1s !important; }" });
+  await page.keyboard.press("Control+b");
+  await expect(page.locator("dialog")).toHaveCSS("opacity", "1", { timeout: 100 });
+  await page.waitForTimeout(300);
+  await page.keyboard.press("Escape");
+  expect(await opacityUntilGone(page, "dialog")).toEqual(["1"]);
+});
+
+test("high contrast shows where buttons and tabs end", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto(open({ state: "error" }));
+  const retry = page.getByRole("button", { name: "重试" });
+  await expect(retry).toHaveCSS("border-top-style", "solid");
+  await page.mouse.move(0, 0);
+  const tab = page.getByRole("tab", { selected: true });
+  await expect(tab.locator("..")).toHaveCSS("outline-style", "solid");
+  await expect(tab).toHaveCSS("outline-style", "none");
 });
 
 test("high contrast outlines the place that a folder belongs to", async ({ page }) => {

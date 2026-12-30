@@ -34,18 +34,18 @@ jobs:
           NUMBER: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          links='claude\.ai/(code/)?(session|project|chat|share|artifact)'
-          lines="$links|^Claude-Session:|^[^[:alnum:]]*Requested by"
+          links='claude\.ai/(code/|public/)?(session|project|chat|share|artifact)'
+          lines="$links|^[[:space:]]*Claude-Session:|^[^[:alnum:]]*Requested by"
           failed=0
           # Prints what it finds. Anything but "found" and "not found" ends the check.
           found() {
             local status=0
-            grep -nE "$1" "$2" || status=$?
+            grep -niE "$1" "$2" || status=$?
             if [ "$status" -gt 1 ]; then exit "$status"; fi
             return "$status"
           }
           status=0
-          git grep -nIE "$links" || status=$?
+          git grep -nIiE "$links" || status=$?
           if [ "$status" -gt 1 ]; then exit "$status"; fi
           if [ "$status" -eq 0 ]; then
             echo "::error::A file links to a private session."; failed=1

@@ -88,8 +88,18 @@ function send(host: MockHost, listing: number, withEntries: boolean): void {
     const written = all.map((entry) => entry ?? { name: "", kind: "other" as const });
     host.frame(encodeEntries(listing, revision, 0, written));
   }
-  const complete = startParams.state !== "loading";
+  const { state } = startParams;
+  const complete = state !== "loading" && (state !== "interrupted" || revision > 1);
   host.frame(encodeOrder(listing, revision, all.length, sorted(open), complete));
+  if (state === "interrupted" && !complete) {
+    host.emit("browse.progress", {
+      listing,
+      loaded: all.length,
+      total: null,
+      complete: false,
+      error: { code: "offline" },
+    });
+  }
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -97,7 +107,7 @@ let failures = startParams.state === "offline" ? 1 : 0;
 
 /**
  * States, given as `state` in the address: `empty`, `loading` (rows are still arriving),
- * `opening` (no answer), `slow`, `error`, `offline` (works on the second try), `gone`
+ * `interrupted` (an error after some rows, gone after a refresh), `opening` (no answer), `slow`, `error`, `offline` (works on the second try), `gone`
  * (refreshing finds the folder deleted), `changing` (refreshing finds one file more, one less).
  */
 export default {

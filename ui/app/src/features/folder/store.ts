@@ -90,6 +90,8 @@ let wanted: FolderPlace | null = null;
 let shown: FolderPlace | null = null;
 /** Its earlier visit is restored completely once all items have arrived. */
 let returning = false;
+/** Whoever scrolls while the items arrive has chosen a position, which then stays. */
+let moved = false;
 
 /** Where the reader was, by history entry. */
 const visits = new WeakMap<Place, Visit>();
@@ -132,6 +134,7 @@ export async function openFolder(place: FolderPlace): Promise<void> {
     anchor = null;
     shown = place;
     returning = visits.has(place) && !listing.complete;
+    moved = false;
     setState(({ version }) => ({
       ...nothing,
       reveal: { top: 0 },
@@ -243,7 +246,8 @@ export function setup(): void {
     setState({ version: version + 1 });
     if (returning && shown && listing.complete) {
       returning = false;
-      setState(restored(listing, shown));
+      const { reveal, ...rest } = restored(listing, shown);
+      setState(moved ? rest : { ...rest, reveal: reveal ?? null });
     } else if (frame.type === "order") follow(listing, id, selection);
     if (wasEmpty && listing.rows > 0) markDrawn("folder:first-screen", openedAt);
   });
@@ -251,15 +255,16 @@ export function setup(): void {
   addEventListener("keydown", ({ key }) => {
     if (MOVES.test(key)) setState({ keyboard: true });
   });
-  addEventListener("pointerdown", () => setState({ keyboard: false }), { capture: true });
-  // Whoever scrolls while the rest arrives has chosen a position.
-  addEventListener(
-    "wheel",
-    () => {
-      returning = false;
-    },
-    { capture: true, passive: true },
-  );
+  const scrolls = () => {
+    moved = true;
+  };
+  // A press may take hold of the scroll bar.
+  const pressed = () => {
+    scrolls();
+    setState({ keyboard: false });
+  };
+  addEventListener("pointerdown", pressed, { capture: true });
+  addEventListener("wheel", scrolls, { capture: true, passive: true });
   on("browse.progress", ({ listing, error }) => {
     if (!error) return;
     if (listing === getState().listing?.id) setState({ error });
