@@ -36,12 +36,39 @@ export type ApplyPlan = { plan: string, changes: Array<ProposedChange>, };
 
 export type ArchiveEntry = { path: string, folder: boolean, size: number, modifiedMs: number | null, };
 
+/**
+ * Part of a page, relative to its width and height.
+ */
+export type Area = { x: number, y: number, width: number, height: number, };
+
 export type AssignTags = { paths: Array<string>, add: Array<string>, remove: Array<string>, };
 
 /**
  * Starts a system drag with the pointer that is pressed now. Answered when it ends.
  */
 export type BeginDrag = { items: Array<ItemRef>, allowed: Array<TransferEffect>, };
+
+export type Block = { "type": "heading", 
+/**
+ * 1 to 6.
+ */
+level: number, text: Array<Span>, } | { "type": "paragraph", text: Array<Span>, } | { "type": "listItem", 
+/**
+ * Depth, from 0.
+ */
+level: number, 
+/**
+ * Number as it is shown, such as `2.`; `null` for a bullet.
+ */
+number: string | null, 
+/**
+ * `null` when it is not a task.
+ */
+done: boolean | null, text: Array<Span>, } | { "type": "quote", text: Array<Span>, } | { "type": "code", text: string, language: string | null, } | { "type": "table", 
+/**
+ * The first row is a heading.
+ */
+header: boolean, rows: Array<Array<Array<Span>>>, } | { "type": "picture", visual: VisualInfo, description: string, } | { "type": "rule" } | { "type": "page", number: number, };
 
 /**
  * Applications that have at least one of the paths open.
@@ -97,6 +124,21 @@ identical: boolean | null, };
 
 export type ConflictDecision = { conflict: number, resolution: Resolution, };
 
+/**
+ * Saves copies beside the originals.
+ */
+export type ConvertImages = { items: Array<ItemRef>, format: ImageFormat, 
+/**
+ * 1 to 100, for `jpeg`.
+ */
+quality: number, 
+/**
+ * Camera, date and place.
+ */
+keepMetadata: boolean, };
+
+export type CoverFile = { name: string, kind: FileKind, visual: VisualInfo, };
+
 export type Crop = { x: number, y: number, width: number, height: number, };
 
 export type DateRange = "future" | "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "thisYear" | "earlier" | "unknown";
@@ -136,9 +178,13 @@ effect: TransferEffect | null, };
 
 export type EditProgress = { task: TaskId, done: number, total: number, 
 /**
- * Pictures that could not be saved; their originals are unchanged.
+ * Pictures that could not be saved; their originals are unchanged. The first 100.
  */
-failures: Array<ErrorInfo>, 
+failures: Array<ErrorInfo>, failed: number, 
+/**
+ * Paths of the files that were written, at most 100.
+ */
+saved: Array<string>, 
 /**
  * Nothing follows, also after `media.cancelEdit`.
  */
@@ -238,7 +284,44 @@ size: number | null, modifiedMs: number, };
  */
 export type FileKind = "folder" | "other" | "image" | "video" | "audio" | "document" | "spreadsheet" | "presentation" | "pdf" | "text" | "code" | "archive" | "font" | "design" | "application" | "shortcut";
 
+export type FindParams = { item: ItemRef, request: number, 
+/**
+ * Letter case does not matter.
+ */
+text: string, };
+
 export type FolderCapabilities = { canWrite: boolean, hasRecycleBin: boolean, isNetwork: boolean, };
+
+export type FolderCover = { 
+/**
+ * The three files changed last that can be shown: pictures first, then documents, then
+ * others. Fewer when the folder has fewer.
+ */
+files: Array<CoverFile>, };
+
+/**
+ * What lies on top in the picture of a folder.
+ */
+export type FolderCovers = { 
+/**
+ * Same order as the request.
+ */
+items: Array<FolderCover>, };
+
+/**
+ * Everything inside a folder, also below its folders.
+ */
+export type FolderSize = { folders: number, files: number, bytes: number, 
+/**
+ * Folders that could not be read.
+ */
+skipped: number, };
+
+export type FolderSizeProgress = { request: number, 
+/**
+ * Counted so far.
+ */
+size: FolderSize, };
 
 /**
  * What a folder tile shows: how many items it has and which of them to draw.
@@ -272,7 +355,12 @@ export type GroupLabel = { "by": "modified", "value": DateRange } | { "by": "kin
 
 export type Highlights = { ranges: Array<Array<TextRange>>, };
 
+/**
+ * Number of pixels for each of 256 values, relative to the highest number, 0 to 1.
+ */
 export type Histogram = { red: Array<number>, green: Array<number>, blue: Array<number>, };
+
+export type HistogramParams = { item: ItemRef, edit: ImageEdit | null, };
 
 export type ImageEdit = { 
 /**
@@ -291,6 +379,8 @@ perspectiveX: number, perspectiveY: number,
  * Relative to the turned and straightened picture, 0 to 1.
  */
 crop: Crop | null, outputWidth: number | null, outputHeight: number | null, adjust: Adjustments, };
+
+export type ImageFormat = "jpeg" | "png" | "tiff";
 
 export type IndexLocations = { paths: Array<string>, excluded: Array<string>, };
 
@@ -409,6 +499,14 @@ automatedOnly: boolean,
  */
 before: string | null, };
 
+export type KeyFrame = { timeMs: number, url: string, };
+
+export type KeyFrames = { 
+/**
+ * Evenly distributed, at most 8.
+ */
+items: Array<KeyFrame>, };
+
 /**
  * Stored information changed; reload what is on screen.
  */
@@ -488,6 +586,12 @@ export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pin
  * Matches short lists that are not files: commands, settings, folders to move to.
  */
 export type MatchTexts = { text: string, candidates: Array<string>, };
+
+export type Matches = { 
+/**
+ * In reading order, at most 1,000.
+ */
+items: Array<PageMatch>, truncated: boolean, };
 
 export type McpAccess = "readOnly" | "readAndOrganise";
 
@@ -628,7 +732,32 @@ sample: string | null, };
 
 export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "kind": "mcp", client: string, plan: string, };
 
-export type OutlineItem = { title: string, page: number, level: number, };
+export type OutlineItem = { title: string, page: number, 
+/**
+ * Depth, from 0.
+ */
+level: number, };
+
+export type PageMatch = { page: number, 
+/**
+ * More than one when the match continues on the next line.
+ */
+areas: Array<Area>, };
+
+export type PageParams = { item: ItemRef, 
+/**
+ * From 1.
+ */
+page: number, };
+
+/**
+ * Text that lies on the picture of a page, so that it can be selected.
+ */
+export type PageText = { 
+/**
+ * In reading order.
+ */
+lines: Array<TextLine>, };
 
 export type Paragraph = { text: string, 
 /**
@@ -663,18 +792,116 @@ export type PickParams = { kind: PickKind, suggestedName: string | null, extensi
 
 export type Picked = { path: string | null, };
 
-export type Preview = { "kind": "none" } | { "kind": "image", url: string, width: number, height: number, histogram: Histogram | null, } | { "kind": "pages", url: string, count: number, outline: Array<OutlineItem>, } | { "kind": "text", text: string, language: string | null, truncated: boolean, } | { "kind": "sheet", sheets: Array<Sheet>, } | { "kind": "media", url: string, video: boolean, width: number, height: number, peaks: Array<number>, cover: string | null, } | { "kind": "archive", entries: Array<ArchiveEntry>, truncated: boolean, } | { "kind": "font", url: string, family: string, weights: Array<number>, } | { "kind": "folder", items: number, bytes: number, };
+export type Preview = { "kind": "none" } | { "kind": "image", url: string, width: number, height: number, 
+/**
+ * Moves when it is shown at full size.
+ */
+animated: boolean, 
+/**
+ * The edit that was saved last, when the original is kept. `media.restoreOriginal`
+ * brings it back.
+ */
+edited: ImageEdit | null, } | { "kind": "pages", url: string, 
+/**
+ * Width and height of every page in points, as it is shown.
+ */
+sizes: Array<[number, number]>, outline: Array<OutlineItem>, } | { "kind": "document", contents: RichText, 
+/**
+ * Picture of the first page, when the file contains one.
+ */
+cover: VisualInfo | null, } | { "kind": "text", 
+/**
+ * The first 2 MB.
+ */
+text: string, 
+/**
+ * Name of the programming or data language, such as `json`.
+ */
+language: string | null, 
+/**
+ * Such as `UTF-8` or `gb18030`.
+ */
+encoding: string, 
+/**
+ * Lines in the whole file; `null` when it is too long to count.
+ */
+lines: number | null, truncated: boolean, 
+/**
+ * Markdown as it is meant to look.
+ */
+formatted: RichText | null, } | { "kind": "sheets", sheets: Array<Sheet>, } | { "kind": "media", 
+/**
+ * For a player, which asks for parts of the file.
+ */
+url: string, video: boolean, width: number, height: number, durationMs: number, 
+/**
+ * Album cover, or a picture from the video.
+ */
+cover: VisualInfo | null, subtitles: Array<Subtitles>, } | { "kind": "archive", 
+/**
+ * The first 10,000.
+ */
+entries: Array<ArchiveEntry>, truncated: boolean, totalItems: number, 
+/**
+ * Once extracted.
+ */
+totalBytes: number, 
+/**
+ * Extracting needs a password.
+ */
+encrypted: boolean, } | { "kind": "font", 
+/**
+ * For `@font-face`.
+ */
+url: string, family: string, 
+/**
+ * Such as "Semibold Italic".
+ */
+style: string, 
+/**
+ * One for an ordinary font; the lowest and the highest of a variable one.
+ */
+weights: Array<number>, } | { "kind": "folder", folders: number, files: number, };
+
+/**
+ * A request that may take long and can be given up with `media.cancelPreview`.
+ */
+export type PreviewParams = { item: ItemRef, 
+/**
+ * Chosen by the caller, unique among the requests of the window that have not been
+ * answered.
+ */
+request: number, };
+
+export type PreviewRequest = { request: number, };
 
 export type Properties = { items: Array<Property>, };
+
+export type PropertiesOfItems = { 
+/**
+ * Same order as the request; without entries for a file that cannot be read.
+ */
+items: Array<Properties>, };
+
+export type PropertiesParams = { 
+/**
+ * At most 200.
+ */
+items: Array<ItemRef>, 
+/**
+ * Only these, such as those of the visible columns. Empty means all.
+ */
+keys: Array<PropertyKey>, };
 
 /**
  * A labelled fact about a file, such as the exposure time or the number of pages.
  */
-export type Property = { 
+export type Property = { key: PropertyKey, value: PropertyValue, };
+
 /**
- * Message key suffix; the interface owns the label.
+ * The interface owns the labels.
  */
-key: string, value: PropertyValue, };
+export type PropertyKey = "title" | "author" | "dimensions" | "resolution" | "colorSpace" | "dateTaken" | "cameraMaker" | "cameraModel" | "lens" | "aperture" | "exposureTime" | "iso" | "focalLength" | "latitude" | "longitude" | "duration" | "videoCodec" | "audioCodec" | "framesPerSecond" | "bitRate" | "sampleRate" | "channels" | "album" | "artist" | "track" | "year" | "genre" | "pages" | "slides" | "sheets" | "words";
 
 export type PropertyValue = { "type": "text", "value": string } | { "type": "number", "value": number } | { "type": "bytes", "value": number } | { "type": "durationMs", "value": number } | { "type": "time", "value": number } | { "type": "dimensions", "value": { width: number, height: number, } };
 
@@ -781,6 +1008,15 @@ rest: Resolution | null, };
 
 export type ResolvedTheme = "light" | "dark";
 
+/**
+ * Text with its structure. The interface draws it with its own fonts and colors.
+ */
+export type RichText = { 
+/**
+ * At most 3,000.
+ */
+blocks: Array<Block>, truncated: boolean, };
+
 export type SaveMode = "replace" | "copy";
 
 export type SearchFilters = { 
@@ -844,7 +1080,40 @@ keys: Array<string>, };
  */
 export type SettingsMap = { values: Record<string, unknown>, };
 
-export type Sheet = { name: string, rows: Array<Array<string>>, truncated: boolean, };
+/**
+ * A sheet with its first 200 rows; `media.sheetRows` returns more.
+ */
+export type Sheet = { name: string, totalRows: number, 
+/**
+ * At most 200 are read.
+ */
+totalColumns: number, rows: Array<Array<SheetCell>>, };
+
+export type SheetCell = { 
+/**
+ * As the program shows it.
+ */
+text: string, 
+/**
+ * For the sum of a selection.
+ */
+number: number | null, };
+
+export type SheetQuery = { item: ItemRef, 
+/**
+ * Position in `Preview::Sheets`, from 0.
+ */
+sheet: number, 
+/**
+ * Number of rows to pass over.
+ */
+offset: number, 
+/**
+ * At most 200 are returned.
+ */
+limit: number, };
+
+export type SheetRows = { rows: Array<Array<SheetCell>>, };
 
 export type ShellItems = { items: Array<ItemRef>, };
 
@@ -873,6 +1142,15 @@ export type SizeRange = "empty" | "tiny" | "small" | "medium" | "large" | "huge"
 export type SortKey = "name" | "modified" | "created" | "size" | "kind" | "tag";
 
 /**
+ * A piece of text in one style.
+ */
+export type Span = { text: string, bold: boolean, italic: boolean, underline: boolean, strike: boolean, code: boolean, 
+/**
+ * Address on the web. Links to anything else are left out.
+ */
+link: string | null, };
+
+/**
  * One limit for all transfers together, kept until it is changed.
  */
 export type SpeedLimit = { 
@@ -882,6 +1160,16 @@ export type SpeedLimit = {
 bytesPerSecond: number | null, };
 
 export type StartOperation = { operation: Operation, origin: Origin, };
+
+export type Subtitles = { 
+/**
+ * Of the file beside the video, or the language of a track inside.
+ */
+name: string, language: string | null, cues: number, 
+/**
+ * WebVTT, for `<track>`.
+ */
+url: string, };
 
 export type SummaryPoint = { text: string, pages: string | null, };
 
@@ -913,6 +1201,12 @@ export type TagParams = { tag: string, };
 export type TaskId = number;
 
 export type TaskParams = { task: TaskId, };
+
+export type TextLine = { text: string, area: Area, 
+/**
+ * Clockwise, in degrees, around the top left corner of the area; 0 for ordinary text.
+ */
+angle: number, };
 
 export type TextMatch = { candidate: number, method: MatchMethod, highlights: Array<TextRange>, };
 
@@ -987,6 +1281,12 @@ export type Visuals = {
  */
 items: Array<VisualInfo>, };
 
+export type Waveform = { 
+/**
+ * Loudest value in equal parts of the duration, 0 to 1. 400 of them.
+ */
+peaks: Array<number>, };
+
 export type WindowAction = "minimize" | "toggleMaximize" | "toggleFullscreen" | "close" | "ready" | "beginDrag";
 
 export type WindowActionParams = { action: WindowAction, };
@@ -1042,12 +1342,22 @@ export interface Commands {
   "search.setLocations": { params: IndexLocations; result: Empty };
   "search.rebuild": { params: RebuildParams; result: Empty };
   "media.visuals": { params: ItemsParams; result: Visuals };
+  "media.folderCovers": { params: ItemsParams; result: FolderCovers };
   "media.release": { params: ReleaseParams; result: Empty };
-  "media.preview": { params: ItemParams; result: Preview };
+  "media.preview": { params: PreviewParams; result: Preview };
+  "media.cancelPreview": { params: PreviewRequest; result: Empty };
+  "media.sheetRows": { params: SheetQuery; result: SheetRows };
+  "media.pageText": { params: PageParams; result: PageText };
+  "media.findInPages": { params: FindParams; result: Matches };
+  "media.waveform": { params: PreviewParams; result: Waveform };
+  "media.keyFrames": { params: PreviewParams; result: KeyFrames };
+  "media.histogram": { params: HistogramParams; result: Histogram };
+  "media.folderSize": { params: PreviewParams; result: FolderSize };
   "media.extractText": { params: ExtractTextParams; result: ExtractedText };
   "media.cancelExtraction": { params: Extraction; result: Empty };
-  "media.properties": { params: ItemParams; result: Properties };
+  "media.properties": { params: PropertiesParams; result: PropertiesOfItems };
   "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
+  "media.convert": { params: ConvertImages; result: EditTask };
   "media.cancelEdit": { params: EditTask; result: Empty };
   "media.suggestEdit": { params: ItemParams; result: EditSuggestion };
   "media.restoreOriginal": { params: ItemsParams; result: Empty };
@@ -1111,6 +1421,7 @@ export interface Events {
   "ops.differences": Differences;
   "search.indexStatusChanged": IndexStatus;
   "media.editProgress": EditProgress;
+  "media.folderSizeProgress": FolderSizeProgress;
   "library.changed": LibraryChanged;
   "shell.dragOver": DragOver;
   "shell.clipboardChanged": ClipboardFiles;
