@@ -469,13 +469,40 @@ impl<'a> Run<'a> {
         let left = self.expected.load(Ordering::Relaxed) - done;
         let needed = left.max(bytes(&item.facts)).max(1).cast_unsigned();
         let folder = item.target.parent().unwrap_or(&item.target);
-        match trouble::judge(with.disk, error, Some(&item.source), folder, needed) {
+        let verdict = trouble::judge(with.disk, error, Some(&item.source), folder, needed);
+        self.follow(verdict, &mut item.repeats)
+    }
+
+    /// Waits if that helps, and returns whether to make the step again.
+    fn follow(&self, verdict: Verdict, repeats: &mut u8) -> bool {
+        match verdict {
             Verdict::Fails => false,
             Verdict::Again => {
-                item.repeats += 1;
-                item.repeats <= REPEATS && with.control.check().is_ok()
+                *repeats += 1;
+                *repeats <= REPEATS && self.with.control.check().is_ok()
             }
-            Verdict::Waits(reason) => with.control.halt(reason).is_ok(),
+            Verdict::Waits(reason) => self.with.control.halt(reason).is_ok(),
+        }
+    }
+
+    /// Makes a step for a folder at the end again as long as [`Run::passes`] would.
+    fn persist<T>(
+        &self,
+        folder: &Opened,
+        mut step: impl FnMut() -> std::io::Result<T>,
+    ) -> std::io::Result<T> {
+        let (source, target) = (Some(&*folder.source), &*folder.target);
+        let mut repeats = 0;
+        loop {
+            let error = match step() {
+                Err(error) => error,
+                done => return done,
+            };
+            let info = ErrorInfo::from_io(&error);
+            let verdict = trouble::judge(self.with.disk, &info, source, target, 1);
+            if !self.follow(verdict, &mut repeats) {
+                return Err(error);
+            }
         }
     }
 

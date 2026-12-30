@@ -490,10 +490,14 @@ impl<'a> Walk<'a> {
             }
             let created = with.disk.create_folder(&item.target, Some(&item.source));
             let kept = created.map(|()| {
-                if with.moving() {
-                    run.keeps_all(&item.source, &item.target)
-                } else {
-                    Ok(())
+                loop {
+                    if !with.moving() {
+                        break Ok(());
+                    }
+                    match run.keeps_all(&item.source, &item.target) {
+                        Err(error) if run.passes(&mut item, &error) => {}
+                        kept => break kept,
+                    }
                 }
             });
             if matches!(kept, Ok(Ok(()))) {
@@ -630,7 +634,13 @@ impl<'a> Walk<'a> {
         // Folders with contents are as durable as these already.
         let empty = self.folders.iter().filter(|folder| folder.empty);
         for folders in empty.collect::<Vec<_>>().chunks(RENAMES) {
-            let targets = folders.iter().map(|folder| &*folder.target).collect();
+            let targets: Vec<_> = folders.iter().map(|folder| &*folder.target).collect();
+            if run
+                .persist(folders[0], || with.disk.flush(&targets))
+                .is_ok()
+            {
+                continue;
+            }
             let flushed = run.flush(targets).into_iter().collect::<Result<Vec<()>>>();
             if let Err(error) = flushed {
                 return self.keep_sources(&error);
@@ -658,7 +668,7 @@ impl<'a> Walk<'a> {
             if recorded && id.is_none() {
                 continue;
             }
-            let result = with.disk.remove_folder(&folder.source);
+            let result = run.persist(folder, || with.disk.remove_folder(&folder.source));
             if let Some(id) = id {
                 settled.push((id, result.is_ok().then(|| folder.removal())));
             }

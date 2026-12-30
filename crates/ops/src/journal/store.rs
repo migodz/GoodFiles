@@ -16,6 +16,10 @@ const VERSION: i64 = 1;
 /// How long to wait for another process that writes.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// How long to wait when the file is opened. Several processes can create it at the same moment,
+/// while the computer starts and the drive is slow, and without it no operation is possible.
+const PATIENCE_AT_FIRST: Duration = Duration::from_secs(30);
+
 /// An entry is an operation with step 0. Undoing and redoing it are operations of their own
 /// that name it in `entry`; an entry names itself.
 ///
@@ -133,7 +137,7 @@ fn connect_patiently(file: &Path) -> Result<Connection> {
     let start = Instant::now();
     loop {
         match connect(file) {
-            Err(error) if error.code == ErrorCode::InUse && start.elapsed() < PATIENCE => {
+            Err(error) if error.code == ErrorCode::InUse && start.elapsed() < PATIENCE_AT_FIRST => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             result => return result,

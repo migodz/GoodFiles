@@ -5,7 +5,7 @@ use crate::paths::failed;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::ffi::{OsString, c_void};
-use std::fs::{File, Metadata, OpenOptions};
+use std::fs::{self, File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{
@@ -16,10 +16,10 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND,
-    ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_LEVEL, ERROR_INVALID_PARAMETER,
-    ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_PRIVILEGE_NOT_HELD, ERROR_SHARING_VIOLATION,
-    GENERIC_WRITE, HANDLE, NTSTATUS, WIN32_ERROR,
+    ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_EXISTS,
+    ERROR_FILE_NOT_FOUND, ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_LEVEL,
+    ERROR_INVALID_PARAMETER, ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_PRIVILEGE_NOT_HELD,
+    ERROR_SHARING_VIOLATION, GENERIC_WRITE, HANDLE, NTSTATUS, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS,
@@ -849,9 +849,21 @@ fn sync(file: &File) -> io::Result<()> {
 }
 
 fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
-    let (from, to) = (wide(from), wide(to));
+    let (old, new) = (wide(from), wide(to));
     // SAFETY: both texts end with 0 and live until the call returns.
-    unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags) }.map_err(error)
+    let moved = unsafe { MoveFileExW(PCWSTR(old.as_ptr()), PCWSTR(new.as_ptr()), flags) };
+    moved.map_err(|e| {
+        let e = error(e);
+        // Windows says this, too, when somebody deletes the item at this moment.
+        let gone = |found: io::Result<Metadata>| {
+            found.is_err_and(|found| found.kind() == ErrorKind::NotFound)
+        };
+        if is(&e, ERROR_ACCESS_DENIED) && gone(fs::symlink_metadata(from)) {
+            ErrorKind::NotFound.into()
+        } else {
+            e
+        }
+    })
 }
 
 fn facts_of(file: &File) -> io::Result<Facts> {

@@ -13,6 +13,7 @@ use gf_contracts::ErrorCode;
 use gf_runtime::Result;
 use rusqlite::{OptionalExtension, params};
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -341,6 +342,8 @@ struct Reachable<'a> {
     left: HashSet<Vec<u16>>,
     /// Folders that waited and got to another place than the one that was planned.
     elsewhere: Vec<(PathBuf, PathBuf)>,
+    /// The names in folders as they are written there, until something is renamed.
+    names: HashMap<PathBuf, HashSet<OsString>>,
 }
 
 impl<'a> Reachable<'a> {
@@ -351,6 +354,7 @@ impl<'a> Reachable<'a> {
             arrivals: HashSet::new(),
             left: HashSet::new(),
             elsewhere: vec![],
+            names: HashMap::new(),
         }
     }
 
@@ -455,6 +459,19 @@ impl<'a> Reachable<'a> {
         }
     }
 
+    /// Whether an item that is there has its name in exactly this letter case.
+    fn is_written(&mut self, path: &Path) -> Found<bool> {
+        let (Some(folder), Some(name)) = (path.parent(), path.file_name()) else {
+            return Ok(false);
+        };
+        if !self.names.contains_key(folder) {
+            let there = self.disk.list_followed(folder).map_err(|_| Unreachable)?;
+            let names = there.into_iter().map(|(name, _)| name).collect();
+            self.names.insert(folder.to_owned(), names);
+        }
+        Ok(self.names[folder].contains(name))
+    }
+
     /// Finds out what became of an announced change, and brings an item that waits under its
     /// temporary name to a proper one.
     fn outcome(
@@ -548,8 +565,9 @@ impl<'a> Reachable<'a> {
                     return Ok(effect().filter(|_| self.folder_left(from)));
                 }
                 if names::key(from.as_os_str()) == names::key(to.as_os_str()) {
-                    // Only the letter case changed, so both names lead to the same item.
-                    return Ok(effect());
+                    let written = self.is_written(to)?;
+                    // Only the letter case changes, so both names lead to the same item.
+                    return Ok(effect().filter(|_| written));
                 }
                 // Without an identity both can look like the item; then nothing was moved.
                 let original = self.facts(from, None)?;
@@ -672,12 +690,14 @@ impl<'a> Reachable<'a> {
             .map(|to| Some(open.moved_to(to)))
     }
 
-    fn rename(&self, from: &Path, to: &Path) -> Found<()> {
+    fn rename(&mut self, from: &Path, to: &Path) -> Found<()> {
+        self.names.clear();
         self.disk.rename(from, to).map_err(|_| Unreachable)
     }
 
     /// Renames to `to`, or to the next free name when that is taken.
-    fn rename_near(&self, from: &Path, to: &Path) -> Found<PathBuf> {
+    fn rename_near(&mut self, from: &Path, to: &Path) -> Found<PathBuf> {
+        self.names.clear();
         let name = to.file_name().ok_or(Unreachable)?;
         let folder = self.disk.facts(from).is_ok_and(|facts| facts.is_folder());
         let others = (2..1000).map(|n| to.with_file_name(names::numbered(name, folder, n)));
