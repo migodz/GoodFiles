@@ -6,10 +6,11 @@ use common::{Scratch, context, document, slow};
 use gf_contracts::media::{
     ArchiveQuery, Block, CancelPreview, FindInPages, FindParams, GetArchiveEntries, GetPageText,
     GetPreview, GetProperties, GetRichText, GetSheetCells, PICTURE_HOST, PageParams, Preview,
-    PreviewParams, PreviewRequest, PropertiesParams, PropertyKey, PropertyValue, RichTextQuery,
-    SheetQuery,
+    PreviewParams, PreviewRequest, Previewed, PropertiesParams, PropertyKey, PropertyValue,
+    RichTextQuery, SheetQuery,
 };
 use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
+use gf_runtime::Context;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -26,10 +27,14 @@ fn params(path: &Path, request: u32) -> PreviewParams {
     }
 }
 
+fn show(context: &Context, path: &Path) -> Result<Previewed, ErrorInfo> {
+    context.call::<GetPreview>(params(path, 1))
+}
+
 #[test]
 fn previews_come_from_the_separate_process() {
     let context = context();
-    let show = |path: &Path| context.call::<GetPreview>(params(path, 1)).unwrap();
+    let show = |path: &Path| show(&context, path).unwrap().preview;
     let ours = |url: &str| url.starts_with(&format!("https://{PICTURE_HOST}/"));
 
     let text = Scratch::new("a.rs", "// 注释\r\nfn a() {}\r\n".as_bytes()).unwrap();
@@ -45,6 +50,7 @@ fn previews_come_from_the_separate_process() {
             contents,
             cover,
             outline,
+            ..
         } => {
             let outline: Vec<_> = outline.iter().map(|h| (h.level, h.block)).collect();
             assert_eq!(outline, [(0, 0), (0, 1), (1, 3)]);
@@ -73,9 +79,12 @@ fn previews_come_from_the_separate_process() {
 #[test]
 fn the_contents_are_read_part_by_part() {
     let context = context();
+    let book = document("formats.xlsx");
+    let version = show(&context, &book).unwrap().version;
     let cells = |sheet| {
         context.call::<GetSheetCells>(SheetQuery {
-            item: item(&document("formats.xlsx")),
+            item: item(&book),
+            version: version.clone(),
             sheet,
             first_row: 999,
             first_column: 1,
@@ -90,11 +99,13 @@ fn the_contents_are_read_part_by_part() {
     assert_eq!(cells(2).unwrap_err().code, ErrorCode::NotFound);
 
     let pdf = document("outline.pdf");
+    let version = show(&context, &pdf).unwrap().version;
     let page = |page| {
         let item = item(&pdf);
         let request = 1;
         context.call::<GetPageText>(PageParams {
             item,
+            version: version.clone(),
             page,
             request,
         })
@@ -103,6 +114,7 @@ fn the_contents_are_read_part_by_part() {
     assert_eq!(page(4).unwrap_err().code, ErrorCode::NotFound);
     let found = context.call::<FindInPages>(FindParams {
         item: item(&pdf),
+        version: version.clone(),
         request: 1,
         text: "COLOURS".into(),
         offset: 1,
@@ -112,22 +124,30 @@ fn the_contents_are_read_part_by_part() {
 
     let long = "# 标题\n\n文字 [链接](https://example.com)\n\n".repeat(300);
     let long = Scratch::new("long.md", long.as_bytes()).unwrap();
-    let preview = context.call::<GetPreview>(params(&long.0, 1)).unwrap();
+    let Previewed { version, preview } = show(&context, &long.0).unwrap();
     let Preview::Text { formatted, .. } = preview else {
         panic!("{preview:?}");
     };
     assert_eq!(formatted.unwrap().next, Some(200));
-    let more = context.call::<GetRichText>(RichTextQuery {
-        item: item(&long.0),
-        from: 599,
-        request: 1,
-    });
-    let more = more.unwrap();
+    let more = || {
+        context.call::<GetRichText>(RichTextQuery {
+            item: item(&long.0),
+            version: version.clone(),
+            from: 599,
+            request: 1,
+        })
+    };
+    let changed = more;
+    let more = more().unwrap();
     let [Block::Paragraph { text }] = more.blocks.as_slice() else {
         panic!("{more:?}");
     };
     assert_eq!(text[1].link.as_deref(), Some("https://example.com"));
     assert_eq!(more.next, None);
+    std::fs::write(&long.0, b"# Another text").unwrap();
+    let error = changed().unwrap_err();
+    assert_eq!(error.code, ErrorCode::Changed);
+    assert_eq!(error.path.as_deref(), long.0.to_str());
 }
 
 #[test]
@@ -148,11 +168,15 @@ fn an_archive_is_read_folder_by_folder() {
     contents.extend([length.to_le_bytes(), start.to_le_bytes()].concat());
     contents.extend([0, 0]);
     let file = Scratch::new("a.zip", &contents).unwrap();
-    let preview = context.call::<GetPreview>(params(&file.0, 1)).unwrap();
-    assert!(matches!(preview, Preview::Archive { items: 2, .. }));
+    let Previewed { version, preview } = show(&context, &file.0).unwrap();
+    let [Preview::Archive { files, folders, .. }] = [preview] else {
+        panic!("no archive");
+    };
+    assert_eq!((files, folders), (1, 1));
     let open = |folder: &str| {
         let query = ArchiveQuery {
             item: item(&file.0),
+            version: version.clone(),
             folder: folder.into(),
             offset: 0,
             limit: 200,

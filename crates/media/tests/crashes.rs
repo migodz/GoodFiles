@@ -38,7 +38,19 @@ enum ReadArchiveEntries {}
 impl Call for ReadArchiveEntries {
     const NAME: &'static str = "media.readArchiveEntries";
     type Params = Folder;
-    type Result = ArchiveEntries;
+    type Result = Part;
+}
+
+#[derive(Serialize, Deserialize)]
+struct Part {
+    contents: ArchiveEntries,
+    version: Version,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Version {
+    size: u64,
+    modified: i64,
 }
 
 fn register(services: &mut Services) {
@@ -55,11 +67,17 @@ fn register(services: &mut Services) {
         if params.folder == "crash" {
             std::process::abort();
         }
-        let entries = ArchiveEntries {
-            entries: vec![],
-            total: std::process::id(),
+        let part = Part {
+            contents: ArchiveEntries {
+                entries: vec![],
+                total: std::process::id(),
+            },
+            version: Version {
+                size: 0,
+                modified: 0,
+            },
         };
-        Ok(entries.into())
+        Ok(part.into())
     });
 }
 
@@ -102,6 +120,7 @@ fn a_document_stays_in_its_process() {
     let process = |path: &str, folder: &str| {
         let query = ArchiveQuery {
             item: item(path),
+            version: String::new(),
             folder: folder.into(),
             offset: 0,
             limit: 1,
