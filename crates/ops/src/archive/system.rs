@@ -7,6 +7,8 @@ use std::time::{Duration, SystemTime};
 pub const FOLDER: u32 = 0x10;
 /// Read-only, hidden, system and archive. The others describe how a file is stored.
 pub const KEPT: u32 = 0x27;
+/// Hidden files in an archive would arrive without anyone noticing.
+pub const HIDDEN: u32 = 0x6;
 
 /// Windows counts 100 ns from 1601.
 const TICKS: u64 = 10_000_000;
@@ -59,7 +61,7 @@ mod imp {
     use std::path::Path;
     use std::time::SystemTime;
     use windows::Win32::Foundation::{FILETIME, SYSTEMTIME};
-    use windows::Win32::Globalization::GetACP;
+    use windows::Win32::Globalization::{GetACP, GetUserDefaultLCID, GetUserDefaultUILanguage};
     use windows::Win32::Storage::FileSystem::{
         FILE_FLAGS_AND_ATTRIBUTES, GetDiskFreeSpaceExW, SetFileAttributesW,
     };
@@ -158,14 +160,18 @@ mod imp {
 
     /// The language that names without a stated encoding are most likely in, as a domain.
     pub fn language() -> Option<&'static [u8]> {
-        // SAFETY: Takes no arguments.
-        match unsafe { GetACP() } {
-            932 => Some(b"jp"),
-            936 => Some(b"cn"),
-            949 => Some(b"kr"),
-            950 => Some(b"tw"),
-            _ => None,
-        }
+        // SAFETY: These functions take no arguments.
+        let (page, display, region) = unsafe {
+            (
+                GetACP(),
+                GetUserDefaultUILanguage(),
+                GetUserDefaultLCID() as u16,
+            )
+        };
+        // The code page is that of the computer, and says nothing when it is UTF-8 or Western.
+        super::of_code_page(page)
+            .or_else(|| super::of_language(display))
+            .or_else(|| super::of_language(region))
     }
 
     fn mark_of(path: &Path) -> std::path::PathBuf {
@@ -298,6 +304,36 @@ mod imp {
 }
 
 pub use imp::*;
+
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only used on Windows and in tests")
+)]
+pub fn of_code_page(page: u32) -> Option<&'static [u8]> {
+    match page {
+        932 => Some(b"jp"),
+        936 => Some(b"cn"),
+        949 => Some(b"kr"),
+        950 => Some(b"tw"),
+        _ => None,
+    }
+}
+
+/// From the number of a language of Windows: ten bits for the language, six for the variant.
+#[cfg_attr(
+    not(windows),
+    allow(dead_code, reason = "only used on Windows and in tests")
+)]
+pub fn of_language(language: u16) -> Option<&'static [u8]> {
+    match (language & 0x3FF, language >> 10) {
+        // Taiwan, Hong Kong, Macau, and traditional Chinese in general.
+        (0x04, 1 | 3 | 5 | 31) => Some(b"tw"),
+        (0x04, _) => Some(b"cn"),
+        (0x11, _) => Some(b"jp"),
+        (0x12, _) => Some(b"kr"),
+        _ => None,
+    }
+}
 
 /// Bytes on a drive.
 #[derive(Debug, Clone, Copy)]

@@ -1,3 +1,5 @@
+mod hostile;
+
 use super::pack::Packed;
 use super::unpack::Unpacked;
 use super::unpack::{LIMITS, Limits, unpack_within};
@@ -237,11 +239,9 @@ fn round_trip(format: Format, level: CompressionLevel, password: Option<&str>) {
         tree(&place.path("in")),
         "{case}"
     );
-    let whole = SystemTime::UNIX_EPOCH + Duration::from_secs(1_152_000_001);
-    let exact = matches!(format, Format::Zip | Format::SevenZip);
     for name in ["out/in/z.txt", "out/in/empty folder"] {
         let found = fs::metadata(place.path(name)).unwrap().modified().unwrap();
-        assert_eq!(found, if exact { modified } else { whole }, "{case} {name}");
+        assert_eq!(found, modified, "{case} {name}");
     }
 }
 
@@ -718,6 +718,8 @@ fn archives_that_expand_too_much_are_stopped() {
     let small = Limits {
         allowed: 1 << 20,
         ratio: 10,
+        // Half of a real drive would be enough for these files.
+        space: |_| None,
         ..LIMITS
     };
     let full = Limits {
@@ -935,7 +937,8 @@ fn attributes_and_the_mark_of_the_internet_are_kept() {
         place.unpack(&archive).unwrap();
         let file = place.path("out/in/hidden.txt");
         let attributes = fs::metadata(&file).unwrap().file_attributes();
-        assert_eq!(attributes & 0x3, 0x3, "{format:?}");
+        // Read-only comes back. Hidden files would arrive without anyone noticing.
+        assert_eq!(attributes & 0x3, 0x1, "{format:?}");
         // Wine has no alternate data streams, so there is no mark on either side.
         assert_eq!(system::mark(&file), mark, "{format:?}");
     }

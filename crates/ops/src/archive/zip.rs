@@ -3,15 +3,16 @@
 use super::pack::{Job, Output, kept};
 use super::system::{self, Date};
 use super::text::Names;
-use super::{Entry, Input, Kind, MOST_ENTRIES, Side, Visit, copy, damaged, safe};
+use super::{Entry, Input, Kind, MEMORY, MOST_ENTRIES, Side, Summed, Visit, copy, damaged, safe};
 use ::zip::result::ZipError;
 use ::zip::write::{FullFileOptions, SimpleFileOptions};
 use ::zip::{AesMode, CompressionMethod, DateTime, System, ZipArchive, ZipWriter};
 use gf_contracts::ops::CompressionLevel;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
+use lzma_rust2::{LzmaReader, XzReader, lzma_get_memory_usage_by_props};
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::time::SystemTime;
 
 pub fn read<'a>(
@@ -19,19 +20,34 @@ pub fn read<'a>(
     password: Option<&str>,
     visit: &mut dyn Visit,
 ) -> Result<()> {
+    read_with(open, password, system::language(), visit)
+}
+
+pub fn read_with<'a>(
+    open: &dyn Fn() -> Result<Input<'a>>,
+    password: Option<&str>,
+    language: Option<&'static [u8]>,
+    visit: &mut dyn Visit,
+) -> Result<()> {
     let mut archive = ZipArchive::new(open()?).map_err(failed)?;
     if archive.len() > MOST_ENTRIES {
         return Err(ErrorCode::TooLarge.into());
     }
     let index = Index::read(&mut open()?, archive.central_directory_start());
-    let names = Names::guess(archive.file_names_raw());
+    let unmarked = (0..archive.len()).filter_map(|number| {
+        let file = archive.by_index_data(number).ok()?;
+        let marked = index.is_marked(file.central_header_start(), file.name_raw());
+        (!marked).then(|| file.name_raw().to_owned())
+    });
+    let names = Names::guess_with(unmarked, language);
     // ZipCrypto accepts one of 256 wrong passwords. Once a checksum was right, the password is.
     let mut proven = false;
     for number in 0..archive.len() {
         let file = archive.by_index_data(number).map_err(failed)?;
+        let marked = index.is_marked(file.central_header_start(), file.name_raw());
         let name = match names.decode(file.name_raw()) {
-            Some(name) => name,
-            None => file.name().map_err(failed)?.into_owned(),
+            Some(name) if !marked => name,
+            _ => file.name().map_err(failed)?.into_owned(),
         };
         let more = index.more.get(&file.central_header_start());
         let entry = Entry {
@@ -51,7 +67,15 @@ pub fn read<'a>(
             encrypted: file.encrypted(),
         };
         let aes = more.is_some_and(|more| more.aes);
+        let method = file.compression();
+        let dictionary = matches!(method, CompressionMethod::Lzma | CompressionMethod::Xz);
         visit.entry(&entry, &mut |to| {
+            if dictionary && !entry.encrypted {
+                return unpack_lzma(&mut archive, number, to);
+            }
+            if dictionary {
+                available()?;
+            }
             let password = password.filter(|_| entry.encrypted).map(str::as_bytes);
             let mut content = match password {
                 Some(password) => archive.by_index_decrypt(number, password),
@@ -84,6 +108,55 @@ pub fn read<'a>(
     Ok(())
 }
 
+/// The library gives these methods as much memory as the archive asks for.
+fn unpack_lzma(
+    archive: &mut ZipArchive<Input<'_>>,
+    number: usize,
+    to: &mut dyn Write,
+) -> Result<()> {
+    let mut raw = archive.by_index_raw(number).map_err(failed)?;
+    let (method, size, sum) = (raw.compression(), raw.size(), raw.crc32());
+    let most = u32::try_from(MEMORY >> 10).unwrap_or(u32::MAX);
+    let decoder: Box<dyn Read + '_> = if method == CompressionMethod::Xz {
+        Box::new(XzReader::new_mem_limit(raw, false, most))
+    } else {
+        // Version of the program, length of the properties, properties.
+        let mut head = [0; 9];
+        raw.read_exact(&mut head).map_err(|e| damaged(&e))?;
+        let [_, _, 5, 0, properties, dictionary @ ..] = head else {
+            return Err(ErrorCode::Corrupt.into());
+        };
+        // More than the size of the file is of no use.
+        let dictionary = u64::from(u32::from_le_bytes(dictionary)).min(size);
+        let dictionary = u32::try_from(dictionary).unwrap_or(u32::MAX);
+        let needed = lzma_get_memory_usage_by_props(dictionary, properties);
+        if needed.map_err(|e| damaged(&e))? > most {
+            return Err(ErrorCode::TooLarge.into());
+        }
+        let decoder = LzmaReader::new_with_props(raw, size, properties, dictionary, None);
+        Box::new(decoder.map_err(|e| damaged(&e))?)
+    };
+    // One byte more shows that the size is wrong.
+    let mut decoder = decoder.take(size.saturating_add(1));
+    let mut content = Summed::new(&mut decoder);
+    match copy(&mut content, to) {
+        Ok(length) if length == size && content.crc.sum() == sum => Ok(()),
+        Ok(_) => Err(ErrorCode::Corrupt.into()),
+        Err(Side::From(e)) if e.kind() == io::ErrorKind::OutOfMemory => {
+            Err(ErrorCode::TooLarge.into())
+        }
+        Err(Side::From(e) | Side::To(e)) => Err(damaged(&e)),
+    }
+}
+
+/// How much memory an encrypted file asks for is only known to the library, which ends the
+/// application when there is not enough. Both methods can address 4 GB.
+fn available() -> Result<()> {
+    let mut most = Vec::<u8>::new();
+    let most = most.try_reserve_exact(4 << 30);
+    most.map_err(|_| ErrorCode::TooLarge.into())
+}
+
 /// What the library does not tell without going to every single file.
 #[derive(Default)]
 struct Index {
@@ -98,9 +171,17 @@ struct Index {
 struct More {
     modified: Option<SystemTime>,
     aes: bool,
+    /// The name is in UTF-8.
+    utf8: bool,
 }
 
 impl Index {
+    /// Whether the archive says that the name at this position is in UTF-8. Some old programs say
+    /// so about every name.
+    fn is_marked(&self, at: u64, name: &[u8]) -> bool {
+        self.more.get(&at).is_some_and(|more| more.utf8) && str::from_utf8(name).is_ok()
+    }
+
     fn read(file: &mut (impl Read + Seek), start: u64) -> Self {
         let mut index = Self::default();
         // Whatever cannot be read here fails in the library too.
@@ -122,7 +203,9 @@ impl Index {
             let mut data = vec![0; usize::from(name) + usize::from(extra) + usize::from(comment)];
             file.read_exact(&mut data)?;
             let (name, rest) = data.split_at(name.into());
-            self.more.insert(at, More::parse(&rest[..extra.into()]));
+            let mut more = More::parse(&rest[..extra.into()]);
+            more.utf8 = length(8) & 0x800 != 0;
+            self.more.insert(at, more);
             if !seen.insert(name.to_owned()) {
                 self.repeated.push(name.to_owned());
             }
