@@ -54,6 +54,22 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # The version is that of hayro.
 skrifa = "0.50"
+# Decodes sound for waveforms. Everything about tags is read by gf-media itself.
+symphonia = { version = "0.6", default-features = false, features = [
+  "aac",
+  "adpcm",
+  "aiff",
+  "alac",
+  "flac",
+  "isomp4",
+  "mkv",
+  "mpa",
+  "ogg",
+  "opt-simd",
+  "pcm",
+  "vorbis",
+  "wav",
+] }
 ts-rs = "12"
 unicode-normalization = "0.1"
 zip = { version = "9", default-features = false, features = ["deflate"] }
