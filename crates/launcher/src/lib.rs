@@ -41,12 +41,14 @@ pub fn start(
     let mut args: Vec<_> = args.into_iter().collect();
     if args.first().is_some_and(|first| first == AFTER_EXIT) {
         args.remove(0);
-        wait_until(patience.exit, || installation.running().is_none());
+        if let Some(version) = installation.running(&[]) {
+            wait_until(patience.exit, || !installation.runs(&version));
+        }
     }
     let mut launch = Launch {
         installation,
         args,
-        damaged: Vec::new(),
+        given_up: Vec::new(),
     };
 
     // Nearly every start: read one file, start one program.
@@ -80,14 +82,14 @@ pub fn start(
 struct Launch<'a> {
     installation: &'a Installation,
     args: Vec<OsString>,
-    /// Versions that could not be started, each tried once.
-    damaged: Vec<String>,
+    /// Versions that did not start or did not work. Each is tried once.
+    given_up: Vec<String>,
 }
 
 impl Launch<'_> {
     /// `None` when the choice has changed and has to be made again.
     fn next(&mut self, patience: Duration) -> Option<io::Result<()>> {
-        if self.installation.running().is_some() {
+        if self.installation.running(&self.given_up).is_some() {
             return Some(self.without_update());
         }
         // Stored before the start: a version that takes the computer down counts as well.
@@ -100,11 +102,14 @@ impl Launch<'_> {
         };
         match (attempt, self.version(&version)) {
             (Attempt::Plain, Ok(_)) => Some(Ok(())),
-            (Attempt::Plain, Err(error)) if is_damaged(&error) => match self.replace(version) {
-                Ok(other) if self.installation.set(&other).is_ok() => None,
-                Ok(_) => Some(self.without_update()),
-                Err(_) => Some(Err(error)),
-            },
+            (Attempt::Plain, Err(error)) if is_damaged(&error) => {
+                self.given_up.push(version);
+                match self.other() {
+                    Ok(other) if self.installation.set(&other).is_ok() => None,
+                    Ok(_) => Some(self.without_update()),
+                    Err(_) => Some(Err(error)),
+                }
+            }
             (Attempt::Plain, Err(error)) => Some(Err(error)),
             (Attempt::Watched, Ok(child)) => self.watch(&version, child, patience),
             (Attempt::Watched, Err(error)) => self.take_back(&version, None, &error.to_string()),
@@ -151,19 +156,22 @@ impl Launch<'_> {
             }
             on_trial
         });
-        match (taken, child) {
+        match (&taken, child) {
+            (Ok(false), _) => return Some(Ok(())),
+            // Nothing can be stored, so its answer could not be either. Perhaps it works, and
+            // ending it could interrupt the user.
+            (Err(_), Some(_)) => return Some(Ok(())),
+            (_, None) => {}
             (Ok(true), Some(mut child)) => {
                 let _ = child.kill();
                 // It does nothing any more, even if Windows cannot remove it yet.
                 wait_until(END, || child.try_wait().is_ok_and(|exit| exit.is_some()));
-                None
             }
-            (Ok(true), None) => None,
-            (Ok(false), _) => Some(Ok(())),
-            // Nothing can be stored, so its answer could not be either. Perhaps it works, and
-            // ending it could interrupt the user.
-            (Err(_), Some(_)) => Some(Ok(())),
-            (Err(_), None) => Some(self.without_update()),
+        }
+        self.given_up.push(version.into());
+        match taken {
+            Ok(_) => None,
+            Err(_) => Some(self.without_update()),
         }
     }
 
@@ -171,12 +179,12 @@ impl Launch<'_> {
     /// arguments. Without one, starts what has worked before and leaves the update for a later
     /// start.
     fn without_update(&mut self) -> io::Result<()> {
-        if let Some(running) = self.installation.running() {
+        if let Some(running) = self.installation.running(&self.given_up) {
             return self.version(&running).map(drop);
         }
         let mut state = match self.installation.state() {
             Ok(state) => state,
-            Err(_) => self.installation.other(&[])?,
+            Err(_) => self.other()?,
         };
         loop {
             let known = match state.trial {
@@ -185,22 +193,22 @@ impl Launch<'_> {
             };
             match self.version(&known) {
                 Err(error) if is_damaged(&error) => {
-                    state = self.replace(known).map_err(|_| error)?;
+                    self.given_up.push(known);
+                    state = self.other().map_err(|_| error)?;
                 }
                 result => return result.map(drop),
             }
         }
     }
 
-    /// The state without a version whose files are damaged.
-    fn replace(&mut self, damaged: String) -> io::Result<State> {
-        self.damaged.push(damaged);
+    /// What to start instead of the versions that did not work.
+    fn other(&self) -> io::Result<State> {
         let failed = self
             .installation
             .state()
             .ok()
             .and_then(|state| state.failed);
-        let mut except: Vec<_> = self.damaged.iter().map(String::as_str).collect();
+        let mut except: Vec<_> = self.given_up.iter().map(String::as_str).collect();
         except.extend(failed.iter().map(|failed| failed.version.as_str()));
         let other = self.installation.other(&except)?;
         Ok(State { failed, ..other })

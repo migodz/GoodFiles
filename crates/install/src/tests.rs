@@ -135,6 +135,7 @@ fn a_damaged_state_is_replaced_by_the_newest_version() {
         r#"{"current":"..\\..\\x"}"#,
         r#"{"current":"../x"}"#,
         r#"{"current":"/x"}"#,
+        r#"{"current":"2024"}"#,
         r#"{"current":"C:x"}"#,
         r#"{"current":"1.9.0","next":"../x"}"#,
         r#"{"current":"1.9.0","trial":{"previous":"../x","starts":2}}"#,
@@ -210,7 +211,10 @@ fn only_the_current_version_confirms() {
     assert!(folder.0.is_on_trial(&new));
     assert!(!folder.0.confirm(&old).unwrap());
     assert_eq!(folder.0.state().unwrap(), state);
+    // Nothing but the state knows which one works; without it, the newer one is on trial.
+    assert_eq!(folder.0.other(&[]).unwrap(), on_trial("1.1.0", "1.0.0", 0));
     assert!(folder.0.confirm(&new).unwrap());
+    assert_eq!(folder.0.other(&[]).unwrap(), State::new("1.1.0".into()));
     assert!(!folder.0.is_on_trial(&new));
     assert_eq!(folder.0.state().unwrap(), State::new("1.1.0".into()));
 }

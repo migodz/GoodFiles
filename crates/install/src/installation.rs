@@ -18,6 +18,9 @@ pub struct Installation {
 
 const STATE: &str = "state.json";
 const VERSIONS: &str = "versions";
+/// In the folder of a version that has worked after an update. Tells it from one that was only
+/// prepared when the state is lost.
+const CONFIRMED: &str = "confirmed";
 
 impl Installation {
     pub fn at(root: impl Into<PathBuf>) -> Self {
@@ -73,16 +76,17 @@ impl Installation {
     }
 
     /// The version in which the application runs, which does not have to be the current one.
-    pub fn running(&self) -> Option<String> {
+    pub fn running(&self, except: &[String]) -> Option<String> {
         let state = self.state().unwrap_or_default();
-        if self.runs(&state.current) {
+        let runs = |name: &str| !except.iter().any(|other| other == name) && self.runs(name);
+        if state.trial.is_none() && runs(&state.current) {
             return Some(state.current);
         }
         // A virus scanner looks like it for a moment, above all at a version that is still new.
         self.names().ok()?.into_iter().find(|name| {
-            state.next.as_ref() != Some(name) && self.runs(name) && {
+            state.next.as_ref() != Some(name) && runs(name) && {
                 std::thread::sleep(Duration::from_millis(500));
-                self.runs(name)
+                runs(name)
             }
         })
     }
@@ -163,8 +167,8 @@ impl Installation {
         }
     }
 
-    /// What to start when the state is of no use: the newest version, on trial if there is one
-    /// more to come back to.
+    /// What to start when the state is of no use: the newest version that has worked before.
+    /// Without one the newest of all, on trial if there is one more to come back to.
     pub fn other(&self, except: &[&str]) -> io::Result<State> {
         let mut names: Vec<_> = self
             .names()?
@@ -173,6 +177,10 @@ impl Installation {
             .filter_map(|name| Some((semver::Version::parse(&name).ok()?, name)))
             .collect();
         names.sort();
+        let confirmed = |(_, name): &&(_, String)| self.version(name).join(CONFIRMED).exists();
+        if let Some((_, name)) = names.iter().rfind(confirmed) {
+            return Ok(State::new(name.clone()));
+        }
         let (_, current) = names.pop().ok_or(ErrorKind::NotFound)?;
         Ok(State {
             trial: names.pop().map(|(_, previous)| Trial {
@@ -256,14 +264,10 @@ fn in_use(program: &Path) -> bool {
 
 const SHARING_VIOLATION: i32 = 32;
 
-/// Only what a version number consists of, so that a damaged state never leads out of the
-/// installation.
+/// A version number has no characters that lead out of the installation, so a damaged state
+/// never does.
 fn is_name(name: &str) -> bool {
-    name.len() <= 64
-        && name.starts_with(|first: char| first.is_ascii_digit())
-        && name
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
+    name.len() <= 64 && semver::Version::parse(name).is_ok()
 }
 
 /// Tells the launcher that this version works. Call it as soon as the application can be used,
@@ -301,6 +305,7 @@ impl Installation {
         if own != Some(state.current.as_str()) || state.trial.is_none() {
             return Ok(own == Some(state.current.as_str()));
         }
+        File::create(self.version(&state.current).join(CONFIRMED))?;
         self.change(|state| {
             let is_current = own == Some(state.current.as_str());
             if is_current {

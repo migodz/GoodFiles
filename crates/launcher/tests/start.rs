@@ -32,6 +32,8 @@ const STAYS: &str = "stays";
 const BLOCKS: &str = "blocks";
 /// Reports that it works when the launcher has just given up.
 const LATE: &str = "late";
+/// Leaves a second process open and fails.
+const LEAVES: &str = "leaves";
 /// Stays open without a report.
 const SILENT: &str = "silent";
 
@@ -42,7 +44,7 @@ fn main() -> ExitCode {
     if program.file_name().is_some_and(|name| name == PROGRAM) {
         return application(program.parent().unwrap());
     }
-    let tests: [(&str, Test); 26] = [
+    let tests: [(&str, Test); 31] = [
         ("a known version starts with all arguments", known),
         ("an update that works stays", update_works),
         ("an update that fails is taken back", update_fails),
@@ -61,10 +63,18 @@ fn main() -> ExitCode {
             "a damaged version while nothing can be stored",
             damaged_unwritable,
         ),
+        ("a version that failed is not chosen again", failed_before),
         ("a program in use for a moment starts", scanned),
         ("a state that cannot be read", unreadable),
+        (
+            "an unreadable state changes nothing for long",
+            unreadable_once,
+        ),
+        ("an update waits while no launcher can lead", no_turn),
         ("the version that runs gets the arguments", old_version_runs),
         ("a silent version gets the arguments", silent_version_runs),
+        ("an update that fails leaves a process", remains),
+        ("a version on trial that is scanned", scanned_trial),
         ("an answer in the last moment counts", late_answer),
         ("an update waits while nothing can be stored", unwritable),
         (
@@ -102,6 +112,15 @@ fn application(folder: &Path) -> ExitCode {
         .skip(1)
         .map(|arg| arg.into_string().unwrap())
         .collect();
+    let stay = || {
+        while root.join("open").exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    if args.first().is_some_and(|first| first == LEAVES) {
+        stay();
+        return ExitCode::SUCCESS;
+    }
     let mut started = OpenOptions::new()
         .create(true)
         .append(true)
@@ -110,11 +129,6 @@ fn application(folder: &Path) -> ExitCode {
     let line = format!("{version} {}\n", args.join("|"));
     started.write_all(line.as_bytes()).unwrap();
     drop(started);
-    let stay = || {
-        while root.join("open").exists() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
     match fs::read_to_string(folder.join("behaviour"))
         .unwrap()
         .as_str()
@@ -130,13 +144,25 @@ fn application(folder: &Path) -> ExitCode {
             stay();
         }
         SILENT => stay(),
-        LATE => Installation::at(root)
-            .change(|state| {
-                // Meanwhile the launcher waits to take this version back.
-                std::thread::sleep(PATIENCE.first_start + Duration::from_secs(1));
-                state.confirm();
-            })
-            .unwrap(),
+        LEAVES => {
+            // Outlives this process on purpose.
+            #[allow(clippy::zombie_processes)]
+            Command::new(std::env::current_exe().unwrap())
+                .arg(LEAVES)
+                .spawn()
+                .unwrap();
+            return ExitCode::FAILURE;
+        }
+        LATE => {
+            Installation::at(root)
+                .change(|state| {
+                    // Meanwhile the launcher waits to take this version back.
+                    std::thread::sleep(PATIENCE.first_start + Duration::from_secs(1));
+                    state.confirm();
+                })
+                .unwrap();
+            stay();
+        }
         BLOCKS => {
             fs::create_dir(root.join("state.new")).unwrap();
             if !root.join("open").exists() {
@@ -198,6 +224,16 @@ impl Folder {
                 return lines;
             }
             assert!(since.elapsed() < LONG, "only {lines:?} started");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    /// Lets the versions that stay open end, and waits for this one.
+    fn close(&self, version: &str) {
+        fs::remove_file(self.file("open")).unwrap();
+        let since = Instant::now();
+        while self.installation.runs(version) {
+            assert!(since.elapsed() < LONG, "{version} still runs");
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -367,17 +403,21 @@ fn scan(file: &Path) -> File {
     options.open(file).unwrap()
 }
 
-fn scanned(folder: &Folder) {
-    folder.add("1.0.0", WORKS);
-    folder.set("1.0.0", None);
-    let scan = scan(&folder.installation.program("1.0.0"));
+fn while_scanned(folder: &Folder, version: &str, action: impl FnOnce()) {
+    let scan = scan(&folder.installation.program(version));
     std::thread::scope(|scope| {
         scope.spawn(|| {
             std::thread::sleep(Duration::from_millis(300));
             drop(scan);
         });
-        folder.start(&["x"]).unwrap();
+        action();
     });
+}
+
+fn scanned(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.set("1.0.0", None);
+    while_scanned(folder, "1.0.0", || folder.start(&["x"]).unwrap());
     assert_eq!(folder.started(1), ["1.0.0 x"]);
 }
 
@@ -387,7 +427,7 @@ fn scanned_update(folder: &Folder) {
     folder.set("1.0.0", Some("1.1.0"));
     if cfg!(windows) {
         let _scan = scan(&folder.installation.program("1.1.0"));
-        assert_eq!(folder.installation.running(), None);
+        assert_eq!(folder.installation.running(&[]), None);
     }
     folder.start(&[]).unwrap();
     assert_eq!(folder.started(1), ["1.1.0 "]);
@@ -449,9 +489,78 @@ fn late_answer(folder: &Folder) {
     folder.add("1.0.0", WORKS);
     folder.add("1.1.0", LATE);
     folder.set("1.0.0", Some("1.1.0"));
+    fs::write(folder.file("open"), "").unwrap();
     folder.start(&[]).unwrap();
+    folder.close("1.1.0");
     assert_eq!(folder.started(1), ["1.1.0 "]);
     assert_eq!(folder.state(), State::new("1.1.0".into()));
+}
+
+/// Its files are still in use when the old version starts.
+fn remains(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", LEAVES);
+    folder.set("1.0.0", Some("1.1.0"));
+    fs::write(folder.file("open"), "").unwrap();
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(2), ["1.1.0 x", "1.0.0 x"]);
+    folder.close("1.1.0");
+    taken_back(folder);
+}
+
+fn scanned_trial(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", FAILS);
+    folder.installation.set(&trial("1.1.0", "1.0.0")).unwrap();
+    while_scanned(folder, "1.1.0", || folder.start(&["x"]).unwrap());
+    assert_eq!(folder.started(2), ["1.1.0 x", "1.0.0 x"]);
+    taken_back(folder);
+}
+
+/// 1.1.0 is a proven update and 1.0.0 not yet removed.
+fn unreadable_once(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", STAYS);
+    folder.set("1.0.0", Some("1.1.0"));
+    fs::write(folder.file("open"), "").unwrap();
+    folder.start(&[]).unwrap();
+    folder.started(1);
+    folder.close("1.1.0");
+    fs::write(folder.file("open"), "").unwrap();
+    let (state, away) = (folder.file("state.json"), folder.file("away"));
+    fs::rename(&state, &away).unwrap();
+    fs::create_dir(&state).unwrap();
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(2)[1], "1.1.0 x");
+    fs::remove_dir(&state).unwrap();
+    fs::rename(&away, &state).unwrap();
+    folder.start(&["y"]).unwrap();
+    assert_eq!(folder.started(3)[2], "1.1.0 y");
+    folder.close("1.1.0");
+}
+
+/// A folder in the place of the file keeps every launcher from having it.
+fn no_turn(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", WORKS);
+    folder.set("1.0.0", Some("1.1.0"));
+    fs::create_dir(folder.file("start.lock")).unwrap();
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(1), ["1.0.0 x"]);
+    assert_eq!(folder.state().next.as_deref(), Some("1.1.0"));
+}
+
+fn failed_before(folder: &Folder) {
+    for version in ["1.0.0", "1.1.0", "1.2.0"] {
+        folder.add(version, WORKS);
+    }
+    fs::write(folder.installation.program("1.1.0"), "damaged").unwrap();
+    let mut state = trial("1.2.0", "1.1.0");
+    state.take_back("it fails");
+    folder.installation.set(&state).unwrap();
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(1), ["1.0.0 x"]);
+    assert_eq!(folder.state().failed, state.failed);
 }
 
 /// A folder in the place of the temporary file keeps the state from being stored.
