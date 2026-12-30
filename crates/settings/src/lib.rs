@@ -1,8 +1,8 @@
 //! Settings, kept in one JSON file. Contract: `gf_contracts::settings`.
 
 use gf_contracts::settings::{
-    ExportSettings, GetSettings, ImportSettings, ResetSettings, SetSettings, SettingsChanged,
-    SettingsMap,
+    ExportSettings, GetSettings, ImportSettings, NOT_IN_FILES, ResetSettings, SetSettings,
+    SettingsChanged, SettingsMap,
 };
 use gf_contracts::{Empty, ErrorCode, ErrorInfo};
 use gf_runtime::{Builder, Module, Result};
@@ -43,6 +43,16 @@ impl Settings {
             stopping: AtomicBool::new(false),
             patience: PATIENCE,
         }
+    }
+
+    /// For the host itself. `settings.get` answers with the defaults when the file cannot be read
+    /// or is damaged; this fails, so that nothing is recorded or deleted because of a default
+    /// that the user may have changed. Works beside the module, on a value of its own.
+    pub fn stored(&self) -> Result<SettingsMap> {
+        // As in `values`.
+        let _others = self.lock(READING_PATIENCE);
+        load(&self.file)?
+            .map_err(|_| ErrorInfo::new(ErrorCode::Corrupt).at(self.file.to_string_lossy()))
     }
 
     fn values(&self) -> Result<SettingsMap> {
@@ -153,7 +163,12 @@ impl Module for Settings {
             LANE,
             |_| 0,
             move |_, params| {
-                write(Path::new(&params.path), &this.values()?)?;
+                let path = Path::new(&params.path);
+                // The settings would lose what is left out.
+                if is_same(path, &this.file) {
+                    return Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(&params.path));
+                }
+                write(path, &for_files(this.values()?))?;
                 Ok(Empty {})
             },
         );
@@ -166,12 +181,13 @@ impl Module for Settings {
                     .map_err(|e| ErrorInfo::from_io(&e).at(&params.path))?;
                 let imported: SettingsMap = serde_json::from_slice(&bytes)
                     .map_err(|_| ErrorInfo::new(ErrorCode::Corrupt).at(&params.path))?;
+                let imported = for_files(imported);
                 self.change(|all| all.values.extend(imported.values.clone()))?;
                 context.emit(SettingsChanged {
-                    values: imported.values,
+                    values: imported.values.clone(),
                     reset: vec![],
                 });
-                self.values()
+                Ok(imported)
             },
         );
     }
@@ -183,18 +199,36 @@ impl Module for Settings {
     }
 }
 
+/// What may be in a file that the user keeps or gets from elsewhere.
+fn for_files(mut settings: SettingsMap) -> SettingsMap {
+    settings
+        .values
+        .retain(|key, _| !NOT_IN_FILES.contains(&key.as_str()));
+    settings
+}
+
+fn is_same(a: &Path, b: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    real(a) == real(b)
+}
+
 /// A missing file gives the defaults. A damaged one does too; a copy of it is kept with the
 /// extension `damaged`. The file itself stays until a change replaces it, because another
 /// process may have written it anew in the meantime.
 fn read(file: &Path) -> Result<SettingsMap> {
-    let bytes = match std::fs::read(file) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(SettingsMap::default()),
-        result => result.map_err(|e| failed(&e, file))?,
-    };
-    serde_json::from_slice(&bytes).or_else(|_| {
-        std::fs::write(file.with_extension("damaged"), &bytes).map_err(|e| failed(&e, file))?;
+    load(file)?.or_else(|damaged| {
+        std::fs::write(file.with_extension("damaged"), damaged).map_err(|e| failed(&e, file))?;
         Ok(SettingsMap::default())
     })
+}
+
+/// The inner error has the contents of a damaged file.
+fn load(file: &Path) -> Result<std::result::Result<SettingsMap, Vec<u8>>> {
+    match std::fs::read(file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(Ok(SettingsMap::default())),
+        Err(error) => Err(failed(&error, file)),
+        Ok(bytes) => Ok(serde_json::from_slice(&bytes).map_err(|_| bytes)),
+    }
 }
 
 /// Replaces the file in one step, so a crash leaves either the old or the new contents.
@@ -229,13 +263,59 @@ fn failed(error: &std::io::Error, file: &Path) -> ErrorInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gf_contracts::Event;
+    use gf_contracts::settings::{NOT_IN_FILES, SettingsFile, SettingsKeys};
+    use gf_runtime::{EventData, Runtime, Sink, WindowId, WindowTask};
     use serde_json::json;
+    use std::hash::BuildHasher;
 
+    /// Makes a new folder. Its name is not used again: numbers of processes are, and a test that
+    /// was ended leaves its folder behind.
     fn folder(name: &str) -> PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("gf-settings-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let random = std::hash::RandomState::new().hash_one(name);
+        let folder = std::env::temp_dir().join(format!("gf-settings-{name}-{random:016x}"));
+        std::fs::create_dir(&folder).unwrap();
         folder
+    }
+
+    /// Keeps what was announced, each with what the file had at that moment.
+    struct Announced {
+        file: PathBuf,
+        all: Mutex<Vec<(EventData, SettingsMap)>>,
+    }
+
+    impl Sink for Announced {
+        fn event(&self, _: Option<WindowId>, name: &'static str, data: EventData) {
+            assert_eq!(name, SettingsChanged::NAME);
+            let stored = read(&self.file).unwrap();
+            self.all.lock().unwrap().push((data, stored));
+        }
+        fn frame(&self, _: WindowId, _: Vec<u8>) {}
+        fn run(&self, _: WindowId, _: WindowTask) {}
+    }
+
+    fn start(file: &Path) -> (Runtime, Arc<Announced>) {
+        let announced = Arc::new(Announced {
+            file: file.to_owned(),
+            all: Mutex::default(),
+        });
+        let settings = Settings::new(file.to_owned());
+        let runtime = Builder::new().module(settings).build(announced.clone());
+        (runtime, announced)
+    }
+
+    fn file_param(path: &Path) -> SettingsFile {
+        SettingsFile {
+            path: path.to_str().unwrap().into(),
+        }
+    }
+
+    fn store(file: &Path, values: &serde_json::Value) {
+        std::fs::write(file, json!({ "values": values }).to_string()).unwrap();
+    }
+
+    fn stored(file: &Path) -> serde_json::Value {
+        json!(read(file).unwrap().values)
     }
 
     fn set(settings: &Settings, key: &str) -> Result<()> {
@@ -418,6 +498,126 @@ mod tests {
         assert!(settings.values().unwrap().values.is_empty());
         assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
         drop(writing);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_exported_file_has_no_permissions() {
+        let folder = folder("no-permissions");
+        let (file, backup) = (folder.join("settings.json"), folder.join("backup.json"));
+        let mut values = json!({ "settings.theme": "dark" });
+        for key in NOT_IN_FILES {
+            values[key] = json!(1);
+        }
+        store(&file, &values);
+
+        let (runtime, _) = start(&file);
+        let context = runtime.context();
+        context.call::<ExportSettings>(file_param(&backup)).unwrap();
+        assert_eq!(stored(&backup), json!({ "settings.theme": "dark" }));
+        assert_eq!(stored(&file), values);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_exported_file_never_replaces_the_settings() {
+        let folder = folder("own-file");
+        let file = folder.join("settings.json");
+        let values = json!({ "settings.historyDays": 365 });
+        store(&file, &values);
+
+        let (runtime, _) = start(&file);
+        std::fs::create_dir(folder.join("other")).unwrap();
+        let same = folder.join("other").join("..").join("settings.json");
+        let error = runtime.context().call::<ExportSettings>(file_param(&same));
+        assert_eq!(error.unwrap_err().code, ErrorCode::InvalidRequest);
+        assert_eq!(stored(&file), values);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_imported_file_brings_no_permissions_back() {
+        let folder = folder("old-permissions");
+        let (file, backup) = (folder.join("settings.json"), folder.join("backup.json"));
+        store(
+            &file,
+            &json!({ "ai.enabled": false, "settings.historyDays": 365, "settings.theme": "light" }),
+        );
+        let mut old = json!({ "settings.theme": "dark", "later.unknown": [1] });
+        for key in NOT_IN_FILES {
+            old[key] = json!(true);
+        }
+        store(&backup, &old);
+
+        let (runtime, announced) = start(&file);
+        let context = runtime.context();
+        let answer = context.call::<ImportSettings>(file_param(&backup)).unwrap();
+        let taken = json!({ "settings.theme": "dark", "later.unknown": [1] });
+        assert_eq!(json!(answer.values), taken);
+
+        let all = json!({
+            "ai.enabled": false,
+            "later.unknown": [1],
+            "settings.historyDays": 365,
+            "settings.theme": "dark",
+        });
+        let announced = std::mem::take(&mut *announced.all.lock().unwrap());
+        let [(event, stored_then)] = announced.as_slice() else {
+            panic!("announced {} times", announced.len());
+        };
+        assert_eq!(*event, json!({ "values": taken, "reset": [] }));
+        assert_eq!(json!(stored_then.values), all);
+        assert_eq!(stored(&file), all);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_reset_concerns_the_named_settings_and_without_names_all() {
+        let folder = folder("reset");
+        let file = folder.join("settings.json");
+        let theme = "settings.theme".to_owned();
+        store(
+            &file,
+            &json!({ "settings.historyDays": 365, "settings.theme": "dark" }),
+        );
+        let (runtime, announced) = start(&file);
+        let reset = |keys| {
+            runtime
+                .context()
+                .call::<ResetSettings>(SettingsKeys { keys })
+        };
+
+        reset(vec![theme]).unwrap();
+        assert_eq!(stored(&file), json!({ "settings.historyDays": 365 }));
+        reset(vec![]).unwrap();
+        assert_eq!(stored(&file), json!({}));
+        let announced = announced.all.lock().unwrap();
+        let reset = announced.iter().map(|(event, _)| &event["reset"]);
+        assert!(reset.eq([&json!(["settings.theme"]), &json!(["settings.historyDays"])]));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn the_host_can_tell_defaults_from_settings_that_cannot_be_read() {
+        let folder = folder("known");
+        let file = folder.join("settings.json");
+        let settings = Settings::new(file.clone());
+        let (runtime, _) = start(&file);
+        let get = || runtime.context().call::<GetSettings>(Empty {}).unwrap();
+        assert!(settings.stored().unwrap().values.is_empty());
+
+        store(&file, &json!({ "settings.keepRecent": false }));
+        assert_eq!(settings.stored().unwrap().values, get().values);
+
+        std::fs::write(&file, "{ not json").unwrap();
+        assert_eq!(settings.stored().unwrap_err().code, ErrorCode::Corrupt);
+        assert!(get().values.is_empty());
+
+        // A folder in its place fails to read for every user, also for administrators.
+        std::fs::remove_file(&file).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        assert!(settings.stored().is_err());
+        assert!(get().values.is_empty());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
