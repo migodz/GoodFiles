@@ -7,6 +7,8 @@ mod apps;
 #[cfg(windows)]
 mod asked;
 #[cfg(windows)]
+mod details;
+#[cfg(windows)]
 mod drives;
 #[cfg(windows)]
 mod encrypted;
@@ -85,6 +87,7 @@ impl Module for Shell {
         {
             actions::register(builder);
             apps::register(builder);
+            details::register(builder, &self.asked, &self.replacer);
             explorer::register(builder);
             facts::register(builder, &self.asked);
             open::register(builder);
