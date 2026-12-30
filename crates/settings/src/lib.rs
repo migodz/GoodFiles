@@ -279,6 +279,28 @@ mod tests {
     }
 
     #[test]
+    fn a_change_waits_for_a_slow_one_of_another_process() {
+        let folder = folder("slow");
+        let file = folder.join("settings.json");
+        let (slow, other) = (Settings::new(file.clone()), Settings::new(file.clone()));
+        let (started, writing) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                slow.change(|all| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(900));
+                    all.values.insert("slow".into(), json!(1));
+                })
+                .unwrap();
+            });
+            writing.recv().unwrap();
+            set(&other, "other").unwrap();
+        });
+        assert_eq!(keys(&file), ["other", "slow"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
     fn stopping_waits_for_a_change_that_is_being_written() {
         let folder = folder("stop");
         let file = folder.join("settings.json");
