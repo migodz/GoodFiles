@@ -34,6 +34,23 @@ pub fn is_message(head: &str) -> bool {
         && lines.any(|line| starts_with(line, "mime-version:"))
 }
 
+/// Whether the beginning of a file that is named like a message is one. Old programs and some
+/// servers do not write the line that says so.
+pub fn is_old_message(head: &str) -> bool {
+    const USUAL: [&str; 6] = [
+        "from:",
+        "to:",
+        "subject:",
+        "date:",
+        "received:",
+        "message-id:",
+    ];
+    let mut lines = head.lines().take_while(|line| !line.is_empty());
+    let found = |name: &&&str| lines.clone().any(|line| starts_with(line, name));
+    let count = USUAL.iter().filter(found).count();
+    lines.next().is_some_and(is_header) && count >= 2
+}
+
 fn starts_with(line: &str, name: &str) -> bool {
     let start = line.as_bytes().get(..name.len());
     start.is_some_and(|start| start.eq_ignore_ascii_case(name.as_bytes()))

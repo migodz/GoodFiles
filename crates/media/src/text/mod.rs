@@ -323,6 +323,11 @@ fn read(mut file: Source, path: &Path, text: &mut Text) -> Result<(), Stop> {
         text.truncated |= truncated;
         return read(&zipped::xml_of(bytes), text);
     }
+    let is_mail = extension == "eml"
+        && plain::sample(&head, true).is_some_and(|head| mime::is_old_message(head.trim_start()));
+    if is_mail {
+        return mime::read(file, text);
+    }
     match (FileKind::of_extension(&extension), extension.as_str()) {
         (_, "html" | "htm" | "xhtml" | "shtml") => html::read(file, text),
         (FileKind::Text | FileKind::Code, _) | (_, "csv" | "tsv") => match form(true) {

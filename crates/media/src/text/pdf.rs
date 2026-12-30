@@ -121,8 +121,25 @@ impl Reader {
 
 /// Text of a PDF string, with accents as parts of their letters.
 fn string_of(bytes: &[u8]) -> String {
-    let encoding = Encoding::for_bom(bytes).map_or(encoding_rs::WINDOWS_1252, |bom| bom.0);
-    encoding.decode(bytes).0.nfc().collect()
+    match Encoding::for_bom(bytes) {
+        Some((encoding, _)) => encoding.decode(bytes).0.nfc().collect(),
+        None => bytes.iter().map(|byte| simple(*byte)).nfc().collect(),
+    }
+}
+
+/// A character in the encoding that PDF has for its own strings. It is Latin-1 apart from these.
+fn simple(byte: u8) -> char {
+    const ACCENTS: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
+    const SIGNS: [char; 33] = [
+        '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”', '‘', '’', '‚',
+        '™', 'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š', 'ž', '\u{FFFD}', '€',
+    ];
+    let other = match byte {
+        0x18..=0x1F => ACCENTS.get(usize::from(byte - 0x18)),
+        0x80..=0xA0 => SIGNS.get(usize::from(byte - 0x80)),
+        _ => None,
+    };
+    other.copied().unwrap_or(char::from(byte))
 }
 
 impl<'a> Device<'a> for Reader {

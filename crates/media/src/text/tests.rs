@@ -401,6 +401,17 @@ fn unknown_files_are_read_when_they_are_text() {
     assert_eq!(collect_file("a.eml", mail), Ok(on(0, &["one", "two"])));
 }
 
+#[test]
+fn a_mail_without_the_line_that_says_so_is_recognised_by_its_name() {
+    let mail = "From: a@example.com\r\nSubject: =?utf-8?B?5a2j5bqm?=\r\n\r\nPrices: 5\r\n";
+    let expected = on(0, &["季度", "a@example.com", "Prices: 5"]);
+    assert_eq!(collect_file("a.eml", mail.as_bytes()), Ok(expected));
+    // Notes can begin in the same way, and other files are named so by mistake.
+    assert_eq!(collect_file("a.txt", mail.as_bytes()).unwrap().len(), 3);
+    let notes = on(0, &["Subject: one", "two"]);
+    assert_eq!(collect_file("a.eml", b"Subject: one\n\ntwo"), Ok(notes));
+}
+
 /// Every server that a mail passes adds some lines before it.
 #[test]
 fn a_mail_with_many_headers_is_recognised() {
