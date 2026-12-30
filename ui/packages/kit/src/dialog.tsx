@@ -198,7 +198,7 @@ interface ConfirmProps
 
 /** Asks before something that cannot be undone, or that needs a decision. */
 export function ConfirmDialog(props: ConfirmProps) {
-  const { confirm, cancel, danger, onConfirm, width = 440, ...rest } = props;
+  const { confirm, cancel, danger, onConfirm, width = 500, ...rest } = props;
   return (
     <Dialog
       {...rest}

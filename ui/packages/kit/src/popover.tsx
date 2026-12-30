@@ -21,7 +21,7 @@ interface Props {
 export function Popover(props: Props) {
   const { label, anchor, align = "end", width, byKey, onClose, children } = props;
   const box = useRef<HTMLDivElement>(null);
-  const close = useFloating(box, anchor, { side: "below", align, gap: 6 }, onClose, byKey);
+  const close = useFloating(box, anchor, { side: "below", align, gap: 6 }, onClose);
   useLayoutEffect(() => {
     const first = box.current && firstField(box.current);
     if (byKey || first?.matches("input, textarea")) first?.focus({ preventScroll: true });

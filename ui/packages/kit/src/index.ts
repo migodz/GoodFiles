@@ -9,6 +9,7 @@ export { FileGlyph, GlyphSprite } from "./glyph";
 export { Keys } from "./keys";
 export { Menu, type MenuAction, type MenuEntry, type MenuPanelProps, type MenuProps } from "./menu";
 export { MenuButton, SplitButton } from "./menu-button";
+export { play } from "./motion";
 export { Opener, type Trigger } from "./opener";
 export { Popover } from "./popover";
 export { CapacityBar, ProgressBar, Spinner } from "./progress";
