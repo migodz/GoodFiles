@@ -378,6 +378,17 @@ fn there_is_nothing_new() {
         assert!(is_latest(&session.download()), "{name}");
     }
     assert_eq!(computer.server.requests(), [STABLE; 3]);
+
+    // Published as a stable version by mistake.
+    let preview = "1.2.0-preview.1";
+    computer.server.release(preview, &KEY);
+    let mut files = computer.server.files.lock().unwrap();
+    let address = feed::package_address(&version(preview));
+    let envelope = format!("{}/release.json", address.rsplit_once('/').unwrap().0);
+    let envelope = files[&envelope].clone();
+    files.insert(STABLE.into(), envelope);
+    drop(files);
+    assert!(is_latest(&session.download()));
     assert_eq!(computer.next(), None);
 }
 
@@ -754,6 +765,8 @@ fn leaving_the_preview_channel_changes_nothing_else() {
     assert_eq!(session.check(), ready("1.2.0"));
     session.updater.configure(preview(true));
     session.wait();
+    // Otherwise it would come back at once.
+    *computer.server.offline.lock().unwrap() = STABLE;
     session.updater.configure(settings(true));
     assert_eq!(session.last(), ready("1.2.0"), "a stable version stays");
     drop(session);
@@ -815,6 +828,60 @@ fn a_preview_does_not_wait_when_the_channel_changes_at_the_last_moment() {
     drop(lock);
     eventually(|| Arc::strong_count(&computer.server) == 1);
     assert_eq!(computer.next(), None);
+}
+
+/// Without anything that would take the preview back later.
+#[test]
+fn a_preview_does_not_wait_when_the_channel_no_longer_offers_it() {
+    let computer = Computer::new();
+    computer.server.release("1.2.0-preview.1", &KEY);
+    *computer.server.silent.lock().unwrap() = ".pkg";
+    let session = computer.start_with(preview(true), SOON);
+    computer.server.wait_for(".pkg");
+    let lock = fs::File::create(computer.installation.root().join("state.lock")).unwrap();
+    lock.lock().unwrap();
+    *computer.server.silent.lock().unwrap() = "";
+    eventually(|| computer.installation.has("1.2.0-preview.1"));
+    // Not `configure`, which asks.
+    session.updater.shared.lock().settings = settings(true);
+    drop(lock);
+    session.last();
+    assert_eq!(computer.next(), None);
+}
+
+#[test]
+fn a_waiting_preview_is_taken_back_when_the_application_ends() {
+    let computer = Computer::new();
+    computer.server.release("1.2.0-preview.1", &KEY);
+    let session = computer.start_with(preview(true), SOON);
+    assert_eq!(session.last(), ready("1.2.0-preview.1"));
+    // At once, so that the thread does not begin another check.
+    {
+        let mut inner = session.updater.shared.lock();
+        inner.configure(settings(true));
+        inner.stopping = true;
+    }
+    drop(session);
+    eventually(|| Arc::strong_count(&computer.server) == 1);
+    assert_eq!(computer.next(), None);
+}
+
+#[test]
+fn a_waiting_preview_stays_when_the_user_returns_to_its_channel() {
+    let computer = Computer::new();
+    computer.server.release("1.2.0-preview.1", &KEY);
+    let session = computer.start_with(preview(true), SOON);
+    assert_eq!(session.last(), ready("1.2.0-preview.1"));
+    // Otherwise it would come back at once.
+    *computer.server.offline.lock().unwrap() = "?per_page=20";
+    // Before the thread looks at it.
+    let mut inner = session.updater.shared.lock();
+    inner.configure(settings(true));
+    inner.configure(preview(true));
+    drop(inner);
+    session.updater.shared.wake.notify_one();
+    assert_eq!(session.last(), ready("1.2.0-preview.1"));
+    assert_eq!(computer.next().as_deref(), Some("1.2.0-preview.1"));
 }
 
 #[test]
@@ -997,7 +1064,8 @@ fn a_release_has_a_limited_length() {
     assert_eq!(session.check(), Status::CheckFailed { reason });
 }
 
-/// Whoever waits for a lock would otherwise wait for a thread that nobody lets run.
+/// Whoever waits for a lock would otherwise wait for a thread that nobody lets run. That the
+/// lock of the window is never taken there is checked in all tests, see [`Shared::lock`].
 #[test]
 fn only_an_automatic_preparation_runs_in_the_background() {
     if !priority::is_supported() {
