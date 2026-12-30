@@ -78,6 +78,7 @@ export function SpeedLimit() {
           anchor={anchor}
           align="end"
           width={264}
+          byKey
           onClose={() => setOpen((now) => (now === "custom" ? null : now))}
         >
           {(close) => (
