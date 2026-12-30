@@ -501,6 +501,7 @@ impl World {
             ctx: self.ctx(),
             report: &report,
             model: &self.model,
+            task: &self.cancel,
             cancel: &self.cancel,
             allowed: allowed.to_vec(),
             language: self.language.into(),
