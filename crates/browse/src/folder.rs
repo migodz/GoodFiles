@@ -253,43 +253,66 @@ mod tests {
         assert!(Folder::collect(broken.into_iter(), item).is_err());
     }
 
-    /// Attributes and links as Windows stores them. `attrib` and `mklink` need no rights that
-    /// an ordinary user lacks.
+    /// The kind and the attributes of every item, by name.
+    #[cfg(windows)]
+    fn found(folder: &Path) -> Vec<(OsString, FileKind, u32)> {
+        let read = Folder::read(folder, &CancelToken::new()).unwrap();
+        let entries = read.entries.into_iter();
+        let mut found: Vec<_> = entries
+            .map(|entry| (entry.name, entry.kind, entry.attributes))
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        found
+    }
+
     #[cfg(windows)]
     #[test]
-    fn windows_attributes_and_links_are_recognised() {
+    fn windows_attributes_are_recognised() {
+        use windows::Win32::Storage::FileSystem::{
+            FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL, FILE_ATTRIBUTE_READONLY,
+            FILE_ATTRIBUTE_SYSTEM,
+        };
         let folder =
             std::env::temp_dir().join(format!("gf-browse-attributes-{}", std::process::id()));
-        std::fs::create_dir_all(folder.join("target")).unwrap();
-        for name in ["plain.txt", "marked.txt"] {
-            std::fs::write(folder.join(name), "").unwrap();
+        std::fs::create_dir_all(folder.join("folder")).unwrap();
+        let marked = folder.join("marked.txt");
+        for file in [&folder.join("plain.txt"), &marked] {
+            std::fs::write(file, "").unwrap();
         }
-        let run = |program: &str, arguments: &[&str]| {
-            let done = std::process::Command::new(program)
-                .args(arguments)
-                .current_dir(&folder)
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "{program}: {done:?}");
-        };
-        run("attrib", &["+R", "+H", "+S", "marked.txt"]);
-        run("cmd", &["/c", "mklink", "/J", "junction", "target"]);
-
-        let read = Folder::read(&folder, &CancelToken::new()).unwrap();
-        let found = |name: &str| {
-            let entry = read.entries.iter().find(|entry| entry.name == name);
-            let entry = entry.unwrap();
-            (entry.kind, entry.attributes)
-        };
+        let all = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
+        crate::win::files::set_attributes(&marked, all).unwrap();
+        let found = found(&folder);
         // Before the checks, so that a failure leaves nothing that is hard to delete.
-        run("attrib", &["-R", "-H", "-S", "marked.txt"]);
-        std::fs::remove_dir(folder.join("junction")).unwrap();
+        crate::win::files::set_attributes(&marked, FILE_ATTRIBUTE_NORMAL).unwrap();
         std::fs::remove_dir_all(&folder).unwrap();
 
         let all = attributes::READ_ONLY | attributes::HIDDEN | attributes::SYSTEM;
-        assert_eq!(found("plain.txt"), (FileKind::Text, 0));
-        assert_eq!(found("marked.txt"), (FileKind::Text, all));
-        assert_eq!(found("target"), (FileKind::Folder, 0));
-        assert_eq!(found("junction"), (FileKind::Folder, attributes::LINK));
+        let expected = [
+            ("folder".into(), FileKind::Folder, 0),
+            ("marked.txt".into(), FileKind::Text, all),
+            ("plain.txt".into(), FileKind::Text, 0),
+        ];
+        assert_eq!(found, expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_is_a_folder_and_a_link() {
+        let folder =
+            std::env::temp_dir().join(format!("gf-browse-junction-{}", std::process::id()));
+        let (link, target) = (folder.join("junction"), folder.join("target"));
+        std::fs::create_dir_all(&target).unwrap();
+        crate::win::files::junction(&link, &target).unwrap();
+        std::fs::write(target.join("a"), "").unwrap();
+        assert!(link.join("a").exists(), "it leads to the target");
+        let found = found(&folder);
+        std::fs::remove_dir(&link).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        let expected = [
+            ("junction".into(), FileKind::Folder, attributes::LINK),
+            ("target".into(), FileKind::Folder, 0),
+        ];
+        assert_eq!(found, expected);
     }
 }

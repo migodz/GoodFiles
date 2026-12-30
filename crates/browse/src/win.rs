@@ -209,3 +209,94 @@ pub mod registry {
         }
     }
 }
+
+/// What tests do to files. None of it needs rights that an ordinary user lacks.
+#[cfg(test)]
+pub mod files {
+    use std::ffi::c_void;
+    use std::fs::{File, OpenOptions};
+    use std::io::Result;
+    use std::os::windows::ffi::OsStrExt;
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::os::windows::io::AsRawHandle;
+    use std::path::Path;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        COMPRESSION_FORMAT_DEFAULT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_FLAGS_AND_ATTRIBUTES, SetFileAttributesW,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::Win32::System::Ioctl::{
+        FSCTL_SET_COMPRESSION, FSCTL_SET_REPARSE_POINT, FSCTL_SET_SPARSE,
+    };
+    use windows::core::HSTRING;
+
+    pub fn set_attributes(path: &Path, attributes: FILE_FLAGS_AND_ATTRIBUTES) -> Result<()> {
+        // SAFETY: the path outlives the call.
+        unsafe { SetFileAttributesW(&HSTRING::from(path), attributes)? };
+        Ok(())
+    }
+
+    /// Has compressed the contents when it returns. The file system has to be NTFS.
+    pub fn compress(file: &Path) -> Result<()> {
+        let file = OpenOptions::new().read(true).write(true).open(file)?;
+        control(
+            &file,
+            FSCTL_SET_COMPRESSION,
+            &[COMPRESSION_FORMAT_DEFAULT.0],
+        )
+    }
+
+    /// Creates a file of this size that has no contents.
+    pub fn sparse(path: &Path, size: u64) -> Result<()> {
+        let file = File::create(path)?;
+        control(&file, FSCTL_SET_SPARSE, &[])?;
+        file.set_len(size)
+    }
+
+    /// Creates the folder `link`, which leads to `target`, an absolute path.
+    pub fn junction(link: &Path, target: &Path) -> Result<()> {
+        std::fs::create_dir(link)?;
+        let link = OpenOptions::new()
+            .write(true)
+            .custom_flags((FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS).0)
+            .open(link)?;
+        control(&link, FSCTL_SET_REPARSE_POINT, &mount_point(target))
+    }
+
+    /// A `REPARSE_DATA_BUFFER` with the tag `IO_REPARSE_TAG_MOUNT_POINT`. Lengths are in bytes
+    /// and leave out the zero behind each name.
+    fn mount_point(target: &Path) -> Vec<u16> {
+        let shown: Vec<u16> = target.as_os_str().encode_wide().collect();
+        let actual: Vec<u16> = "\\??\\".encode_utf16().chain(shown.clone()).collect();
+        let bytes = |units: usize| u16::try_from(units * 2).unwrap();
+        let names = [&actual[..], &[0], &shown[..], &[0]].concat();
+        let places = [
+            0,
+            bytes(actual.len()),
+            bytes(actual.len() + 1),
+            bytes(shown.len()),
+        ];
+        let head = [0x0003, 0xA000, bytes(places.len() + names.len()), 0];
+        [&head[..], &places, &names].concat()
+    }
+
+    fn control(file: &File, code: u32, input: &[u16]) -> Result<()> {
+        let mut returned = 0;
+        // SAFETY: the input has the size that is given; it, the handle and `returned` outlive
+        // the call, which is synchronous.
+        unsafe {
+            DeviceIoControl(
+                HANDLE(file.as_raw_handle()),
+                code,
+                Some(input.as_ptr().cast::<c_void>()),
+                size_of_val(input) as u32,
+                None,
+                0,
+                Some(&mut returned),
+                None,
+            )?;
+        }
+        Ok(())
+    }
+}

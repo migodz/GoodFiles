@@ -7,16 +7,18 @@
 mod folder;
 mod item;
 mod locations;
+mod measure;
 mod reach;
 mod resolve;
 mod suggest;
+mod summary;
 #[cfg(windows)]
 mod win;
 
 use folder::Folder;
 use gf_contracts::browse::{
-    CloseListing, FolderCapabilities, GetLocations, ListingOpened, OpenListing, RefreshListing,
-    SetView, StopListing, SuggestPaths, ViewSpec,
+    CloseListing, FolderCapabilities, GetFolderSummary, GetLocations, ListingOpened, Measure,
+    OpenListing, RefreshListing, SetView, StopListing, StopMeasure, SuggestPaths, ViewSpec,
 };
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing, path_text};
 use gf_runtime::{Builder, CancelToken, Context, Listings, Module, Result, WindowId, perf};
@@ -32,6 +34,8 @@ pub struct Browse {
     open: Mutex<HashMap<ListingId, Arc<Open>>>,
     places: locations::Places,
     suggestions: suggest::Suggestions,
+    summaries: summary::Summaries,
+    measurements: measure::Measurements,
 }
 
 struct Open {
@@ -246,11 +250,26 @@ impl Module for Browse {
         let this = self.clone();
         builder.command::<GetLocations>(move |context, _| Ok(this.places.get(context)));
 
-        builder.command::<SuggestPaths>(move |_, params| Ok(self.suggestions.get(&params.path)));
+        let this = self.clone();
+        builder.command::<GetFolderSummary>(move |context, params| {
+            this.summaries.get(context, &params.path)
+        });
+
+        let this = self.clone();
+        builder.command::<SuggestPaths>(move |_, params| Ok(this.suggestions.get(&params.path)));
+
+        let this = self.clone();
+        builder.command::<Measure>(move |context, params| this.measurements.run(context, &params));
+
+        builder.command::<StopMeasure>(move |context, params| {
+            self.measurements.stop(context, params.measure);
+            Ok(Empty {})
+        });
     }
 
     fn window_closed(&self, window: WindowId) {
         self.close(|open| open.window == window);
+        self.measurements.window_closed(window);
     }
 }
 

@@ -15,6 +15,12 @@ pub fn resolve(text: &str) -> Result<PathBuf> {
     find(text).ok_or_else(|| ErrorInfo::new(ErrorCode::InvalidName).at(text))
 }
 
+/// The same for a path that another part of the application gives, which is taken literally.
+pub fn given(path: &Path) -> Result<PathBuf> {
+    let text = path_text(path);
+    platform::plain(&text).ok_or_else(|| ErrorInfo::new(ErrorCode::InvalidName).at(text))
+}
+
 fn find(text: &str) -> Option<PathBuf> {
     let text = unquoted(text);
     if let Some(name) = after(text, "shell:") {
@@ -287,6 +293,10 @@ mod platform {
         Some(path_from_text(if exact { &path } else { &usual }))
     }
 
+    pub fn plain(text: &str) -> Option<PathBuf> {
+        windows_path(text).map(|path| path_from_text(&path))
+    }
+
     fn exists(path: &Path) -> bool {
         std::fs::symlink_metadata(on_disk(path)).is_ok()
     }
@@ -377,6 +387,10 @@ mod platform {
             }
             kept
         })
+    }
+
+    pub fn plain(text: &str) -> Option<PathBuf> {
+        absolute(text)
     }
 
     pub fn on_disk(path: &Path) -> PathBuf {
