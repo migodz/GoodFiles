@@ -397,6 +397,12 @@ struct Request {
     params: Value,
 }
 
+/// All that is needed to answer. Reading it skips the other parts, whatever they hold.
+#[derive(serde::Deserialize)]
+struct RequestId {
+    id: u64,
+}
+
 impl Request {
     fn read(message: &str) -> Option<Self> {
         let mut message: Value = serde_json::from_str(message).ok()?;
@@ -447,6 +453,12 @@ impl Runtime {
         // Messages can be long, so they are read here; one at a time to keep their order.
         self.waiting.run(Turn::Reading(window), move || {
             let Some(request) = Request::read(&message) else {
+                // Such as text that ends in half of a character. Without an answer, the
+                // interface would wait for ever.
+                if let Ok(RequestId { id }) = serde_json::from_str(&message) {
+                    let error = ErrorInfo::new(ErrorCode::InvalidRequest);
+                    answer(json!({ "id": id, "error": error }).to_string());
+                }
                 return;
             };
             let handler = context.shared.handlers.get(request.method.as_str());
