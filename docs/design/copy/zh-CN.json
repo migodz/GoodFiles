@@ -705,6 +705,9 @@
   "dialog.deleteModel.title": "删除本地模型？",
   "dialog.deleteModel.description": "将释放 {size} 空间。再次使用时需要重新下载。",
   "dialog.deleteModel.confirm": "删除模型",
+  "dialog.removeCloud.title": "移除云端模型的配置？",
+  "dialog.removeCloud.description": "已保存的密钥将一并删除。再次使用时需要重新配置。",
+  "dialog.removeCloud.confirm": "移除配置",
   "properties.title": "属性",
   "properties.multiTitle": "{count} 个项目的属性",
   "properties.tabGeneral": "常规",
@@ -1916,7 +1919,8 @@
   "mcp.expiresSeconds": "{count} 秒后自动拒绝",
   "mcp.requestWithdrawn": "来自“{app}”的请求已取消。",
   "mcp.requestChanged": "部分项目已移动、删除或重命名，请求已取消，未执行任何更改。",
-  "mcp.requestUnavailable": "请求已失效，未执行任何更改。",
+  "mcp.requestUnavailable": "请求已答复或已失效",
+  "mcp.requestSource": "发出请求的程序：{path}",
   "settings.ai.cloud.apiKeyShow": "显示密钥",
   "settings.ai.cloud.apiKeyHide": "隐藏密钥",
   "error.modelNoSpaceAction": "重试",
@@ -1926,8 +1930,9 @@
   "settings.ai.cloud.apiKeySaved": "已保存，留空则不更改",
   "settings.ai.cloud.apiKeyOptional": "服务不需要密钥时可以留空。",
   "settings.ai.cloud.testHint": "测试连接时不发送任何文件内容。",
-  "settings.ai.cloud.testFailed": "连接失败。请检查接口地址和模型。",
+  "settings.ai.cloud.testFailed": "连接失败。请检查接口地址。",
+  "settings.ai.cloud.keyInvalid": "API 密钥无效或已过期。",
   "settings.ai.cloud.saveFailed": "配置未能保存。请重试。",
   "settings.unavailable.cloudIncomplete": "需要先填写接口地址、密钥和模型。",
-  "toast.aiPermissionReset": "已改用云端模型，读取文件内容和图片画面前将重新询问。"
+  "toast.aiPermissionReset": "AI 读取权限已恢复为“每次询问”"
 }

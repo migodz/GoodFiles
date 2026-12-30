@@ -111,7 +111,7 @@
 | AI 页面中启用行以外的控件，“删除模型”除外 | AI 功能已关闭 | “需要先启用 AI 功能。”（`settings.unavailable.aiOff`） |
 | “AI 可读取的内容”的 3 项 | 选用本地模型，且状态为“未安装” | “需要先下载本地模型。”（`settings.unavailable.modelMissing`） |
 | 连接命令的“复制”、各应用的权限 | MCP 服务已关闭 | “需要先启用 MCP 服务。”（`settings.unavailable.mcpOff`） |
-| 云端模型对话框中的“测试连接”“保存” | 接口地址或模型为空，或没有可用的密钥 | “需要先填写接口地址、密钥和模型。”（`settings.unavailable.cloudIncomplete`） |
+| 云端模型对话框中的“测试连接”“保存” | 接口地址或模型为空，或缺少必需的密钥 | “需要先填写接口地址、密钥和模型。”（`settings.unavailable.cloudIncomplete`） |
 | “可访问的文件夹”对话框中的“保存” | 没有文件夹，且应用的权限不是“停用” | “至少选择一个文件夹。”（`settings.unavailable.noFolderSelected`） |
 | “受保护的系统文件” | “隐藏的项目”已关闭 | “需要先显示隐藏的项目。”（`settings.unavailable.systemFiles`） |
 | “多音字”“模糊音” | “全拼与首字母”已关闭 | “需要先开启拼音搜索。”（`settings.unavailable.pinyin`） |
@@ -451,13 +451,13 @@
 
 - 两张卡片为一个单选组，← 和 → 切换。卡片中的操作按钮为单独的停留位置，点击时不改变选择。
 - 选择未配置的“云端模型”时打开配置对话框，保存后选中，取消后保持原选择。
-- 配置对话框宽 500，标题为“云端模型”，依次为“服务商”（`settings.ai.cloud.provider`，下拉列表）、“接口地址”（`settings.ai.cloud.endpoint`）、“API 密钥”（`settings.ai.cloud.apiKey`，隐藏输入，下方为 `settings.ai.cloud.apiKeyDescription`）、“模型”（`settings.ai.cloud.model`，样式同下拉列表，文字可编辑，点击右侧图标显示选项）。结构与测试状态见[云端模型](ai.md#云端模型)。
-- 测试失败时，按原因显示 `error.apiKeyInvalid`、`error.cloudUnreachable`、`error.cloudRateLimited` 或 `error.cloudQuota`，其他原因为 `settings.ai.cloud.testFailed`。保存失败时对话框保持打开，在相同位置显示 `settings.ai.cloud.saveFailed`。“移除”执行 `ai.removeCloud` 并关闭对话框；当前使用云端模型时，状态恢复为“尚未配置”，所选模型不变。
+- 配置对话框宽 500，标题为“云端模型”，依次为“服务商”（`settings.ai.cloud.provider`，下拉列表）、“接口地址”（`settings.ai.cloud.endpoint`）、“API 密钥”（`settings.ai.cloud.apiKey`，隐藏输入，下方为 `settings.ai.cloud.apiKeyDescription`）、“模型”（`settings.ai.cloud.model`，样式同下拉列表，文字可编辑，点击右侧图标显示选项，规则见[文本输入](../components.md#4-文本输入)）。结构与测试状态见[云端模型](ai.md#云端模型)。
+- 测试失败时，按原因显示 `settings.ai.cloud.keyInvalid`、`error.cloudUnreachable`、`error.cloudRateLimited` 或 `error.cloudQuota`，其他原因为 `settings.ai.cloud.testFailed`。保存失败时对话框保持打开，在相同位置显示 `settings.ai.cloud.saveFailed`。“移除”经确认后执行 `ai.removeCloud` 并关闭配置对话框，状态恢复为“尚未配置”，所选模型不变。
 - 服务商列表来自 `ai.status`，名称为空的一项显示为“其他兼容服务”（`settings.ai.cloud.providerOther`），位于末尾。选择服务商后，填入其建议的接口地址和首选模型，均可更改；没有建议时留空。测试通过后，“模型”的选项改为该服务返回的模型，返回为空时保持不变，已填写的模型不变。
-- 已保存密钥时，密钥框留空表示不更改。更改服务商，或更改接口地址中的服务器后，已保存的密钥不再适用，占位文字移除，密钥框下方改为 `settings.ai.cloud.apiKeyRequired`。
-- 没有适用的已保存密钥时须输入密钥，“其他兼容服务”除外：此时密钥可以留空，密钥框下方为 `settings.ai.cloud.apiKeyOptional`。接口地址、模型或必需的密钥为空时，“测试连接”与“保存”不可用。“测试连接”不保存任何内容，也不运行模型。
+- 已保存密钥时，密钥框留空表示不更改。更改服务商，或更改接口地址中的服务器后，已保存的密钥不再适用，占位文字移除，密钥框下方改为 `settings.ai.cloud.apiKeyRequired`；选择“其他兼容服务”时改为 `settings.ai.cloud.apiKeyOptional`。
+- 没有适用的已保存密钥时须输入密钥，“其他兼容服务”可以留空。接口地址、模型或必需的密钥为空时，“测试连接”与“保存”不可用。“测试连接”不保存任何内容，也不运行模型。
 - “删除模型”打开确认对话框（`dialog.deleteModel.title`、`dialog.deleteModel.description`、`dialog.deleteModel.confirm`）。
-- 在询问对话框中选择“始终允许”（`ai.permissionAllowAlways`）后，所列类别的设置随即改为“允许”，设置已打开时同步更新。
+- 在询问对话框中选择“始终允许”（`ai.permissionAllowAlways`）时，写入的时机见[读取权限](ai.md#读取权限)，设置已打开时同步更新。
 
 ### 窗口尺寸与语言
 

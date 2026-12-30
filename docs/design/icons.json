@@ -33,7 +33,7 @@
     "chat-circle-text": {"weights": {"regular": [17]}, "examples": []},
     "chat-text": {"weights": {"regular": [18]}, "examples": []},
     "check": {"weights": {"bold": [12, 14, 15, 16]}, "examples": ["保留此张", "修改日期", "大小", "标签"]},
-    "check-circle": {"weights": {"regular": [16, 18], "fill": [16, 20, 24]}, "examples": ["已脱机保存", "目标位置没有同名文件"]},
+    "check-circle": {"weights": {"regular": [16, 18], "fill": [14, 16, 20, 24]}, "examples": ["已脱机保存", "目标位置没有同名文件"]},
     "check-square": {"weights": {"fill": [19, 20]}, "examples": []},
     "circle": {"weights": {"regular": [20]}, "examples": []},
     "clipboard-text": {"weights": {"regular": [17]}, "examples": ["粘贴 3 个项目"]},
