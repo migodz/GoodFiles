@@ -60,6 +60,22 @@ export type ChangeKind = { "kind": "rename", newName: string, } | { "kind": "mov
 
 export type ChangePlan = { id: string, model: string, changes: Array<ProposedChange>, };
 
+export type CharacterReading = { character: string, 
+/**
+ * Where it is in the name.
+ */
+range: TextRange, 
+/**
+ * The reading that was meant, with its tone, such as `xiàng`. Of several that are spelled
+ * alike, the usual one.
+ */
+pinyin: string, 
+/**
+ * The letters of `pinyin` that were typed, or that the letters typed stand for. Empty
+ * when another character of the same sound was typed.
+ */
+highlights: Array<TextRange>, };
+
 /**
  * Checks new names without changing anything.
  */
@@ -176,6 +192,12 @@ path?: string,
  * Windows error code as HRESULT, such as 0x80070005; shown behind "copy details".
  */
 osCode?: number, };
+
+export type EstimateParams = { 
+/**
+ * Locations that may be indexed.
+ */
+paths: Array<string>, };
 
 export type Excerpt = { text: string, highlights: Array<TextRange>, page: number | null, };
 
@@ -298,11 +320,29 @@ perspectiveX: number, perspectiveY: number,
  */
 crop: Crop | null, outputWidth: number | null, outputHeight: number | null, adjust: Adjustments, };
 
-export type IndexLocations = { paths: Array<string>, excluded: Array<string>, };
+export type IndexEstimates = { 
+/**
+ * For each path, about how many minutes it takes until all names in it can be searched, 1
+ * at least. The contents of documents follow in the background and are not included.
+ * `null` when the location cannot be read.
+ */
+minutes: Array<number | null>, };
+
+export type IndexLocation = { path: string, 
+/**
+ * A location that is switched off stays in the list. Its index is deleted, unless it is
+ * part of another location that is switched on.
+ */
+enabled: boolean, };
+
+/**
+ * Replaces all locations and excluded folders.
+ */
+export type IndexLocations = { locations: Array<IndexLocation>, excluded: Array<string>, };
 
 export type IndexPause = { paused: boolean, };
 
-export type IndexState = "notIndexed" | "building" | "paused" | "ready" | "offline" | "failed";
+export type IndexState = "notIndexed" | "building" | "rebuilding" | "paused" | "updating" | "ready" | "offline" | "failed";
 
 export type IndexStatus = { locations: Array<IndexedLocation>, 
 /**
@@ -320,13 +360,19 @@ paused: boolean, diskBytes: number, };
 
 export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, 
 /**
- * Estimate from 0 to 1 while the state is `building`, if there is one.
+ * Estimate from 0 to 1 while the state is `building`, `rebuilding` or `updating`, if there
+ * is one.
  */
 progress: number | null, updatedMs: number | null, 
 /**
  * Minutes between checks for changes. `null` when changes arrive at once.
  */
-checkMinutes: number | null, };
+checkMinutes: number | null, 
+/**
+ * Another location that contains this one and is switched on. This one is indexed with it
+ * and has its state; its items are counted there, so `items` is 0.
+ */
+partOf: string | null, };
 
 export type Integration = { defaultFileManager: boolean, startWithWindows: boolean, };
 
@@ -823,9 +869,30 @@ session: number,
  */
 number: number, };
 
+/**
+ * Asks how a name on the screen was matched by its sound.
+ */
+export type ReadingParams = { 
+/**
+ * The text that was searched for, as in `SearchParams`.
+ */
+text: string, 
+/**
+ * The name that was found.
+ */
+name: string, };
+
+export type Readings = { 
+/**
+ * The Chinese characters that were found by their sound, in the order of the name. Empty
+ * when the name matches in another way or not at all.
+ */
+characters: Array<CharacterReading>, };
+
 export type RebuildParams = { 
 /**
- * Locations to index again. Empty means all.
+ * Locations to index again. Empty means all. Fails with `notFound` when one is not
+ * switched on.
  */
 paths: Array<string>, };
 
@@ -920,7 +987,34 @@ export type SearchFilters = {
  * Search below this folder only. Folders that the user excluded are never searched, also
  * when one of them is named here: it has no results then.
  */
-within: string | null, kinds: Array<FileKind>, extensions: Array<string>, tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
+within: string | null, 
+/**
+ * Folders that are left out with everything below them, such as a read-only location when
+ * looking for a folder to move to.
+ */
+outside: Array<string>, 
+/**
+ * Items that are left out themselves, such as the folder that the items to move are in.
+ * What is below them is found all the same.
+ */
+without: Array<string>, 
+/**
+ * Also hidden items, and those in hidden folders. What is in `within` counts as hidden
+ * only when it is so below that folder.
+ */
+showHidden: boolean, 
+/**
+ * Also items that are both hidden and system, and those in such folders.
+ */
+showProtected: boolean, kinds: Array<FileKind>, extensions: Array<string>, 
+/**
+ * Ids of tags. Items with one of them are enough; empty means any item.
+ */
+tags: Array<string>, 
+/**
+ * Ids of tags. Items with one of them are left out.
+ */
+withoutTags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
 
 /**
  * What was searched for, the latest first and nothing twice.
@@ -933,7 +1027,14 @@ export type SearchHit = { path: string, name: string, kind: FileKind, size: numb
  */
 excerpt: Excerpt | null, };
 
-export type SearchParams = { id: QueryId, text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
+export type SearchParams = { id: QueryId, 
+/**
+ * What the user typed, conditions such as `ext:pdf` included. Without words or
+ * conditions, all items that pass the filters are found, the newest first when the order
+ * is by relevance; without filters as well, nothing is. `show_hidden` and `show_protected` do
+ * not count as filters.
+ */
+text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
 /**
  * Has no effect on `SearchSort::Relevance`, which is always best first.
  */
@@ -998,14 +1099,19 @@ skipped: number,
 /**
  * Reading a folder outside the index stopped early; the results so far stay valid.
  */
-error: ErrorInfo | null, };
+error: ErrorInfo | null, 
+/**
+ * Conditions in the text that are not understood, as they were typed, such as
+ * `date:soon`. They have no effect, so that nothing jumps while one is typed.
+ */
+ignored: Array<string>, };
 
 export type SearchScope = "names" | "contents";
 
 /**
  * Items without the property come last in both directions. Equal ones are sorted by name.
  */
-export type SearchSort = "relevance" | "name" | "modified" | "size";
+export type SearchSort = "relevance" | "name" | "modified" | "kind" | "size";
 
 export type SearchText = { text: string, };
 
@@ -1247,8 +1353,10 @@ export interface Commands {
   "search.cancel": { params: QueryId; result: Empty };
   "search.matchTexts": { params: MatchTexts; result: TextMatches };
   "search.highlightListing": { params: ListingHighlights; result: Highlights };
+  "search.readings": { params: ReadingParams; result: Readings };
   "search.indexStatus": { params: Empty; result: IndexStatus };
   "search.setLocations": { params: IndexLocations; result: Empty };
+  "search.estimateIndexing": { params: EstimateParams; result: IndexEstimates };
   "search.rebuild": { params: RebuildParams; result: Empty };
   "search.pauseIndexing": { params: IndexPause; result: Empty };
   "media.visuals": { params: ItemsParams; result: Visuals };
