@@ -35,8 +35,12 @@ impl Pages {
             .and_then(|exe| Some(exe.parent()?.join("ui")))
             .filter(|folder| folder.is_dir());
         Self::Folder(installed.unwrap_or_else(|| {
-            // Development builds run from the repository.
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("..\\..\\ui\\app\\dist")
+            // Development builds run from the repository. WebView2 opens no file whose path
+            // contains `..`, so the parent folders are resolved here.
+            let mut folder = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+            folder.pop();
+            folder.pop();
+            folder.join("ui").join("app").join("dist")
         }))
     }
 
