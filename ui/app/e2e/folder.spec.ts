@@ -438,3 +438,36 @@ test("holding Enter opens one folder only", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText(title ?? "");
   await page.keyboard.up("Enter");
 });
+
+test("a jump draws only the rows in view, and the others when it is over", async ({ page }) => {
+  await page.goto(open({ rows: "100000" }));
+  await expect(page.locator("#folder-row-30")).toBeAttached();
+  const jump = await scrollerOf(page).evaluate(async (view) => {
+    const rows = () =>
+      [...view.querySelectorAll('[id^="folder-row"]')].map((row) => {
+        const { top, bottom } = row.getBoundingClientRect();
+        return { id: row.id, top, bottom };
+      });
+    const before = new Set(rows().map(({ id }) => id));
+    view.scrollTop = 500_000;
+    // Scroll events come before this in the same frame.
+    await new Promise(requestAnimationFrame);
+    const box = view.getBoundingClientRect();
+    const now = rows();
+    const seen = now.filter(({ top, bottom }) => bottom > box.top && top < box.bottom);
+    return {
+      drawn: now.filter(({ id }) => !before.has(id)).length,
+      seen: seen.length,
+      filled:
+        Math.min(...seen.map(({ top }) => top)) <= box.top &&
+        Math.max(...seen.map(({ bottom }) => bottom)) >= box.bottom,
+      unique: new Set(now.map(({ id }) => id)).size === now.length,
+      last: Math.max(...seen.map(({ id }) => Number(id.split("-").at(-1)))),
+    };
+  });
+  expect(jump).toMatchObject({ filled: true, unique: true });
+  expect(jump.drawn).toBeLessThanOrEqual(jump.seen + 2);
+  await expect(page.locator(`#folder-row-${jump.last + 15}`)).toBeAttached();
+  await expect(page.locator(`#folder-row-${jump.last - jump.seen - 15}`)).toBeAttached();
+  await expect(page.locator("#folder-row-30")).toHaveCount(0);
+});

@@ -33,37 +33,65 @@ interface Props {
 const scrollerOf = (rows: HTMLElement | null) =>
   rows?.closest<HTMLElement>("[data-scroll-area]") ?? null;
 
-interface Range {
+interface Drawn {
   first: number;
-  /** Number of elements in use. It depends on the window only, not on the position. */
-  slots: number;
+  /**
+   * Row of each element. Their number depends on the window only, not on the position, and a
+   * row always has the same element, so that no row is ever drawn twice.
+   */
+  rows: readonly number[];
+  /** Rows outside the visible part are still those of an earlier position. */
+  partial: boolean;
 }
+
+/** Without a jump for this long, the rows around the visible part are drawn too. */
+const SETTLED_MS = 100;
 
 /**
  * Draws only the rows near the visible part. Rows that leave are reused for rows that enter,
  * so scrolling creates and moves no elements. `scroll-padding-top` of the `ScrollArea` tells
  * how much of it is covered by content that stays in place. With another `key` for other
- * content, only the visible rows have to be drawn before that content appears.
+ * content, only the visible rows have to be drawn before that content appears. The same is
+ * true after a jump, which dragging the scroll bar makes in every frame.
  */
 export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 800 }: Props) {
   const box = useRef<HTMLDivElement>(null);
-  const [range, setRange] = useState<Range>({ first: 0, slots: 0 });
+  const [drawn, setDrawn] = useState<Drawn>({ first: 0, rows: [], partial: false });
+  const latest = useRef(drawn);
+  const settled = useRef<ReturnType<typeof setTimeout>>(undefined);
   /** Rows above the visible part, with fractions. Below zero while other content is visible. */
   const above = useRef(0);
   const height = useRef(rowHeight);
   const revealed = useRef<Reveal>(null);
   const [margin, setMargin] = useState(0);
 
-  const update = useCallback(() => {
-    const view = scrollerOf(box.current);
-    const rows = box.current;
-    if (!view || !rows) return;
-    const top = view.getBoundingClientRect().top - rows.getBoundingClientRect().top;
-    above.current = top / rowHeight;
-    const first = Math.max(0, Math.floor((top - margin) / rowHeight));
-    const slots = Math.ceil((view.clientHeight + 2 * margin) / rowHeight) + 1;
-    setRange((now) => (now.first === first && now.slots === slots ? now : { first, slots }));
-  }, [rowHeight, margin]);
+  const update = useCallback(
+    (settling = false) => {
+      const view = scrollerOf(box.current);
+      const rows = box.current;
+      if (!view || !rows) return;
+      const top = view.getBoundingClientRect().top - rows.getBoundingClientRect().top;
+      above.current = top / rowHeight;
+      const first = Math.max(0, Math.floor((top - margin) / rowHeight));
+      const slots = Math.ceil((view.clientHeight + 2 * margin) / rowHeight) + 1;
+      const now = latest.current;
+      const same = now.rows.length === slots;
+      const partial = !settling && same && Math.abs(first - now.first) * rowHeight > margin;
+      clearTimeout(settled.current);
+      if (partial) settled.current = setTimeout(() => update(true), SETTLED_MS);
+      if (same && now.first === first && (partial || !now.partial)) return;
+      const from = Math.floor(top / rowHeight);
+      const to = (top + view.clientHeight) / rowHeight;
+      const rowIn = (_: unknown, slot: number) => {
+        const row = first + ((((slot - first) % slots) + slots) % slots);
+        return partial && (row < from || row > to) ? (now.rows[slot] ?? row) : row;
+      };
+      latest.current = { first, rows: Array.from({ length: slots }, rowIn), partial };
+      setDrawn(latest.current);
+    },
+    [rowHeight, margin],
+  );
+  useEffect(() => () => clearTimeout(settled.current), []);
 
   useLayoutEffect(() => {
     const view = scrollerOf(box.current);
@@ -75,7 +103,7 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
     }
     height.current = rowHeight;
     // Within the event, so that rows appear in the same frame as the new position.
-    const scrolled = () => flushSync(update);
+    const scrolled = () => flushSync(() => update());
     const resized = new ResizeObserver(scrolled);
     resized.observe(view);
     view.addEventListener("scroll", scrolled, { passive: true });
@@ -105,32 +133,30 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
   }, [reveal, rowHeight]);
 
   // The effects above come first, so that only rows at the final position are drawn.
-  useLayoutEffect(update, [update]);
+  useLayoutEffect(() => update(), [update]);
 
   useEffect(() => {
     // The frame with the visible rows is finished when the message arrives.
-    const drawn = new MessageChannel();
-    drawn.port1.onmessage = () => setMargin(overscan);
-    const frame = requestAnimationFrame(() => drawn.port2.postMessage(null));
+    const finished = new MessageChannel();
+    finished.port1.onmessage = () => setMargin(overscan);
+    const frame = requestAnimationFrame(() => finished.port2.postMessage(null));
     return () => {
       cancelAnimationFrame(frame);
-      drawn.port1.close();
+      finished.port1.close();
     };
   }, [overscan]);
 
-  const { first, slots } = range;
-  const rows: ReactNode[] = [];
-  // In the order of the elements, not of the rows: a row that enters takes the element of the
-  // row that left, and the others stay as they are.
-  for (let slot = 0; slot < slots; slot++) {
-    const index = first + ((((slot - first) % slots) + slots) % slots);
-    if (index < count) {
-      rows.push(<Row key={slot} index={index} top={index * rowHeight} renderRow={renderRow} />);
-    }
-  }
   return (
     <div ref={box} role="presentation" className={css.rows} style={{ height: count * rowHeight }}>
-      {rows}
+      {/* In the order of the elements, not of the rows: a row that enters takes the element of
+          the row that left, and the others stay as they are. */}
+      {drawn.rows.map(
+        (index, slot) =>
+          index < count && (
+            // biome-ignore lint/suspicious/noArrayIndexKey: the elements are what stays
+            <Row key={slot} index={index} top={index * rowHeight} renderRow={renderRow} />
+          ),
+      )}
     </div>
   );
 }
