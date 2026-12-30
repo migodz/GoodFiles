@@ -109,11 +109,13 @@ test("settings are stored and survive a restart", async () => {
   await request(app.page, "settings.set", { values });
   expect(JSON.parse(readFileSync(join(data, "settings.json"), "utf8"))).toEqual({ values });
   await app.close();
-  const marks: { name: string; atMs: number }[] = JSON.parse(readFileSync(STEPS, "utf8"));
-  const steps = marks.filter(({ name }) => /^(app|window|webview|ui):/.test(name));
+  const marks: { name: string; atMs: number; durationMs?: number }[] = JSON.parse(
+    readFileSync(STEPS, "utf8"),
+  );
+  const steps = marks.filter(({ name }) => /^(app|window|notice|webview:[ec]|ui):?/.test(name));
   // To compare with other runs. A start that fails leaves its step in error.log instead.
-  for (const { name, atMs } of steps.slice(0, 20)) {
-    process.stdout.write(`first start: ${name} after ${Math.round(atMs)} ms\n`);
+  for (const { name, atMs, durationMs = 0 } of steps.slice(0, 20)) {
+    process.stdout.write(`first start: ${name} after ${Math.round(atMs + durationMs)} ms\n`);
   }
   app = await launch({ exe: appPath(), folder, data });
   expect(await request(app.page, "settings.get", {})).toEqual({ values });
