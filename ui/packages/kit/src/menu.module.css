@@ -15,6 +15,10 @@
   transition: none;
 }
 
+.menu[data-point] .next {
+  min-width: 236px;
+}
+
 .item {
   display: flex;
   align-items: center;
@@ -26,6 +30,16 @@
 
 .item[data-active] {
   background: var(--surface-selected);
+}
+
+/* Only while the keyboard moves it. */
+.item[data-ring] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.item[data-box] {
+  padding: 0 10px;
 }
 
 .item[data-danger] {
@@ -56,6 +70,14 @@
   color: inherit;
 }
 
+.item[data-box] .icon {
+  width: 19px;
+}
+
+.item[data-box] .icon:not([data-on]) {
+  color: var(--text-tertiary);
+}
+
 .label {
   flex: 1;
   min-width: 0;
@@ -69,10 +91,6 @@
   color: var(--text-tertiary);
   font-size: var(--text-size-caption);
   font-variant-numeric: tabular-nums;
-}
-
-.item[data-danger] .note {
-  color: inherit;
 }
 
 .tick {
@@ -94,6 +112,7 @@
 
 .divider {
   height: 1px;
+  border: 0;
   margin: 5px 9px;
   background: var(--line);
 }
@@ -115,8 +134,15 @@
     color: inherit;
   }
 
-  .item[aria-disabled] {
+  .tick,
+  .icon[data-on] {
+    color: inherit;
+  }
+
+  .item[aria-disabled],
+  .item[aria-disabled] > * {
     color: GrayText;
+    opacity: 1;
   }
 
   .item[data-active][aria-disabled] {

@@ -119,6 +119,7 @@
 }
 
 .primary:active,
+.primary[aria-expanded="true"],
 .danger:active {
   opacity: 0.76;
 }

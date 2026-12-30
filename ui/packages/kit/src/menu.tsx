@@ -1,5 +1,13 @@
 import tokens from "@goodfiles/tokens/tokens.json";
-import { CaretRight, Check, CheckSquare, type Icon, Square } from "@phosphor-icons/react";
+import {
+  CaretRight,
+  Check,
+  CheckSquare,
+  type Icon,
+  Minus,
+  MinusSquare,
+  Square,
+} from "@phosphor-icons/react";
 import {
   isValidElement,
   type KeyboardEvent,
@@ -11,11 +19,13 @@ import {
   useRef,
   useState,
 } from "react";
-import { type Anchor, placeAt, useFloating } from "./floating";
+import { describe } from "./available";
+import { type Anchor, keepPresses, placeAt, useFloating } from "./floating";
 import floating from "./floating.module.css";
 import { startsWith } from "./initials";
 import { keysText } from "./keys";
 import css from "./menu.module.css";
+import { showTip } from "./tooltip";
 
 export interface MenuAction {
   /** Unique in its menu. */
@@ -30,10 +40,15 @@ export interface MenuAction {
   /** 1 to 9: the key chooses the entry. It is shown until the entry is the chosen one. */
   digit?: number | undefined;
   /** The chosen one of several, with a tick on the right. */
-  checked?: boolean | undefined;
-  /** One of several that can be on at the same time. The menu stays open. */
-  box?: boolean | undefined;
+  checked?: boolean | "mixed" | undefined;
+  /**
+   * Any number of them can be on, and the menu stays open. `box` draws a box on the left, `tick`
+   * leaves the place to an icon.
+   */
+  several?: "box" | "tick" | undefined;
   disabled?: boolean | undefined;
+  /** Why it is not available. */
+  reason?: string | undefined;
   danger?: boolean | undefined;
   /** Another menu beside this one. Its entries can come later. */
   items?: readonly MenuEntry[] | undefined;
@@ -50,6 +65,8 @@ const isAction = (entry: MenuEntry): entry is MenuAction =>
 interface Level {
   id: string;
   active: string | null;
+  /** The keyboard is in it, also while it has no entries yet. */
+  entered?: boolean;
 }
 
 export interface MenuProps {
@@ -61,6 +78,8 @@ export interface MenuProps {
   align?: "start" | "end";
   /** For what is in it already: the keyboard starts at the first entry, or at the chosen one. */
   start?: "first" | "chosen" | undefined;
+  /** Whether a key opened it. Then a ring shows where the keyboard is. */
+  byKey?: boolean;
   /** A list to choose a value from, instead of actions. */
   list?: boolean;
   onClose: () => void;
@@ -74,13 +93,14 @@ const TYPING_MS = 700;
 
 export function Menu(props: MenuProps) {
   const { label, entries, anchor, align = "start", start, list = false, onClose } = props;
+  const [byKey, setByKey] = useState(props.byKey === true);
   const root = useRef<HTMLDivElement>(null);
   const base = useId();
   const point = !(anchor instanceof Element);
   const close = useFloating(
     root,
     anchor,
-    point ? { side: "point" } : { side: "below", align, gap: 4 },
+    point ? { side: "point" } : { side: "below", align, gap: 6 },
     onClose,
   );
   const [levels, setLevels] = useState<readonly Level[]>(() => {
@@ -103,7 +123,12 @@ export function Menu(props: MenuProps) {
     if (!items) break;
     shown.push(items);
   }
-  const open = levels.slice(0, shown.length);
+  const open = levels.slice(0, shown.length).map((level, depth): Level => {
+    const actions = shown[depth]?.filter(isAction) ?? [];
+    if (actions.some((action) => action.id === level.active)) return level;
+    // The entries came later, or others took the place of the one that the keyboard was at.
+    return { ...level, active: (level.entered && actions[0]?.id) || null };
+  });
   const idOf = (depth: number, id: string) =>
     [base, ...open.slice(1, depth + 1).map((level) => level.id), id].join("/");
   const find = (depth: number, id: string | null) =>
@@ -111,23 +136,23 @@ export function Menu(props: MenuProps) {
 
   const activate = (depth: number, id: string | null) => {
     const child = open[depth + 1];
-    const kept = child?.id === id ? [{ ...child, active: null }] : [];
-    setLevels([...open.slice(0, depth), { id: open[depth]?.id ?? "", active: id }, ...kept]);
+    const kept = child?.id === id ? [{ id: child.id, active: null }] : [];
+    const own = { id: open[depth]?.id ?? "", active: id, entered: id !== null };
+    setLevels([...open.slice(0, depth), own, ...kept]);
   };
   const openItems = (depth: number, action: MenuAction, byKey: boolean) => {
-    action.onOpen?.();
-    const first = action.items?.find(isAction)?.id ?? null;
+    if (open[depth + 1]?.id !== action.id) action.onOpen?.();
     setLevels([
       ...open.slice(0, depth),
-      { id: open[depth]?.id ?? "", active: action.id },
-      { id: action.id, active: byKey ? first : null },
+      { id: open[depth]?.id ?? "", active: action.id, entered: true },
+      { id: action.id, active: null, entered: byKey },
     ]);
   };
   const choose = (depth: number, action: MenuAction, byKey: boolean) => {
     clearTimeout(timer.current);
     if (action.disabled) return;
     if (action.items) return openItems(depth, action, byKey);
-    if (!action.box) close();
+    if (!action.several) close();
     action.onSelect?.();
   };
 
@@ -151,7 +176,10 @@ export function Menu(props: MenuProps) {
     const arrive = () => {
       if (open[depth]?.active !== action.id || open[depth + 1]?.active) activate(depth, action.id);
       if (!action.items || action.disabled || open[depth + 1]?.id === action.id) return;
-      timer.current = setTimeout(() => openItems(depth, action, false), SUBMENU_MS);
+      timer.current = setTimeout(() => {
+        // The window may have lost the keyboard, which closes it.
+        if (root.current?.matches(":popover-open")) openItems(depth, action, false);
+      }, SUBMENU_MS);
     };
     if (toNext) {
       // It may still stop here on its way.
@@ -198,6 +226,7 @@ export function Menu(props: MenuProps) {
     event.preventDefault();
     if (event.nativeEvent.isComposing) return;
     clearTimeout(timer.current);
+    setByKey(true);
     const last = open.length - 1;
     // A menu that the mouse opened has the keyboard only once it is entered.
     const depth = last > 0 && open[last]?.active === null ? last - 1 : last;
@@ -239,8 +268,11 @@ export function Menu(props: MenuProps) {
   const current = [...open.entries()].findLast(([, level]) => level.active !== null);
   const currentId = current ? idOf(current[0], current[1].active ?? "") : undefined;
   useLayoutEffect(() => {
-    if (currentId) document.getElementById(currentId)?.scrollIntoView({ block: "nearest" });
-  }, [currentId]);
+    const entry = currentId ? document.getElementById(currentId) : null;
+    entry?.scrollIntoView({ block: "nearest" });
+    // The entry does not have the keyboard itself, so its tooltip has to be asked for.
+    if (byKey) showTip(entry ?? root.current);
+  }, [currentId, byKey]);
 
   const levelOf = (depth: number) => (
     <Entries
@@ -249,7 +281,7 @@ export function Menu(props: MenuProps) {
       render={(action) => {
         const id = idOf(depth, action.id);
         const chooses = action.checked !== undefined;
-        const kind = action.box ? "checkbox" : chooses ? "radio" : "";
+        const kind = action.several ? "checkbox" : chooses ? "radio" : "";
         return (
           // biome-ignore lint/a11y/useKeyWithClickEvents: the menu has the keyboard
           // biome-ignore lint/a11y/noStaticElementInteractions: it always has a role
@@ -260,8 +292,10 @@ export function Menu(props: MenuProps) {
             role={list ? "option" : `menuitem${kind}`}
             className={css.item}
             data-active={open[depth]?.active === action.id || undefined}
+            data-ring={(byKey && id === currentId) || undefined}
             data-danger={action.danger || undefined}
-            aria-disabled={action.disabled || undefined}
+            data-box={action.several === "box" || undefined}
+            {...describe(action)}
             aria-checked={!list && chooses ? action.checked : undefined}
             aria-selected={list ? action.checked === true : undefined}
             aria-haspopup={action.items && "menu"}
@@ -303,10 +337,22 @@ export function Menu(props: MenuProps) {
       className={`${floating.floating} ${css.menu}`}
       data-point={point || undefined}
       style={{ minWidth: list && anchor instanceof Element ? anchor.clientWidth : undefined }}
+      {...keepPresses}
       onKeyDown={onKeyDown}
+      onPointerMove={(event) => {
+        event.stopPropagation();
+        // The page moving under a pointer that rests is not a movement.
+        if (event.movementX || event.movementY) setByKey(false);
+      }}
       onPointerLeave={(event) => onPointerLeave(event, 0)}
-      onMouseDown={(event) => event.preventDefault()}
-      onContextMenu={(event) => event.preventDefault()}
+      onMouseDown={(event) => {
+        event.stopPropagation();
+        event.preventDefault();
+      }}
+      onContextMenu={(event) => {
+        event.stopPropagation();
+        event.preventDefault();
+      }}
     >
       {levelOf(0)}
       {open.slice(1).map((level, index) => (
@@ -315,6 +361,7 @@ export function Menu(props: MenuProps) {
           depth={index + 1}
           parent={idOf(index, level.id)}
           label={find(index, level.id)?.label ?? ""}
+          onPointerEnter={() => clearTimeout(timer.current)}
           onPointerLeave={(event) => onPointerLeave(event, index + 1)}
         >
           {levelOf(index + 1)}
@@ -329,23 +376,38 @@ function Entries(props: {
   list: boolean;
   render: (action: MenuAction) => ReactElement;
 }) {
-  return props.entries.map((entry, index) => {
-    if (isAction(entry)) return props.render(entry);
-    return entry === "divider" ? (
-      // biome-ignore lint/suspicious/noArrayIndexKey: it has nothing else, and keeps no state
-      <div key={index} role="separator" className={css.divider} />
-    ) : (
-      <div key={entry.heading} role="presentation" className={css.heading}>
-        {entry.heading}
-      </div>
-    );
-  });
+  const base = useId();
+  // What follows a heading belongs to it, up to the next heading or divider.
+  const parts: ReactElement[] = [];
+  let group: { actions: ReactElement[] } | null = null;
+  for (const [index, entry] of props.entries.entries()) {
+    if (isAction(entry)) (group?.actions ?? parts).push(props.render(entry));
+    else if (entry === "divider") {
+      group = null;
+      parts.push(<hr key={index} className={css.divider} />);
+    } else {
+      group = { actions: [] };
+      const id = `${base}-${index}`;
+      parts.push(
+        <div key={index} role="group" aria-labelledby={id}>
+          <div id={id} role="presentation" className={css.heading}>
+            {entry.heading}
+          </div>
+          {group.actions}
+        </div>,
+      );
+    }
+  }
+  return parts;
 }
 
+const boxes: Record<string, Icon> = { false: Square, true: CheckSquare, mixed: MinusSquare };
+
 function Content({ action }: { action: MenuAction }) {
-  const { icon, shortcut, digit, box, checked, items } = action;
+  const { icon, shortcut, digit, checked, items } = action;
+  const box = action.several === "box";
   const note = action.note ?? (checked ? undefined : digit);
-  const Glyph = box ? (checked ? CheckSquare : Square) : icon;
+  const Glyph = box ? boxes[String(checked === undefined ? false : checked)] : icon;
   return (
     <>
       {Glyph && (
@@ -363,7 +425,8 @@ function Content({ action }: { action: MenuAction }) {
           {shortcut ? keysText(shortcut) : note}
         </span>
       )}
-      {checked && !box && <Check className={css.tick} size={16} aria-hidden />}
+      {checked === true && !box && <Check className={css.tick} size={16} aria-hidden />}
+      {checked === "mixed" && !box && <Minus className={css.tick} size={16} aria-hidden />}
       {items && <CaretRight className={css.caret} size={12} aria-hidden />}
     </>
   );
@@ -374,12 +437,13 @@ interface NextMenuProps {
   /** `id` of the entry that it belongs to. */
   parent: string;
   label: string;
+  onPointerEnter: () => void;
   onPointerLeave: (event: PointerEvent) => void;
   children: ReactElement;
 }
 
 /** Appears and goes at once. */
-function NextMenu({ depth, parent, label, onPointerLeave, children }: NextMenuProps) {
+function NextMenu({ depth, parent, label, children, ...pointer }: NextMenuProps) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = ref.current;
@@ -401,7 +465,7 @@ function NextMenu({ depth, parent, label, onPointerLeave, children }: NextMenuPr
       aria-label={label}
       className={`${floating.floating} ${css.menu} ${css.next}`}
       data-depth={depth}
-      onPointerLeave={onPointerLeave}
+      {...pointer}
     >
       {children}
     </div>

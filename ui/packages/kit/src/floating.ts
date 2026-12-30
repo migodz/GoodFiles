@@ -1,4 +1,11 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type RefObject,
+  type SyntheticEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { play } from "./motion";
 
 /** What something floats beside. A point is where the mouse was. */
@@ -107,7 +114,10 @@ export function useFloating(
     element.hidePopover();
     if (had && before instanceof HTMLElement) before.focus({ preventScroll: true });
     const fading = element.getAnimations().map((animation) => animation.finished);
-    void Promise.allSettled(fading).then(() => state.current.onClosed());
+    void Promise.allSettled(fading).then(() => {
+      // Whoever took it away may show another one by now, for example at the next right-click.
+      if (element.isConnected) state.current.onClosed();
+    });
   }, [ref]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: it stays where it opened
@@ -140,3 +150,17 @@ export function useFloating(
 
   return close;
 }
+
+const stop = (event: SyntheticEvent) => event.stopPropagation();
+
+/** For what floats: a press in it is not one on the row or button that it belongs to. */
+export const keepPresses = {
+  onPointerDown: stop,
+  onPointerUp: stop,
+  onPointerMove: stop,
+  onMouseDown: stop,
+  onMouseUp: stop,
+  onClick: stop,
+  onDoubleClick: stop,
+  onContextMenu: stop,
+};

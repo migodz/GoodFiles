@@ -208,7 +208,14 @@ function useMenus() {
         { id: "report", ...did(t.report) },
       ],
     },
-    { id: "clipboard", icon: Copy, shortcut: "Ctrl+Shift+V", disabled: true, ...did(t.clipboard) },
+    {
+      id: "clipboard",
+      icon: Copy,
+      shortcut: "Ctrl+Shift+V",
+      disabled: true,
+      reason: t.reason,
+      ...did(t.clipboard),
+    },
   ];
   const one = (id: string, label: string, value: string, set: (id: string) => void) => ({
     id,
@@ -232,7 +239,7 @@ function useMenus() {
     ...t.kinds.map((label, at) => ({
       id: label,
       label,
-      box: true,
+      several: "box" as const,
       note: String(4 - at),
       checked: kinds.includes(at),
       onSelect: () => setKinds(toggle(kinds, at)),
@@ -260,7 +267,8 @@ function useMenus() {
         label,
         icon: <TagDot color={tagColors[at] ?? "gray"} />,
         digit: at + 1,
-        checked: tags.includes(at),
+        several: "tick" as const,
+        checked: at === 2 ? ("mixed" as const) : tags.includes(at),
         onSelect: () => setTags(toggle(tags, at)),
       })),
     },
@@ -328,7 +336,7 @@ function Buttons() {
         <MenuButton label={t.sort} entries={sorting}>
           {(trigger) => <IconButton icon={SortAscending} label={t.sort} {...trigger} />}
         </MenuButton>
-        <MenuButton label={t.show} entries={showing} align="end">
+        <MenuButton label={t.show} entries={showing}>
           {(trigger) => <Button {...trigger}>{t.show}</Button>}
         </MenuButton>
         <MenuButton label={t.disabled} entries={create}>
@@ -354,6 +362,16 @@ function Buttons() {
           menuLabel={t.more}
           entries={[{ id: "copy", ...did(t.saveCopy) }]}
         >
+          {t.save}
+        </SplitButton>
+        <SplitButton
+          variant="primary"
+          menuLabel={t.more}
+          entries={[{ id: "copy", ...did(t.saveCopy) }]}
+        >
+          {t.save}
+        </SplitButton>
+        <SplitButton menuLabel={t.more} entries={[]} disabled reason={t.reason}>
           {t.save}
         </SplitButton>
       </Line>
@@ -396,6 +414,7 @@ function Panels() {
         <Select
           label={t.small}
           size="small"
+          width={132}
           options={languages}
           value={language}
           onChange={setLanguage}
@@ -405,6 +424,7 @@ function Panels() {
         <Select
           label={t.disabled}
           disabled
+          reason={t.reason}
           options={languages}
           value={language}
           onChange={setLanguage}

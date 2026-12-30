@@ -15,5 +15,5 @@ export const describe = ({ describedBy, disabled, reason }: Described) => ({
   // The explanation takes its place where there is one, and then says why itself.
   "aria-description": disabled && !describedBy ? reason : undefined,
   "aria-disabled": disabled || undefined,
-  ...tip(disabled ? reason : undefined),
+  ...(disabled && reason ? tip(reason) : null),
 });
