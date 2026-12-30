@@ -213,6 +213,118 @@ fn pages_noted_by_word_are_used() {
     assert_eq!(collect_file("pages.docx", &contents).unwrap(), expected);
 }
 
+/// Changes the headers of a part. They are given at the place where the version stands, after
+/// which both kinds have the same fields.
+fn with_header(archive: &[u8], part: &str, change: impl Fn(&mut [u8])) -> Vec<u8> {
+    let mut archive = archive.to_vec();
+    for (mark, version, name) in [(b"PK\x03\x04", 4, 30), (b"PK\x01\x02", 6, 46)] {
+        let at = (0..archive.len())
+            .find(|at| {
+                archive[*at..].starts_with(mark)
+                    && archive[*at..].get(name..name + part.len()) == Some(part.as_bytes())
+            })
+            .unwrap();
+        change(&mut archive[at + version..]);
+    }
+    archive
+}
+
+const FLAGS: usize = 2;
+const METHOD: usize = 4;
+const UNPACKED: usize = 18;
+
+/// The library may learn to unpack more for other modules. A document gives the same answer.
+#[test]
+fn parts_of_documents_are_only_read_when_programs_write_them_so() {
+    let locked = |header: &mut [u8]| header[FLAGS] |= 1;
+    let packed = |method: u8| move |header: &mut [u8]| header[METHOD] = method;
+    for (name, parts) in [
+        (
+            "extras.docx",
+            &["_rels/.rels", "word/document.xml", "word/footnotes.xml"][..],
+        ),
+        ("slides.pptx", &["ppt/slides/slide1.xml"]),
+        ("report.odt", &["mimetype", "content.xml", "styles.xml"]),
+        ("report.epub", &["META-INF/container.xml"]),
+        (
+            "notes.xlsx",
+            &[
+                "xl/workbook.xml",
+                "xl/sharedStrings.xml",
+                "xl/worksheets/sheet1.xml",
+                "xl/comments1.xml",
+            ],
+        ),
+        ("notes.ods", &["content.xml"]),
+    ] {
+        let whole = std::fs::read(document(name)).unwrap();
+        for part in parts {
+            let result = collect_file(name, &with_header(&whole, part, locked));
+            assert_eq!(result, Err(ErrorCode::PasswordRequired), "{name} {part}");
+            // Deflate64, bzip2, LZMA, Zstandard, XZ and PPMd.
+            for method in [9, 12, 14, 93, 95, 98] {
+                let result = collect_file(name, &with_header(&whole, part, packed(method)));
+                assert_eq!(
+                    result,
+                    Err(ErrorCode::Unsupported),
+                    "{name} {part} {method}"
+                );
+            }
+        }
+    }
+
+    // AES has a method of its own, and says in another field how the part was packed.
+    let mut archive = zip::ZipWriter::new(Cursor::new(vec![]));
+    let mut options = zip::write::FullFileOptions::default();
+    let details = [2, 0, b'A', b'E', 3, 8, 0];
+    options.add_extra_field(0x7A7A, details, false).unwrap();
+    archive.start_file("_rels/.rels", options).unwrap();
+    archive.write_all(&[7; 64]).unwrap();
+    let archive = archive.finish().unwrap().into_inner();
+    let mut archive = with_header(&archive, "_rels/.rels", |header| {
+        header[FLAGS] |= 1;
+        header[METHOD] = 99;
+    });
+    while let Some(at) = archive
+        .windows(4)
+        .position(|field| field == [0x7A, 0x7A, 7, 0])
+    {
+        archive[at..at + 2].copy_from_slice(&[1, 0x99]);
+    }
+    let result = collect_file("a.docx", &archive);
+    assert_eq!(result, Err(ErrorCode::PasswordRequired));
+}
+
+/// What a library keeps in memory is refused before it is unpacked.
+#[test]
+fn workbooks_that_unpack_to_very_much_are_too_large() {
+    let whole = std::fs::read(document("notes.xlsx")).unwrap();
+    let large = |header: &mut [u8]| {
+        header[UNPACKED..UNPACKED + 4].copy_from_slice(&(300_u32 << 20).to_le_bytes());
+    };
+    for part in [
+        "xl/sharedStrings.xml",
+        "xl/styles.xml",
+        "xl/theme/theme1.xml",
+    ] {
+        let mut contents = with_header(&whole, part, large);
+        assert_eq!(collect_file("a.xlsx", &contents), Err(ErrorCode::TooLarge));
+        // The library that reads the cells also takes these names.
+        while let Some(at) = contents
+            .windows(part.len())
+            .position(|w| w == part.as_bytes())
+        {
+            contents[at + 2] = b'\\';
+        }
+        assert_eq!(collect_file("a.xlsx", &contents), Err(ErrorCode::TooLarge));
+    }
+    // Cells are read one by one, however many there are.
+    let sheet = with_header(&whole, "xl/worksheets/sheet1.xml", |header| {
+        header[UNPACKED] = header[UNPACKED].wrapping_add(1);
+    });
+    assert_ne!(collect_file("a.xlsx", &sheet), Err(ErrorCode::TooLarge));
+}
+
 #[test]
 fn documents_that_cannot_be_read_say_why() {
     assert_eq!(

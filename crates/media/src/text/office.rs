@@ -1,8 +1,8 @@
 //! Word and PowerPoint documents, and what drawings in them and in workbooks say.
 
 use super::zipped::{
-    Archive, LONGEST_PART, attribute, characters, cut, events, folder_of, links_of, part, part_for,
-    visit,
+    Archive, LONGEST_PART, attribute, characters, cut, events, folder_of, links_of, open_part,
+    part, part_for, visit,
 };
 use super::{Stop, Text};
 use gf_contracts::ErrorCode;
@@ -134,7 +134,8 @@ pub fn beside(archive: &mut Archive, of: &str, all: bool, text: &mut Text) -> Re
             continue;
         }
         if link.target.ends_with(".bin") {
-            let (contents, _) = cut(archive.by_name(&link.target)?, LONGEST_PART)?;
+            let part = open_part(archive, &link.target)?.ok_or(ErrorCode::Corrupt)?;
+            let (contents, _) = cut(part, LONGEST_PART)?;
             super::sheets::binary_comments(&contents, text)?;
             continue;
         }
