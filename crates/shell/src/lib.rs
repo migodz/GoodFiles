@@ -1,6 +1,8 @@
 //! Windows integration. Contract: `gf_contracts::shell`.
 
 #[cfg(windows)]
+mod actions;
+#[cfg(windows)]
 mod apps;
 #[cfg(windows)]
 mod execute;
@@ -15,6 +17,8 @@ mod open;
 #[cfg(windows)]
 mod pick;
 #[cfg(windows)]
+mod program;
+#[cfg(windows)]
 mod properties;
 #[cfg(windows)]
 mod registry;
@@ -26,6 +30,8 @@ mod sta;
 mod stand;
 #[cfg(windows)]
 mod system;
+#[cfg(windows)]
+mod terminal;
 #[cfg(test)]
 #[cfg(windows)]
 mod tests;
@@ -45,6 +51,7 @@ impl Module for Shell {
     fn register(self: Arc<Self>, builder: &mut Builder) {
         #[cfg(windows)]
         {
+            actions::register(builder);
             apps::register(builder);
             explorer::register(builder);
             open::register(builder);

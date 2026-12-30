@@ -67,12 +67,18 @@ fn a_request_without_items_is_invalid() {
     assert_eq!(code::<Open>(open), invalid);
     assert_eq!(code::<GetOpenWithApps>(none()), invalid);
     assert_eq!(code::<ShowInExplorer>(none()), invalid);
+    assert_eq!(code::<GetSystemActions>(none()), invalid);
     assert_eq!(code::<Share>(none()), invalid);
     let properties = SystemProperties {
         items: vec![],
         page: SystemPage::General,
     };
     assert_eq!(code::<ShowSystemProperties>(properties), invalid);
+    let perform = PerformAction {
+        action: SystemAction::Print,
+        items: vec![],
+    };
+    assert_eq!(code::<PerformSystemAction>(perform), invalid);
 }
 
 #[test]
@@ -88,6 +94,10 @@ fn an_item_that_is_gone_is_named() {
     assert_eq!(Some(error.code), not_found);
     assert_eq!(error.path.as_deref(), gone.to_str());
     assert_eq!(
+        code::<GetSystemActions>(ShellItems { items: items() }),
+        not_found
+    );
+    assert_eq!(
         code::<ShowInExplorer>(ShellItems { items: items() }),
         not_found
     );
@@ -99,12 +109,32 @@ fn an_item_that_is_gone_is_named() {
 }
 
 #[test]
+fn only_actions_that_apply_are_carried_out() {
+    let folder = Folder::new("perform");
+    let perform = |action, path: &Path| {
+        code::<PerformSystemAction>(PerformAction {
+            action,
+            items: items(&[path]),
+        })
+    };
+    let unsupported = Some(ErrorCode::Unsupported);
+    for action in [SystemAction::RunAsAdministrator, SystemAction::OpenTerminal] {
+        assert_eq!(perform(action, &folder.file()), unsupported);
+    }
+}
+
+#[test]
 fn a_path_can_be_longer_than_260_characters() {
     let folder = Folder::new("long");
     let deep = (0..6).fold(folder.0.clone(), |deep, _| deep.join("长".repeat(50)));
     std::fs::create_dir_all(&deep).unwrap();
     let file = deep.join("说明.txt");
     std::fs::write(&file, "x").unwrap();
+    let params = ShellItems {
+        items: items(&[&file]),
+    };
+    let actions = runtime().context().call::<GetSystemActions>(params);
+    assert!(actions.unwrap().actions.contains(&SystemAction::ChooseApp));
     let one = || ShellItems {
         items: items(&[&file]),
     };
@@ -135,6 +165,14 @@ fn applications_are_asked_for_only_about_files_that_exist() {
     };
     assert_eq!(apps(&named_like_a_file), Ok(0));
     assert_eq!(apps(&folder.0.join("没有.txt")), Err(ErrorCode::NotFound));
+}
+
+#[test]
+fn a_drive_that_is_not_there_is_not_found() {
+    let params = ShellItems {
+        items: items(&[Path::new("Q:\\")]),
+    };
+    assert_eq!(code::<GetSystemActions>(params), Some(ErrorCode::NotFound));
 }
 
 #[test]
