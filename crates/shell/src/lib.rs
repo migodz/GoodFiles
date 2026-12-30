@@ -3,13 +3,21 @@
 #[cfg(windows)]
 mod apps;
 #[cfg(windows)]
+mod execute;
+#[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
 mod icon;
 #[cfg(windows)]
 mod items;
 #[cfg(windows)]
+mod open;
+#[cfg(windows)]
+mod registry;
+#[cfg(windows)]
 mod sta;
+#[cfg(windows)]
+mod system;
 #[cfg(test)]
 #[cfg(windows)]
 mod tests;
@@ -31,6 +39,7 @@ impl Module for Shell {
         {
             apps::register(builder);
             explorer::register(builder);
+            open::register(builder);
         }
     }
 }

@@ -60,6 +60,11 @@ impl Drop for Folder {
 fn a_request_without_items_is_invalid() {
     let none = || ShellItems { items: vec![] };
     let invalid = Some(ErrorCode::InvalidRequest);
+    let open = OpenItems {
+        items: vec![],
+        app: None,
+    };
+    assert_eq!(code::<Open>(open), invalid);
     assert_eq!(code::<GetOpenWithApps>(none()), invalid);
     assert_eq!(code::<ShowInExplorer>(none()), invalid);
 }
@@ -67,15 +72,19 @@ fn a_request_without_items_is_invalid() {
 #[test]
 fn an_item_that_is_gone_is_named() {
     let gone = Path::new("C:\\没有这个文件夹\\a.txt");
-    let params = ShellItems {
-        items: items(&[gone]),
+    let items = || items(&[gone]);
+    let not_found = Some(ErrorCode::NotFound);
+    let open = OpenItems {
+        items: items(),
+        app: None,
     };
-    let error = runtime()
-        .context()
-        .call::<ShowInExplorer>(params)
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
+    let error = runtime().context().call::<Open>(open).unwrap_err();
+    assert_eq!(Some(error.code), not_found);
     assert_eq!(error.path.as_deref(), gone.to_str());
+    assert_eq!(
+        code::<ShowInExplorer>(ShellItems { items: items() }),
+        not_found
+    );
 }
 
 #[test]
@@ -92,6 +101,13 @@ fn a_path_can_be_longer_than_260_characters() {
     // Windows may not be able to do the rest. It must not say that the file is gone.
     let gone = Some(ErrorCode::NotFound);
     assert_ne!(code::<ShowInExplorer>(one()), gone);
+    let batch = deep.join("说明.cmd");
+    std::fs::rename(&file, &batch).unwrap();
+    let open = code::<Open>(OpenItems {
+        items: items(&[&batch]),
+        app: None,
+    });
+    assert_eq!(open, Some(ErrorCode::PathTooLong));
 }
 
 #[test]
@@ -108,6 +124,32 @@ fn applications_are_asked_for_only_about_files_that_exist() {
     };
     assert_eq!(apps(&named_like_a_file), Ok(0));
     assert_eq!(apps(&folder.0.join("没有.txt")), Err(ErrorCode::NotFound));
+}
+
+#[test]
+fn many_windows_do_not_open_at_once() {
+    let folder = Folder::new("many");
+    let files: Vec<_> = (0..16)
+        .map(|number| {
+            let part = folder.0.join(number.to_string());
+            std::fs::create_dir(&part).unwrap();
+            let file = part.join("a.cmd");
+            std::fs::write(&file, "@echo x> ran.txt\r\n").unwrap();
+            file
+        })
+        .collect();
+    let all = || items(&files.iter().map(PathBuf::as_path).collect::<Vec<_>>());
+    let open = code::<Open>(OpenItems {
+        items: all(),
+        app: None,
+    });
+    assert_eq!(open, Some(ErrorCode::TooLarge));
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert!(
+        files
+            .iter()
+            .all(|file| !file.with_file_name("ran.txt").exists())
+    );
 }
 
 #[test]
