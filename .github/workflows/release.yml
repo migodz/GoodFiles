@@ -111,23 +111,27 @@ jobs:
         env:
           GOODFILES_PUBLIC_KEY: ${{ env.TEST_PUBLIC_KEY }}
         run: cargo build --profile dist --locked --workspace --bins --exclude gf-devtools
-      # Also builds goodfiles-setup.exe with the options for pictures.
+      # Also builds goodfiles-setup.exe again, with the options for pictures. That one must not
+      # come into a package.
       - name: Build the stand-in for the application
         shell: bash
         run: |
-          cargo test --no-run --locked -p gf-setup --test system --message-format json > "$RUNNER_TEMP/built"
+          mkdir programs
+          mv target/dist/goodfiles-setup.exe target/dist/goodfiles-release.exe programs/
+          cargo test --profile dist --no-run --locked -p gf-setup --test system --features simulate \
+            --message-format json > "$RUNNER_TEMP/built"
           program=$(jq -r 'select(.reason == "compiler-artifact" and .target.name == "system") | .executable' "$RUNNER_TEMP/built" | tr -d '\r')
           test -f "$program"
           mkdir tests
           cp "$program" tests/stand-in.exe
-          cp target/debug/goodfiles-setup.exe tests/
+          cp target/dist/goodfiles-setup.exe tests/
       - name: Package the versions for the tests
         env:
           GOODFILES_SIGNING_KEY: ${{ env.TEST_SIGNING_KEY }}
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           installer/release/test-versions.ps1 -Version $env:VERSION -Application application/files `
-            -Programs target/dist -StandIn tests/stand-in.exe -Out tests/versions
+            -Programs programs -StandIn tests/stand-in.exe -Out tests/versions
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-tests
@@ -180,7 +184,7 @@ jobs:
           retention-days: 14
 
   screenshots:
-    name: Pictures of the installer
+    name: Pictures and speed of the installer
     needs: build
     runs-on: windows-latest
     timeout-minutes: 15
@@ -192,7 +196,11 @@ jobs:
         with:
           name: installer-tests
           path: tests
-      - run: installer/release/screenshots.ps1 -Setup tests/goodfiles-setup.exe -Out test-results
+      # First, because the first start is the one that people wait for.
+      - name: Measure speed
+        run: installer/release/measure.ps1 -Setup tests/goodfiles-setup.exe -Out test-results/times
+      - name: Take pictures
+        run: installer/release/screenshots.ps1 -Setup tests/goodfiles-setup.exe -Out test-results
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:

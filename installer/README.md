@@ -352,7 +352,7 @@ goodfiles-setup --simulate install --measure times.json
 然后：
 
 1. 在 Actions 中选择 Release，在 `main` 上运行，输入版本号。
-2. 查看测试结果、安装耗时与安装包大小，以及附件 `installer-screenshots` 中的截图。
+2. 查看测试结果、安装耗时与安装包大小，首帧时间与帧间隔，以及附件 `installer-screenshots` 中的截图与录制画面。
 3. 在 `release` 环境中批准，等待草稿创建完成。
 4. 下载草稿中的安装程序，在一台未安装过 GoodFiles 的 Windows 计算机上安装，确认 Windows 显示正确的发布者。
 5. 在草稿中填写更新日志，核对四个附件。
@@ -377,3 +377,9 @@ goodfiles-setup --simulate install --measure times.json
 - 较新的版本由同一次构建的文件重新打包，只有版本号不同。
 - 无法启动的版本始终使用 `crates/setup/tests` 中的替身代替应用。应用调用 `confirm_start()` 之前，正常的较新版本也使用替身，否则启动程序会在 120 秒后恢复旧版本。
 - 更新通过安装程序进行。应用内下载由 `crates/updater` 的测试验证。
+
+截图与速度使用优化后的程序，以 `--features simulate` 构建，不进入安装包：
+
+- `measure.ps1` 测量安装与卸载的首帧时间和帧间隔，写入任务摘要。服务器没有显卡，结果只用于发现明显的退化，预算以实机测量为准。
+- `record.ps1` 连续截取安装与卸载的真实窗口，保存每个有变化的画面，并将换页前后的关键画面合成一张图。
+- `screenshots.ps1` 截取各状态的真实窗口，并绘制全部状态在四种缩放比例下的图片。服务器没有显卡，因此先启用 Windows 的窗口阴影与圆角；`reference.png` 为同一环境中的普通窗口，供比较。主要图片同时以 Base64 写入日志，供无法下载附件的审核者还原，方法见 `pictures.ps1`。
