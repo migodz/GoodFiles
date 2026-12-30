@@ -22,7 +22,7 @@ export function MainTask({ task }: { task: Task }) {
   return (
     <section className={css.card} aria-label={name}>
       <div className={css.head}>
-        <OperationGlyph operation={status.operation} items={status.totalItems} size={36} />
+        <OperationGlyph operation={status.operation} size={36} />
         <div className={css.what}>
           <h2 className={css.name} title={name}>
             {name}

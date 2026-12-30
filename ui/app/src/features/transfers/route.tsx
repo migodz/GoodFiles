@@ -26,20 +26,19 @@ export function Route({ operation }: { operation: OperationSummary }) {
   );
 }
 
-/** The contract does not tell the kind of the first item yet. */
-function glyphOf({ kind, sample }: OperationSummary, items: number): FileKind {
+/** Several items look like a folder. */
+function glyphOf({ kind, sampleKind, chosenItems }: OperationSummary): FileKind {
   if (kind === "compress" || kind === "extract") return "archive";
-  return items === 1 && /\.\w{1,8}$/.test(sample ?? "") ? "other" : "folder";
+  return (chosenItems <= 1 && sampleKind) || "folder";
 }
 
 interface GlyphProps {
   operation: OperationSummary;
-  items: number;
   size: number;
 }
 
-export const OperationGlyph = ({ operation, items, size }: GlyphProps) => (
+export const OperationGlyph = ({ operation, size }: GlyphProps) => (
   <span className={css.glyph}>
-    <FileGlyph kind={glyphOf(operation, items)} size={size} />
+    <FileGlyph kind={glyphOf(operation)} size={size} />
   </span>
 );

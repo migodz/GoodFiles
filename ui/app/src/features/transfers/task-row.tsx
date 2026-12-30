@@ -14,7 +14,7 @@ export const TaskRow = memo(function TaskRow({ task }: { task: Task }) {
   const name = words.name(status.operation, status.totalItems);
   return (
     <section className={css.row} aria-label={name}>
-      <OperationGlyph operation={status.operation} items={status.totalItems} size={28} />
+      <OperationGlyph operation={status.operation} size={28} />
       <div className={css.what}>
         <span className={css.name} title={name}>
           {name}

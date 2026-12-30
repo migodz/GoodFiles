@@ -233,6 +233,9 @@ export default {
       (task) => {
         const failure = archiveFailure(operation);
         if (failure) return failure;
+        if (operation.kind === "restoreVersion" && startParams.state === "no-bin") {
+          return { code: "noRecycleBin" };
+        }
         const changed = effects.map((effect) => effect(operation, host)).find(Boolean);
         if (changed) {
           host.emit("ops.itemsChanged", {

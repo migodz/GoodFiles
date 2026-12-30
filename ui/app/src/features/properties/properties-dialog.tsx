@@ -87,7 +87,11 @@ function Opened({ subject }: { subject: Subject }) {
               tone="danger"
               inside
               alert
-              title={t(`error.${error.info.code}`)}
+              title={t(
+                error.info.code === "noRecycleBin"
+                  ? "properties.versionNoBin"
+                  : `error.${error.info.code}`,
+              )}
             />
           </div>
         )

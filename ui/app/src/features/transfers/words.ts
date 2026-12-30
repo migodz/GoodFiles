@@ -21,11 +21,12 @@ export function useWords() {
   };
   return {
     speed,
-    name({ kind, sample }: OperationSummary, items: number): string {
+    /** `items` is for an operation that does not know what was chosen, such as emptying a bin. */
+    name({ kind, sample, chosenItems }: OperationSummary, items: number): string {
       const verb = verbOf(kind) ?? "copy";
-      return sample
+      return sample && chosenItems <= 1
         ? t(`transfers.${verb}Name`, { name: sample })
-        : t(`transfers.${verb}Count`, { count: items });
+        : t(`transfers.${verb}Count`, { count: chosenItems || items });
     },
     percent: (value: number) => t("transfers.percentValue", { value }),
     /** `115 GB, 186 GB in total`; English leaves out a unit that is the same twice. */

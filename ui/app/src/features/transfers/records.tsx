@@ -75,7 +75,7 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
         onKeyDown={onKeyDown}
         onContextMenu={onContextMenu}
       >
-        <OperationGlyph operation={operation} items={entry.items} size={28} />
+        <OperationGlyph operation={operation} size={28} />
         <div className={css.what}>
           <span className={css.name} title={name}>
             {name}

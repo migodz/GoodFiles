@@ -60,24 +60,19 @@ export function VersionsTab({ subject, fixed, onError }: Props) {
             label={t("properties.versionOpen")}
             onClick={() => void open(version)}
           />
-          {canRestore(version) && (
-            <IconButton
-              icon={ClockCounterClockwise}
-              size={16}
-              label={t("properties.versionRestore")}
-              disabled={fixed !== undefined}
-              {...(fixed !== undefined && { reason: fixed })}
-              onClick={() => void restore(subject, version, moment(version.takenMs)).catch(onError)}
-            />
-          )}
+          <IconButton
+            icon={ClockCounterClockwise}
+            size={16}
+            label={t("properties.versionRestore")}
+            disabled={fixed !== undefined}
+            {...(fixed !== undefined && { reason: fixed })}
+            onClick={() => void restore(subject, version, moment(version.takenMs)).catch(onError)}
+          />
         </li>
       ))}
     </ul>
   );
 }
-
-/** A copy keeps the name of what it is made from, which file history has changed. */
-const canRestore = ({ path, name }: Version) => path.endsWith(`\\${name}`);
 
 async function restore(subject: Subject, { path }: Version, time: string): Promise<void> {
   const { t } = useEnvironment.getState().translator;
@@ -91,10 +86,9 @@ async function restore(subject: Subject, { path }: Version, time: string): Promi
   ));
   if (!yes) return;
   const { status } = await attempt({
-    kind: "copy",
-    items: [{ kind: "path", path }],
-    target: subject.folder,
-    options: { verify: false, onConflict: "replace" },
+    kind: "restoreVersion",
+    version: path,
+    target: subject.path,
   });
   if (status.failures[0]) throw new HostError(status.failures[0].error);
   await readAgain();

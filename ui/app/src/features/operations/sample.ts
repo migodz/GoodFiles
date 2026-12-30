@@ -4,7 +4,15 @@ import type { ErrorCode, OperationStatus } from "@goodfiles/contracts";
 /** A copy that has just begun, with what differs from that. */
 export const sampleStatus = (change: Partial<OperationStatus> = {}): OperationStatus => ({
   task: 1,
-  operation: { kind: "copy", origin: { kind: "user" }, source: null, target: null, sample: null },
+  operation: {
+    kind: "copy",
+    origin: { kind: "user" },
+    source: null,
+    target: null,
+    sample: null,
+    chosenItems: 0,
+    sampleKind: null,
+  },
   step: "do",
   state: "running",
   paused: null,

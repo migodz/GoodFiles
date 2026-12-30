@@ -188,3 +188,14 @@ test("an earlier version replaces the file only after a question", async ({ page
   await expect(restore).toHaveCount(0);
   await expect(properties(page)).toBeVisible();
 });
+
+test("restoring a version replaces the file, and says why it cannot", async ({ page }) => {
+  await openFolder(page, "no-bin");
+  await openOf(page, "画册版式 V3");
+  await tab(page, "Previous versions").click();
+  await button(page, "Restore this version").first().click();
+  await page.keyboard.press("Enter");
+  await expect(properties(page).getByRole("alert")).toContainText(
+    "This location has no Recycle Bin",
+  );
+});

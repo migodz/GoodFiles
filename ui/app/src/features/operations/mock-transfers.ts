@@ -24,7 +24,15 @@ const about = (
   sample: string,
   source: string,
   target: string,
-): OperationSummary => ({ kind, origin: { kind: "user" }, sample, source, target });
+): OperationSummary => ({
+  kind,
+  origin: { kind: "user" },
+  sample,
+  source,
+  target,
+  chosenItems: 1,
+  sampleKind: sample.endsWith(".pdf") ? "pdf" : sample.endsWith(".zip") ? "archive" : "folder",
+});
 
 const main = sampleStatus({
   task: 1,

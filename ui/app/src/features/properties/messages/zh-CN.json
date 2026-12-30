@@ -54,6 +54,7 @@
   "properties.tabPermissions": "权限",
   "properties.tabVersions": "历史版本",
   "properties.title": "属性",
+  "properties.versionNoBin": "此位置没有回收站，无法保留当前内容，因此未还原。请打开所需版本，将其另存到其他位置。",
   "properties.versionOpen": "打开此版本",
   "properties.versionRestore": "还原此版本",
   "properties.versionsEmpty": "没有可用的历史版本"

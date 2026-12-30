@@ -54,6 +54,7 @@
   "properties.tabPermissions": "Permissions",
   "properties.tabVersions": "Previous versions",
   "properties.title": "Properties",
+  "properties.versionNoBin": "This location has no Recycle Bin to keep the current contents, so nothing was restored. Open the version and save it elsewhere.",
   "properties.versionOpen": "Open this version",
   "properties.versionRestore": "Restore this version",
   "properties.versionsEmpty": "No previous versions"
