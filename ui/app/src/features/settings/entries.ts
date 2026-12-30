@@ -96,6 +96,7 @@ const findable: Record<string, readonly string[]> = {
   ...choices,
   "settings.appearance.reduceMotion": ["system"],
   "settings.preview.networkLimit": ["none"],
+  "settings.preview.cache": ["clear"],
   "settings.privacy.activity": ["keepForever"],
 };
 

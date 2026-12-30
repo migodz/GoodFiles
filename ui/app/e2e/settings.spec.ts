@@ -194,7 +194,7 @@ test("the search finds a setting by its first letters and leads to it", async ({
     "设为默认文件管理器常规 · 启动",
     "登录 Windows 后在后台运行常规 · 启动",
     "全局搜索快捷键常规 · 启动",
-    "语言外观 · 更改后立即生效，无需重新启动。",
+    /^语言外观 · ….*重新启动。$/,
     "选中音频或视频时预览 · 不自动播放",
     "操作记录隐私与权限 · 不自动清除",
   ]);
@@ -249,9 +249,39 @@ test("a result says where the match is", async ({ page }) => {
     "Default file managerGeneral · Startup",
     "Run in background after sign-inGeneral · Startup",
     "Global search shortcutGeneral · Startup",
-    /^LanguageAppearance · .*restart/,
+    /^LanguageAppearance · ….*restart/,
   ]);
+  // What is cut there is still read out, and can be seen in the tooltip.
+  const last = page.getByRole("option").last();
+  await expect(last).toHaveAccessibleName(
+    "Language · Appearance · Changes apply right away. No restart needed.",
+  );
+  await page.keyboard.press("ArrowUp");
+  await expect(
+    page.getByText("Appearance · Changes apply right away. No restart needed.", { exact: true }),
+  ).toBeVisible();
 });
+
+for (const [lang, words] of [
+  ["zh-CN", ["目标文件", "无法正常运行", "Windows", "无需重新启动"]],
+  ["en", ["background", "Windows", "extracting", "restart"]],
+] as const) {
+  test(`what matches is never cut, ${lang}`, async ({ page }) => {
+    await start(page, { ...appearance, lang });
+    for (const word of words) {
+      await search(page).fill(word);
+      const marks = page.locator("[data-where] mark");
+      await expect(marks.first()).toHaveText(new RegExp(word, "i"));
+      const seen = await marks.evaluateAll((all) =>
+        all.map((mark) => {
+          const line = mark.closest("[data-where]")?.getBoundingClientRect();
+          return mark.getBoundingClientRect().right <= (line?.right ?? 0);
+        }),
+      );
+      expect(seen, word).not.toContain(false);
+    }
+  });
+}
 
 test("Enter waits for the results of what has been typed", async ({ page }) => {
   await start(page, { settings: "settings.appearance", state: "match-slow" });
