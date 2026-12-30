@@ -32,7 +32,7 @@ pub enum ToApp {
         id: u64,
         /// Part of every call, because one MCP connection may carry several applications.
         caller: Caller,
-        /// Name of the tool, with its arguments.
+        /// One of `tools::NAMES`, with arguments that `tools::Call` can read.
         tool: String,
         arguments: Value,
     },
