@@ -1,0 +1,16 @@
+import react from "@vitejs/plugin-react";
+import { defineConfig } from "vite";
+
+// `vite build` makes the interface that ships. `vite build --mode mock` also includes the
+// sample data, so that the interface runs in any browser without the host.
+export default defineConfig(({ mode }) => ({
+  plugins: [react()],
+  define: { __MOCK__: JSON.stringify(mode !== "production") },
+  build: {
+    outDir: mode === "mock" ? "dist-mock" : "dist",
+    target: "esnext",
+    assetsInlineLimit: 0,
+  },
+  server: { port: 5173, strictPort: true },
+  preview: { port: 4173, strictPort: true },
+}));

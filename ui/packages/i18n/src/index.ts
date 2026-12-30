@@ -18,16 +18,34 @@ export function resolveLocale(preferred: readonly string[]): Locale {
 
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 
+/** Formats are kept, because lists call them for every row. Methods can be taken apart. */
 export class Translator {
   readonly locale: Locale;
   #catalog: Catalog;
   #formats = new Map<string, IntlMessageFormat>();
   #collator: Intl.Collator;
+  #number: Intl.NumberFormat;
+  #decimal: Intl.NumberFormat;
+  #integer: Intl.NumberFormat;
+  #time: Intl.DateTimeFormat;
+  #day: Intl.DateTimeFormat;
+  #dayWithYear: Intl.DateTimeFormat;
 
   constructor(locale: Locale, catalog: Catalog) {
     this.locale = locale;
     this.#catalog = catalog;
     this.#collator = new Intl.Collator(locale, { numeric: true });
+    this.#number = new Intl.NumberFormat(locale);
+    this.#decimal = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
+    this.#integer = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+    this.#time = new Intl.DateTimeFormat(locale, {
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    });
+    const day = { month: locale === "en" ? "short" : "long", day: "numeric" } as const;
+    this.#day = new Intl.DateTimeFormat(locale, day);
+    this.#dayWithYear = new Intl.DateTimeFormat(locale, { ...day, year: "numeric" });
   }
 
   /** Text for a key. An unknown key is shown as it is, so it stands out in screenshots. */
@@ -42,26 +60,31 @@ export class Translator {
     return String(format.format(values));
   };
 
-  has(key: string): boolean {
-    return key in this.#catalog;
-  }
+  has = (key: string): boolean => key in this.#catalog;
 
-  number(value: number): string {
-    return new Intl.NumberFormat(this.locale).format(value);
-  }
+  number = (value: number): string => this.#number.format(value);
 
   /** File size with binary steps, as Windows counts: 1 KB is 1,024 bytes. */
-  bytes(value: number): string {
+  bytes = (value: number): string => {
     let step = 0;
     let amount = value;
     while (amount >= 1000 && step < UNITS.length - 1) {
       amount /= 1024;
       step += 1;
     }
-    const digits = step > 0 && amount < 100 ? 1 : 0;
-    const number = new Intl.NumberFormat(this.locale, { maximumFractionDigits: digits });
+    const number = step > 0 && amount < 100 ? this.#decimal : this.#integer;
     return `${number.format(amount)} ${UNITS[step]}`;
-  }
+  };
+
+  /** `10:42`. */
+  time = (date: Date): string => this.#time.format(date);
+
+  /** `12 月 28 日` or `Dec 28`; with the year when asked. */
+  day = (date: Date, withYear = false): string => {
+    const text = (withYear ? this.#dayWithYear : this.#day).format(date);
+    if (this.locale !== "zh-CN") return text;
+    return text.replace(/\d(?=[年月日])|[年月](?=\d)/g, "$& ");
+  };
 
   compare = (a: string, b: string): number => this.#collator.compare(a, b);
 }

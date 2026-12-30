@@ -3,11 +3,11 @@
 // until a row is drawn.
 import type { FileKind } from "./generated";
 
-const MAGIC = 0x314c4647; // "GFL1"
-const HEADER_LEN = 32;
+export const MAGIC = 0x314c4647; // "GFL1"
+export const HEADER_LEN = 32;
 
 /** In the order of the Rust enum's numbers. */
-const KINDS: readonly FileKind[] = [
+export const KINDS: readonly FileKind[] = [
   "folder",
   "other",
   "image",

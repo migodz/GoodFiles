@@ -1,0 +1,26 @@
+{
+  "name": "@goodfiles/app",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p ."
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "^6.0.1",
+    "@fontsource-variable/noto-sans-sc": "^6.0.1",
+    "@goodfiles/contracts": "workspace:*",
+    "@goodfiles/i18n": "workspace:*",
+    "@goodfiles/kit": "workspace:*",
+    "@goodfiles/tokens": "workspace:*",
+    "@phosphor-icons/react": "^2.1.10",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zustand": "^5.1.1"
+  },
+  "devDependencies": {
+    "intl-messageformat": "^13.1.0"
+  }
+}

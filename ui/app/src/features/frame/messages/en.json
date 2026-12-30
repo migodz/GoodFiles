@@ -1,0 +1,20 @@
+{
+  "frame.close": "Close",
+  "frame.command.back": "Back",
+  "frame.command.closeTab": "Close tab",
+  "frame.command.forward": "Forward",
+  "frame.command.newTab": "New tab",
+  "frame.command.toggleSidebar": "Show or hide sidebar",
+  "frame.content": "Content",
+  "frame.home": "Home",
+  "frame.locations": "Locations",
+  "frame.maximize": "Maximize",
+  "frame.minimize": "Minimize",
+  "frame.navigation": "Navigation",
+  "frame.recent": "Recent",
+  "frame.recycleBin": "Recycle Bin",
+  "frame.restore": "Restore down",
+  "frame.settings": "Settings",
+  "frame.tabs": "Tabs",
+  "frame.transfers": "Transfers"
+}

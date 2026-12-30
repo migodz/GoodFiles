@@ -1,0 +1,20 @@
+.keys {
+  display: inline-flex;
+  flex: none;
+  gap: 4px;
+  font: inherit;
+}
+
+.key {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: var(--radius-key);
+  background: var(--key);
+  box-shadow: 0 0 0 1px var(--key-ring);
+  color: var(--text-secondary);
+  font-size: var(--text-size-caption);
+  font-weight: 500;
+  line-height: 20px;
+  text-align: center;
+}

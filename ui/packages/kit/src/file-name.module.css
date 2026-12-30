@@ -1,0 +1,18 @@
+.name {
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.extension {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.name mark {
+  border-radius: 3px;
+  background: var(--match);
+  color: var(--match-text);
+}

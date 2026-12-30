@@ -22,3 +22,12 @@ test("sizes match the design", () => {
   expect(zh.bytes(327_155_712)).toBe("312 MB");
   expect(zh.bytes(1_181_116_006)).toBe("1.1 GB");
 });
+
+test("dates follow the typography of each language", () => {
+  const date = new Date(2026, 11, 28, 9, 5);
+  const zh = new Translator("zh-CN", {});
+  expect(zh.day(date)).toBe("12 月 28 日");
+  expect(zh.day(date, true)).toBe("2026 年 12 月 28 日");
+  expect(zh.time(date)).toBe("09:05");
+  expect(new Translator("en", {}).day(date, true)).toBe("Dec 28, 2026");
+});
