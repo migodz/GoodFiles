@@ -721,6 +721,7 @@ test("scrolling with the space bar while the rest arrives chooses the position",
 
 test("the current row stays in view when the banner appears below it", async ({ page }) => {
   await page.goto(open({ state: "interrupted", rows: "400" }));
+  await expect(page.getByRole("grid")).toBeFocused();
   await page.keyboard.press("End");
   await expect(page.locator("#folder-row-399")).toBeInViewport({ ratio: 1 });
   await expect(banner(page)).toBeVisible();
@@ -745,9 +746,10 @@ test("going through the column headings with Tab does not scroll", async ({ page
   await page.locator("#folder-row-0").hover();
   await page.mouse.wheel(0, 4000);
   await expect.poll(() => topOf(page)).toBe(4000);
-  await page.keyboard.press("Shift+Tab");
-  await expect(page.getByRole("button", { name: "大小" })).toBeFocused();
-  await page.keyboard.press("Shift+Tab");
+  for (const name of ["名称", "修改日期", "大小"]) {
+    await page.keyboard.press("Tab");
+    await expect(page.getByRole("button", { name })).toBeFocused();
+  }
   await page.waitForTimeout(100);
   expect(await topOf(page)).toBe(4000);
 });

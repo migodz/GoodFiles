@@ -49,8 +49,9 @@ const SETTLED_MS = 100;
 
 /**
  * Draws only the rows near the visible part. Rows that leave are reused for rows that enter,
- * so scrolling creates and moves no elements. `scroll-padding-top` of the `ScrollArea` tells
- * how much of it is covered by content that stays in place. With another `key` for other
+ * so scrolling creates and moves no elements. `--covered-top` of the `ScrollArea` tells how
+ * much of it is covered by content that stays in place. Not `scroll-padding-top`: with it, the
+ * browser scrolls when that content itself receives the keyboard. With another `key` for other
  * content, only the visible rows have to be drawn before that content appears. The same is
  * true when the page jumps: dragging the scroll bar does so in every frame. The wheel and touch
  * keep the rows around, because there the browser moves the picture before the page can draw.
@@ -131,7 +132,8 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
       if (view.scrollTop !== before) jumping.current = true;
     };
     if ("top" in reveal) return scrollTo(reveal.top);
-    const covered = Number.parseFloat(getComputedStyle(view).scrollPaddingTop) || 0;
+    const covered =
+      Number.parseFloat(getComputedStyle(view).getPropertyValue("--covered-top")) || 0;
     const viewTop = view.getBoundingClientRect().top;
     const top = rows.getBoundingClientRect().top + reveal.row * rowHeight - viewTop;
     const bottom = top + rowHeight;

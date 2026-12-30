@@ -1,10 +1,11 @@
 .banner {
   display: flex;
   align-items: center;
-  padding: 12px 14px 12px 18px;
+  padding: 14px 14px 14px 18px;
   gap: 14px;
   border-radius: var(--radius-menu);
-  background: var(--surface-well);
+  background: var(--tag-gray-soft);
+  color: var(--tag-gray);
   animation: appear var(--motion-normal) var(--motion-ease-out);
 }
 
@@ -17,7 +18,6 @@
 
 .icon {
   flex: none;
-  color: var(--text-secondary);
 }
 
 .text {
@@ -31,15 +31,11 @@
 
 .detail {
   margin: 0;
-  color: var(--text-secondary);
   font-size: var(--text-size-label);
 }
 
 .banner[data-tone="warning"] {
   background: var(--tag-amber-soft);
-}
-
-.banner[data-tone="warning"] :is(.icon, .title, .detail) {
   color: var(--tag-amber);
 }
 

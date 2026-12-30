@@ -19,6 +19,7 @@
   "folder.interruptedHint": "Only the items loaded so far are shown. Some may be missing.",
   "folder.items": "{count, plural, one {# item} other {# items}}",
   "folder.loaded": "{count, plural, one {# item} other {# items}} loaded",
+  "folder.loadedSelected": "{count, plural, one {# item} other {# items}} loaded, {selected} selected",
   "folder.loading": "Loading, {count, plural, one {# item} other {# items}} so far",
   "folder.modified": "Modified",
   "folder.name": "Name",

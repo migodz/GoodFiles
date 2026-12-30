@@ -1,4 +1,5 @@
 import {
+  type KeyboardEvent,
   type MouseEventHandler,
   type PointerEvent,
   type ReactNode,
@@ -14,12 +15,20 @@ interface Props {
   scroller: RefObject<HTMLDivElement | null>;
   className?: string | undefined;
   onMouseDown?: MouseEventHandler;
-  /** The reader scrolls with the wheel, by touch or with the scroll bar, and not the page. */
+  /** The reader scrolls, with the mouse, by touch or with a key that nothing else has used. */
   onReaderScroll?: () => void;
   children: ReactNode;
 }
 
 const MIN_THUMB = 36;
+
+const SCROLL_KEYS = /^(ArrowUp|ArrowDown|PageUp|PageDown|Home|End| )$/;
+
+function scrollsWithKey(event: KeyboardEvent): boolean {
+  if (event.defaultPrevented || event.altKey || !SCROLL_KEYS.test(event.key)) return false;
+  // The space bar presses a button.
+  return event.key !== " " || !(event.target as Element).closest("button");
+}
 
 /**
  * Scrolls its content and draws its own scroll bar. The browser moves the picture before the
@@ -104,6 +113,7 @@ export function ScrollArea(props: Props) {
         // With Ctrl it changes the size of the page.
         onWheel={(event) => !event.ctrlKey && onReaderScroll?.()}
         onTouchMove={onReaderScroll}
+        onKeyDown={(event) => scrollsWithKey(event) && onReaderScroll?.()}
         // The middle button starts to scroll by moving the mouse.
         onPointerDown={(event) => event.button === 1 && onReaderScroll?.()}
       >

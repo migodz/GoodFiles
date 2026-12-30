@@ -55,6 +55,7 @@ import {
   openFolder,
   openRow,
   parentOf,
+  revealCurrent,
   type SelectHow,
   select,
   useFolder,
@@ -69,7 +70,7 @@ const watchCompact = (changed: () => void) => {
 export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }> }) {
   const { t, number } = useText();
   const folder = useFolder();
-  const { path, opened, listing, loading, error, selection } = folder;
+  const { path, opened, listing, error, selection } = folder;
   const scroller = useRef<HTMLDivElement>(null);
 
   // Before the old rows leave the page, while the scroll position can still be read.
@@ -89,8 +90,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   const crumbs = root ? [{ ...root, label: rootName ?? root.label }, ...below] : [];
   const title = crumbs.at(-1)?.label ?? shown;
   const rows = listing?.rows ?? 0;
-  const more = isReading(folder);
-  const reading = loading || more;
+  const reading = isReading(folder);
   return (
     <div className={css.page}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is */}
@@ -118,11 +118,14 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
           <span className={`${css.count} ${reading ? css.reading : ""}`} role="status">
             {reading && <ProgressLine />}
             {reading && (rows > 0 ? t("folder.loading", { count: rows }) : t("folder.opening"))}
-            {more && <StopButton />}
+            {reading && <StopButton />}
             {!reading &&
               rows > 0 &&
               (selection.size > 0
-                ? t("folder.selected", { count: rows, selected: number(selection.size) })
+                ? t(error ? "folder.loadedSelected" : "folder.selected", {
+                    count: rows,
+                    selected: number(selection.size),
+                  })
                 : t(error ? "folder.loaded" : "folder.items", { count: rows }))}
           </span>
         </header>
@@ -131,7 +134,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
         {error && rows === 0 && <Problem code={error.code} osCode={error.osCode} path={shown} />}
         {listing?.complete && rows === 0 && !error && <Empty />}
       </ScrollArea>
-      {error && rows > 0 && <Interrupted code={error.code} />}
+      {error && rows > 0 && <Interrupted code={error.code} osCode={error.osCode} />}
     </div>
   );
 }
@@ -187,18 +190,27 @@ function StopButton() {
  * Says that rows are missing. Below the list and not above it: the rows stay under the pointer
  * when it appears, and it can be seen from every position.
  */
-function Interrupted({ code }: { code: string }) {
+function Interrupted({ code, osCode }: ProblemProps) {
   const { t } = useText();
+  const box = useRef<HTMLDivElement>(null);
   useKeyboardAfterwards();
+  // The row that the keyboard is at stays in view. Others stay where they are.
+  useLayoutEffect(() => {
+    const { keyboard, current } = useFolder.getState();
+    const row = document.getElementById(`folder-row-${current}`)?.getBoundingClientRect();
+    const own = box.current?.getBoundingClientRect();
+    if (keyboard && row && own && row.bottom > own.top && row.top < own.bottom) revealCurrent();
+  }, []);
   const stopped = code === "cancelled";
+  const known = code in problems;
   return (
     // biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is
-    <div className={css.interrupted} onMouseDown={keepFocus}>
+    <div ref={box} className={css.interrupted} onMouseDown={keepFocus}>
       <Banner
         alert
         tone={stopped ? "neutral" : "warning"}
         icon={problems[code] ?? WarningCircle}
-        title={t(code in problems ? `folder.${code}` : "folder.interrupted")}
+        title={t(known ? `folder.${code}` : "folder.interrupted")}
         actions={
           <Button
             variant="primary"
@@ -210,6 +222,8 @@ function Interrupted({ code }: { code: string }) {
         }
       >
         {t("folder.interruptedHint")}
+        {!known && <span className={css.reason}>{t(`error.${code}`)}</span>}
+        {!known && <ErrorCodeNote osCode={osCode} />}
       </Banner>
     </div>
   );
@@ -240,15 +254,20 @@ const problems: Record<string, Icon> = {
   offline: WifiSlash,
 };
 
-function Problem({
-  code,
-  osCode,
-  path,
-}: {
+interface ProblemProps {
   code: string;
   osCode?: number | undefined;
-  path: string;
-}) {
+}
+
+/** For those who look the error up. */
+function ErrorCodeNote({ osCode }: { osCode?: number | undefined }) {
+  const { t } = useText();
+  if (osCode === undefined) return null;
+  const code = `0x${osCode.toString(16).toUpperCase().padStart(8, "0")}`;
+  return <span className={css.reason}>{t("folder.errorCode", { code })}</span>;
+}
+
+function Problem({ code, osCode, path }: ProblemProps & { path: string }) {
   const { t } = useText();
   useKeyboardOnButton();
   const known = code in problems;
@@ -262,7 +281,7 @@ function Problem({
       icon={ArrowClockwise}
       onClick={() => runCommand("folder.refresh")}
     >
-      {t("folder.retry")}
+      {t(code === "cancelled" ? "folder.readAgain" : "folder.retry")}
     </Button>,
     parentOf(path) !== null && (
       <Button
@@ -282,10 +301,7 @@ function Problem({
       icon={problems[code] ?? WarningCircle}
       title={t(known ? `folder.${code}` : "folder.failed")}
       actions={parentFirst ? actions.toReversed() : actions}
-      note={
-        osCode !== undefined &&
-        t("folder.errorCode", { code: `0x${osCode.toString(16).toUpperCase().padStart(8, "0")}` })
-      }
+      note={osCode !== undefined && <ErrorCodeNote osCode={osCode} />}
     >
       {t(known ? `folder.${code}Hint` : `error.${code}`)}
     </EmptyState>

@@ -18,7 +18,8 @@
   --row-height: var(--size-row);
   --columns-height: 36px;
 
-  scroll-padding-top: var(--columns-height);
+  --covered-top: var(--columns-height);
+
   display: flex;
   flex-direction: column;
   padding: 0 var(--layout-padding) 40px;
@@ -92,8 +93,22 @@
 
 /* As wide as the rows with their background. */
 .interrupted {
+  position: relative;
   flex: none;
-  padding: 8px calc(var(--layout-padding) - 10px) 12px;
+  padding: 0 calc(var(--layout-padding) - 10px) 12px;
+}
+
+/* Rows fade out above it. */
+.interrupted::before {
+  position: absolute;
+  inset: -16px 0 100%;
+  background: linear-gradient(to top, var(--surface-content), transparent);
+  content: "";
+  pointer-events: none;
+}
+
+.reason {
+  display: block;
 }
 
 .grid,
