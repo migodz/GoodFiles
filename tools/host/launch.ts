@@ -22,6 +22,8 @@ export interface LaunchOptions {
   /** Keeps the data folder of an earlier run, to measure a second start. */
   data?: string;
   env?: Record<string, string>;
+  /** Called as soon as the process exists, before it has a window. */
+  onSpawn?: (pid: number) => void;
 }
 
 /** Path of the built application; `GOODFILES_EXE` replaces it. */
@@ -114,6 +116,7 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
       GOODFILES_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
     },
   });
+  if (app.pid !== undefined) options.onSpawn?.(app.pid);
   const ended = new Promise<void>((resolve) => app.once("exit", () => resolve()));
   const browser = await connect(port, app, data);
   const context = browser.contexts()[0];
