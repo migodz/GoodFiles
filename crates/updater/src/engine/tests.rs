@@ -10,6 +10,7 @@ use std::time::Instant;
 
 const KEY: [u8; 32] = [7; 32];
 const STABLE: &str = "https://github.com/migodz/GoodFiles/releases/latest/download/release.json";
+const LIST: &str = "https://api.github.com/repos/migodz/GoodFiles/releases?per_page=20";
 const LONG: Duration = Duration::from_secs(20);
 /// Enough for anything that would happen by mistake.
 const MOMENT: Duration = Duration::from_millis(150);
@@ -58,8 +59,31 @@ impl Server {
         };
         let envelope = Release::sign(&serde_json::to_string(&manifest).unwrap(), key).unwrap();
         let mut files = self.files.lock().unwrap();
-        files.insert(STABLE.into(), envelope);
-        files.insert(feed::package_address(&version(name)), package);
+        let list = files.entry(LIST.into()).or_insert_with(|| b"[]".to_vec());
+        let mut releases: Vec<serde_json::Value> = serde_json::from_slice(list).unwrap();
+        releases.push(serde_json::json!({
+            "tag_name": format!("v{name}"), "draft": false, "assets": [{ "name": "release.json" }],
+        }));
+        *list = serde_json::to_vec(&releases).unwrap();
+        let address = feed::package_address(&version(name));
+        let (folder, _) = address.rsplit_once('/').unwrap();
+        files.insert(format!("{folder}/release.json"), envelope.clone());
+        if version(name).pre.is_empty() {
+            files.insert(STABLE.into(), envelope);
+        }
+        files.insert(address, package);
+    }
+
+    /// What arrives is not what the release describes.
+    fn damage(&self, name: &str) {
+        let mut files = self.files.lock().unwrap();
+        let package = files.get_mut(&feed::package_address(&version(name)));
+        package.unwrap()[1000] ^= 1;
+    }
+
+    fn downloads(&self) -> usize {
+        let requests = self.requests();
+        requests.iter().filter(|url| url.ends_with(".pkg")).count()
     }
 
     fn requests(&self) -> Vec<String> {
@@ -106,8 +130,12 @@ impl Connection<'_> {
 }
 
 impl Web for Connection<'_> {
-    fn get(&self, url: &str, _: usize) -> Result<Vec<u8>, FetchError> {
-        self.answer(url)
+    fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
+        let content = self.answer(url)?;
+        if content.len() > limit {
+            return Err(FetchError::Unexpected("too long"));
+        }
+        Ok(content)
     }
 
     fn source(&self, url: &str) -> Box<dyn Source + '_> {
@@ -162,12 +190,16 @@ impl Computer {
     }
 
     fn start(&self, automatic: bool, timing: Timing) -> Session {
+        self.start_with(settings(automatic), timing)
+    }
+
+    fn start_with(&self, settings: Settings, timing: Timing) -> Session {
         let (sender, reports) = channel();
         let setup = Setup {
             installation: Some(self.installation.clone()),
             keys: vec![PublicKey::of(&KEY)],
             data: self.installation.root().into(),
-            settings: settings(automatic),
+            settings,
         };
         let updater = Updater::with(timing, setup, self.server.clone(), move |status| {
             let _ = sender.send(status.clone());
@@ -249,6 +281,13 @@ fn settings(automatic: bool) -> Settings {
     Settings {
         automatic,
         channel: Channel::Stable,
+    }
+}
+
+fn preview(automatic: bool) -> Settings {
+    Settings {
+        automatic,
+        channel: Channel::Preview,
     }
 }
 
@@ -387,10 +426,11 @@ fn automatic_checks_fail_silently_and_less_and_less_often() {
 
     computer.server.release("1.1.0", &KEY);
     *computer.server.offline.lock().unwrap() = ".pkg";
-    eventually(|| session.updater.status() == available("1.1.0"));
+    assert_eq!(session.last(), Status::Idle, "goes on by itself");
     *computer.server.offline.lock().unwrap() = "";
-    session.wait();
-    assert_eq!(session.last(), ready("1.1.0"));
+    let reports = std::iter::from_fn(|| Some(session.last()));
+    let hidden = |status: &Status| *status == Status::Idle;
+    assert_eq!(reports.skip_while(hidden).next(), Some(ready("1.1.0")));
 }
 
 #[test]
@@ -408,10 +448,7 @@ fn whoever_asks_is_told_about_failures() {
     assert_eq!(computer.server.requests(), [STABLE; 2], "not signed");
 
     computer.server.release("1.1.0", &KEY);
-    let address = feed::package_address(&version("1.1.0"));
-    let mut files = computer.server.files.lock().unwrap();
-    files.get_mut(&address).unwrap()[1000] ^= 1;
-    drop(files);
+    computer.server.damage("1.1.0");
     let status = session.download();
     assert!(
         matches!(&status, Status::InstallFailed { version, .. } if version.minor == 1),
@@ -454,8 +491,12 @@ fn an_interrupted_download_goes_on_at_the_next_start() {
 
     *computer.server.silent.lock().unwrap() = "";
     let session = computer.start(true, SOON);
-    assert_eq!(session.last(), available("1.1.0"));
-    assert_eq!(session.last(), ready("1.1.0"));
+    let reports = session.wait();
+    assert!(
+        matches!(reports[0], Status::Downloading { .. }),
+        "{reports:?}"
+    );
+    assert_eq!(reports.last(), Some(&ready("1.1.0")));
 }
 
 #[test]
@@ -495,10 +536,7 @@ fn a_requested_download_does_not_depend_on_the_settings() {
 fn another_channel_is_checked_at_once() {
     let computer = Computer::new();
     let session = computer.start(false, SOON);
-    session.updater.configure(Settings {
-        automatic: false,
-        channel: Channel::Preview,
-    });
+    session.updater.configure(preview(false));
     computer.server.wait_for("/releases?per_page=20");
 }
 
@@ -553,6 +591,256 @@ fn a_version_that_did_not_work_is_installed_only_on_request() {
     assert_eq!(session.last(), failed);
     assert_eq!(session.check(), ready("1.1.0"));
     assert_eq!(computer.next().as_deref(), Some("1.1.0"));
+}
+
+#[test]
+fn leaving_the_preview_channel_takes_a_waiting_preview_back() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    computer.server.release("1.2.0-preview.1", &KEY);
+    let session = computer.start_with(preview(true), SOON);
+    assert_eq!(session.last(), ready("1.2.0-preview.1"));
+
+    session.updater.configure(settings(true));
+    let reports = session.wait();
+    assert_eq!(reports[0], Status::Checking, "{reports:?}");
+    assert_eq!(reports.last(), Some(&ready("1.1.0")));
+    assert_eq!(computer.next().as_deref(), Some("1.1.0"));
+    eventually(|| computer.versions() == ["1.0.0", "1.1.0"]);
+
+    session.updater.configure(preview(true));
+    assert_eq!(session.last(), ready("1.2.0-preview.1"));
+
+    // Without a network, too.
+    *computer.server.offline.lock().unwrap() = STABLE;
+    session.updater.configure(settings(true));
+    let status = session.last();
+    assert!(matches!(status, Status::CheckFailed { .. }), "{status:?}");
+    assert_eq!(computer.next(), None);
+}
+
+#[test]
+fn leaving_the_preview_channel_changes_nothing_else() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    let trial = Some(Trial {
+        previous: "1.0.0".into(),
+        starts: 1,
+    });
+    computer.install("1.2.0-preview.1");
+    computer.install("1.2.0-preview.2");
+    let state = State {
+        trial,
+        next: Some("1.2.0-preview.2".into()),
+        ..State::new("1.2.0-preview.1".into())
+    };
+    computer.store(state.clone());
+    let session = computer.start_with(preview(true), SOON);
+    assert_eq!(session.last(), ready("1.2.0-preview.2"));
+    session.updater.configure(settings(true));
+    assert!(is_latest(&session.last()), "does not go back to 1.1.0");
+    let expected = State {
+        next: None,
+        ..state
+    };
+    assert_eq!(computer.installation.state().unwrap(), expected);
+
+    computer.server.release("1.2.0", &KEY);
+    assert_eq!(session.check(), ready("1.2.0"));
+    session.updater.configure(preview(true));
+    session.wait();
+    session.updater.configure(settings(true));
+    assert_eq!(session.last(), ready("1.2.0"), "a stable version stays");
+}
+
+#[test]
+fn leaving_the_preview_channel_ends_the_download_of_a_preview() {
+    for (silent, is_requested) in [
+        ("preview.1-x64.pkg", false),
+        ("preview.1-x64.pkg", true),
+        ("?per_page=20", false),
+        ("?per_page=20", true),
+    ] {
+        let computer = Computer::new();
+        computer.server.release("1.1.0", &KEY);
+        computer.server.release("1.2.0-preview.1", &KEY);
+        *computer.server.silent.lock().unwrap() = silent;
+        let session = computer.start_with(preview(!is_requested), SOON);
+        if is_requested {
+            session.updater.download();
+        }
+        computer.server.wait_for(silent);
+        session.updater.configure(settings(!is_requested));
+        let expected = if is_requested { available } else { ready };
+        assert_eq!(session.last(), expected("1.1.0"), "{silent}");
+        let next = (!is_requested).then_some("1.1.0");
+        assert_eq!(computer.next().as_deref(), next);
+    }
+}
+
+#[test]
+fn a_preview_does_not_wait_when_the_channel_changes_at_the_last_moment() {
+    let computer = Computer::new();
+    computer.server.release("1.2.0-preview.1", &KEY);
+    *computer.server.silent.lock().unwrap() = ".pkg";
+    let session = computer.start_with(preview(true), SOON);
+    computer.server.wait_for(".pkg");
+    let lock = fs::File::create(computer.installation.root().join("state.lock")).unwrap();
+    lock.lock().unwrap();
+    *computer.server.silent.lock().unwrap() = "";
+    eventually(|| computer.installation.has("1.2.0-preview.1"));
+    session.updater.configure(settings(true));
+    drop(session);
+    drop(lock);
+    eventually(|| Arc::strong_count(&computer.server) == 1);
+    assert_eq!(computer.next(), None);
+}
+
+#[test]
+fn a_download_that_the_new_channel_also_offers_goes_on() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    *computer.server.silent.lock().unwrap() = ".pkg";
+    let session = computer.start(true, SOON);
+    computer.server.wait_for(".pkg");
+    session.updater.configure(preview(true));
+    session.updater.configure(settings(true));
+    session.updater.configure(preview(true));
+    thread::sleep(MOMENT);
+    *computer.server.silent.lock().unwrap() = "";
+    eventually(|| computer.next().is_some());
+    computer.server.wait_for("?per_page=20");
+    assert_eq!(computer.server.downloads(), 1);
+}
+
+#[test]
+fn another_channel_does_not_install_a_version_that_did_not_work() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    computer.store(State {
+        failed: Some(Failure {
+            version: "1.1.0".into(),
+            reason: String::new(),
+        }),
+        ..State::new("1.0.0".into())
+    });
+    let session = computer.start(true, SOON);
+    let failed = session.last();
+    assert!(matches!(failed, Status::InstallFailed { .. }), "{failed:?}");
+    session.updater.configure(preview(true));
+    assert_eq!(session.wait(), [Status::Checking, failed]);
+    assert_eq!(computer.next(), None);
+}
+
+#[test]
+fn a_download_that_keeps_failing_does_not_start_again_with_the_application() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    computer.server.damage("1.1.0");
+    for _ in 0..3 {
+        let session = computer.start(true, SOON);
+        eventually(|| computer.server.downloads() == 1);
+        // The failure is stored before the last status.
+        eventually(|| session.updater.status() == Status::Idle);
+        thread::sleep(MOMENT);
+    }
+    assert_eq!(computer.server.downloads(), 1);
+
+    // As if the last check was so many hours ago. The second failure doubles the wait.
+    let file = computer.installation.root().join("update-check.json");
+    let earlier = |hours: u32| {
+        let mut last: LastCheck = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+        last.time = last.time.map(|time| time - NAP * hours);
+        fs::write(&file, serde_json::to_vec(&last).unwrap()).unwrap();
+    };
+    earlier(1);
+    let session = computer.start(true, SOON);
+    eventually(|| computer.server.downloads() == 2);
+    session.last();
+    drop(session);
+    earlier(1);
+    let session = computer.start(true, SOON);
+    thread::sleep(MOMENT);
+    assert_eq!(computer.server.downloads(), 2);
+    drop(session);
+
+    // Another version has not failed yet.
+    computer.server.release("1.1.1", &KEY);
+    *computer.server.silent.lock().unwrap() = "1.1.1-x64.pkg";
+    earlier(1);
+    let session = computer.start(true, SOON);
+    computer.server.wait_for("1.1.1-x64.pkg");
+    drop(session);
+    eventually(|| Arc::strong_count(&computer.server) == 1);
+    *computer.server.silent.lock().unwrap() = "";
+    assert_eq!(computer.start(true, SOON).last(), ready("1.1.1"));
+}
+
+#[test]
+fn a_failed_check_leaves_what_is_ready() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    let session = computer.start(false, SOON);
+    assert_eq!(session.download(), ready("1.1.0"));
+    *computer.server.offline.lock().unwrap() = "";
+    computer.server.release("1.2.0", &KEY);
+    computer.server.damage("1.2.0");
+    assert_eq!(session.download(), ready("1.1.0"));
+    *computer.server.offline.lock().unwrap() = STABLE;
+    assert_eq!(session.check(), ready("1.1.0"));
+}
+
+#[test]
+fn a_check_that_waits_survives_the_end_of_the_download() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    *computer.server.silent.lock().unwrap() = ".pkg";
+    let session = computer.start(true, SOON);
+    computer.server.wait_for(".pkg");
+    session.updater.configure(preview(true));
+    session.updater.cancel();
+    assert_eq!(session.last(), available("1.1.0"), "not downloaded again");
+    computer.server.wait_for("?per_page=20");
+    assert!(session.is_quiet());
+    assert_eq!(computer.server.downloads(), 1);
+
+    *computer.server.silent.lock().unwrap() = "";
+    computer.server.release("1.2.0-preview.1", &KEY);
+    assert_eq!(session.check(), ready("1.2.0-preview.1"));
+}
+
+#[test]
+fn a_version_that_waits_for_its_download_is_shown_when_updates_are_no_longer_automatic() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    *computer.server.offline.lock().unwrap() = ".pkg";
+    let session = computer.start(true, SOON);
+    session.wait();
+    session.updater.configure(settings(false));
+    assert_eq!(session.last(), available("1.1.0"));
+    assert_eq!(computer.server.downloads(), 1);
+}
+
+#[test]
+fn the_start_of_the_application_comes_first() {
+    let computer = Computer::new();
+    let start = MOMENT * 2;
+    let since = Instant::now();
+    let _session = computer.start(true, Timing { start, ..SOON });
+    computer.server.wait_for(STABLE);
+    assert!(computer.server.requests.lock().unwrap()[0].1 - since >= start);
+}
+
+#[test]
+fn a_release_has_a_limited_length() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    let mut files = computer.server.files.lock().unwrap();
+    files.get_mut(STABLE).unwrap().resize((1 << 20) + 1, b' ');
+    drop(files);
+    let reason = FetchError::Unexpected("too long").to_string();
+    let session = computer.start(false, SOON);
+    assert_eq!(session.check(), Status::CheckFailed { reason });
 }
 
 /// Changes the state while version 1.1.0 is being downloaded.

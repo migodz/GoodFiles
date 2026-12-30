@@ -218,6 +218,51 @@ fn an_interrupted_range_goes_on_where_it_stopped() {
     );
 }
 
+/// Every connection ends after so many bytes.
+fn unreliable(most: usize) -> Server {
+    Server::new(move |request, _, stream| {
+        let (first, last) = range(request);
+        let length = last - first + 1;
+        let head = format!(
+            "HTTP/1.1 206 Partial Content\r\nContent-Length: {length}\r\nContent-Range: bytes {first}-{last}/400000\r\n\r\n"
+        );
+        let _ = stream.write_all(head.as_bytes());
+        let _ = stream.write_all(&file()[first..][..most.min(length)]);
+        // Lets the client receive it before the connection ends.
+        thread::sleep(Duration::from_millis(50));
+    })
+}
+
+#[test]
+fn a_range_goes_on_as_long_as_it_grows() {
+    let server = unreliable(32_000);
+    let content = read(&client(), &server.address, 0, 400_000).unwrap();
+    assert!(content == file());
+    assert_eq!(server.requests().len(), 13);
+    assert!(13 > 1 + MOST_RETRIES);
+
+    let server = unreliable(1);
+    let result = read(&client(), &server.address, 0, 400_000);
+    assert!(result.is_err(), "this would take forever");
+    assert_eq!(server.requests().len(), 1 + MOST_RETRIES as usize);
+}
+
+#[test]
+fn cookies_are_ignored() {
+    let server = Server::new(|_, _, stream| {
+        respond(stream, "200 OK", "Set-Cookie: id=1; Path=/\r\n", b"content");
+    });
+    let client = client();
+    for _ in 0..2 {
+        client.get(&server.address, 9).unwrap();
+    }
+    let requests = server.requests();
+    assert!(
+        !requests[1].to_lowercase().contains("cookie"),
+        "{requests:?}"
+    );
+}
+
 #[test]
 fn an_interrupted_range_fails_in_the_end() {
     let server = Server::new(|_, _, _| ());
