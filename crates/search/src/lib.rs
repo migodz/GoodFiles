@@ -6,12 +6,16 @@
 
 mod clock;
 mod collate;
+mod column;
 mod crawl;
 mod disk;
 mod index;
 mod live;
 mod location;
+mod map;
 pub mod measure;
+#[cfg(target_os = "linux")]
+pub mod measure_memory;
 mod paths;
 mod query;
 mod store;

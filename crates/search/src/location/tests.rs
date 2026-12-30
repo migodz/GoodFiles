@@ -60,6 +60,12 @@ fn read(bytes: &[u8]) -> std::io::Result<Store> {
     Store::read(&mut &*bytes, bytes.len() as u64)
 }
 
+/// What the latest file has.
+fn last_saved(file: &Path) -> Vec<u8> {
+    let (_, path) = saved(file).swap_remove(0);
+    fs::read(path).unwrap()
+}
+
 /// Tries again: on Windows a folder cannot be moved or removed while something in it is read.
 fn insist<T>(change: impl Fn() -> std::io::Result<T>) -> T {
     let began = Instant::now();
@@ -143,7 +149,7 @@ fn a_folder_is_read_followed_and_remembered() {
     // While the application does not run.
     folder.write("later/c.txt");
     let setup = folder.setup();
-    let saved = read(&fs::read(&setup.file).unwrap()).unwrap();
+    let saved = read(&last_saved(&setup.file)).unwrap();
     assert_eq!(saved.len(), 1);
     let location = Location::start(setup).unwrap();
     wait_for("changes before the start", || {
@@ -222,16 +228,134 @@ fn a_damaged_file_is_not_used() {
     let location = Location::start(folder.setup()).unwrap();
     wait_for("reading", || is_current(&location, &folder));
     drop(location);
-    let good = fs::read(&file).unwrap();
+    let good = last_saved(&file);
     for at in 0..good.len() {
         let mut bytes = good.clone();
         bytes[at] ^= 1;
         assert!(read(&bytes).is_err(), "{at}");
         assert!(read(&good[..at]).is_err(), "{at}");
     }
-    fs::write(&file, &good[1..]).unwrap();
+    for (_, path) in saved(&file) {
+        fs::write(path, &good[1..]).unwrap();
+    }
     let location = Location::start(folder.setup()).unwrap();
     wait_for("reading again", || is_current(&location, &folder));
+}
+
+/// Starts with files in the folder of the index, and gives the names that are known at once.
+fn names_after_start(folder: &Folder) -> Vec<String> {
+    let mut worker = worker(folder.setup());
+    worker.setup.paused = true;
+    worker.begin();
+    known(&worker.store)
+}
+
+#[test]
+fn a_file_replaces_the_one_before_only_when_it_is_complete() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let file = folder.setup().file;
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    let first = saved(&file);
+    assert_eq!(first.len(), 1);
+    let before = fs::read(&first[0].1).unwrap();
+
+    folder.write("b.txt");
+    assert_eq!(worker.apply(vec![Change::Touched("b.txt".into())]), None);
+    worker.save();
+    let second = saved(&file);
+    assert_eq!(second.len(), 1);
+    assert!(second[0].0 > first[0].0);
+    // It is read in the file from then on.
+    assert_eq!(worker.write().bytes(), 0);
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
+    drop(worker);
+
+    // The application ended while a file was written.
+    fs::write(file.with_extension("new"), &before[..50]).unwrap();
+    fs::write(file.with_extension("part1"), &before).unwrap();
+    assert_eq!(names_after_start(&folder).len(), 2);
+    let files = fs::read_dir(file.parent().unwrap()).unwrap();
+    assert_eq!(files.count(), 1);
+    // Both files are there, and the latest one is damaged.
+    let mut damaged = fs::read(&second[0].1).unwrap();
+    damaged[100] ^= 1;
+    fs::write(&second[0].1, damaged).unwrap();
+    fs::write(&first[0].1, before).unwrap();
+    assert_eq!(names_after_start(&folder), ["a.txt Some(4)"]);
+}
+
+#[test]
+fn a_file_that_could_not_be_read_while_it_was_in_use_is_not_used_again() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let file = folder.setup().file;
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    drop(worker);
+    let (_, path) = saved(&file).swap_remove(0);
+    fs::write(map::failure(&path), "").unwrap();
+    assert_eq!(names_after_start(&folder), [""; 0]);
+    assert_eq!(fs::read_dir(file.parent().unwrap()).unwrap().count(), 0);
+    // Then everything is read again, into another file.
+    let location = Location::start(folder.setup()).unwrap();
+    wait_for("reading", || is_current(&location, &folder));
+}
+
+#[test]
+fn saving_is_not_tried_again_and_again() {
+    let folder = Folder::new();
+    many(&folder, "a");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    // A file where the folder should be.
+    fs::remove_dir_all(folder.0.join("index")).unwrap();
+    fs::write(folder.0.join("index"), "").unwrap();
+    let failed = worker.failed_at;
+    worker.keep_small_when(true, true);
+    assert!(failed.is_none() && worker.failed_at.is_some());
+    let first = worker.failed_at;
+    worker.keep_small_when(true, true);
+    assert_eq!(worker.failed_at, first);
+}
+
+#[test]
+fn a_large_folder_is_written_in_parts_while_it_is_read() {
+    let folder = Folder::new();
+    for name in ["a", "b/c", "d", "e/f/g"] {
+        many(&folder, name);
+    }
+    let mut worker = worker(folder.setup());
+    worker.excluded = worker.setup.excluded.clone();
+    let root = Job::new(ROOT, worker.setup.path.clone(), true);
+    let effort = Effort {
+        threads: 1,
+        quiet: None,
+    };
+    let (outcome, _) = worker.crawl(vec![root], effort, true);
+    assert!(worker.write().mapped() > 0);
+    assert_eq!(worker.finish(outcome), Step::Follow);
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
+    // Not for good: the parts are gone once everything is saved.
+    assert!(saved(&worker.setup.file).is_empty());
+    worker.save();
+    let files = fs::read_dir(folder.0.join("index")).unwrap();
+    assert_eq!(files.count(), 1);
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
+}
+
+#[test]
+fn names_are_kept_when_they_cannot_be_saved() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    // A file where the folder should be.
+    fs::write(folder.0.join("index"), "").unwrap();
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    worker.save();
+    assert!(worker.keep_small_at_first().is_ok());
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
 }
 
 /// The same random numbers each time.
@@ -263,6 +387,7 @@ fn worker(setup: Setup) -> Worker {
         abandoned: Arc::default(),
         unsaved: false,
         saved_at: Instant::now(),
+        failed_at: None,
         told_at: None,
         check_at: None,
         read_at: None,
@@ -471,8 +596,12 @@ fn names_are_saved_now_and_then() {
     let location = Location::start(setup).unwrap();
     wait_for("reading", || is_current(&location, &folder));
     folder.write("b.txt");
-    let saved = || fs::read(&file).ok().and_then(|bytes| read(&bytes).ok());
-    wait_for("saving", || saved().is_some_and(|store| store.len() == 2));
+    // It can be replaced at any time.
+    let last = || {
+        let (_, path) = saved(&file).into_iter().next()?;
+        read(&fs::read(path).ok()?).ok()
+    };
+    wait_for("saving", || last().is_some_and(|store| store.len() == 2));
 }
 
 #[test]
@@ -486,8 +615,10 @@ fn names_of_excluded_folders_leave_the_file_at_once() {
     wait_for("reading", || is_current(&location, &folder));
     drop(location);
     let has_secret = || {
-        let bytes = fs::read(&file).unwrap();
-        bytes.windows(6).any(|part| part == b"secret")
+        // In no file at all.
+        let files = fs::read_dir(file.parent().unwrap()).unwrap();
+        let mut files = files.map(|file| fs::read(file.unwrap().path()).unwrap());
+        files.any(|bytes| bytes.windows(6).any(|part| part == b"secret"))
     };
     assert!(has_secret());
     setup.excluded = Excluded(vec![join(&setup.path, "私人")]);
@@ -531,7 +662,7 @@ fn a_location_that_is_excluded_is_empty_and_has_no_names_in_its_file() {
     let location = Location::start(setup).unwrap();
     wait_for("the answer", || location.state().state == IndexState::Ready);
     assert_eq!(location.state().items, 0);
-    assert!(read(&fs::read(file).unwrap()).unwrap().len() == 0);
+    assert!(read(&last_saved(&file)).unwrap().len() == 0);
 }
 
 #[test]
@@ -594,7 +725,7 @@ fn a_file_that_is_saved_before_everything_was_read_is_incomplete() {
     assert_eq!(worker.read(), Step::Follow);
     let path = worker.setup.path.clone();
     let (public, private) = (join(&path, "公开"), join(&path, "私人"));
-    let saved = || read(&fs::read(&folder.setup().file).unwrap()).unwrap();
+    let saved = || read(&last_saved(&folder.setup().file)).unwrap();
     let is_complete_after_start = |excluded: &str| {
         let mut worker = self::worker(folder.setup());
         worker.setup.excluded = Excluded(vec![excluded.to_owned()]);
@@ -751,7 +882,7 @@ fn the_first_moments_belong_to_the_user_but_not_for_ever() {
 
 #[test]
 fn the_user_goes_first() {
-    let share = share();
+    let share = (processors() / 4).max(1);
     let mut pace = Pace::default();
     assert_eq!(pace.readers(Duration::from_secs(1), None), share);
     assert_eq!(pace.readers(Duration::ZERO, None), 0);

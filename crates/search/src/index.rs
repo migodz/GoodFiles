@@ -1,7 +1,7 @@
 //! The locations that are indexed, and what the user has set for them.
 
 use crate::crawl::{Excluded, Job, crawl, lock};
-use crate::location::{Location, Setup, State, Times, first_effort, share};
+use crate::location::{Location, Setup, State, Times, first_effort, numbered, share};
 use crate::paths::{absolute, covers, is_same};
 use crate::store::{ROOT, Store};
 use gf_contracts::search::{
@@ -256,10 +256,14 @@ impl Index {
         });
         let files = std::fs::read_dir(&self.folder).into_iter().flatten();
         for file in files.flatten().map(|file| file.path()) {
-            let names = file
-                .extension()
-                .is_some_and(|extension| extension == "names");
-            if names && !used.contains(&file) {
+            const EXTENSIONS: [&str; 5] = ["names", "new", "part1", "part2", "failed"];
+            let extension = file.extension().and_then(|extension| extension.to_str());
+            let ours = extension.is_some_and(|extension| EXTENSIONS.contains(&extension));
+            let numbered = numbered(&file).map(|(usual, _)| usual);
+            let usual = numbered
+                .unwrap_or_else(|| file.clone())
+                .with_extension("names");
+            if ours && !used.contains(&usual) {
                 let _ = std::fs::remove_file(file);
             }
         }

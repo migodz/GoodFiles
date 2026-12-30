@@ -1,13 +1,18 @@
 //! Names and properties of everything below one folder, in columns: about 60 bytes for a file.
 //! An entry knows the folder it is in, so moving or renaming a folder changes one entry.
+//!
+//! What was saved is read in the file itself, see [`crate::map`]; the memory of the process only
+//! has what differs from it. Saving everything to a new file makes that small again.
 
+use crate::column::Column;
 use crate::disk::Found;
+use crate::map::{self, ALIGNMENT, Map, Parts, Plain, View};
 use crate::paths;
 use gf_contracts::{FileKind, TimestampMs};
 use gf_matcher::{Fingerprint, Name};
 use rayon::prelude::*;
 use std::io::{Error, ErrorKind, Read, Result, Write};
-use std::path::MAIN_SEPARATOR;
+use std::path::{MAIN_SEPARATOR, Path};
 
 /// Number of an entry. Stays the same until [`Store::compact`].
 pub type Id = u32;
@@ -29,14 +34,15 @@ pub mod flags {
 
 pub struct Store {
     root: String,
-    /// All names, one after another.
-    names: String,
-    starts: Vec<u32>,
-    parents: Vec<Id>,
-    fingerprints: Vec<Fingerprint>,
-    facts: Vec<Facts>,
+    names: Names,
+    starts: Column<u32>,
+    parents: Column<Id>,
+    /// See [`Fingerprint`].
+    fingerprints: Column<u64>,
+    /// See [`Facts`].
+    facts: Column<u64>,
     /// Seconds since 1970. 0 when unknown.
-    modified: Vec<u32>,
+    modified: Column<u32>,
     children: Children,
     gone: usize,
     /// Something was removed or hidden, and what is below it does not know yet.
@@ -45,6 +51,40 @@ pub struct Store {
     pub left_out: Vec<String>,
     /// What the user excluded, as written in the settings, if everything else is here.
     pub chosen: Option<Vec<String>>,
+}
+
+/// All names, one after another.
+#[derive(Default)]
+struct Names {
+    base: View<u8>,
+    /// What comes after `base`.
+    tail: String,
+}
+
+impl Names {
+    /// Nothing for what is damaged.
+    fn get(&self, start: usize, length: usize) -> &str {
+        let base = self.base.slice();
+        match start.checked_sub(base.len()) {
+            Some(start) => self.tail.get(start..start + length).unwrap_or(""),
+            // Checked each time: a file can be changed by others in spite of everything.
+            None => base
+                .get(start..start + length)
+                .and_then(|name| str::from_utf8(name).ok())
+                .unwrap_or(""),
+        }
+    }
+
+    /// Where the name starts.
+    fn push(&mut self, name: &str) -> u32 {
+        if self.tail.capacity() - self.tail.len() < name.len() {
+            let more = name.len().max(self.tail.len() / 8).max(4096);
+            self.tail.reserve_exact(more);
+        }
+        let start = self.base.slice().len() + self.tail.len();
+        self.tail.push_str(name);
+        start as u32
+    }
 }
 
 /// Size (43 bits), length of the name (11), kind (4) and flags (6) of an entry.
@@ -84,50 +124,41 @@ impl Facts {
     }
 }
 
-/// Finds entries by folder and name: a hash table of their numbers.
+/// Finds entries by folder and name: hash tables of their numbers. Entries stay in them when
+/// they are removed or get another name, so what is found has to be compared.
 #[derive(Default)]
-struct Children(Vec<Id>);
+struct Children {
+    /// Never changed: the places of new entries are far from each other.
+    base: View<Id>,
+    /// Entries that are not in `base`, or were renamed since.
+    more: Vec<Id>,
+    /// Places of `more` that are taken.
+    taken: usize,
+}
 
-impl Children {
-    fn home(&self, hash: u32) -> usize {
-        ((u64::from(hash) * self.0.len() as u64) >> 32) as usize
-    }
+/// The places of a hash table to look at, one after another.
+fn places(length: usize, hash: u32) -> impl Iterator<Item = usize> {
+    let home = ((u64::from(hash) * length as u64) >> 32) as usize;
+    (home..length).chain(0..home)
+}
 
-    fn next(&self, at: usize) -> usize {
-        if at + 1 == self.0.len() { 0 } else { at + 1 }
-    }
-
-    fn insert(&mut self, hash: u32, id: Id) {
-        let mut at = self.home(hash);
-        while self.0[at] != NONE {
-            at = self.next(at);
+/// Whether the entry was missing.
+fn insert(table: &mut [Id], hash: u32, id: Id) -> bool {
+    for at in places(table.len(), hash) {
+        if table[at] == id {
+            return false;
         }
-        self.0[at] = id;
+        if table[at] == NONE {
+            table[at] = id;
+            return true;
+        }
     }
+    false
+}
 
-    /// `hash` gives the hash of an entry.
-    fn remove(&mut self, id: Id, hash: impl Fn(Id) -> u32) {
-        let mut hole = self.home(hash(id));
-        while self.0[hole] != id {
-            if self.0[hole] == NONE {
-                return;
-            }
-            hole = self.next(hole);
-        }
-        // Moves up what would no longer be found behind the hole.
-        let length = self.0.len();
-        let distance = |from: usize, to: usize| (to + length - from) % length;
-        let mut at = self.next(hole);
-        while self.0[at] != NONE {
-            let home = self.home(hash(self.0[at]));
-            if distance(home, at) >= distance(hole, at) {
-                self.0[hole] = self.0[at];
-                hole = at;
-            }
-            at = self.next(at);
-        }
-        self.0[hole] = NONE;
-    }
+/// An empty table with room for this many entries.
+fn table(room: usize) -> Vec<Id> {
+    vec![NONE; room.max(64) * 5 / 4 + 1]
 }
 
 /// A set of entries.
@@ -229,13 +260,6 @@ const KINDS: [FileKind; 16] = [
     FileKind::Shortcut,
 ];
 
-/// Keeps the memory close to what is used; doubling would waste up to half of it.
-fn grow<T>(column: &mut Vec<T>, more: usize) {
-    if column.capacity() - column.len() < more {
-        column.reserve_exact(more.max(column.len() / 8).max(256));
-    }
-}
-
 fn seconds(modified_ms: Option<TimestampMs>) -> u32 {
     let seconds = modified_ms.unwrap_or(0).div_euclid(1000);
     seconds.clamp(0, i64::from(u32::MAX)) as u32
@@ -246,12 +270,12 @@ impl Store {
     pub fn new(root: &str) -> Self {
         let mut store = Self {
             root: root.to_owned(),
-            names: String::new(),
-            starts: vec![],
-            parents: vec![],
-            fingerprints: vec![],
-            facts: vec![],
-            modified: vec![],
+            names: Names::default(),
+            starts: Column::default(),
+            parents: Column::default(),
+            fingerprints: Column::default(),
+            facts: Column::default(),
+            modified: Column::default(),
             children: Children::default(),
             gone: 0,
             unsettled: false,
@@ -264,28 +288,28 @@ impl Store {
 
     fn push(&mut self, parent: Id, name: &str, facts: Facts, modified: u32) -> Id {
         let id = self.parents.len() as Id;
-        grow(&mut self.starts, 1);
-        grow(&mut self.parents, 1);
-        grow(&mut self.fingerprints, 1);
-        grow(&mut self.facts, 1);
-        grow(&mut self.modified, 1);
         self.starts.push(0);
         self.parents.push(parent);
-        self.fingerprints.push(Fingerprint::default());
-        self.facts.push(facts);
+        self.fingerprints.push(0);
+        self.facts.push(facts.0);
         self.modified.push(modified);
         self.set_name(id, name);
         id
     }
 
     fn set_name(&mut self, id: Id, name: &str) {
-        if self.names.capacity() - self.names.len() < name.len() {
-            let more = name.len().max(self.names.len() / 8).max(4096);
-            self.names.reserve_exact(more);
-        }
-        self.starts[id as usize] = self.names.len() as u32;
-        self.facts[id as usize] = self.facts[id as usize].with_length(name.len());
-        self.names.push_str(name);
+        let start = self.names.push(name);
+        self.starts.set(id as usize, start);
+        self.set_facts(id, self.facts(id).with_length(name.len()));
+    }
+
+    #[inline]
+    fn facts(&self, id: Id) -> Facts {
+        Facts(self.facts.get(id as usize))
+    }
+
+    fn set_facts(&mut self, id: Id, facts: Facts) {
+        self.facts.set(id as usize, facts.0);
     }
 
     pub fn root(&self) -> &str {
@@ -307,21 +331,20 @@ impl Store {
     }
 
     pub fn name(&self, id: Id) -> &str {
-        let start = self.starts[id as usize] as usize;
-        let end = start + self.facts[id as usize].length();
-        self.names.get(start..end).unwrap_or("")
+        let start = self.starts.get(id as usize) as usize;
+        self.names.get(start, self.facts(id).length())
     }
 
     pub fn fingerprint(&self, id: Id) -> Fingerprint {
-        self.fingerprints[id as usize]
+        Fingerprint(self.fingerprints.get(id as usize))
     }
 
     pub fn flags(&self, id: Id) -> u8 {
-        self.facts[id as usize].flags()
+        self.facts(id).flags()
     }
 
     pub fn kind(&self, id: Id) -> FileKind {
-        KINDS[usize::from(self.facts[id as usize].kind())]
+        KINDS[usize::from(self.facts(id).kind())]
     }
 
     pub fn is_folder(&self, id: Id) -> bool {
@@ -330,15 +353,15 @@ impl Store {
 
     /// Folders have none.
     pub fn size(&self, id: Id) -> Option<u64> {
-        (!self.is_folder(id)).then(|| self.facts[id as usize].size())
+        (!self.is_folder(id)).then(|| self.facts(id).size())
     }
 
     pub fn modified_seconds(&self, id: Id) -> Option<u32> {
-        Some(self.modified[id as usize]).filter(|&seconds| seconds != 0)
+        Some(self.modified.get(id as usize)).filter(|&seconds| seconds != 0)
     }
 
     pub fn parent(&self, id: Id) -> Id {
-        self.parents[id as usize]
+        self.parents.get(id as usize)
     }
 
     pub fn path(&self, id: Id) -> String {
@@ -378,17 +401,17 @@ impl Store {
 
     /// The entry with exactly this name, or else one that differs in upper and lower case.
     pub fn child(&self, parent: Id, name: &str) -> Option<Id> {
-        if self.children.0.is_empty() {
-            return None;
-        }
+        let hash = hash(parent, name);
         let mut similar = None;
-        let mut at = self.children.home(hash(parent, name));
-        loop {
-            let id = self.children.0[at];
-            if id == NONE {
-                return similar;
-            }
-            if self.parent(id) == parent {
+        for table in [&self.children.more[..], self.children.base.slice()] {
+            for at in places(table.len(), hash) {
+                let id = table[at];
+                if id == NONE {
+                    break;
+                }
+                if self.parent(id) != parent || self.is_gone(id) {
+                    continue;
+                }
                 let found = self.name(id);
                 if found == name {
                     return Some(id);
@@ -397,40 +420,33 @@ impl Store {
                     similar = Some(id);
                 }
             }
-            at = self.children.next(at);
         }
+        similar
+    }
+
+    fn hash(&self, id: Id) -> u32 {
+        hash(self.parent(id), self.name(id))
     }
 
     fn enter(&mut self, id: Id) {
-        let entries = self.parents.len() - self.gone;
-        if (entries + 1) * 5 > self.children.0.len() * 4 {
-            self.enter_all(entries + entries / 2);
-        } else {
-            let hash = hash(self.parent(id), self.name(id));
-            self.children.insert(hash, id);
-        }
-    }
-
-    /// Fills the table again, with room for this many entries.
-    fn enter_all(&mut self, room: usize) {
-        self.children = Children::default();
-        let hashes: Vec<u32> = (1..self.slots())
-            .into_par_iter()
-            .with_min_len(4096)
-            .map(|id| hash(self.parent(id), self.name(id)))
-            .collect();
-        self.children.0 = vec![NONE; room.max(64) * 5 / 4 + 1];
-        for (id, hash) in (1..).zip(hashes) {
-            if !self.is_gone(id) {
-                self.children.insert(hash, id);
+        let children = &self.children;
+        if (children.taken + 1) * 5 > children.more.len() * 4 {
+            let known = std::mem::take(&mut self.children.more);
+            // Removed ones have to be told apart from the others only here.
+            let known = known
+                .into_iter()
+                .filter(|&id| id != NONE && !self.is_gone(id));
+            let known: Vec<Id> = known.collect();
+            let hashes = known.par_iter().with_min_len(4096);
+            let hashes: Vec<u32> = hashes.map(|&id| self.hash(id)).collect();
+            self.children.more = table(known.len() + known.len() / 2);
+            self.children.taken = 0;
+            for (id, hash) in known.into_iter().zip(hashes) {
+                self.children.taken += usize::from(insert(&mut self.children.more, hash, id));
             }
         }
-    }
-
-    fn leave(&mut self, id: Id) {
-        let mut children = std::mem::take(&mut self.children);
-        children.remove(id, |id| hash(self.parent(id), self.name(id)));
-        self.children = children;
+        let hash = self.hash(id);
+        self.children.taken += usize::from(insert(&mut self.children.more, hash, id));
     }
 
     /// Whether an item itself makes what is in it unlikely to be looked for.
@@ -467,15 +483,15 @@ impl Store {
         let kind = kind_of(name, found.folder);
         let modified = seconds(found.modified_ms);
         if let Some(id) = known {
-            let length = self.facts[id as usize].length();
+            let length = self.facts(id).length();
             let facts = Facts::new(size, length, self.kind(id), flags);
             self.unsettled |= found.folder && (self.flags(id) ^ flags) & flags::QUIET != 0;
-            self.facts[id as usize] = facts;
-            self.modified[id as usize] = modified;
+            self.set_facts(id, facts);
+            self.modified.set(id as usize, modified);
             return Put { id, new: false };
         }
         let id = self.push(parent, name, Facts::new(size, 0, kind, flags), modified);
-        self.fingerprints[id as usize] = found.fingerprint;
+        self.fingerprints.set(id as usize, found.fingerprint.0);
         self.enter(id);
         Put { id, new: true }
     }
@@ -486,9 +502,7 @@ impl Store {
             return;
         }
         self.unsettled |= self.is_folder(id);
-        self.leave(id);
-        let facts = &mut self.facts[id as usize];
-        *facts = facts.with_flags(facts.flags() | flags::GONE);
+        self.set_facts(id, self.facts(id).with_flags(self.flags(id) | flags::GONE));
         self.gone += 1;
     }
 
@@ -498,21 +512,18 @@ impl Store {
         if id == ROOT || self.is_gone(id) || id == parent || self.is_below(parent, |at| at == id) {
             return;
         }
-        self.leave(id);
-        self.parents[id as usize] = parent;
+        self.parents.set(id as usize, parent);
         self.set_name(id, name);
-        self.fingerprints[id as usize] = Name::new(name).fingerprint();
-        let facts = self.facts[id as usize];
-        let folder = self.is_folder(id);
-        self.facts[id as usize] = Facts::new(
-            facts.size(),
-            name.len(),
-            kind_of(name, folder),
-            facts.flags(),
+        let fingerprint = Name::new(name).fingerprint();
+        self.fingerprints.set(id as usize, fingerprint.0);
+        let facts = self.facts(id);
+        let kind = kind_of(name, self.is_folder(id));
+        self.set_facts(
+            id,
+            Facts::new(facts.size(), name.len(), kind, facts.flags()),
         );
         self.unsettled = true;
-        let hash = hash(self.parent(id), self.name(id));
-        self.children.insert(hash, id);
+        self.enter(id);
     }
 
     /// Removes what is in the folders that were read and was not seen there.
@@ -531,7 +542,6 @@ impl Store {
         }
         let mut settled = Ids::default();
         settled.insert(ROOT);
-        let mut removed = vec![];
         let mut trail = vec![];
         for id in 1..self.slots() {
             let mut at = id;
@@ -549,18 +559,10 @@ impl Store {
                 let mut now = own & !flags::QUIET | if quiet { flags::QUIET } else { 0 };
                 if above & !own & flags::GONE != 0 {
                     now |= flags::GONE;
-                    removed.push(at);
+                    self.gone += 1;
                 }
-                let facts = &mut self.facts[at as usize];
-                *facts = facts.with_flags(now);
+                self.set_facts(at, self.facts(at).with_flags(now));
             }
-        }
-        self.gone += removed.len();
-        // They are still in the table. Filling it again soon takes less time than removing each.
-        if removed.len() * 100 > self.parents.len() {
-            self.enter_all(self.parents.len() - self.gone);
-        } else {
-            removed.into_iter().for_each(|id| self.leave(id));
         }
     }
 
@@ -572,209 +574,409 @@ impl Store {
     /// Gives the memory of removed entries back. All entries get new numbers.
     pub fn compact(&mut self) {
         self.settle();
-        let mut numbers = vec![];
-        let mut names = String::with_capacity(self.names.len());
-        let mut to = 0;
-        for id in 0..self.parents.len() {
-            if self.is_gone(id as Id) {
-                numbers.push(NONE);
-                continue;
-            }
-            numbers.push(to as Id);
-            let start = names.len() as u32;
-            names.push_str(self.name(id as Id));
-            self.starts[to] = start;
-            self.parents[to] = self.parents[id];
-            self.fingerprints[to] = self.fingerprints[id];
-            self.facts[to] = self.facts[id];
-            self.modified[to] = self.modified[id];
-            to += 1;
+        let plan = Plan::new(self, true);
+        let length = plan.length();
+        let copy = Map::memory(length, |mut bytes| plan.write(&mut bytes));
+        if let Ok(store) = copy.and_then(Self::from_map) {
+            *self = store;
         }
-        self.names = names;
-        self.starts.truncate(to);
-        self.parents.truncate(to);
-        self.fingerprints.truncate(to);
-        self.facts.truncate(to);
-        self.modified.truncate(to);
-        for parent in &mut self.parents {
-            *parent = numbers[*parent as usize];
-        }
-        self.gone = 0;
-        self.enter_all(to);
-        self.shrink();
     }
 
     /// Gives back the memory that was kept for more entries.
     pub fn shrink(&mut self) {
-        self.names.shrink_to_fit();
-        self.starts.shrink_to_fit();
-        self.parents.shrink_to_fit();
-        self.fingerprints.shrink_to_fit();
-        self.facts.shrink_to_fit();
-        self.modified.shrink_to_fit();
+        self.names.tail.shrink_to_fit();
+        self.starts.shrink();
+        self.parents.shrink();
+        self.fingerprints.shrink();
+        self.facts.shrink();
+        self.modified.shrink();
     }
 
-    /// Memory in use.
+    /// Memory of the process in use. What is read in a file is not part of it.
     pub fn bytes(&self) -> usize {
-        self.names.capacity()
-            + 4 * self.starts.capacity()
-            + 4 * self.parents.capacity()
-            + 8 * self.fingerprints.capacity()
-            + 8 * self.facts.capacity()
-            + 4 * self.modified.capacity()
-            + 4 * self.children.0.capacity()
+        self.names.base.bytes()
+            + self.names.tail.capacity()
+            + self.starts.bytes()
+            + self.parents.bytes()
+            + self.fingerprints.bytes()
+            + self.facts.bytes()
+            + self.modified.bytes()
+            + self.children.base.bytes()
+            + 4 * self.children.more.capacity()
     }
 
-    /// Fingerprints and the table are left out: computing them takes less time than reading.
-    pub fn write(&self, to: &mut impl Write) -> Result<()> {
-        let mut file = Checked {
-            file: to,
-            sum: FORMAT,
+    /// The part of [`Store::bytes`] that saving gives back.
+    pub fn changed(&self) -> usize {
+        let base = [
+            self.names.base.bytes(),
+            self.starts.base(),
+            self.parents.base(),
+            self.fingerprints.base(),
+            self.facts.base(),
+            self.modified.base(),
+            self.children.base.bytes(),
+        ];
+        self.bytes() - base.iter().sum::<usize>()
+    }
+
+    /// Bytes that are read in a file.
+    pub fn mapped(&self) -> usize {
+        self.names.base.mapped()
+            + self.starts.mapped()
+            + self.parents.mapped()
+            + self.fingerprints.mapped()
+            + self.facts.mapped()
+            + self.modified.mapped()
+            + self.children.base.mapped()
+    }
+
+    /// The memory of the file.
+    #[cfg(target_os = "linux")]
+    pub fn place(&self) -> (*const u8, usize) {
+        self.names.base.place()
+    }
+
+    /// Writes everything as [`Store::open`] reads it. With `compact`, removed entries are left
+    /// out and all others get new numbers; call [`Store::settle`] before.
+    pub fn write(&self, to: &mut impl Write, compact: bool) -> Result<()> {
+        Plan::new(self, compact).write(to)
+    }
+
+    /// Uses a file that [`Store::write`] has filled. Fails when it is damaged, or was written by
+    /// a version with another format. A file is only read where it is when `map` says so, or
+    /// else copied.
+    pub fn open(path: &Path, map: bool) -> Result<Self> {
+        let mut file = map::open(path)?;
+        let length = file.metadata()?.len();
+        if !map {
+            return Self::read(&mut file, length);
+        }
+        // Not through the map: here, a drive that cannot be read leads to an error.
+        check(&mut file, length, |_, _| ())?;
+        let length = usize::try_from(length).map_err(|_| damaged())?;
+        Self::from_map(Map::file(file, length, path)?)
+    }
+
+    /// The same with a copy in memory. `length` is that of the file.
+    pub fn read(from: &mut impl Read, length: u64) -> Result<Self> {
+        let length = usize::try_from(length).map_err(|_| damaged())?;
+        Self::from_map(Map::memory(length, |bytes| {
+            check(from, length as u64, |at, piece| {
+                bytes[at..at + piece.len()].copy_from_slice(piece);
+            })
+        })?)
+    }
+
+    /// The contents have been checked.
+    fn from_map(map: Map) -> Result<Self> {
+        let mut parts = map.parts();
+        let numbers = parts.next::<u64>(NUMBERS)?;
+        let numbers = numbers.slice();
+        if numbers[0] != FORMAT {
+            return Err(damaged());
+        }
+        let count = |at: usize| usize::try_from(numbers[at]).map_err(|_| damaged());
+        let mut string = |at: usize| {
+            let bytes = parts.next::<u8>(count(at)?)?;
+            let text = str::from_utf8(bytes.slice()).map_err(|_| damaged())?;
+            Ok::<_, Error>(text.to_owned())
         };
-        let left_out = self.left_out.join("\0");
-        let chosen = self.chosen.as_ref();
+        let (root, left_out, chosen) = (string(1)?, string(2)?, string(3)?);
+        let list = |text: &str| text.split_terminator('\0').map(str::to_owned).collect();
+        let base = parts.next(count(4)?)?;
+        let (entries, gone, places) = (count(5)?, count(6)?, count(7)?);
+        if entries == 0 || gone >= entries {
+            return Err(damaged());
+        }
+        fn column<T: Plain>(parts: &mut Parts, entries: usize) -> Result<Column<T>> {
+            Ok(Column::new(parts.next(entries)?))
+        }
+        let store = Self {
+            root,
+            names: Names {
+                base,
+                tail: String::new(),
+            },
+            starts: column(&mut parts, entries)?,
+            parents: column(&mut parts, entries)?,
+            fingerprints: column(&mut parts, entries)?,
+            facts: column(&mut parts, entries)?,
+            modified: column(&mut parts, entries)?,
+            children: Children {
+                base: parts.next(places)?,
+                more: vec![],
+                taken: 0,
+            },
+            gone,
+            unsettled: false,
+            left_out: list(&left_out),
+            chosen: chosen.strip_prefix(CHOSEN).map(list),
+        };
+        // The sum, and nothing else.
+        parts.next::<u64>(1)?;
+        if !parts.is_empty() {
+            return Err(damaged());
+        }
+        Ok(store)
+    }
+
+    /// Continues with a file that was written from this store without `compact`, or with it if
+    /// nobody uses the numbers. Returns what is no longer needed: giving its memory back takes a
+    /// moment.
+    pub fn replace(&mut self, mut saved: Self) -> Self {
+        saved.unsettled = self.unsettled;
+        std::mem::replace(self, saved)
+    }
+}
+
+/// How a store is written.
+struct Plan<'a> {
+    store: &'a Store,
+    /// Whether removed entries are left out.
+    compact: bool,
+    left_out: String,
+    chosen: String,
+    /// [`FORMAT`], the bytes of the root, `left_out`, `chosen` and all names, the number of
+    /// entries, how many of them are removed, and the places in the table.
+    numbers: [u64; NUMBERS],
+}
+
+const NUMBERS: usize = 8;
+
+impl<'a> Plan<'a> {
+    fn new(store: &'a Store, compact: bool) -> Self {
+        let left_out = store.left_out.join("\0");
+        let chosen = store.chosen.as_ref();
         let chosen = chosen.map_or(String::new(), |chosen| {
             CHOSEN.to_owned() + &chosen.join("\0")
         });
-        let numbers = [
+        let mut plan = Self {
+            store,
+            compact,
+            left_out,
+            chosen,
+            numbers: [0; NUMBERS],
+        };
+        let names: usize = plan.ids().map(|id| store.facts(id).length()).sum();
+        let gone = if compact { 0 } else { store.gone };
+        let entries = plan.ids().count();
+        plan.numbers = [
             FORMAT,
-            self.root.len() as u64,
-            self.names.len() as u64,
-            self.parents.len() as u64,
-            left_out.len() as u64,
-            chosen.len() as u64,
+            store.root.len() as u64,
+            plan.left_out.len() as u64,
+            plan.chosen.len() as u64,
+            names as u64,
+            entries as u64,
+            gone as u64,
+            table_length(entries - gone) as u64,
         ];
-        file.write(&numbers, |number| number.to_le_bytes())?;
-        file.write_bytes(self.root.as_bytes())?;
-        file.write_bytes(self.names.as_bytes())?;
-        file.write_bytes(left_out.as_bytes())?;
-        file.write_bytes(chosen.as_bytes())?;
-        file.write(&self.starts, |start| start.to_le_bytes())?;
-        file.write(&self.parents, |parent| parent.to_le_bytes())?;
-        file.write(&self.facts, |facts| facts.0.to_le_bytes())?;
-        file.write(&self.modified, |modified| modified.to_le_bytes())?;
-        let sum = file.sum;
-        file.write(&[sum], |sum| sum.to_le_bytes())
+        plan
     }
 
-    /// Fails when the file is damaged, or was written by a version with another format.
-    /// `length` is that of the file: a damaged number must not ask for more memory than that.
-    pub fn read(from: &mut impl Read, length: u64) -> Result<Self> {
-        let mut file = Checked {
-            file: from,
-            sum: FORMAT,
-        };
-        let numbers = file.read(6, u64::from_le_bytes)?;
-        let damaged = || Error::from(ErrorKind::InvalidData);
-        let count = |at: usize| usize::try_from(numbers[at]).map_err(|_| damaged());
-        let (root, names, entries) = (count(1)?, count(2)?, count(3)?);
-        let (left_out, chosen) = (count(4)?, count(5)?);
-        // Four columns of 20 bytes for each entry, and the numbers around everything.
-        let expected = [root, names, left_out, chosen, 56]
-            .into_iter()
-            .fold(entries.saturating_mul(20), usize::saturating_add);
-        if numbers[0] != FORMAT || entries == 0 || expected as u64 != length {
-            return Err(damaged());
-        }
-        let text = |bytes| String::from_utf8(bytes).map_err(|_| damaged());
-        let root = text(file.read(root, u8::from_le_bytes)?)?;
-        let names = text(file.read(names, u8::from_le_bytes)?)?;
-        let left_out = text(file.read(left_out, u8::from_le_bytes)?)?;
-        let chosen = text(file.read(chosen, u8::from_le_bytes)?)?;
-        let list = |text: String| text.split_terminator('\0').map(str::to_owned).collect();
-        let starts = file.read(entries, u32::from_le_bytes)?;
-        let parents = file.read(entries, u32::from_le_bytes)?;
-        let facts = file.read(entries, |bytes| Facts(u64::from_le_bytes(bytes)))?;
-        let modified = file.read(entries, u32::from_le_bytes)?;
-        let sum = file.sum;
-        if file.read(1, u64::from_le_bytes)? != [sum] {
-            return Err(damaged());
-        }
-        let mut store = Self {
+    fn ids(&self) -> impl Iterator<Item = Id> + use<'a> {
+        let (store, compact) = (self.store, self.compact);
+        (ROOT..store.slots()).filter(move |&id| !compact || !store.is_gone(id))
+    }
+
+    /// Bytes of the file.
+    fn length(&self) -> usize {
+        let [_, root, left_out, chosen, names, entries, _, places] = self.numbers;
+        let parts = [
+            8 * NUMBERS as u64,
             root,
+            left_out,
+            chosen,
             names,
-            starts,
-            parents,
-            fingerprints: vec![],
-            gone: 0,
-            facts,
-            modified,
-            children: Children::default(),
-            unsettled: false,
-            left_out: list(left_out),
-            chosen: chosen.strip_prefix(CHOSEN).map(|text| list(text.into())),
+            4 * entries,
+            4 * entries,
+            8 * entries,
+            8 * entries,
+            4 * entries,
+            4 * places,
+        ];
+        let align = |length: u64| length.next_multiple_of(ALIGNMENT as u64);
+        parts.into_iter().map(align).sum::<u64>() as usize + 8
+    }
+
+    fn write(&self, to: &mut impl Write) -> Result<()> {
+        let store = self.store;
+        let mut file = Writer {
+            to,
+            piece: Vec::with_capacity(PIECE),
+            sum: Sum::new(),
         };
-        store.gone = (0..store.slots()).filter(|&id| store.is_gone(id)).count();
-        store.fingerprints = (0..store.slots())
+        file.column(self.numbers)?;
+        for text in [&store.root, &self.left_out, &self.chosen] {
+            file.add(text.as_bytes())?;
+            file.align()?;
+        }
+        for id in self.ids() {
+            // Exactly as long as counted, also when something is wrong with it.
+            let name = store.name(id);
+            file.add(name.as_bytes())?;
+            for _ in name.len()..store.facts(id).length() {
+                file.add(b"?")?;
+            }
+        }
+        file.align()?;
+        let mut start = 0;
+        file.column(self.ids().map(|id| {
+            let length = store.facts(id).length() as u32;
+            start += length;
+            start - length
+        }))?;
+        let mut numbers = vec![];
+        if self.compact {
+            numbers = vec![NONE; store.slots() as usize];
+            for (number, id) in (0..).zip(self.ids()) {
+                numbers[id as usize] = number;
+            }
+        }
+        let number = |id: Id| numbers.get(id as usize).copied().unwrap_or(id);
+        file.column(self.ids().map(|id| number(store.parent(id))))?;
+        file.column(self.ids().map(|id| store.fingerprint(id).0))?;
+        file.column(self.ids().map(|id| store.facts(id).0))?;
+        file.column(self.ids().map(|id| store.modified.get(id as usize)))?;
+        let hashes: Vec<u32> = (ROOT..store.slots())
             .into_par_iter()
             .with_min_len(4096)
-            .map_init(Name::default, |name, id| {
-                name.set(store.name(id));
-                name.fingerprint()
-            })
+            .map(|id| hash(number(store.parent(id)), store.name(id)))
             .collect();
-        store.enter_all(store.parents.len() - store.gone);
-        Ok(store)
+        let mut table = vec![NONE; self.numbers[7] as usize];
+        for id in (1..store.slots()).filter(|&id| !store.is_gone(id)) {
+            insert(&mut table, hashes[id as usize], number(id));
+        }
+        file.column(table)?;
+        file.end()
     }
+}
+
+/// Places for this many entries in a file, which stay as they are.
+fn table_length(entries: usize) -> usize {
+    entries + entries / 2 + 1
 }
 
 /// Comes before the list, which may be empty.
 const CHOSEN: &str = ":";
 
-/// Raise the last digits when the columns change.
-const FORMAT: u64 = 0x4746_4E41_4D45_0004;
-
-/// Reads and writes in pieces and sums them up, so that a damaged file is noticed.
-struct Checked<'a, F> {
-    file: &'a mut F,
-    sum: u64,
-}
+/// Raise the last digits when the columns change. On computers that order bytes in another way,
+/// the file does not fit either.
+const FORMAT: u64 = 0x4746_4E41_4D45_0005;
 
 const PIECE: usize = 1 << 16;
 
-impl<F> Checked<'_, F> {
+fn damaged() -> Error {
+    ErrorKind::InvalidData.into()
+}
+
+/// Sums up a file, so that damage is noticed. Four at a time: a processor can do that at once.
+struct Sum([u64; 4]);
+
+impl Sum {
+    fn new() -> Self {
+        Self([FORMAT, 1, 2, 3])
+    }
+
+    fn mix(sum: u64, word: u64) -> u64 {
+        let mixed = (sum ^ word).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        mixed ^ mixed >> 32
+    }
+
+    /// Only the last piece may be shorter than [`PIECE`].
     fn add(&mut self, piece: &[u8]) {
-        let (words, rest) = piece.as_chunks();
-        let mut last = [0; 8];
-        last[..rest.len()].copy_from_slice(rest);
-        for word in words.iter().chain([&last]) {
-            let mixed = (self.sum ^ u64::from_le_bytes(*word)).wrapping_mul(0x9E37_79B9_7F4A_7C15);
-            self.sum = mixed ^ mixed >> 32;
+        let mut add = |four: &[[u8; 8]; 4]| {
+            for (sum, word) in self.0.iter_mut().zip(four) {
+                *sum = Self::mix(*sum, u64::from_le_bytes(*word));
+            }
+        };
+        let (words, rest) = piece.as_chunks::<8>();
+        let (fours, words) = words.as_chunks::<4>();
+        fours.iter().for_each(&mut add);
+        let mut last = [[0; 8]; 4];
+        last[..words.len()].copy_from_slice(words);
+        if !rest.is_empty() {
+            last[words.len()][..rest.len()].copy_from_slice(rest);
         }
+        add(&last);
+    }
+
+    fn end(&self) -> u64 {
+        self.0.into_iter().fold(0, Self::mix)
     }
 }
 
-impl<F: Write> Checked<'_, F> {
-    fn write_bytes(&mut self, bytes: &[u8]) -> Result<()> {
-        for piece in bytes.chunks(PIECE) {
-            self.add(piece);
-            self.file.write_all(piece)?;
+/// Reads a file to its end and gives it to `each` in pieces, with their places. Fails when the
+/// sum at the end is another one.
+fn check(from: &mut impl Read, length: u64, mut each: impl FnMut(usize, &[u8])) -> Result<()> {
+    let length = usize::try_from(length).map_err(|_| damaged())?;
+    let end = length.checked_sub(8).ok_or_else(damaged)?;
+    let mut sum = Sum::new();
+    let mut piece = vec![0; PIECE.min(end)];
+    for at in (0..end).step_by(PIECE) {
+        let piece = &mut piece[..PIECE.min(end - at)];
+        from.read_exact(piece)?;
+        sum.add(piece);
+        each(at, piece);
+    }
+    let mut last = [0; 8];
+    from.read_exact(&mut last)?;
+    each(end, &last);
+    if last != sum.end().to_ne_bytes() {
+        return Err(damaged());
+    }
+    Ok(())
+}
+
+struct Writer<'a, F> {
+    to: &'a mut F,
+    piece: Vec<u8>,
+    sum: Sum,
+}
+
+impl<F: Write> Writer<'_, F> {
+    fn add(&mut self, mut bytes: &[u8]) -> Result<()> {
+        while !bytes.is_empty() {
+            let (now, later) = bytes.split_at(bytes.len().min(PIECE - self.piece.len()));
+            self.piece.extend_from_slice(now);
+            bytes = later;
+            if self.piece.len() == PIECE {
+                self.flush()?;
+            }
         }
         Ok(())
     }
 
-    fn write<T, const N: usize>(&mut self, column: &[T], bytes: fn(&T) -> [u8; N]) -> Result<()> {
-        let mut piece = Vec::with_capacity(PIECE);
-        for values in column.chunks(PIECE / N) {
-            piece.clear();
-            piece.extend(values.iter().flat_map(bytes));
-            self.write_bytes(&piece)?;
+    fn flush(&mut self) -> Result<()> {
+        if !self.piece.is_empty() {
+            self.sum.add(&self.piece);
+            self.to.write_all(&self.piece)?;
+            self.piece.clear();
         }
         Ok(())
     }
-}
 
-impl<F: Read> Checked<'_, F> {
-    fn read<T, const N: usize>(&mut self, count: usize, value: fn([u8; N]) -> T) -> Result<Vec<T>> {
-        let mut column = Vec::with_capacity(count);
-        let mut piece = vec![0; PIECE];
-        while column.len() < count {
-            let values = (count - column.len()).min(PIECE / N);
-            let piece = &mut piece[..values * N];
-            self.file.read_exact(piece)?;
-            self.add(piece);
-            column.extend(piece.as_chunks().0.iter().map(|&bytes| value(bytes)));
+    /// A piece ends at a multiple of [`ALIGNMENT`] as well.
+    fn align(&mut self) -> Result<()> {
+        let missing = self.piece.len().next_multiple_of(ALIGNMENT) - self.piece.len();
+        self.add(&[0; ALIGNMENT][..missing])
+    }
+
+    fn column<T: Plain>(&mut self, values: impl IntoIterator<Item = T>) -> Result<()> {
+        for value in values {
+            self.piece.extend_from_slice(value.bytes().as_ref());
+            // Values are never cut: their size divides that of a piece.
+            if self.piece.len() == PIECE {
+                self.flush()?;
+            }
         }
-        Ok(column)
+        self.align()
+    }
+
+    fn end(mut self) -> Result<()> {
+        self.flush()?;
+        self.to.write_all(&self.sum.end().to_ne_bytes())
     }
 }
+
+#[cfg(test)]
+mod tests;

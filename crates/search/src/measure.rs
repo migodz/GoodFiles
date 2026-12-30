@@ -24,11 +24,35 @@ const EXTENSIONS: [&str; 10] = [
     ".docx", ".pdf", ".xlsx", ".png", ".jpg", ".js", ".txt", ".json", ".dll", "",
 ];
 
+pub(crate) const TEXTS: [&str; 21] = [
+    "e",
+    "z",
+    "zy",
+    "re",
+    "huace",
+    "hcbs",
+    "xiangmuj",
+    "report",
+    "画册",
+    "项目 2026",
+    "xm js",
+    "chongqingyinhang",
+    "e i n",
+    "报告 ext:pdf",
+    "*.jpg",
+    "nothing",
+    "xiagnmu",
+    "reprot",
+    "chongqignyinhnag",
+    "xiang_mu-ji_hua",
+    "size:>200MB",
+];
+
 /// Always the same numbers.
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn below(&mut self, end: usize) -> usize {
+    pub(crate) fn below(&mut self, end: usize) -> usize {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
@@ -54,6 +78,11 @@ fn name(random: &mut Random, chinese: &[&str], english: &[&str]) -> String {
 }
 
 fn store(names: usize) -> Store {
+    store_with(names, |_| {})
+}
+
+/// `each` is called after each name.
+pub(crate) fn store_with(names: usize, mut each: impl FnMut(&mut Store)) -> Store {
     let chinese: Vec<&str> = CHINESE.split_whitespace().collect();
     let english: Vec<&str> = ENGLISH.split_whitespace().collect();
     let mut random = Random(0x9E37_79B9_7F4A_7C15);
@@ -82,12 +111,13 @@ fn store(names: usize) -> Store {
         if put.new && folder {
             folders.push(put.id);
         }
+        each(&mut store);
     }
     store.shrink();
     store
 }
 
-fn milliseconds(began: Instant) -> f64 {
+pub(crate) fn milliseconds(began: Instant) -> f64 {
     began.elapsed().as_secs_f64() * 1e3
 }
 
@@ -105,7 +135,7 @@ pub fn searches(names: usize, rounds: usize, only: Option<&str>) {
     println!("memory: {:.1} MB", store.bytes() as f64 / 1e6);
     let mut file = vec![];
     let began = Instant::now();
-    if store.write(&mut file).is_err() {
+    if store.write(&mut file, false).is_err() {
         return;
     }
     let written = milliseconds(began);
@@ -120,36 +150,31 @@ pub fn searches(names: usize, rounds: usize, only: Option<&str>) {
     if let Some(text) = only {
         return search(&store, text, SearchSort::Relevance, rounds);
     }
-    let texts = [
-        "e",
-        "z",
-        "zy",
-        "re",
-        "huace",
-        "hcbs",
-        "xiangmuj",
-        "report",
-        "画册",
-        "项目 2026",
-        "xm js",
-        "chongqingyinhang",
-        "e i n",
-        "报告 ext:pdf",
-        "*.jpg",
-        "nothing",
-        "xiagnmu",
-        "reprot",
-        "chongqignyinhnag",
-        "xiang_mu-ji_hua",
-        "size:>200MB",
-    ];
-    let texts = texts.map(|text| (text, SearchSort::Relevance));
+    let texts = TEXTS.map(|text| (text, SearchSort::Relevance));
     // Many names, of which only the first are shown, in the order of Windows.
     let sorts = [SearchSort::Name, SearchSort::Modified, SearchSort::Size];
     let sorted = sorts.map(|sort| ("e", sort));
     for (text, sort) in texts.into_iter().chain(sorted).chain([("re", sorts[0])]) {
         search(&store, text, sort, rounds);
     }
+}
+
+/// The number of results of one search.
+pub(crate) fn once(store: &Store, text: &str, sort: SearchSort, pass: Pass) -> u32 {
+    let expression = syntax::parse(text, clock::today()).expression;
+    let filters = SearchFilters::default();
+    let plan = Plan::new(&expression, &filters, &Options::default(), &|_| vec![]);
+    let order = Order {
+        sort,
+        descending: false,
+        collation: ChineseCollation::Pinyin,
+    };
+    let found = plan.run(&[store], pass, order, 0..200, &CancelToken::new());
+    let found = found.unwrap_or_default();
+    for hit in &found.hits {
+        std::hint::black_box(plan.describe(store, hit));
+    }
+    found.total
 }
 
 fn search(store: &Store, text: &str, sort: SearchSort, rounds: usize) {
@@ -161,21 +186,8 @@ fn search(store: &Store, text: &str, sort: SearchSort, rounds: usize) {
                 continue;
             }
             let began = Instant::now();
-            let expression = syntax::parse(text, clock::today()).expression;
-            let filters = SearchFilters::default();
-            let plan = Plan::new(&expression, &filters, &Options::default(), &|_| vec![]);
-            let order = Order {
-                sort,
-                descending: false,
-                collation: ChineseCollation::Pinyin,
-            };
-            let found = plan.run(&[store], pass, order, 0..200, &CancelToken::new());
-            let found = found.unwrap_or_default();
-            for hit in &found.hits {
-                std::hint::black_box(plan.describe(store, hit));
-            }
+            results[number] = once(store, text, sort, pass);
             times[number].push(milliseconds(began));
-            results[number] = found.total;
         }
     }
     let [strict, similar] = times;
