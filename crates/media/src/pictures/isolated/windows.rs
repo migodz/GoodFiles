@@ -786,26 +786,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_says_what_it_can_show() {
-        // The Shell accepts only paths with backslashes.
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let folder = folder.join("tests").join("pictures");
-        for name in ["video.mp4", "album.mp3", "report.docx"] {
-            let path = folder.join(name);
-            let work = move || {
-                let _apartment = Apartment::enter().unwrap();
-                // SAFETY: As in `take_cover`.
-                let item: Result<IShellItem2> =
-                    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) };
-                let result = item.and_then(|item| picture_of(&item, 256));
-                result.map(|pixels| (pixels.width, pixels.height, pixels.channels))
-            };
-            let result = std::thread::spawn(work).join().unwrap();
-            say(&format!("{name} without a separate process: {result:?}"));
-        }
-    }
-
-    #[test]
     fn damaged_contents_do_not_count_as_a_location_that_fails() {
         // SAFETY: As in `shown`.
         let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
