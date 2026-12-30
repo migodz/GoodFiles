@@ -1,0 +1,120 @@
+.choice {
+  position: relative;
+  display: flex;
+  align-items: flex-start;
+  min-height: var(--size-hit-min);
+  padding: 2px 0;
+  gap: 10px;
+}
+
+/* Lies above the drawing, so that it is found where it can be seen. */
+.input {
+  position: absolute;
+  top: 0;
+  left: -2px;
+  width: var(--size-hit-min);
+  height: var(--size-hit-min);
+  opacity: 0;
+}
+
+.mark {
+  flex: none;
+  border-radius: var(--radius-key);
+  color: var(--text-tertiary);
+}
+
+.input[type="radio"] + .mark {
+  border-radius: 50%;
+}
+
+.mark[data-on] {
+  color: var(--accent);
+}
+
+.input:focus-visible + .mark {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.choice:has([aria-disabled]) {
+  color: var(--text-tertiary);
+  opacity: 0.7;
+}
+
+.card {
+  align-items: center;
+  min-height: 54px;
+  padding: 14px 16px;
+  gap: 13px;
+  border-radius: var(--radius-preview);
+  box-shadow: inset 0 0 0 1px var(--ring);
+}
+
+.card .input {
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.card:hover {
+  background: var(--surface-hover);
+}
+
+.card:active {
+  background: var(--surface-selected);
+}
+
+.card:has(:checked) {
+  background: var(--accent-soft);
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.detail {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.choice:hover .input:not([aria-disabled]) + .mark:not([data-on]) {
+  color: var(--text-secondary);
+}
+
+@media (forced-colors: active) {
+  .card {
+    border: 1px solid ButtonBorder;
+  }
+
+  .card:has(:checked) {
+    border-color: Highlight;
+    outline: 1px solid Highlight;
+  }
+
+  .mark {
+    color: ButtonText;
+  }
+
+  .mark[data-on] {
+    color: Highlight;
+  }
+
+  .input:focus-visible + .mark {
+    outline-color: Highlight;
+  }
+
+  .choice:has([aria-disabled]),
+  .choice:has([aria-disabled]) .mark {
+    color: GrayText;
+    opacity: 1;
+  }
+}
