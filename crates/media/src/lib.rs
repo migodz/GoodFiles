@@ -5,6 +5,7 @@
 
 mod extract;
 mod pictures;
+mod preview;
 mod requests;
 mod source;
 mod text;
@@ -18,11 +19,13 @@ use std::sync::Arc;
 pub fn register_isolated(services: &mut Services) {
     text::register(services);
     pictures::register_isolated(services);
+    preview::register(services);
 }
 
 pub struct Media {
     extractions: extract::Extractions,
     pictures: pictures::Pictures,
+    previews: preview::host::Previews,
     requests: Arc<requests::Requests>,
 }
 
@@ -46,7 +49,8 @@ impl Media {
     fn build(program: Option<PathBuf>, data: Option<PathBuf>) -> Self {
         Self {
             extractions: extract::Extractions::new(program.clone()),
-            pictures: pictures::Pictures::new(program, data),
+            pictures: pictures::Pictures::new(program.clone(), data),
+            previews: preview::host::Previews::new(program, Box::new(preview::host::Names)),
             requests: Arc::default(),
         }
     }
@@ -60,6 +64,7 @@ impl Module for Media {
     fn register(self: Arc<Self>, builder: &mut Builder) {
         extract::register(&self, builder);
         pictures::register(&self, builder);
+        preview::host::register(&self, builder);
         requests::Requests::register(&self.requests, builder);
     }
 

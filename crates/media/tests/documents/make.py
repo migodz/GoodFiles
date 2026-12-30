@@ -1,11 +1,13 @@
 """Creates the documents in this folder. Needs LibreOffice, python-docx, python-pptx, openpyxl,
-reportlab, the GNU Unifont and Liberation fonts (OFL-1.1), and Chromium, whose path is in the
-variable CHROMIUM. All contents are written for this purpose."""
+reportlab, Pillow, the GNU Unifont and Liberation fonts (OFL-1.1), and Chromium, whose path is in
+the variable CHROMIUM. All contents are written for this purpose. Names of functions as arguments
+create only their documents."""
 
 import datetime
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -15,7 +17,10 @@ import pptx
 from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml import OxmlElement
 from docx.oxml.ns import qn
+from PIL import Image, ImageDraw
 from reportlab.lib.pdfencrypt import StandardEncryption
+from reportlab.pdfbase import pdfmetrics
+from reportlab.pdfbase.cidfonts import UnicodeCIDFont
 from reportlab.pdfgen import canvas
 
 here = os.path.dirname(os.path.abspath(__file__))
@@ -355,15 +360,154 @@ def extras(desktop):
     document.close(True)
 
 
-report()
-slides()
-sheets()
-small_pdfs()
-writing()
-mixed()
-process, desktop = office()
-notes(desktop)
-extras(desktop)
-desktop.terminate()
-process.wait()
+def with_office():
+    """What needs the running program."""
+    process, desktop = office()
+    notes(desktop)
+    extras(desktop)
+    desktop.terminate()
+    process.wait()
+
+
+def picture(name, width, height):
+    """A drawing whose colours show whether it is upright."""
+    image = Image.new("RGB", (width, height), "#2f6fde")
+    ImageDraw.Draw(image).rectangle((0, 0, width // 2, height // 2), fill="#f2b632")
+    path = os.path.join(work, name)
+    image.save(path)
+    return path
+
+
+def styled_report():
+    document = docx.Document()
+    style = document.styles["Normal"]
+    style.font.name = FONT
+    style.element.rPr.rFonts.set(qn("w:eastAsia"), FONT)
+    document.add_heading("产品说明", 0)
+    document.add_heading("第一章", 1)
+    line = document.add_paragraph("普通，")
+    line.add_run("粗体").bold = True
+    line.add_run("，")
+    line.add_run("斜体").italic = True
+    line.add_run("，")
+    line.add_run("下划线").underline = True
+    line.add_run("，")
+    line.add_run("删除线").font.strike = True
+    line.add_run("。")
+    document.add_heading("步骤", 2)
+    for style, text in [
+        ("List Number", "打开文件夹"),
+        ("List Number", "选择文件"),
+        ("List Bullet", "图片"),
+        ("List Bullet 2", "照片"),
+    ]:
+        document.add_paragraph(text, style)
+    link = document.add_paragraph("网站：")
+    for address, text in [("https://example.com/help", "帮助"), ("file:///secret", "本机文件")]:
+        mark = OxmlElement("w:hyperlink")
+        kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/hyperlink"
+        mark.set(qn("r:id"), document.part.relate_to(address, kind, is_external=True))
+        run = link.add_run(text)
+        mark.append(run._r)
+        link._p.append(mark)
+    document.add_picture(picture("drawing.png", 120, 80))
+    document.inline_shapes[0]._inline.docPr.set("descr", "两种颜色的图")
+    table = document.add_table(2, 2, "Table Grid")
+    for cell, text in zip(table._cells, ["名称", "大小", "照片", "3 MB"]):
+        cell.text = text
+    path = os.path.join(work, "styled.docx")
+    sign(document.core_properties)
+    document.core_properties.title = "产品说明"
+    document.save(path)
+    shutil.copy(path, here)
+    convert(path, "odt", "epub")
+
+
+def styled_slides():
+    show = pptx.Presentation()
+    slide = show.slides.add_slide(show.slide_layouts[1])
+    slide.shapes.title.text = "计划"
+    frame = slide.placeholders[1].text_frame
+    frame.text = "第一项"
+    inner = frame.add_paragraph()
+    inner.text = "细节"
+    inner.level = 1
+    slide = show.slides.add_slide(show.slide_layouts[6])
+    shape = slide.shapes.add_picture(picture("drawing.png", 120, 80), 0, 0)
+    shape._element.nvPicPr.cNvPr.set("descr", "两种颜色的图")
+    table = slide.shapes.add_table(2, 2, 0, 1500000, 3000000, 800000).table
+    for cell, text in zip(table.iter_cells(), ["季度", "数量", "一", "25"]):
+        cell.text = text
+    path = os.path.join(work, "styled.pptx")
+    sign(show.core_properties)
+    show.save(path)
+    shutil.copy(path, here)
+    convert(path, "odp")
+
+
+def formats():
+    book = openpyxl.Workbook()
+    page = book.active
+    page.title = "格式"
+    moment = datetime.datetime(2026, 3, 5, 14, 7, 9)
+    for row, (value, code) in enumerate(
+        [
+            (1234567.891, "#,##0.00"),
+            (0.256, "0.0%"),
+            (moment, "yyyy-mm-dd"),
+            (moment, "h:mm:ss"),
+            (moment, "yyyy\"年\"m\"月\"d\"日\""),
+            (-1234.5, '"¥"#,##0.00;[Red]("¥"#,##0.00)'),
+            (0.1 + 0.2, "General"),
+            (12345, "0.00E+00"),
+            (True, "General"),
+            ("00123", "@"),
+            (1.5, "[h]:mm"),
+        ],
+        1,
+    ):
+        page.cell(row, 2, value).number_format = code
+    many = book.create_sheet("很多行")
+    for row in range(1, 1001):
+        many.append([row, f"第 {row} 行"])
+    path = os.path.join(work, "formats.xlsx")
+    sign(book.properties)
+    book.save(path)
+    convert(path, "xlsx", "xls", "ods")
+
+
+def outlined_pdf():
+    page = canvas.Canvas(os.path.join(here, "outline.pdf"), pagesize=(595, 842))
+    page.setTitle("目录示例")
+    page.setAuthor("GoodFiles")
+    # A font that every reader has to bring along itself.
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    for number, (level, title) in enumerate([(0, "第一章"), (1, "第一节"), (0, "第二章")], 1):
+        page.bookmarkPage(str(number))
+        page.addOutlineEntry(title, str(number), level)
+        page.setFont("STSong-Light", 24)
+        page.drawString(72, 740, title)
+        page.setFont("Helvetica", 14)
+        page.drawString(72, 700, f"Page {number} of the example, with a word that con-")
+        page.drawString(72, 682, "tinues here. Colours and lines follow.")
+        page.setFillColorRGB(0.18, 0.44, 0.87)
+        page.rect(72, 560, 200, 80, stroke=0, fill=1)
+        page.setFillColorRGB(0, 0, 0)
+        page.line(72, 540, 400, 500)
+        page.drawImage(picture("drawing.png", 120, 80), 300, 560, 120, 80)
+        if number == 3:
+            # The library exchanges width and height of a rotated page.
+            page.setPageSize((842, 595))
+            page.setPageRotation(90)
+        page.showPage()
+    page.save()
+
+
+ALL = [
+    report, slides, sheets, small_pdfs, writing, mixed, with_office, styled_report, styled_slides,
+    formats, outlined_pdf,
+]
+for create in ALL:
+    if not sys.argv[1:] or create.__name__ in sys.argv[1:]:
+        create()
 shutil.rmtree(work)
