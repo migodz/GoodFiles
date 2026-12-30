@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Duration;
 
@@ -198,6 +199,7 @@ impl Builder {
                 listings: self.listings,
                 resources: self.resources,
                 windows: Mutex::default(),
+                requests: Requests::default(),
                 sink,
             }),
             window: WindowId::NONE,
@@ -226,6 +228,7 @@ struct Shared {
     /// Cancelled when the window closes. Kept after that, because requests of the window can
     /// still run; numbers of windows are never used again.
     windows: Mutex<HashMap<WindowId, CancelToken>>,
+    requests: Requests,
     sink: Arc<dyn Sink>,
 }
 
@@ -233,6 +236,35 @@ impl Shared {
     fn closed(&self, window: WindowId) -> CancelToken {
         let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
         windows.entry(window).or_default().clone()
+    }
+}
+
+/// Requests of the windows, whatever they ask for.
+#[derive(Default)]
+struct Requests {
+    /// Those that are waiting or being answered.
+    open: AtomicU32,
+    /// When the last one was answered, in milliseconds of [`perf::now_ms`].
+    last_ms: AtomicU64,
+}
+
+/// One request that is counted until this is dropped, however it ends.
+struct Counted(Arc<Shared>);
+
+impl Counted {
+    fn new(context: &Context) -> Self {
+        context.shared.requests.open.fetch_add(1, Ordering::Relaxed);
+        Self(context.shared.clone())
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        let requests = &self.0.requests;
+        let now = perf::now_ms() as u64;
+        requests.last_ms.fetch_max(now, Ordering::Relaxed);
+        // Whoever sees that it has ended also sees when.
+        requests.open.fetch_sub(1, Ordering::Release);
     }
 }
 
@@ -299,6 +331,19 @@ impl Context {
             arrived_ms: perf::now_ms(),
             ..self.clone()
         }
+    }
+
+    /// For how long no window has asked for anything, and zero while a request is waiting or
+    /// being answered. Calls between modules do not count. Work in the background makes way for
+    /// the user with it. Set a limit to how long it waits: a request can take minutes, and an
+    /// interface that asks again and again leaves no time between.
+    pub fn quiet_for(&self) -> Duration {
+        let requests = &self.shared.requests;
+        if requests.open.load(Ordering::Acquire) > 0 {
+            return Duration::ZERO;
+        }
+        let last = requests.last_ms.load(Ordering::Relaxed);
+        Duration::from_millis((perf::now_ms() as u64).saturating_sub(last))
     }
 
     /// Calls another module and waits for its answer.
@@ -443,6 +488,7 @@ impl Runtime {
         answer: impl FnOnce(String) + Send + 'static,
     ) {
         let context = self.context.for_window(window).arrived_now();
+        let counted = Counted::new(&context);
         let (pool, waiting) = (self.pool.clone(), self.waiting.clone());
         // Messages can be long, so they are read here; one at a time to keep their order.
         self.waiting.run(Turn::Reading(window), move || {
@@ -453,7 +499,10 @@ impl Runtime {
             let lane = handler
                 .and_then(|handler| handler.lane.as_ref())
                 .and_then(|lane| lane(&request.params));
-            let job = move || answer(request.answer(&context));
+            let job = move || {
+                let _counted = counted;
+                answer(request.answer(&context));
+            };
             match lane {
                 Some(lane) => waiting.run(Turn::Ordered(window, lane), job),
                 None => pool.run(job),
@@ -476,9 +525,11 @@ impl Runtime {
         answer: impl FnOnce(Resource) + Send + 'static,
     ) {
         let context = self.context.for_window(window).arrived_now();
+        let counted = Counted::new(&context);
         let cancel = context.shared.closed(window);
         let request = ResourceRequest::read(address, range, cancel);
         self.loading.run((), move || {
+            let _counted = counted;
             let found = request.as_ref().and_then(|(host, request)| {
                 let handler = context.shared.resources.get(host.as_str())?;
                 (!request.cancel.is_cancelled()).then_some((handler, request))
@@ -517,6 +568,7 @@ mod tests {
     use gf_contracts::app::{GetInfo, OpenRequested, OpenWindow, OpenWindowParams};
     use gf_contracts::browse::{ListingParams, OpenListing, RefreshListing};
     use gf_contracts::{Empty, ListingId, library::GetTags};
+    use std::time::Instant;
 
     const WINDOW: WindowId = WindowId(7);
 
@@ -616,6 +668,74 @@ mod tests {
         assert!(ask(&runtime, "not json").is_none());
     }
 
+    /// Ends when the last request is no longer counted; the answer arrives a little earlier.
+    fn wait_until_answered(context: &Context) {
+        let began = Instant::now();
+        while context.shared.requests.open.load(Ordering::Acquire) > 0 {
+            assert!(began.elapsed() < Duration::from_secs(5));
+            std::thread::yield_now();
+        }
+    }
+
+    #[test]
+    fn work_in_the_background_can_see_when_the_windows_are_quiet() {
+        let (release, wait) = mpsc::channel();
+        let runtime = Builder::new()
+            .module(Slow {
+                ran: Arc::default(),
+                release: Mutex::new(wait),
+            })
+            .build(Arc::new(Recorder::default()));
+        let context = runtime.context();
+        let pause = Duration::from_millis(30);
+        std::thread::sleep(pause);
+        assert!(context.quiet_for() >= pause);
+        // Calls between modules do not count.
+        let params = ListingParams {
+            listing: ListingId(1),
+        };
+        context.call::<RefreshListing>(params).unwrap();
+        assert!(context.quiet_for() >= pause);
+        // A slow request counts until it is answered.
+        let (send, answer) = mpsc::channel();
+        let message = json!({ "id": 1, "method": "browse.open", "params": folder() });
+        runtime.receive(WINDOW, message.to_string(), move |_| send.send(()).unwrap());
+        std::thread::sleep(pause);
+        assert_eq!(context.quiet_for(), Duration::ZERO);
+        // Also after a quick one has ended meanwhile.
+        ask(&runtime, r#"{"id":2,"method":"app.nothing"}"#).unwrap();
+        assert_eq!(context.quiet_for(), Duration::ZERO);
+        release.send(()).unwrap();
+        answer.recv_timeout(Duration::from_secs(5)).unwrap();
+        wait_until_answered(context);
+        std::thread::sleep(pause);
+        assert!(context.quiet_for() >= pause);
+    }
+
+    #[test]
+    fn requests_that_fail_do_not_count_for_ever() {
+        let (runtime, ..) = runtime();
+        for message in [
+            "not json",
+            r#"{"id":1,"method":"app.nothing"}"#,
+            r#"{"id":1,"method":"app.getInfo","params":{}}"#,
+            r#"{"id":1,"method":"app.openWindow","params":{"path":3}}"#,
+        ] {
+            runtime.receive(WINDOW, message.to_owned(), |_| {});
+        }
+        runtime.receive(
+            WINDOW,
+            r#"{"id":1,"method":"app.nothing"}"#.to_owned(),
+            |_| panic!("broken window"),
+        );
+        let (send, answer) = mpsc::channel();
+        runtime.load(WINDOW, "https://nobody.localhost/a", None, move |_| {
+            send.send(()).unwrap();
+        });
+        answer.recv_timeout(Duration::from_secs(5)).unwrap();
+        wait_until_answered(runtime.context());
+    }
+
     #[test]
     fn modules_call_each_other_through_the_context() {
         let (runtime, seen, _) = runtime();
@@ -669,6 +789,17 @@ mod tests {
         }
     }
 
+    /// The parameters of `browse.open`.
+    fn folder() -> Value {
+        let view = json!({
+            "sort": "name", "descending": false, "foldersFirst": true, "group": null,
+            "showHidden": false, "showProtected": false, "collation": "pinyin",
+            "filter": "", "kinds": [], "tags": [],
+            "modifiedAfterMs": null, "modifiedBeforeMs": null,
+        });
+        json!({ "path": "a", "view": view })
+    }
+
     #[test]
     fn ordered_requests_keep_their_order_and_wait_for_no_others() {
         let ran = Arc::new(Mutex::new(vec![]));
@@ -687,13 +818,7 @@ mod tests {
                 let _ = send.send(text);
             });
         };
-        let view = json!({
-            "sort": "name", "descending": false, "foldersFirst": true, "group": null,
-            "showHidden": false, "showProtected": false, "collation": "pinyin",
-            "filter": "", "kinds": [], "tags": [],
-            "modifiedAfterMs": null, "modifiedBeforeMs": null,
-        });
-        ask("browse.open", json!({ "path": "a", "view": view }));
+        ask("browse.open", folder());
         for listing in 0..400 {
             ask("browse.refresh", json!({ "listing": listing }));
         }
