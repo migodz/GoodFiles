@@ -115,6 +115,8 @@
 | “受保护的系统文件” | “隐藏的项目”已关闭 | “需要先显示隐藏的项目。”（`settings.unavailable.systemFiles`） |
 | “多音字”“模糊音” | “全拼与首字母”已关闭 | “需要先开启拼音搜索。”（`settings.unavailable.pinyin`） |
 | “选中音频或视频时” | “音频和视频”的预览已关闭 | “需要先开启预览。”（`settings.unavailable.mediaPreview`） |
+| 索引位置的开关 | 该位置包含在另一个已启用的位置中 | “此文件夹随“{location}”编入索引。”（`settings.unavailable.indexedWithin`） |
+| “重建索引” | 没有已启用并且已连接的位置 | “需要先启用并连接索引位置。”（`settings.unavailable.noIndexLocation`） |
 | “清除缓存” | 缓存用量为 0 | “没有可清除的缓存。”（`settings.unavailable.cacheEmpty`） |
 | “键盘快捷键”页的“恢复默认” | 当前为默认方案，且没有自定义内容 | “快捷键均为默认设置。”（`settings.unavailable.shortcutsDefault`） |
 | “自动更新”“更新渠道”“检查更新” | 更新由组织的管理员管理 | “更新由系统管理员管理。”（`settings.unavailable.managedUpdates`） |
@@ -167,7 +169,7 @@
 ### 状态与操作
 
 - 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。按 Backspace 清除后停用全局搜索快捷键。
-- 快捷键已被其他应用占用时，该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。
+- 已保存的快捷键因被其他应用占用而未生效时（`GlobalShortcutState.active` 为 `false`），该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。录制的快捷键已被其他应用占用时，保留原有的快捷键，说明为 `settings.shortcuts.conflictInUse`，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。
 
 ## 外观 `settings-appearance`
 
@@ -295,7 +297,7 @@
 
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
-| 各索引位置 | 开关 | 开、关 | 首次使用时选择的位置为开 | 立即。启用后在后台建立索引，关闭后删除该位置的索引 | 无 | `search.setLocations` |
+| 各索引位置 | 开关 | 开、关 | 首次使用时选择的位置为开 | 立即。启用后在后台建立索引，关闭后删除该位置的索引 | 包含在另一个已启用的位置中时不可用 | `search.setLocations` |
 | “全拼与首字母”（`settings.index.pinyin.title`） | 开关 | 开、关 | 开 | 立即，不重建索引 | 无 | `settings.matchPinyin` |
 | “多音字”（`settings.index.polyphones.title`） | 开关 | 开、关 | 开 | 立即，不重建索引 | “全拼与首字母”关闭时不可用，原值保留 | `settings.matchAllReadings` |
 | “模糊音”（`settings.index.fuzzySounds.title`） | 多选条件 | z / zh、c / ch、s / sh、n / l、an / ang、en / eng、in / ing | z / zh、c / ch、s / sh、en / eng、in / ing | 立即，不重建索引 | 同上 | `settings.fuzzySounds` |
@@ -306,18 +308,22 @@
 - 状态、项目数、更新时间与占用空间来自 `search.indexStatus`，由 `search.indexStatusChanged` 更新。摘要为“{count} 个项目，{time}更新，占用 {size}”（`settings.index.summary`），项目数为已启用位置的合计，时间取最近一次更新。
 - 更新方式：可监视更改的位置显示“实时更新”（`settings.index.realtime`），其他位置显示“每 {count} 分钟检查一次更改”（`settings.index.interval`）。
 - 名称过长时在末尾截断。已停用的位置不显示项目数。
+- 位置包含在另一个已启用的位置中时（`IndexedLocation.partOf` 不为空），更新方式改为“包含在“{location}”中”（`settings.index.partOf`），不显示项目数，开关显示为开且不可用。合计项目数与平均进度时，不计入该位置。外层位置停用后，恢复该位置原来的开关状态。
 
 ### 状态
 
 | 状态 | 图标 | 标题 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “索引已是最新”（`settings.index.status.upToDate`） | “重建索引”（`settings.index.rebuild`） |
-| 建立中 | 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`）。百分比为本次建立索引的各位置 `progress` 的平均值，已完成的位置按 100% 计算，向下取整；任一未完成的位置没有进度时，显示“正在建立索引”（`settings.index.status.buildingUnknown`） | “暂停索引”（`settings.index.pause`） |
-| 更新中 | 进度环，`text-secondary` | “正在更新索引”（`settings.index.status.updating`） | “暂停索引” |
+| 建立中 | 24 px 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`）。百分比为本次建立索引的各位置 `progress` 的平均值，已完成的位置按 100% 计算，向下取整；任一未完成的位置没有进度时，显示“正在建立索引”（`settings.index.status.buildingUnknown`） | “暂停索引”（`settings.index.pause`） |
+| 重建中 | 24 px 进度环，`text-secondary` | “正在重建索引，已完成 {percent}”（`settings.index.status.rebuilding`）。百分比的算法同上，没有进度时显示“正在重建索引”（`settings.index.status.rebuildingUnknown`） | “暂停索引” |
+| 更新中 | 24 px 进度环，`text-secondary` | “正在更新索引”（`settings.index.status.updating`） | “暂停索引” |
 | 已暂停 | `pause`（fill），16 px，`text-secondary` | “索引已暂停”（`settings.index.status.paused`） | “继续索引”（`settings.index.resume`） |
 | 失败 | `warning-circle`，20 px，`danger` | “索引未能更新”（`settings.index.status.failed`） | “重建索引” |
+| 未连接 | `cloud-slash`，18 px，`text-secondary` | “索引位置未连接”（`settings.index.status.offline`），已启用的位置均未连接时显示 | “重建索引”，不可用 |
+| 没有启用的位置 | `info`，18 px，`text-secondary` | “没有启用的索引位置”（`settings.index.status.none`），摘要为 `settings.index.status.noneDescription` | “重建索引”，不可用 |
 
-各种状态的图标均在 24 px 宽的区域内居中，标题与摘要位置不变。更新时间不足 300 ms 的更新不改变状态显示。未连接的网络位置，图标改为 `cloud-slash`，更新方式改为“未连接”（`nav.notConnected`），使用 `text-tertiary`，开关仍可更改。
+各种状态的图标均在 24 px 宽的区域内居中，标题与摘要位置不变。`IndexStatus.paused` 为真时，不论各位置的状态如何，均显示“已暂停”。其他情况只比较已启用的位置，按以下顺序显示首个符合的状态：失败、重建中、建立中（包括尚未开始）、更新中、最新、未连接。更新时间不足 300 ms 的更新不改变状态显示。未连接的网络位置，图标改为 `cloud-slash`，更新方式改为“未连接”（`nav.notConnected`），使用 `text-tertiary`，开关仍可更改，包含在另一个已启用的位置中时除外。
 
 ### 操作
 
@@ -529,7 +535,7 @@
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
 | 方案 | 下拉列表 | “GoodFiles 默认方案”（`settings.shortcuts.schemeDefault`）、“自定义方案”（`settings.shortcuts.schemeCustom`） | GoodFiles 默认方案 | 立即，所有显示快捷键的位置同步更新 | 没有自定义内容时不列出“自定义方案” | — |
-| 各命令的快捷键 | 键帽与修改按钮 | 见“录制” | 见 [keyboard.md](../keyboard.md#4-快捷键表) | 立即 | 由 Windows 处理的快捷键不列出。“在当前文件夹中筛选”（`shortcuts.filterFolder`）不可更改 | `shortcuts.custom`，由多个模块读取，须在 [modules.md](../../architecture/modules.md) 第 2 节登记 |
+| 各命令的快捷键 | 键帽与修改按钮 | 见“录制” | 见 [keyboard.md](../keyboard.md#4-快捷键表) | 立即 | 由 Windows 处理的快捷键不列出。“在当前文件夹中筛选”（`shortcuts.filterFolder`）不可更改 | `shortcuts.custom`，见 [modules.md](../../architecture/modules.md) 第 2 节 |
 
 ### 数据
 
@@ -543,7 +549,8 @@
 | 状态 | 外观 |
 |---|---|
 | 录制 | 键帽处改为宽 200、高 32 的输入框，显示“请按下新的快捷键”（`settings.shortcuts.record`），名称下方显示“按 Esc 取消，按 Backspace 清除”（`settings.shortcuts.recordHint`），行高 58。该命令已更改时，输入框右侧为高 32 的文字按钮“恢复默认”（`settings.shortcuts.restore`） |
-| 与其他应用冲突 | 整行为 `tag-amber-soft` 底，高 58，左右各延伸 14，上下外边距 2，圆角 `radius-preview`。名称下方为 `settings.shortcuts.conflictGlobal`，12 / 20，`tag-amber`。修改按钮改为高 30 的“重新设置”（`settings.shortcuts.reassign`），底色 `surface-raised` |
+| 与其他应用冲突，即已保存的全局搜索快捷键未生效（`GlobalShortcutState.active` 为 `false`） | 整行为 `tag-amber-soft` 底，高 58，左右各延伸 14，上下外边距 2，圆角 `radius-preview`。名称下方为 `settings.shortcuts.conflictGlobal`，12 / 20，`tag-amber`。修改按钮改为高 30 的“重新设置”（`settings.shortcuts.reassign`），底色 `surface-raised` |
+| 已被其他应用占用，只用于全局搜索快捷键 | 录制后 `shell.setGlobalShortcut` 返回 `alreadyExists`。底色同上，说明为 `settings.shortcuts.conflictInUse`，保留原有的组合，保持录制状态 |
 | 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
 | 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态 |
@@ -558,7 +565,7 @@
 - **恢复单项默认值：** 录制时点击“恢复默认”，该命令恢复全部预设的组合，包括不能录制的单独按键，不显示确认对话框。预设的组合已用于其他命令时，按“与其他命令重复”处理。
 - 与其他命令重复时，只在两者作用范围重叠时提示。选择“保存”后，只从原命令中移除重复的组合，其余组合保留；原命令没有其他组合时显示“未设置”。
 - 任何修改均使方案变为“自定义方案”。切换到其他方案时，自定义内容保留，可再次选用。
-- “恢复默认”打开确认对话框（`dialog.restoreShortcuts.title`、`dialog.restoreShortcuts.description`、`dialog.restoreShortcuts.confirm`），确认后删除自定义内容并选用默认方案，全局搜索快捷键同时恢复为 Ctrl Alt F。
+- “恢复默认”打开确认对话框（`dialog.restoreShortcuts.title`、`dialog.restoreShortcuts.description`、`dialog.restoreShortcuts.confirm`），确认后删除自定义内容并选用默认方案，全局搜索快捷键同时恢复为 Ctrl Alt F。Ctrl Alt F 已被其他应用占用时，保留原有的组合，其余设置照常恢复，并在该行显示 `settings.shortcuts.conflictInUse`。
 - “在任何应用中搜索”（`shortcuts.globalSearch`）与“常规”中的全局搜索快捷键为同一设置。
 
 ### 窗口尺寸与语言
@@ -641,11 +648,11 @@
 |---|---|---|---|---|---|---|
 | “排除的文件夹” | 列表与按钮 | 任意文件夹，包含其子文件夹 | 空 | 立即。从索引、最近使用和缓存中移除已有内容 | 无 | `search.setLocations` |
 | “最近使用的文件”（`settings.privacy.recentFiles.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepRecent` |
-| “搜索记录”（`settings.privacy.searchHistory.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | — |
+| “搜索记录”（`settings.privacy.searchHistory.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepSearchHistory` |
 | “操作记录”（`settings.privacy.activity.title`） | 下拉列表 | “保留 {count} 天”（`settings.privacy.activity.keepDays`），天数为 7、30、90、365；“不自动清除”（`settings.privacy.activity.keepForever`），保存为 0 | 30 天 | 立即。缩短期限时，超过期限的记录在下次启动时清除 | 最近使用的记录采用相同的期限 | `settings.historyDays` |
 | “清除全部记录”（`settings.privacy.clear.title`） | 按钮 | — | — | 确认后立即，同时清除最近使用、搜索和操作记录 | 无 | 依次执行 `library.clearRecent`、`library.clearSearchHistory`、`ops.clearJournal` |
 | “访问受保护的文件夹”（`settings.privacy.protected.title`） | 分段控件 | “每次询问”（`settings.privacy.protected.ask`）、“不允许”（`settings.privacy.protected.never`） | 每次询问 | 立即 | 无 | `settings.protectedFolders` |
-| “发送错误报告”（`settings.privacy.crashReports.title`） | 开关 | 开、关 | 关 | 立即。关闭后删除尚未发送的报告 | 无 | `settings.sendErrorReports` |
+| “错误报告”（`settings.privacy.crashReports.title`） | 按钮“打开文件夹”（`settings.privacy.crashReports.open`） | — | — | — | 没有报告时，按钮的位置改为“没有错误报告”（`settings.privacy.crashReports.empty`，13 / 20，`text-tertiary`） | 无 |
 
 ### 数据
 
@@ -664,6 +671,7 @@
 - “管理应用”转到“MCP 服务”，滚动至已连接的应用。没有应用时按钮仍可用。
 - “清除记录…”打开确认对话框（`dialog.clearHistory.title`、`dialog.clearHistory.description`、`dialog.clearHistory.confirm`），使用危险按钮，默认焦点位于“取消”，完成后通知 `toast.historyCleared`。其中一项失败时，继续清除其余记录，并显示对应的错误通知。
 - “查看”打开[下级页面](#下级页面)“操作记录”，原型未包含该页面。内容来自 `ops.journal`，按时间从新到旧排列，每次读取 50 项，滚动至末尾时继续读取。每行高 53：首行为操作说明，文案与完成通知相同（`toast.moved` 等）；次行为来源与时间，来源为“您”（`settings.privacy.activity.byYou`）、“AI”（`settings.privacy.activity.byAi`）或“{app}，通过 MCP 服务”（`settings.privacy.activity.byApp`）；右侧为“撤销”（`common.undo`），执行 `ops.undoEntry`。无法撤销的记录不显示按钮，已撤销的记录使用 `text-tertiary`。没有记录时显示“没有操作记录”（`settings.privacy.activity.empty`）。
+- **错误报告：** 应用意外退出时，在本机保存一份报告，不含文件名、路径和文件内容，也不发送。“打开文件夹”关闭设置，并在新标签页中打开报告所在的文件夹，可在其中查看或删除报告，操作与其他文件相同。应用自动删除较早的报告，保留的数量与期限由宿主规定。发送功能为后续事项，提供之前不显示相应的开关，也不读取 `settings.sendErrorReports`。
 
 ### 窗口尺寸与语言
 
@@ -712,9 +720,9 @@
 | 状态 | 图标 | 文字 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “已是最新版本，上次检查：{time}”（`settings.about.upToDate`） | “检查更新”（`settings.about.checkUpdates`） |
-| 检查中 | 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，处理中 |
+| 检查中 | 14 px 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，处理中 |
 | 有可用更新 | `info`，`text-secondary` | “有可用更新：{version}”（`settings.about.available`） | “下载”（`settings.about.download`）。“自动更新”开启时直接进入“下载中”，不显示此状态 |
-| 下载中 | 进度环 | “正在下载更新，已完成 {percent}”（`settings.about.downloading`） | 不显示 |
+| 下载中 | 14 px 进度环 | “正在下载更新，已完成 {percent}”（`settings.about.downloading`） | 不显示 |
 | 已下载 | `check-circle`（fill），`success` | “更新已下载，重新启动 GoodFiles 后安装。”（`settings.about.ready`） | “重新启动”（`settings.about.restart`） |
 | 失败 | `warning-circle`，`danger` | `error.updateCheckFailed` 或 `error.updateFailed` | “重试”（`common.retry`） |
 
@@ -723,13 +731,13 @@
 ### 操作
 
 - “重新启动”执行 `app.installUpdate`。有未结束的传输时，包括只有已暂停、需要处理或等待重新连接的任务，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。上述任务未结束时继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
-- “导出…”打开系统的保存窗口，内容包括设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用、操作记录，以及 `ai.enabled`、`ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`、`mcp.enabled`、`settings.sendErrorReports`、`settings.historyDays`。文件中含有这 8 项时，导入时忽略，当前的取值不变，以免恢复已失效的读取权限、重新启用已关闭的 AI 功能、MCP 服务或错误报告，或清除已有的记录和尚未发送的错误报告。该限制由 `settings.export` 和 `settings.import` 执行，不得先写入再更正，`settings.changed` 也不包含所忽略的设置项。`settings.import` 只返回从文件写入的设置项，不得作为全部设置的当前状态。
+- “导出…”打开系统的保存窗口，内容包括设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用、操作记录，以及 `ai.enabled`、`ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`、`mcp.enabled`、`settings.sendErrorReports`、`settings.historyDays`。文件中含有这 8 项时，导入时忽略，当前的取值不变，以免恢复已失效的读取权限、重新启用已关闭的 AI 功能或 MCP 服务，或清除已有的记录。`settings.sendErrorReports` 为后续的发送功能保留，同样不得由文件开启。该限制由 `settings.export` 和 `settings.import` 执行，不得先写入再更正，`settings.changed` 也不包含所忽略的设置项。`settings.import` 只返回从文件写入的设置项，不得作为全部设置的当前状态。
 - “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。处理方式如下：
 
 | 内容 | 处理 |
 |---|---|
 | 各页的设置项、快捷键方案与自定义内容 | 恢复默认值，“操作记录”的保留期限除外 |
-| 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用 |
+| 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用。已被其他应用占用时，保留原有的组合，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts) |
 | 登录 Windows 后在后台运行 | 恢复为开。`settings.reset` 不包含 `Integration.start_with_windows`，须另以 `shell.setIntegration` 写入，默认文件管理器的状态不变 |
 | AI 功能与 MCP 服务 | 关闭。API 密钥、已下载的模型、已连接的应用及其权限保留，重新启用后可继续使用 |
 | 标签、收藏、排除的文件夹、索引位置、各类记录及其保留期限、默认文件管理器 | 保持不变。执行 `settings.reset` 时须列出要恢复的设置项，且不包含 `settings.historyDays`。不得以空列表重置全部设置，否则较早的记录会被清除 |

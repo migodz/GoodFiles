@@ -1,5 +1,15 @@
 //! Windows integration. Contract: `gf_contracts::shell`.
 
+#[cfg(windows)]
+mod explorer;
+#[cfg(windows)]
+mod items;
+#[cfg(windows)]
+mod sta;
+#[cfg(test)]
+#[cfg(windows)]
+mod tests;
+
 use gf_runtime::{Builder, Module};
 use std::sync::Arc;
 
@@ -11,5 +21,11 @@ impl Module for Shell {
         "shell"
     }
 
-    fn register(self: Arc<Self>, _builder: &mut Builder) {}
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        #[cfg(windows)]
+        {
+            explorer::register(builder);
+        }
+    }
 }
