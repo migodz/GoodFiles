@@ -148,7 +148,7 @@ pub struct Excerpt {
 /// index, or looking for similar names when few match as typed. More results follow then as
 /// `search.resultsChanged`, sent to the window that asked, at most five times a second, each
 /// replacing the one before. Similar names come after all others, whatever the order, and so move
-/// none of them. What is in the recycle bin is never found.
+/// none of them. The recycle bin and what is in it are never found.
 /// Results of the event can overtake the answer, which is out of date then.
 ///
 /// A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
