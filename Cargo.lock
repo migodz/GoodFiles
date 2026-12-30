@@ -550,6 +550,8 @@ dependencies = [
  "gf-contracts",
  "gf-runtime",
  "rusqlite",
+ "serde_json",
+ "windows",
 ]
 
 [[package]]
