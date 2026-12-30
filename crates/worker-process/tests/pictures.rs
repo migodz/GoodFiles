@@ -1,0 +1,456 @@
+//! Addresses, pictures and folder covers from the commands to the separate process and back.
+
+use gf_contracts::media::{
+    ClearCache, GetCacheInfo, GetFolderCovers, GetVisuals, ItemsParams, VisualInfo,
+};
+use gf_contracts::settings::{GetSettings, SettingsChanged, SettingsMap};
+use gf_contracts::{Empty, ErrorCode, FileKind, ItemRef};
+use gf_media::Media;
+use gf_runtime::{Builder, EventData, Module, Resource, Runtime, Sink, WindowId, WindowTask};
+use std::fs::{File, FileTimes};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use std::time::{Duration, SystemTime};
+
+const WINDOW: WindowId = WindowId(1);
+const PATIENCE: Duration = Duration::from_secs(60);
+
+struct NoWindows;
+
+impl Sink for NoWindows {
+    fn event(&self, _: Option<WindowId>, _: &'static str, _: EventData) {}
+    fn frame(&self, _: WindowId, _: Vec<u8>) {}
+    fn run(&self, _: WindowId, _: WindowTask) {}
+}
+
+fn sample(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    folder.join("../media/tests/pictures").join(name)
+}
+
+/// A folder of its own for the files and the cache of a test.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new(name: &str) -> Self {
+        let name = format!("gf-pictures-{}-{name}", std::process::id());
+        let folder = std::env::temp_dir().join(name);
+        let _ = std::fs::create_dir_all(folder.join("files"));
+        Self(folder)
+    }
+
+    fn files(&self) -> PathBuf {
+        self.0.join("files")
+    }
+
+    /// Changed so many seconds after a fixed time.
+    fn write(&self, name: &str, contents: &[u8], seconds: u64) -> std::io::Result<PathBuf> {
+        let path = self.files().join(name);
+        let mut file = File::create(&path)?;
+        file.write_all(contents)?;
+        let time = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000 + seconds);
+        file.set_times(FileTimes::new().set_modified(time))?;
+        Ok(path)
+    }
+
+    fn copy(&self, name: &str, to: &str, seconds: u64) -> std::io::Result<PathBuf> {
+        self.write(to, &std::fs::read(sample(name))?, seconds)
+    }
+
+    fn runtime(&self) -> Runtime {
+        self.runtime_with(env!("CARGO_BIN_EXE_goodfiles-worker"))
+    }
+
+    /// Everything that this one answers comes from the cache or from the file itself.
+    fn runtime_without_worker(&self) -> Runtime {
+        self.runtime_with("gf-no-such-program")
+    }
+
+    fn runtime_with(&self, worker: &str) -> Runtime {
+        let media = Media::with_worker_and_data(worker.into(), self.0.join("data"));
+        Builder::new().module(media).build(Arc::new(NoWindows))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn items(paths: &[PathBuf]) -> ItemsParams {
+    let item = |path: &PathBuf| ItemRef::Path {
+        path: path.to_string_lossy().into_owned(),
+    };
+    ItemsParams {
+        items: paths.iter().map(item).collect(),
+    }
+}
+
+fn visuals(runtime: &Runtime, paths: &[PathBuf]) -> Vec<VisualInfo> {
+    let found = runtime.context().call::<GetVisuals>(items(paths));
+    found.map(|found| found.items).unwrap_or_default()
+}
+
+fn url(runtime: &Runtime, path: &Path) -> String {
+    let found = visuals(runtime, &[path.to_owned()]).pop();
+    found.and_then(|one| one.url).unwrap_or_default()
+}
+
+fn begin(runtime: &Runtime, address: &str, range: Option<&str>) -> Receiver<Resource> {
+    let (send, answer) = channel();
+    let range = range.map(Into::into);
+    runtime.load(WINDOW, address, range, move |resource| {
+        let _ = send.send(resource);
+    });
+    answer
+}
+
+fn load(runtime: &Runtime, address: &str, range: Option<&str>) -> Resource {
+    let answer = begin(runtime, address, range);
+    let missing = |_| Resource::status(0);
+    answer.recv_timeout(PATIENCE).unwrap_or_else(missing)
+}
+
+fn header<'a>(resource: &'a Resource, name: &str) -> Option<&'a str> {
+    let mut headers = resource.headers.iter();
+    headers.find_map(|(key, value)| (*key == name).then_some(value.as_str()))
+}
+
+#[test]
+fn sizes_arrive_with_the_addresses_and_one_missing_file_holds_up_nothing() {
+    let folder = Scratch::new("sizes");
+    let runtime = folder.runtime();
+    let damaged = folder.write("damaged.png", b"\x89PNG\r\n\x1A\n", 0);
+    let paths = [
+        sample("turned.jpg"),
+        folder.files().join("missing.jpg"),
+        damaged.unwrap(),
+        sample("camera.dng"),
+        folder.files(),
+        folder.write("notes.zip", b"PK", 0).unwrap(),
+        folder.write("empty.jpg", b"", 0).unwrap(),
+        // By contents, whatever the name says.
+        folder.copy("turned.png", "really a png.jpg", 0).unwrap(),
+    ];
+    let found = visuals(&runtime, &paths);
+    let sizes: Vec<_> = found.iter().map(|one| (one.width, one.height)).collect();
+    let none = (0, 0);
+    assert_eq!(
+        sizes,
+        [
+            (200, 300),
+            none,
+            none,
+            (1208, 1808),
+            none,
+            none,
+            none,
+            (20, 40)
+        ]
+    );
+    for one in &found {
+        assert_eq!(one.url.is_some(), one.width > 0);
+    }
+    let many = vec![sample("turned.jpg"); 201];
+    let refused = runtime.context().call::<GetVisuals>(items(&many));
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
+}
+
+#[test]
+fn an_address_stays_until_the_file_changes() {
+    let folder = Scratch::new("tokens");
+    let runtime = folder.runtime();
+    let path = folder.copy("turned.jpg", "a.jpg", 0).unwrap();
+    let first = url(&runtime, &path);
+    assert_eq!(url(&runtime, &path), first);
+    assert_eq!(load(&runtime, &first, None).status, 200);
+
+    folder.copy("large.jpg", "a.jpg", 10).unwrap();
+    // The old address belongs to contents that are gone.
+    let gone = load(&runtime, &first, None);
+    assert_eq!(gone.status, 404);
+    assert_eq!(header(&gone, "Cache-Control"), Some("no-store"));
+    let changed = visuals(&runtime, std::slice::from_ref(&path)).swap_remove(0);
+    assert_ne!(changed.url.as_ref(), Some(&first));
+    assert_eq!((changed.width, changed.height), (2400, 1600));
+    assert_eq!(load(&runtime, &changed.url.unwrap(), None).status, 200);
+}
+
+#[test]
+fn a_known_picture_needs_no_process() {
+    let folder = Scratch::new("cached");
+    let paths = [sample("large.jpg"), sample("clear.png")];
+    let runtime = folder.runtime();
+    let found = visuals(&runtime, &paths);
+    let pictures = |runtime: &Runtime, width: u32| {
+        let found = visuals(runtime, &paths);
+        let urls = found.into_iter().map(|one| one.url.unwrap());
+        let all = urls.map(|url| load(runtime, &format!("{url}?w={width}"), None));
+        all.map(|one| (one.status, one.body)).collect::<Vec<_>>()
+    };
+    let first = pictures(&runtime, 200);
+    assert!(first.iter().all(|one| one.0 == 200 && !one.1.is_empty()));
+    let info = runtime.context().call::<GetCacheInfo>(Empty {}).unwrap();
+    assert_eq!(info.limit_bytes, f64::from(1 << 30));
+    runtime.stop();
+    drop(runtime);
+
+    let runtime = folder.runtime_without_worker();
+    assert_eq!(visuals(&runtime, &paths).len(), found.len());
+    for (one, before) in visuals(&runtime, &paths).iter().zip(&found) {
+        assert_eq!((one.width, one.height), (before.width, before.height));
+    }
+    // Another width with the same step, and a smaller one.
+    assert_eq!(pictures(&runtime, 256), first);
+    assert_eq!(pictures(&runtime, 100), first);
+    assert!(pictures(&runtime, 2000).iter().all(|one| one.0 == 404));
+
+    let before = runtime.context().call::<GetCacheInfo>(Empty {}).unwrap();
+    let after = runtime.context().call::<ClearCache>(Empty {}).unwrap();
+    assert!(after.bytes < before.bytes);
+    // Nothing is known any more, and nothing can be found out.
+    let unknown = visuals(&runtime, &paths);
+    assert!(unknown.iter().all(|one| one.width == 0));
+}
+
+#[test]
+fn the_file_itself_is_answered_with_its_type_and_in_parts() {
+    let folder = Scratch::new("ranges");
+    let runtime = folder.runtime();
+    for (name, kind) in [
+        ("turned.jpg", "image/jpeg"),
+        ("clear.png", "image/png"),
+        ("moving.gif", "image/gif"),
+        ("exact.webp", "image/webp"),
+        ("turned.avif", "image/avif"),
+        ("simple.bmp", "image/bmp"),
+        ("sizes.ico", "image/x-icon"),
+    ] {
+        let path = folder.copy(name, &format!("{name}.jpg"), 0).unwrap();
+        let answer = load(&runtime, &url(&runtime, &path), None);
+        assert_eq!(answer.status, 200, "{name}");
+        assert_eq!(header(&answer, "Content-Type"), Some(kind));
+        let lasting = Some("max-age=31536000, immutable");
+        assert_eq!(header(&answer, "Cache-Control"), lasting);
+        assert_eq!(answer.body, std::fs::read(sample(name)).unwrap());
+    }
+    let drawing = "<svg xmlns='http://www.w3.org/2000/svg' width='30' height='20'/>";
+    let drawing = folder.write("a.svg", drawing.as_bytes(), 0).unwrap();
+    let address = url(&runtime, &drawing);
+    // A drawing is sharp at every size.
+    let small = load(&runtime, &format!("{address}?w=16"), None);
+    assert_eq!(header(&small, "Content-Type"), Some("image/svg+xml"));
+    assert_eq!(small.body, std::fs::read(&drawing).unwrap());
+
+    let contents = std::fs::read(sample("large.jpg")).unwrap();
+    let address = url(&runtime, &sample("large.jpg"));
+    let part = load(&runtime, &address, Some("bytes=100-199"));
+    assert_eq!((part.status, &part.body[..]), (206, &contents[100..200]));
+    let whole = format!("bytes 100-199/{}", contents.len());
+    assert_eq!(header(&part, "Content-Range"), Some(whole.as_str()));
+    let beyond = load(&runtime, &address, Some("bytes=999999999-"));
+    assert_eq!((beyond.status, beyond.body.len()), (416, 0));
+}
+
+#[test]
+fn a_format_that_the_interface_cannot_show_is_decoded() {
+    let folder = Scratch::new("raw");
+    let runtime = folder.runtime();
+    let address = url(&runtime, &sample("camera.dng"));
+    for address in [address.clone(), format!("{address}?w=300")] {
+        let answer = load(&runtime, &address, None);
+        assert_eq!(answer.status, 200);
+        assert_eq!(header(&answer, "Content-Type"), Some("image/jpeg"));
+        assert!(answer.body.starts_with(b"\xFF\xD8\xFF"));
+    }
+}
+
+#[test]
+fn wrong_addresses_are_not_answered() {
+    let folder = Scratch::new("wrong");
+    let runtime = folder.runtime();
+    let address = url(&runtime, &sample("large.jpg"));
+    for wrong in [
+        "https://thumb.goodfiles.example/".to_owned(),
+        "https://thumb.goodfiles.example/0-0".to_owned(),
+        format!("{address}0"),
+        format!("{address}/1"),
+        format!("{address}?w=none"),
+        format!("{address}?edit=%7B%7D"),
+    ] {
+        assert_eq!(load(&runtime, &wrong, None).status, 404, "{wrong}");
+    }
+}
+
+#[test]
+fn a_folder_shows_its_latest_files_pictures_first() {
+    let folder = Scratch::new("covers");
+    let runtime = folder.runtime();
+    std::fs::create_dir_all(folder.files().join("below")).unwrap();
+    folder.copy("turned.png", "old.png", 1).unwrap();
+    folder.copy("turned.png", "new.png", 5).unwrap();
+    folder.write("report.docx", b"no document", 9).unwrap();
+    folder.write("older.pdf", b"no document", 2).unwrap();
+    folder.write("newest.zip", b"PK", 20).unwrap();
+    folder.write("damaged.jpg", b"no picture", 30).unwrap();
+    folder.write(".hidden.png", b"", 40).unwrap();
+    let paths = [
+        folder.files(),
+        folder.files().join("below"),
+        folder.0.join("missing"),
+    ];
+    let covers = runtime.context().call::<GetFolderCovers>(items(&paths));
+    let covers = covers.unwrap().items;
+    let names: Vec<_> = covers[0].files.iter().map(|file| &file.name).collect();
+    assert_eq!(names, ["new.png", "old.png", "report.docx"]);
+    assert_eq!(covers[0].files[0].kind, FileKind::Image);
+    assert_eq!(covers[0].files[0].visual.width, 20);
+    assert!(covers[1].files.is_empty() && covers[2].files.is_empty());
+}
+
+/// Stands in for the settings module, with a limit of 50 MB.
+struct Preferences;
+
+fn limit(bytes: u64) -> SettingsMap {
+    let key = "settings.thumbnailCacheLimit".to_owned();
+    SettingsMap {
+        values: [(key, bytes.into())].into(),
+    }
+}
+
+impl Module for Preferences {
+    fn name(&self) -> &'static str {
+        "settings"
+    }
+
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        builder.command::<GetSettings>(|_, _| Ok(limit(50_000_000)));
+    }
+}
+
+#[test]
+fn the_limit_follows_the_setting() {
+    let folder = Scratch::new("setting");
+    let media = Media::with_worker_and_data("gf-no-such-program".into(), folder.0.join("data"));
+    let runtime = Builder::new().module(media).module(Preferences);
+    let runtime = runtime.build(Arc::new(NoWindows));
+    let most = || {
+        let info = runtime.context().call::<GetCacheInfo>(Empty {});
+        info.unwrap().limit_bytes
+    };
+    assert_eq!(most(), 50_000_000.0);
+    runtime.context().emit(SettingsChanged {
+        values: limit(70_000_000).values,
+        reset: vec![],
+    });
+    assert_eq!(most(), 70_000_000.0);
+    runtime.context().emit(SettingsChanged {
+        values: Default::default(),
+        reset: vec!["settings.thumbnailCacheLimit".into()],
+    });
+    assert_eq!(most(), f64::from(1 << 30));
+}
+
+/// These need files at which the process crashes or takes long, which only the decoder for
+/// other systems offers.
+#[cfg(not(windows))]
+mod with_strange_files {
+    use super::*;
+    use gf_contracts::media::{Release, ReleaseParams};
+
+    fn picture_with(mark: &str) -> Vec<u8> {
+        let mut contents = std::fs::read(sample("large.jpg")).unwrap_or_default();
+        contents.extend(mark.as_bytes());
+        contents
+    }
+
+    #[test]
+    fn a_crash_concerns_only_the_file_that_causes_it() {
+        let folder = Scratch::new("crash");
+        let runtime = folder.runtime();
+        let mut paths = Vec::new();
+        for number in 0..40 {
+            let name = format!("{number}.jpg");
+            paths.push(if number % 13 == 5 {
+                folder.write(&name, b"strange gf-test:crash", 0).unwrap()
+            } else {
+                folder.copy("turned.jpg", &name, number).unwrap()
+            });
+        }
+        let found = visuals(&runtime, &paths);
+        for (number, one) in found.iter().enumerate() {
+            let expected = if number % 13 == 5 { 0 } else { 200 };
+            assert_eq!(one.width, expected, "{number}");
+            assert_eq!(one.url.is_some(), expected > 0);
+        }
+        // The crash is remembered, also on the disk.
+        runtime.stop();
+        let runtime = folder.runtime_without_worker();
+        let again = visuals(&runtime, &paths);
+        assert!(again[5].url.is_none() && again[5].width == 0);
+        assert_eq!(again[6].width, 200);
+    }
+
+    #[test]
+    fn a_picture_that_crashes_the_decoder_is_not_shown_again() {
+        let folder = Scratch::new("decoder");
+        let runtime = folder.runtime();
+        let contents = picture_with("gf-test:crash");
+        let path = folder.write("a.jpg", &contents, 0).unwrap();
+        let fine = folder.copy("large.jpg", "b.jpg", 0).unwrap();
+        let address = format!("{}?w=300", url(&runtime, &path));
+        assert_eq!(load(&runtime, &address, None).status, 404);
+        let fine = format!("{}?w=300", url(&runtime, &fine));
+        assert_eq!(load(&runtime, &fine, None).status, 200);
+        assert_eq!(visuals(&runtime, &[path])[0].url, None);
+    }
+
+    #[test]
+    fn a_picture_that_left_the_screen_is_dropped_until_it_is_asked_for_again() {
+        let folder = Scratch::new("release");
+        let runtime = folder.runtime();
+        let contents = picture_with("gf-test:slow");
+        let processors = std::thread::available_parallelism().unwrap().get() as u64;
+        let paths: Vec<_> = (0..processors * 4)
+            .map(|n| folder.write(&format!("{n}.jpg"), &contents, n).unwrap())
+            .collect();
+        let addresses: Vec<_> = visuals(&runtime, &paths)
+            .into_iter()
+            .map(|one| format!("{}?w=300", one.url.unwrap()))
+            .collect();
+        let waiting: Vec<_> = addresses.iter().map(|a| begin(&runtime, a, None)).collect();
+        // As many as there are processors have begun; the others wait.
+        let (seen, left) = waiting.split_at(processors as usize);
+        std::thread::sleep(Duration::from_millis(100));
+        let urls = addresses[processors as usize..].to_vec();
+        let again = urls[0].clone();
+        let released = runtime.context().call::<Release>(ReleaseParams { urls });
+        released.unwrap();
+        let again = begin(&runtime, &again, None);
+        for answer in left {
+            assert_eq!(answer.recv_timeout(PATIENCE).unwrap().status, 404);
+        }
+        for answer in seen.iter().chain([&again]) {
+            assert_eq!(answer.recv_timeout(PATIENCE).unwrap().status, 200);
+        }
+    }
+
+    /// Four requests take as long as one, also when there is only one processor.
+    #[test]
+    fn a_picture_that_is_asked_for_twice_is_decoded_once() {
+        let folder = Scratch::new("twice");
+        let runtime = folder.runtime();
+        let path = folder.write("a.jpg", &picture_with("gf-test:slow"), 0);
+        let address = format!("{}?w=300", url(&runtime, &path.unwrap()));
+        let start = std::time::Instant::now();
+        let answers: Vec<_> = (0..4).map(|_| begin(&runtime, &address, None)).collect();
+        for answer in &answers {
+            assert_eq!(answer.recv_timeout(PATIENCE).unwrap().status, 200);
+        }
+        let took = start.elapsed();
+        assert!(took < Duration::from_millis(900), "{took:?}");
+    }
+}
