@@ -3,16 +3,21 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { appPath, launch, newDataFolder, type RunningApp, request } from "./launch";
+import { appPath, launch, newDataFolder, type RunningApp, removeFolder, request } from "./launch";
 import { windowState } from "./windows";
 
 const OUT = "test-results/host";
-const data = newDataFolder();
+// Playwright also loads this file to list the tests, so nothing is created here.
+let data: string;
+/** When each step of the first start was reached. It is by far the slowest one. */
+let firstStart: string;
 let folder: string;
 let app: RunningApp;
 
 test.beforeAll(async () => {
   mkdirSync(OUT, { recursive: true });
+  data = newDataFolder();
+  firstStart = join(data, "first-start.json");
   folder = mkdtempSync(join(tmpdir(), "goodfiles-files-"));
   mkdirSync(join(folder, "样片"));
   for (const name of ["项目计划书.docx", "画册版式 V3.pdf", "图片清单.json", "README"]) {
@@ -21,16 +26,14 @@ test.beforeAll(async () => {
   for (let i = 0; i < 300; i++) {
     writeFileSync(join(folder, `照片_${String(i).padStart(4, "0")}.jpg`), "");
   }
-  app = await launch({ exe: appPath(), folder, data });
+  app = await launch({ exe: appPath(), folder, data, env: { GOODFILES_PERF_LOG: firstStart } });
 });
 
 test.afterAll(async () => {
   try {
     await app?.close();
   } finally {
-    for (const path of [folder, data]) {
-      rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    }
+    for (const path of [folder, data]) await removeFolder(path);
   }
 });
 
@@ -107,6 +110,14 @@ test("settings are stored and survive a restart", async () => {
   await request(app.page, "settings.set", { values });
   expect(JSON.parse(readFileSync(join(data, "settings.json"), "utf8"))).toEqual({ values });
   await app.close();
+  const marks: { name: string; atMs: number; durationMs?: number }[] = JSON.parse(
+    readFileSync(firstStart, "utf8"),
+  );
+  const steps = marks.filter(({ name }) => /^(app|window|notice|webview:[ec]|ui):?/.test(name));
+  // To compare with other runs. A start that fails leaves its step in error.log instead.
+  for (const { name, atMs, durationMs = 0 } of steps.slice(0, 20)) {
+    process.stdout.write(`first start: ${name} after ${Math.round(atMs + durationMs)} ms\n`);
+  }
   app = await launch({ exe: appPath(), folder, data });
   expect(await request(app.page, "settings.get", {})).toEqual({ values });
 });
