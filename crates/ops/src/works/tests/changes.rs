@@ -327,3 +327,53 @@ fn an_item_goes_to_the_recycle_bin_and_is_restored_or_deleted_there() {
     assert!(Purge::new(&[]).is_err());
     assert!(Purge::new(&[shown(&place.root)]).is_err());
 }
+
+/// Notes whether it was said that something is deleted for good before that happened.
+struct Spy<'a>(&'a Running, std::sync::atomic::AtomicBool);
+
+impl Recorder for Spy<'_> {
+    fn prefix(&self) -> &str {
+        self.0.prefix()
+    }
+    fn staging(&self, folder: &Path) -> Result<()> {
+        self.0.staging(folder)
+    }
+    fn announce(&self, changes: &[(Effect, Option<PathBuf>)]) -> Result<Vec<u64>> {
+        self.0.announce(changes)
+    }
+    fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()> {
+        self.0.settle(results)
+    }
+    fn erasing(&self) {
+        self.1.store(true, Ordering::Relaxed);
+    }
+}
+
+#[test]
+fn deleting_for_good_is_said_before_it_begins() {
+    let place = Place::new();
+    place.put("a/x", "x");
+    bins::fill(&place, "C");
+    let works: [Box<dyn Work>; 2] = [
+        Box::new(DeletePermanently::new(vec![place.at("a")]).unwrap()),
+        Box::new(EmptyRecycleBin::new(vec![place.at("C")])),
+    ];
+    for mut work in works {
+        let running = place.journal().begin(&summary(), Step::Do).unwrap();
+        let spy = Spy(&running, false.into());
+        let notes = Told::default();
+        let result = work.run(&Tools {
+            disk: &place.disk(),
+            control: &Control::new(Arc::default()),
+            recorder: &spy,
+            watch: &notes,
+            conflicts: &Conflicts::new(None),
+        });
+        assert_eq!(result.unwrap(), []);
+        assert!(spy.1.into_inner());
+        running.finish(End::Done, 0).unwrap();
+        // What leaves the recycle bin is not gone from where it was: that can be another item.
+        assert!(lock(&notes.0).iter().all(|path| *path == place.at("a")));
+    }
+    assert!(!place.has("a") && bins::items(&place, "C") == 0);
+}

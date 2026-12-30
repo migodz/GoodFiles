@@ -4,7 +4,7 @@ use crate::effects::Effect;
 use crate::paths::{failed, shown};
 use crate::recycle;
 use crate::transfer::Phase;
-use crate::work::{Tools, Work};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::path::{Path, PathBuf};
@@ -71,21 +71,44 @@ impl Work for Recycle {
         tools.control.check()?;
         Ok(errors)
     }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(Self {
+            items: take_chosen(&mut self.items, chosen),
+        }))
+    }
 }
 
 /// Deletes items for good, with everything inside. Goes on after a failure.
 pub struct DeletePermanently {
     /// After an attempt, those of which something is left.
-    items: Vec<PathBuf>,
+    items: Vec<Left>,
 }
+
+/// An item that is still to be deleted.
+struct Left {
+    item: PathBuf,
+    /// What failed in it, or the item itself: one path for each failure of the last attempt.
+    parts: Vec<PathBuf>,
+    /// Only the parts are deleted, and the folders around them that are empty then. The user has
+    /// not chosen what else is left in the item.
+    only_parts: bool,
+}
+
+type Failures = Vec<(PathBuf, ErrorInfo)>;
 
 impl DeletePermanently {
     pub fn new(items: Vec<PathBuf>) -> Result<Self> {
         if let Some(drive) = items.iter().find(|item| item.file_name().is_none()) {
             return Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(shown(drive)));
         }
+        let left = |item| Left {
+            item,
+            parts: vec![],
+            only_parts: false,
+        };
         Ok(Self {
-            items: outermost(items),
+            items: outermost(items).into_iter().map(left).collect(),
         })
     }
 }
@@ -95,30 +118,119 @@ impl Work for DeletePermanently {
         let mut errors = vec![];
         let mut found = vec![];
         tools.watch.phase(Phase::Preparing);
-        for item in std::mem::take(&mut self.items) {
-            match tools.disk.facts(&item) {
+        for mut left in std::mem::take(&mut self.items) {
+            if left.only_parts {
+                let mut parts = vec![];
+                for part in std::mem::take(&mut left.parts) {
+                    let facts = facts_inside(tools, &left.item, &part);
+                    if let Some(facts) = &facts {
+                        expect(tools, &part, facts, |_| 0)?;
+                    } else {
+                        count_one(tools);
+                    }
+                    parts.push((part, facts));
+                }
+                found.push((left, parts));
+                continue;
+            }
+            match tools.disk.facts(&left.item) {
                 Ok(facts) => {
-                    expect(tools, &item, &facts, |_| 0)?;
-                    found.push((item, facts));
+                    expect(tools, &left.item, &facts, |_| 0)?;
+                    let item = left.item.clone();
+                    found.push((left, vec![(item, Some(facts))]));
                 }
                 Err(e) => {
                     count_one(tools);
-                    errors.push(failed(&e, &item));
-                    self.items.push(item);
+                    errors.push(failed(&e, &left.item));
+                    left.parts = vec![left.item.clone()];
+                    self.items.push(left);
                 }
             }
         }
         tools.watch.phase(Phase::Running);
-        for (item, facts) in found {
-            let before = errors.len();
-            delete(tools, &item, &facts, &mut errors)?;
-            if errors.len() > before {
-                self.items.push(item);
-            } else {
-                tools.watch.removed(&item);
+        for (mut left, parts) in found {
+            let mut failures = vec![];
+            for (path, facts) in parts {
+                let before = failures.len();
+                if let Some(facts) = facts {
+                    delete(tools, &path, &facts, &mut failures)?;
+                    if failures.len() == before {
+                        tools.watch.removed(&path);
+                    }
+                }
+                if left.only_parts && failures.len() == before {
+                    clear_away(tools, &left.item, &path, &mut failures);
+                }
+            }
+            if !failures.is_empty() {
+                let (parts, failed): (_, Vec<_>) = failures.into_iter().unzip();
+                errors.extend(failed);
+                left.parts = parts;
+                self.items.push(left);
             }
         }
         Ok(errors)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        let mut first = 0;
+        let mut taken = vec![];
+        let mut kept = vec![];
+        for mut left in std::mem::take(&mut self.items) {
+            let next = first + left.parts.len();
+            let here = chosen.iter().filter(|place| (first..next).contains(place));
+            let here: Vec<usize> = here.map(|place| place - first).collect();
+            first = next;
+            if here.is_empty() {
+                kept.push(left);
+            } else if here.len() == left.parts.len() {
+                taken.push(left);
+            } else {
+                left.only_parts = true;
+                taken.push(Left {
+                    item: left.item.clone(),
+                    parts: take_chosen(&mut left.parts, &here),
+                    only_parts: true,
+                });
+                kept.push(left);
+            }
+        }
+        self.items = kept;
+        Some(Box::new(Self { items: taken }))
+    }
+}
+
+/// Facts of something in an item. `None` when it is gone, also when a link has taken the place of
+/// a folder around it, which leads elsewhere.
+fn facts_inside(tools: &Tools<'_>, item: &Path, part: &Path) -> Option<Facts> {
+    let around = part.ancestors().skip(1);
+    for folder in around.take_while(|folder| folder.starts_with(item)) {
+        if !tools.disk.facts(folder).ok()?.is_folder() {
+            return None;
+        }
+    }
+    tools.disk.facts(part).ok()
+}
+
+/// Deletes the folders around a part of an item that is gone, as far as they are empty.
+fn clear_away(tools: &Tools<'_>, item: &Path, part: &Path, failures: &mut Failures) {
+    let around = part.ancestors().skip(1);
+    for folder in around.take_while(|folder| folder.starts_with(item)) {
+        let Some(facts) = facts_inside(tools, item, folder).filter(Facts::is_folder) else {
+            continue;
+        };
+        match tools.disk.remove_folder_judged(folder, &facts) {
+            Ok(()) => tools.watch.removed(folder),
+            Err(error) => {
+                let empty = tools.disk.list(folder).is_ok_and(|list| list.is_empty());
+                let told = failures.iter().any(|(path, _)| path == folder);
+                if empty && !told {
+                    count_one(tools);
+                    failures.push((folder.to_owned(), error));
+                }
+                return;
+            }
+        }
     }
 }
 
@@ -134,16 +246,12 @@ struct Open {
 
 /// Never leaves the item: whatever takes the place of a folder or file meanwhile is another
 /// item, and stays.
-fn delete(
-    tools: &Tools<'_>,
-    item: &Path,
-    facts: &Facts,
-    errors: &mut Vec<ErrorInfo>,
-) -> Result<()> {
+fn delete(tools: &Tools<'_>, item: &Path, facts: &Facts, errors: &mut Failures) -> Result<()> {
+    tools.recorder.erasing();
     if !facts.is_folder() {
         return match delete_file(tools, item, facts) {
             Err(error) if error.code != ErrorCode::Cancelled => {
-                errors.push(error);
+                errors.push((item.to_owned(), error));
                 Ok(())
             }
             result => result,
@@ -186,7 +294,7 @@ fn delete_folder(
     item: &Path,
     facts: &Facts,
     open: &mut Vec<Open>,
-    errors: &mut Vec<ErrorInfo>,
+    errors: &mut Failures,
 ) -> Result<()> {
     let Tools { disk, control, .. } = *tools;
     let mut next = Some((item.to_owned(), *facts));
@@ -205,7 +313,7 @@ fn delete_folder(
                 return Ok(());
             };
             let entries = listed.unwrap_or_else(|error| {
-                errors.push(error);
+                errors.push((folder.path.clone(), error));
                 folder.stays = true;
                 vec![]
             });
@@ -219,7 +327,7 @@ fn delete_folder(
                     Ok(()) => folder.gone.push(path),
                     Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
                     Err(error) => {
-                        errors.push(error);
+                        errors.push((path, error));
                         folder.stays = true;
                     }
                 }
@@ -239,7 +347,7 @@ fn delete_folder(
         if !stays {
             match disk.remove_folder_judged(&folder.path, &folder.facts) {
                 Err(error) if error.code != ErrorCode::NotFound => {
-                    errors.push(error);
+                    errors.push((folder.path.clone(), error));
                     stays = true;
                 }
                 _ => {}
@@ -277,6 +385,14 @@ impl Purge {
     }
 }
 
+impl Purge {
+    fn take(&mut self, chosen: &[usize]) -> Self {
+        Self {
+            items: take_chosen(&mut self.items, chosen),
+        }
+    }
+}
+
 impl Work for Purge {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         tools.watch.total(self.items.len() as i64, 0);
@@ -288,6 +404,7 @@ impl Work for Purge {
                 .or_else(|| recycle::original(&place).ok())
                 .unwrap_or_else(|| place.clone());
             tools.watch.current(&known);
+            tools.recorder.erasing();
             match recycle::delete(tools.disk, &place, &mut || tools.control.check()) {
                 Ok(()) => {}
                 Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
@@ -303,6 +420,10 @@ impl Work for Purge {
             tools.control.finished_item();
         }
         Ok(errors)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(self.take(chosen)))
     }
 }
 
@@ -341,5 +462,12 @@ impl Work for EmptyRecycleBin {
         let result = items.run(tools);
         recycle::refresh();
         result
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(Self {
+            roots: vec![],
+            items: Some(self.items.as_mut()?.take(chosen)),
+        }))
     }
 }

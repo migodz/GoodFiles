@@ -5,7 +5,7 @@ use crate::paths::{failed, shown};
 use crate::transfer::{
     Confirmed, Decision, Entry, Found, Mode, Phase, TOLERANCE, Transfer, describe,
 };
-use crate::work::{Tools, Work};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::ops::{Difference, DifferenceKind, FileFacts, Resolution, Side, SyncChange};
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, path_from_text, path_text};
 use gf_runtime::Result;
@@ -326,6 +326,15 @@ impl Work for Compare {
         self.todo = again;
         Ok(errors)
     }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(Self {
+            left: self.left.clone(),
+            right: self.right.clone(),
+            todo: take_chosen(&mut self.todo, chosen),
+            ..*self
+        }))
+    }
 }
 
 /// Copies differences to the other folder.
@@ -333,10 +342,14 @@ pub struct Synchronise {
     left: PathBuf,
     right: PathBuf,
     verify: bool,
-    /// Every one is confirmed again before each attempt.
-    changes: Vec<Change>,
-    /// The rest of new folders that are there already.
-    rest: Vec<Entry>,
+    todo: Vec<Todo>,
+}
+
+enum Todo {
+    /// Confirmed again before each attempt.
+    Change(Change),
+    /// The rest of a new folder that is there already.
+    Rest(Entry),
 }
 
 struct Change {
@@ -364,11 +377,10 @@ impl Synchronise {
                 return Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(&chosen.difference.path));
             }
             let path = path.components().collect();
-            Ok(Change { path, chosen })
+            Ok(Todo::Change(Change { path, chosen }))
         });
         Ok(Self {
-            changes: changes.collect::<Result<_>>()?,
-            rest: vec![],
+            todo: changes.collect::<Result<_>>()?,
             verify,
             left,
             right,
@@ -459,11 +471,18 @@ impl Work for Synchronise {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         tools.watch.phase(Phase::Preparing);
         let mut errors = vec![];
-        let mut entries = std::mem::take(&mut self.rest);
+        let mut entries = vec![];
         let mut confirmed = Confirmed::new();
         let mut running = HashMap::new();
-        for change in std::mem::take(&mut self.changes) {
+        for todo in std::mem::take(&mut self.todo) {
             tools.control.check()?;
+            let change = match todo {
+                Todo::Change(change) => change,
+                Todo::Rest(entry) => {
+                    entries.push(entry);
+                    continue;
+                }
+            };
             match self.entry(tools, &change) {
                 Ok((entry, facts)) => {
                     confirmed.insert(entry.source.clone(), facts);
@@ -480,7 +499,7 @@ impl Work for Synchronise {
                         Some(_) => error,
                         None => error.at(shown(&place.join(&change.path))),
                     });
-                    self.changes.push(change);
+                    self.todo.push(Todo::Change(change));
                 }
             }
         }
@@ -500,13 +519,22 @@ impl Work for Synchronise {
                         // One of the sides went away in the meantime.
                         error.code = ErrorCode::Changed;
                     }
-                    self.changes.push(change);
+                    self.todo.push(Todo::Change(change));
                 }
-                _ => self.rest.push(entry),
+                _ => self.todo.push(Todo::Rest(entry)),
             }
             errors.push(error);
         }
         tools.control.check()?;
         Ok(errors)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(Self {
+            left: self.left.clone(),
+            right: self.right.clone(),
+            verify: self.verify,
+            todo: take_chosen(&mut self.todo, chosen),
+        }))
     }
 }

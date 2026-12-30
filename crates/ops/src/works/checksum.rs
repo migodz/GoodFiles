@@ -2,7 +2,7 @@ use super::{count_one, expect, size, walk};
 use crate::disk::ItemKind;
 use crate::paths::{failed, shown};
 use crate::transfer::{Found, Phase};
-use crate::work::{Tools, Work};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::ops::{ChecksumAlgorithm, FileChecksum};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -122,6 +122,13 @@ impl Work for Checksum {
         }
         self.items.extend(again);
         Ok(errors)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(Self {
+            items: take_chosen(&mut self.items, chosen),
+            algorithm: self.algorithm,
+        }))
     }
 }
 

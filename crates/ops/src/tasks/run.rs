@@ -502,6 +502,10 @@ impl Recorder for Noting<'_> {
         self.recorder.announce(changes)
     }
 
+    fn erasing(&self) {
+        self.reporter.changes();
+    }
+
     fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()> {
         self.recorder.settle(results)
     }

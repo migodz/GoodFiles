@@ -84,6 +84,9 @@ pub trait Recorder: Send + Sync {
     /// Settles announced changes: the final effect, or `None` when it did not happen.
     fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()>;
 
+    /// Says that something is about to be deleted for good, of which there is no record.
+    fn erasing(&self) {}
+
     /// Marks effects that this operation undoes as taken back. Settling does that by itself
     /// for an opposite effect with the same paths, so this is only for all other cases.
     fn reversed(&self, _effects: &[u64]) -> Result<()> {

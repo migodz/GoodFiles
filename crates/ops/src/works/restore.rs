@@ -3,7 +3,7 @@ use super::{count_one, split};
 use crate::paths::{failed, shown};
 use crate::recycle;
 use crate::transfer::{Entry, Mode, Names, Opened, Transfer};
-use crate::work::{Tools, Work};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::ErrorInfo;
 use gf_runtime::Result;
 use std::collections::{BTreeMap, HashSet};
@@ -116,6 +116,12 @@ impl Work for Restore {
                 }
             }
         }
+        // Also before the missing folders are created.
+        let asking = Transfer {
+            names: Some(&self.names),
+            ..Transfer::new(tools, Mode::Restore)
+        };
+        let entries = asking.ask_first(entries)?;
         // A folder and what was deleted from it before: the folder goes first.
         let targets: HashSet<PathBuf> = entries.iter().map(|e| e.target.clone()).collect();
         let mut turns: BTreeMap<usize, Vec<Entry>> = BTreeMap::new();
@@ -156,5 +162,22 @@ impl Work for Restore {
             tools.control.check()?;
         }
         Ok(errors)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        // The errors about places come first.
+        let first = self.places.len();
+        let (places, entries): (Vec<usize>, Vec<usize>) =
+            chosen.iter().partition(|chosen| **chosen < first);
+        let entries: Vec<usize> = entries.iter().map(|chosen| chosen - first).collect();
+        Some(Box::new(Self {
+            roots: vec![],
+            target: self.target.clone(),
+            places: take_chosen(&mut self.places, &places),
+            entries: take_chosen(&mut self.entries, &entries),
+            folders: self.folders.iter().map(Opened::again).collect(),
+            names: self.names.clone(),
+            original: self.original,
+        }))
     }
 }

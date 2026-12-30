@@ -46,6 +46,16 @@ impl Transfers {
         }
     }
 
+    /// See [`Work::split`].
+    pub(super) fn take(&mut self, chosen: &[usize]) -> Self {
+        Self {
+            mode: self.mode,
+            verify: self.verify,
+            entries: take_chosen(&mut self.entries, chosen),
+            folders: self.folders.iter().map(Opened::again).collect(),
+        }
+    }
+
     /// Items that failed, in the order of the errors.
     pub(super) fn left(&self) -> &[Entry] {
         &self.entries
@@ -69,11 +79,6 @@ impl Work for Transfers {
     }
 
     fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
-        Some(Box::new(Self {
-            mode: self.mode,
-            verify: self.verify,
-            entries: take_chosen(&mut self.entries, chosen),
-            folders: self.folders.iter().map(Opened::again).collect(),
-        }))
+        Some(Box::new(self.take(chosen)))
     }
 }

@@ -164,7 +164,7 @@ impl Place {
     }
 
     /// Copies every difference to the right.
-    fn to_the_right(&self) -> Synchronise {
+    pub fn to_the_right(&self) -> Synchronise {
         let changes = compare(self, false);
         assert!(!changes.is_empty());
         let changes = changes.iter().map(|found| change(found, Side::Right));

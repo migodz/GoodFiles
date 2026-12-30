@@ -135,4 +135,12 @@ impl Work for RestoreVersion {
         }
         Ok(errors)
     }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(Self {
+            copy: Some(self.copy.as_mut()?.take(chosen)),
+            version: self.version.clone(),
+            target: self.target.clone(),
+        }))
+    }
 }

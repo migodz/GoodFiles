@@ -36,6 +36,8 @@ pub struct Faulty<D> {
     quick: bool,
     /// Files in here cannot be deleted.
     kept: Option<PathBuf>,
+    /// Nothing can be renamed to a name in here, except for temporary ones.
+    closed: Option<PathBuf>,
     /// Alternate data, which every item with "noted" in its path has, cannot be stored in here.
     poor: Option<PathBuf>,
     after_copy: Option<AfterCopy>,
@@ -110,6 +112,7 @@ impl<D: Disk> Faulty<D> {
             unnumbered: false,
             quick: false,
             kept: None,
+            closed: None,
             poor: None,
             after_copy: None,
             call: None,
@@ -150,6 +153,11 @@ impl<D: Disk> Faulty<D> {
 
     pub fn keeping(mut self, folder: PathBuf) -> Self {
         self.kept = Some(folder);
+        self
+    }
+
+    pub fn closed(mut self, folder: PathBuf) -> Self {
+        self.closed = Some(folder);
         self
     }
 
@@ -388,6 +396,10 @@ impl<D: Disk> Disk for Faulty<D> {
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.step()?;
         self.same_drive(from, to)?;
+        let temporary = to.file_name().is_some_and(crate::names::is_temporary);
+        if self.closed.as_deref() == to.parent() && self.closed.is_some() && !temporary {
+            return Err(ErrorKind::PermissionDenied.into());
+        }
         self.disk.rename(from, to)?;
         self.renamed(from, to);
         Ok(())
