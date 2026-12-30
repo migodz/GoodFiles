@@ -634,8 +634,11 @@ unsafe fn remove_title_bar(handle: HWND, size: &mut NCCALCSIZE_PARAMS) {
     }
 }
 
-/// Last resort when the interface cannot be shown.
+/// Last resort when the interface cannot be shown. Also keeps the error in `error.log`.
 pub fn show_fatal_error(error: &webview2_com::Error) {
+    let data = gf_runtime::data_folder();
+    let _ = std::fs::create_dir_all(&data);
+    let _ = std::fs::write(data.join("error.log"), error.to_string());
     let chinese = environment::info().locale.starts_with("zh");
     let missing = webview::runtime_version().is_none();
     let text = match (chinese, missing) {

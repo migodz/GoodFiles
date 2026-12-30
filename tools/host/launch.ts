@@ -1,6 +1,6 @@
 // Starts the real application and connects to its page.
 import { type ChildProcess, spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,14 +41,25 @@ const freePort = () =>
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function connect(port: number, app: ChildProcess): Promise<Browser> {
+/** What the application wrote before it gave up, if it did. */
+function errorLog(data: string): string {
+  const file = join(data, "error.log");
+  return existsSync(file) ? readFileSync(file, "utf8") : "no error.log";
+}
+
+async function connect(port: number, app: ChildProcess, data: string): Promise<Browser> {
   const deadline = Date.now() + 30_000;
   for (;;) {
-    if (app.exitCode !== null) throw new Error(`The application ended with ${app.exitCode}`);
+    if (app.exitCode !== null) {
+      throw new Error(`The application ended with ${app.exitCode}: ${errorLog(data)}`);
+    }
     try {
       return await chromium.connectOverCDP(`http://127.0.0.1:${port}`, { timeout: 2000 });
     } catch (error) {
-      if (Date.now() > deadline) throw error;
+      if (Date.now() > deadline) {
+        app.kill();
+        throw new Error(`No connection to the page: ${errorLog(data)}`, { cause: error });
+      }
       await pause(50);
     }
   }
@@ -63,11 +74,11 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
       ...process.env,
       ...options.env,
       GOODFILES_DATA: data,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+      GOODFILES_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
     },
   });
   const ended = new Promise<void>((resolve) => app.once("exit", () => resolve()));
-  const browser = await connect(port, app);
+  const browser = await connect(port, app, data);
   const context = browser.contexts()[0];
   const page = context?.pages()[0] ?? (await context?.waitForEvent("page"));
   if (!page) throw new Error("The application has no page");

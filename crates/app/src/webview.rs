@@ -77,6 +77,12 @@ pub type Environment = ICoreWebView2Environment;
 /// Starts the browser process. `done` runs on this thread, from the message loop.
 pub fn start_environment(done: impl FnOnce(Result<Environment>) + 'static) -> Result<()> {
     let options = CoreWebView2EnvironmentOptions::default();
+    // For tests and measurements. WebView2 has a variable of its own for this, but ignores it
+    // in processes that run as administrator, as on build servers.
+    if let Ok(arguments) = std::env::var("GOODFILES_BROWSER_ARGUMENTS") {
+        // SAFETY: nothing else refers to the options yet.
+        unsafe { options.set_additional_browser_arguments(arguments) };
+    }
     let options: ICoreWebView2EnvironmentOptions = options.into();
     let folder = HSTRING::from(data_folder().join("WebView2").as_os_str());
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
