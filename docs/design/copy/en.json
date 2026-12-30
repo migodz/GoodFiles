@@ -1911,10 +1911,11 @@
   "conflict.keepBothFolderDescription": "Name the new folder “{name}”",
   "conflict.skipFolderDescription": "Don’t copy this folder",
   "conflict.skipFolderDescriptionMove": "Don’t move this folder",
-  "split.tooNarrow": "The window is too narrow for split view. Make it wider.",
+  "split.tooNarrow": "Split view needs more space. Make the window wider.",
   "settings.searchMatch": "{page} · {match}",
   "settings.shortcuts.invalidGlobal": "Global shortcuts must include Ctrl or Alt",
   "settings.shortcuts.conflictCommon": "Other apps often use this shortcut. Choose a different one.",
   "settings.shortcuts.recordFor": "New shortcut for “{name}”",
-  "settings.preview.cache.failed": "Can’t clear the cache"
+  "settings.preview.cache.failed": "Can’t clear the cache",
+  "settings.shortcuts.invalidKey": "This key can’t be used. Choose a different one."
 }
