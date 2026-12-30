@@ -1,0 +1,51 @@
+// What the application learns from Windows about files. Nothing here opens a window of Windows.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test } from "@playwright/test";
+import { appPath, launch, newDataFolder, type RunningApp, request } from "./launch";
+
+const data = newDataFolder();
+let folder: string;
+let app: RunningApp;
+
+const items = (...names: string[]) => ({
+  items: names.map((name) => ({ kind: "path" as const, path: join(folder, name) })),
+});
+
+const refused = (sent: Promise<unknown>) =>
+  sent.then(
+    () => "",
+    (error: Error) => error.message,
+  );
+
+test.beforeAll(async () => {
+  folder = mkdtempSync(join(tmpdir(), "goodfiles-files-"));
+  writeFileSync(join(folder, "说明.txt"), "sample");
+  app = await launch({ exe: appPath(), folder, data });
+});
+
+test.afterAll(async () => {
+  try {
+    await app?.close();
+  } finally {
+    for (const path of [folder, data]) {
+      rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  }
+});
+
+test("applications for a text file come with names and pictures, the default first", async () => {
+  const { apps } = await request(app.page, "shell.openWithApps", items("说明.txt"));
+  expect(apps.map((app) => app.default)).toEqual(apps.map((_, index) => index === 0));
+  expect(new Set(apps.map((app) => app.id)).size).toBe(apps.length);
+  for (const app of apps) expect(app.name).not.toBe("");
+  expect(apps.some((app) => app.icon?.startsWith("data:image/png;base64,"))).toBe(true);
+});
+
+test("what is gone is named as such", async () => {
+  const { page } = app;
+  expect(await refused(request(page, "shell.showInExplorer", items("没有.txt")))).toContain(
+    "notFound",
+  );
+});

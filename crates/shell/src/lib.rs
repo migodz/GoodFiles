@@ -1,7 +1,11 @@
 //! Windows integration. Contract: `gf_contracts::shell`.
 
 #[cfg(windows)]
+mod apps;
+#[cfg(windows)]
 mod explorer;
+#[cfg(windows)]
+mod icon;
 #[cfg(windows)]
 mod items;
 #[cfg(windows)]
@@ -25,6 +29,7 @@ impl Module for Shell {
     fn register(self: Arc<Self>, builder: &mut Builder) {
         #[cfg(windows)]
         {
+            apps::register(builder);
             explorer::register(builder);
         }
     }
