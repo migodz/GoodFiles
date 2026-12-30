@@ -130,7 +130,7 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
       ...process.env,
       ...options.env,
       GOODFILES_DATA: data,
-      GOODFILES_BROWSER_ARGUMENTS: `--remote-debugging-port=${port}`,
+      GOODFILES_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} ${process.env.GOODFILES_TRIAL_ARGUMENTS ?? ""}`.trim(),
     },
   });
   if (app.pid !== undefined) options.onSpawn?.(app.pid);
