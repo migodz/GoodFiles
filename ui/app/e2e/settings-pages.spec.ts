@@ -127,6 +127,18 @@ test("what Windows keeps is asked of Windows", async ({ page }) => {
   expect(JSON.parse(stored ?? "{}")).toEqual({ "settings.runInBackground": false });
 });
 
+test("while Windows is asked, a switch cannot change again", async ({ page }) => {
+  await start(page, "general", { state: "windows-slow" });
+  const manager = dialog(page).getByRole("switch", { name: "设为默认文件管理器" });
+  await manager.click();
+  await expect(manager).toBeChecked();
+  await expect(manager).toHaveAttribute("aria-busy", "true");
+  await manager.click();
+  await expect(manager).toBeChecked();
+  await expect(manager).not.toHaveAttribute("aria-busy");
+  await expect(manager).toBeChecked();
+});
+
 test("a change that Windows refuses returns, and a notice says why", async ({ page }) => {
   await start(page, "general", { state: "disk-full" });
   const manager = dialog(page).getByRole("switch", { name: "设为默认文件管理器" });
@@ -338,6 +350,19 @@ test.describe("the global shortcut", () => {
       await expect(field).toHaveText("Press the new shortcut");
       expect(await place()).toEqual(before);
     }
+  });
+
+  test("Ctrl+F stays in the recording", async ({ page }) => {
+    await start(page, "general");
+    await edit(page).click();
+    await page.keyboard.press("Control+Alt+k");
+    await expect(field(page)).toBeHidden();
+    await edit(page).click();
+    const usual = dialog(page).getByRole("button", { name: "恢复默认" });
+    await usual.focus();
+    await page.keyboard.press("Control+f");
+    await expect(usual).toBeFocused();
+    await expect(field(page)).toBeVisible();
   });
 
   test("a key whose release got lost does not stop the recording", async ({ page }) => {
