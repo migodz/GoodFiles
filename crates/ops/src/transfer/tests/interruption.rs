@@ -141,7 +141,7 @@ fn nothing_is_lost_when_the_power_fails_at_any_step() {
             let entries = Case::entries(&place);
             let crashed = || disk.crashed();
             let control = Control::new(Arc::default());
-            let conflicts = Conflicts::new(case.way.rest).asking_first();
+            let conflicts = Conflicts::new(case.way.rest).agreed().asking_first();
             case.way.run_with(
                 &control,
                 &disk,
@@ -170,7 +170,7 @@ fn a_transfer_can_be_cancelled_at_any_step() {
             let disk = disk.calling(move || cancel.cancel());
             let notes = Notes::default();
             let entries = Case::entries(&place);
-            let conflicts = Conflicts::new(case.way.rest).asking_first();
+            let conflicts = Conflicts::new(case.way.rest).agreed().asking_first();
             let lost = || false;
             let way = case.way;
             let outcome = way.run_with(&control, &disk, &conflicts, entries, vec![], &notes, &lost);
@@ -205,7 +205,7 @@ fn after_an_error_at_any_step_another_attempt_completes_the_work() {
                 let control = Control::new(Arc::default());
                 let entries = Case::entries(&place);
                 let way = case.way;
-                let conflicts = Conflicts::new(way.rest).asking_first();
+                let conflicts = Conflicts::new(way.rest).agreed().asking_first();
                 let first =
                     way.run_with(&control, &disk, &conflicts, entries, vec![], &notes, &lost);
                 case.check(&place, step);

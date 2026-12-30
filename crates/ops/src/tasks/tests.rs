@@ -654,7 +654,12 @@ fn another_target_makes_every_decision_void() {
                 conflict: ids[0],
                 resolution: Resolution::Skip,
             };
-            let rest = Some(Resolution::Replace);
+            let resolution = Resolution::Replace;
+            let for_good = true;
+            let rest = Some(Rest {
+                resolution,
+                for_good,
+            });
             f.tasks.resolve(task, &[skip], rest).unwrap();
         }
         assert!(!f.until_full().has_changes);
@@ -677,7 +682,7 @@ fn another_target_makes_every_decision_void() {
             .resolve(task, &late.collect::<Vec<_>>(), None)
             .unwrap();
         assert_eq!(f.status().open_conflicts, 2);
-        let both = Some(Resolution::KeepBoth);
+        let both = Some(Resolution::KeepBoth.into());
         f.tasks.resolve(task, &[], both).unwrap();
         // And so is the space.
         f.until_full();

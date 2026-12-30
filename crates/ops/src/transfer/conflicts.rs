@@ -22,6 +22,23 @@ pub struct Conflicts {
     changed: Condvar,
 }
 
+/// A decision for all conflicts that are not decided one by one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rest {
+    pub resolution: Resolution,
+    /// The user agreed that files which the recycle bin does not take are lost.
+    pub for_good: bool,
+}
+
+impl From<Resolution> for Rest {
+    fn from(resolution: Resolution) -> Self {
+        Self {
+            resolution,
+            for_good: false,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     last: u32,
@@ -29,7 +46,7 @@ struct State {
     /// Hashes of the names for keeping both, of all open conflicts.
     promised: HashSet<u64>,
     decided: Vec<Item>,
-    rest: Option<Resolution>,
+    rest: Option<Rest>,
     /// Hashes of the paths that this operation gave to an item, as far as they are not inside
     /// one of them. Two that are the same by chance only mean that nothing is replaced.
     own: HashSet<u64>,
@@ -85,11 +102,22 @@ impl Conflicts {
     pub fn new(rest: Option<Resolution>) -> Self {
         Self {
             state: Mutex::new(State {
-                rest,
+                rest: rest.map(Rest::from),
                 ..State::default()
             }),
             changed: Condvar::new(),
         }
+    }
+
+    /// The user agreed that files are lost which the recycle bin does not take.
+    #[cfg(test)]
+    pub fn agreed(self) -> Self {
+        let rest = self.lock().rest;
+        self.lock().rest = rest.map(|rest| Rest {
+            for_good: true,
+            ..rest
+        });
+        self
     }
 
     /// Leaves an item out whenever its name is taken, and never asks.
@@ -149,7 +177,7 @@ impl Conflicts {
     /// operation itself has brought: of two sources with the same name both are kept. Neither
     /// does it apply to a conflict that came back because a file was changed. Nothing is decided
     /// when one of the decisions cannot be carried out.
-    pub fn decide(&self, decisions: &[ConflictDecision], rest: Option<Resolution>) -> Result<()> {
+    pub fn decide(&self, decisions: &[ConflictDecision], rest: Option<Rest>) -> Result<()> {
         let mut state = self.lock();
         let chosen = |held: &Held| {
             let decision = decisions.iter().find(|d| d.conflict == held.id)?;
@@ -166,6 +194,7 @@ impl Conflicts {
         for mut held in std::mem::take(&mut state.open) {
             let own = chosen(&held);
             let by_rest = rest
+                .map(|rest| rest.resolution)
                 .filter(|_| own.is_none() && !held.item.alone)
                 .filter(|rest| held.action(*rest, false).is_some());
             held.item.decision = own.or(by_rest).map(|resolution| Decision {
@@ -453,7 +482,7 @@ impl State {
         }
         let earlier = item.decision.filter(|d| d.for_all).map(|d| d.resolution);
         let rest = self.rest.filter(|_| self.silent || !item.alone);
-        let rest = earlier.or(rest);
+        let rest = earlier.or(rest.map(|rest| rest.resolution));
         let action = rest.and_then(|rest| {
             if own {
                 spare(rest, &item.facts, &existing)

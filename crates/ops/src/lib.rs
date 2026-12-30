@@ -59,6 +59,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use tasks::{Out, Tasks};
+use transfer::Rest;
 
 /// Changes and what takes them back run in the order in which the user asked for them.
 const LANE: &str = "ops.change";
@@ -313,7 +314,11 @@ impl Parts {
         let this = self.clone();
         builder.command::<Resolve>(move |context, params| {
             let tasks = &this.ready(context)?.tasks;
-            tasks.resolve(params.task, &params.decisions, params.rest)?;
+            let rest = params.rest.map(|resolution| Rest {
+                resolution,
+                for_good: params.replace_for_good,
+            });
+            tasks.resolve(params.task, &params.decisions, rest)?;
             Ok(Empty {})
         });
         let this = self.clone();

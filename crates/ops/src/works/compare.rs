@@ -342,6 +342,8 @@ pub struct Synchronise {
     left: PathBuf,
     right: PathBuf,
     verify: bool,
+    /// The user agreed that files are lost which the recycle bin does not take.
+    for_good: bool,
     todo: Vec<Todo>,
 }
 
@@ -382,9 +384,14 @@ impl Synchronise {
         Ok(Self {
             todo: changes.collect::<Result<_>>()?,
             verify,
+            for_good: false,
             left,
             right,
         })
+    }
+
+    pub fn replacing_for_good(self, for_good: bool) -> Self {
+        Self { for_good, ..self }
     }
 
     /// The entry and the facts of its source. Fails unless both sides are as they were compared.
@@ -534,6 +541,7 @@ impl Work for Synchronise {
             left: self.left.clone(),
             right: self.right.clone(),
             verify: self.verify,
+            for_good: self.for_good,
             todo: take_chosen(&mut self.todo, chosen),
         }))
     }

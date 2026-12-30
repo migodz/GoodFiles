@@ -203,6 +203,7 @@ fn conflicts_are_asked_and_decided() {
     assert_eq!(conflict.identical, Some(false));
     assert_eq!(conflict.existing.path, f.path("b/x"));
     let decide = |resolution| ResolveConflicts {
+        replace_for_good: false,
         task,
         decisions: vec![ConflictDecision {
             conflict: conflict.id,
@@ -556,6 +557,7 @@ fn taken_names(f: &Fixture) -> Operation {
 
 fn decide_all(f: &Fixture, task: gf_contracts::TaskId, rest: Resolution) {
     f.call::<Resolve>(ResolveConflicts {
+        replace_for_good: false,
         task,
         decisions: vec![],
         rest: Some(rest),
@@ -705,12 +707,14 @@ fn what_was_left_alone_is_counted_in_the_journal() {
     let task = f.begin(copy, Origin::User);
     let status = f.wait(task, OperationState::Partial);
     assert_eq!((status.skipped_items, status.failed_items), (2, 2));
-    assert_eq!(f.journal(false)[0].skipped_items, 2);
+    let entry = f.journal(false).remove(0);
+    assert_eq!((entry.items, entry.skipped_items), (1, 2));
     for (failure, skipped) in status.failures.iter().zip([3, 4]) {
         let failures = vec![failure.id];
         f.call::<SkipFailed>(gf_contracts::ops::SkipFailures { task, failures })
             .unwrap();
-        assert_eq!(f.journal(false)[0].skipped_items, skipped);
+        let entry = f.journal(false).remove(0);
+        assert_eq!((entry.items, entry.skipped_items), (1, skipped));
     }
     let status = f.wait(task, OperationState::Done);
     assert_eq!(status.skipped_items, 4);

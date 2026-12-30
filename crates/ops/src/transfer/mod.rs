@@ -15,7 +15,7 @@ mod queue;
 mod tests;
 mod walk;
 
-pub use conflicts::{Conflicts, TOLERANCE, describe};
+pub use conflicts::{Conflicts, Rest, TOLERANCE, describe};
 
 use crate::control::Control;
 use crate::disk::{Disk, Facts, ItemKind};

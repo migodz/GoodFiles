@@ -109,6 +109,21 @@ fn everything_goes_back_or_into_one_folder() {
     assert!(!place.has("gone") && !place.has("other"));
 }
 
+/// The one that was deleted last stays in the bin, because of an error or a decision.
+#[test]
+fn a_path_that_the_last_item_does_not_get_goes_to_the_next() {
+    let place = Place::new();
+    place.put("bin/5-x.txt", "middle");
+    place.put("bin/2-x.txt", "first");
+    let places = ["2-x.txt", "9-x.txt", "5-x.txt"].map(|name| place.at(&format!("bin/{name}")));
+    let mut work = Restore::of(places.into(), original);
+    let conflicts = Conflicts::new(Some(Resolution::Skip));
+    let (result, _) = place.run_on(&place.disk(), &mut work, &conflicts);
+    assert_eq!(codes(&result.unwrap()), [ErrorCode::NotFound]);
+    assert_eq!(place.text("x.txt"), "middle");
+    assert_eq!(place.text("bin/2-x.txt"), "first");
+}
+
 #[test]
 fn of_items_from_one_path_the_last_one_gets_its_name() {
     let place = Place::new();

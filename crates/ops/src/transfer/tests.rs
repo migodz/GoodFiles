@@ -261,7 +261,7 @@ impl Way {
     }
 
     fn run(self, disk: &dyn Disk, entries: Vec<Entry>) -> (Outcome, Notes) {
-        self.run_again(disk, &Conflicts::new(self.rest), entries, vec![])
+        self.run_again(disk, &Conflicts::new(self.rest).agreed(), entries, vec![])
     }
 
     fn run_again(
@@ -635,7 +635,9 @@ fn the_user_is_asked_and_other_work_goes_on() {
         assert_eq!(asked("big.txt").identical, Some(true));
 
         // Replaces files, but nothing by a folder.
-        conflicts.decide(&[], Some(Resolution::Replace)).unwrap();
+        conflicts
+            .decide(&[], Some(Resolution::Replace.into()))
+            .unwrap();
         until(&|| place.has("b/f/sub/x.txt") && conflicts.open(9).len() == 1);
         assert_eq!(place.text("b/mixed"), "a file");
         decide("mixed", Resolution::Replace).unwrap();

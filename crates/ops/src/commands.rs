@@ -266,13 +266,17 @@ pub fn plan(
             right,
             changes,
             verify,
+            replace_for_good,
         } => {
             kind = OperationKind::Synchronise;
             let (left, right) = (place_of(&left)?, place_of(&right)?);
             heavy = true;
             verified = verify;
             (sources, target) = (vec![left.clone()], Some(right.clone()));
-            Box::new(Synchronise::new(left, right, changes, verify)?)
+            Box::new(
+                Synchronise::new(left, right, changes, verify)?
+                    .replacing_for_good(replace_for_good),
+            )
         }
         Operation::Restore {
             items,

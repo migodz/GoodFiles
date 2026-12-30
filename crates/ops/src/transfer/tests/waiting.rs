@@ -142,7 +142,7 @@ fn every_open_conflict_promises_a_name_of_its_own() {
             resolution,
         });
         conflicts
-            .decide(&decisions, Some(Resolution::KeepBoth))
+            .decide(&decisions, Some(Resolution::KeepBoth.into()))
             .unwrap();
     });
     assert!(!place.has("b/x (3).txt"));
@@ -387,7 +387,7 @@ fn a_transfer_that_waits_can_be_cancelled() {
 }
 
 fn replace_all(conflicts: &Conflicts, rest: Resolution) {
-    conflicts.decide(&[], Some(rest)).unwrap();
+    conflicts.decide(&[], Some(rest.into())).unwrap();
 }
 
 /// A conflict that comes back is settled by a decision of its own and by nothing else.
@@ -446,7 +446,7 @@ fn a_file_that_changes_after_the_decision_is_not_replaced_unseen() {
             });
             let disk = if bin { disk } else { disk.with_bin(None) };
             let entries = vec![place.entry("a/x", "b/x")];
-            let conflicts = Conflicts::new(rest).asking_first();
+            let conflicts = Conflicts::new(rest).agreed().asking_first();
             let (outcome, _) = beside(&disk, COPY, entries, &conflicts, |_, _| {
                 let mut first = 0;
                 if rest.is_none() {
@@ -705,6 +705,8 @@ fn a_conflict_says_whether_the_replaced_item_is_kept() {
 enum Decided {
     Alone,
     ForTheRest,
+    /// Also where nothing can be kept.
+    ForTheRestForGood,
     InAdvance,
 }
 
@@ -721,7 +723,8 @@ fn replaces(place: &Place, disk: &dyn Disk, way: Way, decided: Decided) -> Outco
         until(&|| conflicts.count() == 1);
         match decided {
             Decided::Alone => decide(&conflicts, "x", Resolution::Replace),
-            _ => replace_all(&conflicts, Resolution::Replace),
+            Decided::ForTheRest => replace_all(&conflicts, Resolution::Replace),
+            _ => for_good(&conflicts, Resolution::Replace),
         }
     };
     let (mut outcome, _) = beside(disk, way, entries, &conflicts, decide);
@@ -735,7 +738,12 @@ fn replaces(place: &Place, disk: &dyn Disk, way: Way, decided: Decided) -> Outco
     outcome
 }
 
-const DECIDED: [Decided; 3] = [Decided::Alone, Decided::ForTheRest, Decided::InAdvance];
+const DECIDED: [Decided; 4] = [
+    Decided::Alone,
+    Decided::ForTheRest,
+    Decided::ForTheRestForGood,
+    Decided::InAdvance,
+];
 
 #[test]
 fn a_file_that_should_be_kept_is_not_replaced_when_the_bin_refuses_it() {
@@ -792,7 +800,7 @@ fn what_the_user_was_told_holds_when_the_bin_gets_smaller() {
 #[test]
 fn a_file_that_no_bin_can_take_is_replaced_for_good() {
     for way in [COPY, MOVE] {
-        for decided in DECIDED {
+        for decided in [Decided::Alone, Decided::ForTheRestForGood] {
             for limit in [None, Some(2)] {
                 let place = Place::new();
                 place.put("a/x", "new");
@@ -809,6 +817,97 @@ fn a_file_that_no_bin_can_take_is_replaced_for_good() {
                 no_temporary_files(&place);
             }
         }
+    }
+}
+
+fn for_good(conflicts: &Conflicts, resolution: Resolution) {
+    let for_good = true;
+    let rest = Rest {
+        resolution,
+        for_good,
+    };
+    conflicts.decide(&[], Some(rest)).unwrap();
+}
+
+/// Only two of the three files fit into the bin.
+#[test]
+fn a_file_that_would_be_lost_is_asked_about_unless_the_user_agreed() {
+    for (rest, in_advance) in [
+        (Resolution::Replace, false),
+        (Resolution::Replace, true),
+        (Resolution::KeepNewer, false),
+        (Resolution::KeepNewer, true),
+    ] {
+        for agreed in [false, true] {
+            let place = Place::new();
+            let names = ["big", "one", "two"];
+            for (name, text) in names.iter().zip(["existing", "old", "old"]) {
+                place.put_old(&format!("a/{name}"), "new", 5);
+                place.put_old(&format!("b/{name}"), text, 60);
+            }
+            let disk = place.disk().with_small_bin(4);
+            let entry = |name: &&str| place.entry(&format!("a/{name}"), &format!("b/{name}"));
+            let entries = names.iter().map(entry).collect();
+            let conflicts = Conflicts::new(in_advance.then_some(rest)).asking_first();
+            let (mut outcome, _) = beside(&disk, COPY, entries, &conflicts, |_, _| {
+                if !in_advance {
+                    until(&|| conflicts.count() == 3);
+                    replace_all(&conflicts, rest);
+                }
+                until(&|| conflicts.count() == 1);
+                std::thread::sleep(Duration::from_millis(20));
+                let open = conflicts.open(9);
+                assert_eq!(open.len(), 1, "{rest:?}");
+                assert!(open[0].existing.path.ends_with("big") && !open[0].replaced_is_kept);
+                assert_eq!(place.text("b/big"), "existing");
+                if agreed {
+                    for_good(&conflicts, rest);
+                } else {
+                    replace_all(&conflicts, rest);
+                    assert_eq!(conflicts.count(), 1, "asked about still");
+                    decide(&conflicts, "big", Resolution::Skip);
+                }
+            });
+            assert!(outcome.failures.is_empty());
+            let wanted = if agreed { "new" } else { "existing" };
+            assert_eq!(place.text("b/big"), wanted, "{rest:?} {in_advance}");
+            assert_eq!(
+                (place.text("b/one"), place.files("bin").len()),
+                ("new".into(), 2)
+            );
+            // Another attempt remembers what the user agreed to.
+            place.put_old("b/big", "existing again", 60);
+            let entries = vec![place.entry("a/big", "b/big")];
+            let again = conflicts.again();
+            (outcome, _) = beside(&disk, COPY, entries, &again, |_, _| {
+                if !agreed {
+                    until(&|| again.count() == 1);
+                    decide(&again, "big", Resolution::Skip);
+                }
+            });
+            assert!(outcome.failures.is_empty());
+            assert_eq!(place.text("b/big") == "new", agreed);
+        }
+    }
+}
+
+/// Neither an older file nor one that gets another name makes anybody lose something.
+#[test]
+fn nobody_is_asked_about_a_loss_that_does_not_happen() {
+    for rest in [
+        Resolution::KeepNewer,
+        Resolution::KeepBoth,
+        Resolution::Skip,
+    ] {
+        let place = Place::new();
+        place.put_old("a/x", "older", 60);
+        place.put_old("b/x", "newer", 5);
+        let entries = vec![place.entry("a/x", "b/x")];
+        let conflicts = Conflicts::new(Some(rest)).asking_first();
+        let disk = place.disk().with_bin(None);
+        let (outcome, _) = beside(&disk, COPY, entries, &conflicts, |_, _| {});
+        assert!(outcome.failures.is_empty());
+        assert_eq!(place.text("b/x"), "newer", "{rest:?}");
     }
 }
 

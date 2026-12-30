@@ -12,7 +12,7 @@ use crate::control::{Control, Speed};
 use crate::disk::Disk;
 use crate::elevated::Elevated;
 use crate::journal::{End, Journal, Step};
-use crate::transfer::Conflicts;
+use crate::transfer::{Conflicts, Rest};
 use crate::trouble;
 use crate::work::Work;
 use gf_contracts::ops::{
@@ -262,7 +262,7 @@ impl Tasks {
         &self,
         task: TaskId,
         decisions: &[ConflictDecision],
-        rest: Option<Resolution>,
+        rest: Option<Rest>,
     ) -> Result<()> {
         let task = self.active(task)?;
         let attempt = task.lock().attempt.clone();

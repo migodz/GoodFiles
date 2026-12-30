@@ -329,7 +329,8 @@ fn a_file_that_the_recycle_bin_refuses_unexpectedly_is_not_replaced() {
     let mut work = place.to_the_right();
     let disk = Faulty::new(place.disk(), 0, Fault::Call);
     disk.refuse_to_recycle(&place.at("r/a.txt"));
-    for _ in 0..2 {
+    for for_good in [false, true, true] {
+        work = work.replacing_for_good(for_good);
         let (errors, _) = place.sync(&disk, &mut work);
         assert_eq!(codes(&errors), [ErrorCode::NoRecycleBin]);
         assert_eq!(errors[0].path, Some(shown(&place.at("r/a.txt"))));
@@ -340,17 +341,42 @@ fn a_file_that_the_recycle_bin_refuses_unexpectedly_is_not_replaced() {
     assert_eq!(place.text("r/folder/x.txt"), "x");
 }
 
+fn small_bin(place: &Place, limit: Option<u64>) -> Faulty<impl Disk + use<>> {
+    let disk = Faulty::new(place.disk(), 0, Fault::Call);
+    match limit {
+        Some(limit) => disk.with_small_bin(limit),
+        None => disk.with_bin(None),
+    }
+}
+
+#[test]
+fn synchronising_loses_no_file_unless_the_user_agreed() {
+    for limit in [None, Some(2)] {
+        let place = outdated();
+        let mut work = place.to_the_right();
+        let disk = small_bin(&place, limit);
+        for _ in 0..2 {
+            let (errors, _) = place.sync(&disk, &mut work);
+            assert_eq!(codes(&errors), [ErrorCode::NoRecycleBin], "{limit:?}");
+            assert_eq!(errors[0].path, Some(shown(&place.at("r/a.txt"))));
+            assert_eq!(place.text("r/a.txt"), "old");
+        }
+        assert_eq!(place.text("r/new.txt"), "new");
+        // The part that is tried again keeps to it.
+        let mut part = work.split(&[0]).unwrap();
+        let (result, _) = place.run_loosely(&disk, &mut *part, &Conflicts::new(None));
+        assert_eq!(codes(&result.unwrap()), [ErrorCode::NoRecycleBin]);
+        assert_eq!(place.text("r/a.txt"), "old");
+    }
+}
+
 /// As for [`Resolution::Replace`].
 #[test]
 fn where_no_recycle_bin_can_take_a_file_synchronising_replaces_it_for_good() {
     for limit in [None, Some(2)] {
         let place = outdated();
-        let mut work = place.to_the_right();
-        let disk = Faulty::new(place.disk(), 0, Fault::Call);
-        let disk = match limit {
-            Some(limit) => disk.with_small_bin(limit),
-            None => disk.with_bin(None),
-        };
+        let mut work = place.to_the_right().replacing_for_good(true);
+        let disk = small_bin(&place, limit);
         let (errors, _) = place.sync(&disk, &mut work);
         assert_eq!(errors, [], "{limit:?}");
         assert_eq!(place.text("r/a.txt"), place.text("l/a.txt"));
