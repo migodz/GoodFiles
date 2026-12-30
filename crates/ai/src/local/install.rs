@@ -2,7 +2,8 @@
 //! checks them.
 //!
 //! What the disk holds is the state: a file is called `<name>.part` until its checksum was
-//! found right, so nothing has to be read again when the application starts.
+//! found right, so nothing has to be read again when the application starts. Only what the
+//! application has written down in [`LIST`] is ever deleted.
 
 use super::catalog::{Catalog, RemoteFile};
 use super::{ModelFiles, digest, length, program, system};
@@ -11,9 +12,9 @@ use gf_contracts::ai::LocalModel;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Result};
 use std::fs::{self, File};
-use std::io::{ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -26,14 +27,19 @@ const REPORT: Duration = Duration::from_millis(250);
 const LOOK: Duration = Duration::from_millis(50);
 /// How long Windows may keep a new file busy, mostly for a virus scan.
 const BUSY: Duration = Duration::from_secs(5);
+/// How long a pause waits for the download to stop. A slow disk may take longer.
+const STOP: Duration = Duration::from_millis(100);
+/// Bytes after which the disk has to catch up, so that it does not have to at the end.
+const SYNC: u64 = 64 << 20;
+/// Names of the files and folders that the application made here, one per line.
+const LIST: &str = "installed.txt";
 /// Attempts in a row that bring nothing, over all mirrors.
 const ATTEMPTS: u32 = 4;
 const MOST_REDIRECTS: usize = 5;
 
 type Listener = Box<dyn Fn(LocalModel) + Send + Sync>;
 
-/// Its calls wait for the disk and for the download to stop, so none belongs on the interface
-/// thread.
+/// Its calls wait for the disk, so none belongs on the interface thread.
 pub struct Installer {
     work: Arc<Work>,
     /// The download that runs. Locked for as long as one of the calls below takes.
@@ -42,7 +48,15 @@ pub struct Installer {
 
 struct Running {
     cancel: CancelToken,
+    /// Set before the last state is reported, so that the user can start again at once.
+    ended: Arc<AtomicBool>,
     thread: JoinHandle<()>,
+}
+
+impl Running {
+    fn is_active(&self) -> bool {
+        !self.cancel.is_cancelled() && !self.ended.load(Ordering::SeqCst)
+    }
 }
 
 struct Work {
@@ -68,7 +82,7 @@ struct Piece {
 }
 
 impl Installer {
-    /// `folder` belongs to the models alone. `changed` receives every new state, on the thread
+    /// `folder` is for the models. `changed` receives every new state, on the thread
     /// that caused it, and must not call back.
     pub fn new(
         http: Arc<dyn Http>,
@@ -89,6 +103,7 @@ impl Installer {
     }
 
     fn with(work: Work) -> Self {
+        work.remove_leftovers();
         let state = work.on_disk();
         if matches!(state, LocalModel::Installed { .. }) {
             // Left over when the application ended before the older version was removed.
@@ -105,11 +120,19 @@ impl Installer {
         self.work.state().clone()
     }
 
-    /// `None` until everything is installed.
+    /// `None` until everything is installed. Looks at the disk, because the user or a virus
+    /// scanner may have deleted something.
     pub fn files(&self) -> Option<ModelFiles> {
-        let installed = matches!(*self.work.state(), LocalModel::Installed { .. });
-        let [model, vision, program] = self.work.pieces().map(|piece| piece.place);
-        installed.then_some(ModelFiles {
+        if !matches!(*self.work.state(), LocalModel::Installed { .. }) {
+            return None;
+        }
+        let pieces = self.work.pieces();
+        if !pieces.iter().all(|piece| self.work.is_installed(piece)) {
+            self.work.report(self.work.on_disk());
+            return None;
+        }
+        let [model, vision, program] = pieces.map(|piece| piece.place);
+        Some(ModelFiles {
             model,
             vision,
             program,
@@ -121,53 +144,124 @@ impl Installer {
     /// the application installed is replaced as far as it differs.
     pub fn install(&self) -> Result<()> {
         let mut running = lock(&self.running);
-        if running.as_ref().is_some_and(|r| !r.thread.is_finished()) || self.files().is_some() {
+        if running.as_ref().is_some_and(Running::is_active) || self.files().is_some() {
             return Ok(());
         }
-        let cancel = CancelToken::new();
-        let before = self.work.state().clone();
+        let (cancel, ended) = (CancelToken::new(), Arc::new(AtomicBool::default()));
+        let state = self.work.state().clone();
         self.work.report(self.work.downloading());
+        let mut before = running.take();
         let thread = thread::Builder::new().name("model download".into()).spawn({
-            let (work, cancel) = (self.work.clone(), cancel.clone());
-            move || work.run(&cancel)
+            let (work, cancel, ended) = (self.work.clone(), cancel.clone(), ended.clone());
+            move || {
+                if before.is_some() {
+                    stop(&mut before);
+                    work.report(work.downloading());
+                }
+                work.run(&cancel, &ended);
+            }
         });
         match thread {
-            Ok(thread) => *running = Some(Running { cancel, thread }),
+            Ok(thread) => {
+                *running = Some(Running {
+                    cancel,
+                    ended,
+                    thread,
+                });
+                Ok(())
+            }
             Err(error) => {
-                self.work.report(before);
-                return Err(ErrorInfo::from_io(&error));
+                self.work.report(state);
+                Err(ErrorInfo::from_io(&error))
             }
         }
-        Ok(())
     }
 
     /// Keeps what was downloaded. Also for the moment in which AI is turned off, because an
     /// answer that is already arriving does not pass the gate again.
     pub fn pause(&self) {
-        stop(&mut lock(&self.running));
+        let running = lock(&self.running);
+        let Some(running) = running.as_ref().filter(|r| !r.thread.is_finished()) else {
+            return;
+        };
+        running.cancel.cancel();
+        let began = Instant::now();
+        while !running.thread.is_finished() {
+            if began.elapsed() > STOP {
+                self.work.report(self.work.on_disk());
+                return;
+            }
+            thread::sleep(STOP / 20);
+        }
     }
 
     /// For a program that is not the one that was installed. The user can install it anew.
     pub fn discard_program(&self) {
-        let running = lock(&self.running);
-        if running.as_ref().is_some_and(|r| !r.thread.is_finished()) {
+        self.discard(|piece| {
+            if piece.is_program {
+                let _ = fs::remove_dir_all(&piece.place);
+            }
+        });
+    }
+
+    /// For a model that the program cannot read. The next installation compares its files with
+    /// their checksums, and downloads only those that are damaged.
+    pub fn discard_model(&self) {
+        self.discard(|piece| {
+            if !piece.is_program {
+                let _ = fs::rename(&piece.place, &piece.part);
+            }
+        });
+    }
+
+    fn discard(&self, remove: impl FnMut(&Piece)) {
+        let mut running = lock(&self.running);
+        if running.as_ref().is_some_and(Running::is_active) {
             return;
         }
-        let [.., program] = self.work.pieces();
-        let _ = fs::remove_dir_all(&program.place);
+        stop(&mut running);
+        self.work.pieces().iter().for_each(remove);
         self.work.fail(ErrorCode::VerificationFailed.into());
     }
 
-    /// Deletes everything. The server must not run, because it keeps the files open.
+    /// Deletes what was downloaded, but nothing that an older version uses.
+    pub fn cancel(&self) -> Result<()> {
+        let mut running = lock(&self.running);
+        stop(&mut running);
+        if self.files().is_some() {
+            return Ok(());
+        }
+        let mut older = self.work.older();
+        older.retain(|path| was_installed(path));
+        if older.is_empty() {
+            return self.work.remove();
+        }
+        // The older version may have the same model with another program, or the other way round.
+        let (models, programs): (Vec<_>, Vec<_>) = older.iter().partition(|path| {
+            let mut entries = fs::read_dir(path).into_iter().flatten().flatten();
+            entries.any(|entry| entry.path().extension().is_some_and(|e| e == "gguf"))
+        });
+        for piece in self.work.pieces() {
+            let _ = fs::remove_file(&piece.part);
+            if piece.is_program {
+                let _ = fs::remove_dir_all(unpacked(&piece.place));
+                if !programs.is_empty() {
+                    let _ = fs::remove_dir_all(&piece.place);
+                }
+            } else if !models.is_empty() {
+                let _ = fs::remove_file(&piece.place);
+            }
+        }
+        self.work.report(self.work.on_disk());
+        Ok(())
+    }
+
+    /// Deletes everything that was installed. The server must not run, because it keeps the
+    /// files open.
     pub fn remove(&self) -> Result<()> {
         let mut running = lock(&self.running);
         stop(&mut running);
-        let removed = match fs::remove_dir_all(&self.work.root) {
-            Err(error) if error.kind() != ErrorKind::NotFound => Err(self.work.disk(&error)),
-            _ => Ok(()),
-        };
-        self.work.report(self.work.on_disk());
-        removed
+        self.work.remove()
     }
 }
 
@@ -177,6 +271,7 @@ impl Drop for Installer {
     }
 }
 
+/// Until nothing uses the files any more.
 fn stop(running: &mut Option<Running>) {
     if let Some(running) = running.take() {
         running.cancel.cancel();
@@ -192,6 +287,22 @@ impl Work {
     fn report(&self, state: LocalModel) {
         self.state().clone_from(&state);
         (self.changed)(state);
+    }
+
+    fn remove(&self) -> Result<()> {
+        let mut removed = Ok(());
+        for name in self.own().into_iter().chain(self.listed()) {
+            if let Err(error) = delete(&self.root.join(name)) {
+                removed = Err(self.disk(&error));
+            }
+        }
+        if removed.is_ok() {
+            let _ = fs::remove_file(self.root.join(LIST));
+            // Fails when there is something else in it.
+            let _ = fs::remove_dir(&self.root);
+        }
+        self.report(self.on_disk());
+        removed
     }
 
     /// The program is the last one.
@@ -249,10 +360,14 @@ impl Work {
         }
         let total = self.catalog.download_bytes();
         let done = self.done();
-        let begun = pieces.iter().any(|piece| length(&piece.part) > 0);
-        if !begun && self.older().iter().any(|path| was_installed(path)) {
+        let begun = |piece: &Piece| !self.is_installed(piece) && length(&piece.part) > 0;
+        if !pieces.iter().any(begun) && self.older().iter().any(|path| was_installed(path)) {
             LocalModel::Outdated {
-                bytes: bytes_in(&self.root) as f64,
+                bytes: self
+                    .listed()
+                    .iter()
+                    .map(|name| bytes_in(&self.root.join(name)))
+                    .sum::<u64>() as f64,
                 download_bytes: (total - done) as f64,
             }
         } else if done == 0 {
@@ -267,21 +382,68 @@ impl Work {
         }
     }
 
-    /// Everything that does not belong to this version.
+    /// Names of everything that this version makes.
+    fn own(&self) -> [String; 4] {
+        let Catalog {
+            folder, program, ..
+        } = self.catalog;
+        [
+            folder.into(),
+            program.folder.into(),
+            format!("{}.new", program.folder),
+            format!("{}.part", program.archive.name),
+        ]
+    }
+
+    /// Names of everything that any version made and that is still there.
+    fn listed(&self) -> Vec<String> {
+        let list = fs::read_to_string(self.root.join(LIST)).unwrap_or_default();
+        let ours = |name: &&str| {
+            let known = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+            !name.starts_with('.') && name.chars().all(known) && !name.is_empty()
+        };
+        let names = list.lines().filter(ours);
+        let there = names.filter(|name| self.root.join(name).symlink_metadata().is_ok());
+        there.map(Into::into).collect()
+    }
+
+    /// Before anything new is made.
+    fn write_list(&self) -> io::Result<()> {
+        let mut names = Vec::from(self.own());
+        names.extend(self.older_names());
+        let new = self.root.join(format!("{LIST}.new"));
+        fs::write(&new, names.join("\n"))?;
+        fs::rename(new, self.root.join(LIST))
+    }
+
+    fn older_names(&self) -> Vec<String> {
+        let own = self.own();
+        let mut names = self.listed();
+        names.retain(|name| !own.contains(name));
+        names
+    }
+
     fn older(&self) -> Vec<PathBuf> {
-        let folder = self.root.join(self.catalog.folder);
-        let [.., program] = self.pieces();
-        let unpacked = unpacked(&program.place);
-        let own = [folder, program.part, program.place, unpacked];
-        let entries = fs::read_dir(&self.root).into_iter().flatten().flatten();
-        let paths = entries.map(|entry| entry.path());
-        paths.filter(|path| !own.contains(path)).collect()
+        let names = self.older_names();
+        names.iter().map(|name| self.root.join(name)).collect()
     }
 
     /// What cannot be deleted now is deleted at the next start.
     fn remove_older(&self) {
         for path in self.older() {
-            let _ = fs::remove_dir_all(&path).or_else(|_| fs::remove_file(&path));
+            let _ = delete(&path);
+        }
+    }
+
+    /// The application may have ended at any point of an installation.
+    fn remove_leftovers(&self) {
+        for piece in self.pieces() {
+            if piece.is_program {
+                let _ = delete(&unpacked(&piece.place));
+            }
+            if self.is_installed(&piece) {
+                let _ = delete(&piece.part);
+            }
         }
     }
 
@@ -300,8 +462,10 @@ impl Work {
         });
     }
 
-    fn run(&self, cancel: &CancelToken) {
-        match self.install(cancel) {
+    fn run(&self, cancel: &CancelToken, ended: &AtomicBool) {
+        let result = self.install(cancel);
+        ended.store(true, Ordering::SeqCst);
+        match result {
             Err(error) if !cancel.is_cancelled() => self.fail(error),
             _ => self.report(self.on_disk()),
         }
@@ -309,16 +473,27 @@ impl Work {
 
     fn install(&self, cancel: &CancelToken) -> Result<()> {
         let folder = self.root.join(self.catalog.folder);
-        fs::create_dir_all(folder).map_err(|error| self.disk(&error))?;
+        fs::create_dir_all(folder)
+            .and_then(|()| self.write_list())
+            .map_err(|error| self.disk(&error))?;
+        let mut pieces = Vec::from(self.pieces());
+        pieces.retain(|piece| !self.is_installed(piece));
+        // Ended before they were checked, or the program could not read them.
+        for piece in &pieces {
+            if length(&piece.part) == piece.file.bytes {
+                self.report(LocalModel::Verifying);
+                self.verify(piece, cancel)?;
+            }
+        }
+        pieces.retain(|piece| !self.is_installed(piece));
         let missing = self.catalog.download_bytes() - self.done();
         if (self.free_space)(&self.root).is_some_and(|free| free < missing + RESERVE) {
             return Err(ErrorInfo::from(ErrorCode::DiskFull).at(self.root.to_string_lossy()));
         }
-        let mut pieces = Vec::from(self.pieces());
-        pieces.retain(|piece| !self.is_installed(piece));
         for piece in &pieces {
             self.download(piece, cancel)?;
         }
+        cancel.check()?;
         self.report(LocalModel::Verifying);
         // All of them, so that the next attempt fetches every damaged one from the other mirror.
         let mut intact = true;
@@ -326,7 +501,6 @@ impl Work {
             intact &= self.verify(piece, cancel)?;
         }
         if !intact {
-            self.change_mirror();
             return Err(ErrorCode::VerificationFailed.into());
         }
         self.remove_older();
@@ -386,26 +560,34 @@ impl Work {
         // Such as the page on which a public network asks to sign in.
         let expected = file.bytes - start;
         let announced = answer.header("content-length").map(str::parse);
-        if announced.is_some_and(|length| length != Ok(expected)) {
+        let certain = announced == Some(Ok(expected));
+        if !certain && (announced.is_some() || done > 0) {
             return Err(ErrorCode::Network.into());
         }
 
         let mut to = File::options()
             .create(true)
-            .append(true)
+            .write(true)
+            .truncate(start == 0)
             .open(part)
             .map_err(|error| self.disk(&error))?;
-        if start == 0 {
-            to.set_len(0).map_err(|error| self.disk(&error))?;
-        }
+        to.seek(SeekFrom::Start(start))
+            .map_err(|error| self.disk(&error))?;
         let mut left = expected;
+        let mut unsynced = 0;
         let mut buffer = vec![0; 256 << 10];
         let mut reported = Instant::now();
         while left > 0 {
             cancel.check()?;
             let most = usize::try_from(left).map_or(buffer.len(), |left| left.min(buffer.len()));
             let read = match answer.body.read(&mut buffer[..most]) {
-                Ok(0) => return Err(ErrorCode::Network.into()),
+                Ok(0) => {
+                    if !certain {
+                        // It may have been anything.
+                        to.set_len(0).map_err(|error| self.disk(&error))?;
+                    }
+                    return Err(ErrorCode::Network.into());
+                }
                 Ok(read) => read,
                 Err(_) => {
                     cancel.check()?;
@@ -415,6 +597,11 @@ impl Work {
             to.write_all(&buffer[..read])
                 .map_err(|error| self.disk(&error))?;
             left -= read as u64;
+            unsynced += read as u64;
+            if unsynced >= SYNC {
+                unsynced = 0;
+                to.sync_data().map_err(|error| self.disk(&error))?;
+            }
             if reported.elapsed() >= REPORT {
                 reported = Instant::now();
                 self.report(self.downloading());
@@ -451,16 +638,19 @@ impl Work {
         let Piece {
             file, part, place, ..
         } = piece;
-        let failed = |error: std::io::Error| self.disk(&error);
+        let failed = |error: io::Error| self.disk(&error);
         let digest = digest(File::open(part).map_err(failed)?, cancel)?;
         let intact = digest == file.sha256
             && if piece.is_program {
                 self.unpack(part, place, cancel)?
             } else {
-                rename(part, place, cancel).map_err(failed)?;
+                patiently(cancel, || fs::rename(part, place)).map_err(failed)?;
                 return Ok(true);
             };
-        fs::remove_file(part).map_err(failed)?;
+        patiently(cancel, || delete(part)).map_err(failed)?;
+        if !intact {
+            self.change_mirror();
+        }
         Ok(intact)
     }
 
@@ -468,20 +658,18 @@ impl Work {
     fn unpack(&self, archive: &Path, place: &Path, cancel: &CancelToken) -> Result<bool> {
         let unpacked = unpacked(place);
         for old in [place, &unpacked] {
-            match fs::remove_dir_all(old) {
-                Err(error) if error.kind() != ErrorKind::NotFound => return Err(self.disk(&error)),
-                _ => {}
-            }
+            patiently(cancel, || delete(old)).map_err(|error| self.disk(&error))?;
         }
         let files = self.catalog.program.files;
         let intact = program::extract(archive, files, &unpacked, cancel)?;
         if intact {
-            rename(&unpacked, place, cancel).map_err(|error| self.disk(&error))?;
+            patiently(cancel, || fs::rename(&unpacked, place))
+                .map_err(|error| self.disk(&error))?;
         }
         Ok(intact)
     }
 
-    fn disk(&self, error: &std::io::Error) -> ErrorInfo {
+    fn disk(&self, error: &io::Error) -> ErrorInfo {
         ErrorInfo::from_io(error).at(self.root.to_string_lossy())
     }
 }
@@ -501,10 +689,24 @@ fn was_installed(path: &Path) -> bool {
     !unfinished(path) && entries.any(|entry| !unfinished(&entry.path()))
 }
 
-fn rename(from: &Path, to: &Path, cancel: &CancelToken) -> std::io::Result<()> {
+/// A link is deleted, not what it points to.
+fn delete(path: &Path) -> io::Result<()> {
+    let result = match path.symlink_metadata() {
+        Ok(data) if data.is_dir() => fs::remove_dir_all(path),
+        Ok(_) => fs::remove_file(path).or_else(|_| fs::remove_dir(path)),
+        Err(error) => Err(error),
+    };
+    match result {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// Changes a new file or folder, which a virus scanner may be reading.
+fn patiently(cancel: &CancelToken, change: impl Fn() -> io::Result<()>) -> io::Result<()> {
     let began = Instant::now();
     loop {
-        let result = fs::rename(from, to);
+        let result = change();
         let busy = result.as_ref().is_err_and(|error| {
             let code = ErrorInfo::from_io(error).code;
             matches!(code, ErrorCode::AccessDenied | ErrorCode::InUse)
@@ -544,4 +746,4 @@ fn bytes_in(path: &Path) -> u64 {
 
 #[cfg(test)]
 #[path = "install_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;
