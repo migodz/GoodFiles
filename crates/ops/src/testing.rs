@@ -3,6 +3,7 @@
 use crate::control::Control;
 use crate::disk::Disk;
 use crate::disk::faulty::{Fault, Faulty};
+use crate::disk::frail::Frail;
 #[cfg(not(windows))]
 use crate::disk::portable::Portable as Real;
 #[cfg(windows)]
@@ -73,12 +74,21 @@ impl Place {
         self.failing(0, Fault::Crash)
     }
 
-    pub fn failing(&self, at: usize, fault: Fault) -> Arc<Faulty<Real>> {
+    /// One that can fill up or disappear.
+    pub fn frail(&self) -> Arc<Frail<Real>> {
+        Arc::new(Frail::new(self.real()))
+    }
+
+    fn real(&self) -> Real {
         #[cfg(not(windows))]
         let real = Real::new(self.bin.then(|| self.all.join("bin")));
         #[cfg(windows)]
         let real = Real;
-        let mut disk = Faulty::new(real, at, fault);
+        real
+    }
+
+    pub fn failing(&self, at: usize, fault: Fault) -> Arc<Faulty<Real>> {
+        let mut disk = Faulty::new(self.real(), at, fault);
         if self.drives {
             disk = disk.with_drives(&self.at(""));
         }

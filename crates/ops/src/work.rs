@@ -24,4 +24,29 @@ pub trait Work: Send {
     /// Returns an error for each item that failed, with its path. Fails itself only when the
     /// operation as a whole is impossible, or was cancelled.
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>>;
+
+    /// Splits off some of the items that failed in the last attempt, so that only they are tried
+    /// again, or given up. `chosen` are their places in the last answer of [`Work::run`], in
+    /// ascending order, and never all of them. `None` when the failures belong together, and can
+    /// only be tried again all at once.
+    fn split(&mut self, _chosen: &[usize]) -> Option<Box<dyn Work>> {
+        None
+    }
+}
+
+/// Takes the items with these places, in ascending order, out of a list. For [`Work::split`]
+/// where the list has one item for each failure.
+pub fn take_chosen<T>(items: &mut Vec<T>, chosen: &[usize]) -> Vec<T> {
+    let mut taken = vec![];
+    let mut kept = vec![];
+    for (index, item) in std::mem::take(items).into_iter().enumerate() {
+        let list = if chosen.binary_search(&index).is_ok() {
+            &mut taken
+        } else {
+            &mut kept
+        };
+        list.push(item);
+    }
+    *items = kept;
+    taken
 }

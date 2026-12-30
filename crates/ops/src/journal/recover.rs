@@ -1,9 +1,9 @@
 //! Finds operations that a crash or power failure ended, and brings files and journal to an
 //! orderly state: every item has its proper name, and the journal says what happened.
 
+use super::running::{is_gone, keep, settle};
 use super::{
-    End, Journal, Known, REDO, UNDO, close, fail, is_gone, keep, lock_file, open_lock, select,
-    settle, store,
+    Amount, End, Journal, Known, REDO, UNDO, close, fail, lock_file, open_lock, select, store,
 };
 use crate::disk::{Disk, Facts, since_1601};
 use crate::effects::{Effect, Stamp};
@@ -230,14 +230,21 @@ impl Journal {
         }
         self.0.write(|db| {
             if complete {
-                let items: u32 = db
+                let amount = db
                     .query_row(
-                        "SELECT count(*) FROM effects WHERE operation = ?1",
-                        [operation.id],
-                        |row| row.get(0),
+                        "SELECT items + (SELECT count(*) FROM effects WHERE operation = ?1),
+                         bytes, verified FROM operations WHERE id = ?2",
+                        [operation.id, operation.entry],
+                        |row| {
+                            Ok(Amount {
+                                items: row.get(0)?,
+                                bytes: row.get::<_, i64>(1)?.cast_unsigned(),
+                                verified: row.get(2)?,
+                            })
+                        },
                     )
                     .map_err(fail)?;
-                close(db, operation.id, operation.entry, End::Interrupted, items)
+                close(db, operation.id, operation.entry, End::Interrupted, amount)
                     .map(drop)
                     .map_err(fail)
             } else {

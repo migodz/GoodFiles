@@ -1,0 +1,305 @@
+//! What a transfer waits for: decisions before it begins, space, and a connection.
+
+use super::*;
+use crate::disk::frail::Frail;
+use gf_contracts::ops::PauseReason;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn until(what: &dyn Fn() -> bool) {
+    let start = Instant::now();
+    while !what() {
+        if start.elapsed() > PATIENCE {
+            // The transfer has not ended either.
+            panic!("nothing happened");
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Runs a transfer that asks first, and what somebody does meanwhile.
+fn beside(
+    disk: &dyn Disk,
+    way: Way,
+    entries: Vec<Entry>,
+    conflicts: &Conflicts,
+    meanwhile: impl FnOnce(&Control, &Notes),
+) -> (Outcome, Notes) {
+    let notes = Notes::default();
+    let control = Control::new(Arc::default());
+    let lost = || false;
+    let outcome = std::thread::scope(|scope| {
+        let run = || way.run_with(&control, disk, conflicts, entries, vec![], &notes, &lost);
+        let running = scope.spawn(run);
+        let done = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            meanwhile(&control, &notes);
+        }));
+        if let Err(panic) = done {
+            control.cancel();
+            std::panic::resume_unwind(panic);
+        }
+        running.join().unwrap()
+    });
+    if !control.is_cancelled() {
+        assert_eq!(
+            (control.items() as i64, control.bytes() as i64),
+            (
+                notes.items.load(Ordering::Relaxed),
+                notes.bytes.load(Ordering::Relaxed)
+            ),
+        );
+    }
+    (outcome, notes)
+}
+
+fn asking() -> Conflicts {
+    Conflicts::new(None).asking_first()
+}
+
+fn decide(conflicts: &Conflicts, name: &str, resolution: Resolution) {
+    let open = conflicts.open(100);
+    let found = open.iter().find(|c| c.existing.path.ends_with(name));
+    let decision = ConflictDecision {
+        conflict: found.unwrap().id,
+        resolution,
+    };
+    conflicts.decide(&[decision], None).unwrap();
+}
+
+#[test]
+fn nothing_is_written_before_all_names_are_decided() {
+    for way in [COPY, MOVE] {
+        let place = Place::new();
+        for name in ["free", "one", "two"] {
+            place.put(&format!("a/{name}"), &format!("new {name}"));
+        }
+        place.put("b/one", "old one");
+        place.put("b/two", "old two");
+        let before = place.files("b");
+        let names = ["free", "one", "two"];
+        let entries = names.map(|n| place.entry(&format!("a/{n}"), &format!("b/{n}")));
+        let conflicts = asking();
+        let disk = place.disk();
+        let (outcome, _) = beside(&disk, way, entries.into(), &conflicts, |_, notes| {
+            until(&|| conflicts.count() == 2);
+            until(&|| lock(&notes.phases).last() == Some(&Phase::NeedsDecision));
+            decide(&conflicts, "one", Resolution::KeepBoth);
+            std::thread::sleep(Duration::from_millis(100));
+            assert_eq!(place.files("b"), before, "one is still open");
+            assert!(lock(&notes.staged).is_empty() && lock(&notes.effects).is_empty());
+            decide(&conflicts, "two", Resolution::Skip);
+        });
+        assert!(outcome.failures.is_empty());
+        assert_eq!(place.text("b/free"), "new free");
+        assert_eq!(place.text("b/one"), "old one");
+        assert_eq!(place.text("b/one (2)"), "new one");
+        assert_eq!(place.text("b/two"), "old two");
+        assert_eq!(place.has("a/one"), way.mode == Mode::Copy);
+        assert!(place.has("a/two"));
+    }
+}
+
+#[test]
+fn a_name_that_is_taken_later_stops_nobody() {
+    let place = Place::new();
+    place.put("a/f/x", "new x");
+    place.put("a/f/y", "new y");
+    place.put("a/z", "new z");
+    place.put("b/f/x", "old x");
+    let entries = vec![place.entry("a/f", "b/f"), place.entry("a/z", "b/z")];
+    let conflicts = asking();
+    let disk = place.disk();
+    let (outcome, _) = beside(&disk, COPY, entries, &conflicts, |_, _| {
+        until(&|| conflicts.count() == 1);
+        decide(&conflicts, "f", Resolution::Merge);
+        until(&|| conflicts.count() == 1 && place.has("b/f/y") && place.has("b/z"));
+        decide(&conflicts, "x", Resolution::Replace);
+    });
+    assert!(outcome.failures.is_empty());
+    assert_eq!(place.text("b/f/x"), "new x");
+}
+
+#[test]
+fn every_open_conflict_promises_a_name_of_its_own() {
+    let place = Place::new();
+    for folder in ["p", "q", "r"] {
+        place.put(&format!("{folder}/x.txt"), folder);
+    }
+    place.put("b/x.txt", "old");
+    place.put("b/x (2).txt", "old, too");
+    let entry = |folder| place.entry(&format!("{folder}/x.txt"), "b/x.txt");
+    let conflicts = asking();
+    let disk = place.disk();
+    let entries = ["p", "q", "r"].map(entry).into();
+    beside(&disk, COPY, entries, &conflicts, |_, _| {
+        until(&|| conflicts.count() == 3);
+        let open = conflicts.open(9);
+        let names: Vec<_> = open.iter().map(|c| &*c.keep_both_name).collect();
+        assert_eq!(names, ["x (3).txt", "x (4).txt", "x (5).txt"]);
+        let decisions = [(0, Resolution::Skip), (1, Resolution::KeepBoth)];
+        let decisions = decisions.map(|(index, resolution)| ConflictDecision {
+            conflict: open[index].id,
+            resolution,
+        });
+        conflicts
+            .decide(&decisions, Some(Resolution::KeepBoth))
+            .unwrap();
+    });
+    assert!(!place.has("b/x (3).txt"));
+    assert_eq!(place.text("b/x (4).txt"), "q");
+    assert_eq!(place.text("b/x (5).txt"), "r");
+}
+
+#[test]
+fn a_changed_file_is_another_conflict_and_a_deleted_one_is_none() {
+    let place = Place::new();
+    for name in ["changed", "free", "gone"] {
+        place.put(&format!("a/{name}"), name);
+        place.put(&format!("b/{name}"), "old");
+    }
+    let names = ["changed", "free", "gone"];
+    let entries = names.map(|n| place.entry(&format!("a/{n}"), &format!("b/{n}")));
+    let conflicts = asking();
+    let disk = place.disk();
+    let (outcome, _) = beside(&disk, COPY, entries.into(), &conflicts, |_, _| {
+        until(&|| conflicts.count() == 3);
+        let before = conflicts.open(1).remove(0);
+        fs::remove_file(place.at("b/free")).unwrap();
+        fs::remove_file(place.at("a/gone")).unwrap();
+        place.put("a/changed", "changed and longer");
+        place.put("b/changed (2)", "in the way");
+        until(&|| {
+            let open = conflicts.open(9);
+            open.len() == 1 && open[0].id != before.id && open[0].keep_both_name == "changed (3)"
+        });
+        let now = conflicts.open(1).remove(0);
+        assert_eq!(now.incoming.size, Some(18.0));
+        // Somebody decided about what was there before.
+        let old = ConflictDecision {
+            conflict: before.id,
+            resolution: Resolution::Replace,
+        };
+        conflicts.decide(&[old], None).unwrap();
+        assert_eq!(conflicts.count(), 1);
+        assert!(!place.has("b/free"), "still nothing is written");
+        decide(&conflicts, "changed", Resolution::Replace);
+    });
+    assert_eq!(codes(&outcome), [ErrorCode::NotFound]);
+    assert_eq!(place.text("b/free"), "free");
+    assert_eq!(place.text("b/gone"), "old");
+    assert_eq!(place.text("b/changed"), "changed and longer");
+}
+
+#[test]
+fn space_is_looked_for_before_anything_is_written() {
+    let place = Place::new();
+    place.put("a/x", "12345");
+    place.put("a/f/y", "1234567");
+    place.put("b/x", "old");
+    let disk = Frail::new(place.drives());
+    disk.has(Some(10));
+    let entries = vec![place.entry("a/x", "b/x"), place.entry("a/f", "b/f")];
+    let conflicts = asking();
+    let (outcome, _) = beside(&disk, MOVE, entries, &conflicts, |control, notes| {
+        until(&|| conflicts.count() == 1);
+        assert_eq!(control.paused(), None, "first the names");
+        decide(&conflicts, "x", Resolution::KeepBoth);
+        let missing = |control: &Control| match control.paused() {
+            Some(PauseReason::DiskFull { missing_bytes, .. }) => missing_bytes,
+            _ => 0.0,
+        };
+        until(&|| missing(control) == 2.0);
+        assert!(lock(&notes.staged).is_empty() && lock(&notes.effects).is_empty());
+        disk.has(Some(11));
+        control.resume();
+        until(&|| missing(control) == 1.0);
+        disk.has(Some(12));
+        control.resume();
+    });
+    assert!(outcome.failures.is_empty());
+    assert_eq!(place.text("b/f/y"), "1234567");
+    assert_eq!(place.files("a").len(), 0);
+}
+
+#[test]
+fn a_drive_that_fills_up_loses_nothing() {
+    for way in [COPY, MOVE] {
+        let place = Place::new();
+        for number in 0..6 {
+            place.put(&format!("a/f/{number}"), "12345");
+        }
+        fs::create_dir(place.at("b")).unwrap();
+        let disk = Frail::new(place.drives());
+        // Another application writes, too.
+        disk.claims_at_first(1000);
+        disk.has(Some(17));
+        let entries = vec![place.entry("a/f", "b/f")];
+        let conflicts = asking();
+        let (outcome, _) = beside(&disk, way, entries, &conflicts, |control, _| {
+            until(&|| control.is_paused());
+            let Some(PauseReason::DiskFull { missing_bytes, .. }) = control.paused() else {
+                panic!("{:?}", control.paused());
+            };
+            assert!(missing_bytes >= 3.0, "{missing_bytes}");
+            disk.has(None);
+            control.resume();
+        });
+        assert!(outcome.failures.is_empty());
+        assert_eq!(place.files("b/f").len(), 6);
+        no_temporary_files(&place);
+    }
+}
+
+/// The connection to one side is lost after every number of copies.
+#[test]
+fn a_transfer_goes_on_when_the_connection_is_back() {
+    for way in [COPY, MOVE] {
+        for (side, copies) in [("a", 1), ("b", 0), ("b", 1), ("b", 3)] {
+            let place = Place::new();
+            for number in 0..5 {
+                place.put(&format!("a/f/{number}"), &format!("file {number}"));
+            }
+            place.put("a/f/sub/x", "x");
+            fs::create_dir(place.at("b")).unwrap();
+            let wanted = place.files("a/f").len();
+            let disk = Frail::new(place.drives());
+            disk.lose_after(&place.at(side), copies);
+            let entries = vec![place.entry("a/f", "b/f")];
+            let way = Way { workers: 1, ..way };
+            let conflicts = Conflicts::new(None);
+            let (outcome, notes) = beside(&disk, way, entries, &conflicts, |control, _| {
+                until(&|| control.is_paused());
+                assert!(matches!(
+                    control.paused(),
+                    Some(PauseReason::ConnectionLost { .. })
+                ));
+                let there = place.files("a").len();
+                assert!(there + place.files("b").len() >= wanted);
+                disk.find();
+                control.resume();
+            });
+            assert!(outcome.failures.is_empty(), "{side} {copies}");
+            assert_eq!(place.files("b/f").len(), wanted, "{side} {copies}");
+            assert_eq!(place.has("a/f"), way.mode == Mode::Copy);
+            check_stamps(&place, &notes);
+            no_temporary_files(&place);
+        }
+    }
+}
+
+#[test]
+fn a_transfer_that_waits_can_be_cancelled() {
+    let place = Place::new();
+    place.put("a/x", "x");
+    place.put("a/y", "y");
+    fs::create_dir(place.at("b")).unwrap();
+    let disk = Frail::new(place.drives());
+    disk.lose_after(&place.at("b"), 1);
+    let entries = vec![place.entry("a/x", "b/x"), place.entry("a/y", "b/y")];
+    let way = Way { workers: 1, ..MOVE };
+    beside(&disk, way, entries, &Conflicts::new(None), |control, _| {
+        until(&|| control.is_paused());
+        control.cancel();
+    });
+    assert!(place.has("a/x") && place.has("a/y"));
+}

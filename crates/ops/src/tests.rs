@@ -4,9 +4,9 @@ use super::*;
 use crate::testing::Place;
 use gf_contracts::ItemRef;
 use gf_contracts::ops::{
-    ConflictDecision, ItemsChanged, JournalChangesQuery, JournalPart, JournalQuery, Operation,
-    OperationState, OperationStatus, OperationStep, Origin, Relocation, RenameChange, Resolution,
-    ResolveConflicts, StartOperation, TransferOptions,
+    CheckTarget, ConflictDecision, ItemsChanged, JournalChangesQuery, JournalPart, JournalQuery,
+    Operation, OperationState, OperationStatus, OperationStep, Origin, Relocation, RenameChange,
+    Resolution, ResolveConflicts, StartOperation, TransferOptions,
 };
 use gf_runtime::{EventData, Runtime, Sink, WindowId, WindowTask};
 use std::time::Instant;
@@ -392,4 +392,174 @@ fn the_recycle_bin_is_read_in_pages() {
     let second = recycled(&all, 10, first.next.as_deref()).unwrap();
     assert_eq!(second.items[0].id, ids(&all)[9]);
     assert!(recycled(&all, 5, Some("nonsense")).is_err());
+}
+
+/// Two files whose names are taken in `b`, and one that is free.
+fn taken_names(f: &Fixture) -> Operation {
+    Operation::Copy {
+        items: ["a/1", "a/2", "a/3"].map(|name| f.item(name)).into(),
+        target: f.path("b"),
+        options: TransferOptions::default(),
+    }
+}
+
+fn decide_all(f: &Fixture, task: gf_contracts::TaskId, rest: Resolution) {
+    f.call::<Resolve>(ResolveConflicts {
+        task,
+        decisions: vec![],
+        rest: Some(rest),
+    })
+    .unwrap();
+}
+
+#[test]
+fn nothing_is_written_before_the_user_has_decided() {
+    let f = Fixture::new(&["a/1", "a/2", "a/3", "b/1", "b/2"]);
+    let before = f.place.tree();
+    let task = f.begin(taken_names(&f), Origin::User);
+    let status = f.wait(task, OperationState::NeedsDecision);
+    assert_eq!((status.open_conflicts, status.conflicts.len()), (2, 2));
+    assert_eq!(status.conflicts[0].keep_both_name, "1 (2)");
+    assert!(!status.has_changes);
+    assert_eq!(f.place.tree(), before);
+    f.call::<Cancel>(TaskParams { task }).unwrap();
+    let status = f.wait(task, OperationState::Cancelled);
+    assert!(!status.has_changes && !status.can_undo);
+    assert_eq!(f.place.tree(), before);
+
+    let task = f.begin(taken_names(&f), Origin::User);
+    f.wait(task, OperationState::NeedsDecision);
+    decide_all(&f, task, Resolution::Skip);
+    let status = f.wait(task, OperationState::Done);
+    assert!(status.has_changes);
+    assert_eq!(f.place.tree()["b/3"], "contents of a/3");
+}
+
+#[test]
+fn what_a_client_begins_does_not_wait_for_somebody_in_front_of_the_window() {
+    let f = Fixture::new(&["a/1", "a/2", "a/3", "b/1", "b/2"]);
+    let client = Origin::Mcp {
+        client: "c".into(),
+        plan: "p".into(),
+    };
+    let task = f.begin(taken_names(&f), client);
+    let status = f.wait(task, OperationState::NeedsDecision);
+    assert!(status.has_changes);
+    assert_eq!(f.place.tree()["b/3"], "contents of a/3");
+    decide_all(&f, task, Resolution::KeepBoth);
+    f.wait(task, OperationState::Done);
+    assert_eq!(f.place.tree()["b/1 (2)"], "contents of a/1");
+}
+
+#[test]
+fn a_plan_creates_no_folder_before_names_are_decided() {
+    let f = Fixture::new(&["1", "2", "3", "old/2"]);
+    let before = f.place.tree();
+    let relocation = |from: &str, to: &str| Relocation {
+        item: f.item(from),
+        path: f.path(to),
+    };
+    let sort = || Operation::Arrange {
+        folders: vec![f.path("new")],
+        moves: vec![
+            relocation("1", "new/1"),
+            relocation("2", "old/2"),
+            // Its new name is free as soon as the other one has left.
+            relocation("3", "1"),
+        ],
+        options: TransferOptions::default(),
+    };
+    let task = f.begin(sort(), Origin::User);
+    let status = f.wait(task, OperationState::NeedsDecision);
+    assert_eq!((status.open_conflicts, status.has_changes), (1, false));
+    assert_eq!(f.place.tree(), before);
+    decide_all(&f, task, Resolution::KeepBoth);
+    f.wait(task, OperationState::Done);
+    let tree = f.place.tree();
+    let names: Vec<_> = tree.keys().map(String::as_str).collect();
+    assert_eq!(names, ["1", "new/", "new/1", "old/", "old/2", "old/2 (2)"]);
+    assert_eq!(tree["1"], "contents of 3");
+    assert_eq!(tree["old/2 (2)"], "contents of 2");
+}
+
+#[test]
+fn taken_names_are_found_without_starting() {
+    let f = Fixture::new(&["a/x", "a/y", "b/x"]);
+    let taken = |target: &str| {
+        let check = CheckTarget {
+            items: vec![f.item("a/x"), f.item("a/y")],
+            target: f.path(target),
+        };
+        f.call::<CheckTargetNames>(check).unwrap().taken
+    };
+    assert_eq!(taken("b"), [true, false]);
+    assert_eq!(taken("a"), [false, false], "they are there themselves");
+    assert_eq!(taken("missing"), [false, false]);
+}
+
+#[test]
+fn transfers_are_listed_and_cleared_and_can_still_be_undone() {
+    let mut f = Fixture::new(&["a/x", "b/", "c/", "one"]);
+    let list = |f: &Fixture, part| {
+        let query = JournalQuery {
+            limit: 100,
+            part,
+            before: None,
+        };
+        f.call::<GetJournal>(query).unwrap().entries
+    };
+    f.run(f.rename("one", "two"));
+    f.run(f.copy("a", "b", None));
+    let missing = f.begin(f.copy("missing", "b", None), Origin::User);
+    let failed = f.wait(missing, OperationState::Failed);
+    assert!(!failed.has_changes);
+    let moved = Operation::Move {
+        items: vec![f.item("two")],
+        target: f.path("c"),
+        options: TransferOptions::default(),
+    };
+    f.run(moved);
+    f.restart();
+    let transfers = list(&f, JournalPart::Transfers);
+    let states: Vec<_> = transfers.iter().map(|entry| entry.state).collect();
+    use OperationState::{Done, Failed};
+    assert_eq!(states, [Done, Failed, Done]);
+    let copy = &transfers[2];
+    assert!(copy.verified && copy.can_undo);
+    assert_eq!((copy.items, copy.bytes), (2, 15.0));
+    assert_eq!(copy.operation.chosen_items, 1);
+    assert_eq!(
+        copy.operation.sample_kind,
+        Some(gf_contracts::FileKind::Folder)
+    );
+    assert!(transfers[0].at_ms >= copy.at_ms);
+    assert_eq!(
+        list(&f, JournalPart::All).len(),
+        3,
+        "without the failed one"
+    );
+    f.run(f.rename("a/x", "y"));
+
+    f.call::<ClearTransfers>(Empty {}).unwrap();
+    assert!(list(&f, JournalPart::Transfers).is_empty());
+    assert!(f.call::<ListOperations>(Empty {}).unwrap().items.is_empty());
+    assert_eq!(list(&f, JournalPart::All).len(), 4);
+    f.undo(None);
+    f.undo(None);
+    assert!(f.place.tree().contains_key("two"));
+}
+
+#[test]
+fn what_makes_no_sense_for_a_task_is_refused() {
+    let f = Fixture::new(&["a", "b/"]);
+    let task = f.begin(f.copy("a", "b", None), Origin::User);
+    f.wait(task, OperationState::Done);
+    let target = f.path("b");
+    let error = f.call::<Redirect>(gf_contracts::ops::ChangeTarget { task, target });
+    assert_eq!(error.unwrap_err().code, ErrorCode::InvalidRequest);
+    let failures = vec![1];
+    let error = f.call::<SkipFailed>(gf_contracts::ops::SkipFailures { task, failures });
+    assert_eq!(error.unwrap_err().code, ErrorCode::InvalidRequest);
+    let speeds = f.call::<GetSpeedHistory>(TaskParams { task }).unwrap();
+    assert!(speeds.points.len() <= 200);
 }

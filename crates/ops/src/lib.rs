@@ -30,6 +30,7 @@ mod testing;
 #[cfg(test)]
 mod tests;
 mod transfer;
+mod trouble;
 mod work;
 mod works;
 
@@ -37,15 +38,16 @@ mod works;
 #[cfg(windows)]
 pub use elevated::run_helper;
 
-use commands::{plan, recycled, renames, resolve, reversal};
+use commands::{plan, recycled, renames, resolve, reversal, taken, with_target};
 use control::Speed;
 use disk::Disk;
 use elevated::Elevated;
 use gf_contracts::ops::{
-    Blockers, Cancel, CheckNames, ClearJournal, Failures, FindBlockers, GetFailures, GetJournal,
-    GetJournalChanges, GetRecycled, GetSpeedLimit, ListOperations, OperationList, Pause,
-    ReadProtected, Redo, RenameProblems, Resolve, Resume, RetryElevated, RetryFailed,
-    SetSpeedLimit, SpeedLimit, Start, TaskParams, Undo, UndoEntry,
+    Blockers, Cancel, CheckNames, CheckTargetNames, ClearJournal, ClearTransfers, Failures,
+    FindBlockers, GetFailures, GetJournal, GetJournalChanges, GetRecycled, GetSpeedHistory,
+    GetSpeedLimit, ListOperations, OperationList, Pause, ReadProtected, Redirect, Redo,
+    RenameProblems, Resolve, Resume, RetryElevated, RetryFailed, SetSpeedLimit, SkipFailed,
+    SpeedLimit, Start, TargetNames, TaskParams, Undo, UndoEntry,
 };
 use gf_contracts::settings::{GetSettings, SettingsChanged};
 use gf_contracts::{Empty, ErrorCode, ErrorInfo};
@@ -252,15 +254,32 @@ impl Parts {
         });
         let this = self.clone();
         builder.command::<RetryFailed>(move |context, params| {
-            this.ready(context)?.tasks.retry(params.task, None)?;
+            let tasks = &this.ready(context)?.tasks;
+            tasks.retry(params.task, params.failures.as_deref(), None)?;
             Ok(Empty {})
         });
         let this = self.clone();
         builder.command::<RetryElevated>(move |context, params| {
             let ready = this.ready(context)?;
-            ready.tasks.can_retry(params.task)?;
+            let chosen = params.failures.as_deref();
+            ready.tasks.can_retry(params.task, chosen)?;
             let elevated = Elevated::start(window(context))?;
-            ready.tasks.retry(params.task, Some(elevated))?;
+            ready.tasks.retry(params.task, chosen, Some(elevated))?;
+            Ok(Empty {})
+        });
+        let this = self.clone();
+        builder.command::<SkipFailed>(move |context, params| {
+            let tasks = &this.ready(context)?.tasks;
+            tasks.skip(params.task, &params.failures)?;
+            Ok(Empty {})
+        });
+        let this = self.clone();
+        builder.command::<Redirect>(move |context, params| {
+            let ready = this.ready(context)?;
+            ready.tasks.redirect(params.task, |request, origin| {
+                let operation = with_target(request, params.target)?;
+                plan(operation, origin, &*ready.disk, &resolve(context))
+            })?;
             Ok(Empty {})
         });
         let this = self.clone();
@@ -299,6 +318,17 @@ impl Parts {
             Ok(Failures {
                 items: tasks.failures(params.task, params.offset as usize, limit)?,
             })
+        });
+        let this = self.clone();
+        builder.command::<GetSpeedHistory>(move |context, params| {
+            this.ready(context)?.tasks.speeds(params.task)
+        });
+        let this = self.clone();
+        builder.command::<ClearTransfers>(move |context, _| {
+            let ready = this.ready(context)?;
+            ready.tasks.clear();
+            ready.journal.clear_transfers()?;
+            Ok(Empty {})
         });
         let this = self.clone();
         builder.command::<GetJournal>(move |context, query| {
@@ -343,6 +373,14 @@ impl Parts {
             let changes = renames(params.changes, &resolve(context))?;
             Ok(RenameProblems {
                 problems: rename::check(&changes, &*disk::system()),
+            })
+        });
+        builder.command::<CheckTargetNames>(|context, params| {
+            let items = params.items.iter().map(resolve(context));
+            let items = items.collect::<Result<Vec<_>>>()?;
+            let folder = paths::from_text(&params.target)?;
+            Ok(TargetNames {
+                taken: taken(&items, &folder, &*disk::system()),
             })
         });
         builder.command::<ReadProtected>(|context, params| {

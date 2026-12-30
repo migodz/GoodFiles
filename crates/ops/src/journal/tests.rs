@@ -1,10 +1,10 @@
 use super::recover::Recovered;
 use super::*;
 use crate::disk::{Facts, ItemKind};
-use crate::effects::Stamp;
+use crate::effects::{Recorder, Stamp};
 use crate::stamp::stamp_of;
 
-use gf_contracts::ops::OperationKind;
+use gf_contracts::ops::{JournalChangesQuery, JournalPart, JournalQuery};
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;

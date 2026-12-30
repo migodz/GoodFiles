@@ -19,10 +19,11 @@ mod track;
 pub use legal::contradictions;
 
 use crate::disk::Disk;
+use crate::look::Look;
 use crate::names::{folders, key};
 use crate::paths::shown;
 use crate::transfer::{Decision, Entry, Mode, Opened, Phase, Transfer};
-use crate::work::{Tools, Work};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -51,6 +52,8 @@ pub struct Arrange {
     /// What the transfer engine could not do in the last attempt.
     entries: Vec<Entry>,
     opened: Vec<Opened>,
+    /// Of the errors in the last answer.
+    failed: Vec<Option<String>>,
 }
 
 #[derive(Default)]
@@ -142,12 +145,91 @@ impl Work for Arrange {
         left.extend(moves);
         let again = |path: &Path| left.contains(path);
         self.track.close(tools.recorder, again);
+        let failed = result.iter().flatten().map(|error| error.path.clone());
+        self.failed = failed.collect();
         result
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        if !self.refused.is_empty() {
+            return None;
+        }
+        let taken = take_chosen(&mut self.failed, chosen);
+        let taken: HashSet<String> = taken.into_iter().flatten().collect();
+        // An error names the item or its new place.
+        let is_taken = |a: &Path, b: &Path| taken.contains(&shown(a)) || taken.contains(&shown(b));
+        let take = |item: &mut Relocation| is_taken(&item.from, &item.to);
+        let mut list = List {
+            moves: self.list.moves.extract_if(.., take).collect(),
+            ..List::default()
+        };
+        let take = |entry: &mut Entry| is_taken(&entry.source, &entry.target);
+        let entries: Vec<Entry> = self.entries.extract_if(.., take).collect();
+        let take = |path: &mut PathBuf| is_taken(path, path);
+        list.removals = self.list.removals.extract_if(.., take).collect();
+        // Both parts create the folders that they need, those above them included.
+        let needed = |list: &List, entries: &[Entry]| {
+            let moves = list.moves.iter().map(|relocation| &relocation.to);
+            above(moves.chain(entries.iter().map(|entry| &entry.target)))
+        };
+        let (here, there) = (needed(&self.list, &self.entries), needed(&list, &entries));
+        for folder in std::mem::take(&mut self.list.folders) {
+            let own = key(folder.0.as_os_str());
+            let is_chosen = is_taken(&folder.0, &folder.0);
+            if is_chosen || there.contains(&own) {
+                list.folders.push(folder.clone());
+            }
+            if !is_chosen || here.contains(&own) {
+                self.list.folders.push(folder);
+            }
+        }
+        Some(Box::new(Self {
+            list,
+            verify: self.verify,
+            refused: vec![],
+            checked: self.checked,
+            track: self.track.clone(),
+            entries,
+            opened: self.opened.iter().map(Opened::again).collect(),
+            failed: vec![],
+        }))
     }
 }
 
 /// What the user decided about a source and a target.
 type Decisions = HashMap<(PathBuf, PathBuf), Decision>;
+
+/// Has the user decide about all names that are taken by something that stays, before anything is
+/// created or moved.
+fn decide_first(tools: &Tools<'_>, list: &List, decisions: &mut Decisions) -> Result<()> {
+    if !tools.conflicts.asks_first() {
+        return Ok(());
+    }
+    tools.watch.phase(Phase::Preparing);
+    let old = |relocation: &Relocation| key(relocation.from.as_os_str());
+    let mut leaving: HashSet<Vec<u16>> = list.moves.iter().map(old).collect();
+    leaving.extend(list.removals.iter().map(|path| key(path.as_os_str())));
+    let mut look = Look::new(tools.disk, list.moves.iter().map(|r| r.to.as_path()));
+    let mut taken = vec![];
+    for Relocation { from, to } in &list.moves {
+        tools.control.check()?;
+        let new = key(to.as_os_str());
+        let leaves = leaving.contains(&new) || folders(&new).any(|above| leaving.contains(above));
+        if !leaves && look.is_taken(to) {
+            taken.push(Entry {
+                source: from.clone(),
+                target: to.clone(),
+                decision: decisions.get(&(from.clone(), to.clone())).copied(),
+            });
+        }
+    }
+    for entry in Transfer::new(tools, Mode::Move).ask_first(taken)? {
+        if let Some(decision) = entry.decision {
+            decisions.insert((entry.source, entry.target), decision);
+        }
+    }
+    Ok(())
+}
 
 impl Arrange {
     fn attempt(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
@@ -163,6 +245,10 @@ impl Arrange {
                 from: entry.source,
                 to: entry.target,
             });
+        }
+        if let Err(error) = decide_first(tools, &todo, &mut decisions) {
+            self.list = todo;
+            return Err(error);
         }
         let mut opened = std::mem::take(&mut self.opened);
         tools.watch.total(todo.len() as i64, 0);

@@ -22,14 +22,16 @@ use crate::disk::{Disk, Facts, ItemKind};
 use crate::effects::{Effect, Recorder, Stamp};
 use crate::names::numbered;
 use crate::paths::shown;
+use crate::trouble::{self, Verdict};
 use crate::work::Tools;
 use commit::Job;
 use gf_contracts::ops::{ChecksumAlgorithm, Difference, FileChecksum, Resolution};
 use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
 use queue::Queue;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use walk::Walk;
 
@@ -77,6 +79,12 @@ pub trait Watch: Send + Sync {
     fn conflicts(&self);
     /// An item is there; the contents of a new folder may still follow.
     fn created(&self, path: &Path);
+    /// An item is back that was deleted from `from`, or a folder that is created again.
+    fn restored(&self, _from: &Path, to: &Path) {
+        self.created(to);
+    }
+    /// What had this name is gone. The item that takes its place is told right after this.
+    fn replaced(&self, _path: &Path) {}
     fn moved(&self, from: &Path, to: &Path);
     /// While this is `true`, items exchange their names: what [`Watch::moved`] tells is then
     /// meant all at once and not one after another.
@@ -179,6 +187,63 @@ struct Item {
     root: Option<Arc<Root>>,
     /// How often another program took the name in the last moment.
     tries: u8,
+    /// How often a step failed for a reason that was over a moment later.
+    repeats: u8,
+    /// The name that the user was told for keeping both.
+    both: Option<PathBuf>,
+    /// The source was deleted while the user was asked.
+    gone: bool,
+    /// Items and bytes for which it stands, once they are counted.
+    weight: Option<(i64, i64)>,
+}
+
+impl Item {
+    /// Something that may meet another one under its name.
+    fn new(entry: Entry, facts: Facts, by_copy: bool) -> Self {
+        Self {
+            source: entry.source,
+            target: entry.target,
+            facts,
+            decision: entry.decision,
+            probe: true,
+            by_copy,
+            root: None,
+            tries: 0,
+            repeats: 0,
+            both: None,
+            gone: false,
+            weight: None,
+        }
+    }
+
+    /// Notes that the source was changed. Returns how many more bytes there are to copy.
+    fn set_facts(&mut self, facts: Facts) -> i64 {
+        let more = bytes(&facts) - bytes(&self.facts);
+        self.facts = facts;
+        match &mut self.weight {
+            Some(weight) if self.by_copy => {
+                weight.1 += more;
+                more
+            }
+            _ => 0,
+        }
+    }
+
+    fn into_entry(self) -> Entry {
+        Entry {
+            source: self.source,
+            target: self.target,
+            decision: self.decision,
+        }
+    }
+}
+
+fn bytes(facts: &Facts) -> i64 {
+    if facts.kind == ItemKind::File {
+        facts.size as i64
+    } else {
+        0
+    }
 }
 
 /// Shared by all threads of a transfer.
@@ -195,7 +260,14 @@ struct Run<'a> {
     /// Hashes of the names whose items are being replaced.
     replacing: Mutex<HashSet<u64>>,
     replaced: Condvar,
+    /// Bytes to copy that are known so far, and the count of the operation when this began.
+    expected: AtomicI64,
+    before: u64,
+    over: AtomicBool,
 }
+
+/// How often a step is made again whose trouble is over as soon as one looks.
+const REPEATS: u8 = 3;
 
 /// Threads that copy files. More bring little even on fast drives.
 const WORKERS: usize = 8;
@@ -244,6 +316,8 @@ impl<'a> Transfer<'a> {
     fn arrived(&self, source: &Path, target: &Path, gone: bool) {
         if gone && self.mode == Mode::Move {
             self.watch.moved(source, target);
+        } else if self.mode == Mode::Restore {
+            self.watch.restored(&self.known(source), target);
         } else {
             self.watch.created(target);
         }
@@ -274,25 +348,17 @@ impl<'a> Transfer<'a> {
     /// Returns when everything is done, failed or cancelled. `folders` come from the outcome
     /// whose failures are tried again.
     pub fn run(&self, entries: Vec<Entry>, folders: Vec<Opened>) -> Outcome {
-        let run = Run {
-            with: self,
-            queue: Queue::new(),
-            again: Mutex::default(),
-            failures: Mutex::default(),
-            temporary: AtomicU32::new(0),
-            staged: Mutex::default(),
-            large: Mutex::default(),
-            replacing: Mutex::default(),
-            replaced: Condvar::new(),
-        };
+        let run = Run::new(self);
         let folders = std::thread::scope(|scope| {
             // Lets the threads end, also when this one panics.
-            let closing = Closing(&run.queue);
+            let closing = Closing(&run);
             for _ in 0..self.workers.max(1) {
                 scope.spawn(|| run.work());
             }
+            scope.spawn(|| run.follow_conflicts());
             let mut walk = Walk::new(&run, folders);
             walk.prepare(entries);
+            walk.clear_the_way();
             walk.go();
             drop(closing);
             walk.finish()
@@ -304,24 +370,115 @@ impl<'a> Transfer<'a> {
     }
 }
 
-struct Closing<'a>(&'a Queue<Job>);
-
-impl Drop for Closing<'_> {
-    fn drop(&mut self) {
-        self.0.close();
+impl Transfer<'_> {
+    /// Compares the targets of these entries with what has their names, and waits until the user
+    /// has decided about all that are taken. Returns all with the decisions. For operations that
+    /// have to do something else before the transfer begins; does nothing once anything was
+    /// written, see [`Conflicts::asking_first`].
+    pub fn ask_first(&self, entries: Vec<Entry>) -> Result<Vec<Entry>> {
+        if !self.conflicts.asks_first() {
+            return Ok(entries);
+        }
+        if entries.is_empty() {
+            self.conflicts.begin();
+            return Ok(entries);
+        }
+        let run = Run::new(self);
+        let mut settled = std::thread::scope(|scope| {
+            let _closing = Closing(&run);
+            scope.spawn(|| run.follow_conflicts());
+            Walk::new(&run, vec![]).ask_about(entries)
+        });
+        self.control.check()?;
+        let failures = std::mem::take(&mut *lock(&run.failures)).into_iter();
+        // They fail again when their turn comes.
+        settled.extend(failures.map(|failure| failure.entry));
+        Ok(settled)
     }
 }
 
-impl Run<'_> {
+/// Lets the threads end.
+struct Closing<'a, 'b>(&'a Run<'b>);
+
+impl Drop for Closing<'_, '_> {
+    fn drop(&mut self) {
+        self.0.queue.close();
+        self.0.over.store(true, Ordering::Relaxed);
+        self.0.with.conflicts.wake();
+    }
+}
+
+impl<'a> Run<'a> {
+    fn new(with: &'a Transfer<'a>) -> Self {
+        Self {
+            with,
+            queue: Queue::new(),
+            again: Mutex::default(),
+            failures: Mutex::default(),
+            temporary: AtomicU32::new(0),
+            staged: Mutex::default(),
+            large: Mutex::default(),
+            replacing: Mutex::default(),
+            replaced: Condvar::new(),
+            expected: AtomicI64::new(0),
+            before: with.control.bytes(),
+            over: AtomicBool::new(false),
+        }
+    }
+
+    /// Adds to the work that is known, see [`Watch::total`].
+    fn total(&self, items: i64, bytes: i64) {
+        self.expected.fetch_add(bytes, Ordering::Relaxed);
+        self.with.watch.total(items, bytes);
+    }
+
+    fn follow_conflicts(&self) {
+        let with = self.with;
+        with.conflicts.follow(&self.over, || {
+            let free = |wanted: &Path, folder: bool| self.free_name(wanted, folder, &mut 2);
+            let renewed = with.conflicts.renew(with.disk, free);
+            if renewed.bytes != 0 {
+                self.total(0, renewed.bytes);
+            }
+            if renewed.changed {
+                with.watch.conflicts();
+            }
+        });
+    }
+
+    /// Whether a step that failed can be made again: when the reason passes, after the operation
+    /// has waited for that.
+    fn passes(&self, item: &mut Item, error: &ErrorInfo) -> bool {
+        let with = self.with;
+        let done = with.control.bytes().saturating_sub(self.before) as i64;
+        let left = self.expected.load(Ordering::Relaxed) - done;
+        let needed = left.max(bytes(&item.facts)).max(1).cast_unsigned();
+        let folder = item.target.parent().unwrap_or(&item.target);
+        match trouble::judge(with.disk, error, Some(&item.source), folder, needed) {
+            Verdict::Fails => false,
+            Verdict::Again => {
+                item.repeats += 1;
+                item.repeats <= REPEATS && with.control.check().is_ok()
+            }
+            Verdict::Waits(reason) => with.control.halt(reason).is_ok(),
+        }
+    }
+
+    /// Fails an item, or has it looked at again when the reason passes.
+    fn fail_or_repeat(&self, mut item: Item, error: ErrorInfo) {
+        if self.passes(&mut item, &error) {
+            item.probe = true;
+            lock(&self.again).push(item);
+        } else {
+            self.fail(item, error);
+        }
+    }
+
     /// Items and bytes for which an item stands.
     fn weigh(&self, item: &Item) -> (i64, i64) {
-        let bytes = |facts: &Facts| {
-            if facts.kind == ItemKind::File {
-                facts.size as i64
-            } else {
-                0
-            }
-        };
+        if let Some(weight) = item.weight {
+            return weight;
+        }
         let mut sum = (1, if item.by_copy { bytes(&item.facts) } else { 0 });
         let mut folders = vec![];
         if item.by_copy && item.facts.is_folder() {
@@ -345,7 +502,7 @@ impl Run<'_> {
     /// Leaves an item where it is.
     fn skip(&self, item: Item) {
         let (items, bytes) = self.weigh(&item);
-        self.with.watch.total(1 - items, -bytes);
+        self.total(1 - items, -bytes);
         self.with.control.finished_item();
     }
 
@@ -354,17 +511,12 @@ impl Run<'_> {
             return;
         }
         let (items, bytes) = self.weigh(&item);
-        self.with.watch.total(1 - items, -bytes);
+        self.total(1 - items, -bytes);
         self.fail_alone(item, error);
     }
 
     fn fail_alone(&self, item: Item, error: ErrorInfo) {
-        let entry = Entry {
-            source: item.source,
-            target: item.target,
-            decision: item.decision,
-        };
-        self.report(error, entry);
+        self.report(error, item.into_entry());
     }
 
     fn report(&self, mut error: ErrorInfo, entry: Entry) {
@@ -390,13 +542,25 @@ impl Run<'_> {
         }
     }
 
+    /// The name for an item that is kept beside another one: `told` to the user, if possible.
+    fn name_beside(
+        &self,
+        told: Option<PathBuf>,
+        wanted: &Path,
+        folder: bool,
+        number: &mut u32,
+    ) -> PathBuf {
+        let told = told.filter(|path| self.with.disk.facts(path).is_err());
+        told.unwrap_or_else(|| self.free_name(wanted, folder, number))
+    }
+
     /// The next name that seems to be free. Whether it is shows when it is used.
     fn free_name(&self, wanted: &Path, folder: bool, number: &mut u32) -> PathBuf {
         loop {
             let name = numbered(wanted.file_name().unwrap_or_default(), folder, *number);
             let path = wanted.with_file_name(name);
             *number += 1;
-            if self.with.disk.facts(&path).is_err() {
+            if !self.with.conflicts.is_promised(&path) && self.with.disk.facts(&path).is_err() {
                 return path;
             }
         }
@@ -451,8 +615,8 @@ impl Opened {
     }
 
     /// For another attempt. The effect of the first one is complete, so what happens to the
-    /// folder now is recorded.
-    fn again(&self) -> Self {
+    /// folder now is recorded. Several attempts can have the same folder: the last one deletes it.
+    pub fn again(&self) -> Self {
         Self {
             source: self.source.clone(),
             target: self.target.clone(),

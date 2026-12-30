@@ -1,10 +1,9 @@
 //! Copying groups of files, and giving items their final names.
 
-use super::conflicts::{Action, Existing, hash};
+use super::conflicts::{Action, Existing, hash_of};
 use super::{Item, Mode, NUMBERS, Run, lock};
 use crate::disk::{Facts, ItemKind};
 use crate::effects::{Effect, Stamp};
-use crate::names::key;
 use crate::paths::{failed, shown};
 use crate::stamp::stamp_of;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -37,6 +36,8 @@ struct Place {
     to: PathBuf,
     action: Option<Action>,
     folder: bool,
+    /// The name that the user was told for keeping both.
+    both: Option<PathBuf>,
     /// `from` is a temporary name or a place in the recycle bin, and what it holds is complete.
     prepared: bool,
     /// Where the item came from and its stamp, unless it is part of a new folder.
@@ -52,6 +53,14 @@ struct Placed {
     lost: bool,
     /// This operation had brought the replaced item, too.
     own: bool,
+}
+
+impl Placed {
+    fn tell_replaced(&self, run: &Run<'_>) {
+        if self.lost || self.cleared.as_ref().is_some_and(Cleared::is_done) {
+            run.with.watch.replaced(&self.to);
+        }
+    }
 }
 
 /// Nobody else replaces the item with this name until this is dropped.
@@ -118,12 +127,38 @@ impl Run<'_> {
     }
 
     /// `None` when it was cancelled or failed.
-    fn copy(&self, Job { item, action }: Job) -> Option<Copied> {
+    fn copy(&self, Job { mut item, action }: Job) -> Option<Copied> {
         let with = self.with;
-        with.control.check().ok()?;
-        with.watch.current(&with.known(&item.source));
-        let mut bytes = 0;
-        let result = (|| {
+        loop {
+            with.control.check().ok()?;
+            with.watch.current(&with.known(&item.source));
+            let mut bytes = 0;
+            match self.copy_once(&item, &mut bytes) {
+                Ok((expected, temporary)) => {
+                    return Some(Copied {
+                        item,
+                        action,
+                        temporary,
+                        expected,
+                        copy: expected,
+                        bytes,
+                    });
+                }
+                Err(error) => {
+                    with.control.forget(bytes);
+                    if !self.passes(&mut item, &error) {
+                        self.fail(item, error);
+                        return None;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Returns what the source was before, and the name of the copy.
+    fn copy_once(&self, item: &Item, bytes: &mut u64) -> Result<(Facts, PathBuf)> {
+        let with = self.with;
+        {
             let mut expected = item.facts;
             if with.moving() {
                 // What the folder said may be old, and the source is deleted by this.
@@ -142,25 +177,10 @@ impl Run<'_> {
             let large = item.facts.kind == ItemKind::File && item.facts.size >= LARGE;
             let _alone = large.then(|| lock(&self.large));
             with.disk.copy(&item.source, &temporary, &mut |more| {
-                bytes += more;
+                *bytes += more;
                 with.control.moved(more)
             })?;
             Ok((expected, temporary))
-        })();
-        match result {
-            Ok((expected, temporary)) => Some(Copied {
-                item,
-                action,
-                temporary,
-                expected,
-                copy: expected,
-                bytes,
-            }),
-            Err(error) => {
-                with.control.forget(bytes);
-                self.fail(item, error);
-                None
-            }
         }
     }
 
@@ -173,13 +193,14 @@ impl Run<'_> {
         let with = self.with;
         let written = self.flush(group.iter().map(|copied| &*copied.temporary).collect());
         let mut good = vec![];
+        let mut bad = vec![];
         for (mut copied, written) in group.into_iter().zip(written) {
             match written.and_then(|()| self.check(&copied)) {
                 Ok(facts) => {
                     copied.copy = facts;
                     good.push(copied);
                 }
-                Err(error) => self.discard(copied, error),
+                Err(error) => bad.push((copied, error)),
             }
         }
         let places = good.iter().map(|copied| {
@@ -190,6 +211,7 @@ impl Run<'_> {
                 to: copied.item.target.clone(),
                 action: copied.action,
                 folder: false,
+                both: copied.item.both.clone(),
                 prepared: true,
                 record: copied.item.root.is_none().then_some((source, stamp)),
             }
@@ -199,8 +221,8 @@ impl Run<'_> {
         for (copied, placed) in good.into_iter().zip(placed) {
             match placed {
                 Ok(placed) => arrived.push((copied, placed)),
-                Err(NotPlaced::Failed(error)) => self.discard(copied, error),
-                Err(NotPlaced::OtherDrive) => self.discard(copied, ErrorCode::Internal.into()),
+                Err(NotPlaced::Failed(error)) => bad.push((copied, error)),
+                Err(NotPlaced::OtherDrive) => bad.push((copied, ErrorCode::Internal.into())),
                 Err(NotPlaced::Taken) => {
                     self.remove_temporary(&copied.temporary);
                     with.control.forget(copied.bytes);
@@ -222,17 +244,41 @@ impl Run<'_> {
             arrived.iter().map(|_| Ok(())).collect()
         };
         let mut settled = vec![];
-        for ((copied, placed), durable) in arrived.into_iter().zip(durable) {
-            let removed = durable.and_then(|()| {
-                if with.moving() {
-                    with.disk.remove_file(&copied.item.source, &copied.expected)
-                } else {
-                    Ok(())
-                }
-            });
+        for ((mut copied, placed), durable) in arrived.into_iter().zip(durable) {
+            let removed = if with.moving() {
+                self.remove_source(&mut copied, &placed.to, durable)
+            } else {
+                Ok(())
+            };
             self.arrive(copied, placed, removed, &mut settled);
         }
         self.settle(settled);
+        // Last, because this may wait for long.
+        for (copied, error) in bad {
+            self.discard(copied, error);
+        }
+    }
+
+    /// Deletes a source once its copy, whose name is `durable` or could not be flushed, is.
+    fn remove_source(&self, copied: &mut Copied, copy: &Path, durable: Result<()>) -> Result<()> {
+        let disk = self.with.disk;
+        let mut result = durable;
+        loop {
+            let named = result.is_ok();
+            if named {
+                result = disk.remove_file(&copied.item.source, &copied.expected);
+            }
+            match result {
+                Err(error) if self.passes(&mut copied.item, &error) => {
+                    result = if named {
+                        Ok(())
+                    } else {
+                        disk.flush(&[copy]).map_err(|e| failed(&e, copy))
+                    };
+                }
+                result => return result,
+            }
+        }
     }
 
     /// Reports a file that has its name. `removed` tells whether the source was deleted, which
@@ -256,6 +302,7 @@ impl Run<'_> {
             if let Some(root) = &copied.item.root {
                 root.add(&placed.to, &copied.copy);
             } else {
+                placed.tell_replaced(self);
                 with.arrived(source, &placed.to, moved);
             }
         }
@@ -347,10 +394,13 @@ impl Run<'_> {
         files.iter().map(flush).collect()
     }
 
+    /// Gives a copy up, and makes another one when the reason passes.
     fn discard(&self, copied: Copied, error: ErrorInfo) {
-        self.remove_temporary(&copied.temporary);
         self.with.control.forget(copied.bytes);
-        self.fail(copied.item, error);
+        self.remove_temporary(&copied.temporary);
+        self.fail_or_repeat(copied.item, error);
+        // It could not be deleted while the drive did not answer.
+        self.remove_temporary(&copied.temporary);
     }
 
     fn remove_temporary(&self, path: &Path) {
@@ -380,6 +430,7 @@ impl Run<'_> {
                 to: item.target.clone(),
                 action: *action,
                 folder: item.facts.is_folder(),
+                both: item.both.clone(),
                 prepared: matches!(with.mode, Mode::Place | Mode::Restore),
                 record: Some((item.source.clone(), *stamp)),
             });
@@ -389,6 +440,7 @@ impl Run<'_> {
         for (((item, _), stamp), placed) in items.into_iter().zip(stamps).zip(placed) {
             match placed {
                 Ok(placed) => {
+                    placed.tell_replaced(self);
                     with.arrived(&item.source, &placed.to, true);
                     if let Some(id) = placed.effect {
                         let effect = with.arrival(&item.source, &placed.to, stamp, true);
@@ -399,6 +451,10 @@ impl Run<'_> {
                 }
                 Err(NotPlaced::Taken) => self.look_again(item),
                 Err(NotPlaced::OtherDrive) => crossing.push(item),
+                // Much was done for prepared items, while others are quickly tried again.
+                Err(NotPlaced::Failed(error)) if with.mode == Mode::Place => {
+                    self.fail_or_repeat(item, error);
+                }
                 Err(NotPlaced::Failed(error)) => self.fail(item, error),
             }
         }
@@ -415,7 +471,8 @@ impl Run<'_> {
         for (place, number) in places.iter_mut().zip(&mut numbers) {
             match place.action {
                 Some(Action::KeepBoth) => {
-                    place.to = self.free_name(&place.to, place.folder, number);
+                    let told = place.both.take();
+                    place.to = self.name_beside(told, &place.to, place.folder, number);
                 }
                 Some(Action::Replace(_)) => {
                     effects.push((recycled(&place.to, PathBuf::new()), None));
@@ -539,7 +596,7 @@ impl Run<'_> {
 
     /// Waits while another thread replaces the item with this name.
     pub(super) fn claim(&self, path: &Path) -> Claim<'_, '_> {
-        let name = hash(&key(path.as_os_str()));
+        let name = hash_of(path);
         let mut names = self
             .replaced
             .wait_while(lock(&self.replacing), |names| names.contains(&name))
@@ -612,6 +669,11 @@ impl Run<'_> {
 }
 
 impl Cleared {
+    /// Whether something was there.
+    pub(super) fn is_done(&self) -> bool {
+        self.bin.is_some()
+    }
+
     fn put_back(&mut self, run: &Run<'_>, path: &Path) {
         if let Some(bin) = &self.bin
             && run.with.disk.unrecycle(bin, path).is_ok()

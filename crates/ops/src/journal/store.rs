@@ -27,6 +27,7 @@ CREATE TABLE operations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     entry INTEGER REFERENCES operations(id) ON DELETE CASCADE,
     step INTEGER NOT NULL,
+    -- When it ended; until then, when it began.
     at_ms INTEGER NOT NULL,
     summary TEXT NOT NULL,
     automated INTEGER NOT NULL,
@@ -34,7 +35,16 @@ CREATE TABLE operations (
     -- The running copy of the application that works on it; see `Journal::recover`.
     owner TEXT,
     state INTEGER NOT NULL DEFAULT 0,
+    -- For entries: how the latest attempt ended, and what all attempts have finished.
+    outcome INTEGER NOT NULL DEFAULT 0,
     items INTEGER NOT NULL DEFAULT 0,
+    bytes INTEGER NOT NULL DEFAULT 0,
+    verified INTEGER NOT NULL DEFAULT 0,
+    -- For entries: whether they belong to the transfers, were removed from these, and ended
+    -- without a change. Those are only kept for the transfers.
+    transfer INTEGER NOT NULL DEFAULT 0,
+    hidden INTEGER NOT NULL DEFAULT 0,
+    empty INTEGER NOT NULL DEFAULT 0,
     -- For entries: whether it is undone, was passed over, and its latest finished operation.
     undone INTEGER NOT NULL DEFAULT 0,
     passed INTEGER NOT NULL DEFAULT 0,

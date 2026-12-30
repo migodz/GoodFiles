@@ -1,15 +1,17 @@
 //! Items whose name is taken, and what the user decided about them.
 
 use super::{Decision, Item};
-use crate::disk::{Facts, ItemKind};
+use crate::disk::{Disk, Facts, ItemKind};
 use crate::names::{folders, key};
 use crate::paths::shown;
 use gf_contracts::ops::{Conflict, ConflictDecision, FileFacts, Resolution};
-use gf_contracts::{ErrorCode, FileKind};
+use gf_contracts::{ErrorCode, FileKind, path_text};
 use gf_runtime::Result;
 use std::collections::HashSet;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -24,11 +26,16 @@ pub struct Conflicts {
 struct State {
     last: u32,
     open: Vec<Held>,
+    /// Hashes of the names for keeping both, of all open conflicts.
+    promised: HashSet<u64>,
     decided: Vec<Item>,
     rest: Option<Resolution>,
     /// Hashes of the paths that this operation gave to an item, as far as they are not inside
     /// one of them. Two that are the same by chance only mean that nothing is replaced.
     own: HashSet<u64>,
+    /// Names are compared with the target before anything is written, and the work waits until
+    /// the user has decided about all that are taken.
+    first: bool,
 }
 
 pub(super) struct Held {
@@ -38,6 +45,16 @@ pub(super) struct Held {
     pub known: PathBuf,
     pub existing: Existing,
     pub identical: Option<bool>,
+    /// The name that the item gets when both are kept.
+    pub both: PathBuf,
+}
+
+/// What came of looking at the files of open conflicts again.
+#[derive(Default)]
+pub(super) struct Renewed {
+    pub changed: bool,
+    /// The sources have so many more bytes to copy.
+    pub bytes: i64,
 }
 
 /// What to do with an item whose name is taken.
@@ -69,6 +86,12 @@ impl Conflicts {
         }
     }
 
+    /// The first run of the transfer engine asks about all taken names before it begins.
+    pub fn asking_first(self) -> Self {
+        self.lock().first = true;
+        self
+    }
+
     /// For another attempt at what failed: with the decision for all others that was made last,
     /// and the knowledge of what this operation has brought already.
     pub fn again(&self) -> Self {
@@ -77,6 +100,7 @@ impl Conflicts {
             state: Mutex::new(State {
                 rest: state.rest,
                 own: state.own.clone(),
+                first: state.first,
                 ..State::default()
             }),
             changed: Condvar::new(),
@@ -87,6 +111,16 @@ impl Conflicts {
     pub fn open(&self, limit: usize) -> Vec<Conflict> {
         let state = self.lock();
         state.open.iter().take(limit).map(Held::describe).collect()
+    }
+
+    /// The decision for all others that was made last.
+    pub fn rest(&self) -> Option<Resolution> {
+        self.lock().rest
+    }
+
+    /// Number of all open conflicts.
+    pub fn count(&self) -> usize {
+        self.lock().open.len()
     }
 
     /// Decisions about conflicts that are no longer open are ignored. `rest` applies to all
@@ -114,84 +148,178 @@ impl Conflicts {
             });
             let by_rest = || rest.and_then(|rest| held.action(rest, false));
             if held.item.decision.is_some() || by_rest().is_some() {
+                held.item.both = Some(held.both);
                 state.decided.push(held.item);
             } else {
                 state.open.push(held);
             }
         }
+        state.promised = state.open.iter().map(|held| hash_of(&held.both)).collect();
         drop(state);
         self.changed.notify_all();
         Ok(())
     }
 
-    /// Says what to do with an item whose name `existing` has. `None` when the user is asked,
-    /// who sees the source as `known`.
+    /// Says what to do with an item whose name `existing` has. `Err` gives the item back when
+    /// the user is to be asked, see [`Conflicts::ask`].
     pub(super) fn judge(
         &self,
-        mut item: Item,
-        existing: Facts,
-        known: PathBuf,
-    ) -> Option<(Item, Action)> {
+        item: Item,
+        existing: &Facts,
+    ) -> std::result::Result<(Item, Action), Box<Item>> {
+        self.lock().judge(item, existing)
+    }
+
+    /// Asks the user, who sees the source as `known`. `both` is the name that the item gets
+    /// when both are kept.
+    pub(super) fn ask(&self, item: Item, existing: Facts, known: PathBuf, both: PathBuf) {
         let mut state = self.lock();
-        let own = state.has_brought(&item.target);
-        let existing = Existing {
-            facts: existing,
-            own,
-        };
-        // Another item than the one that the user saw may have the name by now.
-        let holds = |decision: &Decision| {
-            let about = decision.about.as_ref();
-            about.is_none_or(|about| existing.facts.is_still(about))
-        };
-        item.decision = item.decision.filter(holds);
-        let chosen = item.decision.and_then(|decision| {
-            if own && decision.about.is_none() {
-                spare(decision.resolution, &item.facts, &existing)
-            } else {
-                action(decision.resolution, true, &item.facts, &existing)
+        // The decision for all others may have come in the last moment.
+        match state.judge(item, &existing) {
+            Ok((mut item, _)) => {
+                item.both = Some(both);
+                state.decided.push(item);
             }
-        });
-        let action = chosen.or_else(|| {
-            let rest = state.rest?;
-            if own {
-                spare(rest, &item.facts, &existing)
-            } else {
-                action(rest, false, &item.facts, &existing)
+            Err(item) => {
+                state.last += 1;
+                let existing = Existing {
+                    facts: existing,
+                    own: state.has_brought(&item.target),
+                };
+                let held = Held {
+                    id: state.last,
+                    identical: compare(&item.facts, &existing.facts),
+                    item: *item,
+                    known,
+                    existing,
+                    both,
+                };
+                state.promised.insert(hash_of(&held.both));
+                state.open.push(held);
             }
-        });
-        if let Some(action) = action {
-            return Some((item, action));
         }
-        state.last += 1;
-        let (id, facts) = (state.last, &existing.facts);
-        let differ = item.facts.kind != facts.kind || item.facts.size != facts.size;
-        let folders = item.facts.is_folder() || facts.is_folder();
-        let same = item.facts.id.is_some() && item.facts.id == facts.id;
-        let identical = if same {
-            Some(true)
-        } else {
-            (differ && !folders).then_some(false)
+        drop(state);
+        self.changed.notify_all();
+    }
+
+    /// Whether a name was promised for one of the open conflicts.
+    pub(super) fn is_promised(&self, path: &Path) -> bool {
+        self.lock().promised.contains(&hash_of(path))
+    }
+
+    /// Nothing was written yet, and all that can be asked is asked before that.
+    pub fn asks_first(&self) -> bool {
+        self.lock().first
+    }
+
+    /// Something is about to be written.
+    pub(super) fn begin(&self) {
+        self.lock().first = false;
+    }
+
+    /// Calls `look` about once a second while conflicts are open, until `over`.
+    pub(super) fn follow(&self, over: &AtomicBool, look: impl Fn()) {
+        let goes_on = || !over.load(Ordering::Relaxed);
+        let mut state = self.lock();
+        while goes_on() {
+            state = self
+                .changed
+                .wait_while(state, |state| state.open.is_empty() && goes_on())
+                .unwrap_or_else(|e| e.into_inner());
+            (state, _) = self
+                .changed
+                .wait_timeout_while(state, LOOK_AGAIN, |_| goes_on())
+                .unwrap_or_else(|e| e.into_inner());
+            if goes_on() && !state.open.is_empty() {
+                drop(state);
+                look();
+                state = self.lock();
+            }
+        }
+    }
+
+    /// Wakes [`Conflicts::follow`].
+    pub(super) fn wake(&self) {
+        // Under the lock, so that it is not missed.
+        let _state = self.lock();
+        self.changed.notify_all();
+    }
+
+    /// Looks at the files of the conflicts that the user sees. A changed one gets another number,
+    /// so that no decision applies to a file that nobody has seen. Where one of the two is gone,
+    /// so is the conflict. `free` finds another name when the one for keeping both is taken.
+    pub(super) fn renew(&self, disk: &dyn Disk, free: impl Fn(&Path, bool) -> PathBuf) -> Renewed {
+        let paths = |held: &Held| {
+            let item = &held.item;
+            let paths = [&item.source, &item.target, &held.both].map(PathBuf::clone);
+            (held.id, paths)
         };
-        state.open.push(Held {
-            id,
-            item,
-            known,
-            existing,
-            identical,
-        });
-        None
+        let seen: Vec<_> = self.lock().open.iter().take(SEEN).map(paths).collect();
+        let mut result = Renewed::default();
+        for (id, [source, target, both]) in seen {
+            let is_gone = |e: &std::io::Error| e.kind() == ErrorKind::NotFound;
+            let (source, target) = (disk.facts(&source), disk.facts(&target));
+            let is_taken = disk.facts(&both).is_ok();
+            let mut state = self.lock();
+            let Some(at) = state.open.iter().position(|held| held.id == id) else {
+                continue;
+            };
+            let gone = source.as_ref().is_err_and(is_gone);
+            if gone || target.as_ref().is_err_and(is_gone) {
+                let mut item = state.open.remove(at).item;
+                state.promised.remove(&hash_of(&both));
+                item.gone = gone;
+                state.decided.push(item);
+                self.changed.notify_all();
+                result.changed = true;
+                continue;
+            }
+            let new = state.last + 1;
+            let held = &mut state.open[at];
+            let changed = |now: &std::io::Result<Facts>, before: &Facts| {
+                now.as_ref()
+                    .ok()
+                    .filter(|now| !now.is_still(before))
+                    .copied()
+            };
+            let incoming = changed(&source, &held.item.facts);
+            let existing = changed(&target, &held.existing.facts);
+            if incoming.is_some() || existing.is_some() {
+                if let Some(facts) = incoming {
+                    result.bytes += held.item.set_facts(facts);
+                }
+                held.existing.facts = existing.unwrap_or(held.existing.facts);
+                held.identical = compare(&held.item.facts, &held.existing.facts);
+                held.id = new;
+                state.last = new;
+                result.changed = true;
+            }
+            if is_taken {
+                let held = &state.open[at];
+                let (id, folder) = (held.id, held.item.facts.is_folder());
+                let wanted = held.item.target.clone();
+                drop(state);
+                let other = free(&wanted, folder);
+                let mut state = self.lock();
+                if let Some(at) = state.open.iter().position(|held| held.id == id) {
+                    state.promised.remove(&hash_of(&both));
+                    state.promised.insert(hash_of(&other));
+                    state.open[at].both = other;
+                    result.changed = true;
+                }
+            }
+        }
+        result
     }
 
     /// Remembers that this operation gives this name to an item.
     pub(super) fn brought(&self, path: &Path) {
-        let name = hash(&key(path.as_os_str()));
-        self.lock().own.insert(name);
+        self.lock().own.insert(hash_of(path));
     }
 
     /// The item has gone again, or left the name to the one from before.
     pub(super) fn withdrew(&self, path: &Path) {
-        let name = hash(&key(path.as_os_str()));
-        self.lock().own.remove(&name);
+        self.lock().own.remove(&hash_of(path));
     }
 
     pub(super) fn has_brought(&self, path: &Path) -> bool {
@@ -239,6 +367,43 @@ impl Conflicts {
 }
 
 impl State {
+    fn judge(
+        &self,
+        mut item: Item,
+        existing: &Facts,
+    ) -> std::result::Result<(Item, Action), Box<Item>> {
+        let own = self.has_brought(&item.target);
+        let existing = Existing {
+            facts: *existing,
+            own,
+        };
+        // Another item than the one that the user saw may have the name by now.
+        let holds = |decision: &Decision| {
+            let about = decision.about.as_ref();
+            about.is_none_or(|about| existing.facts.is_still(about))
+        };
+        item.decision = item.decision.filter(holds);
+        let chosen = item.decision.and_then(|decision| {
+            if own && decision.about.is_none() {
+                spare(decision.resolution, &item.facts, &existing)
+            } else {
+                action(decision.resolution, true, &item.facts, &existing)
+            }
+        });
+        let action = chosen.or_else(|| {
+            let rest = self.rest?;
+            if own {
+                spare(rest, &item.facts, &existing)
+            } else {
+                action(rest, false, &item.facts, &existing)
+            }
+        });
+        match action {
+            Some(action) => Ok((item, action)),
+            None => Err(Box::new(item)),
+        }
+    }
+
     /// Whether this operation brought the item with this name, or a folder around it.
     fn has_brought(&self, path: &Path) -> bool {
         if self.own.is_empty() {
@@ -250,10 +415,14 @@ impl State {
     }
 }
 
-pub(super) fn hash(path: &[u16]) -> u64 {
+fn hash(path: &[u16]) -> u64 {
     let mut hasher = DefaultHasher::new();
     path.hash(&mut hasher);
     hasher.finish()
+}
+
+pub(super) fn hash_of(path: &Path) -> u64 {
+    hash(&key(path.as_os_str()))
 }
 
 impl Held {
@@ -267,10 +436,26 @@ impl Held {
             incoming: describe(&self.known, &self.item.facts),
             existing: describe(&self.item.target, &self.existing.facts),
             identical: self.identical,
-            keep_both_name: String::new(),
+            keep_both_name: self.both.file_name().map(path_text).unwrap_or_default(),
         }
     }
 }
+
+/// Whether two items have the same contents, as far as their facts tell.
+fn compare(incoming: &Facts, existing: &Facts) -> Option<bool> {
+    let differ = incoming.kind != existing.kind || incoming.size != existing.size;
+    let folders = incoming.is_folder() || existing.is_folder();
+    if incoming.id.is_some() && incoming.id == existing.id {
+        Some(true)
+    } else {
+        (differ && !folders).then_some(false)
+    }
+}
+
+/// How often the files of open conflicts are looked at.
+const LOOK_AGAIN: Duration = Duration::from_secs(1);
+/// As many conflicts as a status shows.
+const SEEN: usize = 100;
 
 /// Dates of FAT drives are exact to two seconds.
 pub const TOLERANCE: i64 = 20_000_000;

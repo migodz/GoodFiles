@@ -3,6 +3,8 @@
 use crate::arrange::{Arrange, Relocation};
 use crate::disk::Disk;
 use crate::journal::Step;
+use crate::look::Look;
+use crate::names::key;
 use crate::paths::{exact, from_text, shown};
 use crate::recycle::Recycled;
 use crate::rename;
@@ -29,6 +31,13 @@ pub fn plan(
     disk: &dyn Disk,
     resolve: &dyn Fn(&ItemRef) -> Result<PathBuf>,
 ) -> Result<Plan> {
+    let request = match &operation {
+        Operation::Copy { .. }
+        | Operation::Move { .. }
+        | Operation::Compress { .. }
+        | Operation::Extract { .. } => Some(operation.clone()),
+        _ => None,
+    };
     let paths = |items: &[ItemRef]| items.iter().map(resolve).collect::<Result<Vec<_>>>();
     let some = |items: &[ItemRef]| {
         if items.is_empty() {
@@ -39,6 +48,9 @@ pub fn plan(
     let mut rest = None;
     let mut heavy = false;
     let mut recorded = true;
+    let mut verified = false;
+    // Of an item that does not exist yet.
+    let mut sample_kind = None;
     let kind;
     let (mut sources, mut target) = (vec![], None);
     let work: Box<dyn Work> = match operation {
@@ -51,6 +63,7 @@ pub fn plan(
             sources = some(&items)?;
             let folder = from_text(&folder)?;
             (rest, heavy) = (options.on_conflict, true);
+            verified = options.verify;
             let work = Transfers::copy(sources.clone(), &folder, options.verify)?;
             target = Some(folder);
             Box::new(work)
@@ -64,6 +77,7 @@ pub fn plan(
             sources = some(&items)?;
             let folder = from_text(&folder)?;
             rest = options.on_conflict;
+            verified = options.verify;
             heavy = !same_drive(disk, &sources, &folder);
             let work = Transfers::relocate(sources.clone(), &folder, options.verify)?;
             target = Some(folder);
@@ -97,6 +111,7 @@ pub fn plan(
                 .chain(&folders);
             target = common_folder(targets);
             rest = options.on_conflict;
+            verified = options.verify;
             heavy = target
                 .as_ref()
                 .is_none_or(|to| !same_drive(disk, &sources, to));
@@ -135,6 +150,7 @@ pub fn plan(
             let items = paths(&items)?;
             heavy = !same_drive(disk, &items, &parent);
             sources = vec![parent.join(&name)];
+            sample_kind = Some(FileKind::Folder);
             let work = CreateFolder::new(&parent, &name, items)?;
             target = Some(parent);
             Box::new(work)
@@ -148,6 +164,10 @@ pub fn plan(
             let parent = from_text(&parent)?;
             let template = template.as_deref().map(from_text).transpose()?;
             sources = vec![parent.join(&name)];
+            sample_kind = Path::new(&name).extension().map(|extension| {
+                let extension = extension.to_str();
+                extension.map_or(FileKind::Other, FileKind::of_extension)
+            });
             let work = CreateFile::new(&parent, &name, template)?;
             target = Some(parent);
             Box::new(work)
@@ -249,6 +269,7 @@ pub fn plan(
             kind = OperationKind::Synchronise;
             let (left, right) = (from_text(&left)?, from_text(&right)?);
             heavy = true;
+            verified = verify;
             (sources, target) = (vec![left.clone()], Some(right.clone()));
             Box::new(Synchronise::new(left, right, changes, verify)?)
         }
@@ -287,30 +308,79 @@ pub fn plan(
             source: common_folder(&sources).as_deref().map(shown),
             target: target.as_deref().map(shown),
             chosen_items: u32::try_from(sources.len()).unwrap_or(u32::MAX),
-            sample_kind: None,
+            sample_kind,
             sample: sources
                 .first()
                 .map(|path| path.file_name().map_or_else(|| shown(path), path_text)),
         },
+        sample: sources.into_iter().next(),
         step: Step::Do,
         work,
         heavy,
         recorded,
+        verified,
         rest,
         passes: false,
+        request,
     })
+}
+
+/// The same operation with another target: a folder, or the path of an archive that is written.
+pub fn with_target(mut operation: Operation, new: String) -> Result<Operation> {
+    match &mut operation {
+        Operation::Copy { target, .. }
+        | Operation::Move { target, .. }
+        | Operation::Extract { target, .. }
+        | Operation::Compress {
+            archive: target, ..
+        } => *target = new,
+        _ => return Err(ErrorCode::InvalidRequest.into()),
+    }
+    Ok(operation)
+}
+
+/// Says for each item whether something else has its name in a folder.
+pub fn taken(items: &[PathBuf], folder: &Path, disk: &dyn Disk) -> Vec<bool> {
+    let places: Vec<Option<PathBuf>> = items
+        .iter()
+        .map(|item| Some(folder.join(item.file_name()?)))
+        .collect();
+    let mut look = Look::new(disk, places.iter().flatten().map(PathBuf::as_path));
+    let mut is_taken = |(item, place): (&PathBuf, &Option<PathBuf>)| {
+        let Some(place) = place else {
+            return false;
+        };
+        key(item.as_os_str()) != key(place.as_os_str()) && look.is_taken(place) && {
+            // The folder may be given by another path, such as that of a link.
+            let id = |path: &Path| disk.facts(path).ok()?.id;
+            let there = id(place);
+            there.is_none() || there != id(item) || !same_folder(disk, item, folder)
+        }
+    };
+    items.iter().zip(&places).map(&mut is_taken).collect()
+}
+
+/// Two names of one file, as hard links are, are different items.
+fn same_folder(disk: &dyn Disk, item: &Path, folder: &Path) -> bool {
+    let id = |path: &Path| disk.facts(path).ok()?.id;
+    item.parent()
+        .and_then(id)
+        .is_some_and(|parent| Some(parent) == id(folder))
 }
 
 /// Undoes or repeats a change.
 pub fn reversal(step: Step, reversal: crate::journal::Reversal, passes: bool) -> Plan {
     Plan {
         summary: reversal.summary,
+        sample: None,
         step,
         work: Box::new(Reverse::new(reversal.effects)),
         heavy: false,
         recorded: true,
+        verified: false,
         rest: None,
         passes,
+        request: None,
     }
 }
 

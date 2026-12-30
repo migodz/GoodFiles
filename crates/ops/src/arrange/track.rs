@@ -15,7 +15,13 @@ use std::sync::{Mutex, MutexGuard};
 #[derive(Default)]
 pub(super) struct Track(Mutex<State>);
 
-#[derive(Default)]
+impl Clone for Track {
+    fn clone(&self) -> Self {
+        Self(Mutex::new(self.lock().clone()))
+    }
+}
+
+#[derive(Default, Clone)]
 struct State {
     /// By their paths now.
     items: HashMap<PathBuf, Tracked>,
@@ -36,6 +42,7 @@ struct State {
     instead: HashMap<u64, Vec<(u64, PathBuf)>>,
 }
 
+#[derive(Clone)]
 struct Tracked {
     /// `None` for an item that had to follow its folder and has no effect of its own yet.
     id: Option<u64>,

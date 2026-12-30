@@ -1,7 +1,7 @@
 use super::split;
 use crate::paths::shown;
 use crate::transfer::{Entry, Mode, Opened, Transfer};
-use crate::work::{Tools, Work};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::path::{Path, PathBuf};
@@ -66,5 +66,14 @@ impl Work for Transfers {
         self.entries = entries;
         tools.control.check()?;
         Ok(errors)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(Self {
+            mode: self.mode,
+            verify: self.verify,
+            entries: take_chosen(&mut self.entries, chosen),
+            folders: self.folders.iter().map(Opened::again).collect(),
+        }))
     }
 }

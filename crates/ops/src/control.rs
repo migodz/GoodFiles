@@ -22,7 +22,8 @@ pub struct Control {
 
 #[derive(Default)]
 struct Wish {
-    paused: bool,
+    /// Why, while it is paused.
+    paused: Option<PauseReason>,
     cancelled: bool,
 }
 
@@ -40,12 +41,19 @@ impl Control {
         }
     }
 
+    /// Pauses for the user. What is paused already for a reason of its own stays so, but does
+    /// not go on by itself any more.
     pub fn pause(&self) {
-        self.lock().paused = true;
+        let mut wish = self.lock();
+        if matches!(wish.paused, None | Some(PauseReason::ConnectionLost { .. })) {
+            wish.paused = Some(PauseReason::User);
+        }
+        drop(wish);
+        self.changed.notify_all();
     }
 
     pub fn resume(&self) {
-        self.lock().paused = false;
+        self.lock().paused = None;
         self.changed.notify_all();
     }
 
@@ -55,28 +63,55 @@ impl Control {
     }
 
     pub fn is_paused(&self) -> bool {
-        self.lock().paused
+        self.lock().paused.is_some()
+    }
+
+    /// Why it is paused, or was when it was cancelled.
+    pub fn paused(&self) -> Option<PauseReason> {
+        self.lock().paused.clone()
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.lock().cancelled
     }
 
     /// Waits while the operation is paused.
     pub fn check(&self) -> Result<()> {
+        self.wait(self.lock())
+    }
+
+    /// Pauses for a reason that is not up to the user, and waits until the operation goes on.
+    /// Then the step that failed is made again. Fails with `cancelled` once it is cancelled.
+    ///
+    /// When several threads run into the same trouble, the first reason counts.
+    pub fn halt(&self, reason: PauseReason) -> Result<()> {
+        let mut wish = self.lock();
+        wish.paused.get_or_insert(reason);
+        self.wait(wish)
+    }
+
+    /// Waits for the given time while the connection is lost, and returns whether it still is.
+    pub fn stays_lost(&self, limit: Duration) -> bool {
+        let is_lost = |wish: &Wish| {
+            matches!(wish.paused, Some(PauseReason::ConnectionLost { .. })) && !wish.cancelled
+        };
+        let (wish, _) = self
+            .changed
+            .wait_timeout_while(self.lock(), limit, |wish| is_lost(wish))
+            .unwrap_or_else(|e| e.into_inner());
+        is_lost(&wish)
+    }
+
+    fn wait(&self, wish: MutexGuard<'_, Wish>) -> Result<()> {
         let wish = self
             .changed
-            .wait_while(self.lock(), |wish| wish.paused && !wish.cancelled)
+            .wait_while(wish, |wish| wish.paused.is_some() && !wish.cancelled)
             .unwrap_or_else(|e| e.into_inner());
         if wish.cancelled {
             Err(ErrorInfo::new(ErrorCode::Cancelled))
         } else {
             Ok(())
         }
-    }
-
-    /// Pauses for a reason that is not up to the user, and waits until the operation goes on.
-    /// Then the step that failed is made again. Fails with `cancelled` once it is cancelled.
-    #[expect(dead_code, reason = "its callers follow")]
-    pub fn halt(&self, _reason: PauseReason) -> Result<()> {
-        self.pause();
-        self.check()
     }
 
     /// Counts bytes that were transferred, and waits as long as the speed limit asks for.
@@ -264,6 +299,33 @@ mod tests {
             let result = receive.recv_timeout(Duration::from_secs(5)).unwrap();
             assert_eq!(result.is_err(), control.lock().cancelled);
             assert_eq!(control.bytes(), 5);
+        }
+    }
+
+    #[test]
+    fn a_reason_of_its_own_stays_until_the_work_goes_on() {
+        let full = PauseReason::DiskFull {
+            path: "D".into(),
+            missing_bytes: 1.0,
+        };
+        let lost = PauseReason::ConnectionLost { path: "N".into() };
+        for (reason, after_pausing) in [(full.clone(), full.clone()), (lost, PauseReason::User)] {
+            let control = control();
+            let worker = control.clone();
+            let halted = reason.clone();
+            let thread = std::thread::spawn(move || worker.halt(halted));
+            while !control.is_paused() {
+                std::thread::yield_now();
+            }
+            assert_eq!(control.paused(), Some(reason));
+            control.pause();
+            assert_eq!(control.paused(), Some(after_pausing));
+            control.resume();
+            assert_eq!(thread.join().unwrap(), Ok(()));
+            assert_eq!(control.paused(), None);
+            control.cancel();
+            let error = control.halt(full.clone()).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Cancelled);
         }
     }
 

@@ -6,6 +6,8 @@
 
 #[cfg(test)]
 pub mod faulty;
+#[cfg(test)]
+pub mod frail;
 #[cfg(not(windows))]
 pub mod portable;
 #[cfg(test)]
@@ -97,6 +99,12 @@ pub trait Disk: Send + Sync {
     /// left to hear the answer of [`Disk::recycle`]. Fails when the recycle bin cannot be read.
     fn recycled(&self, _path: &Path, _since: i64) -> io::Result<Option<PathBuf>> {
         Ok(None)
+    }
+
+    /// Bytes that this user can still write to the drive of a folder, which need not exist yet.
+    /// `None` when that is not known.
+    fn free(&self, folder: &Path) -> Option<u64> {
+        crate::trouble::free(folder)
     }
 
     /// Moves an item from its place in the recycle bin to a name that does not exist yet.

@@ -305,7 +305,7 @@ impl Reverse {
     fn bring_back(&mut self, tools: &Tools<'_>, gone: Vec<Gone>) {
         for Gone { item, id, bin } in gone.into_iter().rev() {
             if tools.disk.unrecycle(&bin, &item.path).is_ok() {
-                tools.watch.created(&item.path);
+                tools.watch.restored(&item.path, &item.path);
                 // In this order, or a crash in between would hide that it is there.
                 let _ = tools
                     .recorder
@@ -482,7 +482,7 @@ impl Reverse {
             self.finished(tools);
             match tools.disk.unrecycle(&item.bin, &path) {
                 Ok(()) => {
-                    tools.watch.created(&path);
+                    tools.watch.restored(&item.path, &path);
                     settled.push((id, Some(effect)));
                     if path != item.path {
                         elsewhere.push(item.id);

@@ -10,6 +10,8 @@ use std::io::{ErrorKind, Write};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+mod waiting;
+
 const PREFIX: &str = "~gf-test-";
 
 #[cfg(not(windows))]

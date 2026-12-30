@@ -2,13 +2,14 @@
 
 use super::{Out, Shared, Task};
 use crate::control::Control;
+use crate::names::folders;
 use crate::names::key;
 use crate::paths::shown;
 use crate::transfer::{Conflicts, Found, Phase, Watch};
 use gf_contracts::TaskId;
 use gf_contracts::ops::{
     ChecksumAlgorithm, Checksums, Conflict, Difference, Differences, FileChecksum, ItemsChanged,
-    OperationState, PathChange,
+    OperationState, PathChange, PauseReason, SpeedPoint,
 };
 use std::collections::{HashSet, VecDeque};
 use std::path::{Path, PathBuf};
@@ -22,8 +23,13 @@ const TICK: Duration = Duration::from_millis(100);
 /// The speed is the average of this time.
 const SPEED_OVER: Duration = Duration::from_secs(3);
 
-/// Changes that are sent together.
-const GROUP: usize = 200;
+/// Paths that are sent together at most.
+const GROUP: usize = 5000;
+/// Results that are sent together at most.
+const FOUND: usize = 200;
+
+/// Points of the speed that `ops.speedHistory` returns at most.
+const POINTS: usize = 200;
 
 /// Conflicts and failures that a status contains.
 pub const SHOWN: usize = 100;
@@ -38,6 +44,11 @@ pub struct Attempt {
     changed: AtomicBool,
     /// Goes on as soon as there is a place for it.
     queued: AtomicBool,
+    /// Paused by itself, and that was taken notice of.
+    halted: AtomicBool,
+    /// It has begun to write something, and has told that something changed.
+    changes: AtomicBool,
+    told: AtomicBool,
     now: Mutex<Now>,
 }
 
@@ -46,11 +57,52 @@ struct Now {
     current: Option<PathBuf>,
     /// Bytes at earlier times.
     speeds: VecDeque<(Instant, u64)>,
+    history: History,
+}
+
+/// The speed at the bytes that were done then, evenly spread.
+#[derive(Default)]
+struct History {
+    points: Vec<(u64, f64)>,
+    /// Bytes between two of them at least.
+    distance: u64,
+}
+
+impl History {
+    fn add(&mut self, bytes: u64, speed: f64) {
+        let last = self.points.last().map_or(0, |(at, _)| *at);
+        if bytes < last + self.distance.max(1) {
+            return;
+        }
+        self.points.push((bytes, speed));
+        if self.points.len() >= 2 * POINTS {
+            // The next points come at the new distance, too.
+            self.points = self.thinned();
+            self.distance = bytes / POINTS as u64;
+        }
+    }
+
+    fn thinned(&self) -> Vec<(u64, f64)> {
+        let Some((all, _)) = self.points.last() else {
+            return vec![];
+        };
+        let mut thin: Vec<(u64, f64)> = vec![];
+        let part = |bytes: u64| u128::from(bytes) * POINTS as u128 / (u128::from(*all) + 1);
+        for point in &self.points {
+            match thin.last_mut() {
+                // The latest of each part, so that the end of the curve is there.
+                Some(last) if part(last.0) == part(point.0) => *last = *point,
+                _ => thin.push(*point),
+            }
+        }
+        thin
+    }
 }
 
 /// Numbers for the status.
 pub struct Progress {
     pub state: OperationState,
+    pub paused: Option<PauseReason>,
     pub done_items: u64,
     pub total_items: u64,
     pub done_bytes: u64,
@@ -59,6 +111,7 @@ pub struct Progress {
     pub remaining_ms: Option<f64>,
     pub current: Option<String>,
     pub conflicts: Vec<Conflict>,
+    pub open_conflicts: usize,
 }
 
 impl Attempt {
@@ -70,10 +123,14 @@ impl Attempt {
             bytes: AtomicI64::new(0),
             changed: AtomicBool::new(false),
             queued: AtomicBool::new(false),
+            halted: AtomicBool::new(false),
+            changes: AtomicBool::new(false),
+            told: AtomicBool::new(false),
             now: Mutex::new(Now {
                 state: OperationState::Queued,
                 current: None,
                 speeds: VecDeque::new(),
+                history: History::default(),
             }),
         }
     }
@@ -84,6 +141,28 @@ impl Attempt {
 
     pub fn set_queued(&self, queued: bool) {
         self.queued.store(queued, Ordering::Relaxed);
+    }
+
+    pub fn is_queued(&self) -> bool {
+        self.queued.load(Ordering::Relaxed)
+    }
+
+    pub fn set_halted(&self, halted: bool) {
+        self.halted.store(halted, Ordering::Relaxed);
+    }
+
+    /// Whether something was created, moved or removed.
+    pub fn has_told(&self) -> bool {
+        self.told.load(Ordering::Relaxed)
+    }
+
+    pub fn history(&self) -> Vec<SpeedPoint> {
+        let points = self.lock().history.thinned().into_iter();
+        let point = |(bytes, bytes_per_second)| SpeedPoint {
+            done_bytes: bytes as f64,
+            bytes_per_second,
+        };
+        points.map(point).collect()
     }
 
     pub fn state(&self) -> OperationState {
@@ -97,13 +176,15 @@ impl Attempt {
         // Copies that were given up are taken back a moment later.
         let done_bytes = self.control.bytes().min(total_bytes);
         let ended = is_end(now.state);
-        let paused = self.control.is_paused() && !ended;
+        let queued = self.is_queued();
+        let reason = self.control.paused().filter(|_| !ended && !queued);
+        let paused = reason.is_some();
         let speed = if paused || ended { 0.0 } else { now.speed() };
         let left = (total_bytes - done_bytes) as f64;
         Progress {
             state: if ended {
                 now.state
-            } else if self.queued.load(Ordering::Relaxed) {
+            } else if queued {
                 OperationState::Queued
             } else if paused {
                 OperationState::Paused
@@ -118,6 +199,8 @@ impl Attempt {
             remaining_ms: (speed > 0.0).then(|| left / speed * 1e3),
             current: now.current.as_deref().map(shown).filter(|_| !ended),
             conflicts: self.conflicts.open(SHOWN),
+            open_conflicts: self.conflicts.count(),
+            paused: reason,
         }
     }
 
@@ -128,6 +211,10 @@ impl Attempt {
         now.speeds.push_back((time, bytes));
         while now.speeds.len() > 2 && time - now.speeds[1].0 > SPEED_OVER {
             now.speeds.pop_front();
+        }
+        let speed = now.speed();
+        if speed > 0.0 {
+            now.history.add(bytes, speed);
         }
     }
 
@@ -158,7 +245,7 @@ pub fn is_end(state: OperationState) -> bool {
 /// Turns what the operation tells into events, at most ten times a second.
 pub struct Reporter<'a> {
     shared: &'a Arc<Shared>,
-    task: &'a Task,
+    task: &'a Arc<Task>,
     attempt: Arc<Attempt>,
     group: Mutex<Group>,
     /// Keeps the groups in order.
@@ -175,6 +262,8 @@ struct Group {
     /// Where something is after the changes so far, and where something was before them.
     now: HashSet<Vec<u16>>,
     before: HashSet<Vec<u16>>,
+    /// Like `created`, for items that were deleted before, with the paths from then.
+    restored: Vec<PathChange>,
     together: bool,
     algorithm: Option<ChecksumAlgorithm>,
     checksums: Vec<FileChecksum>,
@@ -182,7 +271,7 @@ struct Group {
 }
 
 impl<'a> Reporter<'a> {
-    pub fn new(shared: &'a Arc<Shared>, task: &'a Task, attempt: Arc<Attempt>) -> Self {
+    pub fn new(shared: &'a Arc<Shared>, task: &'a Arc<Task>, attempt: Arc<Attempt>) -> Self {
         Self {
             shared,
             task,
@@ -209,6 +298,11 @@ impl<'a> Reporter<'a> {
             drop(closed);
             self.attempt.sample();
             self.send(false);
+            if self.attempt.control.is_paused()
+                && !self.attempt.halted.swap(true, Ordering::Relaxed)
+            {
+                self.shared.halted(self.task, &self.attempt);
+            }
             let now = (self.attempt.control.items(), self.attempt.control.bytes());
             // While bytes stand still the speed falls.
             let slows = self.attempt.lock().speed() > 0.0;
@@ -226,6 +320,14 @@ impl<'a> Reporter<'a> {
         self.closing.notify_all();
     }
 
+    /// Something is about to be written.
+    pub fn changes(&self) {
+        if !self.attempt.changes.swap(true, Ordering::Relaxed) {
+            self.task.begins_to_change();
+            self.changed();
+        }
+    }
+
     fn changed(&self) {
         self.attempt.changed.store(true, Ordering::Relaxed);
     }
@@ -233,6 +335,9 @@ impl<'a> Reporter<'a> {
     /// Adds changes to the group. All of one group count at the same time, so one that follows
     /// from another begins a new group.
     fn add(&self, add: impl FnOnce(&mut Group), follows: impl FnOnce(&Group) -> bool) {
+        // Also what is deleted for good, without a record.
+        self.changes();
+        self.attempt.told.store(true, Ordering::Relaxed);
         let mut group = self.lock();
         if !group.together && (group.len() >= GROUP || follows(&group)) {
             drop(group);
@@ -248,10 +353,13 @@ impl<'a> Reporter<'a> {
         if group.together && !all {
             return;
         }
-        let ready = std::mem::take(&mut *group);
+        let mut ready = std::mem::take(&mut *group);
         drop(group);
         let task = TaskId(self.task.id);
         if ready.len() > 0 {
+            // The contract does not tell them apart yet.
+            let restored = ready.restored.into_iter().map(|change| change.to);
+            ready.created.extend(restored);
             self.shared.send(Out::Items(ItemsChanged {
                 task,
                 created: ready.created,
@@ -281,7 +389,13 @@ impl<'a> Reporter<'a> {
 
 impl Group {
     fn len(&self) -> usize {
-        self.created.len() + self.moved.len() + self.removed.len()
+        self.created.len() + self.restored.len() + self.moved.len() + self.removed.len()
+    }
+
+    /// Whether something came to this path, or to a folder around it, in this group.
+    fn is_new(&self, path: &[u16]) -> bool {
+        !self.now.is_empty()
+            && (self.now.contains(path) || folders(path).any(|above| self.now.contains(above)))
     }
 }
 
@@ -328,6 +442,24 @@ impl Watch for Reporter<'_> {
         );
     }
 
+    fn restored(&self, from: &Path, to: &Path) {
+        let at = key(to.as_os_str());
+        self.add(
+            |group| {
+                group.restored.push(PathChange {
+                    from: shown(from),
+                    to: shown(to),
+                });
+                group.now.insert(at);
+            },
+            |_| false,
+        );
+    }
+
+    fn replaced(&self, path: &Path) {
+        self.removed(path);
+    }
+
     fn moved(&self, from: &Path, to: &Path) {
         let (before, now) = (key(from.as_os_str()), key(to.as_os_str()));
         self.add(
@@ -339,7 +471,7 @@ impl Watch for Reporter<'_> {
                 group.now.insert(now);
                 group.before.insert(before.clone());
             },
-            |group| group.now.contains(&before),
+            |group| group.is_new(&before),
         );
     }
 
@@ -354,7 +486,7 @@ impl Watch for Reporter<'_> {
                 group.removed.push(shown(path));
                 group.before.insert(at.clone());
             },
-            |group| group.now.contains(&at) || group.before.contains(&at),
+            |group| group.is_new(&at) || group.before.contains(&at),
         );
     }
 
@@ -367,10 +499,33 @@ impl Watch for Reporter<'_> {
             }
             Found::Difference(difference) => group.differences.push(difference),
         }
-        let full = group.checksums.len() + group.differences.len() >= GROUP;
+        let full = group.checksums.len() + group.differences.len() >= FOUND;
         drop(group);
         if full {
             self.send(false);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_history_of_the_speed_becomes_thinner() {
+        for count in [3_u64, 199, 200, 5_000, 100_000] {
+            let mut history = History::default();
+            for number in 1..=count {
+                history.add(number * 1000, number as f64);
+            }
+            let points = history.thinned();
+            assert!(points.len() <= POINTS && points.len() as u64 >= count.min(90));
+            assert!(points.is_sorted_by(|a, b| a.0 < b.0));
+            let last = points.last().unwrap().0;
+            assert!(
+                last >= count * 1000 - count * 1000 / 50,
+                "{last} of {count}"
+            );
         }
     }
 }
