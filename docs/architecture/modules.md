@@ -98,7 +98,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - **设置页面：** 各功能在 `Feature.settingsSections` 中登记自己的分区，J 只负责设置页面的框架和自身的分区。例如 K 登记 AI 与 MCP 分区，无需修改 J 的目录。
 - **文件夹视图：** A 提供承载框架，各视图通过 `Feature.folderViews` 登记，从 A 的文件夹状态（`features/folder/store.ts`）读取当前文件夹、行与选择，不自行打开文件夹。
 - **图片查看、对比与编辑：** 以浮层打开，不进入标签页历史。需要独立历史记录的页面须增加 `Place` 类型，由 A 合入。
-- **跨模块的设置项：** 键名以声明该项的功能命名，只能由声明方更改名称、取值和默认值。界面与宿主共同使用的设置项如下，新增时在此登记：
+- **跨模块的设置项：** 键名以声明该项的功能命名，只能由声明方更改名称、取值和默认值。由宿主读取或由多个功能读取的设置项如下，新增时在此登记。只由一个界面功能使用的设置项（例如界面密度、日期格式、移到回收站前确认）由该功能声明键名与默认值，J 的设置页面按该键名读写，不列入此表。
 
   | 键名 | 取值，首项为默认值 | 声明与写入 | 读取 |
   | --- | --- | --- | --- |
@@ -114,6 +114,17 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.notifyTransfers` | `true`、`false` | J | F，仅在应用不处于前台时通知（5.20） |
   | `settings.autoUpdate` | `true`、`false` | J | L（12.17） |
   | `settings.updateChannel` | `stable`、`preview` | J | L（12.17） |
+  | `settings.startWith` | `lastTabs`、`home` | J | A、F，启动时恢复标签页与窗口（2.7） |
+  | `settings.keepRecent` | `true`、`false` | J | B，关闭后不再记录，`library.recent` 返回空列表；其他模块只通过该命令读取（1.19、8.17） |
+  | `settings.matchPinyin` | `true`、`false` | J | B、D，全拼与首字母（10.2） |
+  | `settings.matchAllReadings` | `true`、`false` | J | B、D，多音字（10.4） |
+  | `settings.fuzzySounds` | 列表，默认为 `["z/zh","c/ch","s/sh","en/eng","in/ing"]`，另可包含 `"n/l"`、`"an/ang"` | J | B、D，模糊音（10.4） |
+  | `settings.searchContents` | `true`、`false` | J | D，文档内容索引（10.9） |
+
+  以下内容通过专用命令更改，不写入上表的设置项：
+
+  - **排除的文件夹：** 由 D 保存，通过 `search.setLocations` 更改；B、E、K 通过 `search.indexStatus` 与 `search.indexStatusChanged` 取得 `excluded`（12.12）。
+  - **全局快捷键：** 由 F 保存，通过 `shell.setGlobalShortcut` 更改（10.18）。
 
   值为 `system` 时，以 `app.getInfo` 与 `app.environmentChanged` 提供的 Windows 设置为准。
 - **契约中尚未包含的命令：** 由负责模块提出单独的契约合并请求，由 M 合入。
