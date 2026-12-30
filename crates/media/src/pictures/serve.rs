@@ -1,11 +1,14 @@
-//! Answers `https://<PICTURE_HOST>/<token>?w=<px>`.
+//! Answers `https://<PICTURE_HOST>/<token>` and the addresses below it.
 
-use super::cache::{Stored, key_of};
-use super::contents::{Format, HEAD};
+use super::cache::{Key, Stored, key_of, key_of_part};
+use super::contents::{Format, HEAD, font_type};
 use super::facts::{Facts, State, Version};
-use super::isolated::{Decode, DecodeParams, Encoding};
+use super::isolated::{Decode, DecodeParams, Encoding, Size};
 use super::tokens::Known;
-use super::{Pictures, after, may_read};
+use super::turns::Turns;
+use super::{LARGEST, Pictures, after, may_read};
+use crate::preview::host::Previews;
+use crate::preview::{PictureIn, ReadPicture};
 use crate::source::only_in_cloud;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Context, Resource, ResourceRequest};
@@ -17,7 +20,10 @@ use std::sync::Arc;
 /// Longer sides of the pictures that are kept, so that different layouts and zoom levels use
 /// the same ones. The last is the largest picture that is ever decoded.
 const STEPS: [u32; 7] = [128, 256, 512, 1024, 2048, 4096, 8192];
-const LARGEST: u32 = 8192;
+/// Width of a page without `w`.
+const USUAL_PAGE: u32 = 2048;
+/// In the place of a step, for a picture inside a file as large as it is.
+const FULL: u32 = u32::MAX;
 /// A small photo is shown as it is, unless it carries more than a picture.
 const SMALL_FILE: u64 = 1 << 20;
 /// Longest part for a `range`, see `Builder::resources`.
@@ -52,14 +58,62 @@ impl Missing {
     fn after(error: &io::Error) -> Self {
         match ErrorInfo::from_io(error).code {
             ErrorCode::NotFound => Self::Gone,
-            ErrorCode::AccessDenied => Self::NotShown,
             _ => Self::NoAnswer,
         }
     }
 }
 
-pub type Decoded = Result<Arc<Stored>, Missing>;
+/// A picture that was made for an address.
+#[derive(Clone)]
+pub enum Made {
+    Encoded(Arc<Stored>),
+    /// As it lies inside a file, with its media type.
+    AsItIs(&'static str, Arc<Vec<u8>>),
+}
+
+pub type Decoded = Result<Made, Missing>;
 type Answer = Result<Resource, Missing>;
+
+/// The part of the address after the token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Part {
+    Picture,
+    /// The file as it is.
+    File,
+    /// From 1.
+    Page(u32),
+    /// Place of a picture in the archive that the file is.
+    Inside(u32),
+}
+
+impl Part {
+    /// Token and part.
+    fn read(path: &str) -> Option<(&str, Self)> {
+        let path = path.strip_prefix('/')?;
+        let Some((token, rest)) = path.split_once('/') else {
+            return Some((path, Self::Picture));
+        };
+        let part = match rest.split_once('/') {
+            None if rest == "file" => Self::File,
+            Some(("page", number)) => Self::Page(number.parse().ok()?),
+            Some(("inside", number)) => Self::Inside(number.parse().ok()?),
+            _ => return None,
+        };
+        Some((token, part))
+    }
+}
+
+/// What the separate process is asked to make.
+struct Work<'a> {
+    /// Under which the result is kept.
+    key: Key,
+    step: u32,
+    turns: &'a Turns,
+    /// `None` for a picture as it lies inside the file.
+    call: &'a dyn Fn() -> Result<gf_worker::Answer<Option<Encoding>>, Failure>,
+    /// Remembers a failure.
+    learn: &'a dyn Fn(&Failure) -> Missing,
+}
 
 /// The part of the address after `?`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -74,6 +128,7 @@ impl Wanted {
         for part in query.split('&').filter(|part| !part.is_empty()) {
             match part.split_once('=')? {
                 ("w", width) => wanted.width = Some(width.parse().ok().filter(|&w| w > 0)?),
+                // `edit` belongs here, and to `Pictures::answer`: the edits will read it.
                 _ => return None,
             }
         }
@@ -94,6 +149,22 @@ fn step_for(width: u32, facts: Facts) -> u32 {
     let step = STEPS.into_iter().find(|&step| u64::from(step) >= needed);
     let step = step.unwrap_or(LARGEST);
     if longer == 0 { step } else { step.min(longer) }
+}
+
+/// At least so wide.
+fn step_of_part(width: u32) -> u32 {
+    let step = STEPS.into_iter().find(|&step| step >= width);
+    step.unwrap_or(LARGEST)
+}
+
+/// Media type of a file that is served as it is, by its first bytes.
+fn type_of_file(head: &[u8]) -> Option<&'static str> {
+    font_type(head).or_else(|| type_of_sound_or_video(head))
+}
+
+/// Belongs to the module that plays them, `playback::media_type`.
+fn type_of_sound_or_video(_head: &[u8]) -> Option<&'static str> {
+    None
 }
 
 /// The page and the pictures have different hosts. Only the pages of the application can ask:
@@ -131,8 +202,20 @@ fn picture(stored: Stored) -> Resource {
     finished(kind, stored.bytes)
 }
 
+fn made(made: Made) -> Resource {
+    match made {
+        Made::Encoded(stored) => picture(Arc::unwrap_or_clone(stored)),
+        Made::AsItIs(kind, bytes) => finished(kind, Arc::unwrap_or_clone(bytes)),
+    }
+}
+
 impl Pictures {
-    pub fn answer(&self, context: &Context, request: &ResourceRequest) -> Resource {
+    pub fn answer(
+        &self,
+        context: &Context,
+        previews: &Previews,
+        request: &ResourceRequest,
+    ) -> Resource {
         let address = if request.query.is_empty() {
             request.path.clone()
         } else {
@@ -140,24 +223,140 @@ impl Pictures {
         };
         let gone =
             || request.cancel.is_cancelled() || self.released.holds(&address, context.arrived_ms());
-        let token = request.path.strip_prefix('/').unwrap_or_default();
-        let (Some(file), Some(wanted)) = (self.tokens.find(token), Wanted::read(&request.query))
-        else {
+        let found = Part::read(&request.path);
+        let found = found.and_then(|(token, part)| Some((self.tokens.find(token)?, part)));
+        let Some((file, part)) = found.filter(|_| !gone()) else {
             return refused(404);
         };
-        if gone() {
-            return refused(404);
-        }
-        if !file.facts.state.can_be_shown() || !may_read(&file.path) {
+        let Some(wanted) = Wanted::read(&request.query) else {
+            return refused(400);
+        };
+        if !may_read(&file.path) {
             return refused(415);
         }
-        let answer = match wanted.width {
-            Some(width) if file.facts.state != State::Itself => {
-                self.small(context, &file, step_for(width, file.facts), &gone)
+        let range = request.range.as_deref();
+        let answer = match part {
+            Part::Picture => self.picture(context, &file, &wanted, range, &gone),
+            Part::File => Opened::new(&file).and_then(|opened| {
+                let kind = type_of_file(&opened.head).ok_or(Missing::NotShown)?;
+                opened.answer(kind, range, &gone)
+            }),
+            Part::Page(page) => {
+                let width = step_of_part(wanted.width.unwrap_or(USUAL_PAGE));
+                self.page(context, previews, &file, (page, width), &gone)
             }
-            _ => self.large(context, &file, request, &gone),
+            Part::Inside(entry) => self.inside(context, &file, entry, wanted.width, &gone),
         };
         answer.unwrap_or_else(|missing| refused(missing.status()))
+    }
+
+    fn picture(
+        &self,
+        context: &Context,
+        file: &Known,
+        wanted: &Wanted,
+        range: Option<&str>,
+        gone: &dyn Fn() -> bool,
+    ) -> Answer {
+        if !file.facts.state.can_be_shown() {
+            return Err(Missing::NotShown);
+        }
+        match wanted.width {
+            Some(width) if file.facts.state != State::Itself => {
+                self.small(context, file, step_for(width, file.facts), gone)
+            }
+            _ => self.large(context, file, range, gone),
+        }
+    }
+
+    fn page(
+        &self,
+        context: &Context,
+        previews: &Previews,
+        file: &Known,
+        (page, width): (u32, u32),
+        gone: &dyn Fn() -> bool,
+    ) -> Answer {
+        let call = || {
+            let answer = previews.draw(&file.path, page, width)?;
+            Ok(gf_worker::Answer {
+                result: Some(answer.result),
+                bytes: answer.bytes,
+            })
+        };
+        let key = key_of_part(&file.path, "page", page);
+        let work = Work {
+            key,
+            step: width,
+            turns: &self.drawing,
+            call: &call,
+            learn: &|failure| self.learn_part(context, file, key, failure),
+        };
+        self.part(context, file, &work, gone)
+    }
+
+    fn inside(
+        &self,
+        context: &Context,
+        file: &Known,
+        entry: u32,
+        width: Option<u32>,
+        gone: &dyn Fn() -> bool,
+    ) -> Answer {
+        let width = width.map(step_of_part);
+        let params = PictureIn {
+            file: FilePath::from(file.path.as_path()),
+            entry,
+            size: width.map_or(Size::Full, Size::Wide),
+        };
+        let key = key_of_part(&file.path, "inside", entry);
+        let work = Work {
+            key,
+            step: width.unwrap_or(FULL),
+            turns: &self.turns,
+            call: &|| {
+                self.workers
+                    .call::<ReadPicture>(&params, &CancelToken::new())
+            },
+            learn: &|failure| self.learn_part(context, file, key, failure),
+        };
+        self.part(context, file, &work, gone)
+    }
+
+    /// A picture that is a part of the file.
+    fn part(
+        &self,
+        context: &Context,
+        file: &Known,
+        work: &Work,
+        gone: &dyn Fn() -> bool,
+    ) -> Answer {
+        let cache = self.cache(context);
+        if let Some(stored) = cache.picture(&work.key, file.version, work.step) {
+            return Ok(picture(stored));
+        }
+        if let [Some(_)] = cache.facts(&[(work.key, file.version)]).as_slice() {
+            // Only failures are stored.
+            return Err(Missing::NotShown);
+        }
+        let result = self.decoded(context, file, work, gone);
+        result.unwrap_or(Err(Missing::Gone)).map(made)
+    }
+
+    /// Remembers that a part cannot be shown, which says nothing about the rest of the file.
+    fn learn_part(&self, context: &Context, file: &Known, key: Key, failure: &Failure) -> Missing {
+        match failure {
+            Failure::Refused(error) if error.code == ErrorCode::NotFound => Missing::Gone,
+            failure => match after(failure) {
+                Some(State::Unknown) => Missing::NoAnswer,
+                Some(state) => {
+                    let facts = Facts::without_picture(state);
+                    self.cache(context).keep_facts(key, file.version, facts);
+                    Missing::NotShown
+                }
+                None => Missing::NotShown,
+            },
+        }
     }
 
     fn small(&self, context: &Context, file: &Known, step: u32, gone: &dyn Fn() -> bool) -> Answer {
@@ -168,15 +367,35 @@ impl Pictures {
         if step == file.facts.longer_side() && file.version.size <= SMALL_FILE {
             // Only a format that never moves: an animation stands still in a thumbnail.
             let opened = Opened::new(file)?;
-            if opened.format == Some(Format::Jpeg) {
-                return opened.answer(None, gone);
+            if Format::of(&opened.head) == Some(Format::Jpeg) {
+                return opened.answer("image/jpeg", None, gone);
             }
         }
-        let decoded = self.decoded(context, file, step, gone);
+        let params = DecodeParams {
+            file: FilePath::from(file.path.as_path()),
+            step,
+        };
+        let work = Work {
+            key: key_of(&file.path),
+            step,
+            turns: &self.turns,
+            call: &|| {
+                let call = self.workers.call::<Decode>(&params, &CancelToken::new());
+                call.map(|answer| gf_worker::Answer {
+                    result: Some(answer.result),
+                    bytes: answer.bytes,
+                })
+            },
+            learn: &|failure| self.learn(context, file, failure),
+        };
+        let decoded = self.decoded(context, file, &work, gone);
         match decoded.unwrap_or(Err(Missing::Gone)) {
-            Ok(stored) => Ok(picture((*stored).clone())),
-            Err(Missing::Itself) => Opened::new(file)?.answer(None, gone),
-            Err(missing) => Err(missing),
+            Err(Missing::Itself) => {
+                let opened = Opened::new(file)?;
+                let kind = opened.picture_type().ok_or(Missing::NotShown)?;
+                opened.answer(kind, None, gone)
+            }
+            decoded => decoded.map(made),
         }
     }
 
@@ -185,12 +404,12 @@ impl Pictures {
         &self,
         context: &Context,
         file: &Known,
-        request: &ResourceRequest,
+        range: Option<&str>,
         gone: &dyn Fn() -> bool,
     ) -> Answer {
         let opened = Opened::new(file)?;
-        if opened.format.and_then(Format::media_type).is_some() {
-            return opened.answer(request.range.as_deref(), gone);
+        if let Some(kind) = opened.picture_type() {
+            return opened.answer(kind, range, gone);
         }
         drop(opened);
         let step = match file.facts.longer_side() {
@@ -205,40 +424,42 @@ impl Pictures {
         &self,
         context: &Context,
         file: &Known,
-        step: u32,
+        work: &Work,
         gone: &dyn Fn() -> bool,
     ) -> Option<Decoded> {
-        let key = key_of(&file.path);
-        self.decoding.share((key, step), gone, &|| {
-            let turn = self.turns.take(context.arrived_ms(), gone)?;
+        self.decoding.share((work.key, work.step), gone, &|| {
+            let turn = work.turns.take(context.arrived_ms(), gone)?;
             if let Err(missing) = check(file) {
                 return Some(Err(missing));
             }
             // Not cancelled any more: a process that is ended costs more than the rest of the
             // work, and the result is needed when the user scrolls back.
-            let params = DecodeParams {
-                file: FilePath::from(file.path.as_path()),
-                step,
-            };
-            let result = self.workers.call::<Decode>(&params, &CancelToken::new());
+            let result = (work.call)();
             drop(turn);
             // A file that was changed meanwhile must not be stored as what it was before.
             if let Err(missing) = check(file) {
                 return Some(Err(missing));
             }
-            Some(match result {
-                Ok(answer) if !answer.bytes.is_empty() => {
-                    let stored = Arc::new(Stored {
-                        encoding: answer.result,
-                        bytes: answer.bytes,
-                    });
-                    self.cache(context)
-                        .keep_picture(key, file.version, step, stored.clone());
-                    Ok(stored)
-                }
-                Ok(_) => Err(self.learn(context, file, &Failure::Crashed)),
-                Err(failure) => Err(self.learn(context, file, &failure)),
-            })
+            let answer = match result {
+                Ok(answer) if !answer.bytes.is_empty() => answer,
+                Ok(_) => return Some(Err((work.learn)(&Failure::Crashed))),
+                Err(failure) => return Some(Err((work.learn)(&failure))),
+            };
+            let Some(encoding) = answer.result else {
+                let kind = Format::of(&answer.bytes[..answer.bytes.len().min(HEAD)]);
+                let kind = kind.and_then(Format::media_type);
+                return Some(match kind {
+                    Some(kind) => Ok(Made::AsItIs(kind, Arc::new(answer.bytes))),
+                    None => Err((work.learn)(&Failure::Crashed)),
+                });
+            };
+            let stored = Arc::new(Stored {
+                encoding,
+                bytes: answer.bytes,
+            });
+            self.cache(context)
+                .keep_picture(work.key, file.version, work.step, stored.clone());
+            Some(Ok(Made::Encoded(stored)))
         })
     }
 
@@ -294,15 +515,15 @@ fn check(file: &Known) -> Result<(), Missing> {
 }
 
 fn can_show_itself(file: &Known) -> bool {
-    let format = Opened::new(file).ok().and_then(|opened| opened.format);
-    format.and_then(Format::media_type).is_some()
+    Opened::new(file).is_ok_and(|opened| opened.picture_type().is_some())
 }
 
 /// A file that is still the one that the token stands for.
 struct Opened {
     file: File,
     length: u64,
-    format: Option<Format>,
+    /// The first bytes, which tell what it is.
+    head: Vec<u8>,
 }
 
 impl Opened {
@@ -319,13 +540,16 @@ impl Opened {
         Ok(Self {
             file,
             length: metadata.len(),
-            format: Format::of(&head),
+            head,
         })
     }
 
-    fn answer(mut self, range: Option<&str>, gone: &dyn Fn() -> bool) -> Answer {
-        let kind = self.format.and_then(Format::media_type);
-        let kind = kind.ok_or(Missing::NotShown)?;
+    /// Media type of a picture that WebView2 shows as it is.
+    fn picture_type(&self) -> Option<&'static str> {
+        Format::of(&self.head)?.media_type()
+    }
+
+    fn answer(mut self, kind: &str, range: Option<&str>, gone: &dyn Fn() -> bool) -> Answer {
         let Some(range) = range else {
             if self.length > LONGEST_ANSWER {
                 return Err(Missing::NotShown);
@@ -445,6 +669,35 @@ mod tests {
         ] {
             assert_eq!(Wanted::read(wrong), None, "{wrong}");
         }
+    }
+
+    #[test]
+    fn an_address_names_a_part_of_the_file() {
+        for (path, part) in [
+            ("/0-a", Part::Picture),
+            ("/0-a/file", Part::File),
+            ("/0-a/page/12", Part::Page(12)),
+            ("/0-a/inside/0", Part::Inside(0)),
+        ] {
+            assert_eq!(Part::read(path), Some(("0-a", part)));
+        }
+        for wrong in [
+            "",
+            "0-a",
+            "/0-a/",
+            "/0-a/files",
+            "/0-a/file/1",
+            "/0-a/page",
+            "/0-a/page/",
+            "/0-a/page/-1",
+            "/0-a/page/1/2",
+            "/0-a/inside/a.png",
+            "/0-a/inside/99999999999",
+        ] {
+            assert_eq!(Part::read(wrong), None, "{wrong}");
+        }
+        let steps = [1, 128, 129, 5000, u32::MAX].map(step_of_part);
+        assert_eq!(steps, [128, 128, 256, 8192, 8192]);
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! PDF: a page is drawn, and what stands where is noted instead of painted.
 
 mod lines;
-mod script;
+pub mod script;
 
 pub use lines::Line;
 

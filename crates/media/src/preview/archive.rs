@@ -7,8 +7,8 @@ use crate::text::Stop;
 use crate::text::zipped::Archive;
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
 use encoding_rs::{Encoding, UTF_8};
-use gf_contracts::TimestampMs;
 use gf_contracts::media::{ArchiveEntries, ArchiveEntry, Preview};
+use gf_contracts::{FileKind, TimestampMs};
 use std::cell::RefCell;
 use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
@@ -21,6 +21,8 @@ const MOST_BYTES: usize = 128 << 20;
 /// Folders within each other. Windows allows fewer.
 const DEEPEST: usize = 200;
 const MOST_SHOWN: u32 = 200;
+/// Longer pictures are not extracted for the interface.
+pub const LONGEST_PICTURE: u64 = 64 << 20;
 
 /// The archive itself, which contains the others.
 const ROOT: u32 = 0;
@@ -36,20 +38,35 @@ pub struct Listing {
     /// Folders whose nodes are in the order in which they are shown.
     sorted: RefCell<HashSet<u32>>,
     name_bytes: usize,
-    /// Entries that are not kept, and their size.
-    more: (u32, f64),
+    /// Entries that are not kept: files, folders and the size of the files.
+    more: (u32, u32, f64),
     /// Extracting needs a password.
     pub encrypted: bool,
+}
+
+/// An entry of an archive, of whatever format.
+#[derive(Default)]
+pub struct Entry<'a> {
+    pub path: &'a str,
+    pub folder: bool,
+    /// Once extracted.
+    pub bytes: u64,
+    pub modified_ms: Option<TimestampMs>,
+    /// Its number in the archive, unless reading it needs a password.
+    pub place: Option<u32>,
 }
 
 struct Node {
     parent: u32,
     name: Box<str>,
     folder: bool,
-    /// Everything inside a folder, once all are known.
+    /// Directly inside a folder, once all are known.
     items: u32,
+    /// Of everything inside a folder, once all are known.
     bytes: f64,
     modified_ms: Option<TimestampMs>,
+    /// See [`Entry::place`]. Only of pictures that are shown.
+    picture: Option<u32>,
 }
 
 impl Node {
@@ -61,6 +78,7 @@ impl Node {
             items: 0,
             bytes: 0.0,
             modified_ms: None,
+            picture: None,
         }
     }
 }
@@ -73,27 +91,27 @@ impl Default for Listing {
             order: RefCell::default(),
             sorted: RefCell::default(),
             name_bytes: 0,
-            more: (0, 0.0),
+            more: (0, 0, 0.0),
             encrypted: false,
         }
     }
 }
 
 impl Listing {
-    /// Adds an entry. Folders that no entry names are added with their contents.
-    pub fn add(&mut self, path: &str, folder: bool, size: u64, modified_ms: Option<TimestampMs>) {
-        let mut parts = parts_of(path).peekable();
+    /// Adds an entry. Folders that no entry names are added with their contents. An entry that
+    /// would be extracted to somewhere else is left out.
+    pub fn add(&mut self, entry: &Entry) {
+        let Some(parts) = parts_of(entry.path) else {
+            return;
+        };
         let mut at = ROOT;
-        let mut depth = 0;
-        while let Some(part) = parts.next() {
-            depth += 1;
-            let last = parts.peek().is_none();
-            let Some(next) = self
-                .child(at, part, folder || !last)
-                .filter(|_| depth <= DEEPEST)
-            else {
-                self.more.0 = self.more.0.saturating_add(1);
-                self.more.1 += size as f64;
+        for (depth, part) in (1..).zip(&parts) {
+            let folder = entry.folder || depth < parts.len();
+            let next = self.child(at, part, folder).filter(|_| depth <= DEEPEST);
+            let Some(next) = next else {
+                self.more.0 = self.more.0.saturating_add(u32::from(!entry.folder));
+                self.more.1 = self.more.1.saturating_add(u32::from(entry.folder));
+                self.more.2 += entry.bytes as f64;
                 return;
             };
             at = next;
@@ -103,8 +121,10 @@ impl Listing {
         }
         if let Some(node) = self.nodes.get_mut(at as usize) {
             // Of two entries with one name, the later one is what extracting leaves.
-            node.bytes = if node.folder { 0.0 } else { size as f64 };
-            node.modified_ms = modified_ms.or(node.modified_ms);
+            node.bytes = if node.folder { 0.0 } else { entry.bytes as f64 };
+            node.modified_ms = entry.modified_ms.or(node.modified_ms);
+            let shown = !node.folder && entry.bytes <= LONGEST_PICTURE && is_picture(&node.name);
+            node.picture = entry.place.filter(|_| shown);
         }
     }
 
@@ -113,7 +133,9 @@ impl Listing {
         let key = (parent, Box::from(name));
         if let Some(&known) = self.places.get(&key) {
             let node = self.nodes.get_mut(known as usize)?;
-            node.folder |= folder;
+            if folder && !node.folder {
+                *node = Node::new(parent, name, true);
+            }
             return Some(known);
         }
         self.name_bytes += name.len();
@@ -130,9 +152,9 @@ impl Listing {
     pub fn finish(mut self) -> Self {
         for index in (1..self.nodes.len()).rev() {
             let node = &self.nodes[index];
-            let (parent, items, bytes) = (node.parent, node.items, node.bytes);
+            let (parent, bytes) = (node.parent, node.bytes);
             let parent = &mut self.nodes[parent as usize];
-            parent.items = parent.items.saturating_add(items).saturating_add(1);
+            parent.items += 1;
             parent.bytes += bytes;
         }
         let mut order: Vec<u32> = (1..self.nodes.len() as u32).collect();
@@ -142,10 +164,14 @@ impl Listing {
     }
 
     pub fn show(&self) -> Preview {
-        let root = &self.nodes[ROOT as usize];
+        let (root, inside) = self.nodes.split_at(1);
+        let folders = inside.iter().filter(|node| node.folder).count() as u32;
+        let files = inside.len() as u32 - folders;
+        let (more_files, more_folders, more_bytes) = self.more;
         Preview::Archive {
-            items: root.items.saturating_add(self.more.0),
-            bytes: root.bytes + self.more.1,
+            files: files.saturating_add(more_files),
+            folders: folders.saturating_add(more_folders),
+            bytes: root.iter().map(|root| root.bytes).sum::<f64>() + more_bytes,
             encrypted: self.encrypted,
             names_encrypted: false,
         }
@@ -155,7 +181,7 @@ impl Listing {
     pub fn entries(&self, folder: &str, offset: u32, limit: u32) -> Option<ArchiveEntries> {
         let mut at = ROOT;
         let mut path = String::new();
-        for part in parts_of(folder) {
+        for part in parts_of(folder)? {
             at = *self.places.get(&(at, Box::from(part)))?;
             path.push_str(part);
             path.push('/');
@@ -184,6 +210,8 @@ impl Listing {
                 items: node.folder.then_some(node.items),
                 bytes: node.bytes,
                 modified_ms: node.modified_ms,
+                // The application makes an address of it.
+                url: node.picture.map(|place| place.to_string()),
             }
         });
         Some(ArchiveEntries {
@@ -198,17 +226,29 @@ impl Listing {
     }
 }
 
-/// Names of the folders and of the file in a path. What would lead out of the folder into which
-/// the archive is extracted is left out: `..`, a drive letter, and a separator at the beginning.
-fn parts_of(path: &str) -> impl Iterator<Item = &str> {
+fn is_picture(name: &str) -> bool {
+    let extension = name.rsplit_once('.').map(|(_, extension)| extension);
+    extension.is_some_and(|extension| FileKind::of_extension(extension) == FileKind::Image)
+}
+
+/// Names of the folders and of the file in a path, without what extracting ignores: a drive
+/// letter and separators at the beginning. `None` when `..` leads out of the archive.
+fn parts_of(path: &str) -> Option<Vec<&str>> {
     let drive = |path: &str| {
         let mut start = path.chars();
         start.next().is_some_and(|c| c.is_ascii_alphabetic()) && start.next() == Some(':')
     };
     let path = path.trim_start_matches(['/', '\\']);
     let path = if drive(path) { &path[2..] } else { path };
-    path.split(['/', '\\'])
-        .filter(|part| !matches!(*part, "" | "." | ".."))
+    let mut parts = Vec::new();
+    for part in path.split(['/', '\\']) {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()?),
+            part => parts.push(part),
+        }
+    }
+    Some(parts)
 }
 
 /// Without regard to letter case, and with numbers by their value: `2.jpg` before `10.jpg`.
@@ -244,16 +284,30 @@ pub fn read_zip(archive: &Archive, alive: &dyn Fn()) -> Result<Listing, Stop> {
             alive();
         }
         let entry = archive.by_index_data(index)?;
+        if is_link(&entry) {
+            continue;
+        }
         let raw = entry.name_raw();
         let name = match is_utf8(&entry) || raw.is_ascii() {
             true => String::from_utf8_lossy(raw),
             false => encoding.decode_without_bom_handling(raw).0,
         };
-        let folder = name.ends_with(['/', '\\']);
         listing.encrypted |= entry.encrypted();
-        listing.add(&name, folder, entry.size(), modified(&entry));
+        listing.add(&Entry {
+            path: &name,
+            folder: name.ends_with(['/', '\\']),
+            bytes: entry.size(),
+            modified_ms: modified(&entry),
+            place: u32::try_from(index).ok().filter(|_| !entry.encrypted()),
+        });
     }
     Ok(listing.finish())
+}
+
+fn is_link(entry: &ZipFileEntry) -> bool {
+    /// The attribute of Windows for links and the like.
+    const REPARSE_POINT: u32 = 0x400;
+    entry.is_symlink() || entry.external_attributes() & REPARSE_POINT != 0
 }
 
 /// Most programs for Windows store names in the encoding of the system without saying which.
@@ -333,6 +387,16 @@ fn from_local(ms: TimestampMs) -> TimestampMs {
 mod tests {
     use super::*;
 
+    fn add(listing: &mut Listing, path: &str, folder: bool, bytes: u64) {
+        listing.add(&Entry {
+            path,
+            folder,
+            bytes,
+            place: Some(9),
+            ..Entry::default()
+        });
+    }
+
     fn names(listing: &Listing, folder: &str) -> Vec<(String, Option<u32>, f64)> {
         let entries = listing.entries(folder, 0, 200).unwrap().entries;
         let short = |entry: ArchiveEntry| (entry.path, entry.items, entry.bytes);
@@ -350,7 +414,7 @@ mod tests {
             ("empty/", true, 0),
             ("Photos.zip", false, 7),
         ] {
-            listing.add(path, folder, size, None);
+            add(&mut listing, path, folder, size);
         }
         let listing = listing.finish();
         let entry = |path: &str, items, bytes| (path.to_owned(), items, bytes);
@@ -358,7 +422,7 @@ mod tests {
             names(&listing, ""),
             [
                 entry("empty", Some(0), 0.0),
-                entry("photos", Some(4), 13.0),
+                entry("photos", Some(3), 13.0),
                 entry("Photos.zip", None, 7.0),
                 entry("readme.txt", None, 5.0),
             ]
@@ -375,12 +439,15 @@ mod tests {
             (part.entries[0].path.as_str(), part.total),
             ("photos/2.jpg", 3)
         );
+        assert_eq!(part.entries[0].url.as_deref(), Some("9"));
+        assert_eq!(listing.entries("", 3, 1).unwrap().entries[0].url, None);
         assert!(listing.entries("readme.txt", 0, 10).is_none());
         assert!(listing.entries("nothing", 0, 10).is_none());
         assert!(matches!(
             listing.show(),
             Preview::Archive {
-                items: 8,
+                files: 5,
+                folders: 3,
                 bytes: 25.0,
                 ..
             }
@@ -388,35 +455,64 @@ mod tests {
     }
 
     #[test]
-    fn no_path_leads_out_of_the_archive() {
+    fn only_what_stays_in_the_folder_is_shown() {
         let mut listing = Listing::default();
         for path in [
             "../../Windows/a.dll",
-            "C:\\Windows\\b.dll",
-            "/etc/./c",
-            "c:d.txt",
+            "a/../../b.dll",
             "..",
-            "\\\\server\\share\\e",
+            "C:\\Windows\\c.dll",
+            "/etc/./x/../d",
+            "c:e.txt",
+            "\\\\server\\share\\f",
         ] {
-            listing.add(path, false, 1, None);
+            add(&mut listing, path, false, 1);
         }
-        // What is a file here is a folder there.
-        listing.add("d.txt/f", false, 1, None);
         let listing = listing.finish();
-        let found = names(&listing, "")
-            .into_iter()
-            .map(|(name, items, _)| (name, items));
-        let expected = [("d.txt", 1), ("etc", 1), ("server", 2), ("Windows", 2)];
-        let expected = expected.map(|(name, items)| (name.to_owned(), Some(items)));
-        assert_eq!(found.collect::<Vec<_>>(), expected);
-        assert_eq!(names(&listing, "Windows").len(), 2);
+        let found = names(&listing, "").into_iter();
+        let found: Vec<_> = found.map(|(name, items, _)| (name, items)).collect();
+        let expected = [
+            ("etc", Some(1)),
+            ("server", Some(1)),
+            ("Windows", Some(1)),
+            ("e.txt", None),
+        ];
+        assert_eq!(
+            found,
+            expected.map(|(name, items)| (name.to_owned(), items))
+        );
+        assert_eq!(names(&listing, "etc")[0].0, "etc/d");
+        assert!(listing.entries("..", 0, 1).is_none());
+    }
+
+    #[test]
+    fn the_last_of_several_entries_with_one_path_counts() {
+        let mut listing = Listing::default();
+        add(&mut listing, "a.png", false, 5);
+        add(&mut listing, "a.png", false, LONGEST_PICTURE + 1);
+        add(&mut listing, "b.png", false, 7);
+        // What was a file is a folder now.
+        add(&mut listing, "b.png/c", false, 1);
+        let listing = listing.finish();
+        let found = listing.entries("", 0, 9).unwrap().entries;
+        assert_eq!((found[0].path.as_str(), found[0].bytes), ("b.png", 1.0));
+        assert_eq!(found[1].bytes, (LONGEST_PICTURE + 1) as f64);
+        assert!(found.iter().all(|entry| entry.url.is_none()));
+        assert!(matches!(
+            listing.show(),
+            Preview::Archive {
+                files: 2,
+                folders: 1,
+                ..
+            }
+        ));
     }
 
     #[test]
     fn deep_folders_are_counted_but_not_kept() {
         let mut listing = Listing::default();
-        listing.add(&"a/".repeat(30_000), true, 0, None);
-        listing.add("b", false, 1, None);
+        add(&mut listing, &"a/".repeat(30_000), true, 0);
+        add(&mut listing, "b", false, 1);
         let listing = listing.finish();
         assert!(listing.nodes.len() <= DEEPEST + 3);
         assert_eq!(names(&listing, "").len(), 2);

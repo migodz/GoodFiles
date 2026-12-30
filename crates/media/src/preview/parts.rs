@@ -8,22 +8,31 @@ use std::io::Read;
 use zip::result::ZipError;
 
 /// A picture that is longer is not shown.
-const LONGEST: u64 = 128 << 20;
+const LONGEST: u64 = super::archive::LONGEST_PICTURE;
 /// Holds the size of a picture, also behind the thumbnail that cameras store.
 const HEAD: u64 = 256 << 10;
 
-/// The contents of a picture as the document stores it, such as a PNG or JPEG file.
-pub fn read(archive: &mut Archive, name: &str) -> Result<Vec<u8>, Stop> {
+/// Name and contents of a picture as the document stores it, such as a PNG or JPEG file.
+/// `number` is its place in the archive.
+pub fn read(archive: &mut Archive, number: usize) -> Result<(String, Vec<u8>), Stop> {
     let mut bytes = Vec::new();
-    let part = match archive.by_name(name) {
+    let part = match archive.by_index(number) {
         Err(ZipError::FileNotFound) => return Err(ErrorCode::NotFound.into()),
         part => part?,
     };
+    let name = String::from_utf8_lossy(part.name_raw()).into_owned();
     part.take(LONGEST + 1).read_to_end(&mut bytes)?;
     match bytes.len() as u64 > LONGEST {
         true => Err(ErrorCode::TooLarge.into()),
-        false => Ok(bytes),
+        false => Ok((name, bytes)),
     }
+}
+
+/// Writes the number of a part in the place of its name, for an address.
+pub fn number(archive: &Archive, visual: &mut VisualInfo) {
+    let name = visual.url.take();
+    let number = name.and_then(|name| archive.index_for_name(&name));
+    visual.url = number.map(|number| number.to_string());
 }
 
 /// Name of the part with a picture of the first page, or of the cover of a book.

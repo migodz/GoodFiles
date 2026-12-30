@@ -3,7 +3,8 @@
 use super::system_fonts::Fonts;
 use crate::source::Source;
 use crate::text::Stop;
-use crate::text::pdf::{Line, is_wide, lines_of, open, wide_end};
+use crate::text::pdf::script::{is_wide, wide_end};
+use crate::text::pdf::{Line, lines_of, open};
 use gf_contracts::ErrorCode;
 use gf_contracts::media::{Area, Matches, OutlineItem, PageMatch, PageText, Preview, TextLine};
 use hayro::hayro_interpret::{InterpreterCache, InterpreterSettings, TransformExt};
@@ -23,8 +24,9 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-const MOST_PAGES: usize = 100_000;
-const MOST_OUTLINE: usize = 5000;
+/// Pages and bookmarks that are shown.
+const MOST_PAGES: usize = 10_000;
+const MOST_OUTLINE: usize = 1000;
 const DEEPEST_OUTLINE: usize = 10;
 /// Pixels of the picture of a page.
 const WIDEST: u32 = 8192;

@@ -12,7 +12,7 @@ mod requests;
 mod source;
 mod text;
 
-use gf_runtime::{Builder, Module};
+use gf_runtime::{Builder, Module, WindowId};
 use gf_worker::Services;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -56,7 +56,7 @@ impl Media {
         Self {
             extractions: extract::Extractions::new(program.clone()),
             pictures: pictures::Pictures::new(program.clone(), data),
-            previews: preview::host::Previews::new(program.clone(), Box::new(preview::host::Names)),
+            previews: preview::host::Previews::new(program.clone()),
             properties: properties::PropertiesOfFiles::new(program),
             requests: Arc::default(),
         }
@@ -74,6 +74,10 @@ impl Module for Media {
         preview::host::register(&self, builder);
         properties::register(&self, builder);
         requests::Requests::register(&self.requests, builder);
+    }
+
+    fn window_closed(&self, window: WindowId) {
+        self.requests.window_closed(window);
     }
 
     fn stop(&self) {

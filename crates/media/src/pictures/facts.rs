@@ -96,7 +96,7 @@ impl Facts {
 }
 
 /// Changes with the contents of a file.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Version {
     pub size: u64,
     /// Nanoseconds since 1970.

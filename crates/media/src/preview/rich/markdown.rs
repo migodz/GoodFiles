@@ -2,7 +2,7 @@
 
 use super::{Spans, Tables, Writer, web_link};
 use crate::text::html::{Token, tokens, unescape};
-use crate::text::pdf::{is_wide, wide_end};
+use crate::text::pdf::script::{is_wide, wide_end};
 use crate::text::{Full, Stop};
 use gf_contracts::media::{Block, Span};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};

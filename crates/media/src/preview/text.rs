@@ -43,6 +43,7 @@ pub fn read(file: &mut Source, path: &Path) -> Result<Option<(Preview, String)>,
         lines,
         truncated,
         formatted: None,
+        outline: vec![],
     };
     Ok(Some((preview, text)))
 }

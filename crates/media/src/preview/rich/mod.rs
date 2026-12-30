@@ -57,9 +57,17 @@ impl Document {
 
     /// The headings of the whole document. Many documents begin at the second level.
     pub fn outline(&self) -> Vec<Heading> {
+        let has_pages = |block: &Block| matches!(block, Block::Page { .. });
+        // The first page may begin without a mark, when it is not the only one.
+        let mut page = self.blocks.iter().any(has_pages).then_some(1);
         let headings = self.blocks.iter().zip(0..).filter_map(|(block, position)| {
-            let Block::Heading { level, text } = block else {
-                return None;
+            let (level, text) = match block {
+                Block::Heading { level, text } => (level, text),
+                Block::Page { number } => {
+                    page = Some(*number);
+                    return None;
+                }
+                _ => return None,
             };
             let title = text.iter().flat_map(|span| span.text.chars());
             let title = title.map(|c| if c.is_control() { ' ' } else { c });
@@ -67,6 +75,7 @@ impl Document {
                 title: title.take(LONGEST_HEADING).collect(),
                 level: *level,
                 block: position,
+                page,
             })
         });
         let mut headings: Vec<_> = headings.take(MOST_HEADINGS).collect();
@@ -79,6 +88,15 @@ impl Document {
 
     pub fn is_empty(&self) -> bool {
         self.blocks.is_empty()
+    }
+
+    /// All pictures, also the cover.
+    pub fn pictures(&mut self) -> impl Iterator<Item = &mut VisualInfo> {
+        let pictures = self.blocks.iter_mut().filter_map(|block| match block {
+            Block::Picture { visual, .. } => Some(visual),
+            _ => None,
+        });
+        pictures.chain(&mut self.cover)
     }
 
     /// In memory, roughly.

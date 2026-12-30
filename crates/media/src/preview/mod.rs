@@ -1,8 +1,8 @@
-//! What the interface shows of a file that is not a picture, a sound or a video.
+//! What the interface shows of a file, large.
 //!
 //! The functions run in the separate process, because any of the files may be damaged on
-//! purpose. They know no addresses: pictures within documents are named by their part until
-//! [`host`] replaces the names.
+//! purpose. They know no addresses: a picture within a document or an archive has its number
+//! there until [`host`] makes an address of it.
 
 mod archive;
 mod desks;
@@ -12,6 +12,7 @@ mod languages;
 mod library;
 mod parts;
 mod pdf;
+mod program;
 mod properties;
 mod rich;
 mod sheets;
@@ -19,6 +20,8 @@ mod system_fonts;
 mod text;
 
 use crate::location::look;
+use crate::pictures::isolated::{Encoding, Size, decode, encode_page};
+use crate::pictures::{Facts, Version};
 use crate::properties::Readers;
 use crate::source::{Source, Trouble};
 use crate::text::Stop;
@@ -41,20 +44,41 @@ use zip::ZipArchive;
 /// Libraries that read a large workbook or draw a page say nothing meanwhile.
 const LONGEST_STEP: Option<Duration> = Some(Duration::from_secs(30));
 
-/// The preview of a file. Its addresses are names of parts, or empty where the file itself is
-/// meant. The text of `Preview::Text` stands in the binary contents.
+/// The preview of a file. Its addresses are numbers of parts, or empty where the file itself
+/// is meant. The text of `Preview::Text` stands in the binary contents.
 pub(crate) enum ReadPreview {}
 
 impl Call for ReadPreview {
     const NAME: &'static str = "media.readPreview";
     const LIMIT: Option<Duration> = LONGEST_STEP;
     type Params = FilePath;
-    type Result = Preview;
+    type Result = Shown;
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub(crate) struct Shown {
+    pub preview: Preview,
+    /// See `Previewed::version`. The other calls take it as their `version`.
+    pub stamp: String,
+    /// For the addresses.
+    pub version: Version,
+    /// Of `Preview::Image`.
+    pub facts: Option<Facts>,
+    pub folder: bool,
+}
+
+/// A part that may contain pictures, with their numbers instead of addresses.
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Part<T> {
+    pub contents: T,
+    /// Of the file, for the addresses.
+    pub version: Version,
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct BlocksOf {
     pub file: FilePath,
+    pub version: String,
     pub from: u32,
 }
 
@@ -64,13 +88,13 @@ impl Call for ReadRichText {
     const NAME: &'static str = "media.readRichText";
     const LIMIT: Option<Duration> = LONGEST_STEP;
     type Params = BlocksOf;
-    /// With names of parts instead of addresses.
-    type Result = RichText;
+    type Result = Part<RichText>;
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct CellsOf {
     pub file: FilePath,
+    pub version: String,
     pub sheet: u32,
     pub first_row: u32,
     pub first_column: u32,
@@ -90,6 +114,7 @@ impl Call for ReadSheetCells {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct EntriesOf {
     pub file: FilePath,
+    pub version: String,
     pub folder: String,
     pub offset: u32,
     pub limit: u32,
@@ -102,12 +127,13 @@ impl Call for ReadArchiveEntries {
     const NAME: &'static str = "media.readArchiveEntries";
     const LIMIT: Option<Duration> = LONGEST_STEP;
     type Params = EntriesOf;
-    type Result = ArchiveEntries;
+    type Result = Part<ArchiveEntries>;
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PageOf {
     pub file: FilePath,
+    pub version: String,
     /// From 1.
     pub page: u32,
 }
@@ -124,6 +150,7 @@ impl Call for ReadPageText {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct TextIn {
     pub file: FilePath,
+    pub version: String,
     pub text: String,
     pub offset: u32,
 }
@@ -146,62 +173,70 @@ pub(crate) struct PictureOfPage {
     pub width: u32,
 }
 
-/// Size in pixels. The binary contents are four bytes for each pixel (RGBA, opaque).
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct Pixels {
-    pub width: u32,
-    pub height: u32,
-}
-
 /// Draws a page of a PDF. The picture is smaller than asked for when it would be larger than
-/// any screen.
+/// any screen. The binary contents are the picture.
 pub(crate) enum DrawPage {}
 
 impl Call for DrawPage {
     const NAME: &'static str = "media.drawPage";
     const LIMIT: Option<Duration> = LONGEST_STEP;
     type Params = PictureOfPage;
-    type Result = Pixels;
+    type Result = Encoding;
 }
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct PictureIn {
     pub file: FilePath,
-    /// Name of the part, or `None` for the cover.
-    pub part: Option<String>,
+    /// Its place in the archive that the file is.
+    pub entry: u32,
+    pub size: Size,
 }
 
-/// Reads a picture within a document. The binary contents are the picture as the document
-/// stores it, such as a PNG or JPEG file. Fails with `notFound` when there is none.
+/// A picture within a document or an archive. The binary contents are the picture, as it is
+/// stored there if the result is `None`. Fails with `notFound` when there is none.
 pub(crate) enum ReadPicture {}
 
 impl Call for ReadPicture {
     const NAME: &'static str = "media.readPicture";
+    const LIMIT: Option<Duration> = LONGEST_STEP;
     type Params = PictureIn;
-    type Result = ();
+    type Result = Option<Encoding>;
 }
 
 pub(crate) fn register(services: &mut Services) {
     let library = Rc::new(Library::default());
     let this = library.clone();
     services.add::<ReadPreview>(move |task, file| {
-        let (result, text) = this.preview(&file.0, &|| task.alive())?;
+        let alive = || task.alive();
+        let found = look(&file.0, &alive)?;
+        let shown = this.preview(&file.0, &found, &alive)?;
         Ok(Answer {
-            result,
-            bytes: text.into_bytes(),
+            result: Shown {
+                preview: shown.preview,
+                stamp: found.stamp(),
+                version: found.version,
+                facts: shown.facts,
+                folder: found.is_dir(),
+            },
+            bytes: shown.text.into_bytes(),
         })
     });
     let this = library.clone();
     services.add::<ReadRichText>(move |task, params| {
-        match this.document(&params.file.0, &|| task.alive())? {
-            Kept::Rich(document) => Ok(document.part(params.from).into()),
+        let version = Some(params.version.as_str());
+        match this.document(&params.file.0, version, &|| task.alive())? {
+            (version, Kept::Rich(document)) => {
+                let contents = document.part(params.from);
+                Ok(Part { contents, version }.into())
+            }
             _ => Err(ErrorCode::Unsupported.into()),
         }
     });
     let this = library.clone();
     services.add::<ReadSheetCells>(move |task, params| {
         let alive = || task.alive();
-        let Kept::Book(book) = this.document(&params.file.0, &alive)? else {
+        let version = Some(params.version.as_str());
+        let (_, Kept::Book(book)) = this.document(&params.file.0, version, &alive)? else {
             return Err(ErrorCode::Unsupported.into());
         };
         let span = |start: u32, length| start..start.saturating_add(length);
@@ -214,46 +249,48 @@ pub(crate) fn register(services: &mut Services) {
     });
     let this = library.clone();
     services.add::<ReadArchiveEntries>(move |task, params| {
-        let Kept::Archive(listing) = this.document(&params.file.0, &|| task.alive())? else {
+        let version = Some(params.version.as_str());
+        let opened = this.document(&params.file.0, version, &|| task.alive())?;
+        let (version, Kept::Archive(listing)) = opened else {
             return Err(ErrorCode::Unsupported.into());
         };
         let entries = listing.entries(&params.folder, params.offset, params.limit);
-        Ok(entries.ok_or(ErrorCode::NotFound)?.into())
+        let contents = entries.ok_or(ErrorCode::NotFound)?;
+        Ok(Part { contents, version }.into())
     });
     let this = library.clone();
     services.add::<ReadPageText>(move |task, params| {
-        let document = pdf_of(&this, &params.file.0, &|| task.alive())?;
+        let version = Some(params.version.as_str());
+        let document = pdf_of(&this, &params.file.0, version, &|| task.alive())?;
         Ok(done(document.text(params.page))?.into())
     });
     let this = library.clone();
     services.add::<FindText>(move |task, params| {
         let alive = || task.alive();
-        let document = pdf_of(&this, &params.file.0, &alive)?;
+        let version = Some(params.version.as_str());
+        let document = pdf_of(&this, &params.file.0, version, &alive)?;
         Ok(document.find(&params.text, params.offset, &alive).into())
     });
     services.add::<DrawPage>(move |task, params| {
-        let document = pdf_of(&library, &params.file.0, &|| task.alive())?;
+        // The application compares the file with its address, before and after.
+        let document = pdf_of(&library, &params.file.0, None, &|| task.alive())?;
         let drawn = done(document.draw(params.page, params.width))?;
+        task.alive();
+        let picture = encode_page(drawn.width, drawn.height, &drawn.pixels)?;
         Ok(Answer {
-            result: Pixels {
-                width: drawn.width,
-                height: drawn.height,
-            },
-            bytes: drawn.pixels,
+            result: picture.encoding,
+            bytes: picture.bytes,
         })
     });
     services.add::<ReadPicture>(|task, params| {
         let alive = || task.alive();
         look(&params.file.0, &alive)?;
-        let bytes = with_file(&params.file.0, &alive, |file| {
-            let mut archive = open_archive(file)?;
-            let part = match params.part {
-                Some(part) => part,
-                None => parts::cover(&mut archive)?.ok_or(ErrorCode::NotFound)?,
-            };
-            parts::read(&mut archive, &part)
+        let (name, contents) = with_file(&params.file.0, &alive, |file| {
+            parts::read(&mut open_archive(file)?, params.entry as usize)
         })?;
-        Ok(Answer { result: (), bytes })
+        alive();
+        let (result, bytes) = decode(&name, contents, params.size, &alive)?;
+        Ok(Answer { result, bytes })
     });
 }
 
@@ -271,10 +308,11 @@ pub(crate) fn add_properties(readers: &mut Readers) {
 fn pdf_of(
     library: &Library,
     path: &Path,
+    version: Option<&str>,
     alive: &dyn Fn(),
 ) -> Result<Rc<pdf::Document>, ErrorInfo> {
-    match library.document(path, alive)? {
-        Kept::Pdf(document) => Ok(document),
+    match library.document(path, version, alive)? {
+        (_, Kept::Pdf(document)) => Ok(document),
         _ => Err(ErrorCode::Unsupported.into()),
     }
 }

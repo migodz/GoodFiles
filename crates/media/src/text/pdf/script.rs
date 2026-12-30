@@ -10,7 +10,6 @@ pub fn is_wide(c: char) -> bool {
         | '\u{FF00}'..='\u{FF60}' | '\u{20000}'..='\u{3FFFF}' | '\u{2014}' | '\u{2018}'..='\u{201D}')
 }
 
-#[expect(dead_code, reason = "the previews need it")]
 pub fn wide_end(text: &str) -> bool {
     text.chars().next_back().is_some_and(is_wide)
 }

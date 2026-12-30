@@ -50,6 +50,12 @@ pub fn key_of(path: &Path) -> Key {
     key
 }
 
+/// Of a page or of something else inside a file.
+pub fn key_of_part(path: &Path, kind: &str, number: u32) -> Key {
+    // No file has such a name.
+    key_of(&path.join(format!("\0{kind}\0{number}")))
+}
+
 /// A picture as it goes to the interface.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stored {

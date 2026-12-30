@@ -4,7 +4,10 @@
 use super::rich::{self, Writer};
 use super::system_fonts;
 use super::{archive, font, languages, open_archive, parts, pdf, sheets, text, until_full};
-use crate::location::look;
+use crate::location::{Found, look};
+use crate::pictures::contents::{self, HEAD};
+use crate::pictures::isolated::describe;
+use crate::pictures::{Facts, Version};
 use crate::source::Source;
 use crate::text::zipped::{Book, Container, identify, reopen};
 use crate::text::{self as documents, Stop};
@@ -15,7 +18,6 @@ use std::io::{Read, Seek};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use std::time::SystemTime;
 
 /// Documents that are kept, and their size in memory. The last one is kept in any case.
 const MOST_KEPT: usize = 4;
@@ -24,6 +26,8 @@ const MOST_BYTES: usize = 256 << 20;
 /// What a file is, by its contents, because names lie. Only text without a mark of its own
 /// needs the name.
 pub enum Format {
+    /// Whatever its name is.
+    Picture,
     /// A document or an ordinary archive.
     Zip,
     /// Office documents from before 2007.
@@ -44,6 +48,9 @@ pub enum Format {
 }
 
 pub fn format_of(path: &Path, head: &[u8]) -> Format {
+    if is_picture(path, head) {
+        return Format::Picture;
+    }
     if head.starts_with(b"PK\x03\x04") || head.starts_with(b"PK\x05\x06") {
         return Format::Zip;
     }
@@ -53,7 +60,8 @@ pub fn format_of(path: &Path, head: &[u8]) -> Format {
     if head.starts_with(b"{\\rtf") {
         return Format::Rtf;
     }
-    if head.windows(5).any(|window| window == b"%PDF-") {
+    let beginning = &head[..head.len().min(1024)];
+    if beginning.windows(5).any(|window| window == b"%PDF-") {
         return Format::Pdf;
     }
     let kind = kind_of(path);
@@ -72,11 +80,26 @@ pub fn format_of(path: &Path, head: &[u8]) -> Format {
             _,
         )
         | (_, "zip") => Format::Damaged,
+        (FileKind::Image, _) if head.is_empty() => Format::Damaged,
+        // The decoders of Windows may know it.
+        (FileKind::Image, _) => Format::Picture,
         (FileKind::Other, _) => match languages::of(path) {
             Some(_) => Format::Text,
             None => Format::Unknown,
         },
         _ => Format::Foreign,
+    }
+}
+
+/// Only by contents that leave no doubt. A text may begin like some of the others.
+fn is_picture(path: &Path, head: &[u8]) -> bool {
+    use contents::Format::{Avif, Gif, Heif, Jpeg, Photoshop, Png, Svg, WebP};
+    match contents::Format::of(head) {
+        Some(Jpeg | Png | Gif | WebP | Avif | Heif | Photoshop) => true,
+        // A page may contain a drawing.
+        Some(Svg) => extension_of(path) == "svg",
+        Some(_) => kind_of(path) == FileKind::Image,
+        None => false,
     }
 }
 
@@ -92,7 +115,7 @@ fn kind_of(path: &Path) -> FileKind {
 
 pub fn begin(file: &mut Source) -> Result<Vec<u8>, Stop> {
     let mut head = Vec::new();
-    file.by_ref().take(1024).read_to_end(&mut head)?;
+    file.by_ref().take(HEAD as u64).read_to_end(&mut head)?;
     file.rewind()?;
     Ok(head)
 }
@@ -101,18 +124,8 @@ pub fn begin(file: &mut Source) -> Result<Vec<u8>, Stop> {
 #[derive(PartialEq)]
 struct Key {
     path: PathBuf,
-    length: u64,
-    modified: Option<SystemTime>,
-}
-
-impl Key {
-    fn of(path: &Path, file: &Source) -> Self {
-        Self {
-            path: path.to_owned(),
-            length: file.len(),
-            modified: file.modified(),
-        }
-    }
+    /// See `Found::stamp`.
+    stamp: String,
 }
 
 #[derive(Clone)]
@@ -145,6 +158,8 @@ impl Kept {
                 contents: document.part(0),
                 outline: document.outline(),
                 cover: document.cover.clone(),
+                // The application asks Windows.
+                program: false,
             },
             Self::Archive(listing) => listing.show(),
         }
@@ -154,8 +169,26 @@ impl Kept {
 /// A file as it was opened.
 enum Opened {
     Kept(Kept),
-    /// The preview, and the text of `Preview::Text`.
-    Other(Preview, String),
+    Other(Shown),
+}
+
+/// What `media.preview` answers, without addresses.
+pub struct Shown {
+    pub preview: Preview,
+    /// Of `Preview::Text`.
+    pub text: String,
+    /// Of `Preview::Image`.
+    pub facts: Option<Facts>,
+}
+
+impl From<Preview> for Shown {
+    fn from(preview: Preview) -> Self {
+        Self {
+            preview,
+            text: String::new(),
+            facts: None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -166,50 +199,89 @@ pub struct Library {
 }
 
 impl Library {
-    /// The preview, and the text of `Preview::Text`.
-    pub fn preview(&self, path: &Path, alive: &dyn Fn()) -> Result<(Preview, String), ErrorInfo> {
-        if look(path, alive)?.is_dir() {
-            return Ok((Preview::None, String::new()));
+    /// The preview of a file that was found here.
+    pub fn preview(
+        &self,
+        path: &Path,
+        found: &Found,
+        alive: &dyn Fn(),
+    ) -> Result<Shown, ErrorInfo> {
+        if found.is_dir() {
+            return Ok(Preview::None.into());
         }
-        let opened = super::with_file(path, alive, |file| self.open(path, file, alive))?;
+        let opened = super::with_file(path, alive, |file| self.open(path, found, file, alive))?;
         Ok(match opened {
             // Its text is shown as well.
             Opened::Kept(Kept::Rich(document)) if text::is_markdown(path) => {
                 let read = |mut file: Source| text::read(&mut file, path);
                 match super::with_file(path, alive, read)? {
                     Some((mut preview, text)) => {
-                        if let Preview::Text { formatted, .. } = &mut preview {
+                        if let Preview::Text {
+                            formatted, outline, ..
+                        } = &mut preview
+                        {
                             *formatted = Some(document.part(0));
+                            *outline = document.outline();
                         }
-                        (preview, text)
+                        Shown {
+                            text,
+                            ..preview.into()
+                        }
                     }
                     // Something else under this name.
-                    None => (Kept::Rich(document).show(), String::new()),
+                    None => Kept::Rich(document).show().into(),
                 }
             }
-            Opened::Kept(kept) => (kept.show(), String::new()),
-            Opened::Other(preview, text) => (preview, text),
+            Opened::Kept(kept) => kept.show().into(),
+            Opened::Other(shown) => shown,
         })
     }
 
-    /// The document, if the file is one that has several parts.
-    pub fn document(&self, path: &Path, alive: &dyn Fn()) -> Result<Kept, ErrorInfo> {
-        if look(path, alive)?.is_dir() {
+    /// The document with the version of its file, if that is one with several parts. Fails with `changed` when it is
+    /// not the one with this stamp any more.
+    pub fn document(
+        &self,
+        path: &Path,
+        stamp: Option<&str>,
+        alive: &dyn Fn(),
+    ) -> Result<(Version, Kept), ErrorInfo> {
+        let found = look(path, alive)?;
+        if stamp.is_some_and(|stamp| stamp != found.stamp()) {
+            return Err(ErrorCode::Changed.into());
+        }
+        if found.is_dir() {
             return Err(ErrorCode::Unsupported.into());
         }
-        match super::with_file(path, alive, |file| self.open(path, file, alive))? {
-            Opened::Kept(kept) => Ok(kept),
+        match super::with_file(path, alive, |file| self.open(path, &found, file, alive))? {
+            Opened::Kept(kept) => Ok((found.version, kept)),
             Opened::Other(..) => Err(ErrorCode::Unsupported.into()),
         }
     }
 
-    fn open(&self, path: &Path, mut file: Source, alive: &dyn Fn()) -> Result<Opened, Stop> {
-        let key = Key::of(path, &file);
+    fn open(
+        &self,
+        path: &Path,
+        found: &Found,
+        mut file: Source,
+        alive: &dyn Fn(),
+    ) -> Result<Opened, Stop> {
+        // Somebody may have written it in between.
+        if file.len() != found.metadata.len() || file.modified() != found.metadata.modified().ok() {
+            return Err(ErrorCode::Changed.into());
+        }
+        let key = Key {
+            path: path.to_owned(),
+            stamp: found.stamp(),
+        };
         if let Some(kept) = self.find(&key) {
             return Ok(Opened::Kept(kept));
         }
         let head = begin(&mut file)?;
         let opened = match format_of(path, &head) {
+            Format::Picture => {
+                drop(file);
+                show_picture(path, alive)?
+            }
             Format::Zip => read_archive(path, file, alive)?,
             Format::Compound if kind_of(path) == FileKind::Spreadsheet => {
                 Opened::Kept(Kept::Book(Rc::new(sheets::Book::read(file, alive)?)))
@@ -222,7 +294,7 @@ impl Library {
                 let document = pdf::Document::read(file, self.fonts.clone())?;
                 Opened::Kept(Kept::Pdf(Rc::new(document)))
             }
-            Format::Font => Opened::Other(font::read(&mut file)?, String::new()),
+            Format::Font => Opened::Other(font::read(&mut file)?.into()),
             Format::Separated => {
                 let name = path.file_stem().map(|name| name.to_string_lossy());
                 let book = sheets::Book::read_text(file, &name.unwrap_or_default())?;
@@ -234,13 +306,19 @@ impl Library {
                     let document = text::read_markdown(&mut file, alive)?;
                     Opened::Kept(Kept::Rich(Rc::new(document)))
                 }
-                Some((preview, text)) => Opened::Other(preview, text),
+                Some((preview, text)) => Opened::Other(Shown {
+                    text,
+                    ..preview.into()
+                }),
                 None => nothing(),
             },
             Format::Damaged => return Err(ErrorCode::Corrupt.into()),
             Format::Foreign => nothing(),
         };
-        if let Opened::Kept(kept) = &opened {
+        // Without a time, nobody knows whether the file is still the same.
+        if let Opened::Kept(kept) = &opened
+            && found.metadata.modified().is_ok()
+        {
             self.keep(key, kept.clone());
         }
         Ok(opened)
@@ -260,10 +338,7 @@ impl Library {
     fn keep(&self, key: Key, item: Kept) {
         let mut kept = self.kept.borrow_mut();
         kept.retain(|(known, _)| known.path != key.path);
-        // Without a time, nobody knows whether the file is still the same.
-        if key.modified.is_some() {
-            kept.push((key, item));
-        }
+        kept.push((key, item));
         trim(&mut kept);
     }
 }
@@ -276,7 +351,30 @@ fn trim(kept: &mut Vec<(Key, Kept)>) {
 }
 
 fn nothing() -> Opened {
-    Opened::Other(Preview::None, String::new())
+    Opened::Other(Preview::None.into())
+}
+
+fn show_picture(path: &Path, alive: &dyn Fn()) -> Result<Opened, Stop> {
+    let picture = match describe(path, alive) {
+        Ok(picture) => picture,
+        // No decoder for it is installed.
+        Err(error) if error.code == ErrorCode::Unsupported => return Ok(nothing()),
+        Err(error) => return Err(Stop::Failed(error)),
+    };
+    let preview = Preview::Image {
+        // The application knows it.
+        url: String::new(),
+        width: picture.facts.width,
+        height: picture.facts.height,
+        animated: picture.animated,
+        edited: None,
+        replaceable: picture.replaceable,
+        layers: picture.layers,
+    };
+    Ok(Opened::Other(Shown {
+        facts: Some(picture.facts),
+        ..preview.into()
+    }))
 }
 
 fn read_archive(path: &Path, file: Source, alive: &dyn Fn()) -> Result<Opened, Stop> {
@@ -307,7 +405,10 @@ fn read_archive(path: &Path, file: Source, alive: &dyn Fn()) -> Result<Opened, S
         },
     };
     until_full(read)?;
-    let document = writer.finish(parts::describe_cover(&mut archive));
+    let mut document = writer.finish(parts::describe_cover(&mut archive));
+    for visual in document.pictures() {
+        parts::number(&archive, visual);
+    }
     if document.is_empty() && document.cover.is_none() && is_foreign(path) {
         return Ok(nothing());
     }

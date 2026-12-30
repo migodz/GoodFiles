@@ -2,7 +2,9 @@
 
 use super::rich::testing::outline;
 use super::*;
-use gf_contracts::media::{ArchiveEntry, PropertyValue, RichText, Sheet, SheetCell, VisualInfo};
+use gf_contracts::media::{
+    ArchiveEntry, Block, Heading, PropertyValue, RichText, Sheet, SheetCell, VisualInfo,
+};
 use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -13,8 +15,22 @@ fn document(name: &str) -> PathBuf {
 }
 
 fn read(path: &Path) -> Result<(Preview, String), ErrorCode> {
-    let result = Library::default().preview(path, &|| {});
-    result.map_err(|error| error.code)
+    let shown = show(&Library::default(), path);
+    shown.map(|shown| (shown.preview, shown.text))
+}
+
+fn show(library: &Library, path: &Path) -> Result<library::Shown, ErrorCode> {
+    let alive = || {};
+    let found = look(path, &alive).map_err(|error| error.code)?;
+    let shown = library.preview(path, &found, &alive);
+    shown.map_err(|error| error.code)
+}
+
+/// The place of a part, which is its address here.
+fn place(name: &str, part: &str) -> usize {
+    let file = std::fs::File::open(document(name)).unwrap();
+    let archive = ZipArchive::new(file).unwrap();
+    archive.index_for_name(part).unwrap()
 }
 
 fn structure(name: &str) -> (RichText, Option<VisualInfo>) {
@@ -56,7 +72,7 @@ fn read_contents(name: &str, contents: &[u8]) -> Result<(Preview, String), Error
 
 #[test]
 fn reports_keep_their_structure() {
-    let expected = |picture: &str| {
+    let expected = |picture: usize| {
         format!(
             "# 产品说明\n# 第一章\n普通，**粗体**，_斜体_，+下划线+，~删除线~。\n## 步骤\n\
              1. 打开文件夹\n2. 选择文件\n- 图片\n- 照片\n\
@@ -70,17 +86,16 @@ fn reports_keep_their_structure() {
         ("styled.odt", picture),
     ] {
         let (contents, cover) = structure(name);
-        assert_eq!(outline(&contents), expected(picture), "{name}");
+        assert_eq!(outline(&contents), expected(place(name, picture)), "{name}");
         assert_eq!(contents.next, None);
         assert!(cover.is_some(), "{name}");
     }
     // LibreOffice writes books without headings.
     let book = outline(&structure("styled.epub").0);
     assert!(book.starts_with("产品说明\n第一章\n"), "{book}");
-    assert!(
-        book.contains("picture OEBPS/images/image0001.png 120x80"),
-        "{book}"
-    );
+    let picture = place("styled.epub", "OEBPS/images/image0001.png");
+    let picture = format!("picture {picture} 120x80");
+    assert!(book.contains(&picture), "{book}");
 }
 
 #[test]
@@ -90,6 +105,7 @@ fn slides_keep_their_structure() {
         ("styled.pptx", "ppt/media/image1.png", "!"),
         ("styled.odp", picture, ""),
     ] {
+        let picture = place(name, picture);
         let expected = format!(
             "page 1\n# 计划\n- 第一项\n  - 细节\npage 2\n\
              picture {picture} 160x107 两种颜色的图\ntable{header} 季度 | 数量 / 一 | 25\n"
@@ -115,23 +131,26 @@ fn old_documents_are_shown_as_paragraphs() {
 }
 
 #[test]
-fn pictures_within_documents_are_read_by_their_part() {
-    for name in ["styled.docx", "styled.odp"] {
-        let (contents, _) = structure(name);
-        let part = outline(&contents);
-        let part = part.lines().find_map(|line| line.strip_prefix("picture "));
-        let part = part.unwrap().split(' ').next().unwrap().to_owned();
-        let read = |part: Option<&str>| {
+fn pictures_within_documents_are_read_by_their_number() {
+    for name in ["styled.docx", "styled.odp", "styled.epub"] {
+        let (contents, cover) = structure(name);
+        let inside = contents.blocks.into_iter().find_map(|block| match block {
+            Block::Picture { visual, .. } => visual.url,
+            _ => None,
+        });
+        let read = |number: usize| {
             with_file(&document(name), &|| {}, |file| {
-                let mut archive = open_archive(file)?;
-                let cover = parts::cover(&mut archive)?.unwrap();
-                parts::read(&mut archive, part.unwrap_or(&cover))
+                parts::read(&mut open_archive(file)?, number)
             })
         };
-        assert!(read(Some(&part)).unwrap().starts_with(b"\x89PNG"));
-        let cover = read(None).unwrap();
-        assert!(cover.starts_with(b"\x89PNG") || cover.starts_with(b"\xFF\xD8"));
-        assert_eq!(read(Some("nothing")).unwrap_err().code, ErrorCode::NotFound);
+        let number = |url: Option<String>| url.unwrap().parse().unwrap();
+        let (part, picture) = read(number(inside)).unwrap();
+        assert!(part.ends_with(".png") && picture.starts_with(b"\x89PNG"));
+        if let Some(cover) = cover {
+            let (_, cover) = read(number(cover.url)).unwrap();
+            assert!(cover.starts_with(b"\x89PNG") || cover.starts_with(b"\xFF\xD8"));
+        }
+        assert_eq!(read(10_000).unwrap_err().code, ErrorCode::NotFound);
     }
 }
 
@@ -143,8 +162,8 @@ fn sheets(name: &str) -> Vec<Sheet> {
 }
 
 fn book(library: &Library, path: &Path) -> Rc<sheets::Book> {
-    match library.document(path, &|| {}) {
-        Ok(Kept::Book(book)) => book,
+    match library.document(path, None, &|| {}) {
+        Ok((_, Kept::Book(book))) => book,
         _ => panic!("{path:?} is no workbook"),
     }
 }
@@ -201,7 +220,7 @@ fn any_part_of_a_sheet_comes_from_the_workbook_in_memory() {
     let library = Library::default();
     for name in ["formats.xlsx", "formats.xls", "formats.ods"] {
         let path = document(name);
-        library.preview(&path, &|| {}).unwrap();
+        show(&library, &path).unwrap();
         let book = book(&library, &path);
         assert!(Rc::ptr_eq(&book, &self::book(&library, &path)), "{name}");
         let part = |sheet, rows, columns| {
@@ -227,8 +246,16 @@ fn any_part_of_a_sheet_comes_from_the_workbook_in_memory() {
     let file = Scratch::new("values.csv", b"a,b\n1,2\n");
     let first = || cells(&book(&library, &file.0), 0, 2, 1)[1][0].text.clone();
     assert_eq!(first(), "1");
+    let stamp = || look(&file.0, &|| {}).unwrap().stamp();
+    let old = stamp();
     std::fs::write(&file.0, b"a,b\n777,2\n").unwrap();
     assert_eq!(first(), "777");
+    let ask = |stamp: &str| {
+        let kept = library.document(&file.0, Some(stamp), &|| {});
+        kept.map(|_| ()).map_err(|error| error.code)
+    };
+    assert_eq!(ask(&stamp()), Ok(()));
+    assert_eq!(ask(&old), Err(ErrorCode::Changed));
 }
 
 /// Changes a part of a document.
@@ -314,7 +341,7 @@ fn only_the_last_documents_are_kept() {
     let library = Library::default();
     let first = book(&library, &document("sheets.xlsx"));
     for name in ["styled.docx", "styled.odt", "outline.pdf"] {
-        library.document(&document(name), &|| {}).unwrap();
+        library.document(&document(name), None, &|| {}).unwrap();
     }
     // Using it again makes it the last one.
     assert!(Rc::ptr_eq(
@@ -322,14 +349,14 @@ fn only_the_last_documents_are_kept() {
         &book(&library, &document("sheets.xlsx"))
     ));
     for name in ["styled.pptx", "styled.odp", "report.pdf"] {
-        library.document(&document(name), &|| {}).unwrap();
+        library.document(&document(name), None, &|| {}).unwrap();
     }
     assert!(Rc::ptr_eq(
         &first,
         &book(&library, &document("sheets.xlsx"))
     ));
     for name in ["styled.pptx", "styled.odp", "report.pdf", "sheets.xls"] {
-        library.document(&document(name), &|| {}).unwrap();
+        library.document(&document(name), None, &|| {}).unwrap();
     }
     assert!(!Rc::ptr_eq(
         &first,
@@ -540,15 +567,82 @@ fn text_is_shown_with_its_encoding_and_lines() {
         );
         assert_eq!((lines, truncated), (Some(2), false), "{name}");
     }
-    let (preview, _) = read_contents("read.me.md", "# 标题\n\n文字".as_bytes()).unwrap();
+    let long = "# 标题\n\n文字\n\n".repeat(150);
+    let (preview, _) = read_contents("read.me.md", long.as_bytes()).unwrap();
     let Preview::Text {
         formatted: Some(formatted),
+        outline: headings,
         ..
     } = preview
     else {
         panic!("{preview:?}");
     };
-    assert_eq!(outline(&formatted), "# 标题\n文字\n");
+    assert!(outline(&formatted).starts_with("# 标题\n文字\n"));
+    // Also of the part that is not shown yet.
+    let last = headings.last().unwrap();
+    assert_eq!((headings.len(), last.block, last.page), (150, 298, None));
+}
+
+#[test]
+fn headings_know_their_page() {
+    let headings = |name: &str| match read(&document(name)) {
+        Ok((Preview::Document { outline, .. }, _)) => outline,
+        other => panic!("{name}: {other:?}"),
+    };
+    let pages = |headings: Vec<Heading>| headings.iter().map(|h| h.page).collect::<Vec<_>>();
+    assert_eq!(pages(headings("styled.pptx")), [Some(1)]);
+    // Nothing in the file tells where its pages end.
+    assert_eq!(pages(headings("styled.odt")), [None; 3]);
+}
+
+fn picture(name: &str) -> PathBuf {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+    folder.join("tests/pictures").join(name)
+}
+
+#[test]
+fn pictures_say_what_can_be_done_with_them() {
+    for (name, expected) in [
+        // Whether it moves, and whether it can be replaced.
+        ("turned.jpg", (false, true)),
+        ("turned.tif", (false, true)),
+        ("clear.png", (false, true)),
+        ("moving.gif", (true, false)),
+        ("moving.png", (true, false)),
+        ("moving.webp", (true, false)),
+        ("pages.tif", (false, false)),
+        ("layers.psd", (false, false)),
+        ("layers.psb", (false, false)),
+        ("camera.dng", (false, false)),
+    ] {
+        let shown = show(&Library::default(), &picture(name)).unwrap();
+        let Preview::Image {
+            width,
+            height,
+            animated,
+            replaceable,
+            layers,
+            ..
+        } = shown.preview
+        else {
+            panic!("{name}: {:?}", shown.preview);
+        };
+        assert_eq!((animated, replaceable), expected, "{name}");
+        let facts = shown.facts.unwrap();
+        assert_eq!((facts.width, facts.height), (width, height));
+        assert!(width > 0 && height > 0, "{name}");
+        assert_eq!(layers.is_some(), name.starts_with("layers"), "{name}");
+    }
+    // The contents count, but a page with a drawing is no drawing.
+    let png = std::fs::read(picture("moving.png")).unwrap();
+    let (preview, _) = read_contents("a.docx", &png).unwrap();
+    assert!(matches!(preview, Preview::Image { .. }), "{preview:?}");
+    let drawing = br#"<svg xmlns="http://www.w3.org/2000/svg" width="4" height="3"/>"#;
+    let (preview, _) = read_contents("a.svg", drawing).unwrap();
+    assert!(matches!(preview, Preview::Image { width: 4, .. }));
+    let (preview, _) = read_contents("a.html", drawing).unwrap();
+    assert!(matches!(preview, Preview::Text { .. }));
+    assert_eq!(read_contents("a.jpg", b"").unwrap_err(), ErrorCode::Corrupt);
 }
 
 #[test]
@@ -623,8 +717,8 @@ fn archive_of(entries: &[(&[u8], u16, u32)]) -> Vec<u8> {
 
 fn listing(contents: &[u8]) -> Rc<archive::Listing> {
     let file = Scratch::new("files.zip", contents);
-    match Library::default().document(&file.0, &|| {}) {
-        Ok(Kept::Archive(listing)) => listing,
+    match Library::default().document(&file.0, None, &|| {}) {
+        Ok((_, Kept::Archive(listing))) => listing,
         _ => panic!("no archive"),
     }
 }
@@ -654,7 +748,8 @@ fn names_in_archives_are_readable_in_every_encoding() {
         assert!(matches!(
             listing.show(),
             Preview::Archive {
-                items: 4,
+                files: 2,
+                folders: 2,
                 bytes: 14.0,
                 encrypted: false,
                 ..
@@ -773,9 +868,9 @@ fn damaged_files_end_in_an_answer() {
             let start = std::time::Instant::now();
             let _ = std::panic::catch_unwind(|| {
                 let library = Library::default();
-                let _ = library.preview(&file.0, &|| {});
+                let _ = show(&library, &file.0);
                 let _ = properties(&file.0, &|| {});
-                match library.document(&file.0, &|| {}) {
+                match library.document(&file.0, None, &|| {}).map(|found| found.1) {
                     Ok(Kept::Pdf(document)) => {
                         let _ = (document.draw(1, 300), document.text(1));
                         document.find("page", 0, &|| {});

@@ -109,7 +109,6 @@ impl<'a> Source<'a> {
     }
 
     /// When the file was changed last, if its location tells.
-    #[expect(dead_code, reason = "the previews need it")]
     pub fn modified(&self) -> Option<SystemTime> {
         self.modified
     }
