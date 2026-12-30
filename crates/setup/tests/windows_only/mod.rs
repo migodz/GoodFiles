@@ -1,8 +1,9 @@
 mod entries;
 mod install;
+mod others;
 mod stand_ins;
 
-use gf_install::{Installation, State};
+use gf_install::{ARCHITECTURE, Installation, PROGRAM, Release, State};
 use gf_setup::system::*;
 use stand_ins::Behaviour;
 use std::fs;
@@ -28,7 +29,7 @@ pub fn main() -> ExitCode {
     if let Some(code) = stand_ins::run() {
         return code;
     }
-    let tests: [(&str, Test); 32] = [
+    let tests: [(&str, Test); 45] = [
         ("an installation gets a folder of its own", own_folder),
         ("folders that cannot be used have a reason", problems),
         ("the entry in Windows comes, changes and goes", registration),
@@ -79,6 +80,34 @@ pub fn main() -> ExitCode {
             install::resources,
         ),
         ("the real programs from beginning to end", install::real),
+        (
+            "a chosen folder has room for others",
+            others::chosen_folders,
+        ),
+        ("nothing is installed over others", others::occupied),
+        ("versions of others stay", others::versions),
+        (
+            "a copied uninstaller removes nothing",
+            others::copied_uninstaller,
+        ),
+        ("programs in the same folder stay", others::neighbours),
+        ("two installers take turns", others::two_installers),
+        (
+            "a state that cannot be read changes nothing",
+            others::unreadable_state,
+        ),
+        ("an uninstallation can be repeated", others::retry),
+        (
+            "data stays while another copy needs it",
+            others::shared_data,
+        ),
+        ("work with more rights is waited for", others::elevated),
+        ("a folder that became a link stays", others::moved_parent),
+        ("the real programs beside others", others::real),
+        (
+            "libraries beside the program are not used",
+            others::libraries,
+        ),
     ];
     let only = std::env::args().nth(1).unwrap_or_default();
     if only == "bootstrapper" {
@@ -160,6 +189,7 @@ impl Folder {
             copy_self(&installation.program(version));
             copy_self(&installation.version(version).join(WORKER));
             copy_self(&installation.version(version).join(MCP));
+            mark(&installation.version(version), version);
         }
         copy_self(&installation.launcher());
         copy_self(&installation.root().join(UNINSTALLER));
@@ -256,6 +286,18 @@ impl Drop for Folder {
             )
         };
     }
+}
+
+/// Writes what every version of the application has in its folder.
+fn mark(folder: &Path, version: &str) {
+    let hash = "0".repeat(64);
+    let manifest = format!(
+        r#"{{"version":"{version}","architecture":"{ARCHITECTURE}","files":[
+            {{"path":"{PROGRAM}","size":1,"sha256":"{hash}","offset":0,"packed":1}}]}}"#
+    );
+    let release = Release::sign(&manifest, &[1; 32]).unwrap();
+    fs::create_dir_all(folder).unwrap();
+    fs::write(folder.join("release.json"), release).unwrap();
 }
 
 fn copy_self(to: &Path) {

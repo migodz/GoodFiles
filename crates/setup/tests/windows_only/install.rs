@@ -2,7 +2,7 @@
 //! change the computer as they do for a user.
 
 use super::stand_ins::{Behaviour, FAILS, LOG, STAYS, WHAT, WORKS};
-use super::{Folder, Running, copy_self, is_wine, text, within_seconds};
+use super::{Folder, Running, copy_self, is_wine, mark, text, within_seconds};
 use gf_install::{
     ARCHITECTURE, Bundle, Installation, LAUNCHER, Manifest, PROGRAM, PackedFile, Progress,
     PublicKey, Release, Sha256, State, write_bundle,
@@ -29,11 +29,11 @@ use windows::Win32::System::LibraryLoader::{
 use windows::Win32::UI::WindowsAndMessaging::{RT_GROUP_ICON, RT_MANIFEST};
 use windows::core::{HSTRING, PCWSTR};
 
-const SETUP: &str = env!("CARGO_BIN_EXE_goodfiles-setup");
+pub const SETUP: &str = env!("CARGO_BIN_EXE_goodfiles-setup");
 const PAGE: &str = "ui/index.html";
 
 /// A new one for every run.
-static KEY: LazyLock<[u8; 32]> = LazyLock::new(|| {
+pub static KEY: LazyLock<[u8; 32]> = LazyLock::new(|| {
     let seed = format!("{:?} {}", std::time::SystemTime::now(), std::process::id());
     sha2::Sha256::digest(seed).into()
 });
@@ -87,13 +87,13 @@ fn noise(length: usize) -> Vec<u8> {
 }
 
 /// A release with programs that only have to be there.
-struct Small {
+pub struct Small {
     release: Release,
     bundle: Bundle,
 }
 
 impl Small {
-    fn new(folder: &Folder, version: &str) -> Self {
+    pub fn new(folder: &Folder, version: &str) -> Self {
         let path = folder.path.join(format!("setup-{version}.exe"));
         let content = |name: &str| Content::new(format!("{name} {version}").as_bytes());
         write_setup(
@@ -115,19 +115,35 @@ impl Small {
         }
     }
 
-    fn install(&mut self, folder: &Folder, installation: &Installation) {
+    pub fn install(&mut self, folder: &Folder, installation: &Installation) {
         self.install_until(folder, installation, usize::MAX)
             .unwrap();
     }
 
     /// Is canceled when it reports for the `end`th time.
-    fn install_until(
+    pub fn install_until(
         &mut self,
         folder: &Folder,
         installation: &Installation,
         end: usize,
     ) -> Result<(), InstallError> {
         let mut reports = 0;
+        self.install_with(folder, installation, &mut |_| {
+            reports += 1;
+            if reports > end {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    }
+
+    pub fn install_with(
+        &mut self,
+        folder: &Folder,
+        installation: &Installation,
+        progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
+    ) -> Result<(), InstallError> {
         Install {
             installation,
             registration: &folder.registration(),
@@ -136,14 +152,7 @@ impl Small {
             bundle: &mut self.bundle,
             desktop_shortcut: true,
         }
-        .run(&mut |_: Progress| {
-            reports += 1;
-            if reports > end {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
+        .run(progress)
     }
 }
 
@@ -244,6 +253,9 @@ pub fn failed(folder: &Folder) {
         let mine = installation.root().join(name).join("mine");
         fs::create_dir_all(mine.parent().unwrap()).unwrap();
         fs::write(&mine, "mine").unwrap();
+        // Left by an installation that did not finish, without which the folder is somebody
+        // else's.
+        mark(&installation.version("~0.9.0"), "0.9.0");
         let before = everything(installation.root());
         let error = setup.install_until(folder, &installation, usize::MAX);
         assert!(
@@ -438,56 +450,73 @@ pub fn resources(folder: &Folder) {
 
 /// Runs the real setup program and uninstaller as winget does, with a launcher and an
 /// application that only write down what starts.
-pub fn real(folder: &Folder) {
-    let wanted = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
-    if !wanted("CI") && !wanted("GOODFILES_TEST_INSTALL") {
-        println!("  skipped: changes the computer, needs CI=true or GOODFILES_TEST_INSTALL=1");
-        return;
-    }
-    if cfg!(not(debug_assertions)) {
-        println!("  skipped: only a program for tests accepts a key at run time");
-        return;
-    }
-    if !is_supported().unwrap() {
-        println!("  skipped: needs {MINIMUM_NAME}");
-        return;
-    }
-    let registration = Registration::default();
-    let shortcuts = Shortcuts::of_user().unwrap();
-    let start_menu = shortcuts.start_menu.join("GoodFiles.lnk");
-    let desktop = shortcuts.desktop.join("GoodFiles.lnk");
-    assert!(
-        registration.folder().is_none() && !start_menu.exists() && !desktop.exists(),
-        "GoodFiles is installed on this computer"
-    );
-    let _runtime = Runtime::pretend();
-    let before = [&shortcuts.start_menu, &shortcuts.desktop].map(|folder| names(folder));
+pub struct Real<'a> {
+    folder: &'a Folder,
+    program: Content,
+    /// Where a developer keeps the data, unless [`Real::of_developer`] is false.
+    data: PathBuf,
+    of_developer: Cell<bool>,
+    log: PathBuf,
+    _runtime: Runtime,
+}
 
-    let program = Content::new(&fs::read(std::env::current_exe().unwrap()).unwrap());
-    let write = |version: &str, what: &str| {
-        let path = folder.path.join(format!("setup-{version}.exe"));
+impl<'a> Real<'a> {
+    /// `None` where these programs must not or cannot run.
+    pub fn new(folder: &'a Folder) -> Option<Self> {
+        let wanted = |name: &str| std::env::var_os(name).is_some_and(|value| !value.is_empty());
+        if !wanted("CI") && !wanted("GOODFILES_TEST_INSTALL") {
+            println!("  skipped: changes the computer, needs CI=true or GOODFILES_TEST_INSTALL=1");
+            return None;
+        }
+        if cfg!(not(debug_assertions)) {
+            println!("  skipped: only a program for tests accepts a key at run time");
+            return None;
+        }
+        if !is_supported().unwrap() {
+            println!("  skipped: needs {MINIMUM_NAME}");
+            return None;
+        }
+        let shortcuts = Shortcuts::of_user().unwrap();
+        assert!(
+            Registration::default().folder().is_none()
+                && !shortcuts.start_menu.join("GoodFiles.lnk").exists()
+                && !shortcuts.desktop.join("GoodFiles.lnk").exists(),
+            "GoodFiles is installed on this computer"
+        );
+        let data = folder.path.join("data");
+        fs::create_dir(&data).unwrap();
+        fs::write(data.join("settings"), "mine").unwrap();
+        Some(Self {
+            folder,
+            program: Content::new(&fs::read(std::env::current_exe().unwrap()).unwrap()),
+            data,
+            of_developer: Cell::new(true),
+            log: folder.path.join("log"),
+            _runtime: Runtime::pretend(),
+        })
+    }
+
+    /// Writes a setup program, whose application does `what`.
+    pub fn write(&self, version: &str, what: &str) -> PathBuf {
+        let path = self.folder.path.join(format!("setup-{version}.exe"));
         let what = Content::new(what.as_bytes());
-        let files = [(PROGRAM, &program), (LAUNCHER, &program), (WHAT, &what)];
+        let program = &self.program;
+        let files = [(PROGRAM, program), (LAUNCHER, program), (WHAT, &what)];
         write_setup(&path, version, &files);
         path
-    };
-    let installation = Installation::at(folder.path.join("GoodFiles 应用"));
-    let root = installation.root();
-    let log = folder.path.join("log");
-    let data = folder.path.join("data");
-    fs::create_dir(&data).unwrap();
-    fs::write(data.join("settings"), "mine").unwrap();
-    let of_developer = Cell::new(true);
-    let key = PublicKey::of(&KEY).to_string();
-    let run = |program: &Path, args: &[&str]| {
+    }
+
+    /// Works in the folder of the test. Returns the exit code.
+    pub fn run(&self, program: &Path, args: &[&str]) -> i32 {
         let since = Instant::now();
         let mut command = Command::new(program);
-        let command = command
+        command
             .args(args)
-            .env(LOG, &log)
-            .env("GOODFILES_PUBLIC_KEY", &key);
-        if of_developer.get() {
-            command.env("GOODFILES_DATA", &data);
+            .current_dir(&self.folder.path)
+            .env(LOG, &self.log)
+            .env("GOODFILES_PUBLIC_KEY", PublicKey::of(&KEY).to_string());
+        if self.of_developer.get() {
+            command.env("GOODFILES_DATA", &self.data);
         } else {
             command.env_remove("GOODFILES_DATA");
         }
@@ -498,16 +527,32 @@ pub fn real(folder: &Folder) {
             since.elapsed().as_millis()
         );
         code
+    }
+}
+
+pub fn real(folder: &Folder) {
+    let Some(programs) = Real::new(folder) else {
+        return;
     };
+    let registration = Registration::default();
+    let shortcuts = Shortcuts::of_user().unwrap();
+    let start_menu = shortcuts.start_menu.join("GoodFiles.lnk");
+    let desktop = shortcuts.desktop.join("GoodFiles.lnk");
+    let before = [&shortcuts.start_menu, &shortcuts.desktop].map(|folder| names(folder));
+    let installation = Installation::at(folder.path.join("GoodFiles 应用"));
+    let root = installation.root();
+    let Real { data, log, .. } = &programs;
+    let write = |version: &str, what: &str| programs.write(version, what);
+    let run = |program: &Path, args: &[&str]| programs.run(program, args);
     let started = |expected: &[&str]| {
         let lines = || {
-            let lines = fs::read_to_string(&log).unwrap_or_default();
+            let lines = fs::read_to_string(log).unwrap_or_default();
             lines.lines().map(str::to_owned).collect::<Vec<_>>()
         };
         // The launcher only waits for new versions.
         within_seconds(20, || lines().len() >= expected.len());
         assert_eq!(lines(), expected);
-        fs::remove_file(&log).unwrap();
+        fs::remove_file(log).unwrap();
     };
     let shown = |name: &str| {
         let key = r"Software\Microsoft\Windows\CurrentVersion\Uninstall";
@@ -594,7 +639,7 @@ pub fn real(folder: &Folder) {
             usual.display()
         );
     } else {
-        of_developer.set(false);
+        programs.of_developer.set(false);
         fs::create_dir(&usual).unwrap();
         fs::write(usual.join("settings"), "mine").unwrap();
         for (args, stays) in [
@@ -650,7 +695,7 @@ impl Drop for Runtime {
     }
 }
 
-fn names(folder: &Path) -> Vec<String> {
+pub fn names(folder: &Path) -> Vec<String> {
     let entries = fs::read_dir(folder).into_iter().flatten();
     let mut names: Vec<_> = entries
         .map(|entry| entry.unwrap().file_name().into_string().unwrap())

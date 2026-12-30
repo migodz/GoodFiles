@@ -252,6 +252,18 @@ fn a_package_never_contains_an_earlier_one() {
     succeeds(pack(&application, &folder.0.join("app-out")));
 }
 
+/// Enough of a program for the tool, with the key as the compiler would leave it.
+fn program(key: &str) -> Vec<u8> {
+    let mut program = vec![0; 1000];
+    program[..2].copy_from_slice(b"MZ");
+    program[0x3c] = 0x80;
+    program[0x80..0x84].copy_from_slice(b"PE\0\0");
+    program[0x98..0x9a].copy_from_slice(&[0x0b, 2]);
+    program[0x98 + 108] = 16;
+    program.extend(key.as_bytes());
+    program
+}
+
 #[test]
 fn an_installer_is_bundled_only_when_it_can_work() {
     let folder = Folder::new("bundle");
@@ -268,17 +280,6 @@ fn an_installer_is_bundled_only_when_it_can_work() {
         let args: [&dyn AsRef<_>; 5] = [&"sign", &"--manifest", &manifest, &"--out", &release];
         succeeds(run(Some(&private), &args));
         (release, out.join("GoodFiles-1.2.0-x64.pkg"))
-    };
-    // Enough of a program for the tool, with the key as the compiler would leave it.
-    let program = |key: &str| {
-        let mut program = vec![0; 1000];
-        program[..2].copy_from_slice(b"MZ");
-        program[0x3c] = 0x80;
-        program[0x80..0x84].copy_from_slice(b"PE\0\0");
-        program[0x98..0x9a].copy_from_slice(&[0x0b, 2]);
-        program[0x98 + 108] = 16;
-        program.extend(key.as_bytes());
-        program
     };
     let (setup, out) = (path("setup.exe"), path("GoodFiles-Setup.exe"));
     let bundle = |(release, package): &(PathBuf, PathBuf), key: &str| {
@@ -311,4 +312,53 @@ fn an_installer_is_bundled_only_when_it_can_work() {
     // The installer would refuse its own package.
     fs::write(&setup, program(&keys()[1])).unwrap();
     assert!(fails(bundle(&complete, &public)).contains("GOODFILES_PUBLIC_KEY"));
+
+    // An installer that does not work is not left there, and an earlier one stays as it was.
+    fs::write(&setup, program(&public)).unwrap();
+    let earlier = fs::read(&out).unwrap();
+    let mut damaged = fs::read(&complete.1).unwrap();
+    let middle = damaged.len() / 2;
+    damaged[middle] ^= 1;
+    let package = path("damaged.pkg");
+    fs::write(&package, damaged).unwrap();
+    fails(bundle(&(complete.0.clone(), package), &public));
+    assert!(fs::read(&out).unwrap() == earlier);
+    let left = fs::read_dir(&folder.0).unwrap().count();
+    fails(bundle(&without_launcher, &public));
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), left);
+}
+
+/// With the package, the tool would read what it writes until the disk is full. This test leaves
+/// that out for the same reason.
+#[test]
+fn an_installer_never_replaces_what_it_is_made_of() {
+    let folder = Folder::new("same");
+    let [private, public] = keys();
+    let out = folder.0.join("out");
+    succeeds(pack(&folder.application("app", &[0, 1, 5]), &out));
+    let (manifest, release) = (out.join("GoodFiles-1.2.0-x64.json"), out.join("release"));
+    let args: [&dyn AsRef<_>; 5] = [&"sign", &"--manifest", &manifest, &"--out", &release];
+    succeeds(run(Some(&private), &args));
+    let setup = out.join("setup.exe");
+    fs::write(&setup, program(&public)).unwrap();
+    for input in [&setup, &release] {
+        let before = fs::read(input).unwrap();
+        let same = out.join("..").join("out").join(input.file_name().unwrap());
+        let package = out.join("GoodFiles-1.2.0-x64.pkg");
+        let args: [&dyn AsRef<_>; 11] = [
+            &"bundle",
+            &"--setup",
+            &setup,
+            &"--release",
+            &release,
+            &"--package",
+            &package,
+            &"--key",
+            &public,
+            &"--out",
+            &same,
+        ];
+        fails(run(None, &args));
+        assert!(fs::read(input).unwrap() == before);
+    }
 }

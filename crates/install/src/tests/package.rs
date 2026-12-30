@@ -494,6 +494,34 @@ fn what_was_interrupted_is_replaced() {
 }
 
 #[test]
+fn an_unfinished_version_of_others_stays() {
+    let folder = Folder::new("unfinished", &[]);
+    let mine = folder.0.version("~1.0.0").join("mine.txt");
+    fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    fs::write(&mine, "mine").unwrap();
+    let files = [(PROGRAM, &b"new"[..])];
+    let name = Package::new("1.0.0", &files).prepare(&folder).unwrap();
+    assert_eq!(content(&folder.0.version(&name)), expected(&files));
+    assert_eq!(fs::read(mine).unwrap(), b"mine");
+}
+
+/// The computer may lose power at any moment, and the next installation removes what is left.
+#[test]
+fn an_unfinished_version_says_whose_it_is() {
+    let folder = Folder::new("marked", &[]);
+    let mut package = Package::new("1.0.0", &[(PROGRAM, b"program")]);
+    let release = package.release();
+    let mut source = Meanwhile(&mut package, || {
+        let marked = fs::read(folder.0.version("~1.0.0").join("release.json"));
+        assert!(marked.unwrap() == release.envelope());
+    });
+    folder
+        .0
+        .prepare(&release, &mut source, &mut |_| ControlFlow::Continue(()))
+        .unwrap();
+}
+
+#[test]
 fn nothing_goes_back_to_an_older_version() {
     let folder = Folder::new("older", &["1.0.0", "1.1.0+2", "1.2.0"]);
     let prepare = |version| Package::new(version, &[(PROGRAM, b"program")]).prepare(&folder);

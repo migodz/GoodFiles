@@ -50,8 +50,8 @@ mod tests {
             self.start.clone()
         }
 
-        fn folder_in(&self, _: &Path) -> PathBuf {
-            unreachable!()
+        fn folder_in(&self, chosen: &Path) -> PathBuf {
+            PathBuf::from(format!("in-{}", chosen.display()))
         }
 
         fn install(&self, choice: &Choice, _: &Progress) -> Result<(), Problem> {
@@ -94,7 +94,7 @@ mod tests {
         let folder = "--folder other --no-desktop-shortcut";
         assert_eq!(
             run_with(install(Installed::No), Ok(()), folder),
-            (0, vec!["install other false".to_owned()])
+            (0, vec!["install in-other false".to_owned()])
         );
         assert_eq!(
             run_with(install(Installed::Same), Ok(()), folder).1,
