@@ -334,14 +334,19 @@ impl Installation {
         if own != Some(state.current.as_str()) || state.trial.is_none() {
             return Ok(own == Some(state.current.as_str()));
         }
-        File::create(self.version(&state.current).join(CONFIRMED))?;
-        self.change(|state| {
+        let is_current = self.change(|state| {
             let is_current = own == Some(state.current.as_str());
             if is_current {
                 state.confirm();
             }
             is_current
-        })
+        })?;
+        if is_current {
+            // Only after the state, so that no version has it that was taken back. Without it,
+            // a lost state leads to another trial.
+            let _ = File::create(self.version(&state.current).join(CONFIRMED));
+        }
+        Ok(is_current)
     }
 
     pub(crate) fn is_on_trial(&self, program: &Path) -> bool {
