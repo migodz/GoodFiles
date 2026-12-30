@@ -18,6 +18,18 @@ fn packing_ends_soon_after_it_is_cancelled() {
     let items = [place.path("in")];
     for format in all_formats() {
         let archive = place.path("new.tmp");
+        // Nobody can end the library while it compresses one of its blocks, which takes long
+        // when it is not optimized.
+        let one = if format == Format::Tar(Some(Filter::Bzip2)) {
+            let start = Instant::now();
+            let level = bzip2::Compression::new(6);
+            let mut encoder = bzip2::write::BzEncoder::new(io::sink(), level);
+            encoder.write_all(&block[..600_000]).unwrap();
+            encoder.finish().unwrap();
+            start.elapsed()
+        } else {
+            Duration::ZERO
+        };
         let control = control();
         let (result, waited) = thread::scope(|scope| {
             let packing = scope.spawn(|| {
@@ -44,7 +56,8 @@ fn packing_ends_soon_after_it_is_cancelled() {
         assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled, "{format:?}");
         assert!(!archive.exists(), "{format:?}");
         // Tests are not optimized and run beside others: a build for users needs 0.1 seconds.
-        assert!(waited < Duration::from_secs(3), "{format:?}: {waited:?}");
+        let limit = Duration::from_secs(3) + 2 * one;
+        assert!(waited < limit, "{format:?}: {waited:?}, {one:?}");
     }
 }
 

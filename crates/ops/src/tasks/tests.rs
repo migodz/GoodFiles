@@ -767,7 +767,8 @@ fn an_operation_goes_on_only_with_the_drive_that_was_removed() {
     let disk = place.frail();
     let journal = place.journal(disk.clone());
     let tasks = Tasks::new(disk.clone(), journal, Arc::default(), |_| {});
-    let drive = place.at("there");
+    let there = place.at("there");
+    let drive = trouble::root(&there).unwrap_or(there);
     let work = move |tools: &Tools<'_>| {
         trouble::know(tools.disk, tools.control, &drive);
         let path = crate::paths::shown(&drive);

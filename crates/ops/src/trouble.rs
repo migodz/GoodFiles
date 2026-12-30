@@ -171,7 +171,7 @@ fn of_win32(code: u32) -> Option<Trouble> {
 }
 
 /// The root of the drive, or the share. `None` where the system has no drives.
-fn root(path: &Path) -> Option<PathBuf> {
+pub fn root(path: &Path) -> Option<PathBuf> {
     use std::path::Component;
     let mut parts = path.components();
     let drive = parts.next().filter(|p| matches!(p, Component::Prefix(_)))?;

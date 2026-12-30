@@ -10,7 +10,7 @@ use super::{
 use crate::control::Control;
 use ::tar::{Archive, Builder, EntryType, Header};
 use bzip2::read::MultiBzDecoder;
-use bzip2::write::BzEncoder;
+use bzip2::{Action, Compress, Status};
 use flate2::bufread::GzDecoder;
 use flate2::write::GzEncoder;
 use gf_contracts::ops::CompressionLevel;
@@ -577,9 +577,54 @@ impl<'a> Encoder<'a> for GzEncoder<Output<'a>> {
     }
 }
 
-impl<'a> Encoder<'a> for BzEncoder<Output<'a>> {
-    fn end(self: Box<Self>) -> io::Result<Output<'a>> {
-        self.finish()
+/// Writes bzip2. The one of the library still compresses and writes what it has taken when it is
+/// dropped, for which somebody who cancels would have to wait.
+struct Bzip2<W> {
+    raw: Compress,
+    out: W,
+    /// Not written yet.
+    ready: Vec<u8>,
+}
+
+impl<W: Write> Bzip2<W> {
+    fn new(out: W, level: u32) -> Self {
+        Self {
+            raw: Compress::new(bzip2::Compression::new(level), 0),
+            out,
+            ready: Vec::with_capacity(64 << 10),
+        }
+    }
+
+    /// Returns how much was taken, and whether the end is written.
+    fn step(&mut self, data: &[u8], action: Action) -> io::Result<(usize, bool)> {
+        let before = self.raw.total_in();
+        let status = self.raw.compress_vec(data, &mut self.ready, action)?;
+        let taken = usize::try_from(self.raw.total_in() - before).unwrap_or(data.len());
+        self.out.write_all(&self.ready)?;
+        self.ready.clear();
+        Ok((taken, matches!(status, Status::StreamEnd)))
+    }
+}
+
+impl<W: Write> Write for Bzip2<W> {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        loop {
+            let (taken, _) = self.step(data, Action::Run)?;
+            if taken > 0 || data.is_empty() {
+                return Ok(taken);
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl<'a> Encoder<'a> for Bzip2<Output<'a>> {
+    fn end(mut self: Box<Self>) -> io::Result<Output<'a>> {
+        while !self.step(&[], Action::Finish)?.1 {}
+        Ok(self.out)
     }
 }
 
@@ -613,10 +658,7 @@ fn encoder<'a>(
             let level = flate2::Compression::new(choose([0, 1, 6, 9]));
             Box::new(GzEncoder::new(file, level))
         }
-        Some(Filter::Bzip2) => {
-            let level = bzip2::Compression::new(choose([1, 1, 6, 9]));
-            Box::new(BzEncoder::new(file, level))
-        }
+        Some(Filter::Bzip2) => Box::new(Bzip2::new(file, choose([1, 1, 6, 9]))),
         Some(Filter::Xz) => {
             // With the headers of the files.
             let bytes = job.size() + 2 * BLOCK * job.items.len() as u64;
