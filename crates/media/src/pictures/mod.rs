@@ -17,7 +17,7 @@ mod released;
 mod scrolling;
 mod serve;
 mod tokens;
-mod turns;
+pub mod turns;
 
 use crate::Media;
 use cache::{Cache, Key, Stored, key_of};
@@ -110,7 +110,7 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     });
     let this = media.clone();
     builder.resources(PICTURE_HOST, move |context, request| {
-        this.pictures.answer(context, request)
+        this.pictures.answer(context, &this.edits, request)
     });
 }
 

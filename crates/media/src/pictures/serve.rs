@@ -1,4 +1,4 @@
-//! Answers `https://<PICTURE_HOST>/<token>?w=<px>`.
+//! Answers `https://<PICTURE_HOST>/<token>?w=<px>&edit=<edit>`.
 
 use super::cache::{Stored, key_of};
 use super::contents::{Format, HEAD};
@@ -6,7 +6,9 @@ use super::facts::{Facts, State, Version};
 use super::isolated::{Decode, DecodeParams, Encoding};
 use super::tokens::Known;
 use super::{Pictures, after, may_read};
+use crate::edit::{Asked, Edits, edit_in_address};
 use crate::source::only_in_cloud;
+use gf_contracts::media::ImageEdit;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Context, Resource, ResourceRequest};
 use gf_worker::{Failure, FilePath};
@@ -62,9 +64,10 @@ pub type Decoded = Result<Arc<Stored>, Missing>;
 type Answer = Result<Resource, Missing>;
 
 /// The part of the address after `?`.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Debug, Default, PartialEq)]
 struct Wanted {
     width: Option<u32>,
+    edit: Option<ImageEdit>,
 }
 
 impl Wanted {
@@ -74,6 +77,7 @@ impl Wanted {
         for part in query.split('&').filter(|part| !part.is_empty()) {
             match part.split_once('=')? {
                 ("w", width) => wanted.width = Some(width.parse().ok().filter(|&w| w > 0)?),
+                ("edit", edit) => wanted.edit = Some(edit_in_address(edit)?),
                 _ => return None,
             }
         }
@@ -131,8 +135,30 @@ fn picture(stored: Stored) -> Resource {
     finished(kind, stored.bytes)
 }
 
+/// Not kept by the browser either: most of these pictures are seen for a moment only.
+fn edited(edits: &Edits, asked: &Asked, file: &Known, gone: &dyn Fn() -> bool) -> Answer {
+    check(file)?;
+    let shown = edits.show(asked, gone);
+    // Made from the contents that the address stands for, and not from later ones.
+    check(file)?;
+    let (kind, body) = shown.map_err(|error| match error.code {
+        ErrorCode::Cancelled | ErrorCode::NotFound | ErrorCode::Changed => Missing::Gone,
+        code => match State::after(code) {
+            State::Unknown if code != ErrorCode::OnlyInCloud => Missing::NoAnswer,
+            _ => Missing::NotShown,
+        },
+    })?;
+    let mut answer = finished(kind, body);
+    for (name, value) in &mut answer.headers {
+        if *name == "Cache-Control" {
+            "no-store".clone_into(value);
+        }
+    }
+    Ok(answer)
+}
+
 impl Pictures {
-    pub fn answer(&self, context: &Context, request: &ResourceRequest) -> Resource {
+    pub fn answer(&self, context: &Context, edits: &Edits, request: &ResourceRequest) -> Resource {
         let address = if request.query.is_empty() {
             request.path.clone()
         } else {
@@ -141,8 +167,10 @@ impl Pictures {
         let gone =
             || request.cancel.is_cancelled() || self.released.holds(&address, context.arrived_ms());
         let token = request.path.strip_prefix('/').unwrap_or_default();
-        let (Some(file), Some(wanted)) = (self.tokens.find(token), Wanted::read(&request.query))
-        else {
+        let Some(wanted) = Wanted::read(&request.query) else {
+            return refused(400);
+        };
+        let Some(file) = self.tokens.find(token) else {
             return refused(404);
         };
         if gone() {
@@ -150,6 +178,18 @@ impl Pictures {
         }
         if !file.facts.state.can_be_shown() || !may_read(&file.path) {
             return refused(415);
+        }
+        if let Some(edit) = wanted.edit {
+            let asked = Asked {
+                token,
+                path: &file.path,
+                size: (file.facts.width, file.facts.height),
+                width: wanted.width,
+                edit,
+                arrived: context.arrived_ms(),
+            };
+            let answer = edited(edits, &asked, &file, &gone);
+            return answer.unwrap_or_else(|missing| refused(missing.status()));
         }
         let answer = match wanted.width {
             Some(width) if file.facts.state != State::Itself => {
@@ -432,16 +472,24 @@ mod tests {
 
     #[test]
     fn an_address_with_something_unknown_is_not_answered() {
-        let width = |width| Some(Wanted { width });
+        let width = |width| Some(Wanted { width, edit: None });
         assert_eq!(Wanted::read(""), width(None));
         assert_eq!(Wanted::read("w=96"), width(Some(96)));
+        let plain = Wanted {
+            width: Some(96),
+            edit: Some(ImageEdit::default()),
+        };
+        assert_eq!(Wanted::read("w=96&edit=%7B%7D"), Some(plain));
         for wrong in [
             "w",
             "w=",
             "w=0",
             "w=-1",
             "w=99999999999",
-            "w=96&edit=%7B%7D",
+            "edit",
+            "edit=",
+            "w=96&edit=%7B%22quarterTurns%22:4%7D",
+            "w=96&page=2",
         ] {
             assert_eq!(Wanted::read(wrong), None, "{wrong}");
         }

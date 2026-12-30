@@ -1,8 +1,315 @@
-#[allow(dead_code, unused_imports)]
+//! Edits pictures. Contract: `gf_contracts::media`, from `ImageEdit` on.
+//!
+//! This side decides which file an edit starts from, and it alone writes files. The pictures
+//! are decoded, edited and encoded in the separate process:
+//!
+//! - `preview` answers the interface while the user edits.
+//! - `tasks` runs what was asked for, `save` does it for one file, `disk` writes and exchanges
+//!   files, and `originals` keeps what was replaced.
+//! - `change` combines edits.
+//! - `isolated`, `engine` and `metadata` run in the separate process. `engine` alone defines
+//!   what an edit looks like.
+
 mod change;
-#[allow(dead_code, unused_imports)]
+mod disk;
 mod engine;
-#[allow(dead_code, unused_imports)]
 mod isolated;
-#[allow(dead_code, unused_imports)]
 mod metadata;
+mod originals;
+mod preview;
+mod save;
+mod tasks;
+
+pub use isolated::register as register_isolated;
+pub use preview::Asked;
+
+use crate::Media;
+use crate::extract::of_file;
+use change::{check, check_change};
+use gf_contracts::media::{
+    ApplyEdit, CancelEdit, Convert, EditFrame, EditTask, EditedImage, GetEditFrame, GetEditResults,
+    GetHistogram, ImageEdit, RestoreOriginal, SuggestEdit, UndoEdit,
+};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo, ItemRef, TaskId};
+use gf_runtime::{Builder, CancelToken, Context, Result};
+use gf_worker::{Failure, Profile, Workers};
+use isolated::{Look, Looked, Made, Make, Wanted};
+use originals::Originals;
+use preview::Viewer;
+use save::{Painter, Saver, Work};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tasks::{Item, Report, Request, Tasks, Todo};
+
+/// Pictures that are made at the same time, each with all its pixels in memory.
+const MOST_PROCESSES: usize = 4;
+/// Pictures in one request.
+const MOST_ITEMS: usize = 100_000;
+/// Requests that change files begin in the order in which they were sent.
+const LANE: &str = "media.edit";
+
+pub struct Edits {
+    program: Option<PathBuf>,
+    data: Option<PathBuf>,
+    parts: OnceLock<Parts>,
+}
+
+/// Made when they are first needed.
+struct Parts {
+    originals: Arc<Originals>,
+    viewer: Viewer,
+    tasks: Arc<Tasks<Process>>,
+}
+
+/// Makes pictures in the separate process.
+struct Process(Workers);
+
+impl Painter for Process {
+    fn look(&self, file: &Path, cancel: &CancelToken) -> Result<Looked> {
+        let looked = self.0.call::<Look>(&file.into(), cancel);
+        looked.map(|answer| answer.result).map_err(of_file)
+    }
+
+    fn make(&self, wanted: &Wanted, cancel: &CancelToken) -> Result<(Made, Vec<u8>)> {
+        match self.0.call::<Make>(wanted, cancel) {
+            Ok(made) => Ok((made.result, made.bytes)),
+            // Too much for the time that it has.
+            Err(Failure::NoAnswer) => Err(ErrorCode::TooLarge.into()),
+            Err(failure) => Err(of_file(failure)),
+        }
+    }
+}
+
+impl Edits {
+    pub fn new(program: Option<PathBuf>, data: Option<PathBuf>) -> Self {
+        Self {
+            program,
+            data,
+            parts: OnceLock::new(),
+        }
+    }
+
+    fn parts(&self) -> &Parts {
+        self.parts.get_or_init(|| {
+            let data = self.data.clone().unwrap_or_else(gf_runtime::data_folder);
+            let originals = Arc::new(Originals::new(data.join("originals")));
+            let processors = std::thread::available_parallelism().map_or(2, Into::into);
+            let workers = Workers::new(Profile::Files, processors.min(MOST_PROCESSES));
+            let workers = match self.program.clone() {
+                Some(program) => workers.program(program),
+                None => workers,
+            };
+            let saver = Saver::new(originals.clone(), Process(workers));
+            Parts {
+                viewer: Viewer::new(self.program.clone(), originals.clone()),
+                tasks: Arc::new(Tasks::new(saver)),
+                originals,
+            }
+        })
+    }
+
+    /// Finishes what a crash has interrupted.
+    pub fn start(&self) {
+        let originals = self.parts().originals.clone();
+        let recover = move || originals.recover();
+        let thread = std::thread::Builder::new().name("recover edits".into());
+        // Without the thread, the next start does it.
+        let _ = thread.spawn(recover);
+    }
+
+    pub fn stop(&self, limit: Duration) {
+        if let Some(parts) = self.parts.get() {
+            parts.tasks.stop(limit);
+            parts.originals.close();
+        }
+    }
+
+    /// See `Preview::Image::edited`. May read the whole file, but only when one of the same
+    /// length was ever edited.
+    #[expect(dead_code, reason = "the previews need it")]
+    pub fn edited(&self, path: &Path, cancel: &CancelToken) -> Option<EditedImage> {
+        let kept = self.parts().originals.of_file(path, cancel);
+        Some(kept.ok()??.described())
+    }
+
+    /// Media type and contents of a picture with an edit.
+    pub fn show(&self, asked: &Asked, gone: &dyn Fn() -> bool) -> Result<(&'static str, Vec<u8>)> {
+        self.parts().viewer.show(asked, gone)
+    }
+}
+
+/// The part of an address after `edit=`. `None` when it is not a valid edit.
+pub fn edit_in_address(text: &str) -> Option<ImageEdit> {
+    let edit = serde_json::from_slice(&decoded(text)?).ok()?;
+    check(&edit).is_ok().then_some(edit)
+}
+
+fn decoded(text: &str) -> Option<Vec<u8>> {
+    let mut bytes = Vec::with_capacity(text.len());
+    let mut rest = text.bytes();
+    while let Some(byte) = rest.next() {
+        bytes.push(match byte {
+            b'%' => {
+                let digit = |digit: Option<u8>| char::from(digit?).to_digit(16);
+                let (high, low) = (digit(rest.next())?, digit(rest.next())?);
+                (high << 4 | low) as u8
+            }
+            other => other,
+        });
+    }
+    Some(bytes)
+}
+
+pub fn register(media: &Arc<Media>, builder: &mut Builder) {
+    let this = media.clone();
+    builder.command::<GetHistogram>(move |context, params| {
+        let path = context.path_of(&params.item)?;
+        this.requests.run(context, params.request, |cancel| {
+            let viewer = &this.edits.parts().viewer;
+            viewer.histogram(&path, params.edit, context.arrived_ms(), cancel)
+        })
+    });
+    let this = media.clone();
+    builder.command::<SuggestEdit>(move |context, params| {
+        let path = context.path_of(&params.item)?;
+        this.requests.run(context, params.request, |cancel| {
+            let viewer = &this.edits.parts().viewer;
+            viewer.suggest(&path, params.edit, context.arrived_ms(), cancel)
+        })
+    });
+    builder.command::<GetEditFrame>(|_, params| {
+        check(&params.edit)?;
+        if params.width == 0 || params.height == 0 {
+            return Err(ErrorCode::InvalidRequest.into());
+        }
+        let size = engine::size_before_crop(params.width, params.height, &params.edit);
+        Ok(EditFrame {
+            width: size.0,
+            height: size.1,
+        })
+    });
+    register_tasks(media, builder);
+}
+
+fn register_tasks(media: &Arc<Media>, builder: &mut Builder) {
+    let this = media.clone();
+    builder.ordered::<ApplyEdit>(
+        LANE,
+        |_| 0,
+        move |context, params| {
+            check_change(&params.change)?;
+            let work = |version| Work::Apply {
+                change: params.change.clone(),
+                mode: params.mode.clone(),
+                version,
+            };
+            let items = params.items.iter();
+            let items = items.map(|one| (&one.item, work(one.version.clone())));
+            start(&this, context, items, true)
+        },
+    );
+    let this = media.clone();
+    builder.ordered::<Convert>(
+        LANE,
+        |_| 0,
+        move |context, params| {
+            if !(1..=100).contains(&params.quality) {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
+            let work = Work::Convert {
+                format: params.format,
+                quality: params.quality,
+                keep_metadata: params.keep_metadata,
+            };
+            let items = params.items.iter().map(|item| (item, work.clone()));
+            start(&this, context, items, false)
+        },
+    );
+    let this = media.clone();
+    builder.ordered::<RestoreOriginal>(
+        LANE,
+        |_| 0,
+        move |context, params| {
+            let work = Work::Restore {
+                as_copy: params.as_copy,
+            };
+            let items = params.items.iter().map(|item| (item, work.clone()));
+            start(&this, context, items, true)
+        },
+    );
+    let this = media.clone();
+    builder.ordered::<UndoEdit>(
+        LANE,
+        |_| 0,
+        move |context, params| {
+            let tasks = &this.edits.parts().tasks;
+            let task = tasks.undo(params.task, reporter(context))?;
+            Ok(EditTask { task })
+        },
+    );
+    let this = media.clone();
+    builder.command::<CancelEdit>(move |_, params| {
+        this.edits.parts().tasks.cancel(params.task);
+        Ok(Empty {})
+    });
+    let this = media.clone();
+    builder.command::<GetEditResults>(move |_, params| this.edits.parts().tasks.results(params));
+}
+
+/// Sends progress to the window that asked, as long as there is one.
+fn reporter(context: &Context) -> Report {
+    let context = context.downgrade();
+    Box::new(move |progress| {
+        if let Some(context) = context.upgrade() {
+            context.emit_to_window(progress);
+        }
+    })
+}
+
+fn start<'a>(
+    media: &Media,
+    context: &Context,
+    items: impl ExactSizeIterator<Item = (&'a ItemRef, Work)>,
+    can_be_undone: bool,
+) -> Result<EditTask> {
+    if items.len() > MOST_ITEMS {
+        return Err(ErrorInfo::from(ErrorCode::InvalidRequest));
+    }
+    // One that is gone fails on its own.
+    let item = |(item, work)| Item {
+        path: context.path_of(item).unwrap_or_default(),
+        todo: Todo::Work(work),
+    };
+    let request = Request {
+        items: items.map(item).collect(),
+        can_be_undone,
+        report: reporter(context),
+    };
+    let task: TaskId = media.edits.parts().tasks.start(request)?;
+    Ok(EditTask { task })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_edit_in_an_address_is_read_and_checked() {
+        assert_eq!(edit_in_address("%7B%7D"), Some(ImageEdit::default()));
+        let turned = edit_in_address("%7b%22quarterTurns%22%3A3%7D");
+        assert_eq!(turned.map(|edit| edit.quarter_turns), Some(3));
+        for wrong in [
+            "",
+            "%",
+            "%7",
+            "%7B%7",
+            "%7B%+7",
+            "{\"quarterTurns\":4}",
+            "{\"straighten\":46}",
+            "{\"adjust\":{\"exposure\":1.5}}",
+        ] {
+            assert_eq!(edit_in_address(wrong), None, "{wrong}");
+        }
+    }
+}

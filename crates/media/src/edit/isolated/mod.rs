@@ -25,6 +25,7 @@ use bases::Bases;
 use gf_contracts::media::{EditSuggestion, Histogram, ImageEdit, ImageFormat};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_worker::{Answer, Call, FilePath, Services};
+pub use quick::KIND;
 use serde::{Deserialize, Serialize};
 use std::cell::RefCell;
 use std::path::Path;
