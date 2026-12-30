@@ -98,9 +98,9 @@ let history = ["no-history", "nothing-yet"].includes(startParams.state ?? "")
   ? []
   : ["画册版式", "报价 2026", "扫描件"];
 const RECENT = [
-  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false },
-  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false },
-  { path: "D:\\工作\\秋季画册项目\\样片", folder: true },
+  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false, kind: "document" as const },
+  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false, kind: "spreadsheet" as const },
+  { path: "D:\\工作\\秋季画册项目\\样片", folder: true, kind: "folder" as const },
 ];
 let failures = startParams.state === "search-fails" ? 1 : 0;
 
@@ -145,11 +145,13 @@ export default {
     history = [];
     return {};
   },
-  "library.recent": ({ limit }) => ({
-    items: (startParams.state === "nothing-yet" ? [] : RECENT)
-      .slice(0, limit)
-      .map((item) => ({ ...item, openedMs: now().getTime() })),
-  }),
+  "library.recent": ({ limit }) => {
+    const items = startParams.state === "nothing-yet" ? [] : RECENT;
+    return {
+      items: items.slice(0, limit).map((item) => ({ ...item, openedMs: now().getTime() })),
+      total: items.length,
+    };
+  },
   "library.recordOpened": () => ({}),
   "shell.open": ({ items: [item] }) => {
     if (item?.kind === "path" && item.path.startsWith("\\\\")) {
