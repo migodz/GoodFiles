@@ -241,6 +241,11 @@ impl Conflicts {
         self.lock().promised.contains(&hash_of(path))
     }
 
+    /// Whoever carries this out finds out itself what was left out.
+    pub(super) fn is_silent(&self) -> bool {
+        self.lock().silent
+    }
+
     /// Nothing was written yet, and all that can be asked is asked before that.
     pub fn asks_first(&self) -> bool {
         self.lock().first

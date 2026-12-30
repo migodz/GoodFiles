@@ -1,9 +1,10 @@
 use super::{GROUP, count_one, expect, walk};
 use crate::disk::Facts;
 use crate::effects::Effect;
-use crate::paths::failed;
+use crate::names::key;
+use crate::paths::{failed, shown};
 use crate::rename::rename;
-use crate::transfer::Phase;
+use crate::transfer::{Conflicts, Phase};
 use crate::work::{Tools, Work};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -62,9 +63,21 @@ impl SetAttributes {
         let (Some(name), Some((path, _))) = (&self.new_name, self.items.first_mut()) else {
             return Ok(vec![]);
         };
-        let errors = rename(vec![(path.clone(), name.clone())]).run(tools)?;
+        let new = path.with_file_name(name);
+        let before = tools.disk.facts(path).ok();
+        // Nobody is asked: when the name is taken, the item stays as it is.
+        let conflicts = Conflicts::leaving();
+        let mut errors = rename(vec![(path.clone(), name.clone())]).run(&Tools {
+            conflicts: &conflicts,
+            ..*tools
+        })?;
+        let is_other = key(path.as_os_str()) != key(new.as_os_str());
+        let stays = |now: Facts| before.is_some_and(|before| now.is_same_item(&before));
+        if errors.is_empty() && is_other && tools.disk.facts(path).is_ok_and(stays) {
+            errors.push(ErrorInfo::new(ErrorCode::AlreadyExists).at(shown(&new)));
+        }
         if errors.is_empty() {
-            path.set_file_name(name);
+            *path = new;
             self.new_name = None;
         }
         Ok(errors)

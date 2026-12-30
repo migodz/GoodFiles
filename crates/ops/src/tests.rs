@@ -314,12 +314,13 @@ fn a_password_is_told_to_nobody() {
 fn archives_follow_the_rule_for_taken_names_and_never_ask_about_their_own() {
     let f = Fixture::new(&["a", "out/a"]);
     for _ in 0..2 {
-        f.run(Operation::Compress {
+        let status = f.run(Operation::Compress {
             items: vec![f.item("a")],
             archive: f.path("a.zip"),
             level: gf_contracts::ops::CompressionLevel::Normal,
             password: None,
         });
+        assert_eq!(status.skipped_items, 0, "it only took another name");
     }
     for (own_folder, on_conflict) in [
         (true, None),
@@ -327,7 +328,7 @@ fn archives_follow_the_rule_for_taken_names_and_never_ask_about_their_own() {
         (false, Some(Resolution::KeepBoth)),
         (false, Some(Resolution::Skip)),
     ] {
-        f.run(Operation::Extract {
+        let status = f.run(Operation::Extract {
             archives: vec![f.item("a (2).zip")],
             target: f.path("out"),
             entries: vec![],
@@ -335,6 +336,8 @@ fn archives_follow_the_rule_for_taken_names_and_never_ask_about_their_own() {
             on_conflict,
             password: None,
         });
+        let skipped = u32::from(on_conflict == Some(Resolution::Skip));
+        assert_eq!(status.skipped_items, skipped);
     }
     let text = |path: &str| std::fs::read_to_string(f.place.at(path)).unwrap();
     assert_eq!(text("out/a"), "contents of out/a");
@@ -382,6 +385,41 @@ fn requests_that_make_no_sense_are_refused() {
     }
     assert_eq!(f.place.tree().len(), 1);
     assert!(f.journal(false).is_empty());
+}
+
+#[test]
+fn only_one_item_gets_a_name_together_with_attributes() {
+    let f = Fixture::new(&["a", "b", "taken", "in/x"]);
+    let before = f.place.tree();
+    let set = |items: &[&str], name: &str| Operation::SetAttributes {
+        items: items.iter().map(|item| f.item(item)).collect(),
+        new_name: Some(name.into()),
+        read_only: Some(true),
+        hidden: None,
+        recursive: true,
+    };
+    // Also when only one would be left of them.
+    for items in [["a", "b"], ["a", "a"], ["in", "in/x"]] {
+        let start = StartOperation {
+            operation: set(&items, "c"),
+            origin: Origin::User,
+        };
+        let error = f.call::<Start>(start).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest);
+    }
+    let read_only = |name: &str| {
+        let facts = std::fs::metadata(f.place.at(name)).unwrap();
+        facts.permissions().readonly()
+    };
+    let task = f.begin(set(&["a"], "taken"), Origin::User);
+    let status = f.wait(task, OperationState::Failed);
+    assert_eq!(status.failures[0].error.code, ErrorCode::AlreadyExists);
+    assert!(!status.has_changes && !read_only("a") && !read_only("taken"));
+    assert_eq!(f.place.tree(), before);
+    f.run(set(&["a"], "free"));
+    assert!(read_only("free"));
+    f.undo(None);
+    assert!(!read_only("a"));
 }
 
 #[test]

@@ -546,7 +546,7 @@ impl<'a> Run<'a> {
 
     /// Leaves an item where it is, because of a decision.
     fn skip(&self, item: Item) {
-        if !self.only_asks {
+        if !self.only_asks && !self.with.conflicts.is_silent() {
             self.with.control.skipped_items(1);
         }
         self.leave(item);

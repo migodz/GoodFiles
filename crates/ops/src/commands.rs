@@ -228,6 +228,10 @@ pub fn plan(
         } => {
             kind = OperationKind::SetAttributes;
             sources = some(&items)?;
+            // Also of the same item twice, which would be one in the end.
+            if new_name.is_some() && sources.len() != 1 {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
             let work = SetAttributes::new(sources.clone(), read_only, hidden, recursive);
             Box::new(work.renaming(new_name)?)
         }
