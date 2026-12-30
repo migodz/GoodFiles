@@ -49,7 +49,7 @@ pub fn rename(
         job,
         READERS,
         &plan.items,
-        |known| Ok(job.taken(&known.item)),
+        |job, known| Ok(job.taken(&known.item)),
         |time| {
             taken.push(time);
             Ok(())
@@ -187,7 +187,7 @@ fn write_labels(
         job,
         job.model.parallel(),
         &files,
-        |known| look_and_write(job, known, instruction),
+        |job, known| look_and_write(job, known, instruction),
         |seen| {
             let Some(index) = indices.next() else {
                 return Ok(());
@@ -219,7 +219,7 @@ fn write_labels(
             job,
             job.model.parallel(),
             &batches,
-            |batch| match write_by_names(job, &files, batch, instruction) {
+            |job, batch| match write_by_names(job, &files, batch, instruction) {
                 Err(error) if is_about_one(&error) => Ok((unlabelled(batch), Some(error))),
                 labels => Ok((labels?, None)),
             },

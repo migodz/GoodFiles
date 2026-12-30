@@ -407,3 +407,115 @@ fn highlights_count_as_javascript_does() {
     assert_eq!((range.start, range.end), (3, 5));
     assert!(range_of("a", "").is_none() && range_of("a", "b").is_none());
 }
+
+/// A model that accepts no pictures.
+fn blind(answer: impl Fn(&Asked) -> Value + Send + Sync + 'static) -> World {
+    let mut world = World::failing(move |asked| match asked.pictures {
+        0 => Ok(answer(asked)),
+        _ => Err(ErrorCode::ModelUnsupported.into()),
+    });
+    world.model.room = 2_000;
+    for number in 0..12 {
+        world.file(&format!("合同 {number}.jpg"));
+    }
+    world.document("合同.txt", &[("正文", None)]);
+    world
+}
+
+#[test]
+fn a_model_that_sees_no_pictures_gets_everything_else() {
+    let world = blind(|asked| {
+        if !is_judging(asked) {
+            return conditions(Some("合同"), &["合同"]);
+        }
+        assert!(!asked.text.contains("Picture of the file"));
+        judged(asked, |_| Some("strong"))
+    });
+    let (result, updates) = world.run(&[NAMES, CONTENTS, IMAGES], |job| {
+        find(job, "合同", None, None)
+    });
+    result.unwrap();
+    assert_eq!(found(&updates).len(), 13);
+    let asked = world.model.asked.lock().unwrap();
+    // It is tried once in a task.
+    assert_eq!(asked.iter().filter(|a| a.pictures > 0).count(), 1);
+    assert!(asked.iter().filter(|a| is_judging(a)).count() > 2);
+}
+
+#[test]
+fn only_what_resembles_a_picture_needs_a_model_that_sees() {
+    let world = blind(|asked| {
+        if is_judging(asked) {
+            return judged(asked, |_| Some("strong"));
+        }
+        json!({"about": "合同", "words": ["合同"]})
+    });
+    let all = [NAMES, CONTENTS, IMAGES];
+    for name in ["a.txt", "a.mp4", "a.psd"] {
+        let item = world.file(name);
+        let (result, _) = world.run(&all, |job| similar(job, &item, None));
+        result.unwrap();
+    }
+    let item = world.file("a.jpg");
+    let (result, _) = world.run(&all, |job| similar(job, &item, None));
+    assert_eq!(result.unwrap_err().code, ErrorCode::ModelUnsupported);
+}
+
+#[test]
+fn a_number_that_is_no_position_is_left_out() {
+    let world = World::new(|asked| {
+        if !is_judging(asked) {
+            return conditions(Some("a"), &["a"]);
+        }
+        let mut answer = judged(asked, |_| Some("strong"));
+        let file = json!({"id": -1, "match": "strong", "reason": "", "emphasis": null});
+        answer["files"].as_array_mut().unwrap().insert(0, file);
+        answer
+    });
+    world.file("a.txt");
+    let (result, updates) = world.run(&[NAMES], |job| find(job, "a", None, None));
+    result.unwrap();
+    assert_eq!(names(&found(&updates)), ["a.txt"]);
+}
+
+#[test]
+fn the_searches_of_a_task_have_one_limit() {
+    let world = World::new(|asked| {
+        if is_judging(asked) {
+            return judged(asked, |_| Some("strong"));
+        }
+        conditions(Some("a"), &["a", "b", "c", "d", "e", "f"])
+    });
+    world.document("a.txt", &[("a", None)]);
+    *world.files.follows.lock().unwrap() = Follows::Never;
+    let began = std::time::Instant::now();
+    let (result, _) = world.run(&[NAMES, CONTENTS], |job| find(job, "a", None, None));
+    result.unwrap();
+    assert!(began.elapsed() < SEARCHING * 2);
+}
+
+#[test]
+fn the_model_decides_what_comes_first() {
+    let world = World::new(|asked| {
+        if !is_judging(asked) {
+            return conditions(Some("a"), &["a", "b"]);
+        }
+        judged(asked, |file| match file["name"].as_str()? {
+            "b 3.txt" => Some("strong"),
+            _ => Some("partial"),
+        })
+    });
+    // The search puts first what has both words.
+    for name in ["a b 1.txt", "a b 2.txt", "b 3.txt"] {
+        world.file(name);
+    }
+    let (_, updates) = world.run(&[NAMES], |job| find(job, "a", None, None));
+    let asked = world.model.asked.lock().unwrap();
+    let shown = data(&asked[1], "files");
+    let shown: Vec<_> = shown.as_array().unwrap().iter().collect();
+    assert_eq!(shown[2]["name"], "b 3.txt");
+    assert_eq!(
+        names(&found(&updates)),
+        ["b 3.txt", "a b 1.txt", "a b 2.txt"]
+    );
+}

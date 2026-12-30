@@ -75,7 +75,7 @@ pub fn organise(
             job,
             job.model.parallel(),
             part,
-            |index| look(job, &items[*index]),
+            |job, index| look(job, &items[*index]),
             |look| {
                 looks.push(look);
                 done += 1;
