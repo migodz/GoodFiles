@@ -303,3 +303,42 @@ fn a_request_to_stop_ends_only_what_it_means() {
     assert_eq!(browse.measurements.waiting(), 0);
     fs::remove_dir_all(folder).unwrap();
 }
+
+#[test]
+fn details_of_items_are_given() {
+    let folder = folder("details");
+    fs::write(folder.join("a.png"), "12345").unwrap();
+    let runtime = quiet();
+    let paths = ["a.png", "gone.png"].map(|name| path_text(folder.join(name)));
+    let answer = ask(
+        &runtime,
+        "browse.itemDetails",
+        &format!(r#"{{"paths":{paths:?}}}"#),
+    );
+    let items = &answer["result"]["items"];
+    assert_eq!(
+        [&items[0]["state"], &items[1]["state"]],
+        ["present", "missing"]
+    );
+    assert_eq!(
+        (&items[0]["kind"], &items[1]["kind"]),
+        (&"image".into(), &"image".into())
+    );
+    assert_eq!(
+        (items[0]["size"].as_f64(), items[1]["size"].is_null()),
+        (Some(5.0), true)
+    );
+    let none = ask(&runtime, "browse.itemDetails", r#"{"paths":[]}"#);
+    assert_eq!(none["result"]["items"].as_array().map(Vec::len), Some(0));
+    for (params, code, path) in [
+        (r#"{"paths":["src"]}"#, "invalidName", Some("src")),
+        (r#"{"paths":"src"}"#, "invalidRequest", None),
+    ] {
+        let error = &ask(&runtime, "browse.itemDetails", params)["error"];
+        assert_eq!(
+            (error["code"].as_str(), error["path"].as_str()),
+            (Some(code), path)
+        );
+    }
+    fs::remove_dir_all(folder).unwrap();
+}

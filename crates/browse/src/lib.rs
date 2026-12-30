@@ -4,6 +4,7 @@
 //! This is the shortest version that shows a folder. The browse module's work plan in
 //! docs/architecture/modules.md lists what replaces it.
 
+mod details;
 mod folder;
 mod item;
 mod locations;
@@ -17,8 +18,9 @@ mod win;
 
 use folder::Folder;
 use gf_contracts::browse::{
-    CloseListing, FolderCapabilities, GetFolderSummary, GetLocations, ListingOpened, Measure,
-    OpenListing, RefreshListing, SetView, StopListing, StopMeasure, SuggestPaths, ViewSpec,
+    CloseListing, FolderCapabilities, GetFolderSummary, GetItemDetails, GetLocations,
+    ListingOpened, Measure, OpenListing, RefreshListing, SetView, StopListing, StopMeasure,
+    SuggestPaths, ViewSpec,
 };
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing, path_text};
 use gf_runtime::{Builder, CancelToken, Context, Listings, Module, Result, WindowId, perf};
@@ -35,6 +37,7 @@ pub struct Browse {
     places: locations::Places,
     suggestions: suggest::Suggestions,
     summaries: summary::Summaries,
+    details: details::Details,
     measurements: measure::Measurements,
 }
 
@@ -253,6 +256,11 @@ impl Module for Browse {
         let this = self.clone();
         builder.command::<GetFolderSummary>(move |context, params| {
             this.summaries.get(context, &params.path)
+        });
+
+        let this = self.clone();
+        builder.command::<GetItemDetails>(move |context, params| {
+            this.details.get(context, params.paths)
         });
 
         let this = self.clone();
