@@ -13,6 +13,7 @@ publish = false
 # Every third-party dependency is declared here and used with `workspace = true`.
 # One owner edits this table; see docs/architecture/modules.md.
 [workspace.dependencies]
+gf-access = { path = "crates/access" }
 gf-ai = { path = "crates/ai" }
 gf-browse = { path = "crates/browse" }
 gf-contracts = { path = "crates/contracts" }

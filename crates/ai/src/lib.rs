@@ -1,16 +1,23 @@
 //! Optional AI features. Contract: `gf_contracts::ai`.
 
 pub mod address;
+pub mod asking;
+pub mod clock;
 pub mod cloud;
 pub mod credential;
 #[cfg(not(windows))]
 mod elsewhere;
 pub mod http;
+pub mod job;
 pub mod local;
 pub mod model;
+pub mod reading;
 pub mod schema;
+pub mod searches;
 pub mod setup;
 pub mod sse;
+#[cfg(test)]
+pub mod testing;
 #[cfg(windows)]
 mod winhttp;
 

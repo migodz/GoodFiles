@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+gf-access.workspace = true
 gf-contracts.workspace = true
 gf-runtime.workspace = true
 serde.workspace = true
@@ -29,6 +30,7 @@ windows = { workspace = true, features = [
   "Win32_System_Diagnostics_Debug",
   "Win32_System_JobObjects",
   "Win32_System_Threading",
+  "Win32_System_Time",
 ] }
 
 [lints]
