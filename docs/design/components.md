@@ -233,7 +233,7 @@
 
 | 用途 | 未选中 | 选中 |
 |---|---|---|
-| 指令栏的范围与条件 | 高 28，圆角 8，1 px `ring` 描边，末尾为 11 px `caret-down` | `surface-selected` 底，无描边，500 字重，末尾为 11 px `x`，点击区域 24 × 28，紧靠条件的右边缘，悬停时图标下方显示 18 × 18、圆角 `radius-key` 的 `surface-content` 底，工具提示为 `tooltip.removeCondition`。点击 `x` 移除，点击其余部分打开选项菜单 |
+| 指令栏的范围与条件 | 高 28，圆角 8，1 px `ring` 描边，末尾为 11 px `caret-down` | `surface-selected` 底，无描边，500 字重，末尾为 11 px `x`，点击区域 24 × 28，紧靠条件的右边缘，悬停时以图标为中心显示 18 × 18、圆角 `radius-key` 的 `surface-content` 底色，工具提示为 `tooltip.removeCondition`。点击 `x` 移除，点击其余部分打开选项菜单 |
 | 筛选菜单中的单选项 | 同上，无箭头 | `action` 底，`action-text` 文字 |
 | 设置中的多选项 | 同上，无箭头 | `accent-soft` 底，`match-text` 文字，前面显示 `check` |
 
