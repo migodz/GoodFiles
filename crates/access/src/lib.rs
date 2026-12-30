@@ -62,6 +62,13 @@ impl Closed {
         self.0.0.iter().any(|folder| path.starts_with(folder))
     }
 
+    /// Whether a closed folder is inside `path`, so that whatever happens to `path` happens to
+    /// it as well.
+    pub fn begin_in(&self, path: &Path) -> bool {
+        let path = folded(path);
+        self.0.0.iter().any(|folder| folder.starts_with(&path))
+    }
+
     /// Where the item really is. Fails with `excluded` when that, or the path as it is written,
     /// is in a closed folder.
     pub fn check(&self, path: &Path) -> Result<PathBuf> {
@@ -264,6 +271,8 @@ mod tests {
         let closed = Closed::new([PathBuf::from("/gone/Private")]);
         assert!(closed.contain(Path::new("/gone/private/a.txt")));
         assert!(!closed.contain(Path::new("/gone/privately")));
+        assert!(closed.begin_in(Path::new("/GONE")));
+        assert!(!closed.begin_in(Path::new("/gone/private/a")));
         assert!(Folders::open([PathBuf::from("/gone/Private")]).0.is_empty());
     }
 

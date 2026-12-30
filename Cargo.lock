@@ -300,8 +300,12 @@ dependencies = [
 name = "gf-mcp"
 version = "0.1.0"
 dependencies = [
+ "gf-access",
  "gf-contracts",
+ "gf-mcp-server",
  "gf-runtime",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

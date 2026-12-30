@@ -1,0 +1,1323 @@
+//! Whole calls, from the pipe to stand-ins for the other modules. Files are only touched in a
+//! temporary folder of the test.
+
+use super::*;
+use gf_contracts::mcp::{
+    McpAccess, McpAnswer, McpApproval, McpClientParams, McpClosing, McpDecision, McpStatus,
+    UpdateMcpClient,
+};
+use gf_contracts::media::{
+    CancelExtraction, ExtractText, ExtractedText, GetProperties, Paragraph, Properties,
+};
+use gf_contracts::ops::{
+    CheckNames, Operation, OperationKind, OperationState, OperationStep, OperationSummary, Origin,
+    PathChange, RenameProblems, Start, StartOperation, TaskParams,
+};
+use gf_contracts::path::{path_from_text, path_text};
+use gf_contracts::search::{CancelSearch, GetIndexStatus, MatchMethod, Search, SearchHit};
+use gf_contracts::settings::{GetSettings, ResetSettings, SetSettings, SettingsKeys, SettingsMap};
+use gf_contracts::{Command, ErrorCode, FileKind, ItemRef, TaskId};
+use gf_mcp_server::pipe::{Closer, Writer, connect};
+use gf_mcp_server::wire::{self, Caller, FromApp, ToApp, VERSION};
+use gf_runtime::{EventData, Result, Runtime, Sink, WindowId, WindowTask};
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+use std::fs;
+use std::io::BufReader;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use std::thread;
+use std::time::Instant;
+
+const PATIENCE: Duration = Duration::from_secs(20);
+
+fn until<T>(what: &str, mut check: impl FnMut() -> Option<T>) -> T {
+    let begun = Instant::now();
+    loop {
+        if let Some(found) = check() {
+            return found;
+        }
+        assert!(begun.elapsed() < PATIENCE, "{what} did not happen");
+        thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// Settings, search, media and ops.
+#[derive(Default)]
+struct Others {
+    settings: Mutex<BTreeMap<String, Value>>,
+    excluded: Mutex<Vec<String>>,
+    /// What the search finds, wherever it is asked to look.
+    hits: Mutex<Vec<String>>,
+    asked: Mutex<Vec<String>>,
+    started: Mutex<Vec<StartOperation>>,
+    tasks: AtomicU32,
+    /// Operations begin and do not end.
+    hold: AtomicBool,
+    /// Text is read until somebody cancels.
+    hang: AtomicBool,
+    /// The search module does not answer.
+    broken: AtomicBool,
+}
+
+struct Module_(Arc<Others>);
+
+impl Module for Module_ {
+    fn name(&self) -> &'static str {
+        "others"
+    }
+
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        let own = || self.0.clone();
+        let o = own();
+        builder.command::<GetSettings>(move |_, _| {
+            let values = lock(&o.settings).clone();
+            Ok(SettingsMap { values })
+        });
+        let o = own();
+        builder.command::<SetSettings>(move |ctx, map| {
+            lock(&o.settings).extend(map.values.clone());
+            ctx.emit(SettingsChanged {
+                values: map.values,
+                reset: vec![],
+            });
+            Ok(Empty {})
+        });
+        let o = own();
+        builder.command::<ResetSettings>(move |ctx, _| {
+            let old = std::mem::take(&mut *lock(&o.settings));
+            ctx.emit(SettingsChanged {
+                values: BTreeMap::new(),
+                reset: old.into_keys().collect(),
+            });
+            Ok(Empty {})
+        });
+        let o = own();
+        builder.command::<GetIndexStatus>(move |_, _| {
+            if o.broken.load(Ordering::SeqCst) {
+                return Err(ErrorCode::Unavailable.into());
+            }
+            Ok(index(&lock(&o.excluded)))
+        });
+        let o = own();
+        builder.command::<Search>(move |_, search| {
+            lock(&o.asked).extend(search.filters.within);
+            let hits = lock(&o.hits).clone();
+            let hits: Vec<SearchHit> = hits.iter().map(|path| hit(path)).collect();
+            Ok(SearchResults {
+                id: search.id,
+                total: hits.len() as u32,
+                hits,
+                elapsed_ms: 1.0,
+                more: false,
+                incomplete: false,
+                reading: None,
+                skipped: 0,
+                error: None,
+            })
+        });
+        builder.command::<CancelSearch>(|_, _| Ok(Empty {}));
+        let o = own();
+        builder.command::<ExtractText>(move |ctx, wish| {
+            while o.hang.load(Ordering::SeqCst) {
+                thread::sleep(Duration::from_millis(5));
+            }
+            let text = fs::read_to_string(ctx.path_of(&wish.item)?).unwrap();
+            let paragraph = |text: &str| Paragraph {
+                text: text.into(),
+                page: None,
+            };
+            Ok(ExtractedText {
+                paragraphs: text.lines().map(paragraph).collect(),
+                truncated: false,
+            })
+        });
+        let o = own();
+        builder.command::<CancelExtraction>(move |_, _| {
+            o.hang.store(false, Ordering::SeqCst);
+            Ok(Empty {})
+        });
+        builder.command::<GetProperties>(|_, _| Ok(Properties { items: vec![] }));
+        builder.command::<CheckNames>(|_, check| {
+            let problem = |name: &str| (name == "bad").then(|| ErrorCode::InvalidName.into());
+            let changes = check.changes.iter();
+            Ok(RenameProblems {
+                problems: changes.map(|change| problem(&change.new_name)).collect(),
+            })
+        });
+        let o = own();
+        builder.command::<Start>(move |ctx, start| Ok(o.operate(ctx, start)));
+    }
+}
+
+impl Others {
+    fn operate(&self, ctx: &Context, start: StartOperation) -> TaskParams {
+        lock(&self.started).push(start.clone());
+        let task = TaskId(self.tasks.fetch_add(1, Ordering::SeqCst) + 1);
+        let path = |item: &ItemRef| ctx.path_of(item).unwrap();
+        let mut moves = vec![];
+        match &start.operation {
+            Operation::Rename { changes } => {
+                for change in changes {
+                    let from = path(&change.item);
+                    let to = from.with_file_name(&change.new_name);
+                    moves.push((from, to));
+                }
+            }
+            Operation::Arrange {
+                folders,
+                moves: to_move,
+                ..
+            } => {
+                for folder in folders {
+                    fs::create_dir(folder).unwrap();
+                }
+                for item in to_move {
+                    moves.push((path(&item.item), path_from_text(&item.path)));
+                }
+            }
+            other => panic!("not for applications: {other:?}"),
+        }
+        let status = |state| OperationStatus {
+            task,
+            operation: OperationSummary {
+                kind: OperationKind::Rename,
+                origin: start.origin.clone(),
+                source: None,
+                target: None,
+                sample: None,
+            },
+            step: OperationStep::Do,
+            state,
+            done_items: 0,
+            total_items: moves.len() as u32,
+            done_bytes: 0.0,
+            total_bytes: 0.0,
+            bytes_per_second: 0.0,
+            remaining_ms: None,
+            current: None,
+            conflicts: vec![],
+            failed_items: 0,
+            failures: vec![],
+            can_undo: true,
+        };
+        ctx.emit(status(OperationState::Running));
+        if self.hold.load(Ordering::SeqCst) {
+            return TaskParams { task };
+        }
+        let mut moved = vec![];
+        for (from, to) in &moves {
+            fs::rename(from, to).unwrap();
+            moved.push(PathChange {
+                from: path_text(from),
+                to: path_text(to),
+            });
+        }
+        ctx.emit(ItemsChanged {
+            task,
+            created: vec![],
+            moved,
+            removed: vec![],
+        });
+        ctx.emit(status(OperationState::Done));
+        TaskParams { task }
+    }
+}
+
+fn index(excluded: &[String]) -> IndexStatus {
+    IndexStatus {
+        locations: vec![],
+        excluded: excluded.to_vec(),
+        pending_contents: 0,
+        paused: false,
+        disk_bytes: 0.0,
+    }
+}
+
+fn hit(path: &str) -> SearchHit {
+    SearchHit {
+        path: path.into(),
+        name: path_text(path_from_text(path).file_name().unwrap()),
+        kind: FileKind::Text,
+        size: Some(3.0),
+        modified_ms: Some(0),
+        method: MatchMethod::Prefix,
+        highlights: vec![],
+        excerpt: None,
+    }
+}
+
+/// Events, as windows get them.
+#[derive(Default)]
+struct Events(Mutex<Vec<(&'static str, Value)>>);
+
+impl Sink for Events {
+    fn event(&self, to: Option<WindowId>, name: &'static str, data: EventData) {
+        if name.starts_with("mcp.") {
+            assert_eq!(to, None, "every window is told");
+        }
+        lock(&self.0).push((name, data));
+    }
+    fn frame(&self, _: WindowId, _: Vec<u8>) {}
+    fn run(&self, _: WindowId, _: WindowTask) {}
+}
+
+struct World {
+    root: PathBuf,
+    address: Address,
+    others: Arc<Others>,
+    events: Arc<Events>,
+    runtime: Runtime,
+}
+
+fn quick() -> Limits {
+    Limits {
+        remind: Duration::from_millis(200),
+        hand_over: PATIENCE,
+        ..Limits::default()
+    }
+}
+
+impl World {
+    fn new(name: &str, limits: Limits) -> Self {
+        let root = std::env::temp_dir().join(format!("gf-mcp-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("open/sub")).unwrap();
+        fs::create_dir_all(root.join("secret")).unwrap();
+        let root = gf_access::real(&root).unwrap();
+        for file in [
+            "open/a.txt",
+            "open/b.txt",
+            "open/sub/c.txt",
+            "secret/key.txt",
+        ] {
+            fs::write(root.join(file), file).unwrap();
+        }
+        let address = Address::of(Some(root.join("data").as_os_str())).unwrap();
+        let world = Self::again(root, address, limits);
+        world.enable(true);
+        world
+    }
+
+    fn again(root: PathBuf, address: Address, limits: Limits) -> Self {
+        let others = Arc::new(Others::default());
+        let events = Arc::new(Events::default());
+        let runtime = Builder::new()
+            .module(Module_(others.clone()))
+            .module(Mcp::new(Setup {
+                address: Some(address.clone()),
+                data: root.join("data"),
+                connector: root.join("goodfiles-mcp.exe"),
+                limits,
+            }))
+            .build(events.clone());
+        Self {
+            root,
+            address,
+            others,
+            events,
+            runtime,
+        }
+    }
+
+    fn enable(&self, on: bool) {
+        let values = BTreeMap::from([("mcp.enabled".to_owned(), json!(on))]);
+        self.ask::<SetSettings>(SettingsMap { values }).unwrap();
+        until("the switch", || {
+            (self.status().enabled == on && self.is_open() == on).then_some(())
+        });
+    }
+
+    fn is_open(&self) -> bool {
+        connect(&self.address).is_ok()
+    }
+
+    fn ask<C: Command>(&self, params: C::Params) -> Result<C::Result> {
+        self.runtime.context().call::<C>(params)
+    }
+
+    fn status(&self) -> McpStatus {
+        self.ask::<GetMcpStatus>(Empty {}).unwrap()
+    }
+
+    fn approvals(&self) -> Vec<McpApproval> {
+        self.ask::<GetMcpApprovals>(Empty {}).unwrap().approvals
+    }
+
+    /// The next request for the user.
+    fn approval(&self) -> McpApproval {
+        until("a request", || self.approvals().pop())
+    }
+
+    fn answer(&self, id: &str, decision: McpDecision) -> Result<()> {
+        let id = id.to_owned();
+        self.ask::<AnswerMcp>(McpAnswer { id, decision }).map(drop)
+    }
+
+    fn accept(&self, changes: &[u32]) -> Result<()> {
+        let changes = changes.to_vec();
+        self.answer(&self.approval().id, McpDecision::Apply { changes })
+    }
+
+    fn path(&self, below: &str) -> String {
+        path_text(
+            below
+                .split('/')
+                .fold(self.root.clone(), |path, part| path.join(part)),
+        )
+    }
+
+    /// As an application writes it. On Windows every full path will do.
+    fn text(&self, below: &str) -> String {
+        let path = self.path(below);
+        if cfg!(windows) {
+            path
+        } else {
+            format!("/{path}")
+        }
+    }
+
+    /// An application with this access to `open`.
+    fn client(&self, access: McpAccess) -> Client {
+        let mut client = self.connect("Tester");
+        let first = client.start("search_files", json!({ "query": "x" }));
+        let folders = vec![self.path("open")];
+        let id = self.approval().id;
+        self.answer(&id, McpDecision::Connect { access, folders })
+            .unwrap();
+        client.finish(first).unwrap();
+        client
+    }
+
+    fn change(&self, access: McpAccess, folders: &[&str]) -> Result<McpStatus> {
+        self.ask::<ChangeMcpClient>(UpdateMcpClient {
+            id: self.status().clients[0].id.clone(),
+            access,
+            folders: folders.iter().map(|folder| self.path(folder)).collect(),
+        })
+    }
+
+    fn started(&self) -> usize {
+        lock(&self.others.started).len()
+    }
+
+    fn closed(&self, id: &str) -> Vec<McpClosing> {
+        let events = lock(&self.events.0);
+        let own = events
+            .iter()
+            .filter(|(name, data)| *name == "mcp.approvalClosed" && data["id"] == id);
+        own.map(|(_, data)| serde_json::from_value(data["reason"].clone()).unwrap())
+            .collect()
+    }
+
+    fn connect(&self, name: &str) -> Client {
+        let connection = connect(&self.address).unwrap();
+        let (sender, messages) = channel();
+        let mut reader = BufReader::new(connection.reader);
+        thread::spawn(move || {
+            while let Ok(Some(message)) = wire::receive::<FromApp>(&mut reader) {
+                if sender.send(message).is_err() {
+                    return;
+                }
+            }
+        });
+        let mut client = Client {
+            name: name.into(),
+            writer: connection.writer,
+            closer: connection.closer,
+            messages,
+            next: 0,
+            waited: 0,
+            others: vec![],
+        };
+        wire::send(&mut client.writer, &ToApp::Hello { version: VERSION }).unwrap();
+        let ready = client.messages.recv_timeout(PATIENCE).unwrap();
+        assert_eq!(ready, FromApp::Ready { version: VERSION });
+        client
+    }
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        self.others.hang.store(false, Ordering::SeqCst);
+        self.runtime.stop();
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+struct Client {
+    name: String,
+    writer: Writer,
+    closer: Closer,
+    messages: Receiver<FromApp>,
+    next: u64,
+    waited: usize,
+    /// Answers to calls that were not looked at yet.
+    others: Vec<(u64, Answer)>,
+}
+
+type Answer = std::result::Result<Value, String>;
+
+impl Client {
+    fn start(&mut self, tool: &str, arguments: Value) -> u64 {
+        self.next += 1;
+        let call = ToApp::Call {
+            id: self.next,
+            caller: Caller {
+                name: self.name.clone(),
+                ..Caller::default()
+            },
+            tool: tool.into(),
+            arguments,
+        };
+        // An error shows in the missing answer.
+        let _ = wire::send(&mut self.writer, &call);
+        self.next
+    }
+
+    fn finish(&mut self, call: u64) -> Answer {
+        loop {
+            if let Some(found) = self.others.iter().position(|(id, _)| *id == call) {
+                return self.others.remove(found).1;
+            }
+            match self.messages.recv_timeout(PATIENCE) {
+                Ok(FromApp::Waiting { .. }) => self.waited += 1,
+                Ok(FromApp::Done { id, result }) => self.others.push((id, Ok(result))),
+                Ok(FromApp::Failed { id, message }) => self.others.push((id, Err(message))),
+                Ok(FromApp::Ready { .. }) => {}
+                Err(_) => return Err("closed".into()),
+            }
+        }
+    }
+
+    fn call(&mut self, tool: &str, arguments: Value) -> Answer {
+        let call = self.start(tool, arguments);
+        self.finish(call)
+    }
+
+    fn read(&mut self, path: &str) -> Answer {
+        self.call("read_preview", json!({ "path": path }))
+    }
+
+    fn rename(&mut self, path: &str, new_name: &str) -> u64 {
+        let changes = json!([{ "path": path, "new_name": new_name }]);
+        self.start("rename_files", json!({ "changes": changes }))
+    }
+}
+
+const CHANGE: McpAccess = McpAccess::ReadAndOrganise;
+const READ: McpAccess = McpAccess::ReadOnly;
+
+// Life
+
+#[test]
+fn there_is_no_pipe_until_the_user_turns_it_on() {
+    let world = World::new("switch", quick());
+    let mut client = world.client(CHANGE);
+    let call = client.rename(&world.text("open/a.txt"), "z.txt");
+    let id = world.approval().id;
+    world.enable(false);
+    assert_eq!(client.finish(call), Err("closed".into()));
+    assert!(world.approvals().is_empty());
+    assert_eq!(world.closed(&id), [McpClosing::Withdrawn]);
+    assert_eq!(world.accept_late(&id), Err(ErrorCode::NotFound));
+    assert_eq!(world.started(), 0);
+    world.enable(true);
+    // The user does not have to let it in again.
+    assert!(
+        world
+            .connect("Tester")
+            .read(&world.text("open/a.txt"))
+            .is_ok()
+    );
+    let all = SettingsKeys { keys: vec![] };
+    world.ask::<ResetSettings>(all).unwrap();
+    until("the end", || (!world.is_open()).then_some(()));
+    assert!(!world.status().enabled);
+}
+
+impl World {
+    fn accept_late(&self, id: &str) -> std::result::Result<(), ErrorCode> {
+        let decision = McpDecision::Apply { changes: vec![1] };
+        self.answer(id, decision).map_err(|error| error.code)
+    }
+}
+
+#[test]
+fn a_taken_address_is_reported_and_can_be_tried_again() {
+    let world = World::new("address", quick());
+    let second = World::again(world.root.join("second"), world.address.clone(), quick());
+    let values = BTreeMap::from([("mcp.enabled".to_owned(), json!(true))]);
+    second.ask::<SetSettings>(SettingsMap { values }).unwrap();
+    until("the error", || second.status().error);
+    assert!(second.status().enabled);
+    world.enable(false);
+    let status = second.ask::<RestartMcp>(Empty {}).unwrap();
+    assert!(status.error.is_none() && second.is_open());
+    // It is open already: closed and opened again.
+    let mut client = second.connect("Tester");
+    assert!(second.ask::<RestartMcp>(Empty {}).unwrap().error.is_none());
+    assert_eq!(client.read("//tmp/x"), Err("closed".into()));
+    assert!(second.is_open());
+    let expected = format!("\"{}\"", second.root.join("goodfiles-mcp.exe").display());
+    assert_eq!(status.connect_command, expected);
+}
+
+#[test]
+fn applications_are_known_after_a_restart_unless_the_list_is_damaged() {
+    let mut world = World::new("restart", quick());
+    drop(world.client(READ));
+    let restart = |world: &mut World| {
+        world.runtime.stop();
+        let next = World::again(world.root.clone(), world.address.clone(), quick());
+        // Without removing the files.
+        let old = std::mem::replace(world, next);
+        std::mem::forget(old);
+        world.enable(true);
+    };
+    restart(&mut world);
+    let status = world.status();
+    assert!(status.clients[0].last_used_ms.is_some());
+    assert!(
+        world
+            .connect("Tester")
+            .read(&world.text("open/a.txt"))
+            .is_ok()
+    );
+
+    world.runtime.stop();
+    fs::write(world.root.join("data/mcp.json"), "{\"clients\": [{").unwrap();
+    restart(&mut world);
+    assert!(world.status().clients.is_empty());
+    assert!(world.root.join("data/mcp.damaged.json").exists());
+    let mut client = world.connect("Tester");
+    client.start("read_preview", json!({ "path": world.text("open/a.txt") }));
+    assert!(world.approval().plan.is_none());
+}
+
+// Connecting
+
+#[test]
+fn the_user_is_asked_once_for_a_new_application() {
+    let world = World::new("connect", quick());
+    let mut client = world.connect("Evil\u{202E}\n\"GoodFiles\"\u{200B}  app");
+    let path = world.text("open/a.txt");
+    let calls = [0; 3].map(|_| client.start("read_preview", json!({ "path": path })));
+    let approval = world.approval();
+    assert_eq!(approval.client.name, "Evil \"GoodFiles\" app");
+    assert!(approval.client.folders.is_empty() && approval.client.access == READ);
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(world.approvals().len(), 1);
+    // Nobody learns whether a file exists before that.
+    assert_eq!(world.others.asked.lock().unwrap().len(), 0);
+
+    let connect = |access, folder: &str| {
+        let folders = vec![world.path(folder)];
+        let answer = world.answer(&approval.id, McpDecision::Connect { access, folders });
+        answer.map_err(|error| error.code)
+    };
+    lock(&world.others.excluded).push(world.path("secret"));
+    assert_eq!(connect(READ, "secret"), Err(ErrorCode::Excluded));
+    assert_eq!(connect(READ, "missing"), Err(ErrorCode::NotFound));
+    assert_eq!(connect(READ, "open/a.txt"), Err(ErrorCode::NotAFolder));
+    let nothing = McpDecision::Connect {
+        access: READ,
+        folders: vec![],
+    };
+    assert_eq!(
+        world.answer(&approval.id, nothing).unwrap_err().code,
+        ErrorCode::InvalidRequest
+    );
+    assert_eq!(
+        world.accept_late(&approval.id),
+        Err(ErrorCode::InvalidRequest)
+    );
+    assert_eq!(connect(READ, "open"), Ok(()));
+    assert_eq!(connect(CHANGE, "open"), Err(ErrorCode::NotFound));
+    for call in calls {
+        assert!(client.finish(call).is_ok());
+    }
+    assert!(client.waited >= 3);
+    assert_eq!(world.closed(&approval.id), [McpClosing::Answered]);
+    assert_eq!(world.status().clients[0].access, READ);
+}
+
+#[test]
+fn a_declined_application_does_not_ask_again() {
+    let world = World::new("decline", quick());
+    let mut client = world.connect("Tester");
+    let arguments = json!({ "path": world.text("open/a.txt") });
+    let call = client.start("read_preview", arguments.clone());
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(client.finish(call).unwrap_err().contains("not given"));
+    assert!(client.call("read_preview", arguments.clone()).is_err());
+    // Neither under another name nor with a new connection.
+    client.name = "Other".into();
+    assert!(client.call("read_preview", arguments.clone()).is_err());
+    assert!(
+        world
+            .connect("Tester")
+            .call("read_preview", arguments.clone())
+            .is_err()
+    );
+    for name in ["Two", "Three"] {
+        let mut client = world.connect(name);
+        let call = client.start("read_preview", arguments.clone());
+        world
+            .answer(&world.approval().id, McpDecision::Decline)
+            .unwrap();
+        assert!(client.finish(call).is_err());
+    }
+    assert!(
+        world
+            .connect("Four")
+            .call("read_preview", arguments)
+            .is_err()
+    );
+    assert!(world.approvals().is_empty() && world.status().clients.is_empty());
+}
+
+#[test]
+fn a_disabled_application_stays_in_the_list_and_gets_nothing() {
+    let world = World::new("disabled", quick());
+    let mut client = world.client(READ);
+    world.change(McpAccess::Disabled, &[]).unwrap();
+    assert!(client.read(&world.text("open/a.txt")).is_err());
+    assert!(world.approvals().is_empty());
+    let error = world.change(READ, &[]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidRequest);
+    let error = world.change(READ, &["open/a.txt"]).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotAFolder);
+    world.change(READ, &["open"]).unwrap();
+    assert!(client.read(&world.text("open/a.txt")).is_ok());
+
+    let id = world.status().clients[0].id.clone();
+    let id = McpClientParams { id };
+    assert!(
+        world
+            .ask::<RemoveMcpClient>(id.clone())
+            .unwrap()
+            .clients
+            .is_empty()
+    );
+    assert_eq!(client.finish(99), Err("closed".into()));
+    let error = world.ask::<RemoveMcpClient>(id).unwrap_err();
+    assert_eq!(error.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn too_many_new_applications_cannot_flood_the_user() {
+    let world = World::new("flood", quick());
+    let mut clients: Vec<_> = (0..8).map(|n| world.connect(&format!("App {n}"))).collect();
+    let arguments = json!({ "query": "x" });
+    for client in &mut clients[..5] {
+        client.start("search_files", arguments.clone());
+    }
+    until("five requests", || {
+        (world.approvals().len() == 5).then_some(())
+    });
+    assert!(clients[5].call("search_files", arguments.clone()).is_err());
+    assert_eq!(world.approvals().len(), 5);
+    // Those that are gone no longer count.
+    drop(
+        clients
+            .drain(..5)
+            .inspect(|client| client.closer.close())
+            .collect::<Vec<_>>(),
+    );
+    until("the end", || world.approvals().is_empty().then_some(()));
+}
+
+#[test]
+fn an_unanswered_request_to_connect_expires() {
+    let limits = Limits {
+        connect: Duration::from_millis(300),
+        ..quick()
+    };
+    let world = World::new("expiry", limits);
+    let mut client = world.connect("Tester");
+    let call = client.start("search_files", json!({ "query": "x" }));
+    let id = world.approval().id;
+    assert!(client.finish(call).unwrap_err().contains("not decided"));
+    assert_eq!(world.closed(&id), [McpClosing::Expired]);
+    assert_eq!(
+        world.answer(&id, McpDecision::Decline).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    // It may ask again, because nobody said no.
+    client.start("search_files", json!({ "query": "x" }));
+    assert_ne!(world.approval().id, id);
+}
+
+// Reading
+
+#[test]
+fn a_search_finds_only_what_is_allowed() {
+    let world = World::new("search", quick());
+    let mut client = world.client(READ);
+    lock(&world.others.excluded).push(world.path("open/sub"));
+    *lock(&world.others.hits) = [
+        "open/a.txt",
+        "secret/key.txt",
+        "open/sub/c.txt",
+        "open/gone",
+    ]
+    .map(|path| world.path(path))
+    .to_vec();
+    lock(&world.others.asked).clear();
+    let found = client
+        .call("search_files", json!({ "query": "a" }))
+        .unwrap();
+    assert_eq!(
+        found["results"],
+        json!([{
+            "name": "a.txt", "path": world.path("open/a.txt"), "kind": found["results"][0]["kind"],
+            "size": 3, "modified": found["results"][0]["modified"],
+        }])
+    );
+    let asked = lock(&world.others.asked).clone();
+    assert!(
+        asked.iter().all(|folder| *folder == world.path("open")),
+        "{asked:?}"
+    );
+    for folder in ["secret", "open/sub", "open/../secret"] {
+        let arguments = json!({ "query": "a", "folder": world.text(folder) });
+        assert!(client.call("search_files", arguments).is_err(), "{folder}");
+    }
+    world.others.broken.store(true, Ordering::SeqCst);
+    assert!(
+        client
+            .call("search_files", json!({ "query": "a" }))
+            .is_err()
+    );
+}
+
+#[test]
+fn a_text_is_read_in_pages() {
+    let world = World::new("pages", quick());
+    let mut client = world.client(READ);
+    let text = "长".repeat(30_000);
+    fs::write(world.root.join("open/long.txt"), &text).unwrap();
+    let path = world.text("open/long.txt");
+    let first = client.read(&path).unwrap();
+    let offset = first["next_offset"].as_u64().unwrap();
+    let rest = json!({ "path": path, "offset": offset });
+    let second = client.call("read_preview", rest).unwrap();
+    assert!(second["next_offset"].is_null());
+    let whole = [&first, &second].map(|page| page["text"].as_str().unwrap().to_owned());
+    assert_eq!(whole.concat().trim_end(), text);
+    let late = json!({ "path": path, "offset": u64::MAX });
+    assert_eq!(client.call("read_preview", late).unwrap()["text"], "");
+    fs::write(world.root.join("open/p.jpg"), "x").unwrap();
+    assert!(client.read(&world.text("open/p.jpg")).unwrap()["text"].is_null());
+    assert!(
+        client
+            .read(&world.text("open"))
+            .unwrap_err()
+            .contains("folder")
+    );
+}
+
+#[test]
+fn nothing_outside_the_allowed_folders_can_be_reached() {
+    let world = World::new("bypass", quick());
+    let mut client = world.client(CHANGE);
+    lock(&world.others.excluded).push(world.path("open/sub"));
+    let mut paths = vec![
+        world.text("secret/key.txt"),
+        world.text("open/sub/c.txt"),
+        world.text("open/missing.txt"),
+        format!("{}/../secret/key.txt", world.text("open")),
+        format!("{}/sub/../sub/c.txt", world.text("open")),
+        // Another stream of the file, and a relative path.
+        format!("{}:stream", world.text("open/a.txt")),
+        format!("{}::$DATA", world.text("open/a.txt")),
+        "open/a.txt".into(),
+        r"C:open\a.txt".into(),
+    ];
+    // As devices.
+    paths.push(format!(r"\\?\{}", world.path("open/a.txt")));
+    paths.push(format!(r"\\.\{}", world.path("open/a.txt")));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(world.path("secret"), world.path("open/link")).unwrap();
+        symlink(world.path("secret/key.txt"), world.path("open/key.txt")).unwrap();
+        symlink(world.path("open/sub"), world.path("open/inside")).unwrap();
+    }
+    #[cfg(windows)]
+    {
+        junction(&world.path("open/link"), &world.path("secret"));
+        junction(&world.path("open/inside"), &world.path("open/sub"));
+        paths.push(
+            world
+                .text("open/a.txt")
+                .replacen(':', "$", 1)
+                .replace("C$", r"\\localhost\C$"),
+        );
+        paths.push(r"\\localhost\pipe\x".into());
+        paths.push(r"C:\Windows\win.ini".into());
+        paths.push(world.text("open/SUB/C.TXT"));
+    }
+    paths.push(world.text("open/link/key.txt"));
+    paths.push(world.text("open/key.txt"));
+    paths.push(world.text("open/inside/c.txt"));
+    for path in &paths {
+        client.read(path).expect_err(path);
+        let rename = client.rename(path, "z.txt");
+        assert!(client.finish(rename).is_err(), "{path}");
+        let to_move = json!({ "paths": [path], "destination": world.text("open/new") });
+        assert!(client.call("move_files", to_move).is_err(), "{path}");
+    }
+    let outside = [
+        world.text("secret"),
+        world.text("secret/new"),
+        world.text("open/sub"),
+        world.text("open/sub/new"),
+        world.text("open/link"),
+        world.text("open/link/new"),
+        format!("{}/new/../../secret", world.text("open")),
+        world.text("open/b.txt"),
+        world.text("open/b.txt/new"),
+        world.text("elsewhere"),
+    ];
+    for destination in outside {
+        let arguments = json!({ "paths": [world.text("open/a.txt")], "destination": destination });
+        assert!(
+            client.call("move_files", arguments).is_err(),
+            "{destination}"
+        );
+    }
+    // What the user gave, and what contains something closed, stays where it is.
+    for path in ["open", "open/sub"] {
+        let rename = client.rename(&world.text(path), "z");
+        assert!(client.finish(rename).is_err(), "{path}");
+    }
+    assert!(world.approvals().is_empty());
+    assert_eq!(world.started(), 0);
+    assert!(client.read(&world.text("open/a.txt")).is_ok());
+}
+
+#[cfg(windows)]
+fn junction(link: &str, target: &str) {
+    let mut command = std::process::Command::new("cmd");
+    let made = command.args(["/c", "mklink", "/J", link, target]).output();
+    assert!(made.unwrap().status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn an_allowed_folder_that_was_replaced_by_a_link_opens_nothing() {
+    let world = World::new("replaced", quick());
+    let mut client = world.client(READ);
+    fs::rename(world.root.join("open"), world.root.join("old")).unwrap();
+    std::os::unix::fs::symlink(world.path("secret"), world.path("open")).unwrap();
+    assert!(client.read(&world.text("open/key.txt")).is_err());
+}
+
+#[test]
+fn a_folder_that_is_excluded_later_is_taken_away_for_good() {
+    let world = World::new("excluded", quick());
+    let mut client = world.client(CHANGE);
+    world.change(CHANGE, &["open", "open/sub"]).unwrap();
+    let call = client.rename(&world.text("open/a.txt"), "z.txt");
+    let id = world.approval().id;
+    let excluded = vec![world.path("open")];
+    lock(&world.others.excluded).clone_from(&excluded);
+    world.runtime.context().emit(index(&excluded));
+    until("the change", || {
+        world.status().clients[0].folders.is_empty().then_some(())
+    });
+    assert!(client.finish(call).unwrap_err().contains("withdrawn"));
+    assert_eq!(world.closed(&id), [McpClosing::Withdrawn]);
+    lock(&world.others.excluded).clear();
+    world.runtime.context().emit(index(&[]));
+    assert!(client.read(&world.text("open/a.txt")).is_err());
+}
+
+#[test]
+fn a_call_that_reads_can_be_cancelled_and_holds_up_nobody() {
+    let world = World::new("cancel", quick());
+    let mut client = world.client(READ);
+    world.others.hang.store(true, Ordering::SeqCst);
+    let path = world.text("open/a.txt");
+    let arguments = json!({ "path": path });
+    let calls = [0; 8].map(|_| client.start("read_preview", arguments.clone()));
+    assert!(
+        client
+            .call("search_files", json!({ "query": "x" }))
+            .unwrap_err()
+            .contains("many")
+    );
+    let mut other = world.connect("Tester");
+    assert!(other.call("search_files", json!({ "query": "x" })).is_ok());
+    // `media` is told, which ends the others here as well.
+    wire::send(&mut client.writer, &ToApp::Cancel { id: calls[0] }).unwrap();
+    for call in &calls[1..] {
+        assert!(client.finish(*call).is_ok());
+    }
+    assert!(client.read(&path).is_ok());
+}
+
+#[test]
+fn a_change_of_the_access_reaches_calls_on_their_way() {
+    let world = World::new("midway", quick());
+    let mut client = world.client(READ);
+    world.others.hang.store(true, Ordering::SeqCst);
+    let call = client.start("read_preview", json!({ "path": world.text("open/a.txt") }));
+    thread::sleep(Duration::from_millis(100));
+    world.change(READ, &["open/sub"]).unwrap();
+    world.others.hang.store(false, Ordering::SeqCst);
+    assert!(client.finish(call).is_err());
+}
+
+// Changing
+
+#[test]
+fn files_are_renamed_as_the_user_accepts() {
+    let world = World::new("rename", quick());
+    let mut client = world.client(CHANGE);
+    let changes = json!([
+        { "path": world.text("open/a.txt"), "new_name": "one.txt" },
+        { "path": world.text("open/b.txt"), "new_name": "two.txt" },
+    ]);
+    let call = client.start("rename_files", json!({ "changes": changes }));
+    let approval = world.approval();
+    let plan = approval.plan.clone().unwrap();
+    assert_eq!(plan.changes.len(), 2);
+    assert_eq!(plan.changes[0].path, world.path("open/a.txt"));
+    assert_eq!(world.started(), 0);
+    for wrong in [vec![], vec![3], vec![1, 1], vec![1, 3]] {
+        assert_eq!(
+            world.accept(&wrong).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+    world.accept(&[2]).unwrap();
+    assert_eq!(world.accept_late(&approval.id), Err(ErrorCode::NotFound));
+    let done = client.finish(call).unwrap();
+    assert_eq!(done["status"], "done");
+    assert_eq!(
+        (&done["approved"], &done["requested"]),
+        (&json!(1), &json!(2))
+    );
+    let changed =
+        json!([{ "path": world.path("open/b.txt"), "new_path": world.path("open/two.txt") }]);
+    assert_eq!(done["changed"], changed);
+    assert!(world.root.join("open/a.txt").exists() && world.root.join("open/two.txt").exists());
+    let started = lock(&world.others.started);
+    let [start] = &started[..] else {
+        panic!("{started:?}")
+    };
+    let Origin::Mcp { client: name, plan } = &start.origin else {
+        panic!("{:?}", start.origin)
+    };
+    assert_eq!((&**name, plan), ("Tester", &approval.id));
+}
+
+#[test]
+fn files_are_moved_into_new_folders() {
+    let world = World::new("move", quick());
+    let mut client = world.client(CHANGE);
+    let paths = [world.text("open/a.txt"), world.text("open/b.txt")];
+    let arguments = json!({ "paths": paths, "destination": world.text("open/new/deep") });
+    let call = client.start("move_files", arguments);
+    assert_eq!(world.approval().plan.unwrap().changes.len(), 4);
+    // Without the folders they have no place to go.
+    for wrong in [vec![3], vec![1, 3], vec![2, 3], vec![2]] {
+        assert_eq!(
+            world.accept(&wrong).unwrap_err().code,
+            ErrorCode::InvalidRequest
+        );
+    }
+    world.accept(&[1, 2, 3]).unwrap();
+    assert_eq!(client.finish(call).unwrap()["status"], "done");
+    assert!(world.root.join("open/new/deep/a.txt").exists());
+    assert!(world.root.join("open/b.txt").exists());
+}
+
+#[test]
+fn changes_that_cannot_be_made_do_not_reach_the_user() {
+    let world = World::new("refused", quick());
+    let mut client = world.client(CHANGE);
+    let a = world.text("open/a.txt");
+    for name in ["b.txt", "a.txt", "bad", "x\u{202E}txt.exe", "end."] {
+        let call = client.rename(&a, name);
+        assert!(client.finish(call).is_err(), "{name:?}");
+    }
+    let twice = json!([{ "path": a, "new_name": "x" }, { "path": world.text("open/b.txt"), "new_name": "X" }]);
+    assert!(
+        client
+            .call("rename_files", json!({ "changes": twice }))
+            .is_err()
+    );
+    let nested = json!([{ "path": world.text("open/sub"), "new_name": "x" }, { "path": world.text("open/sub/c.txt"), "new_name": "y" }]);
+    assert!(
+        client
+            .call("rename_files", json!({ "changes": nested }))
+            .is_err()
+    );
+    let itself =
+        json!({ "paths": [world.text("open/sub")], "destination": world.text("open/sub/x") });
+    assert!(client.call("move_files", itself).is_err());
+    assert!(
+        client
+            .call("delete_files", json!({ "paths": [a] }))
+            .is_err()
+    );
+    world.change(READ, &["open"]).unwrap();
+    let call = client.rename(&a, "z.txt");
+    assert!(client.finish(call).unwrap_err().contains("only read"));
+    assert!(world.approvals().is_empty());
+    assert_eq!(world.started(), 0);
+}
+
+#[test]
+fn files_that_changed_since_are_left_alone() {
+    let world = World::new("changed", quick());
+    let mut client = world.client(CHANGE);
+    let changed = |client: &mut Client, edit: &dyn Fn()| {
+        let call = client.rename(&world.text("open/a.txt"), "z.txt");
+        let id = world.approval().id;
+        edit();
+        assert_eq!(world.accept(&[1]).unwrap_err().code, ErrorCode::Changed);
+        assert!(client.finish(call).unwrap_err().contains("withdrawn"));
+        assert_eq!(world.closed(&id), [McpClosing::Withdrawn]);
+    };
+    let file = |name: &str| world.root.join("open").join(name);
+    // The new name was taken.
+    changed(&mut client, &|| fs::write(file("z.txt"), "z").unwrap());
+    fs::remove_file(file("z.txt")).unwrap();
+    // The folder was excluded, and the event has not arrived yet.
+    changed(&mut client, &|| {
+        lock(&world.others.excluded).push(world.path("open"))
+    });
+    lock(&world.others.excluded).clear();
+    #[cfg(unix)]
+    {
+        changed(&mut client, &|| {
+            fs::remove_file(file("a.txt")).unwrap();
+            std::os::unix::fs::symlink(world.path("secret/key.txt"), file("a.txt")).unwrap();
+        });
+        fs::remove_file(file("a.txt")).unwrap();
+        fs::write(file("a.txt"), "a").unwrap();
+    }
+    changed(&mut client, &|| fs::remove_file(file("a.txt")).unwrap());
+    assert_eq!(world.started(), 0);
+}
+
+#[test]
+fn less_access_withdraws_what_is_waiting() {
+    let world = World::new("less", quick());
+    let mut client = world.client(CHANGE);
+    let call = client.rename(&world.text("open/a.txt"), "z.txt");
+    let id = world.approval().id;
+    world.change(READ, &["open"]).unwrap();
+    assert!(client.finish(call).unwrap_err().contains("withdrawn"));
+    assert_eq!(world.closed(&id), [McpClosing::Withdrawn]);
+    assert_eq!(world.accept_late(&id), Err(ErrorCode::NotFound));
+    assert_eq!(world.started(), 0);
+}
+
+#[test]
+fn declined_changes_are_not_made() {
+    let world = World::new("no", quick());
+    let mut client = world.client(CHANGE);
+    let call = client.rename(&world.text("open/a.txt"), "z.txt");
+    let id = world.approval().id;
+    let folders = vec![world.path("secret")];
+    let other = McpDecision::Connect {
+        access: CHANGE,
+        folders,
+    };
+    assert_eq!(
+        world.answer(&id, other).unwrap_err().code,
+        ErrorCode::InvalidRequest
+    );
+    world.answer(&id, McpDecision::Decline).unwrap();
+    assert!(client.finish(call).unwrap_err().contains("declined"));
+    let status = client
+        .call("get_change_status", json!({ "request_id": id }))
+        .unwrap();
+    assert_eq!(status["status"], "declined");
+    assert_eq!(world.accept_late(&id), Err(ErrorCode::NotFound));
+    assert_eq!(world.started(), 0);
+}
+
+#[test]
+fn a_call_ends_before_the_user_decides_and_the_outcome_can_be_asked_for() {
+    let limits = Limits {
+        hand_over: Duration::from_millis(300),
+        ..quick()
+    };
+    let world = World::new("later", limits);
+    let mut client = world.client(CHANGE);
+    let arguments =
+        json!({ "changes": [{ "path": world.text("open/a.txt"), "new_name": "z.txt" }] });
+    let first = client.call("rename_files", arguments.clone()).unwrap();
+    assert_eq!(first["status"], "awaiting_approval");
+    let id = first["request_id"].clone();
+    // The same again is the same request, also from a new connection.
+    client.closer.close();
+    let mut client = world.connect("Tester");
+    assert_eq!(
+        client.call("rename_files", arguments).unwrap()["request_id"],
+        id
+    );
+    assert_eq!(world.approvals().len(), 1);
+    // The outcome is only for the application that asked.
+    let status = json!({ "request_id": id });
+    assert!(
+        world
+            .connect("Other")
+            .call("get_change_status", status.clone())
+            .is_err()
+    );
+    assert_eq!(world.approvals().len(), 1);
+    let waiting = client.call("get_change_status", status.clone()).unwrap();
+    assert_eq!(waiting["status"], "awaiting_approval");
+
+    world.others.hold.store(true, Ordering::SeqCst);
+    world.accept(&[1]).unwrap();
+    let running = client.call("get_change_status", status.clone()).unwrap();
+    assert_eq!(running["status"], "running");
+    let start = lock(&world.others.started)[0].clone();
+    world.others.hold.store(false, Ordering::SeqCst);
+    world.others.operate(world.runtime.context(), start);
+    let done = client.call("get_change_status", status).unwrap();
+    assert_eq!(done["status"], "done");
+    let other = json!({ "request_id": "1" });
+    assert!(client.call("get_change_status", other).is_err());
+}
+
+#[test]
+fn changes_nobody_waits_for_are_withdrawn_and_old_ones_expire() {
+    let limits = Limits {
+        change: Duration::from_millis(1_500),
+        hand_over: Duration::from_millis(300),
+        ..quick()
+    };
+    let world = World::new("alone", limits);
+    let mut client = world.client(CHANGE);
+    let a = world.text("open/a.txt");
+    let call = client.rename(&a, "x.txt");
+    let id = world.approval().id;
+    wire::send(&mut client.writer, &ToApp::Cancel { id: call }).unwrap();
+    until("the end", || {
+        (world.closed(&id) == [McpClosing::Withdrawn]).then_some(())
+    });
+    let call = client.rename(&a, "y.txt");
+    let id = world.approval().id;
+    client.finish(call).unwrap();
+    // It was handed over, so the end of the connection does not matter.
+    client.closer.close();
+    until("the expiry", || {
+        (world.closed(&id) == [McpClosing::Expired]).then_some(())
+    });
+    assert_eq!(world.accept_late(&id), Err(ErrorCode::NotFound));
+    let status = json!({ "request_id": id });
+    let status = world
+        .connect("Tester")
+        .call("get_change_status", status)
+        .unwrap();
+    assert_eq!(status["status"], "expired");
+    assert_eq!(world.started(), 0);
+}
+
+#[test]
+fn an_application_can_only_have_a_few_requests() {
+    let world = World::new("few", quick());
+    let mut client = world.client(CHANGE);
+    let a = world.text("open/a.txt");
+    for name in ["1", "2", "3"] {
+        client.rename(&a, name);
+    }
+    until("three requests", || {
+        (world.approvals().len() == 3).then_some(())
+    });
+    let call = client.rename(&a, "4");
+    assert!(client.finish(call).unwrap_err().contains("Too many"));
+    client.closer.close();
+    until("the end", || world.approvals().is_empty().then_some(()));
+}
+
+#[test]
+fn only_one_of_many_answers_counts() {
+    let world = World::new("double", quick());
+    let mut client = world.client(CHANGE);
+    for round in 0..10 {
+        let call = client.rename(&world.text("open/a.txt"), "z.txt");
+        let id = world.approval().id;
+        let answers: Vec<_> = thread::scope(|scope| {
+            let threads: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| world.accept_late(&id)))
+                .collect();
+            threads
+                .into_iter()
+                .map(|thread| thread.join().unwrap())
+                .collect()
+        });
+        assert_eq!(
+            answers.iter().filter(|answer| answer.is_ok()).count(),
+            1,
+            "{answers:?}"
+        );
+        assert_eq!(world.started(), round + 1);
+        client.finish(call).unwrap();
+        fs::rename(world.root.join("open/z.txt"), world.root.join("open/a.txt")).unwrap();
+    }
+}
+
+// The pipe
+
+#[test]
+fn a_connection_that_does_not_keep_to_the_rules_ends() {
+    let limits = Limits {
+        greeting: Duration::from_millis(200),
+        ..quick()
+    };
+    let world = World::new("rules", limits);
+    let ends = |send: &dyn Fn(&mut Writer)| {
+        let mut connection = connect(&world.address).unwrap();
+        send(&mut connection.writer);
+        let mut reader = BufReader::new(connection.reader);
+        let (ended, end) = channel();
+        thread::spawn(move || {
+            while let Ok(Some(_)) = wire::receive::<FromApp>(&mut reader) {}
+            let _ = ended.send(());
+        });
+        assert!(end.recv_timeout(PATIENCE).is_ok());
+    };
+    let hello = ToApp::Hello { version: VERSION };
+    ends(&|_| {});
+    ends(&|to| wire::send(to, &json!({ "kind": "bye" })).unwrap());
+    ends(&|to| wire::send(to, &ToApp::Cancel { id: 1 }).unwrap());
+    ends(&|to| wire::send(to, &ToApp::Hello { version: 99 }).unwrap());
+    ends(&|to| {
+        wire::send(to, &hello).unwrap();
+        wire::send(to, &hello).unwrap();
+    });
+    ends(&|to| {
+        use std::io::Write;
+        wire::send(to, &hello).unwrap();
+        // The other side may stop to read before the end.
+        let _ = to.write_all(&vec![b'x'; wire::LONGEST + 10]);
+        let _ = to.write_all(b"\n");
+    });
+    let mut client = world.connect("");
+    if !cfg!(windows) {
+        let nameless = client.call("search_files", json!({ "query": "x" }));
+        assert!(nameless.unwrap_err().contains("name"));
+    }
+    let long = json!({ "query": "x".repeat(600 << 10) });
+    client.name = "Tester".into();
+    assert!(
+        client
+            .call("search_files", long)
+            .unwrap_err()
+            .contains("too long")
+    );
+    assert!(world.approvals().is_empty());
+}
