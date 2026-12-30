@@ -86,14 +86,14 @@ export function CompressDialog(props: Props) {
       width={480}
       onClose={() => answer(false)}
       onSubmit={confirm}
-      aside={
+      note={
         total !== undefined && (
           <span className={css.size}>
             {t("operations.archive.originalSize", { size: bytes(total) })}
           </span>
         )
       }
-      actions={
+      footer={
         <>
           <Button size="large" onClick={() => answer(false)}>
             {t("operations.cancel")}

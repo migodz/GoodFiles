@@ -69,7 +69,7 @@ function Opened({ subject }: { subject: Subject }) {
       open={open}
       title={several ? t("properties.multiTitle", { count: subject.count }) : t("properties.title")}
       width={560}
-      className={css.dialog}
+      height={630}
       dismissable
       onClose={() => void close()}
       onSubmit={() => void save()}
@@ -96,7 +96,7 @@ function Opened({ subject }: { subject: Subject }) {
           </div>
         )
       }
-      actions={
+      footer={
         <>
           <Button size="large" disabled={saving} onClick={() => void close()}>
             {t("operations.cancel")}

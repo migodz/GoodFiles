@@ -53,7 +53,7 @@ export function PasswordDialog({ asking, name, wrong: before, check, onCancel }:
       width={480}
       onClose={cancel}
       onSubmit={() => void submit()}
-      actions={
+      footer={
         <>
           <Button size="large" onClick={cancel}>
             {t("operations.cancel")}

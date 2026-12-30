@@ -34,8 +34,8 @@ export function ConfirmDialog(props: Props) {
       onClose={() => answer(false)}
       onSubmit={() => answer(!careful)}
       onKeyDown={moveBetweenButtons}
-      aside={aside}
-      actions={
+      note={aside}
+      footer={
         <>
           <Button
             size="large"
@@ -63,9 +63,9 @@ export function ConfirmDialog(props: Props) {
 
 function moveBetweenButtons(event: KeyboardEvent<HTMLElement>): void {
   if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-  const footer = (event.target as Element).closest("footer");
-  const buttons = [...(footer?.querySelectorAll("button") ?? [])];
-  buttons[event.key === "ArrowLeft" ? 0 : buttons.length - 1]?.focus();
+  const button = (event.target as Element).closest("button");
+  const buttons = button?.parentElement?.querySelectorAll<HTMLElement>(":scope > button") ?? [];
+  if (buttons.length > 1) buttons[event.key === "ArrowLeft" ? 0 : buttons.length - 1]?.focus();
 }
 
 /** Long names lose their middle, so that the end of the sentence stays in sight. */

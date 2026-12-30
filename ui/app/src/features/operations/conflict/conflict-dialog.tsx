@@ -96,28 +96,29 @@ function Ask({ open, waiting, question, moves }: Props) {
           : "operations.conflict.title",
       )}
       description={
-        <p className={css.about} title={incoming.path}>
+        <span className={css.about} title={incoming.path}>
           {t(`operations.conflict.description${way}`, {
             name: shortName(name),
             destination,
             index,
             total,
           })}
-        </p>
+        </span>
       }
       width={680}
-      className={`${css.dialog} ${pair === "files" ? css.tall : ""}`}
+      className={css.dialog}
+      {...(pair === "files" && { height: 756 })}
       onClose={leaveConflicts}
       onSubmit={() => !waiting && void decide(conflict, choice, rest && others > 0)}
       onKeyDown={onKeyDown}
-      aside={
+      note={
         others > 0 && (
           <Checkbox checked={rest} onChange={setRest}>
             {t("operations.conflict.applyToRest", { count: others })}
           </Checkbox>
         )
       }
-      actions={
+      footer={
         <>
           <Button size="large" onClick={leaveConflicts}>
             {t("operations.cancel")}

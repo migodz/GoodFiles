@@ -92,7 +92,7 @@ export function ExtractDialog({ asking, archive, folder, target: proposed, onCon
       width={480}
       onClose={() => answer(false)}
       onSubmit={confirm}
-      actions={
+      footer={
         <>
           <Button size="large" onClick={() => answer(false)}>
             {t("operations.cancel")}

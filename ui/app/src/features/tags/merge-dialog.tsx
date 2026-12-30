@@ -62,7 +62,7 @@ function MergeDialog({ asking: { open, answer }, tag }: { asking: Asking; tag: T
       width={480}
       onClose={() => answer(false)}
       onSubmit={merge}
-      actions={
+      footer={
         <>
           <Button size="large" onClick={() => answer(false)}>
             {t("operations.cancel")}

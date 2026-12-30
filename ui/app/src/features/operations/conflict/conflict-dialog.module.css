@@ -4,12 +4,8 @@
   --dialog-line: 20px;
 }
 
-.tall {
-  height: 756px;
-}
-
 .about {
-  margin: 0;
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

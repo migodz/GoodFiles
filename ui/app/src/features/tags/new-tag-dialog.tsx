@@ -34,7 +34,7 @@ function NewTagDialog({ asking: { open, answer } }: { asking: Asking }) {
       width={480}
       onClose={() => answer(false)}
       onSubmit={create}
-      actions={
+      footer={
         <>
           <Button size="large" onClick={() => answer(false)}>
             {t("operations.cancel")}
