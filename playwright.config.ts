@@ -1,7 +1,10 @@
 import { defineConfig } from "@playwright/test";
 
 // Drives the interface with sample data in Chromium. Tests of the real window run on
-// Windows, see tools/README.md.
+// Windows, see playwright.host.config.ts.
+// `PORT` lets several checkouts run at the same time.
+const port = process.env.PORT ?? "4173";
+
 export default defineConfig({
   testDir: "ui/app/e2e",
   outputDir: "test-results",
@@ -10,13 +13,12 @@ export default defineConfig({
   fullyParallel: true,
   reporter: [["list"]],
   use: {
-    baseURL: "http://localhost:4173",
+    baseURL: `http://localhost:${port}`,
     launchOptions: process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {},
   },
   webServer: {
-    command:
-      "pnpm --filter @goodfiles/app exec vite build --mode mock && pnpm --filter @goodfiles/app exec vite preview --outDir dist-mock",
-    url: "http://localhost:4173",
+    command: `pnpm --filter @goodfiles/app exec vite build --mode mock && pnpm --filter @goodfiles/app exec vite preview --outDir dist-mock --port ${port} --strictPort`,
+    url: `http://localhost:${port}`,
     reuseExistingServer: !process.env.CI,
   },
 });
