@@ -1,6 +1,8 @@
 // What is in the recycle bins, and which of it is selected.
 import type {
   ErrorInfo,
+  Operation,
+  OperationState,
   RecycleBin,
   RecycledItem,
   RecycledItems,
@@ -11,8 +13,8 @@ import type {
 import { create } from "zustand";
 import { call, HostError, on } from "../../core/bridge";
 import { showError, showNotice } from "../../core/notice";
+import { attempt, tell } from "../operations/perform";
 import type { Pictured } from "../operations/pictures";
-import { startOperation, whenEnded } from "../operations/tasks";
 
 /** The host returns at most so many at once. */
 const PART = 200;
@@ -195,11 +197,8 @@ export async function restore(ids: readonly string[], target: string | null = nu
   for (const id of ids) leaving.add(id);
   hideLeaving();
   try {
-    const task = await startOperation({ kind: "restore", items: [...ids], target });
-    const { failures, state } = await whenEnded(task);
-    const [first] = failures;
-    if (first) showError(new HostError(first.error), "recycle-bin.notRestored");
-    else if (state === "cancelled") showNotice({ kind: "info", text: "recycle-bin.cancelled" });
+    const state = await carryOut({ kind: "restore", items: [...ids], target });
+    if (state === "cancelled") showNotice({ kind: "info", text: "recycle-bin.cancelled" });
   } catch (error) {
     showError(error);
   } finally {
@@ -232,10 +231,18 @@ export async function restoreTo(): Promise<void> {
 
 /** Everything on the chosen drives, also what has not been read yet. */
 export async function restoreAll(): Promise<void> {
-  const task = await startOperation({ kind: "restoreAll", scope: currentScope() });
-  const { failures } = await whenEnded(task);
+  await carryOut({ kind: "restoreAll", scope: currentScope() });
+}
+
+/** Says what came of it. */
+async function carryOut(operation: Operation): Promise<OperationState> {
+  const outcome = await attempt(operation);
+  const { failures, failedItems, state } = outcome.status;
   const [first] = failures;
-  if (first) showError(new HostError(first.error), "recycle-bin.notRestored");
+  if (first && failedItems <= 1 && state !== "cancelled") {
+    showError(new HostError(first.error), "recycle-bin.notRestored");
+  } else tell(operation, outcome);
+  return state;
 }
 
 export interface Usage {

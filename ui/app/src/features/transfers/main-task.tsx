@@ -8,6 +8,7 @@ import { verbOf } from "./model";
 import { OperationGlyph, Route } from "./route";
 import { SpeedChart } from "./speed-chart";
 import { TaskButtons } from "./task-buttons";
+import { useTaskMenu } from "./task-menu";
 import { useWords } from "./words";
 
 /** The task that was started first, with the course of its speed. */
@@ -19,8 +20,9 @@ export function MainTask({ task }: { task: Task }) {
   const paused = status.state === "paused";
   const known = fraction !== null;
   const name = words.name(status.operation, status.totalItems);
+  const [openMenu, menu] = useTaskMenu(status, name);
   return (
-    <section className={css.card} aria-label={name}>
+    <section className={css.card} aria-label={name} onContextMenu={openMenu}>
       <div className={css.head}>
         <OperationGlyph operation={status.operation} size={36} />
         <div className={css.what}>
@@ -35,6 +37,7 @@ export function MainTask({ task }: { task: Task }) {
         </div>
         <TaskButtons status={status} large />
       </div>
+      {menu}
       <SpeedChart curve={progress.curve} fraction={fraction} paused={paused} />
       <dl className={css.facts}>
         {status.state === "preparing" && (

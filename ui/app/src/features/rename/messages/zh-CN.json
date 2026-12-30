@@ -45,6 +45,7 @@
   "rename.numberStart": "起始序号",
   "rename.numberSummary.end": "从 {start} 开始，{digits} 位，位于名称末尾",
   "rename.numberSummary.start": "从 {start} 开始，{digits} 位，位于名称开头",
+  "rename.partial": "已重命名 {done} 个项目，{failed} 个未更改。",
   "rename.position": "位置",
   "rename.removeChars": "移除字符",
   "rename.removeRule": "移除规则",

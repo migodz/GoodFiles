@@ -45,6 +45,7 @@
   "rename.numberStart": "Start at",
   "rename.numberSummary.end": "From {start}, {digits, plural, one {# digit} other {# digits}}, at the end of the name",
   "rename.numberSummary.start": "From {start}, {digits, plural, one {# digit} other {# digits}}, at the start of the name",
+  "rename.partial": "{done, plural, one {# item} other {# items}} renamed. {failed, plural, one {# wasn’t} other {# weren’t}} changed.",
   "rename.position": "Position",
   "rename.removeChars": "Remove characters",
   "rename.removeRule": "Remove rule",

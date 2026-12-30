@@ -24,15 +24,8 @@ function chosen() {
   return { folder, only, items: selectedRefs(), name: archiveName(named, folder) };
 }
 
-async function pack(items: ItemRef[], wanted: Wanted): Promise<void> {
-  const outcome = await perform({ kind: "compress", items, ...wanted });
-  selectCreated(outcome);
-  if (outcome.status.state !== "done") return;
-  // The host chooses another name when this one is taken.
-  const values = { name: nameOf(outcome.created[0] ?? wanted.archive) };
-  const undo = undoOf(outcome.status.operation);
-  showNotice({ kind: "success", text: "operations.archive.compressed", values, ...undo });
-}
+const pack = async (items: ItemRef[], wanted: Wanted): Promise<void> =>
+  selectCreated(await perform({ kind: "compress", items, ...wanted }));
 
 /** Into a ZIP file beside what is selected, without a question. */
 export async function compress(): Promise<void> {

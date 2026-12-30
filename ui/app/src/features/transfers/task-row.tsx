@@ -4,6 +4,7 @@ import { percentOf } from "../operations/progress";
 import type { Task } from "../operations/tasks";
 import { OperationGlyph, Route } from "./route";
 import { TaskButtons } from "./task-buttons";
+import { useTaskMenu } from "./task-menu";
 import css from "./task-row.module.css";
 import { useWords } from "./words";
 
@@ -12,8 +13,9 @@ export const TaskRow = memo(function TaskRow({ task }: { task: Task }) {
   const { status, progress } = task;
   const { fraction } = progress;
   const name = words.name(status.operation, status.totalItems);
+  const [openMenu, menu] = useTaskMenu(status, name);
   return (
-    <section className={css.row} aria-label={name}>
+    <section className={css.row} aria-label={name} onContextMenu={openMenu}>
       <OperationGlyph operation={status.operation} size={28} />
       <div className={css.what}>
         <span className={css.name} title={name}>
@@ -35,6 +37,7 @@ export const TaskRow = memo(function TaskRow({ task }: { task: Task }) {
         )}
       </div>
       <TaskButtons status={status} />
+      {menu}
     </section>
   );
 });

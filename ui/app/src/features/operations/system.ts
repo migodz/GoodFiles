@@ -5,6 +5,7 @@ import {
   HardDrive,
   type Icon,
   List,
+  PencilSimple,
   PushPin,
   ShieldCheck,
   TextAa,
@@ -14,16 +15,19 @@ import { call } from "../../core/bridge";
 import { runCommand } from "../../core/commands";
 import type { CommandSpec } from "../../core/feature";
 import { navigate } from "../../core/navigation";
+import { showNotice } from "../../core/notice";
 import { parentPath } from "./paths";
 import { selectWhenListed } from "./perform";
 import { placeOfCurrent } from "./place";
 import {
+  canWrite,
   countSelected,
   openedFolder,
   selectedEntries,
   selectedKinds,
   selectedRefs,
 } from "./selected";
+import { shortName } from "./short-name";
 
 const only = (...kinds: FileKind[]) => {
   const found = selectedKinds();
@@ -73,6 +77,32 @@ async function showTarget(): Promise<void> {
   selectWhenListed([target]);
 }
 
+const folderOf = (path: string) => parentPath(path).replace(/\\+$/, "").toLowerCase();
+
+/** Lets a shortcut lead to something else, and keeps everything else about it. */
+async function changeTarget(): Promise<void> {
+  const [item] = selectedRefs();
+  const [entry] = selectedEntries(1);
+  if (!item || !entry) return;
+  const shortcut = await call("shell.shortcut", { item });
+  const isFile = /\.[^\\.]+$/.test(shortcut.target);
+  const { path: target } = await call("shell.pick", {
+    kind: isFile ? "file" : "folder",
+    suggestedName: null,
+    extensions: [],
+  });
+  if (!target) return;
+  // A place that was chosen on purpose stays.
+  const follows = shortcut.startIn.replace(/\\+$/, "").toLowerCase() === folderOf(shortcut.target);
+  const startIn = follows ? parentPath(target) : shortcut.startIn;
+  await call("shell.setShortcut", { item, shortcut: { ...shortcut, target, startIn } });
+  const values = {
+    name: shortName(entry.name),
+    target: shortName(target.slice(target.lastIndexOf("\\") + 1) || target),
+  };
+  showNotice({ kind: "success", text: "operations.targetChanged", values });
+}
+
 /** What GoodFiles does itself when it is chosen in the menu of Windows. */
 const CHOSEN: Record<MenuCommand, string> = {
   open: "operations.open",
@@ -117,6 +147,12 @@ export const systemCommands: FileCommand[] = [
     icon: FolderSimple,
     enabled: () => single("shortcut"),
     run: showTarget,
+  },
+  {
+    id: "operations.changeTarget",
+    icon: PencilSimple,
+    enabled: () => single("shortcut") && canWrite(),
+    run: changeTarget,
   },
   {
     id: "operations.showSystemMenu",

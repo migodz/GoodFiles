@@ -2,10 +2,9 @@ import type { TaskId } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { navigate } from "../../core/navigation";
 import { showError, showNotice } from "../../core/notice";
-import { cancelTask, unlessEnded, useTasks } from "../operations/tasks";
+import { unlessEnded, useTasks } from "../operations/tasks";
 import { transfersOf } from "./model";
 
-export { cancelTask };
 export const pauseTask = (task: TaskId) => call("ops.pause", { task }).catch(unlessEnded(task));
 export const resumeTask = (task: TaskId) => call("ops.resume", { task }).catch(unlessEnded(task));
 

@@ -3,8 +3,8 @@ import { useEffect, useRef, useState } from "react";
 import { useText } from "../../../core/environment";
 import { showError } from "../../../core/notice";
 import type { Asking } from "../ask";
-import { shortName } from "../confirm-dialog";
 import { Dialog } from "../dialog";
+import { shortName } from "../short-name";
 import css from "./archive.module.css";
 import { PasswordField } from "./password-field";
 

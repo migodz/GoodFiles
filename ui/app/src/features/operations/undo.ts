@@ -1,6 +1,7 @@
-import type { OperationSummary, TaskParams } from "@goodfiles/contracts";
+import type { OperationStatus, OperationSummary, TaskParams } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { type Notice, showError, showNotice } from "../../core/notice";
+import { reversedText } from "./results";
 import { adopt, whenEnded } from "./tasks";
 
 /** Undoes or repeats the latest change, and says so when that is not possible. */
@@ -12,8 +13,12 @@ export async function reverse(method: "ops.undo" | "ops.redo"): Promise<void> {
 /** Entries that may have been added since, which are more than anyone makes during a notice. */
 const RECENT = 50;
 
-/** For the notice about an operation: undoes this one, whatever was done after it. */
-export const undoOf = ({ kind, target }: OperationSummary): Pick<Notice, "action"> => ({
+/** For the notice about an operation that the host can take back. */
+export const undoable = ({ canUndo, operation }: OperationStatus): Pick<Notice, "action"> =>
+  canUndo ? undoOf(operation) : {};
+
+/** Undoes this one, whatever was done after it. */
+export const undoOf = ({ kind, target, sample }: OperationSummary): Pick<Notice, "action"> => ({
   action: {
     label: "operations.command.undo",
     run: () =>
@@ -21,7 +26,10 @@ export const undoOf = ({ kind, target }: OperationSummary): Pick<Notice, "action
         const { entries } = await call("ops.journal", { limit: RECENT, part: "all", before: null });
         const entry = entries.find(
           ({ operation, canUndo }) =>
-            canUndo && operation.kind === kind && operation.target === target,
+            canUndo &&
+            operation.kind === kind &&
+            operation.target === target &&
+            operation.sample === sample,
         );
         if (!entry) throw new HostError({ code: "notFound" });
         return call("ops.undoEntry", { entry: entry.id });
@@ -39,7 +47,18 @@ async function carryOut(start: () => Promise<TaskParams>, nothing: string): Prom
     showNotice({ kind: "info", text: nothing });
     return;
   }
-  const { state, failures } = await whenEnded(task);
+  tellReversed(await whenEnded(task));
+}
+
+function tellReversed(status: OperationStatus): void {
+  const { state, step, failures, failedItems, doneItems } = status;
   const reason = failures[0]?.error;
-  if (reason && (state === "failed" || state === "partial")) showError(new HostError(reason));
+  if (state === "done") showNotice({ kind: "success", ...reversedText(status) });
+  else if (!reason || state === "cancelled") return;
+  else if (step === "undo" && state === "partial") {
+    const values = { done: doneItems, failed: failedItems };
+    showNotice({ kind: "error", text: "operations.undoPartial", values });
+  } else if (step === "undo" && reason.code === "changed") {
+    showNotice({ kind: "error", text: "operations.undoFailed" });
+  } else showError(new HostError(reason));
 }

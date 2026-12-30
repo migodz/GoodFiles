@@ -1,29 +1,35 @@
 // Starts an operation, waits for its end, and tells what came of it.
 import type { ItemFailure, Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { call, HostError, on } from "../../core/bridge";
-import { showError, showNotice } from "../../core/notice";
+import { showNotice } from "../../core/notice";
 import { useSettings } from "../../core/settings";
 import { Selection } from "../folder/selection";
 import { useFolder } from "../folder/store";
 import { ask } from "./ask";
 import { ElevateDialog } from "./confirm-dialog";
 import { parentPath } from "./paths";
+import { doneText, type Ended, tellFailure } from "./results";
 import { openedFolder } from "./selected";
 import { startOperation, whenEnded } from "./tasks";
+import { undoable } from "./undo";
 
-export interface Outcome {
-  status: OperationStatus;
-  /** Paths that did not exist before. */
-  created: readonly string[];
-}
+export type Outcome = Ended;
 
-/** A failure is shown to the user. */
+/** Says what came of it, and offers to undo it. */
 export async function perform(operation: Operation): Promise<Outcome> {
   const outcome = await attempt(operation);
-  const { state, failures } = outcome.status;
-  const [first] = failures;
-  if (first && state !== "cancelled") showError(new HostError(first.error));
+  tell(operation, outcome);
   return outcome;
+}
+
+export function tell(operation: Operation, outcome: Outcome): void {
+  const { status } = outcome;
+  if (status.failures.length > 0) {
+    tellFailure(status);
+    return;
+  }
+  const text = status.state === "done" ? doneText(operation, outcome) : null;
+  if (text) showNotice({ kind: "success", ...text, ...undoable(status) });
 }
 
 /** Leaves it to the caller to deal with what failed. Asks for administrator rights if needed. */

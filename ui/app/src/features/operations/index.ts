@@ -67,6 +67,7 @@ export default defineFeature({
     // Without it, only the entries for pasting are missing.
     followClipboard().catch(() => undefined);
   },
+  settings: { "operations.confirmRecycle": false },
   slots: { overlay: Overlay, toolbar: NewButton },
   commands: [
     {

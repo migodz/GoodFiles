@@ -110,6 +110,17 @@ function send(host: MockHost, listing: number, withEntries: boolean): void {
   if (code) setTimeout(() => interrupt(host, listing, code), PART_MS);
 }
 
+/** The entry that an operation is about, when it is in an open folder. */
+export function entryOf(item: ItemRef): SampleEntry | null {
+  if (item.kind !== "path") return listings.get(item.listing)?.entries[item.entry] ?? null;
+  const wanted = item.path.slice(item.path.lastIndexOf("\\") + 1);
+  for (const { entries } of listings.values()) {
+    const found = entries.find((entry) => entry?.name === wanted);
+    if (found) return found;
+  }
+  return null;
+}
+
 /** Name of an item that an operation is about, when it is in an open folder. */
 export function takeOut(item: ItemRef): string | null {
   if (item.kind === "path") {

@@ -4,13 +4,16 @@ import type { KeyboardEvent, ReactNode } from "react";
 import { useText } from "../../core/environment";
 import type { Asking } from "./ask";
 import { Dialog } from "./dialog";
+import { shortName } from "./short-name";
 
 interface Props {
   asking: Asking;
   title: string;
-  description?: string;
+  description?: ReactNode;
   /** What the button does, as a verb. */
   confirm: string;
+  /** What the other button says when "Cancel" could mean either. */
+  keep?: string;
   icon?: Icon;
   /** It cannot be undone. Enter then presses the other button until the reader moves on. */
   danger?: boolean;
@@ -21,7 +24,7 @@ interface Props {
 }
 
 export function ConfirmDialog(props: Props) {
-  const { asking, title, description, confirm, icon, aside, children } = props;
+  const { asking, title, description, confirm, keep, icon, aside, children } = props;
   const { danger = false, careful = danger } = props;
   const { t } = useText();
   const { open, answer } = asking;
@@ -42,7 +45,7 @@ export function ConfirmDialog(props: Props) {
             {...(careful && { "data-initial-focus": true })}
             onClick={() => answer(false)}
           >
-            {t("operations.cancel")}
+            {keep ?? t("operations.cancel")}
           </Button>
           <Button
             size="large"
@@ -66,13 +69,6 @@ function moveBetweenButtons(event: KeyboardEvent<HTMLElement>): void {
   const button = (event.target as Element).closest("button");
   const buttons = button?.parentElement?.querySelectorAll<HTMLElement>(":scope > button") ?? [];
   if (buttons.length > 1) buttons[event.key === "ArrowLeft" ? 0 : buttons.length - 1]?.focus();
-}
-
-/** Long names lose their middle, so that the end of the sentence stays in sight. */
-export function shortName(name: string): string {
-  const letters = [...name];
-  if (letters.length <= 48) return name;
-  return `${letters.slice(0, 30).join("")}…${letters.slice(-16).join("")}`;
 }
 
 export function ElevateDialog({ asking, name }: { asking: Asking; name: string }) {

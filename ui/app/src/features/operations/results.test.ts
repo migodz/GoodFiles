@@ -1,0 +1,83 @@
+import type { ItemRef, Operation, OperationStatus, OperationSummary } from "@goodfiles/contracts";
+import { expect, test } from "vitest";
+import { doneText, failedText, reversedText } from "./results";
+import { sampleFailures, sampleStatus } from "./sample";
+
+const item = (path: string): ItemRef => ({ kind: "path", path });
+const items = [item("D:\\工作\\a.txt"), item("D:\\工作\\b.txt")];
+const options = { verify: false, onConflict: null };
+const ended = (
+  operation: Partial<OperationSummary>,
+  change: Partial<OperationStatus> = {},
+): OperationStatus =>
+  sampleStatus({
+    state: "done",
+    ...change,
+    operation: { ...sampleStatus().operation, ...operation },
+  });
+const done = (
+  operation: Operation,
+  about: Partial<OperationSummary>,
+  created: string[] = [],
+  change: Partial<OperationStatus> = {},
+) => doneText(operation, { status: ended(about, change), created });
+
+test("a single item is named, several are counted", () => {
+  const move: Operation = { kind: "move", items, target: "D:\\归档", options };
+  expect(done(move, { sample: "a.txt", chosenItems: 1, target: "D:\\归档" })).toEqual({
+    text: "operations.done.movedOne",
+    values: { name: "a.txt", folder: "归档" },
+  });
+  // Not the files inside the folders that were chosen.
+  const many = done(move, { sample: "a", chosenItems: 2, target: "D:\\归档" }, [], {
+    doneItems: 40,
+  });
+  expect(many).toEqual({ text: "operations.done.moved", values: { count: 2, folder: "归档" } });
+});
+
+test("a new item goes by the name that it got", () => {
+  const archive: Operation = {
+    kind: "compress",
+    items,
+    archive: "D:\\a.zip",
+    options: { format: "zip", level: "normal", password: null, splitBytes: null },
+  } as unknown as Operation;
+  expect(done(archive, { sample: "a.txt" }, ["D:\\a (2).zip"])?.values).toEqual({
+    name: "a (2).zip",
+  });
+  const rename: Operation = {
+    kind: "rename",
+    changes: [{ item: item("D:\\a.txt"), newName: "c.txt" }],
+  };
+  expect(done(rename, { sample: "a.txt" })).toEqual({
+    text: "operations.done.renamedOne",
+    values: { name: "c.txt" },
+  });
+});
+
+test("undoing says what is there again, and redoing what was done again", () => {
+  const recycled = { kind: "recycle", chosenItems: 3 } as const;
+  expect(reversedText(ended(recycled, { step: "undo" }))).toEqual({
+    text: "operations.undone.recycle",
+    values: { count: 3 },
+  });
+  expect(reversedText(ended(recycled, { step: "redo" })).text).toBe("operations.redone.recycle");
+  // Taking back what was restored puts it into the recycle bin again.
+  const restored = { kind: "restore", chosenItems: 2 } as const;
+  expect(reversedText(ended(restored, { step: "undo" })).text).toBe("operations.redone.recycle");
+  expect(reversedText(ended({ kind: "setAttributes" }, { step: "undo" })).text).toBe(
+    "operations.undone.other",
+  );
+});
+
+test("a file in use is named, with what could not be done", () => {
+  const inUse = sampleFailures(["inUse", "D:\\工作\\表.xlsx"]);
+  expect(failedText(ended({ kind: "recycle" }, inUse))).toEqual({
+    text: "operations.inUse.delete",
+    values: { name: "表.xlsx" },
+  });
+  expect(failedText(ended({ kind: "copy" }, inUse)).text).toBe("operations.inUse.other");
+  const denied = ended({ kind: "copy" }, sampleFailures(["accessDenied", "D:\\工作"]));
+  expect(failedText(denied).text).toBe("error.accessDenied");
+  expect(failedText(denied, false).text).toBe("operations.notAllowed");
+});

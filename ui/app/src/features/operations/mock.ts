@@ -5,6 +5,8 @@ import type {
   Operation,
   OperationKind,
   OperationStatus,
+  OperationStep,
+  OperationSummary,
   TaskId,
 } from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
@@ -12,7 +14,7 @@ import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
 import { reviewConflicts } from "./conflict/store";
 import { archiveDelay, archiveFailure, archivePreview } from "./mock-archives";
-import { changeFiles, openSampleMenu } from "./mock-files";
+import { changeFiles, openSampleMenu, summaryOf } from "./mock-files";
 import { sampleVisual } from "./mock-pictures";
 import {
   sampleConflicts,
@@ -50,6 +52,8 @@ const KINDS: Partial<Record<Operation["kind"], OperationKind>> = {
   emptyRecycleBin: "purge",
 };
 
+const FOREVER: ReadonlySet<OperationKind> = new Set(["deletePermanently", "purge"]);
+
 const countOf = (operation: Operation): number =>
   "items" in operation ? Math.max(operation.items.length, 1) : 1;
 
@@ -83,12 +87,13 @@ function begin(
   kind: OperationKind,
   totalItems: number,
   end: (task: TaskId) => ErrorInfo | undefined,
-  target: string | null = null,
+  about: Partial<OperationSummary> = {},
   delay = 60,
+  step: OperationStep = "do",
 ) {
   const task = ++lastTask;
-  const operation = { ...sampleStatus().operation, kind, target };
-  tasks.set(task, sampleStatus({ task, operation, totalItems, hasChanges: false }));
+  const operation = { ...sampleStatus().operation, kind, ...about };
+  tasks.set(task, sampleStatus({ task, operation, step, totalItems, hasChanges: false }));
   update(host, task, {});
   const finish = () => {
     const failure = end(task);
@@ -96,8 +101,13 @@ function begin(
       const failures = [{ id: 1, error: failure }];
       update(host, task, { state: "failed", failedItems: 1, failures });
     } else {
-      update(host, task, { state: "done", hasChanges: true, doneItems: totalItems, canUndo: true });
-      records = [sampleRecord(`task-${task}`, operation), ...records];
+      update(host, task, {
+        state: "done",
+        hasChanges: true,
+        doneItems: totalItems,
+        canUndo: step !== "undo" && !FOREVER.has(kind),
+      });
+      if (step === "do") records = [sampleRecord(`task-${task}`, operation), ...records];
     }
   };
   const conflicts = kind === "copy" || kind === "move" ? sampleConflicts(startParams.state) : [];
@@ -139,6 +149,19 @@ function refuse(host: MockHost, operation: Operation) {
   return { task };
 }
 
+/** What was done since the start, the last first. What was there before stays as it is. */
+function reverse(host: MockHost, step: "undo" | "redo") {
+  const own = records.filter(({ id }) => id.startsWith("task-"));
+  const found =
+    step === "redo"
+      ? own.find(({ undone }) => undone)
+      : own.find(({ undone, canUndo }) => canUndo && !undone);
+  if (!found) throw new HostError({ code: "notFound" });
+  const undone = step === "undo";
+  records = records.map((each) => (each === found ? { ...each, undone, canUndo: !undone } : each));
+  return begin(host, found.operation.kind, found.items, () => undefined, found.operation, 60, step);
+}
+
 const REFUSED = ["画册版式 V3.pdf", "印刷报价.xlsx"];
 
 /** Fails to undo in the state `undo-fails`, and other apps answer late in `slow-apps`; there is nothing to undo at first. */
@@ -173,6 +196,7 @@ export default {
     comment: "",
     window: "normal",
   }),
+  "shell.setShortcut": () => ({}),
   "shell.newFileTypes": () => ({
     types: [
       { extension: ".accdb", label: "Microsoft Access 数据库", icon: null, template: null },
@@ -251,30 +275,33 @@ export default {
         }
         return undefined;
       },
-      operation.kind === "compress"
-        ? operation.archive
-        : "target" in operation
-          ? operation.target
-          : null,
+      {
+        ...summaryOf(operation),
+        target:
+          operation.kind === "compress"
+            ? operation.archive
+            : "target" in operation
+              ? operation.target
+              : null,
+      },
       archiveDelay(operation),
     ),
   "ops.undoEntry": ({ entry }, host) => {
     const record = records.find(({ id }) => id === entry);
-    if (!record) throw new HostError({ code: "notFound" });
+    if (!record?.canUndo) throw new HostError({ code: "notFound" });
     records = records.map((each) =>
       each === record ? { ...each, undone: true, canUndo: false } : each,
     );
-    return begin(host, "recycle", 1, () => undefined);
+    const { operation, items } = record;
+    return begin(host, operation.kind, items, () => undefined, operation, 60, "undo");
   },
   "media.preview": archivePreview,
   "ops.undo": (_, host) => {
     if (startParams.state === "undo-fails")
-      return begin(host, "move", 1, () => ({ code: "changed" }));
-    throw new HostError({ code: "notFound" });
+      return begin(host, "move", 1, () => ({ code: "changed" }), {}, 60, "undo");
+    return reverse(host, "undo");
   },
-  "ops.redo": () => {
-    throw new HostError({ code: "notFound" });
-  },
+  "ops.redo": (_, host) => reverse(host, "redo"),
   "ops.pause": ({ task }, host) => {
     update(host, task, {
       state: "paused",

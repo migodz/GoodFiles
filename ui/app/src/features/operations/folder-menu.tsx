@@ -139,6 +139,7 @@ function ItemsMenu({ at, onClose }: Props) {
     maybe("operations.print", { icon: BLANK }),
     "divider",
     command("operations.copyPath"),
+    maybe("operations.changeTarget"),
     command("properties.open"),
     folder !== null && maybe("operations.openInTerminal", { icon: BLANK }),
     { id: "otherApps", label: t("operations.otherApps"), icon: PuzzlePiece, items: verbs },

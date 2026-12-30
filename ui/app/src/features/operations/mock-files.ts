@@ -1,8 +1,9 @@
 // Lets the sample folder change with the operations of the interface.
-import type { FileKind, ItemRef, Operation } from "@goodfiles/contracts";
+import type { FileKind, ItemRef, Operation, OperationSummary } from "@goodfiles/contracts";
 import type { MockHost } from "../../core/mock";
 import { now } from "../../core/params";
-import { putIn, rename, showChanges, takeOut } from "../folder/mock";
+import { useSettings } from "../../core/settings";
+import { entryOf, putIn, rename, showChanges, takeOut } from "../folder/mock";
 import { childPath } from "../folder/path";
 import { select, useFolder } from "../folder/store";
 import { compressAs, extractHere, extractTo } from "./archive/actions";
@@ -43,6 +44,21 @@ const REMOVES = new Set<Operation["kind"]>([
   "move",
   "createFolder",
 ]);
+
+/** How the host names an operation. */
+export function summaryOf(
+  operation: Operation,
+): Pick<OperationSummary, "sample" | "chosenItems" | "sampleKind"> {
+  if ("name" in operation && operation.name) {
+    return { sample: operation.name, chosenItems: 1, sampleKind: null };
+  }
+  const items: readonly (ItemRef | string)[] = "items" in operation ? operation.items : [];
+  const [first] = items;
+  const path = typeof first === "string" ? first : first?.kind === "path" ? first.path : null;
+  const entry = first && typeof first !== "string" ? entryOf(first) : null;
+  const sample = entry?.name ?? (path === null ? null : nameOf(path));
+  return { sample, chosenItems: items.length, sampleKind: entry?.kind ?? null };
+}
 
 /** The new names that an operation gives. */
 function renamed(operation: Operation): { item: ItemRef; newName: string }[] {
@@ -132,4 +148,8 @@ const SHOWS: Record<string, () => void> = {
   extract: selectNamed("印刷素材.zip", extractTo),
   password: selectNamed("印刷素材.zip", extractHere),
   denied: selectAnd(9, 9, recycle),
+  "confirm-recycle": () => {
+    useSettings.setState({ "operations.confirmRecycle": true });
+    selectAnd(9, 11, recycle)();
+  },
 };

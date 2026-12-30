@@ -1,13 +1,14 @@
 // Deleting: into the recycle bin where there is one, and otherwise only after a question.
-import type { ItemRef } from "@goodfiles/contracts";
-import { call, HostError } from "../../core/bridge";
+import type { ItemRef, Operation } from "@goodfiles/contracts";
+import { call } from "../../core/bridge";
 import { useEnvironment } from "../../core/environment";
 import { locationOf, useLocations } from "../../core/locations";
-import { showError } from "../../core/notice";
+import { setSetting, useSettings } from "../../core/settings";
 import { ask } from "./ask";
-import { DeleteDialog, type Doomed } from "./delete-dialog";
+import { DeleteDialog, type Doomed, RecycleDialog } from "./delete-dialog";
 import { pathSteps } from "./paths";
-import { attempt, perform } from "./perform";
+import { attempt, perform, tell } from "./perform";
+import { tellFailure } from "./results";
 import {
   countSelected,
   entriesNamed,
@@ -72,12 +73,38 @@ export async function recycle(): Promise<void> {
   const folder = openedFolder();
   if (!folder) return;
   if (!folder.hasRecycleBin) return deletePermanently();
-  const { status } = await attempt({ kind: "recycle", items: selectedRefs() });
+  const items = selectedRefs();
+  if (items.length === 0 || !(await mayRecycle(items))) return;
+  const operation: Operation = { kind: "recycle", items };
+  const outcome = await attempt(operation);
+  const { status } = outcome;
   if (status.state === "cancelled") return;
   const refused = status.failures.filter(({ error }) => error.code === "noRecycleBin");
-  const other = status.failures.find(({ error }) => error.code !== "noRecycleBin");
-  if (other) showError(new HostError(other.error));
-  if (refused.length > 0) await deleteRefused(status.task, status.failedItems);
+  if (refused.length === 0) return tell(operation, outcome);
+  const failures = status.failures.filter(({ error }) => error.code !== "noRecycleBin");
+  tellFailure({ ...status, failures, failedItems: failures.length });
+  await deleteRefused(status.task, status.failedItems);
+}
+
+/** Asks first when the settings say so. */
+async function mayRecycle(items: readonly ItemRef[]): Promise<boolean> {
+  if (useSettings.getState()["operations.confirmRecycle"] !== true) return true;
+  const shown = selectedEntries(SHOWN).map((entry, i) => doomed(entry, items[i] as ItemRef));
+  const total = selectedKinds().has("folder") ? items : selectedBytes();
+  let again = true;
+  const yes = await ask((asking) => (
+    <RecycleDialog
+      asking={asking}
+      items={shown}
+      count={items.length}
+      total={total}
+      onAsk={(value) => {
+        again = value;
+      }}
+    />
+  ));
+  if (yes && !again) await setSetting("operations.confirmRecycle", false);
+  return yes;
 }
 
 /** The recycle bin did not take them, so they are only deleted after another question. */

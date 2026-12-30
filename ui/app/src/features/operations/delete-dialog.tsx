@@ -1,11 +1,14 @@
 import type { ItemRef } from "@goodfiles/contracts";
+import { Checkbox } from "@goodfiles/kit";
 import { Trash } from "@phosphor-icons/react";
+import { useState } from "react";
 import { useText } from "../../core/environment";
 import type { Asking } from "./ask";
-import { ConfirmDialog, shortName } from "./confirm-dialog";
+import { ConfirmDialog } from "./confirm-dialog";
 import css from "./delete-dialog.module.css";
 import { MiddleName } from "./middle-name";
 import { Picture, type Pictured } from "./pictures";
+import { shortName } from "./short-name";
 import { useTotal } from "./total";
 
 export interface Doomed extends Pictured {
@@ -28,10 +31,8 @@ const SHOWN = 3;
 
 /** Nothing is deleted for good without it. */
 export function DeleteDialog({ asking, items, count, description, total }: Props) {
-  const { t, bytes } = useText();
+  const { t } = useText();
   const [first] = items;
-  const added = useTotal(asking.open && typeof total !== "number" ? total : null);
-  const size = typeof total === "number" ? total : added;
   const title =
     count === 1 && first
       ? t("operations.deleteOne", { name: shortName(first.name) })
@@ -44,23 +45,67 @@ export function DeleteDialog({ asking, items, count, description, total }: Props
       confirm={t("operations.command.deletePermanently")}
       icon={Trash}
       danger
+      aside={<Total of={total} open={asking.open} />}
+    >
+      <Rows items={items} count={count} open={asking.open} />
+    </ConfirmDialog>
+  );
+}
+
+interface RecycleProps extends Omit<Props, "description"> {
+  /** Whether to ask the next time as well. */
+  onAsk: (again: boolean) => void;
+}
+
+/** Only when the settings ask for it, because recycling can be undone. */
+export function RecycleDialog({ asking, items, count, total, onAsk }: RecycleProps) {
+  const { t } = useText();
+  const [never, setNever] = useState(false);
+  return (
+    <ConfirmDialog
+      asking={asking}
+      title={t("operations.confirmRecycle", { count })}
+      description={<Total of={total} open={asking.open} />}
+      confirm={t("operations.command.recycle")}
       aside={
-        <span className={css.total}>
-          {size === undefined
-            ? t("operations.addingUp")
-            : t("operations.total", { size: bytes(size) })}
-        </span>
+        <Checkbox
+          checked={never}
+          onChange={(value) => {
+            setNever(value);
+            onAsk(!value);
+          }}
+        >
+          {t("operations.dontAskAgain")}
+        </Checkbox>
       }
     >
-      <ul className={css.rows}>
-        {items.slice(0, SHOWN).map((item) => (
-          <Row key={item.id} item={item} open={asking.open} />
-        ))}
-        {count > SHOWN && (
-          <li className={css.more}>{t("operations.moreItems", { count: count - SHOWN })}</li>
-        )}
-      </ul>
+      <Rows items={items} count={count} open={asking.open} />
     </ConfirmDialog>
+  );
+}
+
+function Total({ of, open }: { of: Props["total"]; open: boolean }) {
+  const { t, bytes } = useText();
+  const added = useTotal(open && typeof of !== "number" ? of : null);
+  const size = typeof of === "number" ? of : added;
+  return (
+    <span className={css.total}>
+      {size === undefined ? t("operations.addingUp") : t("operations.total", { size: bytes(size) })}
+    </span>
+  );
+}
+
+function Rows({ items, count, open }: { items: readonly Doomed[]; count: number; open: boolean }) {
+  const { t } = useText();
+  return (
+    <ul className={css.rows}>
+      {items.slice(0, SHOWN).map((item) => (
+        <Row key={item.id} item={item} open={open} />
+      ))}
+      {count > SHOWN && (
+        <li className={css.more}>{t("operations.moreItems", { count: count - SHOWN })}</li>
+      )}
+    </ul>
   );
 }
 

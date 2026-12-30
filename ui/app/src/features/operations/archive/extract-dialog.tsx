@@ -4,9 +4,9 @@ import { call } from "../../../core/bridge";
 import { useText } from "../../../core/environment";
 import { locationOf, useLocations } from "../../../core/locations";
 import type { Asking } from "../ask";
-import { shortName } from "../confirm-dialog";
 import { Dialog } from "../dialog";
 import { PlaceField } from "../place-field";
+import { shortName } from "../short-name";
 import css from "./archive.module.css";
 import type { Archive } from "./unlock";
 

@@ -3,7 +3,8 @@ import { IconButton } from "@goodfiles/kit";
 import { X } from "@phosphor-icons/react";
 import { useText } from "../../core/environment";
 import { KeyGroup } from "../operations/key-group";
-import { cancelTask, pauseTask, resumeTask } from "./actions";
+import { pauseTask, resumeTask } from "./actions";
+import { askToCancel } from "./cancelling";
 import { PauseFilled, PlayFilled } from "./icons";
 import css from "./task-buttons.module.css";
 
@@ -29,7 +30,7 @@ export function TaskButtons({ status, large = false }: Props) {
         icon={X}
         size={large ? 16 : 15}
         label={t("transfers.cancel")}
-        onClick={() => cancelTask(status.task)}
+        onClick={() => void askToCancel(status.task)}
       />
     </KeyGroup>
   );

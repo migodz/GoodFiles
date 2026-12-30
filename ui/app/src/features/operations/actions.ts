@@ -1,12 +1,12 @@
 // What the commands for files do.
 import type { ItemRef, Operation } from "@goodfiles/contracts";
-import { call, HostError } from "../../core/bridge";
+import { call } from "../../core/bridge";
 import { useEnvironment } from "../../core/environment";
 import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
 import { freeName } from "./new-names";
 import { parentPath } from "./paths";
-import { attempt, type Outcome, perform, selectCreated } from "./perform";
+import { attempt, type Outcome, perform, selectCreated, tell } from "./perform";
 import { isTaken, openedFolder, selectedEntries, selectedRefs } from "./selected";
 
 /** Asks about names that are taken. */
@@ -94,16 +94,11 @@ async function create(
     free = freeName(name, isFolder, taken);
     outcome = await attempt(operation(free));
   }
-  if (outcome.status.failures.length > 0) fail(outcome);
+  tell(operation(free), outcome);
   selectCreated(outcome);
 }
 
 const isRefused = ({ status }: Outcome) => status.failures[0]?.error.code === "alreadyExists";
-
-function fail({ status }: Outcome): void {
-  const [first] = status.failures;
-  if (first && status.state !== "cancelled") throw new HostError(first.error);
-}
 
 /** Puts what is selected into it, on request. */
 export async function newFolder(withSelected = false): Promise<void> {

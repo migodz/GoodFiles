@@ -10,7 +10,7 @@ import {
   SealCheck,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { type KeyboardEvent, type MouseEvent, memo, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
@@ -21,6 +21,7 @@ import { openTarget } from "./actions";
 import { clearHistory, loadOlder, useHistory } from "./history";
 import css from "./records.module.css";
 import { OperationGlyph, Route } from "./route";
+import { placeOfMenu } from "./task-menu";
 import { useWords } from "./words";
 
 const ENDS: Record<string, { icon: Icon; label: string }> = {
@@ -49,15 +50,6 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
   const folder = kind === "compress" && target ? parentPath(target) : (target ?? source);
   const end = verified && state === "done" ? VERIFIED : (ENDS[state] ?? ENDS.done);
   const name = words.name(operation, entry.items);
-  const onContextMenu = (event: MouseEvent<HTMLElement>) => {
-    event.preventDefault();
-    const box = event.currentTarget.getBoundingClientRect();
-    // From the keyboard, the event has no place of its own.
-    const byKey = event.button !== 2;
-    setMenu(
-      byKey ? { x: box.left + 44, y: box.bottom - 8 } : { x: event.clientX, y: event.clientY },
-    );
-  };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Enter" || event.repeat) return;
     event.preventDefault();
@@ -73,7 +65,7 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
         onFocus={() => onFocus(entry.id)}
         onDoubleClick={() => openTarget(folder)}
         onKeyDown={onKeyDown}
-        onContextMenu={onContextMenu}
+        onContextMenu={(event) => setMenu(placeOfMenu(event))}
       >
         <OperationGlyph operation={operation} size={28} />
         <div className={css.what}>

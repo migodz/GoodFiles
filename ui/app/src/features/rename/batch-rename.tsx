@@ -1,13 +1,15 @@
+import type { Operation } from "@goodfiles/contracts";
 import { useEffect, useMemo, useRef } from "react";
 import { create, useStore } from "zustand";
 import { replaceContent } from "../../core/content";
 import { useText } from "../../core/environment";
 import { focusPage } from "../../core/focus";
 import { useLocations } from "../../core/locations";
-import { showError } from "../../core/notice";
+import { showError, showNotice } from "../../core/notice";
 import { Page } from "../operations/page";
 import { parentPath, stepsTo } from "../operations/paths";
-import { startOperation, whenEnded } from "../operations/tasks";
+import { attempt, type Outcome, selectWhenListed, tell } from "../operations/perform";
+import { undoable } from "../operations/undo";
 import { followNames, type NameCheck } from "./check";
 import { NameList } from "./name-list";
 import { RulePanel } from "./rule-panel";
@@ -43,14 +45,28 @@ async function apply(session: SessionStore, check: NameCheck): Promise<void> {
     // Then people look at the names once more.
     if (checked.gone.size > 0) return actionsOf(session).leaveOut(checked.gone);
     if (checked.marks.size > 0 || checked.changes.length === 0) return;
-    const task = await startOperation({ kind: "rename", changes: [...checked.changes] });
-    await whenEnded(task);
+    const operation: Operation = { kind: "rename", changes: [...checked.changes] };
+    const outcome = await attempt(operation);
     close();
+    showRenamed(operation, outcome);
   } catch (error) {
     showError(error);
   } finally {
     session.setState({ applying: false });
   }
+}
+
+/** Back in the folder. What was not renamed is selected, or else what was. */
+function showRenamed(operation: Operation, outcome: Outcome): void {
+  const { state, failures, doneItems, failedItems } = outcome.status;
+  const left = failures.flatMap(({ error }) => error.path ?? []);
+  selectWhenListed(left.length > 0 ? left : outcome.created);
+  if (state !== "partial" || doneItems === 0) {
+    tell(operation, outcome);
+    return;
+  }
+  const values = { done: doneItems, failed: failedItems };
+  showNotice({ kind: "error", text: "rename.partial", values, ...undoable(outcome.status) });
 }
 
 function BatchRename({ session }: { session: SessionStore }) {
