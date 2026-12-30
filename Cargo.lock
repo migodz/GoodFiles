@@ -610,6 +610,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-release"
+version = "0.1.0"
+dependencies = [
+ "gf-install",
+ "lzma-rust2",
+ "semver",
+ "serde_json",
+ "sha2",
+ "windows",
+]
+
+[[package]]
 name = "gf-runtime"
 version = "0.1.0"
 dependencies = [
