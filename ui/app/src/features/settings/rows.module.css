@@ -11,6 +11,16 @@
   margin-top: 8px;
 }
 
+.group.bare:first-child {
+  margin-top: 0;
+}
+
+/* None of its settings is there, because the features are missing that use them. */
+.group:empty,
+.group:has(> .rows:empty) {
+  display: none;
+}
+
 .heading {
   --found: -4px;
 
@@ -52,6 +62,13 @@
   font-weight: 500;
 }
 
+.beside {
+  margin-left: 10px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-weight: 400;
+}
+
 .description {
   display: -webkit-box;
   margin: 0;
@@ -61,6 +78,10 @@
   color: var(--text-tertiary);
   font-size: var(--text-size-label);
   line-height: 19px;
+}
+
+.description[data-warning] {
+  color: var(--tag-amber);
 }
 
 .group > .description {
@@ -79,4 +100,16 @@
   min-width: var(--select, 132px);
   max-width: 100%;
   font-size: var(--text-size-label);
+}
+
+/* The usual space to a control is smaller here. */
+.keys {
+  flex: none;
+  margin-right: -6px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }

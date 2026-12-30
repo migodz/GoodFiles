@@ -1,0 +1,11 @@
+.keys {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.none {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}

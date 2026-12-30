@@ -50,6 +50,9 @@ async function loadWindow(): Promise<void> {
   if (!getState().Window) setState({ Window: (await import("./window")).SettingsWindow });
 }
 
+/** Reads the window ahead, so that nothing is missing in between when it opens. */
+export const prepareSettings = (): void => void loadWindow().catch(() => undefined);
+
 /**
  * Opens the settings at a page, or where they were last, and shows one setting of it. `section`
  * and `entry` are the ids that a feature registered, for example `settings.appearance`.

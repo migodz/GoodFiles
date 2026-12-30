@@ -1,0 +1,94 @@
+.section {
+  --found: -8px;
+}
+
+.heading {
+  margin: var(--above, 10px) 0 0;
+  font-size: var(--text-size-heading);
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.choices {
+  display: grid;
+  grid-template-columns: repeat(var(--count), minmax(0, 1fr));
+  margin: var(--between, 14px) 0 var(--below, 14px);
+  gap: var(--gap);
+}
+
+.choice {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 9px;
+}
+
+.input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.frame {
+  position: relative;
+  width: 100%;
+  height: var(--height);
+  overflow: hidden;
+  border-radius: var(--radius-preview);
+  box-shadow: 0 0 0 1px var(--ring);
+}
+
+.choice:hover .frame {
+  box-shadow: 0 0 0 1px var(--text-tertiary);
+}
+
+.input:checked + .frame {
+  box-shadow:
+    0 0 0 2px var(--surface-raised),
+    0 0 0 4px var(--accent);
+}
+
+/* Around the ring of the chosen one. */
+.input:focus-visible + .frame {
+  outline: 2px solid var(--accent);
+  outline-offset: 6px;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-secondary);
+  font-size: var(--choice-size, inherit);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.input:checked ~ .name {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+/* Shadows are gone there. */
+@media (forced-colors: active) {
+  .frame {
+    outline: 1px solid ButtonBorder;
+  }
+
+  .input:checked + .frame {
+    outline: 3px solid Highlight;
+    outline-offset: 2px;
+  }
+
+  .input:focus-visible ~ .name {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    outline: 2px solid CanvasText;
+    outline-offset: 0;
+  }
+}

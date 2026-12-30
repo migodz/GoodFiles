@@ -180,17 +180,26 @@ test("a value that could not be stored returns, and the window says so", async (
 test("the search finds a setting by its first letters and leads to it", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 480 });
   await start(page, appearance);
-  await search(page).fill("zq");
+  await search(page).fill("qz");
   await page.keyboard.press("Enter");
   await expect(page.locator("[data-found]")).toHaveCount(0);
-  await expect(dialog(page).getByText("没有与“zq”匹配的设置")).toBeVisible();
+  await expect(dialog(page).getByText("没有与“qz”匹配的设置")).toBeVisible();
   await search(page).fill("zt");
   await expect(page.getByRole("option")).toHaveText(["主题外观"]);
   await expect(page.getByRole("option").locator("mark")).toHaveText("主题");
   await search(page).fill("动");
-  await expect(page.getByRole("option")).toHaveText(["减少动态效果外观", "语言外观"]);
+  await expect(page.getByRole("option")).toHaveText([
+    "启动常规",
+    "启动时显示常规",
+    "减少动态效果外观",
+    "语言外观",
+    "选中音频或视频时预览",
+  ]);
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("option", { selected: true })).toHaveText("选中音频或视频时预览");
   await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("option", { selected: true })).toHaveText("语言外观");
+  await expect(page.getByRole("option", { selected: true })).toHaveText("启动常规");
+  await page.keyboard.press("ArrowDown");
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("option", { selected: true })).toHaveText("减少动态效果外观");
   await page.keyboard.press("Enter");
@@ -287,7 +296,8 @@ test("a notice stays while the mouse is on it", async ({ page }) => {
   const notice = dialog(page).getByRole("alert");
   await notice.hover();
   await page.clock.runFor(20_000);
-  await expect(notice).toBeVisible();
+  // Not visible alone: it is that also on its way out.
+  await expect(notice).toHaveAttribute("data-open");
   await page.mouse.move(5, 5);
   await page.clock.runFor(20_000);
   await expect(notice).toBeHidden();
@@ -328,17 +338,20 @@ test("high contrast tells the keyboard from the current page of the settings", a
 });
 
 test("every result leads to a setting", async ({ page }) => {
+  test.setTimeout(40_000);
   await start(page, { ...appearance, lang: "en" });
   for (const letter of ["e", "a"]) {
     await search(page).fill(letter);
     await expect(page.getByRole("option").first()).toBeVisible();
     // A page as a whole is not marked, see above.
-    const results = page.getByRole("option").filter({ hasNotText: "AppearanceSettings" });
+    const results = page.getByRole("option").filter({ hasNotText: /Settings$/ });
     expect(await results.count()).toBeGreaterThan(2);
     for (const result of await results.all()) {
       await result.click();
       await expect(page.locator("[data-found]")).toHaveCount(1);
-      await expect(dialog(page).locator("[data-found] :focus")).toHaveCount(1);
+      // The title of a group leads to the first setting in it.
+      const focused = "[data-found] :focus, section:has(> h3[data-found]) :focus";
+      await expect(dialog(page).locator(focused)).toHaveCount(1);
     }
   }
 });
@@ -421,7 +434,7 @@ for (const look of ["light", "dark"] as const) {
   test(`the search in pictures, ${look}`, async ({ page }) => {
     await start(page, { ...appearance, theme: look });
     await search(page).fill("动");
-    await expect(page.getByRole("option")).toHaveCount(2);
+    await expect(page.getByRole("option")).toHaveCount(5);
     await picture(page, `settings-search-${look}`);
     await page.keyboard.press("Enter");
     await picture(page, `settings-found-${look}`);

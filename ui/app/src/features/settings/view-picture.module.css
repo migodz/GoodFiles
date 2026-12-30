@@ -1,0 +1,120 @@
+.picture {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  justify-content: center;
+  padding: 16px 16px 0;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--surface-content);
+}
+
+.picture > * {
+  display: flex;
+  flex: none;
+  width: 143px;
+}
+
+.line {
+  flex: none;
+  height: 3.5px;
+  border-radius: 2px;
+  background: var(--text-tertiary);
+  opacity: 0.42;
+}
+
+.line[data-dim] {
+  opacity: 0.26;
+}
+
+.icon {
+  flex: none;
+  width: 8px;
+  height: 9px;
+  border-radius: 2px;
+  background: var(--folder-icon-back-top);
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  height: 9px;
+  gap: 5px;
+}
+
+.item[data-chosen] {
+  border-radius: 2px;
+  background: var(--accent-soft);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+
+.list {
+  flex-direction: column;
+  gap: 10px;
+}
+
+.file {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.file .item {
+  flex: 1;
+  gap: 7px;
+}
+
+.gallery {
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 6px;
+}
+
+.column {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 8px;
+}
+
+.column + .column {
+  margin-left: 8px;
+  padding-left: 8px;
+  border-left: 1px solid var(--line);
+}
+
+.timeline {
+  flex-direction: column;
+  gap: 8px;
+}
+
+.day {
+  display: flex;
+  gap: 5px;
+}
+
+/* The dates stand in a column of 20 px, with 9 px after it. */
+.date {
+  flex: none;
+  width: 20px;
+  margin-right: 4px;
+  padding-top: 2px;
+}
+
+.date .line {
+  display: block;
+}
+
+/* The lines and icons say it all, in the colour of text. */
+@media (forced-colors: active) {
+  .line,
+  .icon {
+    background: CanvasText;
+  }
+
+  .item[data-chosen] {
+    outline: 1px solid Highlight;
+    outline-offset: 2px;
+  }
+}

@@ -1,0 +1,15 @@
+.recorder {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 200px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  outline: 2px solid var(--accent);
+  outline-offset: -1px;
+  background: var(--surface-content);
+  color: var(--text-tertiary);
+  cursor: text;
+  font-size: var(--text-size-label);
+}
