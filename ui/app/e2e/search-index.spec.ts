@@ -183,6 +183,17 @@ test("a press just after a notice has moved the rows chooses nothing", async ({ 
   await expect(bar(page)).toBeHidden();
 });
 
+test("the first results can be chosen at once, also below a notice", async ({ page }) => {
+  await start(page, { bar: "", state: "index-paused" });
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await page.keyboard.type("xmjh");
+  await expect(bar(page).locator("strong", { hasText: "索引已暂停" })).toBeVisible();
+  await expect(options(page)).toHaveCount(8);
+  await options(page).nth(1).click();
+  await expect(bar(page)).toBeHidden();
+});
+
 test("a search that failed is tried again with Enter", async ({ page }) => {
   await start(page, { bar: "xmjh", state: "search-fails" });
   await expect(bar(page).locator("footer").getByText("重试", { exact: true })).toBeVisible();

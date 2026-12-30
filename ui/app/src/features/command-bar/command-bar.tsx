@@ -360,12 +360,17 @@ function Results() {
     };
   }, [items, open]);
 
-  // The rows move with it, without a transition.
+  // The rows of the same search move with it, without a transition.
   const kind = notice?.kind;
-  const moved = useRef({ kind, at: Number.NEGATIVE_INFINITY });
+  const { text, conditions, contents } = shown ?? {};
+  const moved = useRef({ kind, text, conditions, contents, at: Number.NEGATIVE_INFINITY });
   useLayoutEffect(() => {
-    if (kind !== moved.current.kind) moved.current = { kind, at: performance.now() };
-  }, [kind]);
+    const before = moved.current;
+    const same =
+      before.text === text && before.conditions === conditions && before.contents === contents;
+    const at = same && before.kind !== kind ? performance.now() : before.at;
+    moved.current = { kind, text, conditions, contents, at: same ? at : Number.NEGATIVE_INFINITY };
+  }, [kind, text, conditions, contents]);
   /** The press may have been meant for the row that was there before. */
   const missed = useRef(false);
 
