@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
+import { lastInput } from "./last-input";
 import { play } from "./motion";
 
 /** What something floats beside. A point is where the mouse was. */
@@ -89,10 +90,36 @@ export function placeAt(element: HTMLElement, box: Box, placement: Placement): b
   return turned;
 }
 
+/** Closes each one that is open, by what it floats beside. */
+const openAt = new Map<Anchor, () => void>();
+/** The press that closed each one last. One press can close several, one in the other. */
+const closedWith = new WeakMap<Anchor, Event>();
+
+/** Closes what is open beside a button. Returns whether there was something. */
+export function closeAt(anchor: Anchor): boolean {
+  const close = openAt.get(anchor);
+  close?.();
+  return close !== undefined;
+}
+
+/** Whether this press on a button has closed what was open beside it. */
+export const hasClosed = (press: Event, anchor: Anchor): boolean =>
+  closedWith.get(anchor) === press;
+
+const WRITTEN = "input:is([type='text'], [type='search'], :not([type])), textarea";
+
+/** The browser would show the ring of the keyboard also after the mouse was used. */
+function giveBack(element: HTMLElement): void {
+  // A text field always shows that it has the keyboard.
+  const ring = lastInput.byKey || element.matches(WRITTEN);
+  element.focus({ preventScroll: true, ...(!ring && { focusVisible: false }) });
+}
+
 /**
  * Shows an element with `popover="manual"` above everything else, gives it the keyboard, and
  * closes it with a press elsewhere. The returned function closes it: the keyboard goes back at
- * once to the button that opened it, or to where it was before a menu at a point, and `onClosed` follows when the element has faded out.
+ * once to the button that opened it, or to where it was before a menu at a point, and
+ * `onClosed` follows when the element has faded out.
  */
 export function useFloating(
   ref: RefObject<HTMLElement | null>,
@@ -109,16 +136,17 @@ export function useFloating(
     const element = ref.current;
     if (!element || state.current.closing) return;
     state.current.closing = true;
+    if (openAt.get(anchor) === close) openAt.delete(anchor);
     const { before } = state.current;
     const had = element.contains(document.activeElement);
     element.hidePopover();
-    if (had && before instanceof HTMLElement) before.focus({ preventScroll: true });
+    if (had && before instanceof HTMLElement) giveBack(before);
     const fading = element.getAnimations().map((animation) => animation.finished);
     void Promise.allSettled(fading).then(() => {
       // Whoever took it away may show another one by now, for example at the next right-click.
       if (element.isConnected) state.current.onClosed();
     });
-  }, [ref]);
+  }, [ref, anchor]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: it stays where it opened
   useLayoutEffect(() => {
@@ -126,6 +154,7 @@ export function useFloating(
     if (!element) return;
     state.current.before = anchor instanceof Element ? anchor : document.activeElement;
     state.current.closing = false;
+    openAt.set(anchor, close);
     element.showPopover();
     const turned = placeAt(element, boxOf(anchor), placement);
     const from = placement.side === "point" ? 1 : 0.6;
@@ -133,7 +162,9 @@ export function useFloating(
     element.focus({ preventScroll: true });
 
     const elsewhere = (event: Event) => {
-      if (!element.contains(event.target as Node)) close();
+      if (state.current.closing || element.contains(event.target as Node)) return;
+      closedWith.set(anchor, event);
+      close();
     };
     const options = { capture: true, passive: true };
     addEventListener("pointerdown", elsewhere, options);
@@ -141,6 +172,7 @@ export function useFloating(
     addEventListener("resize", close);
     addEventListener("blur", close);
     return () => {
+      if (openAt.get(anchor) === close) openAt.delete(anchor);
       removeEventListener("pointerdown", elsewhere, options);
       removeEventListener("wheel", elsewhere, options);
       removeEventListener("resize", close);

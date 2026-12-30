@@ -124,6 +124,7 @@ export default {
       incomplete: startParams.state === "not-indexed",
       reading: null,
       skipped: 0,
+      ignored: [],
       error: null,
     };
     return results;
