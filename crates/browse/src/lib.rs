@@ -4,17 +4,28 @@
 //! This is the shortest version that shows a folder. The browse module's work plan in
 //! docs/architecture/modules.md lists what replaces it.
 
+mod details;
 mod folder;
+mod item;
+mod locations;
+mod measure;
+mod reach;
+mod resolve;
+mod suggest;
+mod summary;
+#[cfg(windows)]
+mod win;
 
 use folder::Folder;
 use gf_contracts::browse::{
-    Breadcrumb, CloseListing, FolderCapabilities, GetLocations, ListingOpened, Location,
-    LocationKind, Locations, OpenListing, RefreshListing, SetView, StopListing, ViewSpec,
+    CloseListing, FolderCapabilities, GetFolderSummary, GetItemDetails, GetLocations,
+    ListingOpened, Measure, OpenListing, RefreshListing, SetView, StopListing, StopMeasure,
+    SuggestPaths, ViewSpec,
 };
-use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing, path_text};
 use gf_runtime::{Builder, CancelToken, Context, Listings, Module, Result, WindowId, perf};
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -23,6 +34,11 @@ pub struct Browse {
     last: AtomicU32,
     /// Never held while the disk is read.
     open: Mutex<HashMap<ListingId, Arc<Open>>>,
+    places: locations::Places,
+    suggestions: suggest::Suggestions,
+    summaries: summary::Summaries,
+    details: details::Details,
+    measurements: measure::Measurements,
 }
 
 struct Open {
@@ -94,7 +110,7 @@ impl Open {
     fn read(&self, context: &Context) -> Result<()> {
         let found = {
             let _span = perf::span("browse:read");
-            Folder::read(&self.path, &self.closed).map_err(|e| {
+            Folder::read(&resolve::on_disk(&self.path), &self.closed).map_err(|e| {
                 let mut error = ErrorInfo::from_io(&e).at(path_text(&self.path));
                 // File systems report this in different ways.
                 if self.path.is_file() {
@@ -161,8 +177,7 @@ impl Module for Browse {
             if params.elevated {
                 return Err(ErrorCode::Unavailable.into());
             }
-            let path = std::path::absolute(&params.path)
-                .map_err(|e| ErrorInfo::from_io(&e).at(&params.path))?;
+            let path = resolve::resolve(&params.path)?;
             let id = ListingId(this.last.fetch_add(1, Ordering::Relaxed) + 1);
             let open = Arc::new(Open {
                 id,
@@ -184,15 +199,20 @@ impl Module for Browse {
             } else {
                 open.refresh(context)
             };
-            shown.inspect_err(|_| {
+            shown.inspect_err(|error| {
                 lock(&this.open).remove(&id);
+                if matches!(error.code, ErrorCode::Offline | ErrorCode::NotFound) {
+                    this.places.connection_changed(context, &path_text(&path));
+                }
             })?;
+            let shown = resolve::real(&path);
             Ok(ListingOpened {
                 listing: id,
-                path: path_text(&path),
-                breadcrumbs: breadcrumbs(&path),
+                path: path_text(&shown),
+                breadcrumbs: resolve::breadcrumbs(&shown),
                 capabilities: FolderCapabilities {
-                    can_write: std::fs::metadata(&path).is_ok_and(|m| !m.permissions().readonly()),
+                    can_write: std::fs::metadata(resolve::on_disk(&path))
+                        .is_ok_and(|m| !m.permissions().readonly()),
                     has_recycle_bin: true,
                     is_network: path.as_os_str().as_encoded_bytes().starts_with(b"\\\\"),
                     is_virtual: false,
@@ -230,52 +250,34 @@ impl Module for Browse {
             Ok(Empty {})
         });
 
-        builder.command::<GetLocations>(|_, _| Ok(locations()));
+        let this = self.clone();
+        builder.command::<GetLocations>(move |context, _| Ok(this.places.get(context)));
+
+        let this = self.clone();
+        builder.command::<GetFolderSummary>(move |context, params| {
+            this.summaries.get(context, &params.path)
+        });
+
+        let this = self.clone();
+        builder.command::<GetItemDetails>(move |context, params| {
+            this.details.get(context, params.paths)
+        });
+
+        let this = self.clone();
+        builder.command::<SuggestPaths>(move |_, params| Ok(this.suggestions.get(&params.path)));
+
+        let this = self.clone();
+        builder.command::<Measure>(move |context, params| this.measurements.run(context, &params));
+
+        builder.command::<StopMeasure>(move |context, params| {
+            self.measurements.stop(context, params.measure);
+            Ok(Empty {})
+        });
     }
 
     fn window_closed(&self, window: WindowId) {
         self.close(|open| open.window == window);
-    }
-}
-
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-fn breadcrumbs(path: &Path) -> Vec<Breadcrumb> {
-    let mut crumbs: Vec<Breadcrumb> = vec![];
-    let mut so_far = PathBuf::new();
-    for part in path.components() {
-        so_far.push(part);
-        let label = part.as_os_str().to_string_lossy().into_owned();
-        match (part, crumbs.last_mut()) {
-            // `D:` and the root that follows it are one step.
-            (Component::RootDir, Some(drive)) => drive.path = path_text(&so_far),
-            _ => crumbs.push(Breadcrumb {
-                label,
-                path: path_text(&so_far),
-            }),
-        }
-    }
-    crumbs
-}
-
-fn locations() -> Locations {
-    let drives = ('A'..='Z').map(|letter| format!("{letter}:\\"));
-    Locations {
-        items: drives
-            .filter(|path| cfg!(windows) && Path::new(path).exists())
-            .map(|path| Location {
-                kind: LocationKind::Fixed,
-                known: None,
-                checking: false,
-                label: path.trim_end_matches('\\').to_owned(),
-                path,
-                online: true,
-                total_bytes: None,
-                free_bytes: None,
-            })
-            .collect(),
+        self.measurements.window_closed(window);
     }
 }
 

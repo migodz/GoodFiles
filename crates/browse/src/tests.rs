@@ -3,8 +3,10 @@ use gf_contracts::browse::{ChineseCollation, GetLocations, ListingParams, SortKe
 use gf_runtime::{Sink, WindowTask};
 use std::fs;
 
+mod commands;
+
 #[derive(Default)]
-struct Frames(Mutex<Vec<Vec<u8>>>);
+pub(crate) struct Frames(Mutex<Vec<Vec<u8>>>);
 
 impl Sink for Frames {
     fn event(&self, _: Option<WindowId>, _: &'static str, _: gf_runtime::EventData) {}
