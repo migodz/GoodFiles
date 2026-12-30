@@ -26,7 +26,6 @@ export function MenuButton({ label, entries, align = "end", children }: Props) {
           entries={entries}
           anchor={anchor}
           align={align}
-          start={byKey ? "first" : undefined}
           byKey={byKey}
           onClose={onClose}
         />

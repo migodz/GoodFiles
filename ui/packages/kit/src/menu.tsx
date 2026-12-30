@@ -24,6 +24,7 @@ import { type Anchor, keepInside, keepPresses, placeAt, useFloating } from "./fl
 import floating from "./floating.module.css";
 import { startsWith } from "./initials";
 import { keysText } from "./keys";
+import { hasMoved, lastInput } from "./last-input";
 import css from "./menu.module.css";
 import { firstField } from "./tab-order";
 import { showTip } from "./tooltip";
@@ -86,12 +87,15 @@ export interface MenuProps {
   /** Read out when the menu opens. */
   label: string;
   entries: readonly MenuEntry[];
-  /** A point for the menu of the right mouse button. With a new object the menu opens again. */
+  /**
+   * A point for the menu of the right mouse button. With another object the menu opens again,
+   * so keep it in a state instead of writing it down where the menu is rendered.
+   */
   anchor: Anchor;
   align?: "start" | "end";
-  /** For what is in it already: the keyboard starts at the first entry, or at the chosen one. */
+  /** Where the keyboard starts. Otherwise at the first entry, if a key opened the menu. */
   start?: "first" | "chosen" | undefined;
-  /** Whether a key opened it. Then a ring shows where the keyboard is. */
+  /** Whether a key opened it. Then a ring shows where the keyboard is. Else the last input says so. */
   byKey?: boolean;
   /** A list to choose a value from, instead of actions. */
   list?: boolean;
@@ -115,8 +119,9 @@ export function Menu(props: MenuProps) {
 }
 
 function OpenMenu(props: MenuProps) {
-  const { label, entries, anchor, align = "start", start, list = false, onClose } = props;
-  const [byKey, setByKey] = useState(props.byKey === true);
+  const { label, entries, anchor, align = "start", list = false, onClose } = props;
+  const [byKey, setByKey] = useState(props.byKey ?? lastInput.byKey);
+  const start = props.start ?? (byKey ? "first" : undefined);
   const root = useRef<HTMLDivElement>(null);
   const base = useId();
   const point = !(anchor instanceof Element);
@@ -133,6 +138,13 @@ function OpenMenu(props: MenuProps) {
   });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const pointer = useRef<{ x: number; y: number; over: string | null }>({ x: 0, y: 0, over: null });
+  /**
+   * Where the pointer was when the last menu opened, and how deep that is. It can cover the
+   * pointer, which then has to be moved before it marks or chooses something in it.
+   */
+  const rest = useRef({ depth: 0, x: lastInput.x, y: lastInput.y });
+  /** Where the pointer was at the last key. Until it is moved, the keyboard keeps its place. */
+  const atKey = useRef({ x: lastInput.x, y: lastInput.y });
   const typed = useRef({ text: "", at: 0 });
   useEffect(() => () => clearTimeout(timer.current), []);
 
@@ -165,6 +177,9 @@ function OpenMenu(props: MenuProps) {
   };
   const openItems = (depth: number, action: MenuAction, byKey: boolean) => {
     if (open[depth + 1]?.id !== action.id) action.onOpen?.();
+    // Of those before, one may have opened under the pointer too.
+    const from = Math.min(rest.current.depth, depth + 1);
+    rest.current = { depth: from, x: lastInput.x, y: lastInput.y };
     setLevels([
       ...open.slice(0, depth),
       { id: open[depth]?.id ?? "", active: action.id, entered: true },
@@ -181,6 +196,20 @@ function OpenMenu(props: MenuProps) {
     if (leadsOn(action)) return openItems(depth, action, byKey);
     if (!action.several) close();
     action.onSelect?.();
+  };
+
+  const isMeant = (event: PointerEvent, depth: number): boolean => {
+    const { clientX: x, clientY: y } = event;
+    if (depth >= rest.current.depth && !hasMoved(rest.current, { x, y })) return false;
+    // From now on it is, also back at the same place.
+    if (depth >= rest.current.depth) rest.current.depth = Number.POSITIVE_INFINITY;
+    return true;
+  };
+
+  const takesOver = ({ clientX: x, clientY: y }: PointerEvent): boolean => {
+    if (!hasMoved(atKey.current, { x, y })) return false;
+    atKey.current = { x: Number.NaN, y: Number.NaN };
+    return true;
   };
 
   /** Whether the pointer is on its way to the menu that is open beside this one. */
@@ -254,6 +283,7 @@ function OpenMenu(props: MenuProps) {
     if (event.nativeEvent.isComposing) return;
     clearTimeout(timer.current);
     setByKey(true);
+    atKey.current = { x: lastInput.x, y: lastInput.y };
     const last = open.length - 1;
     // A menu that the mouse opened has the keyboard only once it is entered.
     const depth = last > 0 && open[last]?.active === null ? last - 1 : last;
@@ -331,14 +361,16 @@ function OpenMenu(props: MenuProps) {
             aria-expanded={leadsOn(action) ? open[depth + 1]?.id === action.id : undefined}
             aria-keyshortcuts={action.shortcut?.replace("Ctrl", "Control")}
             onPointerMove={(event) =>
-              event.pointerType === "mouse" && onPointerMove(event, depth, action)
+              event.pointerType === "mouse" &&
+              isMeant(event, depth) &&
+              takesOver(event) &&
+              onPointerMove(event, depth, action)
             }
-            // The press may have begun on the button that opened the menu, so that the pointer
-            // has to have moved in it. What it came to can be another entry by now.
+            // The press may have begun on the button that opened the menu.
             onPointerUp={(event) =>
               event.pointerType === "mouse" &&
               event.button === 0 &&
-              pointer.current.over !== null &&
+              isMeant(event, depth) &&
               choose(depth, action, false)
             }
             // From a finger or a screen reader.
@@ -371,8 +403,7 @@ function OpenMenu(props: MenuProps) {
       onKeyDown={onKeyDown}
       onPointerMove={(event) => {
         event.stopPropagation();
-        // The page moving under a pointer that rests is not a movement.
-        if (!byKey || !(event.movementX || event.movementY)) return;
+        if (!byKey || !takesOver(event)) return;
         setByKey(false);
         showTip(event.target as Element);
       }}
@@ -482,7 +513,9 @@ function Content({ action }: { action: MenuAction }) {
           {shortcut ? keysText(shortcut) : note}
         </span>
       )}
-      {checked === true && !box && <Check className={css.tick} size={16} aria-hidden />}
+      {checked === true && !box && (
+        <Check className={css.tick} size={16} weight="bold" aria-hidden />
+      )}
       {checked === "mixed" && !box && <Minus className={css.tick} size={16} aria-hidden />}
       {leadsOn(action) && <CaretRight className={css.caret} size={12} aria-hidden />}
     </>
