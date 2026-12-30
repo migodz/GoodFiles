@@ -5,6 +5,7 @@ import { locationOf, useLocations } from "../../core/locations";
 import { showNotice } from "../../core/notice";
 import { setSetting, useSettings } from "../../core/settings";
 import { ask } from "./ask";
+import { type Moment, moment } from "./attention";
 import { DeleteDialog, type Doomed, RecycleDialog } from "./delete-dialog";
 import { pathSteps } from "./paths";
 import { allFailures, attempt, forgetFailures, perform, tell } from "./perform";
@@ -47,6 +48,7 @@ function describe({ path, isNetwork }: { path: string; isNetwork: boolean }): st
 }
 
 export async function deletePermanently(): Promise<void> {
+  const since = moment();
   const folder = openedFolder();
   // What is selected when the question is asked, not when it is answered.
   const items = selectedRefs();
@@ -55,29 +57,33 @@ export async function deletePermanently(): Promise<void> {
   const count = countSelected();
   const total = selectedKinds().has("folder") ? items : selectedBytes();
   const description = describe(folder);
-  const yes = await ask((asking) => (
-    <DeleteDialog
-      asking={asking}
-      items={shown}
-      count={count}
-      description={description}
-      total={total}
-    />
-  ));
+  const yes = await ask(
+    (asking) => (
+      <DeleteDialog
+        asking={asking}
+        items={shown}
+        count={count}
+        description={description}
+        total={total}
+      />
+    ),
+    since,
+  );
   if (yes) await perform({ kind: "deletePermanently", items });
 }
 
 export async function recycle(): Promise<void> {
+  const since = moment();
   const folder = openedFolder();
   if (!folder) return;
   if (!folder.hasRecycleBin) return deletePermanently();
   const refs = selectedRefs();
   const items = refs.filter((item) => !leaving.has(keyOf(item)));
-  if (items.length === 0 || !(await mayRecycle(items, refs))) return;
+  if (items.length === 0 || !(await mayRecycle(items, refs, since))) return;
   const keys = items.map(keyOf);
   for (const key of keys) leaving.add(key);
   try {
-    await moveToBin(items);
+    await moveToBin(items, since);
   } finally {
     for (const key of keys) leaving.delete(key);
   }
@@ -88,9 +94,9 @@ const leaving = new Set<string>();
 const keyOf = (item: ItemRef) =>
   item.kind === "path" ? item.path : `${item.listing} ${item.entry}`;
 
-async function moveToBin(items: ItemRef[]): Promise<void> {
+async function moveToBin(items: ItemRef[], since: Moment): Promise<void> {
   const operation: Operation = { kind: "recycle", items };
-  const outcome = await attempt(operation);
+  const outcome = await attempt(operation, { since });
   const { status } = outcome;
   if (status.state === "cancelled") return;
   const isRefused = ({ error }: ItemFailure) => error.code === "noRecycleBin";
@@ -99,7 +105,9 @@ async function moveToBin(items: ItemRef[]): Promise<void> {
   if (refused.length === 0) return tell(operation, outcome);
   const others = all.filter((failure) => !isRefused(failure));
   if (others.length > 0) tell(operation, outcome, others);
-  const deleted = await deleteRefused(refused.flatMap(({ error }) => error.path ?? []));
+  const paths = refused.flatMap(({ error }) => error.path ?? []);
+  const deleted = await deleteRefused(paths, since);
+  if (deleted === "notAsked") return offerToDelete(paths, status, refused);
   // They were deleted, or given up.
   await forgetFailures(status, refused);
   // The others can still be taken back. What went wrong is more important.
@@ -109,8 +117,31 @@ async function moveToBin(items: ItemRef[]): Promise<void> {
   showNotice({ kind: "success", text: "operations.done.recycled", values, ...undoable(outcome) });
 }
 
+/** The reader is busy with something else, and asks for the question when it suits them. */
+function offerToDelete(
+  paths: readonly string[],
+  status: OperationStatus,
+  refused: readonly ItemFailure[],
+): void {
+  const run = async () => {
+    if ((await deleteRefused(paths, moment())) !== "notAsked") {
+      await forgetFailures(status, refused);
+    }
+  };
+  showNotice({
+    kind: "error",
+    text: "operations.deleteRefused",
+    values: { count: paths.length },
+    action: { label: "operations.command.deletePermanently", run },
+  });
+}
+
 /** Asks first when the settings say so. */
-async function mayRecycle(items: readonly ItemRef[], refs: readonly ItemRef[]): Promise<boolean> {
+async function mayRecycle(
+  items: readonly ItemRef[],
+  refs: readonly ItemRef[],
+  since: Moment,
+): Promise<boolean> {
   if (useSettings.getState()["operations.confirmRecycle"] !== true) return true;
   // Without those that are on their way already, although they are still selected.
   const wanted = new Set(items);
@@ -122,26 +153,32 @@ async function mayRecycle(items: readonly ItemRef[], refs: readonly ItemRef[]): 
   const isAll = refs.length === items.length;
   const total = isAll && !selectedKinds().has("folder") ? selectedBytes() : items;
   let again = true;
-  const yes = await ask((asking) => (
-    <RecycleDialog
-      asking={asking}
-      items={shown}
-      count={items.length}
-      total={total}
-      onAsk={(value) => {
-        again = value;
-      }}
-    />
-  ));
+  const yes = await ask(
+    (asking) => (
+      <RecycleDialog
+        asking={asking}
+        items={shown}
+        count={items.length}
+        total={total}
+        onAsk={(value) => {
+          again = value;
+        }}
+      />
+    ),
+    since,
+  );
   if (yes && !again) await setSetting("operations.confirmRecycle", false);
-  return yes;
+  return yes === true;
 }
 
 /**
  * The recycle bin did not take them, so they are only deleted after another question. `null` when
  * the answer is no.
  */
-async function deleteRefused(paths: readonly string[]): Promise<OperationStatus | null> {
+async function deleteRefused(
+  paths: readonly string[],
+  since: Moment,
+): Promise<OperationStatus | "notAsked" | null> {
   if (paths.length === 0) return null;
   const known = new Map(entriesNamed(paths).map((entry) => [entry.path, entry]));
   const items = paths.map((path): ItemRef => ({ kind: "path", path }));
@@ -154,14 +191,18 @@ async function deleteRefused(paths: readonly string[]): Promise<OperationStatus 
       : { item, id: path, name, kind: "other", modifiedMs: 0, size: null };
   });
   const description = useEnvironment.getState().translator.t("operations.deleteTooLarge");
-  const yes = await ask((asking) => (
-    <DeleteDialog
-      asking={asking}
-      items={shown}
-      count={paths.length}
-      description={description}
-      total={items}
-    />
-  ));
+  const yes = await ask(
+    (asking) => (
+      <DeleteDialog
+        asking={asking}
+        items={shown}
+        count={paths.length}
+        description={description}
+        total={items}
+      />
+    ),
+    since,
+  );
+  if (yes === null) return "notAsked";
   return yes ? (await perform({ kind: "deletePermanently", items })).status : null;
 }

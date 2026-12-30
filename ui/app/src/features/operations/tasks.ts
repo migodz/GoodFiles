@@ -105,10 +105,12 @@ export async function followTasks(): Promise<void> {
   await Promise.all(running.map(({ task }) => readHistory(task)));
 }
 
-/** After the host has forgotten the operations that ended. */
+/** After the host has forgotten the operations that ended, except those with failures. */
 export const forgetEnded = (): void =>
   useTasks.setState(({ tasks }) => ({
-    tasks: new Map([...tasks].filter(([, { status }]) => !isEnded(status.state))),
+    tasks: new Map(
+      [...tasks].filter(([, { status }]) => !isEnded(status.state) || status.failedItems > 0),
+    ),
   }));
 
 export async function startOperation(operation: Operation, since = moment()): Promise<TaskId> {

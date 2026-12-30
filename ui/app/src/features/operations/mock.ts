@@ -360,7 +360,10 @@ export default {
   },
   "ops.clearTransfers": () => {
     records = [];
-    for (const [task, { state }] of tasks) if (isEnded(state)) tasks.delete(task);
+    for (const [task, { state, failures }] of tasks) {
+      // Those with failures can still be tried again.
+      if (isEnded(state) && failures.length === 0) tasks.delete(task);
+    }
     return {};
   },
   "ops.start": ({ operation }, host) => {

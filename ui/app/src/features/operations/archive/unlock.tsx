@@ -5,6 +5,7 @@ import { HostError } from "../../../core/bridge";
 import { showError, showNotice } from "../../../core/notice";
 import { useFolder } from "../../folder/store";
 import { ask } from "../ask";
+import type { Moment } from "../attention";
 import { attempt, forgetFailures, type Outcome } from "../perform";
 import { isEnded } from "../progress";
 import { cancelTask, useTasks } from "../tasks";
@@ -53,21 +54,29 @@ export interface Extracted {
   done: Outcome[];
   /** Something is missing, and the reader knows it. */
   isIncomplete: boolean;
+  /** Their passwords were not asked for, because the reader has gone on to something else. */
+  waiting: Archive[];
 }
 
 /** Tells what failed, except that no password was given. */
-export async function extract(archives: readonly Archive[], how: How): Promise<Extracted> {
-  const outcome = await attempt(unpack(archives, how, null));
+export async function extract(
+  archives: readonly Archive[],
+  how: How,
+  since: Moment,
+): Promise<Extracted> {
+  const outcome = await attempt(unpack(archives, how, null), { since });
   const locked = lockedOf(archives, outcome.status);
   const outcomes = locked.length < archives.length ? [outcome] : [];
   if (locked.length > 0) {
     await forgetFailures(outcome.status, outcome.status.failures.filter(needsPassword));
   }
   let isIncomplete = false;
+  const waiting: Archive[] = [];
   for (const archive of locked) {
-    const unlocked = await unlock(archive, how);
-    if (unlocked) outcomes.push(unlocked);
-    else isIncomplete = true;
+    const unlocked = await unlock(archive, how, since);
+    if (unlocked === "notAsked") waiting.push(archive);
+    else if (unlocked) outcomes.push(unlocked);
+    if (!unlocked || unlocked === "notAsked") isIncomplete = true;
   }
   const names = new Map(archives.map(({ path, name }) => [norm(path), name]));
   const done: Outcome[] = [];
@@ -80,7 +89,7 @@ export async function extract(archives: readonly Archive[], how: How): Promise<E
     if (failures.length > 0) report(names, status, failures);
     if (failures.length > 0 || status.state === "cancelled") isIncomplete = true;
   }
-  return { created: outcomes.flatMap(({ created }) => created), done, isIncomplete };
+  return { created: outcomes.flatMap(({ created }) => created), done, isIncomplete, waiting };
 }
 
 function report(
@@ -120,12 +129,16 @@ function isRight(task: number, archive: Archive): Promise<boolean> {
 }
 
 /** `null` when the reader gives up. */
-async function unlock(archive: Archive, how: How): Promise<Outcome | null> {
+async function unlock(
+  archive: Archive,
+  how: How,
+  since: Moment,
+): Promise<Outcome | "notAsked" | null> {
   for (let wrong = false; ; wrong = true) {
     let trial: { task: number; outcome: Promise<Outcome> } | null = null;
     let gaveUp = false;
     const check = async (password: string): Promise<boolean> => {
-      const { task, outcome } = await start(unpack([archive], how, password));
+      const { task, outcome } = await start(unpack([archive], how, password), since);
       trial = { task, outcome };
       if (gaveUp) void cancelTask(task);
       if (await isRight(task, archive)) return true;
@@ -133,19 +146,23 @@ async function unlock(archive: Archive, how: How): Promise<Outcome | null> {
       await forgetFailures((await outcome).status);
       return false;
     };
-    await ask((asking) => (
-      <PasswordDialog
-        asking={asking}
-        name={archive.name}
-        wrong={wrong}
-        check={check}
-        onCancel={() => {
-          gaveUp = true;
-          if (trial) void cancelTask(trial.task);
-        }}
-      />
-    ));
-    // Not the answer: another question may have taken the place of this one meanwhile.
+    const answer = await ask(
+      (asking) => (
+        <PasswordDialog
+          asking={asking}
+          name={archive.name}
+          wrong={wrong}
+          check={check}
+          onCancel={() => {
+            gaveUp = true;
+            if (trial) void cancelTask(trial.task);
+          }}
+        />
+      ),
+      since,
+    );
+    if (answer === null) return "notAsked";
+    // Not by the answer: another question may have taken the place of this one meanwhile.
     const running = trial as { outcome: Promise<Outcome> } | null;
     if (gaveUp || !running) return null;
     const outcome = await running.outcome;
@@ -155,10 +172,13 @@ async function unlock(archive: Archive, how: How): Promise<Outcome | null> {
 }
 
 /** Resolves when the host has taken it, and not when it has ended. */
-function start(operation: Operation): Promise<{ task: number; outcome: Promise<Outcome> }> {
+function start(
+  operation: Operation,
+  since: Moment,
+): Promise<{ task: number; outcome: Promise<Outcome> }> {
   return new Promise((resolve, reject) => {
     // Later than this function returns, so that the outcome exists by then.
-    const outcome = attempt(operation, { onStart: (task) => resolve({ task, outcome }) });
+    const outcome = attempt(operation, { onStart: (task) => resolve({ task, outcome }), since });
     outcome.catch(reject);
   });
 }

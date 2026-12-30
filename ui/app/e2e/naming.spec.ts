@@ -178,8 +178,11 @@ test("a name confirmed by leaving the folder is given to the item in that folder
   if (change?.item.kind === "path") expect(change.item.path).toBe(`${FOLDER}\\图片清单.json`);
 });
 
-test("shortcuts for files do nothing while a name is typed", async ({ page }) => {
+test("shortcuts for files do nothing while a name is typed", async ({ page, context }) => {
   await open(page);
+  // Other tests of the same browser leave text there, which Shift Insert would paste.
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.evaluate(() => navigator.clipboard.writeText(""));
   await row(page, "拍摄脚本").click();
   await page.keyboard.press("Control+c");
   await row(page, "图片清单").click();

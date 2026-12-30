@@ -7,12 +7,13 @@ import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { useTags } from "../../core/tags";
 import { type Asking, ask } from "../operations/ask";
+import { moment } from "../operations/attention";
 import { Dialog } from "../operations/dialog";
 import css from "./dialogs.module.css";
 import { mergeInto, useOf } from "./store";
 
-export const askToMerge = (tag: Tag): Promise<boolean> =>
-  ask((asking) => <MergeDialog asking={asking} tag={tag} />);
+export const askToMerge = (tag: Tag): Promise<boolean | null> =>
+  ask((asking) => <MergeDialog asking={asking} tag={tag} />, moment());
 
 /** Letters typed in quick succession belong together. */
 const TYPING_MS = 700;

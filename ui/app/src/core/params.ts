@@ -29,6 +29,10 @@ export const startParams = {
   /** Number of rows in the sample folder. */
   rows: Number(params.get("rows") ?? 0),
   now: params.get("now"),
+  /** Methods that the sample data answers late, such as `ops.start:800,media.preview:800`. */
+  slow: params.get("slow"),
+  /** One that does not succeed. */
+  fails: params.get("fails"),
   /** Opens the command bar with this text, which can be empty. */
   bar: params.get("bar"),
   /** Shows a sheet of components instead of the window, see core/sheet. */

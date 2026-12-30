@@ -1,6 +1,7 @@
 // Questions that have to be answered before something is done, one at a time.
 import { Fragment, type ReactNode } from "react";
 import { create } from "zustand";
+import { hasGoneOn, type Moment } from "./attention";
 
 export interface Asking {
   open: boolean;
@@ -16,7 +17,7 @@ export const useAsked = create<{ draw: Draw | null; asking: Asking; count: numbe
 }));
 
 /** Not shown yet, the one that waits longest first. */
-const waiting: { draw: Draw; resolve: (yes: boolean) => void }[] = [];
+const waiting: { draw: Draw; since: Moment; resolve: (yes: boolean | null) => void }[] = [];
 /** Dialogs with their own questions, such as those about names that are taken. */
 const others = new Set<() => boolean>();
 /** The text stays so long while the dialog fades out. */
@@ -32,7 +33,12 @@ export function askNext(): void {
   if (asking.open || [...others].some((isOpen) => isOpen())) return;
   const next = waiting.shift();
   if (!next) return;
-  const { draw, resolve } = next;
+  const { draw, since, resolve } = next;
+  if (hasGoneOn(since)) {
+    resolve(null);
+    askNext();
+    return;
+  }
   const answer = (yes: boolean) => {
     const now = useAsked.getState().asking;
     if (now.answer !== answer || !now.open) return;
@@ -48,10 +54,16 @@ export function askNext(): void {
   useAsked.setState({ draw, asking: { open: true, answer }, count: count + 1 });
 }
 
-/** Resolves to `false` when the question is closed without an answer. One waits for another. */
-export function ask(draw: Draw): Promise<boolean> {
+/**
+ * `since` is when the command began. Whoever has gone on to something else since then is not
+ * asked, because the next key would be the answer: the caller gets `null`, and tells it in
+ * another way. `false` when the question is closed without an answer. One waits for another.
+ */
+export function ask(draw: Draw, since: Moment): Promise<boolean | null> {
+  // Now, so that it can be told at once, and again when its turn comes.
+  if (hasGoneOn(since)) return Promise.resolve(null);
   return new Promise((resolve) => {
-    waiting.push({ draw, resolve });
+    waiting.push({ draw, since, resolve });
     askNext();
   });
 }

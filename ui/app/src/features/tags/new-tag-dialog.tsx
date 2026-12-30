@@ -4,6 +4,7 @@ import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { useTags } from "../../core/tags";
 import { type Asking, ask } from "../operations/ask";
+import { moment } from "../operations/attention";
 import { Dialog } from "../operations/dialog";
 import { ColorPicker } from "./color-picker";
 import css from "./dialogs.module.css";
@@ -11,8 +12,8 @@ import { LONGEST_TAG, rarestColor, tagProblem } from "./names";
 import { createTag } from "./store";
 
 /** Resolves to whether a tag was created. */
-export const askForNewTag = (): Promise<boolean> =>
-  ask((asking) => <NewTagDialog asking={asking} />);
+export const askForNewTag = (): Promise<boolean | null> =>
+  ask((asking) => <NewTagDialog asking={asking} />, moment());
 
 function NewTagDialog({ asking: { open, answer } }: { asking: Asking }) {
   const { t } = useText();

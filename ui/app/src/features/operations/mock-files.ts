@@ -9,6 +9,7 @@ import { select, useFolder } from "../folder/store";
 import { compressAs, extractHere, extractTo } from "./archive/actions";
 import { deletePermanently, recycle } from "./deletion";
 import { startRename, typeName } from "./naming/store";
+import { unpackedName } from "./new-names";
 
 const KINDS: Record<string, FileKind> = { txt: "text", md: "text", zip: "archive", png: "image" };
 const nameOf = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
@@ -30,7 +31,12 @@ function made(operation: Operation): { path: string; kind: FileKind }[] {
     case "compress":
       return [file(operation.archive)];
     case "extract":
-      return operation.ownFolder ? [] : [{ path: operation.target, kind: "folder" }];
+      if (!operation.ownFolder) return [{ path: operation.target, kind: "folder" }];
+      return operation.archives.flatMap((item) => {
+        const name = item.kind === "path" ? nameOf(item.path) : entryOf(item)?.name;
+        if (!name) return [];
+        return [{ path: childPath(operation.target, unpackedName(name)), kind: "folder" as const }];
+      });
     case "copy":
     case "move":
       return copies(operation.items, operation.target);

@@ -1,15 +1,16 @@
 // What the commands for archives do.
 import type { ItemRef } from "@goodfiles/contracts";
 import { call } from "../../../core/bridge";
-import { activeTab, navigate, placeOf } from "../../../core/navigation";
+import { navigate } from "../../../core/navigation";
 import { showNotice } from "../../../core/notice";
 import { childPath } from "../../folder/path";
 import { ask } from "../ask";
-import { type Moment, moment } from "../attention";
+import { hasGoneOn, type Moment, moment } from "../attention";
 import { archiveName, hasSeveralAtTop, unpackedName } from "../new-names";
 import { parentPath } from "../paths";
 import { perform, selectCreated } from "../perform";
 import { selectedEntries, selectedItems, selectedRefs } from "../selected";
+import { shortName } from "../short-name";
 import { undoable } from "../undo";
 import { CompressDialog, type Wanted } from "./compress-dialog";
 import { type Destination, ExtractDialog } from "./extract-dialog";
@@ -28,7 +29,7 @@ async function chosen() {
   return { folder, only, items, name: archiveName(named, folder) };
 }
 
-const pack = async (items: ItemRef[], wanted: Wanted, since?: Moment): Promise<void> =>
+const pack = async (items: ItemRef[], wanted: Wanted, since: Moment): Promise<void> =>
   selectCreated(await perform({ kind: "compress", items, ...wanted }, since));
 
 /** Into a ZIP file beside what is selected, without a question. */
@@ -41,16 +42,18 @@ export async function compress(): Promise<void> {
 }
 
 export async function compressAs(): Promise<void> {
+  const since = moment();
   const what = await chosen();
   if (!what) return;
   let wanted: Wanted | null = null;
   const confirm = (answer: Wanted) => {
     wanted = answer;
   };
-  const yes = await ask((asking) => (
-    <CompressDialog asking={asking} {...what} onConfirm={confirm} />
-  ));
-  if (yes && wanted) await pack(what.items, wanted);
+  const yes = await ask(
+    (asking) => <CompressDialog asking={asking} {...what} onConfirm={confirm} />,
+    since,
+  );
+  if (yes && wanted) await pack(what.items, wanted, since);
 }
 
 const selectedArchives = async (): Promise<Archive[]> =>
@@ -58,27 +61,49 @@ const selectedArchives = async (): Promise<Archive[]> =>
 
 /** Each archive for itself: into a new folder, when it would leave several items lying about. */
 export async function extractHere(): Promise<void> {
-  const archives = await selectedArchives();
+  const since = moment();
+  await unpackHere(await selectedArchives(), since);
+}
+
+async function unpackHere(archives: readonly Archive[], since: Moment): Promise<void> {
   // Those in a library can lie in several folders.
   const targets = [...new Set(archives.map(({ path }) => parentPath(path)))];
   const [target] = targets;
   if (!target) return;
   const several = await Promise.all(archives.map(leavesSeveral));
-  const all: Extracted = { created: [], done: [], isIncomplete: false };
+  const all: Extracted = { created: [], done: [], isIncomplete: false, waiting: [] };
   for (const here of targets) {
     for (const ownFolder of [true, false]) {
       const those = archives.filter(
         ({ path }, i) => several[i] === ownFolder && parentPath(path) === here,
       );
       if (those.length === 0) continue;
-      const part = await extract(those, { target: here, ownFolder, onConflict: "keepBoth" });
+      const how = { target: here, ownFolder, onConflict: "keepBoth" } as const;
+      const part = await extract(those, how, since);
       all.created.push(...part.created);
       all.done.push(...part.done);
+      all.waiting.push(...part.waiting);
       all.isIncomplete ||= part.isIncomplete;
     }
   }
   const [folder] = all.created;
   showExtracted(all, archives.length === 1 && several[0] && folder ? folder : target);
+  offerToUnlock(all.waiting, (later) => unpackHere(all.waiting, later));
+}
+
+/** The reader is busy with something else, and gives the password when it suits them. */
+function offerToUnlock(
+  archives: readonly Archive[],
+  again: (since: Moment) => Promise<void>,
+): void {
+  const [first] = archives;
+  if (!first) return;
+  showNotice({
+    kind: "error",
+    text: "operations.archive.locked",
+    values: { count: archives.length, name: shortName(first.name) },
+    action: { label: "operations.archive.enterPassword", run: () => again(moment()) },
+  });
 }
 
 async function leavesSeveral({ item }: Archive): Promise<boolean> {
@@ -99,34 +124,38 @@ function showExtracted({ created, done, isIncomplete }: Extracted, target: strin
 }
 
 export async function extractTo(): Promise<void> {
+  const since = moment();
   const [archive] = await selectedArchives();
   if (!archive) return;
   const folder = parentPath(archive.path);
-  const place = placeOf(activeTab());
   let destination = null as Destination | null;
   const target = childPath(folder, unpackedName(archive.name));
-  const yes = await ask((asking) => (
-    <ExtractDialog
-      asking={asking}
-      archive={archive}
-      folder={folder}
-      target={target}
-      onConfirm={(answer) => {
-        destination = answer;
-      }}
-    />
-  ));
-  if (!yes || !destination) return;
+  const yes = await ask(
+    (asking) => (
+      <ExtractDialog
+        asking={asking}
+        archive={archive}
+        folder={folder}
+        target={target}
+        onConfirm={(answer) => {
+          destination = answer;
+        }}
+      />
+    ),
+    since,
+  );
+  if (yes && destination) await unpackTo(archive, destination, since);
+}
+
+async function unpackTo(archive: Archive, destination: Destination, since: Moment): Promise<void> {
   const how = { target: destination.target, ownFolder: false, onConflict: null };
-  const extracted = await extract([archive], how);
+  const extracted = await extract([archive], how, since);
+  offerToUnlock(extracted.waiting, (later) => unpackTo(archive, destination, later));
   const [done] = extracted.done;
   if (!done) return;
   // Another place may have been chosen when the first one was full.
   const path = done.status.operation.target ?? destination.target;
   showExtracted(extracted, path);
-  if (!destination.openWhenDone) return;
-  const there = { kind: "folder", path } as const;
   // Whoever has gone on to something else keeps it.
-  if (placeOf(activeTab()) === place) navigate.to(there);
-  else navigate.openTab(there);
+  if (destination.openWhenDone && !hasGoneOn(since)) navigate.to({ kind: "folder", path });
 }

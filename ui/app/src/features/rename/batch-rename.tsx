@@ -1,4 +1,4 @@
-import type { Operation } from "@goodfiles/contracts";
+import type { Operation, TaskId } from "@goodfiles/contracts";
 import { useEffect, useMemo, useRef } from "react";
 import { create, useStore } from "zustand";
 import { replaceContent } from "../../core/content";
@@ -31,7 +31,9 @@ export function openBatchRename(items: readonly RenameItem[], rules?: readonly R
   const restore = replaceContent(() => <BatchRename session={session} close={close} />);
   function close(): void {
     // Once the page from before is there again. In another tab, the keyboard stays where it is.
-    if (restore()) requestAnimationFrame(focusPage);
+    // Nor is it taken from what the reader has turned to while the names were applied.
+    const isFree = () => document.activeElement === document.body;
+    if (restore()) requestAnimationFrame(() => isFree() && focusPage());
   }
 }
 
@@ -41,13 +43,20 @@ async function apply(session: SessionStore, check: NameCheck, close: () => void)
   session.setState({ applying: true });
   try {
     const checked = await check.again();
+    // Closed meanwhile.
+    if (stopped.has(session)) return;
     // Nobody has seen yet what is wrong with them.
     if (!checked || unchecked) return;
     // Then people look at the names once more.
     if (checked.gone.size > 0) return actionsOf(session).leaveOut(checked.gone);
     if (checked.marks.size > 0 || checked.changes.length === 0) return;
     const operation: Operation = { kind: "rename", changes: [...checked.changes] };
-    const outcome = await attempt(operation, { onStart: (task) => session.setState({ task }) });
+    begun.add(session);
+    const onStart = (task: TaskId) => {
+      session.setState({ task });
+      if (stopped.has(session)) void cancelTask(task);
+    };
+    const outcome = await attempt(operation, { onStart });
     const { state, hasChanges } = outcome.status;
     // The rights were not given. The rules stay for another try.
     if (state === "cancelled" && !hasChanges && !stopped.has(session)) return;
@@ -56,21 +65,22 @@ async function apply(session: SessionStore, check: NameCheck, close: () => void)
   } catch (error) {
     showError(error);
   } finally {
+    begun.delete(session);
     session.setState({ applying: false, task: null });
   }
 }
 
-/** Closed while the names were being applied. */
+/** Given up while the names were checked for the last time, or while they were being applied. */
 const stopped = new WeakSet<SessionStore>();
+/** The host has been told to apply them. */
+const begun = new WeakSet<SessionStore>();
 
 /** Stops the names that are being applied. The page then closes as soon as that has ended. */
 function leave(session: SessionStore, close: () => void): void {
   const { applying, task } = session.getState();
-  if (!applying) close();
-  else if (task !== null) {
-    stopped.add(session);
-    void cancelTask(task);
-  }
+  if (applying) stopped.add(session);
+  if (!begun.has(session)) close();
+  else if (task !== null) void cancelTask(task);
 }
 
 /** Back in the folder. What was not renamed is selected, or else what was. */

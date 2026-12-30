@@ -39,6 +39,7 @@
   "recycle-bin.nameTakenCount": "{count} 个项目的原位置已有同名文件，还原时将询问处理方式。",
   "recycle-bin.nameTakenNamed": "“{name}”的原位置已有同名文件，还原时将询问处理方式。",
   "recycle-bin.nearlyFull": "空间即将用尽，较早删除的项目将自动永久删除",
+  "recycle-bin.notEmptied": "正在从回收站还原项目，未清空回收站。请在还原完成后重试。",
   "recycle-bin.notRestored": "“{name}”未还原",
   "recycle-bin.originalFolderMissing": "原文件夹已不存在，还原时将重新创建。",
   "recycle-bin.originalFolderMissingCount": "{count} 个项目的原文件夹已不存在，还原时将重新创建。",

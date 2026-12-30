@@ -14,6 +14,7 @@ import { call, HostError } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { useTags } from "../../core/tags";
 import { ask } from "../operations/ask";
+import { moment } from "../operations/attention";
 import { ConfirmDialog } from "../operations/confirm-dialog";
 import { Dialog } from "../operations/dialog";
 import { useNameReason } from "../operations/name-reason";
@@ -66,7 +67,10 @@ function Opened({ subject }: { subject: Subject }) {
   const close = useCallback(async () => {
     const state = useProperties.getState();
     if (state.saving) return;
-    if (!isDirty(state) || (await ask((asking) => <Discard asking={asking} subject={subject} />))) {
+    if (
+      !isDirty(state) ||
+      (await ask((asking) => <Discard asking={asking} subject={subject} />, moment()))
+    ) {
       closeProperties();
     }
   }, [subject]);

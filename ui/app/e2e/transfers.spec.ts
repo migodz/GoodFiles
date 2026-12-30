@@ -70,6 +70,16 @@ test("failed items are tried again or left out one by one", async ({ page }) => 
   await expect(page.getByText("校验未通过")).toHaveCount(0);
 });
 
+test("what failed can still be tried again after the records were cleared", async ({ page }) => {
+  await open(page, "failed");
+  await expect(button(page, "以管理员身份重试")).toBeVisible();
+  await records(page).last().click({ button: "right" });
+  await page.getByRole("menuitem", { name: "清除已完成的记录" }).click();
+  await expect.poll(() => sentTo(page, "ops.clearTransfers")).toHaveLength(1);
+  await page.waitForTimeout(200);
+  await expect(button(page, "以管理员身份重试")).toBeVisible();
+});
+
 test("records are reached with the arrow keys, and cleared from their menu", async ({ page }) => {
   await open(page, "ended");
   await records(page).first().focus();

@@ -5,6 +5,7 @@ import { call, HostError } from "../../core/bridge";
 import { activeTab, placeOf } from "../../core/navigation";
 import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
+import { hasGoneOn, moment } from "../operations/attention";
 import { nameProblem } from "../operations/names";
 import { drawn, FEW } from "../operations/pace";
 import { parentPath } from "../operations/paths";
@@ -147,8 +148,9 @@ async function subjectOf(): Promise<Subject | null> {
 
 /** For what is selected, or else for the folder on screen. */
 export async function openProperties(tab: Tab = "general"): Promise<void> {
+  const since = moment();
   const subject = await subjectOf();
-  if (subject) showProperties(subject, tab);
+  if (subject && !hasGoneOn(since)) showProperties(subject, tab);
 }
 
 export function showProperties(subject: Subject, tab: Tab = "general"): void {

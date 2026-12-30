@@ -3,6 +3,7 @@ import type { OperationStatus, TaskId } from "@goodfiles/contracts";
 import { useEffect } from "react";
 import { useText } from "../../core/environment";
 import { type Asking, ask } from "../operations/ask";
+import { moment } from "../operations/attention";
 import { ConfirmDialog } from "../operations/confirm-dialog";
 import { isEnded } from "../operations/progress";
 import { cancelTask, useTasks } from "../operations/tasks";
@@ -10,14 +11,15 @@ import { transfersOf, verbOf } from "./model";
 import { useWords } from "./words";
 
 export async function askToCancel(task: TaskId): Promise<void> {
-  if (await ask((asking) => <CancelDialog asking={asking} task={task} />)) await cancelTask(task);
+  if (await ask((asking) => <CancelDialog asking={asking} task={task} />, moment()))
+    await cancelTask(task);
 }
 
 export async function askToCancelAll(): Promise<void> {
   // Only what is counted in the question, and not what is started while it is open.
   const tasks = activeOf(useTasks.getState().tasks);
   if (tasks.length === 0) return;
-  if (!(await ask((asking) => <CancelAllDialog asking={asking} tasks={tasks} />))) return;
+  if (!(await ask((asking) => <CancelAllDialog asking={asking} tasks={tasks} />, moment()))) return;
   const left = new Set(activeOf(useTasks.getState().tasks));
   await Promise.all(tasks.filter((task) => left.has(task)).map(cancelTask));
 }

@@ -36,6 +36,13 @@ const coreHandlers: MockHandlers = {
   },
 };
 
+const delays = new Map(
+  (startParams.slow ?? "").split(",").map((part) => {
+    const [method = "", ms] = part.split(":");
+    return [method, Number(ms ?? 0)];
+  }),
+);
+
 /** Everything the interface has asked for, so that tests can look at it. */
 const sent: { method: string; params: unknown }[] = [];
 Object.assign(globalThis, { sentToHost: sent });
@@ -62,6 +69,9 @@ export async function mockTransport(): Promise<Transport> {
         | ((params: unknown, host: MockHost) => unknown)
         | undefined;
       try {
+        const ms = delays.get(method);
+        if (ms) await new Promise((done) => setTimeout(done, ms));
+        if (method === startParams.fails) throw new HostError({ code: "internal" });
         if (!handler) throw new HostError({ code: "unavailable" });
         const result = await handler(params, host);
         receive?.message({ id, result });

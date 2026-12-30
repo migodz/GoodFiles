@@ -18,6 +18,7 @@ import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
 import { useFolder } from "../folder/store";
 import { paste, pasteShortcut } from "./actions";
+import { hasGoneOn, moment } from "./attention";
 import { parentPath } from "./paths";
 import { selectWhenListed } from "./perform";
 import { placeOfCurrent } from "./place";
@@ -62,8 +63,9 @@ const ACTIONS: [id: string, action: SystemAction, enabled: () => boolean, icon?:
 
 /** Mounted drives show their contents. */
 async function mount(): Promise<void> {
+  const since = moment();
   const { drive } = await act("mount");
-  if (drive) navigate.to({ kind: "folder", path: drive });
+  if (drive && !hasGoneOn(since)) navigate.to({ kind: "folder", path: drive });
 }
 
 /** In the folder that is selected, or else in the one on screen. */
@@ -71,10 +73,11 @@ const openTerminal = () => act("openTerminal", single("folder") ? selectedRefs()
 
 /** Goes to where a shortcut leads. */
 async function showTarget(): Promise<void> {
+  const since = moment();
   const [item] = selectedRefs();
   if (!item) return;
   const { target } = await call("shell.shortcut", { item });
-  if (!target) return;
+  if (!target || hasGoneOn(since)) return;
   navigate.to({ kind: "folder", path: parentPath(target) });
   selectWhenListed([target]);
 }

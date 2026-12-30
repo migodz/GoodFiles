@@ -1,10 +1,12 @@
 import { ArrowUUpLeft, CheckSquare, FolderSimple, Info, Trash, X } from "@phosphor-icons/react";
 import { defineFeature } from "../../core/feature";
 import { activeTab, placeOf, useNavigation } from "../../core/navigation";
+import { useTasks } from "../operations/tasks";
 import { emptyBin, purgeSelected } from "./purge";
 import { RecyclePage } from "./recycle-page";
 import {
   clearSelection,
+  isReturning,
   openSelected,
   restoreAll,
   restoreSelected,
@@ -16,9 +18,8 @@ import {
 
 const isOpen = () => placeOf(activeTab()).kind === "recycleBin";
 const hasSelection = () => isOpen() && useBin.getState().selection.size > 0;
-const canEmpty = () => {
+const canRestoreAll = () => {
   const { restoring, ...bin } = useBin.getState();
-  // What is on its way back must not be deleted.
   return isOpen() && !restoring && usageOf(bin).items > 0;
 };
 const watch = [useBin, useNavigation];
@@ -45,7 +46,7 @@ export default defineFeature({
       id: "recycle-bin.restoreAll",
       icon: ArrowUUpLeft,
       watch,
-      enabled: canEmpty,
+      enabled: canRestoreAll,
       run: restoreAll,
     },
     {
@@ -59,8 +60,8 @@ export default defineFeature({
     {
       id: "recycle-bin.empty",
       icon: Trash,
-      watch,
-      enabled: canEmpty,
+      watch: [...watch, useTasks],
+      enabled: () => canRestoreAll() && !isReturning(),
       run: emptyBin,
     },
     {

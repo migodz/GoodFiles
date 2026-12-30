@@ -1,6 +1,12 @@
 import { expect, type Page, test } from "@playwright/test";
-import { started } from "./host";
+import { sampleStatus } from "../src/features/operations/sample";
+import { hostSays, started } from "./host";
 
+const undoing = sampleStatus({
+  task: 900,
+  step: "undo",
+  operation: { ...sampleStatus().operation, kind: "recycle" },
+});
 const open = async (page: Page, state = "none", more = "") => {
   await page.goto(`/?page=recycleBin&state=${state}&lang=en&now=2026-12-30T10:20${more}`);
   await expect(page.getByRole("grid")).toBeVisible();
@@ -192,6 +198,30 @@ test("while everything is being restored, the bin cannot be emptied", async ({ p
   }
   await expect(page.getByText("The Recycle Bin is empty")).toBeVisible();
   expect(await started(page)).toHaveLength(1);
+});
+
+test("nothing is emptied while an item is on its way out of the bin", async ({ page }) => {
+  await open(page, "slow-operations");
+  const empty = page.getByRole("button", { name: "Empty Recycle Bin…" });
+  await row(page, "IMG_4029.jpg").click();
+  await page.getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(row(page, "IMG_4029.jpg")).toHaveCount(0);
+  await expect(empty).toHaveAttribute("aria-disabled", "true");
+  await expect(empty).not.toHaveAttribute("aria-disabled", { timeout: 3000 });
+  // Undone in another window: a deleted item comes back.
+  await hostSays(page, "ops.statusChanged", { ...undoing, state: "running" });
+  await expect(empty).toHaveAttribute("aria-disabled", "true");
+  await hostSays(page, "ops.statusChanged", { ...undoing, state: "done" });
+  await expect(empty).not.toHaveAttribute("aria-disabled");
+});
+
+test("nor when that begins while the question is open", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "Empty Recycle Bin…" }).click();
+  await hostSays(page, "ops.statusChanged", { ...undoing, state: "running" });
+  await page.getByRole("dialog").getByRole("button", { name: "Empty Recycle Bin" }).click();
+  await expect(page.getByText(/^Items are being restored/)).toBeVisible();
+  expect(await started(page)).toEqual([]);
 });
 
 test("totals that could not be read can be asked for again", async ({ page }) => {

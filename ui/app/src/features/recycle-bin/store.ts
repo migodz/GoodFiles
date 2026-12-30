@@ -16,6 +16,8 @@ import { showError, showNotice } from "../../core/notice";
 import { parentPath } from "../operations/paths";
 import { attempt, tell } from "../operations/perform";
 import type { Pictured } from "../operations/pictures";
+import { isEnded } from "../operations/progress";
+import { useTasks } from "../operations/tasks";
 import { showProperties } from "../properties/store";
 
 /** The host returns at most so many at once. */
@@ -40,6 +42,8 @@ interface Bin {
   selectsAll: boolean;
   /** Everything on the chosen drives is being restored, and is not shown meanwhile. */
   restoring: boolean;
+  /** Something is being restored from here, be it a single item. */
+  returning: boolean;
   /** Row that the keyboard is at, and the one where a range begins. */
   current: number;
   anchor: number;
@@ -57,6 +61,7 @@ export const useBin = create<Bin>(() => ({
   selection: new Set(),
   selectsAll: false,
   restoring: false,
+  returning: false,
   current: 0,
   anchor: 0,
 }));
@@ -67,6 +72,24 @@ const { getState, setState } = useBin;
 const leaving = new Set<string>();
 /** The same for whole drives, `null` for all of them. */
 const leavingDrives = new Set<string | null>();
+
+const follow = (): void =>
+  setState({
+    restoring: leavingDrives.size > 0,
+    returning: leavingDrives.size > 0 || leaving.size > 0,
+  });
+
+/**
+ * Something is on its way out of the bin, whoever has started that: from here, by undoing, or in
+ * another window. Emptying the bin now would delete it for good.
+ */
+export const isReturning = (): boolean =>
+  getState().returning ||
+  [...useTasks.getState().tasks.values()].some(
+    // Undoing also brings back what was replaced.
+    ({ status: { state, step, operation } }) =>
+      !isEnded(state) && (step === "undo" || operation.kind === "restore"),
+  );
 
 /** The name of what was deleted begins with its drive. */
 const isOn = (drive: string | null, { id }: RecycledItem): boolean =>
@@ -168,7 +191,6 @@ export function followBin(): () => void {
     items: [],
     complete: false,
     error: null,
-    restoring: leavingDrives.size > 0,
     selection: new Set(),
     selectsAll: false,
     current: 0,
@@ -245,17 +267,15 @@ export const clearSelection = (): void => setState({ selection: new Set(), selec
 
 /** In the order of the list. */
 export const selectedOf = ({ items, selection }: Pick<Bin, "items" | "selection">) =>
-  selection.size === 0
-    ? []
-    : selection.size === items.length
-      ? items
-      : items.filter(({ id }) => selection.has(id));
+  // Not by their number: while the list is read, both can be equal and mean different items.
+  selection.size === 0 ? [] : items.filter(({ id }) => selection.has(id));
 
 /** To where they were, or into `target`. */
 export async function restore(ids: readonly string[], target: string | null = null): Promise<void> {
   if (ids.length === 0) return;
   const only = ids.length === 1 && getState().items.find(({ id }) => id === ids[0]);
   for (const id of ids) leaving.add(id);
+  follow();
   hideLeaving();
   try {
     const state = await carryOut({ kind: "restore", items: [...ids], target }, only || null);
@@ -264,6 +284,7 @@ export async function restore(ids: readonly string[], target: string | null = nu
     showError(error);
   } finally {
     for (const id of ids) leaving.delete(id);
+    follow();
     // Shows again what is still there.
     await Promise.all([load(true), loadBins()]);
   }
@@ -295,7 +316,7 @@ export async function restoreAll(): Promise<void> {
   const { drive, restoring } = getState();
   if (restoring) return;
   leavingDrives.add(drive);
-  setState({ restoring: true });
+  follow();
   hideLeaving();
   try {
     const state = await carryOut({ kind: "restoreAll", scope: scopeOf(drive) });
@@ -305,7 +326,7 @@ export async function restoreAll(): Promise<void> {
   } finally {
     leavingDrives.delete(drive);
     await Promise.all([load(true), loadBins()]);
-    setState({ restoring: leavingDrives.size > 0 });
+    follow();
   }
 }
 

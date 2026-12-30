@@ -5,7 +5,7 @@ import { call } from "../../../core/bridge";
 import { activeTab, placeOf } from "../../../core/navigation";
 import { showError, showNotice } from "../../../core/notice";
 import { askNext, useAsked, waitForDialog } from "../ask";
-import { hasGoneOn } from "../attention";
+import { hasGoneOn, moment } from "../attention";
 import { shortName } from "../short-name";
 import { cancelTask, useTasks } from "../tasks";
 import { hasQuestions, isForGood, isMove } from "./model";
@@ -133,6 +133,7 @@ export async function decide(
   resolution: Resolution,
   rest: boolean,
 ): Promise<void> {
+  const since = moment();
   const { task, answered, before } = getState();
   if (task === null) return;
   const status = statusOf(task);
@@ -165,7 +166,10 @@ export async function decide(
     showError(error);
     const left = statusOf(task);
     const isWaiting = left?.state === "needsDecision";
-    if (isWaiting && !getState().open && !useAsked.getState().asking.open) show(task, before);
+    if (!isWaiting || getState().open || useAsked.getState().asking.open) return;
+    if (!hasGoneOn(since)) return show(task, before);
+    told.delete(task);
+    tellLate();
   }
 }
 

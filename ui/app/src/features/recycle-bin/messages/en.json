@@ -39,6 +39,7 @@
   "recycle-bin.nameTakenCount": "{count, plural, one {# item has} other {# items have}} a file with the same name in the original location. You will be asked what to do.",
   "recycle-bin.nameTakenNamed": "A file named “{name}” exists in the original location. You will be asked what to do.",
   "recycle-bin.nearlyFull": "Almost full. The oldest items will be permanently deleted automatically.",
+  "recycle-bin.notEmptied": "Items are being restored, so the Recycle Bin wasn’t emptied. Try again when that’s done.",
   "recycle-bin.notRestored": "“{name}” wasn’t restored",
   "recycle-bin.originalFolderMissing": "The original folder no longer exists and will be recreated.",
   "recycle-bin.originalFolderMissingCount": "The original folders of {count, plural, one {# item} other {# items}} no longer exist and will be recreated.",

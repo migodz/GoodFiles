@@ -142,10 +142,12 @@ async function withRights(
   since: Moment,
 ): Promise<OperationStatus> {
   const mayAsk = useSettings.getState()["settings.protectedFolders"] !== "never";
-  if (!mayAsk || !isDenied(status) || hasGoneOn(since)) return status;
+  if (!mayAsk || !isDenied(status)) return status;
   if (now().getTime() - startedMs > ATTENTION_MS) return status;
   const name = nameOfDenied(operation, status);
-  if (await ask((asking) => <ElevateDialog asking={asking} name={name} />)) {
+  const yes = await ask((asking) => <ElevateDialog asking={asking} name={name} />, since);
+  if (yes === null) return status;
+  if (yes) {
     const next = await elevate(status, null);
     if (next) return next;
   }

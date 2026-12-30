@@ -7,6 +7,7 @@ import { useEnvironment } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
 import { ask } from "../operations/ask";
+import { moment } from "../operations/attention";
 import { ConfirmDialog } from "../operations/confirm-dialog";
 import { attempt, elevate, type Outcome, tell } from "../operations/perform";
 import { shortName } from "../operations/short-name";
@@ -35,14 +36,17 @@ const track = (path: string, task: TaskId | null | undefined) =>
 export async function restore(subject: Subject, { path }: Version, time: string): Promise<void> {
   const { t } = useEnvironment.getState().translator;
   if (subject.path === "" || getState().tasks.has(subject.path)) return;
-  const yes = await ask((asking) => (
-    <ConfirmDialog
-      asking={asking}
-      title={t("properties.restoreTitle")}
-      description={t("properties.restoreDescription", { name: shortName(subject.name), time })}
-      confirm={t("properties.restoreConfirm")}
-    />
-  ));
+  const yes = await ask(
+    (asking) => (
+      <ConfirmDialog
+        asking={asking}
+        title={t("properties.restoreTitle")}
+        description={t("properties.restoreDescription", { name: shortName(subject.name), time })}
+        confirm={t("properties.restoreConfirm")}
+      />
+    ),
+    moment(),
+  );
   if (!yes || getState().tasks.has(subject.path)) return;
   const operation: Operation = { kind: "restoreVersion", version: path, target: subject.path };
   await carryOut(subject, path, operation, () =>

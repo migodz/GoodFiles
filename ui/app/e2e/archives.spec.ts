@@ -116,7 +116,7 @@ test("a wrong password can be corrected in the same dialog", async ({ page }) =>
   await expect(field).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(dialog(page)).toHaveCount(0);
-  await expect(page.getByText("Extracted to “秋季画册项目”")).toBeVisible();
+  await expect(page.getByText("Extracted to “印刷素材”")).toBeVisible();
 });
 
 test("a slow check shows that it goes on, and can be given up", async ({ page }) => {

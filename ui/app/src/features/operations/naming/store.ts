@@ -5,6 +5,7 @@ import { call, HostError } from "../../../core/bridge";
 import { showError, showNotice } from "../../../core/notice";
 import { childPath } from "../../folder/path";
 import { revealCurrent, select, useFolder } from "../../folder/store";
+import { type Moment, moment } from "../attention";
 import { nameReason } from "../name-reason";
 import type { NameProblem } from "../names";
 import { nameProblem } from "../names";
@@ -142,17 +143,34 @@ async function refOf({ listing, path, entry }: Naming): Promise<ItemRef> {
   return { kind: "path", path: known };
 }
 
-async function rename(naming: Naming): Promise<void> {
-  const { entry, name } = naming;
-  const operation: Operation = {
-    kind: "rename",
-    changes: [{ item: await refOf(naming), newName: name }],
-  };
+/** The new names that are being given, the last one of each item. */
+const giving = new Map<string, Promise<void>>();
+
+/** One after another: the second name is given to an item that has the first one already. */
+function rename(naming: Naming): Promise<void> {
+  const key = `${naming.listing} ${naming.entry}`;
+  const since = moment();
   // Not when a click on another item has confirmed the name.
-  const isSelected = useFolder.getState().selection.has(entry);
-  setState(({ waiting }) => ({ waiting: new Map(waiting).set(entry, naming) }));
+  const isSelected = useFolder.getState().selection.has(naming.entry);
+  const own = (giving.get(key) ?? Promise.resolve())
+    .catch(() => undefined)
+    .then(() => carryOut(naming, since, isSelected))
+    .finally(() => {
+      if (giving.get(key) === own) giving.delete(key);
+    });
+  giving.set(key, own);
+  setState(({ waiting }) => ({ waiting: new Map(waiting).set(naming.entry, naming) }));
+  return own;
+}
+
+async function carryOut(naming: Naming, since: Moment, isSelected: boolean): Promise<void> {
+  const { entry, name } = naming;
   try {
-    const outcome = await attempt(operation);
+    const operation: Operation = {
+      kind: "rename",
+      changes: [{ item: await refOf(naming), newName: name }],
+    };
+    const outcome = await attempt(operation, { since });
     tell(operation, outcome);
     if (isSelected) selectCreated(outcome);
     if (outcome.status.state === "done") await isListed(naming);

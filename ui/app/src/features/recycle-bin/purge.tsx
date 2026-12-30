@@ -2,13 +2,15 @@
 import type { ItemRef } from "@goodfiles/contracts";
 import { HardDrive, Trash } from "@phosphor-icons/react";
 import { useEnvironment, useText } from "../../core/environment";
+import { showNotice } from "../../core/notice";
 import { type Asking, ask } from "../operations/ask";
+import { moment } from "../operations/attention";
 import { ConfirmDialog } from "../operations/confirm-dialog";
 import { DeleteDialog, type Doomed } from "../operations/delete-dialog";
 import { perform } from "../operations/perform";
 import { useDriveName } from "./drive-cards";
 import css from "./purge.module.css";
-import { picturedOf, scopeOf, selectedOf, usageOf, useBin } from "./store";
+import { isReturning, picturedOf, scopeOf, selectedOf, usageOf, useBin } from "./store";
 
 const pathRef = (path: string): ItemRef => ({ kind: "path", path });
 
@@ -23,15 +25,18 @@ export async function purgeSelected(): Promise<void> {
     ? ids.map(pathRef)
     : items.reduce((sum, { size }) => sum + (size ?? 0), 0);
   const { t } = useEnvironment.getState().translator;
-  const yes = await ask((asking) => (
-    <DeleteDialog
-      asking={asking}
-      items={shown}
-      count={ids.length}
-      description={t("operations.deleteHint")}
-      total={total}
-    />
-  ));
+  const yes = await ask(
+    (asking) => (
+      <DeleteDialog
+        asking={asking}
+        items={shown}
+        count={ids.length}
+        description={t("operations.deleteHint")}
+        total={total}
+      />
+    ),
+    moment(),
+  );
   if (yes) await perform({ kind: "purge", items: ids });
 }
 
@@ -39,8 +44,11 @@ export async function purgeSelected(): Promise<void> {
 export async function emptyBin(): Promise<void> {
   // The drive that was named in the question, whatever is chosen when it is answered.
   const { drive } = useBin.getState();
-  const yes = await ask((asking) => <EmptyDialog asking={asking} drive={drive} />);
-  if (yes) await perform({ kind: "emptyRecycleBin", scope: scopeOf(drive) });
+  const yes = await ask((asking) => <EmptyDialog asking={asking} drive={drive} />, moment());
+  if (!yes) return;
+  // It can have begun while the question was open, for example in another window.
+  if (isReturning()) showNotice({ kind: "info", text: "recycle-bin.notEmptied" });
+  else await perform({ kind: "emptyRecycleBin", scope: scopeOf(drive) });
 }
 
 function EmptyDialog({ asking, drive }: { asking: Asking; drive: string | null }) {
