@@ -86,11 +86,15 @@ pub fn main() -> ExitCode {
         bootstrapper(&Folder::new(tests.len()));
         return ExitCode::SUCCESS;
     }
+    let mut failed = false;
     for (index, (name, test)) in tests.into_iter().enumerate() {
         if name.contains(&only) {
             let since = Instant::now();
-            test(&Folder::new(index));
-            println!("ok: {name} ({} ms)", since.elapsed().as_millis());
+            // The others tell more about what is wrong.
+            let result = std::panic::catch_unwind(|| test(&Folder::new(index)));
+            failed |= result.is_err();
+            let result = result.map_or("FAILED", |()| "ok");
+            println!("{result}: {name} ({} ms)", since.elapsed().as_millis());
         }
     }
     println!(
@@ -99,6 +103,9 @@ pub fn main() -> ExitCode {
         runtime_version()
     );
     assert_eq!(is_supported().unwrap(), build().unwrap() >= MINIMUM_BUILD);
+    if failed {
+        return ExitCode::FAILURE;
+    }
     ExitCode::SUCCESS
 }
 
@@ -295,16 +302,18 @@ fn within_seconds(seconds: u64, mut done: impl FnMut() -> bool) {
 
 /// False where the system cannot make one.
 fn junction(link: &Path, target: &Path) -> bool {
+    // `mklink` takes what follows a slash for an option.
+    let path = |path: &Path| path.components().collect::<PathBuf>();
     let made = Command::new("cmd")
         .args(["/c", "mklink", "/J"])
-        .args([link, target])
+        .args([path(link), path(target)])
         .output()
         .unwrap();
-    let made = made.status.success() && fs::read_dir(link).is_ok();
-    made || {
-        assert!(is_wine("junctions"));
-        false
+    if made.status.success() && fs::read_dir(link).is_ok() {
+        return true;
     }
+    assert!(is_wine("junctions"), "{made:?}");
+    false
 }
 
 fn own_folder(folder: &Folder) {
