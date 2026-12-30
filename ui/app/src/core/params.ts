@@ -29,6 +29,8 @@ export const startParams = {
   /** Number of rows in the sample folder. */
   rows: Number(params.get("rows") ?? 0),
   now: params.get("now"),
+  /** Shows a sheet of components instead of the window, see core/sheet. */
+  sheet: params.get("sheet"),
 };
 
 /** Current time; fixed in screenshots. */

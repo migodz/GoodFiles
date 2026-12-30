@@ -4,12 +4,14 @@ use std::sync::LazyLock;
 
 const FIRST: u32 = 0x3400;
 const LAST: u32 = 0x9FFF;
+/// Characters of half and full width.
+const WIDTHS: std::ops::RangeInclusive<u32> = 0xFF00..=0xFFFF;
 
 pub static TABLES: LazyLock<Tables> = LazyLock::new(Tables::load);
 
 pub struct Tables {
     pub syllables: Vec<Syllable>,
-    /// Numbers of syllables, character by character.
+    /// Numbers of syllables, character by character, the usual reading first.
     pool: Vec<u16>,
     /// Where the readings of each character from `FIRST` to `LAST` start in `pool`.
     starts: Vec<u16>,
@@ -17,8 +19,9 @@ pub struct Tables {
     others: Vec<(u32, u16, u16)>,
     /// Simplified form of each character from `FIRST` to `LAST`.
     simplified: Vec<u16>,
-    /// Characters with an accent or of another width, in ascending order, and what they become.
-    bases: Vec<(u32, u32)>,
+    /// What characters below `FIRST` and of half or full width become without accent, in the
+    /// usual width.
+    bases: Vec<u16>,
 }
 
 pub struct Syllable {
@@ -29,20 +32,28 @@ pub struct Syllable {
 impl Tables {
     fn load() -> Self {
         let mut syllables = vec![];
-        let mut readings: Vec<(u32, u16)> = vec![];
+        // Code, whether this is not the usual reading, syllable.
+        let mut readings: Vec<(u32, bool, u16)> = vec![];
         for line in include_str!("../data/pinyin.txt").lines() {
             let Some((syllable, characters)) = line.split_once(' ') else {
                 continue;
             };
             let number = syllables.len() as u16;
-            readings.extend(characters.chars().map(|c| (u32::from(c), number)));
+            let mut other = false;
+            for c in characters.chars() {
+                if c == ' ' {
+                    other = true;
+                } else {
+                    readings.push((u32::from(c), other, number));
+                }
+            }
             syllables.push(Syllable::new(syllable));
         }
         readings.sort_unstable();
 
         let mut starts = Vec::with_capacity((LAST - FIRST + 2) as usize);
         let mut others: Vec<(u32, u16, u16)> = vec![];
-        for (i, &(code, _)) in readings.iter().enumerate() {
+        for (i, &(code, ..)) in readings.iter().enumerate() {
             let i = i as u16;
             if let Some(index) = dense(code) {
                 while starts.len() <= index {
@@ -56,7 +67,7 @@ impl Tables {
             }
         }
         // Where the characters from `FIRST` to `LAST` end.
-        let end = readings.partition_point(|&(code, _)| code <= LAST) as u16;
+        let end = readings.partition_point(|&(code, ..)| code <= LAST) as u16;
         starts.resize((LAST - FIRST + 2) as usize, end);
 
         let mut simplified: Vec<u16> = (FIRST..=LAST).map(|code| code as u16).collect();
@@ -68,18 +79,19 @@ impl Tables {
                 simplified[index] = to as u16;
             }
         }
-        let mut bases: Vec<(u32, u32)> = vec![];
+        let mut bases: Vec<u16> = (0..FIRST).chain(WIDTHS).map(|code| code as u16).collect();
         for line in include_str!("../data/accents.txt").lines() {
             if let Some((base, accented)) = line.split_once(' ') {
                 let base = base.chars().next().map_or(0, u32::from);
-                bases.extend(accented.chars().map(|c| (u32::from(c), base)));
+                for index in accented.chars().filter_map(|c| base_index(u32::from(c))) {
+                    bases[index] = base as u16;
+                }
             }
         }
-        bases.sort_unstable();
         Self {
             bases,
             syllables,
-            pool: readings.into_iter().map(|(_, number)| number).collect(),
+            pool: readings.into_iter().map(|(.., number)| number).collect(),
             starts,
             others,
             simplified,
@@ -101,8 +113,7 @@ impl Tables {
 
     /// Without accent, in the usual width.
     pub fn base(&self, code: u32) -> u32 {
-        let found = self.bases.binary_search_by_key(&code, |base| base.0);
-        found.map_or(code, |i| self.bases[i].1)
+        base_index(code).map_or(code, |index| u32::from(self.bases[index]))
     }
 
     pub fn simplified(&self, code: u32) -> u32 {
@@ -114,6 +125,17 @@ fn dense(code: u32) -> Option<usize> {
     (FIRST..=LAST)
         .contains(&code)
         .then(|| (code - FIRST) as usize)
+}
+
+fn base_index(code: u32) -> Option<usize> {
+    let index = if code < FIRST {
+        code
+    } else {
+        WIDTHS
+            .contains(&code)
+            .then(|| FIRST + code - WIDTHS.start())?
+    };
+    Some(index as usize)
 }
 
 impl Syllable {
@@ -152,8 +174,8 @@ mod tests {
 
     #[test]
     fn characters_have_all_their_modern_readings() {
-        assert_eq!(read('重'), ["chong", "zhong"]);
-        assert_eq!(read('绿'), ["lu", "lv"]);
+        assert_eq!(read('重'), ["zhong", "chong"]);
+        assert_eq!(read('绿'), ["lv", "lu"]);
         assert_eq!(read('〇'), ["ling"]);
         assert_eq!(read('龥'), ["yu"]);
         // In the standard list of 2013, beyond the first 65,536 characters.

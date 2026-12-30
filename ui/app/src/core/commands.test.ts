@@ -1,6 +1,6 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { HostError } from "./bridge";
-import { runCommand, shortcutOf } from "./commands";
+import { needsKey, runCommand, shortcutOf } from "./commands";
 import { installFeatures } from "./feature";
 import { closeNotice, useNotice } from "./notice";
 
@@ -20,6 +20,28 @@ test("letters follow the keyboard layout", () => {
 test("shortcuts work while the keyboard types no Latin letters", () => {
   expect(press("Process", "KeyK")).toBe("Ctrl+K");
   expect(press("л", "KeyK")).toBe("Ctrl+K");
+});
+
+test("what has the keyboard keeps only the keys that it needs", () => {
+  // Answers like an element of this kind.
+  const at = (kind: "text" | "choice" | "button") => ({
+    matches: (selector: string) =>
+      selector.includes("checkbox")
+        ? kind === "choice"
+        : selector.startsWith("input")
+          ? kind !== "button"
+          : kind === "button",
+  });
+  expect(needsKey(at("text"), "Esc")).toBe(true);
+  expect(needsKey(at("text"), "Ctrl+A")).toBe(true);
+  expect(needsKey(at("text"), "Ctrl+K")).toBe(false);
+  expect(needsKey(at("choice"), "Space")).toBe(true);
+  expect(needsKey(at("choice"), "Shift+Left")).toBe(true);
+  expect(needsKey(at("choice"), "Esc")).toBe(false);
+  expect(needsKey(at("choice"), "Ctrl+A")).toBe(false);
+  expect(needsKey(at("button"), "Enter")).toBe(true);
+  expect(needsKey(at("button"), "Down")).toBe(false);
+  expect(needsKey(null, "Enter")).toBe(false);
 });
 
 test("a command that fails says why, and one that does not apply does nothing", async () => {

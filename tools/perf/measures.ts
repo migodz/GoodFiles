@@ -157,11 +157,20 @@ const watchRests = (page: Page): Promise<void> =>
       handled.port2.postMessage(null);
     };
     view.addEventListener("scroll", scrolled, { capture: true });
-    // What changes within the scroll event is the drag itself.
-    const changes = new MutationObserver(() => {
-      if (resting && !scrolling) left = Math.min(left, 3);
+    // What changes within the scroll event is the drag itself. Later, only rows that move or are
+    // new count: the contents of a row, such as a picture, can come at any time.
+    const changes = new MutationObserver((records) => {
+      const rowsChanged = records.some(
+        ({ target }) => target === rows || target.parentNode === rows,
+      );
+      if (rowsChanged && resting && !scrolling) left = Math.min(left, 3);
     });
-    changes.observe(rows, { attributes: true, childList: true, subtree: true });
+    changes.observe(rows, {
+      attributes: true,
+      attributeFilter: ["style"],
+      childList: true,
+      subtree: true,
+    });
     let frame = 0;
     const next = () => {
       const now = performance.now();
@@ -281,8 +290,9 @@ async function drag<T>(
   const result = await record(async () => {
     let start = performance.now();
     let rests = 0;
-    for (let part = 0; part < 1; part = (performance.now() - start) / 2000) {
-      const y = top + travel * (1 - Math.abs(1 - 2 * part));
+    // On a slow computer the time can be over before the last stop.
+    for (let part = 0; part < 1 || (rest && rests < 5); part = (performance.now() - start) / 2000) {
+      const y = top + travel * (1 - Math.abs(1 - 2 * Math.min(1, part)));
       if (rest && part * 6 > rests + 1) {
         rests++;
         const stopped = performance.now();
@@ -302,7 +312,7 @@ export const dragScrollBar = (page: Page) =>
 
 /**
  * One value for each rest, so that hundreds of ordinary frames do not hide it. A rest in which
- * the list draws nothing has none.
+ * the list draws nothing has none; after the first such rest, the others do not wait.
  */
 export async function dragWithRests(page: Page): Promise<{ longest: number[]; work: number[] }> {
   const longest: number[] = [];
@@ -311,7 +321,9 @@ export async function dragWithRests(page: Page): Promise<{ longest: number[]; wo
     page.evaluate(() => (globalThis as { perfRests?: Rests }).perfRests?.longest ?? []);
   await watchRests(page);
   const meter = await workMeter(page);
+  let draws = true;
   const rest = async (step: () => Promise<void>) => {
+    if (!draws) return step();
     const { length } = await ended();
     const before = await meter.worked();
     await step();
@@ -324,6 +336,7 @@ export async function dragWithRests(page: Page): Promise<{ longest: number[]; wo
         return;
       }
     }
+    draws = false;
   };
   await drag(page, rest, (action) => action());
   await meter.close();

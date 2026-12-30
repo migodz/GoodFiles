@@ -24,7 +24,7 @@
   {"id": "ai-rename", "title": "AI 批量重命名", "group": "ai", "size": [1440, 900], "board": "4-Rename", "titleEn": "AI batch rename"},
   {"id": "ai-organise", "title": "AI 整理", "group": "ai", "size": [1440, 900], "board": "4-Organise", "titleEn": "AI organize"},
   {"id": "context-menu", "title": "右键菜单", "group": "operations", "size": [1440, 900], "board": "5-Context", "titleEn": "Context menu"},
-  {"id": "menus", "title": "工具栏与标签页菜单", "group": "operations", "size": [1888, 620], "board": "5-Menus", "titleEn": "Toolbar and tab menus"},
+  {"id": "menus", "title": "工具栏与标签页菜单", "group": "operations", "size": [1888, 700], "board": "5-Menus", "titleEn": "Toolbar and tab menus"},
   {"id": "transfers", "title": "传输", "group": "operations", "size": [1440, 900], "board": "5-Transfer", "titleEn": "Transfers"},
   {"id": "conflict", "title": "同名文件处理", "group": "operations", "size": [1440, 900], "board": "5-Conflict", "titleEn": "Files with the same name"},
   {"id": "delete-confirm", "title": "永久删除", "group": "operations", "size": [1440, 900], "board": "5-Delete", "titleEn": "Permanent deletion"},
@@ -45,5 +45,14 @@
   {"id": "state-denied", "title": "没有访问权限", "group": "states", "size": [1440, 900], "board": "7-Denied", "titleEn": "Access denied"},
   {"id": "state-offline", "title": "网络位置已断开", "group": "states", "size": [1440, 900], "board": "7-Offline", "titleEn": "Network location disconnected"},
   {"id": "state-loading", "title": "正在读取", "group": "states", "size": [1440, 900], "board": "7-Loading", "titleEn": "Loading"},
+  {"id": "recent", "title": "最近使用", "group": "library", "size": [1440, 900], "board": "13-Recent", "titleEn": "Recent"},
+  {"id": "recycle-bin", "title": "回收站", "group": "library", "size": [1440, 900], "board": "13-Bin", "titleEn": "Recycle Bin"},
+  {"id": "recycle-bin-selection", "title": "回收站，多选", "group": "library", "size": [1440, 900], "board": "13-BinMulti", "titleEn": "Recycle Bin, multiple selection"},
+  {"id": "recycle-bin-empty", "title": "清空回收站", "group": "library", "size": [1440, 900], "board": "13-BinEmpty", "titleEn": "Empty Recycle Bin"},
+  {"id": "tag", "title": "标签中的项目", "group": "library", "size": [1440, 900], "board": "13-Tag", "titleEn": "Items with a tag"},
+  {"id": "tags", "title": "标签管理", "group": "library", "size": [1440, 900], "board": "13-Tags", "titleEn": "Manage tags"},
+  {"id": "quick-preview", "title": "快速预览", "group": "library", "size": [1440, 900], "board": "13-Quick", "titleEn": "Quick preview"},
+  {"id": "batch-rename", "title": "批量重命名，按规则", "group": "library", "size": [1440, 900], "board": "13-Batch", "titleEn": "Batch rename by rules"},
+  {"id": "dialogs", "title": "补充对话框", "group": "library", "size": [2116, 1060], "board": "13-Dialogs", "titleEn": "Additional dialogs"},
   {"id": "components", "title": "组件与状态", "group": "reference", "size": [1904, 820], "board": "9-Components", "titleEn": "Components and states"}
 ]
