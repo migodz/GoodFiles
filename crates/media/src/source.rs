@@ -178,6 +178,11 @@ impl<'a> Source<'a> {
     }
 
     fn load(&mut self) -> io::Result<()> {
+        // After a jump little may be needed: a list at the end, or a sound at many places.
+        let goes_on = self.position == self.block_start + self.block.len() as u64;
+        if !goes_on && self.position > 0 {
+            self.next_block = FIRST_BLOCK;
+        }
         let mut block = std::mem::take(&mut self.block);
         block.clear();
         let gone = |_| io::Error::from(io::ErrorKind::BrokenPipe);

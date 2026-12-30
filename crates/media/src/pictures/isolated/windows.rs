@@ -128,6 +128,21 @@ impl File<'_> {
     }
 }
 
+/// Makes a picture smaller, turns it and encodes it.
+pub fn encode_frame(
+    pixels: &Pixels,
+    orientation: u8,
+    step: u32,
+) -> std::result::Result<Encoded, ErrorInfo> {
+    let encode = || {
+        let imaging = Imaging::new()?;
+        let target = fit(pixels.width, pixels.height, step);
+        let smaller = imaging.scaled(&imaging.keep(pixels)?, target, false)?;
+        imaging.encode(&smaller.turned(orientation), false)
+    };
+    encode().map_err(refused)
+}
+
 struct Imaging(IWICImagingFactory);
 
 fn dimensions(source: &IWICBitmapSource) -> Result<(u32, u32)> {

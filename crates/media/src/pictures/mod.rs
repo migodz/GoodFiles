@@ -6,7 +6,7 @@
 //!   from memory or from the cache on the disk; only unknown files go to the separate process.
 //! - An address is `/<token>` for the picture of a file, `/<token>/file` for the file as it is,
 //!   `/<token>/page/<n>` for a page of a document and `/<token>/inside/<n>` for a picture that
-//!   lies inside a document or an archive.
+//!   lies inside a document or an archive. `playable` has those that a player needs.
 //! - It is answered from the cache, with the file itself, or by decoding. This process
 //!   passes bytes on and looks at the first few to tell formats apart, but never parses them.
 //! - Only `isolated` reads the contents. It runs in the separate process.
@@ -15,15 +15,17 @@ mod cache;
 pub mod contents;
 mod facts;
 pub mod isolated;
+mod playable;
 mod released;
 #[cfg(test)]
 mod scrolling;
 mod serve;
 mod tokens;
-mod turns;
+pub mod turns;
 
 use crate::Media;
-use cache::{Cache, Key, Stored, key_of};
+use cache::Cache;
+pub use cache::{Key, Stored, key_of};
 pub use facts::{Facts, State, Version};
 use gf_contracts::media::{
     CacheInfo, ClearCache, GetCacheInfo, GetVisuals, PICTURE_HOST, Release, VisualInfo, Visuals,
@@ -33,6 +35,7 @@ use gf_contracts::{Empty, ErrorCode, FileKind, ItemRef};
 use gf_runtime::{Builder, CancelToken, Context, Result};
 use gf_worker::{Answer, Failure, FilePath, Profile, Services, Workers};
 use isolated::{Measure, Measured};
+pub use serve::Missing;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -78,23 +81,38 @@ pub struct Pictures {
 pub struct Address(String);
 
 impl Address {
-    pub fn picture(self) -> String {
-        self.0
+    pub fn picture(&self) -> String {
+        self.0.clone()
     }
 
     /// The file as it is.
-    pub fn file(self) -> String {
-        self.0 + "/file"
+    pub fn file(&self) -> String {
+        format!("{}/file", self.0)
     }
 
     /// `/<page>` is added to it, from 1.
-    pub fn pages(self) -> String {
-        self.0 + "/page"
+    pub fn pages(&self) -> String {
+        format!("{}/page", self.0)
     }
 
     /// A picture inside the file, by its number there.
-    pub fn inside(self, number: u32) -> String {
+    pub fn inside(&self, number: u32) -> String {
         format!("{}/inside/{number}", self.0)
+    }
+
+    /// Of an album, or a picture from a video.
+    pub fn cover(&self) -> String {
+        format!("{}/cover", self.0)
+    }
+
+    /// A picture from a video, by its time in milliseconds.
+    pub fn frame(&self, time: u32) -> String {
+        format!("{}/frame/{time}", self.0)
+    }
+
+    /// A file beside a video.
+    pub fn subtitles(&self, id: u64) -> String {
+        format!("{}/subtitles/{id:x}", self.0)
     }
 }
 
@@ -145,7 +163,8 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     });
     let this = media.clone();
     builder.resources(PICTURE_HOST, move |context, request| {
-        this.pictures.answer(context, &this.previews, request)
+        let playable = this.pictures.playable(&this.playback, context, request);
+        playable.unwrap_or_else(|| this.pictures.answer(context, &this.previews, request))
     });
 }
 

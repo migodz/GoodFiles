@@ -6,15 +6,17 @@
 mod extract;
 mod location;
 mod pictures;
+mod playback;
 mod preview;
 mod properties;
 mod requests;
 mod source;
 mod text;
 
-use gf_runtime::{Builder, Module, WindowId};
+use gf_contracts::media::Preview;
+use gf_runtime::{Builder, CancelToken, Module, Result, WindowId};
 use gf_worker::Services;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// The functions that run in the separate process.
@@ -24,12 +26,15 @@ pub fn register_isolated(services: &mut Services) {
     preview::register(services);
     let mut readers = properties::Readers::default();
     preview::add_properties(&mut readers);
+    playback::isolated::add_properties(&mut readers);
     readers.register(services);
+    playback::isolated::register(services);
 }
 
 pub struct Media {
     extractions: extract::Extractions,
     pictures: pictures::Pictures,
+    playback: playback::Playback,
     previews: preview::host::Previews,
     properties: properties::PropertiesOfFiles,
     requests: Arc<requests::Requests>,
@@ -56,10 +61,19 @@ impl Media {
         Self {
             extractions: extract::Extractions::new(program.clone()),
             pictures: pictures::Pictures::new(program.clone(), data),
+            playback: playback::Playback::new(program.clone()),
             previews: preview::host::Previews::new(program.clone()),
             properties: properties::PropertiesOfFiles::new(program),
             requests: Arc::default(),
         }
+    }
+}
+
+impl Media {
+    /// `Preview::Media` of a file with sound or video, for `media.preview`. Fails with
+    /// `unsupported` for contents that this computer cannot read.
+    pub fn preview_playable(&self, path: &Path, cancel: &CancelToken) -> Result<Preview> {
+        self.playback.preview(&self.pictures, path, cancel)
     }
 }
 
@@ -71,6 +85,7 @@ impl Module for Media {
     fn register(self: Arc<Self>, builder: &mut Builder) {
         extract::register(&self, builder);
         pictures::register(&self, builder);
+        playback::register(&self, builder);
         preview::host::register(&self, builder);
         properties::register(&self, builder);
         requests::Requests::register(&self.requests, builder);

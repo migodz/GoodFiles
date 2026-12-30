@@ -7,6 +7,7 @@ use super::isolated::{Decode, DecodeParams, Encoding, Size};
 use super::tokens::Known;
 use super::turns::Turns;
 use super::{LARGEST, Pictures, after, may_read};
+use crate::playback::media_type;
 use crate::preview::host::Previews;
 use crate::preview::{PictureIn, ReadPicture};
 use crate::source::only_in_cloud;
@@ -47,7 +48,7 @@ pub enum Missing {
 }
 
 impl Missing {
-    fn status(self) -> u16 {
+    pub fn status(self) -> u16 {
         match self {
             Self::Gone => 404,
             Self::NotShown | Self::Itself => 415,
@@ -72,7 +73,7 @@ pub enum Made {
 }
 
 pub type Decoded = Result<Made, Missing>;
-type Answer = Result<Resource, Missing>;
+pub type Answer = Result<Resource, Missing>;
 
 /// The part of the address after the token.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -137,7 +138,7 @@ impl Wanted {
 }
 
 /// Longer side of the picture that is at least this wide, but not larger than the original.
-fn step_for(width: u32, facts: Facts) -> u32 {
+pub fn step_for(width: u32, facts: Facts) -> u32 {
     let longer = facts.longer_side();
     let needed = if longer == 0 {
         // The size is unknown; most pictures are not much higher than wide.
@@ -159,12 +160,7 @@ fn step_of_part(width: u32) -> u32 {
 
 /// Media type of a file that is served as it is, by its first bytes.
 fn type_of_file(head: &[u8]) -> Option<&'static str> {
-    font_type(head).or_else(|| type_of_sound_or_video(head))
-}
-
-/// Belongs to the module that plays them, `playback::media_type`.
-fn type_of_sound_or_video(_head: &[u8]) -> Option<&'static str> {
-    None
+    font_type(head).or_else(|| media_type(head))
 }
 
 /// The page and the pictures have different hosts. Only the pages of the application can ask:
@@ -172,7 +168,7 @@ fn type_of_sound_or_video(_head: &[u8]) -> Option<&'static str> {
 const FOR_EVERY_PAGE: (&str, &str) = ("Access-Control-Allow-Origin", "*");
 
 /// Not kept by the browser, because the reason may pass.
-fn refused(status: u16) -> Resource {
+pub fn refused(status: u16) -> Resource {
     let (name, value) = FOR_EVERY_PAGE;
     let mut answer = Resource::status(status);
     answer.headers.push((name, value.into()));
@@ -180,7 +176,7 @@ fn refused(status: u16) -> Resource {
     answer
 }
 
-fn finished(kind: &str, body: Vec<u8>) -> Resource {
+pub fn finished(kind: &str, body: Vec<u8>) -> Resource {
     let (name, value) = FOR_EVERY_PAGE;
     let mut answer = Resource::bytes(kind, body);
     answer.headers.extend([
@@ -194,7 +190,7 @@ fn finished(kind: &str, body: Vec<u8>) -> Resource {
     answer
 }
 
-fn picture(stored: Stored) -> Resource {
+pub fn picture(stored: Stored) -> Resource {
     let kind = match stored.encoding {
         Encoding::Jpeg => "image/jpeg",
         Encoding::Png => "image/png",
@@ -509,7 +505,7 @@ fn compare(now: &Metadata, file: &Known) -> Result<(), Missing> {
     }
 }
 
-fn check(file: &Known) -> Result<(), Missing> {
+pub fn check(file: &Known) -> Result<(), Missing> {
     let now = std::fs::metadata(&file.path);
     compare(&now.map_err(|error| Missing::after(&error))?, file)
 }
@@ -519,15 +515,15 @@ fn can_show_itself(file: &Known) -> bool {
 }
 
 /// A file that is still the one that the token stands for.
-struct Opened {
+pub struct Opened {
     file: File,
     length: u64,
     /// The first bytes, which tell what it is.
-    head: Vec<u8>,
+    pub head: Vec<u8>,
 }
 
 impl Opened {
-    fn new(known: &Known) -> Result<Self, Missing> {
+    pub fn new(known: &Known) -> Result<Self, Missing> {
         let mut head = Vec::with_capacity(HEAD);
         let open = || {
             let file = File::open(&known.path)?;
@@ -549,7 +545,7 @@ impl Opened {
         Format::of(&self.head)?.media_type()
     }
 
-    fn answer(mut self, kind: &str, range: Option<&str>, gone: &dyn Fn() -> bool) -> Answer {
+    pub fn answer(mut self, kind: &str, range: Option<&str>, gone: &dyn Fn() -> bool) -> Answer {
         let Some(range) = range else {
             if self.length > LONGEST_ANSWER {
                 return Err(Missing::NotShown);
