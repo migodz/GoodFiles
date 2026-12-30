@@ -63,3 +63,25 @@ test("a measurement that is gone counts as worse", () => {
   expect(compare({ start: [1] }, {})[0]?.worse).toBe(true);
   expect(compare({ start: [1] }, { start: [] })[0]?.worse).toBe(true);
 });
+
+test("half a millisecond more work in every frame is worse, although no frame is late yet", () => {
+  const name = "scroll: work per frame";
+  const worse = (before: number[], after: number[]) =>
+    compare({ [name]: before }, { [name]: after })[0]?.worse;
+  expect(worse([2.9, 3, 3, 3.1, 3.2], [3.7, 3.8, 3.8, 3.9, 4])).toBe(true);
+  expect(worse([2.9, 3, 3, 3.1, 3.2], [3, 3.2, 3.3, 3.3, 3.4])).toBe(false);
+});
+
+test("a few samples with missing rows are worse than none", () => {
+  const name = "scroll bar: missing rows";
+  const worse = (before: number, after: number) =>
+    compare({ [name]: mixed(1500, 0, 40, before) }, { [name]: mixed(1500, 0, 40, after) })[0]
+      ?.worse;
+  expect(worse(0, 0.1)).toBe(true);
+  expect(worse(0, 4 / 1500)).toBe(true);
+  // One stop of the computer.
+  expect(worse(0, 3 / 1500)).toBe(false);
+  expect(worse(0, 0)).toBe(false);
+  expect(worse(0.01, 0.015)).toBe(false);
+  expect(worse(0.01, 0.03)).toBe(true);
+});
