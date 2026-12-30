@@ -2,6 +2,9 @@ use crate::{Attempt, Failure, Installation, PROGRAM, State, Trial};
 use std::fs;
 use std::path::PathBuf;
 
+mod manifest;
+mod package;
+
 /// An installation with these versions, removed at the end.
 struct Folder(Installation);
 

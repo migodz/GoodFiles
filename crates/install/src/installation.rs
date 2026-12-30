@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 /// goodfiles.exe            the launcher, whose path never changes
 /// state.json               which version runs
 /// versions/<name>/         one version, complete as soon as it has this name
+/// versions/~<name>/        one that is being prepared
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Installation {
@@ -192,8 +193,12 @@ impl Installation {
     }
 
     /// Removes versions that nothing needs any more, and what an interrupted download left.
-    /// What is still in use stays until the next time.
+    /// What is still in use stays until the next time, and so does everything while a version
+    /// is being prepared, which may copy from any of them.
     pub fn tidy(&self) -> io::Result<()> {
+        let Some(_preparing) = self.preparing()? else {
+            return Ok(());
+        };
         let _lock = self.lock("state.lock")?;
         let state = self.state()?;
         for entry in fs::read_dir(self.versions())?.flatten() {
@@ -266,7 +271,7 @@ const SHARING_VIOLATION: i32 = 32;
 
 /// A version number has no characters that lead out of the installation, so a damaged state
 /// never does.
-fn is_name(name: &str) -> bool {
+pub(crate) fn is_name(name: &str) -> bool {
     name.len() <= 64 && semver::Version::parse(name).is_ok()
 }
 
