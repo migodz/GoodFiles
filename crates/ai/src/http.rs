@@ -68,12 +68,16 @@ impl Gate {
     pub fn set(&self, open: bool) {
         self.open.store(open, Ordering::SeqCst);
     }
+
+    pub fn is_open(&self) -> bool {
+        self.open.load(Ordering::SeqCst)
+    }
 }
 
 impl Http for Gate {
     fn send(&self, request: &Request, cancel: &CancelToken) -> Result<Response> {
         cancel.check()?;
-        if !self.open.load(Ordering::SeqCst) {
+        if !self.is_open() {
             return Err(ErrorCode::Unavailable.into());
         }
         self.http.send(request, cancel)

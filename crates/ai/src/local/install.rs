@@ -241,19 +241,25 @@ impl Installer {
             let mut entries = fs::read_dir(path).into_iter().flatten().flatten();
             entries.any(|entry| entry.path().extension().is_some_and(|e| e == "gguf"))
         });
+        let mut unneeded = vec![];
         for piece in self.work.pieces() {
-            let _ = fs::remove_file(&piece.part);
             if piece.is_program {
-                let _ = fs::remove_dir_all(unpacked(&piece.place));
-                if !programs.is_empty() {
-                    let _ = fs::remove_dir_all(&piece.place);
-                }
-            } else if !models.is_empty() {
-                let _ = fs::remove_file(&piece.place);
+                unneeded.push(unpacked(&piece.place));
+            }
+            let others = if piece.is_program { &programs } else { &models };
+            if !others.is_empty() {
+                unneeded.push(piece.place);
+            }
+            unneeded.push(piece.part);
+        }
+        let mut removed = Ok(());
+        for path in unneeded {
+            if let Err(error) = delete(&path) {
+                removed = Err(self.work.disk(&error));
             }
         }
         self.work.report(self.work.on_disk());
-        Ok(())
+        removed
     }
 
     /// Deletes everything that was installed. The server must not run, because it keeps the

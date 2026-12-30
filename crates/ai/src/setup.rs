@@ -22,10 +22,8 @@ pub fn check(setup: CloudSetup, stored: Option<&CloudSetup>) -> Result<CloudSetu
         return Err(ErrorCode::InvalidRequest.into());
     }
 
-    let own = stored.filter(|stored| {
-        stored.provider == setup.provider
-            && Address::parse(&stored.base_url).is_ok_and(|old| old.same_server(&address))
-    });
+    let own = stored
+        .filter(|stored| stored.provider == setup.provider && is_at(&stored.base_url, &address));
     let entered = setup.api_key.map(|Secret(key)| key.trim().to_owned());
     let key = match entered {
         None => own.and_then(|own| own.api_key.clone()),
@@ -48,6 +46,23 @@ pub fn check(setup: CloudSetup, stored: Option<&CloudSetup>) -> Result<CloudSetu
         return Err(ErrorCode::InvalidRequest.into());
     }
     Ok(checked)
+}
+
+/// The server alone, by which it is told from others.
+pub fn server(setup: &CloudSetup) -> Option<String> {
+    let address = Address::parse(&setup.base_url).ok()?;
+    let path = String::new();
+    Some(Address { path, ..address }.to_string())
+}
+
+/// Whether the same server receives the data as before.
+pub fn same_server(stored: Option<&CloudSetup>, new: &CloudSetup) -> bool {
+    let new = Address::parse(&new.base_url);
+    stored.is_some_and(|stored| new.is_ok_and(|new| is_at(&stored.base_url, &new)))
+}
+
+fn is_at(url: &str, address: &Address) -> bool {
+    Address::parse(url).is_ok_and(|old| old.same_server(address))
 }
 
 #[cfg(test)]

@@ -434,6 +434,33 @@ fn cancelling_leaves_only_what_an_older_version_uses() {
 }
 
 #[test]
+fn cancelling_tells_what_could_not_be_deleted() {
+    let setup = Setup::new("cancelled-stuck");
+    let old = setup.root().join("program-1");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(old.join("server.exe"), b"old").unwrap();
+    setup.list(&["program-1"]);
+    let archive = setup.root().join("program.zip.part");
+    fs::write(&archive, b"begun").unwrap();
+    let folder = setup.root().join("model-2");
+    // Another program keeps the file open.
+    #[cfg(windows)]
+    let _held = {
+        fs::create_dir(&folder).unwrap();
+        fs::write(setup.part(), b"begun").unwrap();
+        system::open_unchanging(&setup.part()).unwrap()
+    };
+    // Elsewhere that does not matter, but a file in place of the folder does.
+    #[cfg(not(windows))]
+    fs::write(&folder, b"").unwrap();
+
+    let error = setup.installer().cancel().unwrap_err();
+    assert_eq!(error.path, Some(setup.root().to_string_lossy().into()));
+    assert!(folder.exists() && !archive.exists());
+    assert_eq!(setup.entries("program-1"), ["server.exe"]);
+}
+
+#[test]
 fn cancels_a_download_that_runs() {
     let setup = Setup::new("cancelled-running");
     *lock(&setup.mirrors.breaks_after) = Some(100_000);

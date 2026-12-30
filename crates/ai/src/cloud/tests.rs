@@ -709,6 +709,11 @@ fn a_test_lists_the_models_without_using_one() {
     );
     assert_eq!(models.unwrap(), ["a"]);
 
+    // Ollama without a model.
+    let empty = error(200, json!({"object": "list", "data": null}));
+    let (models, _) = list("ollama", vec![empty]);
+    assert_eq!(models.unwrap(), Vec::<String>::new());
+
     // No list, but a service.
     let nothing = || error(404, json!({"error": "not found"}));
     let (models, _) = list("other", vec![nothing(), error(422, json!({"error": {}}))]);
