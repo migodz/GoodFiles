@@ -100,6 +100,8 @@ test("a long path is folded in its middle", async ({ page }) => {
   await expect(long.getByRole("button")).toHaveAccessibleDescription(
     "D:\\工作\\归档\\2024\\Contracts and quotations of the autumn catalogue\\证件扫描件",
   );
+  // Not while the window is still growing.
+  await expect(dialog(page)).toHaveCSS("transform", "none");
   await shown.hover();
   await expect(page.locator("[class*=tooltip]")).toHaveText(
     "D:\\工作\\归档\\2024\\Contracts and quotations of the autumn catalogue\\证件扫描件",
@@ -241,6 +243,7 @@ test.describe("the activity", () => {
     await expect(dialog(page).getByRole("button", { name: "关闭设置" })).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(list(page)).toBeFocused();
+    await expect(page.locator("#activity-0")).toBeVisible();
     await page.keyboard.press("ArrowDown");
     const second = page.locator("#activity-1");
     await expect(list(page)).toHaveAttribute("aria-activedescendant", "activity-1");
@@ -259,6 +262,17 @@ test.describe("the activity", () => {
       return element.getBoundingClientRect().bottom - (row?.bottom ?? Number.NaN);
     });
     expect(room).toBeGreaterThanOrEqual(56);
+  });
+
+  test("keys that come before the first rows do no harm", async ({ page }) => {
+    await start(page, "history-slow");
+    await open(page).click();
+    await list(page).focus();
+    for (const key of ["ArrowDown", "End", "Enter"]) await page.keyboard.press(key);
+    await expect(list(page)).toHaveAttribute("aria-busy", "true");
+    await expect(page.locator("#activity-0")).toBeVisible();
+    await expect(list(page)).toHaveAttribute("aria-activedescendant", "activity-0");
+    await expect(page.locator("#activity-0").getByRole("button")).toBeVisible();
   });
 
   test("a change that cannot be taken back says why", async ({ page }) => {

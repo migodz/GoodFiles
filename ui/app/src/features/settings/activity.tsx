@@ -47,7 +47,7 @@ export default function Activity() {
     (list.current ?? root.current)?.focus({ preventScroll: true });
   }, [reason]);
   const goTo = (row: number) => {
-    const next = Math.min(Math.max(row, 0), entries.length - 1);
+    const next = Math.max(0, Math.min(row, entries.length - 1));
     setCurrent(next);
     setReveal({ row: next });
   };

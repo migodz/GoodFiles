@@ -130,8 +130,8 @@ export const indexHandlers: MockHandlers = {
     await soon();
     if (state === "index-refuses") throw new HostError({ code: "diskFull" });
     setTimeout(() => change(host, { paused: false, ...all("rebuilding", 0.3) }), 50);
-    setTimeout(() => change(host, all("rebuilding", 0.8)), 400);
-    setTimeout(() => change(host, all("ready")), 750);
+    setTimeout(() => change(host, all("rebuilding", 0.8)), 1200);
+    setTimeout(() => change(host, all("ready")), 2400);
     return {};
   },
   "shell.pick": async () => {

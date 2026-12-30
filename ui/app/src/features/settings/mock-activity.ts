@@ -57,7 +57,7 @@ let journal: JournalEntry[] = Array.from(
 );
 if (state === "history-empty") journal = [];
 
-const soon = () => new Promise((done) => setTimeout(done, 40));
+const soon = (ms = 40) => new Promise((done) => setTimeout(done, ms));
 let failures = state === "history-fails" ? 1 : 0;
 let task = 7000;
 
@@ -68,14 +68,14 @@ const clears = async () => {
 };
 
 /**
- * `history-empty`, `history-long`, `history-fails` (reads on the second try),
+ * `history-empty`, `history-long`, `history-slow`, `history-fails` (reads on the second try),
  * `history-breaks` (the second part cannot be read the first time), `history-changed` (nothing
  * can be undone), `history-in-use` (some of it cannot be cleared), `apps-connected` and
  * `apps-cloud` (with a model that is not on this device).
  */
 export const activityHandlers: MockHandlers = {
   "ops.journal": async ({ limit, before }) => {
-    await soon();
+    await soon(state === "history-slow" ? 1000 : 40);
     if (failures > 0) {
       failures -= 1;
       throw new HostError({ code: "internal" });

@@ -103,9 +103,10 @@ test("an index that cannot be built again says why", async ({ page }) => {
   await card(page).getByRole("button").click();
   await asking(page).getByRole("button", { name: "重建索引" }).click();
   await expect(dialog(page).getByRole("alert")).toContainText("索引未能更新");
-  await expect(card(page).getByRole("button", { name: "重建索引" })).not.toHaveAttribute(
-    "aria-busy",
-  );
+  await expect(asking(page)).toHaveCount(0);
+  const button = card(page).getByRole("button", { name: "重建索引" });
+  await expect(button).toBeEnabled();
+  await expect(button).not.toHaveAttribute("aria-busy");
 });
 
 test("while a question is open, the keys belong to it", async ({ page }) => {
