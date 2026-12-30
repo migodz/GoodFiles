@@ -1,9 +1,15 @@
 //! What applications and Windows have registered.
 
-use windows::Win32::Foundation::{ERROR_MORE_DATA, ERROR_SUCCESS};
+use crate::items;
+use gf_runtime::Result;
+use windows::Win32::Foundation::{
+    ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS, WIN32_ERROR,
+};
 use windows::Win32::System::Registry::{
-    HKEY, HKEY_CLASSES_ROOT, KEY_QUERY_VALUE, KEY_READ, REG_SZ, REG_VALUE_TYPE, RRF_RT_ANY,
-    RRF_RT_REG_SZ, RegCloseKey, RegEnumKeyExW, RegGetValueW, RegOpenKeyExW,
+    HKEY, HKEY_CLASSES_ROOT, HKEY_CURRENT_USER, KEY_QUERY_VALUE, KEY_READ, KEY_WRITE,
+    REG_OPEN_CREATE_OPTIONS, REG_OPTION_NON_VOLATILE, REG_SZ, REG_VALUE_TYPE, RRF_RT_ANY,
+    RRF_RT_REG_SZ, RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteTreeW, RegDeleteValueW,
+    RegEnumKeyExW, RegGetValueW, RegOpenKeyExW, RegQueryInfoKeyW, RegQueryValueExW, RegSetValueExW,
 };
 use windows::core::{HSTRING, PWSTR, w};
 
@@ -112,12 +118,191 @@ impl Key {
     }
 }
 
+/// Contents of a value exactly as they are stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Raw {
+    pub kind: REG_VALUE_TYPE,
+    pub bytes: Vec<u8>,
+}
+
+impl Raw {
+    pub fn text(text: &str) -> Self {
+        let units = text.encode_utf16().chain([0]);
+        Self {
+            kind: REG_SZ,
+            bytes: units.flat_map(u16::to_le_bytes).collect(),
+        }
+    }
+}
+
+/// The keys of the person who is signed in. Nothing else in the registry is ever changed.
+#[derive(Debug, Clone)]
+pub struct UserKeys {
+    /// Empty, or a key of a test with a backslash at the end.
+    below: String,
+    /// Whether new keys stay when Windows ends.
+    kept: REG_OPEN_CREATE_OPTIONS,
+}
+
+impl UserKeys {
+    pub fn real() -> Self {
+        Self {
+            below: String::new(),
+            kept: REG_OPTION_NON_VOLATILE,
+        }
+    }
+
+    fn path(&self, key: &str) -> HSTRING {
+        HSTRING::from(format!("{}{key}", self.below))
+    }
+
+    pub fn exists(&self, key: &str) -> bool {
+        self.open(key).is_some()
+    }
+
+    pub fn open(&self, key: &str) -> Option<Key> {
+        Key(HKEY_CURRENT_USER).open(&self.path(key).to_string())
+    }
+
+    pub fn raw(&self, key: &str, value: &str) -> Option<Raw> {
+        let key = self.open(key)?;
+        let value = HSTRING::from(value);
+        let mut kind = REG_VALUE_TYPE::default();
+        let mut read = |bytes: &mut [u8]| {
+            let mut size = bytes.len() as u32;
+            // SAFETY: the text lives until the call returns, and `size` is that of the buffer.
+            let result = unsafe {
+                let buffer = Some(bytes.as_mut_ptr());
+                let (kind, size) = (Some(&raw mut kind), Some(&raw mut size));
+                RegQueryValueExW(key.0, &value, None, kind, buffer, size)
+            };
+            (result, size as usize)
+        };
+        let mut bytes = Vec::new();
+        loop {
+            match read(&mut bytes) {
+                (ERROR_SUCCESS, size) if size <= bytes.len() => {
+                    bytes.truncate(size);
+                    break;
+                }
+                (ERROR_SUCCESS | ERROR_MORE_DATA, size) => bytes.resize(size, 0),
+                _ => return None,
+            }
+        }
+        // Windows adds the zero at the end of a text that is stored without it, but only when the
+        // buffer has space for it.
+        while bytes.ends_with(&[0, 0]) {
+            let mut shorter = bytes[..bytes.len() - 2].to_vec();
+            if !matches!(read(&mut shorter), (ERROR_SUCCESS, size) if size == shorter.len()) {
+                break;
+            }
+            bytes = shorter;
+        }
+        Some(Raw { kind, bytes })
+    }
+
+    pub fn text(&self, key: &str, value: &str) -> Option<String> {
+        self.open(key)?.text(value)
+    }
+
+    /// Makes the key when there is none.
+    pub fn set(&self, key: &str, value: &str, contents: &Raw) -> Result<()> {
+        let mut opened = HKEY::default();
+        // SAFETY: everything that is passed lives until the calls return.
+        unsafe {
+            check(RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                &self.path(key),
+                None,
+                None,
+                self.kept,
+                KEY_WRITE,
+                None,
+                &mut opened,
+                None,
+            ))?;
+            let opened = Key(opened);
+            let value = HSTRING::from(value);
+            let bytes = Some(contents.bytes.as_slice());
+            check(RegSetValueExW(opened.0, &value, None, contents.kind, bytes))
+        }
+    }
+
+    pub fn set_text(&self, key: &str, value: &str, text: &str) -> Result<()> {
+        self.set(key, value, &Raw::text(text))
+    }
+
+    /// Also succeeds when there is none.
+    pub fn delete_value(&self, key: &str, value: &str) -> Result<()> {
+        let mut opened = HKEY::default();
+        // SAFETY: the texts and `opened` live until the calls return.
+        unsafe {
+            let path = self.path(key);
+            let result = RegOpenKeyExW(HKEY_CURRENT_USER, &path, None, KEY_WRITE, &mut opened);
+            if result == ERROR_FILE_NOT_FOUND {
+                return Ok(());
+            }
+            check(result)?;
+            let opened = Key(opened);
+            present(RegDeleteValueW(opened.0, &HSTRING::from(value)))
+        }
+    }
+
+    /// Whether the key is gone; it stays when something is in it.
+    pub fn delete_empty(&self, key: &str) -> bool {
+        let Some(opened) = self.open(key) else {
+            return true;
+        };
+        let (mut keys, mut values) = (0, 0);
+        // SAFETY: the counters and the text live until the calls return.
+        unsafe {
+            let (keys, values) = (&raw mut keys, &raw mut values);
+            let asked = RegQueryInfoKeyW(
+                opened.0,
+                None,
+                None,
+                None,
+                Some(keys),
+                None,
+                None,
+                Some(values),
+                None,
+                None,
+                None,
+                None,
+            );
+            drop(opened);
+            asked == ERROR_SUCCESS
+                && (*keys, *values) == (0, 0)
+                && RegDeleteKeyW(HKEY_CURRENT_USER, &self.path(key)) == ERROR_SUCCESS
+        }
+    }
+
+    /// Only for keys that belong to this application. Succeeds when there is none.
+    pub fn delete_all(&self, key: &str) -> Result<()> {
+        // SAFETY: the text lives until the call returns.
+        present(unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &self.path(key)) })
+    }
+}
+
+fn check(result: WIN32_ERROR) -> Result<()> {
+    result.ok().map_err(|cause| items::error(&cause))
+}
+
+/// What is not there does not have to be deleted.
+fn present(result: WIN32_ERROR) -> Result<()> {
+    match result {
+        ERROR_FILE_NOT_FOUND => Ok(()),
+        other => check(other),
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
+    use std::sync::atomic::{AtomicU32, Ordering};
     use windows::Win32::System::Registry::{
-        HKEY_CURRENT_USER, KEY_ALL_ACCESS, REG_BINARY, REG_OPTION_VOLATILE, RegCreateKeyExW,
-        RegDeleteTreeW, RegSetValueExW,
+        KEY_ALL_ACCESS, REG_BINARY, REG_EXPAND_SZ, REG_OPTION_VOLATILE,
     };
 
     /// A key of the test alone, which Windows never writes to the disk.
@@ -125,8 +310,21 @@ pub mod tests {
 
     impl Scratch {
         pub fn new(name: &str) -> Self {
-            let name = format!("Software\\GoodFiles-test-{name}-{}", std::process::id());
+            static COUNT: AtomicU32 = AtomicU32::new(0);
+            let number = COUNT.fetch_add(1, Ordering::Relaxed);
+            let process = std::process::id();
+            let name = format!("Software\\GoodFiles-test-{name}-{process}-{number}");
             Self(HSTRING::from(name))
+        }
+
+        /// The same as the keys of a person of its own. The key exists from then on, and what
+        /// is written goes with it.
+        pub fn user(&self) -> UserKeys {
+            self.set("", "", Ok("test"));
+            UserKeys {
+                below: format!("{}\\", self.0),
+                kept: REG_OPTION_VOLATILE,
+            }
         }
 
         pub fn key(&self) -> Key {
@@ -134,7 +332,7 @@ pub mod tests {
         }
 
         /// Sets a value, as text when it is given as one, in a key that is made for it.
-        pub fn set(&self, key: &str, value: &str, contents: Result<&str, &[u8]>) {
+        pub fn set(&self, key: &str, value: &str, contents: std::result::Result<&str, &[u8]>) {
             let path = HSTRING::from(format!("{}\\{key}", self.0));
             let mut opened = HKEY::default();
             let (kind, bytes) = match contents {
@@ -169,7 +367,7 @@ pub mod tests {
 
     impl Drop for Scratch {
         fn drop(&mut self) {
-            // SAFETY: the text lives until the call returns.
+            // SAFETY: the text lives until the call returns. It names a key of the test.
             let _ = unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, &self.0) };
         }
     }
@@ -190,6 +388,41 @@ pub mod tests {
         assert_eq!(new.bytes("Data"), Some((long, false)));
         assert_eq!(new.bytes("NullFile"), None);
         assert!(key.open(".c").is_none());
+    }
+
+    #[test]
+    fn values_are_written_and_removed_as_they_are() {
+        let scratch = Scratch::new("write");
+        let keys = scratch.user();
+        let unusual = Raw {
+            kind: REG_EXPAND_SZ,
+            // Without the zero that belongs at the end.
+            bytes: "%x%".encode_utf16().flat_map(u16::to_le_bytes).collect(),
+        };
+        keys.set("甲\\乙", "", &unusual).unwrap();
+        // Whether Windows adds the zero depends on what is in the memory by chance.
+        for _ in 0..100 {
+            let filled = vec![1_u8; 6];
+            drop(filled);
+            assert_eq!(keys.raw("甲\\乙", "").as_ref(), Some(&unusual));
+        }
+        keys.set_text("甲\\乙", "空", "").unwrap();
+        assert_eq!(keys.raw("甲\\乙", "空"), Some(Raw::text("")));
+        assert_eq!(keys.text("甲\\乙", "空").as_deref(), Some(""));
+        assert!(!keys.delete_empty("甲"));
+        assert!(!keys.delete_empty("甲\\乙"));
+        for value in ["", "空", "没有"] {
+            assert_eq!(keys.delete_value("甲\\乙", value), Ok(()));
+        }
+        assert_eq!(keys.delete_value("没有", "空"), Ok(()));
+        assert!(keys.delete_empty("甲\\乙"));
+        assert!(keys.delete_empty("甲\\乙"));
+        assert!(!keys.exists("甲\\乙"));
+        assert!(keys.exists("甲"));
+        keys.set_text("甲\\丙\\丁", "", "x").unwrap();
+        assert_eq!(keys.delete_all("甲"), Ok(()));
+        assert_eq!(keys.delete_all("甲"), Ok(()));
+        assert!(!keys.exists("甲"));
     }
 
     #[test]

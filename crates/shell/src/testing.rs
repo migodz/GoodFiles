@@ -2,6 +2,8 @@
 //! windows.
 
 use crate::Shell;
+use crate::desktop::Places;
+use crate::registry::tests::Scratch;
 use gf_contracts::Event;
 use gf_contracts::shell::DriveRemoval;
 use gf_runtime::{Builder, EventData, Module, Runtime, Sink, WindowId, WindowTask};
@@ -95,10 +97,21 @@ impl Drop for Folder {
     }
 }
 
+/// The commands of this crate. They change nothing outside these places.
+pub fn shell(folder: &Folder, keys: &Scratch) -> Shell {
+    let places = Places {
+        data: folder.path().to_owned(),
+        keys: keys.user(),
+        program: "D:\\程序 文件\\goodfiles.exe".into(),
+        real: false,
+    };
+    Shell::at(places)
+}
+
 /// The commands of this crate, and where windows accept drops.
 pub fn run(folder: &Folder) -> (Runtime, Events, crate::Drops) {
     let events = Events::default();
-    let shell = Shell::at(folder.path());
+    let shell = shell(folder, &Scratch::new("run"));
     let drops = shell.drops();
     let runtime = Builder::new().module(shell).build(Arc::new(events.clone()));
     (runtime, events, drops)
@@ -122,10 +135,10 @@ impl Events {
                 (self.0)(builder);
             }
         }
-        let folder = Folder::new("shell");
-        let shell = Shell::at(folder.path());
+        let (folder, keys) = (Folder::new("shell"), Scratch::new("shell"));
+        let shell = shell(&folder, &keys);
         let register = move |builder: &mut Builder| {
-            let _kept = &folder;
+            let _kept = (&folder, &keys);
             register(builder);
         };
         Builder::new()

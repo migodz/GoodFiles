@@ -13,6 +13,8 @@ mod clipboard;
 #[cfg(windows)]
 mod data;
 #[cfg(windows)]
+mod desktop;
+#[cfg(windows)]
 mod details;
 #[cfg(windows)]
 mod device;
@@ -38,6 +40,8 @@ mod icon;
 mod images;
 #[cfg(windows)]
 mod incoming;
+#[cfg(windows)]
+mod integration;
 #[cfg(windows)]
 mod items;
 #[cfg(windows)]
@@ -110,6 +114,8 @@ pub struct Shell {
     #[cfg(windows)]
     drops: Drops,
     #[cfg(windows)]
+    integration: Arc<integration::Integrated>,
+    #[cfg(windows)]
     language: Arc<language::Language>,
     #[cfg(windows)]
     receiver: Arc<receive::Receiver>,
@@ -124,24 +130,26 @@ pub struct Shell {
 #[cfg(windows)]
 impl Default for Shell {
     fn default() -> Self {
-        Self::at(&gf_runtime::data_folder())
+        Self::at(desktop::Places::real())
     }
 }
 
 #[cfg(windows)]
 impl Shell {
-    fn at(data: &std::path::Path) -> Self {
+    fn at(places: desktop::Places) -> Self {
         let language = Arc::<language::Language>::default();
-        let received = data.join("received");
+        let received = places.data.join("received");
         let receiver = Arc::new(receive::Receiver::new(received, language.clone()));
+        let replacer = replace::Replacer::new(&places.data);
         Self {
             asked: asked::Asked::default(),
             clipboard: Arc::default(),
             drops: Drops::new(receiver.clone(), language.clone()),
+            integration: Arc::new(integration::Integrated::new(places)),
             language,
             receiver,
             removals: Arc::default(),
-            replacer: replace::Replacer::new(data),
+            replacer,
             watch: watch::Watch::default(),
         }
     }
@@ -150,6 +158,14 @@ impl Shell {
     pub fn drops(&self) -> Drops {
         self.drops.clone()
     }
+}
+
+/// Puts Windows back to the state before GoodFiles: the default file manager and the start with
+/// Windows. For the uninstaller, while no copy runs. What
+/// other applications have changed since then stays.
+#[cfg(windows)]
+pub fn undo_integration() -> gf_runtime::Result<()> {
+    integration::Integrated::new(desktop::Places::real()).undo()
 }
 
 impl Module for Shell {
@@ -169,6 +185,7 @@ impl Module for Shell {
             eject::register(builder, &self.removals);
             explorer::register(builder);
             facts::register(builder, &self.asked);
+            self.integration.register(builder);
             language::register(&self.language, builder);
             network::register(builder, &self.removals);
             new_types::register(builder);
