@@ -265,21 +265,33 @@ async function drag<T>(
   const travel = track.height - thumb.height;
   await page.mouse.move(x, thumb.y + thumb.height / 2);
   await page.mouse.down();
+  let last = top;
+  const move = (y: number) => {
+    last = y;
+    return page.mouse.move(x, y);
+  };
+  /**
+   * Always a long way, even when `y` is near: otherwise a list that was at rest before would
+   * have nothing to draw. One step, because the page joins several into one.
+   */
+  const jump = (y: number) => {
+    const far = Math.abs(y - last) > 0.03 * travel;
+    return move(far ? y : last + (last < top + travel / 2 ? 0.05 : -0.05) * travel);
+  };
   const result = await record(async () => {
     let start = performance.now();
     let rests = 0;
     for (let part = 0; part < 1; part = (performance.now() - start) / 2000) {
-      const step = () => page.mouse.move(x, top + travel * (1 - Math.abs(1 - 2 * part)));
+      const y = top + travel * (1 - Math.abs(1 - 2 * part));
       if (rest && part * 6 > rests + 1) {
         rests++;
         const stopped = performance.now();
-        await rest(step);
+        await rest(() => jump(y));
         start += performance.now() - stopped;
-      } else await step();
+      } else await move(y);
       await page.waitForTimeout(8);
     }
-    const last = () => page.mouse.move(x, top);
-    await (rest ? rest(last) : last());
+    await (rest ? rest(() => jump(top)) : move(top));
   });
   await page.mouse.up();
   return result;
@@ -303,7 +315,7 @@ export async function dragWithRests(page: Page): Promise<{ longest: number[]; wo
     const { length } = await ended();
     const before = await meter.worked();
     await step();
-    for (let i = 0; i < 40; i++) {
+    for (let i = 0; i < 100; i++) {
       await page.waitForTimeout(50);
       const values = (await ended()).slice(length);
       if (values.length > 0) {

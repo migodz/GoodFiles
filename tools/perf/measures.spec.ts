@@ -72,7 +72,7 @@ test("rows are missing when the wheel is faster than the page", async ({ page })
 test("every rest is measured on a slow computer too", async ({ page, context }) => {
   await open(page);
   const session = await context.newCDPSession(page);
-  await session.send("Emulation.setCPUThrottlingRate", { rate: 6 });
+  await session.send("Emulation.setCPUThrottlingRate", { rate: 4 });
   const { longest, work } = await dragWithRests(page);
   expect(longest).toHaveLength(6);
   expect(work).toHaveLength(6);

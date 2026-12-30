@@ -27,7 +27,7 @@ import {
   selectAll,
   sort,
 } from "./measures.ts";
-import { budgets, compare, confirm, percentile, type Samples } from "./stats.ts";
+import { budgets, compare, percentile, type Samples } from "./stats.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -194,52 +194,38 @@ try {
     { stdio: "inherit" },
   );
   const builds = [
-    { name: "candidate", exe: options.app },
-    ...(options.base ? [{ name: "base", exe: options.base }] : []),
+    { name: "candidate", exe: options.app, samples: {} as Samples },
+    ...(options.base ? [{ name: "base", exe: options.base, samples: {} as Samples }] : []),
   ];
-  /** Starts the builds in turns and returns what was measured, in the order of `builds`. */
-  const measure = async (rounds: number): Promise<Samples[]> => {
-    const measured = builds.map((): Samples => ({}));
-    for (let i = 0; i < rounds; i++) {
-      for (const [at, build] of builds.entries()) {
-        const samples = measured[at] ?? {};
-        await round(build.exe, files, join(work, build.name), samples);
-        await lookAtRows(build.exe, files, join(work, build.name), samples);
-      }
-    }
-    return measured;
-  };
   // The first start of each build fills the caches and is not counted.
-  for (const build of builds) {
-    mkdirSync(join(work, build.name), { recursive: true });
-    await round(build.exe, files, join(work, build.name), {});
+  for (let i = 0; i <= Number(options.rounds); i++) {
+    for (const build of builds) {
+      const data = join(work, build.name);
+      mkdirSync(data, { recursive: true });
+      await round(build.exe, files, data, i === 0 ? {} : build.samples);
+      if (i > 0) await lookAtRows(build.exe, files, data, build.samples);
+    }
   }
-  const rounds = Number(options.rounds);
-  const [candidate = {}, base] = await measure(rounds);
-  const met = report("candidate", candidate);
+  const [candidate, base] = builds;
+  if (!candidate) throw new Error("Nothing was measured");
+  const met = report(candidate.name, candidate.samples);
   let failed = options.budgets && !met;
-  const kept: Record<string, Samples> = { candidate, ...(base && { base }) };
   if (base) {
-    report("base", base);
-    let changes = compare(base, candidate);
+    report(base.name, base.samples);
+    const changes = compare(base.samples, candidate.samples);
     // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
     console.table(changes);
-    if (changes.some((change) => change.worse)) {
-      process.stdout.write("\nSomething is worse. Measuring once more to rule out chance.\n");
-      const [again = {}, baseAgain = {}] = await measure(rounds);
-      Object.assign(kept, { again, baseAgain });
-      changes = confirm(changes, compare(baseAgain, again));
-      // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
-      console.table(changes);
-    }
     failed ||= changes.some((change) => change.worse);
   }
   mkdirSync(join(options.out, ".."), { recursive: true });
-  writeFileSync(options.out, JSON.stringify(kept, null, 2));
+  writeFileSync(
+    options.out,
+    JSON.stringify(Object.fromEntries(builds.map((b) => [b.name, b.samples])), null, 2),
+  );
   // Last, so that the other results are there all the same.
-  const covered = Object.entries(kept).filter(([, samples]) => !samples["start: usable"]?.length);
+  const covered = builds.filter(({ samples }) => !samples["start: usable"]?.length);
   if (covered.length > 0) {
-    const names = covered.map(([name]) => name).join(", ");
+    const names = covered.map(({ name }) => name).join(", ");
     process.stderr.write(
       `\nNo valid start time (${names}): another window covered the application at every start.\n` +
         "Close or minimise it and start again.\n",
