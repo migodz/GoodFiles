@@ -270,7 +270,9 @@ crop: Crop | null, outputWidth: number | null, outputHeight: number | null, adju
 
 export type IndexLocations = { paths: Array<string>, excluded: Array<string>, };
 
-export type IndexState = "notIndexed" | "building" | "ready" | "offline" | "failed";
+export type IndexPause = { paused: boolean, };
+
+export type IndexState = "notIndexed" | "building" | "paused" | "ready" | "offline" | "failed";
 
 export type IndexStatus = { locations: Array<IndexedLocation>, 
 /**
@@ -280,9 +282,13 @@ excluded: Array<string>,
 /**
  * Documents whose contents are still to be read.
  */
-pendingContents: number, diskBytes: number, };
+pendingContents: number, paused: boolean, diskBytes: number, };
 
-export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, updatedMs: number | null, 
+export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, 
+/**
+ * Estimate from 0 to 1 while the state is `building`, if there is one.
+ */
+progress: number | null, updatedMs: number | null, 
 /**
  * Whether changes arrive at once or by periodic checks.
  */
@@ -462,7 +468,7 @@ export type Locations = { items: Array<Location>, };
 /**
  * How the text matched, best first.
  */
-export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pinyinInitials" | "pinyinMixed" | "fuzzy" | "content";
+export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pinyinInitials" | "pinyinMixed" | "similarSound" | "fuzzy" | "content";
 
 /**
  * Matches short lists that are not files: commands, settings, folders to move to.
@@ -678,6 +684,21 @@ reparseTag: number, };
 
 export type ProtectedFolder = { path: string, };
 
+/**
+ * Which query is meant. Whoever asks picks the numbers.
+ */
+export type QueryId = { 
+/**
+ * A place that shows results, such as a search page or the command bar; unique within its
+ * window. The interface uses numbers below 1,000, modules of the host the others.
+ */
+session: number, 
+/**
+ * Grows with every query of the session. A query replaces those with smaller numbers, and
+ * one that arrives after its successor is dropped, whatever the order of arrival.
+ */
+number: number, };
+
 export type RebuildParams = { 
 /**
  * Locations to index again. Empty means all.
@@ -757,7 +778,8 @@ export type SaveMode = "replace" | "copy";
 
 export type SearchFilters = { 
 /**
- * Search below this folder only.
+ * Search below this folder only. Folders that the user excluded are never searched, also
+ * when one of them is named here: it has no results then.
  */
 within: string | null, kinds: Array<FileKind>, extensions: Array<string>, tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
 
@@ -767,17 +789,15 @@ export type SearchHit = { path: string, name: string, kind: FileKind, size: numb
  */
 excerpt: Excerpt | null, };
 
-export type SearchOrder = "relevance" | "name" | "modified" | "size";
-
-export type SearchParams = { 
+export type SearchParams = { id: QueryId, text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
 /**
- * Replaces the running query of the same session, so stale results never arrive.
+ * Has no effect on `SearchSort::Relevance`, which is always best first.
  */
-session: number, text: string, scope: SearchScope, filters: SearchFilters, order: SearchOrder, 
+descending: boolean, collation: ChineseCollation, 
 /**
- * Opposite of the usual direction, which is best, newest, largest and A first.
+ * The first ones in this order are returned. At most 200 are.
  */
-reversed: boolean, limit: number, };
+limit: number, };
 
 export type SearchProgress = { 
 /**
@@ -790,23 +810,43 @@ items: number,
 folder: string, };
 
 /**
- * The answer to a query. For a folder outside the index the first answer comes at once, and
- * more results follow as `search.resultsChanged`, sent to the window that asked, while its
- * files are read; each of them replaces the one before.
+ * The answer to a query. For a folder outside the index the answer comes at once, and more
+ * results follow as `search.resultsChanged`, sent to the window that asked, while its files are
+ * read: at most five times a second, each replacing the one before. Results of the event can
+ * overtake the answer, which is out of date then.
+ *
+ * A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
+ * or after the answer, a replaced or cancelled query sends nothing any more.
  */
-export type SearchResults = { session: number, hits: Array<SearchHit>, total: number, elapsedMs: number, 
+export type SearchResults = { id: QueryId, hits: Array<SearchHit>, 
 /**
- * Some locations are still being indexed.
+ * All matches, not only the ones returned.
+ */
+total: number, elapsedMs: number, 
+/**
+ * Some of the locations searched are not completely indexed yet. The same query finds more
+ * once `search.indexStatusChanged` says that they are.
  */
 incomplete: boolean, 
 /**
  * Set while a folder outside the index is being read. `null` in the last results.
  */
-reading: SearchProgress | null, };
+reading: SearchProgress | null, 
+/**
+ * Folders that could not be read, for example without permission. Their items are missing.
+ */
+skipped: number, 
+/**
+ * Reading a folder outside the index stopped early; the results so far stay valid.
+ */
+error: ErrorInfo | null, };
 
 export type SearchScope = "names" | "contents";
 
-export type SearchSession = { session: number, };
+/**
+ * Items without the property come last in both directions. Equal ones are sorted by name.
+ */
+export type SearchSort = "relevance" | "name" | "modified" | "size";
 
 /**
  * Text that logs and error messages never show.
@@ -1035,12 +1075,13 @@ export interface Commands {
   "ops.journalChanges": { params: JournalChangesQuery; result: JournalChanges };
   "ops.clearJournal": { params: Empty; result: Empty };
   "search.query": { params: SearchParams; result: SearchResults };
-  "search.cancel": { params: SearchSession; result: Empty };
+  "search.cancel": { params: QueryId; result: Empty };
   "search.matchTexts": { params: MatchTexts; result: TextMatches };
   "search.highlightListing": { params: ListingHighlights; result: Highlights };
   "search.indexStatus": { params: Empty; result: IndexStatus };
   "search.setLocations": { params: IndexLocations; result: Empty };
   "search.rebuild": { params: RebuildParams; result: Empty };
+  "search.pauseIndexing": { params: IndexPause; result: Empty };
   "media.visuals": { params: ItemsParams; result: Visuals };
   "media.release": { params: ReleaseParams; result: Empty };
   "media.preview": { params: ItemParams; result: Preview };

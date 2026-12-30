@@ -1,13 +1,15 @@
 //! Name, pinyin, attribute and content search, and the index behind it.
 
-use crate::{Empty, FileKind, ListingId, TimestampMs, contract};
+use crate::browse::ChineseCollation;
+use crate::{Empty, ErrorInfo, FileKind, ListingId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchFilters {
-    /// Search below this folder only.
+    /// Search below this folder only. Folders that the user excluded are never searched, also
+    /// when one of them is named here: it has no results then.
     pub within: Option<String>,
     pub kinds: Vec<FileKind>,
     pub extensions: Vec<String>,
@@ -25,32 +27,40 @@ pub enum SearchScope {
     Contents,
 }
 
+/// Which query is meant. Whoever asks picks the numbers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+pub struct QueryId {
+    /// A place that shows results, such as a search page or the command bar; unique within its
+    /// window. The interface uses numbers below 1,000, modules of the host the others.
+    pub session: u32,
+    /// Grows with every query of the session. A query replaces those with smaller numbers, and
+    /// one that arrives after its successor is dropped, whatever the order of arrival.
+    pub number: u32,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SearchParams {
-    /// Replaces the running query of the same session, so stale results never arrive.
-    pub session: u32,
+    pub id: QueryId,
     pub text: String,
     pub scope: SearchScope,
     pub filters: SearchFilters,
-    pub order: SearchOrder,
-    /// Opposite of the usual direction, which is best, newest, largest and A first.
-    pub reversed: bool,
+    pub sort: SearchSort,
+    /// Has no effect on `SearchSort::Relevance`, which is always best first.
+    pub descending: bool,
+    pub collation: ChineseCollation,
+    /// The first ones in this order are returned. At most 200 are.
     pub limit: u32,
 }
 
+/// Items without the property come last in both directions. Equal ones are sorted by name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
-pub enum SearchOrder {
+pub enum SearchSort {
     /// How well the name or the text matches.
     Relevance,
     Name,
     Modified,
     Size,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
-pub struct SearchSession {
-    pub session: u32,
 }
 
 /// How the text matched, best first.
@@ -63,6 +73,9 @@ pub enum MatchMethod {
     PinyinFull,
     PinyinInitials,
     PinyinMixed,
+    /// Sounds that people do not tell apart, or other characters of the same sound.
+    SimilarSound,
+    /// With typing errors, or with something left out.
     Fuzzy,
     Content,
 }
@@ -95,20 +108,30 @@ pub struct Excerpt {
     pub page: Option<u32>,
 }
 
-/// The answer to a query. For a folder outside the index the first answer comes at once, and
-/// more results follow as `search.resultsChanged`, sent to the window that asked, while its
-/// files are read; each of them replaces the one before.
+/// The answer to a query. For a folder outside the index the answer comes at once, and more
+/// results follow as `search.resultsChanged`, sent to the window that asked, while its files are
+/// read: at most five times a second, each replacing the one before. Results of the event can
+/// overtake the answer, which is out of date then.
+///
+/// A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
+/// or after the answer, a replaced or cancelled query sends nothing any more.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResults {
-    pub session: u32,
+    pub id: QueryId,
     pub hits: Vec<SearchHit>,
+    /// All matches, not only the ones returned.
     pub total: u32,
     pub elapsed_ms: f64,
-    /// Some locations are still being indexed.
+    /// Some of the locations searched are not completely indexed yet. The same query finds more
+    /// once `search.indexStatusChanged` says that they are.
     pub incomplete: bool,
     /// Set while a folder outside the index is being read. `null` in the last results.
     pub reading: Option<SearchProgress>,
+    /// Folders that could not be read, for example without permission. Their items are missing.
+    pub skipped: u32,
+    /// Reading a folder outside the index stopped early; the results so far stay valid.
+    pub error: Option<ErrorInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -158,6 +181,8 @@ pub struct Highlights {
 pub enum IndexState {
     NotIndexed,
     Building,
+    /// By the user, see `search.pauseIndexing`. What is indexed can be searched.
+    Paused,
     Ready,
     Offline,
     Failed,
@@ -170,6 +195,8 @@ pub struct IndexedLocation {
     pub enabled: bool,
     pub state: IndexState,
     pub items: u32,
+    /// Estimate from 0 to 1 while the state is `building`, if there is one.
+    pub progress: Option<f64>,
     pub updated_ms: Option<TimestampMs>,
     /// Whether changes arrive at once or by periodic checks.
     pub live: bool,
@@ -183,6 +210,7 @@ pub struct IndexStatus {
     pub excluded: Vec<String>,
     /// Documents whose contents are still to be read.
     pub pending_contents: u32,
+    pub paused: bool,
     pub disk_bytes: f64,
 }
 
@@ -198,16 +226,23 @@ pub struct RebuildParams {
     pub paths: Vec<String>,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct IndexPause {
+    pub paused: bool,
+}
+
 contract! {
     commands {
         Search = "search.query" (SearchParams) -> SearchResults;
-        /// Ends the query of a session. Closing the window does so as well.
-        CancelSearch = "search.cancel" (SearchSession) -> Empty;
+        /// Ends a query and all before it in its session. Succeeds as well when it has ended or
+        /// is not known yet. Closing the window ends all of them.
+        CancelSearch = "search.cancel" (QueryId) -> Empty;
         MatchTextList = "search.matchTexts" (MatchTexts) -> TextMatches;
         HighlightListing = "search.highlightListing" (ListingHighlights) -> Highlights;
         GetIndexStatus = "search.indexStatus" (Empty) -> IndexStatus;
         SetIndexLocations = "search.setLocations" (IndexLocations) -> Empty;
         RebuildIndex = "search.rebuild" (RebuildParams) -> Empty;
+        PauseIndexing = "search.pauseIndexing" (IndexPause) -> Empty;
     }
     events {
         SearchResults = "search.resultsChanged";
