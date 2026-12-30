@@ -1,8 +1,15 @@
-//! Finds newer versions of the application and downloads them. See installer/README.md.
+//! Finds newer versions of the application, downloads and prepares them. See
+//! installer/README.md.
 
-pub mod feed;
+mod engine;
+mod feed;
 #[cfg(windows)]
-pub mod http;
+mod http;
+
+pub use engine::{Settings, Setup, Status, Transport, Updater, Web};
+pub use feed::Channel;
+#[cfg(windows)]
+pub use http::Internet;
 
 use std::fmt;
 use std::io;

@@ -23,7 +23,7 @@ pub enum Channel {
 }
 
 /// Downloads the signed `release.json` of the newest release. `None` when nothing is released.
-/// `get` takes an address and the most bytes to accept, see `http::Client::get`.
+/// `get` takes an address and the most bytes to accept, see [`crate::Web::get`].
 pub fn newest(
     channel: Channel,
     get: impl Fn(&str, usize) -> Result<Vec<u8>, FetchError>,
@@ -74,11 +74,13 @@ pub fn is_newer(current: &Version, offered: &Version) -> bool {
     offered.cmp_precedence(current).is_gt()
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Check {
+/// Later ones do more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Request {
     Automatic,
-    /// The user asked for it, and may try a version again that did not start before.
-    Manual,
+    /// The user asked for it, and may try a version again that did not work before.
+    Check,
+    Download,
 }
 
 /// The version in the folder with this name. `1.2.0+2` is a second copy of `1.2.0`.
@@ -89,13 +91,13 @@ pub fn version_of(name: &str) -> Option<Version> {
 }
 
 /// Whether to install the version that the release offers.
-pub fn is_wanted(state: &State, offered: &Version, check: Check) -> bool {
+pub fn is_wanted(state: &State, offered: &Version, request: Request) -> bool {
     let failed = state
         .failed
         .as_ref()
         .and_then(|failed| version_of(&failed.version));
     version_of(&state.current).is_some_and(|current| is_newer(&current, offered))
-        && (check == Check::Manual || failed.as_ref() != Some(offered))
+        && (request != Request::Automatic || failed.as_ref() != Some(offered))
 }
 
 #[cfg(test)]
@@ -219,10 +221,10 @@ mod tests {
             }),
             ..State::new("1.0.0".into())
         };
-        let wanted = |offered, check| is_wanted(&state, &version(offered), check);
-        assert!(!wanted("1.1.0", Check::Automatic));
-        assert!(wanted("1.1.0", Check::Manual));
-        assert!(wanted("1.1.1", Check::Automatic));
-        assert!(!wanted("1.0.0", Check::Manual));
+        let wanted = |offered, request| is_wanted(&state, &version(offered), request);
+        assert!(!wanted("1.1.0", Request::Automatic));
+        assert!(wanted("1.1.0", Request::Check));
+        assert!(wanted("1.1.1", Request::Automatic));
+        assert!(!wanted("1.0.0", Request::Check));
     }
 }

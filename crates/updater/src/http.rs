@@ -8,7 +8,7 @@
 #[cfg(test)]
 mod tests;
 
-use crate::FetchError;
+use crate::{FetchError, Transport, Web};
 use gf_install::Source;
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
@@ -48,8 +48,20 @@ const NOTIFICATIONS: u32 = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
     | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
     | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
 
+/// The [`Transport`] of the application.
+pub struct Internet;
+
+impl Transport for Internet {
+    fn connect<'a>(
+        &self,
+        cancelled: &'a (dyn Fn() -> bool + Sync),
+    ) -> Result<Box<dyn Web + 'a>, FetchError> {
+        Ok(Box::new(Client::with(cancelled, PATIENCE, FIRST_WAIT)?))
+    }
+}
+
 /// Everything that one check or download needs, with connections that are used again.
-pub struct Client<'a> {
+struct Client<'a> {
     session: Handle,
     cancelled: &'a (dyn Fn() -> bool + Sync),
     patience: Duration,
@@ -58,10 +70,6 @@ pub struct Client<'a> {
 
 impl<'a> Client<'a> {
     /// Requests end with [`FetchError::Cancelled`] soon after `cancelled` returns true.
-    pub fn new(cancelled: &'a (dyn Fn() -> bool + Sync)) -> Result<Self, FetchError> {
-        Self::with(cancelled, PATIENCE, FIRST_WAIT)
-    }
-
     fn with(
         cancelled: &'a (dyn Fn() -> bool + Sync),
         patience: Duration,
@@ -100,33 +108,6 @@ impl<'a> Client<'a> {
             patience,
             first_wait,
         })
-    }
-
-    /// A small file, of at most `limit` bytes.
-    pub fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
-        let mut response = self.open(url, "")?;
-        if response.status != 200 {
-            return Err(FetchError::Server(response.status));
-        }
-        let mut content = Vec::new();
-        loop {
-            let part = response.read(BUFFER)?;
-            if part.is_empty() {
-                return Ok(content);
-            }
-            if part.len() > limit - content.len() {
-                return Err(FetchError::Unexpected("too long"));
-            }
-            content.extend_from_slice(part);
-        }
-    }
-
-    /// Parts of a large file. Readers ask the server when they are first read.
-    pub fn source(&self, url: &str) -> RangeSource<'_> {
-        RangeSource {
-            client: self,
-            url: url.to_owned(),
-        }
     }
 
     fn open(&self, url: &str, headers: &str) -> Result<Response<'_>, FetchError> {
@@ -234,6 +215,34 @@ impl<'a> Client<'a> {
     }
 }
 
+impl Web for Client<'_> {
+    fn get(&self, url: &str, limit: usize) -> Result<Vec<u8>, FetchError> {
+        let mut response = self.open(url, "")?;
+        if response.status != 200 {
+            return Err(FetchError::Server(response.status));
+        }
+        let mut content = Vec::new();
+        loop {
+            let part = response.read(BUFFER)?;
+            if part.is_empty() {
+                return Ok(content);
+            }
+            if part.len() > limit - content.len() {
+                return Err(FetchError::Unexpected("too long"));
+            }
+            content.extend_from_slice(part);
+        }
+    }
+
+    /// Readers ask the server when they are first read.
+    fn source(&self, url: &str) -> Box<dyn Source + '_> {
+        Box::new(RangeSource {
+            client: self,
+            url: url.to_owned(),
+        })
+    }
+}
+
 /// Whether TLS is used, the host, the port and the path. Only here is an address accepted, also
 /// after a redirect.
 fn split(url: &str) -> Result<(bool, &str, u16, &str), FetchError> {
@@ -252,8 +261,8 @@ fn split(url: &str) -> Result<(bool, &str, u16, &str), FetchError> {
     Ok((secure, host, port, path))
 }
 
-/// The parts of the file at one address, see [`Client::source`].
-pub struct RangeSource<'a> {
+/// The parts of the file at one address, see [`Web::source`].
+struct RangeSource<'a> {
     client: &'a Client<'a>,
     url: String,
 }

@@ -661,9 +661,11 @@ name = "gf-updater"
 version = "0.1.0"
 dependencies = [
  "gf-install",
+ "lzma-rust2",
  "semver",
  "serde",
  "serde_json",
+ "sha2",
  "windows",
 ]
 
