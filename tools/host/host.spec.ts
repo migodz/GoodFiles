@@ -7,12 +7,14 @@ import { appPath, launch, newDataFolder, type RunningApp, removeFolder, request 
 import { windowState } from "./windows";
 
 const OUT = "test-results/host";
-const data = newDataFolder();
+// Playwright also loads this file to list the tests, so nothing is created here.
+let data: string;
 let folder: string;
 let app: RunningApp;
 
 test.beforeAll(async () => {
   mkdirSync(OUT, { recursive: true });
+  data = newDataFolder();
   folder = mkdtempSync(join(tmpdir(), "goodfiles-files-"));
   mkdirSync(join(folder, "样片"));
   for (const name of ["项目计划书.docx", "画册版式 V3.pdf", "图片清单.json", "README"]) {
