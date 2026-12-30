@@ -1058,7 +1058,7 @@
   "settings.about.channel.preview": "Preview",
   "settings.about.sectionSettings": "Settings",
   "settings.about.backup.title": "Back up and transfer",
-  "settings.about.backup.description": "Includes tags and favorites. Excludes files, AI and MCP settings, and history limits.",
+  "settings.about.backup.description": "Settings, tags and favorites. Excludes files, AI and MCP settings, and history limits.",
   "settings.about.backup.import": "Import…",
   "settings.about.backup.export": "Export…",
   "settings.about.restore.title": "Restore default settings",

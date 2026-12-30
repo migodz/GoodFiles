@@ -664,7 +664,7 @@
 | “操作记录”（`settings.privacy.activity.title`） | 下拉列表 | “保留 {count} 天”（`settings.privacy.activity.keepDays`），天数为 7、30、90、365；“不自动清除”（`settings.privacy.activity.keepForever`），保存为 0 | 30 天 | 立即。缩短期限时，超过期限的记录在下次启动时清除 | 最近使用的记录采用相同的期限 | `settings.historyDays` |
 | “清除全部记录”（`settings.privacy.clear.title`） | 按钮 | — | — | 确认后立即，同时清除最近使用、搜索和操作记录 | 无 | 依次执行 `library.clearRecent`、`library.clearSearchHistory`、`ops.clearJournal` |
 | “访问受保护的文件夹”（`settings.privacy.protected.title`） | 分段控件 | “每次询问”（`settings.privacy.protected.ask`）、“不允许”（`settings.privacy.protected.never`） | 每次询问 | 立即 | 无 | `settings.protectedFolders` |
-| “错误报告”（`settings.privacy.crashReports.title`） | 按钮“打开文件夹”（`settings.privacy.crashReports.open`） | — | — | — | 没有报告时，按钮的位置改为“没有错误报告”（`settings.privacy.crashReports.empty`，13 / 20，`text-tertiary`） | — |
+| “错误报告”（`settings.privacy.crashReports.title`） | 按钮“打开文件夹”（`settings.privacy.crashReports.open`） | — | — | — | 没有报告时，按钮的位置改为“没有错误报告”（`settings.privacy.crashReports.empty`，13 / 20，`text-tertiary`） | 无 |
 
 ### 数据
 
@@ -683,7 +683,6 @@
 - “管理应用”转到“MCP 服务”，滚动至已连接的应用。没有应用时按钮仍可用。
 - “清除记录…”打开确认对话框（`dialog.clearHistory.title`、`dialog.clearHistory.description`、`dialog.clearHistory.confirm`），使用危险按钮，默认焦点位于“取消”，完成后通知 `toast.historyCleared`。其中一项失败时，继续清除其余记录，并显示对应的错误通知。
 - “查看”打开[下级页面](#下级页面)“操作记录”，原型未包含该页面。内容来自 `ops.journal`，按时间从新到旧排列，每次读取 50 项，滚动至末尾时继续读取。每行高 53：首行为操作说明，文案与完成通知相同（`toast.moved` 等）；次行为来源与时间，来源为“您”（`settings.privacy.activity.byYou`）、“AI”（`settings.privacy.activity.byAi`）或“{app}，通过 MCP 服务”（`settings.privacy.activity.byApp`）；右侧为“撤销”（`common.undo`），执行 `ops.undoEntry`。无法撤销的记录不显示按钮，已撤销的记录使用 `text-tertiary`。没有记录时显示“没有操作记录”（`settings.privacy.activity.empty`）。
-
 - **错误报告：** 应用意外退出时，在本机保存一份报告，不含文件名、路径和文件内容，也不发送。“打开文件夹”关闭设置，并在新标签页中打开报告所在的文件夹，可在其中查看或删除报告，操作与其他文件相同。应用自动删除较早的报告，保留的数量与期限由宿主规定。发送功能为后续事项，提供之前不显示相应的开关，也不读取 `settings.sendErrorReports`。
 
 ### 窗口尺寸与语言
