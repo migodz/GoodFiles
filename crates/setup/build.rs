@@ -16,6 +16,11 @@ fn main() -> io::Result<()> {
             "GOODFILES_PUBLIC_KEY must be 64 lower-case hexadecimal digits, or several of them separated by commas",
         ));
     }
+    // The folder of downloads may have a library with the name of one that Windows has. This makes
+    // Windows look for all of them, also before `main`, only where its own are.
+    if env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
+        println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+    }
     resources::embed(&resources::Program {
         file: "goodfiles-setup.exe",
         description: ["GoodFiles Setup", "GoodFiles 安装程序"],

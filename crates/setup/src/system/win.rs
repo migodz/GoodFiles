@@ -8,6 +8,9 @@ use windows::Win32::Foundation::{HANDLE, RPC_E_CHANGED_MODE, WAIT_FAILED, WAIT_O
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoTaskMemFree, CoUninitialize,
 };
+use windows::Win32::System::LibraryLoader::{
+    LOAD_LIBRARY_SEARCH_SYSTEM32, SetDefaultDllDirectories,
+};
 use windows::Win32::System::Threading::{INFINITE, WaitForMultipleObjects};
 use windows::Win32::UI::Shell::{KF_FLAG_DONT_VERIFY, SHGetKnownFolderPath};
 use windows::core::{GUID, PWSTR};
@@ -28,6 +31,14 @@ pub fn take_text(text: PWSTR) -> std::ffi::OsString {
         CoTaskMemFree(Some(text.0.cast()));
         copy
     }
+}
+
+/// Call it first of all. Windows otherwise looks for every library in the folder of the program,
+/// and the one for downloads may have any. The build does the same for those that Windows loads
+/// before the program begins.
+pub fn only_system_libraries() -> io::Result<()> {
+    // SAFETY: A plain call.
+    Ok(unsafe { SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32) }?)
 }
 
 /// COM on this thread, until dropped. A thread that already uses it in another way keeps it.

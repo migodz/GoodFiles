@@ -20,11 +20,15 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn run(mut args: Vec<OsString>) -> u8 {
-    use gf_setup::system::{Original, installation_of, run_copy};
+    use gf_setup::system::{Original, installation_of, only_system_libraries, run_copy};
     use installer::Installer;
     use std::sync::Arc;
     use ui::arguments::Arguments;
     use ui::work::Work;
+
+    if only_system_libraries().is_err() {
+        return FAILURE;
+    }
 
     // The same program without a package is the uninstaller. It lies in the installation, but
     // only a copy of it can remove everything there.

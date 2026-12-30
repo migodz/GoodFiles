@@ -35,6 +35,7 @@ pub use trust::is_signed_by;
 pub use uninstall::{Integration, Removal, Uninstall, UninstallError};
 pub use version::{MINIMUM_BUILD, MINIMUM_NAME, build, is_supported};
 pub use webview::{BOOTSTRAPPER, RuntimeError, Step, install_runtime, runtime_version};
+pub use win::only_system_libraries;
 
 /// Also the name of the folders, the shortcuts and the entry in the list of installed programs.
 pub const NAME: &str = "GoodFiles";
