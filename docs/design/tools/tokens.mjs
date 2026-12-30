@@ -50,6 +50,16 @@ if (mode === "--compare") {
     }
     for (const name of Object.keys(actual)) if (!(name in design)) problems.push(`设计中没有 ${group}.${name}`);
   }
+  const steps = code.layout?.steps ?? [];
+  if (tokens.layout.compactHeight !== code.layout?.compactHeight) problems.push("不一致 layout.compactHeight");
+  for (const step of tokens.layout.steps) {
+    const actual = steps.find((item) => item.min === step.min) ?? {};
+    for (const [name, value] of Object.entries(step)) {
+      if (actual[name] === undefined) problems.push(`缺少 layout ${step.min} ${name}`);
+      else if (actual[name] !== value)
+        problems.push(`不一致 layout ${step.min} ${name}：设计 ${value}，代码 ${actual[name]}`);
+    }
+  }
   if (problems.length) fail(problems);
   process.stdout.write("名称和数值一致\n");
 } else if (mode === "--check") {

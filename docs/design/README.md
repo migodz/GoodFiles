@@ -40,7 +40,7 @@
 - 深色主题：在地址后添加 `?theme=dark`。
 - 中文界面位于 `prototypes/`，英文界面位于 `prototypes/en/`。
 - 其他窗口尺寸：`1280x720/`（常见的 150% 缩放）、`1920x1080/`、`960x1040/`（窗口占半个屏幕）。
-- 页面清单见 [prototypes/screens.json](prototypes/screens.json)，全部组件与状态见 [prototypes/components.html](prototypes/components.html)，全部菜单见 [prototypes/menus.html](prototypes/menus.html)。
+- 页面清单见 [prototypes/screens.json](prototypes/screens.json)，其中 `board` 为架构文档引用的设计稿编号，全部组件与状态见 [prototypes/components.html](prototypes/components.html)，全部菜单见 [prototypes/menus.html](prototypes/menus.html)。
 
 原型是静态页面，用于说明外观，不包含交互。其中的类名、内联样式和标签结构不是实现建议，不应直接复制到应用中。字体由在线地址加载，仅用于原型，应用从本地加载字体。
 
@@ -54,7 +54,9 @@ node docs/design/tools/tokens.mjs --check                                       
 node docs/design/tools/tokens.mjs --compare ui/packages/tokens/src/tokens.json     # 与代码比对
 ```
 
-`layer`、`delay` 两组以及窗口关闭按钮、滑块、波形等少量颜色尚未加入代码，由界面基础模块添加。
+`--compare` 会列出代码中尚缺的令牌，包括 `layer`、`delay` 两组，标签圆点、窗口关闭按钮、滑块与波形的颜色，以及部分字号、圆角和尺寸，由界面基础模块添加。
+
+列表行高的命名与密度的对应关系：`size-row` 为舒适，`size-row-compact` 为标准，`size-row-dense` 为紧凑。
 
 ## 5. 工具
 
@@ -81,6 +83,6 @@ node docs/design/tools/measure.cjs [--set en] browse-list
 | 示例照片 | 由 [tools/samples/](tools/samples/) 中的程序生成 | 与本仓库相同 |
 | 文件夹、文件类型与应用图标 | 本项目绘制 | 与本仓库相同 |
 | 界面图标 | [Phosphor Icons](https://phosphoricons.com/) 2.1.1 | MIT，许可文本见 [icons/LICENSE-phosphor.txt](icons/LICENSE-phosphor.txt) |
-| Inter、Noto Sans SC、JetBrains Mono | 原型从在线地址加载，仓库中不含字体文件 | SIL Open Font License 1.1 |
+| Inter、Noto Sans SC、JetBrains Mono，以及仅用于示例文档的 Noto Serif SC | 原型从在线地址加载，仓库中不含字体文件 | SIL Open Font License 1.1 |
 
 原型中的文件名、人名与文档内容均为虚构。

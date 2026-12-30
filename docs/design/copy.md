@@ -92,6 +92,7 @@
 | 替换、保留两个文件、跳过 | replace, keep both files, skip | 同名文件的处理方式 |
 | 校验 | verify | 校验值写 checksum |
 | 脱机 | offline | 已脱机保存写 Available offline。不写“离线” |
+| 读取、加载 | load | 文件夹和磁盘内容用“读取”，预览用“加载”。不用“载入” |
 | 仅在线 | Online | 云端占位文件，完整提示见 `tooltip.onlineOnly` |
 | 以管理员身份打开 | open as administrator | |
 | 权限 | permission | |
