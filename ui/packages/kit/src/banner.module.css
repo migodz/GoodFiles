@@ -39,6 +39,20 @@
   color: var(--tag-amber);
 }
 
+.banner[data-tone="danger"] {
+  background: var(--tag-rose-soft);
+  color: var(--tag-rose);
+}
+
+.banner[data-inside] {
+  padding: 12px 12px 12px 18px;
+  border-radius: 12px;
+}
+
+.banner[data-inside] .title {
+  font-weight: 500;
+}
+
 /* Backgrounds are gone there. */
 @media (forced-colors: active) {
   .banner {

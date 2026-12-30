@@ -26,8 +26,13 @@ export function TagLabel(props: { color: TagColor; children: ReactNode; onClick?
 }
 
 /** The colour of a tag beside its name, in the sidebar and in menus. */
-export const TagDot = ({ color }: { color: TagColor }) => (
-  <span aria-hidden="true" className={css.dot} data-color={color} />
+export const TagDot = ({ color, size }: { color: TagColor; size?: number }) => (
+  <span
+    aria-hidden="true"
+    className={css.dot}
+    data-color={color}
+    style={size === undefined ? undefined : { width: size, height: size }}
+  />
 );
 
 interface ChipProps

@@ -1,5 +1,6 @@
 import {
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
   useEffect,
   useId,
@@ -75,6 +76,8 @@ export function Dialog(props: DialogProps) {
 function Shown(props: DialogProps & { onGone: () => void }) {
   const { title, description, width, height, bare, footer, note, children, onGone } = props;
   const element = useRef<HTMLDialogElement>(null);
+  /** The press that is going on began beside the dialog. */
+  const pressed = useRef(false);
   const id = useId();
 
   useLayoutEffect(() => {
@@ -117,7 +120,6 @@ function Shown(props: DialogProps & { onGone: () => void }) {
     } else keepTabInside(event);
   };
   return (
-    // biome-ignore lint/a11y/noNoninteractiveElementInteractions: the keys of the whole dialog
     <dialog
       ref={element}
       className={css.dialog}
@@ -133,12 +135,11 @@ function Shown(props: DialogProps & { onGone: () => void }) {
         if (props.open) props.onClose();
       }}
       onPointerDown={(event) => {
-        // A press on the scrim is one on the dialog itself, but outside its edges.
-        if (event.target !== event.currentTarget || event.button !== 0) return;
-        const box = event.currentTarget.getBoundingClientRect();
-        const { clientX: x, clientY: y } = event;
-        const inside = x >= box.left && x < box.right && y >= box.top && y < box.bottom;
-        if (!inside && props.dismissable && props.open) props.onClose();
+        pressed.current = event.button === 0 && isBeside(event);
+      }}
+      // Not with the press, which would take the keyboard from a question that this opens.
+      onClick={(event) => {
+        if (pressed.current && isBeside(event) && props.dismissable && props.open) props.onClose();
       }}
     >
       <form
@@ -174,6 +175,14 @@ function Shown(props: DialogProps & { onGone: () => void }) {
       </form>
     </dialog>
   );
+}
+
+/** A press on the scrim is one on the dialog itself, but outside its edges. */
+function isBeside(event: MouseEvent<HTMLDialogElement>): boolean {
+  if (event.target !== event.currentTarget) return false;
+  const box = event.currentTarget.getBoundingClientRect();
+  const { clientX: x, clientY: y } = event;
+  return x < box.left || x >= box.right || y < box.top || y >= box.bottom;
 }
 
 interface ConfirmProps
