@@ -283,3 +283,7 @@
 .placeholder .size {
   justify-content: flex-end;
 }
+
+.bar {
+  width: 180px;
+}

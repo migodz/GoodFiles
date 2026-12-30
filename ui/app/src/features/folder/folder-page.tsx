@@ -6,7 +6,7 @@ import {
   FileName,
   FolderArt,
   IconButton,
-  ProgressLine,
+  ProgressBar,
   ScrollArea,
   VirtualRows,
 } from "@goodfiles/kit";
@@ -121,7 +121,11 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
           <h1 className={css.title}>{title}</h1>
           {/* In one place, so that the rows stay where they are when reading ends. */}
           <span className={`${css.count} ${reading ? css.reading : ""}`} role="status">
-            {reading && <ProgressLine />}
+            {reading && (
+              <span className={css.bar}>
+                <ProgressBar value={null} />
+              </span>
+            )}
             {reading && (rows > 0 ? t("folder.loading", { count: rows }) : t("folder.opening"))}
             {reading && <StopButton />}
             {!reading &&

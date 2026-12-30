@@ -144,12 +144,23 @@ pub enum ErrorCode {
     Network,
     /// The model that is chosen for AI is not installed or not set up.
     ModelMissing,
+    /// Another model was chosen since the user was asked. The interface asks again.
+    ModelChanged,
+    /// The model cannot see pictures or cannot hear.
+    ModelUnsupported,
+    /// The proposed changes were carried out already, or they are too old.
+    PlanExpired,
     /// Not enough memory to start the local model.
     OutOfMemory,
     /// The account at a network service has no credit left.
     QuotaExceeded,
     /// The user has to allow what the request would read.
     ConsentRequired,
+    /// The settings do not allow AI to read what the request needs.
+    NotAllowed,
+    /// The user excluded the folder from the search, which also closes it to AI and to other
+    /// applications.
+    Excluded,
 }
 
 /// Points at a file or folder. Paths are written as [`crate::path`] says.

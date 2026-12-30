@@ -152,7 +152,7 @@
 |---|---|---|---|---|---|---|
 | “设为默认文件管理器”（`settings.general.defaultManager.title`） | 开关 | 开、关 | 关 | 立即。启用后 Win E 打开 GoodFiles，关闭后还原 Windows 原有设置 | 无 | `shell.setIntegration` |
 | “启动时显示”（`settings.general.startup.title`） | 下拉列表 | “上次打开的标签页”（`settings.general.startup.lastTabs`）、“主页”（`settings.general.startup.home`） | 上次打开的标签页 | 下次启动 | 无 | `settings.startWith` |
-| “登录 Windows 后在后台运行”（`settings.general.background.title`） | 开关 | 开、关 | 开 | 立即。关闭后，最后一个窗口关闭时退出应用 | 无 | `settings.runInBackground` |
+| “登录 Windows 后在后台运行”（`settings.general.background.title`） | 开关 | 开、关 | 开 | 立即。关闭后，最后一个窗口关闭时退出应用。两项存储值均为开时，开关显示为开；更改时同时写入两项 | 无 | `settings.runInBackground`，以及 `Integration.start_with_windows`（由 `shell.setIntegration` 写入） |
 | “全局搜索快捷键”（`settings.general.globalShortcut.title`） | 键帽与修改按钮 | 含 Ctrl 或 Alt 的组合键、功能键，或“未设置”（`settings.shortcuts.notSet`） | Ctrl Alt F | 立即 | 应用未运行时无效 | `shell.setGlobalShortcut` |
 | “从其他应用打开文件夹”（`settings.general.openFrom.title`） | 下拉列表 | “在新标签页中打开”（`settings.general.openFrom.newTab`）、“在新窗口中打开”（`settings.general.openFrom.newWindow`） | 在新标签页中打开 | 立即，用于之后打开的文件夹 | 没有已打开的窗口时，始终新建窗口 | `settings.openFoldersIn` |
 | “关闭最后一个标签页时”（`settings.general.lastTab.title`） | 下拉列表 | “关闭窗口”（`settings.general.lastTab.closeWindow`）、“打开主页”（`settings.general.lastTab.openHome`） | 关闭窗口 | 立即 | 无 | — |
@@ -312,7 +312,7 @@
 | 状态 | 图标 | 标题 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “索引已是最新”（`settings.index.status.upToDate`） | “重建索引”（`settings.index.rebuild`） |
-| 建立中 | 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`） | “暂停索引”（`settings.index.pause`） |
+| 建立中 | 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`）。百分比为本次建立索引的各位置 `progress` 的平均值，已完成的位置按 100% 计算，向下取整；任一未完成的位置没有进度时，显示“正在建立索引”（`settings.index.status.buildingUnknown`） | “暂停索引”（`settings.index.pause`） |
 | 更新中 | 进度环，`text-secondary` | “正在更新索引”（`settings.index.status.updating`） | “暂停索引” |
 | 已暂停 | `pause`（fill），16 px，`text-secondary` | “索引已暂停”（`settings.index.status.paused`） | “继续索引”（`settings.index.resume`） |
 | 失败 | `warning-circle`，20 px，`danger` | “索引未能更新”（`settings.index.status.failed`） | “重建索引” |
@@ -722,7 +722,7 @@
 
 ### 操作
 
-- “重新启动”执行 `app.installUpdate`。传输进行中时，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。已暂停、需要处理和等待重新连接的任务均视为未结束，继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
+- “重新启动”执行 `app.installUpdate`。有未结束的传输时，包括只有已暂停、需要处理或等待重新连接的任务，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。上述任务未结束时继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
 - “导出…”打开系统的保存窗口，内容包括全部设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用和操作记录。
 - “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。处理方式如下：
 
@@ -731,7 +731,7 @@
 | 各页的设置项、快捷键方案与自定义内容 | 恢复默认值，“操作记录”的保留期限除外 |
 | 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用 |
 | AI 功能与 MCP 服务 | 关闭。API 密钥、已下载的模型、已连接的应用及其权限保留，重新启用后可继续使用 |
-| 标签、收藏、排除的文件夹、索引位置、各类记录及其保留期限、默认文件管理器 | 保持不变。`settings.reset` 执行后，恢复原来的 `settings.historyDays`，避免清除较早的记录 |
+| 标签、收藏、排除的文件夹、索引位置、各类记录及其保留期限、默认文件管理器 | 保持不变。执行 `settings.reset` 时须列出要恢复的设置项，且不包含 `settings.historyDays`。不得以空列表重置全部设置，否则较早的记录会被清除 |
 
 - “反馈问题”不自动附加诊断信息，由用户在反馈页面中选择。
 - 下级页面“开源许可”按名称列出全部依赖，每行显示名称、版本与许可证类型，单击展开许可证全文，等宽字体，13 / 20，`text-secondary`。内容随安装包提供，不访问网络。
