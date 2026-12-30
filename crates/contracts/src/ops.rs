@@ -357,13 +357,36 @@ pub struct OperationList {
 
 /// Items that a running operation has finished with. Sent in groups while it runs, so that
 /// open folders, tags, notes and favourites can follow without reading the disk again.
+///
+/// Everything in one event happened at once: `from` and `removed` are paths before it, `to`
+/// and `created` are paths after it. Two items that exchange their names are two entries of
+/// `moved`. What depends on an earlier change comes in a later event.
+///
+/// The contents of a folder are not listed, except when it is merged into a folder that was
+/// there: then each item is listed, and the source folder is in `removed` once it is deleted.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemsChanged {
     pub task: TaskId,
+    /// When the operation last began to work, not when it was put in the queue: undoing, redoing
+    /// and trying again each begin anew. Nothing was at a target that is not in `removed`. So
+    /// what the user wrote about that path since then is meant for the item that arrived there.
+    pub started_ms: TimestampMs,
+    /// The folder that the user copied or moved to. `null` for other operations, and when one
+    /// is undone or redone.
+    pub destination: Option<String>,
+    /// New and copied items.
     pub created: Vec<String>,
-    /// Renamed or moved, also to another drive. Contents of a moved folder are not listed.
+    /// Renamed or moved, also to another drive.
     pub moved: Vec<PathChange>,
-    /// Deleted or recycled.
+    /// Items that are back after they were deleted: restored from the recycle bin, or by undoing
+    /// or redoing an operation, also folders that this creates again. From where they were
+    /// deleted, and to where they are now. They are not in `created`.
+    pub restored: Vec<PathChange>,
+    /// Deleted or recycled, but not what is deleted from the recycle bin: another item can have
+    /// its former path. An item that `created`, `moved` or `restored` has replaced is here as
+    /// well, with the path that both have, and all that was written about it until now belongs
+    /// to it.
     pub removed: Vec<String>,
 }
 
