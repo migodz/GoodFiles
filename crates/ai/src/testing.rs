@@ -507,6 +507,7 @@ impl World {
             allowed: allowed.to_vec(),
             language: self.language.into(),
             closed: Folders::closed(self.ctx()).unwrap(),
+            blind: Arc::default(),
             searches: &self.searches,
         };
         let result = task(&job);

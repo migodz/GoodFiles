@@ -2,9 +2,8 @@
 
 use crate::job::{Item, Job};
 use crate::model::tokens;
-use gf_contracts::ai::ReadCategory;
-use gf_contracts::media::{Paragraph, Picture};
-use gf_contracts::{ErrorCode, FileKind};
+use gf_contracts::ErrorCode;
+use gf_contracts::media::Paragraph;
 use gf_runtime::Result;
 
 /// Tokens of a line that names a page, at most.
@@ -18,15 +17,6 @@ pub fn room(job: &Job, wanted: usize) -> usize {
     job.model.room().saturating_sub(FOR_TASK).clamp(200, wanted)
 }
 
-pub enum Document {
-    Text(Text),
-    /// It has no text, such as a photo or a scan. Of several pages, only the first is seen.
-    Picture {
-        picture: Picture,
-        pages: bool,
-    },
-}
-
 pub struct Text {
     pub paragraphs: Vec<Paragraph>,
     /// The highest page number; 0 without pages.
@@ -34,32 +24,17 @@ pub struct Text {
     pub truncated: bool,
 }
 
-/// Fails with `unsupported` when there is nothing to read: no text, and no picture or one that
-/// the user did not allow.
-pub fn read(job: &Job, item: &Item) -> Result<Document> {
-    let text = match job.text(item) {
-        Ok(text) => Some(text).filter(|text| !text.paragraphs.is_empty()),
-        Err(error) if error.code == ErrorCode::Unsupported => None,
-        Err(error) => return Err(error),
-    };
-    if let Some(text) = text {
-        return Ok(Document::Text(Text {
-            pages: text
-                .paragraphs
-                .iter()
-                .filter_map(|p| p.page)
-                .max()
-                .unwrap_or(0),
-            paragraphs: text.paragraphs,
-            truncated: text.truncated,
-        }));
-    }
-    if !job.may_read(ReadCategory::Images) || item.kind == FileKind::Folder {
+/// Fails with `unsupported` for what has no text, such as a photo or a scan.
+pub fn read(job: &Job, item: &Item) -> Result<Text> {
+    let text = job.text(item)?;
+    if text.paragraphs.is_empty() {
         return Err(ErrorCode::Unsupported.into());
     }
-    Ok(Document::Picture {
-        picture: job.picture(item)?,
-        pages: item.kind != FileKind::Image,
+    let pages = text.paragraphs.iter().filter_map(|p| p.page).max();
+    Ok(Text {
+        pages: pages.unwrap_or(0),
+        paragraphs: text.paragraphs,
+        truncated: text.truncated,
     })
 }
 
