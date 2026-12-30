@@ -47,7 +47,11 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 各界面尚缺的契约见[各界面使用的契约](../design/screens/data.md)。命令按名称的前缀归属：`browse`、`settings`、`library` 归 B，`ops` 归 C，`search` 归 D，`media` 归 E，`shell` 与 `app` 归 F（`app` 中与更新有关的归 L），`ai` 与 `mcp` 归 K。负责模块核对其中属于自己的内容，提出单独的契约合并请求，合入后更新该文中对应的一行。暂不提供的内容须说明理由，并请设计负责方确认界面的处理方式。
 
-该文未列出的一项：拖出文件时由界面提供拖动图像（6.4），由 F 提出。
+该文未列出的契约如下，均由 F 提出：
+
+- 拖出文件时由界面提供拖动图像（6.4）。
+- 自定义文件模板的列表（5.10），供 I 的“新建”菜单使用。`shell.newFileTypes` 只包含 Windows 登记的文档类型。
+- 窗口关闭前的事件，以及界面对该事件的答复。传输尚未完成时，由 I 显示询问，用户确认后窗口才关闭；界面没有答复时，窗口仍须能够关闭。
 
 第二批在所依赖的部分合入后即可开始，无需等待第一批全部完成。K 的后端与 L 不依赖界面，可立即开始；K 的设置分区在 J 的设置页面框架合入后开始。图片请求的拦截与登记由工程骨架提供，E 直接使用，见[技术架构](README.md#3-数据流)。
 
@@ -65,14 +69,14 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | H 指令栏与搜索界面 | `features/{command-bar,search}` |
 | I 文件操作界面 | `features/{operations,transfers,properties,tags,recycle-bin}` |
 | J 设置、主页与首次使用 | `features/{settings,shortcuts,home,recent,onboarding}` |
-| K AI 与 MCP | `crates/{ai,mcp,mcp-server}`、`features/ai` |
+| K AI 与 MCP | `crates/{access,ai,mcp,mcp-server}`、`features/ai` |
 | L 安装、更新与发布 | `crates/install`（公共库：安装位置、版本状态与安装包格式）、`crates/launcher`（启动程序）、`crates/setup`（安装与卸载程序）、`crates/updater`（检查与下载更新）、`crates/release`（打包工具，不随应用分发）、`installer`（打包所需的资源与配置）、`.github/workflows/release.yml` |
 | M 集成与质量 | 见下 |
 
 **M 集成与质量**负责所有共享文件，其他模块不直接修改：
 
 - 依赖清单与锁文件：根目录 `Cargo.toml` 的依赖表、`Cargo.lock`、`package.json`、`ui/app/package.json`、已有的 `ui/packages/*/package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`deny.toml`、`rust-toolchain.toml`
-- 持续集成与检查配置：`.github/workflows/ci.yml`、`biome.json`、`clippy.toml`、`tsconfig.base.json`、`playwright*.config.ts`、`vitest.config.ts`、`tools/tsconfig.json`、`tools/licenses.ts`、`ui/app/vite.config.ts`、`ui/app/tsconfig.json`
+- 持续集成与检查配置：`.github/workflows/ci.yml`、`biome.json`、`clippy.toml`、`tsconfig.base.json`、`playwright*.config.ts`、`vitest.config.ts`、`tools/tsconfig.json`、`tools/licenses.ts`、`ui/app/vite.config.ts`、`ui/app/vite`、`ui/app/tsconfig.json`
 - 截图测试：`ui/app/e2e/{screenshots.spec,states}.ts`
 - 契约与公共运行框架：`crates/{contracts,runtime,devtools}`、`ui/packages/contracts`
 - 测量与文档：`tools/perf`、`docs/architecture`
@@ -90,6 +94,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 **避免冲突的扩展方式：**
 
 - **截图状态：** 写入本功能目录的 `states.ts`，自动汇总。
+- **按需加载：** 功能的 `index.ts` 只包含登记信息、状态和轻量的命令代码，启动时不显示的组件通过 `core/later.tsx` 加载，见[启动代码的大小](performance.md#启动代码的大小)。超过上限时构建失败。
 - **设置页面：** 各功能在 `Feature.settingsSections` 中登记自己的分区，J 只负责设置页面的框架和自身的分区。例如 K 登记 AI 与 MCP 分区，无需修改 J 的目录。
 - **文件夹视图：** A 提供承载框架，各视图通过 `Feature.folderViews` 登记，从 A 的文件夹状态（`features/folder/store.ts`）读取当前文件夹、行与选择，不自行打开文件夹。
 - **图片查看、对比与编辑：** 以浮层打开，不进入标签页历史。需要独立历史记录的页面须增加 `Place` 类型，由 A 合入。
@@ -144,7 +149,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 ### A 界面基础
 
-**交付：** 菜单、对话框、提示、输入框、选择控件、开关、滑块、标签、进度、通知等基础组件；窗口框架、侧栏（收藏、位置、标签）、标签页、双窗格；路径栏与路径输入；列表、紧凑列表、分栏和时间线视图；列的选择与宽度、排序和分组；根据内容选择视图；多选、框选、行内重命名入口、拖放反馈和键盘导航。
+**交付：** 菜单、对话框、提示、输入框、选择控件、开关、滑块、标签、进度、通知等基础组件；窗口框架、侧栏（收藏、位置、标签）、标签页、双窗格；路径栏与路径输入；列表、紧凑列表、分栏和时间线视图；列的选择与宽度、排序和分组；筛选菜单与视图切换；侧栏中的传输任务数，数据来自 `ops.list` 与 `ops.statusChanged`；根据内容选择视图；多选、框选、行内重命名入口、拖放反馈和键盘导航。从其他应用拖入文件时，A 负责放置目标的判断与反馈，F 负责接收系统的拖放数据，放置后的复制或移动由 C 执行。
 
 **设计页面：** 1-Browse、1-Dense、1-Columns、1-Timeline、1-Multi、1-Split、7-Empty、7-Denied、7-Offline、7-Loading、添加网络位置，以及组件与令牌规范。“添加网络位置”的连接能力由 F 补充契约；`shell.mapDrive` 只打开 Windows 的映射对话框，不能代替该界面。
 
@@ -242,6 +247,8 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 ### G 图片与预览界面
 
+**交付：** 图库的三种排列；图片查看、对比、裁剪与调整；预览面板；快速预览，包括空格键命令与在其中切换文件。
+
 **设计页面：** 1-Mixed、2-Gallery、2-Masonry、2-Viewer、2-Compare、2-Types、图片裁剪、图片调整、快速预览。
 
 **验收：** 等高、瀑布流与网格三种排列在 5,000 张图片中滚动符合预算，版面不跳动；缩放与平移跟随指针；功能清单第 9 节的每种文件类型均显示对应的内容和操作，无法预览时显示图标、属性和原因；调整图片时画面实时更新，帧间隔 P99 不超过 16 ms。
@@ -254,7 +261,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 ### I 文件操作界面
 
-**交付：** 剪切、复制、粘贴、删除、重命名、新建、撤销和重做的命令、快捷键与菜单；不依赖 AI 的批量重命名；冲突处理、传输、属性、标签管理；回收站页面，包括还原和清空。
+**交付：** 剪切、复制、粘贴、删除、重命名、新建、撤销和重做的命令、快捷键与菜单；不依赖 AI 的批量重命名；冲突处理、传输、属性、标签管理；关闭窗口时对未完成传输的询问；回收站页面，包括还原和清空。
 
 **设计页面：** 5-Context、5-Menus、5-Transfer、5-Conflict、5-Delete、5-Props、回收站（含多选与清空）、标签中的项目、标签管理、批量重命名，以及压缩、解压和标签对话框。
 
