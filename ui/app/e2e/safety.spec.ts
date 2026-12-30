@@ -158,18 +158,6 @@ test("taken names that are found late are told with a way to answer", async ({ p
   expect(await sentTo(page, "ops.cancel")).toHaveLength(0);
 });
 
-test("files with another password are not passed over in silence", async ({ page }) => {
-  await openFolder(page, "locked-partly");
-  await row(page, "印刷素材").click({ button: "right" });
-  await item(page, "Extract here").click();
-  await expect(dialog(page).getByLabel("Password", { exact: true })).toBeFocused();
-  await page.keyboard.type("autumn");
-  await page.keyboard.press("Enter");
-  await expect(dialog(page)).toHaveCount(0);
-  await expect(page.getByRole("alert")).toContainText("1");
-  await expect(page.getByText("Extracted to")).toHaveCount(0);
-});
-
 test("what is pasted leaves the selection alone in a folder that was opened meanwhile", async ({
   page,
 }) => {
@@ -257,7 +245,7 @@ test("the clipboard keeps what was cut when something was skipped", async ({ pag
   await page.keyboard.press("3");
   await page.keyboard.press("Enter");
   await expect(dialog(page)).toHaveCount(0);
-  await expect(page.getByText(/^Moved/)).toBeVisible();
+  await expect(page.getByText("Skipped 3 items. Nothing was changed")).toBeVisible();
   expect(await sentTo(page, "shell.finishPaste")).toEqual([]);
 });
 
@@ -270,13 +258,19 @@ test("the clipboard keeps what was cut when the move fails", async ({ page }) =>
   expect(await sentTo(page, "shell.finishPaste")).toEqual([]);
 });
 
-test("a notice does not guess which of two equal changes it is about", async ({ page }) => {
+test("a notice undoes its own operation, not another one like it", async ({ page }) => {
   await openFolder(page);
   await copyAndPaste(page);
-  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  const undo = page.getByRole("button", { name: "Undo" });
+  await expect(undo).toBeVisible();
+  await undo.click();
+  await expect.poll(() => sentTo(page, "ops.undoEntry")).toHaveLength(1);
+  const [first] = await sentTo(page, "ops.undoEntry");
   await page.keyboard.press("Control+v");
   await expect.poll(() => started(page)).toHaveLength(2);
-  await page.getByRole("button", { name: "Undo" }).click();
-  await expect(page.getByText("Press Ctrl Z to undo the latest one")).toBeVisible();
-  expect(await sentTo(page, "ops.undoEntry")).toEqual([]);
+  await expect(undo).toBeVisible();
+  await undo.click();
+  await expect.poll(() => sentTo(page, "ops.undoEntry")).toHaveLength(2);
+  const [, second] = await sentTo(page, "ops.undoEntry");
+  expect(second).not.toEqual(first);
 });

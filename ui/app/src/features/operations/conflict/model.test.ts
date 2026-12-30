@@ -11,6 +11,7 @@ const conflict = (id: number, incoming: FileKind = "image", existing = incoming)
     incoming: { ...facts, kind: incoming },
     existing: { ...facts, kind: existing },
     identical: null,
+    replacedIsKept: true,
     keepBothName: `${id} (2)`,
   };
 };

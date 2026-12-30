@@ -18,6 +18,7 @@
   "transfers.changeTarget": "更改目标位置",
   "transfers.clear": "清除已完成的记录",
   "transfers.completed": "已完成",
+  "transfers.completedPartly": "已完成，跳过 {count} 个项目",
   "transfers.compressCount": "压缩 {count} 个项目",
   "transfers.compressName": "压缩“{name}”",
   "transfers.conflicts": "复制“{name}”时发现 {count} 个同名文件",

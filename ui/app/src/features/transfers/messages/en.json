@@ -18,6 +18,7 @@
   "transfers.changeTarget": "Change destination",
   "transfers.clear": "Clear completed",
   "transfers.completed": "Completed",
+  "transfers.completedPartly": "Completed. {count, plural, one {# item} other {# items}} skipped",
   "transfers.compressCount": "Compress {count, plural, one {# item} other {# items}}",
   "transfers.compressName": "Compress “{name}”",
   "transfers.conflicts": "{count, plural, one {# file in “{name}” already exists at the destination} other {# files in “{name}” already exist at the destination}}",

@@ -34,6 +34,11 @@ export default [
     shows: { role: "dialog", message: "operations.conflict.folderTitle" },
   },
   {
+    name: "conflict-for-good",
+    query: { page: "transfers", state: "conflict-for-good" },
+    shows: { role: "dialog", message: "operations.conflict.replaceForGood" },
+  },
+  {
     name: "delete-confirm",
     query: { page: "folder", path: "\\\\nas\\studio\\画册备份", state: "delete" },
     shows: { role: "dialog", message: "operations.command.deletePermanently" },

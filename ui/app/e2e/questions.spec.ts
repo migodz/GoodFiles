@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { sentTo } from "./host";
 
 const FOLDER = "D:\\工作\\秋季画册项目";
 const NETWORK = "\\\\nas\\studio\\画册备份";
@@ -123,6 +124,61 @@ test("one answer can stand for all other files", async ({ page }) => {
   await button(page, "Continue").click();
   await expect(dialog(page)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Review" })).toHaveCount(0);
+});
+
+const GONE = "Permanently deletes the existing file. You can’t undo this";
+const pasteScript = async (page: Page, state: string) => {
+  await openFolder(page, state);
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("Control+c");
+  await page.keyboard.press("Control+v");
+  await expect(dialog(page)).toContainText("(1 of 3)");
+};
+
+test("a file that would be gone for good is only replaced after that was said", async ({
+  page,
+}) => {
+  await pasteScript(page, "conflicts-for-good");
+  await expect(dialog(page).getByText(GONE)).toBeVisible();
+  await expect(option(page, "Keep both files")).toBeChecked();
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toHaveCount(0);
+  expect(await sentTo(page, "ops.resolve")).toMatchObject([
+    { rest: "replace", replace_for_good: true },
+  ]);
+});
+
+test("an answer for all others does not delete one for good unasked", async ({ page }) => {
+  await pasteScript(page, "conflicts-for-good-late");
+  await expect(dialog(page).getByText(GONE)).toHaveCount(0);
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  // The host asks about the one that the recycle bin does not take.
+  await expect(dialog(page).getByText(GONE)).toBeVisible();
+  await expect(option(page, "Keep both files")).toBeChecked();
+  expect(await sentTo(page, "ops.resolve")).toMatchObject([
+    { rest: "replace", replace_for_good: false },
+  ]);
+});
+
+test("what is asked after the reader has gone on is told in a notice", async ({ page }) => {
+  await pasteScript(page, "conflicts-for-good-slow");
+  await page.keyboard.press("1");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toHaveCount(0);
+  await row(page, "图片清单").click();
+  await page.getByRole("button", { name: "Review" }).click();
+  await expect(dialog(page).getByText(GONE)).toBeVisible();
+});
+
+test("a choice does not outlive a change that makes it final", async ({ page }) => {
+  await pasteScript(page, "conflicts-change");
+  await page.keyboard.press("1");
+  await expect(option(page, "Replace the existing file")).toBeChecked();
+  await expect(dialog(page).getByText(GONE)).toBeVisible();
+  await expect(option(page, "Keep both files")).toBeChecked();
+  await expect(dialog(page)).toContainText("(1 of 3)");
 });
 
 test("closing the review of a running transfer decides nothing", async ({ page }) => {

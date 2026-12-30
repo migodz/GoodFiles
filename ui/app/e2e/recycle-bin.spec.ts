@@ -127,6 +127,14 @@ test("only the chosen drive is emptied, after a question that names no other", a
   ]);
 });
 
+test("a bin that is switched off is named before it is emptied with all others", async ({
+  page,
+}) => {
+  await open(page, "off");
+  await page.getByRole("button", { name: "Empty Recycle Bin…" }).click();
+  await expect(page.getByRole("dialog").getByRole("listitem")).toContainText("(D:)");
+});
+
 test("only the selected items are deleted for good, after a question", async ({ page }) => {
   await open(page);
   await row(page, "字体备份.zip").click();

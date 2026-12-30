@@ -103,11 +103,7 @@ function begin(
     const failure = end(task);
     if (failure) {
       const failures = [{ id: 1, error: failure }];
-      // With the right password for some of the files only, those are there.
-      const isPart = startParams.state === "locked-partly" && failure.code === "passwordRequired";
-      const isDenied = startParams.state === "denied-partly" && failure.code === "accessDenied";
-      const hasChanges =
-        isDenied || (isPart && find(task).operation.kind === "extract" && isSecondTry);
+      const hasChanges = startParams.state === "denied-partly" && failure.code === "accessDenied";
       update(host, task, {
         state: hasChanges ? "partial" : "failed",
         failedItems: 1,
@@ -117,9 +113,10 @@ function begin(
     } else {
       update(host, task, {
         state: "done",
-        hasChanges: true,
+        hasChanges: find(task).skippedItems < find(task).totalItems,
         doneItems: totalItems,
         canUndo: step !== "undo" && !FOREVER.has(kind),
+        entry: step === "do" ? `task-${task}` : null,
       });
       if (step === "do") records = [sampleRecord(`task-${task}`, operation), ...records];
     }
@@ -138,6 +135,15 @@ function begin(
       });
     if (startParams.state === "conflicts-slow") setTimeout(question, 800);
     else question();
+    // The first file is another one by then, and the recycle bin does not take it.
+    if (startParams.state === "conflicts-change") {
+      setTimeout(() => {
+        const [first, ...others] = conflicts;
+        if (!first) return;
+        const changed = { ...first, id: 11, replacedIsKept: false };
+        update(host, task, { conflicts: [changed, ...others] });
+      }, 1000);
+    }
   }
   return { task };
 }
@@ -170,6 +176,7 @@ function refuse(host: MockHost, operation: Operation) {
       state: "partial",
       hasChanges: true,
       canUndo: true,
+      entry: `task-${task}`,
       doneItems: operation.items.length - 1,
       failures: [{ id: 1, error: { code: "noRecycleBin", path } }],
       failedItems: 1,
@@ -206,7 +213,6 @@ function reverse(host: MockHost, step: "undo" | "redo") {
   return begin(host, found.operation.kind, found.items, () => undefined, found.operation, 60, step);
 }
 
-let isSecondTry = false;
 const REFUSED = ["画册版式 V3.pdf", "印刷报价.xlsx"];
 
 function start(operation: Operation, host: MockHost) {
@@ -217,7 +223,6 @@ function start(operation: Operation, host: MockHost) {
       KINDS[operation.kind] ?? (operation.kind as OperationKind),
       countOf(operation),
       (task) => {
-        isSecondTry = operation.kind === "extract" && operation.password !== null;
         if (startParams.state === "denied-partly" && operation.kind === "setAttributes") {
           // The folder itself has them.
           for (const effect of effects) effect(operation, host, task);
@@ -394,15 +399,30 @@ export default {
   "ops.cancel": ({ task }, host) => {
     // Some of them have their new names by then.
     const some = startParams.state === "rename-slow";
-    const done = some && { doneItems: 3, hasChanges: true, canUndo: true };
+    const entry = `task-${task}`;
+    const done = some && { doneItems: 3, hasChanges: true, canUndo: true, entry };
     update(host, task, { state: "cancelled", ...ended, ...done });
     return {};
   },
-  "ops.resolve": ({ task, decisions, rest }, host) => {
-    const decided = new Set(decisions.map(({ conflict }) => conflict));
-    const conflicts = rest ? [] : find(task).conflicts.filter(({ id }) => !decided.has(id));
+  "ops.resolve": async ({ task, decisions, rest, replace_for_good }, host) => {
+    // Reading the target again takes its time.
+    if (startParams.state === "conflicts-for-good-slow") {
+      await new Promise((done) => setTimeout(done, 1000));
+    }
+    const { conflicts: open, skippedItems } = find(task);
+    const isKept = rest !== "replace" && rest !== "keepNewer";
+    const resolutions = open.map(({ id, replacedIsKept }) => {
+      const own = decisions.find(({ conflict }) => conflict === id)?.resolution;
+      return own ?? (isKept || replacedIsKept || replace_for_good ? rest : null);
+    });
+    const conflicts = open.filter((_, i) => !resolutions[i]);
     const state = conflicts.length > 0 ? "needsDecision" : "running";
-    update(host, task, { conflicts, openConflicts: conflicts.length, state });
+    update(host, task, {
+      conflicts,
+      openConflicts: conflicts.length,
+      state,
+      skippedItems: skippedItems + resolutions.filter((each) => each === "skip").length,
+    });
     if (state === "running") {
       const finish = goOn.get(task) ?? (() => update(host, task, { state: "done", ...ended }));
       setTimeout(finish, 60);

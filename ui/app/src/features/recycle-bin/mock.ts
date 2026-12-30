@@ -82,6 +82,8 @@ const LIMITS: Record<string, number> = { "C:\\": 25 * GB, "D:\\": 90 * GB };
 if (state === "full") LIMITS["D:\\"] = 3.6 * GB;
 
 const driveOf = ({ id }: RecycledItem) => id.slice(0, 3);
+// Only the bin that is switched off still contains something.
+if (state === "off") items = items.filter((item) => driveOf(item) === "D:\\");
 const total = (all: readonly RecycledItem[]) => all.reduce((sum, { size }) => sum + (size ?? 0), 0);
 
 function find(query: RecycledQuery): RecycledItem[] {
@@ -148,7 +150,8 @@ const binsNow = () =>
     .map((drive) => {
       const own = items.filter((item) => driveOf(item) === drive);
       const capacity = LIMITS[drive] ?? null;
-      return { drive, enabled: true, items: own.length, bytes: total(own), capacity };
+      const enabled = state !== "off" || drive === "C:\\";
+      return { drive, enabled, items: own.length, bytes: total(own), capacity };
     });
 
 export default {

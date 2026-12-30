@@ -50,6 +50,8 @@ function EmptyDialog({ asking, drive }: { asking: Asking; drive: string | null }
   const nameOf = useDriveName();
   const usage = usageOf({ bins, drive });
   const filled = (bins ?? []).filter(({ items }) => items > 0);
+  // One that is switched off is not expected to contain anything.
+  const isNamed = filled.length > 1 || filled.some(({ enabled }) => !enabled);
   return (
     <ConfirmDialog
       asking={asking}
@@ -62,7 +64,7 @@ function EmptyDialog({ asking, drive }: { asking: Asking; drive: string | null }
       icon={Trash}
       danger
     >
-      {drive === null && filled.length > 1 && (
+      {drive === null && isNamed && (
         <ul className={css.drives}>
           {filled.map((bin) => (
             <li key={bin.drive}>

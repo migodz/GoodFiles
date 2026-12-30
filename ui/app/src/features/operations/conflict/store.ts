@@ -8,7 +8,7 @@ import { askNext, useAsked, waitForDialog } from "../ask";
 import { hasGoneOn } from "../attention";
 import { shortName } from "../short-name";
 import { cancelTask, useTasks } from "../tasks";
-import { hasQuestions, isMove } from "./model";
+import { hasQuestions, isForGood, isMove } from "./model";
 
 interface Conflicts {
   open: boolean;
@@ -31,15 +31,23 @@ export const useConflicts = create<Conflicts>(() => ({
 
 const { getState, setState } = useConflicts;
 
-/**
- * Answered as a whole or given up. Not asked about again until the host has taken the answer and
- * then says what is left.
- */
-const quiet = new Map<TaskId, OperationStatus | "sending" | undefined>();
 const statusOf = (task: TaskId) => useTasks.getState().tasks.get(task)?.status;
 
+/** What the host asks about. An answer changes that, whatever else a status tells. */
+const questionsOf = (status: OperationStatus | undefined): string =>
+  `${status?.openConflicts} ${status?.conflicts.map(({ id }) => id)}`;
+
+/**
+ * Answered as a whole or given up, with the questions of that moment. Not asked about again until
+ * the host has taken the answer and says what is left, which it can do before it replies.
+ */
+const quiet = new Map<TaskId, { questions: string; sending: boolean }>();
+const isAnswered = (task: TaskId, status: OperationStatus): boolean => {
+  const silent = quiet.get(task);
+  return silent !== undefined && (silent.sending || silent.questions === questionsOf(status));
+};
+
 function show(task: TaskId, before: boolean): void {
-  seen.add(task);
   setState((state) => ({
     open: true,
     task,
@@ -56,27 +64,26 @@ export const reviewConflicts = (task: TaskId): void => show(task, false);
  * Opens for operations of this window that have not begun to write, while the reader waits for
  * them. A key that was meant for something else would be an answer otherwise.
  */
+function look(): void {
+  const { open, task: shown, answered } = getState();
+  const { tasks, own } = useTasks.getState();
+  if (open) {
+    const status = shown === null ? undefined : statusOf(shown);
+    if (!status || !hasQuestions(status, answered)) setState({ open: false });
+    return;
+  }
+  if (useAsked.getState().asking.open) return;
+  for (const [task, since] of own) {
+    const status = tasks.get(task)?.status;
+    if (status?.state !== "needsDecision" || status.hasChanges || told.has(task)) continue;
+    if (hasGoneOn(since) || isAnswered(task, status)) continue;
+    if (!hasQuestions(status, task === shown ? answered : new Set())) continue;
+    show(task, true);
+    return;
+  }
+}
+
 export function watchConflicts(): void {
-  const look = () => {
-    const { open, task: shown, answered } = getState();
-    const { tasks, own } = useTasks.getState();
-    if (open) {
-      const status = shown === null ? undefined : statusOf(shown);
-      if (!status || !hasQuestions(status, answered)) setState({ open: false });
-      return;
-    }
-    if (useAsked.getState().asking.open) return;
-    for (const [task, since] of own) {
-      const status = tasks.get(task)?.status;
-      if (status?.state !== "needsDecision" || status.hasChanges || told.has(task)) continue;
-      if (hasGoneOn(since)) continue;
-      const silent = quiet.get(task);
-      if (silent === "sending" || silent === status) continue;
-      if (!hasQuestions(status, task === shown ? answered : new Set())) continue;
-      show(task, true);
-      return;
-    }
-  };
   waitForDialog(() => getState().open);
   useTasks.subscribe(look);
   useTasks.subscribe(tellLate);
@@ -90,8 +97,6 @@ export function watchConflicts(): void {
 
 /** Of this window, and told already. */
 const told = new Set<TaskId>();
-/** The dialog was open for them. */
-const seen = new Set<TaskId>();
 
 /** Names that were found taken when something had been written, or the reader had gone on. */
 function tellLate(): void {
@@ -102,10 +107,12 @@ function tellLate(): void {
       told.delete(task);
       continue;
     }
-    if (told.has(task) || (!status.hasChanges && (seen.has(task) || !hasGoneOn(since)))) continue;
+    if (told.has(task) || isAnswered(task, status)) continue;
+    // The dialog asks about them, now or in a moment.
+    if (!status.hasChanges && !hasGoneOn(since)) continue;
+    if (getState().open && getState().task === task) continue;
     told.add(task);
-    const isReviewed = getState().open && getState().task === task;
-    if (isReviewed || placeOf(activeTab()).kind === "transfers") continue;
+    if (placeOf(activeTab()).kind === "transfers") continue;
     const { sample } = status.operation;
     const text = isMove(status) ? "operations.conflict.foundMove" : "operations.conflict.found";
     showNotice({
@@ -117,21 +124,21 @@ function tellLate(): void {
   }
 }
 
-/** Something was not carried out by choice, which the state of an operation does not tell. */
-const leftBehind = new Set<TaskId>();
-export const hasLeftBehind = (task: TaskId): boolean => leftBehind.has(task);
-
-/** With `rest`, all others get the same answer. */
+/**
+ * With `rest`, all others get the same answer. Those that would be deleted for good only when
+ * this one says so, too. Otherwise the host asks about them.
+ */
 export async function decide(
-  { id }: Conflict,
+  conflict: Conflict,
   resolution: Resolution,
   rest: boolean,
 ): Promise<void> {
   const { task, answered, before } = getState();
   if (task === null) return;
   const status = statusOf(task);
-  if (resolution === "skip" || resolution === "keepNewer") leftBehind.add(task);
-  if (rest) quiet.set(task, "sending");
+  const { id } = conflict;
+  const questions = questionsOf(status);
+  if (rest) quiet.set(task, { questions, sending: true });
   const now = new Set(answered).add(id);
   const goesOn = !rest && status !== undefined && hasQuestions(status, now);
   setState({ answered: now, open: goesOn });
@@ -140,8 +147,15 @@ export async function decide(
       task,
       decisions: [{ conflict: id, resolution }],
       rest: rest ? resolution : null,
+      replace_for_good: rest && isForGood(conflict, resolution),
     });
-    if (rest) quiet.set(task, statusOf(task));
+    if (rest) {
+      quiet.set(task, { questions, sending: false });
+      // What is left is another question, also for someone who was told of the first ones.
+      told.delete(task);
+      look();
+      tellLate();
+    }
   } catch (error) {
     quiet.delete(task);
     setState((state) => ({
@@ -158,7 +172,7 @@ export async function decide(
 export function leaveConflicts(): void {
   const { task, before } = getState();
   if (task !== null && before) {
-    quiet.set(task, statusOf(task));
+    quiet.set(task, { questions: questionsOf(statusOf(task)), sending: false });
     void cancelTask(task);
   }
   setState({ open: false });

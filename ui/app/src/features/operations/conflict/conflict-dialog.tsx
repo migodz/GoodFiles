@@ -11,7 +11,15 @@ import { shortName } from "../short-name";
 import { useTasks } from "../tasks";
 import { clockTime } from "./clock-time";
 import css from "./conflict-dialog.module.css";
-import { choicesOf, firstChoice, isMove, pairOf, type Question, questionOf } from "./model";
+import {
+  choicesOf,
+  firstChoice,
+  isForGood,
+  isMove,
+  pairOf,
+  type Question,
+  questionOf,
+} from "./model";
 import { decide, leaveConflicts, useConflicts } from "./store";
 
 /** What to do with an item whose name is taken at the target. */
@@ -50,11 +58,15 @@ function Ask({ open, waiting, question, moves }: Props) {
   const [choice, setChoice] = useState<Resolution>(firstChoice(conflict));
   const [rest, setRest] = useState(true);
   const options = useRef<HTMLDivElement>(null);
-  // The same file with new facts keeps the choice. Another one begins with the safe one.
-  const [path, setPath] = useState(incoming.path);
-  if (path !== incoming.path) {
-    setPath(incoming.path);
-    setChoice(firstChoice(conflict));
+  // The same file with new facts keeps the choice, unless it would delete a file for good that
+  // was to be kept. Another one begins with the safe one.
+  const [{ path, kept }, setBefore] = useState({
+    path: incoming.path,
+    kept: conflict.replacedIsKept,
+  });
+  if (path !== incoming.path || kept !== conflict.replacedIsKept) {
+    setBefore({ path: incoming.path, kept: conflict.replacedIsKept });
+    if (path !== incoming.path || isForGood(conflict, choice)) setChoice(firstChoice(conflict));
   }
   // biome-ignore lint/correctness/useExhaustiveDependencies: moves with the next item
   useLayoutEffect(() => {
@@ -67,12 +79,20 @@ function Ask({ open, waiting, question, moves }: Props) {
   const way = moves ? "Move" : "";
   const typeOf = ({ kind }: FileFacts) => (kind === "folder" ? "Folder" : "");
   const details: Partial<Record<Resolution, string>> = {
-    replace: t(`operations.conflict.replaceDescription${way}`),
+    replace: t(
+      isForGood(conflict, "replace")
+        ? "operations.conflict.replaceForGood"
+        : `operations.conflict.replaceDescription${way}`,
+    ),
     keepBoth: t("operations.conflict.keepBothDescription", {
       name: shortName(conflict.keepBothName),
     }),
     skip: t(`operations.conflict.skipDescription${typeOf(incoming)}${way}`),
-    keepNewer: t("operations.conflict.keepNewerDescription"),
+    keepNewer: t(
+      isForGood(conflict, "keepNewer")
+        ? "operations.conflict.keepNewerForGood"
+        : "operations.conflict.keepNewerDescription",
+    ),
     merge: t("operations.conflict.mergeDescription"),
   };
   const choices = choicesOf(conflict);

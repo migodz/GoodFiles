@@ -16,8 +16,6 @@ import { startOperation, whenEnded } from "./tasks";
 import { undoable } from "./undo";
 
 export interface Outcome extends Ended {
-  startedMs: number;
-  endedMs: number;
   /** What was selected when it began, and in which list. */
   selection: Selection;
   listing: number | undefined;
@@ -75,7 +73,7 @@ async function retryElevated(
 ): Promise<void> {
   const { status } = outcome;
   const next = await elevate(status, failures);
-  if (next) tell(operation, { ...outcome, status: next, endedMs: now().getTime() });
+  if (next) tell(operation, { ...outcome, status: next });
 }
 
 /** `null` when the rights were not given. */
@@ -112,8 +110,7 @@ export async function attempt(
     onStart?.(task);
     const status = await withRights(operation, await whenEnded(task), startedMs, since);
     const created = arrived.get(task) ?? [];
-    const endedMs = now().getTime();
-    return { status, created, startedMs, endedMs, selection, listing: listing?.id, since };
+    return { status, created, selection, listing: listing?.id, since };
   } finally {
     stop();
   }

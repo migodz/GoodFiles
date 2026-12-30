@@ -6,7 +6,6 @@ import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
 import { useSettings } from "../../core/settings";
 import { moment } from "./attention";
-import { hasLeftBehind } from "./conflict/store";
 import { startRename } from "./naming/store";
 import { freeName } from "./new-names";
 import { parentPath } from "./paths";
@@ -49,8 +48,8 @@ export async function paste(into?: string): Promise<void> {
   const pasted = async (outcome: Outcome) => {
     selectCreated(outcome);
     // Empties the clipboard after "cut", unless something was left behind.
-    const { state, task } = outcome.status;
-    if (state === "done" && !hasLeftBehind(task))
+    const { state, skippedItems } = outcome.status;
+    if (state === "done" && skippedItems === 0)
       await call("shell.finishPaste", { version, effect });
   };
   if (effect === "move") {

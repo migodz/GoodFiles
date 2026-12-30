@@ -27,6 +27,10 @@ export const choicesOf = (conflict: Conflict): readonly Resolution[] => CHOICES[
 export const firstChoice = (conflict: Conflict): Resolution =>
   pairOf(conflict) === "folders" ? "merge" : "keepBoth";
 
+/** Replacing it deletes the existing file for good, which the reader has to know beforehand. */
+export const isForGood = ({ replacedIsKept }: Conflict, resolution: Resolution): boolean =>
+  !replacedIsKept && (resolution === "replace" || resolution === "keepNewer");
+
 export interface Question {
   conflict: Conflict;
   /** Counted from 1, together with those that were answered before. */

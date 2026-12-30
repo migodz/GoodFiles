@@ -10,6 +10,7 @@ const entry = (id: number): JournalEntry => ({
   atMs: id,
   operation: sampleStatus().operation,
   items: 1,
+  skippedItems: 0,
   undone: false,
   canUndo: true,
   state: "done",

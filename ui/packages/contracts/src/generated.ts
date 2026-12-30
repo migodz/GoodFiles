@@ -153,19 +153,27 @@ export type CompressionLevel = "store" | "fast" | "normal" | "best";
 /**
  * The name of an item is taken at the target.
  *
- * Before anything is written, all chosen items are compared with the target. When that finds
- * conflicts, the operation waits in `needsDecision`, with `OperationStatus::has_changes` still
- * `false`, until all of them are decided. Only operations of MCP clients, which no window
- * began, do not wait: they do the other items first.
+ * Before anything is written, all chosen items are compared with the target; for `Extract`, what
+ * lies outermost in the archives. When that finds conflicts, the operation waits in
+ * `needsDecision`, with `OperationStatus::has_changes` still `false`, until all of them are
+ * decided. Only operations of MCP clients, which no window began, do not wait: they do the other
+ * items first.
  *
  * Conflicts that come up later, inside of folders that are united or because a file has
  * appeared meanwhile, do not stop the other items either.
  */
 export type Conflict = { 
 /**
- * When one of the two is changed before the decision, the conflict gets another `id` along
- * with the new facts, so that no decision applies to a file that the user has not seen.
- * When one of them is gone, so is the conflict.
+ * No decision outlives a change of the files. When one of the two is changed before the
+ * decision is carried out, however late that is, nothing is replaced and the conflict comes
+ * back with another `id` and the new facts. Only a decision for that `id` settles it:
+ * neither the former one nor `ResolveConflicts::rest` nor `on_conflict` does. A folder has
+ * changed when another item has its name, whatever happened to its contents.
+ *
+ * When the existing item is gone, so is the conflict, and the name is free, except that an
+ * item for which `skip` was chosen stays where it is. Should something else take the name
+ * after all, that is a changed file as above. An incoming item that is gone fails with
+ * `notFound`.
  */
 id: number, incoming: FileFacts, existing: FileFacts, 
 /**
@@ -174,8 +182,19 @@ id: number, incoming: FileFacts, existing: FileFacts,
  */
 identical: boolean | null, 
 /**
- * Name that the incoming item gets with `keepBoth`. Another one only if this one is taken
- * before the decision is carried out.
+ * Whether the recycle bin takes the existing item when `replace` or `keepNewer` replaces it,
+ * so that undo can bring it back. `false` where there is no bin, as on network locations,
+ * where it is switched off, and when the item is too big for it. The user has to be told
+ * before one of the two can be chosen. For a folder, `replace` cannot be offered then.
+ *
+ * When it is `true` and the bin refuses the item nevertheless, nothing is replaced, and the
+ * incoming item fails with `noRecycleBin`. Like everything in the bin, a replaced item can
+ * be removed later to make room.
+ */
+replacedIsKept: boolean, 
+/**
+ * Name that the incoming item gets with `keepBoth`, a different one for each open conflict.
+ * It gets another one only if this one is taken before the decision is carried out.
  */
 keepBothName: string, };
 
@@ -719,9 +738,13 @@ state: OperationState,
  */
 verified: boolean, 
 /**
- * Number and size of what was finished.
+ * Number and size of what was finished, without `skipped_items`.
  */
-items: number, bytes: number, undone: boolean, canUndo: boolean, };
+items: number, bytes: number, 
+/**
+ * As in `OperationStatus`.
+ */
+skippedItems: number, undone: boolean, canUndo: boolean, };
 
 export type JournalEntryParams = { 
 /**
@@ -1112,12 +1135,16 @@ ownFolder: boolean,
  */
 onConflict: Resolution | null, 
 /**
- * Fails with `passwordRequired` when it is missing or wrong.
+ * When it is missing or wrong, nothing of that archive is written, also if some of it is
+ * not encrypted, and there is one `passwordRequired` for the archive, with its path.
+ * That is found out before names are compared with the target. The other archives are
+ * extracted.
  */
 password: Secret | null, } | { "kind": "setAttributes", items: Array<ItemRef>, 
 /**
- * Also renames the item, so that both changes are undone together. Only for a single
- * item; `null` keeps the name.
+ * Also renames the item, so that both changes are undone together. `null` keeps the
+ * name. With more than one item, it is an `invalidRequest`. When the name is taken, the
+ * operation fails with `alreadyExists` and changes nothing.
  */
 newName: string | null, 
 /**
@@ -1134,9 +1161,15 @@ recursive: boolean, } | { "kind": "checksum", items: Array<ItemRef>, algorithm: 
 contents: boolean, 
 /**
  * Also what is inside of folders that both sides have. Without it, those folders are
- * not looked into.
+ * not looked into and never among the differences, whatever they contain.
  */
-recursive: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, } | { "kind": "restore", 
+recursive: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, 
+/**
+ * With `false`, a file that the recycle bin does not take, as on network locations, is
+ * not replaced, and the change fails with `noRecycleBin`. `true` deletes such files for
+ * good, and may only be sent after the user has agreed to that.
+ */
+replaceForGood: boolean, } | { "kind": "restore", 
 /**
  * `RecycledItem::id`.
  */
@@ -1180,8 +1213,8 @@ step: OperationStep, state: OperationState,
  */
 paused: PauseReason | null, 
 /**
- * Something was written, moved or deleted. Until then, `ops.cancel` leaves everything as
- * it was.
+ * Something was written, moved or deleted, also if it was only a new folder or an
+ * unfinished file. Until then, `ops.cancel` leaves everything as it was.
  */
 hasChanges: boolean, doneItems: number, totalItems: number, doneBytes: number, totalBytes: number, bytesPerSecond: number, remainingMs: number | null, current: string | null, 
 /**
@@ -1191,11 +1224,25 @@ conflicts: Array<Conflict>,
 /**
  * All undecided ones that were found so far.
  */
-openConflicts: number, failedItems: number, 
+openConflicts: number, 
+/**
+ * Items that were left alone, because of a decision or `ops.skipFailed`. With any of them,
+ * `done` does not mean that every chosen item arrived.
+ */
+skippedItems: number, failedItems: number, 
 /**
  * The first 100 of them; `ops.failures` returns all.
  */
-failures: Array<ItemFailure>, canUndo: boolean, };
+failures: Array<ItemFailure>, 
+/**
+ * Something of it can be undone. Files that were deleted for good do not come back.
+ */
+canUndo: boolean, 
+/**
+ * `JournalEntry::id` for `ops.undoEntry`. `null` while the operation runs, also while failed
+ * items are tried again, and when it is not in the journal.
+ */
+entry: string | null, };
 
 export type OperationStep = "do" | "undo" | "redo";
 
@@ -1248,8 +1295,12 @@ export type PathSuggestions = { paths: Array<string>, };
 export type PathsParams = { paths: Array<string>, };
 
 /**
- * Copies, moves to another drive, archives and synchronisation pause for the reasons that are
- * not up to the user, and lose nothing of what is done. Other operations are short and fail.
+ * Whatever writes contents pauses for the reasons that are not up to the user, and loses nothing
+ * of what is done: copies, moves and restored items that go to another drive, compressing and
+ * extracting, synchronisation, and `RestoreVersion`. Other steps are short and fail.
+ *
+ * When the user pauses an operation that waits already, the reason becomes `user`, and it does not
+ * go on by itself any more.
  */
 export type PauseReason = { "kind": "user" } | { "kind": "connectionLost", path: string, } | { "kind": "driveRemoved", path: string, } | { "kind": "diskFull", path: string, 
 /**
@@ -1496,7 +1547,7 @@ bins: Array<RecycleBin>, };
  * Which recycle bins an operation or a query concerns. It has to be stated: a request without
  * it is invalid and never means all.
  */
-export type RecycleScope = { "kind": "all" } | { "kind": "drive", drive: string, };
+export type RecycleScope = { "kind": "all", } | { "kind": "drive", drive: string, };
 
 export type RecycledItem = { 
 /**
@@ -1596,11 +1647,24 @@ decisions: Array<ConflictDecision>,
  * Decides all other conflicts of the operation, also those still to come. A folder is
  * never replaced this way, only by a decision of its own:
  *
- * - two folders are united, unless this is `skip` or `keepBoth`;
+ * - two folders are united, unless this is `skip` or `keepBoth`, also when the operation
+ *   itself has brought one of them;
  * - a file and a folder with the same name are still asked about, unless this is `skip`
  *   or `keepBoth`.
+ *
+ * Nor does it replace what the operation itself has brought: when two of its files get the
+ * same name, `replace` and `keepNewer` keep both. The others mean what they always do: the
+ * second is skipped, gets another name, or is united with the first. It does not settle a
+ * conflict that came back because a file was changed.
  */
-rest: Resolution | null, };
+rest: Resolution | null, 
+/**
+ * The user was told that files which the recycle bin does not take are gone for good, and
+ * `rest` may replace them. With `false`, conflicts whose `replaced_is_kept` is `false` are
+ * still asked about, unless `rest` leaves the existing item alone. Does not concern
+ * `decisions`: whoever chooses there has seen the conflict.
+ */
+replace_for_good: boolean, };
 
 export type ResolvedTheme = "light" | "dark";
 
@@ -1615,7 +1679,8 @@ deletedMs: number | null, };
 
 export type RetryFailures = { task: TaskId, 
 /**
- * `ItemFailure::id`. `null` means all.
+ * `ItemFailure::id`; those that are no longer there are passed over. `null` means all and has
+ * to be stated. An empty list is an `invalidRequest`.
  */
 failures: Array<number> | null, };
 
@@ -1906,7 +1971,8 @@ export type SizeRange = "small" | "medium" | "large" | "huge" | "unknown";
 
 export type SkipFailures = { task: TaskId, 
 /**
- * `ItemFailure::id`.
+ * `ItemFailure::id`; those that are no longer there are passed over. An empty list is an
+ * `invalidRequest`.
  */
 failures: Array<number>, };
 
@@ -2056,7 +2122,8 @@ view: unknown, };
 export type TargetNames = { 
 /**
  * Same order as the request: whether something else has the name of the item in the
- * target. `false` for an item that is there itself.
+ * target. `false` for an item that is there itself. Among several of the chosen items with
+ * the same name, `true` for all but the first.
  */
 taken: Array<boolean>, };
 
@@ -2090,7 +2157,9 @@ export type TransferOptions = {
 verify: boolean, 
 /**
  * Decides conflicts in advance, within the limits of `ResolveConflicts::rest`. `null`
- * asks.
+ * asks. A file that `replace` or `keepNewer` would delete for good is always asked about,
+ * see `Conflict::replaced_is_kept`. Concerns the names in the first target only, see
+ * `ops.changeTarget`.
  */
 onConflict: Resolution | null, };
 

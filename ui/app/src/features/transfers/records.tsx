@@ -67,7 +67,12 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
     open();
   };
   if (!end) return null;
-  const { icon: Glyph, label } = end;
+  const { icon: Glyph } = end;
+  const { skippedItems } = entry;
+  const label =
+    state === "done" && skippedItems > 0
+      ? t("transfers.completedPartly", { count: skippedItems })
+      : t(end.label);
   return (
     <>
       <li
@@ -89,8 +94,8 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
         <span className={css.date} data-long={isOfAnotherYear(atMs) || undefined}>
           {date(atMs, now())}
         </span>
-        <span className={css.state} data-state={state} title={t(label)}>
-          <Glyph size={18} role="img" aria-label={t(label)} />
+        <span className={css.state} data-state={state} title={label}>
+          <Glyph size={18} role="img" aria-label={label} />
         </span>
       </li>
       {menu && folder && (

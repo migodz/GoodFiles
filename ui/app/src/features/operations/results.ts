@@ -33,11 +33,15 @@ export function doneText(operation: Operation, { status, created }: Ended): Text
   const count = chosenItems || status.doneItems;
   const name = shortName(count === 1 ? (sample ?? "") : "");
   const made = shortName(nameOf(created[0] ?? sample ?? ""));
+  const skipped = status.skippedItems;
+  // Some of them can lie inside of the folders that were chosen.
+  if (skipped > 0 && !status.hasChanges) return sentence("done.allSkipped", { count: skipped });
   switch (operation.kind) {
     case "move":
     case "copy": {
       const verb = operation.kind === "move" ? "moved" : "copied";
       const folder = folderName(target ?? operation.target);
+      if (skipped > 0) return sentence(`done.${verb}Partly`, { count: skipped, folder });
       return name
         ? sentence(`done.${verb}One`, { name, folder })
         : sentence(`done.${verb}`, { count, folder });
@@ -60,6 +64,7 @@ export function doneText(operation: Operation, { status, created }: Ended): Text
     case "restore":
     case "restoreAll":
     case "restoreVersion":
+      if (skipped > 0) return sentence("done.restoredPartly", { count: skipped });
       return sentence("done.restored", { count: count || 1 });
     case "createFolder":
       return sentence("done.folder", { name: shortName(operation.name) });

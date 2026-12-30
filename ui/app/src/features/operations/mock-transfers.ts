@@ -86,6 +86,7 @@ const undecided = sampleStatus({
       8.4 * MB,
     ),
     identical: false,
+    replacedIsKept: true,
     keepBothName: `2026-10-22_湖畔_0${id} (2).jpg`,
   })),
 });
@@ -99,7 +100,7 @@ samplePictures.push(
 
 /**
  * Of what is copied or moved in the states `conflict` (as in the design), `conflict-comparing`,
- * `conflict-folder` and `conflicts`, in which other operations have them as well.
+ * `conflict-folder`, `conflict-for-good` (nothing can be recycled there) and `conflicts`, in which other operations have them as well.
  */
 export function sampleConflicts(state: string | null): Conflict[] {
   if (!state?.startsWith("conflict")) return [];
@@ -126,6 +127,8 @@ export function sampleConflicts(state: string | null): Conflict[] {
         size: isFolder ? null : (same ? 10.6 : 9.8) * MB,
       },
       identical: null,
+      // The last one alone in the states `conflicts-for-good-late` and `-slow`.
+      replacedIsKept: /-for-good-/.test(state) ? i < 2 : !state.endsWith("-for-good"),
       keepBothName: `${name.slice(0, dot)} (2)${name.slice(dot)}`,
     };
   });
@@ -186,6 +189,7 @@ export function sampleTransfers(state: string | null): OperationStatus[] {
       return [main, failed];
     case "conflict":
     case "conflict-comparing":
+    case "conflict-for-good":
     case "conflict-folder": {
       const conflicts = sampleConflicts(state);
       return [main, second, { ...undecided, conflicts, openConflicts: conflicts.length }];
@@ -215,6 +219,7 @@ const record = (
     state: "done",
     verified: false,
     bytes,
+    skippedItems: 0,
     ...change,
   };
 };

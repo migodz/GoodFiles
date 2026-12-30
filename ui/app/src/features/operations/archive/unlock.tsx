@@ -42,7 +42,7 @@ const norm = (path: string | null | undefined) => path?.toLowerCase();
 export function lockedOf(archives: readonly Archive[], status: OperationStatus): Archive[] {
   const locked = status.failures.filter(needsPassword);
   if (locked.length === 0) return [];
-  if (archives.length === 1) return status.hasChanges ? [] : [...archives];
+  if (archives.length === 1) return [...archives];
   const paths = new Set(locked.map(({ error }) => norm(error.path)));
   return archives.filter(({ path }) => paths.has(norm(path)));
 }
@@ -74,7 +74,7 @@ export async function extract(archives: readonly Archive[], how: How): Promise<E
   for (const each of outcomes) {
     const { status } = each;
     if (status.hasChanges) done.push(each);
-    // Of the first attempt, those were asked about. Files with another password are missing.
+    // Those of the first attempt were asked about.
     const isAsked = each === outcome && locked.length > 0;
     const failures = status.failures.filter((failure) => !isAsked || !needsPassword(failure));
     if (failures.length > 0) report(names, status, failures);
@@ -91,7 +91,7 @@ function report(
   if (!first || state === "cancelled") return;
   const { code, path } = first.error;
   const name = names.get(norm(path)) ?? [...names.values()][0] ?? "";
-  if ((code === "corrupt" || code === "passwordRequired") && hasChanges) {
+  if (code === "corrupt" && hasChanges) {
     const values = { failed: failedItems };
     showNotice({ kind: "error", text: "operations.archive.partial", values });
   } else if (code === "corrupt" || code === "unsupported") {

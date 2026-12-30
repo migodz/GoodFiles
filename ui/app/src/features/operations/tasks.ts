@@ -63,6 +63,7 @@ const movesOn = (a: OperationStatus, b: OperationStatus) =>
   a.step === b.step &&
   a.failedItems === b.failedItems &&
   a.canUndo === b.canUndo &&
+  a.entry === b.entry &&
   a.conflicts.length === b.conflicts.length &&
   a.conflicts.every(({ id }, i) => id === b.conflicts[i]?.id);
 

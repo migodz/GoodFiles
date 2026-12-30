@@ -35,6 +35,19 @@ test("a single item is named, several are counted", () => {
   expect(many).toEqual({ text: "operations.done.moved", values: { count: 2, folder: "归档" } });
 });
 
+test("what was skipped is not said to have arrived", () => {
+  const copy: Operation = { kind: "copy", items, target: "D:\\归档", options };
+  const about = { sample: "a.txt", chosenItems: 1, target: "D:\\归档" };
+  expect(done(copy, about, [], { skippedItems: 1, hasChanges: false })).toEqual({
+    text: "operations.done.allSkipped",
+    values: { count: 1 },
+  });
+  expect(done(copy, about, [], { skippedItems: 2 })).toEqual({
+    text: "operations.done.copiedPartly",
+    values: { count: 2, folder: "归档" },
+  });
+});
+
 test("a new item goes by the name that it got", () => {
   const archive: Operation = {
     kind: "compress",

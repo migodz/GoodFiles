@@ -26,9 +26,11 @@ export const sampleStatus = (change: Partial<OperationStatus> = {}): OperationSt
   current: null,
   conflicts: [],
   openConflicts: 0,
+  skippedItems: 0,
   failedItems: 0,
   failures: [],
   canUndo: false,
+  entry: null,
   ...change,
 });
 
