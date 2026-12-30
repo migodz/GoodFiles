@@ -142,6 +142,9 @@ impl Disk for Portable {
     }
 
     fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()> {
+        if like.modified == 0 {
+            return Ok(());
+        }
         let since = like.modified - EPOCH * 10_000_000;
         let ticks = Duration::from_nanos(since.unsigned_abs() * 100);
         let modified = if since < 0 {

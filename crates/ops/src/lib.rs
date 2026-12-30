@@ -18,6 +18,7 @@ mod recycle;
 mod shortcut;
 mod stamp;
 mod transfer;
+mod work;
 
 use gf_runtime::{Builder, Module};
 use std::sync::Arc;

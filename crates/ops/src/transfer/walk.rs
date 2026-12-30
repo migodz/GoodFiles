@@ -2,7 +2,7 @@
 
 use super::commit::Job;
 use super::conflicts::{self, Action};
-use super::{Entry, Item, NUMBERS, Opened, Phase, Root, Run, Transfer, arrival, lock};
+use super::{Entry, Item, NUMBERS, Opened, Phase, Root, Run, Transfer, lock};
 use crate::disk::FileId;
 use crate::effects::Stamp;
 use crate::names::key;
@@ -72,7 +72,7 @@ impl<'a> Walk<'a> {
                 facts,
                 decision: entry.decision,
                 probe: true,
-                by_copy: !with.moving || other_drive,
+                by_copy: !with.moving() || other_drive,
                 root: None,
                 tries: 0,
             };
@@ -187,7 +187,7 @@ impl<'a> Walk<'a> {
                 item.facts.id = with.disk.facts(&item.source).ok().and_then(|f| f.id);
             }
             if item.facts.id.is_some() && item.facts.id == existing.id {
-                if !with.moving {
+                if !with.moving() {
                     action = Some(Action::KeepBoth);
                 } else if !changes_only_case(&item) {
                     return self.run.skip(item);
@@ -269,14 +269,13 @@ impl<'a> Walk<'a> {
         let root = loop {
             let mut root = None;
             if item.root.is_none() {
-                let from = with.moving.then(|| item.source.clone());
-                let effect = arrival(from.clone(), item.target.clone(), Stamp::default());
+                let effect = with.arrival(&item.source, &item.target, Stamp::default(), true);
                 match run.announce(&[(effect, None)]) {
                     Ok(ids) => {
                         root = ids.first().map(|id| {
                             Arc::new(Root {
                                 effect: *id,
-                                from,
+                                source: item.source.clone(),
                                 path: item.target.clone(),
                                 stamp: Mutex::default(),
                                 gone: AtomicBool::new(false),
@@ -311,7 +310,7 @@ impl<'a> Walk<'a> {
         if let Some(root) = &root {
             item.root = Some(root.clone());
             self.roots.push(root.clone());
-            if !with.moving {
+            if !with.moving() {
                 with.watch.created(&item.target);
             }
         }
@@ -364,23 +363,26 @@ impl<'a> Walk<'a> {
         let run = self.run;
         let with = run.with;
         for folder in self.folders.iter().rev().filter(|folder| folder.created) {
+            let mut like = folder.facts;
+            if !with.moving() {
+                // A copy of a folder counts as changed now, as in File Explorer.
+                like.modified = 0;
+            }
             // Without its date the folder is still complete.
-            let _ = with.disk.finish_folder(&folder.target, &folder.facts);
+            let _ = with.disk.finish_folder(&folder.target, &like);
         }
         let mut left = vec![];
-        if with.moving {
+        if with.moving() {
             left = self.remove_sources();
         }
         let mut settled = vec![];
         for root in self.roots {
-            let gone = root.gone.load(Ordering::Relaxed);
-            match &root.from {
-                Some(from) if gone => with.watch.moved(from, &root.path),
-                Some(_) => with.watch.created(&root.path),
-                None => {}
+            if with.moving() {
+                let gone = root.gone.load(Ordering::Relaxed);
+                with.arrived(&root.source, &root.path, gone);
             }
             let stamp = *lock(&root.stamp);
-            let effect = arrival(root.from.clone(), root.path.clone(), stamp);
+            let effect = with.arrival(&root.source, &root.path, stamp, true);
             settled.push((root.effect, Some(effect)));
         }
         run.settle(settled);

@@ -173,20 +173,20 @@ impl Recorder for Records<'_> {
 
 #[derive(Clone, Copy)]
 struct Way {
-    moving: bool,
+    mode: Mode,
     verify: bool,
     rest: Option<Resolution>,
     workers: usize,
 }
 
 const COPY: Way = Way {
-    moving: false,
+    mode: Mode::Copy,
     verify: false,
     rest: None,
     workers: 2,
 };
 const MOVE: Way = Way {
-    moving: true,
+    mode: Mode::Move,
     ..COPY
 };
 
@@ -223,7 +223,7 @@ impl Way {
             recorder: &Records { notes, lost },
             watch: notes,
             conflicts: &Conflicts::new(self.rest),
-            moving: self.moving,
+            mode: self.mode,
             verify: self.verify,
             workers: self.workers,
         }
@@ -236,6 +236,15 @@ impl Way {
     }
 }
 
+/// Returns the new date.
+fn make_old(place: &Place, folder: &str) -> i64 {
+    let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+    let folder = place.at(folder);
+    let times = fs::FileTimes::new().set_modified(old);
+    fs::File::open(&folder).unwrap().set_times(times).unwrap();
+    place.disk().facts(&folder).unwrap().modified
+}
+
 fn codes(outcome: &Outcome) -> Vec<ErrorCode> {
     outcome.failures.iter().map(|f| f.error.code).collect()
 }
@@ -244,7 +253,7 @@ fn codes(outcome: &Outcome) -> Vec<ErrorCode> {
 fn check_stamps(place: &Place, notes: &Notes) {
     let control = Control::new(Arc::default());
     for effect in notes.done() {
-        if let Effect::Created { path, stamp }
+        if let Effect::Created { path, stamp, .. }
         | Effect::Moved {
             to: path, stamp, ..
         } = effect
@@ -273,7 +282,7 @@ fn a_folder_is_copied_with_everything_inside() {
     fs::create_dir(place.at("to")).unwrap();
     symlink("a.txt", place.at("from/照片/link")).unwrap();
     symlink("/", place.at("from/照片/root")).unwrap();
-    let old = place.disk().facts(&place.at("from/照片")).unwrap();
+    let old = make_old(&place, "from/照片");
 
     let entry = place.entry("from/照片", "to/照片");
     let (outcome, notes) = COPY.run(&place.disk(), vec![entry]);
@@ -286,7 +295,7 @@ fn a_folder_is_copied_with_everything_inside() {
     assert_eq!(link("to/照片/root"), Path::new("/"));
     assert_eq!(place.text("from/照片/a.txt"), "a");
     let new = place.disk().facts(&place.at("to/照片")).unwrap();
-    assert_eq!(new.modified, old.modified);
+    assert!(new.modified > old, "a copied folder counts as changed now");
     assert_eq!(notes.done().len(), 1);
     assert_eq!(*lock(&notes.seen), ["created 照片"]);
     check_stamps(&place, &notes);
@@ -318,6 +327,7 @@ fn moving_renames_on_one_drive_and_copies_to_another() {
         let place = Place::new();
         place.put("a/folder/x.txt", "x");
         place.put("a/one.txt", "one");
+        let old = make_old(&place, "a/folder");
         fs::create_dir(place.at("b")).unwrap();
         let mut disk = Faulty::new(place.disk(), 0, Fault::Crash);
         if drives {
@@ -328,6 +338,8 @@ fn moving_renames_on_one_drive_and_copies_to_another() {
             place.entry("a/one.txt", "b/one.txt"),
         ];
         let (outcome, notes) = MOVE.run(&disk, entries);
+        let new = place.disk().facts(&place.at("b/folder")).unwrap();
+        assert_eq!(new.modified, old, "a moved folder keeps its date");
         assert!(outcome.failures.is_empty());
         assert_eq!(place.text("b/folder/x.txt"), "x");
         assert_eq!(place.text("b/one.txt"), "one");
@@ -427,7 +439,7 @@ fn decisions_for_all_conflicts() {
                     assert_eq!(place.text("b/f/sub/x.txt"), "incoming x");
                     // What was replaced is in the recycle bin.
                     assert_eq!(place.files("bin").len(), usize::from(taken));
-                    assert_eq!(place.has("a/f"), !way.moving || !taken);
+                    assert_eq!(place.has("a/f"), !(way.mode == Mode::Move) || !taken);
                 }
                 KeepBoth => {
                     assert_eq!(place.text("b/f (2)/same.txt"), "incoming same");
@@ -445,7 +457,7 @@ fn decisions_for_all_conflicts() {
 
 fn check_stamps_of_files(place: &Place, notes: &Notes) {
     for effect in notes.done() {
-        if let Effect::Created { path, stamp }
+        if let Effect::Created { path, stamp, .. }
         | Effect::Moved {
             to: path, stamp, ..
         } = effect
@@ -481,7 +493,7 @@ fn the_user_is_asked_and_other_work_goes_on() {
         },
         watch: &notes,
         conflicts: &conflicts,
-        moving: false,
+        mode: Mode::Copy,
         verify: true,
         workers: 2,
     };
@@ -583,7 +595,7 @@ fn a_cancelled_transfer_leaves_only_complete_files() {
         },
         watch: &notes,
         conflicts: &conflicts,
-        moving: true,
+        mode: Mode::Move,
         verify: false,
         workers: 4,
     };
@@ -622,7 +634,7 @@ const CASES: [Case; 5] = {
         ..COPY
     };
     const MOVING: Way = Way {
-        moving: true,
+        mode: Mode::Move,
         verify: true,
         ..ONE
     };
@@ -771,7 +783,7 @@ fn after_an_error_at_any_step_another_attempt_completes_the_work() {
                     assert!(place.has(&format!("b/{name}")), "step {step}: {name}");
                 }
                 assert_eq!(place.text("b/f/same.txt"), "incoming same", "step {step}");
-                if case.way.moving {
+                if case.way.mode == Mode::Move {
                     let left = fs::read_dir(place.at("a")).unwrap().count();
                     assert_eq!(left, 0, "step {step}");
                 }

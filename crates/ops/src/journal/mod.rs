@@ -50,6 +50,8 @@ pub enum Step {
     Do,
     Undo(u64),
     Redo(u64),
+    /// Another attempt at what failed. Belongs to the same entry, and is undone with it.
+    Again(u64),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,6 +68,7 @@ pub enum End {
 const DO: i64 = 0;
 const UNDO: i64 = 1;
 const REDO: i64 = 2;
+const AGAIN: i64 = 3;
 const RUNNING: i64 = 0;
 
 /// Largest answer to one query of the interface.
@@ -115,6 +118,7 @@ impl Journal {
             Step::Do => (DO, None),
             Step::Undo(entry) => (UNDO, Some(entry)),
             Step::Redo(entry) => (REDO, Some(entry)),
+            Step::Again(entry) => (AGAIN, Some(entry)),
         };
         self.0.write(|db| {
             if let Some(entry) = entry {
@@ -127,7 +131,12 @@ impl Journal {
                     )
                     .optional()
                     .map_err(fail)?;
-                if undone != Some(number == REDO) {
+                let fits = match (undone, number) {
+                    (Some(_), AGAIN) => true,
+                    (Some(undone), _) => undone == (number == REDO),
+                    (None, _) => false,
+                };
+                if !fits {
                     return Err(ErrorCode::InUse.into());
                 }
             }
@@ -532,9 +541,13 @@ impl Recorder for Running {
             let id = match (effect, &waiting) {
                 (_, Some(facts)) => facts.id,
                 // Only the drive is known yet, from the folder above.
-                (Effect::Created { path: to, stamp } | Effect::Moved { to, stamp, .. }, None)
-                    if stamp.items == 0 =>
-                {
+                (
+                    Effect::Created {
+                        path: to, stamp, ..
+                    }
+                    | Effect::Moved { to, stamp, .. },
+                    None,
+                ) if stamp.items == 0 => {
                     let above = to.parent().and_then(|p| self.journal.disk.facts(p).ok());
                     let volume = above.and_then(|facts| facts.id).map(|id| id.volume);
                     rows.push((Stored::new(effect), through, false, volume, None));
@@ -642,7 +655,7 @@ fn settle(
     .execute(params![
         id, row.kind, row.path, row.other, row.a, row.b, row.digest
     ])?;
-    if step == DO {
+    if step == DO || step == AGAIN {
         return Ok(());
     }
     let (kind, path, other) = match row.kind {

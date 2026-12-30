@@ -3,7 +3,7 @@
 
 use super::{End, Journal, close, fail, lock_file, open_lock, select, settle, store};
 use crate::disk::{Disk, Facts, FileId};
-use crate::effects::Effect;
+use crate::effects::{Effect, Stamp};
 use crate::names;
 use crate::stamp::stamp_of;
 use gf_contracts::ErrorCode;
@@ -266,7 +266,10 @@ impl<'a> Reachable<'a> {
         let volume = open.volume;
         let effect = || Some(open.effect.clone());
         match &open.effect {
-            Effect::Created { path: to, stamp } | Effect::Moved { to, stamp, .. }
+            Effect::Created {
+                path: to, stamp, ..
+            }
+            | Effect::Moved { to, stamp, .. }
                 if stamp.items == 0 =>
             {
                 self.filled(open, to, operation)
@@ -291,7 +294,11 @@ impl<'a> Reachable<'a> {
                 let there = there.is_some_and(|facts| open.is_item(&facts, facts.size));
                 Ok(effect().filter(|_| !there))
             }
-            Effect::Created { path, stamp } => {
+            Effect::Created {
+                path,
+                source,
+                stamp,
+            } => {
                 let there = self.facts(path, volume)?;
                 let ours = there.is_some_and(|facts| match &open.through {
                     Some(_) => open.is_item(&facts, stamp.bytes),
@@ -304,7 +311,7 @@ impl<'a> Reachable<'a> {
                     };
                     self.rename(through, path)?;
                 }
-                self.created(path).map(Some)
+                self.created(path, source.clone()).map(Some)
             }
             Effect::Moved { from, to, stamp } => {
                 if let Some(through) = self.waits(open)? {
@@ -322,7 +329,7 @@ impl<'a> Reachable<'a> {
                 match original {
                     None => Ok(effect()),
                     // Copied to another drive; the original was not deleted yet.
-                    Some(_) if open.complete => self.created(to).map(Some),
+                    Some(_) if open.complete => self.created(to, Some(from.clone())).map(Some),
                     Some(_) => Ok(None),
                 }
             }
@@ -336,16 +343,12 @@ impl<'a> Reachable<'a> {
             return Ok(None);
         }
         self.clean_below(to, &operation.prefix)?;
-        let created = self.created(to)?;
-        Ok(Some(match (&open.effect, created) {
-            // The source may still be there with what was not moved yet.
-            (Effect::Moved { from, .. }, Effect::Created { path, stamp }) => Effect::Moved {
-                from: from.clone(),
-                to: path,
-                stamp,
-            },
-            (_, created) => created,
-        }))
+        let mut effect = open.effect.clone();
+        if let Effect::Created { stamp, .. } | Effect::Moved { stamp, .. } = &mut effect {
+            // The source of a move may still be there with what was not moved yet.
+            *stamp = self.stamp(to)?;
+        }
+        Ok(Some(effect))
     }
 
     /// Deletes unfinished copies in a new folder and all folders in it.
@@ -391,7 +394,7 @@ impl<'a> Reachable<'a> {
             }
             let to = self.rename_near(through, to)?;
             return if original {
-                self.created(&to).map(Some)
+                self.created(&to, Some(from.to_owned())).map(Some)
             } else {
                 Ok(Some(open.moved_to(to)))
             };
@@ -424,11 +427,15 @@ impl<'a> Reachable<'a> {
         Err(Unreachable)
     }
 
-    fn created(&self, path: &Path) -> Found<Effect> {
-        let stamp = stamp_of(self.disk, path, &mut || Ok(())).map_err(|_| Unreachable)?;
+    fn stamp(&self, path: &Path) -> Found<Stamp> {
+        stamp_of(self.disk, path, &mut || Ok(())).map_err(|_| Unreachable)
+    }
+
+    fn created(&self, path: &Path, source: Option<PathBuf>) -> Found<Effect> {
         Ok(Effect::Created {
             path: path.to_owned(),
-            stamp,
+            source,
+            stamp: self.stamp(path)?,
         })
     }
 

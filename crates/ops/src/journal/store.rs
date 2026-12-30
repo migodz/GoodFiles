@@ -46,7 +46,7 @@ CREATE TABLE effects (
     operation INTEGER NOT NULL REFERENCES operations(id) ON DELETE CASCADE,
     kind INTEGER NOT NULL,
     path BLOB NOT NULL,
-    -- The other path of a move, or the place in the recycle bin.
+    -- The other path of a move, the original of a copy, or the place in the recycle bin.
     other BLOB,
     -- Stamp, or attributes before and after.
     a INTEGER NOT NULL,
@@ -188,7 +188,7 @@ pub const COLUMNS: &str = "e.kind, e.path, e.other, e.a, e.b, e.digest";
 impl Stored {
     pub fn new(effect: &Effect) -> Self {
         let (kind, path, other) = match effect {
-            Effect::Created { path, .. } => (CREATED, path, None),
+            Effect::Created { path, source, .. } => (CREATED, path, source.as_ref()),
             Effect::Moved { from, to, .. } => (MOVED, from, Some(to)),
             Effect::Recycled { path, bin } => (RECYCLED, path, Some(bin)),
             Effect::Attributes { path, .. } => (ATTRIBUTES, path, None),
@@ -234,6 +234,7 @@ pub fn effect(row: &Row<'_>, at: usize) -> rusqlite::Result<Effect> {
     Ok(match kind {
         CREATED => Effect::Created {
             path: path(1)?,
+            source: Some(path(2)?).filter(|path| !path.as_os_str().is_empty()),
             stamp: stamp()?,
         },
         MOVED => Effect::Moved {

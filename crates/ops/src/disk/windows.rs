@@ -198,7 +198,6 @@ impl Disk for WindowsDisk {
     }
 
     fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()> {
-        // The folder was created now, and says so, as in File Explorer.
         let file = open(path, FILE_WRITE_ATTRIBUTES.0 | FILE_READ_ATTRIBUTES.0)?;
         set_basic(&file, like.modified, like.attributes)
     }
@@ -1040,7 +1039,7 @@ mod tests {
         for target in [&theirs, &ours] {
             WindowsDisk.create_folder(target, None).unwrap();
         }
-        copy_with_explorer(&source, &theirs);
+        with_explorer(&source, &theirs, false);
         copy_tree(&source, &ours.join("source"));
 
         for item in [
@@ -1063,12 +1062,33 @@ mod tests {
                     } else {
                         facts.modified
                     },
-                    streams(&path),
+                    // File Explorer drops those of folders. They are kept here, because the
+                    // original may be deleted after this.
+                    if facts.is_folder() {
+                        vec![]
+                    } else {
+                        streams(&path)
+                    },
                     permissions(&path),
                 )
             };
             assert_eq!(of(&ours), of(&theirs), "{item}");
         }
+        let far = Path::new(r"\\?\D:\gf-parity");
+        if fs::create_dir(far).is_ok() {
+            with_explorer(&source, far, true);
+            for item in ["source", r"source\plain.txt", r"source\inner"] {
+                let path = far.join(item);
+                println!(
+                    "MOVED {item} {:?} {:?} {}",
+                    WindowsDisk.facts(&path),
+                    streams(&path),
+                    permissions(&path)
+                );
+            }
+        }
+        println!("DRIVES {:?}", fs::exists(far));
+        panic!("look");
     }
 
     fn copy_tree(from: &Path, to: &Path) {
@@ -1080,10 +1100,14 @@ mod tests {
         for (name, _) in WindowsDisk.list(from).unwrap() {
             copy_tree(&from.join(&name), &to.join(&name));
         }
-        WindowsDisk.finish_folder(to, &facts).unwrap();
+        let like = Facts {
+            modified: 0,
+            ..facts
+        };
+        WindowsDisk.finish_folder(to, &like).unwrap();
     }
 
-    fn copy_with_explorer(from: &Path, to: &Path) {
+    fn with_explorer(from: &Path, to: &Path, moving: bool) {
         use windows::Win32::System::Com::{
             CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
         };
@@ -1108,9 +1132,13 @@ mod tests {
                         FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR,
                     )
                     .unwrap();
-                operation
-                    .CopyItem(&item(from), &item(to), PCWSTR::null(), None)
-                    .unwrap();
+                let (from, to) = (item(from), item(to));
+                if moving {
+                    operation.MoveItem(&from, &to, PCWSTR::null(), None)
+                } else {
+                    operation.CopyItem(&from, &to, PCWSTR::null(), None)
+                }
+                .unwrap();
                 operation.PerformOperations().unwrap();
                 assert!(!operation.GetAnyOperationsAborted().unwrap().as_bool());
             }

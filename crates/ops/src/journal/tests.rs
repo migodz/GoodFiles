@@ -182,6 +182,7 @@ impl Fixture {
     fn created(&self, path: &str) -> Effect {
         Effect::Created {
             path: self.path(path),
+            source: None,
             stamp: Stamp::default(),
         }
     }
@@ -489,7 +490,14 @@ fn a_crash_leaves_a_new_file_either_complete_or_absent() {
         let through = f.write(&temporary(n), "data");
         let stamp = f.stamp(&through);
         let path = f.path(&format!("a/{n}"));
-        effects.push((Effect::Created { path, stamp }, Some(through)));
+        effects.push((
+            Effect::Created {
+                path,
+                source: None,
+                stamp,
+            },
+            Some(through),
+        ));
     }
     running.announce(&effects).unwrap();
     fs::rename(f.path(&temporary(0)), f.path("a/0")).unwrap();
@@ -564,7 +572,14 @@ fn a_replacement_is_finished_when_the_old_file_is_in_the_recycle_bin() {
     assert!(matches!(&left[0], Effect::Recycled { path, .. } if *path == f.path("a/old")));
     let stamp = f.stamp(&f.path("a/old"));
     let path = f.path("a/old");
-    assert_eq!(left[1..], [Effect::Created { path, stamp }]);
+    assert_eq!(
+        left[1..],
+        [Effect::Created {
+            path,
+            source: Some(f.path("b/source")),
+            stamp
+        }]
+    );
 }
 
 /// Two files exchange their names in three steps; the crash comes after each of them.
@@ -660,6 +675,7 @@ fn a_drive_that_is_not_connected_keeps_its_work_for_later() {
     running.staging(&f.path("a")).unwrap();
     let through = f.write(&format!("a/{}0", running.prefix()), "data");
     let effect = Effect::Created {
+        source: None,
         path: f.path("a/file"),
         stamp: f.stamp(&through),
     };

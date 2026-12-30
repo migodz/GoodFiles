@@ -1,10 +1,11 @@
 //! Copying groups of files, and giving items their final names.
 
 use super::conflicts::Action;
-use super::{Item, NUMBERS, Run, arrival, lock};
+use super::{Item, Mode, NUMBERS, Run, lock};
 use crate::disk::{Facts, ItemKind};
 use crate::effects::{Effect, Stamp};
 use crate::paths::failed;
+use crate::stamp::stamp_of;
 use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -36,10 +37,10 @@ struct Place {
     to: PathBuf,
     action: Option<Action>,
     folder: bool,
-    /// `from` is the temporary name of a copy.
-    copy: bool,
+    /// `from` is a temporary name, and what it holds is complete.
+    prepared: bool,
     /// Where the item came from and its stamp, unless it is part of a new folder.
-    record: Option<(Option<PathBuf>, Stamp)>,
+    record: Option<(PathBuf, Stamp)>,
 }
 
 struct Placed {
@@ -108,7 +109,7 @@ impl Run<'_> {
         let mut bytes = 0;
         let result = (|| {
             let mut expected = item.facts;
-            if with.moving {
+            if with.moving() {
                 // What the folder said may be old, and the source is deleted by this.
                 let facts = with.disk.facts(&item.source);
                 expected = facts.map_err(|e| failed(&e, &item.source))?;
@@ -166,15 +167,15 @@ impl Run<'_> {
             }
         }
         let places = good.iter().map(|copied| {
-            let from = with.moving.then(|| copied.item.source.clone());
+            let source = copied.item.source.clone();
             let stamp = Stamp::of(Path::new(""), &copied.copy);
             Place {
                 from: copied.temporary.clone(),
                 to: copied.item.target.clone(),
                 action: copied.action,
                 folder: false,
-                copy: true,
-                record: copied.item.root.is_none().then_some((from, stamp)),
+                prepared: true,
+                record: copied.item.root.is_none().then_some((source, stamp)),
             }
         });
         let placed = self.place(places.collect());
@@ -193,7 +194,7 @@ impl Run<'_> {
         }
         // The new names must be as durable as the deletion of the sources, which can be on
         // another drive.
-        let durable = if with.moving {
+        let durable = if with.moving() {
             self.flush(arrived.iter().map(|(_, placed)| &*placed.to).collect())
         } else {
             arrived.iter().map(|_| Ok(())).collect()
@@ -201,7 +202,7 @@ impl Run<'_> {
         let mut settled = vec![];
         for ((copied, placed), durable) in arrived.into_iter().zip(durable) {
             let removed = durable.and_then(|()| {
-                if with.moving {
+                if with.moving() {
                     with.disk.remove_file(&copied.item.source, &copied.expected)
                 } else {
                     Ok(())
@@ -227,22 +228,20 @@ impl Run<'_> {
             let facts = with.disk.facts(source);
             facts.is_err_and(|e| e.kind() == ErrorKind::NotFound)
         };
-        let moved = with.moving && (removed.is_ok() || gone());
-        let kept = moved || !with.moving || !self.take_back(&copied, &mut placed);
+        let moved = with.moving() && (removed.is_ok() || gone());
+        let kept = moved || !with.moving() || !self.take_back(&copied, &mut placed);
         if kept {
             if let Some(root) = &copied.item.root {
                 root.add(&placed.to, &copied.copy);
-            } else if moved {
-                with.watch.moved(source, &placed.to);
             } else {
-                with.watch.created(&placed.to);
+                with.arrived(source, &placed.to, moved);
             }
         }
         let stamp = Stamp::of(Path::new(""), &copied.copy);
-        let from = moved.then(|| source.clone());
         if let Some(id) = placed.effect {
             // A file that took the place of another one for good cannot be undone.
-            let effect = (kept && !placed.lost).then(|| arrival(from, placed.to, stamp));
+            let effect = with.arrival(source, &placed.to, stamp, moved);
+            let effect = (kept && !placed.lost).then_some(effect);
             settled.push((id, effect));
         }
         settled.extend(
@@ -287,7 +286,7 @@ impl Run<'_> {
             .map_err(|e| failed(&e, temporary))?;
         let file = facts.kind == ItemKind::File;
         // Without comparing, a source is still not deleted for a copy of another size.
-        let mut same = !file || !with.moving || facts.size == copied.expected.size;
+        let mut same = !file || !with.moving() || facts.size == copied.expected.size;
         if same && with.verify {
             let mut step = |_| with.control.check();
             let source = &copied.item.source;
@@ -325,25 +324,36 @@ impl Run<'_> {
     /// Renames items on the same drive. Returns those that are on another one after all.
     pub(super) fn rename(&self, items: Vec<(Item, Option<Action>)>) -> Vec<Item> {
         let with = self.with;
-        let stamp = |item: &Item| Stamp::of(Path::new(""), &item.facts);
-        let places = items.iter().map(|(item, action)| Place {
-            from: item.source.clone(),
-            to: item.target.clone(),
-            action: *action,
-            folder: item.facts.is_folder(),
-            copy: false,
-            record: Some((Some(item.source.clone()), stamp(item))),
-        });
+        let stamp = |item: &Item| {
+            let own = Stamp::of(Path::new(""), &item.facts);
+            if with.mode == Mode::Move || !item.facts.is_folder() {
+                return own;
+            }
+            // With everything inside, because the folder counts as new.
+            let mut check = || with.control.check();
+            stamp_of(with.disk, &item.source, &mut check).unwrap_or(own)
+        };
+        let stamps: Vec<Stamp> = items.iter().map(|(item, _)| stamp(item)).collect();
+        let places = items
+            .iter()
+            .zip(&stamps)
+            .map(|((item, action), stamp)| Place {
+                from: item.source.clone(),
+                to: item.target.clone(),
+                action: *action,
+                folder: item.facts.is_folder(),
+                prepared: with.mode == Mode::Place,
+                record: Some((item.source.clone(), *stamp)),
+            });
         let placed = self.place(places.collect());
         let mut crossing = vec![];
         let mut settled = vec![];
-        for ((item, action), placed) in items.into_iter().zip(placed) {
+        for (((item, action), stamp), placed) in items.into_iter().zip(stamps).zip(placed) {
             match placed {
                 Ok(placed) => {
-                    with.watch.moved(&item.source, &placed.to);
+                    with.arrived(&item.source, &placed.to, true);
                     if let Some(id) = placed.effect {
-                        let stamp = stamp(&item);
-                        let effect = arrival(Some(item.source.clone()), placed.to, stamp);
+                        let effect = with.arrival(&item.source, &placed.to, stamp, true);
                         settled.push((id, (!placed.lost).then_some(effect)));
                     }
                     settled.extend(placed.cleared.map(|cleared| cleared.result(&item.target)));
@@ -374,7 +384,7 @@ impl Run<'_> {
                 }
                 _ => {}
             }
-            effects.extend(place.arrival());
+            effects.extend(self.arrival(place));
         }
         let mut ids = match self.announce(&effects) {
             Ok(ids) => ids.into_iter(),
@@ -441,7 +451,7 @@ impl Run<'_> {
                     if place.action == Some(Action::KeepBoth) && *number < NUMBERS =>
                 {
                     place.to = self.free_name(wanted, place.folder, number);
-                    let announced: Vec<_> = place.arrival().into_iter().collect();
+                    let announced: Vec<_> = self.arrival(&place).into_iter().collect();
                     match self.announce(&announced) {
                         Ok(ids) => {
                             effect = ids.first().copied();
@@ -457,6 +467,12 @@ impl Run<'_> {
             self.restore(cleared, wanted);
             return Err(error);
         }
+    }
+
+    fn arrival(&self, place: &Place) -> Option<(Effect, Option<PathBuf>)> {
+        let (source, stamp) = place.record.as_ref()?;
+        let effect = self.with.arrival(source, &place.to, *stamp, true);
+        Some((effect, place.prepared.then(|| place.from.clone())))
     }
 
     pub(super) fn announce(&self, changes: &[(Effect, Option<PathBuf>)]) -> Result<Vec<u64>> {
@@ -513,14 +529,6 @@ impl Cleared {
     /// The final effect.
     pub(super) fn result(self, path: &Path) -> (u64, Option<Effect>) {
         (self.effect, self.bin.map(|bin| recycled(path, bin)))
-    }
-}
-
-impl Place {
-    fn arrival(&self) -> Option<(Effect, Option<PathBuf>)> {
-        let (from, stamp) = self.record.clone()?;
-        let effect = arrival(from, self.to.clone(), stamp);
-        Some((effect, self.copy.then(|| self.from.clone())))
     }
 }
 

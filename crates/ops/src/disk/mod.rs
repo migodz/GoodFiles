@@ -55,7 +55,8 @@ pub trait Disk: Send + Sync {
     /// Like `rename`, but takes the place of the file `to` in one step. What was there is lost.
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()>;
 
-    /// Gives a new folder the dates and attributes of `like`, once its contents are complete.
+    /// Gives a new folder the date of the last change and the attributes of `like`, once its
+    /// contents are complete. A date of 0 leaves it as it is.
     fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()>;
 
     /// Sets the attributes that a user can change, see [`Facts::attributes`].

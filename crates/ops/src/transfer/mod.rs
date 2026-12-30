@@ -23,8 +23,9 @@ use crate::disk::{Disk, Facts, ItemKind};
 use crate::effects::{Effect, Recorder, Stamp};
 use crate::names::numbered;
 use crate::paths::shown;
+use crate::work::Tools;
 use commit::Job;
-use gf_contracts::ops::Resolution;
+use gf_contracts::ops::{Difference, FileChecksum, Resolution};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use queue::Queue;
 use std::collections::HashSet;
@@ -39,12 +40,25 @@ pub struct Transfer<'a> {
     pub recorder: &'a dyn Recorder,
     pub watch: &'a dyn Watch,
     pub conflicts: &'a Conflicts,
-    /// Deletes the sources, or renames them where source and target are on the same drive.
-    pub moving: bool,
+    pub mode: Mode,
     /// Compares every copy with the original before it gets its name.
     pub verify: bool,
     /// Threads that copy files.
     pub workers: usize,
+}
+
+/// What becomes of the sources, and how the new items are recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    /// They stay.
+    Copy,
+    /// They are renamed, or deleted after they were copied to another drive.
+    Move,
+    /// Like `Move`, for new items that this operation prepared, complete and flushed, under
+    /// temporary names, so that nobody knows them by these names.
+    Place,
+    /// Like `Move`, for items in the recycle bin.
+    Restore,
 }
 
 /// Follows a transfer. Called on the threads that do the work, so answers must be quick.
@@ -60,6 +74,13 @@ pub trait Watch: Send + Sync {
     fn created(&self, path: &Path);
     fn moved(&self, from: &Path, to: &Path);
     fn removed(&self, path: &Path);
+    /// Results of an operation that only reads.
+    fn found(&self, _found: Found) {}
+}
+
+pub enum Found {
+    Checksum(FileChecksum),
+    Difference(Difference),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +90,8 @@ pub enum Phase {
     Running,
     /// Only undecided conflicts are left.
     NeedsDecision,
+    /// Reading again what was written.
+    Verifying,
 }
 
 /// One item to transfer. `target` is the full new path, not the folder.
@@ -112,8 +135,7 @@ pub struct Opened {
 /// A new folder that is recorded as one effect.
 struct Root {
     effect: u64,
-    /// Set when moving.
-    from: Option<PathBuf>,
+    source: PathBuf,
     path: PathBuf,
     stamp: Mutex<Stamp>,
     /// The source folder was deleted.
@@ -148,10 +170,63 @@ struct Run<'a> {
     undoable: AtomicBool,
 }
 
+/// Threads that copy files. More bring little even on fast drives.
+const WORKERS: usize = 8;
+
 /// Names to try before giving up on a drive that calls every name taken.
 const NUMBERS: u32 = 100_000;
 
-impl Transfer<'_> {
+impl<'a> Transfer<'a> {
+    /// Without verifying.
+    pub fn new(tools: &Tools<'a>, mode: Mode) -> Self {
+        Self {
+            disk: tools.disk,
+            control: tools.control,
+            recorder: tools.recorder,
+            watch: tools.watch,
+            conflicts: tools.conflicts,
+            mode,
+            verify: false,
+            workers: WORKERS,
+        }
+    }
+
+    /// Whether the sources go away.
+    fn moving(&self) -> bool {
+        self.mode != Mode::Copy
+    }
+
+    /// Says what arrived. `gone` tells whether nothing is left of the source.
+    fn arrived(&self, source: &Path, target: &Path, gone: bool) {
+        if gone && self.mode == Mode::Move {
+            self.watch.moved(source, target);
+        } else {
+            self.watch.created(target);
+        }
+    }
+
+    /// The effect of an arrival; `moved` as wanted, or as it turned out.
+    fn arrival(&self, source: &Path, target: &Path, stamp: Stamp, moved: bool) -> Effect {
+        let (source, path) = (source.to_owned(), target.to_owned());
+        match self.mode {
+            Mode::Move if moved => Effect::Moved {
+                from: source,
+                to: path,
+                stamp,
+            },
+            Mode::Copy | Mode::Move => Effect::Created {
+                path,
+                source: Some(source),
+                stamp,
+            },
+            Mode::Place | Mode::Restore => Effect::Created {
+                path,
+                source: None,
+                stamp,
+            },
+        }
+    }
+
     /// Returns when everything is done, failed or cancelled. `folders` come from the outcome
     /// whose failures are tried again.
     pub fn run(&self, entries: Vec<Entry>, folders: Vec<Opened>) -> Outcome {
@@ -327,14 +402,6 @@ impl Opened {
             path: self.source.clone(),
             attributes: self.facts.attributes,
         }
-    }
-}
-
-/// `from` is set when the item was moved.
-fn arrival(from: Option<PathBuf>, to: PathBuf, stamp: Stamp) -> Effect {
-    match from {
-        Some(from) => Effect::Moved { from, to, stamp },
-        None => Effect::Created { path: to, stamp },
     }
 }
 

@@ -7,10 +7,19 @@ use std::path::{Path, PathBuf};
 /// effects of undoing are themselves recorded, and undoing those is what redo does.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
-    /// A file, link, or folder with everything inside, that was not there before.
-    Created { path: PathBuf, stamp: Stamp },
+    /// A file, link, or folder with everything inside, that was not there before. `source` is
+    /// what it is a copy of.
+    Created {
+        path: PathBuf,
+        source: Option<PathBuf>,
+        stamp: Stamp,
+    },
     /// Also between drives, where the item was copied and the original deleted. When parts of
     /// a folder could not be moved, `from` still exists with these parts.
+    ///
+    /// All moves of one operation are meant together: `from` is a path as it was before the
+    /// operation, `to` one as it is after. So two moves can be an exchange of names, and what
+    /// left a folder that was moved, too, has its old place in the old path of that folder.
     Moved {
         from: PathBuf,
         to: PathBuf,
