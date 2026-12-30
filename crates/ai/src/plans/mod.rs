@@ -3,6 +3,7 @@
 //! What a model writes only ever chooses among what the application offers. The user's decision
 //! is checked against the stored plan again, and nothing here changes a file.
 
+mod identity;
 mod names;
 mod organise;
 mod rename;
@@ -22,13 +23,13 @@ use gf_contracts::ops::{
 use gf_contracts::path::{path_from_text, path_text};
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, ItemRef, TimestampMs};
 use gf_runtime::{Context, Result};
+use identity::Identity;
 use names::{Existing, Source, Wish};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::SystemTime;
 
 const KEPT: usize = 50;
 
@@ -62,26 +63,9 @@ struct Known {
     identity: Identity,
     taken_ms: Option<TimestampMs>,
     label: Option<String>,
-}
-
-/// Tells whether a path still leads to the same item. The time of creation stays when a file
-/// is edited, also by applications that replace it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Identity {
-    Created(bool, SystemTime),
-    /// For drives that do not tell.
-    Changed(bool, u64, Option<SystemTime>),
-}
-
-impl Identity {
-    fn of(path: &Path) -> Result<Self> {
-        let info = fs::metadata(path).map_err(|error| ErrorInfo::from_io(&error))?;
-        Ok(match info.created() {
-            Ok(time) => Self::Created(info.is_dir(), time),
-            Err(_) if info.is_dir() => Self::Changed(true, 0, None),
-            Err(_) => Self::Changed(false, info.len(), info.modified().ok()),
-        })
-    }
+    /// The user has seen what is proposed for it. Everything else in a plan that was not
+    /// finished stays as it is.
+    offered: bool,
 }
 
 impl Plans {
@@ -123,13 +107,17 @@ impl Plans {
         }
         let mut wishes = vec![Wish::Rules; plan.items.len()];
         for own in &params.names {
-            match wishes.get_mut(own.change as usize) {
+            match plan
+                .offered(own.change)
+                .and(wishes.get_mut(own.change as usize))
+            {
                 Some(wish @ Wish::Rules) => *wish = Wish::Own(&own.name),
                 _ => return Err(ErrorCode::InvalidRequest.into()),
             }
         }
         for excluded in &params.excluded {
-            let wish = wishes.get_mut(*excluded as usize);
+            let wish = plan.offered(*excluded);
+            let wish = wish.and(wishes.get_mut(*excluded as usize));
             *wish.ok_or(ErrorCode::InvalidRequest)? = Wish::Keep;
         }
         let rules = params.rules;
@@ -199,14 +187,24 @@ impl Plan {
         }
     }
 
+    fn offered(&self, id: u32) -> Option<&Known> {
+        self.items.get(id as usize).filter(|known| known.offered)
+    }
+
+    /// Items that were not offered keep their names, whatever is wished for.
     fn names(&self, wishes: &[Wish], existing: Existing) -> ChangePlan {
         let rules = match &self.made {
             Made::Names { rules } => rules.as_slice(),
             Made::Places => &[],
         };
         let sources: Vec<Source> = self.items.iter().map(Known::source).collect();
-        let named = names::compose(&sources, wishes, rules, existing, Date::of);
+        let wishes = self.items.iter().zip(wishes);
+        let wishes: Vec<Wish> = wishes
+            .map(|(known, wish)| if known.offered { *wish } else { Wish::Keep })
+            .collect();
+        let named = names::compose(&sources, &wishes, rules, existing, Date::of);
         let changes = self.items.iter().zip(named).enumerate();
+        let changes = changes.filter(|(_, (known, _))| known.offered);
         let changes = changes.map(|(id, (known, named))| ProposedChange {
             renumbered: named.renumbered,
             problem: named.problem.map(ErrorInfo::new),
@@ -231,6 +229,9 @@ impl Plan {
                 return Err(ErrorCode::InvalidRequest.into());
             }
             let known = self.items.get(change.id as usize);
+            if known.is_some_and(|known| !known.offered) {
+                return Err(ErrorCode::InvalidRequest.into());
+            }
             match (&self.made, &change.change, known) {
                 (Made::Places, ChangeKind::CreateFolder, None) => {
                     folders.push(path_from_text(&change.path));
@@ -453,6 +454,17 @@ fn names_in(folders: HashSet<PathBuf>) -> Result<Existing> {
     Ok(existing)
 }
 
+/// Where the item itself is and not what it leads to, so that a link and its target are two.
+fn place_of(path: &Path, real: PathBuf) -> PathBuf {
+    if path.is_symlink()
+        && let (Some(folder), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(folder) = gf_access::real(folder)
+    {
+        return folder.join(name);
+    }
+    real
+}
+
 /// Looks the items up, each once, and leaves out those after the first `most`. Ends within
 /// moments when the task is cancelled, also when a drive does not answer.
 fn look_up(job: &Job, items: &[ItemRef], most: usize) -> Result<(Vec<Known>, bool)> {
@@ -464,15 +476,14 @@ fn look_up(job: &Job, items: &[ItemRef], most: usize) -> Result<(Vec<Known>, boo
         for item in &items {
             cancel.check()?;
             let path = ctx.path_of(item)?;
-            if !paths.insert(path.clone()) {
+            let real = closed.check(&path);
+            let real = real.map_err(|error| error.at(path_text(&path)))?;
+            if !paths.insert(key_of(&place_of(&path, real))) {
                 continue;
             }
             if known.len() == most {
                 return Ok((known, true));
             }
-            closed
-                .check(&path)
-                .map_err(|error| error.at(path_text(&path)))?;
             known.push(Known::at(path)?);
         }
         Ok((known, false))
@@ -487,6 +498,7 @@ impl Known {
             item: Item::at(path)?,
             taken_ms: None,
             label: None,
+            offered: false,
         })
     }
 

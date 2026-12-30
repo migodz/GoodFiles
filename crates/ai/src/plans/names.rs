@@ -3,8 +3,8 @@
 use crate::asking;
 use crate::clock::Date;
 use gf_contracts::ai::{DateFormat, NameRule, Renumbered};
-use gf_contracts::{ErrorCode, TimestampMs};
-use std::collections::{HashMap, HashSet};
+use gf_contracts::{ErrorCode, FileKind, TimestampMs};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 /// NTFS counts UTF-16 units.
@@ -94,87 +94,126 @@ pub fn compose(
         .zip(wishes)
         .map(|(source, wish)| match wish {
             Wish::Rules => Draft::new(source, rules, &day_of),
-            Wish::Own(name) => Draft::Own(name),
-            Wish::Keep => Draft::Keep,
+            Wish::Own(name) if *name != source.name => Draft::Own(name),
+            Wish::Own(_) | Wish::Keep => Draft::Keep,
         })
         .collect();
-    let mut free = HashSet::new();
     for (source, draft) in sources.iter().zip(&drafts) {
-        // A name can be written twice in `sources` only when the caller made a mistake.
-        if !matches!(draft, Draft::Keep) && free.insert((&source.folder, key(&source.name))) {
+        if !matches!(draft, Draft::Keep) {
             existing.remove(&source.folder, &source.name);
         }
     }
+    let mut names = Names {
+        sources,
+        drafts: &drafts,
+        existing,
+        named: vec![None; sources.len()],
+        holders: HashMap::new(),
+        counts: HashMap::new(),
+    };
+    for turn in 0..3 {
+        let its = (0..sources.len()).filter(|index| drafts[*index].turn() == turn);
+        let mut stay: Vec<usize> = its.filter(|index| names.name(*index)).collect();
+        while let Some(index) = stay.pop() {
+            stay.extend(names.stays(index));
+        }
+    }
+    names.named.into_iter().flatten().collect()
+}
 
-    // What the user wrote goes before what the rules make.
-    let mut used = HashSet::new();
-    let mut names: Vec<Option<Named>> = sources
-        .iter()
-        .zip(&drafts)
-        .map(|(source, draft)| match draft {
-            Draft::Rules { .. } => None,
-            Draft::Keep => Some(Named::plain(source.name.clone())),
-            Draft::Own(name) => {
-                let taken = existing.get(&source.folder, name).is_some()
-                    || !used.insert((&source.folder, key(name)));
-                let problem = check(name)
-                    .err()
-                    .or(taken.then_some(ErrorCode::AlreadyExists))
-                    .filter(|_| *name != source.name);
-                Some(Named {
-                    problem,
-                    ..Named::plain((*name).to_owned())
-                })
+/// The names that were given so far.
+struct Names<'a> {
+    sources: &'a [Source],
+    drafts: &'a [Draft<'a>],
+    /// Of all items that keep their name.
+    existing: Existing,
+    named: Vec<Option<Named>>,
+    /// Who was the first to get a name.
+    holders: HashMap<(&'a Path, String), usize>,
+    /// The last number of a group.
+    counts: HashMap<String, u32>,
+}
+
+impl Names<'_> {
+    /// Names one item. Returns whether that is a problem, so that the item keeps its name.
+    fn name(&mut self, index: usize) -> bool {
+        let source = &self.sources[index];
+        let named = match &self.drafts[index] {
+            Draft::Keep => {
+                self.existing.add(&source.folder, &source.name);
+                Named::plain(source.name.clone())
             }
-        })
-        .collect();
+            Draft::Own(name) => self.fixed((*name).to_owned(), source),
+            Draft::Rules { parts, extension } => match group(parts) {
+                Some(group) => self.next(group, parts, extension, source),
+                None => self.fixed(join(parts, 0, extension), source),
+            },
+        };
+        let holder = (&*source.folder, key(&named.name));
+        self.holders.entry(holder).or_insert(index);
+        let problem = named.problem.is_some();
+        self.named[index] = Some(named);
+        problem
+    }
 
-    let mut counts: HashMap<String, u32> = HashMap::new();
-    for ((source, draft), named) in sources.iter().zip(&drafts).zip(&mut names) {
-        let Draft::Rules { parts, extension } = draft else {
-            continue;
-        };
-        let is_used = |used: &HashSet<_>, name: &str| used.contains(&(&source.folder, key(name)));
-        let Some(digits) = parts.iter().find_map(Piece::digits) else {
-            let name = join(parts, 0, extension);
-            let taken = existing.get(&source.folder, &name).is_some() || is_used(&used, &name);
-            let problem = check(&name)
-                .err()
-                .or(taken.then_some(ErrorCode::AlreadyExists));
-            used.insert((&source.folder, key(&name)));
-            *named = Some(Named {
-                problem,
-                ..Named::plain(name)
-            });
-            continue;
-        };
-        debug_assert!(digits > 0);
-        let group = parts.iter().filter_map(Piece::text);
-        let count = counts
-            .entry(key(&group.collect::<Vec<_>>().join("_")))
-            .or_default();
+    fn is_held(&self, source: &Source, name: &str) -> bool {
+        self.holders.contains_key(&(&*source.folder, key(name)))
+    }
+
+    fn fixed(&self, name: String, source: &Source) -> Named {
+        let taken =
+            self.existing.get(&source.folder, &name).is_some() || self.is_held(source, &name);
+        let taken = taken.then_some(ErrorCode::AlreadyExists);
+        Named {
+            problem: check(&name).err().or(taken),
+            ..Named::plain(name)
+        }
+    }
+
+    fn next(&mut self, group: String, parts: &[Piece], extension: &str, source: &Source) -> Named {
+        let mut count = self.counts.get(&group).copied().unwrap_or(0);
         let mut first_taken = None;
         let name = loop {
             // Ends, because there are fewer names than numbers.
-            *count = count.saturating_add(1);
-            let name = join(parts, *count, extension);
-            if let Some(taken) = existing.get(&source.folder, &name) {
+            count = count.saturating_add(1);
+            let name = join(parts, count, extension);
+            if let Some(taken) = self.existing.get(&source.folder, &name) {
                 first_taken.get_or_insert_with(|| taken.to_owned());
-            } else if !is_used(&used, &name) || *count == u32::MAX {
+            } else if !self.is_held(source, &name) || count == u32::MAX {
                 break name;
             }
         };
-        used.insert((&source.folder, key(&name)));
-        *named = Some(Named {
-            problem: check(&name).err(),
+        self.counts.insert(group, count);
+        Named {
+            problem: check(&name).err().filter(|_| name != source.name),
             renumbered: first_taken.map(|existing| Renumbered {
                 existing,
-                number: *count,
+                number: count,
             }),
             name,
-        });
+        }
     }
-    names.into_iter().flatten().collect()
+
+    /// An item keeps its name because of a problem. Returns whoever was to get that name and now
+    /// has a problem too.
+    fn stays(&mut self, index: usize) -> Option<usize> {
+        let source = &self.sources[index];
+        self.existing.add(&source.folder, &source.name);
+        let holder = (&*source.folder, key(&source.name));
+        let other = *self.holders.get(&holder)?;
+        let named = self.named[other].as_mut()?;
+        if other == index || named.problem.is_some() {
+            return None;
+        }
+        named.problem = Some(ErrorCode::AlreadyExists);
+        Some(other)
+    }
+}
+
+/// Names with the same group are counted together. `None` without a number.
+fn group(parts: &[Piece]) -> Option<String> {
+    let texts: Vec<&str> = parts.iter().filter_map(Piece::text).collect();
+    (texts.len() < parts.len()).then(|| key(&texts.join("_")))
 }
 
 impl Named {
@@ -202,13 +241,6 @@ enum Piece {
 }
 
 impl Piece {
-    fn digits(&self) -> Option<u8> {
-        match self {
-            Self::Number(digits) => Some(*digits),
-            Self::Text(_) => None,
-        }
-    }
-
     fn text(&self) -> Option<&str> {
         match self {
             Self::Text(text) => Some(text),
@@ -252,10 +284,31 @@ impl<'a> Draft<'a> {
         if parts.is_empty() {
             return Self::Keep;
         }
+        if extension.is_empty() {
+            // Nothing that the rules put together may look like an extension.
+            for (index, part) in parts.iter_mut().enumerate() {
+                if let Piece::Text(text) = part {
+                    let start = usize::from(index == 0 && text.starts_with('.'));
+                    text.replace_range(start.., &text[start..].replace('.', "_"));
+                }
+            }
+        }
         shorten(&mut parts, extension.encode_utf16().count());
+        if group(&parts).is_none() && join(&parts, 0, extension) == source.name {
+            return Self::Keep;
+        }
         Self::Rules {
             parts,
             extension: extension.to_owned(),
+        }
+    }
+
+    /// What stays gets its name first, then what the user wrote, then what the rules make.
+    fn turn(&self) -> u8 {
+        match self {
+            Self::Keep => 0,
+            Self::Own(_) => 1,
+            Self::Rules { .. } => 2,
         }
     }
 }
@@ -382,6 +435,20 @@ pub fn clean(text: &str) -> Option<String> {
     }
 }
 
+/// As [`clean`], without the extension that a model wrote although it should not. `invoice.pdf`
+/// would make another kind of file look like a document.
+pub fn label(text: &str) -> Option<String> {
+    let mut label = clean(text)?;
+    loop {
+        let (stem, extension) = split(&label);
+        let kind = FileKind::of_extension(extension.trim_start_matches('.'));
+        if kind == FileKind::Other {
+            return Some(label);
+        }
+        label = clean(stem)?;
+    }
+}
+
 /// A sentence that a model wrote, on one line.
 pub fn sentence(text: &str) -> Option<String> {
     Some(asking::line(text, 400)).filter(|text| !text.is_empty())
@@ -390,6 +457,7 @@ pub fn sentence(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     const OCTOBER: i64 = 1_792_281_600_000; // 2026-10-18 00:00 UTC
 
@@ -682,19 +750,17 @@ mod tests {
             [TAKEN, TAKEN, INVALID]
         );
         // A name that Windows does not accept is no problem when it stays.
-        assert_eq!(problems(&["a.", "b"], &["a.", "a."]), [None, TAKEN]);
+        assert_eq!(problems(&["a.", "b"], &["a.", "a."]), [None, INVALID]);
 
         let digit = [NameRule::Number { digits: 1 }];
         let wishes = [Wish::Rules, Wish::Own("?")];
         let numbered = named(&["a.txt", "1.txt"], &wishes, &digit);
         assert_eq!(numbered, [("2.txt".into(), None), ("?".into(), INVALID)]);
-        // What the rules make is a problem for the one, whose name another would get.
-        let wishes = [Wish::Rules, Wish::Rules, Wish::Own("b.t?t")];
-        let numbered = named(&["1.t?t", "2.txt", "c.txt"], &wishes, &digit);
-        assert_eq!(numbered[0], ("1.t?t".into(), None));
-        let wishes = [Wish::Own("b.t?t"), Wish::Rules];
-        let numbered = named(&["c.txt", "b.t?t"], &wishes, &digit);
-        assert_eq!(numbered[0].1, INVALID);
+        let numbered = named(&["1.t?t", "a.t?t"], &[Wish::Rules; 2], &digit);
+        assert_eq!(
+            numbered,
+            [("1.t?t".into(), None), ("2.t?t".into(), INVALID)]
+        );
     }
 
     /// Small numbers that look random and are the same in every run.

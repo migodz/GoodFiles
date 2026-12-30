@@ -1040,3 +1040,20 @@ fn files_that_exchanged_their_names_are_others() {
     assert!(matches!(applied, Applied::Missing { changes } if changes == [0, 1]));
     assert!(world.started().is_empty());
 }
+
+#[test]
+fn closed_places_are_not_looked_into() {
+    let world = world(|_| panic!("asked"));
+    for name in ["private/a", "open/b", "open/private"] {
+        world.sub(name);
+    }
+    let at = |name: &str| world.folder.join(name);
+    link(&at("private"), &at("open/link"));
+    link(&at("private"), &at("link"));
+    world.exclude("private");
+    world.exclude("open/private");
+    let closed = Folders::closed(world.ctx()).unwrap();
+    let places = vec![at("private"), at("open"), at("link"), at("private/a")];
+    let found = organise::look_into(places, &closed);
+    assert_eq!(found, [(at("open"), vec![at("open/b")])]);
+}
