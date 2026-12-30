@@ -722,7 +722,7 @@
 
 ### 操作
 
-- “重新启动”执行 `app.installUpdate`。传输进行中时，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。已暂停、需要处理和等待重新连接的任务均视为未结束，继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
+- “重新启动”执行 `app.installUpdate`。有未结束的传输时，包括只有已暂停、需要处理或等待重新连接的任务，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。上述任务未结束时继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
 - “导出…”打开系统的保存窗口，内容包括全部设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用和操作记录。
 - “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。处理方式如下：
 
@@ -731,7 +731,7 @@
 | 各页的设置项、快捷键方案与自定义内容 | 恢复默认值，“操作记录”的保留期限除外 |
 | 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用 |
 | AI 功能与 MCP 服务 | 关闭。API 密钥、已下载的模型、已连接的应用及其权限保留，重新启用后可继续使用 |
-| 标签、收藏、排除的文件夹、索引位置、各类记录及其保留期限、默认文件管理器 | 保持不变。`settings.reset` 执行后，恢复原来的 `settings.historyDays`，避免清除较早的记录 |
+| 标签、收藏、排除的文件夹、索引位置、各类记录及其保留期限、默认文件管理器 | 保持不变。执行 `settings.reset` 时须列出要恢复的设置项，且不包含 `settings.historyDays`。不得以空列表重置全部设置，否则较早的记录会被清除 |
 
 - “反馈问题”不自动附加诊断信息，由用户在反馈页面中选择。
 - 下级页面“开源许可”按名称列出全部依赖，每行显示名称、版本与许可证类型，单击展开许可证全文，等宽字体，13 / 20，`text-secondary`。内容随安装包提供，不访问网络。
