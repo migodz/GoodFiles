@@ -112,54 +112,13 @@
 }
 
 .where {
-  display: flex;
-  white-space: pre;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-tertiary);
   font-size: var(--text-size-caption);
   font-weight: 400;
   line-height: 18px;
-}
-
-/* With little room the name of the page is cut first, then what stands around the match. */
-.name {
-  flex: 1 0 3em;
-  max-width: max-content;
-}
-
-.between {
-  flex: none;
-}
-
-.match {
-  display: flex;
-  min-width: 0;
-}
-
-.found {
-  flex: 0 1 auto;
-}
-
-.before,
-.after {
-  flex: 0 1000 auto;
-}
-
-.name,
-.found,
-.before,
-.after {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-/* Cut at its beginning. */
-.before {
-  direction: rtl;
-}
-
-/* Keeps a space at the end where it is. */
-.before bdi::after {
-  content: "\200e";
 }
 
 .version {

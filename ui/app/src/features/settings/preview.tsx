@@ -1,5 +1,5 @@
 import type { CacheInfo, FileKind } from "@goodfiles/contracts";
-import { Button, FileGlyph, Switch } from "@goodfiles/kit";
+import { Button, FileGlyph, Switch, tip } from "@goodfiles/kit";
 import { Play } from "@phosphor-icons/react";
 import { type ReactNode, useEffect, useState } from "react";
 import { call, HostError } from "../../core/bridge";
@@ -80,7 +80,12 @@ function TypeRow({ name }: { name: TypeName }) {
       <label htmlFor={control} className={own.name}>
         {t(`${name}.title`)}
       </label>
-      <label htmlFor={control} id={`${name}.note`} className={own.note}>
+      <label
+        htmlFor={control}
+        id={`${name}.note`}
+        className={own.note}
+        {...tip(t(`${name}.description`), { cut: true })}
+      >
         {t(`${name}.description`)}
       </label>
       <Switch

@@ -132,7 +132,7 @@
   "settings.shortcuts.edit": "Change shortcut",
   "settings.shortcuts.invalid": "Shortcuts must include Ctrl, Alt, or a function key",
   "settings.shortcuts.invalidGlobal": "Global shortcuts must include Ctrl or Alt",
-  "settings.shortcuts.invalidKey": "This key can’t be used in a global shortcut. Choose a different one.",
+  "settings.shortcuts.invalidKey": "This key can’t be used. Choose a different one.",
   "settings.shortcuts.notSet": "Not set",
   "settings.shortcuts.reassign": "Reassign",
   "settings.shortcuts.record": "Press the new shortcut",
