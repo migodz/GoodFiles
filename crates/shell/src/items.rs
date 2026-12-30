@@ -1,6 +1,6 @@
 //! From the items of a request to the objects of Windows.
 
-use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
+use gf_contracts::{ErrorCode, ErrorInfo, ItemRef, path_text};
 use gf_runtime::{Context, Result};
 use std::collections::HashMap;
 use std::ffi::OsStr;
@@ -35,7 +35,7 @@ pub fn error_at(cause: &windows::core::Error, path: &Path) -> ErrorInfo {
     if is_long(path) && error.code == ErrorCode::NotFound && path.symlink_metadata().is_ok() {
         error.code = ErrorCode::PathTooLong;
     }
-    error.at(path.to_string_lossy())
+    error.at(path_text(path))
 }
 
 /// Length for Windows. That of an `OsStr` is another one: three for a Chinese character.
@@ -128,7 +128,7 @@ impl Folders {
         if !self.0.contains_key(folder) {
             let place = self
                 .place(folder)
-                .map_err(|error| error.at(path.to_string_lossy()))?;
+                .map_err(|error| error.at(path_text(path)))?;
             // SAFETY: a plain call; the place lives until it returns.
             let opened = unsafe { SHBindToObject(None, place.0, None::<&IBindCtx>) }.map_err(at)?;
             self.0.insert(folder.to_owned(), (place, opened));

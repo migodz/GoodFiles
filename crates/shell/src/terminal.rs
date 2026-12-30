@@ -3,7 +3,7 @@
 use crate::execute::{Start, fits, system_folder};
 use crate::items::taken;
 use crate::system::System;
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{NativeWindow, Result};
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
@@ -17,7 +17,7 @@ pub fn open(
     administrator: bool,
 ) -> Result<()> {
     if !fits(folder) {
-        return Err(ErrorInfo::new(ErrorCode::PathTooLong).at(folder.to_string_lossy()));
+        return Err(ErrorInfo::new(ErrorCode::PathTooLong).at(path_text(folder)));
     }
     let folder = folder.as_os_str();
     let (program, arguments) = match windows_terminal() {
