@@ -23,7 +23,7 @@ pub struct Recycled {
 
 #[cfg(windows)]
 pub use windows_only::{
-    empty, forget, latest, list, original, place, purge, recycle, unrecycle,
+    empty, forget, latest, list, original, place, purge, recycle, unrecycle, user,
 };
 
 #[cfg(not(windows))]
@@ -453,7 +453,7 @@ mod windows_only {
     }
 
     /// Identifier of the user in the form in which folders are named after it.
-    fn user() -> Option<&'static str> {
+    pub fn user() -> Option<&'static str> {
         static USER: OnceLock<Option<String>> = OnceLock::new();
         USER.get_or_init(read_user).as_deref()
     }

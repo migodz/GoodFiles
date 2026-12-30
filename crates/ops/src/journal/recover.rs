@@ -416,7 +416,7 @@ impl<'a> Reachable<'a> {
             found
         };
         match (found, volume) {
-            // Another drive has the letter now, or the item was on one mounted in a folder.
+            // Another drive has the letter now, or the mounted one is gone.
             (Some(Some(found)), Some(volume)) if found != volume => Err(Unreachable),
             (Some(_), _) => Ok(()),
             (None, _) => Err(Unreachable),

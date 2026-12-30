@@ -12,6 +12,7 @@ mod com;
 mod control;
 mod disk;
 mod effects;
+mod elevated;
 mod journal;
 mod look;
 mod names;
@@ -26,6 +27,10 @@ mod testing;
 mod transfer;
 mod work;
 mod works;
+
+/// Main function of the helper `goodfiles-elevated.exe`, see `elevated`.
+#[cfg(windows)]
+pub use elevated::run_helper;
 
 use gf_runtime::{Builder, Module};
 use std::sync::Arc;
