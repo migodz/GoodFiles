@@ -283,16 +283,23 @@ impl Windows {
         let text = error.to_string();
         // From the message loop, because WebView2 must not be used in a loop within its events.
         self.outbox.push(Outgoing::Do(Box::new(move || {
-            show_error(None, Problem::Window, &text);
-            if let Some(windows) = windows() {
-                windows.close_failed(id);
+            let Some(windows) = windows() else { return };
+            // It may have appeared before the message loop came to this.
+            if windows.get(id).is_some_and(|window| !window.ready.get()) {
+                show_error(None, Problem::Window, &text);
             }
+            windows.close_failed(id);
         })));
     }
 
-    /// Closes a window after the message about its failure.
+    /// Closes a window after the message about its failure, unless the interface has appeared
+    /// in the meantime.
     fn close_failed(&self, id: WindowId) {
         let Some(window) = self.get(id) else { return };
+        if window.ready.get() {
+            window.reported.set(false);
+            return;
+        }
         // SAFETY: a plain call on a window of this thread.
         let _ = unsafe { DestroyWindow(window.handle) };
     }
