@@ -1,4 +1,4 @@
-/** Values of one measurement: milliseconds, or MB for memory. */
+/** Values of one measurement: milliseconds, MB for memory, or pixels for missing rows. */
 export type Samples = Record<string, number[]>;
 
 export function percentile(values: readonly number[], p: number): number {
@@ -25,6 +25,9 @@ export const budgets: Record<string, Budget> = {
   "select all": { p: 0.95, limit: 20 },
   "scroll: frame interval": { p: 0.99, limit: 8.5 },
   "scroll bar: frame interval": { p: 0.99, limit: 8.5 },
+  "scroll bar at rest: longest frame": { p: 0.99, limit: 8.5 },
+  "scroll: missing rows": { p: 1, limit: 0 },
+  "scroll bar: missing rows": { p: 1, limit: 0 },
   memory: { p: 0.95, limit: 300 },
 };
 
@@ -32,7 +35,10 @@ export interface Change {
   name: string;
   before: number;
   after: number;
-  /** What the slow end looks like: the 95th percentile, or the share of late frames in %. */
+  /**
+   * What the slow end looks like: the mean of the slowest tenth, the share of late frames in
+   * %, or the number of samples with missing rows.
+   */
   slowBefore: number;
   slowAfter: number;
   worse: boolean;
@@ -41,16 +47,36 @@ export interface Change {
 /** More samples than a busy computer spoils by chance. */
 const FEW = 3;
 
+/** Standard errors by which a share must grow. 4 points of 60 samples are only two or three. */
+const CHANCE = 2.5;
+
+/**
+ * Mean of the slowest tenth. The 95th percentile is no steady measure when about one sample in
+ * twenty waits for the next frame, as key presses do: it is then sometimes a usual value and
+ * sometimes a slow one, with the same build. The slowest sample of all is left out, because one
+ * stop of the computer would decide the mean, for or against the build that it happens in.
+ */
+function slowest(values: readonly number[]): number {
+  const skip = values.length > 1 ? 1 : 0;
+  const tail = values.toSorted((a, b) => b - a).slice(skip, skip + Math.ceil(values.length / 10));
+  return tail.reduce((sum, value) => sum + value, 0) / tail.length;
+}
+
 /**
  * Compares two builds measured in turns on one computer. A build is worse when one of these
  * is true:
  *
  * - The median is more than 15% and 2 ms slower, and most samples are slower than the other
- *   build's median.
+ *   build's median. Work per frame counts from 0.5 ms: a display with 60 Hz shows no late
+ *   frame before the work has tripled.
  * - Of the frames, 3 percentage points more and half as many again come late, which means
  *   after more than 1.5 times the other build's median interval.
- * - In any other measure, the 95th percentile is more than 50% and 2 ms slower. At least three
- *   samples must be that slow, so that single outliers do not count.
+ * - Rows are missing in more than three samples, and in more than twice as many as in the other
+ *   build. None may be missing, but a computer that stops for a moment misses some as well.
+ * - In any other measure, the mean of the slowest tenth, not counting the slowest sample, is more
+ *   than 50% and 2 ms slower, or 4 percentage points more of the samples and half as many again
+ *   are that much slower than the other build's median. With few samples it takes more points,
+ *   so that chance does not explain them. At least three samples must be that slow.
  * - It lacks a measure that the other build has: a broken timing point must not pass.
  */
 export function compare(before: Samples, after: Samples): Change[] {
@@ -62,16 +88,34 @@ export function compare(before: Samples, after: Samples): Change[] {
       const now = percentile(values, 0.5);
       const share = (of: readonly number[], limit: number) =>
         of.filter((value) => value > limit).length / of.length;
-      const slower = now > median * 1.15 && now - median > 2 && share(values, median) >= 0.8;
+      const least = name.endsWith("work per frame") ? 0.5 : 2;
+      const slower = now > median * 1.15 && now - median > least && share(values, median) >= 0.8;
 
       const isFrames = name.endsWith("frame interval");
-      const slow = (of: readonly number[]) =>
-        isFrames ? share(of, median * 1.5) * 100 : percentile(of, 0.95);
+      const isMissing = name.endsWith("missing rows");
+      const slow = (of: readonly number[]) => {
+        if (isMissing) return of.filter((value) => value > 0).length;
+        return isFrames ? share(of, median * 1.5) * 100 : slowest(of);
+      };
       const [slowBefore, slowAfter] = [slow(old), slow(values)];
-      const limit = isFrames ? median * 1.5 : slowBefore * 1.5 + 2;
-      const tail =
-        values.filter((value) => value > limit).length >= FEW &&
-        slowAfter > (isFrames ? Math.max(slowBefore * 1.5, slowBefore + 3) : limit);
+      const few = (limit: number) => values.filter((value) => value > limit).length < FEW;
+      /** More samples above `limit`: `points` percentage points and half as many again. */
+      const more = (limit: number, points: number) => {
+        const [was, is] = [share(old, limit) * 100, share(values, limit) * 100];
+        return !few(limit) && is > Math.max(was * 1.5, was + points);
+      };
+      /** The same, but by more than chance explains. */
+      const oftener = (limit: number) => {
+        const both = share([...old, ...values], limit);
+        const error = Math.sqrt(both * (1 - both) * (1 / old.length + 1 / values.length));
+        return more(limit, Math.max(4, CHANCE * error * 100));
+      };
+      const later = slowBefore * 1.5 + 2;
+      const tail = isMissing
+        ? slowAfter > Math.max(FEW, slowBefore * 2)
+        : isFrames
+          ? more(median * 1.5, 3)
+          : (!few(later) && slowAfter > later) || oftener(median * 1.5 + 2);
       return {
         name,
         before: median,

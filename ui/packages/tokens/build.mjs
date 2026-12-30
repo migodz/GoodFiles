@@ -8,7 +8,7 @@ const themed = (theme) =>
   ["color", "shadow"].flatMap((group) =>
     Object.entries(tokens[group]).map(([name, value]) => `  --${name}: ${value[theme]};`),
   );
-const plain = ["text", "radius", "size", "motion", "font"].flatMap((group) =>
+const plain = ["text", "radius", "size", "layer", "motion", "delay", "font"].flatMap((group) =>
   Object.entries(tokens[group]).map(([name, value]) => `  --${group}-${name}: ${value};`),
 );
 const css = [

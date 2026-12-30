@@ -1,5 +1,12 @@
 // The folder on screen. Rows are read from `listing` while drawing, without waiting.
-import type { ErrorInfo, Frame, ListingOpened, SortKey, ViewSpec } from "@goodfiles/contracts";
+import type {
+  ErrorInfo,
+  Frame,
+  ListingOpened,
+  ListingProgress,
+  SortKey,
+  ViewSpec,
+} from "@goodfiles/contracts";
 import { Listing } from "@goodfiles/contracts";
 import type { Reveal } from "@goodfiles/kit";
 import { create } from "zustand";
@@ -69,7 +76,7 @@ let request = 0;
 let openedAt = 0;
 
 /** What arrives before the answer to `browse.open`, `null` while nothing is opened. */
-let early: { frames: Frame[]; errors: Map<number, ErrorInfo> } | null = null;
+let early: { frames: Frame[]; errors: Map<number, ErrorInfo | null> } | null = null;
 let patience: ReturnType<typeof setTimeout> | undefined;
 
 /** Entry of the last single choice, where a range starts. */
@@ -88,13 +95,24 @@ interface Visit {
 /** The place that was asked for last, and the one whose items are on screen. */
 let wanted: FolderPlace | null = null;
 let shown: FolderPlace | null = null;
-/** Its earlier visit is restored completely once all items have arrived. */
-let returning = false;
-/** Whoever scrolls while the items arrive has chosen a position, which then stays. */
-let moved = false;
+/**
+ * What of its earlier visit is still restored while the items arrive. Whoever scrolls or
+ * selects meanwhile has chosen otherwise, and that stays.
+ */
+let returning: { position: boolean; selection: boolean } | null = null;
+export const chosePosition = (): void => {
+  if (returning) returning.position = false;
+};
+const choseItems = (): void => {
+  if (returning) returning.selection = false;
+};
 
 /** Where the reader was, by history entry. */
 const visits = new WeakMap<Place, Visit>();
+
+/** The error to show after a report. One that is over goes only when everything is there. */
+const errorAfter = (before: ErrorInfo | null, { error, complete }: ListingProgress) =>
+  error ?? (complete ? null : before);
 
 const errorInfo = (error: unknown): ErrorInfo =>
   error instanceof HostError ? error.info : { code: "internal" };
@@ -133,8 +151,8 @@ export async function openFolder(place: FolderPlace): Promise<void> {
     release();
     anchor = null;
     shown = place;
-    returning = visits.has(place) && !listing.complete;
-    moved = false;
+    const comesBack = visits.has(place) && !listing.complete;
+    returning = comesBack ? { position: true, selection: true } : null;
     setState(({ version }) => ({
       ...nothing,
       reveal: { top: 0 },
@@ -149,6 +167,7 @@ export async function openFolder(place: FolderPlace): Promise<void> {
     // Sorted in another way while this folder was being read.
     const { view: chosen } = getState();
     if (chosen === view) return;
+    chosePosition();
     await showView(opened).catch(() => {
       // The items stay, in the order in which they came.
       if (getState().opened === opened && getState().view === chosen) setState({ view });
@@ -179,15 +198,37 @@ function restored(listing: Listing, place: Place): Partial<FolderState> {
   return { selection, current, reveal: top === undefined ? { row: current } : { top } };
 }
 
+/** With every part of a folder that was seen before. */
+function goOnRestoring(listing: Listing, place: Place, still: NonNullable<typeof returning>): void {
+  if (listing.complete) {
+    returning = null;
+    // Looked up only when needed: there can be 100,000 names.
+    const top = visits.get(place)?.top;
+    const fromTop = top === undefined ? null : { reveal: { top } };
+    const { reveal, ...items } = still.selection || !fromTop ? restored(listing, place) : fromTop;
+    if (still.selection) setState(items);
+    if (still.position && reveal) setState({ reveal });
+  } else if (still.position) {
+    // As far down as the items reach by now.
+    const top = visits.get(place)?.top;
+    if (top !== undefined) setState({ reveal: { top } });
+  }
+}
+
 /** Remembers the position in a folder that is about to be left. */
 export function leaveFolder(place: FolderPlace, top: number): void {
   const { listing, current: row, selection } = getState();
-  if (place !== shown || !listing || returning) return;
-  visits.set(place, {
+  if (place !== shown || !listing) return;
+  // What could not be restored yet is still true the next time.
+  const before = visits.get(place);
+  const items = (returning?.selection && before) || {
     selected: listing.names(selection.in(listing.ids())),
     current: listing.entryAt(row)?.name ?? null,
     row,
-    top,
+  };
+  visits.set(place, {
+    ...items,
+    ...(returning?.position ? before?.top !== undefined && { top: before.top } : { top }),
   });
 }
 
@@ -202,6 +243,9 @@ export function closeFolder(): void {
 
 /** The refresh that is running. More requests meanwhile lead to one more reading at most. */
 let running: { opened: ListingOpened; again: boolean } | null = null;
+
+/** With these, what was read before is not there for this user any more. */
+const GONE: ReadonlySet<string> = new Set(["notFound", "notAFolder", "accessDenied"]);
 
 export async function refresh(): Promise<void> {
   const { path, opened } = getState();
@@ -219,15 +263,36 @@ export async function refresh(): Promise<void> {
       mine.again = false;
       if (getState().error) setState({ error: null });
       await call("browse.refresh", { listing: opened.listing });
+      if (running !== mine) return;
     }
-  } catch (error) {
-    if (getState().opened !== opened) return;
+  } catch (reason) {
+    // Stopped meanwhile, and perhaps started again.
+    if (running !== mine || getState().opened !== opened) return;
+    const error = errorInfo(reason);
+    if (getState().listing?.rows && !GONE.has(error.code)) return setState({ error });
     release();
-    setState({ ...nothing, error: errorInfo(error) });
+    setState({ ...nothing, error });
   } finally {
     if (running === mine) running = null;
   }
 }
+
+/** What was read so far stays. The host answers with a report that says `cancelled`. */
+export async function stopReading(): Promise<void> {
+  const { path, opened, loading } = getState();
+  running = null;
+  if (opened) await call("browse.stop", { listing: opened.listing });
+  else if (loading) {
+    // The host has not given it a number yet. It is let go when the answer comes.
+    request++;
+    early = null;
+    setState({ ...nothing, path, error: { code: "cancelled" } });
+  }
+}
+
+/** Items of the folder on screen are still to come. */
+export const isReading = ({ listing, error, loading }: FolderState): boolean =>
+  loading || (listing?.complete === false && error === null);
 
 /** Keys that move around or open something. */
 const MOVES = /^(Arrow|Page|Home$|End$|Enter$|Tab$| $)/;
@@ -244,31 +309,26 @@ export function setup(): void {
     const id = listing.idAt(current);
     if (!listing.apply(frame)) return;
     setState({ version: version + 1 });
-    if (returning && shown && listing.complete) {
-      returning = false;
-      const { reveal, ...rest } = restored(listing, shown);
-      setState(moved ? rest : { ...rest, reveal: reveal ?? null });
-    } else if (frame.type === "order") follow(listing, id, selection);
+    if (frame.type === "order") {
+      follow(listing, id, selection);
+      if (returning && shown) goOnRestoring(listing, shown, returning);
+    }
     if (wasEmpty && listing.rows > 0) markDrawn("folder:first-screen", openedAt);
   });
   // After the list has handled the key, which depends on what was marked before.
   addEventListener("keydown", ({ key }) => {
     if (MOVES.test(key)) setState({ keyboard: true });
   });
-  const scrolls = () => {
-    moved = true;
-  };
-  // A press may take hold of the scroll bar.
-  const pressed = () => {
-    scrolls();
-    setState({ keyboard: false });
-  };
-  addEventListener("pointerdown", pressed, { capture: true });
-  addEventListener("wheel", scrolls, { capture: true, passive: true });
-  on("browse.progress", ({ listing, error }) => {
-    if (!error) return;
-    if (listing === getState().listing?.id) setState({ error });
-    else early?.errors.set(listing, error);
+  addEventListener("pointerdown", () => setState({ keyboard: false }), { capture: true });
+  on("browse.progress", (progress) => {
+    const { listing, error } = getState();
+    if (progress.listing === listing?.id) {
+      const next = errorAfter(error, progress);
+      if (next !== error) setState({ error: next });
+    } else if (early) {
+      const before = early.errors.get(progress.listing) ?? null;
+      early.errors.set(progress.listing, errorAfter(before, progress));
+    }
   });
 }
 
@@ -286,6 +346,8 @@ export const descendingNext = (view: ViewSpec, sort: SortKey): boolean =>
 
 export async function sortBy(sort: SortKey): Promise<void> {
   const { view: before, opened } = getState();
+  // The old position means nothing in another order.
+  chosePosition();
   const view = { ...before, sort, descending: descendingNext(before, sort) };
   setState({ view });
   if (!opened) return;
@@ -315,6 +377,9 @@ export type SelectHow =
   /** Moves without selecting. */
   | "none";
 
+/** Scrolls to the row that the keyboard is at. */
+export const revealCurrent = (): void => setState(({ current }) => ({ reveal: { row: current } }));
+
 /**
  * With `reveal`, scrolls to the row. A row under the pointer stays where it is, so that a
  * second click reaches it too.
@@ -325,7 +390,7 @@ export function select(to: number, how: SelectHow = "only", reveal = false): voi
   const row = Math.min(Math.max(to, 0), listing.rows - 1);
   const id = listing.idAt(row);
   if (id === null) return;
-  returning = false;
+  returning = null;
   const next: Partial<FolderState> = { current: row };
   if (reveal) next.reveal = { row };
   if (how === "none") setState(next);
@@ -343,12 +408,12 @@ export function select(to: number, how: SelectHow = "only", reveal = false): voi
 
 export function selectAll(): void {
   const { listing } = getState();
-  returning = false;
+  choseItems();
   if (listing) setState({ selection: Selection.of(listing.ids()) });
 }
 
 export function clearSelection(): void {
-  returning = false;
+  choseItems();
   setState({ selection: Selection.none });
 }
 

@@ -86,4 +86,9 @@ button {
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }
+
+  [aria-current]:focus-visible {
+    outline: 2px solid CanvasText;
+    outline-offset: -2px;
+  }
 }

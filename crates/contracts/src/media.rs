@@ -4,17 +4,24 @@
 //! host answers from its cache or decodes on demand:
 //!
 //! - `?w=<px>` asks for a picture that is at least this wide, in pixels of the screen. The answer
-//!   may be larger, and is no larger than the original.
+//!   may be larger, and is never enlarged beyond the pixels of the file.
 //! - Without `w`, the picture has its full size, and an animation moves.
 //! - `&edit=<ImageEdit as JSON, percent-encoded>` shows the picture with this edit, made from
 //!   the original if one is kept, see [`ImageEdit`]. Saving uses the same code, so that the
 //!   result looks the same. `w` then counts for the whole frame before cropping, so that the
-//!   sharpness does not change with the crop.
+//!   sharpness does not change with the crop. The size after cropping (`outputWidth`) only
+//!   counts for saving. Only for `Preview::Image`; of an animation, the first picture.
 //!
 //! A token belongs to the contents of a file: when the file changes, `media.visuals` and
 //! `media.preview` give out another one. Clearing the cache does not end a token. An answer
-//! without a picture has the status 404 when the address is unknown or was released, 415 when
-//! the file cannot be shown, and 503 when its location does not answer.
+//! without a picture has one of these statuses:
+//!
+//! - 400: `w` or `edit` is not valid.
+//! - 404: the address is unknown or was released, or the file was changed or removed since. Ask
+//!   for another address.
+//! - 415: the file cannot be shown, also when its contents are only in the cloud by now.
+//! - 503: the file cannot be read at the moment: its location does not answer, another
+//!   application has it open, or access is denied. The same address may work later.
 //!
 //! Every answer may be used by the page across origins (`Access-Control-Allow-Origin`). Fonts
 //! need nothing else; a `<video>` with subtitles needs `crossorigin="anonymous"`.
@@ -59,8 +66,8 @@ pub struct Visuals {
 }
 
 /// Reading may take long, for example on a slow network. `request` is chosen by the caller,
-/// here and in the other parameters that have it, unique among the requests of the window that
-/// have not been answered. `media.cancelPreview` gives one up.
+/// here and in the other parameters that have it: every request of a window has a higher number
+/// than the ones before. `media.cancelPreview` gives one up.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PreviewParams {
     pub item: ItemRef,
@@ -80,6 +87,14 @@ pub struct PreviewRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Previewed {
+    /// Stands for the contents of the file at this moment. Requests for more of the preview and
+    /// `media.applyEdit` carry it, and fail with `changed` when the file has changed since.
+    pub version: String,
+    pub preview: Preview,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
     rename_all = "camelCase",
@@ -87,22 +102,32 @@ pub struct PreviewRequest {
 )]
 pub enum Preview {
     /// Nothing to show but the icon and the properties. Also for folders, see
-    /// `browse.folderSummary` and `browse.measure`.
+    /// `browse.folderSummary` and `browse.measure`, and for files that the user excluded from
+    /// previews.
     None,
+    /// Only a preview program that is installed on this computer can show it; see
+    /// `shell.placePreview`.
+    Program,
     Image {
         url: String,
         width: u32,
         height: u32,
         /// Moves when it is shown at full size.
         animated: bool,
-        /// When it was edited here and the original is kept.
+        /// An original is kept, so that it can be restored.
         edited: Option<EditedImage>,
+        /// `media.applyEdit` can replace the file. `false` for RAW, animations and files with
+        /// several pages or layers, of which only a copy can be saved.
+        replaceable: bool,
+        /// Of a Photoshop file.
+        layers: Option<Layers>,
     },
     /// Pages are pictures: `<url>/<page>`, from 1, with `?w=<px>`.
     Pages {
         url: String,
         /// Width and height of every page in points, as it is shown.
         sizes: Vec<(f32, f32)>,
+        /// At most 1,000.
         outline: Vec<OutlineItem>,
     },
     /// A text document or a presentation, without its exact layout.
@@ -147,7 +172,7 @@ pub enum Preview {
         bytes: f64,
         /// Extracting needs a password.
         encrypted: bool,
-        /// Even the names need the password.
+        /// Even the names need the password. `items` and `bytes` are then 0.
         names_encrypted: bool,
     },
     Font {
@@ -159,6 +184,31 @@ pub enum Preview {
         /// One for an ordinary font; the lowest and the highest of a variable one.
         weights: Vec<u16>,
     },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Layers {
+    /// From the top, at most 200. Groups come before what is inside them.
+    pub items: Vec<Layer>,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Layer {
+    pub name: String,
+    pub kind: LayerKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum LayerKind {
+    Picture,
+    Text,
+    Shape,
+    Group,
+    Adjustment,
+    /// Another file inside of this one.
+    SmartObject,
 }
 
 /// Text with its structure. The interface draws it with its own fonts and colors.
@@ -173,6 +223,8 @@ pub struct RichText {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct RichTextQuery {
     pub item: ItemRef,
+    /// See [`Previewed::version`], here and in the other queries.
+    pub version: String,
     /// Position of the first block, from 0.
     pub from: u32,
     pub request: u32,
@@ -185,6 +237,8 @@ pub struct Heading {
     pub level: u8,
     /// Position of its block.
     pub block: u32,
+    /// Page or slide, from 1; `null` when the file does not tell, as in [`Paragraph::page`].
+    pub page: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -276,11 +330,13 @@ pub struct SheetCell {
     pub number: Option<f64>,
 }
 
-/// Part of a sheet, at most 200 rows and 50 columns.
+/// Part of a sheet, at most 200 rows and 50 columns. Here and in the other queries, less is
+/// returned when more was asked for, and nothing beyond the end.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetQuery {
     pub item: ItemRef,
+    pub version: String,
     /// Position in `Preview::Sheets`, from 0, like the next two.
     pub sheet: u32,
     pub first_row: u32,
@@ -299,6 +355,7 @@ pub struct SheetCells {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ArchiveQuery {
     pub item: ItemRef,
+    pub version: String,
     /// With `/` between folders; empty for the archive itself.
     pub folder: String,
     /// Number of entries to pass over.
@@ -321,6 +378,7 @@ pub struct ArchiveEntries {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PageParams {
     pub item: ItemRef,
+    pub version: String,
     /// From 1.
     pub page: u32,
     pub request: u32,
@@ -353,6 +411,7 @@ pub struct Area {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct FindParams {
     pub item: ItemRef,
+    pub version: String,
     pub request: u32,
     /// Letter case does not matter.
     pub text: String,
@@ -411,24 +470,30 @@ pub struct HistogramParams {
     pub request: u32,
 }
 
-/// Number of pixels for each of 256 values, relative to the highest number, 0 to 1.
+/// Number of pixels for each of 256 values, relative to the highest number of the four, 0 to 1.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Histogram {
     pub red: Vec<f32>,
     pub green: Vec<f32>,
     pub blue: Vec<f32>,
+    pub luminance: Vec<f32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveEntry {
-    /// Inside the archive, with `/` between folders.
+    /// Inside the archive, with `/` between folders, as `ops` takes it for extracting. Entries
+    /// that would end up outside the folder they are extracted to are left out, and so are
+    /// links. Of several with the same path, the last one counts.
     pub path: String,
-    /// Number of files and folders inside; `null` for a file.
+    /// Number of files and folders directly inside; `null` for a file.
     pub items: Option<u32>,
     /// Once extracted, for a folder with everything inside.
     pub bytes: f64,
     pub modified_ms: Option<TimestampMs>,
+    /// Address of a picture, which is extracted only when the address is requested. `null` for
+    /// other files, those above 64 MB and encrypted ones.
+    pub url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -542,7 +607,8 @@ pub struct PropertiesParams {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Properties {
     pub items: Vec<Property>,
-    /// The file could not be read, which is not the same as one without properties.
+    /// The file could not be read, which is not the same as one without properties. Such as
+    /// `onlyInCloud`.
     pub error: Option<ErrorInfo>,
 }
 
@@ -554,10 +620,11 @@ pub struct PropertiesOfItems {
 
 /// Everything that is done to a picture, in the order of the fields.
 ///
-/// It always starts from the original: the one that was kept when the picture was edited before,
-/// or else the file as it is. A new edit replaces the one before and does not add to it, so
-/// begin with [`EditedImage::edit`] to change one. When another program has changed the file
-/// since, the file is the new original.
+/// It always starts from the original, so that saving again and again loses nothing. The
+/// original is the one that is kept, see [`EditedImage`], or else the file as it is. An edit
+/// describes the whole result: begin with [`EditedImage::edit`] to go on with an earlier one.
+///
+/// A value outside its range makes the request fail with `invalidRequest`.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ImageEdit {
@@ -576,7 +643,9 @@ pub struct ImageEdit {
     /// the turned picture. Nothing is enlarged for it, so it has fewer pixels.
     /// `media.editFrame` tells how many.
     pub crop: Option<Crop>,
-    /// Pixels after cropping. With one of the two the proportions stay.
+    /// Pixels after cropping, at most 32,768 and at most 268 million together, or else saving
+    /// fails with `tooLarge`. With one of the two the proportions stay. The picture may be
+    /// enlarged.
     pub output_width: Option<u32>,
     pub output_height: Option<u32>,
     pub adjust: Adjustments,
@@ -590,12 +659,23 @@ pub struct Crop {
     pub height: f32,
 }
 
-/// A picture whose original is kept.
+/// An original that is kept.
+///
+/// Replacing a file always keeps what it replaces, with one exception: when the file still is
+/// what was last saved here, the original of that is kept already. So nothing that another
+/// program wrote is ever lost, and a file may have several originals. The latest one counts,
+/// and restoring it brings back the one before.
+///
+/// Originals are kept in the data of the application, apart from the cache, and
+/// `media.clearCache` leaves them alone. They are found by the path and by the contents of the
+/// file, so that they also belong to a file that was moved, renamed or copied.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EditedImage {
-    /// The edit in the file.
-    pub edit: ImageEdit,
-    /// Size of the original, as it is shown. `&edit={}` shows it.
+    /// What was done to the original. `null` when another program has changed the file since:
+    /// the next edit then starts from the file as it is, and the original can only be restored
+    /// as a copy.
+    pub edit: Option<ImageEdit>,
+    /// Size of the original, as it is shown. While `edit` is not `null`, `&edit={}` shows it.
     pub width: u32,
     pub height: u32,
 }
@@ -633,20 +713,65 @@ pub struct Adjustments {
     pub denoise: f32,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
-#[serde(rename_all = "camelCase")]
+/// What to do with each of the pictures. One that was edited before may have another edit than
+/// the next one.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum EditChange {
+    /// Instead of the edit that the picture has.
+    Replace { edit: ImageEdit },
+    /// Only the adjustments; turns, crop and size stay as they are.
+    Adjust { adjust: Adjustments },
+    /// Turns and then flips the picture as it is now, with its crop. In quarter turns
+    /// clockwise, 0 to 3.
+    Turn {
+        quarter_turns: u8,
+        flip_horizontal: bool,
+        flip_vertical: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum SaveMode {
-    /// Replaces the file and keeps the original for `media.restoreOriginal`, unless one is
-    /// kept already.
+    /// Replaces the file and keeps the original, see [`EditedImage`].
     Replace,
-    Copy,
+    /// Saves a new file beside it, under a name that is free, and leaves the file alone.
+    Copy {
+        /// `null` for the format of the file, or JPEG when that cannot be written.
+        format: Option<ImageFormat>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EditItem {
+    pub item: ItemRef,
+    /// [`Previewed::version`] when the user has seen the picture large. When the file has
+    /// changed since, it stays as it is and fails with `changed`.
+    pub version: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ApplyImageEdit {
-    pub items: Vec<ItemRef>,
-    pub edit: ImageEdit,
+    pub items: Vec<EditItem>,
+    pub change: EditChange,
     pub mode: SaveMode,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoreOriginals {
+    pub items: Vec<ItemRef>,
+    /// Saves the originals beside the files, under names that are free.
+    pub as_copy: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -657,7 +782,8 @@ pub enum ImageFormat {
     Tiff,
 }
 
-/// Saves copies beside the originals.
+/// Saves copies of the files as they are, with their edits, beside them and under names that are
+/// free. Never replaces a file.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ConvertImages {
@@ -680,13 +806,36 @@ pub struct EditProgress {
     pub task: TaskId,
     pub done: u32,
     pub total: u32,
-    /// Pictures that could not be saved; their originals are unchanged. The first 100.
-    pub failures: Vec<ErrorInfo>,
+    /// Pictures that could not be saved; their files are unchanged. `media.editResults` tells
+    /// the reasons.
     pub failed: u32,
-    /// Paths of the files that were written, at most 100.
-    pub saved: Vec<String>,
     /// Nothing follows, also after `media.cancelEdit`.
     pub finished: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct EditResultsQuery {
+    pub task: TaskId,
+    /// Only the pictures that could not be saved.
+    pub failed: bool,
+    /// Number of results to pass over.
+    pub offset: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EditResults {
+    /// In the order of the request, at most 200.
+    pub items: Vec<EditResult>,
+    pub total: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EditResult {
+    /// Position in the request, from 0.
+    pub item: u32,
+    /// The file that was written.
+    pub path: Option<String>,
+    pub error: Option<ErrorInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -703,7 +852,8 @@ pub struct EditSuggestion {
     pub adjust: Adjustments,
     /// 0 when nothing tells what is level.
     pub straighten: f32,
-    /// Relative to the frame that this `straighten` gives, the best one first.
+    /// Relative to the frame that this `straighten` gives, without perspective, so the two
+    /// belong together. The best one first.
     pub crops: Vec<Crop>,
 }
 
@@ -724,11 +874,11 @@ contract! {
         /// begun is dropped and the request answered with 404; asking again starts anew.
         Release = "media.release" (ReleaseParams) -> Empty;
         /// Fails with `onlyInCloud` for a file that would have to be downloaded, and with
-        /// `corrupt` or `passwordRequired` when nothing can be shown.
-        GetPreview = "media.preview" (PreviewParams) -> Preview;
-        /// The request then fails with `cancelled` within 200 ms. Has no effect on one that has
-        /// not arrived yet, so a caller that cancels right after asking repeats this until the
-        /// request is answered.
+        /// `corrupt` or `passwordRequired` when nothing can be shown. Only archives take a
+        /// password; an encrypted document has to be opened in its own program.
+        GetPreview = "media.preview" (PreviewParams) -> Previewed;
+        /// The request then fails with `cancelled` within 200 ms, also when it arrives later
+        /// than this.
         CancelPreview = "media.cancelPreview" (PreviewRequest) -> Empty;
         /// More of a document or of formatted Markdown.
         GetRichText = "media.richText" (RichTextQuery) -> RichText;
@@ -738,6 +888,8 @@ contract! {
         GetArchiveEntries = "media.archiveEntries" (ArchiveQuery) -> ArchiveEntries;
         GetPageText = "media.pageText" (PageParams) -> PageText;
         FindInPages = "media.findInPages" (FindParams) -> Matches;
+        /// Also for a gallery, one request for each visible file: four at a time are worked on,
+        /// and the results are cached.
         GetWaveform = "media.waveform" (PreviewParams) -> Waveform;
         GetKeyFrames = "media.keyFrames" (PreviewParams) -> KeyFrames;
         GetHistogram = "media.histogram" (HistogramParams) -> Histogram;
@@ -755,19 +907,29 @@ contract! {
         /// right after asking repeats this until the extraction is answered.
         CancelExtraction = "media.cancelExtraction" (Extraction) -> Empty;
         GetProperties = "media.properties" (PropertiesParams) -> PropertiesOfItems;
-        /// Each picture succeeds or fails on its own. One in a format that cannot be written,
-        /// such as RAW, fails with `unsupported`, unless a copy is saved, which then is a JPEG.
+        /// Each picture succeeds or fails on its own. One that cannot be replaced, see
+        /// `Preview::Image`, fails with `unsupported`. Tasks of this and the next three commands
+        /// that concern the same file run in the order in which they arrived.
         ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;
         /// Progress arrives as `media.editProgress`, as for `media.applyEdit`.
         Convert = "media.convert" (ConvertImages) -> EditTask;
         /// Keeps the pictures that are already saved.
         CancelEdit = "media.cancelEdit" (EditTask) -> Empty;
+        /// Of a task that runs or is one of the latest 20.
+        GetEditResults = "media.editResults" (EditResultsQuery) -> EditResults;
+        /// Gives the files that the task has replaced the contents they had before, also after
+        /// it was cancelled; those that were changed since fail with `changed`. Copies stay,
+        /// `ops` moves them to the recycle bin. For the latest 20 tasks, others fail with
+        /// `notFound`.
+        UndoEdit = "media.undoEdit" (EditTask) -> EditTask;
         SuggestEdit = "media.suggestEdit" (SuggestParams) -> EditSuggestion;
         GetEditFrame = "media.editFrame" (EditFrameParams) -> EditFrame;
-        /// Progress arrives as `media.editProgress`. A picture without an original fails with
-        /// `notFound`, one that another program has changed since with `changed`.
-        RestoreOriginal = "media.restoreOriginal" (ItemsParams) -> EditTask;
+        /// Progress arrives as `media.editProgress`. A picture without an original stays as it
+        /// is and counts as saved, one that another program has changed since fails with
+        /// `changed`, unless `asCopy` is set.
+        RestoreOriginal = "media.restoreOriginal" (RestoreOriginals) -> EditTask;
         GetCacheInfo = "media.cacheInfo" (Empty) -> CacheInfo;
+        /// Leaves the originals of edited pictures alone.
         ClearCache = "media.clearCache" (Empty) -> CacheInfo;
     }
     events {

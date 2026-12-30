@@ -41,7 +41,7 @@ for (const { width, height } of windows) {
       return {
         middle: row.y + row.height / 2,
         rowHeight: box("#folder-row-1").y - row.y,
-        icon: box("#folder-row-0 svg").x,
+        icon: box("#folder-row-0 [data-glyph]").x,
         name: box("#folder-row-0 [title]").x,
         modified: box("#folder-row-0 > :nth-child(2)").x,
         size: box("#folder-row-0 > :nth-child(3)").right,
@@ -192,3 +192,62 @@ test("the text of a tab has the same space on both sides", async ({ page }) => {
   });
   expect(right).toBe(left);
 });
+
+test("high contrast tells the keyboard from the current place", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto(open());
+  const here = page.locator("[data-area=sidebar] [aria-current=location]");
+  await expect(here).toHaveCSS("outline-width", "1px");
+  await page.getByRole("grid").waitFor();
+  await page.keyboard.press("F6");
+  await expect(here).toBeFocused();
+  await expect(here).toHaveCSS("outline-width", "2px");
+});
+
+test("high contrast shows where the floating sidebar ends", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.setViewportSize({ width: 960, height: 1040 });
+  await page.goto(open());
+  await page.locator("#folder-row-0").waitFor();
+  await page.keyboard.press("Control+b");
+  await expect(page.getByRole("dialog")).toHaveCSS("outline-style", "solid");
+});
+
+test("the sidebar is hidden only after it has left completely", async ({ page }) => {
+  await page.goto(open());
+  await page.locator("#folder-row-0").waitFor();
+  await page.addStyleTag({ content: ":root { --motion-normal: 500ms !important; }" });
+  await page.keyboard.press("Control+b");
+  const right = await page.evaluate(async () => {
+    const sidebar = document.querySelector("div:has(> nav[data-area=sidebar])");
+    if (!sidebar) throw new Error("No sidebar");
+    let last = Number.POSITIVE_INFINITY;
+    for (let i = 0; sidebar.checkVisibility() && i < 1000; i++) {
+      last = sidebar.getBoundingClientRect().right;
+      await new Promise(requestAnimationFrame);
+    }
+    return last;
+  });
+  expect(right).toBeLessThan(1);
+});
+
+test("high contrast keeps the drawing of an empty folder", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto(open({ state: "empty" }));
+  await message(page).waitFor();
+  const front = page.locator("[data-scroll-area] svg + [class*=front]");
+  await expect(front).toHaveCSS("background-image", /gradient/);
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`the banner of a stopped reading stands out from the page, ${theme}`, async ({ page }) => {
+    await page.goto(open({ state: "stopped", theme }));
+    const color = (of: string) =>
+      page.locator(of).evaluate((element) => getComputedStyle(element).backgroundColor);
+    await page.getByRole("alert").waitFor();
+    const levels = (text: string) => (text.match(/\d+/g) ?? []).slice(0, 3).map(Number);
+    const [banner, behind] = [await color("[role=alert]"), await color("[data-scroll-area]")];
+    const apart = levels(banner).map((level, i) => Math.abs(level - (levels(behind)[i] ?? 0)));
+    expect(Math.min(...apart)).toBeGreaterThanOrEqual(12);
+  });
+}
