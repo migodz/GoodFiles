@@ -1160,7 +1160,8 @@ fn a_folder_is_organised_with_what_is_allowed() {
         panic!("{started:?}")
     };
     assert_eq!((folders.len(), moves.len()), (1, 2));
-    assert_eq!(moves[0].path, world.path("发票/a.txt"));
+    let moved = world.folder.join("发票").join("a.txt");
+    assert_eq!(moves[0].path, path_text(moved));
 }
 
 #[test]
