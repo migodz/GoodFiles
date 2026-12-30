@@ -9,19 +9,21 @@
 //! - Only `isolated` reads the contents. It runs in the separate process.
 
 mod cache;
-mod contents;
+pub mod contents;
 mod facts;
-mod isolated;
+pub mod isolated;
+mod playable;
 mod released;
 #[cfg(test)]
 mod scrolling;
 mod serve;
 mod tokens;
-mod turns;
+pub mod turns;
 
 use crate::Media;
-use cache::{Cache, Key, Stored, key_of};
-use facts::{Facts, State, Version};
+use cache::Cache;
+pub use cache::{Key, Stored, key_of};
+pub use facts::{Facts, State, Version};
 use gf_contracts::media::{
     CacheInfo, ClearCache, GetCacheInfo, GetVisuals, PICTURE_HOST, Release, VisualInfo, Visuals,
 };
@@ -30,6 +32,7 @@ use gf_contracts::{Empty, ErrorCode, FileKind, ItemRef};
 use gf_runtime::{Builder, CancelToken, Context, Result};
 use gf_worker::{Answer, Failure, FilePath, Profile, Services, Workers};
 use isolated::{Measure, Measured};
+pub use serve::Decoded;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -110,7 +113,8 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     });
     let this = media.clone();
     builder.resources(PICTURE_HOST, move |context, request| {
-        this.pictures.answer(context, request)
+        let playable = this.pictures.playable(&this.playback, context, request);
+        playable.unwrap_or_else(|| this.pictures.answer(context, request))
     });
 }
 
@@ -138,7 +142,7 @@ fn limit_in(settings: &BTreeMap<String, gf_runtime::EventData>) -> Option<u64> {
 /// The one place that decides whether pictures of a file may be shown, for the folders that
 /// the user excludes from search and preview (12.12). They are kept by the search module; as
 /// long as it does not offer them, everything may be read.
-fn may_read(_path: &Path) -> bool {
+pub fn may_read(_path: &Path) -> bool {
     true
 }
 

@@ -1,15 +1,15 @@
 //! The side of the separate process: everything that reads the contents of pictures.
 
-mod headers;
+pub mod headers;
 #[cfg(any(windows, test))]
-mod pixels;
+pub mod pixels;
 #[cfg(not(windows))]
 #[path = "other.rs"]
 mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
-mod raw;
+pub mod raw;
 
 use super::contents::{Format, HEAD};
 use super::facts::{Facts, State};
@@ -19,7 +19,7 @@ use gf_worker::{Answer, Call, FilePath, Services};
 use headers::Header;
 use raw::Raw;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Seek};
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 /// Longer files are not read. Pictures of this length are scans of whole walls.
@@ -76,9 +76,9 @@ pub enum Encoding {
 }
 
 /// A picture on its way to the application.
-struct Encoded {
-    encoding: Encoding,
-    bytes: Vec<u8>,
+pub struct Encoded {
+    pub encoding: Encoding,
+    pub bytes: Vec<u8>,
 }
 
 pub fn register(services: &mut Services) {
@@ -116,6 +116,18 @@ pub fn register(services: &mut Services) {
         })
     });
 }
+
+/// Decodes a picture that lies inside another file, such as the cover of an album.
+pub fn from_memory(contents: &[u8], step: u32) -> Result<Encoded, ErrorInfo> {
+    let format = Format::of(&contents[..contents.len().min(HEAD)]);
+    let format = format.filter(|format| *format != Format::Svg);
+    let format = format.ok_or(ErrorCode::Unsupported)?;
+    let header = headers::read(format, &mut Cursor::new(contents));
+    platform::decode(contents, header, None, step)
+}
+
+#[cfg(windows)]
+pub use platform::encode_frame;
 
 /// A file that has begun to answer.
 struct Opened<'a> {
