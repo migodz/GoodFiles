@@ -831,6 +831,70 @@ mod tests {
     use super::*;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
 
+    /// The windows of this thread, with `window` as the only one.
+    fn windows_with(window: &Rc<Window>, started: bool) -> Rc<Windows> {
+        let windows = Rc::new(Windows {
+            instance: HINSTANCE::default(),
+            outbox: Arc::default(),
+            pages: Rc::new(Pages::Folder(PathBuf::new())),
+            runtime: OnceCell::new(),
+            environment: RefCell::new(None),
+            open: RefCell::new(HashMap::from([(window.id.0, window.clone())])),
+            last: Cell::new(1),
+            started: Cell::new(started),
+            failure: RefCell::new(None),
+        });
+        assert!(WINDOWS.with(|cell| cell.set(windows.clone())).is_ok());
+        windows
+    }
+
+    fn exists(window: &Window) -> bool {
+        // SAFETY: a plain call.
+        unsafe { IsWindow(Some(window.handle)) }.as_bool()
+    }
+
+    /// The first start of WebView2 takes longer than the limit on a busy computer.
+    #[test]
+    fn a_window_that_is_slow_to_appear_has_not_failed() {
+        // SAFETY: `run` takes this back.
+        unsafe { OleInitialize(None) }.unwrap();
+        let window = Rc::new(window());
+        let windows = windows_with(&window, false);
+        // SAFETY: plain calls on a window of this thread.
+        unsafe {
+            SendMessageW(window.handle, WM_TIMER, Some(WPARAM(READY_TIMER)), None);
+            act(window.handle.0 as NativeWindow, WindowAction::Ready);
+            assert!(IsWindowVisible(window.handle).as_bool());
+        }
+        act(window.handle.0 as NativeWindow, WindowAction::Close);
+        assert!(windows.run().is_ok());
+        assert!(!exists(&window));
+    }
+
+    /// The box with the error runs a message loop, in which a window that is still there would
+    /// go on starting and appear behind it. A message to quit that is left would close the box.
+    #[test]
+    fn a_start_that_failed_leaves_no_window_and_no_message_to_quit() {
+        // SAFETY: `run` takes this back.
+        unsafe { OleInitialize(None) }.unwrap();
+        let window = Rc::new(window());
+        let windows = windows_with(&window, false);
+        windows.window_failed(window.id, &E_FAIL.into());
+        assert!(windows.run().is_err());
+        // WebView2 may only now say that it could not use the window.
+        windows.window_failed(window.id, &E_FAIL.into());
+        assert!(!exists(&window));
+
+        let mut message = MSG::default();
+        // SAFETY: plain calls on this thread; `message` outlives them.
+        unsafe {
+            PostMessageW(None, WM_APP, WPARAM(0), LPARAM(0)).unwrap();
+            while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                assert_ne!(message.message, WM_QUIT);
+            }
+        }
+    }
+
     /// A window without a page.
     fn window() -> Window {
         /// The tests run side by side, and the class belongs to the process.
@@ -867,30 +931,17 @@ mod tests {
     fn a_window_that_appears_while_its_failure_is_reported_stays() {
         let window = Rc::new(window());
         window.reported.set(true);
-        let windows = Rc::new(Windows {
-            instance: HINSTANCE::default(),
-            outbox: Arc::default(),
-            pages: Rc::new(Pages::Folder(PathBuf::new())),
-            runtime: OnceCell::new(),
-            environment: RefCell::new(None),
-            open: RefCell::new(HashMap::from([(window.id.0, window.clone())])),
-            last: Cell::new(1),
-            started: Cell::new(true),
-            failure: RefCell::new(None),
-        });
-        assert!(WINDOWS.with(|cell| cell.set(windows.clone())).is_ok());
-        // SAFETY: plain calls on a window of this thread.
-        let exists = || unsafe { IsWindow(Some(window.handle)) }.as_bool();
+        let windows = windows_with(&window, true);
 
         window.ready.set(true);
         windows.close_failed(window.id);
-        assert!(exists());
+        assert!(exists(&window));
         // A later problem is reported again.
         assert!(!window.reported.get());
 
         window.ready.set(false);
         windows.close_failed(window.id);
-        assert!(!exists());
+        assert!(!exists(&window));
     }
 
     #[test]
