@@ -137,6 +137,7 @@ impl Facts {
         since_1970(self.modified)
     }
 
+    #[cfg(test)]
     pub fn created_ms(&self) -> i64 {
         since_1970(self.created)
     }

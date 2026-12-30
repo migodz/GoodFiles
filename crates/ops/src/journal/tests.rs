@@ -712,3 +712,215 @@ fn an_undo_that_a_crash_ended_counts_as_far_as_it_came() {
     f.journal.recover().unwrap();
     assert_eq!(f.left(), [f.moved("a/1", "a/2", 1)]);
 }
+
+#[test]
+fn an_undo_that_changed_nothing_does_not_come_before_later_changes() {
+    let f = Fixture::new();
+    let (first, _) = f.run(Step::Do, &[f.moved("a/1", "a/2", 0)]);
+    let (second, _) = f.run(Step::Do, &[f.moved("b/1", "b/2", 0)]);
+    let undo = Step::Undo(first.parse().unwrap());
+    let running = f.journal.begin(&user(), undo).unwrap();
+    running.finish(End::Failed, 0).unwrap();
+    let next = f.journal.undoable().unwrap().unwrap();
+    assert_eq!(next.entry.to_string(), second);
+    // It can be tried again, and counts once it did something.
+    let (_, can_undo) = f.run(undo, &[f.moved("a/2", "a/1", 0)]);
+    assert!(!can_undo);
+    let redo = f.journal.redoable().unwrap().unwrap();
+    assert_eq!(redo.entry.to_string(), first);
+}
+
+#[test]
+fn old_entries_expire_and_old_operations_that_still_run_stay() {
+    let f = Fixture::new();
+    let (old, _) = f.run(Step::Do, &[f.created("a/1")]);
+    let (recent, _) = f.run(Step::Do, &[f.created("a/2")]);
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    let days = |days: i64| now_ms() - days * 24 * 60 * 60 * 1000;
+    for (entry, at) in [
+        (old, days(3) - 1000),
+        (recent.clone(), days(3) + 60_000),
+        (running.entry().to_string(), days(9)),
+    ] {
+        let db = f.journal.0.lock();
+        let entry: i64 = entry.parse().unwrap();
+        db.execute(
+            "UPDATE operations SET at_ms = ?2 WHERE id = ?1",
+            [entry, at],
+        )
+        .unwrap();
+    }
+    f.journal.expire(3).unwrap();
+    let ids = || -> Vec<String> {
+        let entries = f.journal.entries(&query(false)).unwrap().entries;
+        entries.into_iter().map(|entry| entry.id).collect()
+    };
+    assert_eq!(ids(), [recent]);
+    running.finish(End::Done, 1).unwrap();
+    assert_eq!(ids().len(), 2);
+}
+
+#[test]
+fn an_error_with_one_operation_leaves_it_for_later_and_the_others_go_on() {
+    let f = Fixture::new();
+    let mut prefixes = vec![];
+    for n in 0..3 {
+        let running = f.journal.begin(&user(), Step::Do).unwrap();
+        running.staging(&f.path("a")).unwrap();
+        f.write(&format!("a/{}{n}", running.prefix()), "unfinished");
+        prefixes.push(running.prefix().to_owned());
+        if n == 2 {
+            // Nothing can be written when it is dropped, either.
+            let db = f.journal.0.lock();
+            db.execute_batch(
+                "CREATE TEMP TRIGGER full BEFORE UPDATE ON operations
+                 BEGIN SELECT RAISE(ABORT, 'full'); END",
+            )
+            .unwrap();
+        }
+    }
+    let fails = |condition: &str| {
+        let db = f.journal.0.lock();
+        db.execute_batch(&format!(
+            "DROP TRIGGER temp.full; CREATE TEMP TRIGGER full BEFORE UPDATE OF state ON operations
+             WHEN {condition} BEGIN SELECT RAISE(ABORT, 'full'); END"
+        ))
+        .unwrap();
+    };
+    assert_eq!(f.journal.recover().unwrap(), recovered(0, 0));
+    assert_eq!(f.files("a").len(), 3);
+    fails("old.id = 2");
+    assert_eq!(f.journal.recover().unwrap(), recovered(2, 1));
+    fails("0");
+    assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+    assert!(f.files("a").is_empty());
+}
+
+#[test]
+fn damaged_files_are_kept_apart_until_the_history_is_cleared() {
+    let f = Fixture::new();
+    let file = f.path("other.db");
+    for text in ["first", "second"] {
+        for part in ["", "-wal", "-shm"] {
+            f.write(&format!("other.db{part}"), &format!("{text}{part}"));
+        }
+        store::set_aside(&file).unwrap();
+        assert!(!f.files("").iter().any(|name| name.starts_with("other.db")));
+    }
+    for part in ["", "-wal", "-shm"] {
+        assert_eq!(
+            f.read(&format!("other.damaged{part}")),
+            format!("first{part}")
+        );
+        assert_eq!(
+            f.read(&format!("other.2.damaged{part}")),
+            format!("second{part}")
+        );
+    }
+    f.write("other.damaged.txt", "of the user");
+    f.write("others.damaged", "of the user");
+    let journal = Journal::open(&file, f.disk.clone()).unwrap();
+    journal.clear().unwrap();
+    let left = f
+        .files("")
+        .into_iter()
+        .filter(|name| name.contains("damaged"));
+    assert_eq!(
+        left.collect::<Vec<_>>(),
+        ["other.damaged.txt", "others.damaged"]
+    );
+}
+
+#[test]
+fn many_processes_can_create_the_file_at_the_same_moment() {
+    let f = Fixture::new();
+    for round in 0..20 {
+        let file = f.path(&format!("new{round}.db"));
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| Journal::open(&file, f.disk.clone()).unwrap());
+            }
+        });
+    }
+}
+
+#[test]
+fn a_change_cannot_be_undone_alone_when_its_old_folder_is_gone() {
+    let f = Fixture::new();
+    let (entry, _) = f.run(Step::Do, &[f.moved("a/d/x", "b/x", 0)]);
+    let removed = Effect::FolderRemoved {
+        path: f.path("a/d"),
+        attributes: 0,
+    };
+    f.run(Step::Do, &[f.moved("a/d/y", "b/y", 0), removed]);
+    let error = f.journal.undoable_entry(&entry).err().unwrap();
+    assert_eq!(error.code, ErrorCode::Superseded);
+}
+
+/// A name that was free at the announcement holds the new item afterwards; one that was taken
+/// does only when something else is there now.
+#[test]
+fn a_new_folder_is_told_from_one_that_was_there() {
+    let f = Fixture::new();
+    fs::create_dir(f.path("a/old")).unwrap();
+    f.write("a/old/theirs", "theirs");
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    let filled = |path: &str| Effect::Created {
+        path: f.path(path),
+        source: None,
+        stamp: Stamp::default(),
+    };
+    let empty = |path: &str| Effect::Created {
+        path: f.path(path),
+        source: None,
+        stamp: Stamp {
+            items: 1,
+            ..Stamp::default()
+        },
+    };
+    let effects = [
+        filled("a/old"),
+        filled("a/new"),
+        empty("a/old"),
+        empty("a/empty"),
+    ];
+    running.announce(&plain(&effects)).unwrap();
+    for new in ["a/new", "a/empty"] {
+        fs::create_dir(f.path(new)).unwrap();
+    }
+    f.write("a/new/complete", "1");
+    f.write(&format!("a/new/{}1.tmp", running.prefix()), "unfinished");
+    drop(running);
+    assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+    assert_eq!(f.files("a/new"), ["complete"]);
+    let left = f.left();
+    let paths: Vec<_> = left
+        .iter()
+        .map(|effect| touched(effect).next().unwrap().0.clone())
+        .collect();
+    assert_eq!(paths, [f.path("a/new"), f.path("a/empty")]);
+}
+
+/// The disk that recovery uses first may not be allowed to read what the operation changes.
+#[test]
+fn items_are_recognised_with_the_disk_of_the_operation() {
+    let f = Fixture::new();
+    f.write("a/file", "old");
+    let helper = Arc::new(Plain {
+        root: f.root.clone(),
+        gone: Mutex::default(),
+    });
+    f.disk.gone.lock().unwrap().insert(f.path("a"));
+    let running = f.journal.begin_on(&user(), Step::Do, helper).unwrap();
+    let recycled = Effect::Recycled {
+        path: f.path("a/file"),
+        bin: PathBuf::new(),
+    };
+    running.announce(&[(recycled.clone(), None)]).unwrap();
+    fs::rename(f.path("a/file"), f.path("b/bin")).unwrap();
+    f.write("a/file", "new");
+    drop(running);
+    f.disk.gone.lock().unwrap().clear();
+    assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+    assert_eq!(f.left(), [recycled]);
+}
