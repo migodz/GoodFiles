@@ -428,6 +428,7 @@ dependencies = [
  "gf-worker",
  "hayro-interpret",
  "quick-xml",
+ "rusqlite",
  "serde",
  "windows",
  "zip",

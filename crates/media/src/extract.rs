@@ -22,12 +22,6 @@ pub struct Extractions {
     running: Mutex<HashMap<Key, CancelToken>>,
 }
 
-impl Default for Extractions {
-    fn default() -> Self {
-        Self::new(None)
-    }
-}
-
 pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     let this = media.clone();
     builder.command::<ExtractText>(move |context, params| this.extractions.run(context, &params));
