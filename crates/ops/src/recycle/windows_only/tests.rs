@@ -406,40 +406,73 @@ fn experiment() {
     };
     let empty = || { let _ = std::fs::remove_dir_all(root.join("$RECYCLE.BIN")); };
     let m = 1024;
-    make(&[("a", 5*m), ("b", 5*m), ("c", 5*m), ("d", 5*m), ("e", 5*m), ("f", 1*m), ("g", 1), ("h", 12*m)]);
-    go("5 5 5 5 5 1 0.001 12 of 20", "del:a del:b del:c del:d del:e del:f del:g del:h sleep:x");
+    let ps = |text: &str| {
+        let done = Command::new("powershell").args(["-NoProfile", "-Command", text]).output().unwrap();
+        println!("  ps {:.100}: {} {}", text, String::from_utf8_lossy(&done.stdout).trim(), String::from_utf8_lossy(&done.stderr).trim());
+    };
+    let bin = std::fs::read_dir(root.join("$RECYCLE.BIN")).unwrap().flatten().map(|e| e.path()).find(|p| p.is_dir());
+    println!("bin folder {bin:?}");
+    let user = bin.unwrap().file_name().unwrap().to_owned();
+    let show = |title: &str| {
+        let mut found: Vec<String> = list(root_of(&root.join("x")).unwrap(), &|| Ok(())).unwrap().into_iter()
+            .map(|i| format!("{}={}", i.original.file_name().unwrap().to_string_lossy(), i.size >> 10)).collect();
+        found.reverse();
+        let names: Vec<String> = std::fs::read_dir(root.join("$RECYCLE.BIN").join(&user)).map(|d| d.flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect()).unwrap_or_default();
+        let need = Command::new("reg").args(["query", &key, "/v", "NeedToPurge"]).output().unwrap();
+        let need = String::from_utf8_lossy(&need.stdout).trim().rsplit(' ').next().unwrap_or("").to_owned();
+        println!("  [{title}] bin, oldest first: {} | need {need} | {}", found.join(" "), names.join(" "));
+    };
+    let fill = || {
+        make(&[("a", 5*m), ("b", 3*m), ("c", 5*m), ("d", 5*m), ("e", 5*m), ("f", 4*m)]);
+        go("fill 5 3 5 5 5 4 of 20", "del:a del:b del:c del:d del:e del:f");
+        show("after");
+    };
+    let explorer = || ps("(Get-Process explorer -ErrorAction SilentlyContinue | Measure-Object).Count");
+    explorer();
+    let vb = |name: &str| ps(&format!("Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile('{letter}:\\{name}','OnlyErrorDialogs','SendToRecycleBin')"));
+    // Keeps one of the items aside under another name in the same folder.
+    let aside = |out: bool| {
+        let folder = root.join("$RECYCLE.BIN").join(&user);
+        for e in std::fs::read_dir(&folder).unwrap().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if out && n.starts_with("$R") && e.metadata().unwrap().len() == (3 * m as u64) << 10 { println!("  aside {n} {:?}", std::fs::rename(e.path(), folder.join(format!("~gf-kept-{n}")))); }
+            if !out && let Some(old) = n.strip_prefix("~gf-kept-") { println!("  back {:?}", std::fs::rename(e.path(), folder.join(old))); }
+        }
+    };
+    fill();
+    aside(true);
+    show("one aside");
+    make(&[("g", 1)]);
+    vb("g");
+    show("SHFileOperation of another file");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    show("5 s later");
+    ps(&format!("(New-Object -ComObject Shell.Application).NameSpace(10).Items().Count"));
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    show("after listing the bin");
+    ps("Start-Process explorer.exe");
+    for _ in 0..4 { std::thread::sleep(std::time::Duration::from_secs(15)); show("explorer runs"); }
+    explorer();
+    make(&[("h", 1)]);
+    go("another", "del:h");
+    for _ in 0..4 { std::thread::sleep(std::time::Duration::from_secs(10)); show("explorer runs"); }
+    ps("Start-Process explorer.exe shell:RecycleBinFolder");
+    for _ in 0..2 { std::thread::sleep(std::time::Duration::from_secs(10)); show("bin is open"); }
+    aside(false);
+    show("back");
+    aside(true);
+    ps(&format!("Clear-RecycleBin -DriveLetter {letter} -Force"));
+    show("emptied");
+    aside(false);
+    show("back after that");
+    println!("== what Windows removes of its own accord");
     empty();
-    make(&[("a", 1*m), ("b", 15*m), ("c", 6*m), ("d", 19*m), ("e", 20*m), ("f", 21*m)]);
-    go("small old, big, then 6, 19, 20, 21", "del:a del:b del:c sleep:x del:d del:e del:f");
-    empty();
-    make(&[("a", 8*m), ("b", 8*m), ("c", 8*m)]);
-    go("modified long ago does not matter?", "old:b del:a del:b del:c");
-    empty();
-    make(&[("a", 8*m), ("b", 8*m), ("c", 8*m), ("d", 8*m)]);
-    go("one taken out while others come", "del:a out:a del:b del:c del:d sleep:x back:a sleep:x");
-    make(&[("e", 1)]);
-    go("and with the next", "del:e");
-    println!("bin after: {:?}", list(root_of(&root.join("x")).unwrap(), &|| Ok(())).map(|l| l.into_iter().map(|i| (i.original, i.size)).collect::<Vec<_>>()));
-    empty();
-    make(&[("a/1", 6*m), ("a/2", 6*m), ("b/1", 6*m), ("b/2", 6*m), ("c", 6*m)]);
-    go("folders of 12", "del:a del:b del:c");
-    empty();
-    for n in ["a", "b", "c"] {
-        let path = root.join(n);
-        std::fs::write(&path, "").unwrap();
-        run("fsutil", &["sparse", "setflag", &shown(&path)]);
-        std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(if n == "c" { 50 << 20 } else { 15 << 20 }).unwrap();
-    }
-    go("sparse 15 15 50", "del:a del:b del:c");
-    empty();
-    std::fs::create_dir_all(root.join("a")).unwrap();
-    for n in 0..100_000 { std::fs::write(root.join("a").join(n.to_string()), "").unwrap(); }
-    make(&[("b", 1), ("c", 1)]);
-    let start = std::time::Instant::now();
-    let mut n = 0u64; let mut s = 0u64;
-    for e in std::fs::read_dir(root.join("a")).unwrap() { let e = e.unwrap(); s += e.metadata().unwrap().len(); n += 1; }
-    println!("walking {n} files ({s}) takes {} ms", start.elapsed().as_millis());
-    go("100000 files", "del:b del:a del:c");
+    fill();
+    for _ in 0..4 { std::thread::sleep(std::time::Duration::from_secs(10)); show("explorer runs"); }
+    make(&[("i", 1)]);
+    vb("i");
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    show("one more by SHFileOperation");
     let _ = Command::new("reg").args(["delete", &key, "/f"]).output();
     script(&format!("select vdisk file=\"{disk}\"\ndetach vdisk\n"));
 }
