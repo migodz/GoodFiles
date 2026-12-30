@@ -26,6 +26,7 @@ import {
   FolderPlus,
   FunnelSimple,
   List,
+  MagnifyingGlass,
   PencilSimple,
   Plus,
   Scissors,
@@ -37,6 +38,7 @@ import {
 import { useState } from "react";
 import { startParams } from "../params";
 import { Line, Section, useSample } from ".";
+import css from "./sheet.module.css";
 
 const texts = {
   "zh-CN": {
@@ -104,6 +106,7 @@ const texts = {
     split: "双窗格",
     splitReason: "窗口宽度不足",
     form: "表单",
+    search: "搜索设置",
     fixed: "固定名称",
     submitted: "提交次数",
   },
@@ -172,6 +175,7 @@ const texts = {
     split: "Split view",
     splitReason: "The window is too narrow",
     form: "Form",
+    search: "Search settings",
     fixed: "Fixed name",
     submitted: "Submitted",
   },
@@ -409,10 +413,10 @@ function Panels() {
       <Line name={t.panels}>
         <Opener
           kind="dialog"
-          content={({ anchor, onClose }) => (
-            <Popover label={t.filter} anchor={anchor} width={300} onClose={onClose}>
+          content={({ anchor, byKey, onClose }) => (
+            <Popover label={t.filter} anchor={anchor} byKey={byKey} width={300} onClose={onClose}>
               {(close) => (
-                <>
+                <div className={css.panel}>
                   <Line>
                     {t.days.map((label, at) => (
                       <Chip
@@ -434,7 +438,7 @@ function Panels() {
                       {t.done}
                     </Button>
                   </Line>
-                </>
+                </div>
               )}
             </Popover>
           )}
@@ -445,7 +449,7 @@ function Panels() {
       <Line name={t.tips}>
         <IconButton icon={FolderPlus} label={t.folder} shortcut="Ctrl+Shift+N" />
         <IconButton icon={Copy} label={t.copy} shortcut="Ctrl+C" />
-        <IconButton icon={Plus} label={t.create} disabled reason={t.reason} />
+        <IconButton icon={Plus} label={t.template} disabled reason={t.reason} />
         <IconButton icon={File} label={t.path} />
       </Line>
     </Section>
@@ -456,11 +460,15 @@ function Others() {
   const t = useSample(texts);
   const [on, setOn] = useState(true);
   const [warmth, setWarmth] = useState(10);
+  const [search, setSearch] = useState("");
   const [submitted, setSubmitted] = useState(0);
   return (
     <Section title={t.more2}>
       <Line name={t.compact}>
         <Button size="compact">{t.reset}</Button>
+        <Chip kind="single" selected={false} disabled reason={t.reason}>
+          {t.disabled}
+        </Chip>
         <Button destructive>{t.clearAll}</Button>
         <Button variant="ghost" destructive>
           {t.clearRecent}
@@ -479,6 +487,15 @@ function Others() {
       <Line name={t.loading}>
         <Switch label={t.loading} checked={on} onChange={setOn} busy />
         <Switch label={t.disabled} checked={false} onChange={setOn} disabled reason={t.reason} />
+        <Slider
+          label={t.disabled}
+          min={0}
+          max={4}
+          value={1}
+          onChange={() => {}}
+          disabled
+          reason={t.reason}
+        />
       </Line>
       <Line name={t.warmth}>
         <Slider
@@ -502,6 +519,16 @@ function Others() {
           ]}
         />
       </Line>
+      <TextField
+        size="compact"
+        label={t.search}
+        hideLabel
+        icon={MagnifyingGlass}
+        placeholder={t.search}
+        clearLabel={t.clear}
+        value={search}
+        onChange={setSearch}
+      />
       <form
         aria-label={t.form}
         onSubmit={(event) => {

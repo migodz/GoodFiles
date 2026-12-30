@@ -225,11 +225,12 @@ export function Menu(props: MenuProps) {
         return close();
       default: {
         if (event.key.length > 1 || event.ctrlKey || event.metaKey) return;
-        const numbered = shown[depth]
+        // They belong to the menu that shows them, also if the pointer opened it.
+        const numbered = shown[last]
           ?.filter(isAction)
           .find((each) => String(each.digit) === event.key);
         if (!numbered) type(depth, event.key);
-        else if (!event.repeat) choose(depth, numbered, true);
+        else if (!event.repeat) choose(last, numbered, true);
       }
     }
   };
