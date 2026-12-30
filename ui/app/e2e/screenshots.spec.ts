@@ -1,6 +1,8 @@
 import { mkdirSync } from "node:fs";
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { messageStart, states } from "./states";
+
+type Role = Parameters<Page["getByRole"]>[0];
 
 const NOW = "2026-12-30T11:00:00";
 
@@ -28,10 +30,14 @@ for (const look of looks) {
       test(state.name, async ({ page }) => {
         const query = { ...state.query, theme: look.theme, lang: look.lang, now: NOW };
         await page.goto(`/?${new URLSearchParams(query)}`);
-        const main = page.getByRole("main");
+        // Anywhere in the window, because dialogs and menus stand above the page.
         const { role, message } = state.shows;
-        if (role) await expect(main.locator(`[role="${role}"]`)).toBeVisible();
-        if (message) await expect(main.getByText(messageStart(message, look.lang))).toBeVisible();
+        const visible = (found: Locator) => found.filter({ visible: true }).first();
+        if (role) await expect(visible(page.getByRole(role as Role))).toBeVisible();
+        if (message) {
+          const text = page.getByText(messageStart(message, look.lang));
+          await expect(visible(text)).toBeVisible();
+        }
         await page.evaluate(() => document.fonts.ready);
         await page.screenshot({
           animations: "disabled",

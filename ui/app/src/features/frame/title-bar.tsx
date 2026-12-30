@@ -6,8 +6,9 @@ import { SlotContent } from "../../core/app";
 import { call, on } from "../../core/bridge";
 import { runCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
+import { keepFocus } from "../../core/focus";
+import { locationAt, useLocations } from "../../core/locations";
 import { folderName, navigate, type Place, placeOf, useNavigation } from "../../core/navigation";
-import { useLocations } from "./locations";
 import { locationIcon, placeIcons } from "./place";
 import css from "./title-bar.module.css";
 
@@ -69,6 +70,7 @@ function Tabs() {
     <div
       ref={strip}
       role="tablist"
+      data-area="tabs"
       aria-label={t("frame.tabs")}
       className={css.tabs}
       onKeyDown={onKeyDown}
@@ -84,7 +86,11 @@ function Tabs() {
             role="presentation"
             className={css.tab}
             data-current={current || undefined}
-            onAuxClick={(event) => event.button === 1 && navigate.closeTab(tab.id)}
+            onAuxClick={(event) => {
+              if (event.button !== 1) return;
+              navigate.closeTab(tab.id);
+              keepFocus();
+            }}
           >
             <button
               type="button"
@@ -102,7 +108,7 @@ function Tabs() {
                 className={css.close}
                 aria-label={t("frame.command.closeTab")}
                 title={t("frame.command.closeTab")}
-                onClick={() => navigate.closeTab(tab.id)}
+                onClick={() => runCommand("frame.closeTab")}
               >
                 <X size={12} aria-hidden />
               </button>
@@ -117,7 +123,7 @@ function Tabs() {
 function TabLabel({ place }: { place: Place }) {
   const { t } = useText();
   const { items } = useLocations();
-  const drive = place.kind === "folder" ? items.find((item) => item.path === place.path) : null;
+  const drive = place.kind === "folder" ? locationAt(place.path, items) : null;
   const Glyph = drive ? locationIcon(drive) : place.kind !== "folder" && placeIcons[place.kind];
   return (
     <>
