@@ -386,14 +386,19 @@ fn listens_on_this_computer_only_and_hides_the_key() {
         key: "secret",
         graphics: true,
     };
+    let folders = |all: &[&str]| std::env::join_paths(all).unwrap().into_string().unwrap();
+    let path = folders(&["system", "tools"]);
     let inherited = [
-        "PATH",
-        "LLAMA_ARG_HOST",
-        "llama_arg_port",
-        "Ggml_Vk_Devices",
+        ("Path", path.as_str()),
+        ("OTHER_PATH", "x"),
+        ("LLAMA_ARG_HOST", "0.0.0.0"),
+        ("llama_arg_port", "1"),
+        ("Ggml_Vk_Devices", "1"),
     ];
-    let command =
-        Program("llama-server.exe").command(&start, inherited.map(Into::into).into_iter());
+    let inherited = inherited.map(|(name, value)| (name.into(), value.into()));
+    let command = Program("llama-server.exe")
+        .command(&start, Path::new("application"), inherited.into_iter())
+        .unwrap();
     assert_eq!(
         command.get_program(),
         files.program.join("llama-server.exe")
@@ -413,10 +418,13 @@ fn listens_on_this_computer_only_and_hides_the_key() {
         .get_envs()
         .map(|(name, value)| (name.to_str().unwrap(), value.map(|v| v.to_str().unwrap())))
         .collect();
+    // The runtime libraries lie beside the application.
+    let path = folders(&["application", "system", "tools"]);
     let expected = [
         ("Ggml_Vk_Devices", None),
         ("LLAMA_API_KEY", Some("secret")),
         ("LLAMA_ARG_HOST", None),
+        ("Path", Some(path.as_str())),
         ("llama_arg_port", None),
     ];
     assert_eq!(envs, expected.into());
