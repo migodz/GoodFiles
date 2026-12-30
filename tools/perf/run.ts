@@ -10,7 +10,7 @@
 // Creates its files in a new folder under --work (default: the temporary folder) and removes
 // that folder at the end.
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
@@ -22,6 +22,7 @@ import {
   removeFolder,
 } from "../host/launch.ts";
 import { type Memory, prepareRaise, privateMemory, windowState } from "../host/windows.ts";
+import { searchOf, whileIndexing } from "./indexing.ts";
 import { takePerfLock } from "./lock.ts";
 import {
   checkDrawing,
@@ -94,13 +95,16 @@ interface Build {
   memory: Samples;
 }
 
+/** Builds without an index: their numbers "while indexing" are those of ordinary use. */
+const without = new Set<string>();
+
 function addMemory(memory: Samples, step: string, { total, kinds }: Memory) {
   add(memory, `${step}: total`, total);
   for (const [kind, size] of Object.entries(kinds)) add(memory, `${step}: ${kind}`, size);
 }
 
 /** One start of the application with everything measured in it. */
-async function round({ exe, samples, memory }: Build, files: string, data: string) {
+async function round({ name, exe, samples, memory }: Build, files: string, data: string) {
   let covered = false;
   const log = join(data, "perf.json");
   const app = await launchOnTop({ exe, data, folder: files, env: { GOODFILES_PERF_LOG: log } });
@@ -111,11 +115,11 @@ async function round({ exe, samples, memory }: Build, files: string, data: strin
     covered = uncover(app.pid);
     await page.bringToFront();
     await checkDrawing(page);
-    for (const [name, count] of [
+    for (const [folder, count] of [
       ["files-1k", 1000],
       ["files-100k", 100_000],
     ] as const) {
-      await page.getByRole("row").getByText(name, { exact: true }).dblclick();
+      await page.getByRole("row").getByText(folder, { exact: true }).dblclick();
       await rows(count).locator("#folder-row-20").waitFor({ timeout: 20_000 });
       if (count === 100_000) {
         add(samples, "key to picture", ...(await keys(page)));
@@ -132,6 +136,14 @@ async function round({ exe, samples, memory }: Build, files: string, data: strin
         const used = privateMemory(app.pid);
         add(samples, "memory", used.total);
         addMemory(memory, "at the end", used);
+        // Last, because it leaves behind what the measures above would notice.
+        const { works } = await whileIndexing(searchOf(page), [files], async () => {
+          add(samples, "key to picture while indexing", ...(await keys(page)));
+          const { intervals, work } = await scroll(page);
+          add(samples, "scroll while indexing: frame interval", ...intervals);
+          add(samples, "scroll while indexing: work per frame", work);
+        });
+        if (!works) without.add(name);
       }
       await page.keyboard.press("Alt+ArrowLeft");
       await rows(2).waitFor();
@@ -234,7 +246,8 @@ const release = await takePerfLock(120_000);
 mkdirSync(options.work, { recursive: true });
 const work = mkdtempSync(join(options.work, "goodfiles-perf-"));
 try {
-  const files = join(work, "files");
+  // The full name, as the index uses it: the temporary folder can have a short one.
+  const files = join(realpathSync.native(work), "files");
   execFileSync(
     "cargo",
     [
@@ -281,10 +294,18 @@ try {
 
   // The first start of each build fills the caches and is not counted.
   for (const build of builds) {
-    mkdirSync(folderOf(build), { recursive: true });
+    // Without this, the application indexes all drives of the computer, whose files differ.
+    const index = join(folderOf(build), "index");
+    mkdirSync(index, { recursive: true });
+    const locations = [{ path: files, enabled: true }];
+    writeFileSync(join(index, "locations.json"), JSON.stringify({ locations }));
     const unused = { ...build, samples: {}, memory: {} };
     if (options.memory) await memorySteps(unused, files, folderOf(build));
     else await round(unused, files, folderOf(build));
+  }
+  if (!options.memory && without.size > 0) {
+    const names = [...without].join(", ");
+    process.stdout.write(`\nNo index in ${names}: measured "while indexing" without one.\n`);
   }
   await measure({ round: true, rows: true });
   // Before the comparison, so that the results are there even if measuring again fails.

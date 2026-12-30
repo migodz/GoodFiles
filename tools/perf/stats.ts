@@ -25,6 +25,8 @@ export const budgets: Record<string, Budget> = {
   "select all": { p: 0.95, limit: 20 },
   "scroll: frame interval": { p: 0.99, limit: 8.5 },
   "scroll bar: frame interval": { p: 0.99, limit: 8.5 },
+  "key to picture while indexing": { p: 0.95, limit: 20 },
+  "scroll while indexing: frame interval": { p: 0.99, limit: 8.5 },
   "scroll bar at rest: longest frame": { p: 0.99, limit: 8.5 },
   "scroll: missing rows": { p: 1, limit: 0 },
   "scroll bar: missing rows": { p: 1, limit: 0 },
