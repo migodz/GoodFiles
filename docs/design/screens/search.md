@@ -38,8 +38,8 @@
 ### 状态
 
 - 首个结果始终为当前结果，结果更新后重新定位到首项。使用 ↑ 或 ↓ 选择后，结果更新时保留当前项；该项已不在结果中时回到首项。
-- 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），页脚左侧显示 `search.searching`，结果陆续加入。
-- 索引正在更新时，列表顶部显示 `search.indexingNotice`；索引暂停、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。
+- 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），页脚左侧显示 `search.searching`，结果陆续加入。搜索结束后，如有无法读取的文件夹，横幅改为警告样式，内容为“{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`），没有操作按钮。搜索提前中止时，保留已有结果，横幅内容为“搜索未完成，结果可能不完整。”（`search.stoppedEarly`），操作为“重试”（`common.retry`）；两种情况同时出现时，只显示后者。
+- 索引正在更新时，列表顶部显示 `search.indexingNotice`；索引暂停、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。
 - 横幅宽 492，样式见[横幅](../components.md#22-选项卡横幅与设置行)，随列表滚动。
 - 结果更新的规则见[反馈与读取](../interaction.md#7-反馈与读取)。更新后以 `aria.live.searchResults` 播报数量。
 
@@ -83,11 +83,23 @@
 
 ### 数据
 
-- 结果依次分为“最佳匹配”（`search.groupBest`，仅 1 项）、“拼音匹配”（`search.groupPinyin`）、“原文与模糊匹配”（`search.groupFuzzy`）和“文件内容匹配”（`search.groupContent`），组内按匹配程度排列，指令栏中不提供其他排序方式。没有结果的分组不显示。匹配的命令与设置位于文件分组之后，标题为 `palette.groupCommands` 和 `palette.groupSettings`。
+- 结果依次分为“最佳匹配”（`search.groupBest`，仅 1 项）、“拼音匹配”（`search.groupPinyin`）、“原文与模糊匹配”（`search.groupFuzzy`，包括单词首字母匹配与近似匹配）和“文件内容匹配”（`search.groupContent`），组内按匹配程度排列，指令栏中不提供其他排序方式。没有结果的分组不显示。匹配的命令与设置位于文件分组之后，标题为 `palette.groupCommands` 和 `palette.groupSettings`。
 - 名称中的匹配文字分段标出。例如输入“xmjh”时，“厦门集美海湾.jpg”标出“厦门集”和“海”。
 - 第二行为所在位置。文件内容匹配的第二行为匹配段落，单行，匹配文字居于可见范围，右侧以 `preview.page` 代替日期。
 - 拼音对照只显示匹配的文字，拼音带声调。匹配文字超过 6 个时自动换行，匹配方式移至对照下方。
-- 匹配方式为“拼音首字母匹配”（`search.matchInitials`）、`search.matchFullPinyin`、`search.matchMixed`、`search.matchFuzzySound`、`search.matchFuzzy`、`search.matchExact` 或 `search.matchContent`。后三种不显示拼音对照。`search.matchFuzzy` 用于因输入错误或繁简差异而匹配的结果。
+- 匹配方式由 `MatchMethod` 决定，只有前四种显示拼音对照：
+
+| 匹配方式 | `MatchMethod` | 适用情况 |
+|---|---|---|
+| “拼音首字母匹配”（`search.matchInitials`） | `PinyinInitials` | 输入内容为拼音首字母 |
+| “全拼匹配”（`search.matchFullPinyin`） | `PinyinFull` | 输入内容为完整拼音 |
+| “全拼与首字母混合匹配”（`search.matchMixed`） | `PinyinMixed` | 同时包含完整拼音与首字母 |
+| “模糊音匹配”（`search.matchFuzzySound`） | `SimilarSound` | 设置中已启用的模糊音，或同音字 |
+| “单词首字母匹配”（`search.matchWordInitials`） | `WordInitials` | 英文单词的首字母，例如以“gfs”匹配“GoodFilesSetup” |
+| “近似匹配”（`search.matchFuzzy`） | `Fuzzy` | 输入有误、有遗漏，或分隔符号不同 |
+| “原文匹配”（`search.matchExact`） | `Exact`、`Prefix`、`Substring` | 与名称中的文字相同，不区分简体与繁体 |
+| “文件内容匹配”（`search.matchContent`） | `Content` | 匹配位于文件内容中 |
+
 - 属性依次为“位置”（`palette.detailLocation`）、“修改日期”（`palette.detailModified`，含时间）、“大小”（`palette.detailSize`）。文件夹以 `palette.detailContents` 代替大小，值为 `common.itemCountSize`。
 - 页脚左侧为“7 项结果”（`search.resultCount`），数量为全部匹配项，不限于已显示的行，不含“在标签页中显示全部结果”。
 - 有匹配的文件或文件夹时，列表最后始终为“在标签页中显示全部结果”，随列表滚动。
