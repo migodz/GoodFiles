@@ -1487,7 +1487,8 @@ export type SettingsFile = { path: string, };
 
 export type SettingsKeys = { 
 /**
- * Keys to reset to their defaults. Empty resets everything.
+ * Keys to reset to their defaults. Empty resets everything, also how long history is kept,
+ * so that older records are deleted. The interface therefore names the keys.
  */
 keys: Array<string>, };
 
