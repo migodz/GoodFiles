@@ -126,6 +126,8 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
   }
   const port = await freePort();
   const data = options.data ?? newDataFolder();
+  // One from an earlier start would explain the wrong failure.
+  rmSync(join(data, "error.log"), { force: true });
   const app = spawn(options.exe, options.folder ? [options.folder] : [], {
     stdio: "ignore",
     env: {
