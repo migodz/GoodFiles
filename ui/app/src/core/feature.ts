@@ -63,19 +63,26 @@ export interface SettingsSection {
   /** `<feature>.<name>`; the title is the message `<feature>.settings.<name>`. */
   id: string;
   icon: Icon;
+  /**
+   * The hundreds divide the navigation into groups: 100 for the interface, 200 for AI and MCP,
+   * 300 for shortcuts, privacy and the application itself.
+   */
   order: number;
-  component: ComponentType;
+  /** Reads the page when the settings open: `() => import("./general-settings")`. */
+  load: () => Promise<{ default: ComponentType }>;
   /** What the settings search finds on this page. */
   entries?: readonly SettingsEntry[];
 }
 
 export interface SettingsEntry {
-  /** `id` of the element to scroll to. */
+  /** `id` of the element to scroll to; its first control receives the keyboard. */
   id: string;
   /** Message with the name of the setting. */
   label: string;
   /** Message with its explanation, searched as well. */
   description?: string;
+  /** False leaves out what the page does not show now. */
+  shown?: () => boolean;
 }
 
 /** A state of the interface that is photographed for review; see `states.ts` of a feature. */

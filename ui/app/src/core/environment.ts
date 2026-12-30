@@ -4,6 +4,7 @@ import { type Catalog, type Locale, resolveLocale, Translator } from "@goodfiles
 import { create } from "zustand";
 import { call, on } from "./bridge";
 import { startParams } from "./params";
+import { useSettings } from "./settings";
 
 const files = import.meta.glob<Catalog>(["./messages/*.json", "../features/*/messages/*.json"], {
   import: "default",
@@ -24,22 +25,50 @@ export const useEnvironment = create<Environment>(() => ({
   translator: new Translator("en", {}),
 }));
 
+/** What was chosen in the settings, or `undefined` where Windows decides. */
+function chosen(key: string): string | undefined {
+  const value = useSettings.getState()[key];
+  return typeof value === "string" && value !== "system" ? value : undefined;
+}
+
+const stillMotion = matchMedia("(prefers-reduced-motion: reduce)");
+let last = 0;
+
 async function apply(info: AppInfo): Promise<void> {
-  const locale = resolveLocale([startParams.lang ?? info.locale]);
-  const current = useEnvironment.getState().translator;
+  const own = ++last;
+  const locale = resolveLocale([startParams.lang ?? chosen("settings.language") ?? info.locale]);
+  const { translator: current, info: before } = useEnvironment.getState();
   const translator =
-    current.locale === locale && useEnvironment.getState().info
+    current.locale === locale && before
       ? current
       : new Translator(locale, await loadCatalog(locale));
+  // Something has changed again while the messages were read.
+  if (own !== last) return;
+  const motion = chosen("settings.reduceMotion");
   const root = document.documentElement;
   root.lang = locale;
-  root.dataset.theme = startParams.theme ?? info.theme;
+  const theme = startParams.theme ?? chosen("settings.theme") ?? info.theme;
+  if (root.dataset.theme !== theme) {
+    // All colours change in the same frame, instead of each at its own pace.
+    root.dataset.motion = "reduced";
+    root.dataset.theme = theme;
+    getComputedStyle(root).getPropertyValue("color");
+  }
+  root.dataset.motion = (motion ? motion === "on" : stillMotion.matches) ? "reduced" : "full";
   useEnvironment.setState({ info, translator });
 }
 
-export async function loadEnvironment(): Promise<void> {
-  on("app.environmentChanged", ({ info }) => void apply(info));
-  await apply(await call("app.getInfo"));
+/** Waits for the settings, so that nothing is drawn in the wrong language or colours. */
+export async function loadEnvironment(settings: Promise<void>): Promise<void> {
+  const [info] = await Promise.all([call("app.getInfo"), settings]);
+  await apply(info);
+  const again = () => void apply(useEnvironment.getState().info ?? info);
+  on("app.environmentChanged", (changed) => void apply(changed.info));
+  stillMotion.addEventListener("change", again);
+  useSettings.subscribe((now, before) => {
+    const keys = ["settings.theme", "settings.language", "settings.reduceMotion"];
+    if (keys.some((key) => now[key] !== before[key])) again();
+  });
 }
 
 /** `t` and the number, size and date formats of the current language. */

@@ -68,10 +68,11 @@ button {
   background: var(--match);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
+:root[data-motion="reduced"] {
+  &,
+  & *,
+  & *::before,
+  & *::after {
     /* biome-ignore lint/complexity/noImportantStyles: overrides every component */
     animation-duration: 0s !important;
     /* biome-ignore lint/complexity/noImportantStyles: overrides every component */

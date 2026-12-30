@@ -1,0 +1,259 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const folder = { page: "folder", path: "D:\\工作" };
+/** The theme and the language come from the settings unless a test sets them. */
+async function start(page: Page, query: Record<string, string> = {}) {
+  const now = "2026-12-30T11:00";
+  await page.goto(`/?${new URLSearchParams({ ...folder, now, ...query })}`);
+  await page.locator("#folder-row-0").waitFor();
+}
+const appearance = { settings: "settings.appearance", state: "every-setting" };
+const dialog = (page: Page) => page.getByRole("dialog", { name: /^(设置|Settings)$/ });
+const search = (page: Page) => dialog(page).getByRole("combobox", { name: /搜索设置|Search/ });
+const tab = (page: Page) => dialog(page).getByRole("tab", { selected: true });
+const picture = (page: Page, name: string) =>
+  page.screenshot({ animations: "disabled", path: `test-results/screenshots/${name}.png` });
+
+test.use({ locale: "zh-CN", colorScheme: "light" });
+
+test("the settings open at the current page and give the keyboard back", async ({ page }) => {
+  await start(page);
+  await page.getByRole("grid").focus();
+  await page.keyboard.press("Control+,");
+  await expect(tab(page)).toBeFocused();
+  // The page behind gets no keys, and the window opens only once.
+  await page.keyboard.press("Control+,");
+  await page.keyboard.press("Control+t");
+  await expect(page.locator("dialog[open]")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeHidden();
+  await expect(page.getByRole("grid")).toBeFocused();
+  await expect(page.locator("[data-area=tabs]").getByRole("tab")).toHaveCount(1);
+});
+
+test("the sidebar opens the settings, a press beside them closes them", async ({ page }) => {
+  await start(page);
+  const entry = page.getByRole("navigation").getByRole("button", { name: "设置", exact: true });
+  await entry.click();
+  await expect(tab(page)).toBeFocused();
+  // Opened with the mouse, nothing is outlined.
+  await expect(tab(page)).toHaveCSS("outline-style", "none");
+  const box = await dialog(page).boundingBox();
+  if (!box) throw new Error("No settings");
+  // A press that starts inside goes on to belong to the window.
+  await page.mouse.move(box.x + 300, box.y + 20);
+  await page.mouse.down();
+  await page.mouse.move(box.x - 40, box.y);
+  await page.mouse.up();
+  await expect(dialog(page)).toBeVisible();
+  await page.mouse.click(box.x - 40, box.y);
+  await expect(dialog(page)).toBeHidden();
+  await expect(entry).toBeFocused();
+});
+
+test("the settings open from the floating sidebar", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 1040 });
+  await start(page);
+  await page.keyboard.press("Control+b");
+  await page.getByRole("dialog", { name: "侧栏" }).getByRole("button", { name: "设置" }).click();
+  await expect(tab(page)).toBeFocused();
+  await expect(page.getByRole("dialog", { name: "侧栏" })).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeHidden();
+});
+
+test("Tab goes around in the window, with one stop for the pages", async ({ page }) => {
+  await start(page, appearance);
+  await tab(page).focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(search(page)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(tab(page)).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog(page).getByRole("button", { name: "关闭设置" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog(page).getByRole("radio", { name: "跟随系统" })).toBeFocused();
+  for (let i = 0; i < 5; i++) await page.keyboard.press("Tab");
+  await expect(dialog(page).getByRole("combobox", { name: "减少动态效果" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(search(page)).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog(page).getByRole("combobox", { name: "减少动态效果" })).toBeFocused();
+});
+
+const theme = (page: Page) => page.evaluate(() => document.documentElement.dataset.theme);
+
+test("the theme changes at once, everywhere in the same frame, and stays", async ({ page }) => {
+  await start(page, { settings: "settings.appearance" });
+  expect(await theme(page)).toBe("light");
+  await page.addStyleTag({ content: ":root { --motion-fast: 1s !important; }" });
+  await dialog(page).getByText("深色").click();
+  await expect.poll(() => theme(page)).toBe("dark");
+  const fading = await page.evaluate(() =>
+    document.getAnimations().flatMap((animation) => {
+      const { transitionProperty } = animation as CSSTransition;
+      return /color|background/.test(transitionProperty) ? [transitionProperty] : [];
+    }),
+  );
+  expect(fading).toEqual([]);
+  await page.reload();
+  await expect(dialog(page).getByRole("radio", { name: "深色" })).toBeChecked();
+  expect(await theme(page)).toBe("dark");
+  // The arrow keys choose at once.
+  await dialog(page).getByRole("radio", { name: "深色" }).focus();
+  await page.keyboard.press("ArrowLeft");
+  await expect.poll(() => theme(page)).toBe("light");
+  await page.keyboard.press("ArrowLeft");
+  await expect(dialog(page).getByRole("radio", { name: "跟随系统" })).toBeChecked();
+});
+
+test("the language changes at once and keeps page, position and keyboard", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 480 });
+  await start(page, appearance);
+  const language = dialog(page).getByRole("combobox", { name: "语言" });
+  await language.focus();
+  await page.keyboard.press("Enter");
+  const view = page.locator("#settings-panel [data-scroll-area]");
+  const before = await view.evaluate((element) => element.scrollTop);
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page).getByRole("heading", { name: "Appearance" })).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "en");
+  await expect(dialog(page).getByRole("combobox", { name: "Language" })).toBeFocused();
+  expect(await view.evaluate((element) => element.scrollTop)).toBe(before);
+  await page.reload();
+  await expect(dialog(page).getByRole("heading", { name: "Appearance" })).toBeVisible();
+});
+
+test("less motion follows the system until it is chosen here", async ({ page }) => {
+  await start(page, { settings: "settings.appearance" });
+  const motion = page.locator("html");
+  await expect(motion).toHaveAttribute("data-motion", "full");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await expect(motion).toHaveAttribute("data-motion", "reduced");
+  const choose = async (name: string) => {
+    await dialog(page).getByRole("combobox", { name: "减少动态效果" }).click();
+    await page.getByRole("option", { name, exact: true }).click();
+  };
+  await choose("关闭");
+  await expect(motion).toHaveAttribute("data-motion", "full");
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await choose("开启");
+  await expect(motion).toHaveAttribute("data-motion", "reduced");
+  const duration = () =>
+    dialog(page).evaluate((element) => getComputedStyle(element).transitionDuration);
+  expect(new Set((await duration()).split(", "))).toEqual(new Set(["0s"]));
+});
+
+test("a value that could not be stored returns, and the window says so", async ({ page }) => {
+  await start(page, { settings: "settings.appearance", state: "disk-full" });
+  await dialog(page).getByText("深色").click();
+  await expect(page.getByText("设置未能保存，已恢复为原来的值。")).toBeVisible();
+  await expect(dialog(page).getByRole("radio", { name: "跟随系统" })).toBeChecked();
+  expect(await theme(page)).toBe("light");
+});
+
+test("the search finds a setting by its first letters and leads to it", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 480 });
+  await start(page, appearance);
+  await search(page).fill("zq");
+  await page.keyboard.press("Enter");
+  await expect(page.locator("[data-found]")).toHaveCount(0);
+  await expect(dialog(page).getByText("没有与“zq”匹配的设置")).toBeVisible();
+  await search(page).fill("zt");
+  await expect(page.getByRole("option")).toHaveText(["主题外观"]);
+  await expect(page.getByRole("option").locator("mark")).toHaveText("主题");
+  await search(page).fill("动");
+  await expect(page.getByRole("option")).toHaveText(["减少动态效果外观", "语言外观"]);
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option", { selected: true })).toHaveText("语言外观");
+  await page.keyboard.press("ArrowDown");
+  await expect(page.getByRole("option", { selected: true })).toHaveText("减少动态效果外观");
+  await page.keyboard.press("Enter");
+  const control = dialog(page).getByRole("combobox", { name: "减少动态效果" });
+  await expect(control).toBeFocused();
+  await expect(control).toBeInViewport({ ratio: 1 });
+  await expect(page.locator("[data-found]")).toHaveCount(1);
+  await page.keyboard.press("Shift");
+  await expect(page.locator("[data-found]")).toHaveCount(0);
+});
+
+test("every result leads to a setting", async ({ page }) => {
+  await start(page, { ...appearance, lang: "en" });
+  for (const letter of ["e", "a"]) {
+    await search(page).fill(letter);
+    await expect(page.getByRole("option").first()).toBeVisible();
+    for (const result of await page.getByRole("option").all()) {
+      await result.click();
+      await expect(page.locator("[data-found]")).toHaveCount(1);
+      await expect(dialog(page).locator("[data-found] :focus")).toHaveCount(1);
+    }
+  }
+});
+
+test("Esc closes one thing at a time", async ({ page }) => {
+  await start(page, appearance);
+  await dialog(page).getByRole("combobox", { name: "语言" }).click();
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox")).toBeHidden();
+  await expect(dialog(page)).toBeVisible();
+  await search(page).fill("主题");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await page.keyboard.down("Escape");
+  await page.keyboard.down("Escape");
+  await page.keyboard.up("Escape");
+  await expect(search(page)).toHaveValue("");
+  await expect(tab(page)).toBeVisible();
+  await expect(dialog(page)).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toBeHidden();
+});
+
+for (const { width, height } of [
+  { width: 1440, height: 900 },
+  { width: 1280, height: 720 },
+  { width: 720, height: 480 },
+]) {
+  test(`the window fits, ${width} × ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await start(page, { ...appearance, lang: "en" });
+    const wide = Math.min(1040, width - 32);
+    const high = Math.min(720, height - 32);
+    await expect(dialog(page)).toHaveCSS("transform", "none");
+    expect(await dialog(page).boundingBox()).toEqual({
+      x: Math.floor((width - wide) / 2),
+      y: Math.floor((height - high) / 2),
+      width: wide,
+      height: high,
+    });
+    const panel = page.locator("#settings-panel");
+    const view = panel.locator("[data-scroll-area]");
+    const hidden = await view.evaluate((each) => [
+      each.scrollWidth - each.clientWidth,
+      each.scrollHeight - each.clientHeight,
+    ]);
+    expect(hidden[0]).toBe(0);
+    if (height >= 720) expect(hidden[1]).toBe(0);
+    else {
+      // The end fades until it is reached.
+      await expect(panel).toHaveAttribute("data-more", "true");
+      await view.evaluate((each) => each.scrollTo(0, each.scrollHeight));
+    }
+    await expect(panel).not.toHaveAttribute("data-more");
+  });
+}
+
+for (const look of ["light", "dark"] as const) {
+  test(`the search in pictures, ${look}`, async ({ page }) => {
+    await start(page, { ...appearance, theme: look });
+    await search(page).fill("动");
+    await expect(page.getByRole("option")).toHaveCount(2);
+    await picture(page, `settings-search-${look}`);
+    await page.keyboard.press("Enter");
+    await picture(page, `settings-found-${look}`);
+    await search(page).fill("打印机");
+    await expect(dialog(page).getByText("没有与")).toBeVisible();
+    await picture(page, `settings-search-empty-${look}`);
+  });
+}
