@@ -606,6 +606,7 @@ name = "gf-runtime"
 version = "0.1.0"
 dependencies = [
  "gf-contracts",
+ "serde",
  "serde_json",
 ]
 
