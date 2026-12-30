@@ -3,11 +3,11 @@
 //! The first group is what the editor asks for with each step of a slider, the second one is
 //! saving a photo of 24 megapixels.
 
-#[path = "../src/edit/mod.rs"]
+#[path = "../src/edit/engine/mod.rs"]
 #[allow(dead_code, unused_imports)]
-mod edit;
+mod engine;
 
-use edit::{Pixels, histogram, render, suggest};
+use engine::{Pixels, histogram, render, suggest};
 use gf_contracts::media::{Adjustments, Crop, ImageEdit};
 use std::hint::black_box;
 use std::time::Instant;

@@ -291,11 +291,12 @@ fn output_sizes_are_complete_and_limited() {
         (Some(u32::MAX), Some(1)),
         (Some(30_000), Some(30_000)),
     ] {
-        let (width, height) = size(600, 400, wanted, 1.0).unwrap();
-        assert!(width.max(height) <= LONGEST_SIDE);
-        assert!(u64::from(width) * u64::from(height) <= MOST_PIXELS);
-        assert!(width.min(height) > 0);
+        let error = size(600, 400, wanted, 1.0).unwrap_err();
+        assert_eq!(error.code, ErrorCode::TooLarge);
     }
+    let largest = (LONGEST_SIDE, (MOST_PIXELS / u64::from(LONGEST_SIDE)) as u32);
+    let wanted = (Some(largest.0), Some(largest.1));
+    assert_eq!(size(600, 400, wanted, 1.0), Ok(largest));
     // Never made smaller without being asked for.
     let error = size(40_000, 100, (None, None), 1.0).unwrap_err();
     assert_eq!(error.code, ErrorCode::TooLarge);
@@ -688,6 +689,18 @@ fn histograms_count_visible_pixels() {
     assert_eq!((histogram.red[10], histogram.red[200]), (1.0, 0.0));
     assert_eq!((histogram.green[20], histogram.green[21]), (0.5, 0.5));
     assert_eq!((histogram.blue[30], histogram.blue[31]), (0.5, 0.5));
+    // 18.6 and 19.4, mostly from green.
+    assert_eq!(
+        (histogram.luminance[18], histogram.luminance[19]),
+        (0.0, 1.0)
+    );
+}
+
+#[test]
+fn the_brightness_of_gray_is_its_value() {
+    let histogram = histogram(&ramp());
+    assert_eq!(histogram.luminance, vec![1.0; 256]);
+    assert_eq!(histogram.luminance, histogram.red);
 }
 
 /// Buildings: rectangles in several shades before a sky.

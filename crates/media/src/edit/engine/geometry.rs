@@ -27,6 +27,11 @@ pub fn size_before_crop(width: u32, height: u32, edit: &ImageEdit) -> (u32, u32)
     Frame::new(width, height, edit).size
 }
 
+/// Size of the picture that [`super::render`] makes of a whole original, and its failures.
+pub fn size_after(width: u32, height: u32, edit: &ImageEdit) -> Result<(u32, u32), ErrorInfo> {
+    Geometry::new(width, height, edit, 1.0).map(|geometry| geometry.output)
+}
+
 /// The turned, straightened and corrected picture before cropping.
 struct Frame {
     /// After quarter turns.
@@ -257,23 +262,17 @@ fn output_size(crop: (u32, u32), edit: &ImageEdit, reduced: bool) -> Result<(u32
     let (crop_width, crop_height) = (f64::from(crop.0), f64::from(crop.1));
     let wanted = |side: Option<u32>| side.filter(|&side| side > 0).map(f64::from);
     let (width, height) = match (wanted(edit.output_width), wanted(edit.output_height)) {
-        (None, None) => {
-            let pixels = u64::from(crop.0) * u64::from(crop.1);
-            if crop.0.max(crop.1) > LONGEST_SIDE || pixels > MOST_PIXELS {
-                return Err(ErrorCode::TooLarge.into());
-            }
-            return Ok(crop);
-        }
+        (None, None) => (crop_width, crop_height),
         (Some(width), None) => (width, width * crop_height / crop_width),
         (None, Some(height)) => (height * crop_width / crop_height, height),
         (Some(width), Some(height)) => (width, height),
     };
-    let mut factor = (f64::from(LONGEST_SIDE) / width.max(height)).min(1.0);
-    factor = factor.min((MOST_PIXELS as f64 / (width * height)).sqrt());
-    if reduced {
-        factor = factor.min((crop_width / width).max(crop_height / height));
-    }
-    // Rounding down when it is limited keeps the product within the limit.
+    let factor = if reduced {
+        (crop_width / width).max(crop_height / height).min(1.0)
+    } else {
+        1.0
+    };
+    // Rounding down when it is reduced never shows more pixels than there are.
     let side = |side: f64| {
         let side = if factor < 1.0 {
             (side * factor + 1e-6).floor()
@@ -282,7 +281,11 @@ fn output_size(crop: (u32, u32), edit: &ImageEdit, reduced: bool) -> Result<(u32
         };
         (side as u32).max(1)
     };
-    Ok((side(width), side(height)))
+    let (width, height) = (side(width), side(height));
+    if width.max(height) > LONGEST_SIDE || u64::from(width) * u64::from(height) > MOST_PIXELS {
+        return Err(ErrorCode::TooLarge.into());
+    }
+    Ok((width, height))
 }
 
 fn projection(frame: &Frame, orientation: &Orientation, step: (f64, f64)) -> Projection {
