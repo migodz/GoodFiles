@@ -92,11 +92,14 @@ pub enum UpdateStatus {
 /// What a page shows when it loads: in a new window, and again after WebView2 had to restart.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct WindowStart {
-    /// The last `app.saveSession` of this window, or of the previous run. `null` opens the
-    /// start page.
+    /// What to restore: the last `app.saveSession` of this window when its page loads again,
+    /// that of the previous run in the first windows of a new one, or a tab that was moved here.
+    /// Whether the previous run is restored is a setting that the host has applied already.
+    /// `null` when there is nothing.
     #[ts(type = "unknown")]
     pub session: Option<serde_json::Value>,
-    /// A folder to show in a tab of its own, on top of the session.
+    /// A folder to show: in a further tab after the session, or in the only tab without one.
+    /// The start page appears only when both are `null`. Not repeated when the page loads again.
     pub open: Option<OpenRequested>,
     /// Later changes arrive as `app.windowStateChanged`.
     pub state: WindowStateChanged,
@@ -146,7 +149,8 @@ pub enum TabTarget {
         id: u32,
     },
     /// Where a dragged tab was dropped: the GoodFiles window under the pointer, or else a new
-    /// window at that place.
+    /// window at that place. Over the window that asks, nothing moves and the answer is
+    /// `cancelled`.
     Pointer,
 }
 
@@ -206,7 +210,9 @@ contract! {
         GetInfo = "app.getInfo" (Empty) -> AppInfo;
         PerformWindowAction = "app.windowAction" (WindowActionParams) -> Empty;
         OpenWindow = "app.openWindow" (OpenWindowParams) -> Empty;
-        /// Asked once by every page that loads.
+        /// Asked once by every page that loads, after it has subscribed to events. Requests to
+        /// one window, such as a moved tab, a folder to open, the global shortcut or a
+        /// notification, wait until this is answered.
         GetStart = "app.start" (Empty) -> WindowStart;
         /// Call when tabs, places or views change. What arrives in quick succession is stored
         /// once.

@@ -1,7 +1,9 @@
 //! Windows integration: opening files, clipboard, drag and drop, context menu, properties,
 //! devices, notifications, defaults.
 //!
-//! Nothing here renames, moves or deletes files; that is `ops`.
+//! Nothing here creates, renames, moves or deletes files; that is `ops`. Two commands change
+//! what is inside a file, at once and without undo: `shell.setFileDetails` and
+//! `shell.setShortcut`.
 
 use crate::ops::BlockingApp;
 use crate::{Empty, ErrorInfo, ItemRef, TimestampMs, contract};
@@ -14,7 +16,6 @@ pub struct OpenItems {
     pub items: Vec<ItemRef>,
     /// Identifier from `shell.openWithApps`; the default application when absent.
     pub app: Option<String>,
-    pub elevated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -25,11 +26,6 @@ pub struct ShellItems {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ShellItem {
     pub item: ItemRef,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ShellPath {
-    pub path: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -52,6 +48,7 @@ pub enum SystemAction {
     PinToTaskbar,
     /// ISO and VHD images. `shell.eject` takes them out again.
     Mount,
+    /// ISO images. Other files are burned through the menu of Windows.
     BurnImage,
     /// A terminal that starts in the folder.
     OpenTerminal,
@@ -61,8 +58,17 @@ pub enum SystemAction {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct SystemActions {
     pub actions: Vec<SystemAction>,
+    /// `shell.eject` applies: the only item is a removable drive, a mounted image or its file.
+    pub can_eject: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ActionDone {
+    /// The drive that `mount` created.
+    pub drive: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -89,7 +95,11 @@ pub struct SystemProperties {
 pub struct OpenWithApp {
     pub id: String,
     pub name: String,
+    /// Opens these items unless another one is chosen.
+    pub default: bool,
     pub recommended: bool,
+    /// PNG as a data URL.
+    pub icon: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -113,25 +123,36 @@ pub struct SetClipboard {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ClipboardFiles {
+    /// Changes with every new content, whichever application it comes from.
+    pub version: u32,
     /// Empty when the clipboard holds no files.
     pub paths: Vec<String>,
     /// `move` after "cut"; those items are drawn faded.
     pub effect: TransferEffect,
-    /// Something that `createFromClipboard` can save as a file.
+    /// What else there is to paste when `paths` is empty.
     pub content: Option<ClipboardContent>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum ClipboardContent {
+    /// Saved with `createFromClipboard`.
     Image,
+    /// Saved with `createFromClipboard`.
     Text,
+    /// Files without a path, such as mail attachments; see `shell.takeClipboardFiles`.
+    Files,
 }
 
-/// Tells the application that filled the clipboard what became of its files, and empties the
-/// clipboard after a move, so that the files cannot be pasted twice.
+/// The files were pasted completely. After a move this empties the clipboard, so that they
+/// cannot be pasted twice, and tells the application that filled it. That application is not
+/// asked to delete anything, because `ops` has moved the files. Not called after a transfer that
+/// was cancelled or left files behind.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
 pub struct PasteFinished {
+    /// `ClipboardFiles::version` of what was pasted. When the clipboard has changed since then,
+    /// nothing happens.
+    pub version: u32,
     pub effect: TransferEffect,
 }
 
@@ -196,17 +217,19 @@ pub struct DropTarget {
 /// Asks for a context menu.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct MenuParams {
-    /// The folder that is open.
-    pub folder: String,
-    /// Items in it. Empty asks for the menu of the folder itself.
+    /// Empty asks for the menu of `folder` itself.
     pub items: Vec<ItemRef>,
+    /// The folder that is open. `null` for items that come from several folders, such as search
+    /// results; Windows then offers only what applies to all of them.
+    pub folder: Option<String>,
 }
 
 /// Shows the complete menu of Windows.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ShowSystemMenu {
-    pub folder: String,
+    /// As in `MenuParams`.
     pub items: Vec<ItemRef>,
+    pub folder: Option<String>,
     /// CSS pixels.
     pub x: f64,
     pub y: f64,
@@ -300,12 +323,15 @@ pub struct Notification {
     pub body: String,
 }
 
+/// Sent to the window that asked for the notification, or to another one when it has closed. The
+/// window has come to the front.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct NotificationActivated {
     pub id: String,
 }
 
-/// The global shortcut was pressed. The window has come to the front.
+/// The global shortcut was pressed. Sent to one window, which has come to the front; a new one
+/// is opened when there is none.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct GlobalShortcutPressed {}
 
@@ -323,7 +349,12 @@ pub struct DisconnectDrive {
     pub force: bool,
 }
 
-/// Ejecting a device, or taking out a mounted image.
+/// Drive, or image file that is mounted.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EjectDrive {
+    pub path: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EjectResult {
     pub ejected: bool,
@@ -333,7 +364,9 @@ pub struct EjectResult {
 }
 
 /// A drive is about to go, because of `shell.eject` or in Windows itself. Modules stop using it
-/// before their listener returns: they close files, watches and running reads.
+/// before their listener returns: they close files, watches and running reads. The event is
+/// never sent from the window thread, so listeners may wait up to a second for that. Transfers
+/// go on; they keep the drive in use, and it is not ejected.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct DriveRemoval {
     /// Root of the drive, such as `E:\`.
@@ -363,6 +396,8 @@ pub struct NewFileType {
     pub extension: String,
     /// Name of the type, in the language of Windows.
     pub label: String,
+    /// PNG as a data URL.
+    pub icon: Option<String>,
     /// For `createFile`; `null` creates an empty file.
     pub template: Option<String>,
 }
@@ -388,6 +423,10 @@ pub struct PermissionEntry {
     pub allow: bool,
     pub rights: Rights,
     pub inherited: bool,
+    /// Applies to the item itself, not only to what is inside.
+    pub here: bool,
+    /// Applies to the contents of the folder, or to some of them.
+    pub contents: bool,
 }
 
 /// The levels of the Windows dialog.
@@ -397,6 +436,7 @@ pub enum Rights {
     FullControl,
     Modify,
     ReadAndExecute,
+    ListFolderContents,
     Read,
     Write,
     /// Any other combination.
@@ -409,6 +449,9 @@ pub enum Rights {
 pub struct Version {
     /// Can be opened, and copied with `ops`, like any other path. It cannot be changed.
     pub path: String,
+    /// Name of the item. File history adds a time to the name in `path`; a restored copy needs
+    /// this one.
+    pub name: String,
     pub taken_ms: TimestampMs,
     pub modified_ms: TimestampMs,
     /// `null` for folders.
@@ -431,7 +474,7 @@ pub enum FileDetail {
     Keywords(Vec<String>),
     Comments(String),
     Copyright(String),
-    /// 0 to 5; 0 is no rating.
+    /// 0 to 5, anything else is an `invalidRequest`; 0 is no rating.
     Rating(u8),
 }
 
@@ -457,6 +500,8 @@ pub struct FileDetails {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SetFileDetails {
+    /// At most 100. The interface sends more in several requests, which gives the progress and
+    /// lets the person stop in between.
     pub items: Vec<ItemRef>,
     /// Fields that are left out stay as they are.
     pub details: Vec<FileDetail>,
@@ -480,7 +525,8 @@ pub enum ShortcutWindow {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Shortcut {
-    /// Empty when it points at something that is not a file, such as a setting.
+    /// Empty when it points at something that is not a file, such as a setting. Setting it to
+    /// empty keeps the target as it is.
     pub target: String,
     pub arguments: String,
     pub start_in: String,
@@ -488,10 +534,74 @@ pub struct Shortcut {
     pub window: ShortcutWindow,
 }
 
+/// Changes the fields of `Shortcut`; the icon and everything else stay.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SetShortcut {
     pub item: ItemRef,
     pub shortcut: Shortcut,
+}
+
+/// What the properties show at once. A value is `null` when the items differ.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemFacts {
+    /// Name of the type, in the language of Windows.
+    pub type_name: Option<String>,
+    pub created_ms: Option<TimestampMs>,
+    pub modified_ms: Option<TimestampMs>,
+    pub accessed_ms: Option<TimestampMs>,
+    pub read_only: Option<bool>,
+    pub hidden: Option<bool>,
+}
+
+/// A running count, chosen by the interface: `(window, measure)` is unique.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct StartMeasure {
+    pub measure: u32,
+    pub items: Vec<ItemRef>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct StopMeasure {
+    pub measure: u32,
+}
+
+/// Items with everything inside, for the properties. Sent several times a second to the window
+/// that asked. The size of folders in a list comes from `browse`.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Measured {
+    pub measure: u32,
+    pub files: f64,
+    /// Without the items themselves.
+    pub folders: f64,
+    pub bytes: f64,
+    /// Space on the disk. Less than `bytes` for compressed files and those only online.
+    pub allocated_bytes: f64,
+    /// Folders that could not be read; the sums are then too small.
+    pub unreadable: u32,
+    /// Nothing follows, also after `shell.stopMeasure`.
+    pub finished: bool,
+}
+
+/// Area for the preview program of another application, in CSS pixels. Its window lies over the
+/// page, so the interface moves it with the page and hides it below menus and dialogs.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct PlacePreview {
+    /// `null` closes the preview.
+    pub item: Option<ItemRef>,
+    pub x: f64,
+    pub y: f64,
+    /// 0 hides it for a moment and keeps it open.
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct GlobalShortcutState {
+    pub shortcut: Option<String>,
+    /// `false` when another application uses it.
+    pub active: bool,
 }
 
 contract! {
@@ -502,10 +612,13 @@ contract! {
         ShowSystemProperties = "shell.systemProperties" (SystemProperties) -> Empty;
         /// The actions that apply to these items on this computer.
         GetSystemActions = "shell.systemActions" (ShellItems) -> SystemActions;
-        PerformSystemAction = "shell.performAction" (PerformAction) -> Empty;
+        PerformSystemAction = "shell.performAction" (PerformAction) -> ActionDone;
         SetClipboardFiles = "shell.setClipboard" (SetClipboard) -> Empty;
         SetClipboardText = "shell.setClipboardText" (ClipboardText) -> Empty;
         GetClipboardFiles = "shell.clipboard" (Empty) -> ClipboardFiles;
+        /// Copies the clipboard's files without a path to a temporary folder, to be moved from
+        /// there. Can take long: the source may have to load them first.
+        TakeClipboardFiles = "shell.takeClipboardFiles" (Empty) -> ShellPaths;
         FinishPaste = "shell.finishPaste" (PasteFinished) -> Empty;
         BeginItemDrag = "shell.beginDrag" (BeginDrag) -> DragEnded;
         SetDropTarget = "shell.setDropTarget" (DropTarget) -> Empty;
@@ -516,7 +629,9 @@ contract! {
         Share = "shell.share" (ShellItems) -> Empty;
         GetIntegration = "shell.integration" (Empty) -> Integration;
         SetIntegration = "shell.setIntegration" (Integration) -> Integration;
-        /// `alreadyExists` when another application uses this shortcut; the previous one stays.
+        GetGlobalShortcut = "shell.globalShortcut" (Empty) -> GlobalShortcutState;
+        /// Stored by the host. `alreadyExists` when another application uses this shortcut; the
+        /// previous one stays.
         SetGlobalShortcut = "shell.setGlobalShortcut" (GlobalShortcut) -> Empty;
         Pick = "shell.pick" (PickParams) -> Picked;
         /// Does nothing while a GoodFiles window is in the foreground.
@@ -524,11 +639,16 @@ contract! {
         /// Answers with the new drive, or `null` when the person cancelled.
         MapNetworkDrive = "shell.mapDrive" (MapDrive) -> Picked;
         DisconnectNetworkDrive = "shell.disconnectDrive" (DisconnectDrive) -> Empty;
-        Eject = "shell.eject" (ShellPath) -> EjectResult;
+        Eject = "shell.eject" (EjectDrive) -> EjectResult;
         /// Windows asks for administrator rights when the drive needs them.
         RenameDriveLabel = "shell.renameDrive" (RenameDrive) -> Empty;
         /// Folders pinned in File Explorer, to be taken over at the first start.
         GetQuickAccess = "shell.quickAccess" (Empty) -> ShellPaths;
+        GetFacts = "shell.facts" (ShellItems) -> ItemFacts;
+        Measure = "shell.measure" (StartMeasure) -> Empty;
+        StopMeasuring = "shell.stopMeasure" (StopMeasure) -> Empty;
+        /// Fails with `unsupported` when no preview program is installed for the item.
+        PlacePreviewProgram = "shell.placePreview" (PlacePreview) -> Empty;
         GetNewFileTypes = "shell.newFileTypes" (Empty) -> NewFileTypes;
         GetPermissions = "shell.permissions" (ShellItem) -> Permissions;
         GetVersions = "shell.versions" (ShellItem) -> Versions;
@@ -543,5 +663,6 @@ contract! {
         NotificationActivated = "shell.notificationActivated";
         GlobalShortcutPressed = "shell.globalShortcutPressed";
         DriveRemoval = "shell.driveRemoval";
+        Measured = "shell.measured";
     }
 }
