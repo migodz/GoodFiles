@@ -1,0 +1,10 @@
+.rows {
+  position: relative;
+  contain: layout style;
+}
+
+.row {
+  position: absolute;
+  inset: 0 0 auto;
+  contain: layout style;
+}

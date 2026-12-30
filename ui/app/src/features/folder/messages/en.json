@@ -1,0 +1,11 @@
+{
+  "folder.command.refresh": "Refresh",
+  "folder.empty": "This folder is empty.",
+  "folder.items": "{count, plural, one {# item} other {# items}}",
+  "folder.loading": "Loading, {loaded} items so far",
+  "folder.modified": "Modified",
+  "folder.path": "Path",
+  "folder.size": "Size",
+  "folder.today": "Today {time}",
+  "folder.yesterday": "Yesterday {time}"
+}

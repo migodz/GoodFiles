@@ -1,0 +1,11 @@
+{
+  "folder.command.refresh": "刷新",
+  "folder.empty": "此文件夹为空。",
+  "folder.items": "{count, plural, other {# 个项目}}",
+  "folder.loading": "正在读取，已载入 {loaded} 个项目",
+  "folder.modified": "修改日期",
+  "folder.path": "路径",
+  "folder.size": "大小",
+  "folder.today": "今天 {time}",
+  "folder.yesterday": "昨天 {time}"
+}
