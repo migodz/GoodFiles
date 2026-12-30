@@ -6,7 +6,7 @@ mod tests;
 
 use crate::FetchError;
 use crate::feed::{self, Channel, Request};
-use gf_install::{Installation, PublicKey, Release, Source, State};
+use gf_install::{Installation, PackageError, PublicKey, Release, Source, version_of};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use std::error::Error;
@@ -351,7 +351,7 @@ impl Worker {
         };
         let version = &release.manifest().version;
         let goes_on = request == Request::Download || shared.lock().settings.automatic;
-        if !goes_on || !self.is_wanted(&self.installation.state()?, version, request) {
+        if !goes_on || !self.is_wanted(version, request)? {
             return Ok(());
         }
         let downloading = |percent| Status::Downloading {
@@ -359,7 +359,7 @@ impl Worker {
             percent,
         };
         self.set(downloading(0));
-        let name = self.installation.prepare(
+        let prepared = self.installation.prepare(
             &release,
             &mut *web.source(&feed::package_address(version)),
             &mut |progress| {
@@ -371,15 +371,20 @@ impl Worker {
                     ControlFlow::Continue(())
                 }
             },
-        )?;
+        );
+        let name = match prepared {
+            // Someone else was faster.
+            Err(PackageError::Older(_)) => return Ok(()),
+            prepared => prepared?,
+        };
         // By now the installer or another session may have brought a newer version, or this one
         // may have been taken back. A version on trial stays so: the launcher deals with both.
         self.installation.change(|state| {
-            if self.is_wanted(state, version, request) {
+            if self.is_wanted(version, request)? {
                 state.next = Some(name);
             }
-        })?;
-        Ok(())
+            Ok(())
+        })?
     }
 
     fn finish(&self, request: Request, failure: Option<String>) {
@@ -399,19 +404,21 @@ impl Worker {
 
     /// The status between two checks, after this request.
     fn resting(&self, request: Request) -> Status {
-        let Ok(state) = self.installation.state() else {
-            return Status::Idle;
-        };
-        if let Some(version) = self.ready(&state) {
+        if let Some(version) = self.ready() {
             return Status::Ready { version };
         }
-        if let Some(offered) = &self.last.offered {
-            let version = offered.clone();
-            if feed::is_wanted(&state, offered, request) {
+        if let Some(version) = self.last.offered.clone() {
+            let is_wanted = |request| self.is_wanted(&version, request).unwrap_or(false);
+            if is_wanted(request) {
                 return Status::Available { version };
             }
-            if feed::is_wanted(&state, offered, Request::Check) {
-                let reason = state.failed.map(|failed| failed.reason).unwrap_or_default();
+            if is_wanted(Request::Check) {
+                let failed = self
+                    .installation
+                    .state()
+                    .ok()
+                    .and_then(|state| state.failed);
+                let reason = failed.map(|failed| failed.reason).unwrap_or_default();
                 return Status::InstallFailed { version, reason };
             }
         }
@@ -422,17 +429,17 @@ impl Worker {
     }
 
     /// The version that waits for the next start.
-    fn ready(&self, state: &State) -> Option<Version> {
-        let next = state.next.as_ref()?;
-        feed::version_of(next).filter(|_| self.installation.has(next))
+    fn ready(&self) -> Option<Version> {
+        let next = self.installation.state().ok()?.next?;
+        version_of(&next).filter(|_| self.installation.has(&next))
     }
 
-    /// Whether the version is better than both the current one and the one that waits.
-    fn is_wanted(&self, state: &State, version: &Version, request: Request) -> bool {
-        feed::is_wanted(state, version, request)
-            && self
-                .ready(state)
-                .is_none_or(|ready| feed::is_newer(&ready, version))
+    /// Whether the version is better than both the current one and the one that waits. Never goes
+    /// back, also when the user has just left the preview channel.
+    fn is_wanted(&self, version: &Version, request: Request) -> io::Result<bool> {
+        let installed = self.installation.installed_version()?;
+        Ok(installed.is_some_and(|installed| *version > installed)
+            && (request >= Request::Check || !self.installation.state()?.has_failed(version)))
     }
 
     fn set(&self, status: Status) {

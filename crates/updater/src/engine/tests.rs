@@ -1,5 +1,5 @@
 use super::*;
-use gf_install::{Failure, Manifest, PROGRAM, PackedFile, Sha256, Trial};
+use gf_install::{ARCHITECTURE, Failure, Manifest, PROGRAM, PackedFile, Sha256, State, Trial};
 use lzma_rust2::{XzOptions, XzWriter};
 use sha2::Digest;
 use std::collections::HashMap;
@@ -46,6 +46,7 @@ impl Server {
         let package = writer.finish().unwrap();
         let manifest = Manifest {
             version: version(name),
+            architecture: ARCHITECTURE.into(),
             notes: None,
             files: vec![PackedFile {
                 path: PROGRAM.into(),

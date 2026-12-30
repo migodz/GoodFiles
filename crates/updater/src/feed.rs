@@ -2,8 +2,8 @@
 //! of its `release.json` has been checked, so the version number comes from there.
 
 use crate::FetchError;
-use gf_install::State;
-use semver::{BuildMetadata, Version};
+use gf_install::ARCHITECTURE;
+use semver::Version;
 use serde::Deserialize;
 
 const RELEASES: &str = "https://github.com/migodz/GoodFiles/releases";
@@ -66,12 +66,7 @@ fn newest_release(list: &[u8]) -> Result<Option<Version>, FetchError> {
 }
 
 pub fn package_address(version: &Version) -> String {
-    format!("{RELEASES}/download/v{version}/GoodFiles-{version}-x64.pkg")
-}
-
-/// Never goes back, also when the user has just left the preview channel.
-pub fn is_newer(current: &Version, offered: &Version) -> bool {
-    offered.cmp_precedence(current).is_gt()
+    format!("{RELEASES}/download/v{version}/GoodFiles-{version}-{ARCHITECTURE}.pkg")
 }
 
 /// Later ones do more.
@@ -83,27 +78,9 @@ pub enum Request {
     Download,
 }
 
-/// The version in the folder with this name. `1.2.0+2` is a second copy of `1.2.0`.
-pub fn version_of(name: &str) -> Option<Version> {
-    let mut version = Version::parse(name).ok()?;
-    version.build = BuildMetadata::EMPTY;
-    Some(version)
-}
-
-/// Whether to install the version that the release offers.
-pub fn is_wanted(state: &State, offered: &Version, request: Request) -> bool {
-    let failed = state
-        .failed
-        .as_ref()
-        .and_then(|failed| version_of(&failed.version));
-    version_of(&state.current).is_some_and(|current| is_newer(&current, offered))
-        && (request != Request::Automatic || failed.as_ref() != Some(offered))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gf_install::Failure;
     use std::cell::RefCell;
 
     fn version(text: &str) -> Version {
@@ -196,35 +173,9 @@ mod tests {
     fn the_package_belongs_to_the_release() {
         assert_eq!(
             package_address(&version("1.2.0-preview.1")),
-            "https://github.com/migodz/GoodFiles/releases/download/v1.2.0-preview.1/GoodFiles-1.2.0-preview.1-x64.pkg"
+            format!(
+                "https://github.com/migodz/GoodFiles/releases/download/v1.2.0-preview.1/GoodFiles-1.2.0-preview.1-{ARCHITECTURE}.pkg"
+            )
         );
-    }
-
-    #[test]
-    fn only_higher_versions_are_newer() {
-        let newer = |current, offered| is_newer(&version(current), &version(offered));
-        assert!(newer("1.9.0", "1.10.0"));
-        assert!(newer("1.10.0-preview.2", "1.10.0-preview.10"));
-        assert!(newer("1.10.0-preview.2", "1.10.0"));
-        assert!(!newer("1.10.0", "1.10.0"));
-        assert!(!newer("1.10.0", "1.10.0+2"));
-        assert!(!newer("1.10.0", "1.10.0-preview.2"));
-        assert!(!newer("1.10.0-preview.2", "1.9.0"), "left the channel");
-    }
-
-    #[test]
-    fn a_failed_version_is_installed_only_on_request() {
-        let state = State {
-            failed: Some(Failure {
-                version: "1.1.0+2".into(),
-                reason: String::new(),
-            }),
-            ..State::new("1.0.0".into())
-        };
-        let wanted = |offered, request| is_wanted(&state, &version(offered), request);
-        assert!(!wanted("1.1.0", Request::Automatic));
-        assert!(wanted("1.1.0", Request::Check));
-        assert!(wanted("1.1.1", Request::Automatic));
-        assert!(!wanted("1.0.0", Request::Check));
     }
 }
