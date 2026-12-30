@@ -10,6 +10,11 @@ export default [
     shows: { message: "folder.empty" },
   },
   {
+    name: "folder-opening",
+    query: { ...folder, state: "opening" },
+    shows: { message: "folder.opening" },
+  },
+  {
     name: "folder-loading",
     query: { ...folder, state: "loading" },
     shows: { role: "grid", message: "folder.loading" },

@@ -17,7 +17,7 @@ export default defineFeature({
     {
       id: "frame.back",
       icon: ArrowLeft,
-      shortcuts: ["Alt+Left"],
+      shortcuts: ["Alt+Left", "Backspace"],
       enabled: () => activeTab().at > 0,
       watch: [useNavigation],
       run: () => navigate.go(-1),

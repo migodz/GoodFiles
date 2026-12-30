@@ -1,6 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { Attribute, decodeFrame, Listing } from "./listing";
+import { encodeEntries } from "./testing";
 
 const fixture = (name: string) => {
   const url = new URL(`../../../../crates/contracts/fixtures/${name}.bin`, import.meta.url);
@@ -38,4 +39,22 @@ test("frames of another folder and outdated orders are ignored", () => {
   const listing = new Listing(7);
   listing.apply({ ...order, revision: 5 });
   expect(listing.apply(order)).toBe(false);
+});
+
+test("entries read earlier do not replace newer ones when they arrive late", () => {
+  const entries = (revision: number, first: number, names: string[]) =>
+    decodeFrame(
+      encodeEntries(
+        1,
+        revision,
+        first,
+        names.map((name) => ({ name, kind: "text" as const })),
+      ),
+    );
+  const listing = new Listing(1);
+  expect(listing.apply(entries(2, 0, ["new a", "new b"]))).toBe(true);
+  expect(listing.apply(entries(1, 0, ["old a", "old b"]))).toBe(false);
+  // Only the part that is not known yet is taken from an older frame.
+  expect(listing.apply(entries(1, 1, ["old b", "old c"]))).toBe(true);
+  expect([0, 1, 2].map((id) => listing.entry(id)?.name)).toEqual(["new a", "new b", "old c"]);
 });

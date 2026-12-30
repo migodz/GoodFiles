@@ -1,0 +1,115 @@
+import {
+  type MouseEventHandler,
+  type PointerEvent,
+  type ReactNode,
+  type RefObject,
+  useCallback,
+  useLayoutEffect,
+  useRef,
+} from "react";
+import css from "./scroll-area.module.css";
+
+interface Props {
+  /** Receives the element that scrolls. */
+  scroller: RefObject<HTMLDivElement | null>;
+  className?: string | undefined;
+  onMouseDown?: MouseEventHandler;
+  children: ReactNode;
+}
+
+const MIN_THUMB = 36;
+
+/**
+ * Scrolls its content and draws its own scroll bar. The browser moves the picture before the
+ * page can draw when its own bar is dragged, which shows blank space in long lists. Here the
+ * position changes on the page's side, so rows and position always appear together. The wheel
+ * and touch keep the browser's own scrolling.
+ */
+export function ScrollArea({ scroller, className, onMouseDown, children }: Props) {
+  const bar = useRef<HTMLDivElement>(null);
+  const thumb = useRef<HTMLDivElement>(null);
+  /** Distance from the top of the thumb to the pointer while dragging. */
+  const grip = useRef<number | null>(null);
+
+  const measure = useCallback(() => {
+    const track = bar.current?.clientHeight ?? 0;
+    const { clientHeight = 0, scrollHeight = 0 } = scroller.current ?? {};
+    const size = Math.max(MIN_THUMB, (track * clientHeight) / Math.max(scrollHeight, 1));
+    return { size, travel: track - size, range: scrollHeight - clientHeight };
+  }, [scroller]);
+
+  const update = useCallback(() => {
+    const view = scroller.current;
+    if (!view || !bar.current || !thumb.current) return;
+    const { size, travel, range } = measure();
+    bar.current.hidden = range <= 0;
+    thumb.current.style.height = `${size}px`;
+    thumb.current.style.transform = `translateY(${range > 0 ? (travel * view.scrollTop) / range : 0}px)`;
+  }, [scroller, measure]);
+
+  const observer = useRef<ResizeObserver>(null);
+  useLayoutEffect(() => {
+    const view = scroller.current;
+    if (!view) return;
+    observer.current = new ResizeObserver(update);
+    observer.current.observe(view);
+    view.addEventListener("scroll", update, { passive: true });
+    return () => {
+      observer.current?.disconnect();
+      view.removeEventListener("scroll", update);
+    };
+  }, [scroller, update]);
+
+  // After every drawing, because the content may have changed.
+  useLayoutEffect(() => {
+    for (const child of scroller.current?.children ?? []) observer.current?.observe(child);
+    update();
+  });
+
+  const drag = (event: PointerEvent) => {
+    const view = scroller.current;
+    if (grip.current === null || !view || !bar.current) return;
+    const { travel, range } = measure();
+    const top = event.clientY - bar.current.getBoundingClientRect().top - grip.current;
+    view.scrollTop = travel > 0 ? (top / travel) * range : 0;
+  };
+  const start = (event: PointerEvent) => {
+    if (event.button !== 0 || !thumb.current) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    const box = thumb.current.getBoundingClientRect();
+    const inside = event.clientY >= box.top && event.clientY <= box.bottom;
+    // A press beside the thumb brings the thumb to the pointer.
+    grip.current = inside ? event.clientY - box.top : box.height / 2;
+    drag(event);
+  };
+  const stop = () => {
+    grip.current = null;
+  };
+
+  return (
+    <div className={css.area}>
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: a press beside the items clears the selection, which has a key as well */}
+      <div
+        ref={scroller}
+        data-scroll-area
+        className={`${css.scroller} ${className ?? ""}`}
+        onMouseDown={onMouseDown}
+      >
+        {children}
+      </div>
+      {/* For the pointer only: the content has its own keys. */}
+      <div
+        ref={bar}
+        aria-hidden="true"
+        className={css.bar}
+        onPointerDown={start}
+        onPointerMove={drag}
+        onPointerUp={stop}
+        onLostPointerCapture={stop}
+      >
+        <div ref={thumb} className={css.thumb} />
+      </div>
+    </div>
+  );
+}

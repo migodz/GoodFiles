@@ -140,7 +140,15 @@ export class Listing {
       if (this.#order && frame.revision < this.#order.revision) return false;
       this.#order = frame;
     } else {
-      this.#chunks.push(frame);
+      const replaces = (a: EntriesFrame, b: EntriesFrame) =>
+        a.revision >= b.revision && a.first <= b.first && a.first + a.count >= b.first + b.count;
+      if (this.#chunks.some((chunk) => chunk.revision > frame.revision && replaces(chunk, frame))) {
+        return false;
+      }
+      // Replaced chunks are let go, so that refreshing does not use more and more memory.
+      this.#chunks = [...this.#chunks.filter((chunk) => !replaces(frame, chunk)), frame].sort(
+        (a, b) => a.revision - b.revision,
+      );
     }
     this.#revision = Math.max(this.#revision, frame.revision);
     return true;
@@ -160,8 +168,23 @@ export class Listing {
   }
 
   entryAt(row: number): Entry | null {
-    const id = this.#order?.order[row];
-    return id === undefined ? null : this.entry(id);
+    const id = this.idAt(row);
+    return id === null ? null : this.entry(id);
+  }
+
+  /** Entry number of a row. */
+  idAt(row: number): number | null {
+    return this.#order?.order[row] ?? null;
+  }
+
+  /** Row that shows an entry, -1 when it is not shown. */
+  rowOf(id: number): number {
+    return this.#order?.order.indexOf(id) ?? -1;
+  }
+
+  /** Entry numbers of the rows from `first` up to, not including, `end`. */
+  ids(first = 0, end = this.rows): Uint32Array {
+    return this.#order?.order.subarray(first, end) ?? new Uint32Array();
   }
 
   entry(id: number): Entry | null {
