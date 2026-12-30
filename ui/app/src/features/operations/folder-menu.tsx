@@ -124,7 +124,7 @@ function ItemsMenu({ at, onClose }: Props) {
       ...command("operations.paste", { icon: BLANK, disabled: files === 0 || !canWrite() }),
       onSelect: () => void paste(folder.path).catch(showError),
     },
-    count > 1 && command("rename.open"),
+    command(count > 1 ? "rename.open" : "operations.rename"),
     command("operations.moveTo"),
     command("operations.copyTo"),
     count > 1 && maybe("operations.newFolderWithSelection"),

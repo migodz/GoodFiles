@@ -7,6 +7,7 @@ import {
   ClipboardText,
   Copy,
   CopySimple,
+  CursorText,
   FileText,
   FileZip,
   FolderPlus,
@@ -37,6 +38,7 @@ import { compress, compressAs, extractHere, extractTo } from "./archive/actions"
 import { followClipboard, useClipboard } from "./clipboard";
 import { watchConflicts } from "./conflict/store";
 import { deletePermanently, recycle } from "./deletion";
+import { startNaming } from "./naming/store";
 import { NewButton } from "./new-button";
 import { Overlay } from "./overlay";
 import { canWrite, countSelected, openedFolder, selectedKinds, watch } from "./selected";
@@ -105,6 +107,14 @@ export default defineFeature({
         shortcuts: ["Ctrl+C", "Ctrl+Insert"],
         enabled: () => any() && !textIsSelected(),
         run: () => setClipboard("copy"),
+      },
+      {
+        id: "operations.rename",
+        within: "files",
+        icon: CursorText,
+        shortcuts: ["F2"],
+        enabled: () => countSelected() === 1 && canWrite(),
+        run: () => startNaming(),
       },
       {
         id: "operations.moveTo",

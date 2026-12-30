@@ -14,6 +14,16 @@ export default [
     shows: { role: "menu", message: "folder.command.selectAll" },
   },
   {
+    name: "naming",
+    query: { page: "folder", path, state: "naming" },
+    shows: { role: "textbox", message: "operations.newNameOf" },
+  },
+  {
+    name: "naming-problem",
+    query: { page: "folder", path, state: "naming-problem" },
+    shows: { role: "textbox", message: "operations.newNameOf" },
+  },
+  {
     name: "conflict",
     query: { page: "transfers", state: "conflict" },
     shows: { role: "dialog", message: "operations.conflict.title" },
