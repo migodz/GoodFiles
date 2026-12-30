@@ -19,7 +19,7 @@
 //! - 400: `w` or `edit` is not valid.
 //! - 404: the address is unknown or was released, or the file was changed or removed since. Ask
 //!   for another address.
-//! - 415: the file cannot be shown, also when its contents are only in the cloud by now.
+//! - 415: the file cannot be shown, also when that would need its contents from the cloud.
 //! - 503: the file cannot be read at the moment: its location does not answer, another
 //!   application has it open, or access is denied. The same address may work later.
 //!
@@ -27,7 +27,9 @@
 //! need nothing else; a `<video>` with subtitles needs `crossorigin="anonymous"`.
 //!
 //! No command and no address downloads a file whose contents are only in the cloud. The listing
-//! tells which files these are (`CLOUD_ONLY`).
+//! tells which files these are (`CLOUD_ONLY`). Thumbnails that are at hand without a download,
+//! in the cache or from the program of the cloud service, are shown all the same, and so are
+//! cached ones of a location that is not connected.
 
 use crate::{Empty, ErrorInfo, ItemRef, Secret, TaskId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
@@ -67,7 +69,8 @@ pub struct Visuals {
 
 /// Reading may take long, for example on a slow network. `request` is chosen by the caller,
 /// here and in the other parameters that have it: every request of a window has a higher number
-/// than the ones before. `media.cancelPreview` gives one up.
+/// than the ones before; a page that was loaded anew may begin again. `media.cancelPreview`
+/// gives one up.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PreviewParams {
     pub item: ItemRef,
@@ -117,15 +120,18 @@ pub enum Preview {
         /// An original is kept, so that it can be restored.
         edited: Option<EditedImage>,
         /// `media.applyEdit` can replace the file. `false` for RAW, animations and files with
-        /// several pages or layers, of which only a copy can be saved.
+        /// several pages or layers, of which only a copy can be saved, and for formats that
+        /// cannot be written, such as SVG.
         replaceable: bool,
         /// Of a Photoshop file.
         layers: Option<Layers>,
     },
-    /// Pages are pictures: `<url>/<page>`, from 1, with `?w=<px>`.
+    /// Pages are pictures: `<url>/<page>`, from 1, with `?w=<px>`. For PDF, and for every other
+    /// document whose pages can be drawn as they are printed.
     Pages {
         url: String,
-        /// Width and height of every page in points, as it is shown.
+        /// Width and height of every page in points, as it is shown. Of the first 10,000 pages;
+        /// more are not shown.
         sizes: Vec<(f32, f32)>,
         /// At most 1,000.
         outline: Vec<OutlineItem>,
@@ -137,6 +143,9 @@ pub enum Preview {
         outline: Vec<Heading>,
         /// Picture of the first page, when the file contains one.
         cover: Option<VisualInfo>,
+        /// A preview program that is installed on this computer, such as that of Office, can
+        /// show it with its layout; see `shell.placePreview`.
+        program: bool,
     },
     Text {
         /// The first 1 MB.
@@ -150,6 +159,8 @@ pub enum Preview {
         truncated: bool,
         /// Markdown as it is meant to look; `media.richText` returns more.
         formatted: Option<RichText>,
+        /// Headings of the whole Markdown file, at most 1,000.
+        outline: Vec<Heading>,
     },
     /// `media.sheetCells` returns the contents.
     Sheets { sheets: Vec<Sheet> },
@@ -166,13 +177,14 @@ pub enum Preview {
     },
     /// `media.archiveEntries` returns the contents.
     Archive {
-        /// Files and folders at every depth.
-        items: u32,
+        /// At every depth.
+        files: u32,
+        folders: u32,
         /// Once extracted.
         bytes: f64,
         /// Extracting needs a password.
         encrypted: bool,
-        /// Even the names need the password. `items` and `bytes` are then 0.
+        /// Even the names need the password. The numbers are then 0.
         names_encrypted: bool,
     },
     Font {
@@ -452,7 +464,7 @@ pub struct Waveform {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct KeyFrames {
-    /// Evenly distributed, at most 8.
+    /// 5, evenly distributed; fewer of a video that is shorter than 5 seconds.
     pub items: Vec<KeyFrame>,
 }
 
@@ -667,8 +679,10 @@ pub struct Crop {
 /// and restoring it brings back the one before.
 ///
 /// Originals are kept in the data of the application, apart from the cache, and
-/// `media.clearCache` leaves them alone. They are found by the path and by the contents of the
-/// file, so that they also belong to a file that was moved, renamed or copied.
+/// `media.clearCache` leaves them alone. They are looked up by the contents of the file first,
+/// so that they also belong to one that was moved, renamed or copied, and then by its path. The
+/// path counts only for a file that Windows still knows as the same one, not for another that
+/// took its place.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EditedImage {
     /// What was done to the original. `null` when another program has changed the file since:
@@ -770,7 +784,8 @@ pub struct ApplyImageEdit {
 #[serde(rename_all = "camelCase")]
 pub struct RestoreOriginals {
     pub items: Vec<ItemRef>,
-    /// Saves the originals beside the files, under names that are free.
+    /// Saves all originals of the files beside them, under names that are free, and leaves the
+    /// files alone.
     pub as_copy: bool,
 }
 
@@ -867,7 +882,8 @@ pub struct CacheInfo {
 contract! {
     commands {
         /// Reads only the beginning of each file. Pictures whose size cannot be read have width
-        /// and height 0. For files in the cloud there is no address and no size.
+        /// and height 0. For files in the cloud and on locations that are not connected there is
+        /// an address and a size only when a thumbnail is at hand, see above.
         GetVisuals = "media.visuals" (VisualsParams) -> Visuals;
         /// Pictures that left the screen before they appeared. WebView2 does not tell the host
         /// that a page has given up a request, so the interface does. Decoding that has not
@@ -908,8 +924,10 @@ contract! {
         CancelExtraction = "media.cancelExtraction" (Extraction) -> Empty;
         GetProperties = "media.properties" (PropertiesParams) -> PropertiesOfItems;
         /// Each picture succeeds or fails on its own. One that cannot be replaced, see
-        /// `Preview::Image`, fails with `unsupported`. Tasks of this and the next three commands
-        /// that concern the same file run in the order in which they arrived.
+        /// `Preview::Image`, fails with `unsupported`.
+        ///
+        /// Tasks of `applyEdit`, `convert`, `undoEdit` and `restoreOriginal` that concern the
+        /// same file run in the order in which they arrived.
         ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;
         /// Progress arrives as `media.editProgress`, as for `media.applyEdit`.
         Convert = "media.convert" (ConvertImages) -> EditTask;
@@ -918,9 +936,12 @@ contract! {
         /// Of a task that runs or is one of the latest 20.
         GetEditResults = "media.editResults" (EditResultsQuery) -> EditResults;
         /// Gives the files that the task has replaced the contents they had before, also after
-        /// it was cancelled; those that were changed since fail with `changed`. Copies stay,
-        /// `ops` moves them to the recycle bin. For the latest 20 tasks, others fail with
-        /// `notFound`.
+        /// it was cancelled, and with them what `Preview::Image::edited` said; those that were
+        /// changed since fail with `changed`. Copies stay, `ops` moves them to the recycle bin.
+        ///
+        /// For tasks of `applyEdit` and `restoreOriginal`, and for those of this command, which
+        /// repeats the change. The latest 20 of all windows can be undone until the application
+        /// ends; others fail with `notFound`.
         UndoEdit = "media.undoEdit" (EditTask) -> EditTask;
         SuggestEdit = "media.suggestEdit" (SuggestParams) -> EditSuggestion;
         GetEditFrame = "media.editFrame" (EditFrameParams) -> EditFrame;

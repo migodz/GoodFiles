@@ -318,8 +318,10 @@ export type EditTask = { task: TaskId, };
  * and restoring it brings back the one before.
  *
  * Originals are kept in the data of the application, apart from the cache, and
- * `media.clearCache` leaves them alone. They are found by the path and by the contents of the
- * file, so that they also belong to a file that was moved, renamed or copied.
+ * `media.clearCache` leaves them alone. They are looked up by the contents of the file first,
+ * so that they also belong to one that was moved, renamed or copied, and then by its path. The
+ * path counts only for a file that Windows still knows as the same one, not for another that
+ * took its place.
  */
 export type EditedImage = { 
 /**
@@ -666,7 +668,7 @@ export type KeyFrame = { timeMs: number, url: string, };
 
 export type KeyFrames = { 
 /**
- * Evenly distributed, at most 8.
+ * 5, evenly distributed; fewer of a video that is shorter than 5 seconds.
  */
 items: Array<KeyFrame>, };
 
@@ -1060,7 +1062,8 @@ animated: boolean,
 edited: EditedImage | null, 
 /**
  * `media.applyEdit` can replace the file. `false` for RAW, animations and files with
- * several pages or layers, of which only a copy can be saved.
+ * several pages or layers, of which only a copy can be saved, and for formats that
+ * cannot be written, such as SVG.
  */
 replaceable: boolean, 
 /**
@@ -1068,7 +1071,8 @@ replaceable: boolean,
  */
 layers: Layers | null, } | { "kind": "pages", url: string, 
 /**
- * Width and height of every page in points, as it is shown.
+ * Width and height of every page in points, as it is shown. Of the first 10,000 pages;
+ * more are not shown.
  */
 sizes: Array<[number, number]>, 
 /**
@@ -1082,7 +1086,12 @@ outline: Array<Heading>,
 /**
  * Picture of the first page, when the file contains one.
  */
-cover: VisualInfo | null, } | { "kind": "text", 
+cover: VisualInfo | null, 
+/**
+ * A preview program that is installed on this computer, such as that of Office, can
+ * show it with its layout; see `shell.placePreview`.
+ */
+program: boolean, } | { "kind": "text", 
 /**
  * The first 1 MB.
  */
@@ -1102,7 +1111,11 @@ lines: number | null, truncated: boolean,
 /**
  * Markdown as it is meant to look; `media.richText` returns more.
  */
-formatted: RichText | null, } | { "kind": "sheets", sheets: Array<Sheet>, } | { "kind": "media", 
+formatted: RichText | null, 
+/**
+ * Headings of the whole Markdown file, at most 1,000.
+ */
+outline: Array<Heading>, } | { "kind": "sheets", sheets: Array<Sheet>, } | { "kind": "media", 
 /**
  * For a player, which asks for parts of the file. See above for `crossorigin`.
  */
@@ -1112,9 +1125,9 @@ url: string, video: boolean, width: number, height: number, durationMs: number,
  */
 cover: VisualInfo | null, subtitles: Array<Subtitles>, } | { "kind": "archive", 
 /**
- * Files and folders at every depth.
+ * At every depth.
  */
-items: number, 
+files: number, folders: number, 
 /**
  * Once extracted.
  */
@@ -1124,7 +1137,7 @@ bytes: number,
  */
 encrypted: boolean, 
 /**
- * Even the names need the password. `items` and `bytes` are then 0.
+ * Even the names need the password. The numbers are then 0.
  */
 namesEncrypted: boolean, } | { "kind": "font", 
 /**
@@ -1143,7 +1156,8 @@ weights: Array<number>, };
 /**
  * Reading may take long, for example on a slow network. `request` is chosen by the caller,
  * here and in the other parameters that have it: every request of a window has a higher number
- * than the ones before. `media.cancelPreview` gives one up.
+ * than the ones before; a page that was loaded anew may begin again. `media.cancelPreview`
+ * gives one up.
  */
 export type PreviewParams = { item: ItemRef, request: number, };
 
@@ -1313,7 +1327,8 @@ export type ResolvedTheme = "light" | "dark";
 
 export type RestoreOriginals = { items: Array<ItemRef>, 
 /**
- * Saves the originals beside the files, under names that are free.
+ * Saves all originals of the files beside them, under names that are free, and leaves the
+ * files alone.
  */
 asCopy: boolean, };
 
