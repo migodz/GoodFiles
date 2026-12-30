@@ -723,7 +723,7 @@
 ### 操作
 
 - “重新启动”执行 `app.installUpdate`。有未结束的传输时，包括只有已暂停、需要处理或等待重新连接的任务，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。上述任务未结束时继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
-- “导出…”打开系统的保存窗口，内容包括全部设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用和操作记录。
+- “导出…”打开系统的保存窗口，内容包括设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用、操作记录，以及 `ai.enabled`、`ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`、`mcp.enabled`、`settings.sendErrorReports`、`settings.historyDays`。文件中含有这 8 项时，导入时忽略，当前的取值不变，以免恢复已失效的读取权限、重新启用已关闭的功能，或清除已有的记录和尚未发送的错误报告。该限制由 `settings.export` 和 `settings.import` 执行，不得先写入再更正，`settings.changed` 也不包含所忽略的设置项。
 - “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。处理方式如下：
 
 | 内容 | 处理 |
