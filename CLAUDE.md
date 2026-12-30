@@ -24,4 +24,18 @@
 
 ## 常用命令
 
-待工程骨架合入后补充。
+架构、模块分工与目录负责方见 [docs/architecture/](docs/architecture/README.md)。
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm install` | 安装界面依赖 |
+| `pnpm dev` | 在浏览器中运行界面，使用示例数据 |
+| `pnpm check:ui` | 界面的格式、类型、令牌、文案与单元测试 |
+| `pnpm check:rust` | Rust 的格式、静态检查、测试与契约比对 |
+| `pnpm test:browser` | 浏览器测试与全部界面截图，输出到 `test-results/` |
+| `pnpm contracts`、`pnpm tokens` | 修改契约或设计令牌后重新生成文件 |
+| `pnpm build && cargo run -p gf-app` | 构建界面并启动应用，仅限 Windows |
+| `pnpm test:host` | 测试已构建的应用，仅限 Windows |
+| `pnpm perf` | 测量性能，仅限 Windows |
+
+在 Linux 上可用 `cargo clippy --target x86_64-pc-windows-gnu -p gf-app` 检查 Windows 代码。云端环境已预装浏览器时，设置 `CHROMIUM=<浏览器路径>` 后运行浏览器测试。

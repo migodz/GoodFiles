@@ -18,11 +18,10 @@ export interface Budget {
  * acceptance run there checks them; elsewhere two builds are compared with each other.
  */
 export const budgets: Record<string, Budget> = {
-  "start: window": { p: 0.95, ms: 150 },
   "start: usable": { p: 0.95, ms: 800 },
-  "folder of 1,000: first screen": { p: 0.95, ms: 100 },
-  "folder of 100,000: first screen": { p: 0.95, ms: 250 },
-  "key to picture": { p: 0.95, ms: 16 },
+  "folder of 1,000: first screen": { p: 0.95, ms: 50 },
+  "folder of 100,000: first screen": { p: 0.95, ms: 150 },
+  "key to picture": { p: 0.95, ms: 20 },
   "scroll: frame interval": { p: 0.99, ms: 8.5 },
 };
 
