@@ -1,9 +1,9 @@
 //! Summary, translation and tables of one document.
 
-use crate::asking::{Data, ask, in_order, language, line, list, object};
+use crate::asking::{Data, ask, in_order, language, line, list, object, position};
 use crate::job::{Item, Job};
 use crate::model::{Part, Prompt, tokens};
-use crate::reading::{Document, Text, chunks, divide, read, room, with_pages};
+use crate::reading::{Text, chunks, divide, read, room, with_pages};
 use gf_contracts::ai::{
     AiUpdate, BlockStyle, ExtractedTable, PageRange, ReadCategory, SummaryPoint, TextBlock,
 };
@@ -24,13 +24,7 @@ const REPORT_EVERY: Duration = Duration::from_millis(100);
 pub fn summarise(job: &Job, item: &ItemRef) -> Result<bool> {
     let item = job.item(item)?;
     let language = language(&job.language)?;
-    let mut text = match read(job, &item)? {
-        Document::Text(text) => text,
-        Document::Picture { picture, pages } => {
-            summary(job, &language, &Data::new(), Part::Picture(picture), 0)?;
-            return Ok(pages);
-        }
-    };
+    let mut text = read(job, &item)?;
     text.limit(MOST_SUMMARISED);
     let room = room(job, usize::MAX);
     let mut parts = chunks(&text.paragraphs, room);
@@ -170,20 +164,30 @@ fn read_summary(text: &str, pages: u32, complete: bool) -> (String, Vec<SummaryP
     (paragraph, points)
 }
 
-/// Takes a reference such as `[3-5]` off the end. Pages that the document does not have are
+/// Takes references such as `[3-5]` off the end. Pages that the document does not have are
 /// dropped.
 fn split_pages(point: &str, pages: u32) -> (&str, Option<PageRange>) {
-    let point = point.trim_end();
-    let ended = point.trim_end_matches(['.', '。']);
-    let found = ended
-        .strip_suffix([']', '】'])
-        .and_then(|text| text.rsplit_once(['[', '【']));
-    let Some((before, reference)) = found.filter(|_| pages > 0) else {
-        return (point, None);
-    };
+    let mut rest = point.trim_end();
+    let mut all: Option<PageRange> = None;
+    while let Some((before, found)) = split_reference(rest).filter(|_| pages > 0) {
+        rest = before;
+        if 1 <= found.first && found.first <= found.last && found.last <= pages {
+            all = Some(all.map_or(found, |all| PageRange {
+                first: all.first.min(found.first),
+                last: all.last.max(found.last),
+            }));
+        }
+    }
+    (rest, all)
+}
+
+/// What is before the last reference, and its pages.
+fn split_reference(point: &str) -> Option<(&str, PageRange)> {
+    let ended = point.trim_end_matches([' ', '.', '。', ',', '，', '、']);
+    let (before, reference) = ended.strip_suffix([']', '】'])?.rsplit_once(['[', '【'])?;
     let known = |c: char| c.is_ascii_digit() || " -–—,，、~pages.第页".contains(c);
-    if !reference.chars().all(known) {
-        return (point, None);
+    if !reference.chars().all(known) || !reference.contains(|c: char| c.is_ascii_digit()) {
+        return None;
     }
     let numbers = reference
         .split(|c: char| !c.is_ascii_digit())
@@ -192,9 +196,7 @@ fn split_pages(point: &str, pages: u32) -> (&str, Option<PageRange>) {
     let (first, last) = numbers.fold((u32::MAX, 0), |(first, last), number| {
         (first.min(number), last.max(number))
     });
-    let range = PageRange { first, last };
-    let valid = 1 <= first && first <= last && last <= pages;
-    (before, valid.then_some(range))
+    Some((before, PageRange { first, last }))
 }
 
 /// The interface has these two languages.
@@ -249,7 +251,8 @@ struct Piece<'a> {
 
 #[derive(Deserialize)]
 struct Translated {
-    id: usize,
+    #[serde(deserialize_with = "position")]
+    id: Option<usize>,
     level: i64,
     text: String,
 }
@@ -259,13 +262,7 @@ pub fn translate(job: &Job, item: &ItemRef, target: Option<&str>) -> Result<bool
         language(target)?;
     }
     let item = job.item(item)?;
-    let mut text = match read(job, &item)? {
-        Document::Text(text) => text,
-        Document::Picture { picture, pages } => {
-            translate_picture(job, Part::Picture(picture), target)?;
-            return Ok(pages);
-        }
-    };
+    let mut text = read(job, &item)?;
     text.limit(MOST_TRANSLATED);
     let sample: String = text
         .paragraphs
@@ -426,7 +423,7 @@ fn translate_pieces(
             break;
         };
         for block in answer.blocks {
-            let Some(&index) = missing.get(block.id) else {
+            let Some(&index) = block.id.and_then(|id| missing.get(id)) else {
                 continue;
             };
             if results[index].is_none() && !block.text.trim().is_empty() {
@@ -436,68 +433,6 @@ fn translate_pieces(
         }
     }
     Ok(results)
-}
-
-fn translate_picture(job: &Job, picture: Part, target: Option<&str>) -> Result<()> {
-    let first = target.unwrap_or(&job.language);
-    let second = target.unwrap_or_else(|| other_language(&job.language));
-    let mut system = format!(
-        "Translate all text in the picture into {}.",
-        language(first)?
-    );
-    if first != second {
-        system.push_str(&format!(
-            " If it already is in that language, translate it into {} instead.",
-            language(second)?
-        ));
-    }
-    system.push_str(
-        " Tell the target you used, and return the text in reading order, one block for each \
-         heading, paragraph and list item. Set level from 1 to 6 for headings and 0 for others.",
-    );
-    #[derive(Deserialize)]
-    struct Block {
-        level: i64,
-        list: bool,
-        text: String,
-    }
-    #[derive(Deserialize)]
-    struct Answer {
-        target: String,
-        blocks: Vec<Block>,
-    }
-    let schema = object(json!({
-        "target": {"type": "string", "enum": if first == second { vec![first] } else { vec![first, second] }},
-        "blocks": list(object(json!({
-            "level": {"type": "integer"},
-            "list": {"type": "boolean"},
-            "text": {"type": "string"},
-        }))),
-    }));
-    let system = system + &Data::new().rule();
-    let answer =
-        ask::<Answer>(job, system, vec![picture], schema, 4_000)?.ok_or(ErrorCode::TooLarge)?;
-    let blocks: Vec<_> = answer
-        .blocks
-        .into_iter()
-        .filter(|block| !block.text.trim().is_empty())
-        .map(|block| TextBlock {
-            style: match block.level {
-                _ if block.list => BlockStyle::ListItem,
-                level @ 1..=6 => BlockStyle::Heading { level: level as u8 },
-                _ => BlockStyle::Paragraph,
-            },
-            text: block.text.trim().to_owned(),
-        })
-        .collect();
-    if blocks.is_empty() {
-        return Err(ErrorCode::Unsupported.into());
-    }
-    (job.report)(AiUpdate::Translation {
-        target: answer.target,
-        blocks,
-    });
-    Ok(())
 }
 
 #[derive(Deserialize)]
@@ -514,46 +449,60 @@ pub fn tables(job: &Job, item: &ItemRef) -> Result<bool> {
     {
         return Ok(truncated);
     }
-    let mut text = match read(job, &item)? {
-        Document::Text(text) => text,
-        Document::Picture { picture, pages } => {
-            let found = find_tables(job, &Data::new(), vec![Part::Picture(picture)])?;
-            let page = pages.then_some(1);
-            let tables = found.into_iter().filter_map(|t| table(page, t.rows));
-            report_tables(job, tables.collect());
-            return Ok(pages);
-        }
-    };
+    let mut text = read(job, &item)?;
     text.limit(MOST_SEARCHED_FOR_TABLES);
     let parts = chunks(&text.paragraphs, room(job, 2_000));
-    // The last table of a part can go on in the next one.
-    let mut open: Option<ExtractedTable> = None;
+    let mut found = Tables::default();
     in_order(
         job,
         job.model.parallel(),
         &parts,
         |job, part| tables_in(job, part),
-        |found| {
-            let mut ready = vec![];
-            for (index, (table, continues)) in found.into_iter().enumerate() {
-                match &mut open {
-                    Some(open)
-                        if index == 0 && continues && open.rows[0].len() == table.rows[0].len() =>
-                    {
-                        open.rows.extend(table.rows);
-                    }
-                    _ => ready.extend(open.replace(table)),
-                }
-            }
-            report_tables(job, ready);
+        |more| {
+            found.append(more);
+            let complete = found.all.len().saturating_sub(1);
+            report_tables(job, found.all.drain(..complete));
             Ok(())
         },
     )?;
-    report_tables(job, open.into_iter().collect());
+    report_tables(job, found.all);
     Ok(text.truncated)
 }
 
-fn report_tables(job: &Job, tables: Vec<ExtractedTable>) {
+/// Tables in one part of a document or in several that follow each other.
+#[derive(Default)]
+struct Tables {
+    all: Vec<ExtractedTable>,
+    /// The first one began before this part.
+    continues: bool,
+    /// The last one can go on in the next part.
+    open: bool,
+}
+
+impl Tables {
+    /// Adds those of the next part.
+    fn append(&mut self, more: Tables) {
+        let mut tables = more.all.into_iter().peekable();
+        if self.open
+            && more.continues
+            && let Some(open) = self.all.last_mut()
+            && let width = open.rows[0].len()
+            && let Some(rest) = tables.next_if(|table| table.rows[0].len() <= width)
+        {
+            open.rows.extend(rest.rows.into_iter().map(|mut row| {
+                row.resize(width, String::new());
+                row
+            }));
+        }
+        self.all.extend(tables);
+        self.open = more.open;
+    }
+}
+
+fn report_tables(job: &Job, tables: impl IntoIterator<Item = ExtractedTable>) {
+    // Text in one column is no table.
+    let wide = |table: &ExtractedTable| table.rows[0].len() > 1;
+    let tables: Vec<_> = tables.into_iter().filter(wide).collect();
     if !tables.is_empty() {
         (job.report)(AiUpdate::Tables { tables });
     }
@@ -578,19 +527,19 @@ fn sheets(job: &Job, item: &Item) -> Result<Option<bool>> {
     let tables = (1..)
         .zip(sheets)
         .filter_map(|(page, sheet)| table(Some(page), sheet.rows));
-    report_tables(job, tables.collect());
+    report_tables(job, tables);
     Ok(Some(truncated))
 }
 
-fn tables_in(job: &Job, part: &[Paragraph]) -> Result<Vec<(ExtractedTable, bool)>> {
+fn tables_in(job: &Job, part: &[Paragraph]) -> Result<Tables> {
     let data = Data::new();
     let document = data.wrap("document", &with_pages(part));
-    let found = match find_tables(job, &data, vec![Part::Text(document)]) {
+    let found = match find_tables(job, &data, document) {
         // The answer was too long: the tables in half of the text make a shorter one.
         Err(error) if error.code == ErrorCode::TooLarge && part.len() > 1 => {
             let (first, second) = part.split_at(part.len() / 2);
             let mut found = tables_in(job, first)?;
-            found.extend(tables_in(job, second)?);
+            found.append(tables_in(job, second)?);
             return Ok(found);
         }
         found => found?,
@@ -600,14 +549,19 @@ fn tables_in(job: &Job, part: &[Paragraph]) -> Result<Vec<(ExtractedTable, bool)
         let known = page.filter(|page| part.iter().any(|p| p.page == Some(*page)));
         known.or(part.first().and_then(|p| p.page))
     };
-    Ok(found
-        .into_iter()
-        .filter_map(|t| Some((table(on_page(t.page), t.rows)?, t.continues)))
-        .collect())
+    let tables = found.into_iter();
+    let (continues, all): (Vec<_>, Vec<_>) = tables
+        .filter_map(|found| Some((found.continues, table(on_page(found.page), found.rows)?)))
+        .unzip();
+    Ok(Tables {
+        continues: continues.first() == Some(&true),
+        open: !all.is_empty(),
+        all,
+    })
 }
 
 /// Fails with `tooLarge` when they do not fit in an answer.
-fn find_tables(job: &Job, data: &Data, parts: Vec<Part>) -> Result<Vec<FoundTable>> {
+fn find_tables(job: &Job, data: &Data, document: String) -> Result<Vec<FoundTable>> {
     #[derive(Deserialize)]
     struct Answer {
         tables: Vec<FoundTable>,
@@ -625,12 +579,14 @@ fn find_tables(job: &Job, data: &Data, parts: Vec<Part>) -> Result<Vec<FoundTabl
         "continues": {"type": "boolean"},
         "rows": list(list(json!({"type": "string"}))),
     })))}));
-    let answer = ask::<Answer>(job, system.to_owned() + &data.rule(), parts, schema, 4_000)?;
+    let system = system.to_owned() + &data.rule();
+    let parts = vec![Part::Text(document)];
+    let answer = ask::<Answer>(job, system, parts, schema, 4_000)?;
     Ok(answer.ok_or(ErrorCode::TooLarge)?.tables)
 }
 
-/// Fills up short rows and leaves out empty rows and columns at the end. `None` for what is no
-/// table.
+/// Fills up short rows and leaves out empty rows and columns at the end. `None` when nothing is
+/// left.
 fn table(page: Option<u32>, rows: Vec<Vec<String>>) -> Option<ExtractedTable> {
     let mut rows: Vec<Vec<String>> = rows
         .into_iter()
@@ -641,7 +597,7 @@ fn table(page: Option<u32>, rows: Vec<Vec<String>>) -> Option<ExtractedTable> {
         let last = row.iter().rposition(|cell| !cell.is_empty());
         last.map_or(0, |last| last + 1)
     };
-    let width = rows.iter().map(used).max().filter(|width| *width > 1)?;
+    let width = rows.iter().map(used).max()?;
     for row in &mut rows {
         row.resize(width, String::new());
     }

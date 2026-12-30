@@ -1,7 +1,7 @@
 //! Searches by description. The index finds candidates, and the model judges them; it never
 //! names a file itself, so it can only choose among what the search returned.
 
-use crate::asking::{Data, ask, in_order, language, line, list, object};
+use crate::asking::{Data, ask, ask_seeing, in_order, language, line, list, object, position};
 use crate::clock::Date;
 use crate::interpret::kind_name;
 use crate::job::{Item, Job};
@@ -20,7 +20,7 @@ use gf_runtime::Result;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const CANDIDATES: usize = 200;
 /// Candidates whose contents are looked at; for the others, the name has to do.
@@ -272,16 +272,9 @@ fn describe(job: &Job, item: &Item) -> Result<(String, Vec<String>)> {
         about: String,
         words: Vec<String>,
     }
-    let picture = match item.kind {
-        FileKind::Folder => return Err(ErrorCode::Unsupported.into()),
-        // The name of a photo says nothing, so there is no way around looking at it.
-        FileKind::Image => Some(Part::Picture(job.picture(item)?)),
-        _ => None,
-    };
-    let seen = match picture {
-        Some(picture) => Some(picture),
-        None => readable(job.glimpse(item, room(job, 3_000)))?,
-    };
+    if item.kind == FileKind::Folder {
+        return Err(ErrorCode::Unsupported.into());
+    }
     let data = Data::new();
     let system = format!(
         "Someone looks for files that resemble one file. Say what is characteristic of it.\n\
@@ -294,11 +287,18 @@ fn describe(job: &Job, item: &Item) -> Result<(String, Vec<String>)> {
     let schema = object(json!({"about": {"type": "string"}, "words": strings()}));
     let known = json!({"name": line(&item.name, 150), "kind": kind_name(item.kind)});
     let mut parts = vec![Part::Text(data.wrap("file", &known.to_string()))];
-    match seen {
-        Some(Part::Text(text)) => parts.push(Part::Text(data.wrap("beginning", &text))),
-        picture => parts.extend(picture),
+    let mut pictures = vec![];
+    // The name of a photo says nothing, so there is no way around looking at it.
+    if item.kind == FileKind::Image {
+        parts.push(Part::Picture(job.picture(item)?));
+    } else {
+        match readable(job.glimpse(item, room(job, 3_000)))? {
+            Some(Part::Text(text)) => parts.push(Part::Text(data.wrap("beginning", &text))),
+            picture => pictures.extend(picture),
+        }
     }
-    let answer = ask::<Answer>(job, system + &data.rule(), parts, schema, 600)?
+    let system = system + &data.rule();
+    let answer = ask_seeing::<Answer>(job, system, parts, pictures, schema, 600)?
         .ok_or(ErrorCode::Internal)?;
     Ok((line(&answer.about, 300), usable_words(answer.words)))
 }
@@ -315,6 +315,8 @@ fn readable(seen: Result<Option<Part>>) -> Result<Option<Part>> {
 struct Candidates<'a> {
     job: &'a Job<'a>,
     session: Session<'a>,
+    /// When the searches have taken long enough.
+    end: Instant,
     found: Vec<(f64, SearchHit)>,
     places: HashMap<String, usize>,
     left_out: HashSet<String>,
@@ -331,6 +333,7 @@ impl<'a> Candidates<'a> {
         Ok(Self {
             job,
             session: job.searches.session(),
+            end: Instant::now() + SEARCHING,
             found: vec![],
             places: HashMap::new(),
             left_out,
@@ -415,6 +418,10 @@ impl<'a> Candidates<'a> {
         scope: SearchScope,
         filters: &SearchFilters,
     ) -> Result<Vec<SearchHit>> {
+        let left = self.end.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(vec![]);
+        }
         let params = SearchParams {
             id: QueryId {
                 session: 0,
@@ -433,7 +440,7 @@ impl<'a> Candidates<'a> {
             offset: 0,
             limit: CANDIDATES as u32,
         };
-        Ok(self.session.ask(self.job, params, PATIENCE)?.hits)
+        Ok(self.session.ask(self.job, params, PATIENCE.min(left))?.hits)
     }
 
     /// The most promising ones that still exist and are not closed, wherever a link leads.
@@ -456,7 +463,8 @@ impl<'a> Candidates<'a> {
 
 #[derive(Deserialize)]
 struct Verdict {
-    id: usize,
+    #[serde(deserialize_with = "position")]
+    id: Option<usize>,
     #[serde(rename = "match")]
     fit: String,
     reason: String,
@@ -557,9 +565,7 @@ fn batches<'a>(job: &Job, hits: &'a [SearchHit]) -> Vec<Batch<'a>> {
     for (index, hit) in hits.iter().enumerate() {
         let seen = match hit.kind {
             _ if index >= OPENED => 0,
-            FileKind::Image | FileKind::Video | FileKind::Design
-                if job.may_read(ReadCategory::Images) =>
-            {
+            FileKind::Image | FileKind::Video | FileKind::Design if job.sees() => {
                 PICTURE_TOKENS + 20
             }
             _ => GLIMPSE_TOKENS,
@@ -615,7 +621,10 @@ fn verdicts(
             let seen = seen.and_then(|item| job.glimpse(&item, GLIMPSE_TOKENS));
             match readable(seen)? {
                 Some(Part::Text(text)) => known["beginning"] = json!(text),
-                Some(picture) => pictures.push((id, picture)),
+                Some(picture) => {
+                    pictures.push(Part::Text(format!("Picture of the file with id {id}:")));
+                    pictures.push(picture);
+                }
                 None => {}
             }
         }
@@ -651,10 +660,6 @@ fn verdicts(
         "emphasis": {"type": ["string", "null"]},
     })))}));
     let mut parts = vec![Part::Text(data.wrap("files", &json!(shown).to_string()))];
-    for (id, picture) in pictures {
-        parts.push(Part::Text(format!("Picture of the file with id {id}:")));
-        parts.push(picture);
-    }
     if let Some(about) = about {
         // What a file is about was written by the model from that file.
         parts.push(Part::Text(data.wrap("wanted", about)));
@@ -663,7 +668,9 @@ fn verdicts(
     struct Answer {
         files: Vec<Verdict>,
     }
-    let Some(answer) = ask::<Answer>(job, system + &data.rule(), parts, schema, 2_000)? else {
+    let system = system + &data.rule();
+    let answer = ask_seeing::<Answer>(job, system, parts, pictures, schema, 2_000)?;
+    let Some(answer) = answer else {
         // Too long for one answer.
         let (first, second) = batch.split_at(batch.len() / 2);
         if first.is_empty() {
@@ -677,7 +684,7 @@ fn verdicts(
     let files = answer.files.into_iter();
     Ok(files
         .filter(|verdict| seen.insert(verdict.id))
-        .filter_map(|verdict| Some((batch.get(verdict.id)?.0, verdict)))
+        .filter_map(|verdict| Some((batch.get(verdict.id?)?.0, verdict)))
         .collect())
 }
 

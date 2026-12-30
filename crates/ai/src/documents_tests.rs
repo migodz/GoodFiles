@@ -411,7 +411,7 @@ fn a_table_whose_answers_are_too_long_stays_one() {
 
 #[test]
 fn only_neighbouring_parts_make_one_table() {
-    let long = "数据".repeat(100);
+    let long = "数据".repeat(150);
     let tables_of = |second: Value| {
         let mut world = World::new(move |asked| {
             let table = |continues, rows| json!({"tables": [{"page": null, "continues": continues, "rows": rows}]});
@@ -424,8 +424,8 @@ fn only_neighbouring_parts_make_one_table() {
             }
         });
         world.model.room = 1_300;
-        let paragraphs = ["first", &long, "second", &long, "third", &long];
-        let item = world.document("a.txt", &paragraphs.map(|text| (text, None)));
+        let parts = ["first", "second", "third"].map(|name| format!("{name} {long}"));
+        let item = world.document("a.txt", &parts.each_ref().map(|text| (&**text, None)));
         let (result, updates) = world.run(&[CONTENTS], |job| tables(job, &item));
         result.unwrap();
         assert_eq!(world.model.asked.lock().unwrap().len(), 3);

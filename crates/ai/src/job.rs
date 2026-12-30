@@ -12,7 +12,8 @@ use gf_contracts::path::path_text;
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, ItemRef, TimestampMs};
 use gf_runtime::{CancelToken, Context, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -37,6 +38,8 @@ pub struct Job<'a> {
     /// Of what the model writes for the user, as a BCP 47 tag.
     pub language: String,
     pub closed: Closed,
+    /// Whether the model turned out not to accept pictures.
+    pub blind: Arc<AtomicBool>,
     pub searches: &'a Searches,
 }
 
@@ -49,6 +52,11 @@ impl Job<'_> {
 
     pub fn may_read(&self, category: ReadCategory) -> bool {
         self.allowed.contains(&category)
+    }
+
+    /// Whether pictures are of use where the task can do without them.
+    pub fn sees(&self) -> bool {
+        self.may_read(ReadCategory::Images) && !self.blind.load(Ordering::Relaxed)
     }
 
     /// Fails with `excluded` for an item in a closed folder.
@@ -87,9 +95,7 @@ impl Job<'_> {
     /// did not allow it.
     pub fn glimpse(&self, item: &Item, longest: usize) -> Result<Option<Part>> {
         let seen = match item.kind {
-            FileKind::Image | FileKind::Video | FileKind::Design
-                if self.may_read(ReadCategory::Images) =>
-            {
+            FileKind::Image | FileKind::Video | FileKind::Design if self.sees() => {
                 self.picture(item).map(Part::Picture)
             }
             FileKind::Document

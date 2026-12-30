@@ -6,6 +6,7 @@ use crate::schema;
 use gf_contracts::ErrorCode;
 use gf_runtime::{CancelToken, Result};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use std::hash::{BuildHasher, RandomState};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -106,6 +107,36 @@ pub fn ask<T: DeserializeOwned>(
         .and_then(|schema| schema::read(&answer.text, schema).ok())
         .and_then(|value| serde_json::from_value(value).ok());
     read.map(Some).ok_or_else(|| ErrorCode::Internal.into())
+}
+
+/// As [`ask`], with pictures that help but are not necessary. A model that does not accept them
+/// gets none for the rest of the task.
+pub fn ask_seeing<T: DeserializeOwned>(
+    job: &Job,
+    system: String,
+    parts: Vec<Part>,
+    pictures: Vec<Part>,
+    schema: Value,
+    longest: u32,
+) -> Result<Option<T>> {
+    if job.sees() && !pictures.is_empty() {
+        let all = parts.iter().cloned().chain(pictures).collect();
+        match ask(job, system.clone(), all, schema.clone(), longest) {
+            Err(error) if error.code == ErrorCode::ModelUnsupported => {
+                job.blind.store(true, Ordering::Relaxed);
+            }
+            answer => return answer,
+        }
+    }
+    ask(job, system, parts, schema, longest)
+}
+
+/// For a position in a list that the model names; `None` when it cannot be one.
+pub fn position<'de, D: Deserializer<'de>>(
+    written: D,
+) -> std::result::Result<Option<usize>, D::Error> {
+    let number = Value::deserialize(written)?.as_u64();
+    Ok(number.and_then(|number| number.try_into().ok()))
 }
 
 /// An object with exactly these properties.
