@@ -155,6 +155,28 @@ test("a second right-click opens the menu at the new place", async ({ page }) =>
   await expect(menu(page, "文件")).toBeFocused();
 });
 
+test("right-clicks at the same place keep opening the menu", async ({ page }) => {
+  const target = button(page, "在此处单击右键");
+  for (let count = 0; count < 3; count += 1) {
+    // The corner of the menu is round, so the press is on the page.
+    await target.click({ button: "right", position: { x: 20, y: 12 }, force: true });
+    await page.waitForTimeout(300);
+    await expect(menu(page, "文件")).toBeVisible();
+    await expect(menu(page, "文件")).toBeFocused();
+  }
+});
+
+test("an entry that arrives under the resting pointer can be chosen", async ({ page }) => {
+  await button(page, "在此处单击右键").click({ button: "right" });
+  await item(page, "其他应用").click();
+  const { x, y } = await centre(page, "正在读取");
+  await page.mouse.move(x, y, { steps: 8 });
+  await expect(item(page, "照片")).toBeVisible();
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(last(page)).toHaveText("照片");
+});
+
 test("resting on a heading keeps the menu that it stands in", async ({ page }) => {
   await button(page, "在此处单击右键").click({ button: "right" });
   const from = await centre(page, "标签");
@@ -162,9 +184,9 @@ test("resting on a heading keeps the menu that it stands in", async ({ page }) =
   const next = menu(page, "标签");
   const box = await next.boundingBox();
   if (!box) throw new Error("No menu");
-  // Over the entry below on its way, then on the edge of the menu, which is no entry.
+  // Over the entry below on its way, then at once on the edge of the menu, which is no entry.
   await page.mouse.move(from.x + 100, from.y + 22, { steps: 5 });
-  await page.mouse.move(box.x + 60, box.y + box.height - 2, { steps: 5 });
+  await page.mouse.move(box.x + 60, box.y + 2);
   await page.waitForTimeout(400);
   await expect(next).toBeVisible();
 });
@@ -192,8 +214,77 @@ test("an entry says why it is not available", async ({ page }) => {
   );
   await expect(tooltip).toHaveText("此位置为只读，无法新建文件夹");
   await expect(tooltip).toBeVisible();
+  // Beside the menu, so that its other entries stay free.
+  const [at, tip] = [await menu(page, "新建").boundingBox(), await tooltip.boundingBox()];
+  expect(tip?.x).toBe((at?.x ?? 0) + (at?.width ?? 0) + 6);
   await page.keyboard.press("ArrowUp");
   await expect(tooltip).toBeHidden();
+});
+
+test("the reason goes when the pointer takes over from the keyboard", async ({ page }) => {
+  const tooltip = page.locator("[class*=tooltip]");
+  await button(page, "新建").click();
+  const { x, y } = await centre(page, "文本文档");
+  await page.mouse.move(x, y);
+  await page.keyboard.press("End");
+  await expect(tooltip).toBeVisible();
+  await page.mouse.move(x + 6, y, { steps: 2 });
+  await expect(item(page, "文本文档")).toHaveAttribute("data-active");
+  await expect(tooltip).toBeHidden();
+});
+
+test("a tooltip goes together with what it belongs to", async ({ page }) => {
+  const tooltip = page.locator("[class*=tooltip]");
+  await button(page, "复制").focus();
+  await page.keyboard.press("Tab");
+  await expect(tooltip).toBeVisible();
+  // Neither the pointer nor the keyboard says that it is gone.
+  await button(page, "从模板新建").evaluate((element) => element.remove());
+  await expect(tooltip).toBeHidden();
+});
+
+test("a press in a menu is not one on what it belongs to", async ({ page }) => {
+  const presses = page.getByRole("status", { name: "按下次数" });
+  await button(page, "在此处单击右键").click({ button: "right" });
+  await expect(presses).toHaveText("1");
+  const at = await centre(page, "剪切");
+  await page.mouse.move(at.x, at.y, { steps: 3 });
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(last(page)).toHaveText("剪切");
+  await expect(presses).toHaveText("1");
+});
+
+test("a menu is asked for its later entries once", async ({ page }) => {
+  await button(page, "在此处单击右键").click({ button: "right" });
+  await item(page, "其他应用").click();
+  await page.keyboard.press("ArrowRight");
+  await item(page, "其他应用").click();
+  await expect(page.getByRole("status", { name: "读取次数" })).toHaveText("1");
+});
+
+test("the keyboard goes back to the button that the mouse opened a list with", async ({ page }) => {
+  await button(page, "新建").focus();
+  const select = page.getByRole("combobox", { name: "语言" });
+  await select.click();
+  await page.getByRole("option", { name: "简体中文" }).click();
+  await expect(select).toHaveText("简体中文");
+  await expect(select).toBeFocused();
+  await select.click();
+  await page.mouse.click(700, 6);
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(button(page, "新建")).not.toBeFocused();
+});
+
+test("both arrows open a list", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "语言" });
+  for (const key of ["ArrowUp", "Alt+ArrowDown"]) {
+    await page.getByRole("combobox", { name: "语言" }).focus();
+    await page.keyboard.press(key);
+    await expect(list).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+  }
 });
 
 test("keys do not reach the page behind a menu or a panel", async ({ page }) => {
@@ -294,8 +385,8 @@ test("a list opens at the chosen value and is as wide as its button", async ({ p
   const list = page.getByRole("listbox", { name: "语言" });
   await expect(list).toBeFocused();
   await expect(list.getByRole("option", { selected: true })).toHaveText("跟随系统");
-  const [button, box] = [await select.boundingBox(), await list.boundingBox()];
-  expect(box?.width).toBeGreaterThanOrEqual(button?.width ?? 0);
+  const [field, box] = [await select.boundingBox(), await list.boundingBox()];
+  expect(box?.width).toBeGreaterThanOrEqual(field?.width ?? 0);
   await page.keyboard.type("jt");
   await page.keyboard.press("Enter");
   await expect(select).toHaveText("简体中文");
@@ -324,6 +415,8 @@ test("a panel keeps Tab inside and gives the keyboard back", async ({ page }) =>
 test("both parts of a split button work on their own", async ({ page }) => {
   await button(page, "保存").first().click();
   await expect(last(page)).toHaveText("保存");
+  await button(page, "更多保存方式").hover();
+  await expect(page.locator("[class*=tooltip]")).toHaveText("更多保存方式");
   await button(page, "更多保存方式").click();
   await item(page, "保存副本").click();
   await expect(last(page)).toHaveText("保存副本");

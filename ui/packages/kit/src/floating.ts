@@ -92,7 +92,7 @@ export function placeAt(element: HTMLElement, box: Box, placement: Placement): b
 /**
  * Shows an element with `popover="manual"` above everything else, gives it the keyboard, and
  * closes it with a press elsewhere. The returned function closes it: the keyboard goes back at
- * once, and `onClosed` follows when the element has faded out.
+ * once to the button that opened it, or to where it was before a menu at a point, and `onClosed` follows when the element has faded out.
  */
 export function useFloating(
   ref: RefObject<HTMLElement | null>,
@@ -124,7 +124,7 @@ export function useFloating(
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    state.current.before = document.activeElement;
+    state.current.before = anchor instanceof Element ? anchor : document.activeElement;
     state.current.closing = false;
     element.showPopover();
     const turned = placeAt(element, boxOf(anchor), placement);

@@ -145,6 +145,10 @@
     opacity: 1;
   }
 
+  .item[data-ring] {
+    outline-color: CanvasText;
+  }
+
   .item[data-active][aria-disabled] {
     outline: 1px solid GrayText;
     background: Canvas;

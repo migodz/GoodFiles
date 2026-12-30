@@ -1,0 +1,431 @@
+// What the command bar shows, and what happens when something in it is chosen.
+import type { RecentItem, SearchResults, TextMatch } from "@goodfiles/contracts";
+import type { Translator } from "@goodfiles/i18n";
+import tokens from "@goodfiles/tokens/tokens.json";
+import { flushSync } from "react-dom";
+import { create } from "zustand";
+import { call, on } from "../../core/bridge";
+import { commands, findCommand, needsKey, runCommand, shortcutsOf } from "../../core/commands";
+import { useEnvironment } from "../../core/environment";
+import { features } from "../../core/feature";
+import { focusPage, keepFocus } from "../../core/focus";
+import { folderName, navigate } from "../../core/navigation";
+import { showError } from "../../core/notice";
+import { startParams } from "../../core/params";
+import { markDrawn } from "../../core/perf";
+import { closeFloating } from "../frame/floating-sidebar";
+import { noFilters, type Query, SearchSession } from "../search/session";
+import {
+  type Candidate,
+  type CommandItem,
+  type FileItem,
+  foundIn,
+  type Group,
+  groupResults,
+  type Item,
+} from "./items";
+import { forgetPictures, releasePictures } from "./pictures";
+import { parentFolder } from "./place-text";
+
+interface CommandBar {
+  open: boolean;
+  /** Grows each time that it is asked for, also while it is open. */
+  calls: number;
+  /** What is in the field. */
+  text: string;
+  /** What `groups` belong to: the text that was searched for, empty for the start. */
+  shown: string;
+  groups: readonly Group[];
+  /** Everything that was found, also what the list has no room for. */
+  total: number;
+  /** Results are still on their way. */
+  more: boolean;
+  /** Not everything could be searched. */
+  failed: boolean;
+  /** The index is not complete yet, so something can be missing. */
+  incomplete: boolean;
+  /** It takes long enough to say that a search is going on. */
+  searching: boolean;
+  /** `key` of the current item. */
+  current: string | null;
+  /** The current item was chosen with the arrow keys and stays when the results change. */
+  chosen: boolean;
+}
+
+export const useCommandBar = create<CommandBar>(() => ({
+  open: false,
+  calls: 0,
+  text: "",
+  shown: "",
+  groups: [],
+  total: 0,
+  more: false,
+  failed: false,
+  incomplete: false,
+  searching: false,
+  current: null,
+  chosen: false,
+}));
+
+const { getState, setState } = useCommandBar;
+
+/** The first screens. Whoever wants to see more opens the results in a tab. */
+const LIMIT = 40;
+const HISTORY = 5;
+const RECENT = 3;
+
+const PATIENCE_MS = Number.parseInt(tokens.delay.progress, 10);
+
+const names = new SearchSession(1);
+
+export const itemsOf = (groups: readonly Group[]): Item[] => groups.flatMap(({ items }) => items);
+
+const currentItem = (): Item | undefined =>
+  itemsOf(getState().groups).find(({ key }) => key === getState().current);
+
+/** Read beforehand, so that the bar never waits for them. */
+let history: readonly string[] = [];
+let recent: readonly RecentItem[] = [];
+
+async function loadStart(part: { searches: boolean; recent: boolean }): Promise<void> {
+  // Without them, the bar still shows what else can be done.
+  const [texts, items] = await Promise.all([
+    part.searches ? call("library.searchHistory", { limit: HISTORY }).catch(() => null) : null,
+    part.recent ? call("library.recent", { limit: RECENT }).catch(() => null) : null,
+  ]);
+  if (texts) history = texts.texts;
+  if (items) recent = items.items;
+  if (getState().open && asked === "") showStart();
+}
+
+export function setup(): void {
+  on("library.changed", ({ searches, recent }) => {
+    if (searches || recent) void loadStart({ searches, recent });
+  });
+  // The window is more urgent.
+  requestIdleCallback(() => void loadStart({ searches: true, recent: true }), { timeout: 2000 });
+  // The dialog has to be in the page first.
+  const { bar } = startParams;
+  if (bar !== null) requestAnimationFrame(() => openCommandBar({ text: bar }));
+}
+
+const recentItem = ({ path, folder }: RecentItem): FileItem => ({
+  kind: "file",
+  key: `file:${path}`,
+  path,
+  name: folderName(path),
+  type: folder ? "folder" : "other",
+  size: null,
+  modifiedMs: null,
+  method: null,
+  highlights: [],
+});
+
+/** Commands that lead somewhere, shown before anything is typed. */
+const GO_TO = ["settings.open", "settings.shortcuts"];
+
+/** Shown when there is nothing else yet, so that the first look says what the bar is for. */
+const FIRST = ["frame.newTab", "frame.toggleSidebar"];
+
+function startGroups(): Group[] {
+  const candidates = readCandidates();
+  const named = (ids: readonly string[]) =>
+    ids.flatMap((id) => {
+      const found = candidates.find((item) => item.kind === "command" && item.id === id);
+      return found ? [{ ...found, highlights: [] }] : [];
+    });
+  const groups: Group[] = [
+    {
+      id: "history",
+      items: history.map((text) => ({ kind: "history", key: `history:${text}`, text })),
+    },
+    { id: "recent", items: recent.map(recentItem) },
+    { id: "goTo", items: named(GO_TO) },
+  ];
+  const filled = groups.filter(({ items }) => items.length > 0);
+  return filled.length > 0 ? filled : [{ id: "commands", items: named(FIRST) }];
+}
+
+type Translate = Translator["t"];
+
+const titleOf = (id: string, part: string) => id.replace(".", `.${part}.`);
+
+/** As much of a text field as `needsKey` asks for. */
+const FIELD = { matches: (selector: string) => selector.includes("textarea") };
+
+/** What can be found by name besides files. What can be done now differs each time. */
+function readCandidates(): Candidate[] {
+  const { t } = useEnvironment.getState().translator;
+  const found = commands()
+    .filter((command) => command.id !== "search.open" && command.enabled?.() !== false)
+    .map((command): Candidate => {
+      const title = t(titleOf(command.id, "command"));
+      return {
+        kind: "command",
+        key: `command:${command.id}`,
+        id: command.id,
+        icon: command.icon,
+        title,
+        text: title,
+        source: sourceOf(command.id),
+        // One that the field needs for itself would do something else here.
+        shortcut: shortcutsOf(command).find((shortcut) => !needsKey(FIELD, shortcut)),
+      };
+    });
+  return [...found, ...settingsIn(t)];
+}
+
+/** The settings change only with the language. */
+let settings: { t: Translate; candidates: Candidate[] } | null = null;
+
+function settingsIn(t: Translate): Candidate[] {
+  if (settings?.t === t) return settings.candidates;
+  const found: Candidate[] = [];
+  for (const { settingsSections = [] } of features()) {
+    for (const { id, icon, entries = [] } of settingsSections) {
+      const page = t(titleOf(id, "settings"));
+      const common = { kind: "setting", section: id, icon } as const;
+      found.push({ ...common, key: `setting:${id}`, title: page, text: page, page: null });
+      for (const entry of entries) {
+        const title = t(entry.label);
+        const item = { ...common, key: `setting:${id}#${entry.id}`, title, page };
+        found.push({ ...item, text: title });
+        if (entry.description) found.push({ ...item, text: t(entry.description), hidden: true });
+      }
+    }
+  }
+  settings = { t, candidates: found };
+  return found;
+}
+
+/** Parts of the interface whose commands move around. The others act on Windows or files. */
+const NAVIGATION: ReadonlySet<string> = new Set(["frame", "folder", "home"]);
+
+const sourceOf = (id: string): string =>
+  NAVIGATION.has(id.split(".")[0] ?? "")
+    ? "command-bar.sourceNavigation"
+    : "command-bar.sourceSystem";
+
+/** Nothing is being searched for. */
+const DONE = { more: false, failed: false, incomplete: false, searching: false };
+
+export function openCommandBar({ text = "" }: { text?: string } = {}): void {
+  if (getState().open) {
+    if (text) setText(text);
+    setState(({ calls }) => ({ calls: calls + 1 }));
+    return;
+  }
+  markDrawn("command-bar:open");
+  // In a narrow window the sidebar floats above the page, and would stay above it.
+  closeFloating();
+  // The files may have changed since the last time.
+  forgetPictures();
+  setState(({ calls }) => ({ open: true, calls: calls + 1, text, chosen: false }));
+  if (text) {
+    setState({ shown: "", groups: [], total: 0, current: null, ...DONE });
+    void search(text);
+  } else showStart();
+}
+
+export function closeCommandBar(): void {
+  if (!getState().open) return;
+  forget();
+  releasePictures();
+  // At once: as long as the dialog is open, nothing behind it can have the keyboard.
+  flushSync(() => setState({ open: false }));
+  // The dialog gives the keyboard back, unless what had it is gone.
+  keepFocus();
+}
+
+/** Whatever is still on its way is not shown any more. */
+function forget(): void {
+  request++;
+  asked = "";
+  waiting = null;
+  answered();
+  names.cancel();
+}
+
+function showStart(): void {
+  setState({ shown: "", total: 0, ...DONE, ...withCurrent(startGroups()) });
+}
+
+/** The first item is the current one, unless another one was chosen and is still there. */
+function withCurrent(groups: readonly Group[]): Partial<CommandBar> {
+  const { chosen, current } = getState();
+  const items = itemsOf(groups);
+  if (chosen && items.some(({ key }) => key === current)) return { groups };
+  return { groups, current: items[0]?.key ?? null, chosen: false };
+}
+
+/** `composing`: an input method is still at work, and the text is not what is meant yet. */
+export function setText(text: string, composing = false): void {
+  // Closing also ends what an input method is composing.
+  if (!getState().open) return;
+  if (text !== getState().text) setState({ text, chosen: false });
+  if (composing || text === asked) return;
+  if (text.trim() === "") {
+    forget();
+    showStart();
+  } else void search(text);
+}
+
+export const searchAgain = (): void => void search(getState().text);
+
+const queryFor = (text: string): Query => ({
+  text,
+  scope: "names",
+  filters: noFilters,
+  sort: "relevance",
+  descending: false,
+  collation: "pinyin",
+  offset: 0,
+  limit: LIMIT,
+});
+
+/** Grows with every search, so that late answers are recognised. */
+let request = 0;
+/** The text of the last search. */
+let asked = "";
+/** How the first result is opened as soon as it is known: Enter came before the results. */
+let waiting: How | null = null;
+/** Runs from the first search that has no answer yet, also while typing goes on. */
+let patience: ReturnType<typeof setTimeout> | undefined;
+
+function answered(): void {
+  clearTimeout(patience);
+  patience = undefined;
+}
+
+/** Files and commands appear together: the order of the kinds depends on both. */
+async function search(text: string): Promise<void> {
+  const mine = ++request;
+  const since = performance.now();
+  asked = text;
+  waiting = null;
+  patience ??= setTimeout(() => setState({ searching: true }), PATIENCE_MS);
+  // Each time anew: what can be done changes while a folder is being read behind the bar.
+  const candidates = readCandidates();
+  let files: SearchResults | null = null;
+  let matches: readonly TextMatch[] | null = null;
+  let failed = false;
+  const show = () => {
+    if (mine !== request) return;
+    const found = foundIn(candidates, matches ?? []);
+    const more = files?.more ?? false;
+    if (!more) answered();
+    setState({
+      shown: text,
+      total: (files?.total ?? 0) + found.length,
+      more,
+      ...(!more && { searching: false }),
+      incomplete: files?.incomplete ?? false,
+      failed: failed || (files?.error ?? null) !== null,
+      ...withCurrent(groupResults(files?.hits ?? [], found)),
+    });
+  };
+  const [answer, texts] = await Promise.allSettled([
+    names.run(queryFor(text), (later) => {
+      files = later;
+      if (matches) show();
+    }),
+    call("search.matchTexts", { text, candidates: candidates.map((item) => item.text) }),
+  ]);
+  if (mine !== request) return;
+  if (answer.status === "fulfilled") files ??= answer.value;
+  matches = texts.status === "fulfilled" ? texts.value.matches : [];
+  failed = answer.status === "rejected" || texts.status === "rejected";
+  show();
+  markDrawn("command-bar:results", since);
+  const how: How | null = waiting;
+  waiting = null;
+  // With a part missing, the first result can be something else than what is meant.
+  if (how && !getState().failed) runCurrent(how);
+}
+
+/** Moves the current item, around the ends. */
+export function step(by: 1 | -1): void {
+  const items = itemsOf(getState().groups);
+  const at = items.findIndex(({ key }) => key === getState().current);
+  const next = items.at((at + by) % items.length);
+  if (next) setState({ current: next.key, chosen: true });
+}
+
+export type How =
+  /** Opens the file, runs the command. */
+  | "open"
+  /** Opens the folder that the file is in. */
+  | "location";
+
+/** With text that was not searched yet, waits for its results: they are what is meant. */
+export function runCurrent(how: How = "open"): void {
+  const { text, shown, chosen } = getState();
+  if (!chosen && text.trim() !== "" && text !== shown) {
+    waiting = how;
+    return;
+  }
+  const item = currentItem();
+  if (item) run(item, how);
+}
+
+const record = (text: string) =>
+  call("library.recordSearch", { text: text.trim() }).catch(() => undefined);
+
+/** The page has the keyboard again before anything happens there. */
+function leave(): void {
+  closeCommandBar();
+  focusPage();
+}
+
+export function run(item: Item, how: How = "open"): void {
+  if (item.kind === "history") {
+    if (how === "open") setText(item.text);
+  } else if (item.kind === "file") {
+    const folder = parentFolder(item.path);
+    // A drive is in no folder.
+    if (how === "location" && !folder) return;
+    // Short forms of commands would fill the history, and are typed faster than chosen there.
+    const { shown } = getState();
+    if (shown) void record(shown);
+    leave();
+    if (how === "location" && folder) navigate.to({ kind: "folder", path: folder });
+    else openFile(item);
+  } else if (how === "location") {
+    // A command is nowhere.
+  } else if (item.kind === "setting") {
+    leave();
+    navigate.to({ kind: "settings", section: item.section });
+  } else {
+    leave();
+    runCommand(item.id);
+  }
+}
+
+function openFile({ path, type }: FileItem): void {
+  if (type === "folder") navigate.to({ kind: "folder", path });
+  else {
+    call("shell.open", { items: [{ kind: "path", path }], app: null })
+      .then(() => call("library.recordOpened", { paths: [path] }).catch(() => undefined))
+      .catch(showError);
+  }
+}
+
+/** The command in the list that has this shortcut. */
+export const itemWithShortcut = (pressed: string): CommandItem | undefined =>
+  itemsOf(getState().groups).find((item): item is CommandItem => {
+    const command = item.kind === "command" ? findCommand(item.id) : undefined;
+    return command !== undefined && shortcutsOf(command).includes(pressed);
+  });
+
+export async function clearHistory(): Promise<void> {
+  const before = history;
+  history = [];
+  showStart();
+  try {
+    await call("library.clearSearchHistory");
+  } catch (error) {
+    history = before;
+    if (getState().open && asked === "") showStart();
+    showError(error);
+  }
+}

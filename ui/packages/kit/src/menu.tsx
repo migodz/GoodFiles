@@ -73,7 +73,7 @@ export interface MenuProps {
   /** Read out when the menu opens. */
   label: string;
   entries: readonly MenuEntry[];
-  /** A point for the menu of the right mouse button. */
+  /** A point for the menu of the right mouse button. With a new object the menu opens again. */
   anchor: Anchor;
   align?: "start" | "end";
   /** For what is in it already: the keyboard starts at the first entry, or at the chosen one. */
@@ -91,7 +91,17 @@ const SUBMENU_MS = Number.parseInt(tokens.delay.submenu, 10);
 /** Letters typed in quick succession belong together. */
 const TYPING_MS = 700;
 
+let opened = 0;
+const numbers = new WeakMap<Anchor, number>();
+
 export function Menu(props: MenuProps) {
+  // While the menu of one right-click fades out, the next one opens another.
+  const number = numbers.get(props.anchor) ?? ++opened;
+  numbers.set(props.anchor, number);
+  return <OpenMenu key={number} {...props} />;
+}
+
+function OpenMenu(props: MenuProps) {
   const { label, entries, anchor, align = "start", start, list = false, onClose } = props;
   const [byKey, setByKey] = useState(props.byKey === true);
   const root = useRef<HTMLDivElement>(null);
@@ -304,11 +314,12 @@ export function Menu(props: MenuProps) {
             onPointerMove={(event) =>
               event.pointerType === "mouse" && onPointerMove(event, depth, action)
             }
-            // The press may have begun on the button that opened the menu.
+            // The press may have begun on the button that opened the menu, so that the pointer
+            // has to have moved in it. What it came to can be another entry by now.
             onPointerUp={(event) =>
               event.pointerType === "mouse" &&
               event.button === 0 &&
-              pointer.current.over === id &&
+              pointer.current.over !== null &&
               choose(depth, action, false)
             }
             // From a finger or a screen reader.
@@ -336,13 +347,15 @@ export function Menu(props: MenuProps) {
       tabIndex={-1}
       className={`${floating.floating} ${css.menu}`}
       data-point={point || undefined}
-      style={{ minWidth: list && anchor instanceof Element ? anchor.clientWidth : undefined }}
+      style={{ minWidth: list && anchor instanceof HTMLElement ? anchor.offsetWidth : undefined }}
       {...keepPresses}
       onKeyDown={onKeyDown}
       onPointerMove={(event) => {
         event.stopPropagation();
         // The page moving under a pointer that rests is not a movement.
-        if (event.movementX || event.movementY) setByKey(false);
+        if (!byKey || !(event.movementX || event.movementY)) return;
+        setByKey(false);
+        showTip(event.target as Element);
       }}
       onPointerLeave={(event) => onPointerLeave(event, 0)}
       onMouseDown={(event) => {
