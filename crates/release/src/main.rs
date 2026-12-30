@@ -194,8 +194,15 @@ fn install(release: &Release, package: &mut dyn Source, length: u64) -> Result<(
 }
 
 /// Puts the release and its package behind the setup program. Whatever would make the installer
-/// fail on every computer fails here.
+/// fail on every computer fails here, and then `out` stays as it was.
 fn bundle(setup: &str, release: &str, package: &str, key: &str, out: &str) -> Result<(), Error> {
+    if let Ok(existing) = fs::canonicalize(out) {
+        for input in [setup, release, package] {
+            if fs::canonicalize(input).is_ok_and(|input| input == existing) {
+                return Err(format!("--out would replace {input}").into());
+            }
+        }
+    }
     let program = read(setup)?;
     let trusted: PublicKey = key.parse()?;
     if !contains(&program, trusted.to_string().as_bytes()) {
@@ -209,18 +216,32 @@ fn bundle(setup: &str, release: &str, package: &str, key: &str, out: &str) -> Re
     if !files.iter().any(|file| file.path == LAUNCHER) {
         return Err(format!("the release has no {LAUNCHER}").into());
     }
-    let mut installer = File::create(out).map_err(|error| format!("{out}: {error}"))?;
-    write_bundle(&program, &envelope, &mut open(package)?, &mut installer)
-        .map_err(|error| format!("{out}: {error}"))?;
-    drop(installer);
-
-    let mut bundle = Bundle::open(Path::new(out))?.ok_or("the installer is not complete")?;
-    let release = Release::open(&bundle.release()?, &[trusted])?;
-    let length = bundle.package_size();
-    install(&release, &mut bundle, length)?;
+    let unfinished = format!("{out}.{}.new", std::process::id());
+    let written = write_installer(&program, &envelope, package, &trusted, &unfinished)
+        .and_then(|()| Ok(fs::rename(&unfinished, out)?));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&unfinished);
+        return Err(format!("{out}: {error}").into());
+    }
     let line = format!("{out}: {} bytes", fs::metadata(out)?.len());
     println!("{}", without_keys(&line));
     Ok(())
+}
+
+/// Writes it, reads it again and installs it once.
+fn write_installer(
+    program: &[u8],
+    envelope: &[u8],
+    package: &str,
+    trusted: &PublicKey,
+    to: &str,
+) -> Result<(), Error> {
+    let mut package = open(package)?;
+    write_bundle(program, envelope, &mut package, &mut File::create_new(to)?)?;
+    let mut bundle = Bundle::open(Path::new(to))?.ok_or("the installer is not complete")?;
+    let release = Release::open(&bundle.release()?, &[*trusted])?;
+    let length = bundle.package_size();
+    install(&release, &mut bundle, length)
 }
 
 fn contains(program: &[u8], text: &[u8]) -> bool {

@@ -332,7 +332,7 @@ fn an_installer_is_bundled_only_when_it_can_work() {
 /// that out for the same reason.
 #[test]
 fn an_installer_never_replaces_what_it_is_made_of() {
-    let folder = Folder::new("same");
+    let folder = Folder::new("inputs");
     let [private, public] = keys();
     let out = folder.0.join("out");
     succeeds(pack(&folder.application("app", &[0, 1, 5]), &out));
