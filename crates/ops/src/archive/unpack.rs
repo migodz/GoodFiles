@@ -1,5 +1,7 @@
 use super::steady::{Steady, again, halt_for_space, patiently};
-use super::{Data, Entry, Format, Kind, MOST_ENTRIES, Tally, Visit, read, receive, safe, system};
+use super::{
+    Data, Entry, Format, Kind, MOST_ENTRIES, MOST_NAMES, Tally, Visit, read, receive, safe, system,
+};
 use crate::control::Control;
 use crate::names;
 use crate::paths::failed;
@@ -56,6 +58,8 @@ pub struct Again {
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     pub entries: usize,
+    /// Bytes of all names that are kept.
+    pub names: usize,
     /// Deflate reaches 1032.
     pub ratio: u64,
     /// The ratio says nothing about small amounts.
@@ -67,6 +71,7 @@ pub(super) struct Limits {
 
 pub(super) const LIMITS: Limits = Limits {
     entries: MOST_ENTRIES,
+    names: MOST_NAMES,
     ratio: 2000,
     allowed: 1 << 30,
     skipped: 1 << 40,
@@ -262,7 +267,9 @@ impl Staging<'_> {
     }
 
     fn count_entry(&mut self, name: usize) -> Result<()> {
-        let counted = self.tally.add(name, self.limits.entries);
+        let counted = self
+            .tally
+            .add(name, (self.limits.entries, self.limits.names));
         counted.inspect_err(|_| self.fatal = true)
     }
 

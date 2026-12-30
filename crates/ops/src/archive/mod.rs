@@ -171,10 +171,10 @@ struct Tally {
 }
 
 impl Tally {
-    fn add(&mut self, name: usize, most_entries: usize) -> Result<()> {
+    fn add(&mut self, name: usize, (entries, names): (usize, usize)) -> Result<()> {
         self.entries += 1;
         self.names += name;
-        if self.entries > most_entries || self.names > MOST_NAMES {
+        if self.entries > entries || self.names > names {
             return Err(ErrorCode::TooLarge.into());
         }
         Ok(())
@@ -209,7 +209,8 @@ impl Visit for Listing {
     }
 
     fn entry(&mut self, entry: &Entry, _data: &mut Data<'_>) -> Result<()> {
-        self.tally.add(entry.path.len(), MOST_ENTRIES)?;
+        self.tally
+            .add(entry.path.len(), (MOST_ENTRIES, MOST_NAMES))?;
         self.entries.push(entry.clone());
         Ok(())
     }
