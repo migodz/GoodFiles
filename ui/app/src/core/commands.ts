@@ -1,0 +1,105 @@
+// Every action has one entry here: shortcuts, menus and the command bar all start from it.
+import { useCallback, useSyncExternalStore } from "react";
+import { type CommandSpec, features } from "./feature";
+import { showError } from "./notice";
+import { useSettings } from "./settings";
+
+export const commands = (): readonly CommandSpec[] => features().flatMap((f) => f.commands ?? []);
+
+/** Changed shortcuts by command, `{ "folder.refresh": ["F6"] }`. */
+const CUSTOM = "shortcuts.custom";
+
+export function shortcutsOf(command: CommandSpec): readonly string[] {
+  const custom = useSettings.getState()[CUSTOM] as Record<string, readonly string[]> | undefined;
+  return custom?.[command.id] ?? command.shortcuts ?? [];
+}
+
+export const findCommand = (id: string): CommandSpec | undefined =>
+  commands().find((item) => item.id === id);
+
+const isEnabled = (command: CommandSpec | undefined): command is CommandSpec =>
+  command !== undefined && command.enabled?.() !== false;
+
+/** Whether the command can run now. Follows the stores that the command names in `watch`. */
+export function useCommandEnabled(id: string): boolean {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      const stops = findCommand(id)?.watch?.map((store) => store.subscribe(changed)) ?? [];
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+    [id],
+  );
+  return useSyncExternalStore(subscribe, () => isEnabled(findCommand(id)));
+}
+
+/** Returns false when the command does not apply now. A failure is shown to the user. */
+export function runCommand(id: string): boolean {
+  const command = findCommand(id);
+  if (!isEnabled(command)) return false;
+  (async () => command.run())().catch(showError);
+  return true;
+}
+
+const KEY_NAMES: Record<string, string> = {
+  " ": "Space",
+  ArrowUp: "Up",
+  ArrowDown: "Down",
+  ArrowLeft: "Left",
+  ArrowRight: "Right",
+  Escape: "Esc",
+};
+
+/** Name of the pressed combination, in the order `Ctrl+Alt+Shift+Win+key`. */
+export function shortcutOf(event: KeyboardEvent): string {
+  // Letters follow the keyboard layout. While an input method or another script is active,
+  // the key has no Latin letter and its position decides. Digits need Shift on some layouts.
+  const digit = /^Digit(\d)$/.exec(event.code)?.[1];
+  const letter = /^[a-z]$/i.exec(event.key)?.[0] ?? /^Key([A-Z])$/.exec(event.code)?.[1];
+  const key = digit ?? letter ?? KEY_NAMES[event.key] ?? event.key;
+  const held = [
+    event.ctrlKey && "Ctrl",
+    event.altKey && "Alt",
+    event.shiftKey && "Shift",
+    event.metaKey && "Win",
+  ].filter((name) => typeof name === "string");
+  return [...held, key.length === 1 ? key.toUpperCase() : key].join("+");
+}
+
+const isTextField = (target: EventTarget | null) =>
+  target instanceof HTMLElement &&
+  (target.isContentEditable || target.matches("input, textarea, select"));
+
+/** Text fields keep every key that types or edits; only Ctrl, Alt and F keys pass. */
+const EDITING = new Set(["Ctrl+A", "Ctrl+C", "Ctrl+V", "Ctrl+X", "Ctrl+Y", "Ctrl+Z"]);
+
+/** Mouse buttons on the side, by number. */
+const MOUSE: Record<number, string> = { 3: "frame.back", 4: "frame.forward" };
+
+const dialogOpen = () => document.querySelector("dialog:modal") !== null;
+
+export function listenForShortcuts(): void {
+  const listen = (event: KeyboardEvent) => {
+    if (event.defaultPrevented || event.isComposing) return;
+    const pressed = shortcutOf(event);
+    if (isTextField(event.target)) {
+      if (EDITING.has(pressed) || !/^(Ctrl|Alt|F\d)/.test(pressed)) return;
+    }
+    const behind = dialogOpen();
+    for (const command of commands()) {
+      if (behind && !command.overDialog?.()) continue;
+      if (shortcutsOf(command).includes(pressed) && runCommand(command.id)) {
+        event.preventDefault();
+        return;
+      }
+    }
+  };
+  addEventListener("keydown", listen);
+  addEventListener("mouseup", (event) => {
+    const id = MOUSE[event.button];
+    if (!id) return;
+    event.preventDefault();
+    if (!dialogOpen()) runCommand(id);
+  });
+}

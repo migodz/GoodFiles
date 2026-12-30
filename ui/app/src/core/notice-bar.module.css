@@ -1,0 +1,51 @@
+.bar {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  display: flex;
+  align-items: center;
+  width: max-content;
+  max-width: min(480px, calc(100vw - 32px));
+  min-height: 48px;
+  padding: 0 10px 0 16px;
+  gap: 11px;
+  border-radius: var(--radius-menu);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+  font-size: var(--text-size-label);
+  font-weight: 500;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, 8px);
+  transition:
+    opacity var(--motion-normal) var(--motion-ease-out),
+    transform var(--motion-normal) var(--motion-ease-out),
+    visibility var(--motion-normal);
+}
+
+.bar[data-open] {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+}
+
+.icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.bar[data-kind="error"] .icon {
+  color: var(--danger);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  padding: 10px 0;
+}
+
+.detail {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-weight: 400;
+}

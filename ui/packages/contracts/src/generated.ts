@@ -1,0 +1,904 @@
+// Generated from crates/contracts by `pnpm contracts`. Do not edit.
+
+export type Accessibility = { reduceMotion: boolean, highContrast: boolean, };
+
+/**
+ * Every value from -1 to 1; 0 leaves the picture unchanged.
+ */
+export type Adjustments = { exposure: number, contrast: number, highlights: number, shadows: number, whites: number, blacks: number, temperature: number, tint: number, vibrance: number, saturation: number, sharpen: number, denoise: number, };
+
+export type AiProgress = { task: TaskId, update: AiUpdate, };
+
+export type AiRequest = { "kind": "rename", items: Array<ItemRef>, instruction: string, } | { "kind": "organise", folder: string, instruction: string, } | { "kind": "find", description: string, within: string | null, } | { "kind": "summarise", item: ItemRef, } | { "kind": "suggestTags", items: Array<ItemRef>, };
+
+export type AiStatus = { enabled: boolean, 
+/**
+ * Name of the model that answers now; `null` when none is set up.
+ */
+activeModel: string | null, local: LocalModel, cloudConfigured: boolean, };
+
+export type AiTask = { task: TaskId, };
+
+export type AiUpdate = { "kind": "reading", done: number, total: number, } | { "kind": "plan", plan: ChangePlan, } | { "kind": "found", groups: Array<FoundGroup>, } | { "kind": "summary", text: string, points: Array<SummaryPoint>, } | { "kind": "done" } | { "kind": "failed", error: ErrorInfo, };
+
+export type AppInfo = { version: string, 
+/**
+ * Resolved interface language, a BCP 47 tag.
+ */
+locale: string, theme: ResolvedTheme, accessibility: Accessibility, };
+
+export type ApplyImageEdit = { items: Array<ItemRef>, edit: ImageEdit, mode: SaveMode, };
+
+/**
+ * The user's decision on a plan: which changes to make, with any names they corrected.
+ */
+export type ApplyPlan = { plan: string, changes: Array<ProposedChange>, };
+
+export type ArchiveEntry = { path: string, folder: boolean, size: number, modifiedMs: number | null, };
+
+export type AssignTags = { paths: Array<string>, add: Array<string>, remove: Array<string>, };
+
+/**
+ * Starts a system drag with the pointer that is pressed now. Answered when it ends.
+ */
+export type BeginDrag = { items: Array<ItemRef>, allowed: Array<TransferEffect>, };
+
+/**
+ * Applications that have at least one of the paths open.
+ */
+export type Blockers = { apps: Array<BlockingApp>, };
+
+export type BlockersParams = { paths: Array<string>, };
+
+export type BlockingApp = { name: string, processId: number, };
+
+export type Breadcrumb = { label: string, path: string, };
+
+export type CacheInfo = { bytes: number, limitBytes: number, };
+
+export type ChangeKind = { "kind": "rename", newName: string, } | { "kind": "move", target: string, } | { "kind": "createFolder" } | { "kind": "addTags", tags: Array<string>, };
+
+export type ChangePlan = { id: string, model: string, changes: Array<ProposedChange>, };
+
+/**
+ * Checks new names without changing anything.
+ */
+export type CheckRename = { changes: Array<RenameChange>, };
+
+export type ChecksumAlgorithm = "md5" | "sha1" | "sha256" | "sha512";
+
+/**
+ * Results of a finished `Checksum` operation.
+ */
+export type Checksums = { task: TaskId, algorithm: ChecksumAlgorithm, items: Array<FileChecksum>, };
+
+export type ChineseCollation = "pinyin" | "stroke";
+
+export type ClipboardFiles = { 
+/**
+ * Empty when the clipboard holds no files.
+ */
+paths: Array<string>, effect: TransferEffect, };
+
+export type ClipboardText = { text: string, };
+
+/**
+ * The key goes straight to Windows Credential Manager and is never sent back.
+ */
+export type CloudCredentials = { provider: string, model: string, baseUrl: string | null, apiKey: string, };
+
+export type CompressionLevel = "store" | "fast" | "normal" | "best";
+
+export type Conflict = { id: number, incoming: FileFacts, existing: FileFacts, 
+/**
+ * Both files have the same content.
+ */
+identical: boolean | null, };
+
+export type ConflictDecision = { conflict: number, resolution: Resolution, };
+
+export type Crop = { x: number, y: number, width: number, height: number, };
+
+export type DateRange = "future" | "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "thisYear" | "earlier" | "unknown";
+
+export type DragEnded = { 
+/**
+ * `null` when the drag was cancelled.
+ */
+effect: TransferEffect | null, };
+
+/**
+ * Files dragged over the window. Coordinates are CSS pixels; the interface answers with
+ * `shell.setDropTarget`.
+ */
+export type DragOver = { phase: DragPhase, x: number, y: number, paths: Array<string>, ctrl: boolean, shift: boolean, alt: boolean, };
+
+export type DragPhase = "enter" | "over" | "leave" | "drop";
+
+export type DropTarget = { 
+/**
+ * `null` refuses the drop.
+ */
+effect: TransferEffect | null, };
+
+export type EditProgress = { task: TaskId, done: number, total: number, 
+/**
+ * Pictures that could not be saved; their originals are unchanged.
+ */
+failures: Array<ErrorInfo>, 
+/**
+ * Nothing follows, also after `media.cancelEdit`.
+ */
+finished: boolean, };
+
+/**
+ * Values suggested by the "automatic" button.
+ */
+export type EditSuggestion = { adjust: Adjustments, straighten: number, crops: Array<Crop>, };
+
+export type EditTask = { task: TaskId, };
+
+/**
+ * The empty parameter or result object.
+ */
+export type Empty = Record<symbol, never>;
+
+/**
+ * The system theme, language or accessibility settings changed.
+ */
+export type EnvironmentChanged = { info: AppInfo, };
+
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "rateLimited" | "network";
+
+/**
+ * Why a command failed. The interface turns the code into a localised message that states
+ * the reason and the next step.
+ */
+export type ErrorInfo = { code: ErrorCode, 
+/**
+ * The path the failure is about, when there is one.
+ */
+path?: string, 
+/**
+ * Windows error code as HRESULT, such as 0x80070005; shown behind "copy details".
+ */
+osCode?: number, };
+
+export type Excerpt = { text: string, highlights: Array<TextRange>, page: number | null, };
+
+export type Favorites = { 
+/**
+ * In display order.
+ */
+paths: Array<string>, };
+
+export type FileChecksum = { path: string, 
+/**
+ * Lower case hexadecimal digits.
+ */
+value: string, };
+
+export type FileFacts = { path: string, kind: FileKind, 
+/**
+ * `null` for folders.
+ */
+size: number | null, modifiedMs: number, };
+
+/**
+ * Broad file type. Decides the icon, the preview and the default layout.
+ */
+export type FileKind = "folder" | "other" | "image" | "video" | "audio" | "document" | "spreadsheet" | "presentation" | "pdf" | "text" | "code" | "archive" | "font" | "design" | "application" | "shortcut";
+
+export type FolderCapabilities = { canWrite: boolean, hasRecycleBin: boolean, isNetwork: boolean, };
+
+/**
+ * What a folder tile shows: how many items it has and which of them to draw.
+ */
+export type FolderSummary = { path: string, items: number, 
+/**
+ * Up to three paths whose thumbnails represent the folder.
+ */
+samples: Array<string>, };
+
+export type FoundGroup = { title: string, hits: Array<FoundItem>, };
+
+export type FoundItem = { hit: SearchHit, 
+/**
+ * Why the item fits the description.
+ */
+reason: string, };
+
+export type GlobalShortcut = { 
+/**
+ * For example `Alt+Space`; `null` turns the shortcut off.
+ */
+shortcut: string | null, };
+
+export type GroupKey = "modified" | "kind" | "size" | "tag" | "initial";
+
+/**
+ * The interface owns the wording.
+ */
+export type GroupLabel = { "by": "modified", "value": DateRange } | { "by": "kind", "value": FileKind } | { "by": "size", "value": SizeRange } | { "by": "tag", "value": string | null } | { "by": "initial", "value": string };
+
+export type Highlights = { ranges: Array<Array<TextRange>>, };
+
+export type Histogram = { red: Array<number>, green: Array<number>, blue: Array<number>, };
+
+export type ImageEdit = { 
+/**
+ * Clockwise quarter turns, 0 to 3.
+ */
+quarterTurns: number, flipHorizontal: boolean, flipVertical: boolean, 
+/**
+ * Degrees, -45 to 45.
+ */
+straighten: number, 
+/**
+ * Perspective correction, -1 to 1.
+ */
+perspectiveX: number, perspectiveY: number, 
+/**
+ * Relative to the turned and straightened picture, 0 to 1.
+ */
+crop: Crop | null, outputWidth: number | null, outputHeight: number | null, adjust: Adjustments, };
+
+export type IndexLocations = { paths: Array<string>, excluded: Array<string>, };
+
+export type IndexState = "notIndexed" | "building" | "ready" | "offline" | "failed";
+
+export type IndexStatus = { locations: Array<IndexedLocation>, 
+/**
+ * Folders left out, with everything below them.
+ */
+excluded: Array<string>, diskBytes: number, };
+
+export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, updatedMs: number | null, 
+/**
+ * Whether changes arrive at once or by periodic checks.
+ */
+live: boolean, };
+
+export type Integration = { defaultFileManager: boolean, startWithWindows: boolean, };
+
+export type InvokeVerb = { menu: number, verb: number, };
+
+export type ItemParams = { item: ItemRef, };
+
+export type ItemRecord = { path: string, 
+/**
+ * Tag identifiers.
+ */
+tags: Array<string>, 
+/**
+ * Note on a file, or description of a folder.
+ */
+note: string | null, 
+/**
+ * View remembered for a folder, owned by the interface.
+ */
+view: unknown, };
+
+export type ItemRecords = { 
+/**
+ * Only items that have something stored.
+ */
+items: Array<ItemRecord>, };
+
+/**
+ * Points at a file or folder.
+ *
+ * Prefer `entry` for items that come from an open listing: it also works for names that
+ * cannot be represented as Unicode text. An entry number belongs to one name for as long as
+ * the listing is open: refreshing keeps it, and the number of a removed item is not used
+ * again, so a command can never reach a different file than the one on screen.
+ */
+export type ItemRef = { "kind": "path", path: string, } | { "kind": "entry", listing: ListingId, entry: number, };
+
+/**
+ * Items that a running operation has finished with. Sent in groups while it runs, so that
+ * open folders, tags, notes and favourites can follow without reading the disk again.
+ */
+export type ItemsChanged = { task: TaskId, created: Array<string>, 
+/**
+ * Renamed or moved, also to another drive. Contents of a moved folder are not listed.
+ */
+moved: Array<PathChange>, 
+/**
+ * Deleted or recycled.
+ */
+removed: Array<string>, };
+
+export type ItemsParams = { items: Array<ItemRef>, };
+
+export type Journal = { entries: Array<JournalEntry>, };
+
+export type JournalEntry = { id: string, atMs: number, operation: OperationSummary, items: number, undone: boolean, canUndo: boolean, };
+
+export type JournalEntryParams = { 
+/**
+ * `JournalEntry::id`.
+ */
+entry: string, };
+
+export type JournalQuery = { limit: number, 
+/**
+ * Return entries older than this one.
+ */
+before: string | null, };
+
+/**
+ * Stored information changed; reload what is on screen.
+ */
+export type LibraryChanged = { tags: boolean, favorites: boolean, recent: boolean, 
+/**
+ * Items whose record changed.
+ */
+paths: Array<string>, };
+
+export type ListingGroup = { firstRow: number, label: GroupLabel, };
+
+/**
+ * Where the groups of a listing start. Sent just before the `Order` frame with the same
+ * revision, and drawn once both are there; groups of another revision no longer apply. Without
+ * grouping nothing is sent. Folding a group is up to the interface, which has all rows.
+ */
+export type ListingGroups = { listing: ListingId, revision: number, 
+/**
+ * Top to bottom; the first one starts at row 0.
+ */
+groups: Array<ListingGroup>, };
+
+/**
+ * Highlights for the rows of a filtered listing.
+ */
+export type ListingHighlights = { listing: ListingId, 
+/**
+ * The filter text of the view.
+ */
+text: string, entries: Array<number>, };
+
+/**
+ * An open, sorted and filtered folder view.
+ */
+export type ListingId = number;
+
+/**
+ * Rows follow as binary frames (`listing` module), the first of them as soon as the first
+ * screen can be drawn.
+ */
+export type ListingOpened = { listing: ListingId, 
+/**
+ * The path with its real letter case and links resolved for display.
+ */
+path: string, breadcrumbs: Array<Breadcrumb>, capabilities: FolderCapabilities, 
+/**
+ * Set when the location is offline and stored contents are shown instead.
+ */
+cachedAtMs: number | null, };
+
+export type ListingParams = { listing: ListingId, };
+
+export type ListingProgress = { listing: ListingId, loaded: number, 
+/**
+ * Known for locations that report it, such as archives.
+ */
+total: number | null, complete: boolean, 
+/**
+ * Reading stopped early; rows already sent stay valid.
+ */
+error: ErrorInfo | null, };
+
+export type LocalModel = { "state": "notInstalled", downloadBytes: number, } | { "state": "downloading", doneBytes: number, totalBytes: number, } | { "state": "installed", bytes: number, } | { "state": "failed", error: ErrorInfo, };
+
+export type Location = { kind: LocationKind, path: string, label: string, online: boolean, totalBytes: number | null, freeBytes: number | null, };
+
+export type LocationKind = "fixed" | "removable" | "network" | "optical" | "cloud" | "knownFolder";
+
+export type Locations = { items: Array<Location>, };
+
+/**
+ * How the text matched, best first.
+ */
+export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pinyinInitials" | "pinyinMixed" | "fuzzy" | "content";
+
+/**
+ * Matches short lists that are not files: commands, settings, folders to move to.
+ */
+export type MatchTexts = { text: string, candidates: Array<string>, };
+
+export type McpAccess = "readOnly" | "readAndOrganise";
+
+export type McpAnswer = { id: string, approved: boolean, 
+/**
+ * Changes the user accepted.
+ */
+acceptedChanges: Array<number>, };
+
+/**
+ * An application asks to connect or to make changes; answered with `mcp.answer`.
+ */
+export type McpApproval = { id: string, client: McpClient, 
+/**
+ * `null` when the application asks to connect.
+ */
+plan: ChangePlan | null, };
+
+export type McpClient = { id: string, name: string, access: McpAccess, folders: Array<string>, lastUsedMs: number | null, };
+
+export type McpClientParams = { id: string, };
+
+export type McpStatus = { enabled: boolean, 
+/**
+ * Command line that other applications use to connect.
+ */
+connectCommand: string, clients: Array<McpClient>, };
+
+export type OpenItems = { items: Array<ItemRef>, 
+/**
+ * Identifier from `shell.openWithApps`; the default application when absent.
+ */
+app: string | null, elevated: boolean, };
+
+export type OpenListingParams = { path: string, view: ViewSpec, };
+
+/**
+ * Another process asked for a folder to be shown (default file manager, second launch).
+ */
+export type OpenRequested = { path: string, 
+/**
+ * Items to select inside the folder.
+ */
+select: Array<string>, };
+
+export type OpenWindowParams = { 
+/**
+ * Folder shown in the first tab; the home page when absent.
+ */
+path?: string, };
+
+export type OpenWithApp = { id: string, name: string, recommended: boolean, };
+
+export type OpenWithApps = { apps: Array<OpenWithApp>, };
+
+export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, } | { "kind": "move", items: Array<ItemRef>, target: string, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createFromClipboard", parent: string, 
+/**
+ * Without extension, which follows from the content. `null` chooses a name.
+ */
+name: string | null, } | { "kind": "createShortcut", items: Array<ItemRef>, target: string, } | { "kind": "compress", items: Array<ItemRef>, 
+/**
+ * Its extension chooses the format.
+ */
+archive: string, level: CompressionLevel, 
+/**
+ * For formats that can be encrypted.
+ */
+password: Secret | null, } | { "kind": "extract", archives: Array<ItemRef>, target: string, 
+/**
+ * Fails with `passwordRequired` when it is missing or wrong.
+ */
+password: Secret | null, } | { "kind": "setAttributes", items: Array<ItemRef>, 
+/**
+ * `null` leaves an attribute as it is.
+ */
+readOnly: boolean | null, hidden: boolean | null, 
+/**
+ * Also everything inside the folders among the items.
+ */
+recursive: boolean, } | { "kind": "checksum", items: Array<ItemRef>, algorithm: ChecksumAlgorithm, } | { "kind": "restore", 
+/**
+ * `RecycledItem::id`.
+ */
+items: Array<string>, } | { "kind": "purge", 
+/**
+ * `RecycledItem::id`. Empty means everything.
+ */
+items: Array<string>, };
+
+export type OperationKind = "copy" | "move" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore" | "purge" | "setAttributes" | "checksum";
+
+export type OperationList = { items: Array<OperationStatus>, };
+
+export type OperationState = "queued" | "preparing" | "running" | "paused" | "needsDecision" | "verifying" | "done" | "partial" | "failed" | "cancelled";
+
+export type OperationStatus = { task: TaskId, operation: OperationSummary, state: OperationState, doneItems: number, totalItems: number, doneBytes: number, totalBytes: number, bytesPerSecond: number, remainingMs: number | null, current: string | null, conflicts: Array<Conflict>, failures: Array<ErrorInfo>, canUndo: boolean, };
+
+export type OperationSummary = { kind: OperationKind, origin: Origin, source: string | null, target: string | null, 
+/**
+ * Name of the first item, for labels such as "3 items including …".
+ */
+sample: string | null, };
+
+export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "kind": "mcp", client: string, plan: string, };
+
+export type OutlineItem = { title: string, page: number, level: number, };
+
+export type PathChange = { from: string, to: string, };
+
+export type PathParams = { path: string, };
+
+export type PathSuggestions = { paths: Array<string>, };
+
+export type PathsParams = { paths: Array<string>, };
+
+/**
+ * Timing marks recorded by the interface; see docs/architecture/performance.md.
+ */
+export type PerfMark = { name: string, 
+/**
+ * Milliseconds since the process started.
+ */
+atMs: number, durationMs?: number, };
+
+export type PerfMarks = { marks: Array<PerfMark>, };
+
+export type PickKind = "file" | "folder" | "saveFile";
+
+export type PickParams = { kind: PickKind, suggestedName: string | null, extensions: Array<string>, };
+
+export type Picked = { path: string | null, };
+
+export type Preview = { "kind": "none" } | { "kind": "image", url: string, width: number, height: number, histogram: Histogram | null, } | { "kind": "pages", url: string, count: number, outline: Array<OutlineItem>, } | { "kind": "text", text: string, language: string | null, truncated: boolean, } | { "kind": "sheet", sheets: Array<Sheet>, } | { "kind": "media", url: string, video: boolean, width: number, height: number, peaks: Array<number>, cover: string | null, } | { "kind": "archive", entries: Array<ArchiveEntry>, truncated: boolean, } | { "kind": "font", url: string, family: string, weights: Array<number>, } | { "kind": "folder", items: number, bytes: number, };
+
+export type Properties = { items: Array<Property>, };
+
+/**
+ * A labelled fact about a file, such as the exposure time or the number of pages.
+ */
+export type Property = { 
+/**
+ * Message key suffix; the interface owns the label.
+ */
+key: string, value: PropertyValue, };
+
+export type PropertyValue = { "type": "text", "value": string } | { "type": "number", "value": number } | { "type": "bytes", "value": number } | { "type": "durationMs", "value": number } | { "type": "time", "value": number } | { "type": "dimensions", "value": { width: number, height: number, } };
+
+export type ProposedChange = { id: number, path: string, change: ChangeKind, reason: string | null, problem: ErrorInfo | null, };
+
+export type RebuildParams = { 
+/**
+ * Locations to index again. Empty means all.
+ */
+paths: Array<string>, };
+
+export type RecentItem = { path: string, folder: boolean, openedMs: number, };
+
+export type RecentItems = { items: Array<RecentItem>, };
+
+export type RecentQuery = { limit: number, };
+
+export type RecycledItem = { 
+/**
+ * Identifies the item in the recycle bin.
+ */
+id: string, name: string, originalPath: string, kind: FileKind, size: number | null, deletedMs: number, };
+
+export type RecycledItems = { items: Array<RecycledItem>, };
+
+export type ReleaseParams = { 
+/**
+ * Addresses exactly as they were requested, including the size.
+ */
+urls: Array<string>, };
+
+export type RenameChange = { item: ItemRef, newName: string, };
+
+export type RenameProblems = { 
+/**
+ * Same order as the request; `null` where the name is valid.
+ */
+problems: Array<ErrorInfo | null>, };
+
+export type Resolution = "merge" | "replace" | "keepBoth" | "keepNewer" | "skip";
+
+export type ResolveConflicts = { task: TaskId, decisions: Array<ConflictDecision>, };
+
+export type ResolvedTheme = "light" | "dark";
+
+export type SaveMode = "replace" | "copy";
+
+export type SearchFilters = { 
+/**
+ * Search below this folder only.
+ */
+within: string | null, kinds: Array<FileKind>, extensions: Array<string>, tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
+
+export type SearchHit = { path: string, name: string, kind: FileKind, size: number | null, modifiedMs: number | null, method: MatchMethod, highlights: Array<TextRange>, 
+/**
+ * Matching passage, for content search.
+ */
+excerpt: Excerpt | null, };
+
+export type SearchParams = { 
+/**
+ * Replaces the running query of the same session, so stale results never arrive.
+ */
+session: number, text: string, scope: SearchScope, filters: SearchFilters, limit: number, };
+
+export type SearchResults = { session: number, hits: Array<SearchHit>, total: number, elapsedMs: number, 
+/**
+ * Some locations are still being indexed.
+ */
+incomplete: boolean, };
+
+export type SearchScope = "names" | "contents";
+
+/**
+ * Text that logs and error messages never show.
+ */
+export type Secret = string;
+
+export type SetClipboard = { items: Array<ItemRef>, effect: TransferEffect, };
+
+export type SetFolderView = { path: string, view: unknown, };
+
+export type SetMcpEnabled = { enabled: boolean, };
+
+export type SetNote = { path: string, 
+/**
+ * Empty removes the note.
+ */
+note: string, };
+
+export type SetViewParams = { listing: ListingId, view: ViewSpec, };
+
+export type SettingsChanged = { values: Record<string, unknown>, reset: Array<string>, };
+
+export type SettingsFile = { path: string, };
+
+export type SettingsKeys = { 
+/**
+ * Keys to reset to their defaults. Empty resets everything.
+ */
+keys: Array<string>, };
+
+/**
+ * Keys are `<module>.<name>`; values are JSON. Unknown keys are kept, so an older version
+ * does not lose what a newer one stored.
+ */
+export type SettingsMap = { values: Record<string, unknown>, };
+
+export type Sheet = { name: string, rows: Array<Array<string>>, truncated: boolean, };
+
+export type ShellItems = { items: Array<ItemRef>, };
+
+export type ShellMenu = { 
+/**
+ * Valid until the next `shell.menu`.
+ */
+menu: number, verbs: Array<ShellVerb>, };
+
+/**
+ * An entry added by other applications to the Windows context menu.
+ */
+export type ShellVerb = { id: number, label: string, 
+/**
+ * PNG as a data URL.
+ */
+icon: string | null, enabled: boolean, children: Array<ShellVerb>, };
+
+/**
+ * The ranges of File Explorer.
+ */
+export type SizeRange = "empty" | "tiny" | "small" | "medium" | "large" | "huge" | "gigantic" | "unknown";
+
+export type SortKey = "name" | "modified" | "created" | "size" | "kind" | "tag";
+
+/**
+ * One limit for all transfers together, kept until it is changed.
+ */
+export type SpeedLimit = { 
+/**
+ * `null` means no limit.
+ */
+bytesPerSecond: number | null, };
+
+export type StartOperation = { operation: Operation, origin: Origin, };
+
+export type SummaryPoint = { text: string, pages: string | null, };
+
+export type Tag = { id: string, name: string, color: TagColor, };
+
+export type TagColor = "amber" | "green" | "rose" | "blue" | "violet" | "gray";
+
+export type TagList = { 
+/**
+ * In display order.
+ */
+tags: Array<Tag>, };
+
+export type TagParams = { tag: string, };
+
+/**
+ * A long-running piece of work that reports progress and can be cancelled.
+ */
+export type TaskId = number;
+
+export type TaskParams = { task: TaskId, };
+
+export type TextMatch = { candidate: number, method: MatchMethod, highlights: Array<TextRange>, };
+
+export type TextMatches = { 
+/**
+ * Best first.
+ */
+matches: Array<TextMatch>, };
+
+/**
+ * Half-open range in UTF-16 units, which is how JavaScript indexes strings.
+ */
+export type TextRange = { start: number, end: number, };
+
+export type TransferEffect = "copy" | "move" | "link";
+
+export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest" } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "failed" };
+
+/**
+ * Rows must meet every condition that is set.
+ */
+export type ViewSpec = { sort: SortKey, descending: boolean, foldersFirst: boolean, 
+/**
+ * Groups come first in the row order, `folders_first` and `sort` apply inside them.
+ */
+group: GroupKey | null, showHidden: boolean, 
+/**
+ * Also items that are both hidden and system.
+ */
+showProtected: boolean, collation: ChineseCollation, 
+/**
+ * Text typed to filter the folder; matched like a search, pinyin included.
+ */
+filter: string, 
+/**
+ * Only these kinds. Empty means all.
+ */
+kinds: Array<FileKind>, 
+/**
+ * Only items with at least one of these tag identifiers. Empty means all.
+ */
+tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, };
+
+/**
+ * Size and address of a picture; enough to lay out a gallery before decoding anything.
+ */
+export type VisualInfo = { 
+/**
+ * `null` when the item has no picture; the interface draws its type icon.
+ */
+url: string | null, 
+/**
+ * After applying the orientation stored in the file.
+ */
+width: number, height: number, durationMs: number | null, };
+
+export type Visuals = { 
+/**
+ * Same order as the request.
+ */
+items: Array<VisualInfo>, };
+
+export type WindowAction = "minimize" | "toggleMaximize" | "toggleFullscreen" | "close" | "ready" | "beginDrag";
+
+export type WindowActionParams = { action: WindowAction, };
+
+export type WindowStateChanged = { maximized: boolean, fullscreen: boolean, focused: boolean, };
+
+export interface Commands {
+  "app.getInfo": { params: Empty; result: AppInfo };
+  "app.windowAction": { params: WindowActionParams; result: Empty };
+  "app.openWindow": { params: OpenWindowParams; result: Empty };
+  "app.updateStatus": { params: Empty; result: UpdateStatus };
+  "app.checkForUpdate": { params: Empty; result: UpdateStatus };
+  "app.installUpdate": { params: Empty; result: Empty };
+  "app.recordPerf": { params: PerfMarks; result: Empty };
+  "settings.get": { params: Empty; result: SettingsMap };
+  "settings.set": { params: SettingsMap; result: Empty };
+  "settings.reset": { params: SettingsKeys; result: Empty };
+  "settings.export": { params: SettingsFile; result: Empty };
+  "settings.import": { params: SettingsFile; result: SettingsMap };
+  "browse.open": { params: OpenListingParams; result: ListingOpened };
+  "browse.setView": { params: SetViewParams; result: Empty };
+  "browse.refresh": { params: ListingParams; result: Empty };
+  "browse.stop": { params: ListingParams; result: Empty };
+  "browse.close": { params: ListingParams; result: Empty };
+  "browse.locations": { params: Empty; result: Locations };
+  "browse.folderSummary": { params: PathParams; result: FolderSummary };
+  "browse.suggestPaths": { params: PathParams; result: PathSuggestions };
+  "ops.start": { params: StartOperation; result: TaskParams };
+  "ops.pause": { params: TaskParams; result: Empty };
+  "ops.resume": { params: TaskParams; result: Empty };
+  "ops.cancel": { params: TaskParams; result: Empty };
+  "ops.retryFailed": { params: TaskParams; result: Empty };
+  "ops.resolve": { params: ResolveConflicts; result: Empty };
+  "ops.list": { params: Empty; result: OperationList };
+  "ops.speedLimit": { params: Empty; result: SpeedLimit };
+  "ops.setSpeedLimit": { params: SpeedLimit; result: Empty };
+  "ops.blockers": { params: BlockersParams; result: Blockers };
+  "ops.checkRename": { params: CheckRename; result: RenameProblems };
+  "ops.undo": { params: Empty; result: TaskParams };
+  "ops.undoEntry": { params: JournalEntryParams; result: TaskParams };
+  "ops.redo": { params: Empty; result: TaskParams };
+  "ops.recycled": { params: Empty; result: RecycledItems };
+  "ops.journal": { params: JournalQuery; result: Journal };
+  "ops.clearJournal": { params: Empty; result: Empty };
+  "search.query": { params: SearchParams; result: SearchResults };
+  "search.matchTexts": { params: MatchTexts; result: TextMatches };
+  "search.highlightListing": { params: ListingHighlights; result: Highlights };
+  "search.indexStatus": { params: Empty; result: IndexStatus };
+  "search.setLocations": { params: IndexLocations; result: Empty };
+  "search.rebuild": { params: RebuildParams; result: Empty };
+  "media.visuals": { params: ItemsParams; result: Visuals };
+  "media.release": { params: ReleaseParams; result: Empty };
+  "media.preview": { params: ItemParams; result: Preview };
+  "media.properties": { params: ItemParams; result: Properties };
+  "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
+  "media.cancelEdit": { params: EditTask; result: Empty };
+  "media.suggestEdit": { params: ItemParams; result: EditSuggestion };
+  "media.restoreOriginal": { params: ItemsParams; result: Empty };
+  "media.cacheInfo": { params: Empty; result: CacheInfo };
+  "media.clearCache": { params: Empty; result: CacheInfo };
+  "library.tags": { params: Empty; result: TagList };
+  "library.setTags": { params: TagList; result: Empty };
+  "library.assignTags": { params: AssignTags; result: Empty };
+  "library.tagged": { params: TagParams; result: ItemRecords };
+  "library.records": { params: PathsParams; result: ItemRecords };
+  "library.setNote": { params: SetNote; result: Empty };
+  "library.setFolderView": { params: SetFolderView; result: Empty };
+  "library.favorites": { params: Empty; result: Favorites };
+  "library.setFavorites": { params: Favorites; result: Empty };
+  "library.recent": { params: RecentQuery; result: RecentItems };
+  "library.recordOpened": { params: PathsParams; result: Empty };
+  "library.clearRecent": { params: Empty; result: Empty };
+  "shell.open": { params: OpenItems; result: Empty };
+  "shell.openWithApps": { params: ShellItems; result: OpenWithApps };
+  "shell.showInExplorer": { params: ShellItems; result: Empty };
+  "shell.systemProperties": { params: ShellItems; result: Empty };
+  "shell.setClipboard": { params: SetClipboard; result: Empty };
+  "shell.setClipboardText": { params: ClipboardText; result: Empty };
+  "shell.clipboard": { params: Empty; result: ClipboardFiles };
+  "shell.beginDrag": { params: BeginDrag; result: DragEnded };
+  "shell.setDropTarget": { params: DropTarget; result: Empty };
+  "shell.menu": { params: ShellItems; result: ShellMenu };
+  "shell.invokeVerb": { params: InvokeVerb; result: Empty };
+  "shell.share": { params: ShellItems; result: Empty };
+  "shell.integration": { params: Empty; result: Integration };
+  "shell.setIntegration": { params: Integration; result: Integration };
+  "shell.setGlobalShortcut": { params: GlobalShortcut; result: Empty };
+  "shell.pick": { params: PickParams; result: Picked };
+  "ai.status": { params: Empty; result: AiStatus };
+  "ai.installLocal": { params: Empty; result: Empty };
+  "ai.removeLocal": { params: Empty; result: Empty };
+  "ai.setCloud": { params: CloudCredentials; result: AiStatus };
+  "ai.removeCloud": { params: Empty; result: AiStatus };
+  "ai.ask": { params: AiRequest; result: AiTask };
+  "ai.cancel": { params: AiTask; result: Empty };
+  "ai.apply": { params: ApplyPlan; result: AiTask };
+  "mcp.status": { params: Empty; result: McpStatus };
+  "mcp.setEnabled": { params: SetMcpEnabled; result: McpStatus };
+  "mcp.updateClient": { params: McpClient; result: McpStatus };
+  "mcp.removeClient": { params: McpClientParams; result: McpStatus };
+  "mcp.answer": { params: McpAnswer; result: Empty };
+}
+
+export interface Events {
+  "app.windowStateChanged": WindowStateChanged;
+  "app.environmentChanged": EnvironmentChanged;
+  "app.openRequested": OpenRequested;
+  "app.updateStatusChanged": UpdateStatus;
+  "settings.changed": SettingsChanged;
+  "browse.progress": ListingProgress;
+  "browse.groups": ListingGroups;
+  "browse.locationsChanged": Locations;
+  "ops.statusChanged": OperationStatus;
+  "ops.itemsChanged": ItemsChanged;
+  "ops.checksums": Checksums;
+  "search.indexStatusChanged": IndexStatus;
+  "media.editProgress": EditProgress;
+  "library.changed": LibraryChanged;
+  "shell.dragOver": DragOver;
+  "shell.clipboardChanged": ClipboardFiles;
+  "ai.statusChanged": AiStatus;
+  "ai.progress": AiProgress;
+  "mcp.statusChanged": McpStatus;
+  "mcp.approvalRequested": McpApproval;
+}

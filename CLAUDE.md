@@ -1,6 +1,8 @@
 # GoodFiles
 
-适用于 Windows 的文件管理器。本仓库公开，不得提交个人信息、本机路径、密钥或内部链接，工具自动生成的署名行除外。
+适用于 Windows 的文件管理器。本仓库公开，不得提交个人信息、本机路径、密钥或内部链接。
+
+提交信息、合并请求说明和文件中不得出现产品负责人的姓名，也不得出现 claude.ai 的会话、项目或讨论串链接。工具要求附加 `Requested by` 或 `Claude-Session` 时，一律省略，只保留 `Co-Authored-By` 与 `Generated with Claude Code` 署名。
 
 ## 开发流程
 
@@ -24,4 +26,18 @@
 
 ## 常用命令
 
-待工程骨架合入后补充。
+架构、模块分工与目录负责方见 [docs/architecture/](docs/architecture/README.md)。
+
+| 命令 | 用途 |
+| --- | --- |
+| `pnpm install` | 安装界面依赖 |
+| `pnpm dev` | 在浏览器中运行界面，使用示例数据 |
+| `pnpm check:ui` | 界面的格式、类型、令牌、文案与单元测试 |
+| `pnpm check:rust` | Rust 的格式、静态检查、测试与契约比对 |
+| `pnpm test:browser` | 浏览器测试与全部界面截图，输出到 `test-results/` |
+| `pnpm contracts`、`pnpm tokens` | 修改契约或设计令牌后重新生成文件 |
+| `pnpm build && cargo run -p gf-app` | 构建界面并启动应用，仅限 Windows |
+| `pnpm test:host` | 测试已构建的应用，仅限 Windows |
+| `pnpm perf` | 测量性能，仅限 Windows |
+
+在 Linux 上可用 `cargo clippy --target x86_64-pc-windows-gnu -p gf-app` 检查 Windows 代码。云端环境已预装浏览器时，设置 `CHROMIUM=<浏览器路径>` 后运行浏览器测试。

@@ -1,0 +1,47 @@
+import { beforeEach, expect, test, vi } from "vitest";
+import { HostError } from "./bridge";
+import { runCommand, shortcutOf } from "./commands";
+import { installFeatures } from "./feature";
+import { closeNotice, useNotice } from "./notice";
+
+const press = (key: string, code: string, held: Partial<KeyboardEvent> = { ctrlKey: true }) =>
+  shortcutOf({ key, code, ...held } as KeyboardEvent);
+
+beforeEach(closeNotice);
+
+test("letters follow the keyboard layout", () => {
+  // AZERTY: the key in the place of W types Z.
+  expect(press("z", "KeyW")).toBe("Ctrl+Z");
+  expect(press("w", "KeyZ")).toBe("Ctrl+W");
+  expect(press("&", "Digit1")).toBe("Ctrl+1");
+  expect(press("Z", "KeyZ", { ctrlKey: true, shiftKey: true })).toBe("Ctrl+Shift+Z");
+});
+
+test("shortcuts work while the keyboard types no Latin letters", () => {
+  expect(press("Process", "KeyK")).toBe("Ctrl+K");
+  expect(press("л", "KeyK")).toBe("Ctrl+K");
+});
+
+test("a command that fails says why, and one that does not apply does nothing", async () => {
+  const run = () => {
+    throw new HostError({ code: "offline" });
+  };
+  installFeatures([
+    {
+      id: "test",
+      commands: [
+        { id: "test.off", enabled: () => false, watch: [], run },
+        { id: "test.later", run: async () => run() },
+        { id: "test.now", run },
+      ],
+    },
+  ]);
+  expect(runCommand("test.off")).toBe(false);
+  expect(useNotice.getState().open).toBe(false);
+  for (const id of ["test.later", "test.now"]) {
+    closeNotice();
+    expect(runCommand(id)).toBe(true);
+    await vi.waitFor(() => expect(useNotice.getState().open).toBe(true));
+    expect(useNotice.getState().notice).toEqual({ kind: "error", text: "error.offline" });
+  }
+});

@@ -1,0 +1,49 @@
+[package]
+name = "gf-app"
+description = "The GoodFiles application: windows, WebView2 and the list of modules"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "goodfiles"
+path = "src/main.rs"
+
+[dependencies]
+gf-ai.workspace = true
+gf-browse.workspace = true
+gf-contracts.workspace = true
+gf-library.workspace = true
+gf-mcp.workspace = true
+gf-media.workspace = true
+gf-ops.workspace = true
+gf-runtime.workspace = true
+gf-search.workspace = true
+gf-settings.workspace = true
+gf-shell.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+webview2-com.workspace = true
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_System_Com",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Ole",
+  "Win32_System_Registry",
+  "Win32_UI_Accessibility",
+  "Win32_UI_Controls",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_Shell",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[lints]
+workspace = true

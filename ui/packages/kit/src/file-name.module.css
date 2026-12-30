@@ -1,0 +1,23 @@
+.name {
+  display: flex;
+  min-width: 0;
+  font-weight: 500;
+  white-space: pre;
+}
+
+/* The extension stays readable however long the name is. */
+.stem {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.extension {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.name mark {
+  border-radius: 3px;
+  background: var(--match);
+  color: var(--match-text);
+}

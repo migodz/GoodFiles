@@ -1,0 +1,189 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  public-text:
+    name: Public text
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: No links to private sessions
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          links='claude\.ai/(code/|public/)?(session|project|chat|share|artifact)'
+          lines="$links|^[[:space:]]*Claude-Session:|^[^[:alnum:]]*Requested by"
+          failed=0
+          # Prints what it finds. Anything but "found" and "not found" ends the check.
+          found() {
+            local status=0
+            grep -niE "$1" "$2" || status=$?
+            if [ "$status" -gt 1 ]; then exit "$status"; fi
+            return "$status"
+          }
+          status=0
+          git grep -nIiE "$links" || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          if [ "$status" -eq 0 ]; then
+            echo "::error::A file links to a private session."; failed=1
+          fi
+          # A new or rewritten branch has nothing to start from; everything is read then.
+          range="$BASE..$HEAD"
+          if ! git merge-base "$BASE" "$HEAD" >/dev/null 2>&1; then range="$HEAD"; fi
+          git log --format='%h %s%n%b' "$range" > "$RUNNER_TEMP/commits"
+          if found "$lines" "$RUNNER_TEMP/commits"; then
+            echo "::error::A commit message names a private session."; failed=1
+          fi
+          if [ -n "$NUMBER" ]; then
+            # As it is now, so that running the check again is enough after an edit.
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.title, .body' |
+              tr -d '\r' > "$RUNNER_TEMP/description"
+            if found "$lines" "$RUNNER_TEMP/description"; then
+              echo "::error::The description of the pull request names a private session."; failed=1
+            fi
+          fi
+          exit "$failed"
+
+  interface:
+    name: Interface
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm check:ui
+      - run: pnpm licenses:check
+      - run: pnpm build
+      - run: pnpm exec playwright install --with-deps chromium-headless-shell
+      - run: pnpm test:browser
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: interface-screenshots
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: interface-build
+          path: ui/app/dist/
+          retention-days: 3
+
+  licenses:
+    name: Rust licences and advisories
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+
+  rust:
+    name: Rust
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo fmt --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+      - run: cargo run -q --locked -p gf-devtools -- contracts --check
+
+  application:
+    name: Application on Windows
+    needs: interface
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: pnpm install --frozen-lockfile
+      - run: cargo build --release --locked --workspace --bins
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: interface-build
+          path: target/release/ui
+      - name: Test the application
+        run: |
+          pnpm exec playwright install ffmpeg
+          pnpm test:host
+      - name: Build the version before this change
+        if: github.event_name == 'pull_request'
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # The first change that brings the application has nothing to compare with.
+          if git cat-file -e "$BASE:crates/app/Cargo.toml" 2>/dev/null; then
+            git worktree add ../base "$BASE"
+            cd ../base
+            pnpm install --frozen-lockfile
+            pnpm build
+            CARGO_TARGET_DIR=target cargo build --release --locked --workspace --bins
+            cp -r ui/app/dist target/release/ui
+            echo "BASE_EXE=$(cygpath -w "$PWD/target/release/goodfiles.exe")" >> "$GITHUB_ENV"
+          fi
+      - name: Measure speed
+        shell: bash
+        run: |
+          if [ -n "$BASE_EXE" ]; then
+            pnpm perf --rounds 5 --base "$BASE_EXE"
+          else
+            pnpm perf --rounds 5
+          fi
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: application-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 14
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: goodfiles-windows
+          path: |
+            target/release/goodfiles*.exe
+            target/release/ui/
+          retention-days: 7

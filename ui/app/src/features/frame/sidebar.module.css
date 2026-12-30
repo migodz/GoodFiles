@@ -1,0 +1,152 @@
+.sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 1px;
+  width: var(--layout-sidebar);
+  padding: 0 10px 8px;
+  overflow: hidden auto;
+  background: var(--surface-sidebar);
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: var(--size-titlebar);
+  padding-left: 8px;
+  gap: 9px;
+  margin-bottom: 3px;
+  app-region: drag;
+}
+
+.head button {
+  app-region: no-drag;
+}
+
+.brand {
+  flex: 1;
+  font-weight: 600;
+}
+
+.heading {
+  flex: none;
+  margin: 0;
+  padding: 20px 9px 5px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.entry {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 100%;
+  height: 32px;
+  padding: 0 8px;
+  gap: 9px;
+  border-radius: var(--radius-row);
+  color: var(--text-secondary);
+  font-weight: 500;
+  text-align: left;
+  transition: background-color var(--motion-fast) var(--motion-ease-out);
+}
+
+.entry:hover {
+  background: var(--surface-hover);
+}
+
+.entry:active {
+  background: var(--surface-selected);
+}
+
+.entry svg {
+  flex: none;
+}
+
+.entry[aria-current] {
+  background: var(--surface-selected);
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.label {
+  flex: 1;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.detail {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.gap {
+  flex: 1;
+}
+
+@media (max-height: 799px) {
+  .entry {
+    height: 29px;
+  }
+
+  .heading {
+    padding-top: 12px;
+    padding-bottom: 3px;
+  }
+}
+
+.note {
+  margin: 0;
+  padding: 2px 9px 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  line-height: 18px;
+}
+
+/* Beside the page. It leaves the row at once, so that the page is laid out only once, and
+   slides out above it. */
+.docked {
+  flex: none;
+  height: 100%;
+}
+
+.docked > nav {
+  height: 100%;
+}
+
+.docked[data-moves] {
+  transition:
+    opacity var(--motion-normal) var(--motion-ease-out),
+    transform var(--motion-normal) var(--motion-ease-out),
+    display var(--motion-normal) allow-discrete;
+}
+
+@starting-style {
+  .docked[data-moves="open"] {
+    opacity: 0;
+    transform: translateX(-12px);
+  }
+}
+
+/* Covers the page until it is gone: text that shines through would mix with the text below. */
+.docked[inert] {
+  position: absolute;
+  z-index: 2;
+  inset: 0 auto 0 0;
+  display: none;
+  transform: translateX(-100%);
+}
+
+/* Solid at once, also when it leaves before it was fully open. A change that turns back is
+   shortened by the browser, so the end gets more time than the movement. */
+.docked[inert][data-moves] {
+  transition:
+    transform var(--motion-normal) var(--motion-ease-out),
+    display calc(2 * var(--motion-normal)) allow-discrete;
+}

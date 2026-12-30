@@ -1,0 +1,65 @@
+import { expect, test } from "vitest";
+import { compare, percentile } from "./stats";
+
+test("percentiles take a measured value", () => {
+  const values = [5, 1, 4, 2, 3];
+  expect(percentile(values, 0.5)).toBe(3);
+  expect(percentile(values, 0.95)).toBe(5);
+  expect(percentile([7], 0.99)).toBe(7);
+});
+
+test("a slower build is found, noise and small differences are not", () => {
+  const worse = (before: number[], after: number[]) =>
+    compare({ start: before }, { start: after })[0]?.worse;
+  expect(worse([100, 102, 98], [130, 128, 135])).toBe(true);
+  expect(worse([100, 102, 98], [100, 99, 400])).toBe(false);
+  expect(worse([5, 5, 5], [6, 6, 6])).toBe(false);
+  expect(worse([100, 102, 98], [80, 82, 81])).toBe(false);
+});
+
+/** `length` values, of which `share` are `slow` and spread evenly. */
+const mixed = (length: number, usual: number, slow: number, share: number) =>
+  Array.from({ length }, (_, i) =>
+    Math.floor((i + 1) * share) > Math.floor(i * share) ? slow : usual,
+  );
+
+test.each([0.05, 0.25, 0.49, 0.51, 1])("%d of the frames coming late is worse", (share) => {
+  const name = "scroll: frame interval";
+  const [change] = compare(
+    { [name]: mixed(600, 15.6, 15.6, 0) },
+    { [name]: mixed(600, 15.6, 31.2, share) },
+  );
+  expect(change?.worse).toBe(true);
+  expect(change?.slowAfter).toBeCloseTo(share * 100, 0);
+});
+
+test("late frames that the other build has too, and a few more, are not worse", () => {
+  const name = "scroll: frame interval";
+  const worse = (before: number, after: number) =>
+    compare(
+      { [name]: mixed(600, 15.6, 31.2, before) },
+      { [name]: mixed(600, 15.6, 31.2, after) },
+    )[0]?.worse;
+  expect(worse(0, 0.01)).toBe(false);
+  expect(worse(0.1, 0.14)).toBe(false);
+  expect(worse(0.1, 0.2)).toBe(true);
+  expect(worse(0.2, 0)).toBe(false);
+});
+
+test("a key press that is slow every now and then is worse, one slow press is not", () => {
+  const worse = (after: number[]) =>
+    compare({ "key to picture": mixed(200, 4.4, 4.4, 0) }, { "key to picture": after })[0]?.worse;
+  expect(worse(mixed(200, 4.4, 60, 1 / 4))).toBe(true);
+  expect(worse(mixed(200, 4.4, 60, 1 / 100))).toBe(false);
+  // With few samples the 95th percentile is the slowest one.
+  expect(worse([4.4, 4.4, 4.4, 4.4, 60])).toBe(false);
+});
+
+test("a measurement that is new has nothing to compare with", () => {
+  expect(compare({}, { start: [1] })).toEqual([]);
+});
+
+test("a measurement that is gone counts as worse", () => {
+  expect(compare({ start: [1] }, {})[0]?.worse).toBe(true);
+  expect(compare({ start: [1] }, { start: [] })[0]?.worse).toBe(true);
+});

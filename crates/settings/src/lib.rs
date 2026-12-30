@@ -1,0 +1,371 @@
+//! Settings, kept in one JSON file. Contract: `gf_contracts::settings`.
+
+use gf_contracts::settings::{
+    ExportSettings, GetSettings, ImportSettings, ResetSettings, SetSettings, SettingsChanged,
+    SettingsMap,
+};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo};
+use gf_runtime::{Builder, Module, Result};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{ErrorKind, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+/// Every request reads the file, which is small. No copy is kept, because another process of
+/// the application may have changed it.
+pub struct Settings {
+    file: PathBuf,
+    using: Mutex<()>,
+    patience: Duration,
+}
+
+/// How long a request waits for another process. A slow drive needs a fraction of it for one
+/// change; a process that takes longer hangs.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// Lane of all requests: a value that was set is what the next request reads.
+const LANE: &str = "settings";
+
+impl Settings {
+    pub fn new(file: PathBuf) -> Self {
+        Self {
+            file,
+            using: Mutex::default(),
+            patience: PATIENCE,
+        }
+    }
+
+    fn values(&self) -> Result<SettingsMap> {
+        let _own = self.own();
+        // The file is always complete, so it can be read beside a process that hangs.
+        let _others = lock(&self.file, self.patience);
+        read(&self.file)
+    }
+
+    /// While the file cannot be read or another process keeps it, nothing is written either, so
+    /// that stored values are never replaced by defaults and no change is lost.
+    fn change(&self, edit: impl FnOnce(&mut SettingsMap)) -> Result<()> {
+        let _own = self.own();
+        let _others = lock(&self.file, self.patience)?;
+        let mut values = read(&self.file)?;
+        edit(&mut values);
+        write(&self.file, &values)
+    }
+
+    /// Keeps the other threads of this process waiting until the result is dropped.
+    fn own(&self) -> MutexGuard<'_, ()> {
+        self.using.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Keeps other processes away from the file until the result is dropped, and fails with
+/// `InUse` when one of them does not let go of it. `None` where locks do not exist, as on some
+/// network drives: a change still replaces the file as a whole there, and only a change made
+/// at the same moment could be lost.
+fn lock(file: &Path, patience: Duration) -> Result<Option<File>> {
+    let open = || {
+        std::fs::create_dir_all(file.parent()?).ok()?;
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(file.with_extension("lock"))
+            .ok()
+    };
+    let Some(lock) = open() else { return Ok(None) };
+    let start = Instant::now();
+    loop {
+        match lock.try_lock() {
+            Ok(()) => return Ok(Some(lock)),
+            Err(TryLockError::Error(_)) => return Ok(None),
+            Err(TryLockError::WouldBlock) if start.elapsed() < patience => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(ErrorInfo::new(ErrorCode::InUse).at(file.to_string_lossy()));
+            }
+        }
+    }
+}
+
+impl Module for Settings {
+    fn name(&self) -> &'static str {
+        "settings"
+    }
+
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        let this = self.clone();
+        builder.ordered::<GetSettings>(
+            LANE,
+            |_| 0,
+            move |_, _| {
+                // The application can start with defaults; saving reports what is wrong.
+                Ok(this.values().unwrap_or_default())
+            },
+        );
+
+        let this = self.clone();
+        builder.ordered::<SetSettings>(
+            LANE,
+            |_| 0,
+            move |context, params| {
+                this.change(|all| all.values.extend(params.values.clone()))?;
+                context.emit(SettingsChanged {
+                    values: params.values,
+                    reset: vec![],
+                });
+                Ok(Empty {})
+            },
+        );
+
+        let this = self.clone();
+        builder.ordered::<ResetSettings>(
+            LANE,
+            |_| 0,
+            move |context, params| {
+                let mut reset = params.keys;
+                this.change(|all| {
+                    if reset.is_empty() {
+                        reset = all.values.keys().cloned().collect();
+                    }
+                    all.values.retain(|key, _| !reset.contains(key));
+                })?;
+                context.emit(SettingsChanged {
+                    values: Default::default(),
+                    reset,
+                });
+                Ok(Empty {})
+            },
+        );
+
+        let this = self.clone();
+        builder.ordered::<ExportSettings>(
+            LANE,
+            |_| 0,
+            move |_, params| {
+                write(Path::new(&params.path), &this.values()?)?;
+                Ok(Empty {})
+            },
+        );
+
+        builder.ordered::<ImportSettings>(
+            LANE,
+            |_| 0,
+            move |context, params| {
+                let bytes = std::fs::read(&params.path)
+                    .map_err(|e| ErrorInfo::from_io(&e).at(&params.path))?;
+                let imported: SettingsMap = serde_json::from_slice(&bytes)
+                    .map_err(|_| ErrorInfo::new(ErrorCode::Corrupt).at(&params.path))?;
+                self.change(|all| all.values.extend(imported.values.clone()))?;
+                context.emit(SettingsChanged {
+                    values: imported.values,
+                    reset: vec![],
+                });
+                self.values()
+            },
+        );
+    }
+
+    fn stop(&self) {
+        // A change that is being written holds this.
+        drop(self.using.lock());
+    }
+}
+
+/// A missing file gives the defaults. A damaged one does too, and is kept beside the new file
+/// with the extension `damaged`.
+fn read(file: &Path) -> Result<SettingsMap> {
+    let bytes = match std::fs::read(file) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(SettingsMap::default()),
+        result => result.map_err(|e| failed(&e, file))?,
+    };
+    serde_json::from_slice(&bytes).or_else(|_| {
+        std::fs::rename(file, file.with_extension("damaged")).map_err(|e| failed(&e, file))?;
+        Ok(SettingsMap::default())
+    })
+}
+
+/// Replaces the file in one step, so a crash leaves either the old or the new contents.
+fn write(file: &Path, values: &SettingsMap) -> Result<()> {
+    static LAST: AtomicU32 = AtomicU32::new(0);
+    let text = serde_json::to_vec_pretty(values).map_err(|_| ErrorCode::Internal)?;
+    let part = file.with_extension(format!(
+        "{}-{}.part",
+        std::process::id(),
+        LAST.fetch_add(1, Ordering::Relaxed)
+    ));
+    let store = || {
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        // Fails instead of replacing a file that has this name by chance.
+        let mut out = std::fs::File::create_new(&part)?;
+        out.write_all(&text)
+            .and_then(|()| out.sync_all())
+            .and_then(|()| std::fs::rename(&part, file))
+            .inspect_err(|_| {
+                let _ = std::fs::remove_file(&part);
+            })
+    };
+    store().map_err(|e| failed(&e, file))
+}
+
+fn failed(error: &std::io::Error, file: &Path) -> ErrorInfo {
+    ErrorInfo::from_io(error).at(file.to_string_lossy())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn folder(name: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("gf-settings-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        folder
+    }
+
+    fn set(settings: &Settings, key: &str) -> Result<()> {
+        settings.change(|all| {
+            all.values.insert(key.into(), json!(false));
+        })
+    }
+
+    fn keys(file: &Path) -> Vec<String> {
+        let all = Settings::new(file.to_owned()).values().unwrap();
+        all.values.keys().cloned().collect()
+    }
+
+    #[test]
+    fn values_survive_a_restart_and_damage_falls_back_to_defaults() {
+        let folder = folder("restart");
+        let file = folder.join("settings.json");
+        set(&Settings::new(file.clone()), "frame.sidebarOpen").unwrap();
+        assert_eq!(keys(&file), ["frame.sidebarOpen"]);
+
+        std::fs::write(&file, "{ not json").unwrap();
+        assert!(keys(&file).is_empty());
+        assert!(file.with_extension("damaged").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_that_cannot_be_read_is_never_replaced() {
+        let folder = folder("unreadable");
+        let file = folder.join("settings.json");
+        // A folder in its place fails to read for every user, also for administrators.
+        std::fs::create_dir(&file).unwrap();
+        let settings = Settings::new(file.clone());
+        assert!(set(&settings, "a.b").is_err());
+        assert!(file.is_dir());
+
+        // Read again as soon as it is possible.
+        std::fs::remove_dir(&file).unwrap();
+        set(&Settings::new(file.clone()), "first").unwrap();
+        set(&settings, "second").unwrap();
+        assert_eq!(keys(&file), ["first", "second"]);
+
+        // A damaged file that cannot be set aside stays as it is.
+        std::fs::write(&file, "{ not json").unwrap();
+        std::fs::create_dir_all(file.with_extension("damaged").join("in the way")).unwrap();
+        assert!(set(&Settings::new(file.clone()), "a.b").is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn two_processes_keep_each_others_changes() {
+        let folder = folder("processes");
+        let file = folder.join("settings.json");
+        // Locks belong to the opened file, so two of these act like two processes.
+        let both = [(); 2].map(|()| Settings::new(file.clone()));
+        std::thread::scope(|scope| {
+            for (name, settings) in ["a", "b"].iter().zip(&both) {
+                scope.spawn(move || {
+                    for i in 10..40 {
+                        set(settings, &format!("{name}.{i}")).unwrap();
+                    }
+                });
+            }
+        });
+        assert_eq!(keys(&file).len(), 60);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_change_waits_for_a_slow_one_of_another_process() {
+        let folder = folder("slow");
+        let file = folder.join("settings.json");
+        let (slow, other) = (Settings::new(file.clone()), Settings::new(file.clone()));
+        let (started, writing) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                slow.change(|all| {
+                    started.send(()).unwrap();
+                    std::thread::sleep(Duration::from_millis(900));
+                    all.values.insert("slow".into(), json!(1));
+                })
+                .unwrap();
+            });
+            writing.recv().unwrap();
+            set(&other, "other").unwrap();
+        });
+        assert_eq!(keys(&file), ["other", "slow"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_while_another_process_hangs() {
+        let folder = folder("hangs");
+        let file = folder.join("settings.json");
+        let mut settings = Settings::new(file.clone());
+        settings.patience = Duration::from_millis(50);
+        set(&settings, "first").unwrap();
+
+        let hanging = lock(&file, Duration::ZERO).unwrap();
+        let error = set(&settings, "second").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InUse);
+        assert_eq!(settings.values().unwrap().values.len(), 1);
+
+        drop(hanging);
+        set(&settings, "second").unwrap();
+        assert_eq!(keys(&file), ["first", "second"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn stopping_waits_for_a_change_that_is_being_written() {
+        let folder = folder("stop");
+        let file = folder.join("settings.json");
+        let settings = Settings::new(file.clone());
+        let (started, writing) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                settings
+                    .change(|all| {
+                        started.send(()).unwrap();
+                        std::thread::sleep(Duration::from_millis(50));
+                        all.values.insert("a".into(), json!(1));
+                    })
+                    .unwrap();
+            });
+            writing.recv().unwrap();
+            settings.stop();
+            assert_eq!(keys(&file), ["a"]);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn storing_leaves_other_files_alone() {
+        let folder = folder("export");
+        std::fs::write(folder.join("backup.part"), "mine").unwrap();
+        write(&folder.join("backup.json"), &SettingsMap::default()).unwrap();
+        assert_eq!(std::fs::read(folder.join("backup.part")).unwrap(), b"mine");
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+}
