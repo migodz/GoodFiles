@@ -89,10 +89,11 @@ impl<T> From<T> for Answer<T> {
 /// What the separate process may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
-    /// Reads files that nobody checked. It cannot start programs, change settings, or use more
-    /// than 2 GB of memory. Windows also refuses it to change files on drives that have
-    /// permissions, such as NTFS. FAT and exFAT have none, so there it is only our own code that
-    /// does not write. Calls run in a multithreaded COM apartment.
+    /// Reads files that nobody checked. It cannot change files or settings of the user, start
+    /// programs, or use more than 2 GB of memory. Calls run in a multithreaded COM apartment.
+    ///
+    /// Windows refuses the changes because the process has low integrity. That this also holds
+    /// for exFAT drives and network shares was checked on Windows Server 2025.
     Files,
     /// Runs extensions of other applications, with the rights of the user. Calls run on a
     /// single-threaded COM apartment that handles window messages between calls.
