@@ -1,0 +1,212 @@
+//! Built on the standard library, for developing and testing on systems other than Windows.
+
+use super::{Disk, Facts, FileId, ItemKind};
+use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
+use std::ffi::OsString;
+use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
+use std::io::{self, ErrorKind, Read, Write};
+use std::os::unix::fs::{MetadataExt, symlink};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::{Duration, SystemTime};
+
+pub const READ_ONLY: u32 = 0x1;
+const DIRECTORY: u32 = 0x10;
+/// Seconds from 1601 to 1970.
+const EPOCH: i64 = 11_644_473_600;
+const PIECE: usize = 1 << 20;
+
+/// `bin` is the folder that serves as recycle bin; without one nothing can be recycled.
+pub struct Portable {
+    bin: Option<PathBuf>,
+    recycled: AtomicU32,
+}
+
+impl Portable {
+    pub fn new(bin: Option<PathBuf>) -> Self {
+        Self {
+            bin,
+            recycled: AtomicU32::new(0),
+        }
+    }
+}
+
+impl Disk for Portable {
+    fn facts(&self, path: &Path) -> io::Result<Facts> {
+        let data = fs::symlink_metadata(path)?;
+        Ok(Facts {
+            id: Some(FileId {
+                volume: data.dev(),
+                file: data.ino().into(),
+            }),
+            ..facts(path, &data)
+        })
+    }
+
+    fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        let mut found = vec![];
+        for entry in fs::read_dir(folder)? {
+            let entry = entry?;
+            match entry.metadata() {
+                Ok(data) => found.push((entry.file_name(), facts(&entry.path(), &data))),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(found)
+    }
+
+    fn create_folder(&self, path: &Path, _like: Option<&Path>) -> io::Result<()> {
+        fs::create_dir(path)
+    }
+
+    fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
+        let failed = |e: io::Error| crate::paths::failed(&e, from);
+        let data = fs::symlink_metadata(from).map_err(failed)?;
+        if data.is_symlink() {
+            return fs::read_link(from)
+                .and_then(|target| symlink(target, to))
+                .map_err(failed);
+        }
+        let mut source = File::open(from).map_err(failed)?;
+        let mut copy = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(to)
+            .map_err(failed)?;
+        let mut work = || {
+            let mut piece = vec![0; PIECE.min(data.len() as usize + 1)];
+            loop {
+                let read = source.read(&mut piece).map_err(failed)?;
+                if read == 0 {
+                    break;
+                }
+                copy.write_all(&piece[..read]).map_err(failed)?;
+                step(read as u64)?;
+            }
+            let times = FileTimes::new().set_modified(data.modified().map_err(failed)?);
+            copy.set_times(times).map_err(failed)?;
+            fs::set_permissions(to, data.permissions()).map_err(failed)
+        };
+        work().inspect_err(|_| {
+            let _ = fs::remove_file(to);
+        })
+    }
+
+    fn flush(&self, files: &[&Path]) -> io::Result<()> {
+        for file in files {
+            if !fs::symlink_metadata(file)?.is_symlink() {
+                File::open(file)?.sync_all()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn same_contents(
+        &self,
+        a: &Path,
+        b: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<bool> {
+        let kind = |path| fs::symlink_metadata(path).map(|data| data.is_symlink());
+        let failed = |e: io::Error| crate::paths::failed(&e, a);
+        if kind(a).map_err(failed)? || kind(b).map_err(failed)? {
+            return Ok(fs::read_link(a).ok() == fs::read_link(b).ok());
+        }
+        let open = |path| File::open(path).map(|file| file.take(PIECE as u64));
+        let (mut a, mut b) = (open(a).map_err(failed)?, open(b).map_err(failed)?);
+        loop {
+            let (mut left, mut right) = (vec![], vec![]);
+            a.read_to_end(&mut left).map_err(failed)?;
+            b.read_to_end(&mut right).map_err(failed)?;
+            if left != right || left.is_empty() {
+                return Ok(left == right);
+            }
+            step(left.len() as u64)?;
+            a.set_limit(PIECE as u64);
+            b.set_limit(PIECE as u64);
+        }
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        // Another program could take the name in between; only Windows needs to be exact.
+        if fs::symlink_metadata(to).is_ok() {
+            return Err(ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(from, to)
+    }
+
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        fs::rename(from, to)
+    }
+
+    fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()> {
+        let since = like.modified - EPOCH * 10_000_000;
+        let ticks = Duration::from_nanos(since.unsigned_abs() * 100);
+        let modified = if since < 0 {
+            SystemTime::UNIX_EPOCH - ticks
+        } else {
+            SystemTime::UNIX_EPOCH + ticks
+        };
+        File::open(path)?.set_times(FileTimes::new().set_modified(modified))
+    }
+
+    fn set_attributes(&self, path: &Path, attributes: u32) -> io::Result<()> {
+        let mut permissions = fs::metadata(path)?.permissions();
+        permissions.set_readonly(attributes & READ_ONLY != 0);
+        fs::set_permissions(path, permissions)
+    }
+
+    fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
+        let failed = |e: io::Error| crate::paths::failed(&e, path);
+        if !self.facts(path).map_err(failed)?.same_state(expected) {
+            return Err(ErrorInfo::new(ErrorCode::Changed).at(crate::paths::shown(path)));
+        }
+        fs::remove_file(path).map_err(failed)
+    }
+
+    fn remove_folder(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
+
+    fn recycle(&self, path: &Path) -> Result<PathBuf> {
+        let failed = |e: io::Error| crate::paths::failed(&e, path);
+        let Some(bin) = &self.bin else {
+            return Err(ErrorInfo::new(ErrorCode::NoRecycleBin).at(crate::paths::shown(path)));
+        };
+        let number = self.recycled.fetch_add(1, Ordering::Relaxed);
+        let mut name = OsString::from(format!("{number}-"));
+        name.push(path.file_name().unwrap_or_default());
+        let place = bin.join(name);
+        self.rename(path, &place).map_err(failed)?;
+        Ok(place)
+    }
+
+    fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
+        self.rename(recycled, to)
+    }
+}
+
+fn facts(path: &Path, data: &Metadata) -> Facts {
+    let kind = if data.is_symlink() {
+        ItemKind::Link {
+            folder: fs::metadata(path).is_ok_and(|target| target.is_dir()),
+        }
+    } else if data.is_dir() {
+        ItemKind::Folder
+    } else {
+        ItemKind::File
+    };
+    let folder = kind == ItemKind::Folder;
+    let read_only = data.permissions().readonly();
+    let modified = (data.mtime() + EPOCH) * 10_000_000 + data.mtime_nsec() / 100;
+    Facts {
+        kind,
+        size: if folder { 0 } else { data.len() },
+        modified,
+        created: modified,
+        attributes: if folder { DIRECTORY } else { 0 } | if read_only { READ_ONLY } else { 0 },
+        id: None,
+    }
+}

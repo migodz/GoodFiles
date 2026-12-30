@@ -1,0 +1,1193 @@
+//! [`Disk`] on Windows.
+
+use super::{Disk, Facts, FileId, ItemKind};
+use crate::paths::failed;
+use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
+use std::ffi::{OsString, c_void};
+use std::fs::{File, Metadata, OpenOptions};
+use std::io::{self, ErrorKind, Read};
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::{
+    FileTypeExt, MetadataExt, OpenOptionsExt, symlink_dir as create_folder_link,
+    symlink_file as create_file_link,
+};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_EXISTS, ERROR_INVALID_FUNCTION,
+    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PRIVILEGE_NOT_HELD,
+    ERROR_SHARING_VIOLATION, GENERIC_WRITE, HANDLE, NTSTATUS, WIN32_ERROR,
+};
+use windows::Win32::Storage::FileSystem::{
+    BY_HANDLE_FILE_INFORMATION, COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS,
+    COPY_FILE_NO_BUFFERING, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW, CreateDirectoryExW, DELETE,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_PINNED,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TAG_INFO,
+    FILE_ATTRIBUTE_TEMPORARY, FILE_ATTRIBUTE_UNPINNED, FILE_BASIC_INFO,
+    FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
+    FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
+    FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
+    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
+    FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FlushFileBuffers,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    SetFileInformationByHandle,
+};
+use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+use windows::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::core::{PCWSTR, s, w};
+
+pub struct WindowsDisk;
+
+/// From this size on the system's memory for files is passed by: it would only push out what
+/// other applications need, and the final flush would take long.
+const LARGE: u64 = 256 << 20;
+
+/// Attributes that a user can change.
+const CHANGEABLE: u32 = FILE_ATTRIBUTE_READONLY.0
+    | FILE_ATTRIBUTE_HIDDEN.0
+    | FILE_ATTRIBUTE_SYSTEM.0
+    | FILE_ATTRIBUTE_ARCHIVE.0
+    | FILE_ATTRIBUTE_NOT_CONTENT_INDEXED.0;
+
+/// Attributes that Windows would clear if a change did not repeat them.
+const KEPT: u32 = FILE_ATTRIBUTE_TEMPORARY.0
+    | FILE_ATTRIBUTE_OFFLINE.0
+    | FILE_ATTRIBUTE_PINNED.0
+    | FILE_ATTRIBUTE_UNPINNED.0;
+
+impl Disk for WindowsDisk {
+    fn facts(&self, path: &Path) -> io::Result<Facts> {
+        match open(path, FILE_READ_ATTRIBUTES.0) {
+            Ok(file) => facts_of(&file),
+            // Files of the system itself cannot be opened; the folder still knows them.
+            Err(error)
+                if error.kind() == ErrorKind::PermissionDenied
+                    || is(&error, ERROR_SHARING_VIOLATION) =>
+            {
+                Ok(facts(&std::fs::symlink_metadata(path)?, None))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        std::fs::read_dir(folder)?
+            .map(|entry| {
+                let entry = entry?;
+                // Comes with the name, without another call.
+                Ok((entry.file_name(), facts(&entry.metadata()?, None)))
+            })
+            .collect()
+    }
+
+    fn create_folder(&self, path: &Path, like: Option<&Path>) -> io::Result<()> {
+        if let Some(like) = like {
+            let (like, new) = (wide(like), wide(path));
+            // SAFETY: both texts end with 0 and live until the call returns.
+            let created =
+                unsafe { CreateDirectoryExW(PCWSTR(like.as_ptr()), PCWSTR(new.as_ptr()), None) };
+            match created.map_err(error) {
+                Ok(()) => return Ok(()),
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        ErrorKind::AlreadyExists | ErrorKind::StorageFull
+                    ) =>
+                {
+                    return Err(error);
+                }
+                // Drives without alternate data refuse a folder that has some.
+                Err(_) => {}
+            }
+        }
+        std::fs::create_dir(path)
+    }
+
+    fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
+        let facts = self.facts(from).map_err(|e| failed(&e, from))?;
+        match facts.kind {
+            ItemKind::Folder => Err(ErrorInfo::new(ErrorCode::InvalidRequest)),
+            ItemKind::Link { folder } => copy_link(from, to, folder, &facts).map_err(|e| {
+                let mut info = failed(&e, to);
+                if is(&e, ERROR_PRIVILEGE_NOT_HELD) {
+                    info.code = ErrorCode::AccessDenied;
+                }
+                info
+            }),
+            ItemKind::File => copy_file(from, to, facts.size, step),
+        }
+    }
+
+    fn flush(&self, files: &[&Path]) -> io::Result<()> {
+        // Every file is written out first and each drive told to empty its own memory only
+        // once, which is much faster than doing both for each file.
+        let mut drives: Vec<(u64, File)> = vec![];
+        for path in files {
+            let file = open_to_flush(path)?;
+            let drive = id_of(&file).map_or(0, |id| id.volume);
+            if !write_out(&file) || drive == 0 {
+                sync(&file)?;
+            } else if !drives.iter().any(|(known, _)| *known == drive) {
+                drives.push((drive, file));
+            }
+        }
+        drives.iter().try_for_each(|(_, file)| sync(file))
+    }
+
+    fn same_contents(
+        &self,
+        a: &Path,
+        b: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<bool> {
+        let open = |path: &Path| {
+            let read = |flags| OpenOptions::new().read(true).custom_flags(flags).open(path);
+            read(FILE_FLAG_NO_BUFFERING.0)
+                .or_else(|error| {
+                    if is(&error, ERROR_INVALID_PARAMETER) {
+                        read(0)
+                    } else {
+                        Err(error)
+                    }
+                })
+                .and_then(|file| Ok((file.metadata()?.len(), file)))
+                .map_err(|e| failed(&e, path))
+        };
+        let ((a_size, mut a_file), (b_size, mut b_file)) = (open(a)?, open(b)?);
+        if a_size != b_size {
+            return Ok(false);
+        }
+        let (mut a_block, mut b_block) = (Block::new(), Block::new());
+        loop {
+            let a_part = a_block.fill(&mut a_file).map_err(|e| failed(&e, a))?;
+            let b_part = b_block.fill(&mut b_file).map_err(|e| failed(&e, b))?;
+            if a_part != b_part {
+                return Ok(false);
+            }
+            if a_part.is_empty() {
+                return Ok(true);
+            }
+            step(a_part.len() as u64)?;
+        }
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        move_file(from, to, MOVE_FILE_FLAGS(0))
+    }
+
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let result = move_file(from, to, MOVEFILE_REPLACE_EXISTING);
+        let Err(refused) = &result else { return result };
+        if refused.kind() != ErrorKind::PermissionDenied {
+            return result;
+        }
+        let facts = self.facts(to)?;
+        if facts.is_folder() || facts.attributes & FILE_ATTRIBUTE_READONLY.0 == 0 {
+            return result;
+        }
+        self.set_attributes(to, facts.attributes & !FILE_ATTRIBUTE_READONLY.0)?;
+        move_file(from, to, MOVEFILE_REPLACE_EXISTING).inspect_err(|_| {
+            let _ = self.set_attributes(to, facts.attributes);
+        })
+    }
+
+    fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()> {
+        // The folder was created now, and says so, as in File Explorer.
+        let file = open(path, FILE_WRITE_ATTRIBUTES.0 | FILE_READ_ATTRIBUTES.0)?;
+        set_basic(&file, like.modified, like.attributes)
+    }
+
+    fn set_attributes(&self, path: &Path, attributes: u32) -> io::Result<()> {
+        let file = open(path, FILE_WRITE_ATTRIBUTES.0 | FILE_READ_ATTRIBUTES.0)?;
+        set_basic(&file, 0, attributes)
+    }
+
+    fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
+        let error = |e: io::Error| failed(&e, path);
+        // While this is open nobody can write, so nothing changes after the comparison.
+        let file = options(DELETE.0 | FILE_READ_ATTRIBUTES.0)
+            .share_mode(FILE_SHARE_READ.0 | FILE_SHARE_DELETE.0)
+            .open(path)
+            .map_err(error)?;
+        let facts = facts_of(&file).map_err(error)?;
+        if facts.is_folder() || !facts.same_state(expected) {
+            return Err(ErrorInfo::new(ErrorCode::Changed).at(crate::paths::shown(path)));
+        }
+        self.remove(file, path, &facts).map_err(error)
+    }
+
+    fn remove_folder(&self, path: &Path) -> io::Result<()> {
+        let file = open(path, DELETE.0 | FILE_READ_ATTRIBUTES.0)?;
+        let facts = facts_of(&file)?;
+        if !facts.is_folder() {
+            return Err(ErrorKind::NotADirectory.into());
+        }
+        self.remove(file, path, &facts)
+    }
+
+    fn recycle(&self, path: &Path) -> Result<PathBuf> {
+        crate::recycle::recycle(path)
+    }
+
+    fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
+        crate::recycle::unrecycle(recycled, to)
+    }
+}
+
+impl WindowsDisk {
+    /// Deletes what `file` has open. The name is free at once, even while others still read it.
+    fn remove(&self, file: File, path: &Path, facts: &Facts) -> io::Result<()> {
+        let now = FILE_DISPOSITION_INFO_EX {
+            Flags: FILE_DISPOSITION_INFO_EX_FLAGS(
+                FILE_DISPOSITION_FLAG_DELETE.0
+                    | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS.0
+                    | FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE.0,
+            ),
+        };
+        match set(&file, FileDispositionInfoEx, &now) {
+            Err(error) if is_unknown(&error) => {}
+            result => return result,
+        }
+        // Drives other than NTFS delete when the file is closed, and only what is not read-only.
+        let read_only = facts.attributes & FILE_ATTRIBUTE_READONLY.0 != 0;
+        if read_only {
+            self.set_attributes(path, facts.attributes & !FILE_ATTRIBUTE_READONLY.0)?;
+        }
+        let on_close = FILE_DISPOSITION_INFO { DeleteFile: true };
+        set(&file, FileDispositionInfo, &on_close).inspect_err(|_| {
+            if read_only {
+                let _ = self.set_attributes(path, facts.attributes);
+            }
+        })
+    }
+}
+
+fn copy_file(
+    from: &Path,
+    to: &Path,
+    size: u64,
+    step: &mut dyn FnMut(u64) -> Result<()>,
+) -> Result<()> {
+    let mut progress = Progress {
+        step,
+        size,
+        seen: 0,
+        started: false,
+        stopped: None,
+    };
+    let (source, target) = (wide(from), wide(to));
+    let mut flags = COPY_FILE_FAIL_IF_EXISTS | COPY_FILE_COPY_SYMLINK;
+    if size >= LARGE {
+        flags |= COPY_FILE_NO_BUFFERING;
+    }
+    // SAFETY: the texts end with 0; they and `progress` live until the call returns, and only
+    // the callback uses `progress` until then.
+    let copied = unsafe {
+        CopyFileExW(
+            PCWSTR(source.as_ptr()),
+            PCWSTR(target.as_ptr()),
+            Some(on_progress),
+            Some((&raw mut progress).cast_const().cast()),
+            None,
+            flags,
+        )
+    };
+    let result = match (progress.stopped.take(), copied.map_err(error)) {
+        (Some(stopped), _) => Err(stopped),
+        (None, Err(error)) => {
+            if is(&error, ERROR_FILE_EXISTS) || is(&error, ERROR_ALREADY_EXISTS) {
+                return Err(failed(&error, to));
+            }
+            // Windows does not say on which side it failed. Most causes, such as a file in use,
+            // are on the side of the original; space and protection belong to the copy.
+            let copy = matches!(
+                error.kind(),
+                ErrorKind::StorageFull | ErrorKind::ReadOnlyFilesystem
+            );
+            Err(failed(&error, if copy { to } else { from }))
+        }
+        // Small and cloned files may end without a report.
+        (None, Ok(())) => {
+            progress.started = true;
+            (progress.step)(size - progress.seen)
+        }
+    };
+    if result.is_err() && progress.started {
+        // Windows does this itself in most cases. The copy is ours: the name was free.
+        if let Ok(facts) = WindowsDisk.facts(to) {
+            let _ = WindowsDisk.remove_file(to, &facts);
+        }
+    }
+    result
+}
+
+struct Progress<'a> {
+    step: &'a mut dyn FnMut(u64) -> Result<()>,
+    size: u64,
+    seen: u64,
+    /// The copy exists.
+    started: bool,
+    stopped: Option<ErrorInfo>,
+}
+
+/// Called when the copy was created, and then after every piece of about a megabyte.
+unsafe extern "system" fn on_progress(
+    _size: i64,
+    done: i64,
+    _stream_size: i64,
+    _stream_done: i64,
+    _stream: u32,
+    _reason: LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    _from: HANDLE,
+    _to: HANDLE,
+    progress: *const c_void,
+) -> COPYPROGRESSROUTINE_PROGRESS {
+    // SAFETY: `copy_file` passes its `Progress` and does not touch it while the copy runs.
+    let progress = unsafe { &mut *progress.cast_mut().cast::<Progress<'_>>() };
+    progress.started = true;
+    // Alternate data is not part of the size that the user sees.
+    let done = done
+        .cast_unsigned()
+        .clamp(progress.seen, progress.size.max(progress.seen));
+    let step = done - progress.seen;
+    progress.seen = done;
+    match (progress.step)(step) {
+        Ok(()) => PROGRESS_CONTINUE,
+        Err(error) => {
+            progress.stopped = Some(error);
+            PROGRESS_CANCEL
+        }
+    }
+}
+
+/// Creates a link to the same place. Nothing of what it points to is read.
+fn copy_link(from: &Path, to: &Path, folder: bool, facts: &Facts) -> io::Result<()> {
+    const SYMLINK: u32 = 0xA000_000C;
+    let source = open(from, FILE_READ_ATTRIBUTES.0)?;
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    get(&source, FileAttributeTagInfo, &mut tag)?;
+    if tag.ReparseTag == SYMLINK {
+        // Unlike the general way, this works without administrator rights in developer mode.
+        let target = std::fs::read_link(from)?;
+        if folder {
+            create_folder_link(target, to)?;
+        } else {
+            create_file_link(target, to)?;
+        }
+    } else {
+        let mut data = vec![0_u8; 16 << 10];
+        let mut length = 0;
+        // SAFETY: the buffer has the length given and `length` receives how much was filled.
+        unsafe {
+            DeviceIoControl(
+                handle(&source),
+                FSCTL_GET_REPARSE_POINT,
+                None,
+                0,
+                Some(data.as_mut_ptr().cast()),
+                data.len() as u32,
+                Some(&mut length),
+                None,
+            )
+        }
+        .map_err(error)?;
+        if folder {
+            std::fs::create_dir(to)?;
+        } else {
+            File::create_new(to)?;
+        }
+        let linked = open(to, GENERIC_WRITE.0).and_then(|target| {
+            // SAFETY: as above; Windows only reads the buffer.
+            unsafe {
+                DeviceIoControl(
+                    handle(&target),
+                    FSCTL_SET_REPARSE_POINT,
+                    Some(data.as_ptr().cast()),
+                    length,
+                    None,
+                    0,
+                    Some(&mut 0),
+                    None,
+                )
+            }
+            .map_err(error)
+        });
+        if linked.is_err() {
+            let _ = if folder {
+                std::fs::remove_dir(to)
+            } else {
+                std::fs::remove_file(to)
+            };
+        }
+        linked?;
+    }
+    // A link without its date is still a complete link.
+    let _ = open(to, FILE_WRITE_ATTRIBUTES.0 | FILE_READ_ATTRIBUTES.0)
+        .and_then(|file| set_basic(&file, facts.modified, facts.attributes));
+    Ok(())
+}
+
+/// Opens the item itself, also a folder or link, while others may use it in any way.
+fn open(path: &Path, access: u32) -> io::Result<File> {
+    options(access).open(path)
+}
+
+fn options(access: u32) -> OpenOptions {
+    let mut options = OpenOptions::new();
+    options
+        .access_mode(access)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0 | FILE_FLAG_OPEN_REPARSE_POINT.0);
+    options
+}
+
+/// Flushing needs the right to write, which nobody has on a read-only file. The attribute is
+/// back before the file is flushed.
+fn open_to_flush(path: &Path) -> io::Result<File> {
+    let result = open(path, GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0);
+    let Err(refused) = &result else { return result };
+    if refused.kind() != ErrorKind::PermissionDenied {
+        return result;
+    }
+    let attributes = WindowsDisk.facts(path)?.attributes;
+    if attributes & FILE_ATTRIBUTE_READONLY.0 == 0 {
+        return result;
+    }
+    WindowsDisk.set_attributes(path, attributes & !FILE_ATTRIBUTE_READONLY.0)?;
+    let opened = open(path, GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0);
+    WindowsDisk.set_attributes(path, attributes)?;
+    opened
+}
+
+/// Hands the contents to the drive without waiting until they are safe there. Returns whether
+/// that worked.
+fn write_out(file: &File) -> bool {
+    type Flush = unsafe extern "system" fn(
+        HANDLE,
+        u32,
+        *const c_void,
+        u32,
+        *mut IO_STATUS_BLOCK,
+    ) -> NTSTATUS;
+    const NO_SYNC: u32 = 2;
+    // Looked up while running, because Wine, on which the tests run as well, does not have it.
+    static FLUSH: LazyLock<Option<Flush>> = LazyLock::new(|| {
+        // SAFETY: the library is part of every process, and this is the type of its function
+        // `NtFlushBuffersFileEx`.
+        unsafe {
+            let library = GetModuleHandleW(w!("ntdll.dll")).ok()?;
+            let function = GetProcAddress(library, s!("NtFlushBuffersFileEx"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                Flush,
+            >(function))
+        }
+    });
+    let Some(flush) = *FLUSH else { return false };
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open for writing; there are no parameters.
+    unsafe { flush(handle(file), NO_SYNC, std::ptr::null(), 0, &mut status) }.is_ok()
+}
+
+fn sync(file: &File) -> io::Result<()> {
+    // SAFETY: the handle is open for writing.
+    unsafe { FlushFileBuffers(handle(file)) }.map_err(error)
+}
+
+fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
+    let (from, to) = (wide(from), wide(to));
+    // SAFETY: both texts end with 0 and live until the call returns.
+    unsafe { MoveFileExW(PCWSTR(from.as_ptr()), PCWSTR(to.as_ptr()), flags) }.map_err(error)
+}
+
+fn facts_of(file: &File) -> io::Result<Facts> {
+    Ok(facts(&file.metadata()?, id_of(file)))
+}
+
+fn facts(metadata: &Metadata, id: Option<FileId>) -> Facts {
+    let kind = metadata.file_type();
+    Facts {
+        // Rust calls exactly those items links whose tag says that they stand for another name.
+        kind: if kind.is_symlink() {
+            ItemKind::Link {
+                folder: kind.is_symlink_dir(),
+            }
+        } else if kind.is_dir() {
+            ItemKind::Folder
+        } else {
+            ItemKind::File
+        },
+        size: if kind.is_file() { metadata.len() } else { 0 },
+        modified: metadata.last_write_time().cast_signed(),
+        created: metadata.creation_time().cast_signed(),
+        attributes: metadata.file_attributes(),
+        id,
+    }
+}
+
+/// `None` on drives that do not number their files.
+fn id_of(file: &File) -> Option<FileId> {
+    let mut id = FILE_ID_INFO::default();
+    if get(file, FileIdInfo, &mut id).is_ok() {
+        return Some(FileId {
+            volume: id.VolumeSerialNumber,
+            file: u128::from_le_bytes(id.FileId.Identifier),
+        });
+    }
+    // Older kinds of drives and some network servers.
+    let mut all = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open and `all` receives the answer.
+    unsafe { GetFileInformationByHandle(handle(file), &mut all) }.ok()?;
+    let file = u128::from(all.nFileIndexHigh) << 32 | u128::from(all.nFileIndexLow);
+    (file != 0).then_some(FileId {
+        volume: all.dwVolumeSerialNumber.into(),
+        file,
+    })
+}
+
+/// `modified` 0 leaves the date as it is.
+fn set_basic(file: &File, modified: i64, attributes: u32) -> io::Result<()> {
+    let kept = file.metadata()?.file_attributes() & KEPT;
+    let wanted = attributes & CHANGEABLE | kept;
+    let info = FILE_BASIC_INFO {
+        LastWriteTime: modified,
+        // 0 would mean no change.
+        FileAttributes: if wanted == 0 {
+            FILE_ATTRIBUTE_NORMAL.0
+        } else {
+            wanted
+        },
+        ..Default::default()
+    };
+    set(file, FileBasicInfo, &info)
+}
+
+fn get<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, info: &mut T) -> io::Result<()> {
+    let size = size_of::<T>() as u32;
+    // SAFETY: the callers pair each class with its structure, whose size is given.
+    unsafe { GetFileInformationByHandleEx(handle(file), class, (&raw mut *info).cast(), size) }
+        .map_err(error)
+}
+
+fn set<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, info: &T) -> io::Result<()> {
+    let size = size_of::<T>() as u32;
+    // SAFETY: as in `get`; Windows only reads the structure.
+    unsafe { SetFileInformationByHandle(handle(file), class, (&raw const *info).cast(), size) }
+        .map_err(error)
+}
+
+fn handle(file: &File) -> HANDLE {
+    HANDLE(file.as_raw_handle())
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+/// The plain number of a Win32 error, which `std` can classify.
+fn error(error: windows::core::Error) -> io::Error {
+    let code =
+        WIN32_ERROR::from_error(&error).map_or(error.code().0, |win32| win32.0.cast_signed());
+    io::Error::from_raw_os_error(code)
+}
+
+fn is(error: &io::Error, code: WIN32_ERROR) -> bool {
+    error.raw_os_error() == Some(code.0.cast_signed())
+}
+
+/// The drive does not know this kind of request.
+fn is_unknown(error: &io::Error) -> bool {
+    [
+        ERROR_INVALID_PARAMETER,
+        ERROR_INVALID_FUNCTION,
+        ERROR_NOT_SUPPORTED,
+        ERROR_CALL_NOT_IMPLEMENTED,
+    ]
+    .into_iter()
+    .any(|code| is(error, code))
+}
+
+/// Memory at an address that unbuffered reading accepts.
+struct Block {
+    memory: Vec<u8>,
+    start: usize,
+}
+
+impl Block {
+    const SIZE: usize = 1 << 20;
+    const ALIGNMENT: usize = 4096;
+
+    fn new() -> Self {
+        let memory = vec![0; Self::SIZE + Self::ALIGNMENT];
+        let start = memory.as_ptr().align_offset(Self::ALIGNMENT);
+        Self { memory, start }
+    }
+
+    /// The next part of the file; empty at its end.
+    fn fill(&mut self, file: &mut File) -> io::Result<&[u8]> {
+        let block = &mut self.memory[self.start..self.start + Self::SIZE];
+        let length = file.read(block)?;
+        Ok(&block[..length])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::paths::exact;
+    use std::fs;
+    use std::os::windows::ffi::OsStringExt;
+    use std::process::Command;
+
+    /// A new folder, deleted at the end with everything inside.
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str) -> Self {
+            // The time as well, because process numbers come back.
+            let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_nanos();
+            let name = format!("gf-disk-{name}-{}-{now}", std::process::id());
+            let path = exact(&std::env::temp_dir().join(name)).unwrap();
+            fs::create_dir(&path).unwrap();
+            Self(path)
+        }
+
+        fn file(&self, name: impl AsRef<Path>, contents: impl AsRef<[u8]>) -> PathBuf {
+            let path = self.0.join(name);
+            fs::write(&path, contents).unwrap();
+            path
+        }
+
+        fn names(&self) -> Vec<String> {
+            let mut names: Vec<String> = WindowsDisk
+                .list(&self.0)
+                .unwrap()
+                .into_iter()
+                .map(|(name, _)| name.to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            clear(&self.0);
+        }
+    }
+
+    /// Unlike the standard library, also deletes read-only items.
+    fn clear(folder: &Path) {
+        for (name, facts) in WindowsDisk.list(folder).unwrap() {
+            let path = folder.join(name);
+            if facts.is_folder() {
+                clear(&path);
+            } else {
+                WindowsDisk.remove_file(&path, &facts).unwrap();
+            }
+        }
+        WindowsDisk.remove_folder(folder).unwrap();
+    }
+
+    fn go(_: u64) -> Result<()> {
+        Ok(())
+    }
+
+    fn stream(path: &Path, name: &str) -> PathBuf {
+        let mut path = path.as_os_str().to_owned();
+        path.push(format!(":{name}"));
+        path.into()
+    }
+
+    fn junction(link: &Path, target: &Path) {
+        let done = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([crate::paths::shown(link), crate::paths::shown(target)])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+
+    const READ_ONLY: u32 = FILE_ATTRIBUTE_READONLY.0;
+    const HIDDEN: u32 = FILE_ATTRIBUTE_HIDDEN.0;
+
+    #[test]
+    fn a_copy_has_the_contents_date_attributes_and_alternate_data() {
+        let folder = Folder::new("copy");
+        let from = folder.file("a.txt", "内容");
+        fs::write(stream(&from, "Zone.Identifier"), "ZoneId=3").unwrap();
+        let file = open(&from, FILE_WRITE_ATTRIBUTES.0 | FILE_READ_ATTRIBUTES.0).unwrap();
+        set_basic(&file, 130_000_000_000_000_000, READ_ONLY | HIDDEN).unwrap();
+        drop(file);
+        let before = WindowsDisk.facts(&from).unwrap();
+
+        let to = folder.0.join("b.txt");
+        let mut bytes = 0;
+        WindowsDisk
+            .copy(&from, &to, &mut |step| {
+                bytes += step;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(bytes, 6);
+        WindowsDisk.flush(&[&to]).unwrap();
+
+        let after = WindowsDisk.facts(&to).unwrap();
+        assert!(after.same_state(&before));
+        assert_eq!(after.modified, 130_000_000_000_000_000);
+        // Windows marks every new file for archiving.
+        assert_eq!(after.attributes & (READ_ONLY | HIDDEN), READ_ONLY | HIDDEN);
+        assert_ne!(after.id.unwrap(), before.id.unwrap());
+        assert_eq!(fs::read(&to).unwrap(), "内容".as_bytes());
+        let zone = fs::read(stream(&to, "Zone.Identifier")).unwrap();
+        assert_eq!(zone, b"ZoneId=3");
+    }
+
+    #[test]
+    fn a_copy_never_takes_the_place_of_a_file() {
+        let folder = Folder::new("taken");
+        let (from, to) = (folder.file("a", "new"), folder.file("b", "old"));
+        let error = WindowsDisk.copy(&from, &to, &mut go).unwrap_err();
+        assert_eq!(error.code, ErrorCode::AlreadyExists);
+        assert_eq!(fs::read(&to).unwrap(), b"old");
+        // Also when the original cannot be read.
+        let missing = folder.0.join("missing");
+        let error = WindowsDisk.copy(&missing, &to, &mut go).unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(fs::read(&to).unwrap(), b"old");
+    }
+
+    #[test]
+    fn a_cancelled_copy_leaves_nothing() {
+        let folder = Folder::new("cancel");
+        let from = folder.file("a", vec![7; 64 << 20]);
+        let to = folder.0.join("b");
+        for calls in [1, 2, 4] {
+            let mut left = calls;
+            let error = WindowsDisk
+                .copy(&from, &to, &mut |_| {
+                    left -= 1;
+                    if left == 0 {
+                        Err(ErrorCode::Cancelled.into())
+                    } else {
+                        Ok(())
+                    }
+                })
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::Cancelled);
+            assert_eq!(folder.names(), ["a"], "stopped at report {calls}");
+        }
+    }
+
+    #[test]
+    fn progress_adds_up_to_the_size() {
+        let folder = Folder::new("progress");
+        let size = 40_000_001;
+        let from = folder.file("a", vec![1; size]);
+        let to = folder.0.join("b");
+        let mut steps = vec![];
+        WindowsDisk
+            .copy(&from, &to, &mut |step| {
+                steps.push(step);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(steps.iter().sum::<u64>(), size as u64);
+        // Fine enough to pause and cancel in between.
+        assert!(steps.iter().filter(|step| **step > 0).count() > 1);
+    }
+
+    #[test]
+    fn renaming_never_replaces_and_can_change_the_letter_case() {
+        let folder = Folder::new("rename");
+        let (a, b) = (folder.file("a", "1"), folder.file("b", "2"));
+        let error = WindowsDisk.rename(&a, &b).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
+        assert_eq!(folder.names(), ["a", "b"]);
+
+        let id = WindowsDisk.facts(&a).unwrap().id;
+        assert!(id.is_some());
+        WindowsDisk.rename(&a, &folder.0.join("A")).unwrap();
+        assert_eq!(folder.names(), ["A", "b"]);
+        assert_eq!(WindowsDisk.facts(&folder.0.join("A")).unwrap().id, id);
+
+        let (one, two) = (folder.0.join("one"), folder.0.join("two"));
+        WindowsDisk.create_folder(&one, None).unwrap();
+        WindowsDisk.create_folder(&two, None).unwrap();
+        let taken = WindowsDisk.create_folder(&two, Some(&one)).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+        let taken = WindowsDisk.rename(&one, &two).unwrap_err();
+        assert_eq!(taken.kind(), ErrorKind::AlreadyExists);
+    }
+
+    #[test]
+    fn replacing_takes_the_place_of_a_read_only_file_but_not_of_a_folder() {
+        let folder = Folder::new("replace");
+        let (a, b) = (folder.file("a", "new"), folder.file("b", "old"));
+        WindowsDisk.set_attributes(&b, READ_ONLY).unwrap();
+        WindowsDisk.replace(&a, &b).unwrap();
+        assert_eq!(folder.names(), ["b"]);
+        assert_eq!(fs::read(&b).unwrap(), b"new");
+
+        let taken = folder.0.join("c");
+        WindowsDisk.create_folder(&taken, None).unwrap();
+        assert!(WindowsDisk.replace(&b, &taken).is_err());
+        assert_eq!(folder.names(), ["b", "c"]);
+    }
+
+    #[test]
+    fn only_a_file_that_is_unchanged_and_not_being_written_is_deleted() {
+        let folder = Folder::new("remove");
+        let path = folder.file("a", "1");
+        let known = WindowsDisk.facts(&path).unwrap();
+        fs::write(&path, "12").unwrap();
+        let error = WindowsDisk.remove_file(&path, &known).unwrap_err();
+        assert_eq!(error.code, ErrorCode::Changed);
+
+        let known = WindowsDisk.facts(&path).unwrap();
+        let writer = OpenOptions::new().append(true).open(&path).unwrap();
+        let error = WindowsDisk.remove_file(&path, &known).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InUse);
+        drop(writer);
+
+        WindowsDisk.set_attributes(&path, READ_ONLY).unwrap();
+        WindowsDisk.remove_file(&path, &known).unwrap();
+        assert_eq!(folder.names(), [""; 0]);
+    }
+
+    #[test]
+    fn only_an_empty_folder_is_deleted() {
+        let folder = Folder::new("empty");
+        let inner = folder.0.join("inner");
+        WindowsDisk.create_folder(&inner, None).unwrap();
+        let file = inner.join("a");
+        fs::write(&file, "").unwrap();
+        let error = WindowsDisk.remove_folder(&inner).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::DirectoryNotEmpty);
+        assert!(WindowsDisk.remove_folder(&file).is_err());
+        let facts = WindowsDisk.facts(&file).unwrap();
+        WindowsDisk.remove_file(&file, &facts).unwrap();
+        WindowsDisk.set_attributes(&inner, READ_ONLY).unwrap();
+        WindowsDisk.remove_folder(&inner).unwrap();
+        assert_eq!(folder.names(), [""; 0]);
+    }
+
+    #[test]
+    fn a_file_that_is_in_use_is_reported() {
+        let folder = Folder::new("in-use");
+        let from = folder.file("a", "1");
+        let _alone = OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(&from)
+            .unwrap();
+        // Its facts are known all the same.
+        assert_eq!(WindowsDisk.facts(&from).unwrap().size, 1);
+        let to = folder.0.join("b");
+        let error = WindowsDisk.copy(&from, &to, &mut go).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InUse);
+        assert_eq!(error.path, Some(crate::paths::shown(&from)));
+        assert_eq!(folder.names(), ["a"]);
+        let error = WindowsDisk.rename(&from, &to).unwrap_err();
+        assert_eq!(ErrorInfo::from_io(&error).code, ErrorCode::InUse);
+    }
+
+    #[test]
+    fn unusual_names_and_long_paths_work() {
+        let folder = Folder::new("names");
+        let mut deep = folder.0.clone();
+        for _ in 0..5 {
+            deep.push("长".repeat(60));
+            WindowsDisk.create_folder(&deep, None).unwrap();
+        }
+        // A lone half of a character pair, which is not valid Unicode.
+        let broken = OsString::from_wide(&[0xD800, b'a'.into()]);
+        for name in ["a ".into(), "a.".into(), "NUL".into(), broken] {
+            let from = deep.join(&name);
+            fs::write(&from, "1").unwrap();
+            let to = folder.0.join(&name);
+            WindowsDisk.copy(&from, &to, &mut go).unwrap();
+            WindowsDisk.flush(&[&to]).unwrap();
+            assert!(WindowsDisk.same_contents(&from, &to, &mut go).unwrap());
+            let facts = WindowsDisk.facts(&to).unwrap();
+            let listed = WindowsDisk.list(&folder.0).unwrap();
+            assert!(listed.iter().any(|(listed, _)| *listed == name));
+            WindowsDisk.remove_file(&to, &facts).unwrap();
+            let moved = folder.0.join("moved");
+            WindowsDisk.rename(&from, &moved).unwrap();
+            WindowsDisk.remove_file(&moved, &facts).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_link_is_copied_and_deleted_without_what_it_points_to() {
+        let folder = Folder::new("links");
+        let target = folder.0.join("target");
+        WindowsDisk.create_folder(&target, None).unwrap();
+        fs::write(target.join("kept"), "1").unwrap();
+        let link = folder.0.join("link");
+        junction(&link, &target);
+        let facts = WindowsDisk.facts(&link).unwrap();
+        assert_eq!(facts.kind, ItemKind::Link { folder: true });
+
+        let copy = folder.0.join("copy");
+        WindowsDisk.copy(&link, &copy, &mut go).unwrap();
+        assert!(WindowsDisk.facts(&copy).unwrap().same_state(&facts));
+        assert_eq!(fs::read(copy.join("kept")).unwrap(), b"1");
+        WindowsDisk.flush(&[&copy]).unwrap();
+
+        for link in [&link, &copy] {
+            assert!(WindowsDisk.remove_folder(link).is_err());
+            let facts = WindowsDisk.facts(link).unwrap();
+            WindowsDisk.remove_file(link, &facts).unwrap();
+        }
+        assert_eq!(folder.names(), ["target"]);
+        assert_eq!(fs::read(target.join("kept")).unwrap(), b"1");
+    }
+
+    #[test]
+    fn contents_are_compared_to_the_end() {
+        let folder = Folder::new("compare");
+        let mut data = vec![3; (2 << 20) + 5];
+        let a = folder.file("a", &data);
+        let same = folder.file("same", &data);
+        *data.last_mut().unwrap() = 4;
+        let last = folder.file("last", &data);
+        let longer = folder.file("longer", vec![3; (2 << 20) + 6]);
+        let mut bytes = 0;
+        let mut compare = |b| {
+            WindowsDisk.same_contents(&a, b, &mut |step| {
+                bytes += step;
+                Ok(())
+            })
+        };
+        assert!(compare(&same).unwrap());
+        assert!(!compare(&last).unwrap());
+        assert!(!compare(&longer).unwrap());
+        assert!(bytes >= (2 << 20) + 5);
+    }
+
+    #[test]
+    fn a_new_folder_takes_over_attributes_streams_and_date() {
+        let folder = Folder::new("folder");
+        let like = folder.0.join("like");
+        WindowsDisk.create_folder(&like, None).unwrap();
+        fs::write(stream(&like, "note"), "说明").unwrap();
+        let facts = Facts {
+            modified: 130_000_000_000_000_000,
+            attributes: HIDDEN | READ_ONLY,
+            ..WindowsDisk.facts(&like).unwrap()
+        };
+        WindowsDisk.finish_folder(&like, &facts).unwrap();
+
+        let new = folder.0.join("new");
+        WindowsDisk.create_folder(&new, Some(&like)).unwrap();
+        fs::write(new.join("a"), "").unwrap();
+        let facts = WindowsDisk.facts(&like).unwrap();
+        WindowsDisk.finish_folder(&new, &facts).unwrap();
+        let found = WindowsDisk.facts(&new).unwrap();
+        assert_eq!(found.modified, facts.modified);
+        assert_eq!(found.attributes, facts.attributes);
+        let note = fs::read(stream(&new, "note")).unwrap();
+        assert_eq!(note, "说明".as_bytes());
+    }
+
+    /// Copies the same items with File Explorer's own engine and with ours.
+    #[test]
+    fn explorer_parity() {
+        let folder = Folder::new("parity");
+        let source = folder.0.join("source");
+        WindowsDisk.create_folder(&source, None).unwrap();
+        fs::write(stream(&source, "note"), "folder").unwrap();
+        let inner = source.join("inner");
+        WindowsDisk.create_folder(&inner, None).unwrap();
+        for (path, attributes) in [
+            (source.join("plain.txt"), 0),
+            (source.join("marked.txt"), READ_ONLY | HIDDEN),
+            (inner.join("deep.txt"), FILE_ATTRIBUTE_SYSTEM.0),
+        ] {
+            fs::write(&path, "contents").unwrap();
+            fs::write(stream(&path, "Zone.Identifier"), "ZoneId=3").unwrap();
+            // Not the rights that a copy would inherit.
+            let done = Command::new("icacls")
+                .arg(crate::paths::shown(&path))
+                .args(["/grant", "*S-1-1-0:(R)"])
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+            let old = Facts {
+                modified: 131_000_000_000_000_000,
+                attributes,
+                ..WindowsDisk.facts(&path).unwrap()
+            };
+            WindowsDisk.finish_folder(&path, &old).unwrap();
+        }
+        for (path, attributes) in [(&inner, HIDDEN), (&source, 0)] {
+            let old = Facts {
+                modified: 132_000_000_000_000_000,
+                attributes,
+                ..WindowsDisk.facts(path).unwrap()
+            };
+            WindowsDisk.finish_folder(path, &old).unwrap();
+        }
+
+        let (theirs, ours) = (folder.0.join("theirs"), folder.0.join("ours"));
+        for target in [&theirs, &ours] {
+            WindowsDisk.create_folder(target, None).unwrap();
+        }
+        copy_with_explorer(&source, &theirs);
+        copy_tree(&source, &ours.join("source"));
+
+        for item in [
+            "source",
+            r"source\plain.txt",
+            r"source\marked.txt",
+            r"source\inner",
+            r"source\inner\deep.txt",
+        ] {
+            let of = |root: &Path| {
+                let path = root.join(item);
+                let facts = WindowsDisk.facts(&path).unwrap();
+                // Copied dates are years old, so this tells whether a date is new.
+                let new = |date: i64| date > 133_000_000_000_000_000;
+                (
+                    (facts.size, facts.attributes),
+                    (new(facts.created), new(facts.modified)),
+                    if new(facts.modified) {
+                        0
+                    } else {
+                        facts.modified
+                    },
+                    streams(&path),
+                    permissions(&path),
+                )
+            };
+            assert_eq!(of(&ours), of(&theirs), "{item}");
+        }
+    }
+
+    fn copy_tree(from: &Path, to: &Path) {
+        let facts = WindowsDisk.facts(from).unwrap();
+        if !facts.is_folder() {
+            return WindowsDisk.copy(from, to, &mut go).unwrap();
+        }
+        WindowsDisk.create_folder(to, Some(from)).unwrap();
+        for (name, _) in WindowsDisk.list(from).unwrap() {
+            copy_tree(&from.join(&name), &to.join(&name));
+        }
+        WindowsDisk.finish_folder(to, &facts).unwrap();
+    }
+
+    fn copy_with_explorer(from: &Path, to: &Path) {
+        use windows::Win32::System::Com::{
+            CLSCTX_ALL, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, CoUninitialize,
+        };
+        use windows::Win32::UI::Shell::{
+            FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI, FOF_SILENT, FileOperation,
+            IFileOperation, IShellItem, SHCreateItemFromParsingName,
+        };
+        let item = |path: &Path| {
+            let path = wide(Path::new(&crate::paths::shown(path)));
+            // SAFETY: the text ends with 0 and lives until the call returns.
+            unsafe { SHCreateItemFromParsingName::<_, _, IShellItem>(PCWSTR(path.as_ptr()), None) }
+                .unwrap()
+        };
+        // SAFETY: COM is initialised on this thread before it is used and ends after it.
+        unsafe {
+            CoInitializeEx(None, COINIT_APARTMENTTHREADED).unwrap();
+            {
+                let operation: IFileOperation =
+                    CoCreateInstance(&FileOperation, None, CLSCTX_ALL).unwrap();
+                operation
+                    .SetOperationFlags(
+                        FOF_SILENT | FOF_NOCONFIRMATION | FOF_NOERRORUI | FOF_NOCONFIRMMKDIR,
+                    )
+                    .unwrap();
+                operation
+                    .CopyItem(&item(from), &item(to), PCWSTR::null(), None)
+                    .unwrap();
+                operation.PerformOperations().unwrap();
+                assert!(!operation.GetAnyOperationsAborted().unwrap().as_bool());
+            }
+            CoUninitialize();
+        }
+    }
+
+    /// Names and sizes of the alternate data.
+    fn streams(path: &Path) -> Vec<(String, i64)> {
+        use windows::Win32::Storage::FileSystem::{
+            FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+            WIN32_FIND_STREAM_DATA,
+        };
+        let path = wide(path);
+        let mut data = WIN32_FIND_STREAM_DATA::default();
+        let mut found = vec![];
+        // SAFETY: the text ends with 0, `data` is the structure of this level, and the search
+        // is closed after its last use.
+        unsafe {
+            let to = (&raw mut data).cast();
+            let first = FindFirstStreamW(PCWSTR(path.as_ptr()), FindStreamInfoStandard, to, None);
+            // A folder without alternate data has no streams at all.
+            let Ok(search) = first else { return found };
+            loop {
+                let name = &data.cStreamName;
+                let end = name.iter().position(|unit| *unit == 0).unwrap();
+                found.push((String::from_utf16_lossy(&name[..end]), data.StreamSize));
+                if FindNextStreamW(search, (&raw mut data).cast()).is_err() {
+                    break;
+                }
+            }
+            FindClose(search).unwrap();
+        }
+        found.sort();
+        found
+    }
+
+    /// Owner and rights in the text form of Windows.
+    fn permissions(path: &Path) -> String {
+        use windows::Win32::Foundation::{HLOCAL, LocalFree};
+        use windows::Win32::Security::Authorization::{
+            ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,
+            SDDL_REVISION_1, SE_FILE_OBJECT,
+        };
+        use windows::Win32::Security::{
+            DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+        };
+        let path = wide(path);
+        let parts = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
+        let mut descriptor = PSECURITY_DESCRIPTOR::default();
+        let mut text = windows::core::PWSTR::null();
+        // SAFETY: Windows fills both pointers with memory that is freed after its last use.
+        unsafe {
+            GetNamedSecurityInfoW(
+                PCWSTR(path.as_ptr()),
+                SE_FILE_OBJECT,
+                parts,
+                None,
+                None,
+                None,
+                None,
+                &mut descriptor,
+            )
+            .ok()
+            .unwrap();
+            ConvertSecurityDescriptorToStringSecurityDescriptorW(
+                descriptor,
+                SDDL_REVISION_1,
+                parts,
+                &mut text,
+                None,
+            )
+            .unwrap();
+            let result = text.to_string().unwrap();
+            LocalFree(Some(HLOCAL(text.0.cast())));
+            LocalFree(Some(HLOCAL(descriptor.0)));
+            result
+        }
+    }
+}

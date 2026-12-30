@@ -1,0 +1,544 @@
+//! Copying groups of files, and giving items their final names.
+
+use super::conflicts::Action;
+use super::{Item, NUMBERS, Run, arrival, lock};
+use crate::disk::{Facts, ItemKind};
+use crate::effects::{Effect, Stamp};
+use crate::paths::failed;
+use gf_contracts::ops::Resolution;
+use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// A file or link to copy.
+pub struct Job {
+    pub(super) item: Item,
+    pub(super) action: Option<Action>,
+}
+
+/// Has a temporary name.
+struct Copied {
+    item: Item,
+    action: Option<Action>,
+    temporary: PathBuf,
+    /// The source as it was before.
+    expected: Facts,
+    copy: Facts,
+    bytes: u64,
+}
+
+/// An item that is about to get its name.
+struct Place {
+    from: PathBuf,
+    to: PathBuf,
+    action: Option<Action>,
+    folder: bool,
+    /// `from` is the temporary name of a copy.
+    copy: bool,
+    /// Where the item came from and its stamp, unless it is part of a new folder.
+    record: Option<(Option<PathBuf>, Stamp)>,
+}
+
+struct Placed {
+    to: PathBuf,
+    /// Number of the announced arrival.
+    effect: Option<u64>,
+    cleared: Option<Cleared>,
+    /// The replaced file could not be kept.
+    lost: bool,
+}
+
+/// A name that was freed by moving its item to the recycle bin.
+pub(super) struct Cleared {
+    effect: u64,
+    /// `None` when the item was gone already.
+    bin: Option<PathBuf>,
+}
+
+enum NotPlaced {
+    Taken,
+    OtherDrive,
+    Failed(ErrorInfo),
+}
+
+/// Limits of one group. Larger groups save little and delay the first results.
+const FILES: usize = 64;
+const BYTES: u64 = 64 << 20;
+const TIME: Duration = Duration::from_millis(500);
+const LARGE: u64 = 8 << 20;
+
+/// Tells the queue about finished work, also when a thread panics.
+struct Taken<'a, 'b>(&'a Run<'b>, usize);
+
+impl Drop for Taken<'_, '_> {
+    fn drop(&mut self) {
+        self.0.queue.finished(self.1);
+    }
+}
+
+impl Run<'_> {
+    pub(super) fn work(&self) {
+        while let Some(job) = self.queue.next() {
+            let mut taken = Taken(self, 1);
+            let start = Instant::now();
+            let mut group = vec![];
+            let mut bytes = 0;
+            let mut next = Some(job);
+            while let Some(job) = next {
+                if let Some(copied) = self.copy(job) {
+                    bytes += copied.bytes;
+                    group.push(copied);
+                }
+                let full = group.len() >= FILES || bytes >= BYTES || start.elapsed() >= TIME;
+                next = if full { None } else { self.queue.try_next() };
+                taken.1 += usize::from(next.is_some());
+            }
+            self.commit(group);
+        }
+    }
+
+    /// `None` when it was cancelled or failed.
+    fn copy(&self, Job { item, action }: Job) -> Option<Copied> {
+        let with = self.with;
+        with.control.check().ok()?;
+        with.watch.current(&item.source);
+        let mut bytes = 0;
+        let result = (|| {
+            let mut expected = item.facts;
+            if with.moving {
+                // What the folder said may be old, and the source is deleted by this.
+                let facts = with.disk.facts(&item.source);
+                expected = facts.map_err(|e| failed(&e, &item.source))?;
+            }
+            let folder = item.target.parent().unwrap_or(&item.target);
+            if item.root.is_none() {
+                let mut staged = lock(&self.staged);
+                if !staged.contains(folder) {
+                    with.recorder.staging(folder)?;
+                    staged.insert(folder.to_owned());
+                }
+            }
+            let temporary = self.temporary_name(folder);
+            let large = item.facts.kind == ItemKind::File && item.facts.size >= LARGE;
+            let _alone = large.then(|| lock(&self.large));
+            with.disk.copy(&item.source, &temporary, &mut |more| {
+                bytes += more;
+                with.control.moved(more)
+            })?;
+            Ok((expected, temporary))
+        })();
+        match result {
+            Ok((expected, temporary)) => Some(Copied {
+                item,
+                action,
+                temporary,
+                expected,
+                copy: expected,
+                bytes,
+            }),
+            Err(error) => {
+                with.control.forget(bytes);
+                self.fail(item, error);
+                None
+            }
+        }
+    }
+
+    fn temporary_name(&self, folder: &Path) -> PathBuf {
+        let number = self.temporary.fetch_add(1, Ordering::Relaxed);
+        folder.join(format!("{}{number}.tmp", self.with.recorder.prefix()))
+    }
+
+    fn commit(&self, group: Vec<Copied>) {
+        let with = self.with;
+        let written = self.flush(group.iter().map(|copied| &*copied.temporary).collect());
+        let mut good = vec![];
+        for (mut copied, written) in group.into_iter().zip(written) {
+            match written.and_then(|()| self.check(&copied)) {
+                Ok(facts) => {
+                    copied.copy = facts;
+                    good.push(copied);
+                }
+                Err(error) => self.discard(copied, error),
+            }
+        }
+        let places = good.iter().map(|copied| {
+            let from = with.moving.then(|| copied.item.source.clone());
+            let stamp = Stamp::of(Path::new(""), &copied.copy);
+            Place {
+                from: copied.temporary.clone(),
+                to: copied.item.target.clone(),
+                action: copied.action,
+                folder: false,
+                copy: true,
+                record: copied.item.root.is_none().then_some((from, stamp)),
+            }
+        });
+        let placed = self.place(places.collect());
+        let mut arrived = vec![];
+        for (copied, placed) in good.into_iter().zip(placed) {
+            match placed {
+                Ok(placed) => arrived.push((copied, placed)),
+                Err(NotPlaced::Failed(error)) => self.discard(copied, error),
+                Err(NotPlaced::OtherDrive) => self.discard(copied, ErrorCode::Internal.into()),
+                Err(NotPlaced::Taken) => {
+                    self.remove_temporary(&copied.temporary);
+                    with.control.forget(copied.bytes);
+                    self.look_again(copied.item);
+                }
+            }
+        }
+        // The new names must be as durable as the deletion of the sources, which can be on
+        // another drive.
+        let durable = if with.moving {
+            self.flush(arrived.iter().map(|(_, placed)| &*placed.to).collect())
+        } else {
+            arrived.iter().map(|_| Ok(())).collect()
+        };
+        let mut settled = vec![];
+        for ((copied, placed), durable) in arrived.into_iter().zip(durable) {
+            let removed = durable.and_then(|()| {
+                if with.moving {
+                    with.disk.remove_file(&copied.item.source, &copied.expected)
+                } else {
+                    Ok(())
+                }
+            });
+            self.arrive(copied, placed, removed, &mut settled);
+        }
+        self.settle(settled);
+    }
+
+    /// Reports a file that has its name. `removed` tells whether the source was deleted, which
+    /// matters when moving.
+    fn arrive(
+        &self,
+        copied: Copied,
+        mut placed: Placed,
+        removed: Result<()>,
+        settled: &mut Vec<(u64, Option<Effect>)>,
+    ) {
+        let with = self.with;
+        let source = &copied.item.source;
+        let gone = || {
+            let facts = with.disk.facts(source);
+            facts.is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        };
+        let moved = with.moving && (removed.is_ok() || gone());
+        let kept = moved || !with.moving || !self.take_back(&copied, &mut placed);
+        if kept {
+            if let Some(root) = &copied.item.root {
+                root.add(&placed.to, &copied.copy);
+            } else if moved {
+                with.watch.moved(source, &placed.to);
+            } else {
+                with.watch.created(&placed.to);
+            }
+        }
+        let stamp = Stamp::of(Path::new(""), &copied.copy);
+        let from = moved.then(|| source.clone());
+        if let Some(id) = placed.effect {
+            // A file that took the place of another one for good cannot be undone.
+            let effect = (kept && !placed.lost).then(|| arrival(from, placed.to, stamp));
+            settled.push((id, effect));
+        }
+        settled.extend(
+            placed
+                .cleared
+                .map(|cleared| cleared.result(&copied.item.target)),
+        );
+        match removed {
+            Err(error) if !moved => {
+                if !kept {
+                    with.control.forget(copied.bytes);
+                }
+                self.fail(copied.item.decided(copied.action), error);
+            }
+            _ => with.control.finished_item(),
+        }
+    }
+
+    /// Deletes the copy of a source that cannot be deleted, so that the file is not there
+    /// twice. Returns whether that worked.
+    fn take_back(&self, copied: &Copied, placed: &mut Placed) -> bool {
+        let disk = self.with.disk;
+        if placed.lost
+            || disk.facts(&copied.item.source).is_err()
+            || disk.remove_file(&placed.to, &copied.copy).is_err()
+        {
+            return false;
+        }
+        if let Some(cleared) = &mut placed.cleared {
+            cleared.put_back(self, &copied.item.target);
+        }
+        true
+    }
+
+    /// Compares a copy with its source as far as that is wanted, and returns its facts.
+    fn check(&self, copied: &Copied) -> Result<Facts> {
+        let with = self.with;
+        let temporary = &copied.temporary;
+        let facts = with
+            .disk
+            .facts(temporary)
+            .map_err(|e| failed(&e, temporary))?;
+        let file = facts.kind == ItemKind::File;
+        // Without comparing, a source is still not deleted for a copy of another size.
+        let mut same = !file || !with.moving || facts.size == copied.expected.size;
+        if same && with.verify {
+            let mut step = |_| with.control.check();
+            let source = &copied.item.source;
+            same = with.disk.same_contents(source, temporary, &mut step)?;
+        }
+        if same {
+            Ok(facts)
+        } else {
+            Err(ErrorCode::VerificationFailed.into())
+        }
+    }
+
+    /// Flushes all at once, and one by one when that fails to find out which file is at fault.
+    fn flush(&self, files: Vec<&Path>) -> Vec<Result<()>> {
+        let disk = self.with.disk;
+        if files.is_empty() || disk.flush(&files).is_ok() {
+            return files.iter().map(|_| Ok(())).collect();
+        }
+        let flush = |file: &&Path| disk.flush(&[file]).map_err(|e| failed(&e, file));
+        files.iter().map(flush).collect()
+    }
+
+    fn discard(&self, copied: Copied, error: ErrorInfo) {
+        self.remove_temporary(&copied.temporary);
+        self.with.control.forget(copied.bytes);
+        self.fail(copied.item.decided(copied.action), error);
+    }
+
+    fn remove_temporary(&self, path: &Path) {
+        if let Ok(facts) = self.with.disk.facts(path) {
+            let _ = self.with.disk.remove_file(path, &facts);
+        }
+    }
+
+    /// Renames items on the same drive. Returns those that are on another one after all.
+    pub(super) fn rename(&self, items: Vec<(Item, Option<Action>)>) -> Vec<Item> {
+        let with = self.with;
+        let stamp = |item: &Item| Stamp::of(Path::new(""), &item.facts);
+        let places = items.iter().map(|(item, action)| Place {
+            from: item.source.clone(),
+            to: item.target.clone(),
+            action: *action,
+            folder: item.facts.is_folder(),
+            copy: false,
+            record: Some((Some(item.source.clone()), stamp(item))),
+        });
+        let placed = self.place(places.collect());
+        let mut crossing = vec![];
+        let mut settled = vec![];
+        for ((item, action), placed) in items.into_iter().zip(placed) {
+            match placed {
+                Ok(placed) => {
+                    with.watch.moved(&item.source, &placed.to);
+                    if let Some(id) = placed.effect {
+                        let stamp = stamp(&item);
+                        let effect = arrival(Some(item.source.clone()), placed.to, stamp);
+                        settled.push((id, (!placed.lost).then_some(effect)));
+                    }
+                    settled.extend(placed.cleared.map(|cleared| cleared.result(&item.target)));
+                    with.control.finished_item();
+                }
+                Err(NotPlaced::Taken) => self.look_again(item),
+                Err(NotPlaced::OtherDrive) => crossing.push(item),
+                Err(NotPlaced::Failed(error)) => self.fail(item.decided(action), error),
+            }
+        }
+        self.settle(settled);
+        crossing
+    }
+
+    /// Announces the new names together, then gives them one by one. The caller settles what
+    /// was placed.
+    fn place(&self, mut places: Vec<Place>) -> Vec<std::result::Result<Placed, NotPlaced>> {
+        let mut effects = vec![];
+        let mut numbers = vec![2; places.len()];
+        let wanted: Vec<PathBuf> = places.iter().map(|place| place.to.clone()).collect();
+        for (place, number) in places.iter_mut().zip(&mut numbers) {
+            match place.action {
+                Some(Action::KeepBoth) => {
+                    place.to = self.free_name(&place.to, place.folder, number);
+                }
+                Some(Action::Replace) => {
+                    effects.push((recycled(&place.to, PathBuf::new()), None));
+                }
+                _ => {}
+            }
+            effects.extend(place.arrival());
+        }
+        let mut ids = match self.announce(&effects) {
+            Ok(ids) => ids.into_iter(),
+            Err(error) => {
+                let failed = |_| Err(NotPlaced::Failed(error.clone()));
+                return places.iter().map(failed).collect();
+            }
+        };
+        let mut results = vec![];
+        for ((place, mut number), wanted) in places.into_iter().zip(numbers).zip(wanted) {
+            let clear = if place.action == Some(Action::Replace) {
+                ids.next()
+            } else {
+                None
+            };
+            let arrive = place.record.as_ref().and_then(|_| ids.next());
+            results.push(self.place_one(place, &wanted, &mut number, clear, arrive));
+        }
+        results
+    }
+
+    fn place_one(
+        &self,
+        mut place: Place,
+        wanted: &Path,
+        number: &mut u32,
+        clear: Option<u64>,
+        mut effect: Option<u64>,
+    ) -> std::result::Result<Placed, NotPlaced> {
+        let disk = self.with.disk;
+        let mut lost = false;
+        let mut cleared = None;
+        if let Some(id) = clear {
+            match self.clear(id, wanted) {
+                Ok(done) => cleared = Some(done),
+                Err(error) => {
+                    let plain = |facts: Facts| !facts.is_folder() && !place.folder;
+                    if error.code != ErrorCode::NoRecycleBin || !disk.facts(wanted).is_ok_and(plain)
+                    {
+                        self.settle(effect.map(|id| (id, None)).into_iter().collect());
+                        return Err(NotPlaced::Failed(error));
+                    }
+                    lost = true;
+                }
+            }
+        }
+        loop {
+            let result = if lost {
+                disk.replace(&place.from, &place.to)
+            } else {
+                disk.rename(&place.from, &place.to)
+            };
+            let Err(e) = result else {
+                return Ok(Placed {
+                    to: place.to,
+                    effect,
+                    cleared,
+                    lost,
+                });
+            };
+            self.settle(effect.map(|id| (id, None)).into_iter().collect());
+            let error = match e.kind() {
+                ErrorKind::AlreadyExists
+                    if place.action == Some(Action::KeepBoth) && *number < NUMBERS =>
+                {
+                    place.to = self.free_name(wanted, place.folder, number);
+                    let announced: Vec<_> = place.arrival().into_iter().collect();
+                    match self.announce(&announced) {
+                        Ok(ids) => {
+                            effect = ids.first().copied();
+                            continue;
+                        }
+                        Err(error) => NotPlaced::Failed(error),
+                    }
+                }
+                ErrorKind::AlreadyExists => NotPlaced::Taken,
+                ErrorKind::CrossesDevices => NotPlaced::OtherDrive,
+                _ => NotPlaced::Failed(failed(&e, &place.to)),
+            };
+            self.restore(cleared, wanted);
+            return Err(error);
+        }
+    }
+
+    pub(super) fn announce(&self, changes: &[(Effect, Option<PathBuf>)]) -> Result<Vec<u64>> {
+        if changes.is_empty() {
+            return Ok(vec![]);
+        }
+        let ids = self.with.recorder.announce(changes)?;
+        if ids.len() == changes.len() {
+            Ok(ids)
+        } else {
+            Err(ErrorCode::Internal.into())
+        }
+    }
+
+    /// Frees a name whose recycling was announced as `effect`.
+    fn clear(&self, effect: u64, path: &Path) -> Result<Cleared> {
+        match self.with.disk.recycle(path) {
+            Ok(bin) => Ok(Cleared {
+                effect,
+                bin: Some(bin),
+            }),
+            Err(error) if error.code == ErrorCode::NotFound => Ok(Cleared { effect, bin: None }),
+            Err(error) => {
+                self.settle(vec![(effect, None)]);
+                Err(error)
+            }
+        }
+    }
+
+    /// Frees the name of a folder or file that a new folder replaces.
+    pub(super) fn clear_for_folder(&self, path: &Path) -> Result<Cleared> {
+        let ids = self.announce(&[(recycled(path, PathBuf::new()), None)])?;
+        self.clear(ids.first().copied().unwrap_or_default(), path)
+    }
+
+    /// Undoes [`Run::clear`] when the name is not used after all.
+    pub(super) fn restore(&self, cleared: Option<Cleared>, path: &Path) {
+        if let Some(mut cleared) = cleared {
+            cleared.put_back(self, path);
+            self.settle(vec![cleared.result(path)]);
+        }
+    }
+}
+
+impl Cleared {
+    fn put_back(&mut self, run: &Run<'_>, path: &Path) {
+        if let Some(bin) = &self.bin
+            && run.with.disk.unrecycle(bin, path).is_ok()
+        {
+            self.bin = None;
+        }
+    }
+
+    /// The final effect.
+    pub(super) fn result(self, path: &Path) -> (u64, Option<Effect>) {
+        (self.effect, self.bin.map(|bin| recycled(path, bin)))
+    }
+}
+
+impl Place {
+    fn arrival(&self) -> Option<(Effect, Option<PathBuf>)> {
+        let (from, stamp) = self.record.clone()?;
+        let effect = arrival(from, self.to.clone(), stamp);
+        Some((effect, self.copy.then(|| self.from.clone())))
+    }
+}
+
+impl Item {
+    /// Keeps what was decided about the name for another attempt.
+    fn decided(mut self, action: Option<Action>) -> Self {
+        self.decision = self.decision.or(match action {
+            Some(Action::Replace) => Some(Resolution::Replace),
+            Some(Action::KeepBoth) => Some(Resolution::KeepBoth),
+            _ => None,
+        });
+        self
+    }
+}
+
+fn recycled(path: &Path, bin: PathBuf) -> Effect {
+    Effect::Recycled {
+        path: path.to_owned(),
+        bin,
+    }
+}

@@ -1,0 +1,697 @@
+use super::*;
+use crate::disk::{Facts, ItemKind};
+use crate::effects::Stamp;
+use crate::stamp::stamp_of;
+
+use gf_contracts::ops::OperationKind;
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Folders `a` and `b` of the test folder are drives of their own.
+struct Plain {
+    root: PathBuf,
+    /// Drives that are not connected.
+    gone: Mutex<HashSet<PathBuf>>,
+}
+
+impl Plain {
+    /// Fails for paths on a drive that is not connected.
+    fn there(&self, path: &Path) -> io::Result<()> {
+        let gone = self.gone.lock().unwrap();
+        // Nothing above the drives can be read while one is gone, like the root of a drive.
+        let root = path.parent().is_none();
+        if !gone.is_empty() && (root || gone.iter().any(|g| path.starts_with(g))) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        Ok(())
+    }
+}
+
+fn ticks(time: io::Result<SystemTime>) -> i64 {
+    let since = time.unwrap().duration_since(UNIX_EPOCH).unwrap();
+    (since.as_nanos() / 100) as i64 + 116_444_736_000_000_000
+}
+
+impl Disk for Plain {
+    fn facts(&self, path: &Path) -> io::Result<Facts> {
+        self.there(path)?;
+        let data = fs::symlink_metadata(path)?;
+        Ok(Facts {
+            kind: if data.is_dir() {
+                ItemKind::Folder
+            } else {
+                ItemKind::File
+            },
+            size: if data.is_dir() { 0 } else { data.len() },
+            modified: ticks(data.modified()),
+            created: ticks(data.created()),
+            attributes: u32::from(data.permissions().readonly()),
+            id: identity(&data, path),
+        })
+    }
+    fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        self.there(folder)?;
+        fs::read_dir(folder)?
+            .map(|item| {
+                let item = item?;
+                Ok((item.file_name(), self.facts(&item.path())?))
+            })
+            .collect()
+    }
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        if fs::exists(to)? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        fs::rename(from, to)
+    }
+    fn remove_file(&self, path: &Path, _: &Facts) -> Result<()> {
+        fs::remove_file(path).map_err(|e| paths::failed(&e, path))
+    }
+    fn remove_folder(&self, path: &Path) -> io::Result<()> {
+        fs::remove_dir(path)
+    }
+    fn create_folder(&self, _: &Path, _: Option<&Path>) -> io::Result<()> {
+        unreachable!()
+    }
+    fn copy(&self, _: &Path, _: &Path, _: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
+        unreachable!()
+    }
+    fn flush(&self, _: &[&Path]) -> io::Result<()> {
+        unreachable!()
+    }
+    fn same_contents(
+        &self,
+        _: &Path,
+        _: &Path,
+        _: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<bool> {
+        unreachable!()
+    }
+    fn replace(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+    fn finish_folder(&self, _: &Path, _: &Facts) -> io::Result<()> {
+        unreachable!()
+    }
+    fn set_attributes(&self, _: &Path, _: u32) -> io::Result<()> {
+        unreachable!()
+    }
+    fn recycle(&self, _: &Path) -> Result<PathBuf> {
+        unreachable!()
+    }
+    fn unrecycle(&self, _: &Path, _: &Path) -> io::Result<()> {
+        unreachable!()
+    }
+}
+
+#[cfg(unix)]
+fn identity(data: &fs::Metadata, _: &Path) -> Option<FileId> {
+    use std::os::unix::fs::MetadataExt;
+    Some(FileId {
+        volume: data.dev(),
+        file: data.ino().into(),
+    })
+}
+
+/// Without identities, as on some file systems.
+#[cfg(not(unix))]
+fn identity(_: &fs::Metadata, _: &Path) -> Option<FileId> {
+    None
+}
+
+struct Fixture {
+    root: PathBuf,
+    disk: Arc<Plain>,
+    journal: Journal,
+    /// Last, because Windows deletes no files that are open.
+    _cleanup: Cleanup,
+}
+
+struct Cleanup(PathBuf);
+
+impl Drop for Cleanup {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+impl Fixture {
+    fn new() -> Self {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let number = LAST.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("gf-journal-{}-{number}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        let disk = Arc::new(Plain {
+            root: root.clone(),
+            gone: Mutex::default(),
+        });
+        let journal = Journal::open(&root.join("journal.db"), disk.clone()).unwrap();
+        Self {
+            _cleanup: Cleanup(root.clone()),
+            root,
+            disk,
+            journal,
+        }
+    }
+
+    /// Another copy of the application that uses the same file.
+    fn other(&self) -> Journal {
+        Journal::open(&self.root.join("journal.db"), self.disk.clone()).unwrap()
+    }
+
+    fn path(&self, path: &str) -> PathBuf {
+        path.split('/')
+            .fold(self.root.clone(), |all, part| all.join(part))
+    }
+
+    fn write(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.path(path);
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn stamp(&self, path: &Path) -> Stamp {
+        stamp_of(&*self.disk, path, &mut || Ok(())).unwrap()
+    }
+
+    fn created(&self, path: &str) -> Effect {
+        Effect::Created {
+            path: self.path(path),
+            stamp: Stamp::default(),
+        }
+    }
+
+    fn moved(&self, from: &str, to: &str, size: u64) -> Effect {
+        Effect::Moved {
+            from: self.path(from),
+            to: self.path(to),
+            stamp: Stamp {
+                items: 1,
+                bytes: size,
+                digest: 0,
+            },
+        }
+    }
+
+    /// Carries out an operation that has these effects.
+    fn run(&self, step: Step, effects: &[Effect]) -> (String, bool) {
+        let running = self.journal.begin(&user(), step).unwrap();
+        let ids = running.announce(&plain(effects)).unwrap();
+        let done = effects.iter().cloned().map(Some);
+        running
+            .settle(&ids.into_iter().zip(done).collect::<Vec<_>>())
+            .unwrap();
+        let entry = running.entry();
+        (entry, running.finish(End::Done, 1).unwrap())
+    }
+
+    fn files(&self, folder: &str) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(self.path(folder))
+            .unwrap()
+            .map(|item| item.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    fn read(&self, path: &str) -> String {
+        fs::read_to_string(self.path(path)).unwrap()
+    }
+
+    /// The effects that undoing would take back, the first one first.
+    fn left(&self) -> Vec<Effect> {
+        let undo = self.journal.undoable().unwrap();
+        let effects = undo.map_or(vec![], |undo| undo.effects);
+        effects.into_iter().rev().map(|(_, e)| e).collect()
+    }
+}
+
+fn plain(effects: &[Effect]) -> Vec<(Effect, Option<PathBuf>)> {
+    effects.iter().map(|e| (e.clone(), None)).collect()
+}
+
+fn user() -> OperationSummary {
+    by(Origin::User)
+}
+
+fn by(origin: Origin) -> OperationSummary {
+    OperationSummary {
+        kind: OperationKind::Move,
+        origin,
+        source: None,
+        target: None,
+        sample: None,
+    }
+}
+
+fn query(automated_only: bool) -> JournalQuery {
+    JournalQuery {
+        limit: 10,
+        automated_only,
+        before: None,
+    }
+}
+
+fn recovered(finished: u32, waiting: u32) -> Recovered {
+    Recovered { finished, waiting }
+}
+
+#[test]
+fn changes_are_undone_and_redone_in_order_until_a_new_one_is_made() {
+    let f = Fixture::new();
+    let (first, can_undo) = f.run(Step::Do, &[f.moved("a/1", "a/2", 0), f.created("a/3")]);
+    assert!(can_undo);
+    let (second, _) = f.run(Step::Do, &[f.created("b/1")]);
+
+    let undo = f.journal.undoable().unwrap().unwrap();
+    assert_eq!(undo.entry.to_string(), second);
+    let bin = |path: &str| Effect::Recycled {
+        path: f.path(path),
+        bin: f.path("bin"),
+    };
+    assert!(!f.run(Step::Undo(undo.entry), &[bin("b/1")]).1);
+    let undo = f.journal.undoable().unwrap().unwrap();
+    assert_eq!(undo.entry.to_string(), first);
+    let wanted = [f.created("a/3"), f.moved("a/1", "a/2", 0)];
+    assert!(undo.effects.iter().map(|(_, e)| e).eq(&wanted));
+    f.run(
+        Step::Undo(undo.entry),
+        &[bin("a/3"), f.moved("a/2", "a/1", 0)],
+    );
+    assert!(f.journal.undoable().unwrap().is_none());
+
+    // The one that was undone last comes first.
+    let redo = f.journal.redoable().unwrap().unwrap();
+    assert_eq!(redo.entry.to_string(), first);
+    assert_eq!(redo.effects[0].1, f.moved("a/2", "a/1", 0));
+    f.run(
+        Step::Redo(redo.entry),
+        &[f.moved("a/1", "a/2", 0), f.created("a/3")],
+    );
+    let redo = f.journal.redoable().unwrap().unwrap();
+    assert_eq!(redo.entry.to_string(), second);
+    assert_eq!(f.left().len(), 2);
+
+    let entries = f.journal.entries(&query(false)).unwrap().entries;
+    let shown = entries.iter().map(|e| (&e.id, e.undone, e.can_undo));
+    assert!(shown.eq([(&second, true, false), (&first, false, true)]));
+
+    // An operation without effects changes nothing about that, a new change does.
+    f.run(Step::Do, &[]);
+    assert!(f.journal.redoable().unwrap().is_some());
+    f.run(Step::Do, &[f.created("a/4")]);
+    assert!(f.journal.redoable().unwrap().is_none());
+}
+
+#[test]
+fn an_undo_that_broke_off_can_be_continued() {
+    let f = Fixture::new();
+    f.run(
+        Step::Do,
+        &[f.moved("a/1", "b/1", 0), f.moved("a/2", "b/2", 0)],
+    );
+    let entry = f.journal.undoable().unwrap().unwrap().entry;
+    let (_, can_undo) = f.run(Step::Undo(entry), &[f.moved("b/2", "a/2", 0)]);
+    assert!(can_undo);
+    assert!(f.journal.redoable().unwrap().is_none());
+    assert_eq!(f.left(), [f.moved("a/1", "b/1", 0)]);
+
+    // One that leaves no trace, such as a copy that is deleted for good.
+    let undo = f.journal.undoable().unwrap().unwrap();
+    let running = f.journal.begin(&user(), Step::Undo(entry)).unwrap();
+    let again = f.journal.begin(&user(), Step::Undo(entry));
+    assert_eq!(again.err().unwrap().code, ErrorCode::InUse);
+    assert!(f.journal.undoable().unwrap().is_none(), "being undone");
+    running.reversed(&[undo.effects[0].0]).unwrap();
+    assert!(!running.finish(End::Done, 1).unwrap());
+    assert!(f.journal.redoable().unwrap().is_some());
+}
+
+#[test]
+fn an_older_change_is_undone_alone_only_when_no_later_one_concerns_its_files() {
+    let f = Fixture::new();
+    let attributes = |path: &str| Effect::Attributes {
+        path: f.path(path),
+        before: 0,
+        after: 1,
+    };
+    for (earlier, later, related) in [
+        (f.moved("a/x", "a/y", 0), f.moved("a/Y", "a/z", 0), true),
+        (f.moved("a/x", "a/y", 0), f.moved("a/y2", "a/z", 0), false),
+        // A folder above, and an item below.
+        (f.moved("a/x", "a/d/y", 0), f.moved("a/d", "b/d", 0), true),
+        (f.created("a/d"), f.created("a/d/e/new"), true),
+        (f.created("a/d"), f.created("a/new"), false),
+        (attributes("a/d"), f.created("a/d/new"), false),
+        (f.created("a/d/new"), attributes("a/d"), false),
+        (f.created("a/d"), attributes("a/d/e"), true),
+    ] {
+        let (entry, _) = f.run(Step::Do, std::slice::from_ref(&earlier));
+        let (last, _) = f.run(Step::Do, std::slice::from_ref(&later));
+        let result = f.journal.undoable_entry(&entry).map(|_| ());
+        let wanted = if related {
+            Err(ErrorCode::Superseded.into())
+        } else {
+            Ok(())
+        };
+        assert_eq!(result, wanted, "{earlier:?} {later:?}");
+
+        // Passing over the later one does not make the earlier one reachable.
+        f.journal.pass_over(last.parse().unwrap()).unwrap();
+        let next = f.journal.undoable().unwrap().map(|undo| undo.entry);
+        assert_eq!(next, (!related).then(|| entry.parse().unwrap()));
+        f.journal.clear().unwrap();
+    }
+    let missing = f.journal.undoable_entry("99").err().unwrap();
+    assert_eq!(missing.code, ErrorCode::NotFound);
+}
+
+#[test]
+fn many_effects_are_compared_quickly() {
+    let f = Fixture::new();
+    let many = |folder: &str| -> Vec<Effect> {
+        (0..100_000)
+            .map(|i| f.created(&format!("a/{folder}/{i}")))
+            .collect()
+    };
+    let (entry, _) = f.run(Step::Do, &many("one"));
+    f.run(Step::Do, &many("two"));
+    let start = std::time::Instant::now();
+    let undo = f.journal.undoable_entry(&entry).unwrap();
+    assert_eq!(undo.effects.len(), 100_000);
+    // Generous, because tests run without optimisation and beside each other.
+    assert!(start.elapsed() < Duration::from_secs(10));
+}
+
+#[test]
+fn the_list_shows_what_ai_did_and_every_item() {
+    let f = Fixture::new();
+    let ai = by(Origin::Ai { plan: "p".into() });
+    let running = f.journal.begin(&ai, Step::Do).unwrap();
+    let effects = [f.moved("a/1", "a/2", 0), f.created("a/3")];
+    let ids = running.announce(&plain(&effects)).unwrap();
+    assert!(f.journal.entries(&query(false)).unwrap().entries.is_empty());
+    let entry = running.entry();
+    running
+        .settle(&[(ids[0], Some(effects[0].clone())), (ids[1], None)])
+        .unwrap();
+    running.finish(End::Partial, 7).unwrap();
+    f.run(Step::Do, &[f.created("a/4")]);
+
+    assert_eq!(f.journal.entries(&query(false)).unwrap().entries.len(), 2);
+    let entries = f.journal.entries(&query(true)).unwrap().entries;
+    assert_eq!((entries.len(), entries[0].items), (1, 7));
+    assert_eq!(entries[0].operation.origin, ai.origin);
+    let page = |offset| {
+        let query = JournalChangesQuery {
+            entry: entry.clone(),
+            offset,
+            limit: 500,
+        };
+        f.journal.changes(&query).unwrap().changes
+    };
+    assert_eq!(page(0).len(), 1);
+    let shown = |path| Some(paths::shown(&f.path(path)));
+    assert_eq!(page(0)[0].before, shown("a/1"));
+    assert_eq!(page(0)[0].after, shown("a/2"));
+    assert!(page(1).is_empty());
+}
+
+#[test]
+fn clearing_and_expiry_leave_running_operations() {
+    let f = Fixture::new();
+    f.run(Step::Do, &[f.created("a/1")]);
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    f.journal.expire(1).unwrap();
+    assert_eq!(f.journal.entries(&query(false)).unwrap().entries.len(), 1);
+    f.journal.clear().unwrap();
+    assert!(f.journal.entries(&query(false)).unwrap().entries.is_empty());
+    running.finish(End::Done, 0).unwrap();
+    assert_eq!(f.journal.entries(&query(false)).unwrap().entries.len(), 1);
+}
+
+#[test]
+fn a_damaged_file_is_set_aside_and_a_newer_one_refused() {
+    let f = Fixture::new();
+    f.run(Step::Do, &[f.created("a/1")]);
+    let disk = f.disk.clone();
+    let file = f.path("other.db");
+    fs::write(
+        &file,
+        "not a database, but longer than its header".repeat(9),
+    )
+    .unwrap();
+    let journal = Journal::open(&file, disk.clone()).unwrap();
+    assert!(journal.undoable().unwrap().is_none());
+    assert!(f.read("other.damaged").starts_with("not a database"));
+    drop(journal);
+
+    Connection::open(&file)
+        .unwrap()
+        .pragma_update(None, "user_version", 99)
+        .unwrap();
+    let before = fs::read(&file).unwrap();
+    let error = Journal::open(&file, disk).err().unwrap();
+    assert_eq!(error.code, ErrorCode::Unsupported);
+    assert_eq!(fs::read(&file).unwrap(), before);
+}
+
+#[test]
+fn paths_are_stored_exactly() {
+    #[cfg(unix)]
+    let name: OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![b'/', 0xff, b' ', b'.']);
+    #[cfg(windows)]
+    let name: OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0x43, 0xd800, 0x20, 0x2e]);
+    let path = PathBuf::from(name);
+    let f = Fixture::new();
+    let effect = Effect::Recycled {
+        path: path.clone(),
+        bin: path,
+    };
+    f.run(Step::Do, std::slice::from_ref(&effect));
+    assert_eq!(f.left(), [effect]);
+}
+
+#[test]
+fn a_crash_leaves_a_new_file_either_complete_or_absent() {
+    let f = Fixture::new();
+    // Per file: whether it has its final name, its temporary one, or the name is taken.
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    let temporary = |n: u32| format!("a/{}{n}", running.prefix());
+    running.staging(&f.path("a")).unwrap();
+    let mut effects = vec![];
+    for n in 0..4 {
+        let through = f.write(&temporary(n), "data");
+        let stamp = f.stamp(&through);
+        let path = f.path(&format!("a/{n}"));
+        effects.push((Effect::Created { path, stamp }, Some(through)));
+    }
+    running.announce(&effects).unwrap();
+    fs::rename(f.path(&temporary(0)), f.path("a/0")).unwrap();
+    f.write("a/1", "of someone else");
+    fs::remove_file(f.path(&temporary(2))).unwrap();
+    f.write(&temporary(9), "unfinished");
+    fs::create_dir_all(f.path(&temporary(10)).join("sub")).unwrap();
+    fs::write(f.path(&temporary(10)).join("sub/file"), "").unwrap();
+    f.write("a/~gf-other", "");
+
+    // Alive: nobody touches it.
+    assert_eq!(f.journal.recover().unwrap(), recovered(0, 0));
+    assert_eq!(f.other().recover().unwrap(), recovered(0, 0));
+    drop(running);
+    assert_eq!(f.other().recover().unwrap(), recovered(1, 0));
+    assert_eq!(f.files("a"), ["0", "1", "3", "~gf-other"]);
+    assert_eq!(f.read("a/1"), "of someone else");
+    let left = f.left();
+    let created: Vec<_> = left
+        .iter()
+        .map(|effect| touched(effect).next().unwrap().0.clone())
+        .collect();
+    assert_eq!(created, [f.path("a/0"), f.path("a/3")]);
+    assert_eq!(f.journal.recover().unwrap(), recovered(0, 0));
+}
+
+#[test]
+fn only_a_process_that_ended_loses_its_operations_to_others() {
+    let f = Fixture::new();
+    let other = f.other();
+    let running = other.begin(&user(), Step::Do).unwrap();
+    f.write(&format!("a/{}0", running.prefix()), "unfinished");
+    running.staging(&f.path("a")).unwrap();
+    assert_eq!(f.journal.recover().unwrap(), recovered(0, 0));
+    assert_eq!(f.files("a").len(), 1);
+    // The system releases the lock when a process ends, however that happens.
+    // Wine reports an error although it releases it, too.
+    let _ = other.0.lock.unlock();
+    assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+    assert!(f.files("a").is_empty());
+}
+
+#[test]
+fn a_replacement_is_finished_when_the_old_file_is_in_the_recycle_bin() {
+    let f = Fixture::new();
+    f.write("b/source", "new");
+    f.write("a/old", "old");
+    f.write("a/kept", "old");
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    running.staging(&f.path("a")).unwrap();
+    for name in ["a/old", "a/kept"] {
+        let recycled = Effect::Recycled {
+            path: f.path(name),
+            bin: PathBuf::new(),
+        };
+        running.announce(&[(recycled, None)]).unwrap();
+        let through = f.write(&format!("a/{}{}", running.prefix(), &name[2..]), "new");
+        let effect = f.moved("b/source", name, 3);
+        running.announce(&[(effect, Some(through))]).unwrap();
+    }
+    fs::remove_file(f.path("a/old")).unwrap();
+    drop(running);
+    f.journal.recover().unwrap();
+    assert_eq!(
+        (f.read("a/old"), f.read("a/kept")),
+        ("new".into(), "old".into())
+    );
+    assert_eq!(f.files("a"), ["kept", "old"]);
+    // The original is still there, so it was a copy.
+    assert_eq!(f.read("b/source"), "new");
+    let left = f.left();
+    assert!(matches!(&left[0], Effect::Recycled { path, .. } if *path == f.path("a/old")));
+    let stamp = f.stamp(&f.path("a/old"));
+    let path = f.path("a/old");
+    assert_eq!(left[1..], [Effect::Created { path, stamp }]);
+}
+
+/// Two files exchange their names in three steps; the crash comes after each of them.
+#[test]
+fn a_crash_in_an_exchange_of_names_loses_neither_file() {
+    for steps in 0..=3 {
+        let f = Fixture::new();
+        f.write("a/x", "first");
+        f.write("a/y", "other");
+        let running = f.journal.begin(&user(), Step::Do).unwrap();
+        running.staging(&f.path("a")).unwrap();
+        let through = f.path(&format!("a/{}0", running.prefix()));
+        let first = (f.moved("a/x", "a/y", 5), Some(through.clone()));
+        running.announce(&[first]).unwrap();
+        running
+            .announce(&[(f.moved("a/y", "a/x", 5), None)])
+            .unwrap();
+        let renames = [
+            (f.path("a/x"), through.clone()),
+            (f.path("a/y"), f.path("a/x")),
+            (through, f.path("a/y")),
+        ];
+        for (from, to) in &renames[..steps] {
+            fs::rename(from, to).unwrap();
+        }
+        drop(running);
+        assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+        assert_eq!(f.files("a"), ["x", "y"]);
+        // Identities tell the files apart although they have the same size.
+        if cfg!(unix) {
+            let exchanged = steps >= 2;
+            assert_eq!(f.read("a/x") == "other", exchanged, "{steps}");
+            assert_eq!(f.left().len(), if exchanged { 2 } else { 0 }, "{steps}");
+        }
+    }
+}
+
+/// Moving to another drive: copy, final name, deletion of the original.
+#[test]
+fn a_crash_while_moving_to_another_drive_keeps_the_file_and_tells_what_happened() {
+    for steps in 0..=2 {
+        let f = Fixture::new();
+        let from = f.write("a/file", "data");
+        let running = f.journal.begin(&user(), Step::Do).unwrap();
+        running.staging(&f.path("b")).unwrap();
+        let through = f.write(&format!("b/{}0", running.prefix()), "data");
+        let moved = f.moved("a/file", "b/file", 4);
+        running
+            .announce(&[(moved.clone(), Some(through.clone()))])
+            .unwrap();
+        if steps > 0 {
+            fs::rename(&through, f.path("b/file")).unwrap();
+        }
+        if steps > 1 {
+            fs::remove_file(&from).unwrap();
+        }
+        drop(running);
+        assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+        assert_eq!(f.files("a").len(), usize::from(steps < 2));
+        assert_eq!(f.files("b").len(), usize::from(steps > 0));
+        let left = f.left();
+        match steps {
+            0 => assert!(left.is_empty()),
+            1 => assert!(matches!(left[..], [Effect::Created { .. }])),
+            _ => assert_eq!(left, [moved]),
+        }
+    }
+}
+
+#[test]
+fn a_file_that_is_only_under_its_temporary_name_is_never_deleted() {
+    let f = Fixture::new();
+    f.write("a/x", "only");
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    running.staging(&f.path("a")).unwrap();
+    // Announced without the temporary name, against the rules.
+    running
+        .announce(&[(f.moved("a/x", "a/y", 4), None)])
+        .unwrap();
+    let through = format!("{}0", running.prefix());
+    fs::rename(f.path("a/x"), f.path("a").join(&through)).unwrap();
+    drop(running);
+    f.journal.recover().unwrap();
+    if cfg!(unix) {
+        assert_eq!(f.files("a"), [through]);
+    }
+}
+
+#[test]
+fn a_drive_that_is_not_connected_keeps_its_work_for_later() {
+    let f = Fixture::new();
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    running.staging(&f.path("a")).unwrap();
+    let through = f.write(&format!("a/{}0", running.prefix()), "data");
+    let effect = Effect::Created {
+        path: f.path("a/file"),
+        stamp: f.stamp(&through),
+    };
+    running.announce(&[(effect, Some(through))]).unwrap();
+    drop(running);
+    f.disk.gone.lock().unwrap().insert(f.disk.root.join("a"));
+    assert_eq!(f.journal.recover().unwrap(), recovered(0, 1));
+    f.journal.clear().unwrap();
+    f.disk.gone.lock().unwrap().clear();
+    assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+    assert_eq!(f.files("a"), ["file"]);
+    assert_eq!(f.left().len(), 1);
+}
+
+#[test]
+fn an_undo_that_a_crash_ended_counts_as_far_as_it_came() {
+    let f = Fixture::new();
+    f.run(
+        Step::Do,
+        &[f.moved("a/1", "a/2", 1), f.moved("b/1", "b/2", 1)],
+    );
+    f.write("a/2", "1");
+    f.write("b/2", "1");
+    let undo = f.journal.undoable().unwrap().unwrap();
+    let running = f
+        .journal
+        .begin(&undo.summary, Step::Undo(undo.entry))
+        .unwrap();
+    let back = [f.moved("b/2", "b/1", 1), f.moved("a/2", "a/1", 1)];
+    running.announce(&plain(&back)).unwrap();
+    fs::rename(f.path("b/2"), f.path("b/1")).unwrap();
+    drop(running);
+    f.journal.recover().unwrap();
+    assert_eq!(f.left(), [f.moved("a/1", "a/2", 1)]);
+}

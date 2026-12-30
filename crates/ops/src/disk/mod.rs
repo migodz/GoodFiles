@@ -1,0 +1,133 @@
+//! The few steps from which every operation is built. Each one either happens completely or
+//! not at all, never replaces something by accident and never follows links, so that work can
+//! end between any two of them without losing a file.
+//!
+//! Tests stop the work after every single step, see `faulty`.
+
+#[cfg(test)]
+pub mod faulty;
+#[cfg(not(windows))]
+pub mod portable;
+#[cfg(windows)]
+pub mod windows;
+
+use gf_runtime::Result;
+use std::ffi::OsString;
+use std::io;
+use std::path::{Path, PathBuf};
+
+/// All paths are exact, see [`crate::paths`].
+pub trait Disk: Send + Sync {
+    /// What is stored under this name; a link itself, not what it points to. Includes
+    /// [`Facts::id`].
+    fn facts(&self, path: &Path) -> io::Result<Facts>;
+
+    /// Names and facts of everything in a folder, without [`Facts::id`].
+    fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>>;
+
+    /// Creates a folder that does not exist yet. It takes over the attributes and alternate
+    /// data of `like`.
+    fn create_folder(&self, path: &Path, like: Option<&Path>) -> io::Result<()>;
+
+    /// Copies a file, or a link as a link, to a name that does not exist yet, with contents,
+    /// alternate data, attributes and the date of the last change. Permissions come from the
+    /// folder, as in File Explorer. `step` receives the number of bytes since the last call; it
+    /// may wait, and an error from it ends the copy. A failed copy leaves nothing behind.
+    fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()>;
+
+    /// Returns when the contents of these files would survive a power failure.
+    fn flush(&self, files: &[&Path]) -> io::Result<()>;
+
+    /// Compares two files to the end, as they are on the disk and not in memory where the
+    /// system allows that. `step` as in [`Disk::copy`], with the bytes of one file.
+    fn same_contents(
+        &self,
+        a: &Path,
+        b: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<bool>;
+
+    /// Gives an item another name on the same drive. Fails with `AlreadyExists` when the name
+    /// is taken and with `CrossesDevices` when it is on another drive. Changing only the letter
+    /// case of a name works.
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Like `rename`, but takes the place of the file `to` in one step. What was there is lost.
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()>;
+
+    /// Gives a new folder the dates and attributes of `like`, once its contents are complete.
+    fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()>;
+
+    /// Sets the attributes that a user can change, see [`Facts::attributes`].
+    fn set_attributes(&self, path: &Path, attributes: u32) -> io::Result<()>;
+
+    /// Deletes a file or link for good, also a read-only one. Fails with `changed` when it is
+    /// no longer as `expected` says, and with `inUse` while someone is writing to it.
+    fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()>;
+
+    /// Deletes an empty folder.
+    fn remove_folder(&self, path: &Path) -> io::Result<()>;
+
+    /// Moves an item to the recycle bin. Returns its place there. Fails with `noRecycleBin`,
+    /// and leaves the item alone, where it would be deleted for good.
+    fn recycle(&self, path: &Path) -> Result<PathBuf>;
+
+    /// Moves an item from its place in the recycle bin to a name that does not exist yet.
+    fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()>;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ItemKind {
+    File,
+    Folder,
+    /// A symbolic link or junction. Files that a sync service keeps in the cloud are files.
+    Link {
+        folder: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Facts {
+    pub kind: ItemKind,
+    /// 0 for folders.
+    pub size: u64,
+    /// As Windows stores it: units of 100 ns since 1601.
+    pub modified: i64,
+    pub created: i64,
+    /// `FILE_ATTRIBUTE_*`.
+    pub attributes: u32,
+    pub id: Option<FileId>,
+}
+
+/// Tells whether two paths lead to the same item. Stays the same when it is renamed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct FileId {
+    pub volume: u64,
+    pub file: u128,
+}
+
+impl Facts {
+    pub fn is_folder(&self) -> bool {
+        self.kind == ItemKind::Folder
+    }
+
+    /// Neither the contents nor the kind changed, as far as size and date tell.
+    pub fn same_state(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && (self.is_folder() || (self.size == other.size && self.modified == other.modified))
+    }
+
+    /// Milliseconds since 1970, as in the contracts.
+    pub fn modified_ms(&self) -> i64 {
+        since_1970(self.modified)
+    }
+
+    pub fn created_ms(&self) -> i64 {
+        since_1970(self.created)
+    }
+}
+
+fn since_1970(time: i64) -> i64 {
+    const FROM_1601_TO_1970: i64 = 11_644_473_600_000;
+    time.div_euclid(10_000) - FROM_1601_TO_1970
+}

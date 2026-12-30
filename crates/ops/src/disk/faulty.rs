@@ -1,0 +1,223 @@
+//! A disk that fails on request.
+
+use super::{Disk, Facts};
+use gf_contracts::ErrorInfo;
+use gf_runtime::Result;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+/// What happens at one step.
+#[derive(Clone, Copy)]
+pub enum Fault {
+    /// The power fails: this and all later steps do nothing. Contents that were not flushed are
+    /// lost, and so are new names of files that were not flushed since.
+    Crash,
+    /// Only this step fails.
+    Error(ErrorKind),
+}
+
+pub struct Faulty<D> {
+    disk: D,
+    /// The folders directly inside pretend to be drives.
+    drives: Option<PathBuf>,
+    state: Mutex<State>,
+}
+
+struct State {
+    steps: usize,
+    at: usize,
+    fault: Fault,
+    crashed: bool,
+    /// Written, but only in memory.
+    unflushed: Vec<PathBuf>,
+    /// New and former name.
+    renamed: Vec<(PathBuf, PathBuf)>,
+}
+
+impl<D: Disk> Faulty<D> {
+    /// The first step has the number 1; 0 never fails.
+    pub fn new(disk: D, at: usize, fault: Fault) -> Self {
+        Self {
+            disk,
+            drives: None,
+            state: Mutex::new(State {
+                steps: 0,
+                at,
+                fault,
+                crashed: false,
+                unflushed: vec![],
+                renamed: vec![],
+            }),
+        }
+    }
+
+    pub fn with_drives(mut self, below: &Path) -> Self {
+        self.drives = Some(below.to_owned());
+        self
+    }
+
+    /// Whether the fault happened.
+    pub fn reached(&self) -> bool {
+        let state = self.state();
+        state.at != 0 && state.steps >= state.at
+    }
+
+    pub fn crashed(&self) -> bool {
+        self.state().crashed
+    }
+
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn step(&self) -> io::Result<()> {
+        let mut state = self.state();
+        state.steps += 1;
+        if state.crashed {
+            return Err(ErrorKind::BrokenPipe.into());
+        }
+        if state.steps != state.at {
+            return Ok(());
+        }
+        match state.fault {
+            Fault::Error(kind) => Err(kind.into()),
+            Fault::Crash => {
+                state.crashed = true;
+                for file in state.unflushed.drain(..) {
+                    if let Ok(file) = fs::OpenOptions::new().write(true).open(file) {
+                        let half = file.metadata().unwrap().len() / 2;
+                        file.set_len(half).unwrap();
+                    }
+                }
+                for (new, former) in state.renamed.drain(..).rev() {
+                    let _ = fs::rename(new, former);
+                }
+                Err(ErrorKind::BrokenPipe.into())
+            }
+        }
+    }
+
+    fn drive<'a>(&self, path: &'a Path) -> Option<&'a Path> {
+        let below = path.strip_prefix(self.drives.as_ref()?).ok()?;
+        below.iter().next().map(Path::new)
+    }
+
+    fn same_drive(&self, a: &Path, b: &Path) -> io::Result<()> {
+        if self.drive(a) == self.drive(b) {
+            Ok(())
+        } else {
+            Err(ErrorKind::CrossesDevices.into())
+        }
+    }
+
+    fn renamed(&self, from: &Path, to: &Path) {
+        let mut state = self.state();
+        if let Some(file) = state.unflushed.iter_mut().find(|file| *file == from) {
+            *file = to.to_owned();
+        }
+        // Other renames are durable: the drive keeps the order of its own changes, so they are
+        // only lost together with everything that came after.
+        if from.to_string_lossy().contains("~gf-") {
+            state.renamed.push((to.to_owned(), from.to_owned()));
+        }
+    }
+}
+
+impl<D: Disk> Disk for Faulty<D> {
+    fn facts(&self, path: &Path) -> io::Result<Facts> {
+        self.step()?;
+        let mut facts = self.disk.facts(path)?;
+        if let (Some(id), Some(drive)) = (&mut facts.id, self.drive(path)) {
+            id.volume = drive.as_os_str().as_encoded_bytes()[0].into();
+        }
+        Ok(facts)
+    }
+
+    fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        self.step()?;
+        self.disk.list(folder)
+    }
+
+    fn create_folder(&self, path: &Path, like: Option<&Path>) -> io::Result<()> {
+        self.step()?;
+        self.disk.create_folder(path, like)
+    }
+
+    fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
+        if let Err(e) = self.step() {
+            if self.crashed() {
+                let _ = fs::write(to, "half");
+            }
+            return Err(ErrorInfo::from_io(&e));
+        }
+        self.disk.copy(from, to, step)?;
+        self.state().unflushed.push(to.to_owned());
+        Ok(())
+    }
+
+    fn flush(&self, files: &[&Path]) -> io::Result<()> {
+        self.step()?;
+        self.disk.flush(files)?;
+        let mut state = self.state();
+        state.unflushed.retain(|file| !files.contains(&&**file));
+        state.renamed.retain(|(new, _)| !files.contains(&&**new));
+        Ok(())
+    }
+
+    fn same_contents(
+        &self,
+        a: &Path,
+        b: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<bool> {
+        self.step().map_err(|e| ErrorInfo::from_io(&e))?;
+        self.disk.same_contents(a, b, step)
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.step()?;
+        self.same_drive(from, to)?;
+        self.disk.rename(from, to)?;
+        self.renamed(from, to);
+        Ok(())
+    }
+
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.step()?;
+        self.same_drive(from, to)?;
+        self.disk.replace(from, to)
+    }
+
+    fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()> {
+        self.step()?;
+        self.disk.finish_folder(path, like)
+    }
+
+    fn set_attributes(&self, path: &Path, attributes: u32) -> io::Result<()> {
+        self.step()?;
+        self.disk.set_attributes(path, attributes)
+    }
+
+    fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
+        self.step().map_err(|e| ErrorInfo::from_io(&e))?;
+        self.disk.remove_file(path, expected)
+    }
+
+    fn remove_folder(&self, path: &Path) -> io::Result<()> {
+        self.step()?;
+        self.disk.remove_folder(path)
+    }
+
+    fn recycle(&self, path: &Path) -> Result<PathBuf> {
+        self.step().map_err(|e| ErrorInfo::from_io(&e))?;
+        self.disk.recycle(path)
+    }
+
+    fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
+        self.step()?;
+        self.disk.unrecycle(recycled, to)
+    }
+}
