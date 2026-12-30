@@ -20,9 +20,9 @@ flowchart LR
   C -.-> I
   A --> J["J 设置、主页与首次使用"]
   B -.-> J
-  A --> K["K AI 与 MCP"]
+  A -->|"界面组件"| K["K AI 与 MCP"]
   C -.-> K
-  F --> L["L 安装、更新与发布"]
+  F -.-> L["L 安装、更新与发布"]
   D -->|"匹配接口"| B
   E -->|"隔离进程接口"| F
   E -->|"文字提取"| D
@@ -45,16 +45,11 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | 文件夹视图的承载框架（`Feature.folderViews`） | A | G 的图库 |
 | 设置页面框架（`Feature.settingsSections`） | J | K 及其他功能的设置分区 |
 
-契约中尚缺以下接口。各模块开始开发时先提出契约合并请求，由 M 合入，其他模块据此编写示例数据：
+各界面尚缺的契约见[各界面使用的契约](../design/screens/data.md)。命令按名称的前缀归属：`browse`、`settings`、`library` 归 B，`ops` 归 C，`search` 归 D，`media` 归 E，`shell` 与 `app` 归 F（`app` 中与更新有关的归 L），`ai` 与 `mcp` 归 K。负责模块核对其中属于自己的内容，提出单独的契约合并请求，合入后更新该文中对应的一行。暂不提供的内容须说明理由，并请设计负责方确认界面的处理方式。
 
-| 模块 | 需要补充的契约（[功能清单](features.md)编号） |
-| --- | --- |
-| B | 同步状态：始终保留、正在同步、同步错误（3.18）；共享标记（3.19）；文件夹总大小的按需计算与取消（3.17），`browse.folderSummary` 目前只返回项目数和示例路径 |
-| C | 以管理员权限浏览受保护的文件夹（1.20）；比较两个窗格（2.10）；复制后校验内容的参数（5.15） |
-| E | 供内容索引使用的文字提取，包含完整文字、段落与页码，可取消（10.9）；现有的 `Preview::Text` 只供预览，可能截断 |
-| F | 映射和断开网络驱动器（1.15）、弹出设备（1.16）、标签页移到其他窗口（2.5）、系统登记的新建文档类型（5.10）、传输完成通知（5.20）、权限与历史版本（8.7、8.8）、编辑文件属性（8.10）、装载映像等系统操作（8.12） |
+该文未列出的一项：拖出文件时由界面提供拖动图像（6.4），由 F 提出。
 
-第二批在所依赖的部分合入后即可开始，无需等待第一批全部完成。图片请求的拦截与登记由工程骨架提供，E 直接使用，见[技术架构](README.md#3-数据流)。
+第二批在所依赖的部分合入后即可开始，无需等待第一批全部完成。K 的后端与 L 不依赖界面，可立即开始；K 的设置分区在 J 的设置页面框架合入后开始。图片请求的拦截与登记由工程骨架提供，E 直接使用，见[技术架构](README.md#3-数据流)。
 
 ## 2. 目录与负责方
 
@@ -71,7 +66,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | I 文件操作界面 | `features/{operations,transfers,properties,tags,recycle-bin}` |
 | J 设置、主页与首次使用 | `features/{settings,shortcuts,home,recent,onboarding}` |
 | K AI 与 MCP | `crates/{ai,mcp,mcp-server}`、`features/ai` |
-| L 安装、更新与发布 | `installer`、`crates/updater`、`.github/workflows/release.yml` |
+| L 安装、更新与发布 | `crates/install`（公共库：安装位置、版本状态与安装包格式）、`crates/launcher`（启动程序）、`crates/setup`（安装与卸载程序）、`crates/updater`（检查与下载更新）、`crates/release`（打包工具，不随应用分发）、`installer`（打包所需的资源与配置）、`.github/workflows/release.yml` |
 | M 集成与质量 | 见下 |
 
 **M 集成与质量**负责所有共享文件，其他模块不直接修改：
@@ -89,6 +84,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - 在本模块的 `Cargo.toml` 或 `package.json` 中引用根目录已声明的依赖；
 - 引入一项新依赖，前提是它为本模块所必需、许可证符合要求，且该合并请求只包含此项变更；
 - 在 `ui/app/e2e` 与 `tools/host` 中新增以本模块命名的测试文件；
+- 契约合并请求补齐 `docs/design/screens/data.md` 所列缺口时，同时更新该文中对应的一行；
 - 提交上述更改自动产生的 `Cargo.lock` 与 `pnpm-lock.yaml` 改动，不得顺带升级其他依赖。
 
 **避免冲突的扩展方式：**
@@ -103,8 +99,8 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | --- | --- | --- | --- |
   | `settings.theme` | `system`、`light`、`dark` | J | A；F 用于窗口边框和首次绘制前的背景 |
   | `settings.language` | `system`、`zh-CN`、`en` | J | A；F 用于系统对话框与通知 |
-  | `settings.reduceMotion` | `system`、`on`、`off` | J | A |
-  | `settings.runInBackground` | `true`、`false` | J | F |
+  | `settings.reduceMotion` | `system`、`on`、`off` | J | A，用于全部动画 |
+  | `settings.runInBackground` | `true`、`false` | J | F，关闭全部窗口后是否继续运行。设置中的开关“登录 Windows 后在后台运行”同时更改此项与 `Integration.start_with_windows`，后者通过 `shell.setIntegration` 设置（12.9） |
   | `settings.openFoldersIn` | `tab`、`window` | J | F，从其他应用打开文件夹时使用（2.13） |
   | `settings.verifyCopies` | `false`、`true` | J | 所有发起复制的模块，随操作请求传给 C（5.15） |
   | `settings.historyDays` | `30`，正整数；`0` 表示不自动清除 | J | B、C（12.11） |
@@ -114,7 +110,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.autoUpdate` | `true`、`false` | J | L（12.17） |
   | `settings.updateChannel` | `stable`、`preview` | J | L（12.17） |
   | `settings.startWith` | `lastTabs`、`home` | J | A、F，启动时恢复标签页与窗口（2.7） |
-  | `settings.keepRecent` | `true`、`false` | J | B，关闭后不再记录，`library.recent` 返回空列表；其他模块只通过该命令读取（1.19、8.17） |
+  | `settings.keepRecent` | `true`、`false` | J | B，关闭后不再记录，`library.recent` 与 `library.frequent` 返回空列表，已有记录只隐藏、不删除；其他模块只通过这两个命令读取（1.19、8.17） |
   | `settings.matchPinyin` | `true`、`false` | J | B、D，全拼与首字母（10.3） |
   | `settings.matchAllReadings` | `true`、`false` | J | B、D，多音字（10.4） |
   | `settings.fuzzySounds` | 列表，默认为 `["z/zh","c/ch","s/sh","en/eng","in/ing"]`，另可包含 `"n/l"`、`"an/ang"` | J | B、D，模糊音（10.4） |
@@ -125,6 +121,8 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `ai.readContents` | `ask`、`allow`、`deny` | K | K，文件内容（11.6） |
   | `ai.readImages` | `ask`、`allow`、`deny` | K | K，图片画面（11.6） |
   | `mcp.enabled` | `false`、`true` | K；J 的恢复默认设置也可写入 | K，关闭时断开全部连接（11.11） |
+  | `settings.keepSearchHistory` | `true`、`false` | J | B，关闭后 `library.recordSearch` 不再记录，已有记录只隐藏、不删除（10.14） |
+  | `shortcuts.custom` | `{}`，由命令标识到快捷键的映射，只包含用户更改的命令 | J | A，覆盖命令的默认快捷键（12.6） |
 
   以下内容通过专用命令更改，不写入上表的设置项：
 
@@ -134,7 +132,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   值为 `system` 时，以 `app.getInfo` 与 `app.environmentChanged` 提供的 Windows 设置为准。
 - **契约中尚未包含的命令：** 由负责模块提出单独的契约合并请求，由 M 合入。
 
-`docs/process`、`.claude/agents`、`CLAUDE.md` 与 `.github/pull_request_template.md` 由规范讨论串负责，`docs/design` 由设计讨论串负责。
+`docs/process`、`.claude/agents`、`CLAUDE.md` 与 `.github/pull_request_template.md` 由规范负责方维护，`docs/design` 由设计负责方维护。
 
 ## 3. 通用验收条件
 
@@ -146,13 +144,15 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 4. 界面模块：覆盖对应的全部设计页面，包括浅色与深色、中文与英文、100%、125%、150% 缩放，以及空、加载、错误状态；全部操作可以只用键盘完成；焦点清晰可见；屏幕阅读器可以读出名称、角色与状态。
 5. 涉及更改用户文件的代码属于高风险，按规范进行两轮不同模型的审核，且测试只在持续集成环境或一次性虚拟环境中运行。
 
+**本地数据的兼容：** 更新后的版本在确认启动成功之前，不得将设置或数据库升级为旧版本无法读取的格式；启动失败时会自动恢复旧版本，恢复后数据须仍可使用。
+
 ## 4. 第一批
 
 ### A 界面基础
 
 **交付：** 菜单、对话框、提示、输入框、选择控件、开关、滑块、标签、进度、通知等基础组件；窗口框架、侧栏（收藏、位置、标签）、标签页、双窗格；路径栏与路径输入；列表、紧凑列表、分栏和时间线视图；列的选择与宽度、排序和分组；根据内容选择视图；多选、框选、行内重命名入口、拖放反馈和键盘导航。
 
-**设计页面：** 1-Browse、1-Dense、1-Columns、1-Timeline、1-Multi、1-Split、7-Empty、7-Denied、7-Offline、7-Loading，以及组件与令牌规范。
+**设计页面：** 1-Browse、1-Dense、1-Columns、1-Timeline、1-Multi、1-Split、7-Empty、7-Denied、7-Offline、7-Loading、添加网络位置，以及组件与令牌规范。“添加网络位置”的连接能力由 F 补充契约；`shell.mapDrive` 只打开 Windows 的映射对话框，不能代替该界面。
 
 **先行合入：** 基础组件与选择状态的接口，供第二批使用；文件夹视图的承载框架，供 G 登记图库。
 
@@ -177,7 +177,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - 名称顺序与 Windows 文件资源管理器的自然排序一致，拼音与笔画顺序以 Windows 的排序结果为对照。
 - 网络位置断开时显示缓存内容，恢复后自动更新；磁盘休眠时其他窗口和标签页仍可操作。
 - 位置列表立即显示，逐个更新状态；无法连接的网络驱动器不会使其他位置延迟出现。
-- 名称无法转换为 Unicode 文本的项目可以通过 `ItemRef::Entry` 操作。此类文件夹目前不能以路径打开，由 B 提出契约方案。
+- 名称无法转换为 Unicode 文本的项目可以通过 `ItemRef::Entry` 操作。
 - 10,000 个文件在 1 秒内发生变化时，内存不持续增长，不遗漏最终状态。
 - 标签与备注在文件改名、移动后仍然保留（通过订阅文件操作事件与文件标识实现）。
 - 设置文件损坏或写入过程中断电时，不丢失其他设置，应用可以启动。
@@ -248,13 +248,13 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 ### G 图片与预览界面
 
-**设计页面：** 1-Mixed、2-Gallery、2-Masonry、2-Viewer、2-Compare、2-Types、图片裁剪、图片调整。
+**设计页面：** 1-Mixed、2-Gallery、2-Masonry、2-Viewer、2-Compare、2-Types、图片裁剪、图片调整、快速预览。
 
 **验收：** 等高、瀑布流与网格三种排列在 5,000 张图片中滚动符合预算，版面不跳动；缩放与平移跟随指针；功能清单第 9 节的每种文件类型均显示对应的内容和操作，无法预览时显示图标、属性和原因；调整图片时画面实时更新，帧间隔 P99 不超过 16 ms。
 
 ### H 指令栏与搜索界面
 
-**设计页面：** 3-Search、3-Palette、3-Command、3-Move、3-Quick、3-None。
+**设计页面：** 3-Search、3-Palette、3-Command、3-Move、3-Quick、3-None、保存为智能文件夹。
 
 **验收：** 指令栏在预算内打开，首次按键不丢失；文件、命令与设置统一排序，均支持拼音；高亮与实际匹配一致；输入法组字期间不误触发；筛选条件可以全部用键盘设置。
 
@@ -262,13 +262,13 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 **交付：** 剪切、复制、粘贴、删除、重命名、新建、撤销和重做的命令、快捷键与菜单；不依赖 AI 的批量重命名；冲突处理、传输、属性、标签管理；回收站页面，包括还原和清空。
 
-**设计页面：** 5-Context、5-Menus、5-Transfer、5-Conflict、5-Delete、5-Props。标签管理和回收站不在已批准的 46 个页面中，须先由设计讨论串完成设计并经批准，再开始开发。
+**设计页面：** 5-Context、5-Menus、5-Transfer、5-Conflict、5-Delete、5-Props、回收站（含多选与清空）、标签中的项目、标签管理、批量重命名，以及压缩、解压和标签对话框。
 
 **验收：** 右键菜单在预算内打开，系统扩展项随后补充且不移动已有项；全部文件命令可用快捷键执行，在文字输入框中不误触发；批量重命名在应用前显示全部新名称和问题；多个冲突可以逐项或统一处理；传输进度不闪烁，剩余时间稳定；永久删除必须明确确认；撤销提示说明将要还原的内容。
 
 ### J 设置、主页与首次使用
 
-**设计页面：** 1-Home、6-Appearance、6-Index、6-Shortcuts、6-Cheat、7-Onboard，以及设置中的常规、文件与视图、预览、隐私与权限、关于。最近使用页面不在已批准的 46 个页面中，须先由设计讨论串完成设计并经批准，再开始开发。
+**设计页面：** 1-Home、6-Appearance、6-Index、6-Shortcuts、6-Cheat、7-Onboard、最近使用（含清除记录的对话框），以及设置中的常规、文件与视图、预览、隐私与权限、关于。
 
 **先行合入：** 设置页面框架，供 K 及其他功能登记设置分区。
 
@@ -289,5 +289,5 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - 合入契约与依赖变更，处理跨模块问题，保持 `main` 可用。
 - 维护功能清单，每批次结束时逐项核对并记录结果。
 - 每批次结束时在参考设备上运行 `pnpm perf --budgets --rounds 20`，并完成整机验收。
-- 补测重启后的冷启动、低配置设备和未提升权限的运行情况。
-- 检查 46 个设计页面（已包含补充页面）以及后续批准的标签管理、回收站和最近使用页面是否全部实现，并与设计稿逐页比对。
+- 补测重启后的冷启动和未提升权限的运行情况，并在低配置设备上核对启动时间与内存，见 [performance.md](performance.md#低配置设备)。
+- 检查 55 个设计页面是否全部实现，并与设计稿逐页比对。
