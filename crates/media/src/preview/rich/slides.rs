@@ -27,7 +27,7 @@ pub fn read(archive: &mut Archive, main: &str, writer: &mut Writer) -> Result<()
             }
             match event {
                 Event::Start(element) => reader.start(element),
-                Event::End(element) => return reader.end(element.local_name().as_ref(), writer),
+                Event::End(element) => reader.end(element.local_name().as_ref()),
                 event if reader.text => {
                     let mut text = String::new();
                     characters(event, &mut text);
@@ -183,7 +183,7 @@ impl Reader {
         }
     }
 
-    fn end(&mut self, name: &str, writer: &mut Writer) -> Result<(), Stop> {
+    fn end(&mut self, name: &str) {
         match name {
             "t" => self.text = false,
             "r" | "fld" => self.in_run = false,
@@ -199,10 +199,7 @@ impl Reader {
             }
             "tbl" => {
                 // Collected like the other blocks, because the title may still follow.
-                let mut table = Writer::new(writer.alive);
-                let added = self.tables.end(&mut table);
-                self.blocks.append(&mut table.contents.blocks);
-                writer.contents.truncated |= added.is_err();
+                self.blocks.extend(self.tables.finish());
             }
             "pic" => {
                 if let Some(part) = self.image.take() {
@@ -213,7 +210,6 @@ impl Reader {
             }
             _ => {}
         }
-        Ok(())
     }
 
     fn finish(&mut self, paragraph: Paragraph) {

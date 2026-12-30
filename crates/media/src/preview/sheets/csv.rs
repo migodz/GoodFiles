@@ -8,6 +8,7 @@ use crate::text::plain::guess;
 use encoding_rs::Encoding;
 use gf_contracts::media::SheetCell;
 use std::io::Read;
+use std::ops::Range;
 
 /// Read from the file. What follows is not shown.
 const MOST_BYTES: u64 = 64 << 20;
@@ -94,13 +95,18 @@ impl Table {
         }
     }
 
-    pub fn row(&self, row: u32) -> Vec<SheetCell> {
+    pub fn row(&self, row: u32, columns: &Range<u32>) -> Vec<SheetCell> {
         let mut cells = Vec::new();
         let row = row as usize;
         if row + 1 >= self.starts.len() {
             return cells;
         }
+        let mut column = 0;
         self.scan(self.starts[row] as usize, |value, quoted| {
+            column += 1;
+            if !columns.contains(&(column - 1)) {
+                return;
+            }
             let inside = value.strip_prefix('"').filter(|_| quoted);
             let inside = inside.and_then(|value| value.trim_end().strip_suffix('"'));
             let text = match inside {
@@ -180,7 +186,11 @@ mod tests {
     fn rows(text: &str) -> Vec<String> {
         let table = Table::new(text.to_owned());
         let show = |row| {
-            let cells: Vec<_> = table.row(row).into_iter().map(|cell| cell.text).collect();
+            let cells: Vec<_> = table
+                .row(row, &(0..9))
+                .into_iter()
+                .map(|cell| cell.text)
+                .collect();
             cells.join("|")
         };
         (0..table.rows()).map(show).collect()
@@ -205,7 +215,11 @@ mod tests {
     #[test]
     fn numbers_can_be_added_up() {
         let table = Table::new("名称,\"1,234.5\",007\n".to_owned());
-        let numbers: Vec<_> = table.row(0).iter().map(|cell| cell.number).collect();
+        let numbers: Vec<_> = table
+            .row(0, &(0..9))
+            .iter()
+            .map(|cell| cell.number)
+            .collect();
         assert_eq!(numbers, [None, Some(1234.5), None]);
         assert_eq!((table.rows(), table.columns()), (1, 3));
     }

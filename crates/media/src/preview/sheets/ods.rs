@@ -1,6 +1,6 @@
 //! OpenDocument spreadsheets, which store the text of every cell as the program showed it.
 
-use super::{Cells, Grid, MOST_COLUMNS, MOST_SHEETS};
+use super::{Cells, Grid, LAST_COLUMN, MOST_SHEETS};
 use crate::text::Stop;
 use crate::text::office::Skip;
 use crate::text::zipped::{attribute, characters, events, xml_of};
@@ -8,6 +8,7 @@ use gf_contracts::ErrorCode;
 use gf_contracts::media::SheetCell;
 use quick_xml::events::{BytesStart, Event};
 use std::io::{Cursor, Read};
+use std::ops::Range;
 use zip::ZipArchive;
 
 const LARGEST_CONTENTS: u64 = 1 << 30;
@@ -26,16 +27,17 @@ struct Run {
 }
 
 impl Rows {
-    pub fn row(&self, row: u32) -> Vec<SheetCell> {
+    pub fn row(&self, row: u32, columns: &Range<u32>) -> Vec<SheetCell> {
         let after = self.0.partition_point(|(first, ..)| *first <= row);
         let found = after.checked_sub(1).and_then(|at| self.0.get(at));
-        let mut cells = Vec::new();
-        for run in found
-            .filter(|(first, count, _)| row - first < *count)
-            .map_or(&[][..], |r| &r.2)
-        {
-            cells.resize(run.column as usize, SheetCell::default());
-            cells.extend(std::iter::repeat_n(run.cell.clone(), run.count as usize));
+        let found = found.filter(|(first, count, _)| row - first < *count);
+        let mut cells = vec![SheetCell::default(); columns.len()];
+        for run in found.map_or(&[][..], |(.., runs)| runs) {
+            let start = run.column.max(columns.start) - columns.start;
+            let end = (run.column + run.count).min(columns.end);
+            let end = end.saturating_sub(columns.start);
+            let covered = cells.get_mut(start as usize..end as usize);
+            covered.unwrap_or_default().fill(run.cell.clone());
         }
         cells
     }
@@ -116,14 +118,28 @@ impl Reader {
                 self.column = 0;
             }
             "table:table-cell" | "table:covered-table-cell" if self.depth == 1 => {
-                self.column_count = count("number-columns-repeated");
                 self.text.clear();
-                let kind = attribute(element, "value-type");
-                // A percentage counts like in a calculation, a date does not at all.
-                let counts = matches!(kind.as_deref(), Some("float" | "currency" | "percentage"));
-                let value = attribute(element, "value").filter(|_| counts);
-                let value = value.and_then(|value| value.parse().ok());
-                self.number = value.filter(|value: &f64| value.is_finite());
+                self.column_count = 1;
+                let mut counts = false;
+                let mut number = None;
+                // In one pass, because a sheet has very many cells.
+                let mut attributes = element.html_attributes();
+                for attribute in attributes.with_checks(false).flatten() {
+                    let value: &str = attribute.value.as_ref();
+                    match attribute.key.local_name().as_ref() {
+                        "number-columns-repeated" => {
+                            let count = value.parse().unwrap_or(1_u32);
+                            self.column_count = count.clamp(1, MOST_ROWS);
+                        }
+                        // A percentage counts like in a calculation, a date does not at all.
+                        "value-type" => {
+                            counts = matches!(value, "float" | "currency" | "percentage");
+                        }
+                        "value" => number = value.parse().ok(),
+                        _ => {}
+                    }
+                }
+                self.number = number.filter(|number: &f64| counts && number.is_finite());
             }
             "text:p" => {
                 if !self.text.is_empty() {
@@ -142,8 +158,8 @@ impl Reader {
             "text:p" => self.paragraphs = self.paragraphs.saturating_sub(1),
             "table:table-cell" | "table:covered-table-cell" if self.depth == 1 => {
                 let text = std::mem::take(&mut self.text);
-                if !text.is_empty() && self.column < MOST_COLUMNS {
-                    let count = self.column_count.min(MOST_COLUMNS - self.column);
+                if !text.is_empty() && self.column < LAST_COLUMN {
+                    let count = self.column_count.min(LAST_COLUMN - self.column);
                     self.columns = self.columns.max(self.column + count);
                     self.runs.push(Run {
                         column: self.column,

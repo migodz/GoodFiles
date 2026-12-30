@@ -4,33 +4,42 @@ mod csv;
 mod number;
 mod ods;
 mod xls;
+mod xlsx;
 
 use crate::source::{Source, whole};
 use crate::text::Stop;
 use crate::text::legacy::is_locked;
 use crate::text::sheets::stop;
-use calamine::{Data, Range, Reader, Sheets, StyleRange};
+use crate::text::zipped::{Archive, reopen};
+use calamine::{Data, Range, Reader, Sheets};
 use gf_contracts::ErrorCode;
 use gf_contracts::media::{Sheet, SheetCell};
 use number::{Format, Time, Value};
 use std::collections::HashMap;
 use std::io::Cursor;
+use std::ops::Range as Span;
 use std::rc::Rc;
+pub use xls::count_sheets;
 
 /// The reader needs the whole file in memory.
 const LARGEST_FILE: u64 = 256 << 20;
+/// Cells that are shown at once.
 const MOST_ROWS: u32 = 200;
-const MOST_COLUMNS: u32 = 200;
+const MOST_COLUMNS: u32 = 50;
+/// Columns of a sheet in every program.
+const LAST_COLUMN: u32 = 16_384;
 const MOST_SHEETS: usize = 1000;
-/// Of the JSON text for all cells, roughly.
-const MOST_BYTES: usize = 8 << 20;
 const LONGEST_CELL: usize = 4 << 10;
-/// Reading the number formats takes as long as reading the cells. Beyond this they are left
-/// out.
-const MOST_FORMATTED: usize = 2_000_000;
+/// Text of all cells that are shown at once. Beyond this, only the beginning of each.
+const MOST_BYTES: usize = 8 << 20;
+const SHORTENED_CELL: usize = 100;
 
-/// A workbook that has been read.
-pub struct Book(Vec<Grid>);
+/// A workbook of which at least the names and sizes of the sheets have been read.
+pub struct Book {
+    sheets: Vec<Grid>,
+    /// Of the file, or of what was read from it.
+    length: usize,
+}
 
 struct Grid {
     name: String,
@@ -40,22 +49,43 @@ struct Grid {
 }
 
 enum Cells {
-    Excel { range: Range<Data>, look: Look },
+    Lazy(xlsx::Cells),
+    Excel {
+        range: Range<Data>,
+        /// With the number of the sheet.
+        formats: Option<(Rc<xls::Formats>, usize)>,
+    },
     Csv(csv::Table),
     Ods(ods::Rows),
 }
 
-/// Where the number formats of a sheet come from.
-enum Look {
-    None,
-    Xlsx(StyleRange),
-    Xls(Rc<xls::Formats>, usize),
+/// Rows and columns, from 0.
+pub struct Area {
+    pub rows: Span<u32>,
+    pub columns: Span<u32>,
 }
 
 impl Book {
     /// OpenDocument.
     pub fn read_open(mut file: Source, alive: &dyn Fn()) -> Result<Self, Stop> {
-        Ok(Self(ods::read(whole(&mut file, LARGEST_FILE)??, alive)?))
+        let length = file.len() as usize;
+        let sheets = ods::read(whole(&mut file, LARGEST_FILE)??, alive)?;
+        Ok(Self { sheets, length })
+    }
+
+    /// Workbooks since Excel 2007. Cells are read when they are asked for, if the file tells
+    /// the size of the sheets.
+    pub fn read_new(mut archive: Archive, alive: &dyn Fn()) -> Result<Self, Stop> {
+        let Some(outline) = xlsx::outline(&mut archive)? else {
+            return Self::read(reopen(archive)?, alive);
+        };
+        let mut file = reopen(archive)?;
+        let length = file.len() as usize;
+        let bytes = whole(&mut file, LARGEST_FILE)??;
+        Ok(Self {
+            sheets: xlsx::sheets(outline, bytes, alive)?,
+            length,
+        })
     }
 
     /// Every version of Excel.
@@ -67,97 +97,101 @@ impl Book {
             true => ErrorCode::PasswordRequired.into(),
             false => stop(error),
         })?;
-        let old = match &workbook {
+        let formats = match &workbook {
             Sheets::Xls(_) => Some(Rc::new(xls::Formats::read(&bytes).unwrap_or_default())),
             _ => None,
         };
-        let mut grids = Vec::new();
+        let mut sheets = Vec::new();
         let names = workbook.sheet_names().into_iter().take(MOST_SHEETS);
         for (index, name) in names.enumerate() {
             alive();
             // Charts and damaged sheets have no cells; the others are still worth showing.
             let range = workbook.worksheet_range(&name).unwrap_or_default();
-            let size = range.width().saturating_mul(range.height());
-            let look = match (&mut workbook, &old) {
-                (_, Some(formats)) => Look::Xls(formats.clone(), index),
-                (Sheets::Xlsx(workbook), _) if (1..=MOST_FORMATTED).contains(&size) => {
-                    alive();
-                    let styles = workbook.worksheet_style(&name);
-                    styles.map_or(Look::None, Look::Xlsx)
-                }
-                _ => Look::None,
-            };
             // Counted from the first row and column, so that they have the usual names.
             let end = range.end().map_or((0, 0), |end| (end.0 + 1, end.1 + 1));
-            grids.push(Grid {
+            sheets.push(Grid {
                 name,
                 rows: end.0,
-                columns: end.1.min(MOST_COLUMNS),
-                cells: Cells::Excel { range, look },
+                columns: end.1,
+                cells: Cells::Excel {
+                    range,
+                    formats: formats.clone().map(|formats| (formats, index)),
+                },
             });
         }
-        Ok(Self(grids))
+        Ok(Self {
+            sheets,
+            length: bytes.len(),
+        })
     }
 
     /// Text whose values are separated by commas or the like. `None` for a file that is not text.
     pub fn read_text(mut file: Source, name: &str) -> Result<Option<Self>, Stop> {
+        let length = file.len() as usize;
         let Some(table) = csv::Table::read(&mut file)? else {
             return Ok(None);
         };
-        Ok(Some(Self(vec![Grid {
+        let sheets = vec![Grid {
             name: name.to_owned(),
             rows: table.rows(),
-            columns: table.columns().min(MOST_COLUMNS),
+            columns: table.columns(),
             cells: Cells::Csv(table),
-        }])))
+        }];
+        Ok(Some(Self { sheets, length }))
     }
 
-    /// Every sheet with its first rows. When there are many sheets, the last ones have fewer.
-    pub fn show(&self, alive: &dyn Fn()) -> Vec<Sheet> {
-        let mut room = MOST_BYTES;
-        let show = |(index, grid): (usize, &Grid)| {
-            alive();
-            Sheet {
-                name: grid.name.chars().take(200).collect(),
-                total_rows: grid.rows,
-                total_columns: grid.columns,
-                rows: self.rows_within(index, 0, MOST_ROWS, &mut room),
-            }
+    pub fn show(&self) -> Vec<Sheet> {
+        let show = |grid: &Grid| Sheet {
+            name: grid.name.chars().take(200).collect(),
+            rows: grid.rows,
+            columns: grid.columns.min(LAST_COLUMN),
         };
-        self.0.iter().enumerate().map(show).collect()
+        self.sheets.iter().map(show).collect()
     }
 
-    /// At least one row, if there is one, but fewer than asked for when they are very long.
-    pub fn rows(&self, sheet: u32, offset: u32, limit: u32) -> Option<Vec<Vec<SheetCell>>> {
-        let sheet = sheet as usize;
-        self.0.get(sheet)?;
-        Some(self.rows_within(sheet, offset, limit, &mut { MOST_BYTES }))
-    }
-
-    fn rows_within(
+    /// Part of a sheet. Fails with `notFound` when there is no such sheet.
+    pub fn cells(
         &self,
-        sheet: usize,
-        offset: u32,
-        limit: u32,
-        room: &mut usize,
-    ) -> Vec<Vec<SheetCell>> {
-        const EMPTY_CELL: usize = 30;
-        let mut rows = Vec::new();
-        let Some(grid) = self.0.get(sheet) else {
-            return rows;
+        sheet: u32,
+        area: &Area,
+        alive: &dyn Fn(),
+    ) -> Result<Vec<Vec<SheetCell>>, Stop> {
+        let grid = self.sheets.get(sheet as usize);
+        let grid = grid.ok_or(ErrorCode::NotFound)?;
+        let part = |span: &Span<u32>, most: u32, end: u32| {
+            let end = span.end.min(span.start.saturating_add(most)).min(end);
+            span.start.min(end)..end
         };
-        let end = offset.saturating_add(limit.min(MOST_ROWS)).min(grid.rows);
-        let mut formats = HashMap::new();
-        for row in offset..end {
-            let cells: Vec<SheetCell> = grid.row(row, &mut formats);
-            let size: usize = cells.iter().map(|cell| EMPTY_CELL + cell.text.len()).sum();
-            if size > *room {
-                break;
+        let area = Area {
+            rows: part(&area.rows, MOST_ROWS, grid.rows),
+            columns: part(&area.columns, MOST_COLUMNS, grid.columns.min(LAST_COLUMN)),
+        };
+        let mut rows = grid.cells(&area, alive)?;
+        let mut used = 0;
+        for cell in rows.iter_mut().flatten() {
+            let most = match used > MOST_BYTES {
+                true => SHORTENED_CELL,
+                false => LONGEST_CELL,
+            };
+            if cell.text.len() > most {
+                cell.text.truncate(cell.text.floor_char_boundary(most));
+                cell.text.push('…');
             }
-            *room -= size;
-            rows.push(cells);
+            used += cell.text.len();
         }
-        rows
+        Ok(rows)
+    }
+
+    /// In memory, roughly.
+    pub fn size(&self) -> usize {
+        let read = self.sheets.iter().map(|grid| match &grid.cells {
+            Cells::Lazy(cells) => cells.size(),
+            Cells::Excel { range, .. } => range.width() * range.height() * 40,
+            // The text of the file, and what has been made of its compressed form.
+            Cells::Csv(_) => self.length,
+            Cells::Ods(_) => self.length * 10,
+        });
+        self.length + read.sum::<usize>()
     }
 }
 
@@ -165,45 +199,31 @@ impl Book {
 type Known = HashMap<String, Format>;
 
 impl Grid {
-    fn row(&self, row: u32, formats: &mut Known) -> Vec<SheetCell> {
-        let mut cells = match &self.cells {
-            Cells::Csv(table) => table.row(row),
-            Cells::Ods(rows) => rows.row(row),
-            Cells::Excel { range, look } => (0..self.columns)
-                .map(|column| {
-                    let place = (row, column);
-                    let format = look.format(place);
-                    show(
-                        range.get_value(place).unwrap_or(&Data::Empty),
-                        format,
-                        formats,
-                    )
-                })
-                .collect(),
+    fn cells(&self, area: &Area, alive: &dyn Fn()) -> Result<Vec<Vec<SheetCell>>, Stop> {
+        let mut known = HashMap::new();
+        if let Cells::Lazy(cells) = &self.cells {
+            return cells.show(&self.name, area, &mut known, alive);
+        }
+        let width = area.columns.len();
+        let row = |row| {
+            let mut cells = match &self.cells {
+                Cells::Lazy(_) => vec![],
+                Cells::Csv(table) => table.row(row, &area.columns),
+                Cells::Ods(rows) => rows.row(row, &area.columns),
+                Cells::Excel { range, formats } => (area.columns.clone())
+                    .map(|column| {
+                        let place = (row, column);
+                        let format = formats.as_ref();
+                        let format = format.and_then(|(formats, sheet)| formats.of(*sheet, place));
+                        let cell = range.get_value(place).unwrap_or(&Data::Empty);
+                        show(cell, format, &mut known)
+                    })
+                    .collect(),
+            };
+            cells.resize(width, SheetCell::default());
+            cells
         };
-        cells.resize(self.columns as usize, SheetCell::default());
-        for cell in &mut cells {
-            if cell.text.len() > LONGEST_CELL {
-                cell.text
-                    .truncate(cell.text.floor_char_boundary(LONGEST_CELL));
-                cell.text.push('…');
-            }
-        }
-        cells
-    }
-}
-
-impl Look {
-    fn format(&self, place: (u32, u32)) -> Option<&str> {
-        match self {
-            Self::None => None,
-            Self::Xlsx(styles) => {
-                let format = styles.get(place)?.number_format.as_ref()?;
-                let regional = format.format_id.and_then(number::regional);
-                Some(regional.unwrap_or(&format.format_code))
-            }
-            Self::Xls(formats, sheet) => formats.of(*sheet, place),
-        }
+        Ok(area.rows.clone().map(row).collect())
     }
 }
 

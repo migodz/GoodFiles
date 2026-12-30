@@ -214,7 +214,7 @@ mod tests {
     fn blocks(text: &str) -> String {
         let mut writer = Writer::new(&|| {});
         read(text, &mut writer).unwrap();
-        outline(&writer.contents)
+        outline(&writer.finish(None).part(0))
     }
 
     #[test]

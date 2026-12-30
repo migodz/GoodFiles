@@ -377,10 +377,7 @@ impl Reader {
             "table:table" => {
                 self.has_table = true;
                 if self.slides {
-                    let mut table = Writer::new(writer.alive);
-                    let added = self.tables.end(&mut table);
-                    self.blocks.append(&mut table.contents.blocks);
-                    writer.contents.truncated |= added.is_err();
+                    self.blocks.extend(self.tables.finish());
                 } else {
                     self.tables.end(writer)?;
                 }

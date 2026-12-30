@@ -8,22 +8,88 @@ pub mod word;
 
 use crate::text::zipped::{Archive, Link};
 use crate::text::{Full, Stop, Text, office};
-use gf_contracts::media::{Block, RichText, Span, VisualInfo};
+use gf_contracts::media::{Block, Heading, RichText, Span, VisualInfo};
 use std::collections::HashMap;
 
-const MOST_BLOCKS: usize = 3000;
-/// Of the JSON text, roughly. Enough for the blocks of any ordinary document.
-const MOST_BYTES: usize = 4 << 20;
+/// Of a whole document.
+const MOST_BLOCKS: usize = 500_000;
+/// Of a whole document in JSON, roughly.
+const MOST_BYTES: usize = 64 << 20;
 /// What a span without text needs in JSON.
 const SPAN: usize = 110;
-/// A paragraph is cut here.
-const LONGEST_PARAGRAPH: usize = 256 << 10;
+/// Longer paragraphs are cut.
+const LONGEST_PARAGRAPH: usize = 4 << 20;
+/// Longer blocks are divided, so that no part of a document is much longer than others.
+const LONGEST_BLOCK: usize = 64 << 10;
+/// Blocks that are shown at once, and their size in JSON.
+const PART_BLOCKS: usize = 200;
+const PART_BYTES: usize = 256 << 10;
+const MOST_HEADINGS: usize = 1000;
+const LONGEST_HEADING: usize = 200;
 /// Pixels; larger numbers in a file are nonsense.
 const LARGEST_PICTURE: f64 = 20_000.0;
 
+/// A document that has been read.
+pub struct Document {
+    blocks: Vec<Block>,
+    bytes: usize,
+    pub cover: Option<VisualInfo>,
+}
+
+impl Document {
+    /// The blocks from a position on, as many as are shown at once. At least one, if there is
+    /// one.
+    pub fn part(&self, from: u32) -> RichText {
+        let from = (from as usize).min(self.blocks.len());
+        let rest = &self.blocks[from..];
+        let mut bytes = 0;
+        let fitting = rest.iter().take(PART_BLOCKS).take_while(|block| {
+            let first = bytes == 0;
+            bytes += block_size(block);
+            first || bytes <= PART_BYTES
+        });
+        let end = from + fitting.count();
+        RichText {
+            blocks: self.blocks[from..end].to_vec(),
+            next: (end < self.blocks.len()).then_some(end as u32),
+        }
+    }
+
+    /// The headings of the whole document. Many documents begin at the second level.
+    pub fn outline(&self) -> Vec<Heading> {
+        let headings = self.blocks.iter().zip(0..).filter_map(|(block, position)| {
+            let Block::Heading { level, text } = block else {
+                return None;
+            };
+            let title = text.iter().flat_map(|span| span.text.chars());
+            let title = title.map(|c| if c.is_control() { ' ' } else { c });
+            Some(Heading {
+                title: title.take(LONGEST_HEADING).collect(),
+                level: *level,
+                block: position,
+            })
+        });
+        let mut headings: Vec<_> = headings.take(MOST_HEADINGS).collect();
+        let highest = headings.iter().map(|heading| heading.level).min();
+        for heading in &mut headings {
+            heading.level -= highest.unwrap_or(0);
+        }
+        headings
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.blocks.is_empty()
+    }
+
+    /// In memory, roughly.
+    pub fn size(&self) -> usize {
+        self.bytes
+    }
+}
+
 /// Collects blocks in reading order.
 pub struct Writer<'a> {
-    pub contents: RichText,
+    blocks: Vec<Block>,
     bytes: usize,
     pub alive: &'a dyn Fn(),
 }
@@ -31,40 +97,31 @@ pub struct Writer<'a> {
 impl<'a> Writer<'a> {
     pub fn new(alive: &'a dyn Fn()) -> Self {
         Self {
-            contents: RichText::default(),
+            blocks: vec![],
             bytes: 0,
             alive,
         }
     }
 
-    pub fn add(&mut self, mut block: Block) -> Result<(), Full> {
-        if self.contents.blocks.len().is_multiple_of(256) {
+    pub fn add(&mut self, block: Block) -> Result<(), Full> {
+        if self.blocks.len().is_multiple_of(256) {
             (self.alive)();
         }
-        let room = MOST_BYTES.saturating_sub(self.bytes);
-        let mut full = self.contents.blocks.len() >= MOST_BLOCKS;
-        if let Block::Table { rows, .. } = &mut block {
-            let mut used = 0;
-            let fitting = rows.iter().take_while(|row| {
-                used += row.iter().map(|cell| 4 + size(cell)).sum::<usize>();
-                used <= room
-            });
-            let fitting = fitting.count();
-            if !full && fitting < rows.len() {
-                rows.truncate(fitting);
-                self.contents.blocks.push(block);
-                self.contents.truncated = true;
-                return Err(Full);
-            }
+        if block_size(&block) <= LONGEST_BLOCK {
+            return self.push(block);
         }
-        let size = block_size(&block);
-        full |= size > room;
-        if full {
-            self.contents.truncated = true;
+        for part in divide(block) {
+            self.push(part)?;
+        }
+        Ok(())
+    }
+
+    fn push(&mut self, block: Block) -> Result<(), Full> {
+        self.bytes += block_size(&block);
+        if self.blocks.len() >= MOST_BLOCKS || self.bytes > MOST_BYTES {
             return Err(Full);
         }
-        self.bytes += size;
-        self.contents.blocks.push(block);
+        self.blocks.push(block);
         Ok(())
     }
 
@@ -73,6 +130,14 @@ impl<'a> Writer<'a> {
         match text.is_empty() {
             true => Ok(()),
             false => self.add(Block::Paragraph { text }),
+        }
+    }
+
+    pub fn finish(self, cover: Option<VisualInfo>) -> Document {
+        Document {
+            blocks: self.blocks,
+            bytes: self.bytes,
+            cover,
         }
     }
 }
@@ -89,10 +154,106 @@ fn block_size(block: &Block) -> usize {
         | Block::ListItem { text, .. }
         | Block::Quote { text } => size(text),
         Block::Code { text, .. } => text.len(),
-        Block::Table { rows, .. } => rows.iter().flatten().map(|cell| 4 + size(cell)).sum(),
+        Block::TableRow { cells, .. } => cells.iter().map(|cell| 4 + size(cell)).sum(),
         Block::Picture { description, .. } => SPAN + description.len(),
         Block::Rule | Block::Page { .. } => 0,
     }
+}
+
+/// Makes several blocks of a long one. Only the first has the mark of a list or a heading.
+fn divide(block: Block) -> Vec<Block> {
+    match block {
+        Block::Code { text, language } => pieces(&text)
+            .map(|text| Block::Code {
+                text: text.to_owned(),
+                language: language.clone(),
+            })
+            .collect(),
+        Block::Quote { text } => {
+            let quote = |text| Block::Quote { text };
+            divide_spans(text).into_iter().map(quote).collect()
+        }
+        Block::Heading { .. } | Block::Paragraph { .. } | Block::ListItem { .. } => {
+            let mut first = block;
+            let (Block::Heading { text, .. }
+            | Block::Paragraph { text }
+            | Block::ListItem { text, .. }) = &mut first
+            else {
+                return vec![];
+            };
+            let mut parts = divide_spans(std::mem::take(text)).into_iter();
+            *text = parts.next().unwrap_or_default();
+            let rest = parts.map(|text| Block::Paragraph { text });
+            std::iter::once(first).chain(rest).collect()
+        }
+        Block::TableRow {
+            first,
+            header,
+            mut cells,
+        } => {
+            // A row stays whole; what does not fit is left out of its cells.
+            let most = LONGEST_BLOCK / cells.len().max(1);
+            for cell in &mut cells {
+                if 4 + size(cell) > most {
+                    let mut room = most;
+                    cell.retain_mut(|span| {
+                        room = room.saturating_sub(SPAN);
+                        let length = span.text.floor_char_boundary(room);
+                        span.text.truncate(length);
+                        room -= length;
+                        length > 0
+                    });
+                }
+            }
+            vec![Block::TableRow {
+                first,
+                header,
+                cells,
+            }]
+        }
+        block => vec![block],
+    }
+}
+
+fn divide_spans(spans: Vec<Span>) -> Vec<Vec<Span>> {
+    let mut parts = vec![vec![]];
+    let mut used = 0;
+    for span in spans {
+        for text in pieces(&span.text) {
+            let size = SPAN + text.len();
+            if used + size > LONGEST_BLOCK && used > 0 {
+                parts.push(vec![]);
+                used = 0;
+            }
+            used += size;
+            if let Some(part) = parts.last_mut() {
+                part.push(Span {
+                    text: text.to_owned(),
+                    ..span.clone()
+                });
+            }
+        }
+    }
+    parts
+}
+
+/// Parts of a long text, divided at line ends or spaces where there are some.
+fn pieces(mut text: &str) -> impl Iterator<Item = &str> {
+    const LONGEST: usize = LONGEST_BLOCK / 2;
+    std::iter::from_fn(move || {
+        if text.is_empty() {
+            return None;
+        }
+        let mut end = text.floor_char_boundary(LONGEST);
+        if end < text.len() {
+            let half = &text[..end];
+            let good = half.rfind('\n').or_else(|| half.rfind(' '));
+            end = good.filter(|at| *at > LONGEST / 2).map_or(end, |at| at + 1);
+        }
+        let (piece, rest) = text.split_at(end);
+        text = rest;
+        Some(piece)
+    })
 }
 
 /// Text in several styles. A `Span` without text stands for a style.
@@ -252,7 +413,7 @@ pub struct Table {
 }
 
 /// More columns than this are not shown.
-const MOST_COLUMNS: usize = 200;
+const MOST_COLUMNS: usize = 50;
 
 impl Table {
     pub fn row(&mut self) {
@@ -277,24 +438,24 @@ impl Table {
         }
     }
 
-    /// Without empty rows and columns at the end; `None` when nothing is left.
-    pub fn finish(mut self) -> Option<Block> {
-        let width = self.rows.iter().map(|row| {
+    /// Without empty rows and columns at the end.
+    fn finish(mut self) -> impl Iterator<Item = Block> {
+        let used = |row: &Vec<Vec<Span>>| {
             let last = row.iter().rposition(|cell| !cell.is_empty());
             last.map_or(0, |last| last + 1)
-        });
-        let width = width.max().unwrap_or(0);
-        for row in &mut self.rows {
-            row.resize(width, vec![]);
-        }
-        let last = self
-            .rows
-            .iter()
-            .rposition(|row| row.iter().any(|cell| !cell.is_empty()));
-        self.rows.truncate(last? + 1);
-        Some(Block::Table {
-            header: self.header && self.rows.len() > 1,
-            rows: self.rows,
+        };
+        let width = self.rows.iter().map(used).max().unwrap_or(0);
+        let last = self.rows.iter().rposition(|row| used(row) > 0);
+        self.rows.truncate(last.map_or(0, |last| last + 1));
+        let header = self.header && self.rows.len() > 1;
+        let rows = self.rows.into_iter().enumerate();
+        rows.map(move |(index, mut cells)| {
+            cells.resize(width, vec![]);
+            Block::TableRow {
+                first: index == 0,
+                header: header && index == 0,
+                cells,
+            }
         })
     }
 
@@ -325,19 +486,24 @@ impl Tables {
         self.0.last_mut()
     }
 
-    pub fn end(&mut self, writer: &mut Writer) -> Result<(), Full> {
+    /// Ends the innermost table and returns its rows, or none when it lies in another one.
+    pub fn finish(&mut self) -> Vec<Block> {
         let Some(table) = self.0.pop() else {
-            return Ok(());
+            return vec![];
         };
-        match self.0.last_mut() {
-            Some(outer) => {
-                for text in table.into_text() {
-                    outer.write(text);
-                }
-                Ok(())
-            }
-            None => table.finish().map_or(Ok(()), |table| writer.add(table)),
+        let Some(outer) = self.0.last_mut() else {
+            return table.finish().collect();
+        };
+        for text in table.into_text() {
+            outer.write(text);
         }
+        vec![]
+    }
+
+    pub fn end(&mut self, writer: &mut Writer) -> Result<(), Full> {
+        self.finish()
+            .into_iter()
+            .try_for_each(|row| writer.add(row))
     }
 }
 
@@ -353,7 +519,6 @@ pub fn plain(text: &Text, writer: &mut Writer) -> Result<(), Full> {
         spans.push(paragraph, &Span::default());
         writer.paragraph(spans.finish())?;
     }
-    writer.contents.truncated |= text.truncated();
     Ok(())
 }
 
@@ -487,17 +652,22 @@ pub(crate) mod testing {
                 Block::Code { text, language } => {
                     format!("```{} {text:?}", language.as_deref().unwrap_or(""))
                 }
-                Block::Table { header, rows } => {
-                    let rows = rows.iter().map(|row| {
-                        let cells: Vec<_> = row.iter().map(|cell| spans(cell)).collect();
-                        cells.join(" | ")
-                    });
-                    let rows: Vec<_> = rows.collect();
-                    format!(
-                        "table{} {}",
-                        if *header { "!" } else { "" },
-                        rows.join(" / ")
-                    )
+                // The rows of a table share a line.
+                Block::TableRow {
+                    first,
+                    header,
+                    cells,
+                } => {
+                    let cells: Vec<_> = cells.iter().map(|cell| spans(cell)).collect();
+                    let cells = cells.join(" | ");
+                    match (first, header) {
+                        (true, true) => format!("table! {cells}"),
+                        (true, false) => format!("table {cells}"),
+                        (false, _) => {
+                            lines.pop();
+                            format!(" / {cells}")
+                        }
+                    }
                 }
                 Block::Picture {
                     visual,
@@ -580,34 +750,87 @@ mod tests {
         }
     }
 
+    fn paragraph(text: &str) -> Vec<Span> {
+        let mut spans = Spans::default();
+        spans.push(text, &Span::default());
+        spans.finish()
+    }
+
+    fn text_of(block: &Block) -> String {
+        match block {
+            Block::Paragraph { text } | Block::ListItem { text, .. } => {
+                text.iter().map(|span| span.text.as_str()).collect()
+            }
+            Block::Code { text, .. } => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
     #[test]
-    fn contents_stay_below_the_limits() {
-        let paragraph = |text: &str| {
-            let mut spans = Spans::default();
-            spans.push(text, &Span::default());
-            spans.finish()
+    fn a_long_document_is_read_in_parts() {
+        let mut writer = Writer::new(&|| {});
+        for number in 0..450 {
+            let text = paragraph(&number.to_string());
+            let block = match number % 100 {
+                0 => Block::Heading { level: 2, text },
+                1 => Block::Heading { level: 3, text },
+                _ => Block::Paragraph { text },
+            };
+            writer.add(block).unwrap();
+        }
+        let long = paragraph(&"长文字 ".repeat(5000));
+        for _ in 0..20 {
+            writer.paragraph(long.clone()).unwrap();
+        }
+        let document = writer.finish(None);
+        let mut from = Some(0);
+        let mut lengths = vec![];
+        while let Some(start) = from {
+            let part = document.part(start);
+            lengths.push(part.blocks.len());
+            from = part.next;
+        }
+        assert_eq!(lengths.iter().sum::<usize>(), document.blocks.len());
+        assert_eq!(lengths[..2], [200, 200]);
+        assert!(lengths[3..].iter().all(|length| (1..10).contains(length)));
+        assert_eq!(document.part(90_000).blocks, []);
+        let outline = document.outline();
+        let outline: Vec<_> = outline.iter().map(|h| (h.level, h.block)).collect();
+        assert_eq!(outline[..3], [(0, 0), (1, 1), (0, 100)]);
+    }
+
+    #[test]
+    fn long_blocks_are_divided_without_loss() {
+        let mut writer = Writer::new(&|| {});
+        let long = "一些 文字\n".repeat(20_000);
+        let item = Block::ListItem {
+            level: 0,
+            number: Some("1.".into()),
+            done: None,
+            text: paragraph(&long),
         };
-        let mut writer = Writer::new(&|| {});
-        let added = (0..5000).take_while(|_| writer.paragraph(paragraph("a")).is_ok());
-        assert_eq!(added.count(), MOST_BLOCKS);
-        assert!(writer.contents.truncated);
-
-        let mut writer = Writer::new(&|| {});
-        let long = paragraph(&"文".repeat(1 << 20));
-        assert!(long[0].text.len() <= LONGEST_PARAGRAPH);
-        while writer.paragraph(long.clone()).is_ok() {}
-        assert!(writer.contents.blocks.len() > 10 && writer.bytes <= MOST_BYTES);
-
-        let mut writer = Writer::new(&|| {});
-        let rows = vec![vec![long; 3]; 100];
-        let table = Block::Table {
+        writer.add(item).unwrap();
+        assert!(matches!(writer.blocks[0], Block::ListItem { .. }));
+        let all: String = writer.blocks.iter().map(text_of).collect();
+        assert_eq!(all, long.trim());
+        writer.blocks.clear();
+        let code = Block::Code {
+            text: long.clone(),
+            language: None,
+        };
+        writer.add(code).unwrap();
+        assert!(writer.blocks.iter().all(|b| text_of(b).ends_with('\n')));
+        assert_eq!(writer.blocks.iter().map(text_of).collect::<String>(), long);
+        writer.blocks.clear();
+        let row = Block::TableRow {
+            first: true,
             header: false,
-            rows,
+            cells: vec![paragraph("a"), paragraph(&long)],
         };
-        assert!(writer.add(table).is_err());
-        let Block::Table { rows, .. } = &writer.contents.blocks[0] else {
-            panic!("no table");
-        };
-        assert_eq!(rows.len(), 5);
+        writer.add(row).unwrap();
+        assert!(block_size(&writer.blocks[0]) <= LONGEST_BLOCK);
+        // Whatever the file contains, reading comes to an end.
+        while writer.paragraph(paragraph(&long)).is_ok() {}
+        assert!(writer.bytes < MOST_BYTES + LONGEST_BLOCK * 2);
     }
 }

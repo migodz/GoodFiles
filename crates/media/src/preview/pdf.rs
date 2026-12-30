@@ -33,7 +33,10 @@ const MOST_PIXELS: f32 = 48e6;
 const MOST_LINES: usize = 20_000;
 /// Text of a page, in bytes.
 const LONGEST_PAGE: usize = 4 << 20;
-const MOST_MATCHES: usize = 1000;
+/// Matches that are shown at once.
+const MOST_SHOWN: usize = 200;
+/// Matches that are counted.
+const MOST_MATCHES: usize = 1_000_000;
 /// Characters that are looked for.
 const LONGEST_SEARCH: usize = 1000;
 /// Lines that are kept for the next search, in bytes.
@@ -46,6 +49,16 @@ pub struct Document {
     /// letter.
     lines: RefCell<HashMap<usize, Rc<Vec<Line>>>>,
     kept: Cell<usize>,
+    /// The last search, because its further matches are asked for.
+    search: RefCell<Option<Search>>,
+    /// Of the file.
+    length: usize,
+}
+
+struct Search {
+    wanted: String,
+    /// Index of the page, and where the match begins in its searchable text.
+    found: Vec<(u32, u32)>,
 }
 
 /// Picture of a page: its size in pixels, and four bytes for each of them (RGBA, opaque).
@@ -57,6 +70,7 @@ pub struct Drawn {
 
 impl Document {
     pub fn read(mut file: Source, fonts: Arc<Fonts>) -> Result<Self, Stop> {
+        let length = file.len() as usize;
         let pdf = open(&mut file)?;
         match pdf.pages().is_empty() {
             true => Err(ErrorCode::Corrupt.into()),
@@ -65,6 +79,8 @@ impl Document {
                 fonts,
                 lines: RefCell::default(),
                 kept: Cell::new(0),
+                search: RefCell::default(),
+                length,
             }),
         }
     }
@@ -182,34 +198,58 @@ impl Document {
         })
     }
 
-    pub fn find(&self, text: &str, alive: &dyn Fn()) -> Matches {
-        let mut found = Matches {
-            items: vec![],
-            truncated: false,
-        };
+    /// Matches after the first `offset` ones.
+    pub fn find(&self, text: &str, offset: u32, alive: &dyn Fn()) -> Matches {
         let wanted = Searchable::of(text.chars().take(LONGEST_SEARCH));
-        if wanted.is_empty() {
-            return found;
+        let mut search = self.search.borrow_mut();
+        let known = search.take().filter(|search| search.wanted == wanted);
+        let search = search.insert(known.unwrap_or_else(|| self.search(wanted, alive)));
+        let mut items = Vec::new();
+        let mut open: Option<(u32, Rc<Vec<Line>>, Searchable)> = None;
+        for &(index, start) in search.found.iter().skip(offset as usize).take(MOST_SHOWN) {
+            let (_, lines, searchable) = match open.take().filter(|(page, ..)| *page == index) {
+                Some(known) => open.insert(known),
+                None => {
+                    let lines = self.lines(index as usize);
+                    let searchable = Searchable::read(&lines);
+                    open.insert((index, lines, searchable))
+                }
+            };
+            let start = start as usize;
+            let size = self
+                .pdf
+                .pages()
+                .get(index as usize)
+                .map_or((1.0, 1.0), size_of);
+            items.push(PageMatch {
+                page: index + 1,
+                areas: searchable.areas(start, start + search.wanted.len(), lines, size),
+            });
         }
-        for (index, page) in self.pdf.pages().iter().enumerate() {
-            alive();
-            let lines = self.lines(index);
-            let searchable = Searchable::read(&lines);
-            for (start, _) in searchable.text.match_indices(&wanted) {
-                if found.items.len() == MOST_MATCHES {
-                    found.truncated = true;
-                    return found;
-                }
-                let areas = searchable.areas(start, start + wanted.len(), &lines, size_of(page));
-                if !areas.is_empty() {
-                    found.items.push(PageMatch {
-                        page: index as u32 + 1,
-                        areas,
-                    });
-                }
+        Matches {
+            items,
+            total: search.found.len() as u32,
+        }
+    }
+
+    fn search(&self, wanted: String, alive: &dyn Fn()) -> Search {
+        let mut found = Vec::new();
+        for index in 0..self.pdf.pages().len() {
+            if wanted.is_empty() || found.len() >= MOST_MATCHES {
+                break;
             }
+            alive();
+            let searchable = Searchable::read(&self.lines(index));
+            let matches = searchable.text.match_indices(&wanted);
+            found.extend(matches.map(|(start, _)| (index as u32, start as u32)));
         }
-        found
+        found.truncate(MOST_MATCHES);
+        Search { wanted, found }
+    }
+
+    /// In memory, roughly: the file, and the lines that were or will be read.
+    pub fn size(&self) -> usize {
+        self.length + MOST_KEPT / 4
     }
 }
 
@@ -315,9 +355,14 @@ impl Searchable {
             for (at, c) in line.text.char_indices() {
                 let start = searchable.text.len();
                 fold(c, &mut searchable.text);
+                let end = (at + c.len_utf8()) as u32;
                 if searchable.text.len() > start {
-                    let end = (at + c.len_utf8()) as u32;
                     searchable.places.push((start, index, end));
+                } else if matches!(c, VOICED | HALF_VOICED)
+                    && let Some(last) = searchable.places.last_mut()
+                {
+                    // The mark belongs to the character before it.
+                    last.2 = end;
                 }
             }
         }
@@ -380,11 +425,28 @@ impl Searchable {
     }
 }
 
+/// Marks that follow a narrow katakana, where wide ones are one character with their mark.
+const VOICED: char = '\u{FF9E}';
+const HALF_VOICED: char = '\u{FF9F}';
+
+/// Wide forms of the characters from U+FF61 on.
+const KATAKANA: &str = "。「」、・ヲァィゥェォャュョッーアイウエオカキクケコサシスセソ\
+    タチツテトナニヌネノハヒフヘホマミムメモヤユヨラリルレロワン";
+
 /// Adds a character in the form in which it is compared. White space becomes one space.
 fn fold(c: char, to: &mut String) {
     let c = match c {
         // Wide forms of ASCII, which Chinese and Japanese texts use.
         '\u{FF01}'..='\u{FF5E}' => char::from_u32(c as u32 - 0xFEE0).unwrap_or(c),
+        '\u{FF61}'..='\u{FF9D}' => KATAKANA.chars().nth(c as usize - 0xFF61).unwrap_or(c),
+        VOICED | HALF_VOICED => {
+            let marked = to.chars().next_back().and_then(|last| with_mark(last, c));
+            if let Some(marked) = marked {
+                to.pop();
+                to.push(marked);
+            }
+            return;
+        }
         '\u{AD}' => return,
         c if c.is_whitespace() => {
             if !to.ends_with(' ') {
@@ -395,6 +457,17 @@ fn fold(c: char, to: &mut String) {
         c => c,
     };
     to.extend(c.to_lowercase().filter(|c| *c != '\0'));
+}
+
+/// Unicode places the marked forms directly after the character.
+fn with_mark(katakana: char, mark: char) -> Option<char> {
+    let after = match (katakana, mark) {
+        ('ハ' | 'ヒ' | 'フ' | 'ヘ' | 'ホ', HALF_VOICED) => 2,
+        ('ウ', VOICED) => return Some('ヴ'),
+        ('カ'..='ト' | 'ハ'..='ホ', VOICED) => 1,
+        _ => return None,
+    };
+    char::from_u32(katakana as u32 + after)
 }
 
 /// Text in the document's own dictionaries. The standard allows UTF-16, UTF-8 with a mark and
@@ -541,4 +614,21 @@ fn destinations<'a>(catalog: &Dict<'a>) -> HashMap<Vec<u8>, Array<'a>> {
         }
     }
     found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Searchable;
+
+    #[test]
+    fn narrow_and_wide_characters_are_the_same() {
+        for (text, folded) in [
+            ("ﾌﾟﾛｸﾞﾗﾐﾝｸﾞ", "プログラミング"),
+            ("ｳﾞｧｲｵﾘﾝ、ﾊﾞｯｸﾞ", "ヴァイオリン、バッグ"),
+            ("Ａｂｃ　１２３", "abc 123"),
+            ("ﾞa", "a"),
+        ] {
+            assert_eq!(Searchable::of(text.chars()), folded);
+        }
+    }
 }

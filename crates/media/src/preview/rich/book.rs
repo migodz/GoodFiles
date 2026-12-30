@@ -270,7 +270,7 @@ mod tests {
             picture(Some(address.to_owned()), size.0, size.1, description)
         })
         .unwrap();
-        outline(&writer.contents)
+        outline(&writer.finish(None).part(0))
     }
 
     #[test]

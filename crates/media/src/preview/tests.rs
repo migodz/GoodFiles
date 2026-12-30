@@ -2,8 +2,9 @@
 
 use super::rich::testing::outline;
 use super::*;
-use gf_contracts::media::{ArchiveEntry, PropertyValue, RichText, Sheet};
+use gf_contracts::media::{ArchiveEntry, PropertyValue, RichText, Sheet, SheetCell, VisualInfo};
 use std::io::Write;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn document(name: &str) -> PathBuf {
@@ -18,7 +19,12 @@ fn read(path: &Path) -> Result<(Preview, String), ErrorCode> {
 
 fn structure(name: &str) -> (RichText, Option<VisualInfo>) {
     match read(&document(name)) {
-        Ok((Preview::Document { contents, cover }, _)) => (contents, cover),
+        Ok((
+            Preview::Document {
+                contents, cover, ..
+            },
+            _,
+        )) => (contents, cover),
         other => panic!("{name}: {other:?}"),
     }
 }
@@ -65,7 +71,7 @@ fn reports_keep_their_structure() {
     ] {
         let (contents, cover) = structure(name);
         assert_eq!(outline(&contents), expected(picture), "{name}");
-        assert!(!contents.truncated);
+        assert_eq!(contents.next, None);
         assert!(cover.is_some(), "{name}");
     }
     // LibreOffice writes books without headings.
@@ -136,6 +142,22 @@ fn sheets(name: &str) -> Vec<Sheet> {
     }
 }
 
+fn book(library: &Library, path: &Path) -> Rc<sheets::Book> {
+    match library.document(path, &|| {}) {
+        Ok(Kept::Book(book)) => book,
+        _ => panic!("{path:?} is no workbook"),
+    }
+}
+
+/// From the first row and column on.
+fn cells(book: &sheets::Book, sheet: u32, rows: u32, columns: u32) -> Vec<Vec<SheetCell>> {
+    let area = Area {
+        rows: 0..rows,
+        columns: 0..columns,
+    };
+    book.cells(sheet, &area, &|| {}).ok().unwrap()
+}
+
 #[test]
 fn cells_look_as_in_the_program() {
     let expected = [
@@ -153,62 +175,166 @@ fn cells_look_as_in_the_program() {
     ];
     for name in ["formats.xlsx", "formats.xls", "formats.ods"] {
         let sheets = sheets(name);
-        let first = &sheets[0];
-        assert_eq!(first.name, "格式");
-        assert_eq!((first.total_rows, first.total_columns), (11, 2), "{name}");
-        for (row, (text, number)) in first.rows.iter().zip(expected) {
+        assert_eq!(sheets[0].name, "格式");
+        assert_eq!((sheets[0].rows, sheets[0].columns), (11, 2), "{name}");
+        assert_eq!((sheets[1].rows, sheets[1].columns), (1000, 2), "{name}");
+        let rows = cells(&book(&Library::default(), &document(name)), 0, 200, 50);
+        assert_eq!(rows.len(), 11);
+        for (row, (text, number)) in rows.iter().zip(expected) {
             assert_eq!(row[0].text, "");
             assert_eq!(row[1].text, text, "{name}");
             assert_eq!(row[1].number.is_some(), number.is_some(), "{name}: {text}");
             let difference = row[1].number.unwrap_or(0.0) - number.unwrap_or(0.0);
             assert!(difference.abs() < 1e-9, "{name}: {text}");
         }
-        let many = &sheets[1];
-        assert_eq!((many.total_rows, many.rows.len()), (1000, 200), "{name}");
     }
-    let names: Vec<_> = sheets("sheets.ods").into_iter().map(|s| s.name).collect();
-    assert_eq!(names, ["销售", "空表", "明细"]);
+    for name in ["sheets.ods", "sheets.xls", "sheets.xlsx"] {
+        let sheets = sheets(name);
+        let names: Vec<_> = sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+        assert_eq!(names, ["销售", "空表", "明细"]);
+        assert_eq!((sheets[1].rows, sheets[1].columns), (0, 0), "{name}");
+    }
 }
 
 #[test]
-fn further_rows_come_from_the_workbook_in_memory() {
+fn any_part_of_a_sheet_comes_from_the_workbook_in_memory() {
     let library = Library::default();
     for name in ["formats.xlsx", "formats.xls", "formats.ods"] {
         let path = document(name);
         library.preview(&path, &|| {}).unwrap();
-        let book = library.book(&path, &|| {}).unwrap().unwrap();
-        let again = library.book(&path, &|| {}).unwrap().unwrap();
-        assert!(Rc::ptr_eq(&book, &again), "{name}");
-        let rows = book.rows(1, 998, 100).unwrap();
-        let texts: Vec<_> = rows.iter().map(|row| row[1].text.as_str()).collect();
-        assert_eq!(texts, ["第 999 行", "第 1000 行"], "{name}");
-        assert!(book.rows(1, 5000, 10).unwrap().is_empty());
-        assert!(book.rows(2, 0, 10).is_none());
+        let book = book(&library, &path);
+        assert!(Rc::ptr_eq(&book, &self::book(&library, &path)), "{name}");
+        let part = |sheet, rows, columns| {
+            let rows = book.cells(sheet, &Area { rows, columns }, &|| {}).ok()?;
+            let texts = rows.into_iter().flatten().map(|cell| cell.text);
+            Some(texts.collect::<Vec<_>>())
+        };
+        // The first rows, the last ones, and the first ones again.
+        for _ in 0..2 {
+            assert_eq!(part(1, 1..2, 0..9).unwrap(), ["2", "第 2 行"], "{name}");
+            assert_eq!(
+                part(1, 998..2000, 1..2).unwrap(),
+                ["第 999 行", "第 1000 行"]
+            );
+        }
+        assert_eq!(part(1, 0..1000, 0..1).unwrap().len(), 200);
+        assert!(part(1, 5000..5010, 0..1).unwrap().is_empty());
+        assert!(part(1, u32::MAX..u32::MAX, 0..1).unwrap().is_empty());
+        assert!(part(1, 0..1, 700..750).unwrap().is_empty());
+        assert!(part(2, 0..1, 0..1).is_none());
     }
     // The file may be saved again meanwhile.
     let file = Scratch::new("values.csv", b"a,b\n1,2\n");
-    let rows = |library: &Library| {
-        let book = library.book(&file.0, &|| {}).unwrap().unwrap();
-        book.rows(0, 1, 1).unwrap()[0][0].text.clone()
-    };
-    assert_eq!(rows(&library), "1");
+    let first = || cells(&book(&library, &file.0), 0, 2, 1)[1][0].text.clone();
+    assert_eq!(first(), "1");
     std::fs::write(&file.0, b"a,b\n777,2\n").unwrap();
-    assert_eq!(rows(&library), "777");
+    assert_eq!(first(), "777");
+}
+
+/// Changes a part of a document.
+fn with_part(name: &str, part: &str, change: impl Fn(&str) -> String) -> Vec<u8> {
+    let file = std::fs::File::open(document(name)).unwrap();
+    let mut from = ZipArchive::new(file).unwrap();
+    let mut to = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    for index in 0..from.len() {
+        let mut entry = from.by_index(index).unwrap();
+        let entry_name = entry.name().unwrap().into_owned();
+        let mut contents = vec![];
+        std::io::Read::read_to_end(&mut entry, &mut contents).unwrap();
+        if entry_name == part {
+            contents = change(std::str::from_utf8(&contents).unwrap()).into_bytes();
+        }
+        let options = zip::write::SimpleFileOptions::default();
+        to.start_file(entry_name, options).unwrap();
+        to.write_all(&contents).unwrap();
+    }
+    to.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_sheet_that_does_not_tell_its_size_is_measured() {
+    let changed = with_part("formats.xlsx", "xl/worksheets/sheet2.xml", |sheet| {
+        let start = sheet.find("<dimension").unwrap();
+        let end = start + sheet[start..].find("/>").unwrap() + 2;
+        format!("{}{}", &sheet[..start], &sheet[end..])
+    });
+    let Ok((Preview::Sheets { sheets }, _)) = read_contents("a.xlsx", &changed) else {
+        panic!("no sheets");
+    };
+    assert_eq!((sheets[1].rows, sheets[1].columns), (1000, 2));
+}
+
+#[test]
+fn a_long_sheet_is_read_as_far_as_somebody_looks() {
+    let long = with_part("formats.xlsx", "xl/worksheets/sheet2.xml", |_| {
+        let row = |row| format!(r#"<row r="{row}"><c r="A{row}"><v>{row}</v></c></row>"#);
+        let rows: String = (1..=9000).map(row).collect();
+        // Some programs state the largest possible size.
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:A1048576"/><sheetData>{rows}</sheetData></worksheet>"#
+        )
+    });
+    let file = Scratch::new("long.xlsx", &long);
+    let library = Library::default();
+    let book = book(&library, &file.0);
+    let first = |rows| {
+        let area = Area {
+            rows,
+            columns: 0..1,
+        };
+        let rows = book.cells(1, &area, &|| {}).ok().unwrap();
+        rows.first()
+            .map_or(String::new(), |row| row[0].text.clone())
+    };
+    for row in [0, 999, 1000, 7999, 8000, 8999, 3, 9000] {
+        let expected = match row {
+            9000 => String::new(),
+            _ => (row + 1).to_string(),
+        };
+        assert_eq!(first(row..row + 1), expected);
+    }
+    assert_eq!(first(1_048_575..1_048_576), "");
 }
 
 #[test]
 fn separated_values_are_a_sheet() {
     let text = "城市;金额\r\n重庆;\"1,5\"\r\n成都;\"多;行\r\n文字\"\r\n";
     let (gb18030, ..) = encoding_rs::GB18030.encode(text);
-    let Ok((Preview::Sheets { sheets }, _)) = read_contents("销售.csv", &gb18030) else {
-        panic!("no sheet");
-    };
-    let [sheet] = sheets.as_slice() else {
-        panic!("{sheets:?}");
-    };
-    assert_eq!((sheet.total_rows, sheet.total_columns), (3, 2));
-    assert_eq!(sheet.name, "销售");
-    assert_eq!(sheet.rows[2][1].text, "多;行\n文字");
+    let file = Scratch::new("销售.csv", &gb18030);
+    let library = Library::default();
+    let sheets = book(&library, &file.0).show();
+    assert_eq!((sheets[0].rows, sheets[0].columns), (3, 2));
+    assert_eq!((sheets.len(), sheets[0].name.as_str()), (1, "销售"));
+    let rows = cells(&book(&library, &file.0), 0, 10, 10);
+    assert_eq!(rows[2][1].text, "多;行\n文字");
+}
+
+#[test]
+fn only_the_last_documents_are_kept() {
+    let library = Library::default();
+    let first = book(&library, &document("sheets.xlsx"));
+    for name in ["styled.docx", "styled.odt", "outline.pdf"] {
+        library.document(&document(name), &|| {}).unwrap();
+    }
+    // Using it again makes it the last one.
+    assert!(Rc::ptr_eq(
+        &first,
+        &book(&library, &document("sheets.xlsx"))
+    ));
+    for name in ["styled.pptx", "styled.odp", "report.pdf"] {
+        library.document(&document(name), &|| {}).unwrap();
+    }
+    assert!(Rc::ptr_eq(
+        &first,
+        &book(&library, &document("sheets.xlsx"))
+    ));
+    for name in ["styled.pptx", "styled.odp", "report.pdf", "sheets.xls"] {
+        library.document(&document(name), &|| {}).unwrap();
+    }
+    assert!(!Rc::ptr_eq(
+        &first,
+        &book(&library, &document("sheets.xlsx"))
+    ));
 }
 
 fn pdf(name: &str) -> pdf::Document {
@@ -297,7 +423,7 @@ fn text_of_a_page_has_its_places() {
 #[test]
 fn matches_are_found_across_lines_and_in_every_notation() {
     let document = pdf("outline.pdf");
-    let find = |text: &str| document.find(text, &|| {}).items;
+    let find = |text: &str| document.find(text, 0, &|| {}).items;
     // Divided at the end of the line, in capital letters and in wide ones.
     for text in [
         "continues here",
@@ -315,10 +441,19 @@ fn matches_are_found_across_lines_and_in_every_notation() {
     }
     assert_eq!(find("第一章").len(), 1);
     assert!(find("").is_empty() && find(" ").is_empty());
+    // Every page has some, of which the rest is asked for.
+    let all = document.find("e", 0, &|| {});
+    let rest = document.find("e", 5, &|| {});
+    assert_eq!(
+        (all.total, all.items.len()),
+        (rest.total, rest.items.len() + 5)
+    );
+    assert_eq!(all.items[5].areas, rest.items[0].areas);
+    assert!(document.find("e", 1000, &|| {}).items.is_empty());
     let report = pdf("report.pdf");
-    let matches = report.find("必须重新连接成一个", &|| {});
+    let matches = report.find("必须重新连接成一个", 0, &|| {});
     assert_eq!(matches.items[0].areas.len(), 2);
-    assert!(!matches.truncated);
+    assert_eq!(matches.total, 1);
 }
 
 #[test]
@@ -342,6 +477,7 @@ fn documents_say_what_they_are() {
         ("styled.odp", "Author GoodFiles, Slides 2"),
         ("sheets.xlsx", "Author GoodFiles, Sheets 3"),
         ("report.doc", "Author GoodFiles"),
+        ("sheets.xls", "Author GoodFiles, Sheets 3"),
         ("outline.pdf", "Title 目录示例, Author GoodFiles, Pages 3"),
     ] {
         assert_eq!(all(name), expected, "{name}");
@@ -428,7 +564,7 @@ fn only_the_beginning_of_a_long_text_is_shown() {
     };
     assert!(truncated);
     assert!(lines.is_none_or(|lines| lines == 600_000));
-    assert!(contents.starts_with(&text) && text.len() > (2 << 20) - 4);
+    assert!(contents.starts_with(&text) && text.len() > (1 << 20) - 4);
 }
 
 #[test]
@@ -485,27 +621,16 @@ fn archive_of(entries: &[(&[u8], u16, u32)]) -> Vec<u8> {
     contents
 }
 
-fn entries(contents: &[u8]) -> (Vec<ArchiveEntry>, bool) {
-    match read_contents("files.zip", contents) {
-        Ok((
-            Preview::Archive {
-                entries,
-                encrypted,
-                total_items,
-                total_bytes,
-                truncated: false,
-            },
-            _,
-        )) => {
-            assert_eq!(total_items as usize, entries.len());
-            assert_eq!(
-                total_bytes,
-                entries.iter().map(|entry| entry.size).sum::<f64>()
-            );
-            (entries, encrypted)
-        }
-        other => panic!("{other:?}"),
+fn listing(contents: &[u8]) -> Rc<archive::Listing> {
+    let file = Scratch::new("files.zip", contents);
+    match Library::default().document(&file.0, &|| {}) {
+        Ok(Kept::Archive(listing)) => listing,
+        _ => panic!("no archive"),
     }
+}
+
+fn entries(listing: &archive::Listing, folder: &str) -> Vec<ArchiveEntry> {
+    listing.entries(folder, 0, 200).unwrap().entries
 }
 
 #[test]
@@ -521,64 +646,58 @@ fn names_in_archives_are_readable_in_every_encoding() {
         (japanese, encoding_rs::SHIFT_JIS),
     ] {
         let raw = names.map(|name| encoding.encode(name).0.into_owned());
-        let list: Vec<_> = raw.iter().map(|name| (name.as_slice(), 0, 0)).collect();
-        let (entries, encrypted) = entries(&archive_of(&list));
-        let found: Vec<_> = entries.iter().map(|entry| entry.path.as_str()).collect();
-        assert_eq!(found, names.map(|name| name.trim_end_matches('/')));
-        let folders: Vec<_> = entries.iter().map(|entry| entry.folder).collect();
-        assert_eq!(folders, [true, false, false]);
-        assert!(!encrypted);
+        let list: Vec<_> = raw.iter().map(|name| (name.as_slice(), 0, 7)).collect();
+        let listing = listing(&archive_of(&list));
+        assert_eq!(entries(&listing, "").len(), 2);
+        let (folder, _) = names[2].split_once('/').unwrap();
+        assert_eq!(entries(&listing, folder)[0].path, names[2]);
+        assert!(matches!(
+            listing.show(),
+            Preview::Archive {
+                items: 4,
+                bytes: 14.0,
+                encrypted: false,
+                ..
+            }
+        ));
     }
     // One name says what it is, the other only that it is encrypted.
     let list = [("说明.txt".as_bytes(), 1 << 11, 5), (b"b\\a.txt", 1, 20)];
-    let (entries, encrypted) = entries(&archive_of(&list));
-    assert!(encrypted);
-    assert_eq!(
-        (entries[0].path.as_str(), entries[0].size),
-        ("说明.txt", 5.0)
-    );
-    assert_eq!(entries[1].path, "b/a.txt");
-    #[cfg(not(windows))]
-    assert_eq!(entries[1].modified_ms, Some(1_772_717_420_000));
-    // An empty archive is one as well.
-    assert!(self::entries(&archive_of(&[])).0.is_empty());
-}
-
-#[test]
-fn a_long_archive_is_counted_to_its_end() {
-    let names: Vec<_> = (0..12_000).map(|i| format!("{i}.txt")).collect();
-    let list: Vec<_> = names.iter().map(|name| (name.as_bytes(), 0, 1)).collect();
-    match read_contents("many.zip", &archive_of(&list)) {
-        Ok((
-            Preview::Archive {
-                entries,
-                truncated,
-                total_items,
-                total_bytes,
-                ..
-            },
-            _,
-        )) => {
-            assert_eq!((entries.len(), truncated), (10_000, true));
-            assert_eq!((total_items, total_bytes), (12_000, 12_000.0));
-        }
-        other => panic!("{other:?}"),
-    }
-}
-
-#[test]
-fn a_folder_says_what_lies_in_it() {
-    let file = Scratch::new("a.txt", b"");
-    let folder = file.0.parent().unwrap();
-    std::fs::create_dir(folder.join("b")).unwrap();
-    let (preview, _) = read(folder).unwrap();
+    let listing = listing(&archive_of(&list));
     assert!(matches!(
-        preview,
-        Preview::Folder {
-            folders: 1,
-            files: 1
+        listing.show(),
+        Preview::Archive {
+            encrypted: true,
+            ..
         }
     ));
+    let root = entries(&listing, "");
+    assert_eq!((root[0].path.as_str(), root[0].items), ("b", Some(1)));
+    assert_eq!((root[1].path.as_str(), root[1].bytes), ("说明.txt", 5.0));
+    let inside = entries(&listing, "b");
+    assert_eq!(inside[0].path, "b/a.txt");
+    #[cfg(not(windows))]
+    assert_eq!(inside[0].modified_ms, Some(1_772_717_420_000));
+    // An empty archive is one as well.
+    assert!(entries(&self::listing(&archive_of(&[])), "").is_empty());
+}
+
+#[test]
+fn a_long_folder_in_an_archive_is_read_in_parts() {
+    let names: Vec<_> = (0..12_000).map(|i| format!("a/{i}.txt")).collect();
+    let list: Vec<_> = names.iter().map(|name| (name.as_bytes(), 0, 1)).collect();
+    let listing = listing(&archive_of(&list));
+    let part = listing.entries("a", 11_900, u32::MAX).unwrap();
+    assert_eq!((part.entries.len(), part.total), (100, 12_000));
+    assert_eq!(part.entries[99].path, "a/11999.txt");
+    assert_eq!(entries(&listing, "a").len(), 200);
+}
+
+#[test]
+fn folders_have_no_preview() {
+    let file = Scratch::new("a.txt", b"");
+    let (preview, _) = read(file.0.parent().unwrap()).unwrap();
+    assert!(matches!(preview, Preview::None));
 }
 
 #[test]
@@ -656,9 +775,19 @@ fn damaged_files_end_in_an_answer() {
                 let library = Library::default();
                 let _ = library.preview(&file.0, &|| {});
                 let _ = properties(&file.0, &|| {});
-                if let Ok(document) = library.pdf(&file.0, &|| {}) {
-                    let _ = (document.draw(1, 300), document.text(1));
-                    document.find("page", &|| {});
+                match library.document(&file.0, &|| {}) {
+                    Ok(Kept::Pdf(document)) => {
+                        let _ = (document.draw(1, 300), document.text(1));
+                        document.find("page", 0, &|| {});
+                    }
+                    Ok(Kept::Book(book)) => {
+                        let area = Area {
+                            rows: 0..2000,
+                            columns: 0..50,
+                        };
+                        let _ = book.cells(0, &area, &|| {});
+                    }
+                    _ => {}
                 }
             });
             assert!(start.elapsed().as_secs() < 20, "{name} in round {round}");

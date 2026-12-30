@@ -1,5 +1,6 @@
 //! What documents say about themselves.
 
+use super::sheets::count_sheets;
 use crate::source::Source;
 use crate::text::Stop;
 use crate::text::zipped::{
@@ -150,6 +151,7 @@ fn open(archive: &mut Archive, pages: PropertyKey, facts: &mut Facts) -> Result<
 pub fn of_old(file: Source, facts: &mut Facts) -> Result<(), Stop> {
     const LONGEST: u64 = 1 << 20;
     let mut compound = CompoundFile::open(file)?;
+    let sheets = count_sheets(&mut compound);
     let mut stream = |name: &str| {
         let mut bytes = Vec::new();
         let read = compound
@@ -169,6 +171,7 @@ pub fn of_old(file: Source, facts: &mut Facts) -> Result<(), Stop> {
     if let Some(set) = Set::read(&stream("\u{5}DocumentSummaryInformation")) {
         facts.count(PropertyKey::Slides, set.number(7).unwrap_or(0));
     }
+    facts.count(PropertyKey::Sheets, sheets.unwrap_or(0));
     Ok(())
 }
 

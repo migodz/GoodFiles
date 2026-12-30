@@ -1,27 +1,25 @@
 //! `media.preview` and what belongs to it, on the side of the application.
 //!
-//! Answers for documents, text, sheets, archives, fonts and folders. For pictures, sound and
-//! video the answer is `Preview::None` until their own module is asked first.
+//! Answers for documents, text, sheets, archives and fonts. For pictures, sound and video the
+//! answer is `Preview::None` until their own module is asked first.
 
+use super::desks::{Desks, Purpose};
 use super::rich::web_link;
-use super::{FindText, PageOf, ReadPageText, ReadPreview, ReadSheetRows, RowsOf, TextIn};
-use crate::Media;
-use crate::extract::{of_file, only_in_cloud};
-use gf_contracts::media::{
-    Block, CancelPreview, FindInPages, FindParams, GetPageText, GetPreview, GetSheetRows, Matches,
-    PICTURE_HOST, PageParams, PageText, Preview, PreviewParams, SheetQuery, SheetRows, Span,
-    VisualInfo,
+use super::{
+    BlocksOf, CellsOf, EntriesOf, FindText, PageOf, ReadArchiveEntries, ReadPageText, ReadPreview,
+    ReadRichText, ReadSheetCells, TextIn,
 };
-use gf_contracts::{Empty, ErrorCode, ErrorInfo, ItemRef};
-use gf_runtime::{Builder, CancelToken, Context, Result, WindowId};
-use gf_worker::{Answer, Call, FilePath, Profile, Workers};
-use std::collections::HashMap;
-use std::collections::hash_map::Entry;
+use crate::Media;
+use crate::extract::of_file;
+use gf_contracts::media::{
+    Block, FindInPages, GetArchiveEntries, GetPageText, GetPreview, GetRichText, GetSheetCells,
+    PICTURE_HOST, Preview, RichText, Span, VisualInfo,
+};
+use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
+use gf_runtime::{Builder, CancelToken, Context, Result};
+use gf_worker::{Answer, Call, FilePath};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
-
-/// The preview of one file, and that of the next, when the user moves on quickly.
-const AT_ONCE: usize = 2;
+use std::sync::Arc;
 
 /// What an address within a preview stands for.
 pub enum Part {
@@ -53,11 +51,8 @@ impl Addresses for Names {
     }
 }
 
-type Key = (WindowId, u32);
-
 pub struct Previews {
-    workers: Workers,
-    running: Mutex<HashMap<Key, CancelToken>>,
+    desks: Desks,
     addresses: Box<dyn Addresses>,
 }
 
@@ -69,120 +64,132 @@ impl Default for Previews {
 
 pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     let this = media.clone();
-    builder.command::<GetPreview>(move |context, params| this.previews.show(context, &params));
-    let this = media.clone();
-    builder.command::<CancelPreview>(move |context, params| {
-        let key = (context.window(), params.request);
-        if let Some(cancel) = this.previews.lock().get(&key) {
-            cancel.cancel();
-        }
-        Ok(Empty {})
+    builder.command::<GetPreview>(move |context, params| {
+        this.requests.run(context, params.request, |cancel| {
+            this.previews.show(context, &params.item, cancel)
+        })
     });
     let this = media.clone();
-    builder.command::<GetSheetRows>(move |context, params| this.previews.rows(context, &params));
+    builder.command::<GetRichText>(move |context, params| {
+        let from = params.from;
+        this.requests.run(context, params.request, |cancel| {
+            let previews = &this.previews;
+            previews.more_text(context, &params.item, from, cancel)
+        })
+    });
     let this = media.clone();
-    builder.command::<GetPageText>(move |context, params| this.previews.text(context, &params));
+    builder.command::<GetSheetCells>(move |context, params| {
+        let part = |file| CellsOf {
+            file,
+            sheet: params.sheet,
+            first_row: params.first_row,
+            first_column: params.first_column,
+            rows: params.rows,
+            columns: params.columns,
+        };
+        this.requests.run(context, params.request, |cancel| {
+            let previews = &this.previews;
+            previews.read::<ReadSheetCells>(context, &params.item, cancel, part)
+        })
+    });
     let this = media.clone();
-    builder.command::<FindInPages>(move |context, params| this.previews.find(context, &params));
+    builder.command::<GetArchiveEntries>(move |context, params| {
+        let part = |file| EntriesOf {
+            file,
+            folder: params.folder.clone(),
+            offset: params.offset,
+            limit: params.limit,
+        };
+        this.requests.run(context, params.request, |cancel| {
+            let previews = &this.previews;
+            previews.read::<ReadArchiveEntries>(context, &params.item, cancel, part)
+        })
+    });
+    let this = media.clone();
+    builder.command::<GetPageText>(move |context, params| {
+        let page = params.page;
+        this.requests.run(context, params.request, |cancel| {
+            let previews = &this.previews;
+            let part = |file| PageOf { file, page };
+            previews.read::<ReadPageText>(context, &params.item, cancel, part)
+        })
+    });
+    let this = media.clone();
+    builder.command::<FindInPages>(move |context, params| {
+        let part = |file| TextIn {
+            file,
+            text: params.text.clone(),
+            offset: params.offset,
+        };
+        this.requests.run(context, params.request, |cancel| {
+            let previews = &this.previews;
+            let purpose = Purpose::Search;
+            let found = previews.call::<FindText>(context, &params.item, purpose, cancel, part);
+            Ok(found?.1.result)
+        })
+    });
 }
 
 impl Previews {
     /// `program` is another one than `goodfiles-worker.exe` beside the application, for tests.
     pub fn new(program: Option<PathBuf>, addresses: Box<dyn Addresses>) -> Self {
-        let workers = Workers::new(Profile::Files, AT_ONCE);
         Self {
-            workers: match program {
-                Some(program) => workers.program(program),
-                None => workers,
-            },
-            running: Mutex::default(),
+            desks: Desks::new(program),
             addresses,
         }
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<Key, CancelToken>> {
-        self.running.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    /// Runs `work` so that `media.cancelPreview` with this request ends it.
-    fn cancellable<T>(
-        &self,
-        context: &Context,
-        request: u32,
-        work: impl FnOnce(&CancelToken) -> Result<T>,
-    ) -> Result<T> {
-        let key = (context.window(), request);
-        let cancel = CancelToken::new();
-        match self.lock().entry(key) {
-            Entry::Occupied(_) => return Err(ErrorCode::InvalidRequest.into()),
-            Entry::Vacant(place) => place.insert(cancel.clone()),
-        };
-        let result = work(&cancel);
-        self.lock().remove(&key);
-        result
-    }
-
-    /// Calls a function in the separate process for a file that can be read without
-    /// downloading it.
+    /// Calls a function in the process that has the document. The application itself does not
+    /// touch the file, because its location may not answer.
     fn call<C: Call>(
         &self,
         context: &Context,
         item: &ItemRef,
+        purpose: Purpose,
         cancel: &CancelToken,
         params: impl FnOnce(FilePath) -> C::Params,
     ) -> Result<(PathBuf, Answer<C::Result>)> {
         let path = context.path_of(item)?;
-        let answer = std::fs::metadata(&path)
-            .map_err(|error| ErrorInfo::from_io(&error))
-            .and_then(|metadata| match only_in_cloud(&metadata) {
-                true => Err(ErrorCode::OnlyInCloud.into()),
-                false => {
-                    let params = params(FilePath::from(path.as_path()));
-                    self.workers.call::<C>(&params, cancel).map_err(of_file)
-                }
-            });
-        match answer {
+        let params = params(FilePath::from(path.as_path()));
+        let answer = self.desks.call::<C>(&path, purpose, &params, cancel);
+        match answer.map_err(of_file) {
             Ok(answer) => Ok((path, answer)),
             Err(error) => Err(error.at(path.to_string_lossy())),
         }
     }
 
-    fn show(&self, context: &Context, params: &PreviewParams) -> Result<Preview> {
-        self.cancellable(context, params.request, |cancel| {
-            let (path, answer) =
-                self.call::<ReadPreview>(context, &params.item, cancel, |file| file)?;
-            let shown = finish(answer, &|part| self.addresses.address(&path, part));
-            shown.ok_or_else(|| ErrorInfo::from(ErrorCode::Corrupt).at(path.to_string_lossy()))
-        })
+    fn read<C: Call>(
+        &self,
+        context: &Context,
+        item: &ItemRef,
+        cancel: &CancelToken,
+        params: impl FnOnce(FilePath) -> C::Params,
+    ) -> Result<C::Result> {
+        let answer = self.call::<C>(context, item, Purpose::Show, cancel, params);
+        Ok(answer?.1.result)
     }
 
-    fn rows(&self, context: &Context, params: &SheetQuery) -> Result<SheetRows> {
-        let call =
-            self.call::<ReadSheetRows>(context, &params.item, &CancelToken::new(), |file| RowsOf {
-                file,
-                sheet: params.sheet,
-                offset: params.offset,
-                limit: params.limit,
-            });
-        Ok(call?.1.result)
+    fn show(&self, context: &Context, item: &ItemRef, cancel: &CancelToken) -> Result<Preview> {
+        let purpose = Purpose::Show;
+        let (path, answer) =
+            self.call::<ReadPreview>(context, item, purpose, cancel, |file| file)?;
+        let shown = finish(answer, &|part| self.addresses.address(&path, part));
+        shown.ok_or_else(|| ErrorInfo::from(ErrorCode::Corrupt).at(path.to_string_lossy()))
     }
 
-    fn text(&self, context: &Context, params: &PageParams) -> Result<PageText> {
-        let page = params.page;
-        let read = |file| PageOf { file, page };
-        let call = self.call::<ReadPageText>(context, &params.item, &CancelToken::new(), read);
-        Ok(call?.1.result)
-    }
-
-    fn find(&self, context: &Context, params: &FindParams) -> Result<Matches> {
-        self.cancellable(context, params.request, |cancel| {
-            let text = params.text.clone();
-            let read = |file| TextIn { file, text };
-            Ok(self
-                .call::<FindText>(context, &params.item, cancel, read)?
-                .1
-                .result)
-        })
+    fn more_text(
+        &self,
+        context: &Context,
+        item: &ItemRef,
+        from: u32,
+        cancel: &CancelToken,
+    ) -> Result<RichText> {
+        let part = |file| BlocksOf { file, from };
+        let purpose = Purpose::Show;
+        let (path, answer) = self.call::<ReadRichText>(context, item, purpose, cancel, part)?;
+        let mut text = answer.result;
+        check(&mut text, &|part| self.addresses.address(&path, part));
+        Ok(text)
     }
 }
 
@@ -190,53 +197,47 @@ impl Previews {
 /// control of a malicious file, so links are checked again and no address of it stays.
 fn finish(answer: Answer<Preview>, address: &dyn Fn(Part) -> String) -> Option<Preview> {
     let mut preview = answer.result;
-    let picture = |visual: &mut VisualInfo| {
-        visual.url = visual.url.take().map(|part| address(Part::Picture(part)));
-    };
     match &mut preview {
         Preview::Text {
             text, formatted, ..
         } => {
             *text = String::from_utf8(answer.bytes).ok()?;
-            if let Some(contents) = formatted {
-                contents
-                    .blocks
-                    .iter_mut()
-                    .for_each(|block| check(block, &picture));
-            }
+            formatted.iter_mut().for_each(|text| check(text, address));
         }
-        Preview::Document { contents, cover } => {
-            contents
-                .blocks
-                .iter_mut()
-                .for_each(|block| check(block, &picture));
-            cover.iter_mut().for_each(picture);
+        Preview::Document {
+            contents, cover, ..
+        } => {
+            check(contents, address);
+            cover.iter_mut().for_each(|cover| name(cover, address));
         }
         Preview::Pages { url, .. } => *url = address(Part::Pages),
         Preview::Font { url, .. } => *url = address(Part::File),
         // Never the answer of this process.
         Preview::Image { .. } | Preview::Media { .. } => return None,
-        Preview::None
-        | Preview::Sheets { .. }
-        | Preview::Archive { .. }
-        | Preview::Folder { .. } => {}
+        Preview::None | Preview::Sheets { .. } | Preview::Archive { .. } => {}
     }
     Some(preview)
 }
 
-fn check(block: &mut Block, picture: &dyn Fn(&mut VisualInfo)) {
+fn name(visual: &mut VisualInfo, address: &dyn Fn(Part) -> String) {
+    visual.url = visual.url.take().map(|part| address(Part::Picture(part)));
+}
+
+fn check(text: &mut RichText, address: &dyn Fn(Part) -> String) {
     let links = |spans: &mut Vec<Span>| {
         for span in spans {
             span.link = span.link.take().and_then(|link| web_link(&link));
         }
     };
-    match block {
-        Block::Heading { text, .. }
-        | Block::Paragraph { text }
-        | Block::ListItem { text, .. }
-        | Block::Quote { text } => links(text),
-        Block::Table { rows, .. } => rows.iter_mut().flatten().for_each(links),
-        Block::Picture { visual, .. } => picture(visual),
-        Block::Code { .. } | Block::Rule | Block::Page { .. } => {}
+    for block in &mut text.blocks {
+        match block {
+            Block::Heading { text, .. }
+            | Block::Paragraph { text }
+            | Block::ListItem { text, .. }
+            | Block::Quote { text } => links(text),
+            Block::TableRow { cells, .. } => cells.iter_mut().for_each(links),
+            Block::Picture { visual, .. } => name(visual, address),
+            Block::Code { .. } | Block::Rule | Block::Page { .. } => {}
+        }
     }
 }

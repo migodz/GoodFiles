@@ -1,7 +1,8 @@
 //! Plain text and code.
 
 use super::languages;
-use super::rich::{Writer, markdown};
+use super::rich::{Document, Writer, markdown};
+use super::until_full;
 use crate::source::Source;
 use crate::text::Stop;
 use crate::text::plain::guess;
@@ -12,7 +13,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 /// What is shown of a file.
-const SHOWN: u64 = 2 << 20;
+const SHOWN: u64 = 1 << 20;
+/// What is read of formatted text. It is shown a part at a time.
+const FORMATTED: u64 = 4 << 20;
 /// The lines of longer files are not counted.
 const COUNTED: u64 = 256 << 20;
 /// Counting must not hold up the preview, for example of a file on a slow connection.
@@ -20,11 +23,7 @@ const PATIENCE: Duration = Duration::from_millis(200);
 
 /// Returns the preview without its text, which is long, and the text. `None` for a file that
 /// is not text, whatever its name says.
-pub fn read(
-    file: &mut Source,
-    path: &Path,
-    alive: &dyn Fn(),
-) -> Result<Option<(Preview, String)>, Stop> {
+pub fn read(file: &mut Source, path: &Path) -> Result<Option<(Preview, String)>, Stop> {
     let mut bytes = Vec::new();
     file.by_ref().take(SHOWN).read_to_end(&mut bytes)?;
     let truncated = file.len() > SHOWN;
@@ -37,28 +36,30 @@ pub fn read(
         false => Some(lines_of(&text)),
         true => count(file, encoding)?,
     };
-    let language = languages::of(path);
-    let formatted = match language {
-        Some("markdown") => {
-            let mut writer = Writer::new(alive);
-            match markdown::read(&text, &mut writer) {
-                Ok(()) | Err(Stop::Full) => {}
-                Err(failed) => return Err(failed),
-            }
-            writer.contents.truncated |= truncated;
-            Some(writer.contents)
-        }
-        _ => None,
-    };
     let preview = Preview::Text {
         text: String::new(),
-        language: language.map(str::to_owned),
+        language: languages::of(path).map(str::to_owned),
         encoding: encoding.name().to_owned(),
         lines,
         truncated,
-        formatted,
+        formatted: None,
     };
     Ok(Some((preview, text)))
+}
+
+pub fn is_markdown(path: &Path) -> bool {
+    languages::of(path) == Some("markdown")
+}
+
+/// Markdown as it is meant to look.
+pub fn read_markdown(file: &mut Source, alive: &dyn Fn()) -> Result<Document, Stop> {
+    let mut bytes = Vec::new();
+    file.by_ref().take(FORMATTED).read_to_end(&mut bytes)?;
+    let encoding = Encoding::for_bom(&bytes).map_or_else(|| guess(&bytes), |(found, _)| found);
+    let text = decode(&bytes, encoding, file.len() > FORMATTED);
+    let mut writer = Writer::new(alive);
+    until_full(markdown::read(&text, &mut writer))?;
+    Ok(writer.finish(None))
 }
 
 /// With `\n` at the end of every line. A character that is cut off at the end is left out.

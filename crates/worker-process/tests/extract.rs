@@ -2,7 +2,7 @@
 
 mod common;
 
-use common::{context, document, slow};
+use common::{Scratch, context, document, slow};
 use gf_contracts::media::{CancelExtraction, ExtractText, ExtractTextParams, Extraction};
 use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
 use std::path::Path;
@@ -71,13 +71,6 @@ fn a_file_that_is_too_large_or_in_the_cloud_is_not_read() {
         assert_eq!(error.code, ErrorCode::OnlyInCloud);
         assert_eq!(error.path.as_deref(), cloud.0.to_str());
     }
-}
-
-/// Takes many seconds to read, without being large.
-fn slow() -> std::io::Result<Scratch> {
-    let mut contents = b"{\\rtf1 ".to_vec();
-    contents.resize(200 << 20, b'{');
-    Scratch::new("slow.rtf", &contents)
 }
 
 #[test]

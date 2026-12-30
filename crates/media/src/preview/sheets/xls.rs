@@ -4,7 +4,7 @@
 use super::number::regional;
 use cfb::CompoundFile;
 use std::collections::HashMap;
-use std::io::{Cursor, Read};
+use std::io::{Cursor, Read, Seek};
 
 const LONGEST_STREAM: u64 = 256 << 20;
 
@@ -32,13 +32,27 @@ fn records(mut rest: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     })
 }
 
+const END: u16 = 0x000A;
+const SHEET: u16 = 0x0085;
+
+/// Number of sheets, which stands near the beginning.
+pub fn count_sheets<F: Read + Seek>(compound: &mut CompoundFile<F>) -> Option<u32> {
+    const HEAD: u64 = 8 << 20;
+    let name = ["Workbook", "Book"]
+        .into_iter()
+        .find(|name| compound.is_stream(name))?;
+    let mut head = Vec::new();
+    let stream = compound.open_stream(name).ok()?;
+    stream.take(HEAD).read_to_end(&mut head).ok()?;
+    let common = records(&head).take_while(|(kind, _)| *kind != END);
+    u32::try_from(common.filter(|(kind, _)| *kind == SHEET).count()).ok()
+}
+
 impl Formats {
     /// `None` for damaged files and for those of Excel 95 and before.
     pub fn read(file: &[u8]) -> Option<Self> {
         const BEGIN: u16 = 0x0809;
         const EXCEL_97: u16 = 0x0600;
-        const END: u16 = 0x000A;
-        const SHEET: u16 = 0x0085;
         const FORMAT: u16 = 0x041E;
         const COMBINATION: u16 = 0x00E0;
         const SEVERAL_NUMBERS: u16 = 0x00BD;
