@@ -102,7 +102,7 @@ pub fn burn(system: &impl System, owner: NativeWindow, path: &Path) -> Result<()
 
 /// Opens the window of Windows, in which the person starts the formatting. It works on this
 /// thread until it closes, so it gets one of its own, and an owner of its own: the window that
-/// asked stays usable. `wait_for_formats` keeps the process.
+/// asked stays usable. Call through `unfinished`, which keeps the process.
 pub fn format(owner: NativeWindow, path: &Path) -> Result<()> {
     let drive = Drive::of(path).ok_or(ErrorCode::InvalidRequest)?;
     let number = u32::from(drive.letter) - u32::from('A');
@@ -161,7 +161,8 @@ impl Drop for Formatting {
 }
 
 /// Returns when no window for formatting is open. The process must not end before: the drive
-/// would be left without a file system.
+/// would be left without a file system. The application takes care of that, because the end of a
+/// module is limited in time; see `crate::watch_unfinished`.
 pub fn wait_for_formats() {
     FORMATS.wait();
 }

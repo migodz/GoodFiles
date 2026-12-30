@@ -8,7 +8,7 @@ use crate::prefs::Prefs;
 use crate::state::{self, Store};
 use crate::transfers::Transfers;
 use crate::webview::Pages;
-use crate::window::{self, Kept, Start, Windows};
+use crate::window::{self, Front, Kept, Start, Windows};
 use gf_contracts::app::{
     CheckForUpdate, GetInfo, GetStart, GetUpdateStatus, OpenWindow, PerformWindowAction,
     RecordPerf, SaveSession, SetMaximizeButton, UpdateStatus, WindowAction,
@@ -17,15 +17,17 @@ use gf_contracts::ops::OperationStatus;
 use gf_contracts::settings::SettingsChanged;
 use gf_contracts::{Empty, ErrorCode};
 use gf_runtime::{Builder, Context, Module, data_folder, perf};
+use gf_shell::{APP_ID, Shell};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::sync::mpsc::sync_channel;
 use std::time::Duration;
 use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
-use windows::core::{PCWSTR, w};
+use windows::core::HSTRING;
 
-/// How Windows knows the application: for the taskbar, notifications and the jump list. The
-/// shortcut in the Start menu must have the same.
-const APP_ID: PCWSTR = w!("GoodFiles.GoodFiles");
+/// Time for all modules together to finish what they write. A disk or another application that
+/// does not answer must not keep the process alive: the next start waits for its end.
+const STOP_LIMIT: Duration = Duration::from_secs(5);
 
 pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     if std::env::var_os(PERF_LOG).is_some() {
@@ -33,12 +35,12 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     }
     perf::mark("app:main");
     if args.remove_integration {
-        return Ok(remove_integration(undo_integration));
+        return Ok(remove_integration(gf_shell::undo_integration));
     }
-    // Before there is a window. Without it, Windows groups windows by the path of the program,
-    // which changes with every version.
+    // Before there is a window; the shortcut in the Start menu has the same. Without it, Windows
+    // groups windows by the path of the program, which changes with every version.
     // SAFETY: a plain call.
-    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(APP_ID) };
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(&HSTRING::from(APP_ID)) };
     let outbox = Arc::new(Outbox::default());
     let awaited = !args.request.background && !args.request.quit;
     let start = Start::new(outbox.clone(), awaited);
@@ -70,12 +72,15 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
 
     // Modules read their data while WebView2 starts; both take most of the time.
     windows.open_first(loaded.saved, args.request)?;
-    let runtime = Arc::new(modules(&outbox, transfers).build(outbox.clone()));
+    let shell = Shell::with(Arc::new(Front(outbox.clone())));
+    let drops = shell.drops();
+    watch_formats(&outbox, &transfers);
+    let runtime = Arc::new(modules(&outbox, transfers, shell).build(outbox.clone()));
     perf::mark("app:modules");
-    windows.attach(runtime.clone());
+    windows.attach(runtime.clone(), drops);
 
     let result = windows.run();
-    runtime.stop();
+    within(STOP_LIMIT, move || runtime.stop());
     store.finish(Duration::from_secs(3));
     write_perf_log();
     // In this order, so that the next copy finds the file free.
@@ -87,6 +92,17 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     })
 }
 
+/// A drive that Windows formats in this process counts as a file operation: the message loop goes
+/// on until it is done, so `STOP_LIMIT` does not cut it off.
+fn watch_formats(outbox: &Arc<Outbox>, transfers: &Transfers) {
+    let (outbox, transfers) = (outbox.clone(), transfers.clone());
+    gf_shell::watch_unfinished(move |runs| {
+        if transfers.formatting(runs) {
+            outbox.push(Outgoing::Do(Box::new(window::transfers_finished)));
+        }
+    });
+}
+
 /// Without a window. The uninstaller calls this when no copy runs any more, and goes by the exit
 /// code.
 fn remove_integration(undo: impl FnOnce() -> gf_runtime::Result<()>) -> ExitCode {
@@ -96,9 +112,14 @@ fn remove_integration(undo: impl FnOnce() -> gf_runtime::Result<()>) -> ExitCode
     }
 }
 
-/// Nothing is registered in Windows yet; what the shell module will register is taken back here.
-fn undo_integration() -> gf_runtime::Result<()> {
-    Ok(())
+/// Runs `task` and waits for it, but not longer than `limit`.
+fn within(limit: Duration, task: impl FnOnce() + Send + 'static) {
+    let (done, ended) = sync_channel::<()>(1);
+    std::thread::spawn(move || {
+        task();
+        drop(done);
+    });
+    let _ = ended.recv_timeout(limit);
 }
 
 /// The first window has drawn its page, visible or in the background: this version works. The
@@ -109,7 +130,7 @@ pub fn confirm_start() {
 }
 
 /// Every module of the application. Order matters only for `start` and `stop`.
-fn modules(outbox: &Arc<Outbox>, transfers: Transfers) -> Builder {
+fn modules(outbox: &Arc<Outbox>, transfers: Transfers, shell: Shell) -> Builder {
     Builder::new()
         .module(App {
             outbox: outbox.clone(),
@@ -123,7 +144,7 @@ fn modules(outbox: &Arc<Outbox>, transfers: Transfers) -> Builder {
         .module(gf_ops::Ops::default())
         .module(gf_search::Search::default())
         .module(gf_media::Media::default())
-        .module(gf_shell::Shell::default())
+        .module(shell)
         .module(gf_ai::Ai::default())
         .module(gf_mcp::Mcp::default())
 }
@@ -245,6 +266,7 @@ impl App {
 mod tests {
     use super::*;
     use crate::transfers::tests::status;
+    use std::time::Instant;
 
     #[test]
     fn the_window_thread_hears_of_the_end_of_the_last_file_operation() {
@@ -270,6 +292,18 @@ mod tests {
         assert_eq!(tasks(), 0);
         runtime.context().emit(status(1, "copy", "done"));
         assert_eq!(tasks(), 1);
+    }
+
+    #[test]
+    fn a_module_that_does_not_end_does_not_keep_the_application() {
+        let start = Instant::now();
+        within(Duration::from_millis(50), || {
+            std::thread::sleep(Duration::from_secs(20))
+        });
+        assert!(start.elapsed() < Duration::from_secs(5));
+        let start = Instant::now();
+        within(Duration::from_secs(20), || {});
+        assert!(start.elapsed() < Duration::from_secs(5));
     }
 
     #[test]

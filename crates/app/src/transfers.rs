@@ -5,9 +5,22 @@ use gf_contracts::ops::{OperationKind, OperationState, OperationStatus};
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-/// Follows `ops.statusChanged`.
+/// Follows `ops.statusChanged` and `gf_shell::watch_unfinished`.
 #[derive(Clone, Default)]
-pub struct Transfers(Arc<Mutex<HashSet<TaskId>>>);
+pub struct Transfers(Arc<Mutex<Unfinished>>);
+
+#[derive(Default)]
+struct Unfinished {
+    tasks: HashSet<TaskId>,
+    /// Windows may be formatting a drive.
+    formatting: bool,
+}
+
+impl Unfinished {
+    fn nothing(&self) -> bool {
+        self.tasks.is_empty() && !self.formatting
+    }
+}
 
 impl Transfers {
     /// Answers whether this was the end of the last one.
@@ -16,21 +29,28 @@ impl Transfers {
             status.operation.kind,
             OperationKind::Checksum | OperationKind::Compare
         );
-        let mut tasks = self.tasks();
+        let mut all = self.all();
         if reads_only || is_over(status.state) {
-            tasks.remove(&status.task) && tasks.is_empty()
+            all.tasks.remove(&status.task) && all.nothing()
         } else {
-            tasks.insert(status.task);
+            all.tasks.insert(status.task);
             false
         }
     }
 
-    /// Whether ending now would leave one unfinished, also one that is paused or asks something.
-    pub fn unfinished(&self) -> bool {
-        !self.tasks().is_empty()
+    /// Answers whether this was the end of the last one.
+    pub fn formatting(&self, runs: bool) -> bool {
+        let mut all = self.all();
+        let ended = std::mem::replace(&mut all.formatting, runs) && !runs;
+        ended && all.nothing()
     }
 
-    fn tasks(&self) -> MutexGuard<'_, HashSet<TaskId>> {
+    /// Whether ending now would leave one unfinished, also one that is paused or asks something.
+    pub fn unfinished(&self) -> bool {
+        !self.all().nothing()
+    }
+
+    fn all(&self) -> MutexGuard<'_, Unfinished> {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
@@ -88,6 +108,22 @@ pub mod tests {
         }
         // Nothing is lost when this is interrupted.
         transfers.note(&status(3, "checksum", "running"));
+        assert!(!transfers.unfinished());
+    }
+
+    #[test]
+    fn a_drive_that_is_formatted_counts_like_an_operation() {
+        let transfers = Transfers::default();
+        assert!(!transfers.formatting(true));
+        assert!(transfers.unfinished());
+        transfers.note(&status(1, "copy", "running"));
+        assert!(!transfers.note(&status(1, "copy", "done")));
+        assert!(transfers.unfinished());
+        transfers.note(&status(1, "copy", "running"));
+        assert!(!transfers.formatting(false));
+        assert!(transfers.note(&status(1, "copy", "done")));
+        assert!(!transfers.formatting(true));
+        assert!(transfers.formatting(false));
         assert!(!transfers.unfinished());
     }
 }

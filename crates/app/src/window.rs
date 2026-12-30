@@ -2,6 +2,7 @@
 //! which does no file work: requests go to the command pool and answers come back through
 //! the outbox.
 
+mod desktop;
 mod frame;
 mod icon;
 mod leaving;
@@ -12,6 +13,7 @@ mod opening;
 mod overlay;
 mod placement;
 
+pub use desktop::Front;
 pub use frame::set_maximize_button;
 pub use leaving::transfers_finished;
 pub use lifetime::{open_another, set_prefs};
@@ -25,6 +27,7 @@ use crate::webview::{self, Environment, Listener, Pages, ResourceQuestion, WebVi
 use crate::{colors, environment};
 use gf_contracts::app::WindowAction;
 use gf_runtime::{NativeWindow, Runtime, WindowId, perf};
+use gf_shell::Drops;
 use leaving::Reason;
 use notice::{Reactions, Wait};
 use opening::Opening;
@@ -174,6 +177,7 @@ pub struct Windows {
     /// Requests that were accepted and are not carried out yet.
     promises: Cell<u32>,
     runtime: OnceCell<Arc<Runtime>>,
+    drops: OnceCell<Drops>,
     environment: RefCell<Option<Environment>>,
     open: RefCell<BTreeMap<u32, Rc<Window>>>,
     last: Cell<u32>,
@@ -277,6 +281,7 @@ impl Windows {
             accepting: Cell::new(true),
             promises: Cell::new(0),
             runtime: OnceCell::new(),
+            drops: OnceCell::new(),
             environment: RefCell::new(None),
             open: RefCell::new(BTreeMap::new()),
             last: Cell::new(0),
@@ -302,8 +307,9 @@ impl Windows {
         Ok(this)
     }
 
-    pub fn attach(&self, runtime: Arc<Runtime>) {
+    pub fn attach(&self, runtime: Arc<Runtime>, drops: Drops) {
         let _ = self.runtime.set(runtime);
+        let _ = self.drops.set(drops);
     }
 
     /// Opens a window. It appears when the interface has drawn its first frame.
@@ -385,6 +391,11 @@ impl Windows {
             Outgoing::Message(None, json) => {
                 for window in self.all() {
                     window.with_view(|view| view.send(&json));
+                }
+            }
+            Outgoing::Event(id, name, json) => {
+                if let Some(window) = self.get(id) {
+                    self.deliver_event(&window, name, json);
                 }
             }
             Outgoing::Frame(id, bytes) => {
@@ -522,6 +533,7 @@ impl Windows {
         let window = self.open.borrow_mut().remove(&id);
         if let Some(window) = window {
             window.wait.take();
+            Drops::refuse(window.handle.0 as NativeWindow);
             window.with_view(WebView::close);
             if let Some(runtime) = self.runtime.get() {
                 runtime.window_closed(window.id);
@@ -573,6 +585,8 @@ impl Windows {
                 DispatchMessageW(&message);
             }
             self.end();
+            // The modules end next. None of them may wait for this thread any more.
+            self.outbox.close();
             // A start that comes now waits for this process to end instead of asking it.
             let _ = DestroyWindow(self.dispatcher);
             *self.environment.borrow_mut() = None;
@@ -626,8 +640,19 @@ impl Listener for Page {
     }
 
     fn loaded(&self) {
-        if let Some(window) = windows().and_then(|all| all.get(self.0)) {
-            window.reaches("the first drawing");
+        let Some(windows) = windows() else { return };
+        let Some(window) = windows.get(self.0) else {
+            return;
+        };
+        window.reaches("the first drawing");
+        // Only now does WebView2 have all its windows, and a page that loads again gets new ones.
+        if let (Some(runtime), Some(drops)) = (windows.runtime.get(), windows.drops.get()) {
+            let context = runtime.context().for_window(window.id);
+            if let Err(error) = drops.accept(&context, window.handle.0 as NativeWindow) {
+                keep_error(format!(
+                    "Windows does not let the window accept drops: {error:?}"
+                ));
+            }
         }
     }
 
@@ -1371,6 +1396,7 @@ mod tests {
             accepting: Cell::new(true),
             promises: Cell::new(0),
             runtime: OnceCell::new(),
+            drops: OnceCell::new(),
             environment: RefCell::new(None),
             open: RefCell::default(),
             last: Cell::new(0),
@@ -1443,7 +1469,10 @@ mod tests {
             windows.prefs.set(Some(prefs));
             let heard = Heard::default();
             let runtime = Builder::new().module(heard.clone());
-            windows.attach(Arc::new(runtime.build(windows.outbox.clone())));
+            windows.attach(
+                Arc::new(runtime.build(windows.outbox.clone())),
+                gf_shell::Shell::default().drops(),
+            );
             Self {
                 windows,
                 file: std::env::temp_dir().join(name),
@@ -1549,6 +1578,24 @@ mod tests {
             before_fullscreen: RefCell::new(None),
             frame: frame::Frame::default(),
         }
+    }
+
+    #[test]
+    fn a_window_accepts_drops_from_when_its_page_has_loaded_until_it_closes() {
+        // SAFETY: the end of the thread takes this back.
+        unsafe { OleInitialize(None) }.unwrap();
+        let test = TestWindows::new("drops", Prefs::default());
+        let window = test.open(None);
+        // SAFETY: a plain call.
+        let accepts =
+            || !unsafe { GetPropW(window.handle, w!("OleDropTargetInterface")) }.is_invalid();
+        assert!(!accepts());
+        for _ in 0..2 {
+            Page(window.id).loaded();
+            assert!(accepts());
+        }
+        test.windows.close(&window);
+        assert!(!exists(&window));
     }
 
     #[test]

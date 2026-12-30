@@ -2,8 +2,17 @@
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, type Page, test } from "@playwright/test";
-import { appPath, launch, newDataFolder, type RunningApp, request, startAgain } from "./launch";
+import { expect, test } from "@playwright/test";
+import {
+  appPath,
+  heard,
+  launch,
+  listen,
+  newDataFolder,
+  type RunningApp,
+  request,
+  startAgain,
+} from "./launch";
 import { appWindows, childProcesses, moveWindow } from "./windows";
 
 const exe = appPath();
@@ -44,22 +53,6 @@ const running = (pid: number): boolean => {
     return false;
   }
 };
-
-/** Collects the events of one name that reach a page. */
-const listen = (page: Page, name: string) =>
-  page.evaluate((wanted) => {
-    const scope = globalThis as unknown as {
-      chrome: { webview: EventTarget };
-      heard: unknown[];
-    };
-    scope.heard = [];
-    scope.chrome.webview.addEventListener("message", (event) => {
-      const { data: message } = event as MessageEvent;
-      if (message.event === wanted) scope.heard.push(message.data);
-    });
-  }, name);
-const heard = (page: Page) =>
-  page.evaluate(() => (globalThis as unknown as { heard: unknown[] }).heard);
 
 test("a second start opens its folder in the running application", async () => {
   app = await launch({ exe, data });
@@ -236,6 +229,9 @@ test("without the background, closing the last window ends the application", asy
 });
 
 test("the uninstaller can take the registration back without a window", async () => {
+  test.skip(!process.env.CI, "Changes what an installed copy has registered in Windows");
+  // Also when nothing is registered any more.
+  expect(await startAgain(exe, data, ["--remove-integration"])).toBe(0);
   expect(await startAgain(exe, data, ["--remove-integration"])).toBe(0);
   // It has not started the application: nothing was stored, not even by WebView2.
   expect(readdirSync(data)).toEqual([]);

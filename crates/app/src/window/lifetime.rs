@@ -10,7 +10,7 @@ use crate::instance;
 use crate::outbox::Outgoing;
 use crate::prefs::Prefs;
 use crate::state::{Saved, SavedWindow};
-use gf_runtime::perf;
+use gf_runtime::{WindowId, perf};
 use std::cmp::Reverse;
 use std::rc::Rc;
 use std::time::Duration;
@@ -185,6 +185,25 @@ impl Windows {
             }
             _ => self.open_windows(locations),
         }
+    }
+
+    /// Brings a window to the front and answers with its number: this one while it is open, or
+    /// else the one used last, or the one that waits in the background.
+    pub(super) fn bring_forward(&self, id: Option<WindowId>) -> Option<WindowId> {
+        if self.leaving.get() || self.ended.get() {
+            return None;
+        }
+        let open = id.and_then(|id| self.get(id));
+        let open = open.filter(|window| !window.contents.background.get());
+        if let Some(window) = open.or_else(|| self.last_used()) {
+            window.come_forward();
+            return Some(window.id);
+        }
+        if let Some(window) = self.background_window() {
+            self.wake(&window, Vec::new());
+            return Some(window.id);
+        }
+        self.open(Opening::default()).ok().map(|window| window.id)
     }
 
     /// Opens a window for each location, or an empty one.

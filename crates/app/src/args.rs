@@ -71,8 +71,9 @@ impl Args {
                 "--background" => request.background = true,
                 "--quit" => request.quit = true,
                 "--remove-integration" => parsed.remove_integration = true,
-                // Windows adds it when it starts the application for a notification.
-                other if other.eq_ignore_ascii_case("-embedding") => {}
+                // Windows adds it when it starts the application for a click on a notification,
+                // which arrives in another way and shows a window itself.
+                other if other.eq_ignore_ascii_case("-embedding") => request.background = true,
                 // Of a later version, or for File Explorer. No path of Windows begins like this.
                 other if other.starts_with("--") || other.starts_with('/') => {}
                 path => add(&mut paths, path),
@@ -203,15 +204,10 @@ mod tests {
         assert!(request.locations.is_empty());
         assert!(parse(&["--remove-integration"]).remove_integration);
         // Unknown ones, and one with a character across the end of a known one.
-        let unknown = [
-            "-Embedding",
-            "--help",
-            "--new-windows",
-            "/n,D:\\a",
-            "/e",
-            "/selec工",
-        ];
+        let unknown = ["--help", "--new-windows", "/n,D:\\a", "/e", "/selec工"];
         assert_eq!(parse(&unknown).request, Request::default());
+        // Windows starts the application for a notification.
+        assert_eq!(parse(&["-Embedding"]), parse(&["--background"]));
     }
 
     #[cfg(windows)]

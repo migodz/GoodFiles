@@ -346,6 +346,11 @@ impl WebView {
             self.controller
                 .cast::<ICoreWebView2Controller2>()?
                 .SetDefaultBackgroundColor(background)?;
+            // The window itself accepts drops, see `gf_shell::Drops`. The windows of WebView2
+            // belong to another process, lie above it and would be asked first.
+            self.controller
+                .cast::<ICoreWebView2Controller4>()?
+                .SetAllowExternalDrop(false)?;
             let settings = self.core.Settings()?;
             settings.SetAreDevToolsEnabled(tools)?;
             settings.SetAreDefaultContextMenusEnabled(false)?;

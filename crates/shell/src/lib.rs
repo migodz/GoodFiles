@@ -292,7 +292,6 @@ impl Module for Shell {
             self.watch.stop();
             self.receiver.stop();
             self.removals.stop();
-            images::wait_for_formats();
         }
     }
 }

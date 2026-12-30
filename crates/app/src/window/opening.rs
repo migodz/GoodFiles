@@ -4,10 +4,12 @@ use super::location::{resolve, resolve_soon};
 use super::{Window, Windows, windows};
 use crate::args::Location;
 use crate::environment;
+use crate::outbox::Outgoing;
 use crate::prefs::Prefs;
 use crate::state::SavedWindow;
 use crate::webview::WebView;
 use gf_contracts::app::{EnvironmentChanged, OpenRequested, WindowStart, WindowStateChanged};
+use gf_contracts::shell::{GlobalShortcutPressed, NotificationActivated};
 use gf_contracts::{ErrorCode, Event};
 use gf_runtime::{Context, NativeWindow, perf};
 use serde_json::Value;
@@ -19,6 +21,10 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 /// The interface starts without a folder when it is not known this soon what to show. Long
 /// enough for any disk that is awake.
 const START_PATIENCE: Duration = Duration::from_millis(100);
+
+/// Events that ask a page for something. They wait until it can hear them; anything else that a
+/// page misses while it loads, it asks for itself.
+const REQUESTS: [&str; 2] = [GlobalShortcutPressed::NAME, NotificationActivated::NAME];
 
 #[derive(Default)]
 pub struct Opening {
@@ -193,10 +199,30 @@ impl Windows {
     pub(super) fn tell(&self, window: &Window, event: impl Event) {
         let id = window.id;
         let send: Waiting = Box::new(move |context| context.for_window(id).emit_to_window(event));
-        if !window.contents.started.get() {
+        if window.hears() == Hears::Later {
             window.contents.waiting.borrow_mut().push(send);
         } else if let Some(runtime) = self.runtime.get() {
             send(runtime.context());
+        }
+    }
+
+    /// Hands an event of a module to the page.
+    pub(super) fn deliver_event(&self, window: &Window, name: &'static str, json: String) {
+        if REQUESTS.contains(&name) && window.hears() == Hears::Later {
+            let (outbox, id) = (self.outbox.clone(), window.id);
+            let send = move |_: &Context| outbox.push(Outgoing::Event(id, name, json));
+            window.contents.waiting.borrow_mut().push(Box::new(send));
+        } else {
+            window.with_view(|view| view.send(&json));
+        }
+    }
+
+    /// Sends what the page could not hear before.
+    fn release(&self, window: &Window) {
+        if let Some(runtime) = self.runtime.get() {
+            for send in window.contents.waiting.take() {
+                send(runtime.context());
+            }
         }
     }
 
@@ -206,11 +232,7 @@ impl Windows {
         // They may have changed after the answer was put together.
         window.report_state();
         window.report_environment();
-        if let Some(runtime) = self.runtime.get() {
-            for send in window.contents.waiting.take() {
-                send(runtime.context());
-            }
-        }
+        self.release(window);
     }
 }
 
@@ -241,6 +263,7 @@ impl Window {
                 }
             }
             self.report_environment();
+            windows().inspect(|windows| windows.release(self));
         }
         if self.contents.background.get() {
             self.with_view(|view| {
@@ -294,6 +317,7 @@ impl Window {
     pub fn come_forward(&self) {
         // One that has not appeared yet comes to the front when it does.
         if !self.contents.shown.get() {
+            self.contents.quiet.set(false);
             return;
         }
         // SAFETY: plain calls on a live window.
@@ -427,6 +451,39 @@ mod tests {
         test.settle();
         assert_eq!(test.heard().len(), heard.len() + 2);
         assert_eq!(test.ask_start(&window).open.unwrap().path, "D:\\e");
+    }
+
+    /// Pages that never load note nothing, so this looks at what waits.
+    #[test]
+    fn requests_of_modules_wait_for_the_page_and_other_events_do_not() {
+        let test = TestWindows::new("requests", Prefs::default());
+        let window = test.loading(Opening::default());
+        let waiting = || window.contents.waiting.borrow().len();
+        let send = |name| test.windows.deliver_event(&window, name, String::new());
+        send(GlobalShortcutPressed::NAME);
+        send(NotificationActivated::NAME);
+        send(EnvironmentChanged::NAME);
+        assert_eq!(waiting(), 2);
+        // An interface that never asks for `app.start` hears them when it is ready.
+        test.ready(&window);
+        assert_eq!(waiting(), 0);
+        let name = |item| match item {
+            Some(Outgoing::Event(id, name, _)) if id == window.id => name,
+            _ => panic!("no event"),
+        };
+        let mut sent = std::iter::repeat_with(|| test.windows.outbox.next())
+            .filter(|item| matches!(item, Some(Outgoing::Event(..)) | None))
+            .map(name);
+        let requests = sent.by_ref().filter(|name| REQUESTS.contains(name));
+        assert_eq!(requests.take(2).collect::<Vec<_>>(), REQUESTS);
+
+        // A page that loads again asks again, and hears them after the answer.
+        test.start(&window);
+        window.contents.started.set(false);
+        send(GlobalShortcutPressed::NAME);
+        assert_eq!(waiting(), 1);
+        test.start(&window);
+        assert_eq!(waiting(), 0);
     }
 
     #[test]

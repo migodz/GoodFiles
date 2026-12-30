@@ -171,6 +171,23 @@ export const request = <M extends keyof Commands>(
     [++lastRequest, method, params] as const,
   );
 
+/** Collects the events of one name that reach a page from now on, for `heard`. */
+export const listen = (page: Page, name: string) =>
+  page.evaluate((wanted) => {
+    const scope = globalThis as unknown as {
+      chrome: { webview: EventTarget };
+      heard: unknown[];
+    };
+    scope.heard = [];
+    scope.chrome.webview.addEventListener("message", (event) => {
+      const { data: message } = event as MessageEvent;
+      if (message.event === wanted) scope.heard.push(message.data);
+    });
+  }, name);
+
+export const heard = (page: Page) =>
+  page.evaluate(() => (globalThis as unknown as { heard: unknown[] }).heard);
+
 /** Starts the application once more beside a running one, and waits until that start has ended. */
 export function startAgain(exe: string, data: string, args: string[]): Promise<number | null> {
   const env = { ...process.env, GOODFILES_DATA: data };
