@@ -409,7 +409,8 @@ $self = New-SelfSignedCertificate @code -Subject 'CN=GF Test'
 foreach ($pair in @(@('first.exe', $first), @('renewed.exe', $renewed), @('other.exe', $other),
     @('self.exe', $self))) {
   Copy-Item unsigned.exe $pair[0]
-  Set-AuthenticodeSignature -FilePath $pair[0] -Certificate $pair[1] -HashAlgorithm SHA256 | Out-Null
+  $signed = Set-AuthenticodeSignature -FilePath $pair[0] -Certificate $pair[1] -HashAlgorithm SHA256
+  "$($pair[0]): $($signed.Status), $($signed.StatusMessage)"
 }
 Get-ChildItem $store | Where-Object Subject -like 'CN=GF *' | Remove-Item
 "#;
@@ -442,7 +443,12 @@ fn a_signed_helper_works_for_its_own_application_only() {
     );
     let at = |name: &str| place.0.join(name);
     let of = |name: &str| signature_of(&at(name));
-    assert!(matches!(of("first.exe"), Signature::Valid(_)));
+    let first = of("first.exe");
+    assert!(
+        matches!(first, Signature::Valid(_)),
+        "{first:?}\n{}",
+        String::from_utf8_lossy(&made.stdout)
+    );
     assert_eq!(of("first.exe"), of("renewed.exe"));
     assert!(matches!(of("other.exe"), Signature::Valid(_)));
     assert_ne!(of("first.exe"), of("other.exe"));
