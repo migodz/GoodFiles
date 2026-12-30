@@ -57,7 +57,8 @@ contract! {
         ExportSettings = "settings.export" (SettingsFile) -> crate::Empty;
         /// Values of the file replace those stored; settings that it does not have stay. Ignores
         /// [`NOT_IN_FILES`]: they are never stored, not even for a moment, and neither the answer
-        /// nor `settings.changed` has them.
+        /// nor `settings.changed` has them. Answers with what it stored from the file. That is not
+        /// the state of all settings, and one that is absent need not have its default.
         ImportSettings = "settings.import" (SettingsFile) -> SettingsMap;
     }
     events {
