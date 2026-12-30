@@ -15,7 +15,18 @@ import { parseArgs } from "node:util";
 import { appPath, type LaunchOptions, launch, type RunningApp } from "../host/launch.ts";
 import { prepareRaise, privateMemory, windowState } from "../host/windows.ts";
 import { takePerfLock } from "./lock.ts";
-import { checkDrawing, dragScrollBar, keys, refresh, scroll, selectAll, sort } from "./measures.ts";
+import {
+  checkDrawing,
+  dragMissing,
+  dragScrollBar,
+  dragWithRests,
+  keys,
+  refresh,
+  scroll,
+  scrollMissing,
+  selectAll,
+  sort,
+} from "./measures.ts";
 import { budgets, compare, percentile, type Samples } from "./stats.ts";
 
 const { values: options } = parseArgs({
@@ -82,8 +93,13 @@ async function round(exe: string, files: string, data: string, samples: Samples)
       await rows(count).locator("#folder-row-20").waitFor({ timeout: 20_000 });
       if (count === 100_000) {
         add(samples, "key to picture", ...(await keys(page)));
-        add(samples, "scroll: frame interval", ...(await scroll(page)));
-        add(samples, "scroll bar: frame interval", ...(await dragScrollBar(page)));
+        const scrolled = await scroll(page);
+        add(samples, "scroll: frame interval", ...scrolled.intervals);
+        add(samples, "scroll: work per frame", scrolled.work);
+        // Directly after the gesture, which is the hardest moment for the browser.
+        const dragged = await dragScrollBar(page);
+        add(samples, "scroll bar: frame interval", ...dragged.intervals);
+        add(samples, "scroll bar: work per frame", dragged.work);
         add(samples, "select all", ...(await selectAll(page)));
         add(samples, "sort", ...(await sort(page)));
         await refresh(page);
@@ -114,6 +130,27 @@ async function round(exe: string, files: string, data: string, samples: Samples)
   add(samples, "folder of 100,000: first screen", opened[3]?.durationMs);
 }
 
+/** Another start for what else can go wrong in a long list. Each start keeps its window short. */
+async function lookAtRows(exe: string, files: string, data: string, samples: Samples) {
+  const app = await launchOnTop({ exe, data, folder: join(files, "files-100k") });
+  try {
+    const { page } = app;
+    await page.locator('[role=grid][aria-rowcount="100000"] #folder-row-20').waitFor();
+    uncover(app.pid);
+    await page.bringToFront();
+    await checkDrawing(page);
+    const rests = await dragWithRests(page);
+    add(samples, "scroll bar at rest: longest frame", ...rests.longest);
+    add(samples, "scroll bar at rest: work", ...rests.work);
+    add(samples, "scroll: missing rows", ...(await scrollMissing(page)));
+    add(samples, "scroll bar: missing rows", ...(await dragMissing(page)));
+  } catch (error) {
+    await app.close().catch(() => undefined);
+    throw error;
+  }
+  await app.close();
+}
+
 function report(name: string, samples: Samples) {
   const rows = Object.entries(samples).map(([measure, values]) => {
     const budget = budgets[measure];
@@ -124,6 +161,7 @@ function report(name: string, samples: Samples) {
       median: percentile(values, 0.5).toFixed(1),
       p95: percentile(values, 0.95).toFixed(1),
       p99: percentile(values, 0.99).toFixed(1),
+      max: percentile(values, 1).toFixed(1),
       budget: budget ? `p${budget.p * 100} <= ${budget.limit}` : "",
       met: budget ? value <= budget.limit : "",
     };
@@ -165,6 +203,7 @@ try {
       const data = join(work, build.name);
       mkdirSync(data, { recursive: true });
       await round(build.exe, files, data, i === 0 ? {} : build.samples);
+      if (i > 0) await lookAtRows(build.exe, files, data, build.samples);
     }
   }
   const [candidate, base] = builds;
