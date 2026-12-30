@@ -1,8 +1,8 @@
 //! Settings, kept in one JSON file. Contract: `gf_contracts::settings`.
 
 use gf_contracts::settings::{
-    ExportSettings, GetSettings, ImportSettings, ResetSettings, SetSettings, SettingsChanged,
-    SettingsMap,
+    ExportSettings, GetSettings, ImportSettings, NOT_IN_FILES, ResetSettings, SetSettings,
+    SettingsChanged, SettingsMap,
 };
 use gf_contracts::{Empty, ErrorCode, ErrorInfo};
 use gf_runtime::{Builder, Module, Result};
@@ -153,7 +153,12 @@ impl Module for Settings {
             LANE,
             |_| 0,
             move |_, params| {
-                write(Path::new(&params.path), &this.values()?)?;
+                let path = Path::new(&params.path);
+                // The settings would lose what is left out.
+                if is_same(path, &this.file) {
+                    return Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(&params.path));
+                }
+                write(path, &for_files(this.values()?))?;
                 Ok(Empty {})
             },
         );
@@ -166,12 +171,13 @@ impl Module for Settings {
                     .map_err(|e| ErrorInfo::from_io(&e).at(&params.path))?;
                 let imported: SettingsMap = serde_json::from_slice(&bytes)
                     .map_err(|_| ErrorInfo::new(ErrorCode::Corrupt).at(&params.path))?;
+                let imported = for_files(imported);
                 self.change(|all| all.values.extend(imported.values.clone()))?;
                 context.emit(SettingsChanged {
-                    values: imported.values,
+                    values: imported.values.clone(),
                     reset: vec![],
                 });
-                self.values()
+                Ok(imported)
             },
         );
     }
@@ -181,6 +187,19 @@ impl Module for Settings {
         // A change that is being written holds this.
         drop(self.changing.lock());
     }
+}
+
+/// What may be in a file that the user keeps or gets from elsewhere.
+fn for_files(mut settings: SettingsMap) -> SettingsMap {
+    settings
+        .values
+        .retain(|key, _| !NOT_IN_FILES.contains(&key.as_str()));
+    settings
+}
+
+fn is_same(a: &Path, b: &Path) -> bool {
+    let real = |path: &Path| path.canonicalize().unwrap_or_else(|_| path.to_owned());
+    real(a) == real(b)
 }
 
 /// A missing file gives the defaults. A damaged one does too; a copy of it is kept with the
