@@ -2,7 +2,8 @@
 //! directly into the text, so that a sheet with few cells far apart needs no more memory than
 //! others.
 
-use super::sheets::{Look, Row, write_number};
+use super::look::{Look, write_number};
+use super::sheets::Row;
 use super::{Stop, Text, rtf};
 use encoding_rs::Encoding;
 use gf_contracts::ErrorCode;
@@ -142,7 +143,8 @@ impl<'a> Parts<'a> {
     }
 
     fn string(&mut self, mut count: usize, mut wide: bool) -> Result<String, ErrorCode> {
-        let mut found = String::new();
+        // Decoded at the end, because a character of two units may be divided.
+        let mut units: Vec<u16> = Vec::new();
         while count > 0 {
             if self.now.0.is_empty() {
                 wide = self.here()?.u8()? & 1 != 0;
@@ -152,10 +154,16 @@ impl<'a> Parts<'a> {
             if some == 0 {
                 return Err(ErrorCode::Corrupt);
             }
-            characters(self.now.take(some * size)?, wide, None, &mut found);
+            let bytes = self.now.take(some * size)?;
+            if wide {
+                let pairs = bytes.as_chunks().0.iter();
+                units.extend(pairs.map(|unit| u16::from_le_bytes(*unit)));
+            } else {
+                units.extend(bytes.iter().map(|&byte| u16::from(byte)));
+            }
             count -= some;
         }
-        Ok(found)
+        Ok(String::from_utf16_lossy(&units))
     }
 
     /// An entry of the list of strings, without its formatting and without how it is read.
@@ -191,6 +199,7 @@ pub fn read(stream: &[u8], text: &mut Text) -> Result<(), Stop> {
         text.page(number)?;
         text.add(name)?;
         let records = stream.get(*place..).unwrap_or_default();
+        text.damaged |= records.is_empty();
         // The other sheets are still worth finding.
         if let Err(failed) = book.sheet(Bytes(records), text) {
             text.damaged_by(failed)?;
@@ -297,7 +306,7 @@ impl Book {
                     outer.get_or_insert(depth);
                 }
                 kind::END if Some(depth) <= outer => break Ok(()),
-                kind::END => depth -= 1,
+                kind::END => depth = depth.saturating_sub(1),
                 // The cells of a chart repeat those of the sheet.
                 kind if depth <= 1 && is_cell(kind) => {
                     if let Err(error) = self.cell(kind, &mut record, &mut row, text) {
@@ -449,6 +458,50 @@ mod tests {
         assert_eq!(parts.entry().unwrap(), "ab中c");
         assert_eq!(parts.entry().unwrap(), "d");
         assert!(parts.entry().is_err());
+    }
+
+    /// Excel divides a string wherever a part is full.
+    #[test]
+    fn characters_of_four_bytes_may_be_divided() {
+        let units: Vec<u8> = "a😀".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let first = [&[3, 0, 1], &units[..4]].concat();
+        let second = [&[1], &units[4..]].concat();
+        let mut parts = Parts::new(Bytes(&first), vec![Bytes(&second)]);
+        assert_eq!(parts.entry().unwrap(), "a😀");
+    }
+
+    fn record(kind: u16, contents: &[u8]) -> Vec<u8> {
+        let length = u16::try_from(contents.len()).unwrap().to_le_bytes();
+        [&kind.to_le_bytes()[..], &length, contents].concat()
+    }
+
+    /// A workbook with one sheet that begins at this place.
+    fn workbook(place: u32) -> Vec<u8> {
+        let name = [&place.to_le_bytes()[..], &[0, 0, 1, 0, b'A']].concat();
+        [
+            record(kind::BEGIN, &[0, 6, 5, 0]),
+            record(kind::SHEET, &name),
+            record(kind::END, &[]),
+        ]
+        .concat()
+    }
+
+    #[test]
+    fn a_sheet_that_is_not_there_is_damage() {
+        let mut text = Text::unlimited();
+        read(&workbook(1 << 20), &mut text).unwrap();
+        assert!(text.damaged);
+        assert_eq!(text.paragraphs().count(), 1);
+    }
+
+    #[test]
+    fn ends_without_a_beginning_are_harmless() {
+        let start = u32::try_from(workbook(0).len()).unwrap();
+        let mut stream = workbook(start);
+        for _ in 0..3 {
+            stream.extend(record(kind::END, &[]));
+        }
+        read(&stream, &mut Text::unlimited()).unwrap();
     }
 
     #[test]

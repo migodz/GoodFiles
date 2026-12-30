@@ -281,6 +281,17 @@ fn unknown_files_are_read_when_they_are_text() {
     assert_eq!(collect_file("a.eml", mail), Ok(on(0, &["one", "two"])));
 }
 
+/// Every server that a mail passes adds some lines before it.
+#[test]
+fn a_mail_with_many_headers_is_recognised() {
+    let route = "Received: from a.example.com (a.example.com [192.0.2.1])\r\n\tby b; date\r\n";
+    let subject = "Subject: one\r\nMIME-Version: 1.0\r\n";
+    let body = "Content-Type: text/html\r\n\r\n<p>two</p>\r\n";
+    let mail = [&route.repeat(200), subject, body].concat();
+    let expected = Ok(on(0, &["one", "two"]));
+    assert_eq!(collect_file("a.eml", mail.as_bytes()), expected);
+}
+
 /// Business systems write them, and Word and Excel open them.
 #[test]
 fn old_documents_may_hold_pages_and_plain_text() {

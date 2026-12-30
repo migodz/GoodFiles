@@ -3,6 +3,7 @@
 pub(crate) mod biff;
 pub(crate) mod html;
 pub(crate) mod legacy;
+pub(crate) mod look;
 pub(crate) mod mime;
 pub(crate) mod office;
 pub(crate) mod open;
@@ -294,6 +295,9 @@ fn extract_from<'a>(
 fn read(mut file: Source, path: &Path, text: &mut Text) -> Result<(), Stop> {
     let mut head = Vec::new();
     file.by_ref().take(4096).read_to_end(&mut head)?;
+    if mime::may_be_message(&head) {
+        file.by_ref().take(64 << 10).read_to_end(&mut head)?;
+    }
     file.rewind()?;
     // By contents, because names lie; only text without a mark of its own needs the name.
     if head.starts_with(b"PK\x03\x04") {

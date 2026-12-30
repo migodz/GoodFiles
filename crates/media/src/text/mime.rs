@@ -8,15 +8,28 @@ use std::io::Read;
 /// Of messages within messages.
 const DEEPEST: usize = 8;
 
+fn is_header(line: &str) -> bool {
+    let name = line.split(':').next().unwrap_or("");
+    name.len() < line.len()
+        && !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Whether nothing but header lines has been read until now, so that what says that it is a
+/// message may still follow. Every server on the way adds some lines at the beginning.
+pub fn may_be_message(head: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.lines();
+    // The last line may be cut off.
+    lines.next_back();
+    let goes_on = |line: &str| line.starts_with([' ', '\t']);
+    lines.clone().next().is_some_and(is_header)
+        && lines.all(|line| is_header(line) || goes_on(line))
+}
+
 /// Whether the beginning of a text is that of a message: header lines, one of which says so.
 pub fn is_message(head: &str) -> bool {
     let mut lines = head.lines().take_while(|line| !line.is_empty());
-    let is_header = |line: &str| {
-        let name = line.split(':').next().unwrap_or("");
-        name.len() < line.len()
-            && !name.is_empty()
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    };
     lines.clone().next().is_some_and(is_header)
         && lines.any(|line| starts_with(line, "mime-version:"))
 }

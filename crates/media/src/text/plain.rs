@@ -3,7 +3,7 @@
 use super::zipped::cut;
 use super::{Stop, Text};
 use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
-use encoding_rs::{Encoding, ISO_2022_JP, UTF_8};
+use encoding_rs::{BIG5, EUC_KR, Encoding, GBK, ISO_2022_JP, SHIFT_JIS, UTF_8};
 use std::io::Read;
 
 /// Read from the file; more is not worth the time for an index.
@@ -77,9 +77,50 @@ pub fn guess(bytes: &[u8]) -> &'static Encoding {
         return UTF_8;
     }
     let sample = &bytes[first..bytes.len().min(first + SAMPLE)];
+    if is_short_chinese(sample) {
+        return GBK;
+    }
     let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
     detector.feed(sample, true);
-    detector.guess(None, Utf8Detection::Deny)
+    let guessed = detector.guess(None, Utf8Detection::Deny);
+    // The last line may end in the middle of a character.
+    let whole = match sample.iter().rposition(|byte| *byte == b'\n') {
+        Some(end) if first + sample.len() < bytes.len() => &sample[..end],
+        _ => sample,
+    };
+    let fits = |encoding: &&'static Encoding| {
+        let decoded = encoding.decode_without_bom_handling_and_without_replacement(whole);
+        decoded.is_some()
+    };
+    let others = [GBK, BIG5, SHIFT_JIS, EUC_KR];
+    let mut fitting = std::iter::once(guessed).chain(others);
+    fitting.find(fits).unwrap_or(guessed)
+}
+
+/// A few words are not enough to tell one encoding from another by how often characters are
+/// used. Whoever reads Chinese expects them to be that if they are common characters of
+/// GB 2312, which always have two bytes above ASCII.
+fn is_short_chinese(sample: &[u8]) -> bool {
+    const SHORT: usize = 40;
+    let (mut common, mut all) = (0, 0);
+    let mut rest = sample;
+    while let Some((&first, after)) = rest.split_first() {
+        rest = after;
+        if first.is_ascii() {
+            continue;
+        }
+        let Some((0xA1..=0xFE, after)) = after.split_first() else {
+            return false;
+        };
+        rest = after;
+        all += 1;
+        // Punctuation and the 3755 characters that are used most.
+        common += usize::from(matches!(first, 0xA1 | 0xA3 | 0xB0..=0xD7));
+        if all > SHORT {
+            return false;
+        }
+    }
+    common * 4 >= all * 3
 }
 
 /// Whether most characters beyond ASCII are valid. A few broken ones, or a beginning or an end
@@ -91,7 +132,7 @@ fn is_utf8(bytes: &[u8]) -> bool {
     }
     let goes_on = |byte: &&u8| **byte & 0xC0 == 0x80;
     let cut = bytes.iter().take(3).take_while(goes_on).count();
-    let (mut valid, mut broken, mut last) = (0_usize, 0_usize, false);
+    let (mut valid, mut broken, mut last) = (0_usize, usize::from(cut > 0), false);
     for chunk in bytes[cut..].utf8_chunks() {
         // Every character has one byte that does not go on with another.
         let first = |byte: &&u8| **byte >= 0xC0;
@@ -113,7 +154,8 @@ fn utf16(sample: &[u8], is_utf8: bool) -> Option<&'static Encoding> {
     // The bytes of other texts can look like Korean, which has many spaces.
     let korean = zeros > sample.len() / 50;
     let usual = |unit: u16| match unit {
-        0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0xA0..=0x06FF | 0x0E00..=0x0E7F => true,
+        0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0xA0..=0x024F | 0x0370..=0x06FF => true,
+        0x0E00..=0x0E7F => true,
         0x2000..=0x206F | 0x3000..=0x30FF | 0x4E00..=0x9FFF | 0xFF00..=0xFF5E => true,
         0xAC00..=0xD7A3 => korean,
         _ => false,
@@ -121,13 +163,15 @@ fn utf16(sample: &[u8], is_utf8: bool) -> Option<&'static Encoding> {
     let pairs = sample.as_chunks::<2>().0;
     let count = |read: fn([u8; 2]) -> u16| pairs.iter().filter(|pair| usual(read(**pair))).count();
     let (little, big) = (count(u16::from_le_bytes), count(u16::from_be_bytes));
-    if little.max(big) < pairs.len() - pairs.len() / 5 {
-        return None;
-    }
-    Some(match little >= big {
-        true => encoding_rs::UTF_16LE,
-        false => encoding_rs::UTF_16BE,
-    })
+    let (most, read, encoding): (_, fn([u8; 2]) -> u16, _) = match little >= big {
+        true => (little, u16::from_le_bytes, encoding_rs::UTF_16LE),
+        false => (big, u16::from_be_bytes, encoding_rs::UTF_16BE),
+    };
+    // Rare Latin letters stand among others. Small numbers in other files look like them.
+    let rare = |pair: &&[u8; 2]| matches!(read(**pair), 0x0100..=0x024F);
+    let rare = pairs.iter().filter(rare).count();
+    let is_text = most >= pairs.len() - pairs.len() / 5 && rare <= pairs.len() / 3;
+    is_text.then_some(encoding)
 }
 
 /// UTF-32, which few programs write and no library reads. Two characters in UTF-16 are never a
@@ -144,6 +188,11 @@ fn utf32(bytes: &[u8]) -> Option<String> {
         characters(units)
     };
     let contents = read(u32::from_le_bytes).or_else(|| read(u32::from_be_bytes))?;
+    // Two small numbers look like a rare character.
+    let rare = contents.chars().filter(|c| *c > '\u{FFFF}').count();
+    if rare > units.len() / 2 {
+        return None;
+    }
     Some(contents.trim_start_matches('\u{FEFF}').to_owned())
 }
 
@@ -185,6 +234,45 @@ mod tests {
             lines(b"some ordinary text\0with a zero"),
             ["some ordinary text with a zero"]
         );
+    }
+
+    #[test]
+    fn very_short_texts_are_chinese_when_they_can_be() {
+        for text in [
+            "你好",
+            "备注",
+            "密码",
+            "电话 13800000000",
+            "姓名：张三",
+            "中文",
+            "测试",
+            "价格 12 元",
+        ] {
+            let bytes = encoding_rs::GBK.encode(text).0;
+            assert_eq!(lines(&bytes), [text]);
+            let big: Vec<u8> = text.encode_utf16().flat_map(u16::to_le_bytes).collect();
+            if text.contains(' ') {
+                assert_eq!(lines(&big), [text]);
+            }
+        }
+        // Accents of European languages stand alone among letters.
+        assert_eq!(lines(b"caf\xE9"), ["café"]);
+        assert_eq!(lines(b"na\xEFve \xFCber"), ["naïve über"]);
+        assert_eq!(lines(b"Gr\xF6\xDFe"), ["Größe"]);
+        for (encoding, text) in [
+            (encoding_rs::WINDOWS_1251, "Привет, мир"),
+            (SHIFT_JIS, "こんにちは"),
+            (BIG5, "電話號碼"),
+        ] {
+            assert_eq!(lines(&encoding.encode(text).0), [text]);
+        }
+    }
+
+    #[test]
+    fn contents_that_are_no_text_are_not_taken_for_utf16() {
+        for pattern in [[1, 2, 0, 3], [0, 1, 0, 2], [5, 0, 9, 1]] {
+            assert_eq!(sample(&pattern.repeat(1024), false), None, "{pattern:?}");
+        }
     }
 
     #[test]
