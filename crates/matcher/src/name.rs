@@ -11,7 +11,7 @@ pub struct Name {
     pub(crate) first: usize,
     /// Whether any character has a reading.
     pub(crate) spoken: bool,
-    /// Whether there are symbols between the words.
+    /// Whether there are symbols that may be left out of a text.
     pub(crate) spaced: bool,
 }
 
@@ -24,13 +24,13 @@ pub(crate) struct Cell {
     /// Range in UTF-16 units.
     pub start: u32,
     pub end: u32,
-    class: Class,
+    pub class: Class,
     /// A word starts here. Every Chinese character is a word of its own.
     pub word: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Class {
+pub(crate) enum Class {
     Lower,
     Upper,
     Digit,
@@ -43,6 +43,10 @@ impl Cell {
     /// Whether pinyin and text may be typed without it.
     pub fn is_symbol(&self) -> bool {
         self.class == Class::Symbol
+    }
+
+    pub fn is_letter(&self) -> bool {
+        matches!(self.class, Class::Lower | Class::Upper)
     }
 }
 
@@ -59,6 +63,11 @@ impl Fingerprint {
             _ => 36 + (code.wrapping_mul(0x9E37_79B1) >> 16) % 28,
         };
         self.0 |= 1 << bit;
+    }
+
+    /// Whether another one has everything that this one has.
+    pub(crate) fn is_in(self, other: Self) -> bool {
+        self.0 & !other.0 == 0
     }
 }
 
@@ -131,9 +140,8 @@ impl Name {
             .iter()
             .position(|cell| !cell.is_symbol())
             .unwrap_or(0);
-        // In `().pdf` the first letter belongs to the extension.
-        let between = self.cells.get(self.first..self.stem).unwrap_or(&[]);
-        self.spaced = between.iter().any(Cell::is_symbol);
+        let after_first = self.cells.get(1..self.stem).unwrap_or(&[]);
+        self.spaced = after_first.iter().any(Cell::is_symbol);
     }
 
     fn stem_len(&self) -> usize {
@@ -212,7 +220,7 @@ fn read(tables: &'static Tables, code: u32) -> (Class, u32, &'static [u16]) {
         return (class, u32::from(folded), &[]);
     }
     let readings = tables.readings(code);
-    if !readings.is_empty() {
+    if !readings.is_empty() || tables.simplified(code) != code {
         return (Class::Ideograph, tables.simplified(code), readings);
     }
     let Some(c) = char::from_u32(code) else {

@@ -495,6 +495,8 @@ pub mod tests {
     fn closing_the_notice_of_a_window_that_appears_does_not_give_up() {
         let (wait, reports) = wait(Duration::ZERO);
         let shown = notice(&wait);
+        // From now on only a message can close the notice.
+        assert_eq!(reports.recv_timeout(LONG), Ok("WebView2"));
         wait.settle();
         // SAFETY: a plain call.
         unsafe { PostMessageW(Some(shown), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();

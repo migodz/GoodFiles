@@ -40,4 +40,4 @@
 | `pnpm test:host` | 测试已构建的应用，仅限 Windows |
 | `pnpm perf` | 测量性能，仅限 Windows |
 
-在 Linux 上可用 `cargo clippy --target x86_64-pc-windows-gnu -p gf-app` 检查 Windows 代码。云端环境已预装浏览器时，设置 `CHROMIUM=<浏览器路径>` 后运行浏览器测试。
+在 Linux 上安装 `gcc-mingw-w64-x86-64` 后，可用 `cargo clippy --target x86_64-pc-windows-gnu -p gf-app` 检查 Windows 代码。SQLite 由 C 源代码编译，因此需要该编译器。云端环境已预装浏览器时，设置 `CHROMIUM=<浏览器路径>` 后运行浏览器测试。

@@ -45,6 +45,23 @@ const freePort = () =>
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/**
+ * Deletes a folder that a test made. The processes of WebView2 end up to about a second after
+ * the application and keep files open until then. `maxRetries` does not help: `rmSync` of
+ * Node 24 reports EPERM at once on Windows.
+ */
+export async function removeFolder(path: string): Promise<void> {
+  const deadline = Date.now() + 10_000;
+  for (;;) {
+    try {
+      return rmSync(path, { recursive: true, force: true });
+    } catch (error) {
+      if (Date.now() > deadline) throw error;
+      await pause(200);
+    }
+  }
+}
+
 /** What the application wrote before it gave up, if it did. */
 function errorLog(data: string): string {
   const file = join(data, "error.log");
@@ -151,9 +168,7 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
       if (app.exitCode !== 0) {
         throw new Error(`The application ended with ${app.exitCode}: ${errorLog(data)}`);
       }
-      if (!options.data) {
-        rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-      }
+      if (!options.data) await removeFolder(data);
     },
   };
 }
