@@ -1,14 +1,14 @@
 # 搜索与指令栏页面规范
 
-本文规定指令栏、搜索结果、移动到文件夹和文件夹内筛选的页面结构、数据、状态与行为。
+本文规定指令栏、搜索结果、智能文件夹、移动到文件夹和文件夹内筛选的页面结构、数据、状态与行为。
 
-页面：[拼音搜索](#拼音搜索-search-pinyin)、[指令栏](#指令栏-palette)、[以拼音执行命令](#以拼音执行命令-palette-command)、[移动到文件夹](#移动到文件夹-palette-move)、[筛选当前文件夹](#筛选当前文件夹-folder-filter)、[无搜索结果](#无搜索结果-search-empty)。
+页面：[拼音搜索](#拼音搜索-search-pinyin)、[结果标签页](#结果标签页)、[指令栏](#指令栏-palette)、[以拼音执行命令](#以拼音执行命令-palette-command)、[移动到文件夹](#移动到文件夹-palette-move)、[筛选当前文件夹](#筛选当前文件夹-folder-filter)、[无搜索结果](#无搜索结果-search-empty)。
 
 坐标与尺寸均为 1440 × 900 中文原型的实测值，单位为像素，以窗口左上角为原点。文字样式按字号、行高、字重书写。
 
 ## 指令栏的共同规则
 
-适用于除“筛选当前文件夹”以外的 5 个页面。各区域高度、行高与匹配文字的外观见[指令栏](../components.md#23-指令栏)，浮层尺寸见[浮层尺寸](../layout.md#6-浮层尺寸)，动画见[各场景](../motion.md#3-各场景)，按键见[指令栏与搜索](../keyboard.md#指令栏与搜索)。
+适用于除“结果标签页”和“筛选当前文件夹”以外的 5 个页面。各区域高度、行高与匹配文字的外观见[指令栏](../components.md#23-指令栏)，浮层尺寸见[浮层尺寸](../layout.md#6-浮层尺寸)，动画见[各场景](../motion.md#3-各场景)，按键见[指令栏与搜索](../keyboard.md#指令栏与搜索)。
 
 ### 结构
 
@@ -29,7 +29,9 @@
 
 - **范围与条件行：** 有所选项目，并且输入为空、首个结果为命令或正在选择移动、复制的目标时，显示所选项目；其他情况显示筛选条件。
 - **所选项目：** 高 28，`surface-selected` 底，无描边，依次为 18 px 文件图标和完整文件名（13 / 20 / 500 `text-primary`）。选中多项时显示 `common.itemCount`。文字最宽 240，超出时在中间截断。
-- **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。范围默认为“全部位置”（`search.scopeAll`），从“在“{folder}”中搜索”（`toolbar.searchHere`）打开时为该文件夹。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过搜索语法输入。
+- **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过搜索语法输入。
+- **范围：** 选项依次为“全部位置”（`search.scopeAll`，默认）、当前文件夹（显示文件夹名称，没有当前文件夹时不显示）、侧栏中的各个磁盘与网络位置、“选择文件夹…”（`search.scopeChoose`）。选择文件夹时，范围包括其子文件夹。
+- **在文件夹中搜索：** 执行“在“秋季画册项目”中搜索”（`toolbar.searchHere`，`magnifying-glass`）时打开指令栏，范围为该文件夹。该命令在文件夹的右键菜单中位于“在双窗格中打开”（`menu.context.openInSplitView`）之后，在空白处的右键菜单中位于“粘贴快捷方式”（`menu.context.pasteShortcut`）之后。
 - 启用类型、修改日期或标签条件后，只显示文件和文件夹，不显示命令与设置。
 - 结果中的日期不含时间：今天和昨天为 `format.today`、`format.yesterday`，往年只显示年、月。其余格式见[日期、数字与大小](../copy.md#4-日期数字与大小)，位置的折叠与文件名的截断见[长度与截断](../copy.md#6-长度与截断)。
 
@@ -43,11 +45,13 @@
 
 ### 操作
 
-- 打开时焦点位于输入框，并在使用期间保持在输入框内；当前结果以 `aria-activedescendant` 标明。对话框的名称为 `aria.commandBar`。
-- Tab 的顺序为输入框、范围与条件、预览中的按钮，然后回到输入框。范围与条件为一个停留位置，左右方向键在其中移动，Enter 打开选项菜单，Delete 移除已选中的条件。
-- 范围与条件显示所选项目时，Tab 为“更改对象”：输入框清空，结果列表改为供选择的文件与文件夹，输入为空时显示 `palette.groupRecent`，输入后显示 `palette.groupFiles` 和 `palette.groupFolders`，没有匹配时显示 `palette.noResults`。Enter 替换处理对象并恢复原输入，Esc 返回且不更改。页脚显示“选择”（`palette.keySelect`）和“更改对象”（`palette.keyChangeTarget`）。
-- 单击结果等同于选中该项后按 Enter。鼠标悬停显示 `surface-hover`，不改变当前结果。右键单击文件或文件夹，显示与文件区域相同的[右键菜单](../components.md#13-菜单)。
-- 按空格键打开[快速预览](../components.md#11-快速预览)，关闭后返回指令栏，输入与当前结果不变。
+- 打开时焦点位于输入框，选择结果时保持在输入框内；当前结果以 `aria-activedescendant` 标明。对话框的名称为 `aria.commandBar`。
+- Tab 的顺序为输入框、范围与条件、预览，然后回到输入框。范围与条件为一个停留位置，左右方向键在其中移动，Enter 打开选项菜单，Delete 移除已选中的条件。
+- 在输入框中按 Shift Tab，焦点直接移至预览中的最后一个控件，显示所选项目时同样有效。预览为一个停留位置，方向键在页码、按钮等控件之间移动，Enter 执行，Tab 或 Esc 返回输入框。预览中没有控件时，两个方向均跳过预览。
+- 范围与条件显示所选项目时，在输入框中按 Tab 为“更改对象”：输入框清空，结果列表改为供选择的文件与文件夹，输入为空时显示 `palette.groupRecent`，输入后显示 `palette.groupFiles` 和 `palette.groupFolders`，没有匹配时显示 `palette.noResults`。Enter 替换处理对象并恢复原输入，Esc 返回且不更改。页脚显示“选择”（`palette.keySelect`）和“更改对象”（`palette.keyChangeTarget`）。
+- 单击结果等同于选中该项后按 Enter。鼠标悬停显示 `surface-hover`，不改变当前结果。右键单击文件或文件夹，或按菜单键，显示与文件区域相同的[右键菜单](operations.md#右键菜单-context-menu)；菜单键作用于当前结果。
+- 使用 ↑ 或 ↓ 选择结果后，按空格键打开[快速预览](../components.md#11-快速预览)，关闭后返回指令栏，输入与当前结果不变。未使用 ↑ 或 ↓ 选择，或选择后继续输入文字时，空格键输入空格，见[指令栏与搜索](../keyboard.md#指令栏与搜索)。
+- Ctrl J 的作用见 [AI 操作菜单](ai.md#ai-操作菜单)。
 - 执行后关闭指令栏，焦点位于文件区域。输入不为空时，Esc 先清除输入，显示[指令栏](#指令栏-palette)的初始内容，范围与条件保持不变；再次按下时关闭，焦点返回打开指令栏的控件。再次打开时，输入与条件为空。
 
 ### 窗口尺寸与语言
@@ -71,6 +75,7 @@
 |---|---|---|
 | 筛选条件 | 280, 152，高 28 | “全部位置” `folder-simple`、“类型” `file`、“修改日期” `calendar-blank`、“标签” `tag`，图标 15，末尾为 11 px `caret-down` |
 | 结果行 | 270, 233，492 × 52 | 文件图标 28；图片为 26 × 26 缩略图，`radius-key`，0.5 px `paper-ring`。右侧为修改日期，12 / 20 / 400 |
+| 在标签页中显示 | 列表最后，492 × 40 | `arrow-square-out` 17 和“在标签页中显示全部结果”（`search.openAsTab`），14 / 20 / 500，与前一行间隔 6。原型未显示该行 |
 | 预览底 | 773, 195，407 × 262 | `surface-well`。文档显示首页，宽 268，水平居中，距顶部 26，上方圆角 6，`shadow-paper`，下方裁切 |
 | 文件名 | 795, 475，行高 26 | 18 / 26 / 600，信息区内边距为上 18、左右 22、下 16，各项间距 14 |
 | 拼音对照 | 795, 515，高 48 | 每字宽 40，间距 2。上为拼音，12 / 20 `text-tertiary`，匹配的字母为 600 `match-text`；下为汉字，18 / 26 / 600。右侧间隔 14 为匹配方式，13 / 20 `text-secondary` |
@@ -78,13 +83,14 @@
 
 ### 数据
 
-- 结果依次分为“最佳匹配”（`search.groupBest`，仅 1 项）、“拼音匹配”（`search.groupPinyin`）、“原文与模糊匹配”（`search.groupFuzzy`）和“文件内容匹配”（`search.groupContent`），组内按匹配程度排列。没有结果的分组不显示。匹配的命令与设置位于文件分组之后，标题为 `palette.groupCommands` 和 `palette.groupSettings`。
+- 结果依次分为“最佳匹配”（`search.groupBest`，仅 1 项）、“拼音匹配”（`search.groupPinyin`）、“原文与模糊匹配”（`search.groupFuzzy`）和“文件内容匹配”（`search.groupContent`），组内按匹配程度排列，指令栏中不提供其他排序方式。没有结果的分组不显示。匹配的命令与设置位于文件分组之后，标题为 `palette.groupCommands` 和 `palette.groupSettings`。
 - 名称中的匹配文字分段标出。例如输入“xmjh”时，“厦门集美海湾.jpg”标出“厦门集”和“海”。
 - 第二行为所在位置。文件内容匹配的第二行为匹配段落，单行，匹配文字居于可见范围，右侧以 `preview.page` 代替日期。
 - 拼音对照只显示匹配的文字，拼音带声调。匹配文字超过 6 个时自动换行，匹配方式移至对照下方。
-- 匹配方式为“拼音首字母匹配”（`search.matchInitials`）、`search.matchFullPinyin`、`search.matchMixed`、`search.matchFuzzySound`、`search.matchExact` 或 `search.matchContent`。后两种不显示拼音对照。
+- 匹配方式为“拼音首字母匹配”（`search.matchInitials`）、`search.matchFullPinyin`、`search.matchMixed`、`search.matchFuzzySound`、`search.matchFuzzy`、`search.matchExact` 或 `search.matchContent`。后三种不显示拼音对照。`search.matchFuzzy` 用于因输入错误或繁简差异而匹配的结果。
 - 属性依次为“位置”（`palette.detailLocation`）、“修改日期”（`palette.detailModified`，含时间）、“大小”（`palette.detailSize`）。文件夹以 `palette.detailContents` 代替大小，值为 `common.itemCountSize`。
-- 页脚左侧为“7 项结果”（`search.resultCount`），数量为全部匹配项，不限于已显示的行。
+- 页脚左侧为“7 项结果”（`search.resultCount`），数量为全部匹配项，不限于已显示的行，不含“在标签页中显示全部结果”。
+- 有匹配的文件或文件夹时，列表最后始终为“在标签页中显示全部结果”，随列表滚动。
 
 ### 状态
 
@@ -93,14 +99,45 @@
 
 ### 操作
 
-- 页脚依次为“选择”（`palette.keySelect`，↑ ↓）、“预览”（`palette.keyPreview`，空格键）、“打开所在位置”（`search.openLocation`，Ctrl Enter）、“打开”（`palette.keyOpen`，Enter）。
+- 页脚依次为“选择”（`palette.keySelect`，↑ ↓）、“预览”（`palette.keyPreview`，空格键）、“打开所在位置”（`search.openLocation`，Ctrl Enter）、“打开”（`palette.keyOpen`，Enter）。当前行为“在标签页中显示全部结果”时，只显示“选择”和“打开”。
 - Enter 使用默认应用打开文件，或在当前标签页中打开文件夹。Ctrl Enter 打开所在文件夹并选中该项。
+- 选中“在标签页中显示全部结果”后按 Enter，或随时按 Ctrl Shift Enter，在[结果标签页](#结果标签页)中显示全部结果，并关闭指令栏。
 - Ctrl Shift F 打开指令栏并只搜索文件内容，“搜索文件内容”（`search.searchContents`）以标签显示在输入内容之前，标签样式见[移动到文件夹](#移动到文件夹-palette-move)。输入为空时按 Backspace 移除标签，恢复搜索全部类别。
 
 ### 窗口尺寸与语言
 
 - 1280 × 720：行高 48，预览底高 196，文件名位于 y 373，对照位于 y 413，属性自 y 475 起。列表超出时滚动。
 - 英文界面仍显示拼音对照。
+
+## 结果标签页
+
+以新标签页显示全部搜索结果，也用于打开智能文件夹。没有单独的原型，结构、尺寸、状态与操作同 [AI 搜索](ai.md#ai-搜索-ai-search)，以下各项除外。
+
+- 功能清单：10.10、10.12、10.13；负责模块：H、D
+
+| 项目 | 搜索结果 | 智能文件夹 |
+|---|---|---|
+| 打开方式 | 指令栏中的“在标签页中显示全部结果”（`search.openAsTab`） | 侧栏“智能文件夹”（`nav.smartFolders`）分组，或在指令栏中按名称打开 |
+| 标签页名称与标题 | ““画册”的搜索结果”（`search.resultsTitle`） | 智能文件夹的名称 |
+| 标签页与类别的图标 | `magnifying-glass` | `folder-simple-star` |
+| 路径栏与类别 | “搜索结果”（`ai.searchResults`） | “智能文件夹”（`nav.smartFolders`） |
+| 侧栏的选中项 | 无 | 该智能文件夹。未固定到侧栏时，无选中项 |
+| “保存为智能文件夹…” | 可用，保存后不可用，更改条件后恢复 | 不可用，更改条件后恢复，保存为新的智能文件夹 |
+
+### 数据
+
+- 条件依次为搜索内容（`magnifying-glass`）、范围（`folder-simple`）、类型（`file`）、修改日期（`calendar-blank`）和标签（`tag`），只列出已设置的条件，选项见[共同规则](#指令栏的共同规则)。
+- 结果包括文件和文件夹，不含命令与设置，不分组。摘要行左侧为 `search.resultCount`。
+- 结果行的名称以 `match` 标出匹配文字。文件内容匹配时，匹配说明为匹配段落；其他匹配方式不显示该行，名称与位置在行内垂直居中。
+- 预览面板的内容与文件区域相同，不显示“匹配依据”及其上方的分隔线。
+- 结果默认按相关程度排列，排序按钮与菜单同 AI 搜索。没有搜索内容、只有其他条件时，“相关程度”不可用，默认按修改日期降序排列。
+
+### 状态与操作
+
+- 更改搜索内容后，搜索结果的标题随之更改；智能文件夹的标题不变。
+- 打开智能文件夹时重新搜索，相对日期按当日计算。更改条件不影响已保存的智能文件夹。
+- 按 F5 重新搜索。横幅与[指令栏的共同规则](#指令栏的共同规则)中的索引状态相同，位于条件下方，宽度与内容列相同。
+- 没有结果时，条件与摘要行保持显示，其下显示 `search.emptyTitle`；没有搜索内容时显示 `state.filterEmpty.title`。均不显示预览面板。
 
 ## 指令栏 `palette`
 
@@ -178,17 +215,18 @@
 
 ### 状态
 
-- 选中“生成摘要”但尚未执行时，只显示处理对象。按 Enter 后开始读取文件，需要授权时先显示[读取权限](ai.md#ai-页面的共同规则)。
+- 选中“生成摘要”但尚未执行时，只显示处理对象。按 Enter 后开始读取文件，需要授权时先显示[读取权限](ai.md#读取权限)对话框。“文件内容”设为“不允许”时，该命令显示但不可用。
 - 生成期间，标题处显示 14 px 进度环和 `ai.generating`，其下为 3 行占位；文字陆续显示，Esc 停止。完成后显示操作按钮，再次按 Enter 不重复执行。
 - 生成失败时，在摘要处显示错误说明与操作，内容见 [AI 页面的共同规则](ai.md#ai-页面的共同规则)。
+- 翻译文档、提取表格、建议名称等命令使用相同的版式，结果见[其他 AI 命令](ai.md#其他-ai-命令)。
 - 当前行为其他命令、文件或文件夹时，预览区与[指令栏](#指令栏-palette)相同。
 
 ### 操作
 
-- 页脚左侧为 `search.resultCount`，右侧与[指令栏](#指令栏-palette)相同。
+- 页脚左侧为 `search.resultCount`，右侧与[指令栏](#指令栏-palette)相同。有匹配的文件或文件夹时，列表最后同样显示[在标签页中显示全部结果](#拼音搜索-search-pinyin)。
 - 执行“生成摘要”后指令栏保持打开，其他命令执行后关闭。
 - “复制”将概述与要点复制为纯文本，并显示 `toast.textCopied`。“写入备注”追加到该文件的备注末尾，保留原有内容，并显示 `toast.notesSaved`。
-- 点击页码，在快速预览中打开对应页面。
+- 点击页码，在快速预览中打开对应页面。摘要生成后，在输入框中按 Shift Tab 移至“写入备注”，再以方向键移至“复制”和各页码，按键规则见[共同规则](#指令栏的共同规则)。
 
 ### 窗口尺寸与语言
 
@@ -227,7 +265,7 @@
 
 ### 状态
 
-- 目标位置有同名文件时，同名检查改为 `warning-circle` 和 `palette.conflictCount`，颜色为 `tag-amber`。仍允许执行，同名文件的处理方式与[拖放的结束规则](../interaction.md#结束)相同。
+- 目标位置有同名文件时，同名检查改为 `warning-circle` 和 `palette.conflictCount`，颜色为 `tag-amber`。仍允许执行，执行后关闭指令栏，并在开始传输前显示[同名文件](operations.md#同名文件-conflict)对话框。开始传输后发现的同名文件，按[拖放的结束规则](../interaction.md#结束)处理。
 - 目标位置尚未读取完成时，内容与同名检查显示占位。网络位置脱机时，该行文字为 `text-tertiary`，不能执行。
 - 当前行为“新建文件夹”时，预览底显示空文件夹，信息区只显示名称、位置和“移动后”。
 
@@ -267,7 +305,7 @@
 
 ### 数据
 
-- 预览面板的属性为 `preview.type`、`preview.dimensions`、`preview.size`、`preview.modified`、`preview.location`。
+- 预览面板的属性依次为标签（`preview.tags`）、类型（`preview.type`）、尺寸（`preview.dimensions`）、大小（`preview.size`）、修改日期（`preview.modified`）、位置（`preview.location`）。没有标签时不显示标签行，图中的文件没有标签。没有备注时不显示备注。
 - 图层标题为“图层，18 个”（`preview.layers`），13 / 20 `text-tertiary`。图层标签高 28，圆角 7，`surface-well` 底，左右内边距 10，标签间距 8；图标 14，文字图层为 `text-t`，图片图层为 `image`，形状图层为 `square`。最多显示一行，其余不显示。
 - 筛选文字过长时，输入内容向左滚动，光标保持可见；匹配数量与右侧按键不移位。
 
@@ -333,7 +371,7 @@
 - 焦点保持在输入框。↓ 选中首个操作项，↑ ↓ 在操作项之间循环，Enter 执行当前项。没有当前项时，Enter 不执行操作。
 - Esc 清除输入，再次按下时关闭指令栏。
 - “搜索全部位置”将范围改为全部位置，保留输入内容与其他条件。“搜索文件内容”保留输入内容、范围与条件。
-- “使用 AI 查找”以输入内容作为描述，打开 [AI 搜索](ai.md#ai-搜索-ai-search)。
+- “使用 AI 查找”以输入内容作为描述，打开 [AI 搜索](ai.md#ai-搜索-ai-search)。在本页中，Ctrl J 直接执行该项，不打开“AI 操作”菜单。“文件名和属性”设为“不允许”时，该项不可用，表现见[读取权限](ai.md#读取权限)。
 - 移除范围或其他条件后，立即重新搜索。
 
 ### 窗口尺寸与语言

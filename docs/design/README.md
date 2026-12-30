@@ -13,7 +13,7 @@
 | [motion.md](motion.md) | 动效令牌、各场景的动画、减少动态效果 |
 | [keyboard.md](keyboard.md)、[keymap.json](keymap.json) | 键盘操作规则与快捷键 |
 | [copy.md](copy.md)、[copy/](copy/) | 文案写作规则、术语表、日期与数字格式，中英文界面文案 |
-| [screens/](screens/) | 各页面的规范：尺寸、内容、状态、操作、快捷键与数据来源 |
+| [screens/](screens/) | 各页面的规范：尺寸、内容、状态、操作与快捷键，以及使用的契约 |
 | [screenshots/](screenshots/) | 55 个界面及组件页的参考截图，浅色为 `<编号>.webp`，深色为 `<编号>-dark.webp` |
 | [visual-review.md](visual-review.md) | 界面审核的步骤、检查项与允许误差 |
 | [tokens.json](tokens.json) | 颜色、文字、圆角、尺寸、层级与动效的取值 |
@@ -21,11 +21,11 @@
 | [prototypes/](prototypes/) | 55 个界面及组件页的 HTML 原型 |
 | [tools/](tools/) | 令牌生成与比对、截图、尺寸测量、示例图片生成 |
 
-各页面的规范按功能分为八个文件：
+各页面的规范按功能分为八个文件，各界面使用的契约及尚缺的数据见 [screens/data.md](screens/data.md)：
 
 | 文件 | 页面 |
 |---|---|
-| [browse.md](screens/browse.md) | 窗口框架、文件夹、紧凑列表、分栏、时间线、多选、主页、双窗格 |
+| [browse.md](screens/browse.md) | 列表、紧凑列表、图库、分栏、时间线、多选、双窗格、主页 |
 | [images.md](screens/images.md) | 图片库、等高排列、瀑布流、图片查看、裁剪、调整、比较，以及各类型文件的预览 |
 | [search.md](screens/search.md) | 全局搜索、命令、移动到文件夹、无结果、拼音匹配、文件夹内筛选 |
 | [ai.md](screens/ai.md) | 用描述查找文件、整理建议、AI 重命名 |

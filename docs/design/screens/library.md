@@ -17,11 +17,12 @@
 - 坐标与尺寸的单位为 px，以窗口左上角为原点，除另行注明外，取自 1440 × 900、中文界面。
 - 侧栏、标签栏、路径栏的位置与各级宽度见 [layout.md 第 1 节](../layout.md#1-主窗口结构)、[第 2 节](../layout.md#2-宽度分级)，组件见 [components.md](../components.md#5-侧栏) 第 5 至 7 节。列表的列在宽度不足时的取舍见 [layout.md 第 4 节](../layout.md#列表列宽)。
 - 除另行注明外，“位置”均为所在文件夹的末两级，以“/”分隔，悬停显示完整路径。文件名与位置的截断见 [copy.md 第 6 节](../copy.md#6-长度与截断)。
+- Tab 的区域顺序与停留位置见 [interaction.md 第 6 节](../interaction.md#6-焦点)，各页只列出例外。
 - 空状态的版式见[空文件夹](states.md#空文件夹-state-empty)，图形为该节规定的图标底板，图标与文案由各页规定。读取中的显示见 [interaction.md 第 7 节](../interaction.md#7-反馈与读取)。
 
 ## 最近使用 `recent`
 
-按使用时间列出过去 30 天打开或编辑过的文件，以及进入过的文件夹。由侧栏的“最近使用”（`nav.recent`）或主页的“查看全部”进入。原型为列表视图，选中一个文件。
+按使用时间列出保留期限内打开或编辑过的文件，以及进入过的文件夹。由侧栏的“最近使用”（`nav.recent`）或主页的“查看全部”进入。原型为列表视图，选中一个文件。
 
 - 原型：[中文](../prototypes/recent.html)、[英文](../prototypes/en/recent.html)、[1280 × 720](../prototypes/1280x720/recent.html)
 - 参考截图：[浅色](../screenshots/recent.webp)、[深色](../screenshots/recent-dark.webp)
@@ -44,9 +45,10 @@
 
 ### 数据
 
-- 按使用时间倒序排列。每个项目只保留最近一次记录。分组依次为 `group.today`、`group.yesterday`、`group.earlierThisWeek`、`group.lastWeek`、`group.earlierThisMonth`、`group.earlier`，没有项目的组不显示。超过 30 天的记录不显示。
+- 只显示保留期限内的记录。期限取自 `settings.historyDays`，默认 30 天，0 为不自动清除。
+- 按使用时间倒序排列。每个项目只保留最近一次记录。分组依次为 `group.future`、`group.today`、`group.yesterday`、`group.earlierThisWeek`、`group.lastWeek`、`group.earlierThisMonth`、`group.lastMonth`、`group.earlierThisYear`、`group.earlier`，没有项目的组不显示。
 - 文件夹卡片为最近使用的 4 个文件夹，不足 4 个时按实际数量显示，宽度不变；没有时省略整个区域，表头上移至 y 246。本页按时间分组时仍显示卡片，为[文件夹卡片](../layout.md#文件夹卡片)规则的例外。
-- `recent.summary` 的数量为文件与文件夹卡片之和。
+- `recent.summary` 的数量为文件与文件夹卡片之和，天数为保留期限。期限为 0 时只显示数量（`common.itemCount`）。
 - 使用时间：今天和昨天只显示时刻，更早显示简短日期与时刻，例如“12 月 28 日 18:30”，格式见 [copy.md 第 4 节](../copy.md#4-日期数字与大小)。悬停时显示完整日期与时间。
 - 预览面板的属性依次为“标签”（`preview.tags`，`tag`）、“类型”（`preview.type`，`file`）、“位置”（`preview.location`，`folder-simple`）、“修改日期”（`preview.modified`，`calendar-blank`）、“上次使用”（`recent.lastUsed`，`clock`）。
 - 记录只保存在本机，不包括[隐私与权限](settings.md#隐私与权限-settings-privacy)中排除的文件夹及其子文件夹。添加排除的文件夹后，立即移除其中项目的记录。
@@ -57,14 +59,14 @@
 - **文件已移动或删除：** 图标为 20 px `file-dashed`，名称与扩展名为 `text-tertiary`，位置列为“文件已移动或删除”（`recent.missing`）。选中后，预览底居中显示 48 px `file-dashed`，`text-tertiary`；属性只有原位置与上次使用；底部为“查找此文件”（`recent.missingFind`，主要按钮）与“从列表中移除”（`recent.remove`，次要按钮），不显示 Enter 键帽。
 - **位置未连接：** 名称为 `text-tertiary`，图标与位置保持不变，不按已移动处理。
 - **没有记录：** 图标为 `clock`，文案为 `state.recentEmpty.title`、`state.recentEmpty.description`，“清除列表…”不可用。
-- **已关闭记录：** 文案为 `state.recentOff.title`、`state.recentOff.description`，按钮为“记录设置”（`recent.settingsLink`），打开隐私与权限。不显示摘要与视图栏。
+- **已关闭记录：** `settings.keepRecent` 关闭时，文案为 `state.recentOff.title`、`state.recentOff.description`，按钮为“记录设置”（`recent.settingsLink`），打开隐私与权限。不显示摘要与视图栏。
 
 ### 操作
 
-- 焦点初始位于文件区域，键盘位置在首个文件夹卡片。Tab 依次移至视图切换、筛选、“清除列表…”、文件区域、预览面板。
+- 焦点初始位于文件区域，键盘位置在首个文件夹卡片。文件夹卡片与文件同属文件区域，为一个停留位置。
 - 双击或按 Enter 打开项目，“打开所在位置”在当前标签页中打开所在文件夹并选中该文件，“清除列表…”打开[清除最近使用的记录](#清除最近使用的记录)。对已移动或删除的文件，不执行打开，焦点移至“查找此文件”。
 - “查找此文件”打开[指令栏](search.md#指令栏-palette)并填入文件名，范围为全部位置。
-- Delete 或“从列表中移除”只删除记录，不删除文件，并显示通知 `recent.removed`，含“撤销”（`common.undo`），撤销后以 `undo.recentRestored` 播报。Shift Delete 仍为永久删除文件，须确认。
+- Delete、Ctrl D 与“从列表中移除”只移除记录，不删除文件，并显示通知 `recent.removed`，含“撤销”（`common.undo`）。撤销后恢复原使用时间，并以 `undo.recentRestored` 播报。Shift Delete 不执行操作。
 - 右键菜单在通用项目之外增加“从列表中移除”（Delete），位于“删除”之前，“删除”不显示快捷键。
 - 点击分组标题，或焦点位于其上时按 Enter，收起或展开该组，收起状态不保存。时间线视图以使用时间代替修改日期。所选视图单独保存。
 
@@ -88,7 +90,7 @@
 | 标签页、侧栏、路径栏 | 通用位置 | 图标为 `trash`，路径栏只有一段“回收站”（`recycleBin.title`） |
 | 标题 | 300, 104，高 44 | “回收站”，`text-size-title`；间隔 14 为“23 个项目，占用 4.6 GB”（`recycleBin.summary`），`text-size-body`，`text-tertiary` |
 | 说明 | 300, 154，高 20 | `recycleBin.description`，`text-size-body`，`text-secondary` |
-| 视图栏 | y 194，高 32 | 左侧为列表、图库，自 x 288 起，各宽 75，间距 2。右侧依次为筛选 751.3、排序和分组 781.3（`toolbar.sortAndGroup`，`arrows-down-up`），均为 28 × 28；“全部还原”（`recycleBin.restoreAll`），819.3，80 × 32，次要按钮；“清空回收站…”（`recycleBin.empty`），909.3，106.8 × 32，次要按钮，文字为 `danger`。后三项间距 10 |
+| 视图栏 | y 194，高 32 | 左侧为列表、图库，自 x 288 起，各宽 75，间距 2。右侧依次为筛选 751.3、排序和分组 781.3（`toolbar.sortAndGroup`，`arrows-down-up`），均为 28 × 28；“全部还原”（`recycleBin.restoreAll`），819.3，80 × 32，次要按钮；“清空回收站…”（`recycleBin.empty`），909.3，106.8 × 32，次要按钮，文字为 `danger`。后三项间距 10。“全部还原”与“清空回收站…”针对所选磁盘的全部项目 |
 | 磁盘卡片 | y 246，高 94，每行 3 个，宽 229.3，间距 14 | 圆角 `radius-menu`，内边距上 16、左右 16。首行为 18 px 图标（全部磁盘 `trash`，磁盘 `hard-drive`）、名称（14 px、字重 600）与右侧的项目数（`common.itemCountShort`，`text-size-label`，`text-tertiary`）。全部磁盘的第二行 y 293 为“占用 4.6 GB”（`recycleBin.used`）；磁盘的 y 294 为容量条，占满内宽，高 5，底轨 `surface-track`，填充 `text-primary`，y 308 为“已用 1.2 GB，上限 25 GB”（`recycleBin.driveCapacity`）。文字均为 `text-size-caption`，行高 16，`text-tertiary` |
 | 表头 | y 360，高 36 | “已删除的项目”（`recycleBin.itemsHeading`），x 300；“原位置”（`column.originalLocation`），x 600，宽 200；“删除日期”（`column.dateDeleted`），x 812，宽 132；“大小”（`column.size`），x 956，宽 60，右对齐。名称占用剩余宽度；中文界面的日期列宽为 112 时，多余宽度归名称列。`text-size-caption`，`text-tertiary`，排序列的样式见[列表](browse.md#列表-browse-list) |
 | 文件行 | y 396 起，290 至 1026，高 `size-row` | 图标或缩略图宽 24，x 300；名称 x 336；其余列为 `text-size-label`，`text-tertiary` |
@@ -107,20 +109,21 @@
 
 ### 状态
 
-- **磁盘卡片：** 单选，默认为“全部磁盘”。选中为 `surface-selected` 底，不带描边，数字改为 `text-secondary`；未选中为 1 px `ring` 描边，悬停为 `surface-hover`。选择后，摘要、列表、“全部还原”与清空均只针对该磁盘，清空按钮的文字改为 `recycleBin.emptyDrive`。每次进入页面恢复为“全部磁盘”。
+- **磁盘卡片：** 单选，默认为“全部磁盘”。选中为 `surface-selected` 底，不带描边，数字改为 `text-secondary`；未选中为 1 px `ring` 描边，悬停为 `surface-hover`。选中的卡片为所选磁盘，选中“全部磁盘”时为全部磁盘。摘要与列表只包含所选磁盘的项目。选择单个磁盘时，清空按钮的文字改为 `recycleBin.emptyDrive`。每次进入页面恢复为“全部磁盘”。
+- **启用筛选：** 列表只显示符合条件的项目，摘要仍为所选磁盘的全部项目。“全部还原”与清空按钮不可用，工具提示为 `recycleBin.clearFilterFirst`。
 - **只有一个磁盘：** 不显示卡片，表头上移至 y 246。
-- **接近上限：** 剩余空间低于上限的 10% 时，该磁盘的容量条填充改为 `danger`，卡片下方间隔 12 显示 14 px `warning-circle` 与 `recycleBin.nearlyFull`，`text-size-caption`，`danger`，高 20，其后内容下移 32。只在筛选范围包含该磁盘时显示。
+- **接近上限：** 剩余空间低于上限的 10% 时，该磁盘的容量条填充改为 `danger`，卡片下方间隔 12 显示 14 px `warning-circle` 与 `recycleBin.nearlyFull`，`text-size-caption`，`danger`，高 20，其后内容下移 32。选择“全部磁盘”或该磁盘时显示。
 - **没有项目：** 图标为 `trash`，文案为 `state.recycleBinEmpty.title`、`state.recycleBinEmpty.description`，“全部还原”与清空按钮不可用，磁盘卡片保留。
 - **还原中：** 项目立即从列表中移除，失败时恢复并显示 `error.restoreFailed`，操作为 `error.restoreFailedAction`。预计超过 2 秒时，在[传输](operations.md#传输-transfers)中显示进度。
 
 ### 操作
 
-- 焦点初始位于文件列表。Tab 依次移至视图切换、筛选、排序和分组、“全部还原”、清空按钮、磁盘卡片、文件列表、预览面板。磁盘卡片为一个停留位置，左右方向键切换并立即筛选。
+- 焦点初始位于文件列表。磁盘卡片为一个停留位置，位于视图栏与文件列表之间，左右方向键切换所选磁盘并立即生效。
 - 双击或按 Enter 打开[属性](operations.md#属性-properties)，不打开文件或文件夹。空格键打开[快速预览](#快速预览-quick-preview)。
-- “还原”恢复到原位置。原文件夹不存在时重新创建；存在同名文件时显示[同名文件](operations.md#同名文件-conflict)对话框。完成后显示 `recycleBin.restoredOne` 或 `recycleBin.restored`；全部项目位于同一文件夹时，通知含“查看”（`recycleBin.showInFolder`），打开该文件夹并选中已还原的项目。
+- “还原”恢复到原位置。原文件夹不存在时重新创建；存在同名文件时显示[同名文件](operations.md#同名文件-conflict)对话框，使用移动的文案（`conflict.descriptionMove` 等）。完成后显示 `recycleBin.restoredOne` 或 `recycleBin.restored`；全部项目位于同一文件夹时，通知含“查看”（`recycleBin.showInFolder`），打开该文件夹并选中已还原的项目。
 - “还原到…”打开[移动到文件夹](search.md#移动到文件夹-palette-move)，处理对象为所选项目，不改变原位置记录。
-- Delete、Shift Delete 与“永久删除”均打开[永久删除确认](operations.md#永久删除确认-delete-confirm)。清空按钮打开[清空回收站](#清空回收站-recycle-bin-empty)。
-- “全部还原”不显示确认对话框，处理筛选范围内的全部项目。
+- Delete、Ctrl D、Shift Delete 与“永久删除”均打开[永久删除确认](operations.md#永久删除确认-delete-confirm)。清空按钮打开[清空回收站](#清空回收站-recycle-bin-empty)。
+- “全部还原”还原所选磁盘的全部项目，包括列表中尚未读取的项目，不显示确认对话框。
 - 右键菜单依次为“还原”（`menu.context.restore`）、“还原到…”、“预览”（`menu.context.preview`）、“属性”（`menu.context.properties`），分隔线后为“永久删除”（`menu.context.deletePermanently`，`danger`）。重命名、剪切、复制、标签、共享、AI 操作不可用。
 - 向页面空白处拖入文件等同于移到回收站。将项目拖到其他文件夹等同于“还原到…”。
 
@@ -162,7 +165,7 @@
 
 ### 操作
 
-- 多个项目存在同名文件时，在同一个[同名文件](operations.md#同名文件-conflict)对话框中处理。
+- 多个项目存在同名文件时，在同一个[同名文件](operations.md#同名文件-conflict)对话框中处理，使用移动的文案。
 - “更多操作”包含“属性”（`menu.context.properties`）与“全选”（`menu.context.selectAll`）。
 - Esc 或“取消选择”清除选择，键盘位置不变。Enter 打开所选项目的合并属性。Tab 顺序为列表、预览面板、操作栏。
 
@@ -173,7 +176,7 @@
 
 ## 清空回收站 `recycle-bin-empty`
 
-永久删除回收站中的全部项目之前的确认。点击“清空回收站…”（`recycleBin.empty`）或“清空此磁盘的回收站…”（`recycleBin.emptyDrive`）时出现。
+永久删除所选磁盘回收站中的全部项目之前的确认。点击“清空回收站…”（`recycleBin.empty`）或“清空此磁盘的回收站…”（`recycleBin.emptyDrive`）时出现。
 
 - 原型：[中文](../prototypes/recycle-bin-empty.html)、[英文](../prototypes/en/recycle-bin-empty.html)、[1280 × 720](../prototypes/1280x720/recycle-bin-empty.html)
 - 参考截图：[浅色](../screenshots/recycle-bin-empty.webp)、[深色](../screenshots/recycle-bin-empty-dark.webp)
@@ -183,7 +186,7 @@
 
 | 区域 | 位置与尺寸 | 内容 |
 |---|---|---|
-| 对话框 | 470, 317.5，500 × 265，居中 | `surface-raised`，`radius-dialog`，`shadow-overlay`，遮罩为 `scrim`，背景为回收站页面。上内边距 26，左右 28 |
+| 对话框 | 470, 317，500 × 265，居中，坐标取整数像素 | `surface-raised`，`radius-dialog`，`shadow-overlay`，遮罩为 `scrim`，背景为回收站页面。上内边距 26，左右 28 |
 | 标题 | 高 28 | “清空回收站？”（`dialog.emptyRecycleBin.title`），`text-size-panel` |
 | 说明 | 上间距 6，行高 22 | `dialog.emptyRecycleBin.description`，`text-size-body`，`text-secondary` |
 | 磁盘列表 | 上间距 16，每行 45，含上沿 1 px `line`，末行下沿另有 1 px `line` | 18 px `hard-drive`，`text-secondary`；磁盘名称，14 px、字重 500；项目数（`common.itemCount`），`text-size-label`，`text-tertiary`；大小宽 64，右对齐，`text-size-label` |
@@ -191,7 +194,8 @@
 
 ### 数据
 
-- 列表包含筛选范围内有项目的磁盘，顺序与磁盘卡片相同，不列出项目。只涉及一个磁盘时不显示列表，数量与大小见说明。
+- 说明中的数量与大小为所选磁盘的全部项目。选择“全部磁盘”时，列表包含有项目的磁盘，顺序与磁盘卡片相同，不列出项目。只涉及一个磁盘时不显示列表。
+- 契约的 `EmptyRecycleBin` 没有磁盘参数，执行后清空全部磁盘，只在选择“全部磁盘”时使用。选择单个磁盘时不得调用；契约增加磁盘参数之前，先读取该磁盘的全部项目，再以 `Purge` 指定这些项目。
 - 打开期间回收站内容发生变化时，数量与大小随之更新。超过 6 个磁盘时，列表在内部滚动。
 
 ### 状态
@@ -206,7 +210,7 @@
 
 ### 窗口尺寸与语言
 
-- 1280 × 720：对话框位于 390, 227.5，尺寸不变。英文说明为两行，对话框高 287。
+- 1280 × 720：对话框位于 390, 227，尺寸不变。英文说明为两行，对话框高 287，y 306。
 
 ## 标签中的项目 `tag`
 
@@ -244,7 +248,7 @@
 
 ### 操作
 
-- 焦点初始位于首个项目。Tab 依次移至视图切换、滑块、筛选、排序和分组、“管理标签”、文件区域、操作栏。
+- 焦点初始位于首个项目。缩略图大小滑块单独为一个停留位置，位于视图栏的其他控件之后。
 - “移除此标签”从所选项目中移除当前标签，项目立即消失，显示 `toast.untagged`，含“撤销”（`common.undo`）。不改变文件与其他标签。
 - 点击分组标题的文件夹名称，在当前标签页中打开该文件夹。“打开所在位置”打开项目所在文件夹并选中该项目。
 - 从其他窗口拖入文件，为其添加当前标签，不移动文件。
@@ -271,7 +275,7 @@
 | 标题 | 300, 104，高 44 | “标签管理”（`tag.pageTitle`）；间隔 14 为“7 个标签”（`tag.summary`） |
 | 说明 | 300, 154，高 20 | `tag.pageDescription`，单行，`text-secondary` |
 | 新建标签 | 914, 110，102 × 32 | “新建标签”（`tag.new`，`plus` 15），主要按钮 |
-| 表头 | y 198，高 33，下沿 1 px `line` | “名称”（`column.name`），x 300；“项目”（`tag.columnItems`），x 822，宽 84，右对齐；“侧栏”（`tag.columnSidebar`），x 920，宽 52，居中。`text-size-caption`，`text-tertiary` |
+| 表头 | y 198，高 33，下沿 1 px `line` | “名称”（`column.name`），x 300；“项目”（`tag.columnItems`），x 825，宽 84，右对齐；“侧栏”（`tag.columnSidebar`），x 923，宽 52，居中。`text-size-caption`，`text-tertiary` |
 | 标签行 | y 237 起，290 至 1026，高 62，圆角 `radius-preview`，间距 14 | 见下 |
 | 编辑面板 | 1044, 56，384 × 832 | 外观同[预览面板](../components.md#10-预览面板)。工具行左侧为 `caret-double-right`（`tooltip.closePanel`），右侧为 `trash`（`tag.delete`）与 `dots-three`（`tooltip.moreActions`） |
 | 面板预览底 | 1056, 104，360 × 262 | 最近添加的 3 个项目叠放，倾斜 −1°、−8°、7°；其下 y 320 居中显示[标签](../components.md#17-标签)样式，高 22，随名称与颜色更新 |
@@ -314,11 +318,11 @@
 - “删除标签”不显示确认对话框，立即从全部项目中移除该标签，选中下一行，并显示通知 `tag.deleted`，含“撤销”（`common.undo`）。撤销后恢复名称、颜色、顺序和项目，并以 `undo.tagRestored` 播报。
 - “合并到…”打开[合并标签](#合并标签)。完成后选中目标标签，显示通知 `tag.merged`，含“撤销”，撤销的结果与删除相同。
 - “新建标签”打开[新建标签](#新建标签)，新标签位于列表末尾并选中。
-- 焦点初始位于标签列表。Tab 依次移至“新建标签”、标签列表、编辑面板；列表为一个停留位置，左右方向键在行内的侧栏按钮与更多操作之间移动。关闭面板后，单击行重新打开。
+- 焦点初始位于标签列表。Tab 的顺序为“新建标签”、标签列表、编辑面板。列表为一个停留位置，左右方向键在行内的侧栏按钮与更多操作之间移动。编辑面板中，名称输入框与颜色各为一个停留位置，其余控件为一个停留位置。关闭面板后，单击行重新打开。
 
 ### 窗口尺寸与语言
 
-- 1280 × 720：标题 y 96，说明 y 134，“新建标签”810, 98；表头 y 168，项目 x 718，侧栏 x 816；行 y 207 起，高 54；面板 932, 56，336 × 652，预览底高 206，标签样式 y 270.6，名称 y 324，颜色 y 372，按钮间距 10，开关 y 414，分隔线 y 460，“最近添加”只显示 2 项，底部 y 662。
+- 1280 × 720：标题 y 96，说明 y 134，“新建标签”810, 98；表头 y 168，项目 x 721，侧栏 x 819；行 y 207 起，高 54；面板 932, 56，336 × 652，预览底高 206，标签样式 y 270.6，名称 y 324，颜色 y 372，按钮间距 10，开关 y 414，分隔线 y 460，“最近添加”只显示 2 项，底部 y 662。
 - 英文界面：“新建标签”宽 101.4，各列位置不变。
 
 ## 快速预览 `quick-preview`
@@ -362,7 +366,7 @@
 
 ### 操作
 
-- 焦点初始位于内容区。Tab 依次移至“打开”、收藏、共享、更多操作、关闭、页面按钮、缩放按钮，并在对话框内循环。缩略图不是 Tab 停留位置。
+- 焦点初始位于内容区。Tab 在内容区、顶部操作与底部按钮之间循环，各为一个停留位置。焦点位于按钮上时，←、→ 在同一停留位置的按钮之间移动，不切换项目。缩略图不是停留位置。
 - ↑、↓、←、→ 切换当前列表中的项目，列表的选择与滚动位置同步变化。图库中 ↑、↓ 与 ←、→ 均按显示顺序切换到相邻项目。
 - Page Up、Page Down 切换页面，没有页面的文件中为滚动一屏。点击缩略图转到对应页面，缩略图栏随之滚动，使当前页可见。
 - Ctrl +、Ctrl −、Ctrl 0 分别为放大、缩小、适合窗口。放大与缩小从当前比例起，按 25%、50%、75%、100%、125%、150%、200%、300%、400% 逐级改变。Ctrl 滚轮以光标位置为中心缩放。
@@ -388,7 +392,7 @@
 
 | 区域 | 位置与尺寸 | 内容 |
 |---|---|---|
-| 标签栏、侧栏、路径栏 | 与原文件夹相同 | 当前位置不变 |
+| 标签栏、侧栏、路径栏 | 与打开前相同 | 当前位置不变 |
 | 标题 | 300, 104，高 44 | “批量重命名”（`ai.renameTitle`），`text-size-title` |
 | 说明 | 300, 154，高 20 | 所选项目全部为图片时为 `ai.renameDescription`，否则为 `batchRename.description`，`text-size-body`，`text-secondary` |
 | 表头 | 300, 196，716 × 31，下沿 1 px `line` | “全选”（`ai.renameSelectAll`），x 300；“原名称”（`ai.renameCurrentName`），x 388；“新名称”（`ai.renameNewName`），x 622。`text-size-caption`，`text-tertiary` |
@@ -409,8 +413,8 @@
 | 替换文字 `batchRename.replace` | `text-aa`，`tag-green` | “查找” `batchRename.find`，“替换为” `batchRename.replaceWith` | `batchRename.replaceSummary` |
 | 添加文字 `batchRename.addText` | `cursor-text`，`tag-gray` | “文字” `batchRename.text`，“位置” `batchRename.position` | `batchRename.addTextStart`、`batchRename.addTextEnd` |
 | 添加日期 `batchRename.addDate` | `calendar-blank`，`tag-blue` | “格式” `batchRename.format`，“位置” | `batchRename.dateTakenStart`、`batchRename.dateTakenEnd`、`batchRename.dateModifiedStart`、`batchRename.dateModifiedEnd` |
-| 添加序号 `batchRename.addNumber` | `hash`，`tag-amber` | “起始序号” `batchRename.numberStart`，“位数” `batchRename.numberDigits`，“位置” | `batchRename.numberSummaryStart`、`batchRename.numberSummaryEnd` |
-| 更改大小写 `batchRename.changeCase` | `text-t`，`tag-violet` | “范围” `batchRename.caseTarget`，“大小写” `batchRename.case` | `batchRename.caseNameLower`、`batchRename.caseNameUpper`、`batchRename.caseNameCapitalize`、`batchRename.caseExtensionLower`、`batchRename.caseExtensionUpper` |
+| 添加序号 `batchRename.addNumber` | `hash`，`tag-violet` | “起始序号” `batchRename.numberStart`，“位数” `batchRename.numberDigits`，“位置” | `batchRename.numberSummaryStart`、`batchRename.numberSummaryEnd` |
+| 更改大小写 `batchRename.changeCase` | `text-t`，`tag-amber` | “范围” `batchRename.caseTarget`，“大小写” `batchRename.case` | `batchRename.caseNameLower`、`batchRename.caseNameUpper`、`batchRename.caseNameCapitalize`、`batchRename.caseExtensionLower`、`batchRename.caseExtensionUpper` |
 | 移除字符 `batchRename.removeChars` | `minus-square`，`tag-rose` | “位置”，“字符数” `batchRename.charCount` | `batchRename.removeCharsStart`、`batchRename.removeCharsEnd` |
 
 - 规则按从上到下的顺序应用，后一条处理前一条的结果。同一类型允许添加多次。除更改大小写外，规则只处理扩展名之前的部分；文件夹没有扩展名。
@@ -419,7 +423,7 @@
 - 日期格式为 20261018、2026-10-18、261018，默认为第一种。所选项目均为图片时使用拍摄日期，没有拍摄日期的图片使用修改日期；含有其他项目时，全部使用修改日期。
 - 序号默认从 1 开始、两位，位数不足时补零，按清单的顺序递增，只计入已勾选的项目。
 - “范围”为名称（`column.name`）或扩展名（`batchRename.extension`）。大小写为 `batchRename.lowercase`、`batchRename.uppercase`、`batchRename.capitalize`，扩展名只提供前两项。
-- 清单按原文件夹的排序排列。没有缩略图的项目在相同区域内居中显示 22 px 图标。
+- 清单按打开前页面的排序排列。没有缩略图的项目在相同区域内居中显示 22 px 图标。
 - 新名称中新增或更改的部分使用 `match` 底、`match-text` 文字，圆角 `radius-marquee`；相邻规则产生的部分分别显示底色。
 - “应用 10 项更改”的数量为已勾选且名称有变化的项目。
 
@@ -428,21 +432,22 @@
 - **打开时：** 全部项目已勾选，只有一条“替换文字”规则。规则不保存到下一次。
 - **当前行：** `surface-selected`，原名称与扩展名改为 `text-secondary`，悬停为 `surface-hover`。
 - **取消勾选：** 新名称显示原名称，`text-tertiary`，不计入数量与序号。
-- **名称无效或重复：** 该行右侧显示 14 px `warning-circle` 与“名称无效”（`batchRename.invalid`）或“名称重复”（`batchRename.duplicate`），`text-size-caption`，`danger`；悬停时显示 `error.nameInvalidChars`、`error.nameReserved`、`error.nameTrailing`、`error.nameEmpty`、`error.nameTooLong` 或 `error.nameExists`。重复以全部更改完成后的名称判断，包括文件夹中未选中的项目，允许两个项目互换名称。存在任一标记时，“应用”不可用。
+- **名称无效或重复：** 该行右侧显示 14 px `warning-circle` 与“名称无效”（`batchRename.invalid`）或“名称重复”（`batchRename.duplicate`），`text-size-caption`，`danger`；悬停时显示 `error.nameInvalidChars`、`error.nameReserved`、`error.nameTrailing`、`error.nameEmpty`、`error.nameTooLong` 或 `error.nameExists`。重复以全部更改完成后的名称判断，包括文件夹中未选中的项目，允许两个项目互换名称。所选项目来自多个文件夹时，按各自所在的文件夹判断。存在任一标记时，“应用”不可用。
 - **没有变化或没有勾选：** “应用”不可用。
 - **AI 功能关闭：** 不显示“使用 AI 命名”。
 - **规则卡片：** 点击标题行或在其上按 Enter，展开或收起选项，收起时只显示摘要。面板高度不足以显示全部展开的规则时，只展开正在编辑的规则，其余收起。收起后仍超出时，规则区域在内部滚动，操作与撤销说明固定。
 
 ### 操作
 
-- 焦点初始位于首条规则的“查找”。Tab 依次移至清单、各条规则、“添加规则”、“使用 AI 命名”、“应用”、“取消”。
+- 焦点初始位于首条规则的“查找”。Tab 的顺序为清单、各条规则、“添加规则”与“使用 AI 命名”、“应用”与“取消”。清单、每条规则的标题行与上述每组按钮各为一个停留位置，左右方向键在其中的控件之间移动；规则的输入框与下拉列表单独停留。
 - 每次输入立即更新新名称，不设延迟。清单使用虚拟列表，只计算并绘制可见行，标记与数量在后台计算完成后更新。
 - “添加规则”以菜单显示 6 种类型，新规则位于末尾并展开，焦点移至首个选项。移除规则不需要确认。拖动按钮调整顺序，键盘为 Alt Shift ↑、Alt Shift ↓，以 `aria.live.reordered` 播报。
 - 清单中 ↑、↓ 移动当前行，空格键勾选或取消。新名称只由规则生成，不能逐项编辑。双击缩略图打开快速预览。
 - “全选”为文字按钮，点击后勾选全部；已全部勾选时，点击后全部取消。
 - “使用 AI 命名”打开 [AI 批量重命名](ai.md#ai-批量重命名-ai-rename)，所选项目不变。
-- Ctrl Enter 在页面任何位置执行“应用”。在输入框中按 Enter 不应用更改。“取消”、`x` 和 Esc 关闭页面，不更改文件，返回原文件夹并恢复选择。
-- 应用前重新检查全部文件，已移动、删除或更名的文件从清单中移除并更新数量，由用户再次确认。应用后返回原文件夹，已重命名的项目保持选中，显示 `toast.renamedCount`，含“撤销”（`common.undo`），一次应用作为一次操作撤销。
+- Ctrl Enter 在页面任何位置执行“应用”。在输入框中按 Enter 不应用更改。“取消”、`x` 和 Esc 关闭页面，不更改文件，返回打开前的页面并恢复选择。
+- 应用前重新检查全部文件，已移动、删除或更名的文件从清单中移除并更新数量，由用户再次确认。应用后返回打开前的页面，已重命名的项目保持选中，显示 `toast.renamedCount`，含“撤销”（`common.undo`），一次应用作为一次操作撤销。
+- 部分项目未能重命名时，其余项目照常更改，返回后选中未更改的项目，通知改为 `batchRename.partialFailed`，同样含“撤销”，撤销只恢复已更改的项目。
 
 ### 窗口尺寸与语言
 
@@ -503,10 +508,10 @@
 
 ### 保存为智能文件夹
 
-由 [AI 搜索](ai.md#ai-搜索-ai-search)结果页或普通搜索结果中的“保存为智能文件夹…”（`search.saveSmartFolder`）打开。
+由“保存为智能文件夹…”（`search.saveSmartFolder`）打开，该命令位于 [AI 搜索](ai.md#ai-搜索-ai-search)和普通搜索的[结果标签页](search.md#结果标签页)。
 
 - 标题为“保存为智能文件夹”（`search.saveTitle`），说明为 `search.saveDescription`，主要按钮为“保存”（`common.save`）。
-- “名称”（`column.name`）在 AI 搜索结果页中默认为标签页名称，在普通搜索结果中默认为搜索内容，没有搜索内容时为首个条件的名称。打开时全选。名称为空时主要按钮不可用，与现有智能文件夹重复时显示 `error.nameExists`。
+- “名称”（`column.name`）在 AI 搜索中默认为标签页名称，在普通搜索中默认为搜索内容，没有搜索内容时为首个条件的名称。打开时全选。名称为空时主要按钮不可用，与现有智能文件夹重复时显示 `error.nameExists`。
 - “条件”（`search.saveConditions`）以[筛选条件](../components.md#21-筛选条件)的样式列出，高 28，间距 6，自动换行，只读，不带移除按钮。图标为搜索内容 `magnifying-glass`、类型 `file`、修改日期 `calendar-blank`、标签 `tag`、范围 `folder-simple`。
 - “固定到侧栏”（`search.savePin`）默认选中，保存后加入侧栏“智能文件夹”（`nav.smartFolders`）分组的末尾。取消选中时，只在指令栏中按名称找到。
 - 完成后显示 `toast.smartFolderSaved`。打开智能文件夹时重新执行搜索，相对日期按打开当日计算。
@@ -516,7 +521,8 @@
 由最近使用页面的“清除列表…”（`recent.clear`）打开。
 
 - 标题为 `recent.clearTitle`，说明为 `recent.clearDescription`，主要按钮为“清除”（`recent.clearConfirm`）。
-- “时间范围”（`recent.clearRange`）为下拉列表，依次为“全部”（`common.all`，默认）、“过去 1 小时”（`recent.clearLastHour`）、“今天”（`filter.dateToday`）、“过去 7 天”（`filter.dateLast7Days`）。按使用时间清除所选范围内的文件与文件夹记录。
+- “时间范围”（`recent.clearRange`）为下拉列表，依次为“全部”（`common.all`，默认）、“过去 1 小时”（`recent.clearLastHour`）、“今天”（`filter.dateToday`）、“过去 7 天”（`filter.dateLast7Days`）。按使用时间清除所选范围内的文件与文件夹记录，范围自当前时刻向前计算，“今天”自当日零时起。
+- `library.clearRecent` 没有时间范围参数，执行后清除全部记录，只在选择“全部”时使用。选择其他范围时不得调用；契约增加时间范围参数之前，以 `library.forgetRecent` 移除使用时间在范围内的各项。
 - 清除后立即更新列表和主页，不能撤销，不显示通知。
 
 ### 压缩
@@ -527,19 +533,19 @@
 |---|---|
 | 标题 | “压缩 3 个项目”（`archive.compressCount`），单个项目为 `archive.compressOne` |
 | “文件名”（`archive.compressFileName`） | 输入框，310 宽，不含扩展名。默认为单个项目的名称；多个项目时为所在文件夹的名称。间隔 10 为格式下拉列表，104 宽，无障碍名称为 `archive.format`，选项为 ZIP、7z、TAR，默认 ZIP |
-| “压缩级别”（`archive.level`） | [分段控件](../components.md#3-选择控件)，等分宽度：`archive.levelFast`、`archive.levelNormal`（默认）、`archive.levelSmall`、`archive.levelStore` |
+| “压缩级别”（`archive.level`） | [分段控件](../components.md#3-选择控件)，占满宽度，剩余宽度平均分配给各段，中文依次宽 101.3、101.3、101.3、114.3：`archive.levelFast`、`archive.levelNormal`（默认）、`archive.levelSmall`、`archive.levelStore` |
 | “保存位置”（`archive.destination`） | 位置框，默认为所选项目所在的文件夹 |
 | “设置密码”（`archive.compressEncrypt`） | 复选框，默认未选。选中后，其下间隔 10 显示密码输入框，样式同[输入密码](#输入密码)，焦点移至其中，对话框高度增加 46 |
 | 底部左侧 | “原始大小 1.6 GB”（`archive.originalSize`），`text-size-label`，`text-tertiary`，计算完成前不显示 |
 | 主要按钮 | “压缩”（`archive.compressStart`） |
 
 - 格式为 TAR 时，压缩级别固定为“仅打包”，“设置密码”不可用。
-- 文件名无效时显示对应的 `error.name*` 提示；目标位置已有同名文件时显示 `error.nameExists`。已选中“设置密码”而密码为空时，主要按钮不可用。
+- 文件名无效时显示对应的 `error.name*` 提示。目标位置已有同名文件时，自动命名为“名称 (2).zip”。已选中“设置密码”而密码为空时，主要按钮不可用。
 - 开始后关闭对话框，进度见[传输](operations.md#传输-transfers)，完成后显示 `toast.compressed`，含撤销。
 
 ### 解压
 
-由压缩文件的“解压到…”（`menu.context.extractTo`、`preview.extractTo`）打开。“解压到此处”（`menu.context.extractHere`）直接解压。
+由压缩文件的“解压到…”（`menu.context.extractTo`、`preview.extractTo`）打开。“解压到此处”（`menu.context.extractHere`）直接解压，规则见[右键菜单](operations.md#右键菜单-context-menu)。
 
 - 标题为“解压“印刷素材.zip””（`archive.extractTitle`），说明为 `archive.extractSummary`，读取目录完成前以占位代替。主要按钮为“解压”（`archive.extractStart`）。
 - “解压到”（`archive.extractDestination`）为位置框，默认为压缩文件所在文件夹中与其同名的子文件夹，不存在时在开始解压时创建。
@@ -577,4 +583,4 @@
 ### 窗口尺寸与语言
 
 - 对话框的宽度不随窗口与语言改变。可用高度不足时，标题与按钮区固定，中间部分滚动，见[浮层尺寸](../layout.md#6-浮层尺寸)。
-- 英文界面：合并标签的说明为两行，“取消”宽 74.5，“浏览…”宽 90.7。压缩级别的四段等宽，文字不换行。
+- 英文界面：合并标签的说明为两行，“取消”宽 74.5，“浏览…”宽 90.7。压缩级别各段依次宽 82.5、100.1、90.3、145.2。

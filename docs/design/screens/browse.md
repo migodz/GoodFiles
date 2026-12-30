@@ -17,7 +17,8 @@
 - 侧栏、标签栏、路径栏的位置与各级宽度见 [layout.md 第 1 节](../layout.md#1-主窗口结构)、[第 2 节](../layout.md#2-宽度分级)，组件见 [components.md](../components.md#5-侧栏) 第 5 至 7 节。侧栏中当前文件夹对应的项目为选中状态，路径栏的首段为磁盘或网络位置。
 - 深色主题的布局与浅色主题相同，只更换令牌取值。
 - AI 功能关闭时，不显示“AI 操作”（`ai.actions`）和“AI 批量重命名”（`ai.renamePanel`），其余项目依次补位。
-- 读取中、部分完成、空文件夹、无权限、脱机的界面见 [读取中](../prototypes/state-loading.html)、[空文件夹](../prototypes/state-empty.html)、[无权限](../prototypes/state-denied.html)、[脱机](../prototypes/state-offline.html)，时间要求见 [interaction.md 第 7 节](../interaction.md#7-反馈与读取)。
+- Tab 的区域顺序与停留位置见 [interaction.md 第 6 节](../interaction.md#6-焦点)。视图栏为一个停留位置，← → 依次移至视图切换的各项与右侧各按钮，Enter 或空格键执行。
+- 读取中、空文件夹、无权限、未连接的界面见 [读取中](states.md#读取中-state-loading)、[空文件夹](states.md#空文件夹-state-empty)、[没有访问权限](states.md#没有访问权限-state-denied)、[位置未连接](states.md#位置未连接-state-offline)，时间要求见 [interaction.md 第 7 节](../interaction.md#7-反馈与读取)。
 
 ## 列表 `browse-list`
 
@@ -41,7 +42,7 @@
 | 页面缩略图 | y 408，四张 81 × 54，间距 9 | 当前页外侧为 2 px `surface-raised` 间隙与 2 px `accent` 环，圆角 `radius-key` |
 | 文件名 | 1068, 484 | `text-size-panel`，扩展名与名称的样式相同 |
 | 属性 | y 528 起，行高 22，间距 12 | 属性名 x 1068，前置 16 px 图标，间距 8；属性值 x 1172，`text-size-label` |
-| 备注 | y 723，位于 1 px `line` 分隔线之下 | “备注”（`preview.notes`），13 px，`text-tertiary`；正文行高 22 |
+| 备注 | y 723，位于 1 px `line` 分隔线之下 | “备注”（`preview.notes`），13 px，`text-tertiary`；正文行高 22。没有备注时不显示 |
 | 面板底部 | y 836，高 32 | “打开”（`common.open`，主要按钮）、“AI 操作”（`ai.actions`，`sparkle`，次要按钮），间距 8；右侧为 Enter 键帽 |
 
 ### 数据
@@ -50,8 +51,8 @@
 - 列表标题右侧不显示摘要，文件数量显示在表头。文件夹改为普通行时，首列标题改为“名称”（`column.name`），标题右侧显示 `common.itemCount`。
 - 文件夹项目数只计直接包含的项目。尚未统计完成时留空，完成后填入，不改变布局。
 - 日期使用简短日期，大小按 [copy.md 第 4 节](../copy.md#4-日期数字与大小) 的规则。名称过长时在中间截断并保留扩展名。
-- 预览面板的属性依次为：“标签”（`preview.tags`，`tag`）、“类型”（`preview.type`，`file`）、“大小”（`preview.size`，`database`）、“修改日期”（`preview.modified`，`calendar-blank`，今天、昨天使用 `format.todayAt`、`format.yesterdayAt`，其余为完整日期）、“位置”（`preview.location`，`folder-simple`，末两级文件夹）。多页文档的类型使用 `preview.typeWithPages`。没有标签时该行显示 `tooltip.addTag` 按钮。
-- 没有备注时，正文位置显示占位文字“添加备注”（`preview.notesPlaceholder`）。只有 PDF 与演示文稿显示页面缩略图，没有时文件名移至 y 416，其后内容依次上移。其他类型在属性下方的内容见 [components.md 第 10 节](../components.md#10-预览面板)。
+- 预览面板的属性与顺序见 [各类文件预览](images.md#各类文件预览-preview-types)，标签、日期、位置与备注的规则见 [components.md 第 10 节](../components.md#10-预览面板)。原型为 PDF 文件，属性的图标依次为 `tag`、`file`、`database`、`calendar-blank`、`folder-simple`。
+- 只有 PDF 与演示文稿显示页面缩略图，没有时文件名移至 y 416，其后内容依次上移。
 
 ### 状态
 
@@ -63,7 +64,6 @@
 ### 操作
 
 - 焦点位于文件区域，键盘位置在首个文件夹卡片。卡片与文件行之间的方向键操作见 [keyboard.md 第 3 节](../keyboard.md#3-文件区域的方向键)。
-- Tab 依次移至侧栏、标签栏、路径栏、视图切换、筛选、排序和分组、新建、文件区域、预览面板。
 - Enter 打开所选项目，空格键打开快速预览，Alt P 显示或隐藏预览面板。Ctrl +、Ctrl − 逐级更改密度，Ctrl 0 恢复舒适密度。关闭预览面板后，内容右边界移至 1400，焦点回到文件区域。
 
 ### 窗口尺寸与语言
@@ -104,7 +104,7 @@
 - 摘要的大小为文件大小之和，不含子文件夹的内容。
 - 日期为完整日期。按日期分组以外的列表使用简短日期。
 - 来源为下载来源的网站域名或应用名称，末尾截断。没有来源记录时显示“本机”（`column.sourceThisPc`），邮件、网盘、网络位置分别为 `column.sourceEmail`、`column.sourceCloudDrive`、`column.sourceNetwork`。
-- 日期分组依次为“今天”（`group.today`）、“昨天”（`group.yesterday`）、“本周早些时候”（`group.earlierThisWeek`）、“上周”（`group.lastWeek`）、“本月早些时候”（`group.earlierThisMonth`）、“上个月”（`group.lastMonth`）、“今年早些时候”（`group.earlierThisYear`）、“更早”（`group.earlier`）。每周从周一开始，每个项目归入首个符合的分组，没有项目的分组不显示。
+- 日期分组依次为“未来”（`group.future`）、“今天”（`group.today`）、“昨天”（`group.yesterday`）、“本周早些时候”（`group.earlierThisWeek`）、“上周”（`group.lastWeek`）、“本月早些时候”（`group.earlierThisMonth`）、“上个月”（`group.lastMonth`）、“今年早些时候”（`group.earlierThisYear`）、“更早”（`group.earlier`）、“日期未知”（`group.unknownDate`）。每周从周一开始，每个项目归入首个符合的分组，没有项目的分组不显示。
 
 ### 状态
 
@@ -114,12 +114,7 @@
 
 ### 操作
 
-- 点击密度按钮显示“视图选项”（`toolbar.viewOptions`）菜单，宽 300，见 [菜单原型](../prototypes/menus.html)。内容依次为：
-  - “密度”（`view.density`）：[分段控件](../components.md#3-选择控件)，三段为 `view.densityComfortable`、`view.densityStandard`、`view.densityCompact`。
-  - 开关：`view.folderPreview`、`view.foldersFirst`、`view.showExtensions`、`view.showHidden`。
-  - “显示的列”（`view.visibleColumns`）：当前列表支持的各列，以复选框选择。
-  - 操作：`view.applyToSubfolders`（`folders`）、`view.resetFolderView`（`arrow-counter-clockwise`）。
-- 密度、开关和列更改后立即生效，菜单保持打开。按 Esc 关闭，焦点回到密度按钮。选择舒适后不再显示密度按钮，菜单关闭时焦点移至文件区域。
+- 点击密度按钮显示 [视图选项](operations.md#视图选项) 菜单，关闭后焦点回到密度按钮。选择“舒适”（`view.densityComfortable`）后不再显示密度按钮，菜单关闭时焦点移至文件区域。
 - 点击分组标题折叠或展开。键盘位置在分组标题上时，← 折叠，→ 展开，空格键选中该组全部项目。
 - 按 Alt P 打开预览面板后，内容宽度小于列宽之和时横向滚动，名称列不小于 200。
 
@@ -172,12 +167,12 @@
 ### 操作
 
 - 拖动滑块或按 Ctrl +、Ctrl − 更改大小，共 5 档，默认第 3 档；Ctrl 0 恢复默认。文件夹卡片的大小不随之变化。
-- 滑块为单独的 Tab 停留位置，位于视图切换与筛选之间，朗读名称为 `aria.thumbnailSize`。
+- 滑块单独为一个 Tab 停留位置，位于视图栏的其他控件之后，朗读名称为 `aria.thumbnailSize`。
 - 文件夹卡片与文件网格属于同一区域，方向键可跨越两部分。
 
 ### 窗口尺寸与语言
 
-- 1280 × 720：标题 y 96，视图栏 y 144，文件夹卡片 y 188，各宽 235.5，图形高仍为 150，与名称间距 7；文件网格 y 387，每行 5 个，各宽 184.8；操作栏 361, 662，以内容列中心 750 居中。
+- 1280 × 720：标题 y 96，视图栏 y 144，文件夹卡片 y 188，各宽 235.5，图形高仍为 150，与名称间距 7；文件网格 y 387，每行 5 个，各宽 184.8；操作栏的宽度随内容，以内容列居中，不显示快捷键。
 - 内容可继续滚动时，内容区底部显示高 96 的 `fade-content` 渐隐，见 [layout.md 第 5 节](../layout.md#5-滚动区域)。
 - 英文界面的操作栏宽 871.8。宽度不足时的处理见 [components.md 第 12 节](../components.md#12-底部操作栏)。
 
@@ -206,7 +201,7 @@
 
 - 摘要为当前文件夹的项目数，切换栏后更新。
 - 每栏按当前排序方式显示，文件夹排在前面。名称在中间截断并保留扩展名，不显示日期、大小和标签。
-- PSD 文件的属性在“类型”与“大小”之间增加“尺寸”（`preview.dimensions`，`frame-corners`）。图层标签依次显示最上方的图层，单行，放不下的不显示。图标按图层类型使用 `text-t`、`image` 或 `square`。
+- PSD 文件的属性依次为“标签”、“类型”、“尺寸”（`preview.dimensions`，`frame-corners`）、“大小”、“修改日期”、“位置”，其后为图层，其他文件见 [各类文件预览](images.md#各类文件预览-preview-types)。图层标签依次显示最上方的图层，单行，放不下的不显示。图标按图层类型使用 `text-t`、`image` 或 `square`。
 
 ### 状态
 
@@ -263,9 +258,9 @@
 ### 操作
 
 - 点击或拖动活动图，跳转到对应日期。该日期在主体中没有项目时，定位到范围内最近的有项目的日期。拖至左右边缘时，活动图继续平移，显示更早或更晚的日期。滚动主体时，活动图随之平移，始终包含最右侧的日期。
-- 活动图为单独的 Tab 停留位置，位于视图栏与项目区域之间，朗读名称为 `aria.timelineOverview`；← → 移至主体中的前一个、后一个日期，Page Up、Page Down 移动一屏，Home、End 移至首日、末日。
+- 活动图单独为一个 Tab 停留位置，位于视图栏与项目区域之间，朗读名称为 `aria.timelineOverview`；← → 移至主体中的前一个、后一个日期，Page Up、Page Down 移动一屏，Home、End 移至首日、末日。
 - 滚轮、方向键的作用见 [components.md 第 25 节](../components.md#25-时间线) 与 [keyboard.md 第 3 节](../keyboard.md#3-文件区域的方向键)。
-- “排序和分组”菜单只提供日期依据：`column.modified`、`column.created`、`column.dateTaken`。
+- [排序和分组](operations.md#排序和分组) 菜单的“排序依据”（`sort.by`）只提供以下日期：`column.modified`、`column.created`、`column.dateTaken`。
 
 ### 窗口尺寸与语言
 
@@ -299,8 +294,8 @@
 
 | 操作 | 图标 | 快捷键 | 出现条件 |
 |---|---|---|---|
-| “AI 批量重命名”（`ai.renamePanel`） | `sparkle` | Ctrl J | AI 功能已启用 |
-| “对比所选图片”（`preview.multiCompare`） | `columns` | 无 | 所选项目中有两张及以上图片 |
+| “AI 批量重命名”（`ai.renamePanel`） | `sparkle` | 无 | AI 功能已启用 |
+| “对比所选图片”（`preview.multiCompare`） | `columns` | 无 | 选中 2 至 4 张图片，且不含其他项目 |
 | “压缩为 ZIP 文件”（`preview.multiCompress`） | `file-zip` | 无 | 始终 |
 | “复制路径”（`menu.context.copyPath`） | `copy` | Ctrl Shift C | 始终 |
 
@@ -309,26 +304,26 @@
 - 叠放的缩略图取选中项目中按显示顺序排列的前三项，第一项位于最前。
 - 总大小为所选项目的大小之和。包含文件夹时在后台计算，完成前显示已累计的大小；更改选择后取消计算。
 - 类型去除重复后按显示顺序列出，以 `format.listMiddle`、`format.listEnd` 连接，单行，末尾截断。两种语言的写法见 [copy.md 第 3 节](../copy.md#3-消息与参数)。
-- 标签列出所选项目含有的全部标签。并非全部所选项目都含有某个标签时，其后间隔 8 以 `text-tertiary` 显示含有该标签的项目数（`common.itemCount`）。
+- 标签的显示规则见 [components.md 第 10 节](../components.md#10-预览面板)。项目数使用 `common.itemCount`，`text-tertiary`，与标签间隔 8。
 - 修改日期只显示年、月、日，不显示时间。日期不同时，以 `list.modifiedRange` 显示最早与最晚日期。
 
 ### 状态
 
 - 不连续的选中行各自保留完整圆角。选中行的日期和扩展名为 `text-secondary`。
-- 操作栏的宽度大于内容列宽度时，先隐藏全部快捷键，再将末尾操作移入更多操作。原型中快捷键均已隐藏。
+- 操作栏的宽度与收起顺序见 [layout.md 第 6 节](../layout.md#6-浮层尺寸)。原型的内容列不足以显示快捷键，因此全部隐藏。
 - 数量变化时，面板标题、操作栏摘要同时更新，并播报 `aria.live.selected`。只剩一项时，恢复为单选状态。
 
 ### 操作
 
 - Ctrl A 全选；Esc 或“取消选择”清除全部选择，焦点保持在文件区域，键盘位置不变。
-- F2 打开批量重命名。Ctrl Shift M、Ctrl Shift D 分别为移动到、复制到。
-- “对比所选图片”打开 [图片对比](../prototypes/image-compare.html)，只包含所选的图片。
+- F2 打开 [批量重命名](library.md#批量重命名-batch-rename)。Ctrl Shift M、Ctrl Shift D 分别为移动到、复制到。
+- Ctrl J 打开 [AI 操作菜单](ai.md#ai-操作菜单)，位于操作栏的“AI 操作”按钮旁。
+- “对比所选图片”打开 [图片对比](images.md#图片对比-image-compare)，只包含所选的图片。
 - “全部打开”按 [interaction.md 第 1 节](../interaction.md#1-选择与打开) 的规则打开全部所选文件，所选文件夹各在一个新标签页中打开。
-- Tab 顺序为文件区域、预览面板、操作栏。
 
 ### 窗口尺寸与语言
 
-- 1280 × 720：预览底高 226；面板操作只显示符合条件的前两项，其余通过更多操作和右键菜单提供；操作栏 306, 662，以内容列中心 582 居中。
+- 1280 × 720：预览底高 226；面板操作只显示符合条件的前两项，其余通过更多操作和右键菜单提供；操作栏的宽度随内容，以内容列居中。
 - 内容可继续滚动时，内容列底部显示高 96 的 `fade-content` 渐隐，不覆盖预览面板。
 - 英文界面的属性名宽 138，操作栏宽 604.6。
 
@@ -349,7 +344,7 @@
 | 路径栏 | 每个窗格各一，y 48，高 36，左右内边距 10 | 后退、前进、路径，右侧为“关闭此窗格”（`tooltip.closePane`，`x`，14 px） |
 | 标题 | y 98，左侧 x 272，右侧 x 870.5 | 文件夹名称，`text-size-pane`；右侧间隔 12 为摘要，13 px，`text-tertiary` |
 | 视图栏 | y 140，高 32，自标题左侧 10 px 处起 | 当前视图显示图标与文字（“列表”`view.list` 宽 73），其余视图（`view.gallery`、`view.columns`）各宽 34，只显示图标，工具提示为视图名称。右侧为筛选、排序和分组 |
-| 表头 | y 180，高 34 | “名称”（`column.name`，当前排序列，右侧显示 12 px `arrow-up`）、“状态”（`column.status`，宽 80）、“拍摄日期”（`column.dateTaken`，宽 86）、“大小”（`column.size`，宽 58，右对齐） |
+| 表头 | y 180，高 34 | “名称”（`column.name`，原型的排序列，升序）、“状态”（`column.status`，宽 80）、“拍摄日期”（`column.dateTaken`，宽 86）、“大小”（`column.size`，宽 58，右对齐） |
 | 文件行 | y 214 起，左侧 262 至 829.5，高 40 | 图片缩略图 24 × 24，圆角 `radius-key`；其余同 [列表行](../components.md#8-列表行) |
 | 操作栏 | 533, 842，618.2 × 46，以两个窗格的中心居中 | “左侧已选择 {count} 项”（`split.selectedLeft`）、“复制到右侧”（`split.copyRight`，`arrow-right`，Ctrl Shift →）、“移动到右侧”（`split.moveRight`，`folder-simple`，Ctrl Alt →）、“同步差异”（`split.syncDifferences`，`swap`）、“更多操作”（`dots-three`） |
 
@@ -378,7 +373,7 @@
 
 ### 操作
 
-- F6 在两个窗格之间切换，点击窗格的任意位置也使其成为活动窗格。Tab 只在活动窗格内移动，之后进入操作栏。
+- F6 在两个窗格之间切换，点击窗格的任意位置也使其成为活动窗格。Tab 只经过活动窗格的路径栏、视图栏与文件区域，之后移至操作栏。
 - 复制、移动和同步后，焦点保持在原窗格。左侧为活动窗格时，Ctrl Shift ←、Ctrl Alt ← 不执行操作；右侧为活动窗格时，Ctrl Shift →、Ctrl Alt → 不执行操作。
 - “同步差异”打开 [确认对话框](../components.md#14-对话框)：标题 `split.syncTitle`，说明 `split.syncSummary`，按钮为 `common.cancel` 与 `split.syncStart`。仅一侧存在和较新的项目复制到另一侧，不删除文件；“内容不同”的项目不处理。没有差异时以通知显示 `split.syncNothing`。完成后显示 `toast.synced`，并提供撤销。
 - 双窗格提供列表、图库和分栏三种视图，Ctrl 1、Ctrl 2、Ctrl 3 作用于活动窗格。时间线不可用，不显示该选项，Ctrl 4 不生效。原视图为时间线的文件夹以列表显示，不更改其已保存的视图。
@@ -387,7 +382,7 @@
 
 ### 窗口尺寸与语言
 
-- 1280 × 720：两个窗格各宽 531.5，标题、视图栏、表头的位置与高度不变，行高 36；操作栏 y 662，不显示快捷键。
+- 1280 × 720：两个窗格各宽 531.5，标题、视图栏、表头的位置与高度不变，行高 36；操作栏不显示快捷键。
 - 其他宽度的规则见 [layout.md 第 7 节](../layout.md#7-双窗格)。内容宽度不足以使两侧各为 360 时，先收起侧栏。
 - 英文界面的操作栏宽 706.6，日期列宽仍为 86。
 
@@ -409,7 +404,7 @@
 | 最近编辑的文件 | y 208，每行 4 个，各宽 260，间距 20 | 预览底高 168，`surface-well`，圆角 `radius-preview`；间隔 10 为名称，14 px、字重 500；其下为 `home.fileContext`，12 px，`text-tertiary`；左右内边距 3 |
 | “常用文件夹”标题行 | y 456，高 24 | “常用文件夹”（`home.frequentFolders`）；右侧为“管理”（`common.manage`），13 px，`text-tertiary` |
 | 常用文件夹 | y 494，每行 6 个，各宽 168.3，间距 18 | [文件夹图形](../foundations.md#8-文件夹与缩略图) 高 108.9，间隔 10 为名称与项目数，样式同 [列表](#列表-browse-list) 的文件夹卡片 |
-| “位置”标题行 | y 662.9，高 24 | “位置”（`home.locations`） |
+| “位置”标题行 | y 662.9，高 22 | “位置”（`home.locations`） |
 | 位置卡片 | y 698.9，每行 3 个，354.7 × 103，间距 18 | 圆角 `radius-menu`，1 px `ring` 描边，内边距为上 16、左右与下 18，行间距 12。首行为 20 px 图标、名称（14 px、字重 600）、右侧的已用百分比（13 px，`text-tertiary`）；第二行为 [容量条](../components.md#18-进度)；第三行为“可用 {free}，共 {total}”（`home.driveFree`），13 px，`text-tertiary` |
 
 ### 数据
@@ -429,9 +424,9 @@
 
 ### 操作
 
-- 焦点初始位置为最近编辑的首个文件。Tab 依次移至“查看全部”、最近编辑、“管理”、常用文件夹、位置，每组卡片为一个停留位置。← → 在组内移动，↑ ↓ 移至相邻一组中水平位置最接近的卡片。
+- 焦点初始位置为最近编辑的首个文件。内容区域为一个 Tab 停留位置，← → 在一行内移动，↑ ↓ 移至相邻一行中水平位置最接近的项目。“查看全部”与“管理”各为单独的一行，位于所在分区的卡片之前。
 - 单击选中，双击或按 Enter 打开，文件与文件夹的打开方式见 [interaction.md 第 1 节](../interaction.md#1-选择与打开)，位置在当前标签页中打开。空格键打开文件的快速预览。每次只选中一项，不显示操作栏，直接输入文字不进入筛选状态。
-- “查看全部”打开“最近使用”（`nav.recent`）页面。
+- “查看全部”打开 [最近使用](library.md#最近使用-recent) 页面。
 - “管理”显示菜单，标题为“管理常用文件夹”（`home.manageFrequent`），列出当前显示和已隐藏的文件夹，已勾选的在主页显示。在主页隐藏文件夹不影响收藏。
 - 右键菜单除通用项目外，常用文件夹增加“不在主页显示”（`home.hideFromHome`），最近编辑的文件增加“从最近使用中移除”（`home.removeFromRecent`）。移除记录不删除文件。
 - 后退到主页时，恢复滚动位置和选中的卡片。

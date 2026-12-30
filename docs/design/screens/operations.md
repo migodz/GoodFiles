@@ -2,6 +2,7 @@
 
 本文规定右键菜单、各按钮菜单、传输页、同名文件对话框、永久删除确认和属性对话框的结构、数据与行为。坐标和尺寸在 1440 × 900 的中文原型中测得，单位为 px。
 
+- [共同规则](#共同规则)
 - [右键菜单](#右键菜单-context-menu)
 - [按钮菜单与标签页菜单](#按钮菜单与标签页菜单-menus)
 - [传输](#传输-transfers)
@@ -11,13 +12,35 @@
 
 菜单与对话框的通用外观和行为见 [菜单](../components.md#13-菜单) 与 [对话框](../components.md#14-对话框)，出现与消失的动画见 [动态效果](../motion.md#3-各场景)，窗口边缘的处理见 [浮层尺寸](../layout.md#6-浮层尺寸)。
 
+## 共同规则
+
+### 只读与未连接
+
+位置只读或未连接时，剪切、移动到、重命名、删除、粘贴和新建不可用，工具提示说明原因：“此位置为只读” `dragDrop.notAllowedReadOnly` 或“此位置未连接” `dragDrop.notAllowedOffline`。对应的快捷键不执行操作。
+
+- 只读指磁盘、共享文件夹或正在浏览的压缩文件不支持写入，不包括文件自身的“只读”属性。
+- 未连接位置中仍可使用的命令见 [位置未连接](states.md#位置未连接-state-offline)。
+
+### 管理员权限
+
+界面不预先判断权限。没有权限时，命令保持可用，执行后按结果处理。
+
+| 结果 | 表现 |
+|---|---|
+| 全部项目没有权限 | 显示 [确认对话框](../components.md#14-对话框)，标题“需要管理员权限” `dialog.elevate.title`，说明 `dialog.elevate.description`，按钮为“取消” `common.cancel` 和“继续” `dialog.elevate.confirm`，默认焦点为“继续”。`{name}` 为所选的单个项目；选中多项、粘贴或新建时，为目标文件夹或项目所在的文件夹 |
+| 部分项目没有权限 | 其他项目先完成，随后在任务行下方显示 [权限不足](#传输-transfers) 横幅。任务未列入传输页时，显示错误通知，正文为 `transfer.elevateTitle`，操作为“以管理员身份重试” `error.accessDeniedAction` |
+
+- 选择“继续”或“以管理员身份重试”后，由 Windows 显示授权窗口，获准后只处理未完成的项目（`ops.retryElevated`）。权限仅对该次操作有效，再次执行时重新请求。
+- 选择“取消”后不执行操作，不显示通知，选择不变。对话框显示时，已先行更新的名称和位置恢复原状。在 Windows 的授权窗口中取消时，显示错误通知 `error.elevationCanceled`。
+- “访问受保护的文件夹” `settings.privacy.protected.title` 为“不允许” `settings.privacy.protected.never` 时，不显示对话框，改为显示没有操作按钮的错误通知 `error.accessDenied`；横幅和通知中不提供“以管理员身份重试”。
+
 ## 右键菜单 `context-menu`
 
 对所选项目或当前文件夹执行操作。在文件区域单击右键、按菜单键，或在触摸时长按后松开时出现。
 
 - 原型：[中文](../prototypes/context-menu.html)、[英文](../prototypes/en/context-menu.html)、[1280 × 720](../prototypes/1280x720/context-menu.html)
 - 参考截图：[浅色](../screenshots/context-menu.webp)、[深色](../screenshots/context-menu-dark.webp)
-- 功能清单：[5.1 至 5.9、5.18、8.1 至 8.5、8.11 至 8.15、11.2](../../architecture/features.md)；负责模块：F（系统菜单与其他应用）、I（界面），AI 子菜单为 K
+- 功能清单：[5.1 至 5.9、5.16、5.18、5.19、8.1 至 8.5、8.11 至 8.15、11.2](../../architecture/features.md)；负责模块：F（系统菜单与其他应用）、C（文件操作）、I（界面），AI 子菜单为 K
 
 ### 结构
 
@@ -39,15 +62,15 @@
 | “打开方式” `menu.context.openWith` | `app-window` | 子菜单 | 选择中不含文件夹。子菜单列出系统登记的应用，末项为“选择其他应用…” `menu.context.openWithOther` |
 | “预览” `menu.context.preview` | `eye` | `file.quickPreview`，Space | 始终显示 |
 | 分隔线 | | | |
-| “剪切” `menu.context.cut` | `scissors` | `file.cut`，Ctrl X | 始终显示。位置只读或没有删除权限时不可用 |
-| “复制” `menu.context.copy` | `copy` | `file.copy`，Ctrl C | 始终显示。项目无法读取时不可用 |
-| “重命名” `menu.context.rename` | `cursor-text` | `file.rename`，F2 | 始终显示。位置只读或没有权限时不可用。选中多项时文字为“批量重命名…” `menu.context.batchRename` |
-| “移动到…” `menu.context.moveTo` | `folder-simple` | `file.moveTo`，Ctrl Shift M | 位置只读时不显示 |
-| “复制到…” `menu.context.copyTo` | `copy-simple` | `file.copyTo`，Ctrl Shift D | 项目无法读取时不显示 |
+| “剪切” `menu.context.cut` | `scissors` | `file.cut`，Ctrl X | 始终显示。位置只读或未连接时不可用 |
+| “复制” `menu.context.copy` | `copy` | `file.copy`，Ctrl C | 始终显示。项目位于未连接的位置且未脱机保存时不可用 |
+| “重命名” `menu.context.rename` | `cursor-text` | `file.rename`，F2 | 始终显示。位置只读或未连接时不可用。选中多项时文字为“批量重命名…” `menu.context.batchRename` |
+| “移动到…” `menu.context.moveTo` | `folder-simple` | `file.moveTo`，Ctrl Shift M | 始终显示。位置只读或未连接时不可用 |
+| “复制到…” `menu.context.copyTo` | `copy-simple` | `file.copyTo`，Ctrl Shift D | 始终显示。可用条件与“复制”相同 |
 | 分隔线 | | | |
 | “标签” `menu.context.tags` | `tag` | 子菜单 | 始终显示，内容与 [标签菜单](#按钮菜单与标签页菜单-menus) 相同，宽 236 |
 | “AI 操作” `menu.context.aiActions` | `sparkle` | 子菜单 | AI 功能启用时显示 |
-| “压缩为 ZIP 文件” `menu.context.compress` | `file-zip` | 无 | 位置只读时不显示。选择后立即在当前位置压缩，不显示对话框 |
+| “压缩为 ZIP 文件” `menu.context.compress` | `file-zip` | 无 | 位置只读或未连接时不显示。规则见下 |
 | “共享” `menu.context.share` | `share-network` | 无 | 选择中不含文件夹时显示 |
 | 分隔线 | | | |
 | “复制路径” `menu.context.copyPath` | `link-simple` | `file.copyPath`，Ctrl Shift C | 始终显示 |
@@ -55,27 +78,30 @@
 | “其他应用” `menu.context.otherApps` | `puzzle-piece` | 子菜单 | 按 [菜单](../components.md#13-菜单) 的规则显示 |
 | “显示系统菜单” `menu.context.showSystemMenu` | `list` | `file.systemMenu`，Shift F10 | 始终显示 |
 | 分隔线 | | | |
-| “删除” `menu.context.delete` | `trash` | `file.recycle`，Delete | 始终显示，`danger`。位置只读或没有权限时不可用。位置没有回收站时，执行前打开 [永久删除确认](#永久删除确认-delete-confirm) |
+| “删除” `menu.context.delete` | `trash` | `file.recycle`，Delete | 始终显示，`danger`。位置只读或未连接时不可用。位置没有回收站时，执行前打开 [永久删除确认](#永久删除确认-delete-confirm) |
 
-- **AI 子菜单：** “生成摘要” `ai.summarize`（`text-align-left`）、“翻译文档” `ai.translate`（`translate`）、“提取表格” `ai.extractTables`（`table`）、“建议名称” `ai.suggestNames`（`text-aa`）、“查找相似文件” `ai.findSimilar`（`files`），分隔线后为“描述其他操作…” `ai.custom`（`chat-circle-text`，`ai.actions`，Ctrl J）。“翻译文档”和“提取表格”仅对含文字的文档显示；对文件夹只显示“AI 整理” `ai.organize` 和“描述其他操作…”。
+- **AI 子菜单：** 内容由当前选择决定，见 [AI 操作菜单](ai.md#ai-操作菜单)，菜单项均不显示快捷键。因读取权限不可用时的表现见 [读取权限](ai.md#读取权限)。
 - **多选：** 选中两项及以上时，“复制到…”之后增加“用所选项目新建文件夹” `menu.context.newFolderWithSelection`（`folder-plus`）。
 - **应用程序：** “打开”之后增加“以管理员身份运行” `menu.context.runAsAdmin`（`shield-check`）和“以其他用户身份运行” `menu.context.runAsUser`（`user-circle`）。“共享”之后增加“固定到“开始”屏幕” `menu.context.pinToStart` 和“固定到任务栏” `menu.context.pinToTaskbar`（均为 `push-pin`）。
 - **快捷方式：** “预览”之后增加“打开所在位置” `menu.context.showTarget`（`folder-simple`），打开目标所在的文件夹并选中目标；“属性”之前增加“更改目标…” `menu.context.changeTarget`（`pencil-simple`）。
-- **文件夹：** “打开”之后依次增加“在新标签页中打开” `menu.context.openInNewTab`（`file.openNewTab`，Ctrl Shift Enter）、“在新窗口中打开” `menu.context.openInNewWindow`、“在双窗格中打开” `menu.context.openInSplitView`。“复制”之后增加“粘贴” `menu.context.paste`（`file.paste`，Ctrl V）。“复制路径”之前增加“添加到收藏” `menu.context.addToFavorites`，已收藏时为“从收藏中移除” `menu.context.removeFromFavorites`，之后增加“在终端中打开” `menu.context.openInTerminal`。
-- **压缩文件：** “压缩为 ZIP 文件”替换为“解压到此处” `menu.context.extractHere` 和“解压到…” `menu.context.extractTo`。
+- **文件夹：** “打开”之后依次增加“在新标签页中打开” `menu.context.openInNewTab`（`file.openNewTab`，Ctrl Shift Enter）、“在新窗口中打开” `menu.context.openInNewWindow`、“在双窗格中打开” `menu.context.openInSplitView`、“在“{folder}”中搜索” `toolbar.searchHere`（`magnifying-glass`），末项打开 [指令栏](search.md#指令栏-palette)，范围为该文件夹。“复制”之后增加“粘贴” `menu.context.paste`（`file.paste`，Ctrl V），粘贴到该文件夹中。“复制路径”之前增加“添加到收藏” `menu.context.addToFavorites`，已收藏时为“从收藏中移除” `menu.context.removeFromFavorites`，之后增加“在终端中打开” `menu.context.openInTerminal`。
+- **压缩：** 选择“压缩为 ZIP 文件”后立即压缩，不显示对话框。压缩文件保存在所选项目所在的文件夹；项目来自不同文件夹时，保存在首个项目所在的文件夹。选中单个项目时使用该项目的名称，不含原扩展名；选中多项时使用所在文件夹的名称，位于磁盘根目录或来自不同文件夹时使用首个项目的名称。已有同名文件时自动命名为“名称 (2).zip”，序号依次递增，不覆盖，不询问。其他格式由指令栏的“其他格式…” `archive.otherFormats` 打开 [压缩](library.md#压缩) 对话框。
+- **压缩文件：** 所选项目均为压缩文件时，“压缩为 ZIP 文件”替换为“解压到此处” `menu.context.extractHere` 和“解压到…” `menu.context.extractTo`。
+  - “解压到此处”立即解压到压缩文件所在的文件夹，不显示对话框，位置只读或未连接时不显示。压缩文件的顶层只有一个文件或文件夹时直接解压，`ownFolder` 为 `false`；顶层有多个项目，或尚未取得完整目录时，新建与压缩文件同名的文件夹，`ownFolder` 为 `true`。与现有项目同名时自动命名为“名称 (2)”，不覆盖，不询问。选中多个压缩文件时逐个判断。
+  - “解压到…”打开 [解压](library.md#解压) 对话框，仅在选中一个压缩文件时显示。“解压到”中已包含新文件夹的名称，`ownFolder` 为 `false`。
+  - 压缩文件受密码保护时，解压前显示 [输入密码](library.md#输入密码) 对话框。
 - **磁盘映像与字体：** “打开”之后分别增加“装载” `menu.context.mount`（`hard-drive`）和“安装字体” `menu.context.installFont`（`text-aa`）。
 - **图片：** “共享”之后增加“设为桌面背景” `menu.context.setAsWallpaper` 和“打印” `menu.context.print`；其他支持打印的文件只增加“打印”。
 - **同步位置：** “共享”之后增加“脱机保存” `menu.context.keepOffline` 和“释放空间” `menu.context.freeUpSpace`。
+- **磁盘：** 侧栏与主页中磁盘的菜单项见 [侧栏](../components.md#5-侧栏)，“属性”之后增加“显示系统菜单” `menu.context.showSystemMenu`（`list`）。格式化、检查和重命名驱动器、刻录光盘由该菜单打开，在 Windows 的界面中确认和执行。
 - **搜索结果与最近使用：** “预览”之后增加“打开所在位置” `search.openLocation`，快捷方式不再显示 `menu.context.showTarget`。
-- **空白处：** 没有选中项目时依次为“新建” `toolbar.new` 子菜单、“粘贴”和“粘贴快捷方式” `menu.context.pasteShortcut`；“排序和分组” `toolbar.sortAndGroup`、“视图选项” `toolbar.viewOptions` 子菜单；“全选” `menu.context.selectAll`（`select.all`，Ctrl A）、“反向选择” `menu.context.invertSelection`、“刷新” `menu.context.refresh`（`nav.refresh`，F5）；“添加到收藏”、“在终端中打开”、“复制路径”、“属性”、“显示系统菜单”。各组之间为分隔线。剪贴板中没有文件时，“粘贴”不可用，“粘贴快捷方式”不显示。
+- **空白处：** 没有选中项目时依次为“新建” `toolbar.new` 子菜单、“粘贴”、“粘贴快捷方式” `menu.context.pasteShortcut` 和“在“{folder}”中搜索” `toolbar.searchHere`；“排序和分组” `toolbar.sortAndGroup`、“视图选项” `toolbar.viewOptions` 子菜单；“全选” `menu.context.selectAll`（`select.all`，Ctrl A）、“反向选择” `menu.context.invertSelection`、“刷新” `menu.context.refresh`（`nav.refresh`，F5）；“添加到收藏”、“在终端中打开”、“复制路径”、“属性”、“显示系统菜单”。各组之间为分隔线。剪贴板中没有文件时，“粘贴”不可用，“粘贴快捷方式”不显示。位置只读或未连接时，“新建”和“粘贴”不可用，“粘贴快捷方式”不显示。
 
 以上未注明图标的项目，图标区域留空。
 
-**其他压缩格式** 由指令栏的“其他格式…” `archive.otherFormats` 打开对话框，宽 480，标题为“压缩 {count} 个项目” `archive.compressCount` 或“压缩“{name}”” `archive.compressOne`。内容依次为“文件名” `archive.compressFileName` 输入框，“格式” `archive.format` 下拉列表（ZIP、7z、TAR），“压缩级别” `archive.level` 分段控件，“保存位置” `archive.destination`，“设置密码” `archive.compressEncrypt` 复选框。压缩级别为“较快” `archive.levelFast`、“标准” `archive.levelNormal`、“较小” `archive.levelSmall`、“仅打包” `archive.levelStore`，默认为“标准”；格式为 TAR 时，压缩级别固定为“仅打包”，“设置密码”不可用。主要按钮为“压缩” `archive.compressStart`。
-
 ### 状态
 
-- **不可用：** 剪切、复制、重命名、粘贴和删除保留原位置，工具提示说明原因：“此位置为只读” `dragDrop.notAllowedReadOnly`、“没有写入权限” `dragDrop.notAllowedPermission` 或“此位置未连接” `dragDrop.notAllowedOffline`。
+- **不可用：** 剪切、复制、移动到、复制到、重命名、新建、粘贴和删除保留原位置，原因见 [只读与未连接](#只读与未连接)。没有权限时保持可用，执行时的处理见 [管理员权限](#管理员权限)。
 - **其他应用读取中：** 子菜单显示“正在读取” `menu.context.otherAppsLoading` 和 14 px 进度环，读取完成后替换为实际内容。没有内容时关闭子菜单并移除该项，移除在菜单下次打开时生效。
 - **子菜单展开：** 父项保持 `surface-selected`，子菜单中的定位项使用相同底色，子菜单关闭后父项恢复为普通状态。
 
@@ -83,7 +109,7 @@
 
 - 在未选中的项目上单击右键时，先选中该项再打开菜单；在已选中的多项之一上单击右键时，选择不变。
 - 鼠标打开时没有定位项。使用菜单键打开时，菜单位于键盘位置项目的左下角，定位在首项。
-- 菜单出现时间不超过 [性能预算](../../architecture/performance.md) 中的 50 ms，不等待权限、应用列表和其他应用的读取结果。结果到达后只改变可用状态，不改变项目的数量与位置。
+- 菜单出现时间不超过 [性能预算](../../architecture/performance.md) 中的 50 ms，不等待应用列表和其他应用的读取结果。结果到达后只改变可用状态，不改变项目的数量与位置。
 - 执行命令或按 Esc 后，焦点回到文件区域，选择不变。重命名例外，焦点进入名称输入框。
 
 ### 窗口尺寸与语言
@@ -115,8 +141,8 @@
 | “从模板新建” `menu.new.fromTemplate` | `files` | 子菜单 | 始终显示。子菜单列出自定义模板，末项为“管理模板” `menu.new.manageTemplates`；没有模板时只有该项 |
 | “从剪贴板新建” `menu.new.fromClipboard` | `clipboard-text` | `file.newFromClipboard`，Ctrl Shift V | 剪贴板中没有文字或图片时不可用，提示“剪贴板中没有可粘贴的内容。” `error.clipboardUnavailable` |
 
-- 新建后立即显示在当前排序的对应位置并进入重命名，默认名称为“新建文件夹” `menu.new.defaultFolderName` 或 `menu.new.defaultFileName`。名称已存在时在末尾添加序号。
-- 当前位置只读、没有写入权限或未连接时，“新建”按钮不可用，工具提示与右键菜单使用相同的文案。
+- 新建后立即显示在当前排序的对应位置并进入重命名，默认名称为“新建文件夹” `menu.new.defaultFolderName` 或 `menu.new.defaultFileName`。名称已存在时自动命名为“名称 (2)”，序号依次递增。
+- 当前位置只读或未连接时，“新建”按钮不可用，工具提示见 [只读与未连接](#只读与未连接)。没有写入权限时按钮保持可用，执行时的处理见 [管理员权限](#管理员权限)。
 
 ### 排序和分组
 
@@ -239,9 +265,9 @@
 - 任务与进度来自文件操作引擎，速度取最近 3 秒的平均值，界面每秒最多更新 4 次。剩余时间的规则见 [进度](../components.md#18-进度)。
 - 主要任务为最早开始的进行中任务。其完成后，下一项进行中的任务移入卡片。只有一项任务时没有其他任务行。
 - 名称按操作类型使用 `transfer.copyName`、`transfer.moveName`、`transfer.extractName`、`transfer.compressName`、`transfer.deleteName`；多个项目使用 `transfer.copyCount`、`transfer.moveCount`、`transfer.compressCount`、`transfer.deleteCount`。当前文件对应 `transfer.currentMoving`、`transfer.currentExtracting`、`transfer.currentVerifying`。
-- 摘要没有待处理项时使用 `transfer.summaryActive`，没有进行中的任务时不显示。
+- 摘要中的待处理项数为显示横幅的任务数。没有待处理项时使用 `transfer.summaryActive`，没有进行中的任务和待处理项时不显示。
 - 名称末尾截断；路径按 [长度与截断](../copy.md#6-长度与截断) 折叠，保留首段和末两段；当前文件名从中间截断，保留扩展名，最宽 360。
-- 记录按完成时间由近到远排列，重新启动应用后仍然保留，直到用户清除。时间格式见 [日期、数字与大小](../copy.md#4-日期数字与大小)。
+- 记录按完成时间由近到远排列，重新启动应用后仍然保留，直到用户清除。清除记录不影响撤销。时间格式见 [日期、数字与大小](../copy.md#4-日期数字与大小)。
 
 ### 状态
 
@@ -251,8 +277,11 @@
 | 等待 | “等待中” `transfer.statusWaiting`，不显示百分比 |
 | 已暂停 | “已暂停” `transfer.statusPaused`，进度条、曲线与竖线为 `text-tertiary`，按钮为 `play`，提示“继续” `tooltip.resumeTransfer` |
 | 校验 | 当前文件为 `transfer.currentVerifying`，完成后记录显示“已校验” `transfer.statusVerified` |
-| 同名文件 | 任务的其他项目完成后显示横幅。移动时使用 `transfer.conflictTitleMove`、`transfer.conflictDescriptionMove`。点击“处理”打开 [同名文件](#同名文件-conflict) |
-| 部分失败 | 显示尺寸与圆角相同的横幅，`tag-rose-soft` 底、`tag-rose` 文字，标题为 `transfer.failedTitle` 或 `transfer.failedTitleMove`，操作为“查看详细信息” `common.viewDetails`。展开后每个文件占一行，显示原因及“重试” `common.retry`、“跳过” `common.skip` |
+| 同名文件 | 传输开始后发现同名文件时，其他项目先完成，随后显示横幅。移动时使用 `transfer.conflictTitleMove`、`transfer.conflictDescriptionMove`。点击“处理”打开 [同名文件](#同名文件-conflict) |
+| 部分失败 | 显示尺寸与圆角相同的横幅，`tag-rose-soft` 底、`tag-rose` 文字，标题为 `transfer.failedTitle` 或 `transfer.failedTitleMove`，操作为“查看详细信息” `common.viewDetails`。展开后每个文件占一行，显示原因及“重试” `common.retry`、“跳过” `common.skip`，只作用于该文件。`ops.retryFailed` 只能重试整个任务，实现前须补充逐个文件的契约 |
+| 权限不足 | 部分项目没有权限时，其他项目先完成，随后显示外观与“同名文件”相同的横幅，标题“{count} 个项目需要管理员权限” `transfer.elevateTitle`，说明 `transfer.elevateDescription`，操作为“以管理员身份重试” `error.accessDeniedAction`（`ops.retryElevated`）。等待授权和执行期间按钮为处理中状态，全部完成后移除横幅。不允许访问受保护的文件夹时，操作改为“查看详细信息” `common.viewDetails`。其他规则见 [管理员权限](#管理员权限) |
+| 校验未通过 | 未通过校验的副本已移除，源文件和目标位置的原有文件保持不变。任务结束后显示外观与“部分失败”相同的横幅，标题 `error.transferVerifyFailed`，操作为“重新复制” `error.transferVerifyFailedAction`。多个文件未通过时按“部分失败”显示，各文件的原因为 `error.transferVerifyFailed`。记录的状态为“未完成” `transfer.statusFailed` |
+| 多种待处理情况 | 同一任务的横幅依次为同名文件、权限不足、部分失败、校验未通过，上下间距 14 |
 | 暂时中断 | 网络断开为 `error.networkLost`，磁盘移除为 `error.driveRemoved`，空间不足为 `error.diskFull`，在任务行下方显示原因与对应操作，任务为已暂停 |
 | 文件被占用 | `error.fileInUseBy`，无法确定应用时为 `error.fileInUse` |
 | 已取消、未完成 | 记录的状态为“已取消” `transfer.statusCanceled`（`text-tertiary`）或“未完成” `transfer.statusFailed`（`danger`，`warning-circle`） |
@@ -260,10 +289,11 @@
 
 ### 操作
 
-- 速度限制菜单为“不限速”、10 MB/s、50 MB/s、100 MB/s（`transfer.limitValue`）和“自定义…” `transfer.limitCustom`，当前项带 `check`，对全部任务立即生效。选择“自定义…”后，菜单内容替换为标题“自定义限速” `transfer.limitCustomTitle`、输入框“最高速度（MB/s）” `transfer.limitCustomLabel` 和“应用” `common.apply` 按钮，输入框获得焦点。数值为不小于 1 的整数，Enter 应用并关闭，Esc 返回菜单。
+- 速度限制菜单为“不限速”、“不超过 10 MB/s”、“不超过 50 MB/s”、“不超过 100 MB/s”（均为 `transfer.limitValue`）和“自定义…” `transfer.limitCustom`，当前项带 `check`，对全部任务立即生效。选择“自定义…”后，菜单内容替换为标题“自定义限速” `transfer.limitCustomTitle`、输入框“最高速度（MB/s）” `transfer.limitCustomLabel` 和“应用” `common.apply` 按钮，输入框获得焦点。数值为不小于 1 的整数，Enter 应用并关闭，Esc 返回菜单。
 - “全部暂停”执行后变为“全部继续” `transfer.resumeAll`，图标为 `play`。没有进行中的任务时不显示。
 - 取消任务时显示 `dialog.cancelTransfer.title` 确认对话框，说明为 `dialog.cancelTransfer.description`，尚未复制项目时为 `dialog.cancelTransfer.descriptionNone`，默认焦点为“继续传输” `dialog.cancelTransfer.keep`。对话框显示期间传输继续进行。
-- 双击记录，或在记录上按 Enter，打开目标位置并选中项目。记录的右键菜单为“打开目标位置” `transfer.openDestination`、“复制路径” `menu.context.copyPath` 和“清除已完成的记录” `transfer.clearCompleted`。任务的右键菜单为暂停或继续、取消和“全部取消” `transfer.cancelAll`。
+- “全部取消” `transfer.cancelAll` 先显示确认对话框，标题“取消全部传输？” `dialog.cancelAllTransfers.title`，说明 `dialog.cancelAllTransfers.description`，`{count}` 为进行中、等待和已暂停的任务数，按钮为“继续传输” `dialog.cancelTransfer.keep` 和“全部取消” `dialog.cancelAllTransfers.confirm`，默认焦点为“继续传输”。确认后逐个取消任务，已完成的项目保留在目标位置。
+- 双击记录，或在记录上按 Enter，打开目标位置并选中项目。记录的右键菜单为“打开目标位置” `transfer.openDestination`、“复制路径” `menu.context.copyPath` 和“清除已完成的记录” `transfer.clearCompleted`。任务的右键菜单为暂停或继续、取消和“全部取消”。
 - 关闭最后一个窗口时，存在进行中的任务则显示 `dialog.closeWhileTransferring.title` 对话框。
 - 打开页面时焦点位于主要任务。Tab 顺序为速度限制、全部暂停、各任务、横幅、记录；任务内使用左右方向键在暂停与取消之间移动。
 - 曲线的无障碍名称为 `aria.speedChart`，进度条为 `aria.transferProgress`。进度每增加 25% 播报一次 `aria.live.transferProgress`，完成和失败分别播报 `aria.live.transferDone`、`aria.live.transferFailed`。
@@ -276,7 +306,12 @@
 
 ## 同名文件 `conflict`
 
-选择目标位置已有同名文件时的处理方式。在传输页点击“处理”，或由当前窗口发起的操作在开始传输前发现同名文件时打开。传输开始后发现的同名文件只在传输页和通知中提示。
+选择目标位置已有同名文件时的处理方式。拖放、粘贴、移动到、复制到、还原和解压到指定位置时，按发现同名文件的时间处理：
+
+| 发现时间 | 处理方式 |
+|---|---|
+| 开始传输前，尚未写入任何项目 | 操作由当前窗口发起时，立即打开本对话框，关闭后才开始传输。其他操作按开始传输后处理 |
+| 开始传输后 | 其他文件先行处理，不弹出对话框。在 [传输](#传输-transfers) 页显示横幅，并显示通知，正文为 `transfer.conflictTitle` 或 `transfer.conflictTitleMove`，操作为“处理” `transfer.conflictReview`。点击任一处的“处理”后打开本对话框 |
 
 - 原型：[中文](../prototypes/conflict.html)、[英文](../prototypes/en/conflict.html)、[1280 × 720](../prototypes/1280x720/conflict.html)
 - 参考截图：[浅色](../screenshots/conflict.webp)、[深色](../screenshots/conflict-dark.webp)
@@ -306,7 +341,7 @@
 | “跳过” `conflict.skip` | “不复制此文件” `conflict.skipDescription` | 3 |
 | “使用较新的文件” `conflict.useNewer` | “现有文件较旧时替换，否则跳过” `conflict.useNewerDescription`，对其余项目逐个比较修改日期 | 4 |
 
-- 移动时，说明使用 `conflict.descriptionMove`，左栏标题使用 `conflict.incomingMove`，替换的说明使用 `conflict.replaceIncomingMove`，跳过的说明使用 `conflict.skipDescriptionMove`。
+- 移动时，说明使用 `conflict.descriptionMove`，左栏标题使用 `conflict.incomingMove`，替换的说明使用 `conflict.replaceIncomingMove`，跳过的说明使用 `conflict.skipDescriptionMove`。从回收站还原时使用移动的文案，解压时使用复制的文案。
 - 文件名和文件夹名从中间截断，保留扩展名，完整名称在工具提示中显示。日期显示到分钟。没有尺寸的文件不显示该行，音频和视频改为“时长” `column.duration`。
 - 内容比对的结果由文件操作引擎提供。内容相同时为 `check` 与“两个文件的内容相同” `conflict.contentSame`。
 - 两侧日期相同时，不显示“较新”和“较旧”，“使用较新的文件”的结果为跳过。
@@ -325,8 +360,8 @@
 
 - 初始焦点位于选中的选项。Tab 顺序为选项组、复选框、取消、继续。上下方向键切换选项，1、2、3、4 直接选中对应选项（`conflict.choose`），Enter 执行“继续”。
 - 选择“继续”后显示下一个同名文件，对话框位置和尺寸不变。复选框选中时，其余项目全部按所选方式处理并关闭。
-- “取消”和 Esc 关闭对话框，未处理的项目保留在传输页的横幅中，已处理的结果不撤回。点击遮罩不关闭。
-- 关闭后焦点回到“处理”按钮；横幅已消失时回到主要任务。替换操作支持撤销，撤销后恢复原文件。
+- 开始传输前打开时，“取消”和 Esc 取消整个操作（`ops.cancel`），不更改任何文件。由传输页或通知打开时，“取消”和 Esc 只关闭对话框，未处理的项目保留在横幅中，已处理的结果不撤回。点击遮罩不关闭。
+- 由文件区域的操作打开时，关闭后焦点回到文件区域。由传输页打开时，焦点回到“处理”按钮；横幅已消失时回到主要任务。替换操作支持撤销，撤销后恢复原文件。
 
 ### 窗口尺寸与语言
 
@@ -354,7 +389,7 @@
 
 ### 数据
 
-- 说明按位置选择：本地磁盘为 `dialog.delete.description`，网络位置为 `dialog.delete.descriptionNetwork`，可移动磁盘为 `dialog.delete.descriptionRemovable`，超过回收站容量为 `dialog.delete.descriptionTooLarge`。
+- 说明按位置选择：本地磁盘为 `dialog.delete.description`，网络位置为 `dialog.delete.descriptionNetwork`，可移动磁盘为 `dialog.delete.descriptionRemovable`，超过回收站容量为 `dialog.delete.descriptionTooLarge`，在移到回收站以 `noRecycleBin` 失败后打开，只列出未能移到回收站的项目。
 - 列表按当前排序显示前 3 项，其余合并为一行“另有 {count} 个项目” `dialog.delete.moreItems`，高 32，`text-size-label`，`text-tertiary`。文件没有缩略图时显示 28 px 文件图标，文件夹显示文件夹图标和总大小。
 - 名称从中间截断，保留扩展名。总大小包含未列出的项目。
 
@@ -362,14 +397,14 @@
 
 - **计算大小：** 底部显示“正在计算大小” `transfer.preparing`，按钮立即可用。
 - **删除中：** 对话框立即关闭，项目保留在列表中，完成后移除并显示 `toast.deleted`，不含撤销。预计超过 2 秒的任务显示在 [传输](#传输-transfers)，名称为 `transfer.deleteName` 或 `transfer.deleteCount`。
-- **失败：** 未删除的项目保留，错误通知说明原因，文件被占用为 `error.deleteInUse`，权限不足为 `error.accessDenied`。
+- **失败：** 未删除的项目保留，错误通知说明原因，文件被占用为 `error.deleteInUse`。没有权限时按 [管理员权限](#管理员权限) 处理。
 
 ### 操作
 
 - 默认焦点为“取消”，按 Enter 取消。Tab 在“取消”与“永久删除”之间循环，左右方向键同样有效。Esc 取消，点击遮罩不关闭。
 - 触发方式为 `file.delete`（Shift Delete）；在回收站中为 `file.recycle`（Delete）；在网络位置、可移动磁盘上，Delete 同样打开本对话框。
 - 取消后焦点和选择回到原项目。删除后焦点移到原位置的下一个项目，不选中。
-- 清空回收站使用相同版式，文案为 `dialog.emptyRecycleBin.title` 等，不列出项目，按磁盘显示项目数与大小。启用“移到回收站前确认”时使用 `dialog.recycle.title`，主要按钮为普通样式，底部左侧为“不再询问” `dialog.recycle.dontAskAgain` 复选框。
+- 清空回收站见 [清空回收站](library.md#清空回收站-recycle-bin-empty)。启用“移到回收站前确认”时使用 `dialog.recycle.title`，主要按钮为普通样式，底部左侧为“不再询问” `dialog.recycle.dontAskAgain` 复选框。
 
 ### 窗口尺寸与语言
 
@@ -382,7 +417,7 @@
 
 - 原型：[中文](../prototypes/properties.html)、[英文](../prototypes/en/properties.html)、[1280 × 720](../prototypes/1280x720/properties.html)
 - 参考截图：[浅色](../screenshots/properties.webp)、[深色](../screenshots/properties-dark.webp)
-- 功能清单：[8.6 至 8.11](../../architecture/features.md)；负责模块：F（系统属性）、C（校验值与更改）、I（界面）
+- 功能清单：[5.16、8.3、8.6 至 8.10](../../architecture/features.md)；负责模块：F（系统属性）、C（校验值与更改）、I（界面）
 
 ### 结构
 
@@ -408,7 +443,8 @@
 - 文档、图片和音视频在第 2 组之后增加一组：“标题” `properties.editTitle` 和“作者” `properties.editAuthor` 为 [文本输入](../components.md#4-文本输入)，“评分” `properties.editRating` 为 5 个 `star`，再次点击当前评分时清除。只显示该文件类型支持写入的属性，没有时不显示该组。
 - 路径按 [长度与截断](../copy.md#6-长度与截断) 折叠，保留首段和末两段，完整路径在工具提示中显示。
 - 文件夹更改“只读”或“隐藏”后，在其下方显示复选框“同时应用到子文件夹和其中的文件” `properties.applyToContents`，默认不选中。
-- 文件夹没有“打开方式”，增加“包含” `properties.contains`，格式为 `properties.containsValue`，计算期间显示已统计的数量。
+- “更改”直接打开 Windows 的应用选择界面，更改对该类型的全部文件生效，不计入“保存”和撤销。返回后更新应用名称。
+- 文件夹不显示“打开方式”一行和“校验值”选项卡，增加“包含” `properties.contains`，格式为 `properties.containsValue`，计算期间显示已统计的数量。
 - 选中多项时，标题为 `properties.multiTitle`，不显示重命名按钮，大小为合计；各项的值不同时，“只读”和“隐藏”改为 20 px 复选框并显示部分选中，其他属性不显示值。多选时没有“历史版本”和“校验值”。
 
 **其他选项卡** 原型未显示，按以下规定实现，行高、列宽与“常规”相同。
@@ -422,8 +458,10 @@
 ### 状态
 
 - **读取中：** 名称、位置、日期立即显示，大小、权限和历史版本在读取完成后填入，300 ms 后仍未完成的值显示 `surface-track` 占位。
-- **保存：** 名称、打开方式、标题、作者、评分、只读和隐藏的更改在按下“保存”后一次提交，记录为一次可撤销的操作。没有更改时，“保存”只关闭对话框。
-- **没有更改权限：** 对应开关和重命名按钮不可用，工具提示为“没有写入权限” `dragDrop.notAllowedPermission`。
+- **保存：** 名称、标题、作者、评分、只读和隐藏的更改在按下“保存”后一次提交，记录为一次可撤销的操作。没有更改时，“保存”只关闭对话框。
+- **位置只读或未连接：** 重命名按钮、输入框、评分和开关不可用，工具提示见 [只读与未连接](#只读与未连接)。
+- **没有权限：** 各控件保持可用，按下“保存”后按 [管理员权限](#管理员权限) 处理，确认对话框叠放在属性之上。取消后属性保持打开，未保存的更改保留。
+- **放弃更改：** 有未保存的更改时，关闭前显示确认对话框，叠放在属性之上，两者之间显示遮罩。标题“放弃未保存的更改？” `properties.discardTitle`，说明 `properties.discardDescription`，选中多项时不显示说明；按钮为“取消” `common.cancel` 和主要按钮“放弃更改” `properties.discardConfirm`，默认焦点为“取消”。“取消”和 Esc 返回属性，焦点回到原控件，更改保留；“放弃更改”关闭两个对话框。
 - **计算校验值：** 显示进度条和 `properties.checksumCalculating`，按钮变为“停止” `common.stop`。切换选项卡时继续，关闭对话框时停止。
 - **比对结果：** 一致为 `check-circle`、`success` 和 `properties.checksumMatch`；不一致为 `warning-circle`、`danger` 和 `properties.checksumMismatch`。
 - **保存失败：** 对话框保持打开，在底部上方以横幅说明原因，未保存的更改保留。
@@ -431,7 +469,7 @@
 ### 操作
 
 - 打开时焦点位于当前选项卡。Tab 顺序为重命名、关闭、选项卡、内容、取消、保存。左右方向键切换选项卡。
-- Enter 执行“保存”，焦点位于按钮时执行该按钮。Esc、“取消”、关闭按钮和点击遮罩均放弃更改并关闭，焦点回到文件区域的原项目。
+- Enter 执行“保存”，焦点位于按钮时执行该按钮。Esc、“取消”、关闭按钮和点击遮罩关闭属性，有未保存的更改时先确认，见“放弃更改”。关闭后焦点回到文件区域的原项目。
 - 点击重命名按钮后，名称变为输入框并选中扩展名以外的部分，检查规则与列表中的 [重命名](../components.md#重命名) 相同。
 - 由 [没有访问权限](states.md#没有访问权限-state-denied) 页面打开时，直接显示“权限”选项卡。
 

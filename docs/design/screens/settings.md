@@ -68,7 +68,7 @@
 
 - 控件右对齐至 1004。下拉列表高 36，宽度在“常规”和“外观”中为 200，其他页面为 132，末尾为 14 px `caret-up-down`，文字 `text-size-label`。
 - 键帽位于开关左侧时间距 14，位于修改按钮左侧时间距 6，“键盘快捷键”页为 12。
-- 次要按钮的文字与内边距见 [components.md](../components.md#2-按钮) 第 2 节，本文只注明高度和图标，宽度由文字决定。
+- 次要按钮的文字与内边距见 [components.md](../components.md#2-按钮) 第 2 节，除注明外高 32，宽度由文字决定。
 - 控件与标题无法同行显示时（标题区域不足 160），控件移至说明下方，间距 8，左对齐，行高随内容增加。多选条件在一行内放不下时换行，行间距 6。
 
 ### 设置项表
@@ -106,11 +106,18 @@
 - 空格键切换开关和多选条件，方向键操作分段控件、单选、滑块和下拉列表。单击开关所在行的标题或说明，与单击开关相同。
 - 不可用的控件按[通用状态](../components.md#1-通用状态)显示，整行标题与说明同时改为 `text-tertiary`。控件仍可获得键盘焦点，工具提示说明原因：
 
-| 原因 | 工具提示 |
-|---|---|
-| AI 功能已关闭 | “需要先启用 AI 功能”（`settings.unavailable.aiOff`） |
-| 选用本地模型，但模型尚未安装 | “需要先下载本地模型”（`settings.unavailable.modelMissing`） |
-| MCP 服务已关闭 | “需要先启用 MCP 服务”（`settings.unavailable.mcpOff`） |
+| 不可用的控件 | 条件 | 工具提示 |
+|---|---|---|
+| AI 页面中启用行以外的控件，“删除模型”除外 | AI 功能已关闭 | “需要先启用 AI 功能。”（`settings.unavailable.aiOff`） |
+| “AI 可读取的内容”的 3 项 | 选用本地模型，但模型尚未安装 | “需要先下载本地模型。”（`settings.unavailable.modelMissing`） |
+| 连接命令的“复制”、各应用的权限 | MCP 服务已关闭 | “需要先启用 MCP 服务。”（`settings.unavailable.mcpOff`） |
+| “可访问的文件夹”对话框中的“保存” | 没有文件夹 | “至少选择一个文件夹。”（`settings.unavailable.noFolderSelected`） |
+| “受保护的系统文件” | “隐藏的项目”已关闭 | “需要先显示隐藏的项目。”（`settings.unavailable.systemFiles`） |
+| “多音字”“模糊音” | “全拼与首字母”已关闭 | “需要先开启拼音搜索。”（`settings.unavailable.pinyin`） |
+| “选中音频或视频时” | “音频和视频”的预览已关闭 | “需要先开启预览。”（`settings.unavailable.mediaPreview`） |
+| “清除缓存” | 缓存用量为 0 | “没有可清除的缓存。”（`settings.unavailable.cacheEmpty`） |
+| “键盘快捷键”页的“恢复默认” | 当前为默认方案，且没有自定义内容 | “快捷键均为默认设置。”（`settings.unavailable.shortcutsDefault`） |
+| “自动更新”“更新渠道”“检查更新” | 更新由组织的管理员管理 | “更新由系统管理员管理。”（`settings.unavailable.managedUpdates`） |
 
 - Esc 每次只处理一级，依次为：取消录制快捷键、关闭菜单或下拉列表、关闭确认对话框、清除搜索框、关闭设置。
 - 开关以设置项名称作为无障碍名称，说明通过 `aria-describedby` 关联。导航使用 `tablist`，内容区为对应的 `tabpanel`。
@@ -144,7 +151,7 @@
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
 | “设为默认文件管理器”（`settings.general.defaultManager.title`） | 开关 | 开、关 | 关 | 立即。启用后 Win E 打开 GoodFiles，关闭后还原 Windows 原有设置 | 无 | `shell.setIntegration` |
-| “启动时显示”（`settings.general.startup.title`） | 下拉列表 | “上次打开的标签页”（`settings.general.startup.lastTabs`）、“主页”（`settings.general.startup.home`）、“指定文件夹…”（`settings.general.startup.folder`） | 上次打开的标签页 | 下次启动 | 无 | `settings.startWith` |
+| “启动时显示”（`settings.general.startup.title`） | 下拉列表 | “上次打开的标签页”（`settings.general.startup.lastTabs`）、“主页”（`settings.general.startup.home`） | 上次打开的标签页 | 下次启动 | 无 | `settings.startWith` |
 | “登录 Windows 后在后台运行”（`settings.general.background.title`） | 开关 | 开、关 | 开 | 立即。关闭后，最后一个窗口关闭时退出应用 | 无 | `settings.runInBackground` |
 | “全局搜索快捷键”（`settings.general.globalShortcut.title`） | 键帽与修改按钮 | 含 Ctrl 或 Alt 的组合键、功能键，或“未设置”（`settings.shortcuts.notSet`） | Ctrl Alt F | 立即 | 应用未运行时无效 | `shell.setGlobalShortcut` |
 | “从其他应用打开文件夹”（`settings.general.openFrom.title`） | 下拉列表 | “在新标签页中打开”（`settings.general.openFrom.newTab`）、“在新窗口中打开”（`settings.general.openFrom.newWindow`） | 在新标签页中打开 | 立即，用于之后打开的文件夹 | 没有已打开的窗口时，始终新建窗口 | `settings.openFoldersIn` |
@@ -156,12 +163,9 @@
 ### 数据
 
 - 默认文件管理器的状态来自 `shell.integration`，每次进入本页时重新读取，因为 Windows 设置可在应用之外更改。
-- 全局搜索快捷键需要当前组合，以及是否已被其他应用占用。
-- 选择“指定文件夹…”后，下拉列表显示该文件夹的名称，过长时在末尾截断，提示为完整路径。启动时该文件夹不存在，改为打开主页。
 
 ### 状态与操作
 
-- 选择“指定文件夹…”时打开系统的文件夹选择窗口。取消选择时保持原值。
 - 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。按 Backspace 清除后停用全局搜索快捷键。
 - 快捷键已被其他应用占用时，该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。
 
@@ -250,13 +254,13 @@
 | “文件扩展名”（`settings.files.extensions.title`） | 开关 | 开、关 | 开 | 立即 | 与 `view.showExtensions` 为同一设置 | — |
 | “隐藏的项目”（`settings.files.hiddenItems.title`） | 键帽与开关 | 开、关 | 关 | 立即 | 与 Ctrl H 为同一设置 | — |
 | “受保护的系统文件”（`settings.files.protectedItems.title`） | 开关 | 开、关 | 关 | 立即 | “隐藏的项目”关闭时不可用，原值保留 | — |
-| “日期格式”（`settings.files.dateFormat.title`） | 分段控件 | 相对日期、完整日期，以示例表示 | 相对日期 | 立即 | 无 | — |
+| “日期格式”（`settings.files.dateFormat.title`） | 分段控件 | 相对日期、绝对日期，以示例表示，格式见“数据” | 相对日期 | 立即 | 无 | — |
 | “显示复选框”（`settings.files.checkboxes.title`） | 开关 | 开、关 | 关 | 立即 | 触摸操作时始终显示 | — |
 | “单击打开项目”（`settings.files.singleClick.title`） | 开关 | 开、关 | 关 | 立即 | 无 | — |
 
 ### 数据
 
-- 日期格式的两段显示同一时间：前一天的 11:08。第一段使用 `format.yesterdayAt`，第二段为[数字日期](../copy.md#4-日期数字与大小)。日期在本地午夜后更新。
+- 日期格式的两段显示同一时间：前一天的 11:08，在本地午夜后更新。格式见 [copy.md 第 4 节](../copy.md#4-日期数字与大小)：相对日期按“今天、昨天”“今年”和“往年，列表”显示，示例使用 `format.yesterdayAt`；绝对日期按“绝对日期（设置项）”显示为数字日期。
 
 ### 状态与操作
 
@@ -300,7 +304,6 @@
 ### 数据
 
 - 状态、项目数、更新时间与占用空间来自 `search.indexStatus`，由 `search.indexStatusChanged` 更新。摘要为“{count} 个项目，{time}更新，占用 {size}”（`settings.index.summary`），项目数为已启用位置的合计，时间取最近一次更新。
-- 建立索引时需要完成百分比，另需是否已暂停，以及各位置的检查间隔。
 - 更新方式：可监视更改的位置显示“实时更新”（`settings.index.realtime`），其他位置显示“每 {count} 分钟检查一次更改”（`settings.index.interval`）。
 - 名称过长时在末尾截断。已停用的位置不显示项目数。
 
@@ -403,17 +406,19 @@
 
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
-| “启用 AI 功能” | 开关 | 开、关 | 关 | 立即，不显示确认对话框。关闭后隐藏全部 AI 入口，取消进行中的 AI 任务，不产生网络请求 | 无 | — |
-| “模型” | 单选卡片 | “本地模型”（`settings.ai.local.title`）、“云端模型”（`settings.ai.cloud.title`） | 首次使用时的选择，跳过时为本地模型 | 立即，用于之后开始的任务 | AI 功能关闭时不可用 | — |
+| “启用 AI 功能” | 开关 | 开、关 | 关 | 立即，不显示确认对话框。关闭后隐藏全部 AI 入口，取消进行中的 AI 任务，不产生网络请求 | 无 | 由 `ai.status` 提供 |
+| “模型” | 单选卡片 | “本地模型”（`settings.ai.local.title`）、“云端模型”（`settings.ai.cloud.title`） | 首次使用时的选择，跳过时为本地模型 | 立即，用于之后开始的任务 | AI 功能关闭时不可用 | 由 `ai.status` 提供 |
 | “文件名和属性”（`settings.ai.readNames.title`） | 分段控件 | “允许”（`settings.ai.permission.allow`）、“每次询问”（`settings.ai.permission.ask`）、“不允许”（`settings.ai.permission.deny`） | 允许 | 立即 | AI 功能关闭，或选用本地模型但尚未安装时不可用 | — |
 | “文件内容”（`settings.ai.readContents.title`） | 分段控件 | 同上 | 每次询问 | 立即 | 同上 | — |
 | “图片画面”（`settings.ai.readImages.title`） | 分段控件 | 同上 | 每次询问 | 立即 | 同上 | — |
 | “重命名、移动和添加标签”（`settings.ai.changeFiles.title`） | 无 | 固定 | 始终需要确认 | — | 不可更改 | 无 |
 | “删除文件”（`settings.ai.deleteFiles.title`） | 无 | 固定 | 不可用 | — | 不可更改 | 无 |
 
+三类读取权限各取值的含义、所影响的命令与询问对话框，见[读取权限](ai.md#读取权限)。
+
 ### 状态
 
-模型状态来自 `ai.status`，由 `ai.statusChanged` 更新。所需数据为：AI 功能是否启用、所选模型、本地模型的安装状态与占用空间、下载的已完成与总大小、是否暂停或正在校验、云端服务商名称、测试连接的结果。
+是否启用、当前模型与模型状态来自 `ai.status`，由 `ai.statusChanged` 更新。
 
 | 卡片 | 状态文字 | 操作 |
 |---|---|---|
@@ -435,7 +440,7 @@
 - 选择未配置的“云端模型”时打开配置对话框，保存后选中，取消后保持原选择。
 - 配置对话框宽 500，标题为“云端模型”，依次为“服务商”（`settings.ai.cloud.provider`，下拉列表）、“接口地址”（`settings.ai.cloud.endpoint`）、“API 密钥”（`settings.ai.cloud.apiKey`，隐藏输入，下方为 `settings.ai.cloud.apiKeyDescription`）、“模型”（`settings.ai.cloud.model`）。底部左侧为“测试连接”（`settings.ai.cloud.test`）及结果（`settings.ai.cloud.testing`、`settings.ai.cloud.testPassed`，失败时为 `error.apiKeyInvalid` 或 `error.cloudUnreachable`），右侧为“取消”“保存”（`common.save`）。已配置时，测试连接右侧增加“移除”（`common.remove`），执行 `ai.removeCloud`。密钥保存后不再显示，密钥框留空表示不更改。
 - “删除模型”打开确认对话框（`dialog.deleteModel.title`、`dialog.deleteModel.description`、`dialog.deleteModel.confirm`）。
-- 在读取内容的询问中选择“始终允许”（`ai.permissionAllowAlways`）后，对应设置改为“允许”。
+- 在询问对话框中选择“始终允许”（`ai.permissionAllowAlways`）后，所列类别的设置随即改为“允许”，设置已打开时同步更新。
 
 ### 窗口尺寸与语言
 
@@ -473,7 +478,7 @@
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
 | “启用 MCP 服务” | 开关 | 开、关 | 关 | 立即。关闭后断开全部连接，应用列表与权限保留 | 与 AI 功能相互独立 | `mcp.setEnabled` |
-| 各应用的权限 | 下拉列表 | “读取与整理”（`settings.mcp.permission.organize`）、“只读”（`settings.mcp.permission.readOnly`）、“停用”（`settings.mcp.permission.none`） | 应用请求连接时由用户选择 | 立即，正在等待确认的更改请求随之取消 | MCP 服务关闭时不可用 | `mcp.updateClient` |
+| 各应用的权限 | 下拉列表 | “读取与整理”（`settings.mcp.permission.organize`）、“只读”（`settings.mcp.permission.readOnly`）、“停用”（`settings.mcp.permission.none`） | 应用请求连接时由用户选择 | 立即，正在等待确认的更改请求随之取消 | MCP 服务关闭时不可用。契约 `McpAccess` 尚无与“停用”对应的取值，补充之前不列出该选项 | `mcp.updateClient` |
 | 可访问的文件夹（`settings.mcp.changeFolders`） | 更多操作菜单 | 一个或多个文件夹 | 应用请求连接时由用户选择 | 立即 | 排除的文件夹始终不可访问 | `mcp.updateClient` |
 
 ### 数据
@@ -524,7 +529,7 @@
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
 | 方案 | 下拉列表 | “GoodFiles 默认方案”（`settings.shortcuts.schemeDefault`）、“自定义方案”（`settings.shortcuts.schemeCustom`） | GoodFiles 默认方案 | 立即，所有显示快捷键的位置同步更新 | 没有自定义内容时不列出“自定义方案” | — |
-| 各命令的快捷键 | 键帽与修改按钮 | 见“录制” | 见 [keyboard.md](../keyboard.md#4-快捷键表) | 立即 | 由 Windows 处理的快捷键不列出。“在当前文件夹中筛选”（`shortcuts.filterFolder`）不可更改 | `shortcuts.custom` |
+| 各命令的快捷键 | 键帽与修改按钮 | 见“录制” | 见 [keyboard.md](../keyboard.md#4-快捷键表) | 立即 | 由 Windows 处理的快捷键不列出。“在当前文件夹中筛选”（`shortcuts.filterFolder`）不可更改 | `shortcuts.custom`，由多个模块读取，须在 [modules.md](../../architecture/modules.md) 第 2 节登记 |
 
 ### 数据
 
@@ -537,9 +542,9 @@
 
 | 状态 | 外观 |
 |---|---|
-| 录制 | 键帽处改为宽 200、高 32 的输入框，显示“请按下新的快捷键”（`settings.shortcuts.record`），名称下方显示“按 Esc 取消，按 Backspace 清除”（`settings.shortcuts.recordHint`），行高 58 |
+| 录制 | 键帽处改为宽 200、高 32 的输入框，显示“请按下新的快捷键”（`settings.shortcuts.record`），名称下方显示“按 Esc 取消，按 Backspace 清除”（`settings.shortcuts.recordHint`），行高 58。该命令已更改时，输入框右侧为高 32 的文字按钮“恢复默认”（`settings.shortcuts.restore`） |
 | 与其他应用冲突 | 整行为 `tag-amber-soft` 底，高 58，左右各延伸 14，上下外边距 2，圆角 `radius-preview`。名称下方为 `settings.shortcuts.conflictGlobal`，12 / 20，`tag-amber`。修改按钮改为高 30 的“重新设置”（`settings.shortcuts.reassign`），底色 `surface-raised` |
-| 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”“保存” |
+| 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
 | 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态 |
 | 没有结果 | 分组区域顶部显示“没有匹配的快捷键”（`settings.shortcuts.empty`），`text-tertiary` |
@@ -548,10 +553,12 @@
 
 - **查找：** 输入文字时按名称匹配，支持拼音。按下含 Ctrl、Alt、Win 的组合键或功能键时，查找框显示对应键帽，列表只保留使用该组合的命令，该组合不执行原有操作。Tab 和 Esc 保持原有作用。没有匹配项的分组不显示。
 - **录制：** 点击修改按钮、“重新设置”，或在按钮上按 Enter 开始。同一时间只录制一项。按下时实时显示键帽，松开全部按键后确定。没有重复或保留时立即保存，焦点回到修改按钮。
-- 只接受含 Ctrl 或 Alt 的组合键，以及功能键，其他按键按“组合无效”处理。Esc 取消，Backspace 清除该命令的全部快捷键，并显示“未设置”，因此两者不能单独录制为快捷键。新的组合只替换首个快捷键，其他组合保留。录制期间不执行任何命令。点击其他位置视为取消。
-- 与其他命令重复时，只在两者作用范围重叠时提示。选择“保存”后，原命令改为“未设置”。
+- 只接受含 Ctrl 或 Alt 的组合键，以及功能键。Enter、Delete、空格键、方向键等单独按键只用于预设的命令，例如“打开”和“删除”，不能录制为快捷键，按下时按“组合无效”处理。
+- 录制时，Esc 取消，Backspace 清除该命令的全部快捷键并显示“未设置”，Tab 将焦点移至“恢复默认”。新的组合只替换首个快捷键，其他组合保留。录制期间不执行任何命令。点击其他位置视为取消。
+- **恢复单项默认值：** 录制时点击“恢复默认”，该命令恢复全部预设的组合，包括不能录制的单独按键，不显示确认对话框。预设的组合已用于其他命令时，按“与其他命令重复”处理。
+- 与其他命令重复时，只在两者作用范围重叠时提示。选择“保存”后，只从原命令中移除重复的组合，其余组合保留；原命令没有其他组合时显示“未设置”。
 - 任何修改均使方案变为“自定义方案”。切换到其他方案时，自定义内容保留，可再次选用。
-- “恢复默认”打开确认对话框（`dialog.restoreShortcuts.title`、`dialog.restoreShortcuts.description`、`dialog.restoreShortcuts.confirm`），确认后删除自定义内容并选用默认方案。当前为默认方案且没有自定义内容时不可用。
+- “恢复默认”打开确认对话框（`dialog.restoreShortcuts.title`、`dialog.restoreShortcuts.description`、`dialog.restoreShortcuts.confirm`），确认后删除自定义内容并选用默认方案，全局搜索快捷键同时恢复为 Ctrl Alt F。
 - “在任何应用中搜索”（`shortcuts.globalSearch`）与“常规”中的全局搜索快捷键为同一设置。
 
 ### 窗口尺寸与语言
@@ -635,8 +642,8 @@
 | “排除的文件夹” | 列表与按钮 | 任意文件夹，包含其子文件夹 | 空 | 立即。从索引、最近使用和缓存中移除已有内容 | 无 | `search.setLocations` |
 | “最近使用的文件”（`settings.privacy.recentFiles.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepRecent` |
 | “搜索记录”（`settings.privacy.searchHistory.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | — |
-| “操作记录”（`settings.privacy.activity.title`） | 下拉列表 | “保留 {count} 天”（`settings.privacy.activity.keepDays`），天数为 7、30、90、365；“不自动清除”（`settings.privacy.activity.keepForever`），保存为 0 | 30 天 | 立即。缩短期限时，超过期限的记录在下次启动时清除 | 无 | `settings.historyDays` |
-| “清除全部记录”（`settings.privacy.clear.title`） | 按钮 | — | — | 确认后立即，同时清除最近使用、搜索和操作记录 | 无 | `library.clearRecent`、`ops.clearJournal` |
+| “操作记录”（`settings.privacy.activity.title`） | 下拉列表 | “保留 {count} 天”（`settings.privacy.activity.keepDays`），天数为 7、30、90、365；“不自动清除”（`settings.privacy.activity.keepForever`），保存为 0 | 30 天 | 立即。缩短期限时，超过期限的记录在下次启动时清除 | 最近使用的记录采用相同的期限 | `settings.historyDays` |
+| “清除全部记录”（`settings.privacy.clear.title`） | 按钮 | — | — | 确认后立即，同时清除最近使用、搜索和操作记录 | 无 | 依次执行 `library.clearRecent`、`library.clearSearchHistory`、`ops.clearJournal` |
 | “访问受保护的文件夹”（`settings.privacy.protected.title`） | 分段控件 | “每次询问”（`settings.privacy.protected.ask`）、“不允许”（`settings.privacy.protected.never`） | 每次询问 | 立即 | 无 | `settings.protectedFolders` |
 | “发送错误报告”（`settings.privacy.crashReports.title`） | 开关 | 开、关 | 关 | 立即。关闭后删除尚未发送的报告 | 无 | `settings.sendErrorReports` |
 
@@ -655,7 +662,7 @@
 - 没有排除的文件夹时，说明下方直接显示“添加文件夹”。
 - “添加文件夹”打开系统的文件夹选择窗口。所选文件夹已被排除，或位于已排除的文件夹中时，不重复添加，焦点移至该行。取消排除不需要确认，焦点移至下一行的按钮，没有下一行时移至“添加文件夹”。
 - “管理应用”转到“MCP 服务”，滚动至已连接的应用。没有应用时按钮仍可用。
-- “清除记录…”打开确认对话框（`dialog.clearHistory.title`、`dialog.clearHistory.description`、`dialog.clearHistory.confirm`），使用危险按钮，默认焦点位于“取消”，完成后通知 `toast.historyCleared`。
+- “清除记录…”打开确认对话框（`dialog.clearHistory.title`、`dialog.clearHistory.description`、`dialog.clearHistory.confirm`），使用危险按钮，默认焦点位于“取消”，完成后通知 `toast.historyCleared`。其中一项失败时，继续清除其余记录，并显示对应的错误通知。
 - “查看”打开[下级页面](#下级页面)“操作记录”，原型未包含该页面。内容来自 `ops.journal`，按时间从新到旧排列，每次读取 50 项，滚动至末尾时继续读取。每行高 53：首行为操作说明，文案与完成通知相同（`toast.moved` 等）；次行为来源与时间，来源为“您”（`settings.privacy.activity.byYou`）、“AI”（`settings.privacy.activity.byAi`）或“{app}，通过 MCP 服务”（`settings.privacy.activity.byApp`）；右侧为“撤销”（`common.undo`），执行 `ops.undoEntry`。无法撤销的记录不显示按钮，已撤销的记录使用 `text-tertiary`。没有记录时显示“没有操作记录”（`settings.privacy.activity.empty`）。
 
 ### 窗口尺寸与语言
@@ -694,19 +701,19 @@
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
 | “自动更新”（`settings.about.autoUpdate.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止后台检查和下载，仍可手动检查 | 无 | `settings.autoUpdate` |
-| “更新渠道”（`settings.about.channel.title`） | 分段控件 | “正式版”（`settings.about.channel.stable`）、“预览版”（`settings.about.channel.preview`） | 正式版 | 立即，随后检查一次更新。改回正式版时不降级，等待更高版本的正式版 | 正在下载更新时不可用 | `settings.updateChannel` |
+| “更新渠道”（`settings.about.channel.title`） | 分段控件 | “正式版”（`settings.about.channel.stable`）、“预览版”（`settings.about.channel.preview`） | 正式版 | 立即，随后检查一次更新。改回正式版时不降级，等待更高版本的正式版 | 正在下载更新时，在下载完成后检查 | `settings.updateChannel` |
 | “备份与迁移”（`settings.about.backup.title`） | 按钮 | “导入…”（`settings.about.backup.import`）、“导出…”（`settings.about.backup.export`） | — | 导入后立即 | 无 | `settings.import`、`settings.export` |
 | “恢复默认设置”（`settings.about.restore.title`） | 按钮 | “恢复默认…”（`settings.about.restore.button`） | — | 确认后立即 | 无 | `settings.reset` |
 
 ### 状态
 
-更新状态来自 `app.updateStatus`，由 `app.updateStatusChanged` 更新。所需数据为：当前状态、新版本号、下载百分比、上次检查时间。
+更新状态来自 `app.updateStatus`，由 `app.updateStatusChanged` 更新。
 
 | 状态 | 图标 | 文字 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “已是最新版本，上次检查：{time}”（`settings.about.upToDate`） | “检查更新”（`settings.about.checkUpdates`） |
 | 检查中 | 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，处理中 |
-| 有可用更新 | `info`，`text-secondary` | “有可用更新：{version}”（`settings.about.available`） | “检查更新”。检查后自动开始下载 |
+| 有可用更新 | `info`，`text-secondary` | “有可用更新：{version}”（`settings.about.available`） | “下载”（`settings.about.download`）。“自动更新”开启时直接进入“下载中”，不显示此状态 |
 | 下载中 | 进度环 | “正在下载更新，已完成 {percent}”（`settings.about.downloading`） | 不显示 |
 | 已下载 | `check-circle`（fill），`success` | “更新已下载，重新启动 GoodFiles 后安装。”（`settings.about.ready`） | “重新启动”（`settings.about.restart`） |
 | 失败 | `warning-circle`，`danger` | `error.updateCheckFailed` 或 `error.updateFailed` | “重试”（`common.retry`） |
@@ -715,9 +722,17 @@
 
 ### 操作
 
-- “重新启动”执行 `app.installUpdate`。传输进行中时，先显示 `dialog.closeWhileTransferring.title` 对话框。重新启动后恢复窗口与标签页。
+- “重新启动”执行 `app.installUpdate`。传输进行中时，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮按“处理中”显示，全部传输完成后重新启动；取消后不更改。重新启动后恢复窗口与标签页。
 - “导出…”打开系统的保存窗口，内容包括全部设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用和操作记录。
-- “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。各页的设置项与快捷键恢复默认值；标签、收藏、排除的文件夹、索引位置、API 密钥、已下载的模型、已连接的应用和默认文件管理器保持不变。
+- “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。处理方式如下：
+
+| 内容 | 处理 |
+|---|---|
+| 各页的设置项、快捷键方案与自定义内容 | 恢复默认值 |
+| 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用 |
+| AI 功能与 MCP 服务 | 关闭。API 密钥、已下载的模型、已连接的应用及其权限保留，重新启用后可继续使用 |
+| 标签、收藏、排除的文件夹、索引位置、各类记录、默认文件管理器 | 保持不变 |
+
 - “反馈问题”不自动附加诊断信息，由用户在反馈页面中选择。
 - 下级页面“开源许可”按名称列出全部依赖，每行显示名称、版本与许可证类型，单击展开许可证全文，等宽字体，13 / 20，`text-secondary`。内容随安装包提供，不访问网络。
 
