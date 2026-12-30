@@ -68,7 +68,7 @@ export type CheckRename = { changes: Array<RenameChange>, };
 export type ChecksumAlgorithm = "md5" | "sha1" | "sha256" | "sha512";
 
 /**
- * Results of a finished `Checksum` operation.
+ * Results of a `Checksum` operation, sent in groups while it runs.
  */
 export type Checksums = { task: TaskId, algorithm: ChecksumAlgorithm, items: Array<FileChecksum>, };
 
@@ -100,6 +100,19 @@ export type ConflictDecision = { conflict: number, resolution: Resolution, };
 export type Crop = { x: number, y: number, width: number, height: number, };
 
 export type DateRange = "future" | "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "thisYear" | "earlier" | "unknown";
+
+export type Difference = { 
+/**
+ * Below both folders. When a folder is on one side only, its contents are not listed.
+ */
+path: string, kind: DifferenceKind, left: FileFacts | null, right: FileFacts | null, };
+
+export type DifferenceKind = "onlyLeft" | "onlyRight" | "newerLeft" | "newerRight" | "different";
+
+/**
+ * Results of a `Compare` operation, sent in groups while it runs.
+ */
+export type Differences = { task: TaskId, items: Array<Difference>, };
 
 export type DragEnded = { 
 /**
@@ -148,7 +161,7 @@ export type Empty = Record<symbol, never>;
  */
 export type EnvironmentChanged = { info: AppInfo, };
 
-export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "rateLimited" | "network";
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network";
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
@@ -461,7 +474,15 @@ export type OpenWithApp = { id: string, name: string, recommended: boolean, };
 
 export type OpenWithApps = { apps: Array<OpenWithApp>, };
 
-export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, } | { "kind": "move", items: Array<ItemRef>, target: string, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createFromClipboard", parent: string, 
+export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, options: TransferOptions, } | { "kind": "move", items: Array<ItemRef>, target: string, options: TransferOptions, } | { "kind": "arrange", 
+/**
+ * Folders to create first, each after the folder that contains it.
+ */
+folders: Array<string>, moves: Array<Relocation>, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, 
+/**
+ * Moved into the new folder.
+ */
+items: Array<ItemRef>, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createFromClipboard", parent: string, 
 /**
  * Without extension, which follows from the content. `null` chooses a name.
  */
@@ -475,6 +496,14 @@ archive: string, level: CompressionLevel,
  */
 password: Secret | null, } | { "kind": "extract", archives: Array<ItemRef>, target: string, 
 /**
+ * Paths inside the archive, with `/` between folders. Empty means everything.
+ */
+entries: Array<string>, 
+/**
+ * Each archive gets a folder of its own in `target`, named after it.
+ */
+ownFolder: boolean, 
+/**
  * Fails with `passwordRequired` when it is missing or wrong.
  */
 password: Secret | null, } | { "kind": "setAttributes", items: Array<ItemRef>, 
@@ -485,7 +514,11 @@ readOnly: boolean | null, hidden: boolean | null,
 /**
  * Also everything inside the folders among the items.
  */
-recursive: boolean, } | { "kind": "checksum", items: Array<ItemRef>, algorithm: ChecksumAlgorithm, } | { "kind": "restore", 
+recursive: boolean, } | { "kind": "checksum", items: Array<ItemRef>, algorithm: ChecksumAlgorithm, } | { "kind": "compare", left: string, right: string, 
+/**
+ * Reads files of equal size to their end. Without it, size and date decide.
+ */
+contents: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, } | { "kind": "restore", 
 /**
  * `RecycledItem::id`.
  */
@@ -495,13 +528,27 @@ items: Array<string>, } | { "kind": "purge",
  */
 items: Array<string>, };
 
-export type OperationKind = "copy" | "move" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore" | "purge" | "setAttributes" | "checksum";
+export type OperationKind = "copy" | "move" | "arrange" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore" | "purge" | "setAttributes" | "checksum" | "compare" | "synchronise";
 
 export type OperationList = { items: Array<OperationStatus>, };
 
 export type OperationState = "queued" | "preparing" | "running" | "paused" | "needsDecision" | "verifying" | "done" | "partial" | "failed" | "cancelled";
 
-export type OperationStatus = { task: TaskId, operation: OperationSummary, state: OperationState, doneItems: number, totalItems: number, doneBytes: number, totalBytes: number, bytesPerSecond: number, remainingMs: number | null, current: string | null, conflicts: Array<Conflict>, failures: Array<ErrorInfo>, canUndo: boolean, };
+export type OperationStatus = { task: TaskId, operation: OperationSummary, 
+/**
+ * Whether this makes the change, or undoes or repeats an earlier one.
+ */
+step: OperationStep, state: OperationState, doneItems: number, totalItems: number, doneBytes: number, totalBytes: number, bytesPerSecond: number, remainingMs: number | null, current: string | null, 
+/**
+ * Undecided ones, at most 100; more follow when these are decided.
+ */
+conflicts: Array<Conflict>, failedItems: number, 
+/**
+ * The first 100 of them.
+ */
+failures: Array<ErrorInfo>, canUndo: boolean, };
+
+export type OperationStep = "do" | "undo" | "redo";
 
 export type OperationSummary = { kind: OperationKind, origin: Origin, source: string | null, target: string | null, 
 /**
@@ -555,6 +602,27 @@ export type PropertyValue = { "type": "text", "value": string } | { "type": "num
 
 export type ProposedChange = { id: number, path: string, change: ChangeKind, reason: string | null, problem: ErrorInfo | null, };
 
+/**
+ * Contents of a folder that needs administrator rights.
+ */
+export type ProtectedEntries = { entries: Array<ProtectedEntry>, };
+
+export type ProtectedEntry = { 
+/**
+ * UTF-16 as stored, also when it is not valid Unicode.
+ */
+name: Array<number>, 
+/**
+ * `null` for folders.
+ */
+size: number | null, modifiedMs: number, createdMs: number, 
+/**
+ * `FILE_ATTRIBUTE_*` of Windows.
+ */
+attributes: number, };
+
+export type ProtectedFolder = { path: string, };
+
 export type RebuildParams = { 
 /**
  * Locations to index again. Empty means all.
@@ -573,13 +641,34 @@ export type RecycledItem = {
  */
 id: string, name: string, originalPath: string, kind: FileKind, size: number | null, deletedMs: number, };
 
-export type RecycledItems = { items: Array<RecycledItem>, };
+export type RecycledItems = { items: Array<RecycledItem>, 
+/**
+ * Number and size of everything in the recycle bin.
+ */
+totalItems: number, totalBytes: number, };
+
+export type RecycledQuery = { 
+/**
+ * At most 200 are returned.
+ */
+limit: number, 
+/**
+ * `RecycledItem::id` of the last item received. `null` starts with the most recently
+ * deleted one.
+ */
+after: string | null, };
 
 export type ReleaseParams = { 
 /**
  * Addresses exactly as they were requested, including the size.
  */
 urls: Array<string>, };
+
+export type Relocation = { item: ItemRef, 
+/**
+ * New path, including the name.
+ */
+path: string, };
 
 export type RenameChange = { item: ItemRef, newName: string, };
 
@@ -591,7 +680,13 @@ problems: Array<ErrorInfo | null>, };
 
 export type Resolution = "merge" | "replace" | "keepBoth" | "keepNewer" | "skip";
 
-export type ResolveConflicts = { task: TaskId, decisions: Array<ConflictDecision>, };
+export type ResolveConflicts = { task: TaskId, decisions: Array<ConflictDecision>, 
+/**
+ * Decides all other conflicts of the operation, also those still to come. Two folders
+ * are then united unless this is `skip` or `keepBoth`: a folder is only replaced as a
+ * whole by a decision of its own.
+ */
+rest: Resolution | null, };
 
 export type ResolvedTheme = "light" | "dark";
 
@@ -677,6 +772,8 @@ export type ShellVerb = { id: number, label: string,
  */
 icon: string | null, enabled: boolean, children: Array<ShellVerb>, };
 
+export type Side = "left" | "right";
+
 /**
  * The ranges of File Explorer.
  */
@@ -696,6 +793,16 @@ bytesPerSecond: number | null, };
 export type StartOperation = { operation: Operation, origin: Origin, };
 
 export type SummaryPoint = { text: string, pages: string | null, };
+
+export type SyncChange = { 
+/**
+ * `Difference::path`. A folder stands for everything inside.
+ */
+path: string, 
+/**
+ * The side that is changed.
+ */
+to: Side, };
 
 export type Tag = { id: string, name: string, color: TagColor, };
 
@@ -730,6 +837,17 @@ matches: Array<TextMatch>, };
 export type TextRange = { start: number, end: number, };
 
 export type TransferEffect = "copy" | "move" | "link";
+
+export type TransferOptions = { 
+/**
+ * Reads every copied file again and compares it with the original. A file that differs is
+ * removed and fails with `verificationFailed`.
+ */
+verify: boolean, 
+/**
+ * Decides every conflict. `null` asks.
+ */
+onConflict: Resolution | null, };
 
 export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest" } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "failed" };
 
@@ -809,6 +927,7 @@ export interface Commands {
   "ops.resume": { params: TaskParams; result: Empty };
   "ops.cancel": { params: TaskParams; result: Empty };
   "ops.retryFailed": { params: TaskParams; result: Empty };
+  "ops.retryElevated": { params: TaskParams; result: Empty };
   "ops.resolve": { params: ResolveConflicts; result: Empty };
   "ops.list": { params: Empty; result: OperationList };
   "ops.speedLimit": { params: Empty; result: SpeedLimit };
@@ -818,7 +937,8 @@ export interface Commands {
   "ops.undo": { params: Empty; result: TaskParams };
   "ops.undoEntry": { params: JournalEntryParams; result: TaskParams };
   "ops.redo": { params: Empty; result: TaskParams };
-  "ops.recycled": { params: Empty; result: RecycledItems };
+  "ops.recycled": { params: RecycledQuery; result: RecycledItems };
+  "ops.readProtected": { params: ProtectedFolder; result: ProtectedEntries };
   "ops.journal": { params: JournalQuery; result: Journal };
   "ops.clearJournal": { params: Empty; result: Empty };
   "search.query": { params: SearchParams; result: SearchResults };
@@ -892,6 +1012,7 @@ export interface Events {
   "ops.statusChanged": OperationStatus;
   "ops.itemsChanged": ItemsChanged;
   "ops.checksums": Checksums;
+  "ops.differences": Differences;
   "search.indexStatusChanged": IndexStatus;
   "media.editProgress": EditProgress;
   "library.changed": LibraryChanged;

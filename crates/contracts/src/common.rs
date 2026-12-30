@@ -129,6 +129,14 @@ pub enum ErrorCode {
     Unauthorized,
     /// The archive is encrypted, and the password is missing or wrong.
     PasswordRequired,
+    /// A copy differs from the original and was removed.
+    VerificationFailed,
+    /// The location has no recycle bin, or the item does not fit into it.
+    NoRecycleBin,
+    /// The file was changed after the operation that should be undone.
+    Changed,
+    /// A later operation concerns the same files, so this one cannot be undone alone.
+    Superseded,
     RateLimited,
     Network,
 }
