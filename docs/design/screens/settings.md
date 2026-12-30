@@ -685,7 +685,7 @@
 - “清除记录…”打开确认对话框（`dialog.clearHistory.title`、`dialog.clearHistory.description`、`dialog.clearHistory.confirm`），使用危险按钮，默认焦点位于“取消”，完成后通知 `toast.historyCleared`。其中一项失败时，继续清除其余记录，并显示对应的错误通知。
 - “查看”打开[下级页面](#下级页面)“操作记录”，原型未包含该页面。内容来自 `ops.journal`，按时间从新到旧排列，每次读取 50 项，滚动至末尾时继续读取。每行高 53：首行为操作说明，文案与完成通知相同（`toast.moved` 等）；次行为来源与时间，来源为“您”（`settings.privacy.activity.byYou`）、“AI”（`settings.privacy.activity.byAi`）或“{app}，通过 MCP 服务”（`settings.privacy.activity.byApp`）；右侧为“撤销”（`common.undo`），执行 `ops.undoEntry`。无法撤销的记录不显示按钮，已撤销的记录使用 `text-tertiary`。没有记录时显示“没有操作记录”（`settings.privacy.activity.empty`）。
 
-- **错误报告：** 应用意外退出时，在本机保存一份报告，不含文件名、路径和文件内容，也不发送。“打开文件夹”在新标签页中打开报告所在的文件夹，可在其中查看或删除报告，操作与其他文件相同。应用自动删除较早的报告，保留的数量与期限由宿主规定。发送功能为后续事项，提供之前不显示相应的开关，也不读取 `settings.sendErrorReports`。
+- **错误报告：** 应用意外退出时，在本机保存一份报告，不含文件名、路径和文件内容，也不发送。“打开文件夹”关闭设置，并在新标签页中打开报告所在的文件夹，可在其中查看或删除报告，操作与其他文件相同。应用自动删除较早的报告，保留的数量与期限由宿主规定。发送功能为后续事项，提供之前不显示相应的开关，也不读取 `settings.sendErrorReports`。
 
 ### 窗口尺寸与语言
 
@@ -745,7 +745,7 @@
 ### 操作
 
 - “重新启动”执行 `app.installUpdate`。有未结束的传输时，包括只有已暂停、需要处理或等待重新连接的任务，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。上述任务未结束时继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
-- “导出…”打开系统的保存窗口，内容包括设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用、操作记录，以及 `ai.enabled`、`ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`、`mcp.enabled`、`settings.sendErrorReports`、`settings.historyDays`。文件中含有这 8 项时，导入时忽略，当前的取值不变，以免恢复已失效的读取权限、重新启用已关闭的 AI 功能、MCP 服务或错误报告，或清除已有的记录和尚未发送的错误报告。该限制由 `settings.export` 和 `settings.import` 执行，不得先写入再更正，`settings.changed` 也不包含所忽略的设置项。`settings.import` 只返回从文件写入的设置项，不得作为全部设置的当前状态。
+- “导出…”打开系统的保存窗口，内容包括设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用、操作记录，以及 `ai.enabled`、`ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`、`mcp.enabled`、`settings.sendErrorReports`、`settings.historyDays`。文件中含有这 8 项时，导入时忽略，当前的取值不变，以免恢复已失效的读取权限、重新启用已关闭的 AI 功能或 MCP 服务，或清除已有的记录。`settings.sendErrorReports` 为后续的发送功能保留，同样不得由文件开启。该限制由 `settings.export` 和 `settings.import` 执行，不得先写入再更正，`settings.changed` 也不包含所忽略的设置项。`settings.import` 只返回从文件写入的设置项，不得作为全部设置的当前状态。
 - “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。处理方式如下：
 
 | 内容 | 处理 |
