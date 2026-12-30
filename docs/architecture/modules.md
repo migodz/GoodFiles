@@ -20,9 +20,9 @@ flowchart LR
   C -.-> I
   A --> J["J 设置、主页与首次使用"]
   B -.-> J
-  A --> K["K AI 与 MCP"]
+  A -->|"界面组件"| K["K AI 与 MCP"]
   C -.-> K
-  F --> L["L 安装、更新与发布"]
+  F -.-> L["L 安装、更新与发布"]
   D -->|"匹配接口"| B
   E -->|"隔离进程接口"| F
   E -->|"文字提取"| D
@@ -47,12 +47,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 各界面尚缺的契约见[各界面使用的契约](../design/screens/data.md)。命令按名称的前缀归属：`browse`、`settings`、`library` 归 B，`ops` 归 C，`search` 归 D，`media` 归 E，`shell` 与 `app` 归 F（`app` 中与更新有关的归 L），`ai` 与 `mcp` 归 K。负责模块核对其中属于自己的内容，提出单独的契约合并请求，合入后更新该文中对应的一行。暂不提供的内容须说明理由，并请设计负责方确认界面的处理方式。
 
-另有以下内容不在该文中：
-
-| 模块 | 需要补充的契约（[功能清单](features.md)编号） |
-| --- | --- |
-| E | `Preview` 中表示“由已安装的预览程序显示”的类型（9.15），界面据此调用 F 的 `shell.placePreview` |
-| F | 拖出文件时由界面提供拖动图像（6.4） |
+该文未列出的一项：拖出文件时由界面提供拖动图像（6.4），由 F 提出。
 
 第二批在所依赖的部分合入后即可开始，无需等待第一批全部完成。K 的后端与 L 不依赖界面，可立即开始；K 的设置分区在 J 的设置页面框架合入后开始。图片请求的拦截与登记由工程骨架提供，E 直接使用，见[技术架构](README.md#3-数据流)。
 
@@ -71,7 +66,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | I 文件操作界面 | `features/{operations,transfers,properties,tags,recycle-bin}` |
 | J 设置、主页与首次使用 | `features/{settings,shortcuts,home,recent,onboarding}` |
 | K AI 与 MCP | `crates/{ai,mcp,mcp-server}`、`features/ai` |
-| L 安装、更新与发布 | `installer`、`crates/updater`、`.github/workflows/release.yml` |
+| L 安装、更新与发布 | `installer`、`crates/{install,launcher,setup,updater,release}`、`.github/workflows/release.yml` |
 | M 集成与质量 | 见下 |
 
 **M 集成与质量**负责所有共享文件，其他模块不直接修改：
@@ -89,6 +84,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - 在本模块的 `Cargo.toml` 或 `package.json` 中引用根目录已声明的依赖；
 - 引入一项新依赖，前提是它为本模块所必需、许可证符合要求，且该合并请求只包含此项变更；
 - 在 `ui/app/e2e` 与 `tools/host` 中新增以本模块命名的测试文件；
+- 契约合并请求补齐 `docs/design/screens/data.md` 所列缺口时，同时更新该文中对应的一行；
 - 提交上述更改自动产生的 `Cargo.lock` 与 `pnpm-lock.yaml` 改动，不得顺带升级其他依赖。
 
 **避免冲突的扩展方式：**
@@ -104,7 +100,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.theme` | `system`、`light`、`dark` | J | A；F 用于窗口边框和首次绘制前的背景 |
   | `settings.language` | `system`、`zh-CN`、`en` | J | A；F 用于系统对话框与通知 |
   | `settings.reduceMotion` | `system`、`on`、`off` | J | A，用于全部动画 |
-  | `settings.runInBackground` | `true`、`false` | J | F，关闭全部窗口后是否继续运行；登录时启动由 `shell.setIntegration` 设置，不使用此项（12.9） |
+  | `settings.runInBackground` | `true`、`false` | J | F，关闭全部窗口后是否继续运行。设置中的开关“登录 Windows 后在后台运行”同时更改此项与 `Integration.start_with_windows`，后者通过 `shell.setIntegration` 设置（12.9） |
   | `settings.openFoldersIn` | `tab`、`window` | J | F，从其他应用打开文件夹时使用（2.13） |
   | `settings.verifyCopies` | `false`、`true` | J | 所有发起复制的模块，随操作请求传给 C（5.15） |
   | `settings.historyDays` | `30`，正整数；`0` 表示不自动清除 | J | B、C（12.11） |
@@ -114,7 +110,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.autoUpdate` | `true`、`false` | J | L（12.17） |
   | `settings.updateChannel` | `stable`、`preview` | J | L（12.17） |
   | `settings.startWith` | `lastTabs`、`home` | J | A、F，启动时恢复标签页与窗口（2.7） |
-  | `settings.keepRecent` | `true`、`false` | J | B，关闭后不再记录，`library.recent` 与 `library.frequent` 返回空列表，已有记录只隐藏、不删除；其他模块只通过该命令读取（1.19、8.17） |
+  | `settings.keepRecent` | `true`、`false` | J | B，关闭后不再记录，`library.recent` 与 `library.frequent` 返回空列表，已有记录只隐藏、不删除；其他模块只通过这两个命令读取（1.19、8.17） |
   | `settings.matchPinyin` | `true`、`false` | J | B、D，全拼与首字母（10.3） |
   | `settings.matchAllReadings` | `true`、`false` | J | B、D，多音字（10.4） |
   | `settings.fuzzySounds` | 列表，默认为 `["z/zh","c/ch","s/sh","en/eng","in/ing"]`，另可包含 `"n/l"`、`"an/ang"` | J | B、D，模糊音（10.4） |
@@ -142,13 +138,15 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 4. 界面模块：覆盖对应的全部设计页面，包括浅色与深色、中文与英文、100%、125%、150% 缩放，以及空、加载、错误状态；全部操作可以只用键盘完成；焦点清晰可见；屏幕阅读器可以读出名称、角色与状态。
 5. 涉及更改用户文件的代码属于高风险，按规范进行两轮不同模型的审核，且测试只在持续集成环境或一次性虚拟环境中运行。
 
+**本地数据的兼容：** 更新后的版本在确认启动成功之前，不得将设置或数据库升级为旧版本无法读取的格式；启动失败时会自动恢复旧版本，恢复后数据须仍可使用。
+
 ## 4. 第一批
 
 ### A 界面基础
 
 **交付：** 菜单、对话框、提示、输入框、选择控件、开关、滑块、标签、进度、通知等基础组件；窗口框架、侧栏（收藏、位置、标签）、标签页、双窗格；路径栏与路径输入；列表、紧凑列表、分栏和时间线视图；列的选择与宽度、排序和分组；根据内容选择视图；多选、框选、行内重命名入口、拖放反馈和键盘导航。
 
-**设计页面：** 1-Browse、1-Dense、1-Columns、1-Timeline、1-Multi、1-Split、7-Empty、7-Denied、7-Offline、7-Loading、添加网络位置，以及组件与令牌规范。“添加网络位置”的连接能力由 F 提供。
+**设计页面：** 1-Browse、1-Dense、1-Columns、1-Timeline、1-Multi、1-Split、7-Empty、7-Denied、7-Offline、7-Loading、添加网络位置，以及组件与令牌规范。“添加网络位置”的连接能力由 F 补充契约；`shell.mapDrive` 只打开 Windows 的映射对话框，不能代替该界面。
 
 **先行合入：** 基础组件与选择状态的接口，供第二批使用；文件夹视图的承载框架，供 G 登记图库。
 
@@ -264,7 +262,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 ### J 设置、主页与首次使用
 
-**设计页面：** 1-Home、6-Appearance、6-Index、6-Shortcuts、6-Cheat、7-Onboard、最近使用，以及设置中的常规、文件与视图、预览、隐私与权限、关于。
+**设计页面：** 1-Home、6-Appearance、6-Index、6-Shortcuts、6-Cheat、7-Onboard、最近使用（含清除记录的对话框），以及设置中的常规、文件与视图、预览、隐私与权限、关于。
 
 **先行合入：** 设置页面框架，供 K 及其他功能登记设置分区。
 
