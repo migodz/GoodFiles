@@ -15,7 +15,9 @@ use std::time::Duration;
 
 const MODERN: &str = "2026-07-28";
 /// The first one is offered to applications that ask for an unknown revision.
-const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"];
+const LEGACY: [&str; 4] = ["2025-11-25", "2025-06-18", WITH_BATCHES, "2024-11-05"];
+/// The only revision that has several messages in one line.
+const WITH_BATCHES: &str = "2025-03-26";
 
 const PARSE_ERROR: i32 = -32700;
 const INVALID_REQUEST: i32 = -32600;
@@ -27,6 +29,8 @@ const UNSUPPORTED_VERSION: i32 = -32022;
 /// Longest message in bytes. Leaves room for what `wire` adds.
 const LONGEST: usize = wire::LONGEST - 64 * 1024;
 const MOST_CALLS: usize = 32;
+/// Messages in a batch.
+const LARGEST_BATCH: usize = 100;
 /// Some applications give up after a minute without progress.
 const BEAT: Duration = Duration::from_secs(10);
 const TOOLS_VALID_MS: u32 = 3_600_000;
@@ -41,11 +45,7 @@ pub fn serve(
         shared: Arc::new(Shared {
             link,
             beat: BEAT,
-            output: Mutex::new(Output {
-                to: Box::new(output),
-                open: HashMap::new(),
-                last: 0,
-            }),
+            output: Mutex::new(Output::new(output)),
         }),
         session: None,
     }
@@ -72,11 +72,25 @@ struct Shared {
 
 struct Output {
     to: Box<dyn Write + Send>,
-    /// Calls that wait for their answer: id of the request, as JSON, and of the call. What a
-    /// call writes is checked against this under the same lock, so nothing follows a
-    /// cancellation.
-    open: HashMap<String, u64>,
+    /// Calls that wait for their answer, by the id of the request as JSON. What a call writes is
+    /// checked against this under the same lock, so nothing follows a cancellation.
+    open: HashMap<String, Open>,
+    batches: HashMap<u64, Batch>,
+    /// Number of the last call or batch.
     last: u64,
+}
+
+#[derive(Clone, Copy)]
+struct Open {
+    number: u64,
+    batch: Option<u64>,
+}
+
+/// Its answers are written together, when the last one is there.
+struct Batch {
+    answers: Vec<Value>,
+    /// Calls that still run, and one more while its messages are read.
+    waiting: usize,
 }
 
 struct Failure {
@@ -118,9 +132,31 @@ impl Server {
     }
 
     fn receive(&mut self, line: &[u8]) -> io::Result<()> {
-        let refuse = |id: Option<&Value>, problem| self.shared.output().fail(id, problem);
         let Ok(message) = serde_json::from_slice::<Value>(line) else {
-            return refuse(None, failure(PARSE_ERROR, "Parse error"));
+            let problem = failure(PARSE_ERROR, "Parse error");
+            return self.shared.output().fail(None, problem);
+        };
+        let version = self.session.as_ref().map(|session| session.version);
+        let messages = match message {
+            Value::Array(messages) if version == Some(WITH_BATCHES) => messages,
+            message => return self.message(message, None),
+        };
+        if !(1..=LARGEST_BATCH).contains(&messages.len()) {
+            let text = format!("A batch has from 1 to {LARGEST_BATCH} messages");
+            let problem = failure(INVALID_REQUEST, text);
+            return self.shared.output().fail(None, problem);
+        }
+        let batch = self.shared.output().begin();
+        for message in messages {
+            self.message(message, Some(batch))?;
+        }
+        self.shared.output().settle(Some(batch))
+    }
+
+    fn message(&mut self, message: Value, batch: Option<u64>) -> io::Result<()> {
+        let refuse = |id: Option<&Value>, problem| {
+            let message = refusal(id, problem);
+            self.shared.output().deliver(message, batch)
         };
         let invalid = || failure(INVALID_REQUEST, "Invalid request");
         let Value::Object(mut message) = message else {
@@ -142,18 +178,23 @@ impl Server {
             Some(_) => return refuse(known, failure(INVALID_PARAMS, "`params` is not an object")),
         };
         match (&id, known) {
-            (None, _) => {
-                if method == "notifications/cancelled" {
-                    self.shared.cancel(params.get("requestId"));
-                }
-                Ok(())
+            (None, _) if method == "notifications/cancelled" => {
+                self.shared.cancel(params.get("requestId"))
             }
+            (None, _) => Ok(()),
             (Some(_), None) => refuse(None, invalid()),
-            (Some(_), Some(id)) => match self.answer(id, &method, params) {
-                Ok(None) => Ok(()),
-                Ok(Some(result)) => self.shared.output().answer(id, result),
-                Err(problem) => self.shared.output().fail(Some(id), problem),
-            },
+            (Some(_), Some(id)) if method == "initialize" && batch.is_some() => {
+                let text = "`initialize` cannot be part of a batch";
+                refuse(Some(id), failure(INVALID_REQUEST, text))
+            }
+            (Some(_), Some(id)) => {
+                let message = match self.answer(id, &method, params, batch) {
+                    Ok(None) => return Ok(()),
+                    Ok(Some(result)) => answer(id, result),
+                    Err(problem) => refusal(Some(id), problem),
+                };
+                self.shared.output().deliver(message, batch)
+            }
         }
     }
 
@@ -163,6 +204,7 @@ impl Server {
         id: &Value,
         method: &str,
         params: Map<String, Value>,
+        batch: Option<u64>,
     ) -> Result<Option<Value>, Failure> {
         if method == "initialize" {
             return self.initialize(&params).map(Some);
@@ -195,7 +237,7 @@ impl Server {
                 "cacheScope": "private",
             }),
             "tools/list" => json!({ "tools": tools::list() }),
-            "tools/call" => return self.call(id, era, caller, params),
+            "tools/call" => return self.call(id, era, caller, params, batch),
             "ping" if era != Era::Modern => json!({}),
             _ => {
                 return Err(failure(
@@ -233,6 +275,7 @@ impl Server {
         era: Era,
         caller: Caller,
         mut params: Map<String, Value>,
+        batch: Option<u64>,
     ) -> Result<Option<Value>, Failure> {
         let Some(Value::String(tool)) = params.remove("name") else {
             return Err(failure(INVALID_PARAMS, "`name` is missing"));
@@ -259,10 +302,7 @@ impl Server {
                 let message = "Too many calls at the same time. Wait until some have ended.";
                 return Ok(Some(era.result(failed(message))));
             }
-            output.last += 1;
-            let number = output.last;
-            output.open.insert(key.clone(), number);
-            number
+            output.open(key.clone(), batch)
         };
         let (steps, arriving) = channel();
         self.shared.link.open(number, steps);
@@ -287,7 +327,12 @@ impl Server {
         let started = thread::Builder::new().spawn(move || waiting.run(call, &arriving));
         if started.is_err() {
             self.shared.link.cancel(number);
-            self.shared.output().open.remove(&key);
+            // The caller of this function answers, so the call does not count any more.
+            let mut output = self.shared.output();
+            output.open.remove(&key);
+            if let Some(batch) = batch.and_then(|batch| output.batches.get_mut(&batch)) {
+                batch.waiting -= 1;
+            }
             return Err(failure(INTERNAL_ERROR, "No thread is available"));
         }
         Ok(None)
@@ -382,34 +427,101 @@ fn visible(text: &str) -> String {
     out
 }
 
+fn answer(id: &Value, result: Value) -> Value {
+    json!({ "jsonrpc": "2.0", "id": id, "result": result })
+}
+
+fn refusal(id: Option<&Value>, problem: Failure) -> Value {
+    let mut error = json!({ "code": problem.code, "message": problem.message });
+    if let Some(data) = problem.data {
+        error["data"] = data;
+    }
+    let mut message = json!({ "jsonrpc": "2.0", "error": error });
+    if let Some(id) = id {
+        message["id"] = id.clone();
+    }
+    message
+}
+
 impl Shared {
     fn output(&self) -> MutexGuard<'_, Output> {
         self.output.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn cancel(&self, id: Option<&Value>) {
-        let number = id.and_then(|id| self.output().open.remove(&id.to_string()));
-        if let Some(number) = number {
-            self.link.cancel(number);
+    fn cancel(&self, id: Option<&Value>) -> io::Result<()> {
+        let Some(id) = id else { return Ok(()) };
+        let open = self.output().open.remove(&id.to_string());
+        if let Some(open) = open {
+            self.link.cancel(open.number);
+            self.output().settle(open.batch)?;
         }
+        Ok(())
     }
 }
 
 impl Output {
-    fn answer(&mut self, id: &Value, result: Value) -> io::Result<()> {
-        self.write(&json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    fn new(to: impl Write + Send + 'static) -> Self {
+        Self {
+            to: Box::new(to),
+            open: HashMap::new(),
+            batches: HashMap::new(),
+            last: 0,
+        }
+    }
+
+    fn begin(&mut self) -> u64 {
+        self.last += 1;
+        let batch = Batch {
+            answers: vec![],
+            waiting: 1,
+        };
+        self.batches.insert(self.last, batch);
+        self.last
+    }
+
+    /// Returns the number of the call.
+    fn open(&mut self, id: String, batch: Option<u64>) -> u64 {
+        self.last += 1;
+        let number = self.last;
+        self.open.insert(id, Open { number, batch });
+        if let Some(batch) = batch.and_then(|batch| self.batches.get_mut(&batch)) {
+            batch.waiting += 1;
+        }
+        number
+    }
+
+    fn is_open(&self, id: &str, number: u64) -> bool {
+        self.open.get(id).is_some_and(|open| open.number == number)
+    }
+
+    fn deliver(&mut self, message: Value, batch: Option<u64>) -> io::Result<()> {
+        match batch.and_then(|batch| self.batches.get_mut(&batch)) {
+            Some(batch) => {
+                batch.answers.push(message);
+                Ok(())
+            }
+            None => self.write(&message),
+        }
+    }
+
+    /// One part of a batch is done, with an answer or without one.
+    fn settle(&mut self, batch: Option<u64>) -> io::Result<()> {
+        let Some(number) = batch else { return Ok(()) };
+        let Some(batch) = self.batches.get_mut(&number) else {
+            return Ok(());
+        };
+        batch.waiting -= 1;
+        if batch.waiting > 0 {
+            return Ok(());
+        }
+        match self.batches.remove(&number) {
+            Some(batch) if !batch.answers.is_empty() => self.write(&batch.answers.into()),
+            _ => Ok(()),
+        }
     }
 
     fn fail(&mut self, id: Option<&Value>, problem: Failure) -> io::Result<()> {
-        let mut error = json!({ "code": problem.code, "message": problem.message });
-        if let Some(data) = problem.data {
-            error["data"] = data;
-        }
-        let mut message = json!({ "jsonrpc": "2.0", "error": error });
-        if let Some(id) = id {
-            message["id"] = id.clone();
-        }
-        self.write(&message)
+        self.write(&refusal(id, problem))
     }
 
     fn write(&mut self, message: &Value) -> io::Result<()> {
@@ -448,10 +560,13 @@ impl Waiting {
             self.report(progress, &message);
         };
         let mut output = self.shared.output();
-        if output.open.get(&self.key) == Some(&self.number) {
-            output.open.remove(&self.key);
+        if output.is_open(&self.key, self.number)
+            && let Some(open) = output.open.remove(&self.key)
+        {
             // When the application is gone, the input ends too.
-            let _ = output.answer(&self.id, self.era.result(result));
+            let _ = output
+                .deliver(answer(&self.id, self.era.result(result)), open.batch)
+                .and_then(|()| output.settle(open.batch));
         }
     }
 
@@ -463,7 +578,7 @@ impl Waiting {
             params["message"] = json!(message);
         }
         let mut output = self.shared.output();
-        if output.open.get(&self.key) == Some(&self.number) {
+        if output.is_open(&self.key, self.number) {
             let _ = output.write(&json!({
                 "jsonrpc": "2.0",
                 "method": "notifications/progress",

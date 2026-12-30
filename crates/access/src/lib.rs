@@ -5,10 +5,9 @@
 
 use gf_contracts::path::path_from_text;
 use gf_contracts::search::GetIndexStatus;
-use gf_contracts::{Empty, ErrorCode};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo};
 use gf_runtime::{Context, Result};
 use std::ffi::OsString;
-use std::io::{self, ErrorKind};
 use std::path::{Component, Path, PathBuf, Prefix};
 
 /// Folders, each with everything inside.
@@ -20,10 +19,15 @@ impl Folders {
     /// reached now counts as it is written, and upper and lower case count as the same, because
     /// one folder too many does less harm than one too few.
     pub fn closed(ctx: &Context) -> Result<Closed> {
-        let status = ctx.call::<GetIndexStatus>(Empty {})?;
-        Ok(Closed::new(
-            status.excluded.iter().map(|f| path_from_text(f)),
-        ))
+        Ok(Closed::new(excluded(ctx)?))
+    }
+
+    /// The same without a look at any drive, so links are not known. For a first answer.
+    pub fn closed_as_written(ctx: &Context) -> Result<Closed> {
+        let folders = excluded(ctx)?;
+        Ok(Closed(Self(
+            folders.iter().map(|folder| folded(folder)).collect(),
+        )))
     }
 
     /// Folders that were opened. One that cannot be reached now does not count.
@@ -42,6 +46,12 @@ impl Folders {
         let path = parts(path);
         self.0.iter().any(|folder| path.starts_with(folder))
     }
+}
+
+fn excluded(ctx: &Context) -> Result<Vec<PathBuf>> {
+    let status = ctx.call::<GetIndexStatus>(Empty {})?;
+    let folders = status.excluded.iter();
+    Ok(folders.map(|folder| path_from_text(folder)).collect())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -86,7 +96,9 @@ impl Closed {
 /// Where the item really is, without the prefix `\\?\` wherever the path works without it.
 /// Fails when it does not exist. Does not download files that are in the cloud only.
 pub fn real(path: &Path) -> Result<PathBuf> {
-    let full = path.canonicalize().map_err(|error| failure(&error))?;
+    let full = path
+        .canonicalize()
+        .map_err(|error| ErrorInfo::from_io(&error))?;
     let mut components = full.components();
     let start: OsString = match components.next() {
         Some(Component::Prefix(prefix)) => match prefix.kind() {
@@ -115,27 +127,9 @@ pub fn real(path: &Path) -> Result<PathBuf> {
     Ok(short.into())
 }
 
-/// Why Windows could not reach an item.
-pub fn failure(error: &io::Error) -> ErrorCode {
-    // No path to the network, the server is gone, or the drive holds no disk.
-    const OFFLINE: [i32; 8] = [21, 51, 53, 55, 64, 67, 1222, 1231];
-    match error.kind() {
-        ErrorKind::NotFound => ErrorCode::NotFound,
-        ErrorKind::PermissionDenied => ErrorCode::AccessDenied,
-        _ if cfg!(windows)
-            && error
-                .raw_os_error()
-                .is_some_and(|code| OFFLINE.contains(&code)) =>
-        {
-            ErrorCode::Offline
-        }
-        _ => ErrorCode::Internal,
-    }
-}
-
 /// Without the prefix, Windows drops dots and spaces at the end of a name and takes some names
 /// for devices.
-fn changed_by_windows(name: &str) -> bool {
+pub fn changed_by_windows(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or(name).trim_end();
     let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
         .iter()

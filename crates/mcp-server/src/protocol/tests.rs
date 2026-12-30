@@ -57,11 +57,7 @@ fn client(beat: Duration) -> Client {
         shared: Arc::new(Shared {
             link: link.clone(),
             beat,
-            output: Mutex::new(Output {
-                to: Box::new(output),
-                open: HashMap::new(),
-                last: 0,
-            }),
+            output: Mutex::new(Output::new(output)),
         }),
         session: None,
     };
@@ -431,36 +427,136 @@ fn calls_run_side_by_side() {
     assert_eq!(answer["result"]["isError"], true);
 }
 
+fn cancel(id: &str) -> Value {
+    let params = json!({ "requestId": id, "reason": "changed my mind" });
+    json!({ "jsonrpc": "2.0", "method": "notifications/cancelled", "params": params })
+}
+
 #[test]
 fn nothing_follows_a_cancellation() {
     let mut client = client(Duration::from_millis(5));
     let mut call = search("a");
     call["params"]["_meta"]["progressToken"] = json!("token");
-    client.send(call.clone());
-    assert_eq!(client.receive()["method"], "notifications/progress");
-    client.send(json!({
-        "jsonrpc": "2.0",
-        "method": "notifications/cancelled",
-        "params": { "requestId": "a", "reason": "changed my mind" }
-    }));
-    // Progress may have been on its way until the server read the cancellation. The answer to a
-    // later request shows that it has.
-    client.send(request("b", "tools/list", json!({})));
-    while client.receive()["id"] != "b" {}
-    assert_eq!(*client.link.cancelled.lock().unwrap(), [1]);
-
-    // The id is free again, and the end of the first call does not answer the second one.
     client.send(call);
+    assert_eq!(client.receive()["method"], "notifications/progress");
+    client.send(cancel("a"));
+    // Progress may have been on its way until the server read the cancellation, which it has
+    // when it answers a later request.
+    client.send(request("b", "tools/list", json!({})));
+    loop {
+        let message = client.receive();
+        assert_ne!(message["id"], "a");
+        if message["id"] == "b" {
+            break;
+        }
+    }
+    assert_eq!(*client.link.cancelled.lock().unwrap(), [1]);
+    // The output ends only after the thread of the call, so a late answer would be in it.
+    assert_eq!(client.end(), "");
+}
+
+#[test]
+fn the_id_of_a_cancelled_call_is_free_again() {
+    let mut client = Client::new();
+    client.send(search("a"));
+    client.link.call_after(0);
+    client.send(cancel("a"));
+    client.send(search("a"));
     client.link.call_after(1);
     client.link.step(2, Step::Done(json!({ "second": true })));
-    let answer = loop {
-        let message = client.receive();
-        if message.get("id").is_some() {
-            break message;
-        }
-    };
+    let answer = client.receive();
     assert_eq!(answer["result"]["structuredContent"]["second"], true);
     assert_eq!(client.end(), "");
+}
+
+#[test]
+fn a_batch_is_answered_as_a_whole() {
+    let mut client = Client::legacy(WITH_BATCHES);
+    let ask = |id: u32, method: &str| json!({ "jsonrpc": "2.0", "id": id, "method": method });
+    let call = |id: &str| {
+        let params = json!({ "name": "search_files", "arguments": { "query": "a" } });
+        json!({ "jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params })
+    };
+    let ids = |answer: &Value| -> Vec<Value> {
+        let answers = answer.as_array().unwrap().iter();
+        answers.map(|answer| answer["id"].clone()).collect()
+    };
+
+    let note = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+    client.send(json!([
+        call("a"),
+        note,
+        ask(1, "ping"),
+        call("b"),
+        7,
+        ask(2, "none")
+    ]));
+    client.link.call_after(1);
+    // A call outside of the batch does not wait for it.
+    assert_eq!(client.ask(ask(3, "ping"))["id"], 3);
+    let number = |id: u64| client.link.open.lock().unwrap().contains_key(&id);
+    // The batch itself has the first number.
+    assert!(number(2) && number(3));
+    client.link.step(3, Step::Done(json!({ "b": true })));
+    client.link.step(2, Step::Failed("No".into()));
+    let answer = client.receive();
+    let mut found = ids(&answer);
+    found.sort_by_key(Value::to_string);
+    assert_eq!(
+        found,
+        [json!("a"), json!("b"), json!(1), json!(2), Value::Null]
+    );
+    let answers = answer.as_array().unwrap();
+    assert_eq!(answers[1]["error"]["code"], INVALID_REQUEST);
+    assert_eq!(answers[2]["error"]["code"], METHOD_NOT_FOUND);
+
+    // A cancelled call has no answer; the others do not wait for it.
+    client.send(json!([call("a"), ask(4, "ping")]));
+    client.link.call_after(2);
+    client.send(cancel("a"));
+    assert_eq!(ids(&client.receive()), [4]);
+    // Nothing is left to answer.
+    client.send(json!([call("a"), cancel("a")]));
+    client.send(json!([note]));
+
+    assert_eq!(client.ask(json!([]))["error"]["code"], INVALID_REQUEST);
+    let many = vec![ask(5, "ping"); LARGEST_BATCH + 1];
+    assert_eq!(client.ask(json!(many))["error"]["code"], INVALID_REQUEST);
+    let mut first = ask(6, "initialize");
+    first["params"] = json!({ "protocolVersion": "2025-11-25" });
+    let answer = client.ask(json!([first]));
+    assert_eq!(answer[0]["error"]["code"], INVALID_REQUEST);
+    assert_eq!(client.ask(json!([ask(7, "ping")]))[0]["result"], json!({}));
+
+    // The limit for calls counts all of them.
+    let calls: Vec<_> = (0..=MOST_CALLS).map(|id| call(&id.to_string())).collect();
+    client.send(json!(calls));
+    client.send(json!(
+        calls
+            .iter()
+            .map(|call| cancel(call["id"].as_str().unwrap()))
+            .collect::<Vec<_>>()
+    ));
+    let answer = client.receive();
+    assert_eq!(ids(&answer), [MOST_CALLS.to_string()]);
+    assert_eq!(answer[0]["result"]["isError"], true);
+    assert_eq!(client.end(), "");
+}
+
+#[test]
+fn only_one_revision_has_batches() {
+    let batch = json!([{ "jsonrpc": "2.0", "id": 1, "method": "ping" }]);
+    assert_eq!(
+        Client::new().ask(batch.clone())["error"]["code"],
+        INVALID_REQUEST
+    );
+    for version in LEGACY
+        .into_iter()
+        .filter(|version| *version != WITH_BATCHES)
+    {
+        let answer = Client::legacy(version).ask(batch.clone());
+        assert_eq!(answer["error"]["code"], INVALID_REQUEST);
+    }
 }
 
 #[test]

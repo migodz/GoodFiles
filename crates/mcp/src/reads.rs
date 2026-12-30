@@ -13,7 +13,7 @@ use gf_contracts::search::{
     CancelSearch, MatchMethod, QueryId, Search, SearchFilters, SearchHit, SearchParams,
     SearchResults, SearchScope, SearchSort,
 };
-use gf_contracts::{ErrorCode, FileKind, ItemRef};
+use gf_contracts::{ErrorCode, ErrorInfo, FileKind, ItemRef};
 use gf_mcp_server::tools::{ReadPreview, SearchFiles, USUALLY_FOUND};
 use gf_runtime::{CancelToken, Context, Result};
 use serde_json::{Map, Value, json};
@@ -239,7 +239,7 @@ pub fn preview(
     let failed = |error| format!("{:?} cannot be read: {error}.", request.path);
     let info = path
         .metadata()
-        .map_err(|error| failed(reason(gf_access::failure(&error))))?;
+        .map_err(|error| failed(reason(ErrorInfo::from_io(&error).code)))?;
     if info.is_dir() {
         return Err(format!(
             "{:?} is a folder. Use `search_files` to find what is in it.",

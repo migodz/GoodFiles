@@ -199,6 +199,15 @@ mod tests {
         assert!(listener.accept().unwrap().is_none());
     }
 
+    #[test]
+    fn a_client_that_came_before_the_stop_is_not_accepted() {
+        let address = address();
+        let listener = Listener::new(&address).unwrap();
+        let _client = connect(&address).unwrap();
+        listener.stop();
+        assert!(listener.accept().unwrap().is_none());
+    }
+
     #[cfg(windows)]
     #[test]
     fn the_other_process_is_known() {

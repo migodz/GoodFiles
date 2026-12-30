@@ -1,25 +1,5 @@
 //! Optional AI features. Contract: `gf_contracts::ai`.
 
-pub mod address;
-pub mod cloud;
-pub mod credential;
-#[cfg(not(windows))]
-mod elsewhere;
-pub mod http;
-pub mod job;
-pub mod local;
-pub mod model;
-pub mod schema;
-pub mod setup;
-pub mod sse;
-#[cfg(windows)]
-mod winhttp;
-
-#[cfg(not(windows))]
-pub use elsewhere::{CredentialManager, WinHttp};
-#[cfg(windows)]
-pub use {credential::CredentialManager, winhttp::WinHttp};
-
 use gf_runtime::{Builder, Module};
 use std::sync::Arc;
 

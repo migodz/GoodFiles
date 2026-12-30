@@ -17,6 +17,7 @@ gf-access = { path = "crates/access" }
 gf-ai = { path = "crates/ai" }
 gf-browse = { path = "crates/browse" }
 gf-contracts = { path = "crates/contracts" }
+gf-install = { path = "crates/install" }
 gf-library = { path = "crates/library" }
 gf-matcher = { path = "crates/matcher" }
 gf-mcp = { path = "crates/mcp" }
@@ -29,11 +30,14 @@ gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
 gf-worker = { path = "crates/worker" }
 
-zip = { version = "9.10", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
+# Signatures and checksums of packages.
+ed25519-dalek = { version = "3", default-features = false }
+sha2 = { version = "0.11", default-features = false }
 
 rayon = "1"
 # The one SQLite of the application, built from source so that every computer has the same.
 rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
+semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = "12"
