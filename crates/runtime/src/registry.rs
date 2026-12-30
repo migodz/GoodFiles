@@ -450,6 +450,12 @@ struct Request {
     params: Value,
 }
 
+/// All that is needed to answer. Reading it skips the other parts, whatever they hold.
+#[derive(serde::Deserialize)]
+struct RequestId {
+    id: u64,
+}
+
 impl Request {
     fn read(message: &str) -> Option<Self> {
         let mut message: Value = serde_json::from_str(message).ok()?;
@@ -501,6 +507,12 @@ impl Runtime {
         // Messages can be long, so they are read here; one at a time to keep their order.
         self.waiting.run(Turn::Reading(window), move || {
             let Some(request) = Request::read(&message) else {
+                // Such as text that ends in half of a character. Without an answer, the
+                // interface would wait for ever.
+                if let Ok(RequestId { id }) = serde_json::from_str(&message) {
+                    let error = ErrorInfo::new(ErrorCode::InvalidRequest);
+                    answer(json!({ "id": id, "error": error }).to_string());
+                }
                 return;
             };
             let handler = context.shared.handlers.get(request.method.as_str());
@@ -812,6 +824,26 @@ mod tests {
         });
         answer.recv_timeout(Duration::from_secs(5)).unwrap();
         wait_until_answered(runtime.context());
+    }
+
+    #[test]
+    fn a_request_that_cannot_be_read_is_answered_too() {
+        let (runtime, seen, _) = runtime();
+        // Half of a character outside the basic plane, as cut text can contain it. JSON writes
+        // it down, but no text of Rust can hold it.
+        let cut = r#"{"id":7,"method":"app.openWindow","params":{"path":"D:\\\ud83d"}}"#;
+        let deep = format!(
+            r#"{{"params":{}{},"method":"app.openWindow","id":7}}"#,
+            "[".repeat(500),
+            "]".repeat(500)
+        );
+        for message in [cut, &deep] {
+            let answer: Value = serde_json::from_str(&ask(&runtime, message).unwrap()).unwrap();
+            assert_eq!(answer["id"], 7);
+            assert_eq!(answer["error"]["code"], "invalidRequest");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(ask(&runtime, r#"{"id":7,"method":"app.openWindow""#).is_none());
     }
 
     #[test]

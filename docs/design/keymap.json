@@ -26,7 +26,7 @@
   {"id": "view.zoomOut", "scope": "window", "zh": "缩小", "en": "Zoom out", "keys": ["Ctrl+-"], "mouse": ["Ctrl+滚轮向下"], "note": "同上"},
   {"id": "view.zoomReset", "scope": "window", "zh": "恢复默认大小", "en": "Reset size", "keys": ["Ctrl+0"], "note": "缩略图为第 3 档，列表为舒适密度"},
   {"id": "view.hidden", "scope": "window", "zh": "显示隐藏的项目", "en": "Show hidden items", "keys": ["Ctrl+H"]},
-  {"id": "search.open", "scope": "window", "zh": "搜索文件和命令", "en": "Search files and commands", "keys": ["Ctrl+K"], "alternatives": ["Ctrl+F", "Ctrl+E", "F3"], "note": "焦点位于 PDF 或文本预览时，Ctrl+F 为在预览中查找"},
+  {"id": "search.open", "scope": "window", "zh": "搜索文件和命令", "en": "Search files and commands", "keys": ["Ctrl+K"], "alternatives": ["Ctrl+F", "Ctrl+E", "F3"], "note": "焦点位于 PDF 或文本预览时，Ctrl+F 为在预览中查找；在设置中为搜索设置"},
   {"id": "search.contents", "scope": "window", "zh": "搜索文件内容", "en": "Search file contents", "keys": ["Ctrl+Shift+F"]},
   {"id": "search.global", "scope": "system", "zh": "在任何应用中搜索", "en": "Search from any app", "keys": ["Ctrl+Alt+F"], "note": "全局快捷键，可关闭"},
   {"id": "search.filter", "scope": "files", "zh": "在当前文件夹中筛选", "en": "Filter current folder", "keys": ["直接输入"]},
