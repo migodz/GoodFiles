@@ -188,7 +188,7 @@ struct Book {
 pub fn read(stream: &[u8], text: &mut Text) -> Result<(), Stop> {
     let book = Book::read(stream, text)?;
     for (number, (place, name)) in (1..).zip(&book.sheets) {
-        text.page(number);
+        text.page(number)?;
         text.add(name)?;
         let records = stream.get(*place..).unwrap_or_default();
         // The other sheets are still worth finding.
@@ -200,7 +200,7 @@ pub fn read(stream: &[u8], text: &mut Text) -> Result<(), Stop> {
 }
 
 impl Book {
-    fn read(stream: &[u8], text: &Text) -> Result<Self, Stop> {
+    fn read(stream: &[u8], text: &mut Text) -> Result<Self, Stop> {
         const EXCEL_97: u16 = 0x0600;
         let mut book = Self::default();
         let mut records = Bytes(stream);
@@ -246,7 +246,7 @@ impl Book {
                         };
                         book.strings.push(entry);
                         if index % 4096 == 0 {
-                            (text.alive)();
+                            text.go_on()?;
                         }
                     }
                 }
@@ -287,7 +287,7 @@ impl Book {
             };
             count = count.wrapping_add(1);
             if count.is_multiple_of(4096) {
-                (text.alive)();
+                text.go_on()?;
             }
             match kind {
                 kind::BEGIN => {

@@ -259,7 +259,7 @@ mod tests {
     fn a_long_text_is_cut_and_says_so() {
         let line = format!("{}\n", "word ".repeat(200));
         let bytes = line.repeat(super::super::MOST_TEXT / line.len() + 100);
-        let mut text = Text::new(&|| {});
+        let mut text = Text::unlimited();
         assert!(matches!(read(bytes.as_bytes(), &mut text), Err(Stop::Full)));
         assert!(text.truncated);
     }

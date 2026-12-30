@@ -117,7 +117,7 @@ pub fn part_for(
     archive: &mut Archive,
     name: &str,
 ) -> Result<Option<String>, Stop> {
-    (text.alive)();
+    text.go_on()?;
     let part = match archive.by_name(name) {
         Err(ZipError::FileNotFound) => return Ok(None),
         part => part?,
@@ -272,7 +272,7 @@ pub fn folder_of(part: &str) -> &str {
 
 fn book(archive: &mut Archive, text: &mut Text) -> Result<(), Stop> {
     for chapter in Book::open(archive)?.chapters {
-        (text.alive)();
+        text.go_on()?;
         match part_for(text, archive, &chapter)? {
             Some(contents) => html::add(&contents, text)?,
             None => text.damaged = true,

@@ -37,7 +37,7 @@ pub fn read(mut file: Source, text: &mut Text) -> Result<(), Stop> {
     let pdf = open(&mut file)?;
     let cache = InterpreterCache::new();
     for (number, page) in (1..).zip(pdf.pages().iter()) {
-        text.page(number);
+        text.page(number)?;
         for paragraph in lines::paragraphs(&lines_of(page, &cache, &pdf)) {
             text.add(&paragraph)?;
         }
