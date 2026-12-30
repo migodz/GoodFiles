@@ -1,0 +1,108 @@
+# query<TAB>best name<TAB>next name<TAB>...
+
+# Literal, whole-name pinyin, start, later word, inside
+xm	xm.docx	xm_notes.docx	项目.docx	old_xm.docx	项目计划.docx	foxmail.exe
+xm	XM.txt	项目.txt	项目预算.txt	年度项目.txt	axml.txt
+zy	zy.txt	zylog.txt	作业.txt	数据_zy.txt	作业答案.txt	数学作业.txt
+zy	作业.docx	作业答案.docx	数学作业.docx	lazy.js
+hc	HC.pdf	画册.pdf	画册版式.pdf	新画册.pdf	matchcase.js
+fp	fp-2024.xlsx	发票.xlsx	my_fp.xlsx	发票汇总.xlsx	京东发票.xlsx
+xiangmu	xiangmu.docx	xiangmu_v2.docx	项目.docx	my_xiangmu.docx	项目计划.docx	新项目.docx
+huace	huace.pdf	画册.pdf	画_册.pdf	画册版式.pdf	产品画册.pdf
+baogao	报告.docx	报告模板.docx	项目报告.docx	报价_高清.docx
+baogao	baogao2.docx	报告.docx	final_baogao.docx	报告终稿.docx	调研报告.docx
+hetong	合同.pdf	合同范本.pdf	租房合同.pdf	合租_同意书.pdf
+fapiao	发票.pdf	2024_fapiao.pdf	发票_京东.pdf	京东发票.pdf
+
+# Full pinyin before initials before mixed, at the start and inside
+xiangm	项目计划.docx	新项目.docx
+xiangmjh	项目计划.docx	旧项目计划.docx
+fangan	方案.pptx	方案终稿.pptx	装修方案.pptx
+sj	sj.png	手机.png	手机备份.png	旧手机.png
+sj	数据.csv	数据备份.csv	用户数据.csv
+bf	备份.zip	备份2024.zip	手机备份.zip	webform.js
+jh	计划.docx	计划书终稿.docx	年度计划.docx
+yy	yy.exe	音乐.exe	音乐收藏夹.exe	古典音乐.exe
+cs	cs.exe	cs_guide.pdf	测试.pdf	测试用例.pdf	性能测试.pdf	docs.zip
+an	an.txt	案.txt	my_an.txt	安装.txt	方案.txt	plan.txt
+bao	bao.txt	包.txt	tu_bao.txt	报告.txt	安装包.txt
+hua	画.png	画册.png	插画.png	chihuahua.png
+zh	zh.json	zh-CN.json	中.json	lang_zh.json	中文.json	简体中文.json
+
+# Fewer remaining characters come first
+report	report.docx	report_q3.docx	report_2024_final.docx	annual_report.docx	quarterly_sales_report.docx
+项目	项目.docx	项目计划.docx	项目计划终稿.docx	新项目.docx	2024年度重点项目.docx
+xmjh	项目计划.docx	项目计划书.docx	项目计划书终稿.docx	旧项目计划.docx
+huiyi	会议.docx	会议纪要.docx	会议纪要终稿0315.docx	公司会议.docx	公司年度全体会议.docx
+invoice	invoice.pdf	invoice_01.pdf	invoice_2024_amazon.pdf	my_invoice.pdf	2024_amazon_invoice.pdf
+2024	2024.txt	2024总结.txt	2024年度工作总结.txt	周报2024.txt	市场部周报2024.txt
+photo	photo.jpg	photo_01.jpg	photo_summer_beach.jpg	my_photo.jpg
+zhaopian	照片.zip	照片备份.zip	照片备份2023年全部.zip	旅行照片.zip	云南毕业旅行照片.zip
+
+# Word start before the middle of a word
+port	port.txt	portfolio.txt	serial_port.txt	report.txt
+set	set.py	settings.py	dataSet.py	offset.py
+log	log.txt	login.txt	server.log	catalogue.zip
+note	note.md	notebook.md	my_note.md	keynote.md
+plan	plan.xlsx	planning.xlsx	floor plan.xlsx	explanation.xlsx
+设计	设计.fig	设计稿.fig	界面设计.fig
+setup	setup.exe	setup_x64.exe	GoodFilesSetup.exe
+form	form.html	format.html	loginForm.html	platform.html
+
+# Extension
+pdf	pdf.txt	pdf转换.exe	转pdf工具.exe	画册.pdf
+doc	doc.txt	docker.yml	my_doc.txt	合同.docx
+md	md.txt	md5.exe	秘典.md	cmdline.cpp
+js	js.txt	js入门.pdf	技术.txt	技术文档.txt	main.js	新技术.txt
+ps	ps.exe	评审.docx	学ps.pdf	评审意见.docx	海报.ps	https.txt
+xls	xls转换.exe	转xls工具.exe	预算.xls
+mp3	mp3.txt	mp3player.exe	歌曲.mp3
+
+# Separate words come after a phrase, gaps come last
+my report	my report.docx	my_report_v2.docx	my_annual_report.docx
+xiangmu jihua	项目计划.docx	项目计划书.docx	计划_项目.docx
+annual report	annual report.pdf	annual-report-2023.pdf	company_annual_report.pdf	report_annual.pdf
+会议 纪要	会议纪要.docx	会议纪要终稿.docx	公司会议纪要.docx	纪要_会议.docx
+xm jh	项目计划.docx	项目计划书.docx	新项目计划.docx	计划_项目.docx
+2024 总结	2024总结.docx	2024总结终稿.docx	张三2024总结.docx	总结2024.docx
+
+# Everything before typing errors and other characters, these before gaps
+report	report.pdf	report_01.pdf	my_report.pdf	raport.pdf
+report	annual_report.pdf	reprot.pdf
+xiangmu	项目.docx	新项目.docx	xiagnmu.docx
+invoice	invoice_9.pdf	old_invoice.pdf	invocie.pdf
+项目	项目.docx	老项目.docx	向目.docx	项一目.docx
+画册	画册.pdf	画册版式.pdf	产品画册.pdf	画侧.pdf	画图手册.pdf
+合同	合同.docx	租房合同.docx	和同.docx	合作合并同意书.docx
+xmbg	项目报告.docx	项目报告终稿.docx	新项目报告.docx	项目季度报告.docx
+hcys	画册印刷.pdf	画册_印刷.pdf	画册印刷厂.pdf	新画册印刷.pdf
+gfs	gfs.exe	gfs_setup.exe	my_gfs.exe	GoodFilesSetup.exe
+mrd	mrd.docx	mrd_v2.docx	2024_mrd.docx	meeting_report_draft.docx
+vsc	vsc.exe	vsc-setup.exe	VisualStudioCode.exe
+fpjd	发票京东.pdf	发票_京东.pdf	发票京东11月.pdf
+2024bg	2024报告.pdf	2024报告终稿.pdf	2024季度报告.pdf
+
+# Mixed
+xmjihua	项目计划.docx	项目计划书.docx	旧项目计划.docx	新项目_计划.docx
+项mu	项目.docx	项目计划.docx	新项目.docx
+bylunwen	毕业论文.docx	毕业论文终稿.docx	张三毕业论文.docx
+sfenz	身份证.jpg	身份证正反面.jpg	张三身份证.jpg
+
+# Kinds of pinyin compared with each other
+nan	nan.txt	南.txt	南京照片.txt	湖南照片.txt	finance.txt
+xian	xian.jpg	西安.jpg	西安旅游.jpg	游西安.jpg
+lv	lv.txt	绿.txt	旅行.txt	自驾旅行.txt	silver.txt
+cq	cq.mp4	重庆.mp4	重庆火锅.mp4	老重庆.mp4
+yinyue	音乐.zip	my_yinyue.zip	音乐收藏.zip	古典音乐.zip
+yh	yh.pdf	银行.pdf	银行流水.pdf	招商银行.pdf
+资料	資料.zip	资料备份.zip	老資料.zip
+cafe	café.pdf	cafe_menu.pdf	my café.pdf
+zhang	zhang_san.vcf	张.vcf	账号.vcf
+
+# Letters that only begin an extension or a later word say little
+xm	项目.txt	项目进度表.xlsx	test_xml.py	新项目启动会.pptx	a.xml	foxmail.exe
+ht	合同.pdf	租房合同.pdf	a.html
+mp	名片.jpg	产品经理名片.jpg	a.mp4
+js	js.txt	技术方案.docx	main.js	新技术方案.docx	report.json
+she	设计说明.docx	Cheat Sheet.pdf	新设计.docx
+合同张三	合同张三.pdf	合同_张三.pdf	旧合同_张三.pdf
