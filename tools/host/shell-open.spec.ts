@@ -1,5 +1,5 @@
 // What the application learns from Windows about files. Nothing here opens a window of Windows.
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
@@ -43,8 +43,19 @@ test("applications for a text file come with names and pictures, the default fir
   expect(apps.some((app) => app.icon?.startsWith("data:image/png;base64,"))).toBe(true);
 });
 
+test("a name without an extension never means the program next to it", async () => {
+  writeFileSync(join(folder, "README.cmd"), "@echo x> ran.txt\r\n");
+  const sent = request(app.page, "shell.open", { ...items("README"), app: null });
+  expect(await refused(sent)).toContain("notFound");
+  await new Promise((done) => setTimeout(done, 1500));
+  expect(existsSync(join(folder, "ran.txt"))).toBe(false);
+});
+
 test("what is gone is named as such", async () => {
   const { page } = app;
+  expect(await refused(request(page, "shell.open", { ...items("没有.txt"), app: null }))).toContain(
+    "notFound",
+  );
   expect(await refused(request(page, "shell.showInExplorer", items("没有.txt")))).toContain(
     "notFound",
   );

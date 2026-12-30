@@ -1,9 +1,9 @@
 //! The applications that open files.
 
 use crate::items::{extension, taken, text};
-use crate::{icon, items, sta};
-use gf_contracts::ErrorInfo;
+use crate::{execute, icon, items, sta};
 use gf_contracts::shell::{GetOpenWithApps, OpenWithApp, OpenWithApps};
+use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{Builder, Result};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::S_OK;
@@ -25,15 +25,38 @@ pub fn register(builder: &mut Builder) {
     });
 }
 
+/// See `System::hand_over`.
+pub fn hand_over(paths: &[PathBuf], app: Option<&str>) -> Result<()> {
+    let first = paths.first().ok_or(ErrorCode::InvalidRequest)?;
+    let found = match app {
+        Some(app) => one_of_each_type(paths).into_iter().find_map(|path| {
+            let mut apps = handlers(path).into_iter();
+            apps.find(|other| same(&other.id, app))
+        }),
+        None => {
+            let default = DefaultApp::of(&extension(first));
+            handlers(first).into_iter().find(|app| default.is(&app.id))
+        }
+    };
+    // Uninstalled since the list was shown.
+    let found = found.ok_or_else(|| {
+        let missing = app.map_or_else(|| first.to_string_lossy(), Into::into);
+        ErrorInfo::new(ErrorCode::NotFound).at(missing)
+    })?;
+    let data = items::data_object(paths)?;
+    // SAFETY: a plain call on live objects of this thread.
+    unsafe { found.handler.Invoke(&data) }.map_err(|cause| execute::error(&cause, first))
+}
+
 /// What opens a type unless the person chooses something else.
-struct DefaultApp {
-    program: Option<String>,
+pub struct DefaultApp {
+    pub program: Option<String>,
     /// Identifier of a packaged application; `program` is then only what starts it.
-    package: Option<String>,
+    pub package: Option<String>,
 }
 
 impl DefaultApp {
-    fn of(extension: &str) -> Self {
+    pub fn of(extension: &str) -> Self {
         Self {
             program: association(extension, ASSOCSTR_EXECUTABLE),
             package: association(extension, ASSOCSTR_APPID),
@@ -46,7 +69,7 @@ impl DefaultApp {
     }
 }
 
-fn association(extension: &str, about: ASSOCSTR) -> Option<String> {
+pub fn association(extension: &str, about: ASSOCSTR) -> Option<String> {
     let mut found = [0; 1024];
     let mut size = found.len() as u32;
     let extension = HSTRING::from(format!(".{extension}"));
@@ -188,6 +211,14 @@ mod tests {
         assert!(default.is("c:\\windows\\NOTEPAD.EXE"));
         assert!(default.is("editor_8wekyb3d8bbwe!app"));
         assert!(!default.is("C:\\Windows\\write.exe"));
+    }
+
+    #[test]
+    fn an_application_that_is_gone_is_not_found() {
+        let error = sta::run(|| hand_over(&paths(&["C:\\a.txt"]), Some("C:\\gone.exe")));
+        let error = error.unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert_eq!(error.path.as_deref(), Some("C:\\gone.exe"));
     }
 
     #[test]

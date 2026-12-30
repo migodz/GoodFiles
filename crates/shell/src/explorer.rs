@@ -12,7 +12,7 @@ use windows::Win32::UI::Shell::{ILFindLastID, SHOpenFolderAndSelectItems};
 
 /// Windows and starts of applications for one request. File Explorer stops at the same number:
 /// https://learn.microsoft.com/windows/win32/shell/how-to-employ-the-verb-selection-model
-const MAX_STARTS: usize = 15;
+pub const MAX_STARTS: usize = 15;
 
 pub fn register(builder: &mut Builder) {
     builder.command::<ShowInExplorer>(|context, params| {
@@ -23,7 +23,7 @@ pub fn register(builder: &mut Builder) {
 }
 
 /// Items with the same key, in the order of their first item. An item without one stays alone.
-fn groups<K: Clone + Eq + Hash>(
+pub fn groups<K: Clone + Eq + Hash>(
     paths: &[PathBuf],
     mut key: impl FnMut(&Path) -> Option<K>,
 ) -> Vec<(Option<K>, Vec<PathBuf>)> {

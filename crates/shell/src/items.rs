@@ -7,10 +7,11 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HWND, MAX_PATH};
-use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
+use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IDataObject};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
 use windows::Win32::UI::Shell::{
-    ILCombine, IShellFolder, IShellItem, SHBindToObject, SHCreateItemFromIDList, SHParseDisplayName,
+    BHID_DataObject, ILCombine, IShellFolder, IShellItem, IShellItemArray, SHBindToObject,
+    SHCreateItemFromIDList, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
 };
 use windows::core::{HSTRING, PWSTR};
 
@@ -38,7 +39,7 @@ pub fn error_at(cause: &windows::core::Error, path: &Path) -> ErrorInfo {
 }
 
 /// Length for Windows. That of an `OsStr` is another one: three for a Chinese character.
-fn units(text: &OsStr) -> usize {
+pub fn units(text: &OsStr) -> usize {
     text.encode_wide().count()
 }
 
@@ -51,6 +52,21 @@ pub fn shell_item(path: &Path) -> Result<IShellItem> {
     let place = Place::of(path)?;
     // SAFETY: the place lives until the call returns; it copies it.
     unsafe { SHCreateItemFromIDList(place.0) }.map_err(|cause| error_at(&cause, path))
+}
+
+/// The items may come from several folders.
+pub fn shell_items(paths: &[PathBuf]) -> Result<IShellItemArray> {
+    let places = places(paths)?;
+    let pointers: Vec<_> = places.iter().map(|place| place.0.cast_const()).collect();
+    // SAFETY: the places live until the call returns; it copies them.
+    unsafe { SHCreateShellItemArrayFromIDLists(&pointers) }.map_err(|cause| error(&cause))
+}
+
+/// What the clipboard and a drag carry, with all formats that File Explorer offers.
+pub fn data_object(paths: &[PathBuf]) -> Result<IDataObject> {
+    let items = shell_items(paths)?;
+    // SAFETY: a plain call.
+    unsafe { items.BindToHandler(None, &BHID_DataObject) }.map_err(|cause| error(&cause))
 }
 
 /// Place of an item in the tree of the shell, owned.
@@ -214,13 +230,19 @@ pub mod tests {
     }
 
     #[test]
-    fn items_of_several_folders_have_their_places() {
+    fn items_of_several_folders_become_one_array() {
         let folder = temp_dir().join(format!("gf-items-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("资料")).unwrap();
         let paths = [folder.join("说明.txt"), folder.join("资料").join("b.txt")];
         for path in &paths {
             std::fs::write(path, "x").unwrap();
         }
+        let sent = paths.to_vec();
+        let count = sta::run(move || {
+            // SAFETY: a plain call.
+            Ok(unsafe { shell_items(&sent)?.GetCount() }.unwrap())
+        });
+        assert_eq!(count, Ok(2));
         let sent = paths.to_vec();
         // Of a folder that several items share, and of one that they do not.
         let read = sta::run(move || {
