@@ -308,7 +308,13 @@ size: number | null, modifiedMs: number, };
  */
 export type FileKind = "folder" | "other" | "image" | "video" | "audio" | "document" | "spreadsheet" | "presentation" | "pdf" | "text" | "code" | "archive" | "font" | "design" | "application" | "shortcut";
 
-export type FolderCapabilities = { canWrite: boolean, hasRecycleBin: boolean, isNetwork: boolean, };
+export type FolderCapabilities = { canWrite: boolean, hasRecycleBin: boolean, isNetwork: boolean, 
+/**
+ * The path of the folder and the name of an item do not lead to the item; ask
+ * `browse.itemPaths` instead. So it is in a library, in the list of network computers and
+ * on a phone.
+ */
+isVirtual?: boolean, };
 
 /**
  * What a folder tile shows: how many items it has and which of them to draw.
@@ -426,7 +432,7 @@ export type ItemRecords = {
 items: Array<ItemRecord>, };
 
 /**
- * Points at a file or folder.
+ * Points at a file or folder. Paths are written as [`crate::path`] says.
  *
  * Prefer `entry` for items that come from an open listing: it also works for names that
  * cannot be represented as Unicode text. An entry number belongs to one name for as long as
@@ -501,13 +507,31 @@ automatedOnly: boolean,
 before: string | null, };
 
 /**
+ * Folders of the user that Windows keeps track of, wherever they are. The interface owns the
+ * names, because its language can differ from that of Windows.
+ */
+export type KnownFolder = "home" | "desktop" | "documents" | "downloads" | "pictures" | "music" | "videos";
+
+/**
  * Stored information changed; reload what is on screen.
  */
-export type LibraryChanged = { tags: boolean, favorites: boolean, recent: boolean, 
+export type LibraryChanged = { tags: boolean, favorites: boolean, 
 /**
- * Items whose record changed.
+ * Recent items or frequent folders.
  */
-paths: Array<string>, };
+recent: boolean, 
+/**
+ * Saved searches or the search history.
+ */
+searches: boolean, 
+/**
+ * Items whose record changed, at most 200.
+ */
+paths: Array<string>, 
+/**
+ * More records changed than `paths` holds.
+ */
+more: boolean, };
 
 export type ListingGroup = { firstRow: number, label: GroupLabel, };
 
@@ -562,11 +586,33 @@ total: number | null, complete: boolean,
  */
 error: ErrorInfo | null, };
 
+/**
+ * The connection to a location was lost or is back, while its listing is open. Rows follow
+ * when they differ from those on screen.
+ */
+export type ListingSource = { listing: ListingId, 
+/**
+ * As in `ListingOpened`; `null` when the rows are current again.
+ */
+cachedAtMs: number | null, };
+
 export type LocalModel = { "state": "notInstalled", downloadBytes: number, } | { "state": "downloading", doneBytes: number, totalBytes: number, } | { "state": "installed", bytes: number, } | { "state": "failed", error: ErrorInfo, };
 
-export type Location = { kind: LocationKind, path: string, label: string, online: boolean, totalBytes: number | null, freeBytes: number | null, };
+export type Location = { kind: LocationKind, 
+/**
+ * Which one, for `knownFolder`.
+ */
+known?: KnownFolder, path: string, label: string, 
+/**
+ * `false` also while `checking`.
+ */
+online: boolean, 
+/**
+ * Whether it can be reached is not known yet. `browse.locationsChanged` follows.
+ */
+checking?: boolean, totalBytes: number | null, freeBytes: number | null, };
 
-export type LocationKind = "fixed" | "removable" | "network" | "optical" | "cloud" | "knownFolder";
+export type LocationKind = "fixed" | "removable" | "network" | "optical" | "cloud" | "knownFolder" | "library" | "linux" | "portable";
 
 export type Locations = { items: Array<Location>, };
 
@@ -631,26 +677,33 @@ export type McpStatus = { enabled: boolean,
 connectCommand: string, clients: Array<McpClient>, };
 
 /**
- * Items with everything inside, for the properties. Sent several times a second to the window
- * that asked. The size of folders in a list comes from `browse`.
+ * Adds up files and folders with everything inside. Links are counted, not followed.
+ */
+export type MeasureItems = { 
+/**
+ * Number chosen by the interface, unique in the window.
+ */
+measure: number, items: Array<ItemRef>, };
+
+export type MeasureParams = { measure: number, };
+
+/**
+ * The answer to `browse.measure`, and the sums so far in the event, which is sent several
+ * times a second to the window that asked.
  */
 export type Measured = { measure: number, files: number, 
 /**
- * Without the items themselves.
+ * Folders inside the items, not the items themselves.
  */
 folders: number, bytes: number, 
 /**
- * Space on the disk. Less than `bytes` for compressed files and those only online.
+ * Space that is taken on the disk: less for compressed files and files in the cloud.
  */
-allocatedBytes: number, 
+diskBytes: number, 
 /**
- * Folders that could not be read; the sums are then too small.
+ * Folders whose contents are missing from the sum, for example for lack of rights.
  */
-unreadable: number, 
-/**
- * Nothing follows, also after `shell.stopMeasure`.
- */
-finished: boolean, };
+unreadable: number, };
 
 /**
  * A command that the person chose in the menu of Windows and that GoodFiles carries out
@@ -722,7 +775,18 @@ export type OpenItems = { items: Array<ItemRef>,
  */
 app: string | null, };
 
-export type OpenListingParams = { path: string, view: ViewSpec, };
+export type OpenListingParams = { 
+/**
+ * As the user may type it: also with quotation marks, `~`, `%VARIABLES%`, or a location of
+ * Windows such as `shell:Downloads`.
+ */
+path: string, view: ViewSpec, 
+/**
+ * Reads the folder with administrator rights through `ops.readProtected`, after
+ * `accessDenied` and only when the user asks for it. Windows asks for permission at every
+ * reading, so changes appear only with `browse.refresh`.
+ */
+elevated?: boolean, };
 
 /**
  * Another process asked for a folder to be shown (default file manager, second launch). Sent
@@ -1098,11 +1162,31 @@ export type Rights = "fullControl" | "modify" | "readAndExecute" | "listFolderCo
 
 export type SaveMode = "replace" | "copy";
 
+/**
+ * A search that the user keeps, for example in the sidebar.
+ */
+export type SavedSearch = { id: string, name: string, 
+/**
+ * Owned by the interface.
+ */
+query: unknown, };
+
+export type SavedSearches = { 
+/**
+ * In display order.
+ */
+searches: Array<SavedSearch>, };
+
 export type SearchFilters = { 
 /**
  * Search below this folder only.
  */
 within: string | null, kinds: Array<FileKind>, extensions: Array<string>, tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
+
+/**
+ * What was searched for, the latest first and nothing twice.
+ */
+export type SearchHistory = { texts: Array<string>, };
 
 export type SearchHit = { path: string, name: string, kind: FileKind, size: number | null, modifiedMs: number | null, method: MatchMethod, highlights: Array<TextRange>, 
 /**
@@ -1124,6 +1208,8 @@ incomplete: boolean, };
 
 export type SearchScope = "names" | "contents";
 
+export type SearchText = { text: string, };
+
 /**
  * Text that logs and error messages never show.
  */
@@ -1142,7 +1228,11 @@ items: Array<ItemRef>,
  */
 details: Array<FileDetail>, };
 
-export type SetFolderView = { path: string, view: unknown, };
+export type SetFolderView = { path: string, 
+/**
+ * `null` returns to the default.
+ */
+view: unknown, };
 
 export type SetMcpEnabled = { enabled: boolean, };
 
@@ -1469,6 +1559,10 @@ export interface Commands {
   "browse.stop": { params: ListingParams; result: Empty };
   "browse.close": { params: ListingParams; result: Empty };
   "browse.locations": { params: Empty; result: Locations };
+  "browse.itemPaths": { params: ItemsParams; result: PathsParams };
+  "browse.measure": { params: MeasureItems; result: Measured };
+  "browse.stopMeasure": { params: MeasureParams; result: Empty };
+  "browse.clearCached": { params: Empty; result: Empty };
   "browse.folderSummary": { params: PathParams; result: FolderSummary };
   "browse.suggestPaths": { params: PathParams; result: PathSuggestions };
   "ops.start": { params: StartOperation; result: TaskParams };
@@ -1513,13 +1607,21 @@ export interface Commands {
   "library.assignTags": { params: AssignTags; result: Empty };
   "library.tagged": { params: TagParams; result: ItemRecords };
   "library.records": { params: PathsParams; result: ItemRecords };
+  "library.folderRecords": { params: PathParams; result: ItemRecords };
   "library.setNote": { params: SetNote; result: Empty };
   "library.setFolderView": { params: SetFolderView; result: Empty };
   "library.favorites": { params: Empty; result: Favorites };
   "library.setFavorites": { params: Favorites; result: Empty };
   "library.recent": { params: RecentQuery; result: RecentItems };
   "library.recordOpened": { params: PathsParams; result: Empty };
+  "library.forgetRecent": { params: PathsParams; result: Empty };
   "library.clearRecent": { params: Empty; result: Empty };
+  "library.frequent": { params: RecentQuery; result: RecentItems };
+  "library.savedSearches": { params: Empty; result: SavedSearches };
+  "library.setSavedSearches": { params: SavedSearches; result: Empty };
+  "library.searchHistory": { params: RecentQuery; result: SearchHistory };
+  "library.recordSearch": { params: SearchText; result: Empty };
+  "library.clearSearchHistory": { params: Empty; result: Empty };
   "shell.open": { params: OpenItems; result: Empty };
   "shell.openWithApps": { params: ShellItems; result: OpenWithApps };
   "shell.showInExplorer": { params: ShellItems; result: Empty };
@@ -1585,6 +1687,8 @@ export interface Events {
   "settings.changed": SettingsChanged;
   "browse.progress": ListingProgress;
   "browse.groups": ListingGroups;
+  "browse.sourceChanged": ListingSource;
+  "browse.measureProgress": Measured;
   "browse.locationsChanged": Locations;
   "ops.statusChanged": OperationStatus;
   "ops.itemsChanged": ItemsChanged;
