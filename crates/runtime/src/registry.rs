@@ -1,9 +1,10 @@
 use crate::{Result, perf};
-use gf_contracts::{Command, ErrorCode, ErrorInfo, Event};
+use gf_contracts::{Command, ErrorCode, ErrorInfo, Event, ItemRef, ListingId};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::{Arc, Weak};
+use std::path::PathBuf;
+use std::sync::{Arc, Weak, mpsc};
 
 /// A part of the application with its own commands. See docs/architecture/modules.md.
 pub trait Module: Send + Sync + 'static {
@@ -15,15 +16,41 @@ pub trait Module: Send + Sync + 'static {
     /// Called once, after every module is registered. Start background work here and return.
     fn start(&self, _context: &Context) {}
 
+    /// A window closed; release what was opened for it.
+    fn window_closed(&self, _window: WindowId) {}
+
     /// Called once before the process ends. Finish writes within one second.
     fn stop(&self) {}
 }
 
-/// Receives what the host sends to the interface.
+/// Knows the open listings. Provided by the browse module.
+pub trait Listings: Send + Sync + 'static {
+    /// Full path of an entry, exact even when its name is not valid Unicode.
+    fn path_of(&self, listing: ListingId, entry: u32) -> Option<PathBuf>;
+}
+
+/// One application window. [`WindowId::NONE`] stands for work that no window started.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct WindowId(pub u32);
+
+impl WindowId {
+    pub const NONE: Self = Self(0);
+}
+
+/// Native handle of a window (`HWND`), as a number so that this crate needs no Windows code.
+pub type NativeWindow = isize;
+
+pub type WindowTask = Box<dyn FnOnce(NativeWindow) + Send>;
+
+/// The windows, as modules see them. Methods return at once and may be called on any thread.
 pub trait Sink: Send + Sync + 'static {
-    fn event(&self, name: &'static str, data: Value);
-    /// A binary frame, see `gf_contracts::listing`.
-    fn frame(&self, bytes: Vec<u8>);
+    /// Sends an event to one window, or to all of them.
+    fn event(&self, to: Option<WindowId>, name: &'static str, data: Value);
+    /// Sends a binary frame, see `gf_contracts::listing`.
+    fn frame(&self, to: WindowId, bytes: Vec<u8>);
+    /// Runs a task on the thread that owns the window. A task for a window that is gone is
+    /// dropped without running.
+    fn run(&self, on: WindowId, task: WindowTask);
 }
 
 type Handler = Box<dyn Fn(&Context, Value) -> Result<Value> + Send + Sync>;
@@ -34,6 +61,7 @@ pub struct Builder {
     modules: Vec<Arc<dyn Module>>,
     handlers: HashMap<&'static str, Handler>,
     listeners: HashMap<&'static str, Vec<Listener>>,
+    listings: Option<Arc<dyn Listings>>,
 }
 
 impl Builder {
@@ -77,12 +105,20 @@ impl Builder {
             }));
     }
 
+    pub fn listings(&mut self, listings: Arc<dyn Listings>) {
+        self.listings = Some(listings);
+    }
+
     pub fn build(self, sink: Arc<dyn Sink>) -> Runtime {
-        let context = Context(Arc::new(Shared {
-            handlers: self.handlers,
-            listeners: self.listeners,
-            sink,
-        }));
+        let context = Context {
+            shared: Arc::new(Shared {
+                handlers: self.handlers,
+                listeners: self.listeners,
+                listings: self.listings,
+                sink,
+            }),
+            window: WindowId::NONE,
+        };
         for module in &self.modules {
             module.start(&context);
         }
@@ -96,26 +132,51 @@ impl Builder {
 struct Shared {
     handlers: HashMap<&'static str, Handler>,
     listeners: HashMap<&'static str, Vec<Listener>>,
+    listings: Option<Arc<dyn Listings>>,
     sink: Arc<dyn Sink>,
 }
 
-/// Handle for calling other modules and sending events. Cheap to clone.
+/// Handle for calling other modules and sending events. Cheap to clone. It remembers the
+/// window whose request is being handled, so frames and answers go back to that window.
 #[derive(Clone)]
-pub struct Context(Arc<Shared>);
+pub struct Context {
+    shared: Arc<Shared>,
+    window: WindowId,
+}
 
 /// Handle that does not keep the runtime alive, for long-lived threads.
 #[derive(Clone)]
-pub struct WeakContext(Weak<Shared>);
+pub struct WeakContext {
+    shared: Weak<Shared>,
+    window: WindowId,
+}
 
 impl WeakContext {
     pub fn upgrade(&self) -> Option<Context> {
-        self.0.upgrade().map(Context)
+        self.shared.upgrade().map(|shared| Context {
+            shared,
+            window: self.window,
+        })
     }
 }
 
 impl Context {
     pub fn downgrade(&self) -> WeakContext {
-        WeakContext(Arc::downgrade(&self.0))
+        WeakContext {
+            shared: Arc::downgrade(&self.shared),
+            window: self.window,
+        }
+    }
+
+    pub fn window(&self) -> WindowId {
+        self.window
+    }
+
+    pub fn for_window(&self, window: WindowId) -> Self {
+        Self {
+            shared: self.shared.clone(),
+            window,
+        }
     }
 
     /// Calls another module and waits for its answer.
@@ -126,25 +187,65 @@ impl Context {
         serde_json::from_value(result).map_err(|_| ErrorInfo::new(ErrorCode::Internal))
     }
 
-    /// Sends an event to the interface and to subscribed modules.
+    pub fn path_of(&self, item: &ItemRef) -> Result<PathBuf> {
+        match item {
+            ItemRef::Path { path } => Ok(PathBuf::from(path)),
+            ItemRef::Entry { listing, entry } => self
+                .shared
+                .listings
+                .as_ref()
+                .and_then(|listings| listings.path_of(*listing, *entry))
+                .ok_or_else(|| ErrorCode::NotFound.into()),
+        }
+    }
+
+    /// Sends an event to every window and to subscribed modules.
     pub fn emit<E: Event>(&self, event: E) {
+        self.send(None, event);
+    }
+
+    /// Sends an event to this context's window and to subscribed modules.
+    pub fn emit_to_window<E: Event>(&self, event: E) {
+        self.send(Some(self.window), event);
+    }
+
+    fn send<E: Event>(&self, to: Option<WindowId>, event: E) {
         let Ok(data) = serde_json::to_value(event) else {
             return;
         };
-        for listener in self.0.listeners.get(E::NAME).into_iter().flatten() {
+        for listener in self.shared.listeners.get(E::NAME).into_iter().flatten() {
             // A failing listener must not stop the others or the sender.
             let _ = catch_unwind(AssertUnwindSafe(|| listener(self, &data)));
         }
-        self.0.sink.event(E::NAME, data);
+        self.shared.sink.event(to, E::NAME, data);
     }
 
     pub fn send_frame(&self, bytes: Vec<u8>) {
-        self.0.sink.frame(bytes);
+        self.shared.sink.frame(self.window, bytes);
+    }
+
+    /// Runs `task` on the window's thread and waits for its result. For Windows functions that
+    /// need that thread, such as drag and drop; keep everything else on worker threads.
+    /// Fails with `unavailable` when the window is gone.
+    pub fn on_window_thread<T: Send + 'static>(
+        &self,
+        task: impl FnOnce(NativeWindow) -> T + Send + 'static,
+    ) -> Result<T> {
+        let (done, result) = mpsc::sync_channel(1);
+        self.shared.sink.run(
+            self.window,
+            Box::new(move |window| {
+                let _ = done.send(task(window));
+            }),
+        );
+        result
+            .recv()
+            .map_err(|_| ErrorInfo::new(ErrorCode::Unavailable))
     }
 
     fn dispatch(&self, name: &str, params: Value) -> Result<Value> {
         let handler = self
-            .0
+            .shared
             .handlers
             .get(name)
             .ok_or_else(|| ErrorInfo::new(ErrorCode::UnknownCommand))?;
@@ -163,9 +264,9 @@ impl Runtime {
         &self.context
     }
 
-    /// Answers one message from the interface: `{ id, method, params }` in, `{ id, result }`
+    /// Answers one message from a window: `{ id, method, params }` in, `{ id, result }`
     /// or `{ id, error }` out. Every request that has an id gets exactly one answer.
-    pub fn handle(&self, message: &str) -> Option<String> {
+    pub fn handle(&self, window: WindowId, message: &str) -> Option<String> {
         let mut message: Value = serde_json::from_str(message).ok()?;
         let id = message.get("id")?.as_u64()?;
         let start = perf::now_ms();
@@ -175,7 +276,7 @@ impl Runtime {
             .unwrap_or("")
             .to_owned();
         let params = message.get_mut("params").map_or(json!({}), Value::take);
-        let answer = match self.context.dispatch(&method, params) {
+        let answer = match self.context.for_window(window).dispatch(&method, params) {
             Ok(result) => json!({ "id": id, "result": result }),
             Err(error) => json!({ "id": id, "error": error }),
         };
@@ -185,6 +286,12 @@ impl Runtime {
             duration_ms: Some(perf::now_ms() - start),
         });
         Some(answer.to_string())
+    }
+
+    pub fn window_closed(&self, window: WindowId) {
+        for module in &self.modules {
+            module.window_closed(window);
+        }
     }
 
     pub fn stop(&self) {
@@ -201,14 +308,21 @@ mod tests {
     use gf_contracts::{Empty, library::GetTags};
     use std::sync::Mutex;
 
+    const WINDOW: WindowId = WindowId(7);
+
     #[derive(Default)]
-    struct Recorder(Mutex<Vec<&'static str>>);
+    struct Recorder(Mutex<Vec<(Option<WindowId>, &'static str)>>);
 
     impl Sink for Recorder {
-        fn event(&self, name: &'static str, _data: Value) {
-            self.0.lock().unwrap().push(name);
+        fn event(&self, to: Option<WindowId>, name: &'static str, _data: Value) {
+            self.0.lock().unwrap().push((to, name));
         }
-        fn frame(&self, _bytes: Vec<u8>) {}
+        fn frame(&self, _to: WindowId, _bytes: Vec<u8>) {}
+        fn run(&self, on: WindowId, task: WindowTask) {
+            if on != WindowId::NONE {
+                task(1234);
+            }
+        }
     }
 
     struct Sample {
@@ -223,7 +337,7 @@ mod tests {
         fn register(self: Arc<Self>, builder: &mut Builder) {
             builder.command::<OpenWindow>(|context, params| {
                 let path = params.path.ok_or(ErrorCode::NotFound)?;
-                context.emit(OpenRequested {
+                context.emit_to_window(OpenRequested {
                     path,
                     select: vec![],
                 });
@@ -248,18 +362,25 @@ mod tests {
     fn a_command_answers_and_its_event_reaches_modules_and_the_interface() {
         let (runtime, seen, sink) = runtime();
         let answer = runtime
-            .handle(r#"{"id":1,"method":"app.openWindow","params":{"path":"D:\\工作"}}"#)
+            .handle(
+                WINDOW,
+                r#"{"id":1,"method":"app.openWindow","params":{"path":"D:\\工作"}}"#,
+            )
             .unwrap();
         assert_eq!(answer, r#"{"id":1,"result":{}}"#);
         assert_eq!(*seen.lock().unwrap(), ["D:\\工作"]);
-        assert_eq!(*sink.0.lock().unwrap(), ["app.openRequested"]);
+        assert_eq!(
+            *sink.0.lock().unwrap(),
+            [(Some(WINDOW), "app.openRequested")]
+        );
     }
 
     #[test]
     fn every_failure_is_answered_with_a_code() {
         let (runtime, ..) = runtime();
         let code = |message: &str| {
-            let answer: Value = serde_json::from_str(&runtime.handle(message).unwrap()).unwrap();
+            let answer: Value =
+                serde_json::from_str(&runtime.handle(WINDOW, message).unwrap()).unwrap();
             answer["error"]["code"].as_str().unwrap().to_owned()
         };
         assert_eq!(code(r#"{"id":1,"method":"app.nothing"}"#), "unknownCommand");
@@ -275,7 +396,7 @@ mod tests {
             code(r#"{"id":1,"method":"app.getInfo","params":{}}"#),
             "internal"
         );
-        assert!(runtime.handle("not json").is_none());
+        assert!(runtime.handle(WINDOW, "not json").is_none());
     }
 
     #[test]
@@ -290,5 +411,15 @@ mod tests {
         assert_eq!(seen.lock().unwrap().len(), 1);
         let missing = context.call::<GetTags>(Empty {}).unwrap_err();
         assert_eq!(missing.code, ErrorCode::UnknownCommand);
+    }
+
+    #[test]
+    fn work_for_a_closed_window_fails_instead_of_waiting() {
+        let (runtime, ..) = runtime();
+        let context = runtime.context();
+        let open = context.for_window(WINDOW);
+        assert_eq!(open.on_window_thread(|handle| handle).unwrap(), 1234);
+        let gone = context.on_window_thread(|handle| handle).unwrap_err();
+        assert_eq!(gone.code, ErrorCode::Unavailable);
     }
 }

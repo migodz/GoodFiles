@@ -1,0 +1,16 @@
+[package]
+name = "gf-shell"
+description = "Windows integration: clipboard, drag and drop, context menus, file associations"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gf-contracts.workspace = true
+gf-runtime.workspace = true
+
+[lints]
+workspace = true

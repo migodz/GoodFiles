@@ -5,9 +5,28 @@
 
 mod cancel;
 pub mod perf;
+mod pool;
 mod registry;
 
 pub use cancel::CancelToken;
-pub use registry::{Builder, Context, Module, Runtime, Sink, WeakContext};
+pub use pool::Pool;
+pub use registry::{
+    Builder, Context, Listings, Module, NativeWindow, Runtime, Sink, WeakContext, WindowId,
+    WindowTask,
+};
+
+/// Contents of an event on its way to the interface.
+pub use serde_json::Value as EventData;
 
 pub type Result<T> = std::result::Result<T, gf_contracts::ErrorInfo>;
+
+/// Folder for settings, indexes and caches. `GOODFILES_DATA` replaces it, so tests and
+/// measurements never touch the data of an installed copy.
+pub fn data_folder() -> std::path::PathBuf {
+    if let Some(folder) = std::env::var_os("GOODFILES_DATA") {
+        return folder.into();
+    }
+    std::env::var_os("LOCALAPPDATA")
+        .map_or_else(std::env::temp_dir, Into::into)
+        .join("GoodFiles")
+}

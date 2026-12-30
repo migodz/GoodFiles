@@ -9,7 +9,7 @@ pub type TimestampMs = i64;
 pub struct Empty {}
 
 /// Why a command failed. The interface turns the code into a localised message that states
-/// the reason and the next step; `detail` is never shown as the message itself.
+/// the reason and the next step.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ErrorInfo {
@@ -30,6 +30,37 @@ impl ErrorInfo {
             code,
             path: None,
             os_code: None,
+        }
+    }
+
+    /// Classifies a failed file system call.
+    pub fn from_io(error: &std::io::Error) -> Self {
+        use std::io::ErrorKind as Kind;
+        let os_code = error.raw_os_error();
+        // Windows codes that have no `ErrorKind` of their own.
+        let code = match os_code.filter(|_| cfg!(windows)) {
+            Some(32 | 33) => ErrorCode::InUse,
+            Some(19) => ErrorCode::ReadOnly,
+            Some(206) => ErrorCode::PathTooLong,
+            Some(21 | 53 | 64 | 67 | 1231) => ErrorCode::Offline,
+            _ => match error.kind() {
+                Kind::NotFound | Kind::NotADirectory => ErrorCode::NotFound,
+                Kind::PermissionDenied => ErrorCode::AccessDenied,
+                Kind::AlreadyExists => ErrorCode::AlreadyExists,
+                Kind::InvalidFilename | Kind::InvalidInput => ErrorCode::InvalidName,
+                Kind::StorageFull => ErrorCode::DiskFull,
+                Kind::ReadOnlyFilesystem => ErrorCode::ReadOnly,
+                Kind::ResourceBusy => ErrorCode::InUse,
+                Kind::HostUnreachable | Kind::NetworkUnreachable | Kind::NetworkDown => {
+                    ErrorCode::Offline
+                }
+                _ => ErrorCode::Internal,
+            },
+        };
+        Self {
+            code,
+            path: None,
+            os_code: os_code.map(i32::cast_unsigned),
         }
     }
 
@@ -119,4 +150,47 @@ pub enum FileKind {
     Design = 13,
     Application = 14,
     Shortcut = 15,
+}
+
+impl FileKind {
+    /// Kind of a file by its extension, without the dot and in any letter case.
+    pub fn of_extension(extension: &str) -> Self {
+        let mut lower = [0; 16];
+        let Some(lower) = lower.get_mut(..extension.len()) else {
+            return Self::Other;
+        };
+        lower.copy_from_slice(extension.as_bytes());
+        lower.make_ascii_lowercase();
+        match &*lower {
+            b"jpg" | b"jpeg" | b"png" | b"gif" | b"webp" | b"bmp" | b"tif" | b"tiff" | b"heic"
+            | b"heif" | b"avif" | b"jxl" | b"ico" | b"svg" | b"dng" | b"cr2" | b"cr3" | b"nef"
+            | b"arw" | b"raf" | b"orf" | b"rw2" => Self::Image,
+            b"mp4" | b"mov" | b"mkv" | b"avi" | b"wmv" | b"webm" | b"m4v" | b"mpg" | b"mpeg"
+            | b"m2ts" | b"flv" | b"3gp" => Self::Video,
+            b"mp3" | b"m4a" | b"wav" | b"flac" | b"aac" | b"ogg" | b"opus" | b"wma" | b"aiff"
+            | b"mid" => Self::Audio,
+            b"doc" | b"docx" | b"odt" | b"rtf" | b"wps" | b"pages" | b"epub" => Self::Document,
+            b"xls" | b"xlsx" | b"xlsm" | b"ods" | b"csv" | b"tsv" | b"et" | b"numbers" => {
+                Self::Spreadsheet
+            }
+            b"ppt" | b"pptx" | b"pps" | b"ppsx" | b"odp" | b"dps" | b"key" => Self::Presentation,
+            b"pdf" | b"xps" => Self::Pdf,
+            b"txt" | b"md" | b"markdown" | b"log" | b"nfo" | b"srt" => Self::Text,
+            b"rs" | b"c" | b"h" | b"cpp" | b"hpp" | b"cs" | b"java" | b"kt" | b"go" | b"py"
+            | b"rb" | b"php" | b"swift" | b"js" | b"mjs" | b"cjs" | b"ts" | b"tsx" | b"jsx"
+            | b"vue" | b"html" | b"htm" | b"css" | b"scss" | b"json" | b"jsonc" | b"xml"
+            | b"yml" | b"yaml" | b"toml" | b"ini" | b"cfg" | b"conf" | b"sql" | b"sh" | b"ps1"
+            | b"bat" | b"cmd" | b"lua" | b"r" => Self::Code,
+            b"zip" | b"7z" | b"rar" | b"tar" | b"gz" | b"tgz" | b"bz2" | b"xz" | b"zst"
+            | b"iso" | b"cab" => Self::Archive,
+            b"ttf" | b"otf" | b"ttc" | b"woff" | b"woff2" => Self::Font,
+            b"psd" | b"psb" | b"ai" | b"indd" | b"idml" | b"eps" | b"fig" | b"sketch" | b"xd"
+            | b"afdesign" | b"afphoto" | b"afpub" | b"cdr" | b"dwg" | b"dxf" | b"blend" => {
+                Self::Design
+            }
+            b"exe" | b"msi" | b"msix" | b"appx" | b"com" | b"scr" => Self::Application,
+            b"lnk" | b"url" => Self::Shortcut,
+            _ => Self::Other,
+        }
+    }
 }
