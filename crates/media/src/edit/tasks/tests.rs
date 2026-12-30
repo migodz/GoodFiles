@@ -3,10 +3,12 @@ use crate::edit::isolated::{Looked, Made, Wanted};
 use crate::edit::originals::Originals;
 use gf_contracts::media::{EditChange, ImageEdit, ImageFormat, SaveMode};
 use std::path::Path;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 const PATIENCE: Duration = Duration::from_secs(60);
+/// Longer than the time between two reports.
+const NOTHING_FOLLOWS: Duration = Duration::from_millis(300);
 
 /// Pretends that every file is a picture, and adds the edit to its contents.
 #[derive(Default)]
@@ -133,7 +135,11 @@ fn reporter() -> (Report, Receiver<EditProgress>) {
     let report = move |progress| {
         let _ = send.send(progress);
     };
-    (Box::new(report), news)
+    let report = Report {
+        send: Box::new(report),
+        answered: Box::new(|| true),
+    };
+    (report, news)
 }
 
 /// Everything that was told until the task was finished.
@@ -145,7 +151,7 @@ fn finished(news: &Receiver<EditProgress>) -> Vec<EditProgress> {
         all.push(progress);
         if ended {
             // Nothing follows.
-            assert!(news.recv_timeout(Duration::from_millis(150)).is_err());
+            assert!(news.recv_timeout(NOTHING_FOLLOWS).is_err());
             return all;
         }
     }
@@ -188,9 +194,10 @@ fn many_files_are_cancelled_in_the_middle_and_undone() {
     scratch.tasks.cancel(task);
     let cancelled = Instant::now();
     let rest = finished(&news);
-    // The 150 ms in which nothing follows are not part of it.
-    assert!(cancelled.elapsed() < Duration::from_millis(350));
-    assert!(rest.len() <= 3 + begun.elapsed().as_millis() as usize / 100);
+    // The time in which nothing follows is not part of it.
+    assert!(cancelled.elapsed() < NOTHING_FOLLOWS + Duration::from_millis(200));
+    // A few times a second, and at the end.
+    assert!(rest.len() <= 3 + begun.elapsed().as_millis() as usize / 250);
     let last = rest.last().unwrap();
     assert_eq!((last.done, last.total), (202, 202));
     let saved = last.total - last.failed;
@@ -339,7 +346,10 @@ fn every_task_is_told_to_be_finished_however_many_begin() {
     let request = Request {
         items: vec![],
         can_be_undone: false,
-        report: Box::new(report),
+        report: Report {
+            send: Box::new(report),
+            answered: Box::new(|| true),
+        },
     };
     scratch.tasks.start(request).unwrap();
     let begin = |_| scratch.begin(&[], &turn(1)).1;
@@ -351,6 +361,31 @@ fn every_task_is_told_to_be_finished_however_many_begin() {
     begin(0).recv_timeout(PATIENCE).unwrap();
     begin(0);
     assert!(scratch.tasks.lock().tasks.len() <= REMEMBERED + 2);
+}
+
+#[test]
+fn nothing_is_told_before_the_number_of_the_task_is_known() {
+    let scratch = Scratch::new("answered", Duration::ZERO);
+    let begin = |answered: Arc<AtomicBool>| {
+        let (mut report, news) = reporter();
+        report.answered = Box::new(move || answered.load(Ordering::SeqCst));
+        let request = Request {
+            items: vec![],
+            can_be_undone: false,
+            report,
+        };
+        (Instant::now(), scratch.tasks.start(request).unwrap(), news)
+    };
+    let answered = Arc::new(AtomicBool::new(false));
+    let (_, _, news) = begin(answered.clone());
+    let early = news.recv_timeout(Duration::from_millis(50));
+    assert!(early.is_err());
+    answered.store(true, Ordering::SeqCst);
+    assert!(news.recv_timeout(PATIENCE).unwrap().finished);
+    // When that cannot be found out, it is told all the same.
+    let (begun, _, news) = begin(Arc::default());
+    assert!(news.recv_timeout(PATIENCE).unwrap().finished);
+    assert!(begun.elapsed() >= ANSWERED);
 }
 
 #[test]

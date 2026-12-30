@@ -19,7 +19,12 @@ const REMEMBERED: usize = 20;
 /// Results in one answer.
 const PAGE: usize = 200;
 /// Between two reports about a task.
-const REPORT: Duration = Duration::from_millis(100);
+const REPORT: Duration = Duration::from_millis(250);
+/// After this time, the request that started a task has certainly been answered: sending the
+/// number of the task is all that is left to do.
+const ANSWERED: Duration = Duration::from_millis(200);
+/// Between two looks at whether it has been answered.
+const LOOK: Duration = Duration::from_millis(5);
 /// Files at the head of a task that may wait for others before the next task gets its turn.
 const LOOK_AHEAD: usize = 64;
 
@@ -36,7 +41,13 @@ pub enum Todo {
     Undo,
 }
 
-pub type Report = Box<dyn Fn(EditProgress) + Send + Sync>;
+/// Tells the interface about a task.
+pub struct Report {
+    pub send: Box<dyn Fn(EditProgress) + Send + Sync>,
+    /// Whether the interface certainly knows the number of the task. Until then nothing is
+    /// sent, but not for ever, because this may also be impossible to tell.
+    pub answered: Box<dyn Fn() -> bool + Send + Sync>,
+}
 
 pub struct Task {
     id: TaskId,
@@ -47,6 +58,7 @@ pub struct Task {
     /// The other one, until this is finished.
     undoes: Mutex<Option<Arc<Task>>>,
     cancel: CancelToken,
+    begun: Instant,
     report: Report,
     results: Mutex<Results>,
 }
@@ -239,6 +251,7 @@ impl<P: Painter> Tasks<P> {
             backwards: undoes.as_ref().is_some_and(|other| !other.backwards),
             undoes: Mutex::new(undoes),
             cancel: CancelToken::new(),
+            begun: Instant::now(),
             report: request.report,
             results: Mutex::new(results),
         });
@@ -392,6 +405,7 @@ impl<P: Painter> Tasks<P> {
             let now = Instant::now();
             let mut news = vec![];
             let mut open = false;
+            let mut early = false;
             for task in &queue.tasks {
                 let mut results = task.lock();
                 if results.closed {
@@ -403,7 +417,12 @@ impl<P: Painter> Tasks<P> {
                     Some((at, done)) => done < results.done && now - at >= REPORT,
                     None => results.done > 0,
                 };
-                if finished || due {
+                let known = results.told.is_some()
+                    || now.saturating_duration_since(task.begun) >= ANSWERED
+                    || (task.report.answered)();
+                if (finished || due) && !known {
+                    early = true;
+                } else if finished || due {
                     results.told = Some((now, results.done));
                     results.closed = finished;
                     let progress = EditProgress {
@@ -419,11 +438,12 @@ impl<P: Painter> Tasks<P> {
             if !news.is_empty() {
                 drop(queue);
                 for (task, progress) in news {
-                    (task.report)(progress);
+                    (task.report.send)(progress);
                 }
                 queue = self.lock();
-            } else if open {
-                let waited = self.changed.wait_timeout(queue, REPORT);
+            } else if open || early {
+                let pause = if early { LOOK } else { REPORT };
+                let waited = self.changed.wait_timeout(queue, pause);
                 (queue, _) = waited.unwrap_or_else(|e| e.into_inner());
             } else {
                 queue.reports = false;

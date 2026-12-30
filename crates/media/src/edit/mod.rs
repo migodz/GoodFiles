@@ -314,12 +314,20 @@ fn register_tasks(media: &Arc<Media>, builder: &mut Builder) {
 
 /// Sends progress to the window that asked, as long as there is one.
 fn reporter(context: &Context) -> Report {
-    let context = context.downgrade();
-    Box::new(move |progress| {
-        if let Some(context) = context.upgrade() {
-            context.emit_to_window(progress);
-        }
-    })
+    let (context, asked) = (context.downgrade(), context.downgrade());
+    Report {
+        send: Box::new(move |progress| {
+            if let Some(context) = context.upgrade() {
+                context.emit_to_window(progress);
+            }
+        }),
+        // The runtime does not tell about a single request, but it is quiet only when all of
+        // them have been answered, and this one had arrived before.
+        answered: Box::new(move || {
+            let context = asked.upgrade();
+            context.is_none_or(|context| !context.quiet_for().is_zero())
+        }),
+    }
 }
 
 fn start<'a>(

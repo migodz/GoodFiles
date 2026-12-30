@@ -7,7 +7,8 @@ use gf_contracts::media::{
     GetHistogram, GetVisuals, Histogram, HistogramParams, ImageEdit, ImageFormat, RestoreOriginal,
     RestoreOriginals, SaveMode, SuggestEdit, SuggestParams, UndoEdit, VisualsParams,
 };
-use gf_contracts::{ErrorCode, ErrorInfo, ItemRef, path_text};
+use gf_contracts::ops::{ItemsChanged, PathChange};
+use gf_contracts::{ErrorCode, ErrorInfo, ItemRef, TaskId, path_text};
 use gf_media::Media;
 use gf_runtime::{Builder, EventData, Resource, Runtime, Sink, WindowId, WindowTask};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,9 @@ struct Window(Mutex<Sender<EditProgress>>);
 
 impl Sink for Window {
     fn event(&self, to: Option<WindowId>, name: &'static str, data: EventData) {
+        if name == "ops.itemsChanged" {
+            return;
+        }
         assert_eq!((to, name), (Some(WINDOW), "media.editProgress"));
         if let Ok(progress) = serde_json::from_value(data)
             && let Ok(send) = self.0.lock()
@@ -349,6 +353,100 @@ fn pictures_are_saved_restored_and_converted() {
     });
     assert_eq!(scratch.failed(restored.unwrap()), 0);
     assert_eq!(read(&path), photo);
+}
+
+#[test]
+fn an_original_follows_what_the_application_does_to_the_file() {
+    let scratch = Scratch::new("followed");
+    let photo = sample("photo.jpg").unwrap();
+    let path = scratch.write("a.jpg", &photo).unwrap();
+    let task = scratch.apply(&[&path], turn(), SaveMode::Replace);
+    assert_eq!(scratch.failed(task.unwrap()), 0);
+    std::fs::write(&path, sample("turned.jpg").unwrap()).unwrap();
+    let to = path.with_file_name("b.jpg");
+    std::fs::rename(&path, &to).unwrap();
+    let context = scratch.runtime.context().for_window(WINDOW);
+    context.emit(ItemsChanged {
+        task: TaskId(1),
+        started_ms: 0,
+        destination: None,
+        created: vec![],
+        moved: vec![PathChange {
+            from: path_text(&path),
+            to: path_text(&to),
+        }],
+        restored: vec![],
+        removed: vec![],
+    });
+    let restored = context.call::<RestoreOriginal>(RestoreOriginals {
+        items: vec![item(&to)],
+        as_copy: true,
+    });
+    let restored = restored.unwrap();
+    assert_eq!(scratch.failed(restored), 0);
+    let copy = scratch.results(restored).unwrap().items.remove(0).paths;
+    assert_eq!(std::fs::read(&copy[0]).unwrap(), photo);
+}
+
+/// What the interface gets, in the order in which it gets it.
+#[derive(Default)]
+struct Order(Mutex<Vec<(&'static str, u64)>>);
+
+impl Order {
+    fn note(&self, kind: &'static str, task: &serde_json::Value) {
+        if let (Ok(mut all), Some(task)) = (self.0.lock(), task.as_u64()) {
+            all.push((kind, task));
+        }
+    }
+}
+
+impl Sink for Order {
+    fn event(&self, _: Option<WindowId>, _: &'static str, data: EventData) {
+        if let Ok(progress) = serde_json::to_value(data) {
+            self.note("progress", &progress["task"]);
+        }
+    }
+
+    fn frame(&self, _: WindowId, _: Vec<u8>) {}
+    fn run(&self, _: WindowId, _: WindowTask) {}
+}
+
+#[test]
+fn the_number_of_a_task_arrives_before_its_progress() {
+    let folder = std::env::temp_dir().join(format!("gf-edits-{}-order", std::process::id()));
+    let worker = env!("CARGO_BIN_EXE_goodfiles-worker").into();
+    let media = Media::with_worker_and_data(worker, folder.clone());
+    let order = Arc::new(Order::default());
+    let runtime = Builder::new().module(media).build(order.clone());
+    // Nothing to do, so each of them is finished at once.
+    for id in 0..20 {
+        let message = serde_json::json!({
+            "id": id,
+            "method": "media.restoreOriginal",
+            "params": { "items": [], "asCopy": false },
+        });
+        let order = order.clone();
+        runtime.receive(WINDOW, message.to_string(), move |answer| {
+            // The answer is on its way for a while.
+            std::thread::sleep(Duration::from_millis(5));
+            let answer: serde_json::Value = serde_json::from_str(&answer).unwrap();
+            order.note("answer", &answer["result"]["task"]);
+        });
+    }
+    let end = std::time::Instant::now() + PATIENCE;
+    let all = loop {
+        let all = order.0.lock().unwrap().clone();
+        if all.len() == 40 || std::time::Instant::now() > end {
+            break all;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    runtime.stop();
+    let _ = std::fs::remove_dir_all(&folder);
+    for task in 1..=20 {
+        let at = |kind| all.iter().position(|one| *one == (kind, task)).unwrap();
+        assert!(at("answer") < at("progress"), "{all:?}");
+    }
 }
 
 /// Contents that hold up the separate process or end it, which only its stand-in knows.
