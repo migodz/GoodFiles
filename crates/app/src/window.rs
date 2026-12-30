@@ -280,13 +280,21 @@ impl Windows {
         if window.reported.replace(true) {
             return;
         }
-        let (handle, text) = (window.handle.0 as isize, error.to_string());
+        let text = error.to_string();
         // From the message loop, because WebView2 must not be used in a loop within its events.
         self.outbox.push(Outgoing::Do(Box::new(move || {
             show_error(None, Problem::Window, &text);
-            // SAFETY: fails when the window is already gone.
-            let _ = unsafe { DestroyWindow(HWND(handle as *mut c_void)) };
+            if let Some(windows) = windows() {
+                windows.close_failed(id);
+            }
         })));
+    }
+
+    /// Closes a window after the message about its failure.
+    fn close_failed(&self, id: WindowId) {
+        let Some(window) = self.get(id) else { return };
+        // SAFETY: a plain call on a window of this thread.
+        let _ = unsafe { DestroyWindow(window.handle) };
     }
 
     fn closed(&self, id: u32) {
@@ -818,9 +826,11 @@ mod tests {
 
     /// A window without a page.
     fn window() -> Window {
-        // SAFETY: plain calls. Registering a second time fails and changes nothing.
+        /// The tests run side by side, and the class belongs to the process.
+        static CLASS_EXISTS: std::sync::Once = std::sync::Once::new();
+        // SAFETY: a plain call.
         let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }.unwrap().into();
-        let _ = register_class(instance, CLASS, window_procedure);
+        CLASS_EXISTS.call_once(|| register_class(instance, CLASS, window_procedure).unwrap());
         Window {
             id: WindowId(1),
             handle: create_window(instance, 1).unwrap(),
@@ -844,6 +854,36 @@ mod tests {
             assert!(KillTimer(Some(window.handle), READY_TIMER).is_err());
             DestroyWindow(window.handle).unwrap();
         }
+    }
+
+    #[test]
+    fn a_window_that_appears_while_its_failure_is_reported_stays() {
+        let window = Rc::new(window());
+        window.reported.set(true);
+        let windows = Rc::new(Windows {
+            instance: HINSTANCE::default(),
+            outbox: Arc::default(),
+            pages: Rc::new(Pages::Folder(PathBuf::new())),
+            runtime: OnceCell::new(),
+            environment: RefCell::new(None),
+            open: RefCell::new(HashMap::from([(window.id.0, window.clone())])),
+            last: Cell::new(1),
+            started: Cell::new(true),
+            failure: RefCell::new(None),
+        });
+        assert!(WINDOWS.with(|cell| cell.set(windows.clone())).is_ok());
+        // SAFETY: plain calls on a window of this thread.
+        let exists = || unsafe { IsWindow(Some(window.handle)) }.as_bool();
+
+        window.ready.set(true);
+        windows.close_failed(window.id);
+        assert!(exists());
+        // A later problem is reported again.
+        assert!(!window.reported.get());
+
+        window.ready.set(false);
+        windows.close_failed(window.id);
+        assert!(!exists());
     }
 
     #[test]
