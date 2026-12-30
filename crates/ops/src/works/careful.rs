@@ -18,6 +18,21 @@ pub struct Careful<'a> {
     apart: Option<&'a Path>,
     /// Items that could not be recycled, if nothing may be replaced for good.
     kept: Option<Mutex<HashSet<PathBuf>>>,
+    coming: Option<&'a dyn Coming>,
+}
+
+/// Items that do not exist yet, and that the user is asked about already.
+pub trait Coming: Send + Sync {
+    /// `None` for anything else.
+    fn facts(&self, path: &Path) -> Option<Facts>;
+
+    /// Compares one of them with a file.
+    fn same_contents(
+        &self,
+        coming: &Path,
+        file: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<bool>;
 }
 
 impl<'a> Careful<'a> {
@@ -27,6 +42,17 @@ impl<'a> Careful<'a> {
             disk,
             apart: Some(folder),
             kept: None,
+            coming: None,
+        }
+    }
+
+    /// Tells about new items as if they were there.
+    pub fn expecting(disk: &'a dyn Disk, coming: &'a dyn Coming) -> Self {
+        Self {
+            disk,
+            apart: None,
+            kept: None,
+            coming: Some(coming),
         }
     }
 
@@ -36,6 +62,7 @@ impl<'a> Careful<'a> {
             disk,
             apart: None,
             kept: Some(Mutex::default()),
+            coming: None,
         }
     }
 
@@ -75,7 +102,8 @@ impl Disk for Careful<'_> {
     }
 
     fn facts(&self, path: &Path) -> io::Result<Facts> {
-        self.disk.facts(path)
+        let coming = self.coming.and_then(|coming| coming.facts(path));
+        coming.map_or_else(|| self.disk.facts(path), Ok)
     }
     fn list(&self, folder: &Path) -> io::Result<Entries> {
         self.disk.list(folder)
@@ -104,7 +132,10 @@ impl Disk for Careful<'_> {
         b: &Path,
         step: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<bool> {
-        self.disk.same_contents(a, b, step)
+        match self.coming {
+            Some(coming) if coming.facts(a).is_some() => coming.same_contents(a, b, step),
+            _ => self.disk.same_contents(a, b, step),
+        }
     }
     fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.disk.replace(from, to)

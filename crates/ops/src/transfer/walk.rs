@@ -611,24 +611,32 @@ impl<'a> Walk<'a> {
             let _ = with.disk.finish_folder(&folder.target, &like);
         }
         let mut left = vec![];
+        let mut removed = vec![];
         if with.moving() {
-            left = self.remove_sources();
+            left = self.remove_sources(&mut removed);
         }
         let mut settled = vec![];
+        let whole = with.control.check().is_ok() && lock(&run.failures).is_empty();
         for root in self.roots {
+            let gone = root.gone.load(Ordering::Relaxed);
             if with.moving() {
-                let gone = root.gone.load(Ordering::Relaxed);
                 with.arrived(&root.source, &root.path, gone);
+            }
+            if !gone && (with.moving() || !whole) {
+                tell_parts(with, &root);
             }
             let stamp = *lock(&root.stamp);
             let effect = with.arrival(&root.source, &root.path, stamp, true);
             settled.push((root.effect, Some(effect)));
         }
         run.settle(settled);
+        // After what left them, or that would seem to be gone, too.
+        removed.iter().for_each(|path| with.watch.removed(path));
         left
     }
 
-    fn remove_sources(&self) -> Vec<Opened> {
+    /// `removed` receives the folders that had their contents taken one by one.
+    fn remove_sources(&self, removed: &mut Vec<PathBuf>) -> Vec<Opened> {
         let run = self.run;
         let with = run.with;
         // Folders with contents are as durable as these already.
@@ -678,7 +686,7 @@ impl<'a> Walk<'a> {
                         root.gone.store(true, Ordering::Relaxed);
                     }
                     if recorded {
-                        with.watch.removed(&folder.source);
+                        removed.push(folder.source.clone());
                     }
                 }
                 Err(e) if e.kind() == ErrorKind::NotFound => {}
@@ -720,6 +728,47 @@ impl<'a> Walk<'a> {
         };
         self.run.total(1, 0);
         self.run.report(error, entry);
+    }
+}
+
+/// Tells what is in a new folder that is not complete, item by item: whoever follows an item needs
+/// to know on which side it is now. Compares the disk, because that is rarely needed, and noting
+/// every file would take memory each time.
+fn tell_parts(with: &Transfer<'_>, root: &Root) {
+    let mut arrived = vec![];
+    let mut complete = true;
+    let mut open = vec![(root.source.clone(), root.path.clone())];
+    while let Some((source, target)) = open.pop() {
+        let Ok(there) = with.disk.list(&target) else {
+            complete = false;
+            continue;
+        };
+        // What cannot be read is not known to be gone.
+        let left = with.disk.list(&source).ok();
+        let left = left.map(|left| left.iter().map(|(name, _)| key(name)).collect());
+        let left: Option<HashSet<Vec<u16>>> = left;
+        let known = left.as_ref().map_or(0, HashSet::len);
+        let mut both = 0;
+        for (name, facts) in there {
+            if name.to_string_lossy().starts_with(with.recorder.prefix()) {
+                continue;
+            }
+            let stays = left.as_ref().is_none_or(|left| left.contains(&key(&name)));
+            both += usize::from(stays);
+            let paths = (source.join(&name), target.join(&name));
+            // Everything in a folder that is gone from there has arrived with it.
+            if stays && facts.is_folder() {
+                open.push(paths.clone());
+            }
+            arrived.push((paths, !stays));
+        }
+        complete &= left.is_some() && both == known;
+    }
+    // Moving leaves nothing behind when it is complete.
+    if with.mode != Mode::Copy || !complete {
+        for ((source, target), gone) in arrived {
+            with.arrived(&source, &target, gone);
+        }
     }
 }
 

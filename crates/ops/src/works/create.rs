@@ -6,7 +6,7 @@ use crate::names;
 use crate::paths::{failed, shown};
 use crate::shortcut;
 use crate::transfer::{Entry, Names, Phase};
-use crate::work::{Tools, Work};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -49,6 +49,11 @@ impl Work for CreateFolder {
             }
         }
         self.items.run(tools)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        // The folder is there as soon as an item has failed.
+        self.items.split(chosen)
     }
 }
 
@@ -260,6 +265,13 @@ impl CreateShortcut {
 impl Work for CreateShortcut {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         self.create(tools, &shortcut::contents)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        Some(Box::new(Self {
+            items: take_chosen(&mut self.items, chosen),
+            folder: self.folder.clone(),
+        }))
     }
 }
 

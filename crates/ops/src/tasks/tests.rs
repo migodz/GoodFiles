@@ -573,3 +573,23 @@ fn groups_of_changes_keep_a_distance() {
     let most = start.elapsed().as_millis() / 100 + 1;
     assert!(groups.count() as u128 <= most);
 }
+
+/// Cancelling does not bring back what is deleted for good, of which there is no record.
+#[test]
+fn deleting_for_good_counts_as_a_change_from_its_beginning() {
+    let f = Fixture::new();
+    let work = |tools: &Tools<'_>| {
+        tools.recorder.erasing();
+        loop {
+            tools.control.check()?;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    let task = f.start_work(false, Doing(work));
+    let start = Instant::now();
+    while !f.status(task).has_changes {
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+    f.tasks.cancel(task).unwrap();
+    f.wait(task, OperationState::Cancelled);
+}

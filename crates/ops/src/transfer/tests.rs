@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 mod interruption;
 mod same_names;
+mod telling;
 mod waiting;
 
 const PREFIX: &str = "~gf-test-";

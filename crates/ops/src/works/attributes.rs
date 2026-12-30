@@ -4,7 +4,7 @@ use crate::effects::Effect;
 use crate::paths::failed;
 use crate::rename::rename;
 use crate::transfer::Phase;
-use crate::work::{Tools, Work};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::path::{Path, PathBuf};
@@ -183,5 +183,16 @@ impl Work for SetAttributes {
         }
         control.check()?;
         Ok(errors)
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        if self.new_name.is_some() {
+            return None;
+        }
+        Some(Box::new(Self {
+            items: take_chosen(&mut self.items, chosen),
+            new_name: None,
+            ..*self
+        }))
     }
 }

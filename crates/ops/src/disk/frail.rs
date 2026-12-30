@@ -19,6 +19,8 @@ struct State {
     lost: Option<PathBuf>,
     /// The connection is lost after so many more copies.
     copies: Option<usize>,
+    /// The connection is lost with the first item that is to get a name in the folder.
+    renaming: bool,
     /// Bytes for new files.
     free: Option<u64>,
     /// What the disk says is free until the first copy.
@@ -47,6 +49,11 @@ impl<D: Disk> Frail<D> {
     pub fn losing(&self, folder: &Path) -> impl FnOnce() + Send + 'static {
         let (state, folder) = (self.state.clone(), folder.to_owned());
         move || state.lock().unwrap().lost = Some(folder)
+    }
+
+    pub fn lose_at_rename(&self, folder: &Path) {
+        self.lose_after(folder, 1);
+        self.lock().renaming = true;
     }
 
     pub fn find(&self) {
@@ -146,6 +153,12 @@ impl<D: Disk> Disk for Frail<D> {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        {
+            let mut state = self.lock();
+            if state.renaming && to.parent() == state.lost.as_deref() {
+                (state.renaming, state.copies) = (false, Some(0));
+            }
+        }
         self.reach(from)?;
         self.reach(to)?;
         self.disk.rename(from, to)

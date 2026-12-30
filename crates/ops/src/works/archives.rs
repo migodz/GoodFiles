@@ -1,17 +1,20 @@
+use super::careful::{Careful, Coming};
 use super::{Staging, expect, size, split};
-use crate::archive::{self, Again, Format, patiently};
-use crate::disk::Facts;
-use crate::names;
+use crate::archive::{self, Again, Format, Listing, Outer, patiently};
+use crate::control::Control;
+use crate::disk::{Facts, ItemKind, since_1601};
+use crate::names::{self, key};
 use crate::paths::{failed, shown};
-use crate::transfer::{Decision, Entry, Names, Phase, Watch};
-use crate::work::{Tools, Work};
+use crate::transfer::{Decision, Entry, Mode, Names, Phase, Transfer, Watch};
+use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::ops::{CompressionLevel, Resolution};
 use gf_contracts::{ErrorCode, ErrorInfo, Secret};
 use gf_runtime::Result;
-use std::collections::HashSet;
-use std::ffi::OsStr;
+use std::collections::{HashMap, HashSet};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Names to try before giving up on a drive that calls every name taken.
 const NUMBERS: u32 = 100_000;
@@ -33,6 +36,10 @@ struct Open {
     archive: PathBuf,
     entries: Vec<String>,
     own_folder: bool,
+    /// Files and bytes that it contains, once somebody has looked.
+    expected: Option<(i64, i64)>,
+    /// What the user decided before anything was written, by the key of the name.
+    decided: HashMap<Vec<u16>, Decision>,
     /// What an attempt could not put in place.
     missing: Option<Missing>,
 }
@@ -64,6 +71,8 @@ impl Extract {
             archive,
             entries: entries.clone(),
             own_folder,
+            expected: None,
+            decided: HashMap::new(),
             missing: None,
         };
         Self {
@@ -72,6 +81,65 @@ impl Extract {
             todo: archives.into_iter().map(open).collect(),
             lasting: vec![],
         }
+    }
+
+    /// Asks about all names that are taken in the target, before anything is written.
+    ///
+    /// Only for what archives say at their beginning or end. A compressed TAR archive would have
+    /// to be unpacked twice, and what cannot be read is reported when its turn comes; about these
+    /// the user is asked when they are unpacked.
+    fn ask_first(&mut self, tools: &Tools<'_>) -> Result<()> {
+        if !tools.conflicts.asks_first() {
+            return Ok(());
+        }
+        let password = self.password.as_ref();
+        let mut inside = Inside {
+            password,
+            control: tools.control,
+            items: HashMap::new(),
+        };
+        let mut entries = vec![];
+        for (number, open) in self.todo.iter_mut().enumerate() {
+            if open.own_folder || open.missing.is_some() || !is_quick(&open.archive) {
+                continue;
+            }
+            tools.control.check()?;
+            tools.watch.current(&open.archive);
+            let Ok(listing) = archive::list(&open.archive, password, tools.control) else {
+                tools.control.check()?;
+                continue;
+            };
+            // The password comes first: no question about what will not be unpacked.
+            let expected = count(&open.archive, &listing, &open.entries, password, tools);
+            let Ok(expected) = expected else {
+                tools.control.check()?;
+                continue;
+            };
+            open.expected = Some(expected);
+            for item in archive::outermost(&listing, &open.entries) {
+                let source = open.archive.join(&item.name);
+                entries.push(Entry {
+                    target: self.target.join(&item.name),
+                    source: source.clone(),
+                    decision: None,
+                });
+                inside.items.insert(source, (number, item));
+            }
+        }
+        let disk = Careful::expecting(tools.disk, &inside);
+        let tools = Tools {
+            disk: &disk,
+            ..*tools
+        };
+        for entry in Transfer::new(&tools, Mode::Place).ask_first(entries)? {
+            if let Some(decision) = entry.decision
+                && let Some((number, item)) = inside.items.get(&entry.source)
+            {
+                let name = key(OsStr::new(&item.name));
+                self.todo[*number].decided.insert(name, decision);
+            }
+        }
+        Ok(())
     }
 
     fn unpack(&mut self, tools: &Tools<'_>, open: &Open) -> Result<Vec<ErrorInfo>> {
@@ -86,7 +154,10 @@ impl Extract {
         {
             return Err(ErrorCode::Changed.into());
         }
-        let expected = estimate(archive, &open.entries, password, tools)?;
+        let expected = match open.expected {
+            Some(expected) => expected,
+            None => estimate(archive, &open.entries, password, tools)?,
+        };
         let staging = patiently(control, &self.target, || Staging::new(tools, &self.target))?;
         let own = own_folder(archive.file_name().unwrap_or_default());
         let into = staging.path.join(&own);
@@ -130,10 +201,10 @@ impl Extract {
                 let list = disk.list(&into).map_err(|e| failed(&e, &into))?;
                 let mut names: Vec<_> = list.into_iter().map(|(name, _)| name).collect();
                 names.sort_by_cached_key(|name| names::key(name));
-                let entry = |name| Entry {
+                let entry = |name: OsString| Entry {
                     source: into.join(&name),
                     target: self.target.join(&name),
-                    decision: None,
+                    decision: open.decided.get(&key(&name)).copied(),
                 };
                 names.into_iter().map(entry).collect()
             }
@@ -170,6 +241,8 @@ impl Extract {
                 archive: archive.clone(),
                 entries: open.entries.clone(),
                 own_folder: open.own_folder,
+                expected: open.expected,
+                decided: HashMap::new(),
                 missing: Some(Missing {
                     archive: facts,
                     failed_at,
@@ -184,6 +257,8 @@ impl Extract {
 impl Work for Extract {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         let mut errors = vec![];
+        tools.watch.phase(Phase::Preparing);
+        self.ask_first(tools)?;
         for open in std::mem::take(&mut self.todo) {
             tools.control.check()?;
             tools.watch.phase(Phase::Preparing);
@@ -201,6 +276,114 @@ impl Work for Extract {
         errors.extend(self.lasting.iter().cloned());
         Ok(errors)
     }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        let mut first = 0;
+        // Takes the places of the next failures, counted from the first of them.
+        let mut next = |count: usize| {
+            let here = first..first + count;
+            first += count;
+            let chosen = chosen.iter().filter(|place| here.contains(place));
+            chosen.map(|place| place - here.start).collect::<Vec<_>>()
+        };
+        let mut taken = vec![];
+        let mut kept = vec![];
+        for mut open in std::mem::take(&mut self.todo) {
+            // One for each item, or one for the whole archive.
+            let count = open
+                .missing
+                .as_ref()
+                .map_or(1, |missing| missing.items.len());
+            let here = next(count);
+            if here.is_empty() {
+                kept.push(open);
+                continue;
+            }
+            if let Some(missing) = &mut open.missing
+                && here.len() < count
+            {
+                let part = Missing {
+                    archive: missing.archive,
+                    failed_at: missing.failed_at.clone(),
+                    items: take_chosen(&mut missing.items, &here),
+                };
+                taken.push(Open {
+                    archive: open.archive.clone(),
+                    entries: open.entries.clone(),
+                    own_folder: open.own_folder,
+                    expected: open.expected,
+                    decided: HashMap::new(),
+                    missing: Some(part),
+                });
+                kept.push(open);
+            } else {
+                taken.push(open);
+            }
+        }
+        self.todo = kept;
+        let here = next(self.lasting.len());
+        Some(Box::new(Self {
+            target: self.target.clone(),
+            password: self.password.clone(),
+            todo: taken,
+            lasting: take_chosen(&mut self.lasting, &here),
+        }))
+    }
+}
+
+/// What archives will bring, by the path that it has for the user, with the number of the
+/// archive.
+struct Inside<'a> {
+    password: Option<&'a Secret>,
+    control: &'a Control,
+    items: HashMap<PathBuf, (usize, Outer)>,
+}
+
+impl Coming for Inside<'_> {
+    fn facts(&self, path: &Path) -> Option<Facts> {
+        let (_, item) = self.items.get(path)?;
+        // Without a date it will be as new as anything can be.
+        let modified = item.modified.unwrap_or_else(SystemTime::now);
+        let since = modified.duration_since(UNIX_EPOCH).unwrap_or_default();
+        let modified = since_1601(i64::try_from(since.as_millis()).unwrap_or_default());
+        Some(Facts {
+            kind: if item.file.is_some() {
+                ItemKind::File
+            } else {
+                ItemKind::Folder
+            },
+            size: item.size,
+            modified,
+            created: modified,
+            attributes: 0,
+            id: None,
+        })
+    }
+
+    fn same_contents(
+        &self,
+        coming: &Path,
+        file: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<bool> {
+        let entry = self
+            .items
+            .get(coming)
+            .and_then(|(_, item)| item.file.as_ref());
+        let (Some(entry), Some(archive)) = (entry, coming.parent()) else {
+            return Err(ErrorCode::NotFound.into());
+        };
+        archive::has_contents(archive, entry, self.password, file, self.control, step)
+    }
+}
+
+/// Whether an archive says what it contains without being read as a whole.
+fn is_quick(archive: &Path) -> bool {
+    let named = archive.file_name().and_then(Format::of);
+    matches!(
+        named,
+        Some(Format::Zip | Format::SevenZip | Format::Rar | Format::Tar(None))
+    )
 }
 
 /// Files and bytes that will be unpacked, where that is quick to find out. Fails when the password
@@ -211,18 +394,25 @@ fn estimate(
     password: Option<&Secret>,
     tools: &Tools<'_>,
 ) -> Result<(i64, i64)> {
-    let named = archive.file_name().and_then(Format::of);
-    if !matches!(
-        named,
-        Some(Format::Zip | Format::SevenZip | Format::Rar | Format::Tar(None))
-    ) {
+    if !is_quick(archive) {
         unlock(archive, chosen, password, tools)?;
         return Ok((0, 0));
     }
     let listing = patiently(tools.control, archive, || {
         archive::list(archive, password, tools.control)
     })?;
-    let entries = chosen;
+    count(archive, &listing, chosen, password, tools)
+}
+
+/// Files and bytes of the chosen entries. Fails when they need a password and that is missing or
+/// wrong.
+fn count(
+    archive: &Path,
+    listing: &Listing,
+    entries: &[String],
+    password: Option<&Secret>,
+    tools: &Tools<'_>,
+) -> Result<(i64, i64)> {
     let chosen: HashSet<&str> = entries.iter().map(|path| &**path).collect();
     let mut encrypted = false;
     let mut sum = (0, 0);

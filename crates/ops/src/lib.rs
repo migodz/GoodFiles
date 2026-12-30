@@ -66,6 +66,13 @@ const LANE: &str = "ops.change";
 /// How long undoing waits for quick changes that still run.
 const PATIENCE: Duration = Duration::from_secs(5);
 
+/// How often old entries of the journal are looked for. The application can run for weeks.
+const FORGET: Duration = if cfg!(test) {
+    Duration::from_millis(50)
+} else {
+    Duration::from_hours(12)
+};
+
 const HISTORY_DAYS: &str = "settings.historyDays";
 const PROTECTED_FOLDERS: &str = "settings.protectedFolders";
 
@@ -224,13 +231,23 @@ impl Module for Ops {
     }
 
     fn start(&self, context: &Context) {
-        let (this, context) = (self.0.clone(), context.clone());
+        let (this, context) = (Arc::downgrade(&self.0), context.downgrade());
         // Reads the disk and may wait for a drive that is slow.
         std::thread::spawn(move || {
-            // What does not work now is reported by the first command that needs it.
-            if let Ok(ready) = this.ready(&context) {
-                let _ = ready.journal.recover();
-                let _ = this.expire(&context);
+            let mut first = true;
+            // Holds nothing while it waits, so that the application can end.
+            while let (Some(this), Some(context)) = (this.upgrade(), context.upgrade())
+                && !this.stopping.load(Relaxed)
+            {
+                // What does not work now is reported by the first command that needs it.
+                if let Ok(ready) = this.ready(&context) {
+                    if std::mem::take(&mut first) {
+                        let _ = ready.journal.recover();
+                    }
+                    let _ = this.expire(&context);
+                }
+                drop((this, context));
+                std::thread::sleep(FORGET);
             }
         });
     }
@@ -350,7 +367,9 @@ impl Parts {
         });
         let this = self.clone();
         builder.command::<ClearJournal>(move |context, _| {
-            this.ready(context)?.journal.clear()?;
+            let ready = this.ready(context)?;
+            ready.tasks.clear();
+            ready.journal.clear()?;
             Ok(Empty {})
         });
         let this = self.clone();

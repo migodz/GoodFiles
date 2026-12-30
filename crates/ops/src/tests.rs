@@ -663,6 +663,37 @@ fn transfers_are_listed_and_cleared_and_can_still_be_undone() {
 }
 
 #[test]
+fn nothing_is_left_to_read_after_clearing_the_records() {
+    let f = Fixture::new(&["a/x", "b/", "b/a/x", "one"]);
+    f.run(f.rename("one", "two"));
+    let waits = f.begin(f.copy("a", "b", None), Origin::User);
+    f.wait(waits, OperationState::NeedsDecision);
+    f.call::<ClearJournal>(Empty {}).unwrap();
+    assert!(f.journal(false).is_empty());
+    let left = f.call::<ListOperations>(Empty {}).unwrap().items;
+    let left: Vec<_> = left.iter().map(|status| status.task).collect();
+    assert_eq!(left, [waits], "only what is not over");
+}
+
+/// The application can run in the background for weeks.
+#[test]
+fn old_records_are_forgotten_while_the_application_runs() {
+    let f = Fixture::new(&["one"]);
+    f.run(f.rename("one", "two"));
+    f.run(f.rename("two", "three"));
+    let db = rusqlite::Connection::open(f.place.beside("data").join("operations.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let older = "UPDATE operations SET at_ms = at_ms - 31 * 86400000 WHERE id = 1";
+    assert_eq!(db.execute(older, []).unwrap(), 1);
+    let start = Instant::now();
+    while f.journal(false).len() > 1 {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(f.journal(false).len(), 1);
+}
+
+#[test]
 fn what_makes_no_sense_for_a_task_is_refused() {
     let f = Fixture::new(&["a", "b/"]);
     let task = f.begin(f.copy("a", "b", None), Origin::User);
@@ -717,4 +748,55 @@ fn chosen_items_are_copied_later_and_others_given_up() {
     let journal = f.journal(false);
     assert_eq!(journal.len(), 1, "one entry for all attempts");
     assert_eq!((journal[0].items, journal[0].state), (2, status.state));
+}
+
+/// With the recycle bin of this computer; touches only what the test put there.
+#[cfg(windows)]
+#[test]
+fn items_of_the_recycle_bin_have_names_in_the_list_of_operations() {
+    use gf_contracts::ops::{RecycledQuery, RecycledSortKey};
+    let names = [1, 2].map(|n| format!("gf-named-{}-{n}.txt", std::process::id()));
+    let f = Fixture::new(&[&*names[0], &*names[1]]);
+    for name in &names {
+        f.run(Operation::Recycle {
+            items: vec![f.item(name)],
+        });
+    }
+    let find = || {
+        let query = RecycledQuery {
+            scope: RecycleScope::All,
+            sort: RecycledSortKey::Name,
+            descending: false,
+            collation: gf_contracts::browse::ChineseCollation::Pinyin,
+            filter: format!("gf-named-{}", std::process::id()),
+            kinds: vec![],
+            deleted_after_ms: None,
+            deleted_before_ms: None,
+            limit: 10,
+            after: None,
+        };
+        f.call::<GetRecycled>(query).unwrap().items
+    };
+    let ids: Vec<String> = find().into_iter().map(|item| item.id).collect();
+    assert_eq!(ids.len(), 2);
+    let restore = Operation::Restore {
+        items: ids[..1].into(),
+        target: None,
+    };
+    let status = f.run(restore);
+    let told = (status.operation.chosen_items, status.operation.sample);
+    assert_eq!(told, (1, Some(names[0].clone())));
+    assert!(status.operation.sample_kind.is_some());
+    let status = f.run(Operation::Purge {
+        items: ids[1..].into(),
+    });
+    let told = (status.operation.chosen_items, status.operation.sample);
+    assert_eq!(told, (1, Some(names[1].clone())));
+    assert!(status.has_changes);
+    // Another item can have that path by now.
+    let gone = f.path(&names[1]);
+    let task = status.task;
+    let mut changes = f.changes().into_iter().filter(|change| change.task == task);
+    assert!(!changes.any(|change| change.removed.contains(&gone)));
+    assert!(find().is_empty());
 }

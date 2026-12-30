@@ -1,10 +1,12 @@
 mod archive_steps;
 mod archives;
+mod asking;
 mod bins;
 mod changes;
 mod compare;
 mod links;
 mod recycling;
+mod some;
 mod steps;
 mod undoing;
 mod versions;

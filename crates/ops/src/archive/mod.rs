@@ -7,6 +7,7 @@
 //! Nothing an archive says about itself is trusted. Limits count the bytes that were really
 //! written, names go through [`safe`], and links are never created.
 
+mod ahead;
 mod dictionary;
 mod pack;
 mod rar;
@@ -22,6 +23,7 @@ mod threads;
 mod unpack;
 mod zip;
 
+pub use ahead::{Outer, has_contents, outermost};
 pub use pack::pack;
 pub use steady::patiently;
 pub use unpack::{Again, unlock, unpack, unpack_again};
