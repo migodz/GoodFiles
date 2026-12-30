@@ -28,6 +28,10 @@ listenForShortcuts();
 if (startParams.place) navigate.replace(startParams.place);
 
 const root = document.getElementById("root");
-if (root) createRoot(root).render(<App frame={Frame} />);
+if (root && __MOCK__ && startParams.sheet) {
+  const { loadSheet } = await import("./core/sheet");
+  const Sheet = await loadSheet(startParams.sheet);
+  createRoot(root).render(<Sheet />);
+} else if (root) createRoot(root).render(<App frame={Frame} />);
 markDrawn("ui:first-drawing", 0);
 await call("app.windowAction", { action: "ready" });
