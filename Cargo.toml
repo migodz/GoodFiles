@@ -19,7 +19,6 @@ gf-contracts = { path = "crates/contracts" }
 gf-library = { path = "crates/library" }
 gf-matcher = { path = "crates/matcher" }
 gf-mcp = { path = "crates/mcp" }
-gf-mcp-server = { path = "crates/mcp-server" }
 gf-media = { path = "crates/media" }
 gf-ops = { path = "crates/ops" }
 gf-runtime = { path = "crates/runtime" }

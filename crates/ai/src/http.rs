@@ -26,8 +26,8 @@ pub struct Response {
     pub status: u16,
     /// Names in lower case.
     pub headers: Vec<(String, String)>,
-    /// Arrives while it is read. Reading fails with `Interrupted` after the request was
-    /// cancelled, within 200 ms.
+    /// Arrives while it is read. Reading fails within 200 ms after the request was cancelled,
+    /// but not with `Interrupted`, after which `read_to_end` and others would go on.
     pub body: Box<dyn Read + Send>,
 }
 

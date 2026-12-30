@@ -41,7 +41,8 @@ pub trait Model: Send + Sync {
     /// How many prompts it answers at the same time.
     fn parallel(&self) -> usize;
 
-    /// `written` receives the text piece by piece as it arrives.
+    /// `written` receives the text piece by piece as it arrives. With a schema, it receives the
+    /// whole answer at once after it was checked. An answer that was cut is not checked.
     fn ask(
         &self,
         prompt: &Prompt,

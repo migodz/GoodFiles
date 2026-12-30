@@ -14,5 +14,12 @@ gf-runtime.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Networking_WinHttp",
+  "Win32_Security_Credentials",
+] }
+
 [lints]
 workspace = true
