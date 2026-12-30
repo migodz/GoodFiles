@@ -47,7 +47,8 @@ pub struct Shortcuts {
     pub start_menu: PathBuf,
     pub desktop: PathBuf,
     /// Copies that Windows makes of what the user pins to the taskbar.
-    pub pinned: PathBuf,
+    /// `None` where Windows has no such folder.
+    pub pinned: Option<PathBuf>,
 }
 
 impl Shortcuts {
@@ -56,7 +57,7 @@ impl Shortcuts {
         Ok(Self {
             start_menu: known_folder(&FOLDERID_Programs)?,
             desktop: known_folder(&FOLDERID_Desktop)?,
-            pinned: known_folder(&FOLDERID_UserPinned)?,
+            pinned: known_folder(&FOLDERID_UserPinned).ok(),
         })
     }
 
@@ -120,7 +121,9 @@ impl Shortcuts {
         let mut links = Vec::new();
         find_links(&self.start_menu, DEEPEST, &mut links);
         find_links(&self.desktop, 0, &mut links);
-        find_links(&self.pinned, 2, &mut links);
+        if let Some(pinned) = &self.pinned {
+            find_links(pinned, 2, &mut links);
+        }
         let failed = links
             .into_iter()
             .filter(|link| target(link).is_ok_and(|target| within(&target, &root)))

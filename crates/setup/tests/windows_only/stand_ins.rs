@@ -2,7 +2,9 @@
 
 use gf_install::{Installation, PROGRAM};
 use gf_setup::system::*;
-use std::fs;
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::Path;
 use std::process::ExitCode;
 use std::time::Duration;
@@ -11,6 +13,7 @@ use windows::Win32::Security::Credentials::{
     CRED_PERSIST_SESSION, CRED_TYPE_GENERIC, CREDENTIALW, CredDeleteW, CredFree, CredReadW,
     CredWriteW,
 };
+use windows::Win32::System::Console::FreeConsole;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, MSG, PostQuitMessage,
@@ -30,6 +33,16 @@ pub enum Behaviour {
     /// The copy of the uninstaller cannot move the original.
     CannotMove,
 }
+
+/// Names the file where the installed programs write down what starts. Only then do they act as
+/// real ones.
+pub const LOG: &str = "GF_LOG";
+/// In the folder of a version: what its program does.
+pub const WHAT: &str = "what";
+pub const WORKS: &str = "works";
+pub const FAILS: &str = "fails";
+/// Works until Windows asks it to close.
+pub const STAYS: &str = "stays";
 
 const FILES: [(Behaviour, &str); 3] = [
     (Behaviour::Refuses, "refuses"),
@@ -62,7 +75,7 @@ pub fn shortcuts(folder: &Path) -> Shortcuts {
     Shortcuts {
         start_menu: folder.join("start-menu"),
         desktop: folder.join("desktop"),
-        pinned: folder.join("pinned"),
+        pinned: Some(folder.join("pinned")),
     }
 }
 
@@ -71,6 +84,11 @@ pub fn run() -> Option<ExitCode> {
     let program = std::env::current_exe().unwrap();
     let name = program.file_name()?.to_str()?;
     let args: Vec<_> = std::env::args_os().skip(1).collect();
+    if name == PROGRAM
+        && let Some(log) = std::env::var_os(LOG)
+    {
+        return Some(installed(&program, args, log.as_ref()));
+    }
     if name == UNINSTALLER {
         return Some(uninstaller(args));
     }
@@ -98,6 +116,47 @@ pub fn run() -> Option<ExitCode> {
         return Some(ExitCode::SUCCESS);
     }
     None
+}
+
+/// The launcher in the folder of the installation, and the application in that of a version,
+/// which adds a line to the log and then does what its file says.
+fn installed(program: &Path, args: Vec<OsString>, log: &Path) -> ExitCode {
+    let folder = program.parent().unwrap();
+    let Ok(what) = fs::read_to_string(folder.join(WHAT)) else {
+        let installation = Installation::current().unwrap();
+        let patience = gf_launcher::Patience {
+            first_start: Duration::from_secs(30),
+            exit: Duration::from_secs(10),
+        };
+        gf_launcher::start(&installation, args, patience).unwrap();
+        return ExitCode::SUCCESS;
+    };
+    let mut log = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log)
+        .unwrap();
+    let version = folder.file_name().unwrap().display();
+    let args: Vec<_> = args.iter().map(|arg| arg.to_str().unwrap()).collect();
+    log.write_all(format!("{version} {}\n", args.join("|")).as_bytes())
+        .unwrap();
+    if args
+        .first()
+        .is_some_and(|first| *first == REMOVE_INTEGRATION)
+    {
+        return ExitCode::SUCCESS;
+    }
+    if what == FAILS {
+        return ExitCode::FAILURE;
+    }
+    assert!(gf_install::confirm_start().unwrap());
+    if what == STAYS {
+        // Windows would close it by pressing Ctrl+C there, which reaches the tests as well.
+        // SAFETY: Nothing here uses the console any more.
+        unsafe { FreeConsole() }.unwrap();
+        application(false);
+    }
+    ExitCode::SUCCESS
 }
 
 fn ready() {
@@ -170,7 +229,7 @@ fn application(refuses: bool) {
 }
 
 /// The part of the real one that has no interface.
-fn uninstaller(mut args: Vec<std::ffi::OsString>) -> ExitCode {
+fn uninstaller(mut args: Vec<OsString>) -> ExitCode {
     let Some(original) = Original::take(&mut args) else {
         let installation = Installation::current().unwrap();
         let code = run_copy(&installation, args).unwrap();

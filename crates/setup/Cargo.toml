@@ -60,10 +60,14 @@ windows = { workspace = true, features = [
   "Win32_UI_WindowsAndMessaging",
 ] }
 
-# Windows for the program that stands in for the application.
+# For the programs that stand in for the application and its launcher, and their packages.
 [target.'cfg(windows)'.dev-dependencies]
+gf-launcher = { path = "../launcher" }
+lzma-rust2.workspace = true
+sha2.workspace = true
 windows = { workspace = true, features = [
   "Win32_Graphics_Gdi",
+  "Win32_System_Console",
   "Win32_System_LibraryLoader",
 ] }
 

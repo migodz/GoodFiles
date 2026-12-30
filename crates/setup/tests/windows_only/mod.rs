@@ -1,3 +1,4 @@
+mod install;
 mod stand_ins;
 
 use gf_install::{Installation, State};
@@ -26,7 +27,7 @@ pub fn main() -> ExitCode {
     if let Some(code) = stand_ins::run() {
         return code;
     }
-    let tests: [(&str, Test); 20] = [
+    let tests: [(&str, Test); 28] = [
         ("an installation gets a folder of its own", own_folder),
         ("folders that cannot be used have a reason", problems),
         ("the entry in Windows comes, changes and goes", registration),
@@ -56,6 +57,20 @@ pub fn main() -> ExitCode {
         ("data is measured and removed", data),
         ("downloads are complete or an error", downloads),
         ("only programs of Microsoft are trusted", trust),
+        ("a first installation is complete", install::first),
+        ("a canceled installation leaves nothing", install::canceled),
+        ("a failed installation leaves nothing", install::failed),
+        ("an update waits for the next start", install::update),
+        (
+            "an update that does not finish changes nothing",
+            install::unfinished_update,
+        ),
+        ("a repair replaces what is damaged", install::repair),
+        (
+            "the setup program has its icon and manifest",
+            install::resources,
+        ),
+        ("the real programs from beginning to end", install::real),
     ];
     let only = std::env::args().nth(1).unwrap_or_default();
     if only == "bootstrapper" {
@@ -166,23 +181,7 @@ impl Folder {
     }
 
     fn text(&self, name: &str) -> Option<String> {
-        let mut text = [0_u16; 1024];
-        let mut size = size_of_val(&text) as u32;
-        // SAFETY: The size is that of the buffer.
-        unsafe {
-            RegGetValueW(
-                HKEY_CURRENT_USER,
-                &HSTRING::from(format!(r"{}\{NAME}", self.key)),
-                &HSTRING::from(name),
-                RRF_RT_REG_SZ,
-                None,
-                Some(text.as_mut_ptr().cast()),
-                Some(&mut size),
-            )
-        }
-        .ok()
-        .ok()?;
-        Some(String::from_utf16(&text[..size as usize / 2 - 1]).unwrap())
+        text(&self.key, name)
     }
 
     fn number(&self, name: &str) -> u32 {
@@ -204,6 +203,27 @@ impl Folder {
         .unwrap();
         number
     }
+}
+
+/// From the entry under this key.
+fn text(key: &str, name: &str) -> Option<String> {
+    let mut text = [0_u16; 1024];
+    let mut size = size_of_val(&text) as u32;
+    // SAFETY: The size is that of the buffer.
+    unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            &HSTRING::from(format!(r"{key}\{NAME}")),
+            &HSTRING::from(name),
+            RRF_RT_REG_SZ,
+            None,
+            Some(text.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    }
+    .ok()
+    .ok()?;
+    Some(String::from_utf16(&text[..size as usize / 2 - 1]).unwrap())
 }
 
 impl Drop for Folder {
@@ -400,7 +420,8 @@ fn shortcuts(folder: &Folder) {
     let moved = shortcuts.start_menu.join("工具/文件.lnk");
     fs::create_dir_all(moved.parent().unwrap()).unwrap();
     fs::copy(&own, &moved).unwrap();
-    let pinned = shortcuts.pinned.join("TaskBar/GoodFiles.lnk");
+    let pinned = shortcuts.pinned.as_ref().unwrap();
+    let pinned = pinned.join("TaskBar/GoodFiles.lnk");
     fs::create_dir_all(pinned.parent().unwrap()).unwrap();
     fs::copy(&own, &pinned).unwrap();
     let foreign = shortcuts.start_menu.join("Notes.lnk");
