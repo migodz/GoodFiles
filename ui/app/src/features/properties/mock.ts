@@ -22,14 +22,14 @@ if (state.startsWith("properties")) {
   const stop = useFolder.subscribe(({ listing }) => {
     if (!listing?.complete || listing.rows === 0) return;
     stop();
-    setTimeout(() => {
+    setTimeout(async () => {
       const row = Array.from(listing.ids()).findIndex(
         (id) => listing.entry(id)?.name === "画册版式 V3.pdf",
       );
       select(detail === "folder" ? 0 : row);
       if (detail === "many") select(row + 2, "range");
       const isTab = ["permissions", "versions", "checksums"].includes(detail);
-      openProperties(isTab ? (detail as Tab) : "general");
+      await openProperties(isTab ? (detail as Tab) : "general");
       if (detail === "checksums") void calculate({ kind: "path", path: "D:\\画册版式 V3.pdf" });
       if (detail === "discard") {
         change({ hidden: true });
