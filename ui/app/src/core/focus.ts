@@ -5,7 +5,7 @@
 const TARGETS = [
   "[data-page-focus]",
   "[aria-current], [role='tab'][aria-selected='true']",
-  "button:not(:disabled), input, a[href], [tabindex='0']",
+  "button:not(:disabled, [aria-disabled]), input, a[href], [tabindex='0']",
 ];
 
 function focusArea(area: Element): boolean {
