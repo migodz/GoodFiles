@@ -241,3 +241,25 @@ test("a setting that cannot be saved returns and says why", async ({ page }) => 
   await expect(notice).toBeHidden();
   expect(errors).toEqual([]);
 });
+
+test("the floating sidebar stays while its list is read again", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 1040 });
+  await start(page, { ...folder, state: "locations-fail" });
+  await page.keyboard.press("Control+b");
+  await sidebar(page).getByRole("button", { name: "重试" }).click();
+  await expect(sidebar(page).getByRole("button", { name: "Data (D:)" })).toBeVisible();
+  await expect(sidebar(page).getByText("无法读取位置列表")).toHaveCount(0);
+  await expect(sidebar(page)).toBeVisible();
+});
+
+test("the list has the keyboard after the window grew under the floating sidebar", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 960, height: 1040 });
+  await start(page, folder);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("Control+b");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await expect(page.getByRole("grid")).toBeFocused();
+});

@@ -423,3 +423,18 @@ test("switching tabs draws the rows of the other folder", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("工作");
   await expect(page.locator("#folder-row-0")).toBeVisible();
 });
+
+test("holding Enter opens one folder only", async ({ page }) => {
+  await start(page);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.down("Enter");
+  await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("工作");
+  const title = await page.getByRole("heading", { level: 1 }).textContent();
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+  await page.waitForTimeout(200);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(title ?? "");
+  await page.keyboard.up("Enter");
+});

@@ -2,10 +2,12 @@ import type { ViewSpec } from "@goodfiles/contracts";
 import { encodeEntries, encodeOrder } from "@goodfiles/contracts/testing";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
+import { activeTab, navigate, placeOf } from "../../core/navigation";
 import {
   closeFolder,
   leaveFolder,
   openFolder,
+  openParent,
   refresh,
   select,
   setup,
@@ -34,6 +36,15 @@ async function answer(request: Request | undefined, result: unknown = {}): Promi
   receive.message({ id: request.id, result });
   await settle();
 }
+
+async function fail(request: Request | undefined, code = "offline"): Promise<void> {
+  if (!request) throw new Error("Nothing was asked");
+  receive.message({ id: request.id, error: { code } });
+  await settle();
+}
+
+const progress = (listing: number, code: string) =>
+  receive.message({ event: "browse.progress", data: { listing, error: { code } } });
 
 function order(listing: number, revision: number, names: string[], complete = true): void {
   const entries = names.map((name) => ({ name, kind: "text" as const }));
@@ -130,4 +141,72 @@ test("coming back restores the selection when the items arrive in parts", async 
   order(listing, 2, names);
   expect([...get().selection.in(Uint32Array.of(0, 1, 2, 3))]).toEqual([0, 3]);
   expect(get()).toMatchObject({ current: 3, reveal: { top: 70 } });
+});
+
+test("answers that come after another folder was chosen change nothing", async () => {
+  void openFolder(place("D:"));
+  void openFolder(place("E:"));
+  const shown = await arrive("E:");
+  const late = await arrive("D:", ["late"]);
+  expect(get()).toMatchObject({ path: "E:", listing: { id: shown }, error: null });
+  expect(sent("browse.close").map(({ params }) => params)).toContainEqual({ listing: late });
+
+  void openFolder(place("F:"));
+  void openFolder(place("G:"));
+  await arrive("G:");
+  await fail(sent("browse.open").find(({ params }) => params.path === "F:"));
+  expect(get()).toMatchObject({ path: "G:", error: null });
+
+  void refresh();
+  void openFolder(place("H:"));
+  await arrive("H:");
+  await fail(sent("browse.refresh")[0]);
+  expect(get()).toMatchObject({ path: "H:", error: null });
+});
+
+test("a folder stays on screen while it is sorted, however long that takes", async () => {
+  void openFolder(place("D:"));
+  await arrive("D:");
+  void openFolder(place("E:"));
+  await vi.advanceTimersByTimeAsync(250);
+  void sortBy("size");
+  const listing = await arrive("E:");
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(get()).toMatchObject({ loading: false, listing: { id: listing, rows: 4 } });
+  // It is here, so an order that fails is no reason to take it away.
+  await fail(sent("browse.setView").at(-1));
+  expect(get()).toMatchObject({ error: null, listing: { id: listing }, view: { sort: "name" } });
+});
+
+test("an order that fails returns to the one before", async () => {
+  void openFolder(place("D:"));
+  await arrive("D:");
+  const before = get().view;
+  const sorted = expect(sortBy("size")).rejects.toThrow();
+  expect(get().view.sort).toBe("size");
+  await fail(sent("browse.setView")[0]);
+  await sorted;
+  expect(get().view).toBe(before);
+});
+
+test("an error while reading is shown whenever it comes, until the folder is read again", async () => {
+  void openFolder(place("D:"));
+  progress(lastListing + 1, "offline");
+  const listing = await arrive("D:", ["a"], false);
+  expect(get().error).toEqual({ code: "offline" });
+  void refresh();
+  order(listing, 2, ["a", "b"]);
+  await answer(sent("browse.refresh")[0]);
+  expect(get()).toMatchObject({ error: null, listing: { rows: 2 } });
+  progress(listing, "accessDenied");
+  expect(get().error).toEqual({ code: "accessDenied" });
+});
+
+test("going up twice goes up twice, also while the first folder is being read", async () => {
+  navigate.to(place("D:\\A\\B\\C"));
+  void openFolder(place("D:\\A\\B\\C"));
+  await arrive("D:\\A\\B\\C");
+  openParent();
+  openParent();
+  expect(placeOf(activeTab())).toMatchObject({ path: "D:\\A" });
 });
