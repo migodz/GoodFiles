@@ -25,9 +25,16 @@ quick-xml.workspace = true
 rayon.workspace = true
 rusqlite.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
 skrifa.workspace = true
 unicode-normalization.workspace = true
 zip.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+jpeg-encoder.workspace = true
+png.workspace = true
+zune-jpeg.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true, features = [
