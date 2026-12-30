@@ -5,17 +5,25 @@ mod actions;
 #[cfg(windows)]
 mod apps;
 #[cfg(windows)]
+mod asked;
+#[cfg(windows)]
 mod drives;
 #[cfg(windows)]
 mod execute;
 #[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
+mod facts;
+#[cfg(windows)]
+mod folder;
+#[cfg(windows)]
 mod icon;
 #[cfg(windows)]
 mod images;
 #[cfg(windows)]
 mod items;
+#[cfg(windows)]
+mod native;
 #[cfg(windows)]
 mod open;
 #[cfg(windows)]
@@ -40,26 +48,33 @@ mod system;
 mod terminal;
 #[cfg(test)]
 #[cfg(windows)]
+mod testing;
+#[cfg(test)]
+#[cfg(windows)]
 mod tests;
 
-use gf_runtime::{Builder, Module};
+use gf_runtime::{Builder, Module, WindowId};
 use std::sync::Arc;
 
 #[derive(Default)]
-pub struct Shell {}
+pub struct Shell {
+    #[cfg(windows)]
+    asked: asked::Asked,
+}
 
 impl Module for Shell {
     fn name(&self) -> &'static str {
         "shell"
     }
 
-    #[cfg_attr(not(windows), allow(unused_variables))]
+    #[cfg_attr(not(windows), expect(unused_variables))]
     fn register(self: Arc<Self>, builder: &mut Builder) {
         #[cfg(windows)]
         {
             actions::register(builder);
             apps::register(builder);
             explorer::register(builder);
+            facts::register(builder, &self.asked);
             open::register(builder);
             pick::register(builder);
             properties::register(builder);
@@ -70,5 +85,11 @@ impl Module for Shell {
     fn stop(&self) {
         #[cfg(windows)]
         images::wait_for_formats();
+    }
+
+    #[cfg_attr(not(windows), expect(unused_variables))]
+    fn window_closed(&self, window: WindowId) {
+        #[cfg(windows)]
+        self.asked.stop(window);
     }
 }

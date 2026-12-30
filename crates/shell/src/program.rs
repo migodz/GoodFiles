@@ -2,7 +2,7 @@
 
 use crate::execute::{Start, system_folder};
 use crate::items::{self, extension};
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{NativeWindow, Result};
 use std::ffi::{OsStr, OsString};
 use std::os::windows::ffi::OsStringExt;
@@ -38,7 +38,7 @@ impl Shortcut {
             target = installed(file).unwrap_or_default();
         }
         if target.is_empty() {
-            return Err(ErrorInfo::new(ErrorCode::Unsupported).at(file.to_string_lossy()));
+            return Err(ErrorInfo::new(ErrorCode::Unsupported).at(path_text(file)));
         }
         Ok(Self {
             target: expanded(&target).into(),
@@ -160,10 +160,10 @@ pub fn start(owner: NativeWindow, path: &Path, verb: &'static str) -> Result<Sta
     // Windows would only say that the command processor is there.
     items::Place::of(&target)?;
     if items::is_long(&target) {
-        return Err(ErrorInfo::new(ErrorCode::PathTooLong).at(target.to_string_lossy()));
+        return Err(ErrorInfo::new(ErrorCode::PathTooLong).at(path_text(target)));
     }
     let command = batch_command(target.as_os_str(), &arguments)
-        .ok_or_else(|| ErrorInfo::new(ErrorCode::Unsupported).at(target.to_string_lossy()))?;
+        .ok_or_else(|| ErrorInfo::new(ErrorCode::Unsupported).at(path_text(&target)))?;
     Ok(Start {
         arguments: command,
         folder: folder.or_else(|| target.parent().map(Path::to_owned)),

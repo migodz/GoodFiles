@@ -3,7 +3,7 @@
 
 use crate::execute::{Start, handle};
 use crate::{apps, execute, items};
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{NativeWindow, Result};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{ERROR_NOT_SUPPORTED, POINTL};
@@ -93,7 +93,7 @@ fn ask_for_app(
     dialog: impl FnOnce(&OPENASINFO) -> windows::core::Result<()>,
 ) -> Result<()> {
     if items::is_long(path) {
-        return Err(ErrorInfo::new(ErrorCode::PathTooLong).at(path.to_string_lossy()));
+        return Err(ErrorInfo::new(ErrorCode::PathTooLong).at(path_text(path)));
     }
     let file = HSTRING::from(path.as_os_str());
     let question = OPENASINFO {

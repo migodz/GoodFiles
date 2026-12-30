@@ -6,7 +6,7 @@ use crate::items::extension;
 use crate::stand::Stand;
 use crate::system::System;
 use crate::{registry, sta};
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{NativeWindow, Result};
 use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -59,14 +59,14 @@ pub fn mount(
         (DISK_CLASS, DISK_LIMIT, ErrorCode::Cancelled)
     };
     if drives::is_damaged(path) {
-        return Err(ErrorInfo::new(ErrorCode::Corrupt).at(path.to_string_lossy()));
+        return Err(ErrorInfo::new(ErrorCode::Corrupt).at(path_text(path)));
     }
     system.start(&Start {
         class: Some(class),
         ..Start::new(owner, path, "mount")
     })?;
     let mounted = until_mounted(|| drives::of_image(path), gone, limit, LETTER_LIMIT);
-    let letter = mounted.ok_or_else(|| ErrorInfo::new(failure).at(path.to_string_lossy()))?;
+    let letter = mounted.ok_or_else(|| ErrorInfo::new(failure).at(path_text(path)))?;
     Ok(letter.map(|letter| format!("{letter}:\\")))
 }
 
