@@ -98,6 +98,8 @@ mod testing;
 #[cfg(windows)]
 mod tests;
 #[cfg(windows)]
+mod unfinished;
+#[cfg(windows)]
 mod versions;
 #[cfg(windows)]
 mod volume_name;
@@ -107,6 +109,8 @@ mod watch;
 pub use desktop::Desktop;
 #[cfg(windows)]
 pub use drag::Drops;
+#[cfg(windows)]
+pub use unfinished::watch_unfinished;
 
 use desktop::NoDesktop;
 use gf_runtime::{Builder, Context, Module, WindowId};

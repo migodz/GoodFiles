@@ -6,7 +6,7 @@ use crate::images::{DISC_IMAGES, DISK_IMAGES, Offers, offers};
 use crate::items::extension;
 use crate::program::Shortcut;
 use crate::system::{System, Windows};
-use crate::{apps, images, items, print, program, properties, registry, sta, terminal};
+use crate::{apps, images, items, print, program, properties, registry, sta, terminal, unfinished};
 use gf_contracts::shell::{
     ActionDone, GetSystemActions, PerformSystemAction, SystemAction, SystemActions,
 };
@@ -271,7 +271,7 @@ fn perform(
         SystemAction::BurnImage => images::burn(system, owner, path)?,
         SystemAction::OpenTerminal => terminal::open(system, owner, path, false)?,
         SystemAction::OpenTerminalAsAdministrator => terminal::open(system, owner, path, true)?,
-        SystemAction::FormatDrive => images::format(owner, path)?,
+        SystemAction::FormatDrive => unfinished::format(owner, path)?,
         SystemAction::CheckDrive => {
             properties::show(owner, vec![path.clone()], Some(properties::Page::Tools))?;
         }
