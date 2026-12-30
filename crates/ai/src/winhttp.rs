@@ -28,12 +28,12 @@ const TO_ANSWER: i32 = 300_000;
 #[derive(Default)]
 pub struct WinHttp {
     /// For this computer, where no proxy may see the requests.
-    direct: OnceLock<Handle>,
-    proxied: OnceLock<Handle>,
+    direct: OnceLock<Arc<Handle>>,
+    proxied: OnceLock<Arc<Handle>>,
 }
 
 impl WinHttp {
-    fn session(&self, local: bool) -> Result<&Handle> {
+    fn session(&self, local: bool) -> Result<&Arc<Handle>> {
         let (session, access) = if local {
             (&self.direct, WINHTTP_ACCESS_TYPE_NO_PROXY)
         } else {
@@ -60,7 +60,7 @@ impl WinHttp {
             WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
             TO_ANSWER.cast_unsigned(),
         )?;
-        Ok(session.get_or_init(|| new))
+        Ok(session.get_or_init(|| Arc::new(new)))
     }
 }
 
@@ -186,15 +186,22 @@ impl Shared {
     }
 }
 
-/// Closes the request before its connection.
+/// Closes the request before its connection. Keeps the session, because closing that would end
+/// the request.
 struct Call {
     request: Handle,
     _server: Handle,
+    _session: Arc<Handle>,
     shared: Arc<Shared>,
 }
 
 impl Call {
-    fn open(session: &Handle, request: &Request, address: &Address, path: &str) -> Result<Self> {
+    fn open(
+        session: &Arc<Handle>,
+        request: &Request,
+        address: &Address,
+        path: &str,
+    ) -> Result<Self> {
         let shared = Arc::new(Shared {
             body: request.body.clone(),
             buffer: UnsafeCell::new([0; BUFFER]),
@@ -256,6 +263,7 @@ impl Call {
         Ok(Self {
             request: handle,
             _server: server,
+            _session: Arc::clone(session),
             shared,
         })
     }
