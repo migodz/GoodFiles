@@ -220,12 +220,14 @@ fn random_names_agree_with_trying_every_way() {
         *kinds.entry(method.map(|method| method as u8)).or_insert(0) += 1;
         let print = prepared.fingerprint();
         if let Some(found) = found {
+            assert!(!found.rank.is_loose(), "{text} | {name}");
             worst = worst.min(found.rank);
             assert!(query.may_match(print), "{text} | {name}");
             assert!(!query.highlight(&prepared).is_empty(), "{text} | {name}");
         } else if round % 8 == 0
             && let Some(found) = query.find_loosely(&prepared)
         {
+            assert!(found.rank.is_loose(), "{text} | {name}");
             best_loose = Some(found.rank).max(best_loose);
             assert!(query.may_match_loosely(print), "{text} | {name}");
         }
