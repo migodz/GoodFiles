@@ -271,6 +271,7 @@ test("Tab goes around the field and the buttons, and typing is never lost", asyn
   await expect(field(page)).toHaveValue("xmjhq");
   await page.keyboard.press("Escape");
   const clear = page.getByRole("button", { name: "清除搜索记录" });
+  await expect(clear).toBeVisible();
   for (const key of ["Tab", "Shift+Tab"]) {
     await page.keyboard.press(key);
     await expect(clear).toBeFocused();
