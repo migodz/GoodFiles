@@ -92,8 +92,10 @@
 
 ### 搜索设置
 
-- 范围为全部页面的标题、分组标题、设置项名称、说明与选项名称，包括其他功能登记的分区。在设置中按 Ctrl F 时，焦点移至搜索框，并选中已有的文字；焦点位于快捷键的查找框或正在录制快捷键时除外。匹配规则与[搜索](../interaction.md#2-直接输入以筛选)一致，支持拼音。
-- 输入后，导航项替换为结果列表，内容区保持不变。结果每项高 52，首行为设置项名称，次行为所在页面，匹配文字使用 `match` 与 `match-text`，按匹配程度排列。设置项名称中没有匹配的文字时，次行在所在页面之后显示匹配的分组标题、说明或选项名称，例如输入“深色”时为“外观 · 深色”（`settings.searchMatch`），超出宽度时截断，并保证匹配的文字可见。没有结果时，在搜索框下方 12 处显示“没有与“{query}”匹配的设置”（`settings.searchEmpty`），`text-tertiary`。
+- 范围为全部页面的标题、分组标题、设置项名称、说明与选项名称（开关的“开”“关”除外），包括其他功能登记的分区。匹配规则与[搜索](../interaction.md#2-直接输入以筛选)一致，支持拼音。
+- 输入后，导航项替换为结果列表，内容区保持不变。结果每项高 52，首行为设置项名称，次行为所在页面，匹配文字使用 `match` 与 `match-text`，名称匹配的在前，其余按匹配程度排列。左右内边距 8，首行 14 / 20 / 500，次行 `text-size-caption`，`text-tertiary`，均为单行，截断时以工具提示显示全部文字。没有结果时，在搜索框下方 12 处显示“没有与“{query}”匹配的设置”（`settings.searchEmpty`），`text-tertiary`。
+- 设置项名称中没有匹配的文字时，次行在所在页面之后显示匹配的内容，例如输入“深色”时为“外观 · 深色”（`settings.searchMatch`）。多处匹配时，依次优先显示选项名称、分组标题和说明。宽度不足时，先截断页面名称，再截断匹配内容中匹配文字之前和之后的部分。
+- 按 Ctrl F 时，焦点移至搜索框，并选中已有的文字。焦点位于快捷键的查找框、正在录制快捷键，或有对话框叠放在设置之上时除外。
 - ↑ 和 ↓ 移动当前结果，Enter 或单击打开所在页面，滚动到该设置项，并将焦点移至其控件。该行底色显示 `accent-soft`，左右各延伸 14，圆角 `radius-preview`，下一次点击或按键后消失。
 - 有输入时，搜索框右侧显示 14 px `x`（`tooltip.clearText`）。清除输入后恢复导航项。
 - 指令栏中设置结果的次行相同。选择设置项时，打开设置并以相同方式定位。
@@ -168,7 +170,7 @@
 
 ### 状态与操作
 
-- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，只改变文字颜色：组合无效为 `danger`，其余为 `tag-amber`；不使用整行底色，行高不变。按 Backspace 清除后停用全局搜索快捷键。
+- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，不使用整行底色，只改变文字颜色：操作提示为 `text-tertiary`，组合无效为 `danger`，其余错误说明为 `tag-amber`。说明为单行时，行高不变；窗口较窄、说明可能换行时，进入录制状态即按最长的说明确定控件位置与行高，录制期间不再改变。按 Backspace 清除后停用全局搜索快捷键。
 - 已保存的快捷键因被其他应用占用而未生效时（`GlobalShortcutState.active` 为 `false`），该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。录制的快捷键已被其他应用占用时，保留原有的快捷键，说明为 `settings.shortcuts.conflictInUse`，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。
 
 ## 外观 `settings-appearance`
@@ -380,7 +382,7 @@
 
 ### 状态与操作
 
-- “清除缓存”不需要确认，执行期间按钮为“处理中”，完成后用量更新为 0，并通知“缓存已清除，释放 {size} 空间”（`toast.cacheCleared`）；失败时保留用量，并通知“缓存未能清除”（`settings.preview.cache.failed`）。可见的缩略图随后重新生成。
+- “清除缓存”不需要确认，执行期间按钮为“处理中”，完成后用量更新为 0，并通知“缓存已清除，释放 {size} 空间”（`toast.cacheCleared`）；失败时重新读取用量，并通知“无法清除缓存”（`settings.preview.cache.failed`）。可见的缩略图随后重新生成。
 - 设置打开期间按 Alt P 不生效。
 
 ### 窗口尺寸与语言
@@ -554,7 +556,7 @@
 | 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
 | 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态。全局搜索快捷键改为“全局快捷键须包含 Ctrl 或 Alt”（`settings.shortcuts.invalidGlobal`） |
-| 在其他应用中常用，只用于全局搜索快捷键 | 底色同上，说明为“此快捷键在其他应用中常用，请使用其他组合。”（`settings.shortcuts.conflictCommon`），保持录制状态 |
+| 在其他应用中常用，只用于全局搜索快捷键 | 底色为 `tag-amber-soft`，其他样式与“由 Windows 保留”相同，说明为“此快捷键在其他应用中常用，请使用其他组合。”（`settings.shortcuts.conflictCommon`），保持录制状态 |
 | 没有结果 | 分组区域顶部显示“没有匹配的快捷键”（`settings.shortcuts.empty`），`text-tertiary` |
 
 ### 操作

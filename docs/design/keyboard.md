@@ -71,7 +71,7 @@
 | 缩小 | Ctrl − | Ctrl 滚轮向下 | 同上 |
 | 恢复默认大小 | Ctrl 0 | — | 缩略图为第 3 档，列表为舒适密度 |
 | 显示隐藏的项目 | Ctrl H | — | — |
-| 搜索文件和命令 | Ctrl K | Ctrl F、Ctrl E、F3 | 焦点位于 PDF 或文本预览时，Ctrl F 为在预览中查找 |
+| 搜索文件和命令 | Ctrl K | Ctrl F、Ctrl E、F3 | 焦点位于 PDF 或文本预览时，Ctrl F 为在预览中查找；在设置中为搜索设置 |
 | 搜索文件内容 | Ctrl Shift F | — | — |
 | AI 操作 | Ctrl J | — | 打开“AI 操作”菜单。搜索没有结果时为使用 AI 查找。AI 功能关闭时不生效 |
 | 打开设置 | Ctrl , | — | — |
