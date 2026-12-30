@@ -1,0 +1,194 @@
+// Reads the binary folder frames written by crates/contracts/src/listing.rs, where the layout
+// is documented. Columns are views over the received buffer: nothing is copied or decoded
+// until a row is drawn.
+import type { FileKind } from "./generated";
+
+const MAGIC = 0x314c4647; // "GFL1"
+const HEADER_LEN = 32;
+
+/** In the order of the Rust enum's numbers. */
+const KINDS: readonly FileKind[] = [
+  "folder",
+  "other",
+  "image",
+  "video",
+  "audio",
+  "document",
+  "spreadsheet",
+  "presentation",
+  "pdf",
+  "text",
+  "code",
+  "archive",
+  "font",
+  "design",
+  "application",
+  "shortcut",
+];
+
+export const Attribute = {
+  hidden: 1,
+  system: 1 << 1,
+  readOnly: 1 << 2,
+  link: 1 << 3,
+  cloudOnly: 1 << 4,
+  compressed: 1 << 5,
+  encrypted: 1 << 6,
+  hasChildren: 1 << 7,
+} as const;
+
+interface FrameBase {
+  listing: number;
+  revision: number;
+  count: number;
+  complete: boolean;
+}
+
+export interface EntriesFrame extends FrameBase {
+  type: "entries";
+  first: number;
+  size: Float64Array;
+  modified: Float64Array;
+  created: Float64Array;
+  attributes: Uint32Array;
+  nameOffset: Uint32Array;
+  extensionLength: Uint16Array;
+  kind: Uint8Array;
+  names: Uint16Array;
+}
+
+export interface OrderFrame extends FrameBase {
+  type: "order";
+  totalEntries: number;
+  order: Uint32Array;
+}
+
+export type Frame = EntriesFrame | OrderFrame;
+
+export function decodeFrame(buffer: ArrayBuffer): Frame {
+  const word = new Uint32Array(buffer, 0, HEADER_LEN / 4);
+  const [magic, type, listing, revision, first, count, extra, flags] = word as unknown as number[];
+  if (magic !== MAGIC || count === undefined || extra === undefined) {
+    throw new Error("Unknown listing frame");
+  }
+  const base = {
+    listing: listing ?? 0,
+    revision: revision ?? 0,
+    count,
+    complete: ((flags ?? 0) & 1) !== 0,
+  };
+  let at = HEADER_LEN;
+  const next = (bytes: number) => {
+    const start = at;
+    at = (at + bytes + 7) & ~7;
+    return start;
+  };
+  if (type === 2) {
+    return {
+      ...base,
+      type: "order",
+      totalEntries: extra,
+      order: new Uint32Array(buffer, next(count * 4), count),
+    };
+  }
+  return {
+    ...base,
+    type: "entries",
+    first: first ?? 0,
+    size: new Float64Array(buffer, next(count * 8), count),
+    modified: new Float64Array(buffer, next(count * 8), count),
+    created: new Float64Array(buffer, next(count * 8), count),
+    attributes: new Uint32Array(buffer, next(count * 4), count),
+    nameOffset: new Uint32Array(buffer, next((count + 1) * 4), count + 1),
+    extensionLength: new Uint16Array(buffer, next(count * 2), count),
+    kind: new Uint8Array(buffer, next(count), count),
+    names: new Uint16Array(buffer, next(extra * 2), extra),
+  };
+}
+
+export interface Entry {
+  /** Entry number, the `entry` of an `ItemRef`. */
+  id: number;
+  name: string;
+  /** Includes the dot; empty when there is none. */
+  extension: string;
+  kind: FileKind;
+  size: number | null;
+  modifiedMs: number | null;
+  createdMs: number | null;
+  attributes: number;
+}
+
+const known = (value: number | undefined) =>
+  value === undefined || Number.isNaN(value) ? null : value;
+
+/** All frames of one open folder, readable by row. */
+export class Listing {
+  readonly id: number;
+  #chunks: EntriesFrame[] = [];
+  #order: OrderFrame | null = null;
+  #revision = 0;
+
+  constructor(id: number) {
+    this.id = id;
+  }
+
+  /** Returns false for a frame that is older than what is shown. */
+  apply(frame: Frame): boolean {
+    if (frame.listing !== this.id) return false;
+    if (frame.type === "order") {
+      if (this.#order && frame.revision < this.#order.revision) return false;
+      this.#order = frame;
+    } else {
+      this.#chunks.push(frame);
+    }
+    this.#revision = Math.max(this.#revision, frame.revision);
+    return true;
+  }
+
+  get revision(): number {
+    return this.#revision;
+  }
+
+  /** Number of rows after filtering. */
+  get rows(): number {
+    return this.#order?.count ?? 0;
+  }
+
+  get complete(): boolean {
+    return this.#order?.complete ?? false;
+  }
+
+  entryAt(row: number): Entry | null {
+    const id = this.#order?.order[row];
+    return id === undefined ? null : this.entry(id);
+  }
+
+  entry(id: number): Entry | null {
+    // Later chunks replace earlier ones, so search from the end.
+    for (let i = this.#chunks.length - 1; i >= 0; i--) {
+      const chunk = this.#chunks[i];
+      if (chunk && id >= chunk.first && id < chunk.first + chunk.count) {
+        return read(chunk, id - chunk.first, id);
+      }
+    }
+    return null;
+  }
+}
+
+function read(chunk: EntriesFrame, i: number, id: number): Entry {
+  const start = chunk.nameOffset[i] ?? 0;
+  const end = chunk.nameOffset[i + 1] ?? start;
+  const name = String.fromCharCode(...chunk.names.subarray(start, end));
+  const extension = chunk.extensionLength[i] ?? 0;
+  return {
+    id,
+    name,
+    extension: extension > 0 ? name.slice(-extension) : "",
+    kind: KINDS[chunk.kind[i] ?? 1] ?? "other",
+    size: known(chunk.size[i]),
+    modifiedMs: known(chunk.modified[i]),
+    createdMs: known(chunk.created[i]),
+    attributes: chunk.attributes[i] ?? 0,
+  };
+}

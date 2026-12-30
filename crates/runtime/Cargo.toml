@@ -1,0 +1,16 @@
+[package]
+name = "gf-runtime"
+description = "Command registry, events, tasks and timing marks shared by every module. No Windows code."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gf-contracts.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

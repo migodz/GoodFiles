@@ -1,0 +1,5 @@
+# Pinned so that a new stable release cannot turn CI red. Bump in its own pull request.
+[toolchain]
+channel = "1.99.0"
+components = ["rustfmt", "clippy"]
+targets = ["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"]
