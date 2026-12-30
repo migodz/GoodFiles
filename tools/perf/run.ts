@@ -35,7 +35,7 @@ import {
   selectAll,
   sort,
 } from "./measures.ts";
-import { budgets, judge, percentile, type Samples } from "./stats.ts";
+import { budgets, judge, type Parts, partsFor, percentile, type Samples } from "./stats.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -158,10 +158,6 @@ async function round({ exe, samples, memory }: Build, files: string, data: strin
   add(samples, "folder of 100,000: first screen", opened[3]?.durationMs);
 }
 
-/** What `lookAtRows` measures; the rest comes from `round`. */
-const ofRows = (name: string) =>
-  name.startsWith("scroll bar at rest") || name.endsWith("missing rows");
-
 /** Another start for what else can go wrong in a long list. Each start keeps its window short. */
 async function lookAtRows({ exe, samples }: Build, files: string, data: string) {
   const app = await launchOnTop({ exe, data, folder: join(files, "files-100k") });
@@ -260,7 +256,7 @@ try {
   const base = options.base ? build("base", options.base) : undefined;
   const builds = base ? [candidate, base] : [candidate];
   const folderOf = ({ name }: Build) => join(work, name);
-  const measure = async (parts: { round: boolean; rows: boolean }) => {
+  const measure = async (parts: Parts) => {
     for (let i = 0; i < Number(options.rounds); i++) {
       for (const build of builds) {
         if (options.memory) await memorySteps(build, files, folderOf(build));
@@ -302,9 +298,9 @@ try {
         // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
         console.table(first);
         process.stdout.write(`\nPerhaps worse, so measured again: ${names.join(", ")}\n`);
-        const rows = names.filter(ofRows);
-        await measure({ round: rows.length < names.length, rows: rows.length > 0 });
-        met = showAll();
+        await measure(partsFor(names));
+        // More samples may show that a budget is missed, but not excuse that it was.
+        met = showAll() && met;
       },
     );
     // biome-ignore lint/suspicious/noConsole: the table is the output of this tool

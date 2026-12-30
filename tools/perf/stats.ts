@@ -158,3 +158,16 @@ export async function judge(
   const changes = compare(before, after);
   return { changes, suspects, worse: names(changes).filter((name) => !passed.has(name)) };
 }
+
+/** The two kinds of starts: `round` for most measures, `rows` for what a long list needs. */
+export interface Parts {
+  round: boolean;
+  rows: boolean;
+}
+
+/** The starts that measure `names`. */
+export function partsFor(names: readonly string[]): Parts {
+  const ofRows = (name: string) =>
+    name.startsWith("scroll bar at rest") || name.endsWith("missing rows");
+  return { round: !names.every(ofRows), rows: names.some(ofRows) };
+}

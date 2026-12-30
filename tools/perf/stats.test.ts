@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type Change, compare, judge, percentile, type Samples } from "./stats";
+import { type Change, compare, judge, partsFor, percentile, type Samples } from "./stats";
 
 test("percentiles take a measured value", () => {
   const values = [5, 1, 4, 2, 3];
@@ -197,4 +197,11 @@ test("a measure that only the second measurement can compare counts", async () =
   });
   expect(suspects).toEqual(["a"]);
   expect(worse).toEqual(["a", "start"]);
+});
+
+test("only the starts that measure something suspicious are repeated", () => {
+  expect(partsFor(["key to picture", "memory"])).toEqual({ round: true, rows: false });
+  expect(partsFor(["scroll bar at rest: work"])).toEqual({ round: false, rows: true });
+  expect(partsFor(["scroll: missing rows"])).toEqual({ round: false, rows: true });
+  expect(partsFor(["sort", "scroll bar: missing rows"])).toEqual({ round: true, rows: true });
 });
