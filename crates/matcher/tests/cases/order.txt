@@ -98,3 +98,11 @@ yh	yh.pdf	银行.pdf	银行流水.pdf	招商银行.pdf
 资料	資料.zip	资料备份.zip	老資料.zip
 cafe	café.pdf	cafe_menu.pdf	my café.pdf
 zhang	zhang_san.vcf	张.vcf	账号.vcf
+
+# Letters that only begin an extension or a later word say little
+xm	项目.txt	项目进度表.xlsx	test_xml.py	新项目启动会.pptx	a.xml	foxmail.exe
+ht	合同.pdf	租房合同.pdf	a.html
+mp	名片.jpg	产品经理名片.jpg	a.mp4
+js	js.txt	技术方案.docx	main.js	新技术方案.docx	report.json
+she	设计说明.docx	Cheat Sheet.pdf	新设计.docx
+合同张三	合同张三.pdf	合同_张三.pdf	旧合同_张三.pdf

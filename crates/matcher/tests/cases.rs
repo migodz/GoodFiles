@@ -187,8 +187,9 @@ fn random_names_agree_with_trying_every_way() {
         let prepared = Name::new(&name);
         let found = query.find(&prepared);
         let (start, inside) = reference::kinds(&name, &text);
-        if name.contains(&text) {
-            // Text goes before some kinds of pinyin; the cases check that.
+        if name.contains(&text) || name.replace('_', "").contains(&text) {
+            // Text, also without the symbols, has its own places among the kinds of pinyin; the
+            // cases check them.
             continue;
         }
         let possible = if start.is_empty() { inside } else { start };
@@ -208,4 +209,46 @@ fn random_names_agree_with_trying_every_way() {
         kinds.len() == 4 && kinds.values().all(|&n| n > 100),
         "{kinds:?}"
     );
+}
+
+#[test]
+fn any_text_can_be_matched_and_highlighted() {
+    let mut state = 0x2545_F491_4F6C_DD1D_u64;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) as usize % below
+    };
+    let units: Vec<u16> = "aB1 ._-()'ü项目重…が\u{301}\u{3099}\u{A0}😀"
+        .encode_utf16()
+        .collect();
+    let mut found = 0;
+    for _ in 0..5_000 {
+        let longest = [8, 8, 8, 300][random(4)];
+        // Halves of the last character become unpaired surrogates.
+        let mut text = |longest| -> Vec<u16> {
+            let length = random(longest);
+            (0..length).map(|_| units[random(units.len())]).collect()
+        };
+        let (typed, wide) = (text(longest / 2), text(longest));
+        let query = Query::new(&String::from_utf16_lossy(&typed));
+        let mut name = Name::default();
+        name.set_wide(&wide);
+        let ranges = query.highlight(&name);
+        assert_eq!(
+            ranges.is_empty(),
+            query.find(&name).is_none(),
+            "{typed:?} | {wide:?}"
+        );
+        assert!(ranges.iter().all(|range| range.start < range.end));
+        assert!(ranges.is_sorted_by(|a, b| a.end < b.start));
+        assert!(
+            ranges
+                .last()
+                .is_none_or(|last| last.end as usize <= wide.len())
+        );
+        found += usize::from(!ranges.is_empty());
+    }
+    assert!(found > 100, "{found}");
 }

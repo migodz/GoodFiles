@@ -11,6 +11,8 @@ pub struct Name {
     pub(crate) first: usize,
     /// Whether any character has a reading.
     pub(crate) spoken: bool,
+    /// Whether there are symbols between the words.
+    pub(crate) spaced: bool,
 }
 
 /// One character with everything that belongs to it, such as combining accents.
@@ -38,6 +40,7 @@ enum Class {
 }
 
 impl Cell {
+    /// Whether pinyin and text may be typed without it.
     pub fn is_symbol(&self) -> bool {
         self.class == Class::Symbol
     }
@@ -128,6 +131,9 @@ impl Name {
             .iter()
             .position(|cell| !cell.is_symbol())
             .unwrap_or(0);
+        // In `().pdf` the first letter belongs to the extension.
+        let between = self.cells.get(self.first..self.stem).unwrap_or(&[]);
+        self.spaced = between.iter().any(Cell::is_symbol);
     }
 
     fn stem_len(&self) -> usize {
@@ -140,8 +146,13 @@ impl Name {
             .take_while(|cell| cell.code < 0x80 && !cell.is_symbol())
             .count();
         match cells.len().checked_sub(extension + 1) {
+            // `V2.1` has none.
             Some(dot @ 1..)
-                if (1..=LONGEST).contains(&extension) && cells[dot].code == u32::from('.') =>
+                if (1..=LONGEST).contains(&extension)
+                    && cells[dot].code == u32::from('.')
+                    && cells[dot + 1..]
+                        .iter()
+                        .any(|cell| cell.class != Class::Digit) =>
             {
                 dot
             }
@@ -191,7 +202,7 @@ pub(crate) fn fold(c: char) -> Option<u32> {
 /// Class, folded code and readings of a character.
 fn read(tables: &'static Tables, code: u32) -> (Class, u32, &'static [u16]) {
     let code = match code {
-        0x3000 => 0x20,
+        0xA0 | 0x2000..=0x200A | 0x202F | 0x3000 => 0x20,
         0xFF01..=0xFF5E => code - 0xFEE0,
         // Typographic apostrophes.
         0x2018 | 0x2019 => 0x27,
@@ -218,42 +229,20 @@ fn read(tables: &'static Tables, code: u32) -> (Class, u32, &'static [u16]) {
         _ => Class::Symbol,
     };
     let lower = c.to_lowercase().next().unwrap_or(c);
-    (class, u32::from(without_accent(lower)), &[])
+    (class, tables.base(u32::from(lower)), &[])
 }
 
 /// Combining marks and other characters that take no space of their own.
 fn is_mark(code: u32) -> bool {
-    matches!(code, 0x300..=0x36F | 0x200B..=0x200F | 0xFE00..=0xFE0F | 0xFEFF)
-}
-
-fn without_accent(c: char) -> char {
-    const BASES: [(char, &str); 20] = [
-        ('a', "àáâãäåāăąǎ"),
-        ('c', "çćĉċč"),
-        ('d', "ďđ"),
-        ('e', "èéêëēĕėęě"),
-        ('g', "ĝğġģ"),
-        ('h', "ĥħ"),
-        ('i', "ìíîïĩīĭįıǐ"),
-        ('j', "ĵ"),
-        ('k', "ķ"),
-        ('l', "ĺļľŀł"),
-        ('n', "ñńņňǹ"),
-        ('o', "òóôõöøōŏőǒ"),
-        ('r', "ŕŗř"),
-        ('s', "śŝşšș"),
-        ('t', "ţťŧț"),
-        ('u', "ùúûüũūŭůűųǔǖǘǚǜ"),
-        ('w', "ŵ"),
-        ('y', "ýÿŷ"),
-        ('z', "źżž"),
-        ('\'', "ʼ"),
-    ];
-    if !matches!(u32::from(c), 0xE0..=0x2BC) {
-        return c;
-    }
-    let found = BASES.iter().find(|(_, accented)| accented.contains(c));
-    found.map_or(c, |&(base, _)| base)
+    matches!(
+        code,
+        0x300..=0x36F
+            | 0x200B..=0x200F
+            // Voiced sounds of kana.
+            | 0x3099 | 0x309A | 0xFF9E | 0xFF9F
+            | 0xFE00..=0xFE0F
+            | 0xFEFF
+    )
 }
 
 #[cfg(test)]
@@ -279,8 +268,12 @@ mod tests {
     fn characters_are_folded_one_by_one() {
         assert_eq!(folded("ＡＢc　１"), "abc 1");
         assert_eq!(folded("Café Łódź für"), "cafe lodz fur");
+        assert_eq!(folded("Nguyễn Phở ￥5\u{A0}я Й"), "nguyen pho ¥5 я и");
         // The accent is a character of its own, as on other systems.
         assert_eq!(folded("Cafe\u{301}.txt"), "cafe.txt");
+        for guide in ["ガイド", "ｶﾞｲﾄﾞ", "カ\u{3099}イト\u{3099}"] {
+            assert_eq!(folded(guide), "カイト");
+        }
         assert_eq!(folded("專案資料"), "专案资料");
     }
 

@@ -17,6 +17,8 @@ pub struct Tables {
     others: Vec<(u32, u16, u16)>,
     /// Simplified form of each character from `FIRST` to `LAST`.
     simplified: Vec<u16>,
+    /// Characters with an accent or of another width, in ascending order, and what they become.
+    bases: Vec<(u32, u32)>,
 }
 
 pub struct Syllable {
@@ -66,7 +68,16 @@ impl Tables {
                 simplified[index] = to as u16;
             }
         }
+        let mut bases: Vec<(u32, u32)> = vec![];
+        for line in include_str!("../data/accents.txt").lines() {
+            if let Some((base, accented)) = line.split_once(' ') {
+                let base = base.chars().next().map_or(0, u32::from);
+                bases.extend(accented.chars().map(|c| (u32::from(c), base)));
+            }
+        }
+        bases.sort_unstable();
         Self {
+            bases,
             syllables,
             pool: readings.into_iter().map(|(_, number)| number).collect(),
             starts,
@@ -86,6 +97,12 @@ impl Tables {
                 let (_, start, end) = self.others[i];
                 &self.pool[start as usize..end as usize]
             })
+    }
+
+    /// Without accent, in the usual width.
+    pub fn base(&self, code: u32) -> u32 {
+        let found = self.bases.binary_search_by_key(&code, |base| base.0);
+        found.map_or(code, |i| self.bases[i].1)
     }
 
     pub fn simplified(&self, code: u32) -> u32 {
@@ -150,10 +167,10 @@ mod tests {
     fn traditional_characters_have_simplified_forms() {
         let simplified = |c: char| char::from_u32(TABLES.simplified(u32::from(c))).unwrap();
         assert!(
-            "資髮發項后a"
+            "資髮發項后瞭著帳a"
                 .chars()
                 .map(simplified)
-                .eq("资发发项后a".chars())
+                .eq("资发发项后了着账a".chars())
         );
     }
 }

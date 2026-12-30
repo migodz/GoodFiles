@@ -18,6 +18,8 @@ const LONGEST_SPELLING: usize = 6;
 pub enum Typing {
     /// As they are.
     Literal,
+    /// As they are, without the symbols between them: `合同张三` for `合同-张三`.
+    Spaced,
     /// Chinese characters by whole syllables.
     Full,
     /// Chinese characters by the initials of their syllables.
@@ -36,12 +38,19 @@ pub enum Start {
     Anywhere,
 }
 
-/// Which part of the name a match covers.
+impl Typing {
+    /// At least one character is typed by its sound.
+    fn is_spoken(self) -> bool {
+        !matches!(self, Self::Literal | Self::Spaced)
+    }
+}
+
+/// Where a match ends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Found {
     /// The last cell.
     pub end: usize,
-    /// The last syllable is typed to its end.
+    /// The last syllable, or the last word of a text, is typed to its end.
     pub complete: bool,
 }
 
@@ -198,7 +207,7 @@ impl Pattern {
         let same = self.literal(cell.code);
         let mut to = Positions::default();
         let mut ends = false;
-        let spoken = !cell.readings.is_empty() && typing != Typing::Literal;
+        let spoken = !cell.readings.is_empty() && typing.is_spoken();
         if !spoken || typing == Typing::Mixed {
             to.plain = (from.plain & same) << 1;
             to.spoken = (from.spoken & same) << 1;
@@ -240,8 +249,7 @@ impl Pattern {
         }
     }
 
-    /// Finds the best match of one kind. Except for [`Typing::Literal`], at least one character
-    /// is typed by its sound. `before` receives the positions in front of every cell.
+    /// Finds the best match of one kind. `before` receives the positions in front of every cell.
     fn run(
         &self,
         name: &Name,
@@ -268,14 +276,15 @@ impl Pattern {
             let skip = cell.is_symbol() && at != name.stem;
             let ends;
             (positions, ends) = self.step(typing, cell, skip, positions);
-            let reached = match typing {
-                Typing::Literal => positions.plain,
-                _ => positions.spoken,
+            let reached = if typing.is_spoken() {
+                positions.spoken & self.goal != 0
+            } else {
+                positions.plain & self.goal != 0
             };
-            let complete = reached & self.goal != 0;
-            if !complete && !ends {
+            if !reached && !ends {
                 continue;
             }
+            let complete = reached && (typing.is_spoken() || name.is_word_end(at));
             let better = found.is_none_or(|found| {
                 complete && !found.complete
                     || start == Start::Name && complete == found.complete && name.is_whole(at)
@@ -305,27 +314,34 @@ impl Pattern {
             });
         }
         let mut positions = [0; PLACES.len()];
-        let mut ends = [None; PLACES.len()];
+        let mut found: [Option<Found>; PLACES.len()] = [None; PLACES.len()];
         for (at, cell) in name.cells.iter().enumerate() {
             let same = self.literal(cell.code);
-            for (i, start) in PLACES.into_iter().enumerate() {
+            if same == 0 {
+                positions = [0; PLACES.len()];
+                continue;
+            }
+            for (positions, start) in positions.iter_mut().zip(PLACES) {
                 let started = Self::starts(name, Typing::Literal, start, at);
-                let from = positions[i] | u64::from(started);
-                positions[i] = self.pass_optional((from & same) << 1);
-                if positions[i] & self.goal != 0 {
-                    ends[i] = ends[i].or(Some(at));
+                *positions = self.pass_optional(((*positions | u64::from(started)) & same) << 1);
+            }
+            // The last place includes the others.
+            if positions[PLACES.len() - 1] & self.goal == 0 {
+                continue;
+            }
+            let complete = name.is_word_end(at);
+            for (found, positions) in found.iter_mut().zip(positions) {
+                let better = found.is_none_or(|found| complete && !found.complete);
+                if positions & self.goal != 0 && better {
+                    *found = Some(Found { end: at, complete });
                 }
             }
-            if ends[0].is_some() {
+            if found[0].is_some() {
                 break;
             }
         }
-        let best = ends.iter().position(Option::is_some)?;
-        let found = Found {
-            end: ends[best]?,
-            complete: true,
-        };
-        Some((PLACES[best], found))
+        let best = found.iter().position(Option::is_some)?;
+        found[best].map(|found| (PLACES[best], found))
     }
 
     /// Long patterns: character by character.
@@ -340,9 +356,10 @@ impl Pattern {
                     .zip(&self.units)
                     .all(|(cell, &u)| Self::is_same(cell.code, u))
         })?;
+        let end = at + length - 1;
         Some(Found {
-            end: at + length - 1,
-            complete: true,
+            end,
+            complete: name.is_word_end(end),
         })
     }
 
@@ -363,9 +380,11 @@ impl Pattern {
             return;
         }
         let mut at = found.end;
-        let mut spoken = typing != Typing::Literal;
+        let mut spoken = typing.is_spoken();
         let mut position = self.units.len();
-        if !found.complete {
+        // Cells for which a space was typed.
+        let mut spaces = vec![];
+        if spoken && !found.complete {
             marked[at] = true;
             let Some(last) = self.before_end(&name.cells[at], before[at]) else {
                 return;
@@ -408,14 +427,24 @@ impl Pattern {
                 .flat_map(|from| [(from, true), (from, false)])
                 .find(|&(from, was_spoken)| step(from, was_spoken))
             else {
-                return;
+                break;
             };
-            marked[at] |= from != position;
+            // A symbol that was left out is not part of what was typed.
+            if from != position && (!skip || self.literal(name.cells[at].code) >> from & 1 == 1) {
+                marked[at] = true;
+                if self.units[from] == SPACE {
+                    spaces.push(at);
+                }
+            }
             if from == 0 || at == 0 {
-                return;
+                break;
             }
             (position, spoken) = (from, was_spoken);
             at -= 1;
+        }
+        // `周杰伦 - 晴天`: a space is marked between marked characters only.
+        for at in spaces {
+            marked[at] = at > 0 && marked[at - 1] && marked.get(at + 1) == Some(&true);
         }
     }
 
@@ -440,6 +469,13 @@ impl Pattern {
 }
 
 impl Name {
+    /// Whether a word ends here. `mp4` is one word when it is the extension.
+    fn is_word_end(&self, at: usize) -> bool {
+        self.cells
+            .get(at + 1)
+            .is_none_or(|next| next.word && at < self.stem)
+    }
+
     /// Whether nothing but symbols and the extension follows.
     pub(crate) fn is_whole(&self, end: usize) -> bool {
         let rest = |to: usize| self.cells.get(end + 1..to).unwrap_or(&[]);

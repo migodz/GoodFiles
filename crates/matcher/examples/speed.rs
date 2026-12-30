@@ -74,6 +74,7 @@ fn main() {
         "项目 2026",
         "xm js",
         "chongqingyinhang",
+        "e i n",
         "nothing",
     ] {
         let mut times = vec![];

@@ -1,4 +1,4 @@
-// Writes pinyin.txt and simplified.txt from published data. Run: node generate.mjs
+// Writes pinyin.txt, simplified.txt and accents.txt from published data. Run: node generate.mjs
 // Behind a proxy: NODE_USE_ENV_PROXY=1 node generate.mjs
 
 import { writeFileSync } from "node:fs";
@@ -58,13 +58,49 @@ const pinyin = [...syllables]
   });
 writeFileSync(new URL("pinyin.txt", import.meta.url), pinyin.join(""));
 
-const simplified = [];
+// Two forms of one character in everyday use, which the list below keeps apart.
+const simplified = new Map([
+  ["著", "着"],
+  ["帐", "账"],
+]);
 for (const line of await lines(OPENCC)) {
   const [from, to] = line.split("\t");
-  // A character that comes first in its own list is also used in simplified text.
-  const target = to.split(" ")[0];
-  if (target === from || !common(from.codePointAt(0)) || !common(target.codePointAt(0))) continue;
-  simplified.push(from + target);
+  if (!common(from.codePointAt(0))) continue;
+  // Some come first in their own list, because simplified text uses them as well.
+  const target = to.split(" ").find((c) => c !== from && common(c.codePointAt(0)));
+  if (target) simplified.set(from, simplified.get(target) ?? target);
 }
-simplified.sort((a, b) => a.codePointAt(0) - b.codePointAt(0));
-writeFileSync(new URL("simplified.txt", import.meta.url), `${simplified.join("\n")}\n`);
+const pairs = [...simplified].sort(([a], [b]) => a.codePointAt(0) - b.codePointAt(0));
+writeFileSync(
+  new URL("simplified.txt", import.meta.url),
+  pairs.map((pair) => `${pair.join("")}\n`).join(""),
+);
+
+// Lower case letters with an accent, and characters of half or full width. The Unicode data is
+// part of the JavaScript engine.
+const RANGES = [
+  [0xa1, 0x52f],
+  [0x1e00, 0x1fff],
+  [0x3041, 0x30ff],
+  [0xff61, 0xff9f],
+  [0xffe0, 0xffe6],
+];
+const accents = new Map([..."dđ dð oø lł hħ tŧ iı".split(" ")].map(([base, c]) => [c, base]));
+for (const [first, last] of RANGES) {
+  for (let code = first; code <= last; code++) {
+    const c = String.fromCodePoint(code);
+    const base = c.normalize("NFKD").replace(/\p{M}/gu, "");
+    if (base !== c && c.toLowerCase() === c && /^[\p{L}\p{N}\p{S}]$/u.test(base)) {
+      accents.set(c, accents.get(base) ?? base);
+    }
+  }
+}
+const bases = new Map();
+for (const [c, base] of accents) bases.set(base, (bases.get(base) ?? "") + c);
+writeFileSync(
+  new URL("accents.txt", import.meta.url),
+  [...bases]
+    .sort(([a], [b]) => ascending(a, b))
+    .map(([base, all]) => `${base} ${all}\n`)
+    .join(""),
+);

@@ -60,15 +60,20 @@ impl Rank {
 }
 
 /// Kinds of matches, worst first. A name that starts with what was typed is more likely meant
-/// than one that merely contains it, and `zy` more likely means `摘要` than `lazy`.
+/// than one that merely contains it, and `zy` more likely means `摘要` than `lazy`. A few letters
+/// say more when they are a whole word: `js` may mean `main.js`, but `xm` seldom means `a.xml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
     Scattered,
     Middle,
+    ExtensionPart,
+    SpacedInside,
     MixedInside,
     InitialsInside,
     FullInside,
     Extension,
+    WordPart,
+    SpacedStart,
     MixedStart,
     InitialsStart,
     FullStart,
@@ -84,7 +89,14 @@ impl Tier {
         match self {
             Self::Exact => MatchMethod::Exact,
             Self::Prefix => MatchMethod::Prefix,
-            Self::Word | Self::Extension | Self::Middle | Self::Scattered => MatchMethod::Substring,
+            Self::Word
+            | Self::WordPart
+            | Self::Extension
+            | Self::ExtensionPart
+            | Self::SpacedStart
+            | Self::SpacedInside
+            | Self::Middle
+            | Self::Scattered => MatchMethod::Substring,
             Self::WholeFull | Self::FullStart | Self::FullInside => MatchMethod::PinyinFull,
             Self::WholeInitials | Self::InitialsStart | Self::InitialsInside => {
                 MatchMethod::PinyinInitials
@@ -97,12 +109,14 @@ impl Tier {
     fn place(self) -> (Typing, Start) {
         match self {
             Self::Exact | Self::Prefix => (Typing::Literal, Start::Name),
-            Self::Word => (Typing::Literal, Start::Word),
-            Self::Extension => (Typing::Literal, Start::Extension),
+            Self::Word | Self::WordPart => (Typing::Literal, Start::Word),
+            Self::Extension | Self::ExtensionPart => (Typing::Literal, Start::Extension),
             Self::Middle | Self::Scattered => (Typing::Literal, Start::Anywhere),
             Self::WholeFull | Self::FullStart => (Typing::Full, Start::Name),
             Self::WholeInitials | Self::InitialsStart => (Typing::Initials, Start::Name),
             Self::MixedStart => (Typing::Mixed, Start::Name),
+            Self::SpacedStart => (Typing::Spaced, Start::Name),
+            Self::SpacedInside => (Typing::Spaced, Start::Word),
             Self::FullInside => (Typing::Full, Start::Word),
             Self::InitialsInside => (Typing::Initials, Start::Word),
             Self::MixedInside => (Typing::Mixed, Start::Word),
@@ -113,66 +127,98 @@ impl Tier {
 /// The best way in which a pattern is found in a name, and whether its last syllable is
 /// complete.
 fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
-    let literal = pattern.find_literal(name);
-    if let Some((Start::Name, found)) = literal {
-        let whole = name.is_whole(found.end);
-        return Some((if whole { Tier::Exact } else { Tier::Prefix }, true));
+    let literal = pattern
+        .find_literal(name)
+        .map(|(start, found)| match start {
+            Start::Name if name.is_whole(found.end) => Tier::Exact,
+            Start::Name => Tier::Prefix,
+            Start::Word if found.complete => Tier::Word,
+            Start::Word => Tier::WordPart,
+            Start::Extension if found.complete => Tier::Extension,
+            Start::Extension => Tier::ExtensionPart,
+            Start::Anywhere => Tier::Middle,
+        });
+    let mut best = literal.map(|tier| (tier, true));
+    if literal >= Some(Tier::Prefix) {
+        return best;
     }
-    let literal = literal.map(|(start, _)| start);
-    let spoken = |typing, start| pattern.find(name, typing, start);
+    let find = |typing, start| pattern.find(name, typing, start);
     // The mixed kind includes the others.
-    let sounds =
-        name.spoken && pattern.has_letters() && spoken(Typing::Mixed, Start::Word).is_some();
-    let mut start = None;
-    if sounds {
-        for (typing, whole, tier) in [
-            (Typing::Full, Some(Tier::WholeFull), Tier::FullStart),
+    if name.spoken && pattern.has_letters() && find(Typing::Mixed, Start::Word).is_some() {
+        for (typing, start, tier, whole) in [
+            (Typing::Full, Start::Name, Tier::FullStart, Tier::WholeFull),
             (
                 Typing::Initials,
-                Some(Tier::WholeInitials),
+                Start::Name,
                 Tier::InitialsStart,
+                Tier::WholeInitials,
             ),
-            (Typing::Mixed, None, Tier::MixedStart),
+            (
+                Typing::Mixed,
+                Start::Name,
+                Tier::MixedStart,
+                Tier::MixedStart,
+            ),
+            (
+                Typing::Full,
+                Start::Word,
+                Tier::FullInside,
+                Tier::FullInside,
+            ),
+            (
+                Typing::Initials,
+                Start::Word,
+                Tier::InitialsInside,
+                Tier::InitialsInside,
+            ),
+            (
+                Typing::Mixed,
+                Start::Word,
+                Tier::MixedInside,
+                Tier::MixedInside,
+            ),
         ] {
-            let Some(found) = spoken(typing, Start::Name) else {
-                continue;
-            };
-            if let Some(whole) = whole
-                && name.is_whole(found.end)
-            {
-                return Some((whole, found.complete));
+            if best.is_some_and(|(found, _)| found > whole) {
+                break;
             }
-            start = start.or(Some((tier, found.complete)));
+            if let Some(found) = find(typing, start) {
+                let tier = if name.is_whole(found.end) {
+                    whole
+                } else {
+                    tier
+                };
+                best = best.max(Some((tier, found.complete)));
+            }
         }
     }
-    if literal == Some(Start::Word) {
-        return Some((Tier::Word, true));
+    if best.is_none() && name.spaced && find(Typing::Spaced, Start::Word).is_some() {
+        let start = find(Typing::Spaced, Start::Name).is_some();
+        let tier = if start {
+            Tier::SpacedStart
+        } else {
+            Tier::SpacedInside
+        };
+        best = Some((tier, true));
     }
-    if start.is_some() {
-        return start;
-    }
-    if literal == Some(Start::Extension) {
-        return Some((Tier::Extension, true));
-    }
-    if sounds {
-        for (typing, tier) in [
-            (Typing::Full, Tier::FullInside),
-            (Typing::Initials, Tier::InitialsInside),
-            (Typing::Mixed, Tier::MixedInside),
-        ] {
-            if let Some(found) = spoken(typing, Start::Word) {
-                return Some((tier, found.complete));
-            }
-        }
-    }
-    literal.map(|_| (Tier::Middle, true))
+    best
 }
 
 impl Query {
     pub fn new(text: &str) -> Self {
         let units = fold(text);
-        let words: Vec<Pattern> = units
-            .split(|&unit| unit == SPACE)
+        // Nobody types more words than that; pasted text may have thousands.
+        const MOST_WORDS: usize = 16;
+        let mut words: Vec<&[u32]> = vec![];
+        for word in units.split(|&unit| unit == SPACE) {
+            if words.len() < MOST_WORDS && !words.contains(&word) {
+                words.push(word);
+            }
+        }
+        if !units.contains(&SPACE) {
+            words.clear();
+        }
+        let words = words
+            .into_iter()
             .map(|word| Pattern::new(word.to_vec()))
             .collect();
         let phrase = (!units.is_empty()).then(|| Pattern::new(units));
@@ -181,7 +227,7 @@ impl Query {
                 .as_ref()
                 .map(Pattern::fingerprint)
                 .unwrap_or_default(),
-            words: if words.len() > 1 { words } else { vec![] },
+            words,
             phrase,
         }
     }
@@ -217,9 +263,12 @@ impl Query {
         })
     }
 
-    /// The parts of a name that match, for a name that [`Query::find`] accepts. The rows on the
-    /// screen need this, not every result.
+    /// The parts of a name that match; none when [`Query::find`] does not accept it. The rows on
+    /// the screen need this, not every result.
     pub fn highlight(&self, name: &Name) -> Vec<TextRange> {
+        if self.find(name).is_none() {
+            return vec![];
+        }
         let mut marked = vec![false; name.cells.len()];
         let mut mark = |pattern: &Pattern| {
             let found = best(pattern, name);
@@ -261,7 +310,7 @@ fn fold(text: &str) -> Vec<u32> {
                 U_UMLAUT
             }
             None => continue,
-            Some(_) if matches!(c, 'ü' | 'Ü') => U_UMLAUT,
+            Some(_) if "üÜǖǘǚǜ".contains(c) => U_UMLAUT,
             Some(unit) => unit,
         };
         match (units.last().copied().unwrap_or(SPACE), unit) {
