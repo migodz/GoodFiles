@@ -7,7 +7,7 @@ use super::isolated::{Decode, DecodeParams, Encoding};
 use super::tokens::Known;
 use super::{Pictures, after, may_read};
 use crate::source::only_in_cloud;
-use gf_contracts::ErrorCode;
+use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Context, Resource, ResourceRequest};
 use gf_worker::{Failure, FilePath};
 use std::fs::{File, Metadata};
@@ -27,8 +27,39 @@ const LONGEST_ANSWER: u64 = 256 << 20;
 /// Between two looks at whether the window has closed.
 const CHUNK: usize = 1 << 20;
 
-/// The picture, or why there is none.
-pub type Decoded = Result<Arc<Stored>, State>;
+/// Why an address has no picture.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Missing {
+    /// Unknown, released, or of contents that have changed since.
+    Gone,
+    /// The file has no picture, is damaged, or may not be read.
+    NotShown,
+    /// Asking again later may help.
+    NoAnswer,
+    /// Cannot be decoded, but WebView2 shows the file itself.
+    Itself,
+}
+
+impl Missing {
+    fn status(self) -> u16 {
+        match self {
+            Self::Gone => 404,
+            Self::NotShown | Self::Itself => 415,
+            Self::NoAnswer => 503,
+        }
+    }
+
+    fn after(error: &io::Error) -> Self {
+        match ErrorInfo::from_io(error).code {
+            ErrorCode::NotFound => Self::Gone,
+            ErrorCode::AccessDenied => Self::NotShown,
+            _ => Self::NoAnswer,
+        }
+    }
+}
+
+pub type Decoded = Result<Arc<Stored>, Missing>;
+type Answer = Result<Resource, Missing>;
 
 /// The part of the address after `?`.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -65,16 +96,24 @@ fn step_for(width: u32, facts: Facts) -> u32 {
     if longer == 0 { step } else { step.min(longer) }
 }
 
+/// The page and the pictures have different hosts. Only the pages of the application can ask:
+/// the addresses exist nowhere else.
+const FOR_EVERY_PAGE: (&str, &str) = ("Access-Control-Allow-Origin", "*");
+
 /// Not kept by the browser, because the reason may pass.
 fn refused(status: u16) -> Resource {
+    let (name, value) = FOR_EVERY_PAGE;
     let mut answer = Resource::status(status);
+    answer.headers.push((name, value.into()));
     answer.headers.push(("Cache-Control", "no-store".into()));
     answer
 }
 
 fn finished(kind: &str, body: Vec<u8>) -> Resource {
+    let (name, value) = FOR_EVERY_PAGE;
     let mut answer = Resource::bytes(kind, body);
     answer.headers.extend([
+        (name, value.into()),
         // Another version of the file has another address.
         ("Cache-Control", "max-age=31536000, immutable".into()),
         ("X-Content-Type-Options", "nosniff".into()),
@@ -106,8 +145,11 @@ impl Pictures {
         else {
             return refused(404);
         };
-        if gone() || !file.facts.state.can_be_shown() || !may_read(&file.path) {
+        if gone() {
             return refused(404);
+        }
+        if !file.facts.state.can_be_shown() || !may_read(&file.path) {
+            return refused(415);
         }
         let answer = match wanted.width {
             Some(width) if file.facts.state != State::Itself => {
@@ -115,19 +157,13 @@ impl Pictures {
             }
             _ => self.large(context, &file, request, &gone),
         };
-        answer.unwrap_or_else(|| refused(404))
+        answer.unwrap_or_else(|missing| refused(missing.status()))
     }
 
-    fn small(
-        &self,
-        context: &Context,
-        file: &Known,
-        step: u32,
-        gone: &dyn Fn() -> bool,
-    ) -> Option<Resource> {
+    fn small(&self, context: &Context, file: &Known, step: u32, gone: &dyn Fn() -> bool) -> Answer {
         let cache = self.cache(context);
         if let Some(stored) = cache.picture(&key_of(&file.path), file.version, step) {
-            return Some(picture(stored));
+            return Ok(picture(stored));
         }
         if step == file.facts.longer_side() && file.version.size <= SMALL_FILE {
             // Only a format that never moves: an animation stands still in a thumbnail.
@@ -136,10 +172,11 @@ impl Pictures {
                 return opened.answer(None, gone);
             }
         }
-        match self.decoded(context, file, step, gone)? {
-            Ok(stored) => Some(picture((*stored).clone())),
-            Err(State::Itself) => Opened::new(file)?.answer(None, gone),
-            Err(_) => None,
+        let decoded = self.decoded(context, file, step, gone);
+        match decoded.unwrap_or(Err(Missing::Gone)) {
+            Ok(stored) => Ok(picture((*stored).clone())),
+            Err(Missing::Itself) => Opened::new(file)?.answer(None, gone),
+            Err(missing) => Err(missing),
         }
     }
 
@@ -150,7 +187,7 @@ impl Pictures {
         file: &Known,
         request: &ResourceRequest,
         gone: &dyn Fn() -> bool,
-    ) -> Option<Resource> {
+    ) -> Answer {
         let opened = Opened::new(file)?;
         if opened.format.and_then(Format::media_type).is_some() {
             return opened.answer(request.range.as_deref(), gone);
@@ -174,8 +211,8 @@ impl Pictures {
         let key = key_of(&file.path);
         self.decoding.share((key, step), gone, &|| {
             let turn = self.turns.take(gone)?;
-            if !is_current(file) {
-                return Some(Err(State::Unknown));
+            if let Err(missing) = check(file) {
+                return Some(Err(missing));
             }
             // Not cancelled any more: a process that is ended costs more than the rest of the
             // work, and the result is needed when the user scrolls back.
@@ -186,8 +223,8 @@ impl Pictures {
             let result = self.workers.call::<Decode>(&params, &CancelToken::new());
             drop(turn);
             // A file that was changed meanwhile must not be stored as what it was before.
-            if !is_current(file) {
-                return Some(Err(State::Unknown));
+            if let Err(missing) = check(file) {
+                return Some(Err(missing));
             }
             Some(match result {
                 Ok(answer) if !answer.bytes.is_empty() => {
@@ -206,7 +243,7 @@ impl Pictures {
     }
 
     /// Remembers that a file cannot be decoded, so that it is not tried again and again.
-    fn learn(&self, context: &Context, file: &Known, failure: &Failure) -> State {
+    fn learn(&self, context: &Context, file: &Known, failure: &Failure) -> Missing {
         let (state, stays) = match failure {
             // A codec is missing that WebView2 has.
             Failure::Refused(error)
@@ -220,7 +257,7 @@ impl Pictures {
             },
         };
         if state == State::Unknown {
-            return state;
+            return Missing::NoAnswer;
         }
         let facts = Facts {
             state,
@@ -232,22 +269,32 @@ impl Pictures {
             let key = key_of(&file.path);
             self.cache(context).keep_facts(key, file.version, facts);
         }
-        state
+        match state {
+            State::Itself => Missing::Itself,
+            _ => Missing::NotShown,
+        }
     }
 }
 
 /// Whether the file is the one that the token stands for and can be read without downloading
 /// it: the user may have freed its space since.
-fn is_as_known(now: &Metadata, file: &Known) -> bool {
-    Version::of(now) == file.version && !only_in_cloud(now)
+fn compare(now: &Metadata, file: &Known) -> Result<(), Missing> {
+    if Version::of(now) != file.version {
+        Err(Missing::Gone)
+    } else if only_in_cloud(now) {
+        Err(Missing::NotShown)
+    } else {
+        Ok(())
+    }
 }
 
-fn is_current(file: &Known) -> bool {
-    std::fs::metadata(&file.path).is_ok_and(|now| is_as_known(&now, file))
+fn check(file: &Known) -> Result<(), Missing> {
+    let now = std::fs::metadata(&file.path);
+    compare(&now.map_err(|error| Missing::after(&error))?, file)
 }
 
 fn can_show_itself(file: &Known) -> bool {
-    let format = Opened::new(file).and_then(|opened| opened.format);
+    let format = Opened::new(file).ok().and_then(|opened| opened.format);
     format.and_then(Format::media_type).is_some()
 }
 
@@ -259,36 +306,38 @@ struct Opened {
 }
 
 impl Opened {
-    fn new(known: &Known) -> Option<Self> {
-        let mut file = File::open(&known.path).ok()?;
-        let metadata = file.metadata().ok()?;
-        if !is_as_known(&metadata, known) {
-            return None;
-        }
+    fn new(known: &Known) -> Result<Self, Missing> {
         let mut head = Vec::with_capacity(HEAD);
+        let open = || {
+            let file = File::open(&known.path)?;
+            Ok((file.metadata()?, file))
+        };
+        let (metadata, mut file) = open().map_err(|error| Missing::after(&error))?;
+        compare(&metadata, known)?;
         let read = file.by_ref().take(HEAD as u64).read_to_end(&mut head);
-        read.ok()?;
-        Some(Self {
+        read.map_err(|error| Missing::after(&error))?;
+        Ok(Self {
             file,
             length: metadata.len(),
             format: Format::of(&head),
         })
     }
 
-    fn answer(mut self, range: Option<&str>, gone: &dyn Fn() -> bool) -> Option<Resource> {
-        let kind = self.format?.media_type()?;
+    fn answer(mut self, range: Option<&str>, gone: &dyn Fn() -> bool) -> Answer {
+        let kind = self.format.and_then(Format::media_type);
+        let kind = kind.ok_or(Missing::NotShown)?;
         let Some(range) = range else {
             if self.length > LONGEST_ANSWER {
-                return None;
+                return Err(Missing::NotShown);
             }
             let body = self.read(0, self.length, gone)?;
-            return Some(finished(kind, body));
+            return Ok(finished(kind, body));
         };
         let Some((first, last)) = part_of(range, self.length) else {
             let mut answer = refused(416);
             let length = format!("bytes */{}", self.length);
             answer.headers.push(("Content-Range", length));
-            return Some(answer);
+            return Ok(answer);
         };
         let body = self.read(first, last - first + 1, gone)?;
         let mut answer = finished(kind, body);
@@ -300,11 +349,16 @@ impl Opened {
             ),
             ("Accept-Ranges", "bytes".into()),
         ]);
-        Some(answer)
+        Ok(answer)
     }
 
-    fn read(&mut self, start: u64, length: u64, gone: &dyn Fn() -> bool) -> Option<Vec<u8>> {
-        let mut body = Vec::with_capacity(usize::try_from(length).ok()?);
+    fn read(
+        &mut self,
+        start: u64,
+        length: u64,
+        gone: &dyn Fn() -> bool,
+    ) -> Result<Vec<u8>, Missing> {
+        let mut body = Vec::with_capacity(usize::try_from(length).unwrap_or(0));
         let mut read = || -> io::Result<()> {
             self.file.seek(SeekFrom::Start(start))?;
             while (body.len() as u64) < length && !gone() {
@@ -316,8 +370,12 @@ impl Opened {
             }
             Ok(())
         };
-        read().ok()?;
-        (body.len() as u64 == length).then_some(body)
+        read().map_err(|error| Missing::after(&error))?;
+        if body.len() as u64 == length {
+            Ok(body)
+        } else {
+            Err(Missing::Gone)
+        }
     }
 }
 

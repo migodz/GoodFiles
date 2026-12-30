@@ -5,8 +5,8 @@ use std::hash::Hash;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// How often a waiting request looks whether its window has closed, which nothing announces.
-const LOOK: Duration = Duration::from_millis(100);
+/// How often a waiting request looks whether it was cancelled, which nothing announces.
+const LOOK: Duration = Duration::from_millis(50);
 
 /// Lets the latest request go first: the interface asks last for what is visible now.
 pub struct Turns {

@@ -10,7 +10,6 @@
 
 mod cache;
 mod contents;
-mod covers;
 mod facts;
 mod isolated;
 mod released;
@@ -22,8 +21,7 @@ use crate::Media;
 use cache::{Cache, Key, Stored, key_of};
 use facts::{Facts, State, Version};
 use gf_contracts::media::{
-    CacheInfo, ClearCache, GetCacheInfo, GetFolderCovers, GetVisuals, PICTURE_HOST, Release,
-    VisualInfo, Visuals,
+    CacheInfo, ClearCache, GetCacheInfo, GetVisuals, PICTURE_HOST, Release, VisualInfo, Visuals,
 };
 use gf_contracts::settings::{GetSettings, SettingsChanged};
 use gf_contracts::{Empty, ErrorCode, FileKind, ItemRef};
@@ -33,6 +31,7 @@ use isolated::{Measure, Measured};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -46,6 +45,8 @@ const MOST_ITEMS: usize = 200;
 const BATCH: usize = 16;
 /// Threads that ask the system about files. Each request to a network drive takes its time.
 const LOOKERS: usize = 4;
+/// Between two looks at whether a request was cancelled.
+const LOOK: Duration = Duration::from_millis(50);
 /// Bytes. Without it, the limit is 1 GB.
 const LIMIT_SETTING: &str = "settings.thumbnailCacheLimit";
 
@@ -55,7 +56,6 @@ pub struct Pictures {
     decoding: turns::Flights<(Key, u32), serve::Decoded>,
     tokens: tokens::Tokens,
     released: released::Released,
-    unresponsive: covers::Unresponsive,
     /// The folder of the application's data, unless a test names another.
     data: Option<PathBuf>,
     /// Opened when it is first needed.
@@ -63,8 +63,8 @@ pub struct Pictures {
 }
 
 /// A file that may have a picture, as it is now.
-struct Item<'a> {
-    path: &'a Path,
+struct Item {
+    path: PathBuf,
     version: Version,
 }
 
@@ -76,13 +76,10 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     let this = media.clone();
     builder.command::<GetVisuals>(move |context, params| {
         let paths = paths_of(context, &params.items)?;
-        let items = this.pictures.visuals(context, &paths);
-        Ok(Visuals { items })
-    });
-    let this = media.clone();
-    builder.command::<GetFolderCovers>(move |context, params| {
-        let paths = paths_of(context, &params.items)?;
-        Ok(covers::of_folders(&this, context, paths))
+        this.requests.run(context, params.request, |cancel| {
+            let items = this.pictures.visuals(context, paths, cancel)?;
+            Ok(Visuals { items })
+        })
     });
     let this = media.clone();
     builder.command::<Release>(move |context, params| {
@@ -157,7 +154,6 @@ impl Pictures {
             decoding: turns::Flights::default(),
             tokens: tokens::Tokens::default(),
             released: released::Released::default(),
-            unresponsive: covers::Unresponsive::default(),
             data,
             cache: OnceLock::new(),
         }
@@ -182,22 +178,27 @@ impl Pictures {
     }
 
     /// Address and size of the pictures of some files, in the same order. An empty path or a
-    /// file without a picture has none.
-    pub fn visuals(&self, context: &Context, paths: &[PathBuf]) -> Vec<VisualInfo> {
-        let items = look_at(paths);
+    /// file without a picture has none. Fails only when it is cancelled.
+    pub fn visuals(
+        &self,
+        context: &Context,
+        paths: Vec<PathBuf>,
+        cancel: &CancelToken,
+    ) -> Result<Vec<VisualInfo>> {
+        let items = look_at(paths, cancel)?;
         let mut visuals: Vec<_> = items.iter().map(|_| nothing()).collect();
         let mut unknown = Vec::new();
         for (place, item) in items.iter().enumerate() {
             let Some(item) = item else { continue };
-            match self.tokens.known(item.path, item.version) {
+            match self.tokens.known(&item.path, item.version) {
                 Some((token, facts)) if facts.state != State::Unknown => {
                     visuals[place] = visual(Some(token), facts);
                 }
-                _ => unknown.push((place, item, key_of(item.path))),
+                _ => unknown.push((place, item, key_of(&item.path))),
             }
         }
         if unknown.is_empty() {
-            return visuals;
+            return Ok(visuals);
         }
         let cache = self.cache(context);
         let keys: Vec<_> = unknown
@@ -207,7 +208,7 @@ impl Pictures {
         let mut facts = cache.facts(&keys);
         let missing: Vec<_> = (0..unknown.len()).filter(|&i| facts[i].is_none()).collect();
         let files: Vec<_> = missing.iter().map(|&i| unknown[i].1).collect();
-        for (&i, (found, cover)) in missing.iter().zip(self.measure(&files)) {
+        for (&i, (found, cover)) in missing.iter().zip(self.measure(&files, cancel)) {
             let (_, item, key) = unknown[i];
             // The one that hangs may only have been unlucky, so the disk does not learn it.
             if let Some(found) = found {
@@ -221,34 +222,47 @@ impl Pictures {
         }
         for ((place, item, _), facts) in unknown.into_iter().zip(facts) {
             if let Some(facts) = facts {
-                let token = self.tokens.give(item.path, item.version, facts);
+                let token = self.tokens.give(&item.path, item.version, facts);
                 visuals[place] = visual(token, facts);
             }
         }
-        visuals
+        // What was read is known when the interface asks again.
+        cancel.check()?;
+        Ok(visuals)
     }
 
     /// Reads the files in the separate process, several at the same time. `None` for those at
     /// which it hangs.
-    fn measure(&self, files: &[&Item]) -> Vec<(Option<Facts>, Option<Stored>)> {
+    fn measure(
+        &self,
+        files: &[&Item],
+        cancel: &CancelToken,
+    ) -> Vec<(Option<Facts>, Option<Stored>)> {
         let batches: Vec<_> = files.chunks(BATCH).collect();
-        let done = in_parallel(&batches, MOST_PROCESSES, |batch| self.measure_batch(batch));
+        let done = in_parallel(&batches, MOST_PROCESSES, |batch| {
+            self.measure_batch(batch, cancel)
+        });
         done.into_iter().flatten().collect()
     }
 
-    fn measure_batch(&self, files: &[&Item]) -> Vec<(Option<Facts>, Option<Stored>)> {
-        let paths: Vec<_> = files.iter().map(|item| FilePath::from(item.path)).collect();
-        let cancel = CancelToken::new();
+    fn measure_batch(
+        &self,
+        files: &[&Item],
+        cancel: &CancelToken,
+    ) -> Vec<(Option<Facts>, Option<Stored>)> {
+        let path = |item: &&Item| FilePath::from(item.path.as_path());
+        let paths: Vec<_> = files.iter().map(path).collect();
         let measure = |paths: &[FilePath]| {
-            let _turn = self.turns.take(&|| false);
-            let answer = self.workers.call::<Measure>(&paths.to_vec(), &cancel)?;
+            let turn = self.turns.take(&|| cancel.is_cancelled());
+            let _turn = turn.ok_or(Failure::Cancelled)?;
+            let answer = self.workers.call::<Measure>(&paths.to_vec(), cancel)?;
             // Another number of files than was asked for is an answer that makes no sense.
             split(answer, paths.len()).ok_or(Failure::Crashed)
         };
         match measure(&paths) {
             Ok(measured) => return measured,
             // Says nothing about the files.
-            Err(Failure::NotStarted(_)) => {
+            Err(Failure::NotStarted(_) | Failure::Cancelled) => {
                 let unknown = (Some(Facts::without_picture(State::Unknown)), None);
                 return paths.iter().map(|_| unknown.clone()).collect();
             }
@@ -338,18 +352,47 @@ fn kind_of(path: &Path) -> FileKind {
     extension.map_or(FileKind::Other, FileKind::of_extension)
 }
 
-/// Asks the system about files, without opening them. `None` for what has no picture.
-fn look_at(paths: &[PathBuf]) -> Vec<Option<Item<'_>>> {
-    in_parallel(paths, LOOKERS, |path| {
-        if !may_have_picture(kind_of(path)) || !may_read(path) {
-            return None;
+/// Asks the system about files, without opening them, on threads that nobody has to wait for:
+/// nothing interrupts a question to a server that does not answer. `None` for what has no
+/// picture.
+fn look_at(paths: Vec<PathBuf>, cancel: &CancelToken) -> Result<Vec<Option<Item>>> {
+    let mut items: Vec<_> = paths.iter().map(|_| None).collect();
+    let paths = Arc::new(paths);
+    let next = Arc::new(AtomicUsize::new(0));
+    let (found, news) = channel();
+    for _ in 0..paths.len().min(LOOKERS) {
+        let (paths, next, found) = (paths.clone(), next.clone(), found.clone());
+        let look = move || {
+            while let place = next.fetch_add(1, Ordering::Relaxed)
+                && let Some(path) = paths.get(place)
+            {
+                if found.send((place, look_at_one(path))).is_err() {
+                    return;
+                }
+            }
+        };
+        let _ = std::thread::Builder::new().name("look".into()).spawn(look);
+    }
+    drop(found);
+    loop {
+        cancel.check()?;
+        match news.recv_timeout(LOOK) {
+            Ok((place, item)) => items[place] = item,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => return Ok(items),
         }
-        let metadata = std::fs::metadata(path).ok()?;
-        // Reading a file whose contents are in the cloud would download it.
-        (metadata.is_file() && !crate::source::only_in_cloud(&metadata)).then(|| Item {
-            path,
-            version: Version::of(&metadata),
-        })
+    }
+}
+
+fn look_at_one(path: &Path) -> Option<Item> {
+    if !may_have_picture(kind_of(path)) || !may_read(path) {
+        return None;
+    }
+    let metadata = std::fs::metadata(path).ok()?;
+    // Reading a file whose contents are in the cloud would download it.
+    (metadata.is_file() && !crate::source::only_in_cloud(&metadata)).then(|| Item {
+        path: path.to_owned(),
+        version: Version::of(&metadata),
     })
 }
 

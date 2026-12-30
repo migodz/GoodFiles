@@ -2,8 +2,8 @@
 //!
 //! `cargo test --release -p gf-worker-process --test pictures_speed -- --ignored --nocapture`
 
-use gf_contracts::ItemRef;
-use gf_contracts::media::{GetVisuals, ItemsParams, VisualInfo};
+use gf_contracts::media::{GetVisuals, VisualInfo, VisualsParams};
+use gf_contracts::{ItemRef, path_text};
 use gf_media::Media;
 use gf_runtime::{Builder, EventData, Runtime, Sink, WindowId, WindowTask};
 use std::path::{Path, PathBuf};
@@ -38,11 +38,12 @@ fn visuals(runtime: &Runtime, paths: &[PathBuf], what: &str) -> Vec<VisualInfo> 
     let mut all = Vec::new();
     let mut times = Vec::new();
     for paths in paths.chunks(AT_ONCE) {
-        let item = |path: &PathBuf| ItemRef::Path {
-            path: path.to_string_lossy().into_owned(),
+        let item = |path| ItemRef::Path {
+            path: path_text(path),
         };
-        let params = ItemsParams {
+        let params = VisualsParams {
             items: paths.iter().map(item).collect(),
+            request: 0,
         };
         let start = Instant::now();
         let found = runtime.context().call::<GetVisuals>(params);

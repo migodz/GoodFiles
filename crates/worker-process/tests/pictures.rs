@@ -1,16 +1,15 @@
-//! Addresses, pictures and folder covers from the commands to the separate process and back.
+//! Addresses and pictures from the commands to the separate process and back.
 
-use gf_contracts::media::{
-    ClearCache, GetCacheInfo, GetFolderCovers, GetVisuals, ItemsParams, VisualInfo,
-};
+use gf_contracts::media::{ClearCache, GetCacheInfo, GetVisuals, VisualInfo, VisualsParams};
 use gf_contracts::settings::{GetSettings, SettingsChanged, SettingsMap};
-use gf_contracts::{Empty, ErrorCode, FileKind, ItemRef};
+use gf_contracts::{Empty, ErrorCode, ItemRef, path_text};
 use gf_media::Media;
 use gf_runtime::{Builder, EventData, Module, Resource, Runtime, Sink, WindowId, WindowTask};
 use std::fs::{File, FileTimes};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, SystemTime};
 
@@ -80,12 +79,14 @@ impl Drop for Scratch {
     }
 }
 
-fn items(paths: &[PathBuf]) -> ItemsParams {
-    let item = |path: &PathBuf| ItemRef::Path {
-        path: path.to_string_lossy().into_owned(),
+fn items(paths: &[PathBuf]) -> VisualsParams {
+    static REQUESTS: AtomicU32 = AtomicU32::new(0);
+    let item = |path| ItemRef::Path {
+        path: path_text(path),
     };
-    ItemsParams {
+    VisualsParams {
         items: paths.iter().map(item).collect(),
+        request: REQUESTS.fetch_add(1, Ordering::Relaxed),
     }
 }
 
@@ -111,7 +112,10 @@ fn begin(runtime: &Runtime, address: &str, range: Option<&str>) -> Receiver<Reso
 fn load(runtime: &Runtime, address: &str, range: Option<&str>) -> Resource {
     let answer = begin(runtime, address, range);
     let missing = |_| Resource::status(0);
-    answer.recv_timeout(PATIENCE).unwrap_or_else(missing)
+    let answer = answer.recv_timeout(PATIENCE).unwrap_or_else(missing);
+    let allowed = header(&answer, "Access-Control-Allow-Origin");
+    assert_eq!(allowed, Some("*"), "{address}: {}", answer.status);
+    answer
 }
 
 fn header<'a>(resource: &'a Resource, name: &str) -> Option<&'a str> {
@@ -176,7 +180,11 @@ fn an_address_stays_until_the_file_changes() {
     let changed = visuals(&runtime, std::slice::from_ref(&path)).swap_remove(0);
     assert_ne!(changed.url.as_ref(), Some(&first));
     assert_eq!((changed.width, changed.height), (2400, 1600));
-    assert_eq!(load(&runtime, &changed.url.unwrap(), None).status, 200);
+    let changed = changed.url.unwrap();
+    assert_eq!(load(&runtime, &changed, None).status, 200);
+    // The same when the file itself is gone.
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(load(&runtime, &changed, None).status, 404);
 }
 
 #[test]
@@ -206,7 +214,7 @@ fn a_known_picture_needs_no_process() {
     // Another width with the same step, and a smaller one.
     assert_eq!(pictures(&runtime, 256), first);
     assert_eq!(pictures(&runtime, 100), first);
-    assert!(pictures(&runtime, 2000).iter().all(|one| one.0 == 404));
+    assert!(pictures(&runtime, 2000).iter().all(|one| one.0 == 503));
 
     let before = runtime.context().call::<GetCacheInfo>(Empty {}).unwrap();
     let after = runtime.context().call::<ClearCache>(Empty {}).unwrap();
@@ -285,32 +293,6 @@ fn wrong_addresses_are_not_answered() {
     }
 }
 
-#[test]
-fn a_folder_shows_its_latest_files_pictures_first() {
-    let folder = Scratch::new("covers");
-    let runtime = folder.runtime();
-    std::fs::create_dir_all(folder.files().join("below")).unwrap();
-    folder.copy("turned.png", "old.png", 1).unwrap();
-    folder.copy("turned.png", "new.png", 5).unwrap();
-    folder.write("report.docx", b"no document", 9).unwrap();
-    folder.write("older.pdf", b"no document", 2).unwrap();
-    folder.write("newest.zip", b"PK", 20).unwrap();
-    folder.write("damaged.jpg", b"no picture", 30).unwrap();
-    folder.write(".hidden.png", b"", 40).unwrap();
-    let paths = [
-        folder.files(),
-        folder.files().join("below"),
-        folder.0.join("missing"),
-    ];
-    let covers = runtime.context().call::<GetFolderCovers>(items(&paths));
-    let covers = covers.unwrap().items;
-    let names: Vec<_> = covers[0].files.iter().map(|file| &file.name).collect();
-    assert_eq!(names, ["new.png", "old.png", "report.docx"]);
-    assert_eq!(covers[0].files[0].kind, FileKind::Image);
-    assert_eq!(covers[0].files[0].visual.width, 20);
-    assert!(covers[1].files.is_empty() && covers[2].files.is_empty());
-}
-
 /// Stands in for the settings module, with a limit of 50 MB.
 struct Preferences;
 
@@ -359,7 +341,8 @@ fn the_limit_follows_the_setting() {
 #[cfg(not(windows))]
 mod with_strange_files {
     use super::*;
-    use gf_contracts::media::{Release, ReleaseParams};
+    use gf_contracts::media::{CancelPreview, PreviewRequest, Release, ReleaseParams};
+    use std::time::Instant;
 
     fn picture_with(mark: &str) -> Vec<u8> {
         let mut contents = std::fs::read(sample("large.jpg")).unwrap_or_default();
@@ -402,7 +385,7 @@ mod with_strange_files {
         let path = folder.write("a.jpg", &contents, 0).unwrap();
         let fine = folder.copy("large.jpg", "b.jpg", 0).unwrap();
         let address = format!("{}?w=300", url(&runtime, &path));
-        assert_eq!(load(&runtime, &address, None).status, 404);
+        assert_eq!(load(&runtime, &address, None).status, 415);
         let fine = format!("{}?w=300", url(&runtime, &fine));
         assert_eq!(load(&runtime, &fine, None).status, 200);
         assert_eq!(visuals(&runtime, &[path])[0].url, None);
@@ -438,6 +421,50 @@ mod with_strange_files {
         }
     }
 
+    #[test]
+    fn a_request_for_sizes_can_be_given_up_and_repeated() {
+        let folder = Scratch::new("cancel");
+        let runtime = folder.runtime();
+        // Without a readable header the size comes from the decoder, which takes its time.
+        let paths: Vec<_> = (0..200)
+            .map(|n| {
+                let name = format!("{n}.tif");
+                folder.write(&name, b"II*\0gf-test:slow", n).unwrap()
+            })
+            .collect();
+        let request = items(&paths);
+        let number = request.request;
+        std::thread::scope(|scope| {
+            let context = runtime.context();
+            let first = scope.spawn(move || {
+                let result = context.call::<GetVisuals>(request);
+                (result.map(|_| ()), Instant::now())
+            });
+            std::thread::sleep(Duration::from_millis(400));
+            let mut same = items(&paths[..1]);
+            same.request = number;
+            let same = runtime.context().call::<GetVisuals>(same);
+            assert_eq!(same.unwrap_err().code, ErrorCode::InvalidRequest);
+            let start = Instant::now();
+            let cancel = PreviewRequest { request: number };
+            runtime.context().call::<CancelPreview>(cancel).unwrap();
+            let (result, end) = first.join().unwrap();
+            assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+            assert!(
+                end - start < Duration::from_millis(200),
+                "{:?}",
+                end - start
+            );
+        });
+        // The number is free again, and nothing counts as damaged.
+        let mut again = items(&[sample("turned.jpg")]);
+        again.request = number;
+        let again = runtime.context().call::<GetVisuals>(again);
+        assert_eq!(again.unwrap().items[0].width, 200);
+        let info = visuals(&runtime, &[sample("large.jpg")]);
+        assert_eq!(info[0].width, 2400);
+    }
+
     /// Four requests take as long as one, also when there is only one processor.
     #[test]
     fn a_picture_that_is_asked_for_twice_is_decoded_once() {
@@ -445,7 +472,7 @@ mod with_strange_files {
         let runtime = folder.runtime();
         let path = folder.write("a.jpg", &picture_with("gf-test:slow"), 0);
         let address = format!("{}?w=300", url(&runtime, &path.unwrap()));
-        let start = std::time::Instant::now();
+        let start = Instant::now();
         let answers: Vec<_> = (0..4).map(|_| begin(&runtime, &address, None)).collect();
         for answer in &answers {
             assert_eq!(answer.recv_timeout(PATIENCE).unwrap().status, 200);

@@ -5,6 +5,7 @@
 
 mod extract;
 mod pictures;
+mod requests;
 mod source;
 mod text;
 
@@ -22,6 +23,7 @@ pub fn register_isolated(services: &mut Services) {
 pub struct Media {
     extractions: extract::Extractions,
     pictures: pictures::Pictures,
+    requests: Arc<requests::Requests>,
 }
 
 impl Default for Media {
@@ -45,6 +47,7 @@ impl Media {
         Self {
             extractions: extract::Extractions::new(program.clone()),
             pictures: pictures::Pictures::new(program, data),
+            requests: Arc::default(),
         }
     }
 }
@@ -57,6 +60,7 @@ impl Module for Media {
     fn register(self: Arc<Self>, builder: &mut Builder) {
         extract::register(&self, builder);
         pictures::register(&self, builder);
+        requests::Requests::register(&self.requests, builder);
     }
 
     fn stop(&self) {
