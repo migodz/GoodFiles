@@ -3,7 +3,7 @@
   flex-direction: column;
 }
 
-.group + .group {
+.group:not(:first-child) {
   margin-top: var(--group-gap);
 }
 
@@ -54,7 +54,7 @@
 /* With less room than this the control goes below. */
 .text {
   display: flex;
-  flex: 1 1 160px;
+  flex: 1 1 var(--text, 160px);
   flex-direction: column;
   gap: 1px;
   min-width: 0;
@@ -116,6 +116,11 @@
 .keys {
   flex: none;
   margin-right: -6px;
+}
+
+.before {
+  flex: none;
+  margin-right: -12px;
 }
 
 .chips {
