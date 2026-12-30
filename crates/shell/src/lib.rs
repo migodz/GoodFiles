@@ -46,6 +46,8 @@ mod integration;
 #[cfg(windows)]
 mod items;
 #[cfg(windows)]
+mod jump_list;
+#[cfg(windows)]
 mod language;
 #[cfg(windows)]
 mod native;
@@ -127,6 +129,8 @@ pub struct Shell {
     #[cfg(windows)]
     integration: Arc<integration::Integrated>,
     #[cfg(windows)]
+    jump_list: Arc<jump_list::JumpList>,
+    #[cfg(windows)]
     language: Arc<language::Language>,
     #[cfg(windows)]
     notifier: Arc<notify::Notifier>,
@@ -174,6 +178,7 @@ impl Shell {
             drops: Drops::new(receiver.clone(), language.clone()),
             hotkey: Arc::new(hotkey::Hotkey::new(file, desktop.clone())),
             integration: Arc::new(integration::Integrated::new(places.clone())),
+            jump_list: Arc::new(jump_list::JumpList::new(&places.data)),
             language,
             real: places.real,
             notifier: Arc::new(notify::Notifier::new(places, desktop)),
@@ -192,13 +197,14 @@ impl Shell {
 }
 
 /// Puts Windows back to the state before GoodFiles: the default file manager, the start with
-/// Windows and notifications. For the uninstaller, while no copy runs. What
+/// Windows, notifications and the jump list. For the uninstaller, while no copy runs. What
 /// other applications have changed since then stays.
 #[cfg(windows)]
 pub fn undo_integration() -> gf_runtime::Result<()> {
     let places = desktop::Places::real();
     let integration = integration::Integrated::new(places.clone()).undo();
     let notifications = notify::remove(&places);
+    jump_list::remove(&places.data);
     integration.and(notifications)
 }
 
@@ -221,6 +227,7 @@ impl Module for Shell {
             facts::register(builder, &self.asked);
             self.hotkey.register(builder);
             self.integration.register(builder);
+            self.jump_list.register(builder);
             language::register(&self.language, builder);
             network::register(builder, &self.removals);
             new_types::register(builder);
@@ -256,6 +263,7 @@ impl Module for Shell {
             self.notifier.start(context);
             if self.real {
                 self.hotkey.start(context);
+                self.jump_list.start(context);
             }
         }
     }
@@ -275,6 +283,7 @@ impl Module for Shell {
         {
             self.clipboard.stop();
             self.hotkey.stop();
+            self.jump_list.stop();
             self.notifier.stop();
             self.watch.stop();
             self.receiver.stop();
