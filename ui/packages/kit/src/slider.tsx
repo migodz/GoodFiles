@@ -1,7 +1,8 @@
 import { type KeyboardEvent, useEffect, useRef } from "react";
+import { type Described, describe } from "./available";
 import css from "./slider.module.css";
 
-interface Props {
+interface Props extends Described {
   label: string;
   value: number;
   min: number;
@@ -15,7 +16,6 @@ interface Props {
   initial?: number;
   /** The value as it is read out, for example `150%`. */
   valueText?: string;
-  disabled?: boolean;
   size?: "small" | "normal";
   /** Colours from one end to the other, for example from cold to warm. Nothing is filled then. */
   track?: readonly string[];
@@ -84,7 +84,7 @@ export function Slider(props: Props) {
       }}
       aria-label={label}
       aria-valuetext={valueText}
-      aria-disabled={disabled || undefined}
+      {...describe(props)}
       min={min}
       max={max}
       step={step}

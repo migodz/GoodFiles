@@ -10,18 +10,22 @@ interface Props {
   anchor: Anchor;
   align?: "start" | "end";
   width?: number;
+  /** Whether a key opened it: then its first control has the keyboard, else only a text field. */
+  byKey: boolean;
   onClose: () => void;
   /** `close` fades it out before `onClose` is called. */
   children: ReactNode | ((close: () => void) => ReactNode);
 }
 
 /** A panel with controls beside the button that opened it, such as the conditions of a filter. */
-export function Popover({ label, anchor, align = "start", width, onClose, children }: Props) {
+export function Popover(props: Props) {
+  const { label, anchor, align = "start", width, byKey, onClose, children } = props;
   const box = useRef<HTMLDivElement>(null);
   const close = useFloating(box, anchor, { side: "below", align, gap: 4 }, onClose);
   useLayoutEffect(() => {
-    if (box.current) firstField(box.current)?.focus({ preventScroll: true });
-  }, []);
+    const first = box.current && firstField(box.current);
+    if (byKey || first?.matches("input, textarea")) first?.focus({ preventScroll: true });
+  }, [byKey]);
   return (
     <div
       ref={box}

@@ -1,9 +1,9 @@
 import { type KeyboardEvent, useLayoutEffect, useRef } from "react";
+import { describe } from "./available";
 import { ignoreHeldKey } from "./button";
 import type { Option } from "./choice";
 import { play } from "./motion";
 import css from "./segmented.module.css";
-import { tip } from "./tooltip";
 
 interface Props<T extends string> {
   label: string;
@@ -12,6 +12,8 @@ interface Props<T extends string> {
   onChange: (value: T) => void;
   /** The lower one stands beside a picture that is being edited. */
   size?: "small" | "normal";
+  /** `id` of an explanation beside it. */
+  describedBy?: string;
 }
 
 /** Two to four choices side by side. One stop for Tab, and the arrow keys choose. */
@@ -59,6 +61,7 @@ export function Segmented<T extends string>(props: Props<T>) {
       ref={group}
       role="radiogroup"
       aria-label={label}
+      aria-describedby={props.describedBy}
       className={css.group}
       data-size={size}
       onKeyDown={onKeyDown}
@@ -72,9 +75,7 @@ export function Segmented<T extends string>(props: Props<T>) {
             role="radio"
             className={css.segment}
             aria-checked={own === value}
-            aria-disabled={disabled || undefined}
-            aria-description={disabled ? reason : undefined}
-            {...tip(disabled ? reason : undefined)}
+            {...describe({ disabled, reason })}
             tabIndex={own === stop ? 0 : -1}
             data-value={own}
             onClick={() => choose(option)}
