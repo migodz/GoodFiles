@@ -13,19 +13,79 @@ drive: string | null, };
  */
 export type Adjustments = { exposure: number, contrast: number, highlights: number, shadows: number, whites: number, blacks: number, temperature: number, tint: number, vibrance: number, saturation: number, sharpen: number, denoise: number, };
 
+/**
+ * The command for a description. The interface starts it with the description as instruction.
+ */
+export type AiCommand = { "kind": "find" } | { "kind": "rename" } | { "kind": "organise" } | { "kind": "summarise" } | { "kind": "translate", 
+/**
+ * `null` when the description names no language.
+ */
+target: string | null, } | { "kind": "extractTables" } | { "kind": "suggestNames" } | { "kind": "findSimilar" };
+
+export type AiItem = { item: ItemRef, };
+
+/**
+ * Sent to the window that asked. The last one of a task is `done` or `failed`.
+ */
 export type AiProgress = { task: TaskId, update: AiUpdate, };
 
-export type AiRequest = { "kind": "rename", items: Array<ItemRef>, instruction: string, } | { "kind": "organise", folder: string, instruction: string, } | { "kind": "find", description: string, within: string | null, } | { "kind": "summarise", item: ItemRef, } | { "kind": "suggestTags", items: Array<ItemRef>, };
+export type AiRequest = { "kind": "rename", 
+/**
+ * Files. Their order decides the numbers.
+ */
+items: Array<ItemRef>, instruction: string, 
+/**
+ * `null` lets the model choose them by the instruction.
+ */
+rules: Array<NameRule> | null, } | { "kind": "organise", folder: string, 
+/**
+ * Items of the folder to sort; folders among them move as a whole. Empty means all
+ * files directly in the folder.
+ */
+items: Array<ItemRef>, instruction: string, } | { "kind": "find", description: string, within: string | null, 
+/**
+ * Conditions that the user changed. They are used as they are.
+ */
+conditions: FindConditions | null, } | { "kind": "findSimilar", item: ItemRef, within: string | null, } | { "kind": "summarise", item: ItemRef, } | { "kind": "translate", item: ItemRef, 
+/**
+ * BCP 47 tag, such as `en` or `zh-CN`. `null` means `AskParams::language`, or the other
+ * language of the interface when the document is written in that one.
+ */
+target: string | null, } | { "kind": "extractTables", item: ItemRef, } | { "kind": "transcribe", item: ItemRef, } | { "kind": "suggestNames", item: ItemRef, } | { "kind": "interpret", description: string, items: Array<ItemRef>, };
 
 export type AiStatus = { enabled: boolean, 
 /**
- * Name of the model that answers now; `null` when none is set up.
+ * The model for the next task, also when it is not set up yet.
  */
-activeModel: string | null, local: LocalModel, cloudConfigured: boolean, };
+place: ModelPlace, local: LocalModel, cloud: CloudModel | null, 
+/**
+ * In the order in which they are offered.
+ */
+providers: Array<CloudProvider>, };
 
 export type AiTask = { task: TaskId, };
 
-export type AiUpdate = { "kind": "reading", done: number, total: number, } | { "kind": "plan", plan: ChangePlan, } | { "kind": "found", groups: Array<FoundGroup>, } | { "kind": "summary", text: string, points: Array<SummaryPoint>, } | { "kind": "done" } | { "kind": "failed", error: ErrorInfo, };
+/**
+ * Unless it says otherwise, an update replaces the earlier one of its kind and grows from one
+ * to the next.
+ */
+export type AiUpdate = { "kind": "reading", done: number, total: number, } | { "kind": "plan", plan: ChangePlan, } | { "kind": "conditions", 
+/**
+ * The description in a few words.
+ */
+title: string, conditions: FindConditions, } | { "kind": "found", items: Array<FoundItem>, } | { "kind": "summary", text: string, points: Array<SummaryPoint>, } | { "kind": "translation", 
+/**
+ * The language that was chosen, as a BCP 47 tag.
+ */
+target: string, blocks: Array<TextBlock>, } | { "kind": "tables", tables: Array<ExtractedTable>, } | { "kind": "transcript", segments: Array<SpokenText>, } | { "kind": "names", plan: ChangePlan, names: Array<string>, } | { "kind": "command", 
+/**
+ * `null` when no command does this, or not for these items.
+ */
+command: AiCommand | null, } | { "kind": "done", 
+/**
+ * The document is longer than what was processed.
+ */
+truncated: boolean, } | { "kind": "failed", error: ErrorInfo, };
 
 export type AppInfo = { version: string, 
 /**
@@ -33,14 +93,52 @@ export type AppInfo = { version: string,
  */
 locale: string, theme: ResolvedTheme, accessibility: Accessibility, };
 
+export type Applied = { "kind": "started", task: TaskId, } | { "kind": "missing", changes: Array<number>, };
+
 export type ApplyImageEdit = { items: Array<ItemRef>, edit: ImageEdit, mode: SaveMode, };
 
 /**
- * The user's decision on a plan: which changes to make, with any names they corrected.
+ * The user's decision on a plan: which changes to make, with the names and targets that they
+ * corrected.
+ *
+ * Renaming and moving can only concern items of the plan, `ChangePlan::kept` included. Folders
+ * to create are free: the user can rename them, by changing `path` and the targets that name it,
+ * and add others with an `id` that the plan does not use.
  */
 export type ApplyPlan = { plan: string, changes: Array<ProposedChange>, };
 
 export type ArchiveEntry = { path: string, folder: boolean, size: number, modifiedMs: number | null, };
+
+/**
+ * Composes the names of a plan anew without the model. The plan keeps its `id`.
+ */
+export type ArrangeNames = { plan: string, rules: Array<NameRule>, 
+/**
+ * `ProposedChange::id` of items that keep their name. They do not count for the numbers.
+ */
+excluded: Array<number>, 
+/**
+ * Names that the user wrote. Rules do not change them.
+ */
+names: Array<OwnName>, };
+
+export type AskParams = { request: AiRequest, 
+/**
+ * Categories set to `ask` that the user allowed for this request. The others are not read;
+ * when the request needs one of them, it fails with `consentRequired`, or with `notAllowed`
+ * when it is set to `deny`.
+ */
+allowed: Array<ReadCategory>, 
+/**
+ * The model as the user saw it: `CloudModel::base_url`, or `null` for the local model. Fails
+ * with `modelChanged` when another one was chosen since, so that nothing goes to a service that
+ * the user did not see.
+ */
+service: string | null, 
+/**
+ * Language of what the model writes for the user, as a BCP 47 tag.
+ */
+language: string, };
 
 export type AssignTags = { paths: Array<string>, add: Array<string>, remove: Array<string>, };
 
@@ -49,6 +147,8 @@ export type AssignTags = { paths: Array<string>, add: Array<string>, remove: Arr
  * GoodFiles windows get `shell.dragOver` for it like for any other drag.
  */
 export type BeginDrag = { items: Array<ItemRef>, allowed: Array<TransferEffect>, };
+
+export type BlockStyle = { "kind": "heading", level: number, } | { "kind": "paragraph" } | { "kind": "listItem" };
 
 /**
  * Applications that have at least one of the paths open.
@@ -63,9 +163,21 @@ export type Breadcrumb = { label: string, path: string, };
 
 export type CacheInfo = { bytes: number, limitBytes: number, };
 
-export type ChangeKind = { "kind": "rename", newName: string, } | { "kind": "move", target: string, } | { "kind": "createFolder" } | { "kind": "addTags", tags: Array<string>, };
+export type ChangeKind = { "kind": "rename", newName: string, } | { "kind": "move", target: string, } | { "kind": "createFolder" };
 
-export type ChangePlan = { id: string, model: string, changes: Array<ProposedChange>, };
+export type ChangePlan = { id: string, 
+/**
+ * The model that made it, or the application for a plan of an MCP client.
+ */
+model: string, changes: Array<ProposedChange>, 
+/**
+ * Rules of a plan for new names; empty for others.
+ */
+rules: Array<NameRule>, 
+/**
+ * Items that were looked at and stay where they are.
+ */
+kept: Array<KeptItem>, };
 
 export type CharacterReading = { character: string, 
 /**
@@ -126,9 +238,52 @@ content: ClipboardContent | null, };
 export type ClipboardText = { text: string, };
 
 /**
- * The key goes straight to Windows Credential Manager and is never sent back.
+ * The cloud model that is set up. The key is never part of it.
  */
-export type CloudCredentials = { provider: string, model: string, baseUrl: string | null, apiKey: string, };
+export type CloudModel = { 
+/**
+ * `CloudProvider::id`.
+ */
+provider: string, 
+/**
+ * `CloudProvider::name`, or the host name for any other compatible service.
+ */
+providerName: string, baseUrl: string, model: string, };
+
+export type CloudModels = { 
+/**
+ * Models that the service offers for this key. Empty when it does not tell.
+ */
+models: Array<string>, };
+
+/**
+ * A service that is offered for the cloud model.
+ */
+export type CloudProvider = { id: string, 
+/**
+ * Name of the product, the same in every language. Empty for the entry that stands for any
+ * other compatible service.
+ */
+name: string, 
+/**
+ * Suggested address; empty when the user has to enter it.
+ */
+baseUrl: string, 
+/**
+ * Suggested models, the preferred one first.
+ */
+models: Array<string>, };
+
+/**
+ * Stored as a whole in Windows Credential Manager, so that a key is only ever sent to the
+ * address it was entered for.
+ */
+export type CloudSetup = { provider: string, baseUrl: string, model: string, 
+/**
+ * `null` keeps the stored key. That is possible only for the provider and server that it
+ * was entered for; otherwise the request fails with `unauthorized`.
+ */
+apiKey: Secret | null, };
 
 export type CompressionLevel = "store" | "fast" | "normal" | "best";
 
@@ -141,6 +296,8 @@ identical: boolean | null, };
 export type ConflictDecision = { conflict: number, resolution: Resolution, };
 
 export type Crop = { x: number, y: number, width: number, height: number, };
+
+export type DateFormat = "dashes" | "compact" | "month" | "year";
 
 export type DateRange = "future" | "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "thisYear" | "earlier" | "unknown";
 
@@ -262,7 +419,7 @@ export type Empty = Record<symbol, never>;
  */
 export type EnvironmentChanged = { info: AppInfo, };
 
-export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "onlyInCloud" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network";
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "onlyInCloud" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network" | "modelMissing" | "modelChanged" | "modelUnsupported" | "planExpired" | "outOfMemory" | "quotaExceeded" | "consentRequired" | "notAllowed" | "excluded";
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
@@ -292,6 +449,16 @@ export type ExtractTextParams = { item: ItemRef,
  * `media.cancelExtraction`.
  */
 extraction: number, };
+
+export type ExtractedTable = { 
+/**
+ * Page on which it begins; `null` when the document has no pages.
+ */
+page: number | null, 
+/**
+ * Every row has the same number of cells.
+ */
+rows: Array<Array<string>>, };
 
 /**
  * All text of a document, for the content index. `Preview` holds what the interface shows.
@@ -366,6 +533,20 @@ size: number | null, modifiedMs: number, };
  */
 export type FileKind = "folder" | "other" | "image" | "video" | "audio" | "document" | "spreadsheet" | "presentation" | "pdf" | "text" | "code" | "archive" | "font" | "design" | "application" | "shortcut";
 
+export type FindConditions = { 
+/**
+ * `within` is taken from the request.
+ */
+filters: SearchFilters, 
+/**
+ * Leaves out what has one of these tags. Tag identifiers, as in `filters`.
+ */
+withoutTags: Array<string>, 
+/**
+ * What the file is about, in a few words.
+ */
+about: string | null, };
+
 export type FolderCapabilities = { canWrite: boolean, hasRecycleBin: boolean, isNetwork: boolean, 
 /**
  * The path of the folder and the name of an item do not lead to the item; ask
@@ -391,13 +572,27 @@ export type ForgottenRecent = {
  */
 forgotten: string | null, };
 
-export type FoundGroup = { title: string, hits: Array<FoundItem>, };
-
-export type FoundItem = { hit: SearchHit, 
+export type FoundItem = { 
+/**
+ * Its excerpt is the passage that meets `FindConditions::about`, if there is one.
+ */
+hit: SearchHit, 
 /**
  * Why the item fits the description.
  */
-reason: string, };
+reason: string, 
+/**
+ * Parts of `reason` to emphasise.
+ */
+highlights: Array<TextRange>, 
+/**
+ * How the item meets `FindConditions::about`; `null` without that condition.
+ */
+about: string | null, 
+/**
+ * Page of the passage that meets it.
+ */
+page: number | null, };
 
 export type GlobalShortcut = { 
 /**
@@ -675,6 +870,19 @@ automatedOnly: boolean,
 before: string | null, };
 
 /**
+ * The user can still move it: `ApplyPlan` then contains a change with its `id`.
+ */
+export type KeptItem = { 
+/**
+ * Not used by any change of the plan.
+ */
+id: number, path: string, kind: FileKind, 
+/**
+ * `null` for folders.
+ */
+size: number | null, };
+
+/**
  * Folders of the user that Windows keeps track of, wherever they are. The interface owns the
  * names, because its language can differ from that of Windows.
  */
@@ -764,7 +972,19 @@ export type ListingSource = { listing: ListingId,
  */
 cachedAtMs: number | null, };
 
-export type LocalModel = { "state": "notInstalled", downloadBytes: number, } | { "state": "downloading", doneBytes: number, totalBytes: number, } | { "state": "installed", bytes: number, } | { "state": "failed", error: ErrorInfo, };
+/**
+ * The local model consists of its data and of the program that runs it. Both are downloaded
+ * together, and all sizes include both.
+ */
+export type LocalModel = { "state": "notInstalled", downloadBytes: number, } | { "state": "downloading", doneBytes: number, totalBytes: number, } | { "state": "paused", doneBytes: number, totalBytes: number, } | { "state": "verifying" } | { "state": "installed", bytes: number, } | { "state": "outdated", 
+/**
+ * What `ai.removeLocal` frees.
+ */
+bytes: number, 
+/**
+ * Only the parts that differ.
+ */
+downloadBytes: number, } | { "state": "failed", error: ErrorInfo, doneBytes: number, totalBytes: number, };
 
 export type Location = { kind: LocationKind, 
 /**
@@ -817,32 +1037,88 @@ width: number, height: number, };
 
 export type MaximizeButtonState = { hovered: boolean, pressed: boolean, };
 
-export type McpAccess = "readOnly" | "readAndOrganise";
+export type McpAccess = "disabled" | "readOnly" | "readAndOrganise";
 
-export type McpAnswer = { id: string, approved: boolean, 
-/**
- * Changes the user accepted.
- */
-acceptedChanges: Array<number>, };
+export type McpAnswer = { id: string, decision: McpDecision, };
 
 /**
- * An application asks to connect or to make changes; answered with `mcp.answer`.
+ * An application asks to connect or to make changes; answered with `mcp.answer`. Sent to every
+ * window.
  */
-export type McpApproval = { id: string, client: McpClient, 
+export type McpApproval = { id: string, 
+/**
+ * While it asks to connect, `folders` is empty and `access` is what it gets when the user
+ * changes nothing.
+ */
+client: McpClient, 
 /**
  * `null` when the application asks to connect.
  */
-plan: ChangePlan | null, };
+plan: ChangePlan | null, expiresMs: number, };
 
-export type McpClient = { id: string, name: string, access: McpAccess, folders: Array<string>, lastUsedMs: number | null, };
+/**
+ * Nothing is left to decide; the dialog closes.
+ */
+export type McpApprovalClosed = { id: string, reason: McpClosing, };
+
+export type McpApprovals = { 
+/**
+ * The oldest first.
+ */
+approvals: Array<McpApproval>, };
+
+export type McpClient = { id: string, 
+/**
+ * As the application calls itself, which nobody checks.
+ */
+name: string, kind: McpClientKind, 
+/**
+ * The program that started the connection, if Windows tells.
+ */
+program: string | null, access: McpAccess, 
+/**
+ * Folders it may use, with everything inside. Never those that the user excluded from the
+ * search: choosing one of those fails with `excluded`, and one that is excluded later is
+ * removed here for good.
+ */
+folders: Array<string>, 
+/**
+ * `null` until it is used for the first time.
+ */
+lastUsedMs: number | null, };
+
+/**
+ * Decides the icon.
+ */
+export type McpClientKind = "codeEditor" | "other";
 
 export type McpClientParams = { id: string, };
 
+export type McpClosing = "answered" | "expired" | "withdrawn";
+
+export type McpDecision = { "kind": "decline" } | { "kind": "connect", access: McpAccess, 
+/**
+ * At least one, unless `access` is `disabled`.
+ */
+folders: Array<string>, } | { "kind": "apply", 
+/**
+ * `ProposedChange::id` of the changes that the user accepted; at least one.
+ */
+changes: Array<number>, };
+
 export type McpStatus = { enabled: boolean, 
+/**
+ * Why the server does not run although it is enabled. `mcp.restart` tries again.
+ */
+error: ErrorInfo | null, 
 /**
  * Command line that other applications use to connect.
  */
-connectCommand: string, clients: Array<McpClient>, };
+connectCommand: string, 
+/**
+ * The one used last comes first; those that were never used follow.
+ */
+clients: Array<McpClient>, };
 
 /**
  * Adds up files and folders with everything inside. Links are counted, not followed.
@@ -898,11 +1174,22 @@ folder: string | null, };
  */
 export type MergeTagsParams = { from: string, into: string, };
 
+/**
+ * Values of the setting `ai.model`.
+ */
+export type ModelPlace = "local" | "cloud";
+
 export type MoveTab = { 
 /**
  * As in a session; the host does not look inside.
  */
 tab: unknown, to: TabTarget, };
+
+/**
+ * One part of a new name. Parts follow each other in the order of the rules, joined by `_`;
+ * parts without a value are left out, and the extension stays.
+ */
+export type NameRule = { "kind": "taken", format: DateFormat, } | { "kind": "modified", format: DateFormat, } | { "kind": "content" } | { "kind": "number", digits: number, } | { "kind": "original" } | { "kind": "text", text: string, };
 
 /**
  * A document type that an application has registered for "New".
@@ -1093,9 +1380,24 @@ export type OperationSummary = { kind: OperationKind, origin: Origin, source: st
  */
 sample: string | null, };
 
-export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "kind": "mcp", client: string, plan: string, };
+export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "kind": "mcp", 
+/**
+ * Name of the application, so that it can be shown after its access was removed.
+ */
+client: string, plan: string, };
 
 export type OutlineItem = { title: string, page: number, level: number, };
+
+export type OwnName = { change: number, 
+/**
+ * With extension.
+ */
+name: string, };
+
+/**
+ * From 1, both included.
+ */
+export type PageRange = { first: number, last: number, };
 
 export type Paragraph = { text: string, 
 /**
@@ -1165,6 +1467,23 @@ export type PickParams = { kind: PickKind, suggestedName: string | null, extensi
 
 export type Picked = { path: string | null, };
 
+export type Picture = { 
+/**
+ * `image/jpeg` or `image/png`.
+ */
+mime: string, 
+/**
+ * Base64, without line breaks.
+ */
+data: string, };
+
+export type PictureParams = { item: ItemRef, 
+/**
+ * Width and height are at most this, in pixels, and at most 1,024. Small pictures are not
+ * enlarged.
+ */
+size: number, };
+
 /**
  * Area for the preview program of another application, in CSS pixels. Its window lies over the
  * page, so the interface moves it with the page and hides it below menus and dialogs.
@@ -1200,7 +1519,27 @@ key: string, value: PropertyValue, };
 
 export type PropertyValue = { "type": "text", "value": string } | { "type": "number", "value": number } | { "type": "bytes", "value": number } | { "type": "durationMs", "value": number } | { "type": "time", "value": number } | { "type": "dimensions", "value": { width: number, height: number, } };
 
-export type ProposedChange = { id: number, path: string, change: ChangeKind, reason: string | null, problem: ErrorInfo | null, };
+export type ProposedChange = { id: number, 
+/**
+ * The item as it is now, or the folder to create.
+ */
+path: string, change: ChangeKind, kind: FileKind, 
+/**
+ * `null` for folders.
+ */
+size: number | null, 
+/**
+ * When the picture was taken; `null` when the file does not tell.
+ */
+takenMs: number | null, modifiedMs: number | null, 
+/**
+ * Value of the rule `NameRule::Content`.
+ */
+label: string | null, reason: string | null, 
+/**
+ * The number went on because another item in the folder has the name.
+ */
+renumbered: Renumbered | null, problem: ErrorInfo | null, };
 
 /**
  * Contents of a folder that needs administrator rights.
@@ -1244,6 +1583,11 @@ session: number,
  * at the current time in seconds, so that it also grows when the page is loaded again.
  */
 number: number, };
+
+/**
+ * What a model can be given to read.
+ */
+export type ReadCategory = "names" | "contents" | "images";
 
 /**
  * Asks how a name on the screen was matched by its sound.
@@ -1377,6 +1721,12 @@ export type RenameProblems = {
  * Same order as the request; `null` where the name is valid.
  */
 problems: Array<ErrorInfo | null>, };
+
+export type Renumbered = { 
+/**
+ * The name that is taken.
+ */
+existing: string, number: number, };
 
 export type Resolution = "merge" | "replace" | "keepBoth" | "keepNewer" | "skip";
 
@@ -1594,8 +1944,6 @@ export type SetFolderView = { path: string,
  */
 view: unknown, };
 
-export type SetMcpEnabled = { enabled: boolean, };
-
 export type SetNote = { path: string, 
 /**
  * Empty removes the note.
@@ -1699,6 +2047,11 @@ export type SpeedLimit = {
 bytesPerSecond: number | null, };
 
 /**
+ * Something that was said without a longer pause.
+ */
+export type SpokenText = { startMs: number, endMs: number, text: string, };
+
+/**
  * Counts items with everything inside. Answered at once; `shell.measured` follows.
  */
 export type StartMeasure = { 
@@ -1713,7 +2066,17 @@ export type StopMeasure = { measure: number, };
 
 export type StopReceive = { receive: number, };
 
-export type SummaryPoint = { text: string, pages: string | null, };
+export type StoredTranscript = { 
+/**
+ * `null` when there is none for the file as it is now.
+ */
+transcript: Transcript | null, };
+
+export type SummaryPoint = { text: string, 
+/**
+ * `null` when the document has no pages.
+ */
+pages: PageRange | null, };
 
 export type SyncChange = { 
 /**
@@ -1826,6 +2189,8 @@ export type TaskId = number;
 
 export type TaskParams = { task: TaskId, };
 
+export type TextBlock = { style: BlockStyle, text: string, };
+
 export type TextMatch = { candidate: number, method: MatchMethod, highlights: Array<TextRange>, };
 
 export type TextMatches = { 
@@ -1838,6 +2203,12 @@ matches: Array<TextMatch>, };
  * Half-open range in UTF-16 units, which is how JavaScript indexes strings.
  */
 export type TextRange = { start: number, end: number, };
+
+export type Transcript = { 
+/**
+ * Where the model ran that wrote it.
+ */
+place: ModelPlace, segments: Array<SpokenText>, };
 
 export type TransferEffect = "copy" | "move" | "link";
 
@@ -1852,6 +2223,12 @@ verify: boolean,
  * asks.
  */
 onConflict: Resolution | null, };
+
+export type UpdateMcpClient = { id: string, access: McpAccess, 
+/**
+ * At least one, unless `access` is `disabled`.
+ */
+folders: Array<string>, };
 
 export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest" } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "failed" };
 
@@ -2023,6 +2400,7 @@ export interface Commands {
   "media.preview": { params: ItemParams; result: Preview };
   "media.extractText": { params: ExtractTextParams; result: ExtractedText };
   "media.cancelExtraction": { params: Extraction; result: Empty };
+  "media.picture": { params: PictureParams; result: Picture };
   "media.properties": { params: ItemParams; result: Properties };
   "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
   "media.cancelEdit": { params: EditTask; result: Empty };
@@ -2104,16 +2482,24 @@ export interface Commands {
   "shell.setShortcut": { params: SetShortcut; result: Empty };
   "ai.status": { params: Empty; result: AiStatus };
   "ai.installLocal": { params: Empty; result: Empty };
+  "ai.pauseLocal": { params: Empty; result: Empty };
+  "ai.cancelLocal": { params: Empty; result: Empty };
   "ai.removeLocal": { params: Empty; result: Empty };
-  "ai.setCloud": { params: CloudCredentials; result: AiStatus };
+  "ai.setCloud": { params: CloudSetup; result: AiStatus };
+  "ai.testCloud": { params: CloudSetup; result: CloudModels };
   "ai.removeCloud": { params: Empty; result: AiStatus };
-  "ai.ask": { params: AiRequest; result: AiTask };
+  "ai.ask": { params: AskParams; result: AiTask };
   "ai.cancel": { params: AiTask; result: Empty };
-  "ai.apply": { params: ApplyPlan; result: AiTask };
+  "ai.arrangeNames": { params: ArrangeNames; result: ChangePlan };
+  "ai.apply": { params: ApplyPlan; result: Applied };
+  "ai.saveResult": { params: AiTask; result: TaskParams };
+  "ai.transcript": { params: AiItem; result: StoredTranscript };
+  "ai.saveTranscript": { params: AiItem; result: TaskParams };
   "mcp.status": { params: Empty; result: McpStatus };
-  "mcp.setEnabled": { params: SetMcpEnabled; result: McpStatus };
-  "mcp.updateClient": { params: McpClient; result: McpStatus };
+  "mcp.restart": { params: Empty; result: McpStatus };
+  "mcp.updateClient": { params: UpdateMcpClient; result: McpStatus };
   "mcp.removeClient": { params: McpClientParams; result: McpStatus };
+  "mcp.approvals": { params: Empty; result: McpApprovals };
   "mcp.answer": { params: McpAnswer; result: Empty };
 }
 
@@ -2149,4 +2535,5 @@ export interface Events {
   "ai.progress": AiProgress;
   "mcp.statusChanged": McpStatus;
   "mcp.approvalRequested": McpApproval;
+  "mcp.approvalClosed": McpApprovalClosed;
 }

@@ -158,6 +158,25 @@ pub struct Paragraph {
     pub page: Option<u32>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct PictureParams {
+    pub item: ItemRef,
+    /// Width and height are at most this, in pixels, and at most 1,024. Small pictures are not
+    /// enlarged.
+    pub size: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Picture {
+    /// `image/jpeg` or `image/png`.
+    pub mime: String,
+    /// Base64, without line breaks.
+    pub data: String,
+}
+
+/// `Property::key` of the time when a picture or video was taken. The value is a `Time`.
+pub const TAKEN: &str = "taken";
+
 /// A labelled fact about a file, such as the exposure time or the number of pages.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Property {
@@ -294,6 +313,10 @@ contract! {
         /// others. Has no effect on a request that has not arrived yet, so a caller that cancels
         /// right after asking repeats this until the extraction is answered.
         CancelExtraction = "media.cancelExtraction" (Extraction) -> Empty;
+        /// A reduced picture without the information that the camera added. For `ai`, which gives
+        /// it to a model; pages use `media.visuals`. Fails with `unsupported` when the item has
+        /// no picture, and with `onlyInCloud` instead of downloading a file.
+        GetPicture = "media.picture" (PictureParams) -> Picture;
         GetProperties = "media.properties" (ItemParams) -> Properties;
         ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;
         /// Keeps the pictures that are already saved.

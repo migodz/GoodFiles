@@ -115,6 +115,12 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.matchAllReadings` | `true`、`false` | J | B、D，多音字（10.4） |
   | `settings.fuzzySounds` | 列表，默认为 `["z/zh","c/ch","s/sh","en/eng","in/ing"]`，另可包含 `"n/l"`、`"an/ang"` | J | B、D，模糊音（10.4） |
   | `settings.searchContents` | `true`、`false` | J | D，文档内容索引（10.9） |
+  | `ai.enabled` | `false`、`true` | K；J 的首次使用与恢复默认设置也可写入 | K，关闭时取消进行中的任务并暂停下载，不产生网络请求（11.5） |
+  | `ai.model` | `local`、`cloud` | K；J 的首次使用也可写入 | K，用于之后开始的任务（11.6） |
+  | `ai.readNames` | `allow`、`ask`、`deny` | K | K，文件名和属性（11.6） |
+  | `ai.readContents` | `ask`、`allow`、`deny` | K | K，文件内容（11.6） |
+  | `ai.readImages` | `ask`、`allow`、`deny` | K | K，图片画面（11.6） |
+  | `mcp.enabled` | `false`、`true` | K；J 的恢复默认设置也可写入 | K，关闭时断开全部连接（11.11） |
   | `settings.keepSearchHistory` | `true`、`false` | J | B，关闭后 `library.recordSearch` 不再记录，已有记录只隐藏、不删除（10.14） |
   | `shortcuts.custom` | `{}`，由命令标识到快捷键的映射，只包含用户更改的命令 | J | A，覆盖命令的默认快捷键（12.6） |
 
