@@ -284,17 +284,12 @@ mod windows {
         for _ in 0..2 {
             measure("File Explorer".into(), &|target| explorer(&source, target));
         }
+        for (threads, group) in [(8, 64), (8, 256), (4, 256), (16, 256)] {
+            variant(Write::Copy, &[DATA, ALL, SYNC], threads, group);
+            variant(Write::Own, &[DATA, ALL, SYNC], threads, group);
+        }
         variant(Write::Copy, &[], 8, 64);
         variant(Write::Own, &[], 8, 64);
-        variant(Write::Own, &[ALL], 8, 64);
-        variant(Write::Own, &[ALL, SYNC], 8, 64);
-        variant(Write::Own, &[DATA, SYNC], 8, 64);
-        for (threads, group) in [(4, 64), (8, 64), (16, 64), (8, 256)] {
-            variant(Write::Own, &[DATA, ALL, SYNC], threads, group);
-            variant(Write::Direct, &[ALL, SYNC], threads, group);
-        }
-        variant(Write::Direct, &[SYNC], 8, 64);
-        variant(Write::Copy, &[DATA, ALL, SYNC], 8, 64);
         measure("File Explorer".into(), &|target| explorer(&source, target));
         fs::remove_dir_all(&folder).unwrap();
     }

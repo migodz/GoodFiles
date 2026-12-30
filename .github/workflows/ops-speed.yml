@@ -18,4 +18,11 @@ jobs:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo build --release --locked -p gf-ops --example variants
+      - run: |
+          Set-MpPreference -DisableRealtimeMonitoring $false
+          Get-MpPreference | ForEach-Object { $_.ExclusionPath } | ForEach-Object { Remove-MpPreference -ExclusionPath $_ }
+          Start-Sleep 5
+          Get-MpComputerStatus | Format-List RealTimeProtectionEnabled,OnAccessProtectionEnabled
+          Get-MpPreference | Format-List ExclusionPath,DisableRealtimeMonitoring
+        continue-on-error: true
       - run: target\release\examples\variants.exe ${{ matrix.drive }}:\speed 20000
