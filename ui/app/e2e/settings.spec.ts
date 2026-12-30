@@ -240,7 +240,7 @@ test("a choice of a setting can be found as well", async ({ page }) => {
   ]);
 });
 
-test("letters here and there in an explanation are no match", async ({ page }) => {
+test("a result says where the match is", async ({ page }) => {
   await start(page, { ...appearance, lang: "en" });
   await search(page).fill("start");
   await expect(page.getByRole("option")).toHaveText([
