@@ -1,23 +1,63 @@
 //! Reads folders from the disk.
 
 use crate::folder::Folder;
+#[cfg(any(windows, test))]
+use crate::folder::NO_FILE;
 use gf_contracts::FileKind;
 use gf_contracts::listing::EntryRow;
 #[cfg(any(windows, test))]
 use gf_contracts::listing::attributes;
 use gf_runtime::CancelToken;
-use std::io::Result;
+use std::collections::HashSet;
+use std::io::{ErrorKind, Result};
 use std::path::Path;
+
+/// Takes an item and what the file system knows it by, or [`NO_FILE`].
+type Found<'a> = dyn FnMut(&EntryRow<'_>, u64) + 'a;
 
 /// Ends early, with what was read so far, when `cancel` is cancelled. Fails when the list
 /// itself cannot be read to its end.
 pub fn folder(path: &Path, cancel: &CancelToken) -> Result<Folder> {
     let mut found = Folder::default();
-    each(path, cancel, &mut |row| {
-        found.push(row);
+    each(path, cancel, &mut |row, file| {
+        found.push(row, file);
     })?;
     found.shrink();
     Ok(found)
+}
+
+/// Reads only these items. Those that do not exist are left out. Fails when the folder itself
+/// cannot be reached.
+pub fn items(path: &Path, names: &HashSet<Vec<u16>>, cancel: &CancelToken) -> Result<Folder> {
+    let mut found = Folder::default();
+    let mut known = HashSet::new();
+    let mut missing = false;
+    for name in names {
+        if cancel.is_cancelled() {
+            break;
+        }
+        let one = item(path, name, &mut |row, file| {
+            // The same item can be asked for by two names.
+            if known.insert(row.name.to_vec()) {
+                found.push(row, file);
+            }
+        });
+        match one {
+            Err(error) if error.kind() == ErrorKind::NotFound => missing = true,
+            other => other?,
+        }
+    }
+    if missing && !std::fs::metadata(path)?.is_dir() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    Ok(found)
+}
+
+/// Tells folders apart, also when one has taken the place of another.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Identity {
+    volume: u64,
+    file: u64,
 }
 
 /// A row that has only what follows from its name.
@@ -55,27 +95,44 @@ fn extension(name: &[u16]) -> (u16, FileKind) {
 }
 
 #[cfg(windows)]
-use windows_impl::each;
+pub use windows_impl::identity;
+#[cfg(windows)]
+use windows_impl::{each, item};
 
 #[cfg(windows)]
 mod windows_impl {
     use super::*;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::AsRawHandle;
-    use windows::Win32::Foundation::{HANDLE, WIN32_ERROR};
+    use windows::Win32::Foundation::{FILETIME, HANDLE, WIN32_ERROR};
     use windows::Win32::Storage::FileSystem::{
-        FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY, FileIdBothDirectoryInfo,
-        FileIdBothDirectoryRestartInfo, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_FLAG_BACKUP_SEMANTICS, FILE_LIST_DIRECTORY,
+        FIND_FIRST_EX_FLAGS, FileIdBothDirectoryInfo, FileIdBothDirectoryRestartInfo, FindClose,
+        FindExInfoBasic, FindExSearchNameMatch, FindFirstFileExW, GetFileInformationByHandle,
+        GetFileInformationByHandleEx, WIN32_FIND_DATAW,
     };
+    use windows::core::PCWSTR;
 
     /// Bytes read at once; enough for about 500 items.
     const BUFFER: usize = 64 * 1024;
 
-    pub fn each(
-        path: &Path,
-        cancel: &CancelToken,
-        found: &mut dyn FnMut(&EntryRow<'_>),
-    ) -> Result<()> {
+    /// Nothing when the path leads nowhere, also when the folder is being deleted.
+    pub fn identity(path: &Path) -> Option<Identity> {
+        let folder = std::fs::OpenOptions::new()
+            .access_mode(0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(path)
+            .ok()?;
+        let mut found = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: the handle is open, and the structure lives until the call returns.
+        unsafe { GetFileInformationByHandle(HANDLE(folder.as_raw_handle()), &mut found) }.ok()?;
+        Some(Identity {
+            volume: found.dwVolumeSerialNumber.into(),
+            file: u64::from(found.nFileIndexHigh) << 32 | u64::from(found.nFileIndexLow),
+        })
+    }
+
+    pub fn each(path: &Path, cancel: &CancelToken, found: &mut Found<'_>) -> Result<()> {
         // Lets others rename and delete the folder meanwhile, like every folder that
         // `OpenOptions` opens.
         let handle = std::fs::OpenOptions::new()
@@ -112,16 +169,58 @@ mod windows_impl {
         Ok(())
     }
 
+    pub fn item(path: &Path, name: &[u16], found: &mut Found<'_>) -> Result<()> {
+        use std::os::windows::ffi::OsStrExt;
+        // A name from a report has none of these; with one, other items would be found.
+        if name
+            .iter()
+            .any(|&unit| unit == 0 || unit == u16::from(b'*') || unit == u16::from(b'?'))
+        {
+            return Err(ErrorKind::NotFound.into());
+        }
+        let folder: Vec<u16> = path.as_os_str().encode_wide().collect();
+        let mut path = super::verbatim(&folder, name);
+        path.push(0);
+        let mut data = WIN32_FIND_DATAW::default();
+        // This way the item itself is not opened, and it has the name that the folder shows.
+        // SAFETY: the path ends with a zero, and `data` is the structure for this level.
+        let search = unsafe {
+            FindFirstFileExW(
+                PCWSTR(path.as_ptr()),
+                FindExInfoBasic,
+                (&raw mut data).cast(),
+                FindExSearchNameMatch,
+                None,
+                FIND_FIRST_EX_FLAGS(0),
+            )
+        };
+        let search = search.map_err(|error| os_error(&error))?;
+        // SAFETY: the handle is open and not used again.
+        let _ = unsafe { FindClose(search) };
+        let u64_of = |high: u32, low: u32| u64::from(high) << 32 | u64::from(low);
+        let time = |time: FILETIME| u64_of(time.dwHighDateTime, time.dwLowDateTime);
+        let end = data.cFileName.iter().position(|&unit| unit == 0);
+        let name = &data.cFileName[..end.unwrap_or(data.cFileName.len())];
+        found(
+            &super::Record {
+                created: time(data.ftCreationTime),
+                modified: time(data.ftLastWriteTime),
+                size: u64_of(data.nFileSizeHigh, data.nFileSizeLow),
+                attributes: data.dwFileAttributes,
+                tag: data.dwReserved0,
+            }
+            .row(name),
+            NO_FILE,
+        );
+        Ok(())
+    }
+
     fn os_error(error: &windows::core::Error) -> std::io::Error {
         let code = WIN32_ERROR::from_error(error).map_or(error.code().0, |e| e.0 as i32);
         std::io::Error::from_raw_os_error(code)
     }
 
-    pub fn one_by_one(
-        path: &Path,
-        cancel: &CancelToken,
-        found: &mut dyn FnMut(&EntryRow<'_>),
-    ) -> Result<()> {
+    pub fn one_by_one(path: &Path, cancel: &CancelToken, found: &mut Found<'_>) -> Result<()> {
         use std::os::windows::ffi::OsStrExt;
         use std::os::windows::fs::MetadataExt;
         for item in std::fs::read_dir(path)?.take_while(|_| !cancel.is_cancelled()) {
@@ -145,6 +244,7 @@ mod windows_impl {
                     },
                 }
                 .row(&name),
+                NO_FILE,
             );
         }
         Ok(())
@@ -183,6 +283,28 @@ fn meaning(error: Option<i32>, first: bool) -> Meaning {
         }
         _ => Meaning::Failed,
     }
+}
+
+/// The path in the form that is not limited to 260 characters and in which every name is taken
+/// as it is. It has to be absolute.
+#[cfg(any(windows, test))]
+fn verbatim(path: &[u16], name: &[u16]) -> Vec<u16> {
+    const SEPARATOR: u16 = b'\\' as u16;
+    let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+    let (start, rest) = if path.starts_with(&units(r"\\?\")) || path.starts_with(&units(r"\\.\")) {
+        ("", path)
+    } else if let Some(share) = path.strip_prefix(&[SEPARATOR, SEPARATOR]) {
+        (r"\\?\UNC\", share)
+    } else {
+        (r"\\?\", path)
+    };
+    let mut whole = units(start);
+    whole.extend_from_slice(rest);
+    if whole.last() != Some(&SEPARATOR) {
+        whole.push(SEPARATOR);
+    }
+    whole.extend_from_slice(name);
+    whole
 }
 
 /// What Windows stores about an item.
@@ -244,7 +366,7 @@ fn milliseconds(filetime: u64) -> Option<i64> {
 
 /// Reads a chain of `FILE_ID_BOTH_DIR_INFO`.
 #[cfg(any(windows, test))]
-fn records(buffer: &[u8], found: &mut dyn FnMut(&EntryRow<'_>)) {
+fn records(buffer: &[u8], found: &mut Found<'_>) {
     const NAME: usize = 104;
     let mut name: Vec<u16> = vec![];
     let mut rest = buffer;
@@ -263,9 +385,11 @@ fn records(buffer: &[u8], found: &mut dyn FnMut(&EntryRow<'_>)) {
         name.clear();
         let (units, _) = rest.get(NAME..end).unwrap_or(&[]).as_chunks::<2>();
         name.extend(units.iter().map(|unit| u16::from_le_bytes(*unit)));
+        // Some file systems have no such numbers.
+        let file = Some(u64_at(96)).filter(|&file| file != u64::MAX);
         let dots = name.len() <= 2 && name.iter().all(|&unit| unit == u16::from(b'.'));
         if !dots {
-            found(&record.row(&name));
+            found(&record.row(&name), file.unwrap_or(NO_FILE));
         }
         rest = match u32_at(0) as usize {
             0 => &[],
@@ -276,9 +400,29 @@ fn records(buffer: &[u8], found: &mut dyn FnMut(&EntryRow<'_>)) {
 
 /// Only for development and tests, where reading does not have to be exact.
 #[cfg(not(windows))]
-fn each(path: &Path, cancel: &CancelToken, found: &mut dyn FnMut(&EntryRow<'_>)) -> Result<()> {
+fn each(path: &Path, cancel: &CancelToken, found: &mut Found<'_>) -> Result<()> {
     let items = std::fs::read_dir(path)?.take_while(|_| !cancel.is_cancelled());
     collect(items, |item| other::row_of(item, found))
+}
+
+/// Nothing when the path leads nowhere.
+#[cfg(unix)]
+pub fn identity(path: &Path) -> Option<Identity> {
+    use std::os::unix::fs::MetadataExt;
+    let found = std::fs::metadata(path).ok()?;
+    Some(Identity {
+        volume: found.dev(),
+        file: found.ino(),
+    })
+}
+
+/// Reads one item.
+#[cfg(not(windows))]
+fn item(path: &Path, name: &[u16], found: &mut Found<'_>) -> Result<()> {
+    let name = crate::folder::os_string(name);
+    let path = path.join(&name);
+    other::row(&path, &name, &path.symlink_metadata()?, found);
+    Ok(())
 }
 
 /// An item that disappears while it is read is left out by `entry`.
@@ -296,16 +440,24 @@ mod other {
     use gf_contracts::listing::attributes;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    pub fn row_of(item: &std::fs::DirEntry, found: &mut dyn FnMut(&EntryRow<'_>)) {
-        let Ok(metadata) = item.metadata() else {
-            return;
-        };
-        let text = item.file_name().to_string_lossy().into_owned();
+    pub fn row_of(item: &std::fs::DirEntry, found: &mut Found<'_>) {
+        if let Ok(metadata) = item.metadata() {
+            self::row(&item.path(), &item.file_name(), &metadata, found);
+        }
+    }
+
+    pub fn row(
+        path: &Path,
+        name: &std::ffi::OsStr,
+        metadata: &std::fs::Metadata,
+        found: &mut Found<'_>,
+    ) {
+        let text = name.to_string_lossy();
         let name: Vec<u16> = text.encode_utf16().collect();
+        let file = std::os::unix::fs::MetadataExt::ino(metadata);
         let link = metadata.is_symlink();
-        let folder =
-            metadata.is_dir() || link && std::fs::metadata(item.path()).is_ok_and(|m| m.is_dir());
-        let mut row = row(&name, folder);
+        let folder = metadata.is_dir() || link && std::fs::metadata(path).is_ok_and(|m| m.is_dir());
+        let mut row = super::row(&name, folder);
         row.size = metadata.is_file().then_some(metadata.len());
         row.modified_ms = metadata.modified().ok().and_then(milliseconds);
         row.created_ms = metadata.created().ok().and_then(milliseconds);
@@ -316,7 +468,7 @@ mod other {
         ] {
             row.attributes |= if set { attribute } else { 0 };
         }
-        found(&row);
+        found(&row, file);
     }
 
     fn milliseconds(time: SystemTime) -> Option<i64> {
@@ -332,8 +484,11 @@ mod other {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(windows)]
     use crate::tests::new_folder;
+
+    fn rows(folder: &Folder) -> Vec<EntryRow<'_>> {
+        folder.entries().map(|entry| folder.row(entry)).collect()
+    }
 
     #[test]
     fn errors_of_windows_are_told_apart() {
@@ -384,6 +539,40 @@ mod tests {
         assert_eq!(row(&folder, true).extension_len, 0);
     }
 
+    #[test]
+    fn single_items_are_looked_up_beside_the_limits_of_ordinary_paths() {
+        for (folder, name, expected) in [
+            (r"C:\", "a", r"\\?\C:\a"),
+            (r"D:\文件", "b.", r"\\?\D:\文件\b."),
+            (r"\\nas\share", "a", r"\\?\UNC\nas\share\a"),
+            (r"\\?\C:\x", "a", r"\\?\C:\x\a"),
+        ] {
+            let units = |text: &str| -> Vec<u16> { text.encode_utf16().collect() };
+            let path = verbatim(&units(folder), &units(name));
+            assert_eq!(String::from_utf16(&path).unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn looking_at_single_items_tells_missing_ones_from_a_missing_folder() {
+        let path = new_folder("items");
+        std::fs::create_dir(path.join("样片")).unwrap();
+        std::fs::write(path.join("a.txt"), "123").unwrap();
+        let names = ["样片", "a.txt", "missing"].map(|n| n.encode_utf16().collect());
+        let names: HashSet<Vec<u16>> = names.into();
+        let cancel = CancelToken::new();
+        let some = items(&path, &names, &cancel).unwrap();
+        let all = folder(&path, &cancel).unwrap();
+        std::fs::remove_dir_all(&path).unwrap();
+        // Both ways of reading say the same.
+        assert_eq!((some.len(), all.len()), (2, 2));
+        for row in rows(&some) {
+            assert!(rows(&all).contains(&row));
+        }
+        let error = items(&path, &names, &cancel).map(|_| ()).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::NotFound);
+    }
+
     fn record(next: usize, name: &[u16], attributes: u32, tag: u32) -> Vec<u8> {
         let mut bytes = vec![0; 104];
         let time: u64 = 133_801_632_000_000_000;
@@ -394,6 +583,7 @@ mod tests {
         bytes[56..60].copy_from_slice(&attributes.to_le_bytes());
         bytes[60..64].copy_from_slice(&(name.len() as u32 * 2).to_le_bytes());
         bytes[64..68].copy_from_slice(&tag.to_le_bytes());
+        bytes[96..104].copy_from_slice(&7_u64.to_le_bytes());
         bytes.extend(name.iter().flat_map(|unit| unit.to_le_bytes()));
         bytes.resize(bytes.len().max(next), 0);
         bytes
@@ -415,15 +605,20 @@ mod tests {
         ] {
             buffer.extend(record(128, name, attributes, tag));
         }
+        // On a file system that does not number its files.
+        buffer[4 * 128 + 96..][..8].fill(0xFF);
         buffer.extend(record(0, &units("保留"), 0x8_0000, 0));
         // Left over from an earlier reading.
         buffer.extend(record(0, &units("old"), 0, 0));
 
         let mut found = Folder::default();
-        records(&buffer, &mut |row| {
-            found.push(row);
+        let mut files = vec![];
+        records(&buffer, &mut |row, file| {
+            found.push(row, file);
+            files.push(file);
         });
-        let rows = found.rows(found.numbers());
+        assert_eq!(files, [7, 7, NO_FILE, 7]);
+        let rows = rows(&found);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[0].name, unpaired);
         let marks = attributes::READ_ONLY
@@ -445,7 +640,7 @@ mod tests {
     /// Kind and attributes of the item with this name.
     #[cfg(windows)]
     fn found(read: &Folder, name: &str) -> (FileKind, u32) {
-        let rows = read.rows(read.numbers());
+        let rows = rows(read);
         let mut rows = rows.iter();
         let row = rows.find(|row| row.name.iter().copied().eq(name.encode_utf16()));
         row.map(|row| (row.kind, row.attributes)).unwrap()
@@ -563,8 +758,8 @@ mod tests {
         let mut expected: Vec<_> = by_system.map(|item| item.unwrap().file_name()).collect();
         let read = folder(&path, &CancelToken::new());
         let mut other = Folder::default();
-        let slow = windows_impl::one_by_one(&path, &CancelToken::new(), &mut |row| {
-            other.push(row);
+        let slow = windows_impl::one_by_one(&path, &CancelToken::new(), &mut |row, file| {
+            other.push(row, file);
         });
         let file = folder(&path.join("文件 1.txt"), &CancelToken::new());
         std::fs::remove_dir_all(&root).unwrap();
@@ -588,6 +783,49 @@ mod tests {
         let read = folder(&path, &CancelToken::new());
         std::fs::remove_dir_all(&path).unwrap();
         let read = read.unwrap();
-        assert_eq!((read.numbers(), read.name(0)), (0..1, Some(odd)));
+        assert_eq!((read.entries(), read.name(0)), (0..1, Some(odd)));
+    }
+
+    /// A folder that is deleted while others still have it open stays until they close it, and
+    /// must not look like an empty one.
+    #[cfg(windows)]
+    #[test]
+    fn a_folder_that_is_being_deleted_cannot_be_read() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{
+            DELETE, FILE_DISPOSITION_INFO, FILE_FLAG_BACKUP_SEMANTICS, FileDispositionInfo,
+            SetFileInformationByHandle,
+        };
+        let path = new_folder("pending");
+        let open = |access| {
+            let mut options = std::fs::OpenOptions::new();
+            options.access_mode(access);
+            options.custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0);
+            options.open(&path).unwrap()
+        };
+        let others = open(0);
+        let deleting = open(DELETE.0);
+        let delete = FILE_DISPOSITION_INFO { DeleteFile: true };
+        // SAFETY: the handle is open, and the structure is the one for this kind of information.
+        let done = unsafe {
+            SetFileInformationByHandle(
+                HANDLE(deleting.as_raw_handle()),
+                FileDispositionInfo,
+                (&raw const delete).cast(),
+                size_of::<FILE_DISPOSITION_INFO>() as u32,
+            )
+        };
+        done.unwrap();
+        drop(deleting);
+        let cancel = CancelToken::new();
+        let names = [vec![0x61]].into();
+        let whole = folder(&path, &cancel).is_err();
+        let one = items(&path, &names, &cancel).is_err();
+        let identity = identity(&path).is_none();
+        drop(others);
+        assert_eq!([whole, one, identity], [true; 3]);
+        assert!(!path.exists());
     }
 }

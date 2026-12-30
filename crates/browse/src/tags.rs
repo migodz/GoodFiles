@@ -55,9 +55,21 @@ impl Tags {
     /// Finds the tags of all entries, unless they are known.
     pub fn look_up(&mut self, folder: &Folder) {
         if self.entries.is_none() {
-            let entries = folder.numbers().into_par_iter().with_min_len(PARALLEL);
+            let entries = folder.entries().into_par_iter().with_min_len(PARALLEL);
             let find = |lower: &mut Vec<u16>, entry| self.find(folder.units(entry), lower);
             self.entries = Some(entries.map_init(Vec::new, find).collect());
+        }
+    }
+
+    /// These entries are new, or have other names than before.
+    pub fn look_up_again(&mut self, folder: &Folder, changed: &[u32]) {
+        if let Some(mut entries) = self.entries.take() {
+            entries.resize(folder.entries().end, NONE);
+            let mut lower = vec![];
+            for &entry in changed {
+                entries[entry as usize] = self.find(folder.units(entry as usize), &mut lower);
+            }
+            self.entries = Some(entries);
         }
     }
 
@@ -87,6 +99,7 @@ impl Tags {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folder::NO_FILE;
     use crate::read::row;
 
     fn units(text: &str) -> Vec<u16> {
@@ -104,9 +117,9 @@ mod tests {
         let mut tags = Tags::new(list, items.map(|name| (name, todo())));
         let mut folder = Folder::default();
         for name in ["İstanbul.txt", "ασ", "été", "b", "A"].map(units) {
-            folder.push(&row(&name, false));
+            folder.push(&row(&name, false), NO_FILE);
         }
-        folder.push(&row(&odd, false));
+        folder.push(&row(&odd, false), NO_FILE);
         tags.look_up(&folder);
         let found = [0, 1, 2, 3, 4, 5].map(|entry| tags.of(entry).to_vec());
         let one = || vec![1];

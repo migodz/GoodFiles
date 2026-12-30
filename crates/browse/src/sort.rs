@@ -16,7 +16,7 @@ pub fn needs_tags(view: &ViewSpec) -> bool {
 
 /// The rows to show.
 pub struct Order {
-    /// Entry numbers, top to bottom.
+    /// Numbers of the entries, top to bottom.
     pub rows: Vec<u32>,
     /// Empty without grouping.
     pub groups: Vec<ListingGroup>,
@@ -72,7 +72,10 @@ pub fn order(
         }
     }
     Some(Order {
-        rows: rows.into_iter().map(|row| row.entry).collect(),
+        rows: rows
+            .into_iter()
+            .map(|row| folder.number(row.entry))
+            .collect(),
         groups,
     })
 }
@@ -229,7 +232,7 @@ pub fn lower_case(unit: u16) -> u16 {
 /// For every entry the place of its extension in the alphabet, in any letter case.
 pub fn by_extension(folder: &Folder) -> Vec<u32> {
     let mut numbers: HashMap<&[u16], u32> = HashMap::new();
-    let mut places: Vec<u32> = (folder.numbers())
+    let mut places: Vec<u32> = (folder.entries())
         .map(|entry| {
             let next = numbers.len() as u32;
             *numbers.entry(folder.extension(entry)).or_insert(next)
@@ -252,19 +255,79 @@ pub fn by_extension(folder: &Folder) -> Vec<u32> {
     places
 }
 
-/// Numbers of the items that exist, in the order of File Explorer: numbers inside names count
-/// as numbers, and Chinese follows `collation`. `None` when `cancel` was cancelled.
+/// The items that exist, in the order of File Explorer: numbers inside names count as numbers,
+/// and Chinese follows `collation`. `None` when `cancel` was cancelled.
 pub fn by_name(
     folder: &Folder,
     collation: ChineseCollation,
     cancel: &CancelToken,
 ) -> Option<Vec<u32>> {
-    let entries: Vec<u32> = (folder.numbers())
+    let entries: Vec<u32> = (folder.entries())
         .filter(|&entry| folder.exists(entry))
         .map(|entry| entry as u32)
         .collect();
+    let (order, _) = sorted(folder, &entries, collation, cancel)?;
+    Some(order.into_iter().map(|i| entries[i as usize]).collect())
+}
+
+/// The same when `order` is right but for the entries in `changed`, which can be missing or in
+/// a wrong place.
+pub fn into_order(
+    folder: &Folder,
+    mut order: Vec<u32>,
+    mut changed: Vec<u32>,
+    collation: ChineseCollation,
+    cancel: &CancelToken,
+) -> Option<Vec<u32>> {
+    /// Finding the place of one name takes the keys of about as many others.
+    const SEARCH: usize = 20;
+    changed.sort_unstable();
+    changed.dedup();
+    let mut elsewhere = vec![false; folder.entries().len()];
+    for &entry in &changed {
+        elsewhere[entry as usize] = true;
+    }
+    changed.retain(|&entry| folder.exists(entry as usize));
+    if changed.len() * SEARCH > folder.len() {
+        return by_name(folder, collation, cancel);
+    }
+    order.retain(|&entry| !elsewhere[entry as usize]);
+    let (new, keys) = sorted(folder, &changed, collation, cancel)?;
+    let search = |writer: &mut (KeyWriter, Vec<u8>), &i: &u32| {
+        let name = folder.units(changed[i as usize] as usize);
+        order.partition_point(|&entry| {
+            let (writer, key) = writer;
+            let other = folder.units(entry as usize);
+            key.clear();
+            writer.write(other, key);
+            (&key[..], other) < (keys.key(i as usize), name)
+        })
+    };
+    let places: Vec<usize> = new
+        .par_iter()
+        .with_min_len(PARALLEL / BLOCK * SEARCH)
+        .map_init(|| (KeyWriter::new(collation), vec![]), search)
+        .collect();
+    let mut merged = Vec::with_capacity(order.len() + new.len());
+    let mut done = 0;
+    for (i, place) in new.into_iter().zip(places) {
+        merged.extend_from_slice(&order[done..place]);
+        merged.push(changed[i as usize]);
+        done = place;
+    }
+    merged.extend_from_slice(&order[done..]);
+    Some(merged)
+}
+
+/// Positions in `entries` in the order of the names, and the keys that belong to `entries`.
+fn sorted(
+    folder: &Folder,
+    entries: &[u32],
+    collation: ChineseCollation,
+    cancel: &CancelToken,
+) -> Option<(Vec<u32>, SortKeys)> {
     // Comparing two names takes Windows about 100 times as long as comparing two keys.
-    let keys = SortKeys::new(folder, &entries, collation, cancel)?;
+    let keys = SortKeys::new(folder, entries, collation, cancel)?;
     let mut order: Vec<(u64, u32)> = (0..entries.len())
         .map(|i| (keys.start(i), i as u32))
         .collect();
@@ -283,12 +346,7 @@ pub fn by_name(
     } else {
         order.par_sort_unstable_by(compare);
     }
-    Some(
-        order
-            .into_iter()
-            .map(|(_, i)| entries[i as usize])
-            .collect(),
-    )
+    Some((order.into_iter().map(|(_, i)| i).collect(), keys))
 }
 
 /// Sort keys of some entries. Comparing the bytes of two keys gives the order of the names.
@@ -449,6 +507,7 @@ impl KeyWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::folder::NO_FILE;
     use crate::read::row;
     use gf_contracts::listing::attributes;
 
@@ -479,7 +538,7 @@ mod tests {
             row.size = size;
             row.modified_ms = modified_ms;
             row.attributes = attributes;
-            folder.push(&row);
+            folder.push(&row, NO_FILE);
         }
         folder
     }
@@ -582,7 +641,7 @@ mod tests {
             let units: Vec<u16> = name.encode_utf16().collect();
             let mut row = row(&units, false);
             row.created_ms = created;
-            all.push(&row);
+            all.push(&row, NO_FILE);
         }
         let mut view = view(SortKey::Created);
         assert_eq!(shown(&mut all, &view, &Tags::default()).concat(), "bcda");
@@ -622,7 +681,7 @@ mod tests {
         assert_eq!(shown(&mut all, &view, &Tags::default()), sorted);
         // What was sorted before is up to date after a change.
         let units: Vec<u16> = "a.gif".encode_utf16().collect();
-        all.push(&row(&units, false));
+        all.push(&row(&units, false), NO_FILE);
         sorted.insert(8, "a.gif");
         assert_eq!(shown(&mut all, &view, &Tags::default()), sorted);
     }
@@ -919,7 +978,7 @@ mod tests {
             let name: Vec<u16> = format!("照片 {number}.jpg").encode_utf16().collect();
             let mut row = row(&name, false);
             row.size = Some(u64::from(number % 7));
-            folder.push(&row);
+            folder.push(&row, NO_FILE);
         }
         let names = shown(&mut folder, &view(SortKey::Name), &Tags::default());
         assert!((0..20_000).map(|i| format!("照片 {i}.jpg")).eq(names));
@@ -932,7 +991,7 @@ mod tests {
         let mut folder = Folder::default();
         for name in names {
             let units: Vec<u16> = name.encode_utf16().collect();
-            folder.push(&row(&units, false));
+            folder.push(&row(&units, false), NO_FILE);
         }
         let order = by_name(&folder, collation, &CancelToken::new()).unwrap();
         let names = order.into_iter().map(|entry| folder.name(entry).unwrap());

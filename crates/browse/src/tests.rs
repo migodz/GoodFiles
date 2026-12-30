@@ -1,8 +1,12 @@
 use super::*;
-use gf_contracts::browse::{ChineseCollation, GetLocations, ListingParams, SortKey};
-use gf_runtime::{Sink, WindowTask};
+use gf_contracts::browse::{ChineseCollation, GetLocations, ListingParams, SortKey, ViewSpec};
+use gf_contracts::library::{GetFolderRecords, GetTags};
+use gf_runtime::{Context, Sink, WindowTask};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::hash::BuildHasher;
+use std::ops::Range;
+use std::time::Instant;
 
 #[derive(Default)]
 struct Frames(Mutex<Vec<Vec<u8>>>);
@@ -207,8 +211,9 @@ fn a_refresh_keeps_the_numbers_of_entries() {
         .position(|n| n.as_deref() == Some("b"))
         .unwrap();
 
-    fs::remove_file(folder.join("b")).unwrap();
+    // In this order: some file systems give a new file what a deleted one was known by.
     fs::write(folder.join("aa"), "").unwrap();
+    fs::remove_file(folder.join("b")).unwrap();
     context
         .call::<RefreshListing>(ListingParams { listing })
         .unwrap();
@@ -222,8 +227,8 @@ fn a_refresh_keeps_the_numbers_of_entries() {
     let [.., entries, last] = &frames[..] else {
         panic!("two frames for every reading")
     };
-    // Kind, first and count: every number from 0, also the one that is gone.
-    assert_eq!([1, 4, 5].map(|at| word(entries, at)), [1, 0, 4]);
+    // Kind, first and count: only the item that is new.
+    assert_eq!([1, 4, 5].map(|at| word(entries, at)), [1, 3, 1]);
     assert_eq!(order(last).len(), 3);
     assert!(!order(last).contains(&(b as u32)));
     fs::remove_dir_all(folder).unwrap();
@@ -339,8 +344,8 @@ fn refreshes_that_wait_are_answered_by_one_reading() {
         let answer = answers.recv_timeout(limit).unwrap();
         assert!(answer.contains("result"), "{answer}");
     }
-    // Two frames for each reading: one when the folder was opened and one for all requests.
-    assert_eq!(frames.0.lock().unwrap().len(), 4);
+    // The order of an empty folder when it was opened, and one more for all requests.
+    assert_eq!(frames.0.lock().unwrap().len(), 2);
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -539,6 +544,7 @@ impl Module for Library {
 struct WithTags {
     folder: PathBuf,
     library: Arc<Tagged>,
+    reports: Arc<Reports>,
     browse: Arc<Browse>,
     frames: Arc<Frames>,
     runtime: gf_runtime::Runtime,
@@ -554,7 +560,8 @@ impl WithTags {
         let library = Arc::new(Tagged::default());
         // Windows does not tell letter cases apart.
         lock(&library.names).push("a.txt");
-        let browse = Arc::new(Browse::default());
+        let reports = Arc::new(Reports::default());
+        let browse = Arc::new(Browse::new(reports.clone(), LONG));
         let frames = Arc::new(Frames::default());
         let runtime = Builder::new()
             .module(Shared(browse.clone()))
@@ -572,6 +579,7 @@ impl WithTags {
         Self {
             folder,
             library,
+            reports,
             browse,
             frames,
             runtime,
@@ -764,7 +772,7 @@ fn a_view_does_not_wait_while_tags_keep_changing() {
     drop(release);
     test.wait_for(&["A.txt", "c.txt"]);
     // Of all these only one more question followed the first.
-    std::thread::sleep(PAUSE * 2);
+    std::thread::sleep(open::PAUSE * 2);
     assert_eq!(test.asked(), 2);
     // Nobody waits any more, so the next change shows as well.
     lock(&library.names).push("b.txt");
@@ -841,12 +849,12 @@ fn the_library_rests_between_two_questions_about_tags() {
     let test = WithTags::new("rests", blue());
     test.asked();
     let began = Instant::now();
-    while began.elapsed() < PAUSE * 3 {
+    while began.elapsed() < open::PAUSE * 3 {
         test.changed(test.folder.join("c.txt"));
         std::thread::sleep(Duration::from_millis(2));
     }
     let asked = test.asked();
-    let most = began.elapsed().as_millis() / PAUSE.as_millis() + 1;
+    let most = began.elapsed().as_millis() / open::PAUSE.as_millis() + 1;
     assert!((1..=most).contains(&u128::from(asked)), "{asked} of {most}");
     test.end();
 }
@@ -888,6 +896,44 @@ fn the_library_is_asked_only_when_tags_are_needed_or_may_have_changed() {
     test.refresh();
     let shown = vec!["A.txt".to_owned(), "d.txt".into()];
     assert_eq!((test.asked(), test.shown()), (1, shown));
+    test.end();
+}
+
+#[test]
+fn tags_stay_with_their_items_when_others_are_forgotten() {
+    let test = WithTags::new("forgotten", blue());
+    let names: Vec<String> = (0..5000).map(|i| format!("{i}.tmp")).collect();
+    let open = test.browse.get(test.listing).unwrap();
+    // Reads the folder and waits until it has this many items and entries.
+    let read = |items: usize, entries: usize| {
+        test.reports.tell(changes::Changes::read_all);
+        let limit = Instant::now() + LONG;
+        let now = || {
+            let shown = lock(&open.shown);
+            (shown.folder.len(), shown.folder.entries().len())
+        };
+        while now() != (items, entries) {
+            assert!(Instant::now() < limit, "{:?}", now());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    for name in &names {
+        fs::write(test.folder.join(name), "").unwrap();
+    }
+    read(5003, 5003);
+    lock(&test.library.names).push("z.txt");
+    fs::write(test.folder.join("z.txt"), "").unwrap();
+    test.refresh();
+    test.asked();
+    for name in &names {
+        fs::remove_file(test.folder.join(name)).unwrap();
+    }
+    read(4, 5004);
+    // Nothing has changed this time.
+    read(4, 4);
+    test.set_view(blue());
+    assert_eq!(test.asked(), 0);
+    assert_eq!(test.shown(), ["A.txt", "z.txt"]);
     test.end();
 }
 
@@ -1028,4 +1074,915 @@ fn groups_leave_just_before_the_order_with_the_same_revision() {
     ];
     assert_eq!(sent, expected);
     fs::remove_dir_all(folder).unwrap();
+}
+
+/// Reports what a test tells it to, and counts the folders that are watched.
+#[derive(Default)]
+struct Reports(Mutex<Vec<watch::Listener>>, Arc<AtomicU32>);
+
+struct Watching(Arc<AtomicU32>);
+
+impl Drop for Watching {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Source for Reports {
+    fn watch(&self, folder: &Path, listener: watch::Listener) -> std::io::Result<Box<dyn Send>> {
+        fs::metadata(folder)?;
+        lock(&self.0).push(listener);
+        self.1.fetch_add(1, Ordering::Relaxed);
+        Ok(Box::new(Watching(self.1.clone())))
+    }
+}
+
+impl Reports {
+    fn tell(&self, report: impl FnOnce(&mut changes::Changes)) {
+        lock(&self.0).last().unwrap().tell(report);
+    }
+
+    fn watched(&self) -> u32 {
+        self.1.load(Ordering::Relaxed)
+    }
+}
+
+/// Everything that one window received.
+#[derive(Default)]
+struct Received {
+    frames: Vec<Vec<u8>>,
+    /// Errors of `browse.progress`, `None` when all is well again.
+    progress: Vec<Option<String>>,
+}
+
+#[derive(Default)]
+struct Window(Mutex<Received>);
+
+impl Sink for Window {
+    fn event(&self, _: Option<WindowId>, name: &'static str, data: gf_runtime::EventData) {
+        if name == "browse.progress" {
+            let code = data["error"]["code"].as_str().map(str::to_owned);
+            lock(&self.0).progress.push(code);
+        }
+    }
+    fn frame(&self, _: WindowId, bytes: Vec<u8>) {
+        lock(&self.0).frames.push(bytes);
+    }
+    fn run(&self, _: WindowId, _: WindowTask) {}
+}
+
+/// A folder in window 1 whose changes are reported by the test, or not at all.
+struct Live {
+    folder: PathBuf,
+    reports: Arc<Reports>,
+    browse: Arc<Browse>,
+    window: Arc<Window>,
+    runtime: gf_runtime::Runtime,
+    listing: ListingId,
+}
+
+const LONG: Duration = Duration::from_secs(20);
+
+impl Live {
+    fn new(name: &str, files: &[&str], source: Option<Arc<dyn Source>>, check: Duration) -> Self {
+        let folder = new_folder(name);
+        for file in files {
+            fs::write(folder.join(file), "").unwrap();
+        }
+        let reports = Arc::new(Reports::default());
+        let source = source.unwrap_or_else(|| reports.clone());
+        let browse = Arc::new(Browse::new(source, check));
+        let window = Arc::new(Window::default());
+        let runtime = Builder::new()
+            .module(Shared(browse.clone()))
+            .build(window.clone());
+        let opened = runtime
+            .context()
+            .for_window(WindowId(1))
+            .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+                path: path_text(&folder),
+                view: view(""),
+                elevated: false,
+            })
+            .unwrap();
+        Self {
+            folder,
+            reports,
+            browse,
+            window,
+            runtime,
+            listing: opened.listing,
+        }
+    }
+
+    /// Entry numbers and names of the rows, top to bottom.
+    fn rows(&self) -> Vec<(u32, String)> {
+        let last = {
+            let received = lock(&self.window.0);
+            let orders = received.frames.iter().rev();
+            order(
+                orders
+                    .into_iter()
+                    .find(|frame| word(frame, 1) == 2)
+                    .unwrap(),
+            )
+        };
+        let open = self.browse.get(self.listing).unwrap();
+        let name = |entry| Some(path_text(open.path_of(entry)?.file_name()?));
+        let named = |entry| Some((entry, name(entry)?));
+        last.into_iter().filter_map(named).collect()
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.rows().into_iter().map(|(_, name)| name).collect()
+    }
+
+    /// The names of the rows as the interface puts them together from the frames, and the
+    /// number of frames that it has to keep for that.
+    fn received(&self) -> (Vec<String>, usize) {
+        let received = lock(&self.window.0);
+        let mut chunks: Vec<(Range<u32>, Vec<String>)> = vec![];
+        let mut rows = vec![];
+        for frame in &received.frames {
+            if word(frame, 1) == 2 {
+                rows = order(frame);
+                continue;
+            }
+            let (first, end) = (word(frame, 4), word(frame, 4) + word(frame, 5));
+            chunks.retain(|(old, _)| old.start < first || end < old.end);
+            chunks.push((first..end, names_in(frame)));
+        }
+        let name = |number: &u32| {
+            let mut chunks = chunks.iter().rev();
+            let (numbers, names) = chunks.find(|(numbers, _)| numbers.contains(number))?;
+            names.get((number - numbers.start) as usize).cloned()
+        };
+        (rows.iter().filter_map(name).collect(), chunks.len())
+    }
+
+    /// Sum of the sizes of the frames with entries since there were `sent` frames.
+    fn bytes_since(&self, sent: usize) -> usize {
+        let received = lock(&self.window.0);
+        let entries = received.frames[sent..].iter().filter(|f| word(f, 1) == 1);
+        entries.map(Vec::len).sum()
+    }
+
+    fn refresh(&self) {
+        let context = self.runtime.context().for_window(WindowId(1));
+        let listing = self.listing;
+        let answer = context.call::<RefreshListing>(ListingParams { listing });
+        answer.unwrap();
+    }
+
+    /// Only the test looks at the folder from now on.
+    fn follow_by_hand(&self) -> (Arc<Open>, Context) {
+        self.browse.schedule.remove(self.listing);
+        let open = self.browse.get(self.listing).unwrap();
+        (open, self.runtime.context().for_window(WindowId(1)))
+    }
+
+    fn wait(&self, what: &str, done: impl Fn(&Self) -> bool) {
+        let limit = Instant::now() + LONG;
+        while !done(self) {
+            assert!(Instant::now() < limit, "{what}: {} rows", self.rows().len());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn progress(&self) -> Vec<Option<String>> {
+        lock(&self.window.0).progress.clone()
+    }
+
+    fn end(self) {
+        self.runtime.window_closed(WindowId(1));
+        let _ = fs::remove_dir_all(&self.folder);
+    }
+}
+
+/// The names in a frame with entries; see `listing::encode_entries`.
+fn names_in(frame: &[u8]) -> Vec<String> {
+    let count = word(frame, 5) as usize;
+    let offsets = 32 + count * 24 + (count * 4).next_multiple_of(8);
+    let extensions = offsets + ((count + 1) * 4).next_multiple_of(8);
+    let kinds = extensions + (count * 2).next_multiple_of(8);
+    let names = kinds + count.next_multiple_of(8);
+    let offset = |i: usize| names + word(&frame[offsets..], i) as usize * 2;
+    let name = |i| -> String {
+        let (units, _) = frame[offset(i)..offset(i + 1)].as_chunks::<2>();
+        String::from_utf16_lossy(
+            &units
+                .iter()
+                .map(|u| u16::from_le_bytes(*u))
+                .collect::<Vec<_>>(),
+        )
+    };
+    (0..count).map(name).collect()
+}
+
+/// Gives a folder another name. Windows refuses that while somebody, for example a virus
+/// scanner, has a file inside open.
+fn move_folder(from: &Path, to: &Path) {
+    let limit = Instant::now() + LONG;
+    while let Err(error) = fs::rename(from, to) {
+        assert!(Instant::now() < limit, "{error}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn units(text: &str) -> Vec<u16> {
+    text.encode_utf16().collect()
+}
+
+#[test]
+fn reported_changes_are_sent_with_the_rows_concerned() {
+    let files: Vec<String> = (0..500).map(|i| format!("{i:03}")).collect();
+    let files: Vec<&str> = files.iter().map(String::as_str).collect();
+    let live = Live::new("live", &files, None, LONG);
+    let number = |name: &str| {
+        let mut rows = live.rows().into_iter();
+        rows.find(|(_, other)| other == name)
+            .map(|(entry, _)| entry)
+    };
+    let (renamed, removed) = (number("250").unwrap(), number("007").unwrap());
+    let sent = lock(&live.window.0).frames.len();
+
+    fs::rename(live.folder.join("250"), live.folder.join("新名称")).unwrap();
+    fs::remove_file(live.folder.join("007")).unwrap();
+    fs::write(live.folder.join("new"), "1").unwrap();
+    live.reports.tell(|changes| {
+        changes.rename(&units("250"), &units("新名称"));
+        for name in ["007", "new", "never seen"] {
+            changes.touch(&units(name));
+        }
+    });
+    live.wait("three changes", |live| live.names().contains(&"new".into()));
+    assert_eq!((number("新名称"), number("007")), (Some(renamed), None));
+    assert_eq!((number("new"), live.rows().len()), (Some(500), 500));
+    assert!(live.rows().iter().all(|(entry, _)| *entry != removed));
+    {
+        // Not all rows again, only those that are new or different.
+        let received = lock(&live.window.0);
+        let entries = received.frames[sent..].iter().filter(|f| word(f, 1) == 1);
+        let count: u32 = entries.map(|frame| word(frame, 5)).sum();
+        assert!((2..=66).contains(&count), "{count}");
+    }
+    // Reports about things that are as they were lead to nothing.
+    let sent = lock(&live.window.0).frames.len();
+    live.reports.tell(|changes| changes.touch(&units("new")));
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(lock(&live.window.0).frames.len(), sent);
+    let mut times = [0, 1, 2, 3, 4].map(|i| {
+        let name = format!("later {i}");
+        fs::write(live.folder.join(&name), "").unwrap();
+        let began = Instant::now();
+        live.reports.tell(|changes| changes.touch(&units(&name)));
+        live.wait("a new file", |live| live.names().contains(&name));
+        began.elapsed()
+    });
+    // A runner that others use as well can be slow now and then.
+    times.sort();
+    assert!(times[2] < Duration::from_millis(500), "{times:?}");
+    live.end();
+}
+
+#[test]
+fn ten_thousand_files_in_a_second_all_arrive() {
+    let live = Live::new("many", &["first"], None, LONG);
+    let mut most = 0;
+    let began = Instant::now();
+    for i in 0..10_000 {
+        let name = format!("{i}.txt");
+        fs::write(live.folder.join(&name), "").unwrap();
+        live.reports.tell(|changes| {
+            changes.touch(&units(&name));
+            most = most.max(changes.names.len());
+        });
+    }
+    for i in (0..10_000).step_by(2) {
+        let name = format!("{i}.txt");
+        fs::remove_file(live.folder.join(&name)).unwrap();
+        live.reports.tell(|changes| changes.touch(&units(&name)));
+    }
+    live.wait("all changes", |live| live.rows().len() == 5001);
+    assert!(most <= changes::NAMES);
+    // Rows did not wait for the end, and there was not a frame for every file.
+    let frames = lock(&live.window.0).frames.len();
+    // Two for each look, and those are 200 ms apart.
+    let most = 2 * (began.elapsed().as_millis() / 200 + 2);
+    assert!((4..=most as usize).contains(&frames), "{frames} {most}");
+    let (names, kept) = live.received();
+    assert!(names == live.names() && kept <= 66, "{kept}");
+    live.end();
+}
+
+#[test]
+fn names_that_keep_changing_take_no_more_and_more_room() {
+    const FILES: usize = 200;
+    const ROUNDS: usize = 45;
+    let name = |round: usize, i: usize| format!("{round} {i}.tmp");
+    let live = Live::new("rounds", &["kept"], None, LONG);
+    let open = live.browse.get(live.listing).unwrap();
+    let (mut entries, mut bytes) = (vec![], vec![]);
+    for round in 1..=ROUNDS {
+        let sent = lock(&live.window.0).frames.len();
+        for i in 0..FILES {
+            fs::write(live.folder.join(name(round, i)), "").unwrap();
+        }
+        // After that, so that no new file is known by what one of these was.
+        for i in (0..FILES).filter(|_| round > 1) {
+            fs::remove_file(live.folder.join(name(round - 1, i))).unwrap();
+        }
+        live.refresh();
+        let names = live.names();
+        assert!(names.len() == FILES + 1 && names.contains(&name(round, 0)));
+        assert_eq!(live.received().0, names, "{round}");
+        entries.push(lock(&open.shown).folder.entries().len());
+        bytes.push(live.bytes_since(sent));
+    }
+    // There is a limit, although no number is used twice.
+    let most = |of: &[usize]| of.iter().copied().max().unwrap();
+    assert!(most(&entries) <= 4096 + 3 * FILES + 1, "{entries:?}");
+    assert!(most(&bytes) < 100 * (FILES + 64) * 2, "{bytes:?}");
+    let last = live.rows().iter().map(|(number, _)| *number).max();
+    assert!(last >= Some((FILES * ROUNDS) as u32));
+    assert!(live.received().1 <= 66);
+    live.end();
+}
+
+#[test]
+fn a_new_name_that_nobody_reported_leaves_the_item_its_number() {
+    let live = Live::new("new-names", &["a.txt", "b.txt", "照片.jpg"], None, LONG);
+    let mut before = live.rows();
+    for (from, to) in [
+        ("a.txt", "z.txt"),
+        ("b.txt", "B.TXT"),
+        ("照片.jpg", "a.jpg"),
+    ] {
+        // In two steps, because not every system takes a new letter case for a new name.
+        fs::rename(live.folder.join(from), live.folder.join("between")).unwrap();
+        fs::rename(live.folder.join("between"), live.folder.join(to)).unwrap();
+        before.iter_mut().find(|row| row.1 == from).unwrap().1 = to.to_owned();
+    }
+    live.refresh();
+    let mut after = live.rows();
+    let names: Vec<_> = after.iter().map(|(_, name)| name.as_str()).collect();
+    assert_eq!(names, ["a.jpg", "B.TXT", "z.txt"]);
+    assert_eq!(live.received().0, names);
+    before.sort();
+    after.sort();
+    assert_eq!(after, before);
+    live.end();
+}
+
+#[test]
+fn a_folder_that_disappears_is_reported_and_comes_back() {
+    let live = Live::new("lost", &["a"], None, Duration::from_millis(200));
+    let elsewhere = live.folder.with_extension("moved");
+    move_folder(&live.folder, &elsewhere);
+    live.reports.tell(|changes| changes.lost = true);
+    live.wait("an error", |live| live.progress().len() == 1);
+    assert_eq!(live.progress(), [Some("notFound".into())]);
+    assert_eq!(live.reports.watched(), 0);
+    // The rows stay meanwhile.
+    assert_eq!(live.names(), ["a"]);
+
+    fs::write(elsewhere.join("b"), "").unwrap();
+    move_folder(&elsewhere, &live.folder);
+    live.wait("the folder", |live| live.names() == ["a", "b"]);
+    live.wait("the end of the error", |live| live.progress().len() == 2);
+    assert_eq!(live.progress()[1], None);
+    assert_eq!(live.reports.watched(), 1);
+    live.end();
+}
+
+/// The recycle bin takes folders in the same way: Windows has nothing to report then.
+#[test]
+fn a_folder_that_is_moved_away_without_a_report_is_noticed() {
+    let live = Live::new("away", &["a"], None, Duration::from_millis(200));
+    let elsewhere = live.folder.with_extension("moved");
+    move_folder(&live.folder, &elsewhere);
+    live.wait("an error", |live| !live.progress().is_empty());
+    assert_eq!(live.progress(), [Some("notFound".into())]);
+    assert_eq!(
+        (live.reports.watched(), live.names()),
+        (0, vec!["a".into()])
+    );
+
+    // It comes back, and is exchanged for another one before anybody looks.
+    move_folder(&elsewhere, &live.folder);
+    live.wait("the folder", |live| live.reports.watched() == 1);
+    let other = live.folder.with_extension("other");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("b"), "").unwrap();
+    move_folder(&live.folder, &elsewhere);
+    move_folder(&other, &live.folder);
+    live.wait("the other folder", |live| live.names() == ["b"]);
+    live.wait("its reports", |live| live.reports.watched() == 1);
+    fs::remove_dir_all(elsewhere).unwrap();
+    live.end();
+}
+
+#[test]
+fn another_reason_why_a_folder_cannot_be_read_is_told_as_well() {
+    let live = Live::new("reasons", &["a"], None, Duration::from_millis(200));
+    let elsewhere = live.folder.with_extension("moved");
+    move_folder(&live.folder, &elsewhere);
+    fs::write(&live.folder, "").unwrap();
+    live.reports.tell(|changes| changes.lost = true);
+    let told = |live: &Live, code: Option<&str>| {
+        let last = live.progress().last().cloned();
+        last.is_some_and(|last| last.as_deref() == code)
+    };
+    live.wait("a file", |live| told(live, Some("notAFolder")));
+    fs::remove_file(&live.folder).unwrap();
+    live.wait("nothing", |live| told(live, Some("notFound")));
+    move_folder(&elsewhere, &live.folder);
+    live.wait("the folder", |live| told(live, None));
+    live.end();
+}
+
+#[test]
+fn a_moved_folder_is_noticed_when_something_changes_in_it() {
+    // Reports go on, because the folder is still the same one.
+    let live = Live::new("renamed", &["a"], None, LONG);
+    let elsewhere = live.folder.with_extension("moved");
+    move_folder(&live.folder, &elsewhere);
+    live.reports.tell(|changes| changes.touch(&units("a")));
+    live.wait("an error", |live| !live.progress().is_empty());
+    assert_eq!(live.names(), ["a"]);
+    fs::remove_dir_all(elsewhere).unwrap();
+    live.end();
+}
+
+#[test]
+fn closing_ends_the_reports() {
+    let live = Live::new("ends-reports", &["a"], None, LONG);
+    assert_eq!(live.reports.watched(), 1);
+    let context = live.runtime.context().for_window(WindowId(1));
+    let listing = live.listing;
+    context
+        .call::<CloseListing>(ListingParams { listing })
+        .unwrap();
+    live.wait("the end of the reports", |live| live.reports.watched() == 0);
+    // One that is still on its way.
+    let sent = lock(&live.window.0).frames.len();
+    live.reports.tell(|changes| changes.read_all());
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(lock(&live.window.0).frames.len(), sent);
+    live.end();
+}
+
+/// Whatever is reported while the folder is being looked at.
+#[test]
+fn reports_that_arrive_at_any_moment_are_not_lost() {
+    let reports: [fn(&mut changes::Changes); 2] =
+        [|changes| changes.read_all(), |changes| changes.lost = true];
+    let live = Live::new("moments", &["a"], None, LONG * 2);
+    let (open, context) = live.follow_by_hand();
+    for i in 0..600_u32 {
+        let name = i.to_string();
+        fs::write(live.folder.join(&name), "").unwrap();
+        live.reports.tell(|changes| changes.touch(&units("a")));
+        let start = std::sync::Barrier::new(2);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                start.wait();
+                (0..i % 60 * 40).for_each(|_| std::hint::spin_loop());
+                live.reports.tell(reports[i as usize % 2]);
+            });
+            start.wait();
+            open.follow(&context);
+        });
+        open.follow(&context);
+        let rows = lock(&open.shown).folder.len();
+        assert_eq!((rows, live.reports.watched()), (i as usize + 2, 1));
+        fs::remove_file(live.folder.join(&name)).unwrap();
+        fs::write(live.folder.join(format!("{name} kept")), "").unwrap();
+        live.reports.tell(|changes| {
+            changes.touch(&units(&name));
+            changes.touch(&units(&format!("{name} kept")));
+        });
+        open.follow(&context);
+    }
+    live.end();
+}
+
+#[test]
+fn reports_that_end_although_the_folder_is_there_begin_again() {
+    let live = Live::new("again", &["a"], None, LONG * 2);
+    let watched = |live: &Live| lock(&live.reports.0).len();
+    // A drive is to be ejected, and nobody opens anything on it until that is over.
+    let time = Duration::from_millis(600);
+    let began = Instant::now();
+    live.reports.tell(|changes| {
+        changes.lost = true;
+        changes.not_before = Some(began + time);
+    });
+    fs::write(live.folder.join("b"), "").unwrap();
+    live.wait("the folder", |live| live.names() == ["a", "b"]);
+    assert!(began.elapsed() >= time);
+    assert_eq!((watched(&live), live.reports.watched()), (2, 1));
+    // It could not be ejected.
+    live.reports.tell(|changes| {
+        changes.lost = true;
+        changes.not_before = Some(Instant::now() + LONG * 2);
+    });
+    live.reports.tell(|changes| changes.not_before = None);
+    live.wait("new reports", |live| watched(live) == 3);
+    fs::write(live.folder.join("c"), "").unwrap();
+    live.reports.tell(|changes| changes.touch(&units("c")));
+    live.wait("a new file", |live| live.names().len() == 3);
+    live.end();
+}
+
+#[test]
+fn a_short_name_in_a_report_leads_to_the_item() {
+    let live = Live::new("short", &["a"], None, LONG * 2);
+    fs::write(live.folder.join("a long name.html"), "").unwrap();
+    live.reports
+        .tell(|changes| changes.touch(&units("ALONGN~1.HTM")));
+    live.wait("a new file", |live| live.names().len() == 2);
+    live.end();
+}
+
+/// Its handles are not closed before the lock is free.
+struct Stuck(Arc<Mutex<()>>);
+
+struct StuckHandle(Arc<Mutex<()>>);
+
+impl Drop for StuckHandle {
+    fn drop(&mut self) {
+        drop(lock(&self.0));
+    }
+}
+
+impl Source for Stuck {
+    fn watch(&self, _: &Path, _: watch::Listener) -> std::io::Result<Box<dyn Send>> {
+        Ok(Box::new(StuckHandle(self.0.clone())))
+    }
+}
+
+#[test]
+fn a_window_closes_although_a_drive_does_not_let_go() {
+    let stuck = Arc::new(Mutex::new(()));
+    let source = Arc::new(Stuck(stuck.clone()));
+    let live = Live::new("stuck", &["a"], Some(source), LONG);
+    let held = lock(&stuck);
+    let (send, closed) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            live.runtime.window_closed(WindowId(1));
+            send.send(()).unwrap();
+        });
+        let closed = closed.recv_timeout(LONG);
+        drop(held);
+        assert_eq!(closed, Ok(()));
+    });
+    live.end();
+}
+
+/// Numbers that look random and are the same every time.
+pub struct Random(pub u64);
+
+impl Random {
+    pub fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+
+    pub fn below(&mut self, limit: usize) -> usize {
+        (self.next() % limit as u64) as usize
+    }
+}
+
+/// A folder on the disk that changes at random, and what is known about it.
+struct Changing<'a> {
+    live: &'a Live,
+    reports: watch::Listener,
+    random: Random,
+    /// Names, and a number for every file, by what is the same name for Windows.
+    items: BTreeMap<String, (String, u64)>,
+    files: u64,
+    /// Something was not reported.
+    secret: bool,
+}
+
+impl Changing<'_> {
+    fn name(&mut self) -> String {
+        let number = self.random.below(300);
+        let start = ["a", "É", "报告 ", "行 ", "z-"][number % 5];
+        let end = [".txt", "", ".JPG"][number % 3];
+        format!("{start}{number}{end}")
+    }
+
+    fn free_name(&mut self) -> String {
+        loop {
+            let name = self.name();
+            if !self.items.contains_key(&name.to_lowercase()) {
+                return name;
+            }
+        }
+    }
+
+    /// Takes one of the files out.
+    fn any(&mut self) -> (String, u64) {
+        let place = self.random.below(self.items.len());
+        let key = self.items.keys().nth(place).unwrap().clone();
+        self.items.remove(&key).unwrap()
+    }
+
+    fn put(&mut self, name: String, file: u64) {
+        self.items.insert(name.to_lowercase(), (name, file));
+    }
+
+    fn write(&mut self, name: &str) -> u64 {
+        self.files += 1;
+        let contents = vec![b'.'; self.files as usize % 1000];
+        fs::write(self.live.folder.join(name), contents).unwrap();
+        self.tell(|changes| changes.touch(&units(name)));
+        self.files
+    }
+
+    fn delete(&self, name: &str) {
+        fs::remove_file(self.live.folder.join(name)).unwrap();
+        self.tell(|changes| changes.touch(&units(name)));
+    }
+
+    fn rename(&self, from: &str, to: &str) {
+        let folder = &self.live.folder;
+        fs::rename(folder.join(from), folder.join(to)).unwrap();
+        self.tell(|changes| changes.rename(&units(from), &units(to)));
+    }
+
+    fn tell(&self, report: impl FnOnce(&mut changes::Changes)) {
+        if !self.secret {
+            self.reports.tell(report);
+        }
+    }
+
+    fn change(&mut self) {
+        match self.random.below(8) {
+            0 | 1 => {
+                let name = self.free_name();
+                let file = self.write(&name);
+                self.put(name, file);
+            }
+            2 => {
+                let (name, _) = self.any();
+                self.delete(&name);
+            }
+            3 => {
+                let to = self.free_name();
+                let (from, file) = self.any();
+                self.rename(&from, &to);
+                self.put(to, file);
+            }
+            4 => {
+                // Onto another one, which is gone then.
+                let ((from, file), (to, _)) = (self.any(), self.any());
+                self.rename(&from, &to);
+                self.put(to, file);
+            }
+            5 => {
+                let ((a, first), (b, second)) = (self.any(), self.any());
+                for (from, to) in [(&*a, "between"), (&*b, &*a), ("between", &*b)] {
+                    self.rename(from, to);
+                }
+                self.put(b, first);
+                self.put(a, second);
+            }
+            6 => {
+                let (from, file) = self.any();
+                let to = from.to_lowercase();
+                let to = if from == to { from.to_uppercase() } else { to };
+                // Not every system takes a new letter case for a new name.
+                self.rename(&from, "between");
+                self.rename("between", &to);
+                self.put(to, file);
+            }
+            _ => {
+                // As some programs save.
+                let (name, _) = self.any();
+                let file = self.write("new.tmp");
+                self.rename(&name, "old.tmp");
+                self.rename("new.tmp", &name);
+                self.delete("old.tmp");
+                self.put(name, file);
+            }
+        }
+    }
+}
+
+/// Rows as `browse.open` shows them now.
+fn opened_again(live: &Live, view: &ViewSpec) -> Vec<String> {
+    let context = live.runtime.context().for_window(WindowId(2));
+    let before = lock(&live.window.0).frames.len();
+    let opened = context.call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+        path: path_text(&live.folder),
+        view: view.clone(),
+        elevated: false,
+    });
+    let listing = opened.unwrap().listing;
+    let frames = lock(&live.window.0).frames.split_off(before);
+    let rows = described(live, listing, &order(frames.last().unwrap()));
+    let params = ListingParams { listing };
+    context.call::<CloseListing>(params).unwrap();
+    rows
+}
+
+/// Everything about the rows with these numbers, which are different ones.
+fn described(live: &Live, listing: ListingId, numbers: &[u32]) -> Vec<String> {
+    assert_eq!(numbers.iter().collect::<HashSet<_>>().len(), numbers.len());
+    let open = live.browse.get(listing).unwrap();
+    let shown = lock(&open.shown);
+    let row = |&number: &u32| {
+        let row = &shown.folder.rows(number..number + 1)[0];
+        let name = String::from_utf16_lossy(row.name);
+        let times = (row.created_ms, row.modified_ms);
+        format!("{name} {:?} {:?} {times:?}", row.size, row.kind)
+    };
+    numbers.iter().map(row).collect()
+}
+
+fn some_view(random: &mut Random) -> ViewSpec {
+    let mut view = view(["", "", "a", "1"][random.below(4)]);
+    view.sort = [SortKey::Name, SortKey::Name, SortKey::Size, SortKey::Kind][random.below(4)];
+    view.descending = random.below(2) == 0;
+    if random.below(3) == 0 {
+        view.collation = ChineseCollation::Stroke;
+    }
+    view
+}
+
+/// After any changes the rows are the same as when the folder is opened again, and no number
+/// passes from a file that is still there to another one.
+///
+/// `BROWSE_SEEDS=5000 cargo test -p gf-browse random_changes_end` tries more of them.
+#[test]
+fn random_changes_end_like_opening_the_folder_again() {
+    let seeds = std::env::var("BROWSE_SEEDS").map_or(8, |seeds| seeds.parse().unwrap());
+    for seed in 1..=seeds {
+        random_changes(seed);
+    }
+}
+
+fn random_changes(seed: u64) {
+    const STEPS: usize = 60;
+    let live = Live::new(&format!("random-{seed}"), &[], None, LONG * 2);
+    let (open, context) = live.follow_by_hand();
+    let mut changing = Changing {
+        live: &live,
+        reports: lock(&live.reports.0)[0].clone(),
+        random: Random(seed * 0x9E37_79B9),
+        items: BTreeMap::new(),
+        files: 0,
+        secret: true,
+    };
+    for _ in 0..150 {
+        let name = changing.free_name();
+        let file = changing.write(&name);
+        changing.put(name, file);
+    }
+    live.refresh();
+    let mut shown_view = view("");
+    // The file that every number stands for.
+    let mut known: HashMap<u32, u64> = HashMap::new();
+    for step in 0..STEPS {
+        changing.secret = changing.random.below(10) == 0;
+        let changes = 1 + changing.random.below(4) * changing.random.below(2);
+        for _ in 0..changes {
+            changing.change();
+        }
+        if changing.random.below(4) == 0 {
+            shown_view = some_view(&mut changing.random);
+            set_view(&context, live.listing, shown_view.clone());
+        }
+        if changing.secret || changing.random.below(6) == 0 {
+            live.refresh();
+        } else {
+            open.follow(&context);
+        }
+
+        let rows = live.rows();
+        let numbers: Vec<u32> = rows.iter().map(|(number, _)| *number).collect();
+        let now = described(&live, live.listing, &numbers);
+        let expected = opened_again(&live, &shown_view);
+        let differs = now.iter().zip(&expected).find(|(row, other)| row != other);
+        assert!(now == expected, "seed {seed}, step {step}: {differs:?}");
+        let names: Vec<_> = rows.iter().map(|(_, name)| name.clone()).collect();
+        assert_eq!(live.received().0, names, "seed {seed}, step {step}");
+        if shown_view.filter.is_empty() {
+            assert_eq!(rows.len(), changing.items.len());
+        }
+        if changing.secret {
+            // Only the names tell which item is which then.
+            known.clear();
+        }
+        let files: HashSet<u64> = changing.items.values().map(|(_, file)| *file).collect();
+        for (number, name) in rows {
+            let file = changing.items[&name.to_lowercase()].1;
+            let before = known.insert(number, file).filter(|&before| before != file);
+            let passed_on = before.is_some_and(|before| files.contains(&before));
+            assert!(!passed_on, "seed {seed}, step {step}: {name}");
+        }
+    }
+    live.end();
+}
+
+/// Like a network drive that reports nothing.
+struct Silent;
+
+impl Source for Silent {
+    fn watch(&self, _: &Path, _: watch::Listener) -> std::io::Result<Box<dyn Send>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
+#[test]
+fn a_new_file_changes_the_time_of_its_folder() {
+    let check = Duration::from_millis(500);
+    let live = Live::new("time", &["a"], Some(Arc::new(Silent)), check);
+    let write = |name: &str| fs::write(live.folder.join(name), "").unwrap();
+    for i in 0..5 {
+        if i < 4 {
+            // Both files come within one step of the clock, and only the first one is read.
+            write(&format!("{i} before"));
+            live.refresh();
+        } else {
+            std::thread::sleep(check * 6);
+        }
+        let began = Instant::now();
+        let time = fs::metadata(&live.folder).unwrap().modified().unwrap();
+        write(&format!("{i} after"));
+        // The steps of Windows are long enough.
+        if cfg!(unix) && i < 4 {
+            let folder = fs::File::open(&live.folder).unwrap();
+            folder.set_modified(time).unwrap();
+        }
+        let count = 2 * (i + 1) + usize::from(i < 4);
+        live.wait("a new file", |live| live.names().len() == count);
+        // Without the time it would be found when everything is read again, after twelve checks.
+        assert!(began.elapsed() < check * 9, "{i}");
+    }
+    live.end();
+}
+
+#[test]
+fn a_folder_without_reports_is_checked() {
+    let check = Duration::from_millis(100);
+    let live = Live::new("checked", &["a"], Some(Arc::new(Silent)), check);
+    fs::write(live.folder.join("b"), "").unwrap();
+    live.wait("a new file", |live| live.names() == ["a", "b"]);
+    // The time of the folder does not tell about this one.
+    let entries = |live: &Live| {
+        let received = lock(&live.window.0);
+        let entries = received.frames.iter().filter(|frame| word(frame, 1) == 1);
+        entries.count()
+    };
+    let sent = entries(&live);
+    fs::write(live.folder.join("a"), "123").unwrap();
+    live.wait("a new size", |live| entries(live) > sent);
+    live.end();
+}
+
+#[test]
+fn operations_of_the_application_show_at_once_without_reports() {
+    let files = ["a", "b", "x", "y"];
+    // A check would come too late.
+    let live = Live::new("operated", &files, Some(Arc::new(Silent)), LONG * 2);
+    let before = live.rows();
+    let path = |name: &str| path_text(live.folder.join(name));
+    let change = |from: &str, to: &str| gf_contracts::ops::PathChange {
+        from: path(from),
+        to: path(to),
+    };
+    for (from, to) in [("a", "c"), ("x", "between"), ("y", "x"), ("between", "y")] {
+        fs::rename(live.folder.join(from), live.folder.join(to)).unwrap();
+    }
+    fs::remove_file(live.folder.join("b")).unwrap();
+    for new in ["d", "e"] {
+        fs::write(live.folder.join(new), "").unwrap();
+    }
+    live.runtime.context().emit(ItemsChanged {
+        task: gf_contracts::TaskId(1),
+        started_ms: 0,
+        destination: None,
+        created: vec![path("d")],
+        moved: vec![change("a", "c"), change("x", "y"), change("y", "x")],
+        restored: vec![gf_contracts::ops::RestoredItem {
+            from: path("elsewhere/e"),
+            to: path("e"),
+            deleted_ms: Some(1),
+        }],
+        removed: vec![path("b")],
+    });
+    live.wait("the result", |live| {
+        live.names() == ["c", "d", "e", "x", "y"]
+    });
+    let number = |row: usize| live.rows()[row].0;
+    let renamed = [0, 3, 2].map(|row| before[row].0);
+    assert_eq!([number(0), number(3), number(4)], renamed);
+    live.end();
 }
