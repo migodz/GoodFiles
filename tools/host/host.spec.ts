@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { appPath, launch, newDataFolder, type RunningApp, request } from "./launch";
+import { appPath, launch, newDataFolder, type RunningApp, removeFolder, request } from "./launch";
 import { windowState } from "./windows";
 
 const OUT = "test-results/host";
@@ -28,9 +28,7 @@ test.afterAll(async () => {
   try {
     await app?.close();
   } finally {
-    for (const path of [folder, data]) {
-      rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    }
+    for (const path of [folder, data]) await removeFolder(path);
   }
 });
 
