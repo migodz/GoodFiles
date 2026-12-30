@@ -5,6 +5,7 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type RefObject,
+  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -50,7 +51,7 @@ const watchNarrow = (changed: () => void) => {
 };
 
 /** What floats above the bar and is closed by a press elsewhere. */
-const OPENED = "[popover]:is([role='menu'], [role='dialog'])";
+const OPENED = ":is([role='menu'], [role='dialog']):popover-open";
 /** Where a press also does what it does without a menu: in what floats, and on the conditions. */
 const KEEPS_CLICKS = "[popover], [role='toolbar'], input";
 
@@ -87,6 +88,15 @@ export function CommandBar() {
     }
   }, [open, calls]);
 
+  useEffect(() => {
+    // Listens before the menu does, which is closed by the same press.
+    const press = () => {
+      closesMenu.current = dialog.current?.querySelector(OPENED) != null;
+    };
+    addEventListener("pointerdown", press, { capture: true, passive: true });
+    return () => removeEventListener("pointerdown", press, { capture: true });
+  }, []);
+
   const onMouseDown = (event: MouseEvent) => {
     pressedOutside.current = event.target === event.currentTarget;
     // The field keeps the keyboard, wherever in the dialog the mouse is used.
@@ -103,10 +113,6 @@ export function CommandBar() {
       // It is told late: a command may have opened the bar again by now.
       onClose={() => !dialog.current?.open && closeCommandBar()}
       onKeyDown={(event) => onKeyDown(event, input)}
-      onPointerDownCapture={({ currentTarget }) => {
-        // It is still there while it fades out.
-        closesMenu.current = currentTarget.querySelector(OPENED) !== null;
-      }}
       onClickCapture={(event) => {
         const target = event.target as Element;
         if (closesMenu.current && event.detail > 0 && !target.closest(KEEPS_CLICKS)) {
@@ -449,12 +455,15 @@ function Failed() {
   );
 }
 
-/** While a condition has the keyboard. */
-const conditionHints = (set: boolean): [keys: string, label: string][] => [
-  ["←+→", "select"],
-  ...(set ? [["Delete", "remove"] as [string, string]] : []),
-  ["Enter", "change"],
-];
+/** While a condition has the keyboard, or its choices. */
+const conditionHints = (opened: boolean, set: boolean): [keys: string, label: string][] =>
+  opened
+    ? [["Esc", "close"]]
+    : [
+        ["←+→", "select"],
+        ...(set ? [["Delete", "remove"] as [string, string]] : []),
+        ["Enter", "change"],
+      ];
 
 /** Keys that can be used now, and what they do. */
 function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label: string][] {
@@ -475,7 +484,7 @@ function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label:
 
 function Footer() {
   const { t } = useText();
-  const { shown, groups, current, typed, behind, focused, set } = useCommandBar(
+  const { shown, groups, current, typed, behind, focused, opened, set } = useCommandBar(
     useShallow((bar) => ({
       shown: bar.shown,
       groups: bar.groups,
@@ -483,7 +492,8 @@ function Footer() {
       typed: bar.text !== "",
       behind: bar.searching && isBehind(bar),
       focused: bar.focused !== null,
-      set: bar.focused !== null && isSet(bar.conditions, bar.focused),
+      opened: bar.focused === "opened",
+      set: bar.focused !== null && bar.focused !== "opened" && isSet(bar.conditions, bar.focused),
     })),
   );
   // While the list still belongs to an earlier text, Enter waits for the new one.
@@ -495,7 +505,7 @@ function Footer() {
       </span>
       {/* From right to left, so that the first ones go when there is no room. */}
       <span className={css.hints}>
-        {(focused ? conditionHints(set) : hintsFor(item, typed))
+        {(focused ? conditionHints(opened, set) : hintsFor(item, typed))
           .toReversed()
           .map(([keys, label]) => (
             <span key={label} className={css.hint}>

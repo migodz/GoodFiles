@@ -202,6 +202,14 @@ test("days in the wrong order stay open to be corrected", async ({ page }) => {
   await page.keyboard.press("Enter");
   await expect(to).toBeFocused();
   await expect(to).toHaveAttribute("aria-invalid", "true");
+  const done = page.getByRole("button", { name: "完成" });
+  await done.click();
+  await done.press("Enter");
+  await expect(to).toBeVisible();
+  await to.fill("2026-08-20");
+  await done.click();
+  await expect(to).toHaveCount(0);
+  await expect(chip(page, "修改日期：8 月 10 日至 8 月 20 日")).toBeVisible();
 });
 
 for (const lang of ["zh-CN", "en"]) {
@@ -226,9 +234,10 @@ for (const lang of ["zh-CN", "en"]) {
     const last = await button("tags").boundingBox();
     if (!box || !last) throw new Error("not drawn");
     expect(last.x + last.width).toBeLessThanOrEqual(box.x + box.width - 20);
-    // What is cut off can be read in full.
-    await button("modified").hover();
-    await expect(page.locator("[data-tip-cut]").filter({ hasText: "2025" }).last()).toBeVisible();
+    // What is cut off can be read in full, also with the keyboard.
+    await button("types").focus();
+    await page.keyboard.press("ArrowRight");
+    await expect(button("modified")).toBeFocused();
     await expect(page.locator("[popover]:popover-open")).toContainText("2025");
   });
 }
@@ -269,6 +278,7 @@ test("the footer says what the keys do on a condition", async ({ page }) => {
   await expect(footer).toContainText("更改");
   await expect(footer).not.toContainText("移除");
   await page.keyboard.press("Enter");
+  await expect(footer).toContainText("关闭");
   await page.keyboard.press("ArrowDown");
   await page.keyboard.press("Enter");
   await expect(footer).toContainText("移除");
@@ -289,7 +299,10 @@ test("a press elsewhere only closes the menu", async ({ page }) => {
     await menuGone(page);
     await expect(field(page)).toBeFocused();
   }
-  // Without a menu, it closes the bar.
+  // One that was closed already, and still fades out, does not take the press.
+  await chip(page, "类型").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
   await page.mouse.click(10, 500);
   await expect(page.getByRole("dialog")).toBeHidden();
 });

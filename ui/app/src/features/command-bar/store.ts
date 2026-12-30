@@ -16,6 +16,7 @@ import { startParams } from "../../core/params";
 import { markDrawn } from "../../core/perf";
 import { closeFloating } from "../frame/floating-sidebar";
 import { type Conditions, filtersOf, noConditions, onlyFiles } from "../search/conditions";
+import type { Focused } from "../search/conditions-row";
 import { type Query, SearchSession } from "../search/session";
 import { followTags } from "../search/tags";
 import {
@@ -57,8 +58,8 @@ interface CommandBar extends Asked {
   searching: boolean;
   /** `key` of the current item. */
   current: string | null;
-  /** The condition that has the keyboard, instead of the field. */
-  focused: keyof Conditions | null;
+  /** What has the keyboard instead of the field, if it belongs to the conditions. */
+  focused: Focused;
   /** The current item was chosen with the arrow keys and stays when the results change. */
   chosen: boolean;
 }

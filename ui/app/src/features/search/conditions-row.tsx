@@ -44,11 +44,14 @@ import {
 import css from "./conditions-row.module.css";
 import { followTags, useTags } from "./tags";
 
+/** A condition, `opened` for the choices of one, `null` for neither. */
+export type Focused = keyof Conditions | "opened" | null;
+
 interface Props {
   conditions: Conditions;
   onChange: (change: Partial<Conditions>) => void;
-  /** Which one has the keyboard, `null` when none has it any more. */
-  onFocused?: (id: keyof Conditions | null) => void;
+  /** What has the keyboard now. */
+  onFocused?: (focused: Focused) => void;
 }
 
 /** One stop for Tab. The arrow keys go from one to the next, and Delete removes one. */
@@ -86,7 +89,7 @@ export function ConditionsRow({ conditions, onChange, onFocused }: Props) {
       className={css.row}
       onKeyDown={onKeyDown}
       onFocus={({ target }) =>
-        onFocused?.((target.dataset.condition as keyof Conditions | undefined) ?? null)
+        onFocused?.((target.dataset.condition as keyof Conditions | undefined) ?? "opened")
       }
       onBlur={() => onFocused?.(null)}
       // What opens has the keyboard now, and not what surrounds the row.
@@ -138,6 +141,7 @@ function Condition(props: ConditionProps) {
           data-condition={id}
           aria-label={value === null ? undefined : t("search.conditionIs", { name, value })}
           aria-keyshortcuts={value === null ? undefined : "Delete"}
+          {...tip(value ?? undefined, { cut: true })}
           {...place}
           {...trigger}
           // The cross removes the condition, everything else opens its menu.
@@ -147,9 +151,7 @@ function Condition(props: ConditionProps) {
           }
         >
           <Glyph size={15} aria-hidden />
-          <span className={css.value} {...tip(value ?? undefined, { cut: true })}>
-            {value ?? otherwise}
-          </span>
+          <span className={css.value}>{value ?? otherwise}</span>
         </Chip>
       )}
     </MenuButton>
@@ -360,6 +362,7 @@ function Days(props: {
   const { value, onChange, onDone } = props;
   const { t } = useText();
   const reversed = isReversed(value);
+  const finish = () => !reversed && onDone();
   const field = (part: keyof Between): ComponentProps<typeof TextField> => ({
     type: "date",
     size: "compact",
@@ -368,7 +371,7 @@ function Days(props: {
     onChange: (day) => onChange({ ...value, [part]: day }),
     // Without it, a year can have six digits, and typing never gets to the month.
     max: "9999-12-31",
-    onSubmit: () => !reversed && onDone(),
+    onSubmit: finish,
   });
   return (
     <div className={css.days}>
@@ -384,7 +387,7 @@ function Days(props: {
         <Button variant="ghost" size="compact" onClick={() => onChange(null)}>
           {t("search.modified.clear")}
         </Button>
-        <Button variant="primary" size="compact" onClick={onDone}>
+        <Button variant="primary" size="compact" onClick={finish}>
           {t("search.modified.done")}
         </Button>
       </div>
