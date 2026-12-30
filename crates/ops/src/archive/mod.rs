@@ -35,6 +35,10 @@ use std::time::SystemTime;
 /// More entries than any real archive has.
 const MOST_ENTRIES: usize = 1_000_000;
 
+/// Bytes of all names together. A compressed archive can contain names that take up a thousand
+/// times its own size, and every name is kept in memory.
+const MOST_NAMES: usize = 256 << 20;
+
 /// The most memory a decoder may ask for. The archive decides how much it needs; 7-Zip and WinRAR
 /// use up to 1 GB with unusual settings.
 const MEMORY: u64 = 1100 << 20;
@@ -94,6 +98,11 @@ impl Format {
         let mut head = [0; 512];
         let mut file = File::open(archive).map_err(|e| failed(&e, archive))?;
         let length = fill(&mut file, &mut head).map_err(|e| failed(&e, archive))?;
+        // The other signatures are so short that they can be the name of the first entry in a TAR
+        // archive, such as a folder `BZhang`.
+        if tar::starts(&head[..length]) {
+            return Ok(Self::Tar(None));
+        }
         let filter = match &head[..length] {
             [b'P', b'K', 3, 4, ..] | [b'P', b'K', 5, 6, ..] => return Ok(Self::Zip),
             [b'7', b'z', 0xBC, 0xAF, 0x27, 0x1C, ..] => return Ok(Self::SevenZip),
@@ -102,7 +111,6 @@ impl Format {
             [b'B', b'Z', b'h', ..] => Filter::Bzip2,
             [0xFD, b'7', b'z', b'X', b'Z', 0, ..] => Filter::Xz,
             [0x28, 0xB5, 0x2F, 0xFD, ..] => Filter::Zstd,
-            head if tar::starts(head) => return Ok(Self::Tar(None)),
             // Damaged at the start, or something else with this extension. Reading tells.
             _ => {
                 return named
@@ -149,6 +157,25 @@ pub struct Listing {
     pub entries: Vec<Entry>,
     /// The archive is damaged after these entries.
     pub damaged: Option<ErrorInfo>,
+    tally: Tally,
+}
+
+/// Counts what the entries of an archive take up in memory.
+#[derive(Debug, Default)]
+struct Tally {
+    entries: usize,
+    names: usize,
+}
+
+impl Tally {
+    fn add(&mut self, name: usize, most_entries: usize) -> Result<()> {
+        self.entries += 1;
+        self.names += name;
+        if self.entries > most_entries || self.names > MOST_NAMES {
+            return Err(ErrorCode::TooLarge.into());
+        }
+        Ok(())
+    }
 }
 
 /// Lists an archive without unpacking it. A compressed TAR has no index and is read as a whole.
@@ -179,9 +206,7 @@ impl Visit for Listing {
     }
 
     fn entry(&mut self, entry: &Entry, _data: &mut Data<'_>) -> Result<()> {
-        if self.entries.len() == MOST_ENTRIES {
-            return Err(ErrorCode::TooLarge.into());
-        }
+        self.tally.add(entry.path.len(), MOST_ENTRIES)?;
         self.entries.push(entry.clone());
         Ok(())
     }
@@ -195,6 +220,11 @@ trait Visit {
 
     /// An error ends the reading.
     fn entry(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()>;
+
+    /// So many bytes had to be decoded only to reach a later entry. An error ends the reading.
+    fn skip(&mut self, _bytes: u64) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// Writes the content of an entry to the given place, once. The error is about the archive; the
@@ -210,13 +240,7 @@ fn read(
 ) -> Result<()> {
     let password = password.map(|secret| secret.0.as_str());
     let password = password.filter(|password| !password.is_empty());
-    let open = || -> Result<_> {
-        let file = File::open(archive).map_err(|e| failed(&e, archive))?;
-        Ok(Input {
-            file: BufReader::with_capacity(BUFFER, Checked { file, control }),
-            position: 0,
-        })
-    };
+    let open = || Input::open(archive, control);
     let result = match format {
         Format::Zip => zip::read(&open, password, visit),
         Format::SevenZip => sevenz::read(open()?, password, control, visit),
@@ -236,6 +260,16 @@ fn read(
 struct Input<'a> {
     file: BufReader<Checked<'a>>,
     position: u64,
+}
+
+impl<'a> Input<'a> {
+    fn open(archive: &Path, control: &'a Control) -> Result<Self> {
+        let file = File::open(archive).map_err(|e| failed(&e, archive))?;
+        Ok(Self {
+            file: BufReader::with_capacity(BUFFER, Checked { file, control }),
+            position: 0,
+        })
+    }
 }
 
 struct Checked<'a> {
@@ -317,6 +351,46 @@ fn receive(data: &mut Data<'_>, write: &mut dyn FnMut(&[u8]) -> Result<()>) -> R
     let mut sink = Sink { write, error: None };
     let result = data(&mut sink);
     sink.error.map_or(result, Err)
+}
+
+/// Decodes what is only in the way of a later entry. An error ends the reading.
+fn discard<T>(
+    control: &Control,
+    visit: &mut dyn Visit,
+    decode: impl FnOnce(&mut Sink<'_>) -> T,
+) -> Result<T> {
+    let mut nowhere = Sink {
+        write: &mut |data| {
+            control.check()?;
+            visit.skip(data.len() as u64)
+        },
+        error: None,
+    };
+    let result = decode(&mut nowhere);
+    nowhere.error.map_or(Ok(result), Err)
+}
+
+/// Computes the checksum of what passes.
+struct Summed<'a, R: ?Sized> {
+    from: &'a mut R,
+    crc: flate2::Crc,
+}
+
+impl<'a, R: Read + ?Sized> Summed<'a, R> {
+    fn new(from: &'a mut R) -> Self {
+        Self {
+            from,
+            crc: flate2::Crc::new(),
+        }
+    }
+}
+
+impl<R: Read + ?Sized> Read for Summed<'_, R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let length = self.from.read(buffer)?;
+        self.crc.update(&buffer[..length]);
+        Ok(length)
+    }
 }
 
 /// Which side of a [`copy`] failed.

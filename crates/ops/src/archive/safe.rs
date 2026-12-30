@@ -7,6 +7,9 @@ use gf_runtime::Result;
 /// Deeper than any real folder tree.
 const DEEPEST: usize = 256;
 
+/// Windows has no longer paths, in UTF-16 units.
+const LONGEST: usize = 32_767;
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct Part {
     pub name: String,
@@ -21,8 +24,12 @@ fn split(path: &str) -> impl Iterator<Item = &str> {
 }
 
 /// The path as it is listed and selected: `./a//b/` is `a/b`. Paths that lead elsewhere stay
-/// recognizable.
+/// recognizable. Of a path that is too long only the beginning is kept, which is still too long
+/// for [`parts`].
 pub fn plain(path: &str) -> String {
+    if let Some(end) = too_long(path) {
+        return path[..end].to_owned();
+    }
     let root = if path.starts_with(['/', '\\']) {
         "/"
     } else {
@@ -31,11 +38,28 @@ pub fn plain(path: &str) -> String {
     root.to_owned() + &split(path).collect::<Vec<_>>().join("/")
 }
 
+/// The end of the first character that is too much.
+fn too_long(path: &str) -> Option<usize> {
+    // One unit takes up at least one byte.
+    if path.len() <= LONGEST {
+        return None;
+    }
+    let mut units = 0;
+    let mut characters = path.char_indices();
+    characters.find_map(|(at, character)| {
+        units += character.len_utf16();
+        (units > LONGEST).then_some(at + character.len_utf8())
+    })
+}
+
 /// Refuses a path that leads out of the target folder. Characters and names that Windows does
 /// not accept are replaced: `a:b?.txt` becomes `a_b_.txt`, which also rules out writing to an
 /// alternate data stream, and `aux.txt` becomes `_aux.txt`.
 pub fn parts(path: &str) -> Result<Vec<Part>> {
     let refused = || Err(ErrorInfo::new(ErrorCode::InvalidName));
+    if too_long(path).is_some() {
+        return Err(ErrorCode::PathTooLong.into());
+    }
     if path.starts_with(['/', '\\']) {
         return refused();
     }

@@ -2,7 +2,7 @@
 
 use super::pack::{Item, Job, Output, Source, Stat, kept};
 use super::system;
-use super::{Entry, Kind, MEMORY, MOST_ENTRIES, Side, Visit, copy, damaged, safe};
+use super::{Entry, Kind, MEMORY, MOST_ENTRIES, Side, Summed, Visit, copy, damaged, discard, safe};
 use crate::control::Control;
 use gf_contracts::ops::CompressionLevel;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -30,7 +30,7 @@ pub fn read(
     let mut key = Password::empty();
     // Once something was decrypted correctly, later errors are damage and not a wrong password.
     let mut proven = false;
-    let archive = match Archive::read_with_memory_limit(&mut file, &key, memory) {
+    let mut archive = match Archive::read_with_memory_limit(&mut file, &key, memory) {
         Err(Error::PasswordRequired) => {
             // Even the names are encrypted.
             key = Password::from(password.ok_or(ErrorCode::PasswordRequired)?);
@@ -52,6 +52,14 @@ pub fn read(
         return Err(ErrorCode::TooLarge.into());
     }
 
+    // The library gives up the whole block after a wrong checksum, although the files behind it can
+    // be fine. So the checksums are compared here.
+    let sums: Vec<Option<u64>> = archive
+        .files
+        .iter_mut()
+        .map(|file| std::mem::take(&mut file.has_crc).then_some(file.crc))
+        .collect();
+
     for (index, block) in archive.blocks.iter().enumerate() {
         let is_aes = |id: &[u8]| id == EncoderMethod::ID_AES256_SHA256;
         let encrypted = block.coders.iter().any(|c| is_aes(c.encoder_method_id()));
@@ -68,18 +76,22 @@ pub fn read(
 
         let mut done = 0;
         let mut stop = None;
-        // The rest of a block is lost after an error.
+        // The rest of a block is lost when it cannot be decoded.
         let mut lost = ErrorInfo::new(ErrorCode::Corrupt);
         if needed > 0 {
             let result = decoder.for_each_entries(&mut |_, content| {
-                let mut unread = true;
                 let visited = visit.entry(&entries[done], &mut |to| {
-                    unread = false;
-                    match copy(content, to) {
-                        Ok(size) => {
-                            proven |= encrypted && size > 0;
-                            Ok(())
-                        }
+                    let mut content = Summed::new(content);
+                    match copy(&mut content, to) {
+                        Ok(_) => match sums[first + done] {
+                            Some(sum) if sum != u64::from(content.crc.sum()) => {
+                                Err(wrong(encrypted && !proven))
+                            }
+                            sum => {
+                                proven |= encrypted && sum.is_some();
+                                Ok(())
+                            }
+                        },
                         Err(Side::From(e)) => Err(failed(&e.into(), encrypted && !proven)),
                         Err(Side::To(e)) => Err(damaged(&e)),
                     }
@@ -89,16 +101,18 @@ pub fn read(
                     stop = Some(error);
                     return Ok(false);
                 }
-                if unread && done < needed {
-                    let mut nowhere = super::Sink {
-                        write: &mut |_| control.check(),
-                        error: None,
-                    };
-                    if let Err(Side::From(e) | Side::To(e)) = copy(content, &mut nowhere) {
-                        return Err(e.into());
+                if done == needed {
+                    return Ok(false);
+                }
+                // Nothing is left after an entry that was read.
+                match discard(control, visit, |nowhere| copy(content, nowhere)) {
+                    Ok(Ok(_)) => Ok(true),
+                    Ok(Err(Side::From(e) | Side::To(e))) => Err(e.into()),
+                    Err(error) => {
+                        stop = Some(error);
+                        Ok(false)
                     }
                 }
-                Ok(done < needed)
             });
             if let Some(error) = stop {
                 return Err(error);
@@ -172,8 +186,16 @@ fn failed(error: &Error, maybe_password: bool) -> ErrorInfo {
         Error::Io(e, _) | Error::MaybeBadPassword(e) if e.raw_os_error().is_some() => {
             ErrorInfo::from_io(e)
         }
-        _ if maybe_password => ErrorCode::PasswordRequired.into(),
-        _ => ErrorCode::Corrupt.into(),
+        _ => wrong(maybe_password),
+    }
+}
+
+/// The content makes no sense.
+fn wrong(maybe_password: bool) -> ErrorInfo {
+    if maybe_password {
+        ErrorCode::PasswordRequired.into()
+    } else {
+        ErrorCode::Corrupt.into()
     }
 }
 

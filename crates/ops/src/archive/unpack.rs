@@ -1,4 +1,4 @@
-use super::{Data, Entry, Format, Kind, MOST_ENTRIES, Visit, read, receive, safe, system};
+use super::{Data, Entry, Format, Kind, MOST_ENTRIES, Tally, Visit, read, receive, safe, system};
 use crate::control::Control;
 use crate::names;
 use crate::paths::failed;
@@ -31,15 +31,21 @@ pub struct Renamed {
     pub to: PathBuf,
 }
 
-/// Protects against archives that are small and unpack to far more than the drive can hold.
+/// Protects against archives that are small and unpack to far more than anyone expects.
+///
+/// An archive may unpack to the largest of three amounts: `allowed`, `ratio` times its own size,
+/// and half of what was free on the drive. Files with long runs of the same byte, such as disk
+/// images, get far beyond every ratio in 7z, bzip2 and Zstandard. No size that the archive states
+/// tells them from an attack, but both do no harm as long as the drive does not fill up.
 #[derive(Clone, Copy)]
 pub(super) struct Limits {
     pub entries: usize,
-    /// How much an archive may unpack to, as a multiple of its own size. Deflate reaches 1032;
-    /// only files that consist of one repeated byte get beyond this.
+    /// Deflate reaches 1032.
     pub ratio: u64,
     /// The ratio says nothing about small amounts.
     pub allowed: u64,
+    /// How much may be decoded without being written, to reach chosen files.
+    pub skipped: u64,
     pub space: fn(&Path) -> Option<system::Space>,
 }
 
@@ -47,6 +53,7 @@ pub(super) const LIMITS: Limits = Limits {
     entries: MOST_ENTRIES,
     ratio: 2000,
     allowed: 1 << 30,
+    skipped: 1 << 40,
     space: system::space,
 };
 
@@ -60,7 +67,7 @@ const STEP: u64 = 32 << 20;
 /// incomplete and should be removed: cancelled, no space left, over a limit, or not a readable
 /// archive at all.
 ///
-/// Files can be read-only afterwards, because attributes are restored.
+/// Files can be read-only afterwards, because attributes are restored. Hidden files become visible.
 pub fn unpack(
     archive: &Path,
     into: &Path,
@@ -82,18 +89,23 @@ pub(super) fn unpack_within(
     let size = fs::metadata(archive)
         .map_err(|e| failed(&e, archive))?
         .len();
+    let free = (limits.space)(into).map_or(0, |space| space.free);
     let mut staging = Staging {
         into,
         control,
-        allowed: limits.allowed.max(size.saturating_mul(limits.ratio)),
+        allowed: limits
+            .allowed
+            .max(size.saturating_mul(limits.ratio))
+            .max(free / 2),
         limits,
         chosen: entries.iter().map(|path| safe::plain(path)).collect(),
         found: HashSet::new(),
         taken: HashMap::new(),
         folders: Vec::new(),
         mark: system::mark(archive),
-        count: 0,
+        tally: Tally::default(),
         written: 0,
+        skipped: 0,
         checked: None,
         fatal: false,
         result: Unpacked::default(),
@@ -117,14 +129,14 @@ struct Staging<'a> {
     /// Empty: everything.
     chosen: HashSet<String>,
     found: HashSet<String>,
-    /// What exists in the folder, by the keys of the names.
-    taken: HashMap<Vec<u16>, Spot>,
-    /// Folders whose dates are set at the end, because every new file changes them.
-    folders: Vec<(PathBuf, Option<SystemTime>, u32)>,
+    /// What exists, by the folder and the key of the name.
+    taken: HashMap<(Place, Box<[u16]>), Spot>,
+    folders: Vec<Folder>,
     mark: Option<Vec<u8>>,
     /// Entries, and folders that no entry mentions.
-    count: usize,
+    tally: Tally,
     written: u64,
+    skipped: u64,
     /// `written` when free space was last looked up.
     checked: Option<u64>,
     /// The error concerns the whole operation.
@@ -132,11 +144,28 @@ struct Staging<'a> {
     result: Unpacked,
 }
 
+/// A folder by its place in [`Staging::folders`]; `None` is the one that is unpacked into. Whole
+/// paths for a million deep folders would not fit into memory.
+type Place = Option<usize>;
+
+struct Folder {
+    parent: Place,
+    name: Box<str>,
+    /// Date and attributes are set at the end, because every new file changes the date.
+    entry: Option<(Option<SystemTime>, u32)>,
+}
+
 struct Spot {
-    path: PathBuf,
-    folder: bool,
+    /// `None` for a file.
+    folder: Place,
     /// The number that the next file with this name gets.
     next: u32,
+}
+
+impl Spot {
+    fn new(folder: Place) -> Self {
+        Self { folder, next: 2 }
+    }
 }
 
 impl Visit for Staging<'_> {
@@ -146,7 +175,7 @@ impl Visit for Staging<'_> {
 
     fn entry(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()> {
         self.control.check()?;
-        self.count_entry()?;
+        self.count_entry(entry.path.len())?;
         if !self.chosen.is_empty() {
             let Some(choice) = self.choice(&entry.path).map(str::to_owned) else {
                 return Ok(());
@@ -161,6 +190,14 @@ impl Visit for Staging<'_> {
             }
             Ok(()) => Ok(()),
         }
+    }
+
+    fn skip(&mut self, bytes: u64) -> Result<()> {
+        self.skipped = self.skipped.saturating_add(bytes);
+        if self.skipped > self.limits.skipped {
+            return Err(self.stop(ErrorCode::TooLarge));
+        }
+        Ok(())
     }
 }
 
@@ -178,12 +215,9 @@ impl Staging<'_> {
         code.into()
     }
 
-    fn count_entry(&mut self) -> Result<()> {
-        self.count += 1;
-        if self.count > self.limits.entries {
-            return Err(self.stop(ErrorCode::TooLarge));
-        }
-        Ok(())
+    fn count_entry(&mut self, name: usize) -> Result<()> {
+        let counted = self.tally.add(name, self.limits.entries);
+        counted.inspect_err(|_| self.fatal = true)
     }
 
     fn place(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()> {
@@ -192,30 +226,39 @@ impl Staging<'_> {
             Kind::Special => Err(ErrorCode::Unsupported.into()),
             Kind::Folder if parts.is_empty() => Ok(()),
             Kind::Folder => {
-                let (_, path) = self.folder(&entry.path, &parts)?;
-                self.folders.push((path, entry.modified, entry.attributes));
+                let place = self.folder(&entry.path, &parts)?;
+                if let Some(folder) = place.and_then(|place| self.folders.get_mut(place)) {
+                    folder.entry = Some((entry.modified, entry.attributes));
+                }
                 Ok(())
             }
             Kind::File => {
                 let last = parts.pop().ok_or(ErrorCode::InvalidName)?;
-                let (key, folder) = self.folder(&entry.path, &parts)?;
-                let (key, path) = self.free(key, &folder, &last.name);
-                let renamed = last.changed || path.file_name() != Some(OsStr::new(&last.name));
+                let folder = self.folder(&entry.path, &parts)?;
+                let name = self.free(folder, &last.name);
+                let path = self.path(folder).join(&name);
                 self.file(&path, entry, data)?;
-                if renamed {
+                if last.changed || name != last.name {
                     self.renamed(entry.path.clone(), &path);
                 }
-                let spot = Spot {
-                    path,
-                    folder: false,
-                    next: 2,
-                };
-                self.taken.insert(key, spot);
+                self.taken.insert((folder, key(&name)), Spot::new(None));
                 self.result.files += 1;
                 self.control.finished_item();
                 Ok(())
             }
         }
+    }
+
+    fn path(&self, folder: Place) -> PathBuf {
+        let mut names = Vec::new();
+        let mut above = folder.and_then(|place| self.folders.get(place));
+        while let Some(folder) = above {
+            names.push(&*folder.name);
+            above = folder.parent.and_then(|place| self.folders.get(place));
+        }
+        let mut path = self.into.to_owned();
+        path.extend(names.into_iter().rev());
+        path
     }
 
     fn renamed(&mut self, from: String, to: &Path) {
@@ -224,56 +267,56 @@ impl Staging<'_> {
     }
 
     /// Finds or creates a folder.
-    fn folder(&mut self, path: &str, parts: &[safe::Part]) -> Result<(Vec<u16>, PathBuf)> {
-        let mut key = Vec::new();
-        let mut folder = self.into.to_owned();
+    fn folder(&mut self, path: &str, parts: &[safe::Part]) -> Result<Place> {
+        let mut folder = None;
         for (depth, part) in parts.iter().enumerate() {
-            key = below(key, &part.name);
-            match self.taken.get(&key) {
-                Some(spot) if spot.folder => {
-                    folder.clone_from(&spot.path);
+            let spot = (folder, key(&part.name));
+            match self.taken.get(&spot) {
+                Some(Spot { folder: None, .. }) => return Err(ErrorCode::AlreadyExists.into()),
+                Some(found) => {
+                    folder = found.folder;
                     continue;
                 }
-                Some(_) => return Err(ErrorCode::AlreadyExists.into()),
                 None => {}
             }
-            self.count_entry()?;
-            folder.push(&part.name);
-            fs::create_dir(&folder).map_err(|e| self.failed(&e, &folder))?;
+            self.count_entry(part.name.len())?;
+            let new = self.path(folder).join(&part.name);
+            fs::create_dir(&new).map_err(|e| self.failed(&e, &new))?;
             if part.changed {
                 let mut from = safe::plain(path);
                 if let Some((end, _)) = from.match_indices('/').nth(depth) {
                     from.truncate(end);
                 }
-                self.renamed(from, &folder);
+                self.renamed(from, &new);
             }
-            let spot = Spot {
-                path: folder.clone(),
-                folder: true,
-                next: 2,
-            };
-            self.taken.insert(key.clone(), spot);
+            self.folders.push(Folder {
+                parent: folder,
+                name: part.name.as_str().into(),
+                entry: None,
+            });
+            folder = Some(self.folders.len() - 1);
+            self.taken.insert(spot, Spot::new(folder));
         }
-        Ok((key, folder))
+        Ok(folder)
     }
 
     /// A name for a new file. When another entry has it, or one that differs only in case, the
     /// file gets a number.
-    fn free(&mut self, folder_key: Vec<u16>, folder: &Path, name: &str) -> (Vec<u16>, PathBuf) {
-        let wanted = below(folder_key.clone(), name);
+    fn free(&mut self, folder: Place, name: &str) -> String {
+        let wanted = (folder, key(name));
         let mut next = match self.taken.get(&wanted) {
             Some(spot) => spot.next,
-            None => return (wanted, folder.join(name)),
+            None => return name.to_owned(),
         };
         loop {
             let numbered = names::numbered(OsStr::new(name), false, next);
+            let numbered = numbered.to_string_lossy();
             next += 1;
-            let key = below(folder_key.clone(), &numbered.to_string_lossy());
-            if !self.taken.contains_key(&key) {
+            if !self.taken.contains_key(&(folder, key(&numbered))) {
                 if let Some(spot) = self.taken.get_mut(&wanted) {
                     spot.next = next;
                 }
-                return (key, folder.join(numbered));
+                return numbered.into_owned();
             }
         }
     }
@@ -304,10 +347,15 @@ impl Staging<'_> {
             let _ = file.set_modified(modified);
         }
         drop(file);
-        if entry.attributes != 0 {
-            system::set_attributes(path, entry.attributes);
-        }
+        self.set_attributes(path, entry.attributes);
         Ok(())
+    }
+
+    fn set_attributes(&self, path: &Path, attributes: u32) {
+        let attributes = attributes & !system::HIDDEN;
+        if attributes != 0 {
+            system::set_attributes(path, attributes);
+        }
     }
 
     fn count_bytes(&mut self, bytes: u64) -> Result<()> {
@@ -334,13 +382,15 @@ impl Staging<'_> {
     }
 
     fn finish(mut self) -> Unpacked {
-        for (path, modified, attributes) in self.folders.iter().rev() {
+        for (place, folder) in self.folders.iter().enumerate().rev() {
+            let Some((modified, attributes)) = folder.entry else {
+                continue;
+            };
+            let path = self.path(Some(place));
             if let Some(modified) = modified {
-                system::set_modified(path, *modified);
+                system::set_modified(&path, modified);
             }
-            if *attributes != 0 {
-                system::set_attributes(path, *attributes);
-            }
+            self.set_attributes(&path, attributes);
         }
         let missing = self.chosen.difference(&self.found);
         let missing = missing.map(|path| ErrorInfo::new(ErrorCode::NotFound).at(path));
@@ -349,9 +399,6 @@ impl Staging<'_> {
     }
 }
 
-/// The key of an item in the folder with the key `folder`.
-fn below(mut folder: Vec<u16>, name: &str) -> Vec<u16> {
-    folder.push(u16::from(b'/'));
-    folder.extend(names::key(OsStr::new(name)));
-    folder
+fn key(name: &str) -> Box<[u16]> {
+    names::key(OsStr::new(name)).into()
 }
