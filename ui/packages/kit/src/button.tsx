@@ -8,6 +8,8 @@ interface ButtonProps extends Native {
   icon?: Icon;
   /** One primary button per view. */
   variant?: "primary" | "secondary" | "ghost" | "danger";
+  /** Receives the keyboard when it moves to the page. */
+  "data-page-focus"?: boolean | undefined;
   children: ReactNode;
 }
 

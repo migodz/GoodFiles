@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { messageStart, states } from "./states";
+import { messagePart, states } from "./states";
 
 type Role = Parameters<Page["getByRole"]>[0];
 
@@ -35,7 +35,7 @@ for (const look of looks) {
         const visible = (found: Locator) => found.filter({ visible: true }).first();
         if (role) await expect(visible(page.getByRole(role as Role))).toBeVisible();
         if (message) {
-          const text = page.getByText(messageStart(message, look.lang));
+          const text = page.getByText(messagePart(message, look.lang));
           await expect(visible(text)).toBeVisible();
         }
         await page.evaluate(() => document.fonts.ready);

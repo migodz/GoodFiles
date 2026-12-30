@@ -4,7 +4,7 @@ import { Listing } from "@goodfiles/contracts";
 import type { Reveal } from "@goodfiles/kit";
 import { create } from "zustand";
 import { call, HostError, on, onFrame } from "../../core/bridge";
-import { navigate, type Place } from "../../core/navigation";
+import { activeTab, navigate, type Place, placeOf } from "../../core/navigation";
 import { markDrawn } from "../../core/perf";
 import { breadcrumbsOf, childPath } from "./path";
 import { Selection } from "./selection";
@@ -68,8 +68,8 @@ const { getState, setState } = useFolder;
 let request = 0;
 let openedAt = 0;
 
-/** Frames that arrive before the answer to `browse.open`, `null` while nothing is opened. */
-let early: Frame[] | null = null;
+/** What arrives before the answer to `browse.open`, `null` while nothing is opened. */
+let early: { frames: Frame[]; errors: Map<number, ErrorInfo> } | null = null;
 let patience: ReturnType<typeof setTimeout> | undefined;
 
 /** Entry of the last single choice, where a range starts. */
@@ -108,7 +108,7 @@ export async function openFolder(place: FolderPlace): Promise<void> {
   const mine = ++request;
   wanted = place;
   openedAt = performance.now();
-  early = [];
+  early = { frames: [], errors: new Map() };
   if (getState().path === null) setState({ ...nothing, path });
   clearTimeout(patience);
   patience = setTimeout(() => {
@@ -122,8 +122,12 @@ export async function openFolder(place: FolderPlace): Promise<void> {
       call("browse.close", { listing: opened.listing }).catch(() => undefined);
       return;
     }
+    // From here on the folder is on screen, whatever else is still being asked.
+    clearTimeout(patience);
     const listing = new Listing(opened.listing);
-    for (const frame of early ?? []) listing.apply(frame);
+    for (const frame of early?.frames ?? []) listing.apply(frame);
+    const error = early?.errors.get(opened.listing) ?? null;
+    early = null;
     release();
     anchor = null;
     shown = place;
@@ -135,11 +139,17 @@ export async function openFolder(place: FolderPlace): Promise<void> {
       path,
       opened,
       listing,
+      error,
       version: version + 1,
     }));
     if (listing.rows > 0) markDrawn("folder:first-screen", openedAt);
     // Sorted in another way while this folder was being read.
-    if (getState().view !== view) await showView(opened);
+    const { view: chosen } = getState();
+    if (chosen === view) return;
+    await showView(opened).catch(() => {
+      // The items stay, in the order in which they came.
+      if (getState().opened === opened && getState().view === chosen) setState({ view });
+    });
   } catch (error) {
     if (mine !== request) return;
     release();
@@ -204,6 +214,7 @@ export async function refresh(): Promise<void> {
   try {
     while (mine.again && getState().opened === opened) {
       mine.again = false;
+      if (getState().error) setState({ error: null });
       await call("browse.refresh", { listing: opened.listing });
     }
   } catch (error) {
@@ -223,7 +234,7 @@ export function setup(): void {
     const { listing, version, current, selection } = getState();
     if (!listing || frame.listing !== listing.id) {
       // Frames of a folder that was closed a moment ago are dropped.
-      early?.push(frame);
+      early?.frames.push(frame);
       return;
     }
     const wasEmpty = listing.rows === 0;
@@ -241,8 +252,18 @@ export function setup(): void {
     if (MOVES.test(key)) setState({ keyboard: true });
   });
   addEventListener("pointerdown", () => setState({ keyboard: false }), { capture: true });
+  // Whoever scrolls while the rest arrives has chosen a position.
+  addEventListener(
+    "wheel",
+    () => {
+      returning = false;
+    },
+    { capture: true, passive: true },
+  );
   on("browse.progress", ({ listing, error }) => {
-    if (error && listing === getState().listing?.id) setState({ error });
+    if (!error) return;
+    if (listing === getState().listing?.id) setState({ error });
+    else early?.errors.set(listing, error);
   });
 }
 
@@ -337,12 +358,14 @@ export function openRow(row: number): void {
 export const parentOf = (path: string) => breadcrumbsOf(path).at(-2)?.path ?? null;
 
 export function openParent(): void {
-  const { path, opened } = getState();
-  const here = opened?.path ?? path ?? "";
+  const place = placeOf(activeTab());
+  if (place.kind !== "folder") return;
+  // Not of the folder on screen, which can be one that was left a moment ago.
+  const here = (place === shown && getState().opened?.path) || place.path;
   const parent = parentOf(here);
   if (parent === null) return;
-  const place: Place = { kind: "folder", path: parent };
+  const above: Place = { kind: "folder", path: parent };
   const name = breadcrumbsOf(here).at(-1)?.label ?? "";
-  visits.set(place, { selected: new Set([name]), current: name, row: 0 });
-  navigate.to(place);
+  visits.set(above, { selected: new Set([name]), current: name, row: 0 });
+  navigate.to(above);
 }

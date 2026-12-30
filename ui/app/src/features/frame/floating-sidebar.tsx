@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef } from "react";
 import { create } from "zustand";
 import { useText } from "../../core/environment";
+import { keepFocus } from "../../core/focus";
 import css from "./floating-sidebar.module.css";
 
 /** In narrow windows the sidebar floats above the page and closes after use. */
@@ -20,7 +21,14 @@ export function FloatingSidebar({ children }: { children: ReactNode }) {
       element?.querySelector<HTMLElement>("[aria-current]")?.focus();
     } else if (!open) element?.close();
   }, [open]);
-  useEffect(() => closeFloating, []);
+  // A window that becomes wide shows the sidebar beside the page instead.
+  useEffect(
+    () => () => {
+      if (useFloating.getState().open) keepFocus();
+      closeFloating();
+    },
+    [],
+  );
 
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: Esc closes a dialog

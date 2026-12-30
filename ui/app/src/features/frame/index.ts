@@ -2,7 +2,7 @@ import { ArrowLeft, ArrowRight, Plus, SidebarSimple, X } from "@phosphor-icons/r
 import { defineFeature } from "../../core/feature";
 import { keepFocus, stepArea } from "../../core/focus";
 import { followLocations } from "../../core/locations";
-import { activeTab, navigate, useNavigation } from "../../core/navigation";
+import { activeTab, navigate, placeOf, useNavigation } from "../../core/navigation";
 import { setSetting, useSettings } from "../../core/settings";
 import { closeFloating, useFloating } from "./floating-sidebar";
 import { leaveSidebar } from "./sidebar";
@@ -13,7 +13,12 @@ export default defineFeature({
   settings: { "frame.sidebarOpen": true },
   setup() {
     followLocations();
-    useNavigation.subscribe(closeFloating);
+    let place = placeOf(activeTab());
+    useNavigation.subscribe(() => {
+      const before = place;
+      place = placeOf(activeTab());
+      if (place !== before) closeFloating();
+    });
   },
   commands: [
     {

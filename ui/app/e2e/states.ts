@@ -12,11 +12,24 @@ export const states: readonly ScreenState[] = (
   await Promise.all(files.map((file) => import(pathToFileURL(file).href)))
 ).flatMap((module: { default: readonly ScreenState[] }) => module.default);
 
-/** Text of a feature's message up to its first value. */
-export function messageStart(key: string, lang: string): string {
-  const file = join(source, key.split(".")[0] ?? "", "messages", `${lang}.json`);
-  const messages: Record<string, string> = JSON.parse(readFileSync(file, "utf8"));
-  const text = messages[key]?.split("{")[0];
-  if (!text) throw new Error(`No text to look for in ${key}`);
-  return text;
+/** The longest part of a message, of a feature or a common one, that does not depend on values. */
+export function messagePart(key: string, lang: string): string {
+  const own = join(source, key.split(".")[0] ?? "", "messages");
+  const folder = existsSync(own) ? own : join(source, "../core/messages");
+  const messages: Record<string, string> = JSON.parse(
+    readFileSync(join(folder, `${lang}.json`), "utf8"),
+  );
+  let depth = 0;
+  let parts = "";
+  for (const char of messages[key] ?? "") {
+    if (char === "{") depth++;
+    parts += depth === 0 ? char : "\n";
+    if (char === "}") depth--;
+  }
+  const longest = parts
+    .split("\n")
+    .map((part) => part.trim())
+    .toSorted((a, b) => b.length - a.length)[0];
+  if (!longest) throw new Error(`${key} has no fixed text; look for a role instead`);
+  return longest;
 }

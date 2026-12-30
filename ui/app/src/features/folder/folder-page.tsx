@@ -36,6 +36,7 @@ import {
 import { SlotContent } from "../../core/app";
 import { runCommand, useCommandEnabled } from "../../core/commands";
 import { useText } from "../../core/environment";
+import { keepFocus as keepKeyboard } from "../../core/focus";
 import { useLocationName } from "../../core/locations";
 import type { Place } from "../../core/navigation";
 import css from "./folder-page.module.css";
@@ -120,19 +121,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
         {rows > 0 && <Rows title={title} scroller={scroller} />}
         {reading && rows === 0 && <Placeholder />}
         {error && <Problem code={error.code} osCode={error.osCode} path={shown} />}
-        {listing?.complete && rows === 0 && !error && (
-          <EmptyState
-            art={<FolderArt />}
-            title={t("folder.empty")}
-            actions={
-              <Button icon={ArrowClockwise} onClick={() => runCommand("folder.refresh")}>
-                {t("folder.command.refresh")}
-              </Button>
-            }
-          >
-            {t("folder.emptyHint")}
-          </EmptyState>
-        )}
+        {listing?.complete && rows === 0 && !error && <Empty />}
       </ScrollArea>
     </div>
   );
@@ -159,6 +148,31 @@ function ToolButton(props: { icon: Icon; command: string; label: string }) {
   );
 }
 
+/** Where the list was, its button takes over from it for people who use the keyboard. */
+function useKeyboardOnButton() {
+  useEffect(() => {
+    if (useFolder.getState().keyboard) keepKeyboard();
+  }, []);
+}
+
+function Empty() {
+  const { t } = useText();
+  useKeyboardOnButton();
+  return (
+    <EmptyState
+      art={<FolderArt />}
+      title={t("folder.empty")}
+      actions={
+        <Button data-page-focus icon={ArrowClockwise} onClick={() => runCommand("folder.refresh")}>
+          {t("folder.command.refresh")}
+        </Button>
+      }
+    >
+      {t("folder.emptyHint")}
+    </EmptyState>
+  );
+}
+
 const problems: Record<string, Icon> = {
   accessDenied: LockKey,
   notFound: FolderDashed,
@@ -175,6 +189,7 @@ function Problem({
   path: string;
 }) {
   const { t } = useText();
+  useKeyboardOnButton();
   const known = code in problems;
   // Trying again rarely finds a folder that is gone, but its parent may show where it went.
   const parentFirst = code === "notFound" && parentOf(path) !== null;
@@ -182,6 +197,7 @@ function Problem({
     <Button
       key="retry"
       variant={parentFirst ? "secondary" : "primary"}
+      data-page-focus={!parentFirst || undefined}
       icon={ArrowClockwise}
       onClick={() => runCommand("folder.refresh")}
     >
@@ -191,6 +207,7 @@ function Problem({
       <Button
         key="up"
         variant={parentFirst ? "primary" : "secondary"}
+        data-page-focus={parentFirst || undefined}
         icon={ArrowUp}
         onClick={() => runCommand("folder.up")}
       >

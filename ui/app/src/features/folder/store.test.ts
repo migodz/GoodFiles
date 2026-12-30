@@ -167,6 +167,7 @@ test("answers that come after another folder was chosen change nothing", async (
 test("a folder stays on screen while it is sorted, however long that takes", async () => {
   void openFolder(place("D:"));
   await arrive("D:");
+  const { view } = get();
   void openFolder(place("E:"));
   await vi.advanceTimersByTimeAsync(250);
   void sortBy("size");
@@ -175,7 +176,8 @@ test("a folder stays on screen while it is sorted, however long that takes", asy
   expect(get()).toMatchObject({ loading: false, listing: { id: listing, rows: 4 } });
   // It is here, so an order that fails is no reason to take it away.
   await fail(sent("browse.setView").at(-1));
-  expect(get()).toMatchObject({ error: null, listing: { id: listing }, view: { sort: "name" } });
+  expect(get()).toMatchObject({ error: null, listing: { id: listing } });
+  expect(get().view).toBe(view);
 });
 
 test("an order that fails returns to the one before", async () => {
