@@ -144,7 +144,7 @@ pub enum ErrorCode {
     Network,
 }
 
-/// Points at a file or folder.
+/// Points at a file or folder. Paths are written as [`crate::path`] says.
 ///
 /// Prefer `entry` for items that come from an open listing: it also works for names that
 /// cannot be represented as Unicode text. An entry number belongs to one name for as long as

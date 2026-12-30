@@ -35,6 +35,11 @@ export const Attribute = {
   compressed: 1 << 5,
   encrypted: 1 << 6,
   hasChildren: 1 << 7,
+  alwaysKeep: 1 << 8,
+  syncing: 1 << 9,
+  syncError: 1 << 10,
+  inSync: 1 << 11,
+  shared: 1 << 12,
 } as const;
 
 interface FrameBase {
