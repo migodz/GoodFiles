@@ -3,7 +3,7 @@ import type { Tag, TagColor, TagUse } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
 import { type Notice, showError, showNotice } from "../../core/notice";
-import { changeTags, mergeTags, useTags } from "../../core/tags";
+import { changeTags, mergeTags, removeTag, useTags } from "../../core/tags";
 import { moved, neighbour, nothingUsed, tagKey } from "./names";
 
 interface Page {
@@ -117,7 +117,7 @@ export const undoable = (change: string | null): Pick<Notice, "action"> =>
 export async function deleteTag({ id, name }: Tag): Promise<void> {
   const tags = tagsNow();
   if (selectedOf(tags, getState().selected)?.id === id) setState({ selected: neighbour(tags, id) });
-  const change = await changeTags((all) => all.filter((tag) => tag.id !== id));
+  const change = await removeTag(id);
   showNotice({ kind: "success", text: "tags.deleted", values: { name }, ...undoable(change) });
 }
 

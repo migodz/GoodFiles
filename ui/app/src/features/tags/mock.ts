@@ -1,6 +1,7 @@
 import type {
   FileKind,
   ItemDetails,
+  ItemRecord,
   Tag,
   TagColor,
   TaggedItem,
@@ -167,6 +168,10 @@ const detailsOf = (path: string): ItemDetails => {
   return { path, kind, state: "present", size: Math.round(size), modifiedMs: daysAgo(days) };
 };
 
+const recordOf = (path: string, tags: string[]): ItemRecord => {
+  return { path, folder: detailsOf(path).kind === "folder", tags, note: null, view: null };
+};
+
 const itemOf = ([path, kind, ago]: Item): TaggedItem => {
   return { path, kind, taggedMs: daysAgo(ago) };
 };
@@ -248,7 +253,12 @@ if (state === "tags-new" || state === "tags-merge") {
 export default {
   "library.tags": () => ({ tags: [...library.tags] }),
   "library.tagUses": () => ({ tags: library.tags.map(({ id }) => useOf(id)) }),
-  "library.setTags": ({ tags }, host) => change(host, { ...library, tags }),
+  "library.setTags": ({ tags }, host) => {
+    const others = library.tags.filter(({ id }) => !tags.some((tag) => tag.id === id));
+    return change(host, { ...library, tags: [...tags, ...others] });
+  },
+  "library.deleteTag": ({ tag }, host) =>
+    change(host, { ...library, tags: library.tags.filter(({ id }) => id !== tag) }),
   "library.mergeTags": ({ from, into }, host) => {
     const [a, b] = [useOf(from), useOf(into)];
     const latest = [...a.latest, ...b.latest].sort((x, y) => y.taggedMs - x.taggedMs);
@@ -271,7 +281,7 @@ export default {
     const paths = new Set(tag === "review" ? all : []);
     for (const path of library.items.keys()) paths.delete(path);
     for (const [path, tags] of library.items) if (tags.includes(tag)) paths.add(path);
-    const items = [...paths].map((path) => ({ path, tags: [tag], note: null, view: null }));
+    const items = [...paths].map((path) => recordOf(path, [tag]));
     return { items, view: views.get(tag) ?? null };
   },
   "library.setTagView": ({ tag, view }) => {
@@ -281,7 +291,7 @@ export default {
   "library.records": ({ paths }) => ({
     items: paths.flatMap((path) => {
       const tags = [...tagsOf(path)];
-      return tags.length > 0 ? [{ path, tags, note: null, view: null }] : [];
+      return tags.length > 0 ? [recordOf(path, tags)] : [];
     }),
   }),
   "library.assignTags": ({ paths, add, remove }, host) => {

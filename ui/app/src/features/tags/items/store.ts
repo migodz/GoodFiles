@@ -90,7 +90,9 @@ async function detailsOf(items: readonly ItemRecord[]): Promise<TagItem[]> {
   const { items: details } = await call("browse.itemDetails", {
     paths: items.map(({ path }) => path),
   });
-  return details.map(itemOf);
+  // What cannot be read does not tell what it is.
+  const folders = new Set(items.filter(({ folder }) => folder).map(({ path }) => path));
+  return details.map((each) => itemOf(folders.has(each.path) ? { ...each, kind: "folder" } : each));
 }
 
 /** While the page is open. */

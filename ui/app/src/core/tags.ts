@@ -53,9 +53,9 @@ export function followTags(): void {
 }
 
 /**
- * Shows the change at once, and carries out one after the other. The host gets a whole list, in
- * which a missing tag means that it is deleted. So a change is always applied to what is stored
- * at that moment, and never to what an earlier change was only expected to leave behind.
+ * Shows the change at once, and carries out one after the other. The host gets a whole list, so a
+ * change is always applied to what is stored at that moment, and never to what an earlier change
+ * was only expected to leave behind.
  */
 async function send(
   change: Change,
@@ -82,7 +82,10 @@ async function send(
   }
 }
 
-/** Returns what `library.revertTags` undoes, `null` when there was nothing to change. */
+/**
+ * Adds and changes tags, or their order. Returns what `library.revertTags` undoes, `null` when
+ * there was nothing to change.
+ */
 export const changeTags = (change: Change): Promise<string | null> =>
   send(change, async (stored) => {
     const tags = change(stored);
@@ -93,8 +96,17 @@ export const changeTags = (change: Change): Promise<string | null> =>
 const isSame = (tags: readonly Tag[], others: readonly Tag[]): boolean =>
   tags.length === others.length && tags.every((tag, i) => tag === others[i]);
 
-export const mergeTags = (from: string, into: string): Promise<string | null> =>
-  send(
-    (tags) => tags.filter(({ id }) => id !== from),
-    async () => (await call("library.mergeTags", { from, into })).change,
+export const removeTag = (id: string): Promise<string | null> =>
+  send(without(id), async (stored) =>
+    stored.some((tag) => tag.id === id)
+      ? (await call("library.deleteTag", { tag: id })).change
+      : null,
   );
+
+const without =
+  (id: string): Change =>
+  (tags) =>
+    tags.filter((tag) => tag.id !== id);
+
+export const mergeTags = (from: string, into: string): Promise<string | null> =>
+  send(without(from), async () => (await call("library.mergeTags", { from, into })).change);
