@@ -30,7 +30,10 @@ const coreHandlers: MockHandlers = {
   "app.windowAction": () => ({}),
   "app.recordPerf": () => ({}),
   "settings.get": () => ({ values: {} }),
-  "settings.set": () => ({}),
+  "settings.set": () => {
+    if (startParams.state === "disk-full") throw new HostError({ code: "diskFull" });
+    return {};
+  },
 };
 
 export async function mockTransport(): Promise<Transport> {

@@ -26,8 +26,8 @@ for (const feature of features()) feature.setup?.();
 listenForShortcuts();
 
 const { page, path } = startParams;
-if (page === "folder" && path) navigate.to({ kind: "folder", path });
-else if (page) navigate.to({ kind: page } as Place);
+if (page === "folder" && path) navigate.replace({ kind: "folder", path });
+else if (page) navigate.replace({ kind: page } as Place);
 
 const root = document.getElementById("root");
 if (root) createRoot(root).render(<App frame={Frame} />);

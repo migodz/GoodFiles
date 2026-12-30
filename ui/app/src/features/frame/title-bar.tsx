@@ -1,33 +1,18 @@
+import type { Translator } from "@goodfiles/i18n";
 import { FileGlyph, IconButton } from "@goodfiles/kit";
-import { House, Plus, SidebarSimple, X } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { Plus, SidebarSimple, X } from "@phosphor-icons/react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { SlotContent } from "../../core/app";
 import { call, on } from "../../core/bridge";
 import { runCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { folderName, navigate, type Place, placeOf, useNavigation } from "../../core/navigation";
+import { useLocations } from "./locations";
+import { locationIcon, placeIcons } from "./place";
 import css from "./title-bar.module.css";
-
-function useTitle(): (place: Place) => string {
-  const { t } = useText();
-  return (place) => {
-    switch (place.kind) {
-      case "folder":
-        return folderName(place.path);
-      case "search":
-        return place.text;
-      case "tag":
-        return place.tag;
-      default:
-        return t(`frame.${place.kind}`);
-    }
-  };
-}
 
 export function TitleBar({ showSidebarButton }: { showSidebarButton: boolean }) {
   const { t } = useText();
-  const title = useTitle();
-  const { tabs, active } = useNavigation();
   return (
     <header className={css.bar}>
       {showSidebarButton && (
@@ -38,37 +23,7 @@ export function TitleBar({ showSidebarButton }: { showSidebarButton: boolean }) 
           onClick={() => runCommand("frame.toggleSidebar")}
         />
       )}
-      <div role="tablist" aria-label={t("frame.tabs")} className={css.tabs}>
-        {tabs.map((tab) => {
-          const place = placeOf(tab);
-          const current = tab.id === active;
-          return (
-            <div key={tab.id} className={css.tab} data-current={current || undefined}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={current}
-                className={css.open}
-                onClick={() => navigate.activate(tab.id)}
-              >
-                {place.kind === "folder" ? <FileGlyph kind="folder" size={20} /> : <House />}
-                <span className={css.title}>{title(place)}</span>
-              </button>
-              {current && (
-                <button
-                  type="button"
-                  className={css.close}
-                  aria-label={t("frame.command.closeTab")}
-                  title={t("frame.command.closeTab")}
-                  onClick={() => navigate.closeTab(tab.id)}
-                >
-                  <X size={12} aria-hidden />
-                </button>
-              )}
-            </div>
-          );
-        })}
-      </div>
+      <Tabs />
       <IconButton
         icon={Plus}
         label={t("frame.command.newTab")}
@@ -81,6 +36,108 @@ export function TitleBar({ showSidebarButton }: { showSidebarButton: boolean }) 
       <WindowControls />
     </header>
   );
+}
+
+function Tabs() {
+  const { t } = useText();
+  const { tabs, active } = useNavigation();
+  const strip = useRef<HTMLDivElement>(null);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: runs again when the tabs change
+  useEffect(() => {
+    const element = strip.current;
+    if (!element) return;
+    const reveal = () =>
+      element.querySelector("[data-current]")?.scrollIntoView({ inline: "nearest" });
+    // Also runs once at the start.
+    const resized = new ResizeObserver(reveal);
+    resized.observe(element);
+    return () => resized.disconnect();
+  }, [tabs, active]);
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const by = { ArrowLeft: -1, ArrowRight: 1 }[event.key];
+    if (by === undefined || event.altKey || event.ctrlKey) return;
+    event.preventDefault();
+    navigate.step(by);
+    requestAnimationFrame(() =>
+      strip.current?.querySelector<HTMLElement>("[aria-selected=true]")?.focus(),
+    );
+  };
+
+  return (
+    <div
+      ref={strip}
+      role="tablist"
+      aria-label={t("frame.tabs")}
+      className={css.tabs}
+      onKeyDown={onKeyDown}
+      onWheel={(event) => {
+        event.currentTarget.scrollLeft += event.deltaX + event.deltaY;
+      }}
+    >
+      {tabs.map((tab) => {
+        const current = tab.id === active;
+        return (
+          <div
+            key={tab.id}
+            role="presentation"
+            className={css.tab}
+            data-current={current || undefined}
+            onAuxClick={(event) => event.button === 1 && navigate.closeTab(tab.id)}
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={current}
+              tabIndex={current ? 0 : -1}
+              className={css.open}
+              onClick={() => navigate.activate(tab.id)}
+            >
+              <TabLabel place={placeOf(tab)} />
+            </button>
+            {current && (
+              <button
+                type="button"
+                className={css.close}
+                aria-label={t("frame.command.closeTab")}
+                title={t("frame.command.closeTab")}
+                onClick={() => navigate.closeTab(tab.id)}
+              >
+                <X size={12} aria-hidden />
+              </button>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function TabLabel({ place }: { place: Place }) {
+  const { t } = useText();
+  const { items } = useLocations();
+  const drive = place.kind === "folder" ? items.find((item) => item.path === place.path) : null;
+  const Glyph = drive ? locationIcon(drive) : place.kind !== "folder" && placeIcons[place.kind];
+  return (
+    <>
+      {Glyph ? <Glyph size={17} aria-hidden /> : <FileGlyph kind="folder" size={18} />}
+      <span className={css.title}>{drive?.label ?? titleOf(place, t)}</span>
+    </>
+  );
+}
+
+function titleOf(place: Place, t: Translator["t"]): string {
+  switch (place.kind) {
+    case "folder":
+      return folderName(place.path);
+    case "search":
+      return place.text;
+    case "tag":
+      return place.tag;
+    default:
+      return t(`frame.${place.kind}`);
+  }
 }
 
 function WindowControls() {

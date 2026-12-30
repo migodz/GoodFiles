@@ -1,0 +1,18 @@
+import type { ScreenState } from "../../core/feature";
+
+const folder = { page: "folder", path: "D:\\工作\\秋季画册项目" };
+
+export default [
+  { name: "folder", query: folder, shows: { role: "grid" } },
+  {
+    name: "folder-empty",
+    query: { ...folder, state: "empty" },
+    shows: { message: "folder.empty" },
+  },
+  {
+    name: "folder-loading",
+    query: { ...folder, state: "loading" },
+    shows: { role: "grid", message: "folder.loading" },
+  },
+  { name: "folder-error", query: { ...folder, state: "error" }, shows: { role: "alert" } },
+] satisfies ScreenState[];

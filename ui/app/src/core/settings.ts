@@ -1,6 +1,7 @@
 import { create } from "zustand";
 import { call, on } from "./bridge";
 import { features } from "./feature";
+import { showError } from "./notice";
 
 /** Default values of every feature, overlaid with what is stored. */
 export const useSettings = create<Record<string, unknown>>(() => ({}));
@@ -23,8 +24,14 @@ export function useSetting<T>(key: string): T {
   return useSettings((all) => all[key]) as T;
 }
 
-/** Shows the new value at once and stores it. */
-export function setSetting(key: string, value: unknown): Promise<unknown> {
+/** Shows the new value at once and stores it. If that fails, the stored value returns. */
+export async function setSetting(key: string, value: unknown): Promise<void> {
+  const before = useSettings.getState()[key];
   useSettings.setState({ [key]: value });
-  return call("settings.set", { values: { [key]: value } });
+  try {
+    await call("settings.set", { values: { [key]: value } });
+  } catch (error) {
+    if (useSettings.getState()[key] === value) useSettings.setState({ [key]: before });
+    showError(error, "notice.settingNotSaved");
+  }
 }
