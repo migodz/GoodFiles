@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { expect, test } from "vitest";
 import { Attribute, decodeFrame, Listing } from "./listing";
-import { encodeEntries } from "./testing";
+import { encodeEntries, encodeOrder } from "./testing";
 
 const fixture = (name: string) => {
   const url = new URL(`../../../../crates/contracts/fixtures/${name}.bin`, import.meta.url);
@@ -57,4 +57,22 @@ test("entries read earlier do not replace newer ones when they arrive late", () 
   // Only the part that is not known yet is taken from an older frame.
   expect(listing.apply(entries(1, 1, ["old b", "old c"]))).toBe(true);
   expect([0, 1, 2].map((id) => listing.entry(id)?.name)).toEqual(["new a", "new b", "old c"]);
+});
+
+test("items of an earlier visit are found by their names in a large folder", () => {
+  const count = 100_000;
+  const listing = new Listing(1);
+  const all = Array.from({ length: count }, (_, i) => ({
+    name: `照片_${i}.jpg`,
+    kind: "image" as const,
+  }));
+  listing.apply(decodeFrame(encodeEntries(1, 1, 0, all)));
+  const order = Uint32Array.from(all, (_, i) => count - 1 - i);
+  listing.apply(decodeFrame(encodeOrder(1, 1, count, order, true)));
+
+  const names = listing.names(Uint32Array.of(5, 77_777));
+  expect(names).toEqual(new Set(["照片_5.jpg", "照片_77777.jpg"]));
+  expect([...listing.find(names)]).toEqual([77_777, 5]);
+  expect(listing.find(new Set(["照片.jpg"]))).toHaveLength(0);
+  expect(listing.find(listing.names(listing.ids()))).toHaveLength(count);
 });
