@@ -46,7 +46,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 “文件内容”包括音频和视频中的语音。“描述其他操作…”以最终执行的命令为准；判断命令时只使用描述以及项目的数量和类型，不显示对话框。处理对象为所选项目时，只涉及与其类型有关的类别：图片涉及“图片画面”，其他文件涉及“文件内容”。
 
-- 执行命令时先检查所选模型。模型尚未安装或配置、正在下载或需要更新时，按[状态](#状态)显示相应的内容，不询问读取权限。
+- 执行命令时先检查所选模型。模型不能使用时（尚未安装或配置、正在下载或校验、需要更新），按[状态](#状态)显示相应的内容，不询问读取权限。
 - **允许：** 直接执行，不显示对话框。
 - **每次询问：** 执行前显示[读取权限对话框](#读取权限对话框)，只涉及该命令使用且设为“每次询问”的类别。标题按类别为 `ai.permissionTitleNames`、`ai.permissionTitle` 或 `ai.permissionTitleImages`；涉及两类及以上时为 `ai.permissionTitleMixed`，正文首行以 `ai.permissionScope` 列出类别名称，顺序与上表相同，以 `format.listMiddle`、`format.listEnd` 连接。正文末行为 `ai.permissionLocal`，使用云端模型时为 `ai.permissionCloud`。`{provider}` 为 `CloudModel.provider_name`；接口地址的服务器与该服务商的建议地址（`CloudProvider.base_url`）不同时，改为接口地址中的服务器名称，确保说明的是实际接收数据的服务。其他位置的 `{provider}` 采用相同的规则。
 - 使用 AI 查找、查找相似文件，以及整理尚未打开的文件夹时，执行前不能确定读取的数量，标题改用不含数量的 `ai.permissionTitleNamesAny`、`ai.permissionTitleAny`、`ai.permissionTitleImagesAny` 或 `ai.permissionTitleMixedAny`。前两个命令的正文在末行之前增加 `ai.permissionSearchScope`。
@@ -168,15 +168,15 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
   | 类别名与图标 | 内容 |
   |---|---|
-  | “类型”（`filter.type`，`file`） | 类型的名称（`filter.typeImages` 等）；条件为扩展名时，显示扩展名，例如“.pdf”。多项按[列表](../copy.md#3-消息与参数)的格式连接 |
+  | “类型”（`filter.type`，`file`） | 类型的名称（`filter.typeImages` 等）或扩展名，例如“.pdf”，多项按[列表](../copy.md#3-消息与参数)的格式连接。两者同时存在时，分为两个条件 |
   | “修改日期”（`search.filterModified`，`calendar-blank`） | 只有开始日期时为 `ai.searchConditionSince`，只有结束日期时为 `ai.searchConditionUntil`，两者均有时为 `ai.searchConditionRange` |
-  | “大小”（`column.size`，`hash`） | 只有下限时为 `ai.searchConditionMinSize`，只有上限时为 `ai.searchConditionMaxSize`，两者均有时为 `ai.searchConditionRange` |
-  | “标签”（`search.filterTags`，`tag`） | 包含的标签显示标签名称，不包含的标签为 `ai.searchConditionNotTagged`，分为两个条件 |
+  | “大小”（`column.size`，`database`） | 只有下限时为 `ai.searchConditionMinSize`，只有上限时为 `ai.searchConditionMaxSize`，两者均有时为 `ai.searchConditionRange` |
+  | “标签”（`search.filterTags`，`tag`） | 每个标签为一个条件。包含的标签显示标签名称，不包含的标签为 `ai.searchConditionNotTagged` |
   | “内容”（`column.contents`，`text-aa`） | `ai.searchConditionAbout` |
 - 结果数量与范围为 `ai.searchResultScope`；没有网络位置时为 `ai.searchResultScopeLocal`。
 - 结果默认按相关程度排列，不分组。匹配说明由模型生成，使用界面语言。
 - 预览面板的属性依次为标签（`preview.tags`）、类型（`preview.typeWithSheets` 等）、修改日期（`preview.modified`）、位置（`preview.location`），不显示大小、备注、目录和工作表。
-- “匹配依据”（`ai.searchReason`）位于 1 px `line` 之后，标题 13 / 20 `text-tertiary`。每个条件对应一行，13 / 22，间距 8，行首为 15 px `check`，粗体，`success`，间距 9。依据为该项目的实际取值：类型为 `ai.searchReasonType`，修改日期为 `ai.searchReasonModified`，大小为 `ai.searchReasonSize`；标签同时有包含和不包含的条件时合并为一行（`ai.searchReasonTag`），只有其中一种时为 `ai.searchReasonTagged` 或 `ai.searchReasonNotTagged`；内容条件由模型生成。
+- “匹配依据”（`ai.searchReason`）位于 1 px `line` 之后，标题 13 / 20 `text-tertiary`。每个条件对应一行，13 / 22，间距 8，行首为 15 px `check`，粗体，`success`，间距 9。依据为该项目的实际取值：类型为 `ai.searchReasonType`，修改日期为 `ai.searchReasonModified`，大小为 `ai.searchReasonSize`；标签包括该项目符合条件的标签和条件中排除的标签，多个标签按列表的格式连接；两种均有时合并为一行（`ai.searchReasonTag`），只有一种时为 `ai.searchReasonTagged` 或 `ai.searchReasonNotTagged`；内容条件由模型生成。
 
 ### 状态
 
