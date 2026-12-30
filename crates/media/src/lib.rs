@@ -3,6 +3,9 @@
 //! Files are read in `goodfiles-worker.exe`, see [`register_isolated`]. This side only
 //! decides what to read and checks what comes back.
 
+// The preview and saving will use it.
+#[allow(dead_code, unused_imports)]
+mod edit;
 mod extract;
 mod pictures;
 mod requests;
