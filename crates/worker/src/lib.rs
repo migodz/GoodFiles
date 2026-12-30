@@ -64,9 +64,14 @@ pub trait Call: 'static {
     /// command of another application that shows a dialog; such a call also finishes when
     /// the application ends before it.
     const LIMIT: Option<Duration> = Some(Duration::from_secs(10));
+    /// The JSON text may have up to 16 MB: pass a folder and names, not a full path per file.
     type Params: Serialize + DeserializeOwned;
     /// Comes from a process that may be under the control of a malicious file: check numbers
     /// before using them as sizes or positions.
+    ///
+    /// The same type has to read what it wrote. JSON has no NaN and no infinity, so replace
+    /// them first: a result that cannot be read counts as a crash. Long text belongs in
+    /// [`Answer::bytes`], because the JSON text may have up to 16 MB.
     type Result: Serialize + DeserializeOwned;
 }
 
@@ -92,8 +97,9 @@ pub enum Profile {
     /// Reads files that nobody checked. It cannot change files or settings of the user, start
     /// programs, or use more than 2 GB of memory. Calls run in a multithreaded COM apartment.
     ///
-    /// Windows refuses the changes because the process has low integrity. That this also holds
-    /// for exFAT drives and network shares was checked on Windows Server 2025.
+    /// Windows refuses the changes because the process has low integrity. On Windows Server
+    /// 2025 this was checked to hold for exFAT drives and for a share of the same computer.
+    /// Shares of other computers decide by themselves and have not been checked.
     Files,
     /// Runs extensions of other applications, with the rights of the user. Calls run on a
     /// single-threaded COM apartment that handles window messages between calls.
