@@ -482,7 +482,7 @@ fn text_of(bytes: &[u8]) -> String {
     if let Ok(text) = std::str::from_utf8(bytes) {
         return clean(text.trim_start_matches('\u{FEFF}'));
     }
-    let guess = crate::text::plain::guess(bytes);
+    let guess = crate::text::plain::encoding_of(bytes, true);
     let encoding = match guess.is_single_byte() {
         true => encoding_rs::WINDOWS_1252,
         false => guess,

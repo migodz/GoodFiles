@@ -38,6 +38,10 @@ pub fn usual_forms(text: &str, to: &mut String) {
     /// From U+FE35.
     const BRACKETS: &str = "（）｛｝〔〕【】《》〈〉「」『』";
     let nth = |list: &str, c: char, first: char| list.chars().nth(c as usize - first as usize);
+    /// Which fonts for Thai on Windows have a second time, shifted, from U+F700.
+    const THAI: &str = "\u{E10}\u{E34}\u{E35}\u{E36}\u{E37}\u{E48}\u{E49}\u{E4A}\u{E4B}\u{E4C}\
+        \u{E48}\u{E49}\u{E4A}\u{E4B}\u{E4C}\u{E0D}\u{E31}\u{E4D}\u{E47}\u{E48}\u{E49}\u{E4A}\
+        \u{E4B}\u{E4C}\u{E38}\u{E39}\u{E3A}";
     for c in text.chars() {
         match c {
             // Visible, unlike in other formats: a program that divides words leaves out those
@@ -48,6 +52,7 @@ pub fn usual_forms(text: &str, to: &mut String) {
             }
             '\u{FE10}'..='\u{FE19}' => to.extend(nth(UPRIGHT, c, '\u{FE10}')),
             '\u{FE35}'..='\u{FE44}' => to.extend(nth(BRACKETS, c, '\u{FE35}')),
+            '\u{F700}'..='\u{F71A}' => to.extend(nth(THAI, c, '\u{F700}')),
             c => to.push(c),
         }
     }
@@ -103,7 +108,12 @@ fn class_of(text: &str) -> Class {
 /// Brings the signs of a line from the order in which they are seen, from left to right, into
 /// the order in which they are read. This undoes the Unicode Bidirectional Algorithm as far as
 /// a line without its paragraph allows. Marks follow the character on which they stand.
-pub fn reorder<'a, T: Copy>(signs: &[(&'a str, T)]) -> (Vec<(&'a str, T)>, Direction) {
+///
+/// `given` tells whether a text is already what it means.
+pub fn reorder<'a, T: Copy>(
+    signs: &[(&'a str, T)],
+    given: impl Fn(&T) -> bool,
+) -> (Vec<(&'a str, T)>, Direction) {
     // Each character with its marks.
     let mut groups = Vec::new();
     let mut rest = signs;
@@ -129,7 +139,7 @@ pub fn reorder<'a, T: Copy>(signs: &[(&'a str, T)]) -> (Vec<(&'a str, T)>, Direc
     let mut read = Vec::with_capacity(signs.len());
     for index in order {
         for &(text, place) in groups[index].0 {
-            let text = if levels[index] == 1 {
+            let text = if levels[index] == 1 && !given(&place) {
                 mirrored(text)
             } else {
                 text
@@ -160,21 +170,33 @@ fn direction_of(classes: &[Class]) -> Direction {
 /// runs to the right within it, such as every number.
 fn levels(classes: &[Class], direction: Direction) -> Vec<u8> {
     let base = u8::from(direction == Direction::Left);
-    let mut levels = vec![base; classes.len()];
-    for (index, class) in classes.iter().enumerate() {
-        levels[index] = match class {
+    let strong = |class: Class| matches!(class, Class::Leftward | Class::Rightward);
+    // Whether the next character with a direction is one that runs to the left.
+    let mut leftward = false;
+    let mut before_leftward: Vec<bool> = classes
+        .iter()
+        .rev()
+        .map(|&class| {
+            if strong(class) {
+                leftward = class == Class::Leftward;
+            }
+            leftward
+        })
+        .collect();
+    before_leftward.reverse();
+    let mut after_leftward = false;
+    let mut levels = Vec::with_capacity(classes.len());
+    for (&class, before_leftward) in classes.iter().zip(before_leftward) {
+        if strong(class) {
+            after_leftward = class == Class::Leftward;
+        }
+        levels.push(match class {
             Class::Leftward => 1,
             Class::Rightward => base * 2,
             Class::Number if direction == Direction::Left => 2,
-            Class::Number => {
-                let strong = |class: &&Class| matches!(class, Class::Leftward | Class::Rightward);
-                let before = classes[..index].iter().rfind(strong);
-                let after = classes[index..].iter().find(strong);
-                let within = [before, after] == [Some(&Class::Leftward); 2];
-                2 * u8::from(within)
-            }
+            Class::Number => 2 * u8::from(after_leftward && before_leftward),
             _ => base,
-        };
+        });
     }
     let weak = |class: &Class| matches!(class, Class::Neutral | Class::Separator);
     let mut index = 0;

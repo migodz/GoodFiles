@@ -148,6 +148,22 @@ export type ChangeKind = { "kind": "rename", newName: string, } | { "kind": "mov
 
 export type ChangePlan = { id: string, model: string, changes: Array<ProposedChange>, };
 
+export type CharacterReading = { character: string, 
+/**
+ * Where it is in the name.
+ */
+range: TextRange, 
+/**
+ * The reading that was meant, with its tone, such as `xiàng`. Of several that are spelled
+ * alike, the usual one.
+ */
+pinyin: string, 
+/**
+ * The letters of `pinyin` that were typed, or that the letters typed stand for. Empty
+ * when another character of the same sound was typed.
+ */
+highlights: Array<TextRange>, };
+
 /**
  * Checks new names without changing anything.
  */
@@ -161,6 +177,12 @@ export type ChecksumAlgorithm = "md5" | "sha1" | "sha256" | "sha512";
 export type Checksums = { task: TaskId, algorithm: ChecksumAlgorithm, items: Array<FileChecksum>, };
 
 export type ChineseCollation = "pinyin" | "stroke";
+
+export type ClearRecentParams = { 
+/**
+ * Only what was used last at this time or later. Without it, everything.
+ */
+sinceMs?: number, };
 
 export type ClipboardContent = "image" | "text" | "files";
 
@@ -321,7 +343,7 @@ export type EditItem = { item: ItemRef,
 version: string | null, };
 
 /**
- * Sent to the window that started the task.
+ * Sent to the window that started the task, a few times a second at most, and once at the end.
  */
 export type EditProgress = { task: TaskId, done: number, total: number, 
 /**
@@ -340,9 +362,9 @@ export type EditResult = {
  */
 item: number, 
 /**
- * The file that was written.
+ * The files that were written. More than one when several originals were saved as copies.
  */
-path: string | null, error: ErrorInfo | null, };
+paths: Array<string>, error: ErrorInfo | null, };
 
 export type EditResults = { 
 /**
@@ -386,9 +408,11 @@ export type EditTask = { task: TaskId, };
  *
  * Originals are kept in the data of the application, apart from the cache, and
  * `media.clearCache` leaves them alone. They are looked up by the contents of the file first,
- * so that they also belong to one that was moved, renamed or copied, and then by its path. The
- * path counts only for a file that Windows still knows as the same one, not for another that
- * took its place.
+ * so that they also belong to one that was moved, renamed or copied, and then by its path. Many
+ * programs save by putting a new file in the place of the old one, which therefore still counts
+ * as the same file. A path is only forgotten when the file is known to have been moved or
+ * deleted, such as by `ops`. An original that belongs to something else does no harm, since it
+ * can then only be restored as a copy.
  */
 export type EditedImage = { 
 /**
@@ -440,6 +464,12 @@ path?: string,
  */
 osCode?: number, };
 
+export type EstimateParams = { 
+/**
+ * Locations that may be indexed.
+ */
+paths: Array<string>, };
+
 export type Excerpt = { text: string, highlights: Array<TextRange>, page: number | null, };
 
 export type ExtractTextParams = { item: ItemRef, 
@@ -460,7 +490,8 @@ export type ExtractedText = {
  */
 paragraphs: Array<Paragraph>, 
 /**
- * The document has more than 16 MB of text or 200,000 paragraphs; the rest is left out.
+ * Not the whole text: the document has more than 16 MB of text or 200,000 paragraphs, is
+ * damaged further on, or takes longer than 120 seconds.
  */
 truncated: boolean, };
 
@@ -478,11 +509,17 @@ offset: number,
  */
 limit: number, };
 
+export type Favorite = { path: string, 
+/**
+ * As in `ItemRecord`.
+ */
+folder: boolean | null, };
+
 export type Favorites = { 
 /**
  * In display order.
  */
-paths: Array<string>, };
+items: Array<Favorite>, };
 
 export type FileChecksum = { path: string, 
 /**
@@ -543,6 +580,14 @@ export type FolderSummary = { path: string, items: number,
  */
 samples: Array<string>, };
 
+export type ForgottenRecent = { 
+/**
+ * For `library.restoreRecent`. Kept in memory only, so that nothing of it stays on the
+ * disk, and until `library.clearRecent` or until the user excludes a folder or turns the
+ * setting off. `null` when nothing was forgotten.
+ */
+forgotten: string | null, };
+
 export type FoundGroup = { title: string, hits: Array<FoundItem>, };
 
 export type FoundItem = { hit: SearchHit, 
@@ -589,6 +634,8 @@ block: number,
  * Page or slide, from 1; `null` when the file does not tell, as in [`Paragraph::page`].
  */
 page: number | null, };
+
+export type HiddenFolders = { paths: Array<string>, };
 
 export type Highlights = { ranges: Array<Array<TextRange>>, };
 
@@ -641,11 +688,29 @@ outputWidth: number | null, outputHeight: number | null, adjust: Adjustments, };
 
 export type ImageFormat = "jpeg" | "png" | "tiff";
 
-export type IndexLocations = { paths: Array<string>, excluded: Array<string>, };
+export type IndexEstimates = { 
+/**
+ * For each path, about how many minutes it takes until all names in it can be searched, 1
+ * at least. The contents of documents follow in the background and are not included.
+ * `null` when the location cannot be read.
+ */
+minutes: Array<number | null>, };
+
+export type IndexLocation = { path: string, 
+/**
+ * A location that is switched off stays in the list. Its index is deleted, unless it is
+ * part of another location that is switched on.
+ */
+enabled: boolean, };
+
+/**
+ * Replaces all locations and excluded folders.
+ */
+export type IndexLocations = { locations: Array<IndexLocation>, excluded: Array<string>, };
 
 export type IndexPause = { paused: boolean, };
 
-export type IndexState = "notIndexed" | "building" | "paused" | "ready" | "offline" | "failed";
+export type IndexState = "notIndexed" | "building" | "rebuilding" | "paused" | "updating" | "ready" | "offline" | "failed";
 
 export type IndexStatus = { locations: Array<IndexedLocation>, 
 /**
@@ -663,17 +728,41 @@ paused: boolean, diskBytes: number, };
 
 export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, 
 /**
- * Estimate from 0 to 1 while the state is `building`, if there is one.
+ * Estimate from 0 to 1 while the state is `building`, `rebuilding` or `updating`, if there
+ * is one.
  */
 progress: number | null, updatedMs: number | null, 
 /**
  * Minutes between checks for changes. `null` when changes arrive at once.
  */
-checkMinutes: number | null, };
+checkMinutes: number | null, 
+/**
+ * The outermost location that contains this one and is switched on. This one is indexed
+ * with it and has its state, also when it is switched off itself; its items are counted
+ * there, so `items` is 0. Leave this location out when adding up items or progress.
+ */
+partOf: string | null, };
 
 export type Integration = { defaultFileManager: boolean, startWithWindows: boolean, };
 
 export type InvokeVerb = { menu: number, verb: number, };
+
+export type ItemDetails = { path: string, state: ItemState, 
+/**
+ * By the extension while the item cannot be read, so never `folder` then; `library` knows
+ * what was a folder.
+ */
+kind: FileKind, 
+/**
+ * `null` for folders and for items that cannot be read.
+ */
+size: number | null, modifiedMs: number | null, };
+
+export type ItemDetailsList = { 
+/**
+ * Same order as the request.
+ */
+items: Array<ItemDetails>, };
 
 /**
  * What the properties show at once. A value is `null` when the items differ.
@@ -685,6 +774,10 @@ export type ItemFacts = {
 typeName: string | null, createdMs: number | null, modifiedMs: number | null, accessedMs: number | null, readOnly: boolean | null, hidden: boolean | null, };
 
 export type ItemRecord = { path: string, 
+/**
+ * Whether it is a folder, or was when it was last there. `null` when nothing is known.
+ */
+folder: boolean | null, 
 /**
  * Tag identifiers.
  */
@@ -714,17 +807,57 @@ items: Array<ItemRecord>, };
  */
 export type ItemRef = { "kind": "path", path: string, } | { "kind": "entry", listing: ListingId, entry: number, };
 
+export type ItemState = "present" | "missing" | "offline";
+
 /**
  * Items that a running operation has finished with. Sent in groups while it runs, so that
  * open folders, tags, notes and favourites can follow without reading the disk again.
+ *
+ * Everything in one event happened at once: `from` and `removed` are paths before it, `to`
+ * and `created` are paths after it. Two items that exchange their names are two entries of
+ * `moved`. What depends on an earlier change comes in a later event.
+ *
+ * The contents of a folder are not listed when all of it was copied, moved, restored or
+ * deleted. They are when it was merged into a folder that was there, and when only a part of
+ * it is done, for example after a failure or `ops.cancel`: then each item that has arrived or
+ * is gone is listed. Once the source folder is deleted, it is in `removed` after a merge.
+ * Otherwise it is in `moved`, to the folder that the operation made for it, and what is in
+ * that folder already stays as it is.
  */
-export type ItemsChanged = { task: TaskId, created: Array<string>, 
+export type ItemsChanged = { task: TaskId, 
 /**
- * Renamed or moved, also to another drive. Contents of a moved folder are not listed.
+ * When the operation last began to work, not when it was put in the queue: undoing, redoing
+ * and trying again each begin anew. When a target is neither in `removed` nor a source in
+ * the same event, nothing was there. So what the user wrote about that path since then is
+ * meant for the item that arrived there.
+ */
+startedMs: number, 
+/**
+ * The folder that the user chose in `Copy`, `Move` or `Extract`, or that `CreateFolder`
+ * made for the items. `null` for other operations, for those of an assistant, and when one
+ * is undone or redone.
+ */
+destination: string | null, 
+/**
+ * New and copied items.
+ */
+created: Array<string>, 
+/**
+ * Renamed or moved, also to another drive.
  */
 moved: Array<PathChange>, 
 /**
- * Deleted or recycled.
+ * Items that are back after they were deleted: restored from the recycle bin, or by undoing
+ * or redoing an operation, also folders that this creates again. From where they were
+ * deleted, and to where they are now. They are not in `created`.
+ */
+restored: Array<RestoredItem>, 
+/**
+ * Deleted or recycled, but not what is deleted from the recycle bin: another item can have
+ * its former path. An item that `created`, `moved` or `restored` has replaced is here as
+ * well, with the path that both have, and all that was written about it until now belongs
+ * to it. When it goes long before the other arrives, as a folder that is replaced from
+ * another drive, an event of its own says so at once.
  */
 removed: Array<string>, };
 
@@ -808,7 +941,7 @@ items: Array<Layer>, total: number, };
  */
 export type LibraryChanged = { tags: boolean, favorites: boolean, 
 /**
- * Recent items or frequent folders.
+ * Recent items and destinations, frequent folders or the hidden ones.
  */
 recent: boolean, 
 /**
@@ -1025,6 +1158,11 @@ items: Array<ItemRef>,
  * results; Windows then offers only what applies to all of them.
  */
 folder: string | null, };
+
+/**
+ * Every item with the tag `from` gets the tag `into`, and `from` is deleted.
+ */
+export type MergeTagsParams = { from: string, into: string, };
 
 export type MoveTab = { 
 /**
@@ -1338,7 +1476,11 @@ focus: boolean, };
 
 export type Point = { x: number, y: number, };
 
-export type Preview = { "kind": "none" } | { "kind": "program" } | { "kind": "image", url: string, width: number, height: number, 
+export type Preview = { "kind": "none" } | { "kind": "program" } | { "kind": "image", url: string, 
+/**
+ * Neither is 0.
+ */
+width: number, height: number, 
 /**
  * Moves when it is shown at full size.
  */
@@ -1537,9 +1679,30 @@ session: number,
  */
 number: number, };
 
+/**
+ * Asks how a name on the screen was matched by its sound.
+ */
+export type ReadingParams = { 
+/**
+ * The text that was searched for, as in `SearchParams`.
+ */
+text: string, 
+/**
+ * The name that was found.
+ */
+name: string, };
+
+export type Readings = { 
+/**
+ * The Chinese characters that were found by their sound, in the order of the name. Empty
+ * when the name matches in another way or not at all.
+ */
+characters: Array<CharacterReading>, };
+
 export type RebuildParams = { 
 /**
- * Locations to index again. Empty means all.
+ * Locations to index again. Empty means all. Fails with `notFound` when one is not
+ * switched on.
  */
 paths: Array<string>, };
 
@@ -1572,9 +1735,28 @@ paths: Array<string>,
  */
 error: ErrorInfo | null, };
 
-export type RecentItem = { path: string, folder: boolean, openedMs: number, };
+/**
+ * Folders that the user copied or moved something to, the latest first.
+ */
+export type RecentDestinations = { paths: Array<string>, };
 
-export type RecentItems = { items: Array<RecentItem>, };
+export type RecentItem = { path: string, folder: boolean, 
+/**
+ * By the extension.
+ */
+kind: FileKind, openedMs: number, };
+
+export type RecentItems = { items: Array<RecentItem>, 
+/**
+ * How many there are without the limit.
+ */
+total: number, };
+
+export type RecentItemsQuery = { limit: number, 
+/**
+ * `true` for folders only, `false` for files only. Without it, both.
+ */
+folders?: boolean, };
 
 export type RecentQuery = { limit: number, };
 
@@ -1652,6 +1834,21 @@ export type RestoreOriginals = { items: Array<ItemRef>,
  */
 asCopy: boolean, };
 
+export type RestoreRecentParams = { forgotten: string, };
+
+export type RestoredItem = { from: string, to: string, 
+/**
+ * Tells apart several items that were deleted at the same path. `null` for a folder that
+ * is created again.
+ */
+deletedMs: number | null, };
+
+export type RevertTagsParams = { change: string, 
+/**
+ * Makes the change again after it was undone.
+ */
+redo?: boolean, };
+
 /**
  * Text with its structure. The interface draws it with its own fonts and colors.
  */
@@ -1706,7 +1903,35 @@ export type SearchFilters = {
  * Search below this folder only. Folders that the user excluded are never searched, also
  * when one of them is named here: it has no results then.
  */
-within: string | null, kinds: Array<FileKind>, extensions: Array<string>, tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
+within: string | null, 
+/**
+ * Folders that are left out with everything below them, such as a read-only location when
+ * looking for a folder to move to.
+ */
+outside: Array<string>, 
+/**
+ * Items that are left out themselves, such as the folder that the items to move are in.
+ * What is below them is found all the same.
+ */
+without: Array<string>, 
+/**
+ * Also hidden items, and those in hidden folders. What is in `within` counts as hidden
+ * only when it is so below that folder.
+ */
+showHidden: boolean, 
+/**
+ * Also items that are both hidden and system, and those in such folders. Has no effect
+ * unless `show_hidden` is set.
+ */
+showProtected: boolean, kinds: Array<FileKind>, extensions: Array<string>, 
+/**
+ * Ids of tags. Items with one of them are enough; empty means any item.
+ */
+tags: Array<string>, 
+/**
+ * Ids of tags. Items with one of them are left out.
+ */
+withoutTags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
 
 /**
  * What was searched for, the latest first and nothing twice.
@@ -1719,7 +1944,14 @@ export type SearchHit = { path: string, name: string, kind: FileKind, size: numb
  */
 excerpt: Excerpt | null, };
 
-export type SearchParams = { id: QueryId, text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
+export type SearchParams = { id: QueryId, 
+/**
+ * What the user typed, conditions such as `ext:pdf` included. Without words, all items that
+ * meet the conditions and pass the filters are found, the newest first when the order is
+ * by relevance. Without conditions and filters as well, nothing is; `show_hidden` and
+ * `show_protected` do not count as filters.
+ */
+text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
 /**
  * Has no effect on `SearchSort::Relevance`, which is always best first.
  */
@@ -1752,7 +1984,7 @@ folder: string, };
  * index, or looking for similar names when few match as typed. More results follow then as
  * `search.resultsChanged`, sent to the window that asked, at most five times a second, each
  * replacing the one before. Similar names come after all others, whatever the order, and so move
- * none of them.
+ * none of them. The recycle bin and what is in it are never found.
  * Results of the event can overtake the answer, which is out of date then.
  *
  * A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
@@ -1784,14 +2016,19 @@ skipped: number,
 /**
  * Reading a folder outside the index stopped early; the results so far stay valid.
  */
-error: ErrorInfo | null, };
+error: ErrorInfo | null, 
+/**
+ * Conditions in the text that are not understood, as they were typed, such as
+ * `date:soon`. They have no effect, so that nothing jumps while one is typed.
+ */
+ignored: Array<string>, };
 
 export type SearchScope = "names" | "contents";
 
 /**
  * Items without the property come last in both directions. Equal ones are sorted by name.
  */
-export type SearchSort = "relevance" | "name" | "modified" | "size";
+export type SearchSort = "relevance" | "name" | "modified" | "kind" | "size";
 
 export type SearchText = { text: string, };
 
@@ -1801,6 +2038,12 @@ export type SearchText = { text: string, };
 export type Secret = string;
 
 export type SetClipboard = { items: Array<ItemRef>, effect: TransferEffect, };
+
+export type SetFavoritesParams = { 
+/**
+ * In display order. What is not here is no longer a favourite.
+ */
+paths: Array<string>, };
 
 export type SetFileDetails = { 
 /**
@@ -1832,6 +2075,15 @@ note: string, };
  */
 export type SetShortcut = { item: ItemRef, shortcut: Shortcut, };
 
+/**
+ * The view of the page that lists everything with a tag.
+ */
+export type SetTagViewParams = { tag: string, 
+/**
+ * `null` returns to the default.
+ */
+view: unknown, };
+
 export type SetViewParams = { listing: ListingId, view: ViewSpec, };
 
 export type SettingsChanged = { values: Record<string, unknown>, reset: Array<string>, };
@@ -1840,7 +2092,8 @@ export type SettingsFile = { path: string, };
 
 export type SettingsKeys = { 
 /**
- * Keys to reset to their defaults. Empty resets everything.
+ * Keys to reset to their defaults. Empty resets everything, also how long history is kept,
+ * so that older records are deleted. The interface therefore names the keys.
  */
 keys: Array<string>, };
 
@@ -1926,10 +2179,7 @@ x: number, y: number, };
 
 export type Side = "left" | "right";
 
-/**
- * The ranges of File Explorer.
- */
-export type SizeRange = "empty" | "tiny" | "small" | "medium" | "large" | "huge" | "gigantic" | "unknown";
+export type SizeRange = "small" | "medium" | "large" | "huge" | "unknown";
 
 export type SortKey = "name" | "modified" | "created" | "size" | "kind" | "tag";
 
@@ -2022,7 +2272,21 @@ at: Point | null, };
 
 export type TabTarget = { "kind": "newWindow" } | { "kind": "window", id: number, } | { "kind": "pointer" };
 
-export type Tag = { id: string, name: string, color: TagColor, };
+export type Tag = { id: string, name: string, color: TagColor, 
+/**
+ * Whether the sidebar shows it.
+ */
+sidebar: boolean, };
+
+/**
+ * Answer of the commands that change tags or what has them.
+ */
+export type TagChange = { 
+/**
+ * For `library.revertTags`, also after a restart: for as long as `settings.historyDays`
+ * says, or until `library.clearTagChanges`. `null` when nothing changed.
+ */
+change: string | null, };
 
 export type TagColor = "amber" | "green" | "rose" | "blue" | "violet" | "gray";
 
@@ -2033,6 +2297,46 @@ export type TagList = {
 tags: Array<Tag>, };
 
 export type TagParams = { tag: string, };
+
+/**
+ * What has a tag, also items that are not there now.
+ */
+export type TagUse = { tag: string, items: number, 
+/**
+ * How many different folders the items are in.
+ */
+folders: number, 
+/**
+ * Up to two of these folders, the one with the most items first.
+ */
+mainFolders: Array<string>, 
+/**
+ * Up to three items that got the tag last, the latest first.
+ */
+latest: Array<TaggedItem>, };
+
+export type TagUses = { 
+/**
+ * Every tag, in display order.
+ */
+tags: Array<TagUse>, };
+
+export type TaggedItem = { path: string, 
+/**
+ * By the extension; `folder` for what was a folder when it got the tag.
+ */
+kind: FileKind, taggedMs: number, };
+
+export type TaggedItems = { 
+/**
+ * All of them, also those that are not there now. Sizes, dates and whether an item is
+ * there come from `browse.itemDetails`.
+ */
+items: Array<ItemRecord>, 
+/**
+ * Set by `library.setTagView`.
+ */
+view: unknown, };
 
 /**
  * A long-running piece of work that reports progress and can be cancelled.
@@ -2134,9 +2438,14 @@ export type VisualInfo = {
  */
 url: string | null, 
 /**
- * After applying the orientation stored in the file.
+ * After applying the orientation stored in the file. When only a thumbnail is at hand, as
+ * for a file in the cloud, just the proportions are right: see `approximate`.
  */
-width: number, height: number, durationMs: number | null, };
+width: number, height: number, durationMs: number | null, 
+/**
+ * Width and height are those of a thumbnail and not to be shown as the size.
+ */
+approximate: boolean, };
 
 export type Visuals = { 
 /**
@@ -2214,6 +2523,7 @@ export interface Commands {
   "browse.close": { params: ListingParams; result: Empty };
   "browse.locations": { params: Empty; result: Locations };
   "browse.itemPaths": { params: ItemsParams; result: PathsParams };
+  "browse.itemDetails": { params: PathsParams; result: ItemDetailsList };
   "browse.measure": { params: MeasureItems; result: Measured };
   "browse.stopMeasure": { params: MeasureParams; result: Empty };
   "browse.clearCached": { params: Empty; result: Empty };
@@ -2244,8 +2554,10 @@ export interface Commands {
   "search.cancel": { params: QueryId; result: Empty };
   "search.matchTexts": { params: MatchTexts; result: TextMatches };
   "search.highlightListing": { params: ListingHighlights; result: Highlights };
+  "search.readings": { params: ReadingParams; result: Readings };
   "search.indexStatus": { params: Empty; result: IndexStatus };
   "search.setLocations": { params: IndexLocations; result: Empty };
+  "search.estimateIndexing": { params: EstimateParams; result: IndexEstimates };
   "search.rebuild": { params: RebuildParams; result: Empty };
   "search.pauseIndexing": { params: IndexPause; result: Empty };
   "media.visuals": { params: VisualsParams; result: Visuals };
@@ -2274,24 +2586,36 @@ export interface Commands {
   "media.cacheInfo": { params: Empty; result: CacheInfo };
   "media.clearCache": { params: Empty; result: CacheInfo };
   "library.tags": { params: Empty; result: TagList };
-  "library.setTags": { params: TagList; result: Empty };
-  "library.assignTags": { params: AssignTags; result: Empty };
-  "library.tagged": { params: TagParams; result: ItemRecords };
+  "library.setTags": { params: TagList; result: TagChange };
+  "library.deleteTag": { params: TagParams; result: TagChange };
+  "library.mergeTags": { params: MergeTagsParams; result: TagChange };
+  "library.assignTags": { params: AssignTags; result: TagChange };
+  "library.revertTags": { params: RevertTagsParams; result: Empty };
+  "library.clearTagChanges": { params: Empty; result: Empty };
+  "library.tagUses": { params: Empty; result: TagUses };
+  "library.tagged": { params: TagParams; result: TaggedItems };
+  "library.setTagView": { params: SetTagViewParams; result: Empty };
   "library.records": { params: PathsParams; result: ItemRecords };
   "library.folderRecords": { params: PathParams; result: ItemRecords };
   "library.setNote": { params: SetNote; result: Empty };
   "library.setFolderView": { params: SetFolderView; result: Empty };
+  "library.clearFolderViews": { params: Empty; result: Empty };
   "library.favorites": { params: Empty; result: Favorites };
-  "library.setFavorites": { params: Favorites; result: Empty };
-  "library.recent": { params: RecentQuery; result: RecentItems };
+  "library.setFavorites": { params: SetFavoritesParams; result: Empty };
+  "library.recent": { params: RecentItemsQuery; result: RecentItems };
   "library.recordOpened": { params: PathsParams; result: Empty };
-  "library.forgetRecent": { params: PathsParams; result: Empty };
-  "library.clearRecent": { params: Empty; result: Empty };
+  "library.forgetRecent": { params: PathsParams; result: ForgottenRecent };
+  "library.restoreRecent": { params: RestoreRecentParams; result: Empty };
+  "library.clearRecent": { params: ClearRecentParams; result: Empty };
+  "library.recentDestinations": { params: RecentQuery; result: RecentDestinations };
   "library.frequent": { params: RecentQuery; result: RecentItems };
+  "library.hiddenFolders": { params: Empty; result: HiddenFolders };
+  "library.setHiddenFolders": { params: HiddenFolders; result: Empty };
   "library.savedSearches": { params: Empty; result: SavedSearches };
   "library.setSavedSearches": { params: SavedSearches; result: Empty };
   "library.searchHistory": { params: RecentQuery; result: SearchHistory };
   "library.recordSearch": { params: SearchText; result: Empty };
+  "library.forgetSearch": { params: SearchText; result: Empty };
   "library.clearSearchHistory": { params: Empty; result: Empty };
   "shell.open": { params: OpenItems; result: Empty };
   "shell.openWithApps": { params: ShellItems; result: OpenWithApps };

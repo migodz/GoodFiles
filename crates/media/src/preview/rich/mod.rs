@@ -404,6 +404,7 @@ pub fn picture(part: Option<String>, width: f64, height: f64, description: &str)
             width: pixels(width),
             height: pixels(height),
             duration_ms: None,
+            approximate: false,
         },
         description: description.trim().chars().take(1000).collect(),
     }

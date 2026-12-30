@@ -4,8 +4,7 @@ use super::number_of;
 use crate::preview::text::{decode, is_text};
 use crate::source::Source;
 use crate::text::Stop;
-use crate::text::plain::guess;
-use encoding_rs::Encoding;
+use crate::text::plain::encoding_of;
 use gf_contracts::media::SheetCell;
 use std::io::Read;
 use std::ops::Range;
@@ -29,7 +28,7 @@ impl Table {
         let mut bytes = Vec::new();
         file.by_ref().take(MOST_BYTES).read_to_end(&mut bytes)?;
         let cut = file.len() > MOST_BYTES;
-        let encoding = Encoding::for_bom(&bytes).map_or_else(|| guess(&bytes), |(found, _)| found);
+        let encoding = encoding_of(&bytes, !cut);
         let text = decode(&bytes, encoding, cut);
         Ok(is_text(&text).then(|| Self::new(text)))
     }

@@ -337,7 +337,7 @@ function Choices({ fire }: Off) {
         />
       </Line>
       <Line name={t.disabled}>
-        <Slider label={t.disabled} min={0} max={1} value={0} onChange={fire} disabled />
+        <Slider label={t.disabled} min={0} max={1} initial={1} value={0} onChange={fire} disabled />
       </Line>
     </Section>
   );

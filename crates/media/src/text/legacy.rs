@@ -42,7 +42,7 @@ pub fn read(file: Source, text: &mut Text) -> Result<(), Stop> {
 }
 
 fn stream(compound: &mut Compound, name: &str, text: &mut Text) -> Result<Vec<u8>, Stop> {
-    (text.alive)();
+    text.go_on()?;
     let (bytes, more) = cut(compound.open_stream(name)?, LONGEST_STREAM)?;
     text.truncated |= more;
     Ok(bytes)
@@ -290,7 +290,7 @@ fn slides(compound: &mut Compound, text: &mut Text) -> Result<(), Stop> {
                 add_shapes(shapes.take(), text)?;
                 add_shapes(own_notes.take(), text)?;
                 number += 1;
-                text.page(number);
+                text.page(number)?;
                 let id = u32_at(record.contents, 12).ok();
                 own_notes = id.and_then(|id| notes.remove(&id));
                 shapes = object(&record);

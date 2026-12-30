@@ -69,6 +69,7 @@ pub fn describe_cover(archive: &mut Archive) -> Option<VisualInfo> {
         width,
         height,
         duration_ms: None,
+        approximate: false,
     })
 }
 

@@ -386,6 +386,7 @@ fn nothing() -> VisualInfo {
         width: 0,
         height: 0,
         duration_ms: None,
+        approximate: false,
     }
 }
 
@@ -397,6 +398,7 @@ fn visual(token: Option<String>, facts: Facts) -> VisualInfo {
         width: facts.width,
         height: facts.height,
         duration_ms: (facts.duration_ms > 0).then(|| facts.duration_ms.into()),
+        approximate: false,
     }
 }
 

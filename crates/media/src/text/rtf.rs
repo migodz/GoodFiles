@@ -110,7 +110,7 @@ pub fn read(file: impl Read, text: &mut Text) -> Result<(), Stop> {
         // Pictures are long and add nothing.
         if left - rest.len() > 1 << 20 {
             left = rest.len();
-            (reader.text.alive)();
+            reader.text.go_on()?;
         }
         rest = after;
         match first {

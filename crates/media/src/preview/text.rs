@@ -5,7 +5,7 @@ use super::rich::{Document, Writer, markdown};
 use super::until_full;
 use crate::source::Source;
 use crate::text::Stop;
-use crate::text::plain::guess;
+use crate::text::plain::encoding_of;
 use encoding_rs::{Encoding, UTF_16BE, UTF_16LE};
 use gf_contracts::media::Preview;
 use std::io::{Read, Seek, SeekFrom};
@@ -27,7 +27,7 @@ pub fn read(file: &mut Source, path: &Path) -> Result<Option<(Preview, String)>,
     let mut bytes = Vec::new();
     file.by_ref().take(SHOWN).read_to_end(&mut bytes)?;
     let truncated = file.len() > SHOWN;
-    let encoding = Encoding::for_bom(&bytes).map_or_else(|| guess(&bytes), |(found, _)| found);
+    let encoding = encoding_of(&bytes, !truncated);
     let text = decode(&bytes, encoding, truncated);
     if !is_text(&text) {
         return Ok(None);
@@ -56,8 +56,8 @@ pub fn is_markdown(path: &Path) -> bool {
 pub fn read_markdown(file: &mut Source, alive: &dyn Fn()) -> Result<Document, Stop> {
     let mut bytes = Vec::new();
     file.by_ref().take(FORMATTED).read_to_end(&mut bytes)?;
-    let encoding = Encoding::for_bom(&bytes).map_or_else(|| guess(&bytes), |(found, _)| found);
-    let text = decode(&bytes, encoding, file.len() > FORMATTED);
+    let cut = file.len() > FORMATTED;
+    let text = decode(&bytes, encoding_of(&bytes, !cut), cut);
     let mut writer = Writer::new(alive);
     until_full(markdown::read(&text, &mut writer))?;
     Ok(writer.finish(None))

@@ -3,7 +3,7 @@
 
 use super::headers::{Header, bytes};
 use super::pixels::{Pixels, fit};
-use crate::text::plain::guess;
+use crate::text::plain::encoding_of;
 use gf_contracts::ErrorCode;
 use gf_contracts::media::{Layer, LayerKind, Layers};
 use std::io::{Read, Seek, SeekFrom};
@@ -179,7 +179,7 @@ fn layer(file: &mut (impl Read + Seek), big: bool) -> Option<Option<Layer>> {
     file.read_exact(&mut name).ok()?;
     // Together with its length, the name fills groups of four bytes.
     file.seek_relative(3 - i64::from(name_length % 4)).ok()?;
-    let mut name = guess(&name)
+    let mut name = encoding_of(&name, true)
         .decode_without_bom_handling(&name)
         .0
         .into_owned();

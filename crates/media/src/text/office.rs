@@ -1,8 +1,8 @@
 //! Word and PowerPoint documents, and what drawings in them and in workbooks say.
 
 use super::zipped::{
-    Archive, LONGEST_PART, attribute, characters, cut, events, folder_of, links_of, part, part_for,
-    visit,
+    Archive, LONGEST_PART, attribute, characters, cut, events, folder_of, links_of, open_part,
+    part, part_for, visit,
 };
 use super::{Stop, Text};
 use gf_contracts::ErrorCode;
@@ -78,10 +78,10 @@ pub fn word(archive: &mut Archive, main: &str, text: &mut Text) -> Result<(), St
     let body = part_for(text, archive, main)?.ok_or(ErrorCode::Corrupt)?;
     // Word notes where pages began when it last saved. Without that, nobody knows.
     let paged = body.contains("lastRenderedPageBreak");
-    text.page(u32::from(paged));
+    text.page(u32::from(paged))?;
     office_text(&body, text)?;
     drop(body);
-    text.page(0);
+    text.page(0)?;
     drawn(archive, main, true, text)?;
     let folder = folder_of(main).to_owned();
     let mut others: Vec<String> = archive
@@ -134,7 +134,8 @@ pub fn beside(archive: &mut Archive, of: &str, all: bool, text: &mut Text) -> Re
             continue;
         }
         if link.target.ends_with(".bin") {
-            let (contents, _) = cut(archive.by_name(&link.target)?, LONGEST_PART)?;
+            let part = open_part(archive, &link.target)?.ok_or(ErrorCode::Corrupt)?;
+            let (contents, _) = cut(part, LONGEST_PART)?;
             super::sheets::binary_comments(&contents, text)?;
             continue;
         }
@@ -234,7 +235,7 @@ pub fn slide_parts(archive: &mut Archive, main: &str) -> Result<Vec<String>, Sto
 
 pub fn slides(archive: &mut Archive, main: &str, text: &mut Text) -> Result<(), Stop> {
     for (number, slide) in (1..).zip(slide_parts(archive, main)?) {
-        text.page(number);
+        text.page(number)?;
         match part_for(text, archive, &slide)? {
             Some(contents) => office_text(&contents, text)?,
             None => text.damaged = true,
@@ -278,7 +279,7 @@ pub fn office_text(xml: &str, text: &mut Text) -> Result<(), Stop> {
                 "tab" | "br" | "cr" => open.write(" ", text.page),
                 "noBreakHyphen" => open.write("-", text.page),
                 "lastRenderedPageBreak" => {
-                    next_page(text);
+                    next_page(text)?;
                 }
                 _ => {}
             },
@@ -304,6 +305,6 @@ pub fn office_text(xml: &str, text: &mut Text) -> Result<(), Stop> {
     Ok(())
 }
 
-fn next_page(text: &mut Text) {
-    text.page(text.page + 1);
+fn next_page(text: &mut Text) -> Result<(), Stop> {
+    Ok(text.page(text.page + 1)?)
 }

@@ -27,6 +27,7 @@ test("what is not available can be reached, but does nothing", async ({ page }) 
     if ((await each.getAttribute("type")) === "range")
       await page.keyboard.press("Shift+ArrowRight");
     await each.dispatchEvent("click");
+    await each.dispatchEvent("dblclick");
   }
   await expect(page.getByRole("status", { name: "误触发次数" })).toHaveText("0");
   expect(await page.getByRole("main").innerHTML()).toBe(before);
@@ -155,7 +156,12 @@ test("an input method can end its composition with Enter", async ({ page }) => {
 test("emptying a field keeps the keyboard in it", async ({ page }) => {
   const field = page.getByRole("textbox", { name: "搜索" });
   await field.fill("报告");
+  await field.evaluate((element) => {
+    element.onblur = () => document.body.setAttribute("data-lost", "");
+  });
   await page.getByRole("button", { name: "清除" }).click();
+  // Not even for a moment: a panel around it could take that as the end.
+  await expect(page.locator("body")).not.toHaveAttribute("data-lost");
   await expect(field).toHaveValue("");
   await expect(field).toBeFocused();
   await page.keyboard.type("x");
