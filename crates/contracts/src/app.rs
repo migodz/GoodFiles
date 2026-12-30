@@ -76,8 +76,9 @@ pub struct OpenRequested {
     pub path: String,
     /// Items to select inside the folder.
     pub select: Vec<String>,
-    /// `false` shows it in the current tab, because the window has appeared for this folder and
-    /// has nothing else to show.
+    /// `true` opens a further tab and shows it. `false` shows the folder in the current tab,
+    /// because the window has appeared for this folder and has nothing else to show; when the
+    /// person has opened something there in the meantime, a further tab is right as well.
     pub new_tab: bool,
 }
 
@@ -146,7 +147,8 @@ pub struct MoveTab {
     rename_all_fields = "camelCase"
 )]
 pub enum TabTarget {
-    /// The tab arrives in `app.start` as the session `{ "tabs": [tab] }`.
+    /// The tab arrives in `app.start` as the session `{ "tabs": [tab] }`. A session must
+    /// therefore be an object with the list `tabs`, the tabs in their order.
     NewWindow,
     Window {
         id: u32,
@@ -191,6 +193,44 @@ pub struct MaximizeButtonState {
     pub pressed: bool,
 }
 
+/// The person closes the last window while file operations have not finished, including paused
+/// ones and those that wait for a decision. The window stays until `app.closeAnyway`;
+/// when the person keeps it open, nothing needs to be called. Closing it again sends this again.
+///
+/// Not sent when Windows shuts down, when there are other windows, or when the page has not
+/// loaded or does not respond. The operations then go on without a window.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct CloseRequested {
+    /// Operations that have not finished.
+    pub operations: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum UnfinishedOperations {
+    /// They go on without a window, whatever `settings.runInBackground` says. The application
+    /// ends after them when it is not to wait in the background.
+    Continue,
+    /// All of them are cancelled first. What has been copied completely stays.
+    Stop,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct CloseWithOperations {
+    pub operations: UnfinishedOperations,
+}
+
+/// Reports about crashes. They are written whenever the application ends unexpectedly, stay on
+/// this computer and are never sent. A report has the time, the versions of GoodFiles and
+/// Windows, the kind of failure and where in the program it happened; never the name, path or
+/// contents of a file. At most 10 are kept, each for 30 days; the host deletes the others.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ErrorReports {
+    pub count: u32,
+    /// Where they are, to be opened like any other folder. It may not exist while `count` is 0.
+    pub folder: String,
+}
+
 /// Timing marks recorded by the interface; see docs/architecture/performance.md.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -221,12 +261,19 @@ contract! {
         /// once.
         SaveSession = "app.saveSession" (WindowSession) -> Empty;
         GetWindows = "app.windows" (Empty) -> OpenWindows;
-        /// Once this is answered, the tab belongs to the other window and is closed here.
+        /// Once this is answered, the tab belongs to the other window and is closed here. After
+        /// an error it stays: `notFound` when that window has been closed, `unavailable` when it
+        /// cannot take a tab or no window could be opened, and `cancelled` as described at
+        /// `TabTarget::Pointer`.
         MoveTabTo = "app.moveTab" (MoveTab) -> Empty;
         SetMaximizeButton = "app.setMaximizeButton" (MaximizeButton) -> Empty;
         GetUpdateStatus = "app.updateStatus" (Empty) -> UpdateStatus;
         CheckForUpdate = "app.checkForUpdate" (Empty) -> UpdateStatus;
         InstallUpdate = "app.installUpdate" (Empty) -> Empty;
+        CloseAnyway = "app.closeAnyway" (CloseWithOperations) -> Empty;
+        GetErrorReports = "app.errorReports" (Empty) -> ErrorReports;
+        /// Deletes all of them. Part of clearing the whole history.
+        ClearErrorReports = "app.clearErrorReports" (Empty) -> Empty;
         RecordPerf = "app.recordPerf" (PerfMarks) -> Empty;
     }
     events {
@@ -235,6 +282,7 @@ contract! {
         OpenRequested = "app.openRequested";
         TabReceived = "app.tabReceived";
         MaximizeButtonState = "app.maximizeButtonChanged";
+        CloseRequested = "app.closeRequested";
         UpdateStatus = "app.updateStatusChanged";
     }
 }
