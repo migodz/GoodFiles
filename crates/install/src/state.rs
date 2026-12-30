@@ -13,7 +13,14 @@ pub struct State {
     /// Set from the first start of a new version until that version reports that it works.
     pub trial: Option<Trial>,
     /// The last update that was taken back, so that it is not installed again by itself.
-    pub failed: Option<String>,
+    pub failed: Option<Failure>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Failure {
+    pub version: String,
+    /// For reports of problems; not shown to the user.
+    pub reason: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -51,7 +58,7 @@ impl State {
         if let Some(trial) = &self.trial
             && trial.starts >= MOST_STARTS
         {
-            self.take_back();
+            self.take_back("no answer from two starts");
         }
         if let Some(next) = self.next.take()
             && next != self.current
@@ -90,20 +97,25 @@ impl State {
 
     /// The new version does not work: the one before it is current again. Does nothing
     /// outside a trial.
-    pub fn take_back(&mut self) {
+    pub fn take_back(&mut self, reason: &str) {
         if let Some(trial) = self.trial.take() {
-            let failed = std::mem::replace(&mut self.current, trial.previous);
-            self.failed = Some(failed);
+            self.failed = Some(Failure {
+                version: std::mem::replace(&mut self.current, trial.previous),
+                reason: reason.into(),
+            });
         }
+    }
+
+    pub(crate) fn names(&self) -> impl Iterator<Item = &str> {
+        let previous = self.trial.as_ref().map(|trial| &trial.previous);
+        std::iter::once(&self.current)
+            .chain(&self.next)
+            .chain(previous)
+            .map(String::as_str)
     }
 
     /// Whether the folder is still needed.
     pub fn uses(&self, name: &str) -> bool {
-        self.current == name
-            || self.next.as_deref() == Some(name)
-            || self
-                .trial
-                .as_ref()
-                .is_some_and(|trial| trial.previous == name)
+        self.names().any(|used| used == name)
     }
 }

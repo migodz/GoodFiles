@@ -1,11 +1,13 @@
 //! Starts the current version of the application. After an update it stays until the new
 //! version reports that it works, and takes it back when it does not.
+//!
+//! Whatever goes wrong with the update, a version that has worked before must start.
 
 use gf_install::{Attempt, Installation};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::process::{Child, Command};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 /// First argument when the application starts the launcher to install an update: waits until
 /// the application has closed.
@@ -30,8 +32,6 @@ impl Default for Patience {
     }
 }
 
-const PAUSE: Duration = Duration::from_millis(100);
-
 /// Returns as soon as the application runs, or, after an update, as soon as it works.
 pub fn start(
     installation: &Installation,
@@ -41,131 +41,193 @@ pub fn start(
     let mut args: Vec<_> = args.into_iter().collect();
     if args.first().is_some_and(|first| first == AFTER_EXIT) {
         args.remove(0);
-        wait_for_exit(installation, patience.exit)?;
+        let version = installation.state()?.current;
+        wait_until(patience.exit, || !installation.runs(&version));
     }
+    let launch = Launch { installation, args };
+
+    // Nearly every start: read one file, start one program.
+    if let Ok(Some(state)) = installation.stored()
+        && state.next.is_none()
+        && state.trial.is_none()
+    {
+        match launch.version(&state.current) {
+            Err(error) if is_damaged(&error) => {}
+            result => return result.map(drop),
+        }
+    }
+
+    // One at a time from here: a second start during a first start waits for its outcome, then
+    // starts the version that has remained.
+    let Ok(Some(_turn)) = installation.turn(patience.first_start * 2) else {
+        return launch.without_update();
+    };
     loop {
-        let (version, child) = match begin(installation, &args) {
-            Ok(Started::Known) => return Ok(()),
-            Ok(Started::New { version, child }) => (version, child),
-            // The version is gone or damaged. Another one is better than none.
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                let newest = installation.newest()?;
-                if installation.state()?.current == newest.current {
-                    return Err(error);
-                }
-                installation.change(|state| *state = newest)?;
-                continue;
-            }
-            Err(error) => return Err(error),
-        };
-        let outcome = match child {
-            Ok(child) => watch(installation, child, patience.first_start),
-            Err(_) => Outcome::Fails,
-        };
-        let taken_back = installation.change(|state| {
-            // It may have reported in the last moment.
-            if state.current != version || state.trial.is_none() {
-                return false;
-            }
-            match outcome {
-                Outcome::Works => {}
-                Outcome::Closed => state.undecided(),
-                Outcome::Fails => state.take_back(),
-            }
-            outcome == Outcome::Fails
-        })?;
-        if !taken_back {
-            return Ok(());
+        if let Some(started) = launch.next(patience.first_start) {
+            return started;
         }
     }
 }
 
-enum Started {
-    /// A version that has worked before, or the running application, which gets the arguments.
-    Known,
-    /// The first start after an update.
-    New {
-        version: String,
-        child: io::Result<Child>,
-    },
+struct Launch<'a> {
+    installation: &'a Installation,
+    args: Vec<OsString>,
 }
 
-fn begin(installation: &Installation, args: &[OsString]) -> io::Result<Started> {
-    let start = |version: &str| {
-        let child = Command::new(installation.program(version))
-            .args(args)
-            .spawn()?;
-        come_to_front(&child);
-        Ok(child)
-    };
-    let state = installation.state()?;
-    if state.next.is_none() && state.trial.is_none() {
-        // Nearly every start: read one file, start one program.
-        start(&state.current)?;
-        return Ok(Started::Known);
+impl Launch<'_> {
+    /// `None` when the choice has changed and has to be made again.
+    fn next(&self, patience: Duration) -> Option<io::Result<()>> {
+        let state = match self.installation.state() {
+            Ok(state) => state,
+            Err(error) => return Some(Err(error)),
+        };
+        if self.installation.runs(&state.current) {
+            // The launcher of a first start was ended; the version can still answer.
+            wait_until(patience, || {
+                !self.is_on_trial(&state.current) || !self.installation.runs(&state.current)
+            });
+            if self.installation.runs(&state.current) {
+                // The new process hands its arguments to the running one.
+                return Some(self.version(&state.current).map(drop));
+            }
+        }
+        // Stored before the start: a version that takes the computer down counts as well.
+        let begun = self.installation.change(|state| {
+            let attempt = state.begin(|name| self.installation.has(name));
+            (state.current.clone(), attempt)
+        });
+        let Ok((version, attempt)) = begun else {
+            return Some(self.without_update());
+        };
+        let child = self.version(&version);
+        match (attempt, child) {
+            (Attempt::Plain, Ok(_)) => Some(Ok(())),
+            (Attempt::Plain, Err(error)) if is_damaged(&error) => {
+                let other = self.installation.state().and_then(|mut state| {
+                    state.trial = None;
+                    self.installation.other(&state)
+                });
+                match other.and_then(|other| self.installation.set(&other)) {
+                    Ok(()) => None,
+                    Err(_) => Some(Err(error)),
+                }
+            }
+            (Attempt::Plain, Err(error)) => Some(Err(error)),
+            (Attempt::Watched, Ok(child)) => self.watch(&version, child, patience),
+            (Attempt::Watched, Err(error)) => self.take_back(&version, None, &error.to_string()),
+        }
     }
-    // Held until the program runs, so that a second start at the same moment sees it.
-    let lock = installation.lock()?;
-    let before = installation.state()?;
-    let mut state = before.clone();
-    let attempt = if installation.runs(&state.current) {
-        // The new process hands its arguments to the running one, which must understand them.
-        Attempt::Plain
-    } else {
-        state.begin(|name| installation.has(name))
-    };
-    // Stored first: a version that takes the computer down with it counts as well.
-    if state != before {
-        lock.store(&state)?;
-    }
-    let child = start(&state.current);
-    match attempt {
-        Attempt::Plain => child.map(|_| Started::Known),
-        Attempt::Watched => Ok(Started::New {
-            version: state.current,
-            child,
-        }),
-    }
-}
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Outcome {
-    Works,
-    /// Closed without a failure before it could report.
-    Closed,
-    Fails,
-}
-
-fn watch(installation: &Installation, mut child: Child, patience: Duration) -> Outcome {
-    let since = Instant::now();
-    loop {
-        let exit = child.try_wait();
-        if installation
-            .state()
-            .is_ok_and(|state| state.trial.is_none())
-        {
-            return Outcome::Works;
+    /// Waits for the answer of a new version.
+    fn watch(&self, version: &str, mut child: Child, patience: Duration) -> Option<io::Result<()>> {
+        let mut exit = None;
+        wait_until(patience, || {
+            exit = child.try_wait().ok().flatten();
+            exit.is_some() || !self.is_on_trial(version)
+        });
+        if !self.is_on_trial(version) {
+            return Some(Ok(()));
         }
         match exit {
-            Ok(Some(status)) if status.success() => return Outcome::Closed,
-            Ok(Some(_)) => return Outcome::Fails,
-            _ if since.elapsed() >= patience => {
+            // Closed before it could answer, which says nothing about it.
+            Some(status) if status.success() => {
+                let _ = self.installation.change(|state| state.undecided());
+                Some(Ok(()))
+            }
+            Some(status) => self.take_back(version, None, &status.to_string()),
+            None => self.take_back(version, Some(child), "no answer"),
+        }
+    }
+
+    fn take_back(
+        &self,
+        version: &str,
+        child: Option<Child>,
+        reason: &str,
+    ) -> Option<io::Result<()>> {
+        let taken = self.installation.change(|state| {
+            // It may have answered in the last moment.
+            let on_trial = state.current == version && state.trial.is_some();
+            if on_trial {
+                state.take_back(reason);
+            }
+            on_trial
+        });
+        match (taken, child) {
+            (Ok(true), Some(mut child)) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Outcome::Fails;
+                None
             }
-            _ => std::thread::sleep(PAUSE),
+            (Ok(true), None) => None,
+            (Ok(false), _) => Some(Ok(())),
+            // Nothing can be stored, so its answer could not be either. Perhaps it works, and
+            // ending it could interrupt the user.
+            (Err(_), Some(_)) => Some(Ok(())),
+            (Err(_), None) => Some(self.without_update()),
+        }
+    }
+
+    /// When nothing can be stored: starts what has worked before and leaves the update for a
+    /// later start.
+    fn without_update(&self) -> io::Result<()> {
+        let state = self.installation.state()?;
+        let known = match state.trial {
+            Some(trial) if !self.installation.runs(&state.current) => trial.previous,
+            _ => state.current,
+        };
+        self.version(&known).map(drop)
+    }
+
+    fn is_on_trial(&self, version: &str) -> bool {
+        // An error passes or is noticed when the outcome is stored.
+        self.installation.state().map_or(true, |state| {
+            state.current == version && state.trial.is_some()
+        })
+    }
+
+    fn version(&self, version: &str) -> io::Result<Child> {
+        let program = self.installation.program(version);
+        let mut attempts = 0;
+        loop {
+            match Command::new(&program).args(&self.args).spawn() {
+                Ok(child) => {
+                    come_to_front(&child);
+                    return Ok(child);
+                }
+                Err(error) if is_damaged(&error) => return Err(error),
+                // A virus scanner may still look at the new files.
+                Err(_) if attempts < 10 => {
+                    attempts += 1;
+                    std::thread::sleep(PAUSE);
+                }
+                Err(error) => return Err(error),
+            }
         }
     }
 }
 
-fn wait_for_exit(installation: &Installation, patience: Duration) -> io::Result<()> {
-    let version = installation.state()?.current;
-    let since = Instant::now();
-    while installation.runs(&version) && since.elapsed() < patience {
+/// Whether the files are to blame, and not the computer.
+pub fn is_damaged(error: &io::Error) -> bool {
+    /// "Not a valid application", and the same for another kind of processor.
+    const NO_PROGRAM: [i32; 2] = if cfg!(windows) { [193, 216] } else { [8, 8] };
+    error.kind() == ErrorKind::NotFound
+        || error
+            .raw_os_error()
+            .is_some_and(|code| NO_PROGRAM.contains(&code))
+}
+
+const PAUSE: Duration = Duration::from_millis(100);
+
+/// Counts pauses instead of reading a clock: the time while the computer sleeps is not the
+/// fault of the application.
+fn wait_until(patience: Duration, mut done: impl FnMut() -> bool) {
+    for _ in 0..patience.as_millis() / PAUSE.as_millis() {
+        if done() {
+            return;
+        }
         std::thread::sleep(PAUSE);
     }
-    Ok(())
 }
 
 /// Windows lets only the program that the user has just started show its window in front, and

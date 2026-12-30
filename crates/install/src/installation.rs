@@ -1,7 +1,8 @@
-use crate::{PROGRAM, State};
-use std::fs::{self, File, OpenOptions};
+use crate::{PROGRAM, State, Trial};
+use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// A folder with the launcher, the state and every installed version:
 ///
@@ -17,6 +18,7 @@ pub struct Installation {
 
 const STATE: &str = "state.json";
 const VERSIONS: &str = "versions";
+const PAUSE: Duration = Duration::from_millis(50);
 
 impl Installation {
     pub fn at(root: impl Into<PathBuf>) -> Self {
@@ -31,16 +33,13 @@ impl Installation {
 
     pub(crate) fn of(program: &Path) -> Option<Self> {
         let folder = program.parent()?;
-        let beside = Some(folder);
-        let inside = folder
-            .parent()
-            .filter(|versions| versions.file_name().is_some_and(|name| name == VERSIONS))
-            .and_then(Path::parent);
-        [inside, beside]
-            .into_iter()
-            .flatten()
-            .find(|root| root.join(STATE).is_file())
-            .map(Self::at)
+        if folder.join(VERSIONS).is_dir() {
+            return Some(Self::at(folder));
+        }
+        let versions = folder.parent()?;
+        let is_version =
+            versions.file_name()? == VERSIONS && is_name(folder.file_name()?.to_str()?);
+        Some(Self::at(versions.parent().filter(|_| is_version)?))
     }
 
     pub fn root(&self) -> &Path {
@@ -74,58 +73,106 @@ impl Installation {
         is_name(name) && in_use(&self.program(name))
     }
 
+    /// Without a usable file, this is what [`Installation::other`] finds.
     pub fn state(&self) -> io::Result<State> {
-        match fs::read(self.root.join(STATE)) {
-            Ok(text) => match serde_json::from_slice::<State>(&text) {
-                Ok(state) if is_name(&state.current) => Ok(state),
-                // Never written like this; something else damaged it. The versions are intact.
-                _ => self.newest(),
-            },
-            Err(error) if error.kind() == ErrorKind::NotFound => self.newest(),
-            Err(error) => Err(error),
+        match self.stored()? {
+            Some(state) => Ok(state),
+            None => self.other(&State::default()),
         }
     }
 
-    /// Keeps other processes from changing the state until the lock is dropped.
-    pub fn lock(&self) -> io::Result<Lock<'_>> {
-        let file = File::create(self.root.join("state.lock"))?;
-        file.lock()?;
-        Ok(Lock {
-            installation: self,
-            _file: file,
-        })
+    /// `None` when the file is missing or damaged.
+    pub fn stored(&self) -> io::Result<Option<State>> {
+        let text = patiently(|| match fs::read(self.root.join(STATE)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            result => result,
+        })?;
+        let state = serde_json::from_slice::<State>(&text).ok();
+        Ok(state.filter(|state| state.names().all(is_name)))
     }
 
-    /// Reads, changes and stores the state in one step.
+    /// Reads, changes and stores the state while no other process does.
     pub fn change<R>(&self, edit: impl FnOnce(&mut State) -> R) -> io::Result<R> {
-        let lock = self.lock()?;
-        let before = self.state()?;
-        let mut state = before.clone();
+        let _lock = self.lock("state.lock")?;
+        let stored = self.stored()?;
+        let mut state = match &stored {
+            Some(state) => state.clone(),
+            None => self.other(&State::default())?,
+        };
         let result = edit(&mut state);
-        if state != before {
-            lock.store(&state)?;
+        if stored.as_ref() != Some(&state) {
+            self.store(&state)?;
         }
         Ok(result)
     }
 
-    /// The best choice when nothing says which version runs.
-    pub fn newest(&self) -> io::Result<State> {
+    /// Replaces the state, whatever it was.
+    pub fn set(&self, state: &State) -> io::Result<()> {
+        let _lock = self.lock("state.lock")?;
+        self.store(state)
+    }
+
+    /// The file is complete at any time, also when the computer loses power.
+    fn store(&self, state: &State) -> io::Result<()> {
+        let temporary = self.root.join("state.new");
+        let mut file = File::create(&temporary)?;
+        file.write_all(&serde_json::to_vec_pretty(state)?)?;
+        file.sync_all()?;
+        drop(file);
+        patiently(|| fs::rename(&temporary, self.root.join(STATE)))
+    }
+
+    /// Waits for the other processes that hold it. Dropping the file gives the lock back, and so
+    /// does the end of the process.
+    fn lock(&self, name: &str) -> io::Result<File> {
+        let file = File::create(self.root.join(name))?;
+        file.lock()?;
+        Ok(file)
+    }
+
+    /// Held by the launcher that installs an update, until the new version has answered.
+    /// `None` when another launcher does so for longer than `patience`.
+    pub fn turn(&self, patience: Duration) -> io::Result<Option<File>> {
+        let file = File::create(self.root.join("start.lock"))?;
+        let since = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Some(file)),
+                Err(TryLockError::WouldBlock) if since.elapsed() < patience => {
+                    std::thread::sleep(PAUSE);
+                }
+                Err(TryLockError::WouldBlock) => return Ok(None),
+                Err(TryLockError::Error(error)) => return Err(error),
+            }
+        }
+    }
+
+    /// What to start when `state` is of no use: the newest other version, on trial if there is
+    /// one more to come back to.
+    pub fn other(&self, state: &State) -> io::Result<State> {
+        let failed = state.failed.as_ref().map(|failed| failed.version.as_str());
         let mut names: Vec<_> = fs::read_dir(self.versions())?
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| *name != state.current && Some(name.as_str()) != failed)
             .filter(|name| self.has(name))
             .filter_map(|name| Some((semver::Version::parse(&name).ok()?, name)))
             .collect();
         names.sort();
-        match names.pop() {
-            Some((_, name)) => Ok(State::new(name)),
-            None => Err(ErrorKind::NotFound.into()),
-        }
+        let (_, current) = names.pop().ok_or(ErrorKind::NotFound)?;
+        Ok(State {
+            trial: names.pop().map(|(_, previous)| Trial {
+                previous,
+                starts: 0,
+            }),
+            failed: state.failed.clone(),
+            ..State::new(current)
+        })
     }
 
     /// Removes versions that nothing needs any more, and what an interrupted download left.
     /// What is still in use stays until the next time.
     pub fn tidy(&self) -> io::Result<()> {
-        let _lock = self.lock()?;
+        let _lock = self.lock("state.lock")?;
         let state = self.state()?;
         for entry in fs::read_dir(self.versions())?.flatten() {
             let name = entry.file_name();
@@ -138,32 +185,34 @@ impl Installation {
     }
 }
 
-/// See [`Installation::lock`].
-pub struct Lock<'a> {
-    installation: &'a Installation,
-    /// Closing it gives the lock back, also when the process ends.
-    _file: File,
+/// Virus scanners and backups open files for a moment and keep others from replacing them.
+fn patiently<R>(attempt: impl Fn() -> io::Result<R>) -> io::Result<R> {
+    let since = Instant::now();
+    loop {
+        match attempt() {
+            Err(error) if is_brief(&error) && since.elapsed() < Duration::from_secs(1) => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            result => return result,
+        }
+    }
 }
 
-impl Lock<'_> {
-    /// The file is complete at any time, also when the computer loses power.
-    pub fn store(&self, state: &State) -> io::Result<()> {
-        let root = &self.installation.root;
-        let temporary = root.join("state.new");
-        let mut file = File::create(&temporary)?;
-        file.write_all(&serde_json::to_vec_pretty(state)?)?;
-        file.sync_all()?;
-        drop(file);
-        fs::rename(temporary, root.join(STATE))
-    }
+/// Whether the reason is likely to pass by itself.
+fn is_brief(error: &io::Error) -> bool {
+    error.kind() == ErrorKind::PermissionDenied
+        || (cfg!(windows) && error.raw_os_error() == Some(SHARING_VIOLATION))
 }
 
 /// Removes the folder as a whole or not at all: other programs may still run from it, such as
 /// the one that serves an assistant.
 fn remove_version(folder: &Path) -> io::Result<()> {
+    // Never one of ours, and what it leads to is not either.
+    if fs::symlink_metadata(folder)?.is_symlink() {
+        return Ok(());
+    }
     for entry in fs::read_dir(folder)? {
-        let path = entry?.path();
-        if path.extension().is_some_and(|kind| kind == "exe") && in_use(&path) {
+        if in_use(&entry?.path()) {
             return Err(ErrorKind::ResourceBusy.into());
         }
     }
@@ -199,13 +248,17 @@ fn is_name(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
 }
 
-/// Tells the launcher that this version works. Call it as soon as the application can be used;
-/// after an update, the launcher takes the version back when it ends or two minutes pass
-/// without this. Does nothing in development builds and when there was no update.
-pub fn confirm_start() -> io::Result<()> {
+/// Tells the launcher that this version works. Call it as soon as the application can be used,
+/// also when it starts without a window, and not on the thread of a window: after an update it
+/// writes to the disk. Until then the launcher takes the version back when it fails or does not
+/// answer for two minutes, so try again later after an error.
+///
+/// `false` when another version has become current. Stored data must not be converted to a new
+/// format then, nor before the answer is `true`.
+pub fn confirm_start() -> io::Result<bool> {
     match Installation::current() {
         Some(installation) => installation.confirm(&std::env::current_exe()?),
-        None => Ok(()),
+        None => Ok(true),
     }
 }
 
@@ -218,20 +271,22 @@ pub fn is_first_start() -> bool {
 }
 
 impl Installation {
-    pub(crate) fn confirm(&self, program: &Path) -> io::Result<()> {
-        // Reading takes no lock: nearly every start ends here.
-        if self.state()?.trial.is_none() {
-            return Ok(());
-        }
+    pub(crate) fn confirm(&self, program: &Path) -> io::Result<bool> {
         let own = program
             .parent()
             .and_then(Path::file_name)
             .and_then(|name| name.to_str());
+        // Reading takes no lock: nearly every start ends here.
+        let state = self.state()?;
+        if own != Some(state.current.as_str()) || state.trial.is_none() {
+            return Ok(own == Some(state.current.as_str()));
+        }
         self.change(|state| {
-            // Taken back in the meantime: another version is current now.
-            if own == Some(state.current.as_str()) {
+            let is_current = own == Some(state.current.as_str());
+            if is_current {
                 state.confirm();
             }
+            is_current
         })
     }
 }

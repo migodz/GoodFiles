@@ -6,7 +6,8 @@
 use gf_install::{Installation, PROGRAM, State};
 use gf_launcher::{AFTER_EXIT, Patience};
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, OpenOptions};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -27,6 +28,10 @@ const CLOSES: &str = "closes";
 const TIMED: &str = "timed";
 /// Reports that it works and stays open while the file `open` exists.
 const STAYS: &str = "stays";
+/// Keeps the state from being stored, then fails, or stays open while the file `open` exists.
+const BLOCKS: &str = "blocks";
+/// Stays open without a report.
+const SILENT: &str = "silent";
 
 type Test = fn(&Folder);
 
@@ -35,7 +40,7 @@ fn main() -> ExitCode {
     if program.file_name().is_some_and(|name| name == PROGRAM) {
         return application(program.parent().unwrap());
     }
-    let tests: [(&str, Test); 11] = [
+    let tests: [(&str, Test); 18] = [
         ("a known version starts with all arguments", known),
         ("an update that works stays", update_works),
         ("an update that fails is taken back", update_fails),
@@ -48,6 +53,19 @@ fn main() -> ExitCode {
         ),
         ("a restart waits for the application to close", restart),
         ("a missing version is replaced", missing),
+        ("a damaged version is replaced", damaged),
+        ("an update waits while nothing can be stored", unwritable),
+        (
+            "a failed update that cannot be recorded",
+            unwritable_failure,
+        ),
+        (
+            "a silent update that cannot be recorded",
+            unwritable_silence,
+        ),
+        ("a second start waits for the outcome", second_start),
+        ("many starts at a time install once", many_starts),
+        ("a version in use is not removed", in_use),
         ("nothing to start is an error", nothing),
         ("the program itself takes little time", real_launcher),
     ];
@@ -71,24 +89,39 @@ fn application(folder: &Path) -> ExitCode {
         .skip(1)
         .map(|arg| arg.into_string().unwrap())
         .collect();
+    let mut started = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(root.join("started"))
+        .unwrap();
     let line = format!("{version} {}\n", args.join("|"));
-    let mut started = fs::read_to_string(root.join("started")).unwrap_or_default();
-    started.push_str(&line);
-    fs::write(root.join("started"), started).unwrap();
+    started.write_all(line.as_bytes()).unwrap();
+    drop(started);
+    let stay = || {
+        while root.join("open").exists() {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
     match fs::read_to_string(folder.join("behaviour"))
         .unwrap()
         .as_str()
     {
-        WORKS => gf_install::confirm_start().unwrap(),
+        WORKS => drop(gf_install::confirm_start().unwrap()),
         FAILS => return ExitCode::FAILURE,
         HANGS => std::thread::sleep(LONG),
         CLOSES => {}
         TIMED => fs::write(root.join("began"), now().to_string()).unwrap(),
         STAYS => {
-            gf_install::confirm_start().unwrap();
-            while root.join("open").exists() {
-                std::thread::sleep(Duration::from_millis(20));
+            assert!(gf_install::confirm_start().unwrap());
+            stay();
+        }
+        SILENT => stay(),
+        BLOCKS => {
+            fs::create_dir(root.join("state.new")).unwrap();
+            if !root.join("open").exists() {
+                return ExitCode::FAILURE;
             }
+            stay();
         }
         other => panic!("{other}"),
     }
@@ -121,7 +154,7 @@ impl Folder {
             next: next.map(Into::into),
             ..State::new(current.into())
         };
-        self.installation.lock().unwrap().store(&state).unwrap();
+        self.installation.set(&state).unwrap();
     }
 
     fn start(&self, args: &[&str]) -> std::io::Result<()> {
@@ -181,7 +214,7 @@ fn update_works(folder: &Folder) {
 
 fn taken_back(folder: &Folder) {
     assert_eq!(folder.state().current, "1.0.0");
-    assert_eq!(folder.state().failed.as_deref(), Some("1.1.0"));
+    assert_eq!(folder.state().failed.unwrap().version, "1.1.0");
     assert_eq!(folder.state().trial, None);
 }
 
@@ -268,6 +301,111 @@ fn missing(folder: &Folder) {
     assert_eq!(folder.state(), State::new("1.0.0".into()));
 }
 
+fn damaged(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", WORKS);
+    fs::write(folder.installation.program("1.1.0"), "damaged").unwrap();
+    folder.set("1.1.0", None);
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(1), ["1.0.0 x"]);
+    assert_eq!(folder.state().current, "1.0.0");
+}
+
+/// A folder in the place of the temporary file keeps the state from being stored.
+fn block(folder: &Folder) {
+    fs::create_dir(folder.file("state.new")).unwrap();
+}
+
+fn unwritable(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", WORKS);
+    folder.set("1.0.0", Some("1.1.0"));
+    block(folder);
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(1), ["1.0.0 x"]);
+    fs::remove_dir(folder.file("state.new")).unwrap();
+    folder.start(&["y"]).unwrap();
+    assert_eq!(folder.started(2)[1], "1.1.0 y");
+}
+
+fn unwritable_failure(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", BLOCKS);
+    folder.set("1.0.0", Some("1.1.0"));
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(2), ["1.1.0 x", "1.0.0 x"]);
+}
+
+fn unwritable_silence(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", BLOCKS);
+    fs::write(folder.file("open"), "").unwrap();
+    folder.set("1.0.0", Some("1.1.0"));
+    folder.start(&["x"]).unwrap();
+    // It may work and only be unable to say so.
+    assert_eq!(folder.started(1), ["1.1.0 x"]);
+    assert!(folder.installation.runs("1.1.0"));
+    fs::remove_file(folder.file("open")).unwrap();
+}
+
+fn second_start(folder: &Folder) {
+    folder.add("1.0.0", STAYS);
+    folder.add("1.1.0", SILENT);
+    folder.set("1.0.0", Some("1.1.0"));
+    fs::write(folder.file("open"), "").unwrap();
+    std::thread::scope(|scope| {
+        scope.spawn(|| folder.start(&["x"]).unwrap());
+        folder.started(1);
+        folder.start(&["y"]).unwrap();
+    });
+    let started = folder.started(3);
+    assert_eq!(started[0], "1.1.0 x");
+    assert!(started.contains(&"1.0.0 x".into()) && started.contains(&"1.0.0 y".into()));
+    assert!(!folder.installation.runs("1.1.0"));
+    fs::remove_file(folder.file("open")).unwrap();
+}
+
+fn many_starts(folder: &Folder) {
+    const STARTS: usize = 6;
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", STAYS);
+    folder.set("1.0.0", Some("1.1.0"));
+    fs::write(folder.file("open"), "").unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..STARTS {
+            scope.spawn(|| folder.start(&[]).unwrap());
+        }
+    });
+    assert_eq!(folder.started(STARTS), ["1.1.0 "; STARTS]);
+    assert_eq!(folder.state(), State::new("1.1.0".into()));
+    fs::remove_file(folder.file("open")).unwrap();
+}
+
+fn in_use(folder: &Folder) {
+    folder.add("1.0.0", STAYS);
+    folder.add("1.1.0", WORKS);
+    fs::write(folder.file("open"), "").unwrap();
+    folder.set("1.0.0", None);
+    folder.start(&[]).unwrap();
+    folder.started(1);
+    folder.set("1.1.0", None);
+    folder.installation.tidy().unwrap();
+    assert!(
+        folder
+            .installation
+            .version("1.0.0")
+            .join("behaviour")
+            .exists()
+    );
+    fs::remove_file(folder.file("open")).unwrap();
+    let since = Instant::now();
+    while folder.installation.version("1.0.0").exists() {
+        folder.installation.tidy().unwrap();
+        assert!(since.elapsed() < LONG, "the unused version was not removed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 fn nothing(folder: &Folder) {
     fs::create_dir_all(folder.installation.versions()).unwrap();
     assert!(folder.start(&[]).is_err());
@@ -275,13 +413,26 @@ fn nothing(folder: &Folder) {
     assert!(folder.start(&[]).is_err());
 }
 
+/// The application has no console, and creating one takes longer than all the rest.
+fn without_console(program: &Path) {
+    if cfg!(windows) {
+        let mut bytes = fs::read(program).unwrap();
+        let header = u32::from_le_bytes(bytes[0x3c..0x40].try_into().unwrap()) as usize;
+        let subsystem = &mut bytes[header + 0x5c];
+        assert_eq!(*subsystem, 3, "a console program");
+        *subsystem = 2;
+        fs::write(program, bytes).unwrap();
+    }
+}
+
 /// Runs the real launcher and prints how much later the application begins because of it.
 fn real_launcher(folder: &Folder) {
-    const ROUNDS: usize = 20;
+    const ROUNDS: usize = 40;
     folder.add("1.0.0", TIMED);
     folder.set("1.0.0", None);
     let launcher = folder.installation.launcher();
     fs::copy(env!("CARGO_BIN_EXE_goodfiles-launcher"), &launcher).unwrap();
+    without_console(&folder.installation.program("1.0.0"));
     let began = |program: &Path| {
         let _ = fs::remove_file(folder.file("began"));
         let start = now();
@@ -296,6 +447,12 @@ fn real_launcher(folder: &Folder) {
             std::thread::sleep(Duration::from_millis(1));
         }
     };
+    // Also finds the version without a state.
+    fs::remove_file(folder.file("state.json")).unwrap();
+    began(&launcher);
+    assert_eq!(folder.state(), State::new("1.0.0".into()));
+
+    began(&folder.installation.program("1.0.0"));
     let mut direct = Vec::new();
     let mut launched = Vec::new();
     for _ in 0..ROUNDS {

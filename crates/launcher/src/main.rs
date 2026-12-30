@@ -18,7 +18,7 @@ fn main() -> ExitCode {
     match started {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            show_error(&error.to_string());
+            show_error(&error);
             ExitCode::FAILURE
         }
     }
@@ -26,7 +26,7 @@ fn main() -> ExitCode {
 
 /// Without the application there is only the message box of Windows.
 #[cfg(windows)]
-fn show_error(error: &str) {
+fn show_error(error: &std::io::Error) {
     use windows::Win32::Globalization::GetUserDefaultUILanguage;
     use windows::Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW};
     use windows::core::{HSTRING, w};
@@ -34,16 +34,26 @@ fn show_error(error: &str) {
     const LANG_CHINESE: u16 = 0x04;
     // SAFETY: Takes nothing and returns a number, whose low ten bits are the language.
     let chinese = unsafe { GetUserDefaultUILanguage() } & 0x3ff == LANG_CHINESE;
-    let text = if chinese {
-        "GoodFiles 无法启动，部分程序文件缺失或损坏。\n请重新安装，设置与数据将保留。"
-    } else {
-        "GoodFiles can’t start because program files are missing or damaged.\nInstall it again. Your settings and data are kept."
+    let code = error.raw_os_error().unwrap_or_default();
+    let text = match (gf_launcher::is_damaged(error), chinese) {
+        (true, true) => {
+            "GoodFiles 无法启动，程序文件缺失或损坏。\n请重新安装 GoodFiles，设置与数据将保留。".to_owned()
+        }
+        (true, false) => {
+            "GoodFiles can’t start because program files are missing or damaged.\nInstall GoodFiles again. Your settings and data are kept.".to_owned()
+        }
+        (false, true) => format!(
+            "GoodFiles 无法启动，Windows 或安全软件阻止了程序运行。\n请检查安全软件的设置，然后重试。\n\n错误代码：{code}"
+        ),
+        (false, false) => format!(
+            "GoodFiles can’t start because Windows or security software blocked it.\nCheck the settings of your security software, then try again.\n\nError code: {code}"
+        ),
     };
     // SAFETY: The texts live until the call returns.
     unsafe {
         MessageBoxW(
             None,
-            &HSTRING::from(format!("{text}\n\n{error}")),
+            &HSTRING::from(text),
             w!("GoodFiles"),
             MB_OK | MB_ICONERROR,
         );
@@ -51,6 +61,6 @@ fn show_error(error: &str) {
 }
 
 #[cfg(not(windows))]
-fn show_error(error: &str) {
+fn show_error(error: &std::io::Error) {
     eprintln!("{error}");
 }
