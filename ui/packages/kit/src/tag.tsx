@@ -1,6 +1,7 @@
 import type { TagColor } from "@goodfiles/contracts";
 import { CaretDown, Check, X } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
+import type { ButtonHTMLAttributes, MouseEventHandler, ReactNode } from "react";
+import { type Described, describe } from "./available";
 import { ignoreHeldKey } from "./button";
 import css from "./tag.module.css";
 
@@ -29,26 +30,30 @@ export const TagDot = ({ color }: { color: TagColor }) => (
   <span aria-hidden="true" className={css.dot} data-color={color} />
 );
 
-interface ChipProps {
+interface ChipProps
+  extends Described,
+    Omit<ButtonHTMLAttributes<HTMLButtonElement>, "className" | "disabled" | "onClick"> {
   /**
    * `filter` narrows a search and goes away with a press once it is set, `single` is one of
    * several choices, `multiple` any number of them.
    */
   kind: "filter" | "single" | "multiple";
   selected: boolean;
-  onClick: () => void;
-  children: ReactNode;
+  onClick?: MouseEventHandler<HTMLButtonElement>;
 }
 
-export function Chip({ kind, selected, onClick, children }: ChipProps) {
+export function Chip(props: ChipProps) {
+  const { kind, selected, onClick, children, describedBy, disabled, reason, ...rest } = props;
   return (
     <button
       type="button"
-      className={css.chip}
-      data-kind={kind}
       aria-pressed={selected}
       onKeyDown={ignoreHeldKey}
-      onClick={onClick}
+      {...rest}
+      {...describe({ describedBy, disabled, reason })}
+      className={css.chip}
+      data-kind={kind}
+      onClick={(event) => (disabled ? event.preventDefault() : onClick?.(event))}
     >
       {kind === "multiple" && selected && <Check size={12} weight="bold" aria-hidden />}
       {children}

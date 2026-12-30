@@ -34,3 +34,10 @@
   color: var(--text-secondary);
   font-size: var(--text-size-label);
 }
+
+.panel {
+  display: flex;
+  flex-direction: column;
+  padding: 4px 8px;
+  gap: 6px;
+}
