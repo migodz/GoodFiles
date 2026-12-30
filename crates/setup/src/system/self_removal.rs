@@ -1,0 +1,207 @@
+//! Windows keeps the file of a running program, so the uninstaller cannot remove itself. It
+//! copies itself to the folder for temporary files, and the copy does the work:
+//!
+//! 1. `uninstall.exe` starts the copy, waits until it ends, removes it and ends with its exit
+//!    code. Whoever has started the uninstaller can wait for it as for any other program.
+//! 2. When the installation is empty, the copy moves the running `uninstall.exe` out of it:
+//!    Windows allows that within a drive. Everything is gone before the uninstaller ends.
+//! 3. When the installation is on another drive than the temporary files, the copy asks
+//!    `uninstall.exe` to end and then removes it, which takes a moment longer.
+//!
+//! In both cases one file is left among the temporary files, because the last program to run
+//! cannot remove itself. [`clear_copies`] removes it the next time, or Windows does. The ways
+//! around that are a script, a file that Windows removes when it starts, which takes an
+//! administrator, and tricks with alternate data streams, which virus scanners take for malware.
+
+use super::path::{is_link, same};
+use super::win::{new_temporary_folder, own, patiently, raw, wait};
+use super::{Program, UNINSTALLER};
+use gf_install::Installation;
+use std::ffi::OsString;
+use std::fs::{self, OpenOptions};
+use std::io::{self, ErrorKind};
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
+use windows::Win32::Foundation::HANDLE;
+use windows::Win32::Storage::FileSystem::{
+    DELETE, FILE_DISPOSITION_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FileDispositionInfo, SetFileInformationByHandle,
+};
+use windows::Win32::System::Threading::{
+    CreateEventW, EVENT_MODIFY_STATE, OpenEventW, PROCESS_SYNCHRONIZE, SetEvent,
+};
+use windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow;
+use windows::core::HSTRING;
+
+const FOLDERS: &str = "goodfiles-uninstall-";
+/// The `uninstall.exe` of the installation, after it was moved.
+const MOVED: &str = "moved.exe";
+/// First argument of the copy; the folder of the installation and a process follow.
+const COPY: &str = "--copy-of";
+
+const PATIENCE: Duration = Duration::from_secs(5);
+
+fn event_name(process: u32) -> HSTRING {
+    HSTRING::from(format!(r"Local\{FOLDERS}{process}"))
+}
+
+/// For `uninstall.exe` in the installation: starts its copy with these arguments, and returns
+/// the exit code when everything is done.
+pub fn run_copy(
+    installation: &Installation,
+    args: impl IntoIterator<Item = OsString>,
+) -> io::Result<i32> {
+    clear_copies();
+    // Windows keeps the folder that a program works in, and the copy takes it over.
+    std::env::set_current_dir(std::env::temp_dir())?;
+    let folder = new_temporary_folder(FOLDERS)?;
+    let copy = folder.join(UNINSTALLER);
+    let ended = start_and_wait(installation, &copy, args);
+    if !matches!(ended, Ok(Ended::Released)) {
+        let _ = patiently(PATIENCE, || fs::remove_file(&copy));
+        // Stays when `uninstall.exe` is in it now.
+        let _ = fs::remove_dir(&folder);
+    }
+    match ended? {
+        Ended::Copy(code) => Ok(code),
+        Ended::Released => Ok(0),
+    }
+}
+
+enum Ended {
+    /// With this exit code.
+    Copy(i32),
+    /// The copy is done but for the file of this program, and waits for it to end.
+    Released,
+}
+
+fn start_and_wait(
+    installation: &Installation,
+    copy: &Path,
+    args: impl IntoIterator<Item = OsString>,
+) -> io::Result<Ended> {
+    fs::copy(std::env::current_exe()?, copy)?;
+    let id = std::process::id();
+    // SAFETY: The name lives until the call returns.
+    let released = own(unsafe { CreateEventW(None, true, false, &event_name(id)) }?);
+    let mut child = Command::new(copy)
+        .arg(COPY)
+        .arg(installation.root())
+        .arg(id.to_string())
+        .args(args)
+        .spawn()?;
+    // The user has started this program, so only this one may hand on the front.
+    // SAFETY: Takes a plain number.
+    let _ = unsafe { AllowSetForegroundWindow(child.id()) };
+    match wait(&[child.as_handle(), released.as_handle()], None)? {
+        Some(1) => Ok(Ended::Released),
+        _ => Ok(Ended::Copy(child.wait()?.code().unwrap_or(1))),
+    }
+}
+
+/// The `uninstall.exe` that has started this copy and waits for it.
+#[derive(Debug)]
+pub struct Original {
+    installation: Installation,
+    /// `None` when it has ended in the meantime.
+    process: Option<OwnedHandle>,
+    id: u32,
+}
+
+impl Original {
+    /// For the start of the program: whether it runs as the copy. Takes what [`run_copy`] has
+    /// put before the arguments.
+    pub fn take(args: &mut Vec<OsString>) -> Option<Self> {
+        if args.first()? != COPY {
+            return None;
+        }
+        let id = args.get(2)?.to_str()?.parse().ok()?;
+        let installation = Installation::at(args.get(1)?);
+        args.drain(..3);
+        let file = installation.root().join(UNINSTALLER);
+        let process = Program::open(id, PROCESS_SYNCHRONIZE)
+            .ok()
+            .filter(|(program, _)| same(&program.path, &file))
+            .map(|(_, process)| process);
+        Some(Self {
+            process,
+            installation,
+            id,
+        })
+    }
+
+    pub fn installation(&self) -> &Installation {
+        &self.installation
+    }
+
+    /// Removes the file of the running `uninstall.exe` from the installation.
+    pub(super) fn remove(&self) -> io::Result<()> {
+        let file = self.installation.root().join(UNINSTALLER);
+        let own = std::env::current_exe()?;
+        if self.process.is_some()
+            && let Some(folder) = own.parent()
+            && fs::rename(&file, folder.join(MOVED)).is_ok()
+        {
+            return Ok(());
+        }
+        // Opened before the other program ends, so that this removes only that file, even if
+        // someone installs the application again at the same moment.
+        let file = OpenOptions::new()
+            .access_mode(DELETE.0)
+            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+            .open(file)?;
+        self.release()?;
+        patiently(PATIENCE, || {
+            let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
+            // SAFETY: The handle is open, and the size is that of the value.
+            unsafe {
+                SetFileInformationByHandle(
+                    HANDLE(file.as_raw_handle()),
+                    FileDispositionInfo,
+                    (&raw const gone).cast(),
+                    size_of::<FILE_DISPOSITION_INFO>() as u32,
+                )
+            }?;
+            Ok(())
+        })
+    }
+
+    /// Lets `uninstall.exe` end, and waits for that.
+    fn release(&self) -> io::Result<()> {
+        let Some(process) = &self.process else {
+            return Ok(());
+        };
+        // SAFETY: The name lives until the call returns, and the event is open for the other.
+        unsafe {
+            let event = own(OpenEventW(EVENT_MODIFY_STATE, false, &event_name(self.id))?);
+            SetEvent(raw(&event))?;
+        }
+        match wait(&[process.as_handle()], Some(PATIENCE))? {
+            Some(_) => Ok(()),
+            None => Err(ErrorKind::TimedOut.into()),
+        }
+    }
+}
+
+/// Removes what earlier runs of the uninstaller have left among the temporary files. Call it
+/// when the installer or the uninstaller starts.
+pub fn clear_copies() {
+    let entries = fs::read_dir(std::env::temp_dir());
+    for entry in entries.into_iter().flatten().flatten() {
+        let name = entry.file_name();
+        let is_ours = name.to_str().is_some_and(|name| name.starts_with(FOLDERS))
+            && entry
+                .metadata()
+                .is_ok_and(|found| found.is_dir() && !is_link(&found));
+        if is_ours {
+            // Fails for those that still run, and they stay.
+            for file in [MOVED, UNINSTALLER] {
+                let _ = fs::remove_file(entry.path().join(file));
+            }
+            let _ = fs::remove_dir(entry.path());
+        }
+    }
+}

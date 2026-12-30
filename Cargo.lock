@@ -652,6 +652,7 @@ name = "gf-setup"
 version = "0.1.0"
 dependencies = [
  "gf-install",
+ "semver",
  "serde_json",
  "windows",
 ]
