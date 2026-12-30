@@ -8,7 +8,7 @@ const state = (name: string, message: string): ScreenState => ({
 
 export default [
   state("", "operations.yesterdayAt"),
-  state("selection", "recycle-bin.selectedShort"),
+  state("selection", "recycle-bin.command.restoreTo"),
   state("empty", "recycle-bin.empty"),
   state("full", "recycle-bin.nearlyFull"),
   {

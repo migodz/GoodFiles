@@ -7,9 +7,9 @@ const state = (name: string, shows: ScreenState["shows"]): ScreenState => ({
 });
 
 export default [
-  state("tags", { message: "tags.usage" }),
+  state("tags", { message: "tags.columnItems" }),
   state("tags-empty", { message: "tags.emptyTitle" }),
-  state("tags-single", { message: "tags.usage" }),
+  state("tags-single", { message: "tags.columnItems" }),
   state("tags-new", { role: "dialog", message: "tags.command.new" }),
   ...["tag", "tag-away"].map((name) => ({
     name,
