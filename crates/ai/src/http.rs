@@ -27,7 +27,8 @@ pub struct Response {
     /// Names in lower case.
     pub headers: Vec<(String, String)>,
     /// Arrives while it is read. Reading fails within 200 ms after the request was cancelled,
-    /// but not with `Interrupted`, after which `read_to_end` and others would go on.
+    /// but not with `Interrupted`, after which `read_to_end` and others would go on. It fails
+    /// with `TimedOut` when nothing more arrives in time.
     pub body: Box<dyn Read + Send>,
 }
 
@@ -37,6 +38,10 @@ impl Response {
         found.map(|(_, value)| value.as_str())
     }
 }
+
+/// `ErrorInfo::os_code` when a request was sent and its answer does not arrive in time. The
+/// service may still work on it, so sending it again could cost the user twice.
+pub const TIMED_OUT: u32 = 0x8007_2EE2;
 
 /// Blocks until the head of the answer has arrived. An answer with an error status is not an
 /// error here.
@@ -72,5 +77,48 @@ impl Http for Gate {
             return Err(ErrorCode::Unavailable.into());
         }
         self.http.send(request, cancel)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[derive(Default)]
+    struct Counted(AtomicUsize);
+
+    impl Http for Counted {
+        fn send(&self, _request: &Request, _cancel: &CancelToken) -> Result<Response> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Ok(Response {
+                status: 204,
+                headers: Vec::new(),
+                body: Box::new(std::io::empty()),
+            })
+        }
+    }
+
+    #[test]
+    fn nothing_leaves_while_the_gate_is_closed() {
+        let inner = Arc::new(Counted::default());
+        let gate = Gate::new(inner.clone());
+        // Tasks hold copies.
+        let copy = gate.clone();
+        let request = Request {
+            method: Method::Get,
+            url: "https://api.example.com".into(),
+            headers: Vec::new(),
+            body: Vec::new(),
+        };
+        let send = || copy.send(&request, &CancelToken::new());
+
+        assert_eq!(send().err().unwrap().code, ErrorCode::Unavailable);
+        assert_eq!(inner.0.load(Ordering::SeqCst), 0);
+        gate.set(true);
+        assert_eq!(send().unwrap().status, 204);
+        gate.set(false);
+        assert_eq!(send().err().unwrap().code, ErrorCode::Unavailable);
+        assert_eq!(inner.0.load(Ordering::SeqCst), 1);
     }
 }

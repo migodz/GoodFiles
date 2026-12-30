@@ -50,6 +50,7 @@ impl Protocol for Messages {
                     .as_str()
                     .map(|reason| match reason {
                         "refusal" => End::Refused,
+                        "schema_enforcement_failed" => End::Unfit,
                         "max_tokens" | "model_context_window_exceeded" => End::Cut,
                         _ => End::Complete,
                     }),

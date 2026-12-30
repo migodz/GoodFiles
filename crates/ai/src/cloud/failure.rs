@@ -1,5 +1,6 @@
 //! What the errors of the services mean.
 
+use crate::http::TIMED_OUT;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use serde_json::Value;
 use std::time::Duration;
@@ -22,7 +23,7 @@ impl From<ErrorInfo> for Failure {
 }
 
 pub fn sending(error: ErrorInfo) -> Failure {
-    if error.code == ErrorCode::Network {
+    if error.code == ErrorCode::Network && error.os_code != Some(TIMED_OUT) {
         Failure::Passing(error, None)
     } else {
         Failure::Final(error)
@@ -54,22 +55,28 @@ pub fn of_event(event: &Value) -> Option<Failure> {
         || !event["response"]["error"].is_null();
     failed.then(|| {
         let status = event["error"]["code"].as_u64().unwrap_or_default();
-        let busy = [
-            "overloaded_error",
-            "rate_limit_error",
-            "rate_limit_exceeded",
-        ];
-        match known(event) {
-            Some(code) => Failure::Final(code.into()),
-            None if (400..600).contains(&status) => of_status(status as u16, event, None),
-            None if names(event)
-                .iter()
-                .any(|name| busy.contains(&name.as_str())) =>
-            {
-                Failure::Passing(ErrorCode::RateLimited.into(), None)
-            }
-            None => Failure::Passing(ErrorCode::Network.into(), None),
-        }
+        let status = u16::try_from(status)
+            .ok()
+            .filter(|s| (400..600).contains(s));
+        let named = || names(event).iter().find_map(|name| status_of(name));
+        of_status(status.or_else(named).unwrap_or(500), event, None)
+    })
+}
+
+/// The status that belongs to the name of an error. Others are a problem of the service.
+fn status_of(name: &str) -> Option<u16> {
+    Some(match name {
+        "invalid_request" | "invalid_request_error" | "parameter_unknown" => 400,
+        "authentication" | "authentication_error" => 401,
+        "permission_denied" | "permission_error" => 403,
+        "not_found" | "not_found_error" => 404,
+        "request_too_large" => 413,
+        "rate_limit_exceeded" | "rate_limit_error" | "too_many_requests" | "slow_down" => 429,
+        "overloaded_error"
+        | "service_unavailable"
+        | "service_unavailable_error"
+        | "server_is_overloaded" => 503,
+        _ => return None,
     })
 }
 
@@ -84,17 +91,35 @@ fn known(body: &Value) -> Option<ErrorCode> {
             | "arrearage"
             | "throttling.allocationquota"
             | "exceeded_current_quota_error"
+            | "quota_exceeded"
+            | "payment_required"
             // GLM: no balance, plan expired or without the model, limits for days.
             | "1113" | "1308" | "1309" | "1310" | "1311" | "1314" | "1316" | "1317" | "1318"
             | "1319" | "1320" | "1321" => ErrorCode::QuotaExceeded,
-            name if name.ends_with("_spend_limit_exceeded") => ErrorCode::QuotaExceeded,
+            name if name.ends_with("_spend_limit_exceeded")
+                || name.ends_with("_usage_limit_exceeded") =>
+            {
+                ErrorCode::QuotaExceeded
+            }
             "api_key_invalid" | "invalid_api_key" => ErrorCode::Unauthorized,
             "model_not_found" | "modelnotfound" | "1211" => ErrorCode::ModelMissing,
             "context_length_exceeded" | "1261" => ErrorCode::TooLarge,
             // The service does not want to answer this.
-            "content_filter" | "data_inspection_failed" | "datainspectionfailed" | "1301" => {
-                ErrorCode::Internal
-            }
+            "content_filter"
+            | "data_inspection_failed"
+            | "datainspectionfailed"
+            | "1301"
+            | "invalid_prompt"
+            | "bio_policy"
+            | "image_content_policy_violation"
+            | "misalignment_policy_violation"
+            | "safety"
+            | "recitation"
+            | "language"
+            | "prohibited_content"
+            | "spii"
+            | "blocklist"
+            | "content_blocked" => ErrorCode::Internal,
             _ => return None,
         })
     })

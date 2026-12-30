@@ -723,3 +723,229 @@ fn every_provider_can_be_set_up() {
         "ai.example.com"
     );
 }
+
+#[test]
+fn thoughts_of_mistral_are_left_out() {
+    // A list with thoughts, a list with their end and the first text, then only text.
+    let phases = |first: &str, second: &str| {
+        let chunk = |content: Value| json!({"choices": [{"index": 0, "delta": {"content": content}, "finish_reason": null}]});
+        let thought =
+            |text: &str| json!({"type": "thinking", "thinking": [{"type": "text", "text": text}]});
+        stream(&[
+            chunk(json!([thought("A cat? {")])),
+            chunk(json!([thought("Yes.")])),
+            chunk(json!([thought(""), {"type": "text", "text": first}])),
+            chunk(json!(second)),
+            json!({"choices": [{"index": 0, "delta": {"content": ""}, "finish_reason": "stop"}]}),
+        ])
+    };
+    let http = Fake::with([phases("A c", "at."), phases(r#"{"name":"#, r#""cat"}"#)]);
+    let mistral = service("mistral", &http);
+    assert_eq!(ask(&mistral, &plain()).unwrap().text, "A cat.");
+    assert_eq!(ask(&mistral, &shaped()).unwrap().text, r#"{"name":"cat"}"#);
+    assert_eq!(http.bodies()[0]["reasoning_effort"], "low");
+    assert_eq!(
+        mistral_effort("mistral-small-latest"),
+        json!({"reasoning_effort": "none"})
+    );
+    assert_eq!(mistral_effort("codestral-latest"), json!({}));
+}
+
+#[test]
+fn thoughts_in_front_of_the_answer_are_left_out() {
+    let piece =
+        |text: &str| json!({"choices": [{"delta": {"content": text}, "finish_reason": null}]});
+    let stop = json!({"choices": [{"delta": {}, "finish_reason": "stop"}]});
+    // Longer than the answer may be.
+    let long = "Hm. ".repeat(1000);
+    let http = Fake::with([stream(&[
+        piece("<thi"),
+        piece("nk>"),
+        piece(&long),
+        piece("</think>\n\nA c"),
+        piece("at."),
+        stop,
+    ])]);
+    let answer = ask(&service("other", &http), &plain()).unwrap();
+    assert_eq!(
+        answer,
+        Answer {
+            text: "A cat.".into(),
+            cut: false
+        }
+    );
+    // Thinking has an end too.
+    let http = Fake::with([stream(&[piece("<think>"), piece(&"Hm. ".repeat(100_000))])]);
+    let answer = ask(&service("other", &http), &plain()).unwrap();
+    assert_eq!(
+        answer,
+        Answer {
+            text: String::new(),
+            cut: true
+        }
+    );
+}
+
+#[test]
+fn an_answer_that_the_service_gave_up_is_not_shown_to_the_model() {
+    let unfit = || {
+        stream(&[
+            json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "{\"name\":\"ca"}}),
+            json!({"type": "message_delta", "delta": {"stop_reason": "schema_enforcement_failed"}}),
+        ])
+    };
+    let good = stream(&[
+        json!({"type": "content_block_delta", "delta": {"type": "text_delta", "text": "{\"name\":\"cat\"}"}}),
+        json!({"type": "message_delta", "delta": {"stop_reason": "end_turn"}}),
+    ]);
+    let http = Fake::with([unfit(), good]);
+    ask(&service("anthropic", &http), &shaped()).unwrap();
+    let bodies = http.bodies();
+    assert_eq!(bodies[0], bodies[1]);
+
+    let http = Fake::with([unfit(), unfit()]);
+    let result = ask(&service("anthropic", &http), &shaped());
+    assert_eq!(result.unwrap_err().code, ErrorCode::Internal);
+    http.requests();
+}
+
+#[test]
+fn a_late_answer_is_not_asked_for_again() {
+    let late = gf_contracts::ErrorInfo {
+        os_code: Some(crate::http::TIMED_OUT),
+        ..ErrorCode::Network.into()
+    };
+    let http = Fake::with([Err(late)]);
+    let result = ask(&service("other", &http), &shaped());
+    assert_eq!(result.unwrap_err().code, ErrorCode::Network);
+    http.requests();
+
+    /// Begins an answer and falls silent.
+    struct Silent(Mutex<u32>);
+    struct Half(bool);
+    impl Read for Half {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            if std::mem::replace(&mut self.0, true) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            buffer[..2].copy_from_slice(b": ");
+            Ok(2)
+        }
+    }
+    impl Http for Silent {
+        fn send(&self, _request: &Request, _cancel: &CancelToken) -> Result<Response> {
+            *self.0.lock().unwrap() += 1;
+            Ok(Response {
+                status: 200,
+                headers: Vec::new(),
+                body: Box::new(Half(false)),
+            })
+        }
+    }
+    let http = Arc::new(Silent(Mutex::new(0)));
+    let mut service = connect(&setup_of("other"), http.clone()).unwrap();
+    service.pause = Duration::from_millis(1);
+    assert_eq!(
+        ask(&service, &shaped()).unwrap_err().code,
+        ErrorCode::Network
+    );
+    assert_eq!(*http.0.lock().unwrap(), 1);
+}
+
+/// <https://ai.google.dev/gemini-api/docs/api-errors> and
+/// <https://developers.openai.com/api/docs/guides/error-codes>
+#[test]
+fn documented_error_names_have_their_code() {
+    use ErrorCode::*;
+    let gemini = [
+        ("authentication", 401, Unauthorized, 1),
+        ("payment_required", 402, QuotaExceeded, 1),
+        ("permission_denied", 403, Unauthorized, 1),
+        ("model_not_found", 404, ModelMissing, 1),
+        ("quota_exceeded", 429, QuotaExceeded, 1),
+        ("rate_limit_exceeded", 429, RateLimited, 4),
+        ("too_many_requests", 429, RateLimited, 4),
+        ("service_unavailable", 503, RateLimited, 4),
+        ("api_error", 500, Network, 4),
+        ("deadline_exceeded", 504, Network, 4),
+        ("safety", 400, Internal, 1),
+        ("prohibited_content", 400, Internal, 1),
+        // Once more without the settings that a model may not know.
+        ("invalid_request", 400, Internal, 2),
+    ];
+    let check = |provider: &str, name: &str, reply: &dyn Fn() -> Reply, code, times: usize| {
+        let http = Fake::with(std::iter::repeat_with(reply).take(times));
+        let result = ask(&service(provider, &http), &plain());
+        assert_eq!(result.unwrap_err().code, code, "{name}");
+        assert_eq!(http.requests().len(), times, "{name}");
+    };
+    for (name, status, code, times) in gemini {
+        let body = json!({"error": {"code": name, "message": "x"}});
+        check("gemini", name, &|| error(status, body.clone()), code, times);
+        let event = json!({"event_type": "error", "error": {"code": name, "message": "x"}});
+        check(
+            "gemini",
+            name,
+            &|| stream(std::slice::from_ref(&event)),
+            code,
+            times,
+        );
+    }
+    for (name, code, times) in [
+        ("organization_usage_limit_exceeded", QuotaExceeded, 1),
+        ("organization_spend_limit_exceeded", QuotaExceeded, 1),
+        ("credit_balance_exhausted", QuotaExceeded, 1),
+        ("slow_down", RateLimited, 4),
+    ] {
+        let body = json!({"error": {"code": name, "type": "rate_limit_error", "message": "x"}});
+        check("openai", name, &|| error(429, body.clone()), code, times);
+    }
+    for (name, code, times) in [
+        ("invalid_prompt", Internal, 1),
+        ("bio_policy", Internal, 1),
+        ("image_content_policy_violation", Internal, 1),
+        ("rate_limit_exceeded", RateLimited, 4),
+        ("server_error", Network, 4),
+    ] {
+        let event = json!({"type": "response.failed", "response": {"status": "failed", "error": {"code": name, "message": "x"}}});
+        check(
+            "openai",
+            name,
+            &|| stream(std::slice::from_ref(&event)),
+            code,
+            times,
+        );
+    }
+}
+
+#[test]
+fn a_refusal_in_the_middle_does_not_begin_the_answer_again() {
+    let http = Fake::with([stream(&[
+        json!({"event_type": "step.delta", "delta": {"type": "text", "text": "A c"}}),
+        json!({"event_type": "error", "error": {"code": "invalid_request", "message": "x"}}),
+    ])]);
+    ask(&service("gemini", &http), &plain()).unwrap_err();
+    http.requests();
+}
+
+#[test]
+fn a_test_does_not_succeed_without_a_list_where_there_is_one() {
+    let list = |provider: &str, replies: Vec<Reply>| {
+        let http = Fake::with(replies);
+        let result = list_models(&setup_of(provider), &*http, &CancelToken::new());
+        http.requests();
+        result.unwrap_err().code
+    };
+    let wrong = || error(400, json!({"error": "x"}));
+    assert_eq!(list("grok", vec![wrong()]), ErrorCode::Unauthorized);
+    assert_eq!(list("deepseek", vec![wrong()]), ErrorCode::Internal);
+    assert_eq!(list("other", vec![wrong()]), ErrorCode::Internal);
+    assert_eq!(
+        list("grok", vec![error(404, json!({}))]),
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        list("openai", vec![error(200, json!({}))]),
+        ErrorCode::NotFound
+    );
+}

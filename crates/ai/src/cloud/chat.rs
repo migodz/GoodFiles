@@ -97,12 +97,21 @@ impl Protocol for Chat {
             _ => End::Complete,
         });
         Piece {
-            text: choice["delta"]["content"]
-                .as_str()
-                .unwrap_or_default()
-                .into(),
+            text: text_of(&choice["delta"]["content"]),
             end,
         }
+    }
+}
+
+/// Mistral sends a list with thoughts and text while the model thinks, and text after that.
+fn text_of(content: &Value) -> String {
+    match content {
+        Value::String(text) => text.clone(),
+        Value::Array(parts) => {
+            let texts = parts.iter().filter(|part| part["type"] == "text");
+            texts.filter_map(|part| part["text"].as_str()).collect()
+        }
+        _ => String::new(),
     }
 }
 
