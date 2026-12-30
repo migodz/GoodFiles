@@ -48,6 +48,7 @@ const RULES: Record<string, readonly RuleSpec[] | undefined> = {
     { kind: "date", format: "20261018", at: "start" },
     { kind: "case", part: "extension", to: "lower" },
   ],
+  "rename-slow": [{ kind: "text", text: "新", at: "start" }],
   renameproblems: [
     { kind: "remove", at: "end", count: 1 },
     { kind: "replace", find: "微信", replacement: "微信:" },

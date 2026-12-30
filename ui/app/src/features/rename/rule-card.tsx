@@ -8,7 +8,7 @@ import css from "./rule-card.module.css";
 import { RuleOptions } from "./rule-options";
 import { LOOKS, summaryOf } from "./rule-words";
 import type { Rule, RuleSpec } from "./rules";
-import { allImages, type SessionStore } from "./session";
+import { type SessionStore, usesTaken } from "./session";
 
 interface Props {
   rule: Rule;
@@ -28,7 +28,7 @@ interface Props {
 export function RuleCard(props: Props) {
   const { rule, session, open, dragged, first, handle, onMove } = props;
   const { t } = useText();
-  const taken = useStore(session, ({ items }) => allImages(items));
+  const taken = useStore(session, ({ items }) => usesTaken(items));
   const options = useId();
   const { title, icon: Glyph, color } = LOOKS[rule.kind];
   const Caret = open ? CaretUp : CaretDown;

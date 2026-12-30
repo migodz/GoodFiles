@@ -12,11 +12,12 @@ import {
 import { useStore } from "zustand";
 import { useText } from "../../core/environment";
 import { useNameReason } from "../operations/name-reason";
-import { extensionStart } from "../operations/names";
+import { extensionStart, type NameProblem } from "../operations/names";
 import { Picture } from "../operations/pictures";
 import css from "./name-list.module.css";
 import type { NewName } from "./rules";
 import {
+  isAboutItem,
   type Mark,
   newNameOf,
   type RenameItem,
@@ -131,7 +132,13 @@ interface RowProps {
 
 function Row({ row, item, chosen, name, mark, current, actions }: RowProps) {
   const { t } = useText();
-  const reasonOf = useNameReason();
+  const nameReason = useNameReason();
+  const reasonOf = (of: Mark, name: string) =>
+    of === "unreadable"
+      ? t("rename.unreadable")
+      : isAboutItem(of)
+        ? t(of)
+        : nameReason(of as NameProblem | "taken", name);
   const Check = chosen ? CheckSquare : Square;
   const shown = chosen ? name.text : item.name;
   const stem = chosen ? name.stem : extensionStart(item.name, item.kind === "folder");
@@ -163,7 +170,12 @@ function Row({ row, item, chosen, name, mark, current, actions }: RowProps) {
       <span className={css.check} data-on={chosen || undefined} onClick={() => actions.toggle(row)}>
         <Check size={20} weight={chosen ? "fill" : "regular"} aria-hidden />
       </span>
-      <Picture of={{ ...item, id: item.path }} width={44} height={34} glyph={22} />
+      <Picture
+        of={{ ...item, id: item.path, modifiedMs: item.modifiedMs ?? 0 }}
+        width={44}
+        height={34}
+        glyph={22}
+      />
       <span className={css.oldName} {...tip(item.name, { cut: true })}>
         {item.name}
       </span>
@@ -177,12 +189,17 @@ function Row({ row, item, chosen, name, mark, current, actions }: RowProps) {
         {problem && (
           <span className={css.problem} {...tip(reasonOf(problem, shown))}>
             <WarningCircle size={14} aria-hidden />
-            {t(problem === "taken" ? "rename.duplicate" : "rename.invalid")}
+            {t(labelOf(problem))}
           </span>
         )}
       </span>
     </div>
   );
+}
+
+function labelOf(mark: Mark): string {
+  if (mark === "taken") return "rename.duplicate";
+  return isAboutItem(mark) ? "rename.refused" : "rename.invalid";
 }
 
 /** The parts that a rule has made. */

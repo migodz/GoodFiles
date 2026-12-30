@@ -1,6 +1,5 @@
 // Deleting: into the recycle bin where there is one, and otherwise only after a question.
 import type { ItemFailure, ItemRef, Operation } from "@goodfiles/contracts";
-import { call } from "../../core/bridge";
 import { useEnvironment } from "../../core/environment";
 import { locationOf, useLocations } from "../../core/locations";
 import { showNotice } from "../../core/notice";
@@ -8,7 +7,7 @@ import { setSetting, useSettings } from "../../core/settings";
 import { ask } from "./ask";
 import { DeleteDialog, type Doomed, RecycleDialog } from "./delete-dialog";
 import { pathSteps } from "./paths";
-import { attempt, forgetFailures, perform, tell } from "./perform";
+import { allFailures, attempt, forgetFailures, perform, tell } from "./perform";
 import {
   countSelected,
   entriesNamed,
@@ -22,8 +21,6 @@ import {
 import { undoable } from "./undo";
 
 const SHOWN = 3;
-/** The host returns at most so many at once. */
-const PART = 200;
 
 const doomed = (entry: SelectedEntry, item: ItemRef): Doomed => ({
   item,
@@ -100,9 +97,10 @@ async function moveToBin(items: ItemRef[]): Promise<void> {
   if (refused.length === 0) return tell(operation, outcome);
   const others = status.failures.filter((failure) => !isRefused(failure));
   if (others.length > 0) tell(operation, outcome, others);
-  const deleted = await deleteRefused(status.task, status.failedItems);
+  const all = (await allFailures(status)).filter(isRefused);
+  const deleted = await deleteRefused(all.flatMap(({ error }) => error.path ?? []));
   // They were deleted, or given up.
-  await forgetFailures(status, refused);
+  await forgetFailures(status, all);
   if (deleted || others.length > 0 || status.doneItems === 0) return;
   const values = { count: status.doneItems };
   showNotice({ kind: "success", text: "operations.done.recycled", values, ...undoable(outcome) });
@@ -130,14 +128,7 @@ async function mayRecycle(items: readonly ItemRef[]): Promise<boolean> {
 }
 
 /** The recycle bin did not take them, so they are only deleted after another question. */
-async function deleteRefused(task: number, failed: number): Promise<boolean> {
-  const paths: string[] = [];
-  for (let offset = 0; offset < failed; offset += PART) {
-    const { items } = await call("ops.failures", { task, offset, limit: PART });
-    for (const { error } of items) {
-      if (error.code === "noRecycleBin" && error.path) paths.push(error.path);
-    }
-  }
+async function deleteRefused(paths: readonly string[]): Promise<boolean> {
   if (paths.length === 0) return false;
   const known = new Map(entriesNamed(paths).map((entry) => [entry.path, entry]));
   const items = paths.map((path): ItemRef => ({ kind: "path", path }));

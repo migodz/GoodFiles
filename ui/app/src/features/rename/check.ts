@@ -22,7 +22,7 @@ async function check(session: Session, isCurrent: () => boolean): Promise<Checke
   const changes: RenameChange[] = [];
   const rows: number[] = [];
   let started = performance.now();
-  for (const [row, { name, item }] of session.items.entries()) {
+  for (const [row, { name, item, path }] of session.items.entries()) {
     if (performance.now() - started > SLICE_MS) {
       await pause();
       if (!isCurrent()) return null;
@@ -31,6 +31,11 @@ async function check(session: Session, isCurrent: () => boolean): Promise<Checke
     if (!session.chosen[row]) continue;
     const next = newNameOf(session, row);
     if (next.text === name) continue;
+    // The host cannot be told such a name.
+    if (!path.isWellFormed() || !next.text.isWellFormed()) {
+      marks.set(row, "unreadable");
+      continue;
+    }
     const problem = problemOf(sourceOf(session, row), next);
     if (problem) marks.set(row, problem);
     changes.push({ item, newName: next.text });
@@ -44,13 +49,16 @@ async function check(session: Session, isCurrent: () => boolean): Promise<Checke
       const row = rows[i];
       if (!problem || row === undefined) return;
       if (problem.code === "notFound") gone.add(row);
-      else if (!marks.has(row)) marks.set(row, MARKS[problem.code] ?? "characters");
+      else if (!marks.has(row)) marks.set(row, MARKS[problem.code] ?? `error.${problem.code}`);
     });
   }
   return { marks, gone, changes };
 }
 
-const MARKS: Record<string, Mark> = { alreadyExists: "taken", pathTooLong: "tooLong" };
+const MARKS: Partial<Record<string, Mark>> = {
+  alreadyExists: "taken",
+  invalidName: "characters",
+};
 
 type Names = Pick<Session, "items" | "chosen" | "rules">;
 const sameNames = (a: Names, b: Names) =>

@@ -108,3 +108,10 @@ test("a name that is lost or not allowed is a problem", () => {
   expect(problemOf(file("a.jpg"), apply("a.jpg", [replace("a", "b:c")]))).toBe("characters");
   expect(problemOf(file("a"), apply("a", [replace("a", "NUL")]))).toBe("reserved");
 });
+
+test("a word keeps its apostrophe, and only its first letter becomes a capital", () => {
+  const capitals: RuleSpec = { kind: "case", part: "name", to: "capitalize" };
+  expect(apply("don't STOP it’s 'quoted'.txt", [capitals]).text).toBe(
+    "Don't Stop It’s 'Quoted'.txt",
+  );
+});

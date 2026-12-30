@@ -8,7 +8,7 @@ import { useReorder } from "../operations/reorder";
 import { RuleCard } from "./rule-card";
 import css from "./rule-panel.module.css";
 import { LOOKS } from "./rule-words";
-import { RULE_KINDS, type SessionActions, type SessionStore } from "./session";
+import { isAboutItem, RULE_KINDS, type SessionActions, type SessionStore } from "./session";
 
 interface Props {
   session: SessionStore;
@@ -66,6 +66,13 @@ export function RulePanel({ session, actions, page }: Props) {
     });
   };
 
+  const some = marks.values().next().value;
+  const blocked =
+    some === undefined
+      ? "rename.nothing"
+      : [...marks.values()].every(isAboutItem)
+        ? "rename.leaveOut"
+        : "rename.fixFirst";
   return (
     <div className={css.panel}>
       <header className={css.head}>
@@ -135,7 +142,7 @@ export function RulePanel({ session, actions, page }: Props) {
           variant="primary"
           size="large"
           disabled={changes === 0 || marks.size > 0}
-          reason={t(marks.size > 0 ? "rename.fixFirst" : "rename.nothing")}
+          reason={t(blocked)}
           aria-busy={applying || undefined}
           onClick={page.apply}
         >

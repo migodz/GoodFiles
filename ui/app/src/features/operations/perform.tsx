@@ -142,6 +142,25 @@ async function withRights(
   return { ...status, state: "cancelled" };
 }
 
+/** The host returns at most so many at once. */
+const PART = 200;
+
+/** Also those that the status leaves out, because it has only the first 100. */
+export async function allFailures({
+  task,
+  failures,
+  failedItems,
+}: OperationStatus): Promise<readonly ItemFailure[]> {
+  if (failures.length >= failedItems) return failures;
+  const all: ItemFailure[] = [];
+  while (all.length < failedItems) {
+    const { items } = await call("ops.failures", { task, offset: all.length, limit: PART });
+    if (items.length === 0) break;
+    all.push(...items);
+  }
+  return all;
+}
+
 /** Given up, or tried again in another way: they do not stay in the list of transfers. */
 export async function forgetFailures(
   { task, failures: all }: OperationStatus,

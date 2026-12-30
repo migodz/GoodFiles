@@ -17,6 +17,25 @@
   gap: 6px;
 }
 
+.failed {
+  margin-top: 12px;
+}
+
+/* Only after a while: most answers come at once. */
+.loading {
+  margin: 32px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  text-align: center;
+  animation: appear 0s 300ms both;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
+
 .nothing {
   display: grid;
   margin-block: auto;

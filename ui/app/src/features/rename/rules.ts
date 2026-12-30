@@ -19,8 +19,8 @@ export type Rule = RuleSpec & { id: number };
 export interface Source {
   name: string;
   isFolder: boolean;
-  /** Date for the rule that adds one. */
-  dateMs: number;
+  /** Date for the rule that adds one, `null` when it is not known. */
+  dateMs: number | null;
 }
 
 /** Part of a new name. `rule` is the one that made it, `null` for what was there before. */
@@ -66,7 +66,9 @@ function change(stem: Pieces, rule: Rule, source: Source, index: number): Pieces
     case "text":
       return add(stem, rule, rule.text);
     case "date":
-      return add(stem, rule, dateText(source.dateMs, rule.format), "_");
+      return source.dateMs === null
+        ? stem
+        : add(stem, rule, dateText(source.dateMs, rule.format), "_");
     case "number":
       return add(stem, rule, String(rule.start + index).padStart(rule.digits, "0"), "_");
     case "remove":
@@ -130,7 +132,8 @@ const replace = (stem: Pieces, rule: Extract<Rule, { kind: "replace" }>): Pieces
     ? stem
     : replaceMatches(stem, patternOf(rule.find), rule.id, () => rule.replacement);
 
-const WORD = /[\p{L}\p{M}\p{N}]+/gu;
+/** An apostrophe within a word belongs to it, as in `don't`. */
+const WORD = /[\p{L}\p{M}\p{N}]+(?:['’][\p{L}\p{M}\p{N}]+)*/gu;
 
 const changeWords = (stem: Pieces, rule: Rule & { to: Case }): Pieces =>
   replaceMatches(stem, WORD, rule.id, (word) => inCase(word, rule.to));

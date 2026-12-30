@@ -1,4 +1,5 @@
 import type { FileKind, RecycledItem, RecycledQuery } from "@goodfiles/contracts";
+import { HostError } from "../../core/bridge";
 import type { MockHandlers } from "../../core/mock";
 import { now, startParams } from "../../core/params";
 import { effects } from "../operations/mock";
@@ -150,7 +151,13 @@ export default {
         return { drive, enabled: true, items: own.length, bytes: total(own), capacity };
       }),
   }),
-  "ops.recycled": (query) => {
+  "ops.recycled": async (query) => {
+    // The drive D: answers late, or not at all. `failed` is for all of them.
+    const isLast = query.scope.kind === "drive" && query.scope.drive === "D:\\";
+    if (state === "slow-drive" && isLast) await new Promise((done) => setTimeout(done, 1500));
+    if (state === "failed" || (state === "failed-drive" && isLast)) {
+      throw new HostError({ code: "offline" });
+    }
     const found = find(query);
     const from = query.after === null ? 0 : Number(query.after);
     const to = from + query.limit;

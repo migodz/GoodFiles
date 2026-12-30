@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { started } from "./host";
 
 const open = async (page: Page, state = "rename", rows = 0) => {
   const query = new URLSearchParams({
@@ -137,4 +138,29 @@ test("typing stays smooth with a hundred thousand names", async ({ page }) => {
   const lasted = await page.evaluate(() => (window as unknown as { lasted: number[] }).lasted);
   // Generous, because the computers of the tests are slow. Nothing may depend on all names.
   expect(Math.max(0, ...lasted)).toBeLessThan(150);
+});
+
+test("the names that were shown are the ones that are applied", async ({ page }) => {
+  await open(page);
+  await page.getByRole("option").first().waitFor();
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  const [operation] = await started(page);
+  const folder = "D:\\工作\\秋季画册项目\\样片";
+  expect(operation).toMatchObject({ kind: "rename" });
+  expect((operation as { changes: unknown[] }).changes).toHaveLength(10);
+  expect((operation as { changes: unknown[] }).changes[0]).toEqual({
+    item: { kind: "path", path: `${folder}\\IMG_4021.jpg` },
+    newName: "20261018_样片_4021.jpg",
+  });
+});
+
+test("names are applied in the tab where they were made", async ({ page }) => {
+  await open(page, "rename-slow");
+  await page.keyboard.press("Control+Enter");
+  await page.keyboard.press("Control+t");
+  await page.waitForTimeout(1000);
+  await page.keyboard.press("Control+Shift+Tab");
+  await expect(page.getByRole("heading", { name: "样片", exact: true })).toBeVisible();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
 });

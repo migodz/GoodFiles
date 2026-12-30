@@ -8,7 +8,7 @@ import { useLocations } from "../../core/locations";
 import { showError, showNotice } from "../../core/notice";
 import { Page } from "../operations/page";
 import { parentPath, stepsTo } from "../operations/paths";
-import { attempt, type Outcome, selectWhenListed, tell } from "../operations/perform";
+import { allFailures, attempt, type Outcome, selectWhenListed, tell } from "../operations/perform";
 import { undoable } from "../operations/undo";
 import { followNames, type NameCheck } from "./check";
 import { NameList } from "./name-list";
@@ -27,16 +27,14 @@ export const useShown = create<{ page: Shown | null }>(() => ({ page: null }));
 /** Shows new names for the items instead of the folder that is open, until they are applied. */
 export function openBatchRename(items: readonly RenameItem[], rules?: readonly RuleSpec[]): void {
   const session = createSession(items, rules);
-  replaceContent(() => <BatchRename session={session} />);
+  const restore = replaceContent(() => <BatchRename session={session} close={close} />);
+  function close(): void {
+    // Once the page from before is there again. In another tab, the keyboard stays where it is.
+    if (restore()) requestAnimationFrame(focusPage);
+  }
 }
 
-function close(): void {
-  replaceContent(null);
-  // Once the page from before is there again.
-  requestAnimationFrame(focusPage);
-}
-
-async function apply(session: SessionStore, check: NameCheck): Promise<void> {
+async function apply(session: SessionStore, check: NameCheck, close: () => void): Promise<void> {
   if (session.getState().applying) return;
   session.setState({ applying: true });
   try {
@@ -48,7 +46,7 @@ async function apply(session: SessionStore, check: NameCheck): Promise<void> {
     const operation: Operation = { kind: "rename", changes: [...checked.changes] };
     const outcome = await attempt(operation);
     close();
-    showRenamed(operation, outcome);
+    await showRenamed(operation, outcome);
   } catch (error) {
     showError(error);
   } finally {
@@ -57,8 +55,9 @@ async function apply(session: SessionStore, check: NameCheck): Promise<void> {
 }
 
 /** Back in the folder. What was not renamed is selected, or else what was. */
-function showRenamed(operation: Operation, outcome: Outcome): void {
-  const { state, failures, doneItems, failedItems } = outcome.status;
+async function showRenamed(operation: Operation, outcome: Outcome): Promise<void> {
+  const { state, doneItems, failedItems } = outcome.status;
+  const failures = await allFailures(outcome.status);
   const left = failures.flatMap(({ error }) => error.path ?? []);
   selectWhenListed(left.length > 0 ? left : outcome.created);
   if (state !== "partial" || doneItems === 0) {
@@ -69,7 +68,7 @@ function showRenamed(operation: Operation, outcome: Outcome): void {
   showNotice({ kind: "error", text: "rename.partial", values, ...undoable(outcome) });
 }
 
-function BatchRename({ session }: { session: SessionStore }) {
+function BatchRename({ session, close }: { session: SessionStore; close: () => void }) {
   const { t } = useText();
   const items = useStore(session, (state) => state.items);
   const locations = useLocations((state) => state.items);
@@ -78,8 +77,8 @@ function BatchRename({ session }: { session: SessionStore }) {
   const check = useRef<NameCheck>(null);
 
   const page = useMemo(
-    () => ({ apply: () => void (check.current && apply(session, check.current)), close }),
-    [session],
+    () => ({ apply: () => void (check.current && apply(session, check.current, close)), close }),
+    [session, close],
   );
   useEffect(() => {
     const following = followNames(session, showError);

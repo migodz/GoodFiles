@@ -142,6 +142,13 @@ function refuse(host: MockHost, operation: Operation) {
   const { state } = startParams;
   const code = state === "denied" ? "accessDenied" : state === "too-large" ? "noRecycleBin" : null;
   const isChange = operation.kind === "setAttributes" || operation.kind === "rename";
+  if (state === "restore-fails" && operation.kind === "restore" && operation.target === null) {
+    const task = ++lastTask;
+    tasks.set(task, sampleStatus({ task, hasChanges: false }));
+    const failures = [{ id: 1, error: { code: "notFound" } as const }];
+    setTimeout(() => update(host, task, { state: "failed", failures, failedItems: 1 }), 60);
+    return { task };
+  }
   if (isChange ? state !== "denied-changes" : code === null || operation.kind !== "recycle") {
     return undefined;
   }
@@ -216,7 +223,7 @@ function start(operation: Operation, host: MockHost) {
               ? operation.target
               : null,
       },
-      startParams.state === "slow-operations" || startParams.state === "denied-paste"
+      ["slow-operations", "denied-paste", "rename-slow"].includes(startParams.state ?? "")
         ? 800
         : archiveDelay(operation),
     )

@@ -2,11 +2,11 @@
 import type { ItemRef } from "@goodfiles/contracts";
 import { HardDrive, Trash } from "@phosphor-icons/react";
 import { useEnvironment, useText } from "../../core/environment";
-import { useLocations } from "../../core/locations";
 import { type Asking, ask } from "../operations/ask";
 import { ConfirmDialog } from "../operations/confirm-dialog";
 import { DeleteDialog, type Doomed } from "../operations/delete-dialog";
 import { perform } from "../operations/perform";
+import { useDriveName } from "./drive-cards";
 import css from "./purge.module.css";
 import { picturedOf, scopeOf, selectedOf, usageOf, useBin } from "./store";
 
@@ -47,7 +47,7 @@ function EmptyDialog({ asking, drive }: { asking: Asking; drive: string | null }
   const { t, bytes } = useText();
   // Follows what other apps put into the bin meanwhile.
   const bins = useBin((state) => state.bins);
-  const locations = useLocations((state) => state.items);
+  const nameOf = useDriveName();
   const usage = usageOf({ bins, drive });
   const filled = (bins ?? []).filter(({ items }) => items > 0);
   return (
@@ -67,9 +67,7 @@ function EmptyDialog({ asking, drive }: { asking: Asking; drive: string | null }
           {filled.map((bin) => (
             <li key={bin.drive}>
               <HardDrive size={18} aria-hidden />
-              <span className={css.name}>
-                {locations.find(({ path }) => path === bin.drive)?.label ?? bin.drive}
-              </span>
+              <span className={css.name}>{nameOf(bin.drive)}</span>
               <span className={css.count}>{t("recycle-bin.items", { count: bin.items })}</span>
               <span className={css.size}>{bytes(bin.bytes)}</span>
             </li>

@@ -1,5 +1,5 @@
 import type { RecycledSortKey } from "@goodfiles/contracts";
-import { Button, EmptyState, IconButton, MenuButton } from "@goodfiles/kit";
+import { Banner, Button, EmptyState, IconButton, MenuButton } from "@goodfiles/kit";
 import { ArrowClockwise, ArrowsDownUp, Trash, WarningCircle } from "@phosphor-icons/react";
 import { useEffect, useRef } from "react";
 import { commandEntry, commandTitle } from "../../core/command-items";
@@ -15,7 +15,7 @@ import { followBin, nearlyFull, reload, sortBy, usageOf, useBin } from "./store"
 
 export function RecyclePage() {
   const { t, bytes } = useText();
-  const { bins, drive, items, complete, error, selection } = useBin();
+  const { bins, drive, items, complete, error, selection, restoring } = useBin();
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(followBin, []);
 
@@ -23,7 +23,7 @@ export function RecyclePage() {
   const shown = (bins ?? []).filter(({ enabled, items: count }) => enabled || count > 0);
   const usage = usageOf({ bins: shown, drive });
   const full = shown.some((bin) => (drive === null || bin.drive === drive) && nearlyFull(bin));
-  const nothing = complete && items.length === 0;
+  const nothing = complete && !restoring && items.length === 0;
   const canEmpty = useCommandEnabled("recycle-bin.empty");
   const canRestoreAll = useCommandEnabled("recycle-bin.restoreAll");
   return (
@@ -67,6 +67,20 @@ export function RecyclePage() {
           {t("recycle-bin.nearlyFull")}
         </p>
       )}
+      {error && items.length > 0 && (
+        <div className={css.failed}>
+          <Banner
+            alert
+            inside
+            icon={WarningCircle}
+            title={t("recycle-bin.failed")}
+            actions={<Button onClick={reload}>{t("recycle-bin.retry")}</Button>}
+          >
+            {t(`error.${error.code}`)}
+          </Banner>
+        </div>
+      )}
+      {!complete && items.length === 0 && <Loading />}
       {items.length > 0 && <BinList scroller={scroller} />}
       {nothing && !error && (
         <div className={css.nothing}>
@@ -90,6 +104,16 @@ export function RecyclePage() {
         </EmptyState>
       )}
     </Page>
+  );
+}
+
+/** Only seen when it takes a while. */
+function Loading() {
+  const { t } = useText();
+  return (
+    <p role="status" className={css.loading}>
+      {t("recycle-bin.loading")}
+    </p>
   );
 }
 

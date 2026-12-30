@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { started } from "./host";
 
 const open = async (page: Page, state = "none", more = "") => {
   await page.goto(`/?page=recycleBin&state=${state}&lang=en&now=2026-12-30T10:20${more}`);
@@ -87,4 +88,73 @@ test("many items are all there, and the keyboard reaches the last one", async ({
   await expect(page.getByRole("grid")).toHaveAttribute("aria-rowcount", "5000");
   await page.keyboard.press("End");
   await expect(page.locator("[aria-rowindex='5000']")).toBeInViewport();
+});
+
+test("a drive never shows the items of another one while its own are read", async ({ page }) => {
+  await open(page, "slow-drive");
+  await page.getByRole("radio", { name: /\(C:\)/ }).click();
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-rowcount", "8");
+  await page.getByRole("radio", { name: /\(D:\)/ }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Loading" })).toBeVisible();
+  await expect(row(page, "字体备份.zip")).toHaveCount(0);
+  await expect(page.getByText("The Recycle Bin is empty")).toHaveCount(0);
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-rowcount", "15");
+});
+
+test("a drive that cannot be read says so, and has nothing to select", async ({ page }) => {
+  await open(page, "failed-drive");
+  await page.getByRole("radio", { name: /\(C:\)/ }).click();
+  await page.getByRole("radio", { name: /\(D:\)/ }).click();
+  await expect(page.getByRole("alert")).toContainText("read");
+  await expect(page.getByRole("grid")).toHaveCount(0);
+  await page.getByRole("radio", { name: /\(C:\)/ }).click();
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-rowcount", "8");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("only the chosen drive is emptied, after a question that names no other", async ({ page }) => {
+  await open(page);
+  await page.getByRole("radio", { name: /\(C:\)/ }).click();
+  await page.getByRole("button", { name: "Empty for this drive…" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("8 items");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  expect(await started(page)).toEqual([]);
+  await dialog.getByRole("button", { name: "Empty Recycle Bin" }).click();
+  await expect(page.getByText("15 items", { exact: false }).first()).toBeVisible();
+  expect(await started(page)).toEqual([
+    { kind: "emptyRecycleBin", scope: { kind: "drive", drive: "C:\\" } },
+  ]);
+});
+
+test("only the selected items are deleted for good, after a question", async ({ page }) => {
+  await open(page);
+  await row(page, "字体备份.zip").click();
+  await page.keyboard.press("Delete");
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("字体备份.zip");
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(dialog).toHaveCount(0);
+  expect(await started(page)).toEqual([]);
+  await page.keyboard.press("Delete");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-rowcount", "22");
+  expect(await started(page)).toEqual([
+    { kind: "purge", items: [expect.stringMatching(/^C:\\\$Recycle\.Bin\\.*字体备份\.zip$/)] },
+  ]);
+});
+
+test("an item that was not restored comes back, is named, and can go elsewhere", async ({
+  page,
+}) => {
+  await open(page, "restore-fails");
+  await row(page, "字体备份.zip").click();
+  await panel(page).getByRole("button", { name: "Restore", exact: true }).click();
+  await expect(page.getByRole("alert")).toContainText("“字体备份.zip” wasn’t restored");
+  await expect(row(page, "字体备份.zip")).toHaveCount(1);
+  await page.getByRole("button", { name: "Choose location…" }).click();
+  await expect(row(page, "字体备份.zip")).toHaveCount(0);
+  expect((await started(page))[1]).toMatchObject({ kind: "restore", target: expect.any(String) });
 });

@@ -13,7 +13,7 @@ const selectedItems = (): RenameItem[] =>
     path,
     name,
     kind,
-    modifiedMs: modifiedMs ?? 0,
+    modifiedMs,
   }));
 
 export default defineFeature({
