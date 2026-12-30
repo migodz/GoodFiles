@@ -201,6 +201,9 @@ fn a_known_picture_needs_no_process() {
     };
     let first = pictures(&runtime, 200);
     assert!(first.iter().all(|one| one.0 == 200 && !one.1.is_empty()));
+    // Longer than a page of the database, so that clearing it makes a difference.
+    let larger = format!("{}?w=1000", url(&runtime, &paths[0]));
+    assert_eq!(load(&runtime, &larger, None).status, 200);
     let info = runtime.context().call::<GetCacheInfo>(Empty {}).unwrap();
     assert_eq!(info.limit_bytes, f64::from(1 << 30));
     runtime.stop();
@@ -507,10 +510,19 @@ mod on_windows {
                 let answer = load(&runtime, &format!("{url}?w=128"), None);
                 (answer.status, answer.body.len())
             });
-            let (width, height, duration) = (found.width, found.height, found.duration_ms);
+            let (size, duration) = ((found.width, found.height), found.duration_ms);
             say(&format!(
-                "{name}: {width} x {height}, {duration:?} ms, picture {status:?}, {took:?}"
+                "{name}: {size:?}, {duration:?} ms, picture {status:?}, {took:?}"
             ));
+            let expected = match name {
+                "video.mp4" => ((320, 180), 1900.0..2500.0),
+                "album.mp3" => ((200, 200), 900.0..1300.0),
+                // Needs a program that brings a handler for it.
+                _ => continue,
+            };
+            assert_eq!(size, expected.0, "{name}");
+            assert!(duration.is_some_and(|duration| expected.1.contains(&duration)));
+            assert!(status.is_some_and(|(status, length)| status == 200 && length > 500));
         }
     }
 
@@ -545,7 +557,7 @@ mod on_windows {
                     0.0
                 };
                 noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-                let grain = (noise >> 28) as f32;
+                let grain = (noise >> 27) as f32;
                 let light = wave + edge + grain;
                 file.extend([light * 0.7, light * 0.85, light].map(|value| value as u8));
             }
@@ -557,6 +569,7 @@ mod on_windows {
     #[test]
     fn large_photos_get_small_pictures() {
         const PHOTOS: usize = 50;
+        const ALONE: usize = 10;
         const AT_ONCE: usize = 8;
         let folder = Scratch::new("photos");
         let runtime = folder.runtime();
@@ -566,7 +579,7 @@ mod on_windows {
         let photo = load(&runtime, &address, None);
         assert_eq!(photo.status, 200);
         let length = photo.body.len() >> 10;
-        let paths: Vec<_> = (0..PHOTOS as u64)
+        let paths: Vec<_> = (0..(PHOTOS + ALONE) as u64)
             .map(|n| {
                 let name = format!("{n}.jpg");
                 folder.write(&name, &photo.body, n).unwrap()
@@ -579,9 +592,15 @@ mod on_windows {
         let whole = found
             .iter()
             .all(|one| (one.width, one.height) == (4000, 3000));
-        assert!(whole && found.len() == PHOTOS);
+        assert!(whole && found.len() == paths.len());
 
-        let addresses: Vec<_> = found.into_iter().filter_map(|one| one.url).collect();
+        let mut addresses: Vec<_> = found.into_iter().filter_map(|one| one.url).collect();
+        let start = Instant::now();
+        for url in addresses.drain(..ALONE) {
+            assert_eq!(load(&runtime, &format!("{url}?w=360"), None).status, 200);
+        }
+        let alone = start.elapsed() / ALONE as u32;
+
         let next = AtomicU32::new(0);
         let times = std::sync::Mutex::new(vec![]);
         let start = Instant::now();
@@ -602,19 +621,13 @@ mod on_windows {
         let mut times = times.into_inner().unwrap();
         times.sort();
         let (median, longest) = (times[times.len() / 2], times[times.len() - 1]);
-        // Another step, so nothing comes from the cache.
-        let start = Instant::now();
-        for url in &addresses[..10] {
-            assert_eq!(load(&runtime, &format!("{url}?w=200"), None).status, 200);
-        }
-        let alone = start.elapsed() / 10;
         let processors = std::thread::available_parallelism().map_or(0, usize::from);
         let each = all / PHOTOS as u32;
         say(&format!(
             "{PHOTOS} photos of 4000 x 3000 and {length} KB, {processors} processors: \
-             sizes {sizes:?}; pictures 360 wide, {AT_ONCE} at a time: all {all:?}, \
-             {each:?} for each, answered after {median:?} (median) to {longest:?}; \
-             200 wide, one after another: {alone:?} for each"
+             sizes {sizes:?}; pictures 360 wide: {alone:?} for each one after another; \
+             {AT_ONCE} at a time {all:?}, {each:?} for each, answered after {median:?} \
+             (median) to {longest:?}"
         ));
     }
 }

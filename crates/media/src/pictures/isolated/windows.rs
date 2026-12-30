@@ -787,7 +787,9 @@ mod tests {
 
     #[test]
     fn the_shell_says_what_it_can_show() {
-        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pictures");
+        // The Shell accepts only paths with backslashes.
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let folder = folder.join("tests").join("pictures");
         for name in ["video.mp4", "album.mp3", "report.docx"] {
             let path = folder.join(name);
             let work = move || {
