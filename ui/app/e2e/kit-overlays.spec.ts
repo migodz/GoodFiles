@@ -456,6 +456,8 @@ test("a key opens a list again while it fades out", async ({ page }) => {
 });
 
 test("the button of a panel closes it, also while a list is open in it", async ({ page }) => {
+  // So high that the list has room below its button and does not cover that of the panel.
+  await page.setViewportSize({ width: 1000, height: 1000 });
   const panel = page.getByRole("dialog", { name: "筛选" });
   await button(page, "筛选").click();
   const list = panel.getByRole("combobox", { name: "类型" });
@@ -486,14 +488,21 @@ test("the keyboard keeps its place until the pointer is really moved", async ({ 
   const at = await target.boundingBox();
   if (!at) throw new Error("No button");
   // The menu opens in the middle of the button, right under the pointer.
-  const [x, y] = [at.x + at.width / 2 + 60, at.y + at.height / 2 + 60];
+  const [x, y] = [at.x + at.width / 2 + 60, at.y + at.height / 2 + 130];
   await page.mouse.move(x, y);
   await target.focus();
   await page.keyboard.press("ContextMenu");
   await expect(menu(page, "文件")).toBeFocused();
-  for (const key of ["ArrowDown", "ArrowDown", "ArrowRight"]) await page.keyboard.press(key);
+  const outline = () =>
+    page
+      .locator("[data-active]")
+      .last()
+      .evaluate((each) => getComputedStyle(each).outlineStyle);
+  // The key has opened it at its first entry.
+  await expect(item(page, "打开")).toHaveAttribute("data-active");
+  expect(await outline()).toBe("solid");
+  for (const key of ["ArrowDown", "ArrowRight"]) await page.keyboard.press(key);
   const first = item(page, "照片");
-  const outline = () => first.evaluate((element) => getComputedStyle(element).outlineStyle);
   await expect(first).toHaveAttribute("data-active");
   expect(await outline()).toBe("solid");
   await page.mouse.move(x + 2, y);
@@ -505,7 +514,7 @@ test("the keyboard keeps its place until the pointer is really moved", async ({ 
   await page.mouse.up();
   await expect(last(page)).toHaveText("");
   await expect(menu(page, "打开方式")).toBeVisible();
-  await page.mouse.move(x + 6, y);
+  await page.mouse.move(x + 5, y);
   await expect(menu(page, "文件").locator("[data-active]")).toHaveCount(1);
   await expect(menu(page, "打开方式")).toHaveCount(0);
 });
