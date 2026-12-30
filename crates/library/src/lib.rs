@@ -13,3 +13,6 @@ impl Module for Library {
 
     fn register(self: Arc<Self>, _builder: &mut Builder) {}
 }
+
+#[cfg(test)]
+mod tests;
