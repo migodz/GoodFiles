@@ -226,6 +226,7 @@ impl Way {
             mode: self.mode,
             verify: self.verify,
             workers: self.workers,
+            names: None,
         }
         .run(entries, folders);
         if !lost() {
@@ -496,6 +497,7 @@ fn the_user_is_asked_and_other_work_goes_on() {
         mode: Mode::Copy,
         verify: true,
         workers: 2,
+        names: None,
     };
     let until = |what: &dyn Fn() -> bool| {
         for _ in 0..500 {
@@ -598,6 +600,7 @@ fn a_cancelled_transfer_leaves_only_complete_files() {
         mode: Mode::Move,
         verify: false,
         workers: 4,
+        names: None,
     };
     std::thread::scope(|scope| {
         let running = scope.spawn(|| transfer.run(vec![place.entry("a", "b/a")], vec![]));

@@ -208,7 +208,12 @@ fn facts(path: &Path, data: &Metadata) -> Facts {
         kind,
         size: if folder { 0 } else { data.len() },
         modified,
-        created: modified,
+        created: data.created().map_or(modified, |created| {
+            let since = created.duration_since(SystemTime::UNIX_EPOCH);
+            since.map_or(modified, |since| {
+                (since.as_nanos() / 100) as i64 + EPOCH * 10_000_000
+            })
+        }),
         attributes: if folder { DIRECTORY } else { 0 } | if read_only { READ_ONLY } else { 0 },
         id: None,
     }

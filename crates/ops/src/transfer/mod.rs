@@ -16,7 +16,7 @@ mod queue;
 mod tests;
 mod walk;
 
-pub use conflicts::Conflicts;
+pub use conflicts::{Conflicts, TOLERANCE, describe};
 
 use crate::control::Control;
 use crate::disk::{Disk, Facts, ItemKind};
@@ -28,7 +28,7 @@ use commit::Job;
 use gf_contracts::ops::{Difference, FileChecksum, Resolution};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use queue::Queue;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -45,7 +45,13 @@ pub struct Transfer<'a> {
     pub verify: bool,
     /// Threads that copy files.
     pub workers: usize,
+    /// Sources that nobody knows by their path, and what is below them, are shown with
+    /// another one.
+    pub names: Option<&'a Names>,
 }
+
+/// From the path of a source to the one that is shown.
+pub type Names = HashMap<PathBuf, PathBuf>;
 
 /// What becomes of the sources, and how the new items are recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -188,7 +194,24 @@ impl<'a> Transfer<'a> {
             mode,
             verify: false,
             workers: WORKERS,
+            names: None,
         }
+    }
+
+    /// The path of a source for the user.
+    fn known(&self, source: &Path) -> PathBuf {
+        let found = self.names.and_then(|names| {
+            let above = |path: &Path| Some((names.get(path)?, path.to_owned()));
+            source.ancestors().find_map(above)
+        });
+        found.map_or_else(
+            || source.to_owned(),
+            |(known, path)| match source.strip_prefix(path) {
+                Ok(rest) if rest.as_os_str().is_empty() => known.clone(),
+                Ok(rest) => known.join(rest),
+                Err(_) => source.to_owned(),
+            },
+        )
     }
 
     /// Whether the sources go away.
@@ -324,7 +347,12 @@ impl Run<'_> {
     }
 
     fn report(&self, mut error: ErrorInfo, entry: Entry) {
-        error.path.get_or_insert_with(|| shown(&entry.source));
+        let source = shown(&entry.source);
+        let prefix = self.with.recorder.prefix();
+        // Paths of prepared and unfinished copies say nothing to the user.
+        if (error.path.as_ref()).is_none_or(|path| *path == source || path.contains(prefix)) {
+            error.path = Some(shown(&self.with.known(&entry.source)));
+        }
         self.with.control.finished_item();
         lock(&self.failures).push(Failure { error, entry });
     }

@@ -44,6 +44,13 @@ fn is_device(name: &str) -> bool {
     })
 }
 
+/// The start of all temporary names, see [`crate::effects::Recorder::prefix`].
+const TEMPORARY: &str = "~gf-";
+
+pub fn is_temporary(name: &OsStr) -> bool {
+    name.as_encoded_bytes().starts_with(TEMPORARY.as_bytes())
+}
+
 /// Two names with the same key are the same name to Windows, which ignores the letter case.
 /// The file system has the last word: its table differs for a few rare letters.
 pub fn key(name: &OsStr) -> Vec<u16> {

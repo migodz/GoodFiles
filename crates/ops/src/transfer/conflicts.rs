@@ -6,7 +6,7 @@ use crate::paths::shown;
 use gf_contracts::ops::{Conflict, ConflictDecision, FileFacts, Resolution};
 use gf_contracts::{ErrorCode, FileKind};
 use gf_runtime::Result;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -28,6 +28,8 @@ struct State {
 pub(super) struct Held {
     pub id: u32,
     pub item: Item,
+    /// The source as it is shown.
+    pub known: PathBuf,
     pub existing: Facts,
     pub identical: Option<bool>,
 }
@@ -94,7 +96,7 @@ impl Conflicts {
         self.lock().rest
     }
 
-    pub(super) fn hold(&self, item: Item, existing: Facts) {
+    pub(super) fn hold(&self, item: Item, existing: Facts, known: PathBuf) {
         let mut state = self.lock();
         state.last += 1;
         let id = state.last;
@@ -103,6 +105,7 @@ impl Conflicts {
         state.open.push(Held {
             id,
             item,
+            known,
             existing,
             identical: (sizes_differ && !folders).then_some(false),
         });
@@ -128,7 +131,7 @@ impl Conflicts {
     }
 
     /// Two files of which it is not known whether they have the same contents.
-    pub(super) fn uncompared(&self) -> Option<(u32, std::path::PathBuf, std::path::PathBuf)> {
+    pub(super) fn uncompared(&self) -> Option<(u32, PathBuf, PathBuf)> {
         let state = self.lock();
         let held = state.open.iter().find(|held| {
             let files = [held.item.facts.kind, held.existing.kind] == [ItemKind::File; 2];
@@ -156,12 +159,15 @@ impl Held {
     fn describe(&self) -> Conflict {
         Conflict {
             id: self.id,
-            incoming: describe(&self.item.source, &self.item.facts),
+            incoming: describe(&self.known, &self.item.facts),
             existing: describe(&self.item.target, &self.existing),
             identical: self.identical,
         }
     }
 }
+
+/// Dates of FAT drives are exact to two seconds.
+pub const TOLERANCE: i64 = 20_000_000;
 
 /// `None` asks the user. `chosen` tells a decision about this very conflict from one for all.
 pub(super) fn action(
@@ -170,8 +176,6 @@ pub(super) fn action(
     incoming: &Facts,
     existing: &Facts,
 ) -> Option<Action> {
-    /// Dates of FAT drives are exact to two seconds.
-    const TOLERANCE: i64 = 20_000_000;
     let folder = |facts: &Facts| facts.is_folder() || facts.kind == ItemKind::Link { folder: true };
     Some(match resolution {
         Resolution::Skip => Action::Skip,
@@ -188,7 +192,7 @@ pub(super) fn action(
     })
 }
 
-fn describe(path: &Path, facts: &Facts) -> FileFacts {
+pub fn describe(path: &Path, facts: &Facts) -> FileFacts {
     let extension = path.extension().and_then(|e| e.to_str());
     FileFacts {
         path: shown(path),

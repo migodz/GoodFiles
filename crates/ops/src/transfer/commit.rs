@@ -105,7 +105,7 @@ impl Run<'_> {
     fn copy(&self, Job { item, action }: Job) -> Option<Copied> {
         let with = self.with;
         with.control.check().ok()?;
-        with.watch.current(&item.source);
+        with.watch.current(&with.known(&item.source));
         let mut bytes = 0;
         let result = (|| {
             let mut expected = item.facts;

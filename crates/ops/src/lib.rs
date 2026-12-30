@@ -19,6 +19,7 @@ mod shortcut;
 mod stamp;
 mod transfer;
 mod work;
+mod works;
 
 use gf_runtime::{Builder, Module};
 use std::sync::Arc;

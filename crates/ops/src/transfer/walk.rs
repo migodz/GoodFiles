@@ -168,7 +168,7 @@ impl<'a> Walk<'a> {
 
     fn step(&mut self, mut item: Item) {
         let with = self.run.with;
-        with.watch.current(&item.source);
+        with.watch.current(&with.known(&item.source));
         let existing = if item.probe {
             match with.disk.facts(&item.target) {
                 Ok(facts) => Some(facts),
@@ -199,7 +199,8 @@ impl<'a> Walk<'a> {
                 action =
                     decided(item.decision, true).or_else(|| decided(with.conflicts.rest(), false));
                 if action.is_none() {
-                    with.conflicts.hold(item, existing);
+                    let known = with.known(&item.source);
+                    with.conflicts.hold(item, existing, known);
                     with.watch.conflicts();
                     return;
                 }
