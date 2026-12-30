@@ -66,10 +66,12 @@ export default {
   },
   "shell.globalShortcut": () => ({
     shortcut: globalShortcut,
-    active: globalShortcut !== "Ctrl+Alt+G" && startParams.state !== "shortcut-taken",
+    active: globalShortcut !== "Ctrl+Alt+F" || startParams.state !== "shortcut-taken",
   }),
-  "shell.setGlobalShortcut": ({ shortcut }) => {
+  "shell.setGlobalShortcut": async ({ shortcut }) => {
+    await soon();
     failsWhenFull();
+    if (shortcut === "Ctrl+Alt+G") throw new HostError({ code: "alreadyExists" });
     globalShortcut = shortcut;
     return {};
   },

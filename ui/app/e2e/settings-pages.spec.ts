@@ -53,9 +53,9 @@ test("the first time, the settings open with the general ones", async ({ page })
   // What nothing uses yet is not offered.
   await expect(row(page, "general.startup")).toBeVisible();
   await expect(row(page, "general.lastTab")).toHaveCount(0);
-  await dialog(page).getByRole("tab", { name: "文件与视图" }).click();
-  await expect(dialog(page).getByRole("heading", { level: 3, name: "排序" })).toBeHidden();
-  await dialog(page).getByRole("combobox").fill("排序");
+  // Nor are pages without anything on them.
+  await expect(dialog(page).getByRole("tab", { name: "文件与视图" })).toHaveCount(0);
+  await dialog(page).getByRole("combobox", { name: "搜索设置" }).fill("排序");
   await expect(dialog(page).getByText("没有与“排序”匹配的设置")).toBeVisible();
 });
 
@@ -120,6 +120,9 @@ test("what Windows keeps is asked of Windows", async ({ page }) => {
   await dialog(page).getByRole("tab", { name: "常规" }).click();
   await expect(manager).toBeChecked();
   await expect(background).not.toBeChecked();
+  // Both parts of it are stored.
+  const stored = await page.evaluate(() => sessionStorage.getItem("settings"));
+  expect(JSON.parse(stored ?? "{}")).toEqual({ "settings.runInBackground": false });
 });
 
 test("a change that Windows refuses returns, and a notice says why", async ({ page }) => {
@@ -144,14 +147,20 @@ test.describe("the global shortcut", () => {
     await expect(field(page)).toBeFocused();
     await expect(field(page)).toHaveAccessibleDescription("按 Esc 取消，按 Backspace 清除");
     await page.keyboard.down("Control");
+    await page.keyboard.down("Alt");
+    await expect(keys(page)).toHaveText("CtrlAlt");
+    await page.keyboard.up("Alt");
     await expect(keys(page)).toHaveText("Ctrl");
     await page.keyboard.down("Shift");
     await page.keyboard.down("k");
     await expect(keys(page)).toHaveText("CtrlShiftK");
-    await page.keyboard.up("k");
-    await expect(field(page)).toBeVisible();
+    // In any order.
     await page.keyboard.up("Shift");
     await page.keyboard.up("Control");
+    await page.waitForTimeout(100);
+    await expect(field(page)).toBeVisible();
+    await expect(keys(page)).toHaveText("CtrlShiftK");
+    await page.keyboard.up("k");
     await expect(field(page)).toBeHidden();
     await expect(keys(page)).toHaveText("CtrlShiftK");
     await expect(edit(page)).toBeFocused();
@@ -166,12 +175,15 @@ test.describe("the global shortcut", () => {
     await expect(keys(page)).toHaveText("CtrlF");
     await edit(page).click();
     await page.keyboard.press("g");
-    await expect(note).toHaveText("快捷键须包含 Ctrl、Alt 或功能键");
+    await expect(note).toHaveText("全局快捷键须包含 Ctrl 或 Alt");
     await expect(field(page)).toBeFocused();
     await page.keyboard.press("Alt+F4");
     await expect(note).toHaveText("此快捷键由 Windows 保留，请使用其他组合。");
-    await page.keyboard.press("F9");
-    await expect(keys(page)).toHaveText("F9");
+    await page.keyboard.press("Control+CapsLock");
+    await expect(note).toHaveText("全局快捷键须包含 Ctrl 或 Alt");
+    await page.keyboard.press("Shift+F9");
+    await expect(field(page)).toBeHidden();
+    await expect(keys(page)).toHaveText("ShiftF9");
   });
 
   test("Esc keeps the shortcut, Backspace takes it away", async ({ page }) => {
@@ -187,6 +199,28 @@ test.describe("the global shortcut", () => {
     await edit(page).click();
     await dialog(page).getByRole("heading", { level: 2 }).click();
     await expect(field(page)).toBeHidden();
+  });
+
+  test("goes on when another application has the new one", async ({ page }) => {
+    await start(page, "general");
+    await edit(page).click();
+    await page.keyboard.press("Control+Alt+g");
+    await expect(row(page, "general.globalShortcut")).toContainText(
+      "此快捷键已被其他应用使用，请使用其他组合。",
+    );
+    await expect(dialog(page).getByRole("alert")).toBeHidden();
+    await expect(field(page)).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(keys(page)).toHaveText("CtrlAltF");
+  });
+
+  test("stays when the new one cannot be stored", async ({ page }) => {
+    await start(page, "general", { state: "disk-full" });
+    await edit(page).click();
+    await page.keyboard.press("Control+Alt+k");
+    await expect(dialog(page).getByRole("alert")).toContainText("设置未能保存");
+    await expect(field(page)).toBeHidden();
+    await expect(keys(page)).toHaveText("CtrlAltF");
   });
 
   test("says when another application has it", async ({ page }) => {
@@ -213,6 +247,10 @@ test("the columns are one stop, and any number can be chosen", async ({ page }) 
     row(page, "files.listColumns").getByRole("button", { name, exact: true });
   await expect(chip("标签")).toHaveAttribute("aria-pressed", "true");
   await chip("标签").focus();
+  await page.keyboard.press("Tab");
+  await expect(dialog(page).getByRole("switch", { name: "文件扩展名" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(chip("标签")).toBeFocused();
   await page.keyboard.press("ArrowLeft");
   await expect(chip("创建日期")).toBeFocused();
   await page.keyboard.press("Space");
@@ -265,7 +303,8 @@ test("the cache can be cleared once, and says how much that was", async ({ page 
   const cache = row(page, "preview.cache");
   await expect(cache).toContainText("286 MB，上限 1 GB");
   const clear = cache.getByRole("button", { name: "清除缓存" });
-  await clear.click();
+  // The second press comes while the first one is still at work.
+  await clear.dblclick();
   await expect(dialog(page).getByRole("status").last()).toContainText(
     "缓存已清除，释放 286 MB 空间",
   );

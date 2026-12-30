@@ -19,6 +19,23 @@ test.each(["Alt+Tab", "Alt+F4", "Ctrl+Alt+Delete", "Win+E", "Ctrl+Win+F"])(
   (shortcut) => expect(problemOf(shortcut)).toBe("system"),
 );
 
+test.each(["Ctrl+Dead", "Ctrl+CapsLock", "Ctrl+AudioVolumeUp", "Ctrl+Unidentified", "F25"])(
+  "%s is no key for a shortcut",
+  (shortcut) => expect(problemOf(shortcut)).toBe("invalid"),
+);
+
+test("a shortcut for every application takes nothing that others need", () => {
+  const global = (shortcut: string) => problemOf(shortcut, { everywhere: true });
+  expect(["Ctrl+Alt+F", "Alt+Space", "Shift+F5", "Alt+F24"].map(global)).toEqual(
+    Array(4).fill(null),
+  );
+  expect(["F5", "Shift+G", "Space"].map(global)).toEqual(Array(3).fill("invalid"));
+  expect(["F12", "Ctrl+F12", "Alt+F4", "Ctrl+Alt+Shift+Tab"].map(global)).toEqual(
+    Array(4).fill("system"),
+  );
+  expect(problemOf("Alt+Space")).toBe("system");
+});
+
 test("keys that are held alone are the beginning of a shortcut", () => {
   expect(pressedOf(event("Control", "ControlLeft", { ctrlKey: true }))).toEqual({
     shortcut: "Ctrl",

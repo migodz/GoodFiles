@@ -8,6 +8,9 @@ import { StoredSelect, StoredSwitch } from "./stored-settings";
 
 const BACKGROUND = "settings.runInBackground";
 
+// Already while the page is being read, so that the switches are seldom seen to change.
+void readIntegration();
+
 export default function General() {
   useEffect(() => void readIntegration(), []);
   return (
@@ -35,12 +38,13 @@ export default function General() {
 
 function DefaultManager() {
   const { integration, changing, unavailable } = useIntegration();
+  const key = "defaultFileManager";
   return (
     <SwitchRow
       name="settings.general.defaultManager"
-      checked={integration?.defaultFileManager ?? false}
-      onChange={(on) => void setIntegration("defaultFileManager", on)}
-      busy={changing === "defaultFileManager"}
+      checked={changing[key] ?? integration?.[key] ?? false}
+      onChange={(on) => void setIntegration(key, on)}
+      busy={key in changing || (!integration && !unavailable)}
       unavailable={unavailable}
     />
   );
@@ -50,15 +54,13 @@ function DefaultManager() {
 function Background() {
   const { integration, changing, unavailable } = useIntegration();
   const stays = useSetting<boolean>(BACKGROUND);
-  const change = async (on: boolean) => {
-    if (await setIntegration("startWithWindows", on)) await setSetting(BACKGROUND, on);
-  };
+  const key = "startWithWindows";
   return (
     <SwitchRow
       name="settings.general.background"
-      checked={(integration?.startWithWindows ?? false) && stays}
-      onChange={(on) => void change(on)}
-      busy={changing === "startWithWindows"}
+      checked={changing[key] ?? ((integration?.[key] ?? false) && stays)}
+      onChange={(on) => void setIntegration(key, on, () => setSetting(BACKGROUND, on))}
+      busy={key in changing || (!integration && !unavailable)}
       unavailable={unavailable}
     />
   );

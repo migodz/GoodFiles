@@ -2,7 +2,7 @@ import type { CacheInfo, FileKind } from "@goodfiles/contracts";
 import { Button, FileGlyph, Switch } from "@goodfiles/kit";
 import { Play } from "@phosphor-icons/react";
 import { type ReactNode, useEffect, useState } from "react";
-import { call } from "../../core/bridge";
+import { call, HostError } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { showError, showNotice } from "../../core/notice";
 import { setSetting, useSetting } from "../../core/settings";
@@ -121,10 +121,17 @@ function NetworkLimit() {
 function Cache() {
   const { t, bytes } = useText();
   const [info, setInfo] = useState<CacheInfo | null>(null);
+  const [unavailable, setUnavailable] = useState<string | false>(false);
   const [clearing, setClearing] = useState(false);
   useEffect(() => {
     let gone = false;
-    call("media.cacheInfo").then((read) => gone || setInfo(read), showError);
+    call("media.cacheInfo").then(
+      (read) => gone || setInfo(read),
+      (error) => {
+        const code = error instanceof HostError ? error.info.code : "internal";
+        if (!gone) setUnavailable(`error.${code}`);
+      },
+    );
     return () => {
       gone = true;
     };
@@ -150,6 +157,7 @@ function Cache() {
       name={name}
       beside={usage}
       height={59}
+      disabled={Boolean(unavailable)}
       note={
         <span className={own.bar}>
           <span style={{ scale: `${info ? Math.min(info.bytes / info.limitBytes, 1) : 0} 1` }} />
@@ -157,9 +165,9 @@ function Cache() {
       }
     >
       <Button
-        aria-busy={clearing || undefined}
-        disabled={info?.bytes === 0}
-        reason={t("settings.unavailable.cacheEmpty")}
+        aria-busy={clearing || (!info && !unavailable) || undefined}
+        disabled={Boolean(unavailable) || info?.bytes === 0}
+        reason={t(unavailable || "settings.unavailable.cacheEmpty")}
         onClick={() => void clear()}
       >
         {t(`${name}.clear`)}

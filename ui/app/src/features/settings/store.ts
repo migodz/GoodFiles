@@ -26,9 +26,11 @@ export const useSettingsWindow = create<State>(() => ({
 }));
 const { getState, setState } = useSettingsWindow;
 
+/** A page is left out while the features are missing that use its settings. */
 export const sections = (): readonly SettingsSection[] =>
   features()
     .flatMap((feature) => feature.settingsSections ?? [])
+    .filter(({ entries }) => !entries?.length || entries.some(({ shown }) => shown?.() !== false))
     .toSorted((a, b) => a.order - b.order);
 
 /** `id` of the part of the window with the page. As a target it means the whole page. */

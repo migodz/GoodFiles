@@ -2,29 +2,43 @@ import { Keys } from "@goodfiles/kit";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useText } from "../../core/environment";
 import css from "./recorder.module.css";
-import { type Problem, pressedOf, problemOf } from "./recording";
+import { heldOf, type Problem, pressedOf, problemOf } from "./recording";
 
 interface Props {
   /** Name of what the shortcut is for. */
   label: string;
   /** `id` of the hint beside it. */
   describedBy: string;
-  /** All keys have been let go. `null` for no shortcut any more. */
-  onRecord: (shortcut: string | null) => void;
-  /** The combination cannot be used; it goes on listening. */
+  /** The shortcut works in every application, not only here. */
+  everywhere?: boolean;
+  /**
+   * All keys have been let go. `null` for no shortcut any more. The keys stay on screen until it
+   * is stored, and with an answer it goes on listening.
+   */
+  onRecord: (shortcut: string | null) => Promise<Problem | null>;
+  /** The combination cannot be used. */
   onProblem: (problem: Problem | null) => void;
   onCancel: () => void;
 }
 
 /** Stands in the place of the keys and waits for new ones. No command runs meanwhile. */
-export function Recorder({ label, describedBy, onRecord, onProblem, onCancel }: Props) {
+export function Recorder(props: Props) {
+  const { label, describedBy, everywhere = false, onRecord, onProblem, onCancel } = props;
   const { t } = useText();
   const field = useRef<HTMLButtonElement>(null);
   const [shown, setShown] = useState("");
   const down = useRef(new Set<string>());
   const wanted = useRef<string | null>(null);
+  const [storing, setStoring] = useState(false);
   useEffect(() => field.current?.focus(), []);
 
+  const store = async (shortcut: string | null) => {
+    setStoring(true);
+    const problem = await onRecord(shortcut);
+    setStoring(false);
+    onProblem(problem);
+    if (problem) setShown("");
+  };
   const onKeyDown = (event: KeyboardEvent) => {
     const { key, code } = event;
     const alone = !event.ctrlKey && !event.altKey && !event.shiftKey && !event.metaKey;
@@ -32,9 +46,9 @@ export function Recorder({ label, describedBy, onRecord, onProblem, onCancel }: 
     if (key === "Tab" && !event.ctrlKey && !event.altKey) return;
     event.preventDefault();
     event.stopPropagation();
-    if (event.repeat) return;
+    if (event.repeat || storing) return;
     if (alone && key === "Escape") return onCancel();
-    if (alone && key === "Backspace") return onRecord(null);
+    if (alone && key === "Backspace") return void store(null);
     down.current.add(code);
     const { shortcut, complete } = pressedOf(event.nativeEvent);
     // A combination stays while its keys are let go one after the other.
@@ -45,16 +59,16 @@ export function Recorder({ label, describedBy, onRecord, onProblem, onCancel }: 
     event.preventDefault();
     event.stopPropagation();
     down.current.delete(event.code);
-    const { ctrlKey, altKey, shiftKey, metaKey } = event;
-    if (down.current.size > 0 && (ctrlKey || altKey || shiftKey || metaKey)) return;
-    down.current.clear();
+    if (storing) return;
+    const held = heldOf(event);
+    if (wanted.current === null) setShown(held);
+    if (down.current.size > 0 || held || wanted.current === null) return;
     const shortcut = wanted.current;
     wanted.current = null;
-    if (shortcut === null) return setShown("");
-    const problem = problemOf(shortcut);
+    const problem = problemOf(shortcut, { everywhere });
     onProblem(problem);
     if (problem) setShown("");
-    else onRecord(shortcut);
+    else void store(shortcut);
   };
   return (
     <button
@@ -63,6 +77,7 @@ export function Recorder({ label, describedBy, onRecord, onProblem, onCancel }: 
       className={css.recorder}
       aria-label={t("settings.shortcuts.recordFor", { name: label })}
       aria-describedby={describedBy}
+      aria-busy={storing || undefined}
       onKeyDown={onKeyDown}
       onKeyUp={onKeyUp}
       onBlur={(event) => {

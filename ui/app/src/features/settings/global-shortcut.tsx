@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { call, HostError } from "../../core/bridge";
 import { useText } from "../../core/environment";
-import { showError } from "../../core/notice";
+import { showError, showNotice } from "../../core/notice";
 import css from "./global-shortcut.module.css";
 import { Recorder } from "./recorder";
 import type { Problem } from "./recording";
@@ -34,16 +34,18 @@ async function read(): Promise<void> {
   }
 }
 
-export async function setGlobalShortcut(shortcut: string | null): Promise<void> {
-  const before = useGlobalShortcut.getState();
-  useGlobalShortcut.setState({ shortcut, active: true });
+/** Until it is stored, the one before works. Says when another application has the new one. */
+async function setGlobalShortcut(shortcut: string | null): Promise<Problem | null> {
   try {
     await call("shell.setGlobalShortcut", { shortcut });
-    await read();
   } catch (error) {
-    useGlobalShortcut.setState(before);
+    if (error instanceof HostError && error.info.code === "alreadyExists") return "taken";
     showError(error, "notice.settingNotSaved");
+    return null;
   }
+  useGlobalShortcut.setState({ shortcut, active: true });
+  await read();
+  return null;
 }
 
 /** The shortcut that works in every application. The host keeps it. */
@@ -70,8 +72,9 @@ export function GlobalShortcut({ name }: { name: string }) {
     setRecording(false);
   };
   const messages = {
-    invalid: "settings.shortcuts.invalid",
+    invalid: "settings.shortcuts.invalidGlobal",
     system: "settings.shortcuts.conflictSystem",
+    taken: "settings.shortcuts.taken",
   };
   const note = recording
     ? t(problem ? messages[problem] : "settings.shortcuts.recordHint")
@@ -88,13 +91,18 @@ export function GlobalShortcut({ name }: { name: string }) {
       <span ref={row} className={css.keys}>
         {recording ? (
           <Recorder
+            everywhere
             label={t(`${name}.title`)}
             describedBy={`${name}.note`}
             onProblem={setProblem}
             onCancel={() => stop(document.activeElement !== document.body)}
-            onRecord={(next) => {
-              stop(true);
-              void setGlobalShortcut(next);
+            onRecord={async (next) => {
+              const refused = await setGlobalShortcut(next);
+              const here = row.current?.contains(document.activeElement) ?? false;
+              if (!refused) stop(here);
+              // Somebody has gone on, and no longer looks here.
+              else if (!here) showNotice({ kind: "error", text: messages[refused] });
+              return refused;
             }}
           />
         ) : (

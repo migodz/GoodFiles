@@ -56,7 +56,7 @@ export function Button(props: ButtonProps) {
   const { destructive, ...rest } = more;
   return (
     <button
-      {...pressable({ ...rest, "aria-busy": busy || undefined })}
+      {...pressable({ ...rest, "aria-busy": busy || rest["aria-busy"] })}
       data-destructive={destructive || undefined}
       className={`${css.button} ${css[variant]} ${css[size]} ${Glyph ? css.withIcon : ""}`}
     >
