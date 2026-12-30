@@ -311,6 +311,40 @@ fn a_password_is_told_to_nobody() {
 }
 
 #[test]
+fn archives_follow_the_rule_for_taken_names_and_never_ask_about_their_own() {
+    let f = Fixture::new(&["a", "out/a"]);
+    for _ in 0..2 {
+        f.run(Operation::Compress {
+            items: vec![f.item("a")],
+            archive: f.path("a.zip"),
+            level: gf_contracts::ops::CompressionLevel::Normal,
+            password: None,
+        });
+    }
+    for (own_folder, on_conflict) in [
+        (true, None),
+        (true, None),
+        (false, Some(Resolution::KeepBoth)),
+        (false, Some(Resolution::Skip)),
+    ] {
+        f.run(Operation::Extract {
+            archives: vec![f.item("a (2).zip")],
+            target: f.path("out"),
+            entries: vec![],
+            own_folder,
+            on_conflict,
+            password: None,
+        });
+    }
+    let text = |path: &str| std::fs::read_to_string(f.place.at(path)).unwrap();
+    assert_eq!(text("out/a"), "contents of out/a");
+    for path in ["out/a (2)/a", "out/a (3)/a", "out/a (4)"] {
+        assert_eq!(text(path), "contents of a", "{path}");
+    }
+    assert_eq!(std::fs::read_dir(f.place.at("out")).unwrap().count(), 4);
+}
+
+#[test]
 fn requests_that_make_no_sense_are_refused() {
     let f = Fixture::new(&["a"]);
     let options = TransferOptions::default();

@@ -1,3 +1,4 @@
+use super::steady::{Steady, again, patiently};
 use super::system::{self, FOLDER, KEPT};
 use super::{BUFFER, Data, Entry, Format, Kind, Visit, read, receive, sevenz, stopped, tar, zip};
 use crate::control::Control;
@@ -11,8 +12,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File, Metadata};
-use std::io::{self, BufWriter, ErrorKind, Read, Seek, Write};
+use std::io::{self, BufWriter, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 #[derive(Debug, Default)]
@@ -26,7 +29,11 @@ pub struct Packed {
 ///
 /// Items that cannot be read or change in the meantime are left out and reported. The finished
 /// archive is read back and compared with what was read from the disk, so an archive that is
-/// reported as finished can be unpacked. After an error there is no file.
+/// reported as finished can be unpacked. It still has to be flushed. After an error there is no
+/// file.
+///
+/// Waits when the drive is full or a connection is lost. `without` is an earlier archive that is
+/// not packed when it is in one of the folders.
 ///
 /// With a password, ZIP and 7z use AES-256. 7z also hides the names; ZIP cannot. TAR has no
 /// encryption.
@@ -37,6 +44,7 @@ pub fn pack(
     level: CompressionLevel,
     password: Option<&Secret>,
     control: &Control,
+    without: Option<&Path>,
 ) -> Result<Packed> {
     let password = password.filter(|password| !password.0.is_empty());
     match (format, password) {
@@ -44,17 +52,19 @@ pub fn pack(
         _ => return Err(ErrorCode::Unsupported.into()),
     }
     let mut found = Found::default();
-    found.collect(items, output, control)?;
-    let file = File::options()
-        .read(true)
-        .write(true)
-        .create_new(true)
-        .open(output)
-        .map_err(|e| failed(&e, output))?;
-    let job = Job::new(&found.items, output, level, password, control);
+    found.collect(items, output, without, control)?;
+    let sizes = found.items.iter().map(|item| item.stat.size);
+    let rest = Arc::new(AtomicU64::new(sizes.sum()));
+    let file = Steady::create(output, control, rest.clone()).map_err(|e| failed(&e, output))?;
+    let job = Job {
+        rest,
+        ..Job::new(&found.items, output, level, password, control)
+    };
     let result = write(&job, file, format).and_then(|()| job.verify(format, password));
     if let Err(error) = result {
         let _ = fs::remove_file(output);
+        // Ends the work of the libraries as an error of the file.
+        control.check()?;
         return Err(error);
     }
     let mut packed = Packed {
@@ -71,7 +81,7 @@ pub fn pack(
     Ok(packed)
 }
 
-fn write(job: &Job<'_>, file: File, format: Format) -> Result<()> {
+fn write(job: &Job<'_>, file: Steady<'_>, format: Format) -> Result<()> {
     let file = BufWriter::with_capacity(BUFFER, file);
     let file = match format {
         Format::Zip => zip::write(job, file)?,
@@ -84,8 +94,7 @@ fn write(job: &Job<'_>, file: File, format: Format) -> Result<()> {
         .map_err(|e| failed(e.error(), job.output))?;
     // An item that was given up can leave its data behind the end.
     let end = file.stream_position();
-    end.and_then(|end| file.set_len(end))
-        .and_then(|()| file.sync_all())
+    end.and_then(|end| file.file().set_len(end))
         .map_err(|e| failed(&e, job.output))
 }
 
@@ -122,7 +131,13 @@ struct Found {
 }
 
 impl Found {
-    fn collect(&mut self, items: &[PathBuf], output: &Path, control: &Control) -> Result<()> {
+    fn collect(
+        &mut self,
+        items: &[PathBuf],
+        output: &Path,
+        without: Option<&Path>,
+        control: &Control,
+    ) -> Result<()> {
         // Search results can have the same name in different folders.
         let mut taken = HashSet::new();
         let mut waiting = Vec::new();
@@ -145,14 +160,16 @@ impl Found {
         while let Some((path, parent, name)) = waiting.pop() {
             control.check()?;
             // The new archive may be inside a folder that is being packed, in a folder of its own.
-            let own = output.parent() == Some(&*path) && names::is_temporary(&name);
-            if path == output || own {
+            let own = names::is_temporary(&name)
+                && (output.parent()).is_some_and(|staging| is_same(staging, &path));
+            if path == output || own || without.is_some_and(|other| is_same(other, &path)) {
                 continue;
             }
-            match self.add(&path, parent.as_deref(), &name) {
+            match self.add(&path, parent.as_deref(), &name, control) {
                 Ok(Some(folder)) => {
-                    let children =
-                        fs::read_dir(&path).and_then(Iterator::collect::<io::Result<Vec<_>>>);
+                    let children = again(control, &path, || {
+                        fs::read_dir(&path)?.collect::<io::Result<Vec<_>>>()
+                    });
                     match children {
                         Ok(mut children) => {
                             children.sort_by_cached_key(fs::DirEntry::file_name);
@@ -171,8 +188,15 @@ impl Found {
     }
 
     /// Returns the path in the archive if the item is a folder.
-    fn add(&mut self, path: &Path, parent: Option<&str>, name: &OsStr) -> Result<Option<String>> {
-        let data = fs::symlink_metadata(path).map_err(|e| failed(&e, path))?;
+    fn add(
+        &mut self,
+        path: &Path,
+        parent: Option<&str>,
+        name: &OsStr,
+        control: &Control,
+    ) -> Result<Option<String>> {
+        let data = again(control, path, || fs::symlink_metadata(path));
+        let data = data.map_err(|e| failed(&e, path))?;
         let refused = |code| Err(ErrorInfo::new(code).at(shown(path)));
         // Following links could pack the same files again and again.
         if !data.is_file() && !data.is_dir() {
@@ -193,6 +217,13 @@ impl Found {
     }
 }
 
+/// Whether two paths, which can go through links, lead to one item.
+fn is_same(a: &Path, b: &Path) -> bool {
+    let key = |path: &Path| path.file_name().map(names::key);
+    let real = |path: &Path| fs::canonicalize(path).ok();
+    a == b || (key(a) == key(b) && real(a).is_some_and(|a| Some(a) == real(b)))
+}
+
 /// What the writers of all formats share.
 pub struct Job<'a> {
     pub items: &'a [Item],
@@ -205,6 +236,8 @@ pub struct Job<'a> {
     fault: RefCell<Option<Fault>>,
     /// Bytes read since the last call of [`Job::keep`].
     unsure: Cell<u64>,
+    /// Bytes that are still to be read.
+    rest: Arc<AtomicU64>,
 }
 
 #[derive(Clone)]
@@ -239,6 +272,7 @@ impl<'a> Job<'a> {
             states: RefCell::new(vec![State::Waiting; items.len()]),
             fault: RefCell::default(),
             unsure: Cell::default(),
+            rest: Arc::default(),
         }
     }
 
@@ -261,7 +295,9 @@ impl<'a> Job<'a> {
         match self.fault.take() {
             Some(Fault::Item(index, error)) => {
                 self.fail(index, error);
-                self.control.forget(self.unsure.take());
+                let unsure = self.unsure.take();
+                self.control.forget(unsure);
+                self.rest.fetch_add(unsure, Ordering::Relaxed);
                 Ok(())
             }
             Some(Fault::Archive(error)) => Err(error),
@@ -275,7 +311,8 @@ impl<'a> Job<'a> {
 
     fn open(&self, index: usize) -> Result<Source<'_>> {
         let path = &self.items[index].path;
-        let file = system::open_source(path).map_err(|e| failed(&e, path))?;
+        let file = again(self.control, path, || system::open_source(path));
+        let file = file.map_err(|e| failed(&e, path))?;
         let data = file.metadata().map_err(|e| failed(&e, path))?;
         if !data.is_file() {
             return Err(ErrorInfo::new(ErrorCode::Changed).at(shown(path)));
@@ -318,7 +355,8 @@ impl<'a> Job<'a> {
     /// The current size and date of a file. `None`: it is left out.
     pub fn stat(&self, index: usize) -> Option<Stat> {
         let path = &self.items[index].path;
-        let data = fs::symlink_metadata(path).map_err(|e| self.fail(index, failed(&e, path)));
+        let data = again(self.control, path, || fs::symlink_metadata(path));
+        let data = data.map_err(|e| self.fail(index, failed(&e, path)));
         data.ok().map(|data| Stat::of(&data))
     }
 
@@ -345,7 +383,13 @@ impl<'a> Job<'a> {
                 State::Waiting => return Err(ErrorCode::Internal.into()),
             }
         }
-        read(self.output, format, password, self.control, &mut check)?;
+        read(
+            self.output,
+            format,
+            password,
+            (self.control, true),
+            &mut check,
+        )?;
         if check.expected.is_empty() {
             Ok(())
         } else {
@@ -415,11 +459,30 @@ impl Source<'_> {
         };
         let path = &self.job.items[self.index].path;
         let on_item = |error| Fault::Item(self.index, error);
+        let control = self.job.control;
         let length = loop {
-            match file.read(buffer) {
-                Err(e) if e.kind() == ErrorKind::Interrupted => {}
-                result => break result.map_err(|e| on_item(failed(&e, path)))?,
+            let error = match file.read(buffer) {
+                Ok(length) => break length,
+                Err(e) if e.kind() == ErrorKind::Interrupted => continue,
+                Err(e) => failed(&e, path),
+            };
+            if error.code != ErrorCode::Offline {
+                return Err(on_item(error));
             }
+            // Waits, and opens the file again. Whether it is still the same shows at its end.
+            let mut first = Some(error);
+            *file = patiently(control, path, || match first.take() {
+                Some(error) => Err(error),
+                None => {
+                    let mut file = system::open_source(path).map_err(|e| failed(&e, path))?;
+                    let there = file.seek(SeekFrom::Start(self.size));
+                    there.map(|_| file).map_err(|e| failed(&e, path))
+                }
+            })
+            .map_err(|error| match error.code {
+                ErrorCode::Cancelled => Fault::Archive(error),
+                _ => on_item(error),
+            })?;
         };
         self.size += length as u64;
         let changed = if length > 0 {
@@ -437,6 +500,9 @@ impl Source<'_> {
         if length > 0 {
             self.crc.update(&buffer[..length]);
             self.job.unsure.set(self.job.unsure.get() + length as u64);
+            let rest = self.job.rest.load(Ordering::Relaxed);
+            let rest = rest.saturating_sub(length as u64);
+            self.job.rest.store(rest, Ordering::Relaxed);
             let moved = self.job.control.moved(length as u64);
             moved.map_err(Fault::Archive)?;
         } else {
@@ -457,11 +523,11 @@ pub fn kept(attributes: u32) -> u32 {
 }
 
 /// The file that becomes the archive.
-pub type Output = BufWriter<File>;
+pub type Output<'a> = BufWriter<Steady<'a>>;
 
 /// Starts again at the beginning of the file.
-pub fn rewind(output: &mut Output) -> io::Result<()> {
+pub fn rewind(output: &mut Output<'_>) -> io::Result<()> {
     output.flush()?;
     output.rewind()?;
-    output.get_ref().set_len(0)
+    output.get_ref().file().set_len(0)
 }

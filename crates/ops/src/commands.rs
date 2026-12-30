@@ -231,14 +231,11 @@ pub fn plan(
             contents,
             recursive,
         } => {
-            if !recursive {
-                return Err(ErrorCode::Unsupported.into());
-            }
             kind = OperationKind::Compare;
             let (left, right) = (from_text(&left)?, from_text(&right)?);
             (heavy, recorded) = (contents, false);
             (sources, target) = (vec![left.clone()], Some(right.clone()));
-            Box::new(Compare::new(left, right, contents)?)
+            Box::new(Compare::new(left, right, contents, recursive)?)
         }
         Operation::Synchronise {
             left,

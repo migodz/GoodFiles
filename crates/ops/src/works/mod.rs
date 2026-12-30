@@ -23,7 +23,7 @@ pub use transfers::Transfers;
 
 use crate::disk::{Disk, Facts, ItemKind};
 use crate::paths::{exact, failed, shown};
-use crate::transfer::{Conflicts, Entry, Mode, Names, Outcome, Transfer};
+use crate::transfer::{Conflicts, Decision, Entry, Mode, Names, Outcome, Transfer};
 use crate::work::Tools;
 use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -179,24 +179,29 @@ impl<'a> Staging<'a> {
 
     /// Places one item under a name that must be free.
     fn place_new(&self, source: PathBuf, target: &Path) -> Result<()> {
-        // A name that is taken after all is skipped, and then the item is still here.
+        self.place_as(&source, target, None)
+    }
+
+    /// Places one item. Fails with `alreadyExists` when something else has the name than the
+    /// item that `decision` is about; then the new one is still here.
+    fn place_as(&self, source: &Path, target: &Path, decision: Option<Decision>) -> Result<()> {
         let conflicts = Conflicts::new(Some(Resolution::Skip));
         let tools = Tools {
             conflicts: &conflicts,
             ..*self.tools
         };
-        let names = Names::from([(source.clone(), target.to_owned())]);
+        let names = Names::from([(source.to_owned(), target.to_owned())]);
         let entry = Entry {
-            source: source.clone(),
+            source: source.to_owned(),
             target: target.to_owned(),
-            decision: None,
+            decision,
         };
         let outcome = self.place(&tools, vec![entry], &names);
         self.tools.control.check()?;
         if let Some(failure) = outcome.failures.into_iter().next() {
             return Err(failure.error);
         }
-        if self.tools.disk.facts(&source).is_ok() {
+        if self.tools.disk.facts(source).is_ok() {
             return Err(ErrorInfo::new(ErrorCode::AlreadyExists).at(shown(target)));
         }
         Ok(())

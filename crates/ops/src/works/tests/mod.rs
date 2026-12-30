@@ -1,20 +1,17 @@
-#[cfg(not(windows))]
 mod archive_steps;
 mod archives;
 mod changes;
 mod compare;
 #[cfg(not(windows))]
 mod recycling;
-#[cfg(not(windows))]
 mod steps;
 
 use super::*;
 use crate::clipboard::Content;
 use crate::control::Control;
+use crate::disk::faulty::{Fault, Faulty};
 use crate::effects::Effect;
-#[cfg(not(windows))]
 use crate::effects::Recorder;
-#[cfg(not(windows))]
 use crate::journal::Running;
 use crate::journal::{End, Journal, Step};
 use crate::stamp::stamp_of;
@@ -164,10 +161,68 @@ impl Place {
         })
     }
 
+    /// The disk with a recycle bin that belongs to the test, on every system.
+    fn with_bin(&self) -> Faulty<Real> {
+        Faulty::new(self.disk(), 0, Fault::Call).with_bin(Some(self.at("bin")))
+    }
+
+    /// Whether the item that had this path is in the recycle bin, and that is recorded.
+    fn is_kept(&self, path: &str) -> bool {
+        let path = self.at(path);
+        self.effects().iter().any(|effect| match effect {
+            Effect::Recycled { path: from, bin } => *from == path && bin.exists(),
+            _ => false,
+        })
+    }
+
     fn no_temporary_files(&self) {
         for path in self.tree("") {
             assert!(!path.contains("~gf-"), "{path}");
         }
+    }
+}
+
+/// Creates a link to a folder, on Windows of the kind that needs no special right.
+#[cfg(windows)]
+fn link_folder(to: &Path, link: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([shown(link), shown(to)])
+        .output();
+    let made = made.unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(not(windows))]
+fn link_folder(to: &Path, link: &Path) {
+    std::os::unix::fs::symlink(to, link).unwrap();
+}
+
+/// Wine cannot create links that work.
+fn can_link() -> bool {
+    cfg!(not(windows)) || std::env::var_os("CI").is_some()
+}
+
+impl Place {
+    /// Without checking the progress, because counting leaves out what cannot be read.
+    fn run_loosely(
+        &self,
+        disk: &dyn Disk,
+        work: &mut dyn Work,
+        conflicts: &Conflicts,
+    ) -> (Result<Vec<ErrorInfo>>, Notes) {
+        let notes = Notes::default();
+        let running = self.journal().begin(&summary(), Step::Do).unwrap();
+        let tools = Tools {
+            disk,
+            control: &Control::new(Arc::default()),
+            recorder: &running,
+            watch: &notes,
+            conflicts,
+        };
+        let result = work.run(&tools);
+        running.finish(End::Done, 0).unwrap();
+        (result, notes)
     }
 }
 

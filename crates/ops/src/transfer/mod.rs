@@ -47,10 +47,18 @@ pub struct Transfer<'a> {
     /// Sources that nobody knows by their path, and what is below them, are shown with
     /// another one.
     pub names: Option<&'a Names>,
+    /// For entries that someone confirmed with exactly these facts of their sources. Each is
+    /// carried out as decided or fails: with `changed` when a side is not as it was, which is
+    /// looked at again right before a file is replaced, and with `noRecycleBin` where the
+    /// replaced file would be lost. Nobody is asked.
+    pub exact: Option<&'a Confirmed>,
 }
 
 /// From the path of a source to the one that is shown.
 pub type Names = HashMap<PathBuf, PathBuf>;
+
+/// Sources, as they were confirmed.
+pub type Confirmed = HashMap<PathBuf, Facts>;
 
 /// What becomes of the sources, and how the new items are recorded.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -216,6 +224,7 @@ impl<'a> Transfer<'a> {
             verify: false,
             workers: WORKERS,
             names: None,
+            exact: None,
         }
     }
 

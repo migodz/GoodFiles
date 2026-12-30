@@ -11,6 +11,7 @@ mod pack;
 mod rar;
 mod safe;
 mod sevenz;
+mod steady;
 mod system;
 mod tar;
 #[cfg(test)]
@@ -20,7 +21,8 @@ mod unpack;
 mod zip;
 
 pub use pack::pack;
-pub use unpack::unpack;
+pub use steady::patiently;
+pub use unpack::{Again, unpack, unpack_again};
 
 use crate::control::Control;
 use crate::paths::{failed, shown};
@@ -31,6 +33,7 @@ use std::fs::File;
 use std::io::{self, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::time::SystemTime;
+use steady::Steady;
 
 /// More entries than any real archive has.
 const MOST_ENTRIES: usize = 1_000_000;
@@ -188,7 +191,7 @@ pub fn list(archive: &Path, password: Option<&Secret>, control: &Control) -> Res
         archive,
         Format::detect(archive)?,
         password,
-        control,
+        (control, false),
         &mut listing,
     );
     if let Err(error) = result {
@@ -231,21 +234,22 @@ trait Visit {
 /// place keeps its own.
 type Data<'a> = dyn FnMut(&mut dyn Write) -> Result<()> + 'a;
 
+/// A `patient` reader waits for a lost connection, which needs somebody who can cancel that.
 fn read(
     archive: &Path,
     format: Format,
     password: Option<&Secret>,
-    control: &Control,
+    (control, patient): (&Control, bool),
     visit: &mut dyn Visit,
 ) -> Result<()> {
     let password = password.map(|secret| secret.0.as_str());
     let password = password.filter(|password| !password.is_empty());
-    let open = || Input::open(archive, control);
+    let open = || Input::open(archive, control, patient);
     let result = match format {
         Format::Zip => zip::read(&open, password, visit),
         Format::SevenZip => sevenz::read(open()?, password, control, visit),
         Format::Tar(filter) => tar::read(&open, filter, control, visit),
-        Format::Rar => rar::read(archive, control, visit),
+        Format::Rar => rar::read(archive, (control, patient), visit),
         Format::Single(filter) => tar::read_single(archive, open()?, filter, visit),
     };
     // A cancelled read reaches this point as a damaged archive.
@@ -258,36 +262,17 @@ fn read(
 
 /// The file of an archive.
 struct Input<'a> {
-    file: BufReader<Checked<'a>>,
+    file: BufReader<Steady<'a>>,
     position: u64,
 }
 
 impl<'a> Input<'a> {
-    fn open(archive: &Path, control: &'a Control) -> Result<Self> {
-        let file = File::open(archive).map_err(|e| failed(&e, archive))?;
+    fn open(archive: &Path, control: &'a Control, patient: bool) -> Result<Self> {
+        let file = Steady::open(archive, control, patient).map_err(|e| failed(&e, archive))?;
         Ok(Self {
-            file: BufReader::with_capacity(BUFFER, Checked { file, control }),
+            file: BufReader::with_capacity(BUFFER, file),
             position: 0,
         })
-    }
-}
-
-struct Checked<'a> {
-    file: File,
-    control: &'a Control,
-}
-
-impl Read for Checked<'_> {
-    /// Cancelling works even while a decoder reads without returning.
-    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.control.check().map_err(|_| stopped())?;
-        self.file.read(buffer)
-    }
-}
-
-impl Seek for Checked<'_> {
-    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
-        self.file.seek(position)
     }
 }
 

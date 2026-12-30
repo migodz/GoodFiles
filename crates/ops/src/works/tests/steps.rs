@@ -1,10 +1,8 @@
 use super::*;
-use crate::disk::faulty::{Fault, Faulty};
-use crate::disk::portable::Portable;
 use gf_contracts::ops::ChecksumAlgorithm;
 
 /// Fails to record anything once the disk crashed.
-struct Lost<'a>(&'a Running, &'a Faulty<Portable>);
+struct Lost<'a>(&'a Running, &'a Faulty<Real>);
 
 impl Lost<'_> {
     fn check(&self) -> Result<()> {
@@ -42,6 +40,8 @@ pub struct Case {
     pub done: fn(&Place),
 }
 
+// The recycle bin of Windows has no place that these could look at.
+#[cfg(not(windows))]
 const CASES: [Case; 3] = [
     Case {
         prepare: |place| {
@@ -89,11 +89,13 @@ const CASES: [Case; 3] = [
     },
 ];
 
+#[cfg(not(windows))]
 #[test]
 fn a_crash_at_any_step_leaves_everything_complete_and_recorded() {
     crash(&CASES);
 }
 
+#[cfg(not(windows))]
 #[test]
 fn another_attempt_completes_the_work_after_an_error_at_any_step() {
     try_again(&CASES);
@@ -113,7 +115,7 @@ fn cancelling_ends_every_operation_and_removes_unfinished_work() {
         Box::new(DeletePermanently::new(all()).unwrap()),
         Box::new(SetAttributes::new(all(), Some(true), None, true)),
         Box::new(Checksum::new(all(), ChecksumAlgorithm::Md5)),
-        Box::new(Compare::new(place.at("in"), place.at("to"), true).unwrap()),
+        Box::new(Compare::new(place.at("in"), place.at("to"), true, true).unwrap()),
     ];
     cancel(&place, works);
 }
@@ -188,7 +190,8 @@ pub fn try_again(cases: &[Case]) {
             let place = Place::new();
             (case.prepare)(&place);
             let kind = ErrorKind::PermissionDenied;
-            let disk = Faulty::new(place.disk(), step, Fault::Error(kind));
+            let bin = Some(place.at("bin"));
+            let disk = Faulty::new(place.disk(), step, Fault::Error(kind)).with_bin(bin);
             let mut work = (case.work)(&place);
             let rest = || Conflicts::new(Some(Resolution::Replace));
             let (first, _) = place.run_loosely(&disk, &mut *work, &rest());
@@ -205,29 +208,6 @@ pub fn try_again(cases: &[Case]) {
             step += 1;
         }
     });
-}
-
-impl Place {
-    /// Without checking the progress, because counting leaves out what cannot be read.
-    fn run_loosely(
-        &self,
-        disk: &dyn Disk,
-        work: &mut dyn Work,
-        conflicts: &Conflicts,
-    ) -> (Result<Vec<ErrorInfo>>, Notes) {
-        let notes = Notes::default();
-        let running = self.journal().begin(&summary(), Step::Do).unwrap();
-        let tools = Tools {
-            disk,
-            control: &Control::new(Arc::default()),
-            recorder: &running,
-            watch: &notes,
-            conflicts,
-        };
-        let result = work.run(&tools);
-        running.finish(End::Done, 0).unwrap();
-        (result, notes)
-    }
 }
 
 /// Work that was cancelled before it began changes nothing.

@@ -199,7 +199,7 @@ fn wrong(maybe_password: bool) -> ErrorInfo {
     }
 }
 
-pub fn write(job: &Job<'_>, file: Output) -> Result<Output> {
+pub fn write<'a>(job: &Job<'_>, file: Output<'a>) -> Result<Output<'a>> {
     let gave_up = |error: Error| job.failed(&into_io(error));
     let mut archive = ArchiveWriter::new(file).map_err(gave_up)?;
     archive.set_encrypt_header(job.password.is_some());
@@ -233,12 +233,12 @@ pub fn write(job: &Job<'_>, file: Output) -> Result<Output> {
 
 /// The library finishes at the start of the file, where the position and size of the index are.
 /// The index is the last part of the archive.
-fn seek_to_end(file: &mut Output) -> io::Result<()> {
+fn seek_to_end(file: &mut Output<'_>) -> io::Result<()> {
     const START: u64 = 32;
     let mut numbers = [[0; 8]; 2];
     file.seek(SeekFrom::Start(12))?;
     for number in &mut numbers {
-        file.get_ref().read_exact(number)?;
+        file.get_mut().read_exact(number)?;
     }
     let [index, size] = numbers.map(u64::from_le_bytes);
     file.seek(SeekFrom::Start(START + index + size)).map(drop)
@@ -247,7 +247,7 @@ fn seek_to_end(file: &mut Output) -> io::Result<()> {
 /// Tries again without the files that fail, because the data of a block cannot be separated.
 fn write_block(
     job: &Job<'_>,
-    archive: &mut ArchiveWriter<Output>,
+    archive: &mut ArchiveWriter<Output<'_>>,
     block: &mut Vec<(usize, Stat)>,
 ) -> Result<()> {
     while !block.is_empty() {

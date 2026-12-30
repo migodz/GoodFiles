@@ -3,11 +3,11 @@
 use super::commit::Job;
 use super::commit::NotPlaced;
 use super::conflicts::Action;
-use super::{Entry, Item, NUMBERS, Opened, Phase, Root, Run, Transfer, lock};
-use crate::disk::FileId;
+use super::{Entry, Item, Mode, NUMBERS, Opened, Phase, Root, Run, Transfer, lock};
+use crate::disk::{Facts, FileId};
 use crate::effects::Stamp;
 use crate::names::{SLASH, key};
-use crate::paths::failed;
+use crate::paths::{failed, shown};
 use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -84,6 +84,13 @@ impl<'a> Walk<'a> {
                     continue;
                 }
             };
+            let confirmed = with.exact.and_then(|exact| exact.get(&entry.source));
+            if confirmed.is_some_and(|confirmed| !facts.is_still(confirmed)) {
+                with.watch.total(1, 0);
+                let error = ErrorInfo::new(ErrorCode::Changed).at(shown(&entry.source));
+                self.run.report(error, entry);
+                continue;
+            }
             let folder = entry.target.parent().unwrap_or(&entry.target).to_owned();
             let line = self.line(&folder);
             let other_drive = match (line.ids.first(), facts.id) {
@@ -237,6 +244,10 @@ impl<'a> Walk<'a> {
         } else {
             None
         };
+        if with.exact.is_some() && !is_as_decided(&item, existing.as_ref()) {
+            let error = ErrorInfo::new(ErrorCode::Changed).at(shown(&item.target));
+            return self.run.fail(item, error);
+        }
         let mut action = None;
         if let Some(existing) = existing {
             if item.facts.id.is_none() {
@@ -482,7 +493,8 @@ impl<'a> Walk<'a> {
                 return self.keep_sources(&error);
             }
         }
-        let recorded = |folder: &&Opened| folder.recorded;
+        // Nobody knows the folders of prepared items.
+        let recorded = |folder: &&Opened| folder.recorded && with.mode != Mode::Place;
         let effects: Vec<_> = self
             .folders
             .iter()
@@ -498,8 +510,9 @@ impl<'a> Walk<'a> {
         let mut settled = vec![];
         let mut left = vec![];
         for folder in self.folders.iter().rev() {
-            let id = if folder.recorded { ids.next() } else { None };
-            if folder.recorded && id.is_none() {
+            let recorded = recorded(&folder);
+            let id = if recorded { ids.next() } else { None };
+            if recorded && id.is_none() {
                 continue;
             }
             let result = with.disk.remove_folder(&folder.source);
@@ -511,7 +524,7 @@ impl<'a> Walk<'a> {
                     if let Some(root) = &folder.root {
                         root.gone.store(true, Ordering::Relaxed);
                     }
-                    if folder.recorded {
+                    if recorded {
                         with.watch.removed(&folder.source);
                     }
                 }
@@ -554,6 +567,20 @@ impl<'a> Walk<'a> {
         };
         self.run.with.watch.total(1, 0);
         self.run.report(error, entry);
+    }
+}
+
+/// Whether a name still belongs to the item for which the decision about it was made.
+fn is_as_decided(item: &Item, existing: Option<&Facts>) -> bool {
+    match (item.decision, existing) {
+        (None, None) => true,
+        (Some(decision), Some(existing)) => match decision.about {
+            Some(about) => existing.is_still(&about),
+            // A folder of this operation that is continued.
+            None => decision.resolution == Resolution::Merge && existing.is_folder(),
+        },
+        (Some(decision), None) => decision.about.is_none(),
+        (None, Some(_)) => false,
     }
 }
 

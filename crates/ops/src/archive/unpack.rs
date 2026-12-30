@@ -1,3 +1,4 @@
+use super::steady::{Steady, again, halt_for_space, patiently};
 use super::{Data, Entry, Format, Kind, MOST_ENTRIES, Tally, Visit, read, receive, safe, system};
 use crate::control::Control;
 use crate::names;
@@ -6,9 +7,11 @@ use gf_contracts::{ErrorCode, ErrorInfo, Secret};
 use gf_runtime::Result;
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsStr;
-use std::fs::{self, File};
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
 
 #[derive(Debug, Default)]
@@ -16,6 +19,8 @@ pub struct Unpacked {
     pub files: usize,
     /// Entries that are missing in the folder; `path` is the one in the archive.
     pub failed: Vec<ErrorInfo>,
+    /// Their positions, for [`Again`].
+    pub failed_at: HashSet<usize>,
     pub renamed: Vec<Renamed>,
     /// The archive is damaged, and what follows the unpacked entries is lost.
     pub damaged: Option<ErrorInfo>,
@@ -29,6 +34,17 @@ pub struct Renamed {
     pub from: String,
     /// Path in the target folder.
     pub to: PathBuf,
+}
+
+/// Unpacks a part of what was unpacked before, to the same places. Paths in the archive could not
+/// tell which part, because several entries can have one path.
+#[derive(Clone, Default)]
+pub struct Again {
+    /// Files and folders by the place that they had below the target folder; the empty path
+    /// stands for everything.
+    pub places: HashSet<PathBuf>,
+    /// [`Unpacked::failed_at`] of the first time.
+    pub failed_at: HashSet<usize>,
 }
 
 /// Protects against archives that are small and unpack to far more than anyone expects.
@@ -67,6 +83,8 @@ const STEP: u64 = 32 << 20;
 /// incomplete and should be removed: cancelled, no space left, over a limit, or not a readable
 /// archive at all.
 ///
+/// Waits when the drive is full or a connection is lost.
+///
 /// Files can be read-only afterwards, because attributes are restored. Hidden files become visible.
 pub fn unpack(
     archive: &Path,
@@ -75,7 +93,20 @@ pub fn unpack(
     password: Option<&Secret>,
     control: &Control,
 ) -> Result<Unpacked> {
-    unpack_within(archive, into, entries, password, control, LIMITS)
+    unpack_within(archive, into, entries, password, control, LIMITS, None)
+}
+
+/// Like [`unpack`] with the same archive and `entries`, but only for some of the results.
+pub fn unpack_again(
+    archive: &Path,
+    into: &Path,
+    entries: &[String],
+    password: Option<&Secret>,
+    control: &Control,
+    again: &Again,
+) -> Result<Unpacked> {
+    let again = Some(again);
+    unpack_within(archive, into, entries, password, control, LIMITS, again)
 }
 
 pub(super) fn unpack_within(
@@ -85,8 +116,9 @@ pub(super) fn unpack_within(
     password: Option<&Secret>,
     control: &Control,
     limits: Limits,
+    only: Option<&Again>,
 ) -> Result<Unpacked> {
-    let size = fs::metadata(archive)
+    let size = again(control, archive, || fs::metadata(archive))
         .map_err(|e| failed(&e, archive))?
         .len();
     let free = (limits.space)(into).map_or(0, |space| space.free);
@@ -98,6 +130,8 @@ pub(super) fn unpack_within(
             .max(size.saturating_mul(limits.ratio))
             .max(free / 2),
         limits,
+        only,
+        position: 0,
         chosen: entries.iter().map(|path| safe::plain(path)).collect(),
         found: HashSet::new(),
         taken: HashMap::new(),
@@ -110,8 +144,8 @@ pub(super) fn unpack_within(
         fatal: false,
         result: Unpacked::default(),
     };
-    let format = Format::detect(archive)?;
-    if let Err(error) = read(archive, format, password, control, &mut staging) {
+    let format = patiently(control, archive, || Format::detect(archive))?;
+    if let Err(error) = read(archive, format, password, (control, true), &mut staging) {
         // What was unpacked before the damage is worth keeping.
         if staging.fatal || staging.result.files == 0 || error.code != ErrorCode::Corrupt {
             return Err(error);
@@ -125,6 +159,9 @@ struct Staging<'a> {
     into: &'a Path,
     control: &'a Control,
     limits: Limits,
+    only: Option<&'a Again>,
+    /// Entries so far.
+    position: usize,
     allowed: u64,
     /// Empty: everything.
     chosen: HashSet<String>,
@@ -175,6 +212,8 @@ impl Visit for Staging<'_> {
 
     fn entry(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()> {
         self.control.check()?;
+        let position = self.position;
+        self.position += 1;
         self.count_entry(entry.path.len())?;
         if !self.chosen.is_empty() {
             let Some(choice) = self.choice(&entry.path).map(str::to_owned) else {
@@ -182,10 +221,17 @@ impl Visit for Staging<'_> {
             };
             self.found.insert(choice);
         }
+        if self
+            .only
+            .is_some_and(|only| only.failed_at.contains(&position))
+        {
+            return Ok(());
+        }
         match self.place(entry, data) {
             Err(error) if self.fatal => Err(error),
             Err(error) => {
                 self.result.failed.push(error.at(&entry.path));
+                self.result.failed_at.insert(position);
                 Ok(())
             }
             Ok(()) => Ok(()),
@@ -237,6 +283,11 @@ impl Staging<'_> {
                 let folder = self.folder(&entry.path, &parts)?;
                 let name = self.free(folder, &last.name);
                 let path = self.path(folder).join(&name);
+                if !self.is_wanted(&path) {
+                    // Keeps its name, so that the others get theirs.
+                    self.taken.insert((folder, key(&name)), Spot::new(None));
+                    return Ok(());
+                }
                 self.file(&path, entry, data)?;
                 if last.changed || name != last.name {
                     self.renamed(entry.path.clone(), &path);
@@ -247,6 +298,13 @@ impl Staging<'_> {
                 Ok(())
             }
         }
+    }
+
+    fn is_wanted(&self, path: &Path) -> bool {
+        self.only.is_none_or(|only| {
+            let place = path.strip_prefix(self.into).unwrap_or(path);
+            place.ancestors().any(|above| only.places.contains(above))
+        })
     }
 
     fn path(&self, folder: Place) -> PathBuf {
@@ -281,7 +339,8 @@ impl Staging<'_> {
             }
             self.count_entry(part.name.len())?;
             let new = self.path(folder).join(&part.name);
-            fs::create_dir(&new).map_err(|e| self.failed(&e, &new))?;
+            again(self.control, &new, || fs::create_dir(&new))
+                .map_err(|e| self.failed(&e, &new))?;
             if part.changed {
                 let mut from = safe::plain(path);
                 if let Some((end, _)) = from.match_indices('/').nth(depth) {
@@ -323,11 +382,17 @@ impl Staging<'_> {
 
     fn file(&mut self, path: &Path, entry: &Entry, data: &mut Data<'_>) -> Result<()> {
         // Never follows or replaces something that exists.
-        let mut file = File::create_new(path).map_err(|e| self.failed(&e, path))?;
+        let rest = Arc::new(AtomicU64::new(entry.size.unwrap_or_default()));
+        let file = Steady::create(path, self.control, rest.clone());
+        let mut file = file.map_err(|e| self.failed(&e, path))?;
         let mut written = 0;
         let result = receive(data, &mut |data| {
             let bytes = data.len() as u64;
-            self.count_bytes(bytes)?;
+            // What the archive says about the size is not trusted, only told.
+            let size = entry.size.unwrap_or_default();
+            let left = size.saturating_sub(written).max(bytes);
+            rest.store(left, Ordering::Relaxed);
+            self.count_bytes(bytes, left)?;
             written += bytes;
             let moved = self.control.moved(bytes);
             moved.inspect_err(|_| self.fatal = true)?;
@@ -344,7 +409,7 @@ impl Staging<'_> {
         }
         if let Some(modified) = entry.modified {
             // Some dates of an archive do not exist on this file system.
-            let _ = file.set_modified(modified);
+            let _ = file.file().set_modified(modified);
         }
         drop(file);
         self.set_attributes(path, entry.attributes);
@@ -358,18 +423,24 @@ impl Staging<'_> {
         }
     }
 
-    fn count_bytes(&mut self, bytes: u64) -> Result<()> {
+    /// `left` bytes of the file are still to be written, these included.
+    fn count_bytes(&mut self, bytes: u64, left: u64) -> Result<()> {
         self.written += bytes;
         if self.written > self.allowed {
             return Err(self.stop(ErrorCode::TooLarge));
         }
         if self.checked.is_none_or(|at| self.written - at >= STEP) {
             self.checked = Some(self.written);
-            if let Some(space) = (self.limits.space)(self.into)
+            while let Some(space) = (self.limits.space)(self.into) {
                 // A full system drive makes Windows and other applications fail.
-                && space.free < (space.total / 100).min(2 * STEP) + bytes
-            {
-                return Err(self.stop(ErrorCode::DiskFull));
+                let kept = (space.total / 100).min(2 * STEP);
+                if space.free >= kept + bytes {
+                    break;
+                }
+                let left = left.min(self.allowed);
+                let missing = (kept + left.max(bytes)).saturating_sub(space.free);
+                let halted = halt_for_space(self.control, self.into, missing);
+                halted.inspect_err(|_| self.fatal = true)?;
             }
         }
         Ok(())

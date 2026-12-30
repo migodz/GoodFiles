@@ -1,9 +1,9 @@
-use super::archives::{packed, zip};
+use super::archives::{listed, packed, tar, zip};
 use super::steps::{Case, cancel, crash, try_again};
 use super::*;
 use gf_contracts::ops::CompressionLevel;
 
-const CASES: [Case; 2] = [
+const CASES: [Case; 4] = [
     Case {
         prepare: |place| {
             packed(place);
@@ -20,8 +20,7 @@ const CASES: [Case; 2] = [
                 let path = format!("to/{path}");
                 assert!(!place.has(&path) || place.text(&path) == text, "{step}");
             }
-            let bin = place.tree("bin");
-            let kept = bin.iter().any(|name| name.ends_with("one.txt"));
+            let kept = place.is_kept("to/one.txt");
             let there = place.has("to/one.txt") && place.text("to/one.txt") == "existing";
             assert!(kept || there, "{step}");
             assert!(!there || !kept, "{step}");
@@ -42,19 +41,76 @@ const CASES: [Case; 2] = [
             Box::new(Compress::new(items, place.at("a.zip"), level, None).unwrap())
         },
         always: |place, step| {
-            let kept = place.tree("bin").iter().any(|name| name.ends_with("a.zip"));
-            let there = place.has("a.zip");
-            assert!(kept || there, "{step}");
-            if kept && there {
-                let control = Control::new(Arc::default());
-                crate::archive::list(&place.at("a.zip"), None, &control).unwrap();
+            // Neither asks nor replaces.
+            assert_eq!(place.text("a.zip"), "existing", "{step}");
+            if place.has("a (2).zip") {
+                assert_eq!(listed(&place.at("a (2).zip")), IN, "{step}");
+            }
+        },
+        done: |place| assert_eq!(listed(&place.at("a (2).zip")), IN),
+    },
+    // Several entries with one path.
+    Case {
+        prepare: |place| {
+            tar(
+                place,
+                "a.tar",
+                &[("x.txt", "1"), ("x.txt", "2"), ("x.txt", "3")],
+            );
+            fs::create_dir(place.at("to")).unwrap();
+        },
+        work: |place| {
+            let archives = vec![place.at("a.tar")];
+            Box::new(Extract::new(archives, &place.at("to"), vec![], false, None))
+        },
+        always: |place, step| {
+            for (name, text) in TRIPLE {
+                let path = format!("to/{name}");
+                assert!(
+                    !place.has(&path) || place.text(&path) == text,
+                    "{step}: {name}"
+                );
             }
         },
         done: |place| {
-            let archive = fs::read(place.at("a.zip")).unwrap();
-            assert_eq!(&archive[..2], b"PK");
+            for (name, text) in TRIPLE {
+                assert_eq!(place.text(&format!("to/{name}")), text);
+            }
+            assert_eq!(place.tree("to").len(), 3);
         },
     },
+    Case {
+        prepare: |place| {
+            packed(place);
+            zip(place, "a.zip", None);
+            place.put("to/a/one.txt", "existing");
+        },
+        work: |place| {
+            let archives = vec![place.at("a.zip")];
+            Box::new(Extract::new(archives, &place.at("to"), vec![], true, None))
+        },
+        always: |place, step| {
+            assert_eq!(place.text("to/a/one.txt"), "existing", "{step}");
+            assert_eq!(place.tree("to/a").len(), 1, "{step}");
+            for (path, text) in [("one.txt", "one"), ("文件夹/deep/x.txt", "x")] {
+                let whole = !place.has("to/a (2)");
+                assert!(whole || place.text(&format!("to/a (2)/{path}")) == text);
+            }
+        },
+        done: |place| assert_eq!(place.text("to/a (2)/one.txt"), "one"),
+    },
+];
+
+const TRIPLE: [(&str, &str); 3] = [("x.txt", "1"), ("x (2).txt", "2"), ("x (3).txt", "3")];
+
+/// What [`packed`] puts into the folder `in`.
+const IN: [&str; 6] = [
+    "in",
+    "in/one.txt",
+    "in/文件夹",
+    "in/文件夹/deep",
+    "in/文件夹/deep/x.txt",
+    "in/文件夹/y.txt",
 ];
 
 #[test]
