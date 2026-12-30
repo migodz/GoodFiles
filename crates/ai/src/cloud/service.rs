@@ -183,7 +183,7 @@ impl Service {
         }
         let pictures = prompt.parts.iter().any(|p| matches!(p, Part::Picture(_)));
         Err(match refusal {
-            Some(ErrorCode::Internal) if pictures => ErrorCode::Unsupported,
+            Some(ErrorCode::Internal) if pictures => ErrorCode::ModelUnsupported,
             Some(code) => code,
             None => ErrorCode::Internal,
         }
