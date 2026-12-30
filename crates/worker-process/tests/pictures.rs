@@ -481,3 +481,140 @@ mod with_strange_files {
         assert!(took < Duration::from_millis(900), "{took:?}");
     }
 }
+
+/// Windows on the machines that run the checks differs from that of the users, above all in its
+/// codecs, so these tests also say what they found. Written past the test harness, which shows
+/// what a test prints only when it fails.
+#[cfg(windows)]
+mod on_windows {
+    use super::*;
+    use std::time::Instant;
+
+    fn say(text: &str) {
+        let _ = writeln!(std::io::stderr(), "[pictures] {text}");
+    }
+
+    #[test]
+    fn windows_takes_pictures_of_videos_albums_and_documents() {
+        let folder = Scratch::new("shell");
+        let runtime = folder.runtime();
+        for name in ["video.mp4", "album.mp3", "report.docx"] {
+            let path = folder.copy(name, name, 0).unwrap();
+            let start = Instant::now();
+            let found = visuals(&runtime, &[path]).swap_remove(0);
+            let took = start.elapsed();
+            let status = found.url.as_ref().map(|url| {
+                let answer = load(&runtime, &format!("{url}?w=128"), None);
+                (answer.status, answer.body.len())
+            });
+            let (width, height, duration) = (found.width, found.height, found.duration_ms);
+            say(&format!(
+                "{name}: {width} x {height}, {duration:?} ms, picture {status:?}, {took:?}"
+            ));
+        }
+    }
+
+    /// Like a photo: shapes, noise and 36 MB of pixels.
+    fn photo(width: u32, height: u32) -> Vec<u8> {
+        let length = 54 + width * height * 3;
+        let mut file = b"BM".to_vec();
+        for number in [
+            length,
+            0,
+            54,
+            40,
+            width,
+            height,
+            1 | 24 << 16,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+        ] {
+            file.extend(number.to_le_bytes());
+        }
+        let mut noise = 1_u32;
+        for y in 0..height {
+            for x in 0..width {
+                let wave = ((x as f32 / 97.0).sin() + (y as f32 / 61.0).cos()) * 50.0 + 110.0;
+                let edge = if (x / 150 + y / 200) % 3 == 0 {
+                    40.0
+                } else {
+                    0.0
+                };
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let grain = (noise >> 28) as f32;
+                let light = wave + edge + grain;
+                file.extend([light * 0.7, light * 0.85, light].map(|value| value as u8));
+            }
+        }
+        file
+    }
+
+    /// Says how long it takes, and expects nothing of it.
+    #[test]
+    fn large_photos_get_small_pictures() {
+        const PHOTOS: usize = 50;
+        const AT_ONCE: usize = 8;
+        let folder = Scratch::new("photos");
+        let runtime = folder.runtime();
+        // The application itself makes the photo.
+        let original = folder.write("a.bmp", &photo(4000, 3000), 0).unwrap();
+        let address = format!("{}?w=4000", url(&runtime, &original));
+        let photo = load(&runtime, &address, None);
+        assert_eq!(photo.status, 200);
+        let length = photo.body.len() >> 10;
+        let paths: Vec<_> = (0..PHOTOS as u64)
+            .map(|n| {
+                let name = format!("{n}.jpg");
+                folder.write(&name, &photo.body, n).unwrap()
+            })
+            .collect();
+
+        let start = Instant::now();
+        let found = visuals(&runtime, &paths);
+        let sizes = start.elapsed();
+        let whole = found
+            .iter()
+            .all(|one| (one.width, one.height) == (4000, 3000));
+        assert!(whole && found.len() == PHOTOS);
+
+        let addresses: Vec<_> = found.into_iter().filter_map(|one| one.url).collect();
+        let next = AtomicU32::new(0);
+        let times = std::sync::Mutex::new(vec![]);
+        let start = Instant::now();
+        std::thread::scope(|scope| {
+            for _ in 0..AT_ONCE {
+                scope.spawn(|| {
+                    let place = || next.fetch_add(1, Ordering::Relaxed) as usize;
+                    while let Some(url) = addresses.get(place()) {
+                        let start = Instant::now();
+                        let answer = load(&runtime, &format!("{url}?w=360"), None);
+                        times.lock().unwrap().push(start.elapsed());
+                        assert_eq!(answer.status, 200);
+                    }
+                });
+            }
+        });
+        let all = start.elapsed();
+        let mut times = times.into_inner().unwrap();
+        times.sort();
+        let (median, longest) = (times[times.len() / 2], times[times.len() - 1]);
+        // Another step, so nothing comes from the cache.
+        let start = Instant::now();
+        for url in &addresses[..10] {
+            assert_eq!(load(&runtime, &format!("{url}?w=200"), None).status, 200);
+        }
+        let alone = start.elapsed() / 10;
+        let processors = std::thread::available_parallelism().map_or(0, usize::from);
+        let each = all / PHOTOS as u32;
+        say(&format!(
+            "{PHOTOS} photos of 4000 x 3000 and {length} KB, {processors} processors: \
+             sizes {sizes:?}; pictures 360 wide, {AT_ONCE} at a time: all {all:?}, \
+             {each:?} for each, answered after {median:?} (median) to {longest:?}; \
+             200 wide, one after another: {alone:?} for each"
+        ));
+    }
+}
