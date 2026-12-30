@@ -258,7 +258,8 @@ mod tests {
 
         std::fs::write(&file, "{ not json").unwrap();
         assert!(keys(&file).is_empty());
-        assert!(file.with_extension("damaged").exists());
+        let kept = std::fs::read(file.with_extension("damaged")).unwrap();
+        assert_eq!(kept, b"{ not json");
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -291,11 +292,7 @@ mod tests {
         let folder = folder("processes");
         let file = folder.join("settings.json");
         // Locks belong to the opened file, so two of these act like two processes.
-        let both = [(); 2].map(|()| Settings {
-            // Nobody keeps a turn for the one that waits.
-            patience: Duration::from_secs(60),
-            ..Settings::new(file.clone())
-        });
+        let both = [(); 2].map(|()| Settings::new(file.clone()));
         std::thread::scope(|scope| {
             for (name, settings) in ["a", "b"].iter().zip(&both) {
                 scope.spawn(move || {
@@ -389,7 +386,7 @@ mod tests {
         let file = folder.join("settings.json");
         let settings = Settings::new(file.clone());
         set(&settings, "first").unwrap();
-        let _hanging = lock_of_another_process(&file);
+        let hanging = lock_of_another_process(&file);
 
         std::thread::scope(|scope| {
             let change = scope.spawn(|| set(&settings, "second"));
@@ -405,6 +402,7 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(1));
             assert_eq!(change.join().unwrap().unwrap_err().code, ErrorCode::InUse);
         });
+        drop(hanging);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -414,11 +412,46 @@ mod tests {
         let file = folder.join("settings.json");
         std::fs::write(&file, "{ not json").unwrap();
         // Another process is about to write the settings anew.
-        let _writing = lock_of_another_process(&file);
+        let writing = lock_of_another_process(&file);
         let mut settings = Settings::new(file.clone());
         settings.patience = Duration::ZERO;
         assert!(settings.values().unwrap().values.is_empty());
         assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
+        drop(writing);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// Virus scanners and backups open files this way for a moment.
+    #[cfg(windows)]
+    #[test]
+    fn a_lock_file_that_a_program_keeps_for_itself_is_waited_for() {
+        use std::os::windows::fs::OpenOptionsExt;
+        let folder = folder("exclusive");
+        let file = folder.join("settings.json");
+        let mut settings = Settings::new(file.clone());
+        set(&settings, "first").unwrap();
+        let open = || {
+            let mut alone = OpenOptions::new();
+            alone.read(true).share_mode(0);
+            alone.open(file.with_extension("lock")).unwrap()
+        };
+
+        settings.patience = Duration::from_millis(50);
+        let kept = open();
+        let error = set(&settings, "second").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InUse);
+        assert_eq!(keys(&file), ["first"]);
+        drop(kept);
+
+        settings.patience = PATIENCE;
+        let kept = open();
+        std::thread::scope(|scope| {
+            let change = scope.spawn(|| set(&settings, "second"));
+            std::thread::sleep(Duration::from_millis(100));
+            drop(kept);
+            change.join().unwrap().unwrap();
+        });
+        assert_eq!(keys(&file), ["first", "second"]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
