@@ -149,13 +149,15 @@ fn a_copy_is_seen_undone_and_repeated_after_a_restart() {
     let before = f.place.tree();
     let status = f.run(f.copy("a", "b", None));
     assert_eq!((status.done_items, status.total_items), (4, 4));
-    assert!(status.can_undo && status.failures.is_empty());
+    // Elsewhere there is no recycle bin that could take the copy.
+    assert_eq!(status.can_undo, cfg!(windows));
+    assert!(status.failures.is_empty());
     assert_eq!(status.operation.sample.as_deref(), Some("a"));
     assert_eq!(f.changes()[0].created, [f.path("b/a")]);
     let after = f.place.tree();
     f.restart();
     let entry = f.journal(false).remove(0);
-    assert!(entry.can_undo && !entry.undone);
+    assert!(entry.can_undo == cfg!(windows) && !entry.undone);
     let what = JournalChangesQuery {
         entry: entry.id,
         offset: 0,
@@ -823,7 +825,7 @@ fn transfers_are_listed_and_cleared_and_can_still_be_undone() {
     use OperationState::{Done, Failed};
     assert_eq!(states, [Done, Failed, Done]);
     let copy = &transfers[2];
-    assert!(copy.verified && copy.can_undo);
+    assert!(copy.verified && copy.can_undo == cfg!(windows));
     assert_eq!((copy.items, copy.bytes), (2, 15.0));
     assert_eq!(copy.operation.chosen_items, 1);
     assert_eq!(
@@ -950,7 +952,7 @@ fn chosen_items_are_copied_later_and_others_given_up() {
     })
     .unwrap();
     let status = f.wait(task, OperationState::Done);
-    assert!(status.can_undo && status.failures.is_empty());
+    assert!(status.can_undo == cfg!(windows) && status.failures.is_empty());
     let tree = f.place.tree();
     assert!(tree.contains_key("b/x") && !tree.contains_key("b/1"));
     let journal = f.journal(false);
@@ -985,7 +987,8 @@ fn items_of_the_recycle_bin_have_names_in_the_list_of_operations() {
         };
         f.call::<GetRecycled>(query).unwrap().items
     };
-    let ids: Vec<String> = find().into_iter().map(|item| item.id).collect();
+    let found = find();
+    let ids: Vec<String> = found.iter().map(|item| item.id.clone()).collect();
     assert_eq!(ids.len(), 2);
     let restore = Operation::Restore {
         items: ids[..1].into(),
@@ -995,6 +998,13 @@ fn items_of_the_recycle_bin_have_names_in_the_list_of_operations() {
     let told = (status.operation.chosen_items, status.operation.sample);
     assert_eq!(told, (1, Some(names[0].clone())));
     assert!(status.operation.sample_kind.is_some());
+    // So that others know which of several deleted items is back.
+    let path = f.path(&names[0]);
+    let changes = f.changes();
+    let back: Vec<_> = changes.iter().flat_map(|told| &told.restored).collect();
+    assert_eq!(back.len(), 1);
+    assert_eq!((&back[0].from, &back[0].to), (&path, &path));
+    assert_eq!(back[0].deleted_ms, Some(found[0].deleted_ms));
     let status = f.run(Operation::Purge {
         items: ids[1..].into(),
     });

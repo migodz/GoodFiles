@@ -10,6 +10,7 @@ use std::io::{ErrorKind, Write};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+mod changing;
 mod interruption;
 mod same_names;
 mod telling;
@@ -226,7 +227,12 @@ impl Recorder for Records<'_> {
         let mut all = lock(&self.notes.effects);
         for (id, result) in results {
             let slot = &mut all[*id as usize].1;
-            assert!(slot.is_none(), "settled twice");
+            // What was noted before it was tried is taken back when it did not work.
+            let tried = matches!(slot, Some(Some(Effect::Replaced { .. })));
+            assert!(
+                slot.is_none() || (tried && result.is_none()),
+                "settled twice"
+            );
             *slot = Some(result.clone());
         }
         Ok(())
@@ -302,6 +308,7 @@ impl Way {
             verify: self.verify,
             workers: self.workers,
             names: None,
+            deleted: None,
             exact: None,
         }
         .run(entries, folders);
@@ -590,6 +597,7 @@ fn the_user_is_asked_and_other_work_goes_on() {
         verify: true,
         workers: 2,
         names: None,
+        deleted: None,
         exact: None,
     };
     let until = |what: &dyn Fn() -> bool| {
@@ -665,8 +673,9 @@ fn without_a_recycle_bin_files_are_replaced_and_folders_are_not() {
         let entry = place.entry("a/f/same.txt", "b/f/same.txt");
         let way = way.rest(Resolution::Replace);
         let (outcome, notes) = way.run(&disk, vec![entry]);
-        assert!(outcome.failures.is_empty() && notes.done().is_empty());
-        assert!(notes.done().is_empty());
+        assert!(outcome.failures.is_empty());
+        let path = place.at("b/f/same.txt");
+        assert_eq!(notes.done(), [Effect::Replaced { path }]);
         assert_eq!(place.text("b/f/same.txt"), "incoming same");
     }
 }
@@ -696,6 +705,7 @@ fn a_cancelled_transfer_leaves_only_complete_files() {
         verify: false,
         workers: 4,
         names: None,
+        deleted: None,
         exact: None,
     };
     std::thread::scope(|scope| {
@@ -941,6 +951,7 @@ fn source_folders_that_stay_are_reported() {
         verify: false,
         workers: 2,
         names: None,
+        deleted: None,
         exact: None,
     };
     let outcome = transfer.run(vec![place.entry("a/f", "b/f")], vec![]);

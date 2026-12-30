@@ -112,7 +112,7 @@ impl Disk for Plain {
         unreachable!()
     }
     fn bin_limit(&self, _: &Path) -> Option<u64> {
-        unreachable!()
+        Some(u64::MAX)
     }
 
     fn recycle(&self, _: &Path) -> Result<PathBuf> {
@@ -713,6 +713,28 @@ fn a_drive_that_is_not_connected_keeps_its_work_for_later() {
     assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
     assert_eq!(f.files("a"), ["file"]);
     assert_eq!(f.left().len(), 1);
+}
+
+/// One of two that were taken out of the way when the power failed.
+#[test]
+fn items_beside_the_recycle_bin_go_back_as_soon_as_their_drive_is_there() {
+    let f = Fixture::new();
+    let places = ["a/item", "b/item"].map(|path| f.write(path, "deleted"));
+    let volume = f.disk.volume(&places[0]);
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    let known = places.clone().map(|place| (place, volume));
+    running.set_aside(&known).unwrap();
+    for place in &places {
+        fs::rename(place, crate::room::aside(place)).unwrap();
+    }
+    // Not without them.
+    assert!(running.finish(End::Done, 0).is_err());
+    f.disk.gone.lock().unwrap().insert(f.disk.root.join("a"));
+    assert_eq!(f.journal.recover().unwrap(), recovered(0, 1));
+    assert_eq!(f.files("b"), ["item"]);
+    f.disk.gone.lock().unwrap().clear();
+    assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+    assert_eq!(f.files("a"), ["item"]);
 }
 
 #[test]

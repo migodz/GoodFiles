@@ -115,6 +115,7 @@ fn change(difference: &Difference, to: Side) -> SyncChange {
     SyncChange {
         difference: difference.clone(),
         to,
+        replace_for_good: false,
     }
 }
 
@@ -165,9 +166,19 @@ impl Place {
 
     /// Copies every difference to the right.
     pub fn to_the_right(&self) -> Synchronise {
-        let changes = compare(self, false);
-        assert!(!changes.is_empty());
-        let changes = changes.iter().map(|found| change(found, Side::Right));
+        self.to_the_right_giving_up(&[])
+    }
+
+    /// The user agreed that these files are replaced for good.
+    fn to_the_right_giving_up(&self, files: &[&str]) -> Synchronise {
+        let found = compare(self, false);
+        let is = |found: &Difference, file: &&str| found.path == *file;
+        assert!(!found.is_empty());
+        assert!(files.iter().all(|file| found.iter().any(|f| is(f, file))));
+        let changes = found.iter().map(|found| SyncChange {
+            replace_for_good: files.iter().any(|file| is(found, file)),
+            ..change(found, Side::Right)
+        });
         Synchronise::new(self.at("l"), self.at("r"), changes.collect(), false).unwrap()
     }
 
@@ -325,20 +336,21 @@ fn a_file_that_is_deleted_at_any_moment_does_not_come_back() {
 
 #[test]
 fn a_file_that_the_recycle_bin_refuses_unexpectedly_is_not_replaced() {
-    let place = outdated();
-    let mut work = place.to_the_right();
-    let disk = Faulty::new(place.disk(), 0, Fault::Call);
-    disk.refuse_to_recycle(&place.at("r/a.txt"));
-    for for_good in [false, true, true] {
-        work = work.replacing_for_good(for_good);
-        let (errors, _) = place.sync(&disk, &mut work);
-        assert_eq!(codes(&errors), [ErrorCode::NoRecycleBin]);
-        assert_eq!(errors[0].path, Some(shown(&place.at("r/a.txt"))));
-        assert_eq!(place.text("r/a.txt"), "old");
+    for given_up in [&[] as &[_], &["a.txt"]] {
+        let place = outdated();
+        let mut work = place.to_the_right_giving_up(given_up);
+        let disk = Faulty::new(place.disk(), 0, Fault::Call);
+        disk.refuse_to_recycle(&place.at("r/a.txt"));
+        for _ in 0..2 {
+            let (errors, _) = place.sync(&disk, &mut work);
+            assert_eq!(codes(&errors), [ErrorCode::NoRecycleBin]);
+            assert_eq!(errors[0].path, Some(shown(&place.at("r/a.txt"))));
+            assert_eq!(place.text("r/a.txt"), "old");
+        }
+        // Where nothing is replaced, no recycle bin is needed.
+        assert_eq!(place.text("r/new.txt"), "new");
+        assert_eq!(place.text("r/folder/x.txt"), "x");
     }
-    // Where nothing is replaced, no recycle bin is needed.
-    assert_eq!(place.text("r/new.txt"), "new");
-    assert_eq!(place.text("r/folder/x.txt"), "x");
 }
 
 fn small_bin(place: &Place, limit: Option<u64>) -> Faulty<impl Disk + use<>> {
@@ -375,12 +387,55 @@ fn synchronising_loses_no_file_unless_the_user_agreed() {
 fn where_no_recycle_bin_can_take_a_file_synchronising_replaces_it_for_good() {
     for limit in [None, Some(2)] {
         let place = outdated();
-        let mut work = place.to_the_right().replacing_for_good(true);
+        let mut work = place.to_the_right_giving_up(&["a.txt"]);
         let disk = small_bin(&place, limit);
         let (errors, _) = place.sync(&disk, &mut work);
         assert_eq!(errors, [], "{limit:?}");
         assert_eq!(place.text("r/a.txt"), place.text("l/a.txt"));
         assert!(place.tree("bin").is_empty());
+    }
+}
+
+/// Two files to replace.
+fn two_outdated() -> Place {
+    let place = outdated();
+    place.put("l/b.txt", "another new version");
+    place.put("r/b.txt", "older");
+    place
+}
+
+#[test]
+fn the_user_agrees_to_lose_each_file_on_its_own() {
+    for limit in [None, Some(2)] {
+        let place = two_outdated();
+        let mut work = place.to_the_right_giving_up(&["b.txt"]);
+        let disk = small_bin(&place, limit);
+        for _ in 0..2 {
+            let (errors, _) = place.sync(&disk, &mut work);
+            assert_eq!(codes(&errors), [ErrorCode::NoRecycleBin], "{limit:?}");
+            assert_eq!(errors[0].path, Some(shown(&place.at("r/a.txt"))));
+            assert_eq!(place.text("r/a.txt"), "old");
+            assert_eq!(place.text("r/b.txt"), "another new version");
+        }
+        assert!(place.tree("bin").is_empty());
+    }
+}
+
+#[test]
+fn a_file_the_recycle_bin_takes_goes_there_although_the_user_would_lose_it() {
+    // The second is one byte too big for what is left.
+    for (limit, kept) in [(100, 2), (7, 1)] {
+        let place = two_outdated();
+        let mut work = place.to_the_right_giving_up(&["a.txt", "b.txt"]);
+        let bin = place.at("bin");
+        let disk = Faulty::new(place.disk(), 0, Fault::Call)
+            .with_bin(Some(bin))
+            .with_small_bin(limit);
+        let (errors, _) = place.sync(&disk, &mut work);
+        assert_eq!(errors, [], "{limit}");
+        assert_eq!(place.text("r/a.txt"), "the new version");
+        assert_eq!(place.text("r/b.txt"), "another new version");
+        assert_eq!(place.tree("bin").len(), kept, "{limit}");
     }
 }
 

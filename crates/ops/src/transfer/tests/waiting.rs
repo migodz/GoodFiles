@@ -680,6 +680,8 @@ fn a_conflict_says_whether_the_replaced_item_is_kept() {
     for (limit, expected) in [
         (Some(u64::MAX), [true, true, true]),
         (Some(3), [false, true, true]),
+        // A folder with everything inside.
+        (Some(2), [false, false, false]),
         (None, [false, false, false]),
     ] {
         let (place, entries) = existing();

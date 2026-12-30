@@ -8,6 +8,8 @@ use gf_contracts::ops::OperationKind;
 use std::sync::mpsc;
 use std::time::Instant;
 
+mod changed;
+
 /// Work that ends when the test says so.
 struct Steps {
     begun: mpsc::Sender<&'static str>,
@@ -100,6 +102,7 @@ impl Fixture {
             recorded: true,
             rest: None,
             passes: false,
+            destination: None,
         }
     }
 
@@ -259,6 +262,7 @@ fn work_that_panics_ends_as_failed() {
         recorded: true,
         rest: None,
         passes: false,
+        destination: None,
     });
     f.wait(broken.unwrap(), OperationState::Failed);
     f.open();
@@ -495,6 +499,7 @@ struct Asked<D> {
     disk: Arc<D>,
     journal: Journal,
     tasks: Tasks,
+    out: mpsc::Receiver<Out>,
 }
 
 /// The disk is full.
@@ -509,12 +514,17 @@ fn narrow(items: &[&str]) -> Asked<Frail<Real>> {
 impl<D: Disk + 'static> Asked<D> {
     fn new(place: Place, disk: Arc<D>) -> Self {
         let journal = place.journal(disk.clone());
-        let tasks = Tasks::new(disk.clone(), journal.clone(), Arc::default(), |_| {});
+        let (send, out) = mpsc::channel();
+        let send = Mutex::new(send);
+        let tasks = Tasks::new(disk.clone(), journal.clone(), Arc::default(), move |out| {
+            let _ = send.lock().unwrap().send(out);
+        });
         Self {
             place,
             disk,
             journal,
             tasks,
+            out,
         }
     }
 

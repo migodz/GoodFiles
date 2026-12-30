@@ -10,6 +10,8 @@ use gf_runtime::Result;
 use std::fs;
 use std::io::ErrorKind;
 
+mod replaced;
+
 /// An operation that is undone and done again in all circumstances.
 struct Case {
     name: &'static str,

@@ -11,6 +11,7 @@ pub use crate::disk::windows::WindowsDisk as Real;
 use crate::effects::{Effect, Recorder, Stamp};
 use crate::journal::{End, Journal, Reversal, Running, Step};
 use crate::reverse::Reverse;
+use crate::room::{Contents, Room};
 use crate::transfer::{Conflicts, Entry, Mode, Phase, Transfer, Watch};
 use crate::work::{Tools, Work};
 use gf_contracts::ops::{OperationKind, OperationSummary, Origin, Resolution};
@@ -19,7 +20,7 @@ use gf_runtime::Result;
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// A folder of its own for each test, with a recycle bin and a journal beside it.
@@ -28,6 +29,8 @@ pub struct Place {
     /// The folders directly inside pretend to be drives.
     pub drives: bool,
     pub bin: bool,
+    /// The limit of the recycle bin, which deletes the oldest items when it is exceeded.
+    pub limit: Option<u64>,
 }
 
 impl Place {
@@ -43,6 +46,7 @@ impl Place {
             all,
             drives: false,
             bin: true,
+            limit: None,
         }
     }
 
@@ -91,6 +95,10 @@ impl Place {
         let mut disk = Faulty::new(self.real(), at, fault).quick();
         if self.drives {
             disk = disk.with_drives(&self.at(""));
+        }
+        if let Some(limit) = self.limit {
+            let bin = Some(self.all.join("bin"));
+            disk = disk.with_bin(bin).with_purging_bin(limit);
         }
         Arc::new(disk)
     }
@@ -166,6 +174,8 @@ fn read(root: &Path) -> BTreeMap<String, String> {
 #[derive(Default)]
 pub struct Notes {
     total: AtomicI64,
+    /// Items that were left as they are.
+    pub skipped: AtomicU64,
     pub moved: Mutex<Vec<(PathBuf, PathBuf)>>,
     pub entry: String,
     /// Cancelled as soon as an item moved.
@@ -237,6 +247,14 @@ impl Recorder for Recording<'_> {
         self.check()?;
         self.running.kept(effect, stamp)
     }
+    fn set_aside(&self, places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+        self.check()?;
+        self.running.set_aside(places)
+    }
+    fn nothing_aside(&self) -> Result<()> {
+        self.check()?;
+        self.running.nothing_aside()
+    }
     fn refine(&self, effect: u64, parts: &[Effect]) -> Result<Vec<u64>> {
         self.check()?;
         self.running.refine(effect, parts)
@@ -252,14 +270,43 @@ pub fn attempt(
     rest: Option<Resolution>,
 ) -> (Result<Vec<ErrorInfo>>, Notes) {
     let control = Arc::new(Control::new(Arc::default()));
-    carry_out(work, disk, journal, step, rest, &control, None)
+    carry_out(
+        work,
+        disk,
+        journal,
+        step,
+        asking(step, rest),
+        &control,
+        None,
+    )
+}
+
+/// Carries something out for a user who agreed that files are lost which the recycle bin does not
+/// take.
+pub fn attempt_agreed(
+    work: &mut dyn Work,
+    disk: &Faulty<Real>,
+    journal: &Journal,
+) -> (Result<Vec<ErrorInfo>>, Notes) {
+    let control = Arc::new(Control::new(Arc::default()));
+    let conflicts = asking(Step::Do, Some(Resolution::Replace)).agreed();
+    carry_out(work, disk, journal, Step::Do, conflicts, &control, None)
+}
+
+fn asking(step: Step, rest: Option<Resolution>) -> Conflicts {
+    let conflicts = Conflicts::new(rest);
+    match step {
+        Step::Do => conflicts.asking_first(),
+        _ => conflicts,
+    }
 }
 
 /// One attempt that is cancelled after the first change.
 pub fn cancelled(work: &mut dyn Work, disk: &Faulty<Real>, journal: &Journal) -> Notes {
     let control = Arc::new(Control::new(Arc::default()));
     let cancel = Some(control.clone());
-    let (result, notes) = carry_out(work, disk, journal, Step::Do, None, &control, cancel);
+    let conflicts = asking(Step::Do, None);
+    let (result, notes) = carry_out(work, disk, journal, Step::Do, conflicts, &control, cancel);
     assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
     notes
 }
@@ -276,7 +323,15 @@ pub fn cancelled_at(
     let control = Arc::new(Control::new(Arc::default()));
     let cancel = control.clone();
     disk.at_step(at, move || cancel.cancel());
-    carry_out(work, disk, journal, step, rest, &control, None)
+    carry_out(
+        work,
+        disk,
+        journal,
+        step,
+        asking(step, rest),
+        &control,
+        None,
+    )
 }
 
 fn carry_out(
@@ -284,7 +339,7 @@ fn carry_out(
     disk: &Faulty<Real>,
     journal: &Journal,
     step: Step,
-    rest: Option<Resolution>,
+    conflicts: Conflicts,
     control: &Control,
     cancel: Option<Arc<Control>>,
 ) -> (Result<Vec<ErrorInfo>>, Notes) {
@@ -303,26 +358,34 @@ fn carry_out(
         cancel,
         ..Notes::default()
     };
-    let mut conflicts = Conflicts::new(rest);
-    if step == Step::Do {
-        conflicts = conflicts.asking_first();
-    }
-    let result = work.run(&Tools {
+    let recorder = Recording {
+        running: &running,
         disk,
+    };
+    let contents = Contents::default();
+    let room = Room::new(disk, &recorder, control, &contents);
+    let result = work.run(&Tools {
+        disk: &room,
         control,
-        recorder: &Recording {
-            running: &running,
-            disk,
-        },
+        recorder: &recorder,
         watch: &notes,
         conflicts: &conflicts,
     });
+    room.close();
+    notes.skipped.store(control.skipped(), Ordering::Relaxed);
     if !disk.crashed() {
         if result.is_ok() && !disk.reached() {
             let total = notes.total.load(Ordering::Relaxed);
             assert_eq!(control.items() as i64, total, "progress");
         }
-        running.finish(End::Done, 1).unwrap();
+        if disk.reached() {
+            // What the fault left unfinished is finished as in the application.
+            if running.finish(End::Done, 1).is_err() {
+                assert_eq!(journal.recover().unwrap().waiting, 0);
+            }
+        } else {
+            running.finish(End::Done, 1).unwrap();
+        }
     }
     (result, notes)
 }
@@ -330,7 +393,8 @@ fn carry_out(
 /// The step for a reversal, and its work.
 pub fn reversal(reversal: Reversal, redo: bool) -> (Step, Reverse) {
     let step = if redo { Step::Redo } else { Step::Undo };
-    (step(reversal.entry), Reverse::new(reversal.effects))
+    let work = Reverse::new(reversal.effects).redoing(redo);
+    (step(reversal.entry), work)
 }
 
 /// Copies or moves with the transfer engine.

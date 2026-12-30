@@ -30,8 +30,10 @@ pub struct Faulty<D> {
     drives: Option<PathBuf>,
     /// Replaces the recycle bin of the system; `None` inside means that there is none.
     bin: Option<Option<PathBuf>>,
-    /// The size of the largest file that it takes.
+    /// The size of the largest item that it takes.
     limit: Mutex<Option<u64>>,
+    /// As in Windows, the oldest items are deleted for good when all together exceed the limit.
+    purges: bool,
     /// The items have no numbers.
     unnumbered: bool,
     /// Flushes are only noted.
@@ -112,6 +114,7 @@ impl<D: Disk> Faulty<D> {
             drives: None,
             bin: None,
             limit: Mutex::default(),
+            purges: false,
             unnumbered: false,
             quick: false,
             kept: None,
@@ -146,6 +149,12 @@ impl<D: Disk> Faulty<D> {
     pub fn with_small_bin(self, limit: u64) -> Self {
         self.shrink_bin(limit);
         self
+    }
+
+    /// Works only together with [`Faulty::with_bin`].
+    pub fn with_purging_bin(mut self, limit: u64) -> Self {
+        self.purges = true;
+        self.with_small_bin(limit)
     }
 
     /// As when somebody changes the settings of the recycle bin.
@@ -486,7 +495,7 @@ impl<D: Disk> Disk for Faulty<D> {
         self.step().map_err(|e| ErrorInfo::from_io(&e))?;
         let refused = || ErrorInfo::new(ErrorCode::NoRecycleBin).at(crate::paths::shown(path));
         let limit = *self.limit.lock().unwrap();
-        let is_too_big = |limit| self.facts(path).is_ok_and(|facts| facts.size > limit);
+        let is_too_big = |limit| size_of(path) > limit;
         if self.unrecyclable.lock().unwrap().as_deref() == Some(path)
             || limit.is_some_and(is_too_big)
         {
@@ -499,7 +508,7 @@ impl<D: Disk> Disk for Faulty<D> {
             return Err(refused());
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let mut number = in_bin(bin, |_| true).map_or(0, |(last, _)| last + 1);
+        let mut number = next_number(bin);
         let moved = loop {
             let place = bin.join(format!("{number}-{name}"));
             match self.disk.rename(path, &place) {
@@ -508,7 +517,11 @@ impl<D: Disk> Disk for Faulty<D> {
                 result => break result.map(|()| place),
             }
         };
-        moved.map_err(|e| crate::paths::failed(&e, path))
+        let place = moved.map_err(|e| crate::paths::failed(&e, path))?;
+        if let Some(limit) = limit.filter(|_| self.purges) {
+            purge(bin, limit);
+        }
+        Ok(place)
     }
 
     fn recycled(&self, path: &Path, since: i64) -> io::Result<Option<PathBuf>> {
@@ -529,6 +542,54 @@ impl<D: Disk> Disk for Faulty<D> {
             return self.disk.rename(recycled, to);
         }
         self.disk.unrecycle(recycled, to)
+    }
+}
+
+/// More than any item in this folder has. One that is beside the bin keeps its number.
+fn next_number(bin: &Path) -> u32 {
+    let number = |item: io::Result<fs::DirEntry>| {
+        let name = item.ok()?.file_name();
+        let name = name.to_str()?;
+        let name = name.strip_prefix("~gf-kept-").unwrap_or(name);
+        name.split_once('-')?.0.parse::<u32>().ok()
+    };
+    let numbers = fs::read_dir(bin).into_iter().flatten().filter_map(number);
+    numbers.max().map_or(0, |last| last + 1)
+}
+
+/// The size of everything in an item.
+fn size_of(path: &Path) -> u64 {
+    match fs::symlink_metadata(path) {
+        Ok(data) if data.is_dir() => {
+            let inside = fs::read_dir(path).into_iter().flatten().flatten();
+            inside.map(|entry| size_of(&entry.path())).sum()
+        }
+        Ok(data) => data.len(),
+        Err(_) => 0,
+    }
+}
+
+fn purge(bin: &Path, limit: u64) {
+    let number = |path: &Path| {
+        let (number, _) = path.file_name()?.to_str()?.split_once('-')?;
+        number.parse::<u32>().ok()
+    };
+    let items = fs::read_dir(bin).into_iter().flatten().flatten();
+    let mut items: Vec<_> = items
+        .filter_map(|entry| Some((number(&entry.path())?, entry.path())))
+        .collect();
+    items.sort();
+    let mut sum: u64 = items.iter().map(|(_, path)| size_of(path)).sum();
+    for (_, path) in items {
+        if sum <= limit {
+            break;
+        }
+        sum -= size_of(&path);
+        if path.is_dir() {
+            fs::remove_dir_all(path).unwrap();
+        } else {
+            fs::remove_file(path).unwrap();
+        }
     }
 }
 

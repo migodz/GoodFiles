@@ -44,6 +44,8 @@ fn emptying_leaves_what_was_not_there_when_it_was_asked_for() {
     let (result, notes) = place.run_on(&disk, &mut work, &Conflicts::new(None));
     assert!(disk.happened());
     assert_eq!(result.unwrap(), []);
+    // Another item can have the path by now.
+    assert!(lock(&notes.seen).is_empty());
     // The places in the bin are not shown.
     let known = [root.join("folder"), root.join("gone").join("file")];
     assert!(lock(&notes.current).iter().all(|path| known.contains(path)));
@@ -122,6 +124,51 @@ fn a_path_that_the_last_item_does_not_get_goes_to_the_next() {
     assert_eq!(codes(&result.unwrap()), [ErrorCode::NotFound]);
     assert_eq!(place.text("x.txt"), "middle");
     assert_eq!(place.text("bin/2-x.txt"), "first");
+}
+
+/// The user does not want the last one in the place of what is there, but the one before it.
+#[test]
+fn a_path_that_the_last_item_was_denied_goes_to_the_next() {
+    let place = Place::new();
+    place.put("x.txt", "present");
+    place.put("bin/2-x.txt", "first");
+    place.put("bin/5-x.txt", "the middle one");
+    place.put("bin/9-x.txt", "last");
+    let places = ["2-x.txt", "9-x.txt", "5-x.txt"].map(|name| place.at(&format!("bin/{name}")));
+    let mut work = Restore::of(places.into(), original);
+    let conflicts = Conflicts::new(None);
+    std::thread::scope(|scope| {
+        let answer = scope.spawn(|| {
+            let mut asked = 0;
+            while asked < 3 {
+                for conflict in conflicts.open(10) {
+                    let resolution = match conflict.incoming.size {
+                        Some(14.0) => Resolution::Replace,
+                        _ => Resolution::Skip,
+                    };
+                    let decision = ConflictDecision {
+                        conflict: conflict.id,
+                        resolution,
+                    };
+                    conflicts.decide(&[decision], None).unwrap();
+                    asked += 1;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        });
+        let (result, _) = place.run_on(&place.disk(), &mut work, &conflicts);
+        assert_eq!(result.unwrap(), []);
+        answer.join().unwrap();
+    });
+    assert_eq!(place.text("x.txt"), "the middle one");
+    assert_eq!(place.text("bin/9-x.txt"), "last");
+    assert_eq!(place.text("bin/2-x.txt"), "first");
+    assert!(
+        place
+            .tree("bin")
+            .iter()
+            .any(|name| name.ends_with("-x.txt"))
+    );
 }
 
 #[test]

@@ -19,6 +19,7 @@ use crate::effects::Effect;
 use crate::effects::Recorder;
 use crate::journal::Running;
 use crate::journal::{End, Journal, Step};
+use crate::room::{Contents, Room};
 use crate::stamp::stamp_of;
 use crate::transfer::{Found, Phase, Watch};
 use crate::work::Work;
@@ -139,14 +140,17 @@ impl Place {
         let notes = Notes::default();
         let control = Control::new(Arc::default());
         let running = self.journal().begin(&summary(), Step::Do).unwrap();
+        let contents = Contents::default();
+        let room = Room::new(disk, &running, &control, &contents);
         let tools = Tools {
-            disk,
+            disk: &room,
             control: &control,
             recorder: &running,
             watch: &notes,
             conflicts,
         };
         let result = work.run(&tools);
+        room.close();
         running.finish(End::Done, 0).unwrap();
         assert_eq!(control.items() as i64, notes.items.load(Ordering::Relaxed));
         assert_eq!(control.bytes() as i64, notes.bytes.load(Ordering::Relaxed));
@@ -227,15 +231,22 @@ impl Place {
     ) -> (Result<Vec<ErrorInfo>>, Notes) {
         let notes = Notes::default();
         let running = self.journal().begin(&summary(), Step::Do).unwrap();
+        let control = Control::new(Arc::default());
+        let contents = Contents::default();
+        let room = Room::new(disk, &running, &control, &contents);
         let tools = Tools {
-            disk,
-            control: &Control::new(Arc::default()),
+            disk: &room,
+            control: &control,
             recorder: &running,
             watch: &notes,
             conflicts,
         };
         let result = work.run(&tools);
-        running.finish(End::Done, 0).unwrap();
+        room.close();
+        if running.finish(End::Done, 0).is_err() {
+            // An error kept items beside the bin, which the application repairs in this way, too.
+            assert_eq!(self.journal().recover().unwrap().waiting, 0);
+        }
         (result, notes)
     }
 }

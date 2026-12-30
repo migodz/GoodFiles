@@ -201,6 +201,81 @@ fn child() {
     }
 }
 
+/// Two operations of the application in a folder with `old`, `new` and `more`, of which only one
+/// fits into the bin of the drive.
+#[test]
+fn child_with_little_room() {
+    use crate::control::Control;
+    use crate::disk::Disk;
+    use crate::journal::{End, Step};
+    use crate::room::{Contents, Room, aside};
+    use gf_contracts::ops::{OperationKind, OperationSummary, Origin};
+    use std::sync::Arc;
+
+    let Some(folder) = std::env::var_os("GF_OPS_ROOM").filter(|path| !path.is_empty()) else {
+        return;
+    };
+    let folder = PathBuf::from(folder);
+    let [old, new, more] = ["old", "new", "more"].map(|name| folder.join(name));
+    let own = crate::testing::Place::new();
+    let journal = own.journal(Arc::new(WindowsDisk));
+    let summary = OperationSummary {
+        kind: OperationKind::Copy,
+        origin: Origin::User,
+        source: None,
+        target: None,
+        chosen_items: 1,
+        sample: None,
+        sample_kind: None,
+    };
+    let control = Control::new(Arc::default());
+    let bytes = |path: &Path| std::fs::metadata(path).unwrap().len();
+    let size = bytes(&old);
+
+    let running = journal.begin(&summary, Step::Do).unwrap();
+    let contents = Contents::default();
+    let room = Room::new(&WindowsDisk, &running, &control, &contents);
+    let place = room.recycle(&old).unwrap();
+    room.close();
+    running.finish(End::Done, 1).unwrap();
+    let (original, deleted) = super::original(&place).unwrap();
+    assert_eq!(original, old);
+
+    let running = journal.begin(&summary, Step::Do).unwrap();
+    let contents = Contents::default();
+    let room = Room::new(&WindowsDisk, &running, &control, &contents);
+    room.hold(std::slice::from_ref(&place));
+    let left = room.bin_limit(&new);
+    let kept = room.recycle(&new).unwrap();
+    // It made way, and is found all the same.
+    assert!(!exists(&place) && exists(&aside(&place)) && exists(&kept));
+    assert_eq!(room.facts(&place).unwrap().size, size);
+    assert_eq!(room.bin_limit(&more), left.map(|left| left - bytes(&kept)));
+    let refused = room.recycle(&more).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::NoRecycleBin);
+    assert!(exists(&more));
+    room.unrecycle(&place, &old).unwrap();
+    assert!(exists(&old) && !exists(&place) && !exists(&record_of(&place).unwrap()));
+    room.close();
+    running.finish(End::Done, 1).unwrap();
+
+    // An item that was not needed is in the bin again, as it was.
+    let running = journal.begin(&summary, Step::Do).unwrap();
+    let contents = Contents::default();
+    let room = Room::new(&WindowsDisk, &running, &control, &contents);
+    room.hold(std::slice::from_ref(&kept));
+    room.recycle(&old).unwrap();
+    assert!(exists(&aside(&kept)));
+    room.close();
+    running.finish(End::Done, 1).unwrap();
+    assert_eq!(super::original(&kept).unwrap().0, new);
+    assert!(deleted > 0);
+    let root = root_of(&folder).unwrap();
+    let listed = list(root, &|| Ok(())).unwrap();
+    assert!(listed.iter().any(|item| item.place == kept));
+    std::fs::write(folder.join("done"), "").unwrap();
+}
+
 fn recycle_in_child(path: &Path) -> String {
     let done = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "recycle::windows_only::tests::child"])
@@ -273,6 +348,11 @@ fn what_does_not_fit_or_has_no_bin_is_never_deleted() {
         std::fs::write(&path, vec![1; megabytes << 20]).unwrap();
         path
     };
+    let capacity = || drives::settings(&root).capacity;
+    let usual = capacity();
+    // Windows writes the usual capacity into its settings when it uses the bin first.
+    let first_result = recycle_in_child(&make("first", 1));
+    let written = capacity();
     set("MaxCapacity", "10");
     set("NukeOnDelete", "0");
     let roots = bins::Drives::roots(&System);
@@ -286,6 +366,20 @@ fn what_does_not_fit_or_has_no_bin_is_never_deleted() {
     let small_result = recycle_in_child(&small);
     let big_result = recycle_in_child(&big);
     let full_result = recycle_in_child(&full);
+    // Each fits alone, and no two together.
+    let few = root.join("few");
+    std::fs::create_dir(&few).unwrap();
+    for name in ["old", "new", "more"] {
+        make(&format!("few\\{name}"), 6);
+    }
+    let together = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "recycle::windows_only::tests::child_with_little_room",
+        ])
+        .env("GF_OPS_ROOM", &few)
+        .output();
+    let together_done = exists(&few.join("done"));
     set("NukeOnDelete", "1");
     let switched_off = drives::settings(&root);
     let off = make("off", 1);
@@ -314,6 +408,14 @@ fn what_does_not_fit_or_has_no_bin_is_never_deleted() {
         folder_off_result,
     ];
     assert!(found, "{roots:?}");
+    assert!(first_result.starts_with("Ok("), "{first_result}");
+    let megabytes = usual.map(|usual| usual >> 20);
+    assert!(
+        megabytes.is_some_and(|m| (25..=30).contains(&m)),
+        "{usual:?}"
+    );
+    assert_eq!(usual, written);
+    assert!(together_done, "{together:?}");
     let settings = |enabled| Settings {
         enabled,
         capacity: Some(10 << 20),

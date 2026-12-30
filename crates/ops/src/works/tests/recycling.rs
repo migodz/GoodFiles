@@ -31,6 +31,106 @@ fn recycling_records_every_place_and_reports_what_stays() {
     assert!(place.has("file"));
 }
 
+/// Windows would delete the oldest items for good later, and those can be of the same operation.
+#[test]
+fn what_one_operation_recycles_has_to_fit_together() {
+    let place = Place::new();
+    place.put("a", "1234");
+    place.put("folder/inside", "123");
+    place.put("folder/deeper/inside", "4");
+    place.put("too/much", "123");
+    place.put("exactly", "12");
+    place.put("empty", "");
+    place.put("one more", "1");
+    let names = ["a", "folder", "too", "exactly", "empty", "one more"];
+    let mut work = Recycle::new(names.map(|name| place.at(name)).into());
+    let disk = place.disk().with_bin(Some(place.at("bin")));
+    let disk = disk.with_purging_bin(10);
+    let (result, _) = place.run_on(&disk, &mut work, &Conflicts::new(None));
+    let errors = result.unwrap();
+    assert_eq!(codes(&errors), [ErrorCode::NoRecycleBin; 2]);
+    let paths = ["too", "one more"].map(|name| Some(shown(&place.at(name))));
+    assert_eq!([&errors[0].path, &errors[1].path], [&paths[0], &paths[1]]);
+    assert_eq!(place.text("too/much"), "123");
+    assert_eq!(place.text("one more"), "1");
+    // Nothing of what went to the bin was removed from there.
+    let kept = place.tree("bin");
+    assert!(
+        kept.iter()
+            .any(|path| path.ends_with("folder/deeper/inside"))
+    );
+    let effects = place.effects();
+    assert_eq!(effects.len(), 4);
+    for effect in effects {
+        assert!(matches!(effect, Effect::Recycled { bin, .. } if bin.exists()));
+    }
+}
+
+#[test]
+fn each_drive_has_room_of_its_own_in_its_bin() {
+    let place = Place::new();
+    let names = ["c/1", "d/1", "c/2", "d/2"];
+    let items = names.map(|name| place.put(name, "123"));
+    let disk = place.disk().with_drives(&place.at(""));
+    let disk = disk.with_bin(Some(place.at("bin"))).with_small_bin(5);
+    let mut work = Recycle::new(items.into());
+    let (result, _) = place.run_on(&disk, &mut work, &Conflicts::new(None));
+    assert_eq!(codes(&result.unwrap()), [ErrorCode::NoRecycleBin; 2]);
+    assert!(!place.has("c/1") && !place.has("d/1"));
+    assert!(place.has("c/2") && place.has("d/2"));
+}
+
+/// The items that come back leave the bin before those that they replace go there.
+#[test]
+fn restoring_makes_room_before_it_replaces() {
+    let texts = ["restored 1", "restored 2"];
+    let prepare = || {
+        let place = Place::new();
+        for (number, text) in texts.iter().enumerate() {
+            place.put(&format!("bin/{number}-f%{number}"), text);
+            place.put(&format!("f/{number}"), "present");
+        }
+        place
+    };
+    let restore = |place: &Place, disk: &dyn Disk| {
+        let places = ["bin/0-f%0", "bin/1-f%1"].map(|path| place.at(path));
+        let mut work = Restore::of(places.into(), original);
+        let conflicts = Conflicts::new(Some(Resolution::Replace));
+        place.run_on(disk, &mut work, &conflicts).0
+    };
+    // For both that are replaced, but not for one of them with one that is restored.
+    let limit = 14;
+    let place = prepare();
+    let small = |place: &Place| {
+        let disk = place.disk().with_bin(Some(place.at("bin")));
+        disk.with_purging_bin(limit)
+    };
+    assert_eq!(restore(&place, &small(&place)), Ok(vec![]));
+    let all = |place: &Place| {
+        let files = place
+            .tree("bin")
+            .into_iter()
+            .map(|path| format!("bin/{path}"));
+        let files = files.chain(["f/0", "f/1"].map(String::from));
+        let mut texts: Vec<_> = files.map(|path| place.text(&path)).collect();
+        texts.sort();
+        texts
+    };
+    let wanted = ["present", "present", "restored 1", "restored 2"];
+    assert_eq!(all(&place), wanted);
+    assert_eq!([place.text("f/0"), place.text("f/1")], texts);
+
+    // One is refused, so its counterpart stays in the bin, under its old name.
+    let place = prepare();
+    let disk = small(&place);
+    disk.refuse_to_recycle(&place.at("f/1"));
+    let result = restore(&place, &disk);
+    assert_eq!(codes(&result.unwrap()), [ErrorCode::NoRecycleBin]);
+    assert_eq!(place.text("f/1"), "present");
+    assert_eq!(place.text("bin/1-f%1"), "restored 2");
+    assert_eq!(all(&place), wanted);
+}
+
 #[test]
 fn restoring_creates_missing_folders_and_asks_about_taken_names() {
     let place = Place::new();

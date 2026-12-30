@@ -84,6 +84,7 @@ fn run(
         verify: false,
         workers: 1,
         names: None,
+        deleted: None,
         exact: None,
     }
     .run(entries, folders)
