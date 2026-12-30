@@ -81,7 +81,8 @@ button {
 
 @media (forced-colors: active) {
   [aria-selected="true"],
-  [aria-current="page"] {
+  [aria-current="page"],
+  [aria-current="location"] {
     outline: 1px solid Highlight;
     outline-offset: -1px;
   }

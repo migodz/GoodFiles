@@ -7,10 +7,17 @@
   flex: 1 0 auto;
   align-self: center;
   max-width: 460px;
-  padding: 24px 0 76px;
+  padding: 16px 0 8px;
   text-align: center;
   text-wrap: balance;
   animation: appear var(--motion-slow) var(--motion-ease-out);
+}
+
+/* Keeps the content a little above the middle, but takes no space that a small window lacks. */
+.state::after {
+  flex: 1 0 0;
+  max-height: 60px;
+  content: "";
 }
 
 @keyframes appear {
@@ -54,7 +61,8 @@
 }
 
 .note {
-  margin: 34px 0 0;
+  /* Closer in a small window. */
+  margin: min(34px, 5vh) 0 0;
   color: var(--text-tertiary);
   font-size: var(--text-size-label);
   user-select: text;
