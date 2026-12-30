@@ -43,6 +43,15 @@ export type AssignTags = { paths: Array<string>, add: Array<string>, remove: Arr
  */
 export type BeginDrag = { items: Array<ItemRef>, allowed: Array<TransferEffect>, };
 
+/**
+ * Applications that have at least one of the paths open.
+ */
+export type Blockers = { apps: Array<BlockingApp>, };
+
+export type BlockersParams = { paths: Array<string>, };
+
+export type BlockingApp = { name: string, processId: number, };
+
 export type Breadcrumb = { label: string, path: string, };
 
 export type CacheInfo = { bytes: number, limitBytes: number, };
@@ -55,6 +64,13 @@ export type ChangePlan = { id: string, model: string, changes: Array<ProposedCha
  * Checks new names without changing anything.
  */
 export type CheckRename = { changes: Array<RenameChange>, };
+
+export type ChecksumAlgorithm = "md5" | "sha1" | "sha256" | "sha512";
+
+/**
+ * Results of a finished `Checksum` operation.
+ */
+export type Checksums = { task: TaskId, algorithm: ChecksumAlgorithm, items: Array<FileChecksum>, };
 
 export type ChineseCollation = "pinyin" | "stroke";
 
@@ -71,6 +87,8 @@ export type ClipboardText = { text: string, };
  */
 export type CloudCredentials = { provider: string, model: string, baseUrl: string | null, apiKey: string, };
 
+export type CompressionLevel = "store" | "fast" | "normal" | "best";
+
 export type Conflict = { id: number, incoming: FileFacts, existing: FileFacts, 
 /**
  * Both files have the same content.
@@ -80,6 +98,8 @@ identical: boolean | null, };
 export type ConflictDecision = { conflict: number, resolution: Resolution, };
 
 export type Crop = { x: number, y: number, width: number, height: number, };
+
+export type DateRange = "future" | "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "thisYear" | "earlier" | "unknown";
 
 export type DragEnded = { 
 /**
@@ -101,12 +121,22 @@ export type DropTarget = {
  */
 effect: TransferEffect | null, };
 
-export type EditStarted = { task: TaskId, };
+export type EditProgress = { task: TaskId, done: number, total: number, 
+/**
+ * Pictures that could not be saved; their originals are unchanged.
+ */
+failures: Array<ErrorInfo>, 
+/**
+ * Nothing follows, also after `media.cancelEdit`.
+ */
+finished: boolean, };
 
 /**
  * Values suggested by the "automatic" button.
  */
 export type EditSuggestion = { adjust: Adjustments, straighten: number, crops: Array<Crop>, };
+
+export type EditTask = { task: TaskId, };
 
 /**
  * The empty parameter or result object.
@@ -118,7 +148,7 @@ export type Empty = Record<symbol, never>;
  */
 export type EnvironmentChanged = { info: AppInfo, };
 
-export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "rateLimited" | "network";
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "rateLimited" | "network";
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
@@ -141,6 +171,12 @@ export type Favorites = {
  * In display order.
  */
 paths: Array<string>, };
+
+export type FileChecksum = { path: string, 
+/**
+ * Lower case hexadecimal digits.
+ */
+value: string, };
 
 export type FileFacts = { path: string, kind: FileKind, 
 /**
@@ -177,6 +213,13 @@ export type GlobalShortcut = {
  * For example `Alt+Space`; `null` turns the shortcut off.
  */
 shortcut: string | null, };
+
+export type GroupKey = "modified" | "kind" | "size" | "tag" | "initial";
+
+/**
+ * The interface owns the wording.
+ */
+export type GroupLabel = { "by": "modified", "value": DateRange } | { "by": "kind", "value": FileKind } | { "by": "size", "value": SizeRange } | { "by": "tag", "value": string | null } | { "by": "initial", "value": string };
 
 export type Highlights = { ranges: Array<Array<TextRange>>, };
 
@@ -272,6 +315,12 @@ export type Journal = { entries: Array<JournalEntry>, };
 
 export type JournalEntry = { id: string, atMs: number, operation: OperationSummary, items: number, undone: boolean, canUndo: boolean, };
 
+export type JournalEntryParams = { 
+/**
+ * `JournalEntry::id`.
+ */
+entry: string, };
+
 export type JournalQuery = { limit: number, 
 /**
  * Return entries older than this one.
@@ -286,6 +335,19 @@ export type LibraryChanged = { tags: boolean, favorites: boolean, recent: boolea
  * Items whose record changed.
  */
 paths: Array<string>, };
+
+export type ListingGroup = { firstRow: number, label: GroupLabel, };
+
+/**
+ * Where the groups of a listing start. Sent just before the `Order` frame with the same
+ * revision, and drawn once both are there; groups of another revision no longer apply. Without
+ * grouping nothing is sent. Folding a group is up to the interface, which has all rows.
+ */
+export type ListingGroups = { listing: ListingId, revision: number, 
+/**
+ * Top to bottom; the first one starts at row 0.
+ */
+groups: Array<ListingGroup>, };
 
 /**
  * Highlights for the rows of a filtered listing.
@@ -399,7 +461,31 @@ export type OpenWithApp = { id: string, name: string, recommended: boolean, };
 
 export type OpenWithApps = { apps: Array<OpenWithApp>, };
 
-export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, } | { "kind": "move", items: Array<ItemRef>, target: string, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createShortcut", items: Array<ItemRef>, target: string, } | { "kind": "compress", items: Array<ItemRef>, archive: string, } | { "kind": "extract", archives: Array<ItemRef>, target: string, } | { "kind": "restore", 
+export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, } | { "kind": "move", items: Array<ItemRef>, target: string, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createFromClipboard", parent: string, 
+/**
+ * Without extension, which follows from the content. `null` chooses a name.
+ */
+name: string | null, } | { "kind": "createShortcut", items: Array<ItemRef>, target: string, } | { "kind": "compress", items: Array<ItemRef>, 
+/**
+ * Its extension chooses the format.
+ */
+archive: string, level: CompressionLevel, 
+/**
+ * For formats that can be encrypted.
+ */
+password: Secret | null, } | { "kind": "extract", archives: Array<ItemRef>, target: string, 
+/**
+ * Fails with `passwordRequired` when it is missing or wrong.
+ */
+password: Secret | null, } | { "kind": "setAttributes", items: Array<ItemRef>, 
+/**
+ * `null` leaves an attribute as it is.
+ */
+readOnly: boolean | null, hidden: boolean | null, 
+/**
+ * Also everything inside the folders among the items.
+ */
+recursive: boolean, } | { "kind": "checksum", items: Array<ItemRef>, algorithm: ChecksumAlgorithm, } | { "kind": "restore", 
 /**
  * `RecycledItem::id`.
  */
@@ -409,7 +495,7 @@ items: Array<string>, } | { "kind": "purge",
  */
 items: Array<string>, };
 
-export type OperationKind = "copy" | "move" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore" | "purge";
+export type OperationKind = "copy" | "move" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore" | "purge" | "setAttributes" | "checksum";
 
 export type OperationList = { items: Array<OperationStatus>, };
 
@@ -497,7 +583,7 @@ export type RenameProblems = {
  */
 problems: Array<ErrorInfo | null>, };
 
-export type Resolution = "merge" | "replace" | "keepBoth" | "skip";
+export type Resolution = "merge" | "replace" | "keepBoth" | "keepNewer" | "skip";
 
 export type ResolveConflicts = { task: TaskId, decisions: Array<ConflictDecision>, };
 
@@ -530,6 +616,11 @@ export type SearchResults = { session: number, hits: Array<SearchHit>, total: nu
 incomplete: boolean, };
 
 export type SearchScope = "names" | "contents";
+
+/**
+ * Text that logs and error messages never show.
+ */
+export type Secret = string;
 
 export type SetClipboard = { items: Array<ItemRef>, effect: TransferEffect, };
 
@@ -580,7 +671,21 @@ export type ShellVerb = { id: number, label: string,
  */
 icon: string | null, enabled: boolean, children: Array<ShellVerb>, };
 
+/**
+ * The ranges of File Explorer.
+ */
+export type SizeRange = "empty" | "tiny" | "small" | "medium" | "large" | "huge" | "gigantic" | "unknown";
+
 export type SortKey = "name" | "modified" | "created" | "size" | "kind" | "tag";
+
+/**
+ * One limit for all transfers together, kept until it is changed.
+ */
+export type SpeedLimit = { 
+/**
+ * `null` means no limit.
+ */
+bytesPerSecond: number | null, };
 
 export type StartOperation = { operation: Operation, origin: Origin, };
 
@@ -622,11 +727,30 @@ export type TransferEffect = "copy" | "move" | "link";
 
 export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest" } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "failed" };
 
-export type ViewSpec = { sort: SortKey, descending: boolean, foldersFirst: boolean, showHidden: boolean, collation: ChineseCollation, 
+/**
+ * Rows must meet every condition that is set.
+ */
+export type ViewSpec = { sort: SortKey, descending: boolean, foldersFirst: boolean, 
+/**
+ * Groups come first in the row order, `folders_first` and `sort` apply inside them.
+ */
+group: GroupKey | null, showHidden: boolean, 
+/**
+ * Also items that are both hidden and system.
+ */
+showProtected: boolean, collation: ChineseCollation, 
 /**
  * Text typed to filter the folder; matched like a search, pinyin included.
  */
-filter: string, };
+filter: string, 
+/**
+ * Only these kinds. Empty means all.
+ */
+kinds: Array<FileKind>, 
+/**
+ * Only items with at least one of these tag identifiers. Empty means all.
+ */
+tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, };
 
 /**
  * Size and address of a picture; enough to lay out a gallery before decoding anything.
@@ -678,10 +802,15 @@ export interface Commands {
   "ops.pause": { params: TaskParams; result: Empty };
   "ops.resume": { params: TaskParams; result: Empty };
   "ops.cancel": { params: TaskParams; result: Empty };
+  "ops.retryFailed": { params: TaskParams; result: Empty };
   "ops.resolve": { params: ResolveConflicts; result: Empty };
   "ops.list": { params: Empty; result: OperationList };
+  "ops.speedLimit": { params: Empty; result: SpeedLimit };
+  "ops.setSpeedLimit": { params: SpeedLimit; result: Empty };
+  "ops.blockers": { params: BlockersParams; result: Blockers };
   "ops.checkRename": { params: CheckRename; result: RenameProblems };
   "ops.undo": { params: Empty; result: TaskParams };
+  "ops.undoEntry": { params: JournalEntryParams; result: TaskParams };
   "ops.redo": { params: Empty; result: TaskParams };
   "ops.recycled": { params: Empty; result: RecycledItems };
   "ops.journal": { params: JournalQuery; result: Journal };
@@ -695,7 +824,8 @@ export interface Commands {
   "media.visuals": { params: ItemsParams; result: Visuals };
   "media.preview": { params: ItemParams; result: Preview };
   "media.properties": { params: ItemParams; result: Properties };
-  "media.applyEdit": { params: ApplyImageEdit; result: EditStarted };
+  "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
+  "media.cancelEdit": { params: EditTask; result: Empty };
   "media.suggestEdit": { params: ItemParams; result: EditSuggestion };
   "media.restoreOriginal": { params: ItemsParams; result: Empty };
   "media.cacheInfo": { params: Empty; result: CacheInfo };
@@ -750,10 +880,13 @@ export interface Events {
   "app.updateStatusChanged": UpdateStatus;
   "settings.changed": SettingsChanged;
   "browse.progress": ListingProgress;
+  "browse.groups": ListingGroups;
   "browse.locationsChanged": Locations;
   "ops.statusChanged": OperationStatus;
   "ops.itemsChanged": ItemsChanged;
+  "ops.checksums": Checksums;
   "search.indexStatusChanged": IndexStatus;
+  "media.editProgress": EditProgress;
   "library.changed": LibraryChanged;
   "shell.dragOver": DragOver;
   "shell.clipboardChanged": ClipboardFiles;

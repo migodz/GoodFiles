@@ -4,7 +4,7 @@
 //! elevation and undo work the same way everywhere. Changes requested by AI or MCP carry
 //! their origin and only run from a plan the user approved.
 
-use crate::{Empty, ErrorInfo, FileKind, ItemRef, TaskId, TimestampMs, contract};
+use crate::{Empty, ErrorInfo, FileKind, ItemRef, Secret, TaskId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -41,17 +41,42 @@ pub enum Operation {
         name: String,
         template: Option<String>,
     },
+    /// Saves the picture or text of the clipboard as a file.
+    CreateFromClipboard {
+        parent: String,
+        /// Without extension, which follows from the content. `null` chooses a name.
+        name: Option<String>,
+    },
     CreateShortcut {
         items: Vec<ItemRef>,
         target: String,
     },
     Compress {
         items: Vec<ItemRef>,
+        /// Its extension chooses the format.
         archive: String,
+        level: CompressionLevel,
+        /// For formats that can be encrypted.
+        password: Option<Secret>,
     },
     Extract {
         archives: Vec<ItemRef>,
         target: String,
+        /// Fails with `passwordRequired` when it is missing or wrong.
+        password: Option<Secret>,
+    },
+    SetAttributes {
+        items: Vec<ItemRef>,
+        /// `null` leaves an attribute as it is.
+        read_only: Option<bool>,
+        hidden: Option<bool>,
+        /// Also everything inside the folders among the items.
+        recursive: bool,
+    },
+    /// Reads files without changing them. The result arrives as `ops.checksums`.
+    Checksum {
+        items: Vec<ItemRef>,
+        algorithm: ChecksumAlgorithm,
     },
     /// Puts items of the recycle bin back where they were.
     Restore {
@@ -63,6 +88,24 @@ pub enum Operation {
         /// `RecycledItem::id`. Empty means everything.
         items: Vec<String>,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum CompressionLevel {
+    Store,
+    Fast,
+    Normal,
+    Best,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum ChecksumAlgorithm {
+    Md5,
+    Sha1,
+    Sha256,
+    Sha512,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -149,6 +192,8 @@ pub enum OperationKind {
     Extract,
     Restore,
     Purge,
+    SetAttributes,
+    Checksum,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -189,6 +234,8 @@ pub enum Resolution {
     Merge,
     Replace,
     KeepBoth,
+    /// Replaces only when the incoming file is newer, otherwise skips it.
+    KeepNewer,
     Skip,
 }
 
@@ -244,6 +291,47 @@ pub struct RecycledItems {
     pub items: Vec<RecycledItem>,
 }
 
+/// Results of a finished `Checksum` operation.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Checksums {
+    pub task: TaskId,
+    pub algorithm: ChecksumAlgorithm,
+    pub items: Vec<FileChecksum>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct FileChecksum {
+    pub path: String,
+    /// Lower case hexadecimal digits.
+    pub value: String,
+}
+
+/// One limit for all transfers together, kept until it is changed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeedLimit {
+    /// `null` means no limit.
+    pub bytes_per_second: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct BlockersParams {
+    pub paths: Vec<String>,
+}
+
+/// Applications that have at least one of the paths open.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Blockers {
+    pub apps: Vec<BlockingApp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct BlockingApp {
+    pub name: String,
+    pub process_id: u32,
+}
+
 /// Checks new names without changing anything.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct CheckRename {
@@ -279,6 +367,12 @@ pub struct JournalQuery {
     pub before: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct JournalEntryParams {
+    /// `JournalEntry::id`.
+    pub entry: String,
+}
+
 contract! {
     commands {
         /// Returns at once; progress arrives as `ops.statusChanged`.
@@ -286,10 +380,19 @@ contract! {
         Pause = "ops.pause" (TaskParams) -> Empty;
         Resume = "ops.resume" (TaskParams) -> Empty;
         Cancel = "ops.cancel" (TaskParams) -> Empty;
+        /// Tries the failed items of a `partial` or `failed` operation again.
+        RetryFailed = "ops.retryFailed" (TaskParams) -> Empty;
         Resolve = "ops.resolve" (ResolveConflicts) -> Empty;
         ListOperations = "ops.list" (Empty) -> OperationList;
+        GetSpeedLimit = "ops.speedLimit" (Empty) -> SpeedLimit;
+        SetSpeedLimit = "ops.setSpeedLimit" (SpeedLimit) -> Empty;
+        /// For the `inUse` error. Empty when Windows cannot tell.
+        FindBlockers = "ops.blockers" (BlockersParams) -> Blockers;
         CheckNames = "ops.checkRename" (CheckRename) -> RenameProblems;
         Undo = "ops.undo" (Empty) -> TaskParams;
+        /// Undoes one entry of the journal, such as a change made by AI or an MCP client, and
+        /// leaves later ones in place.
+        UndoEntry = "ops.undoEntry" (JournalEntryParams) -> TaskParams;
         Redo = "ops.redo" (Empty) -> TaskParams;
         GetRecycled = "ops.recycled" (Empty) -> RecycledItems;
         GetJournal = "ops.journal" (JournalQuery) -> Journal;
@@ -298,5 +401,6 @@ contract! {
     events {
         OperationStatus = "ops.statusChanged";
         ItemsChanged = "ops.itemsChanged";
+        Checksums = "ops.checksums";
     }
 }

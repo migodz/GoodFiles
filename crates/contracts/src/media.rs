@@ -4,7 +4,7 @@
 //! `https://thumb.goodfiles.example/<token>?w=<px>` and the host answers from its cache or
 //! decodes on demand; a cancelled request cancels the decoding.
 
-use crate::{Empty, ItemRef, TaskId, TimestampMs, contract};
+use crate::{Empty, ErrorInfo, ItemRef, TaskId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -202,8 +202,19 @@ pub struct ApplyImageEdit {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
-pub struct EditStarted {
+pub struct EditTask {
     pub task: TaskId,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EditProgress {
+    pub task: TaskId,
+    pub done: u32,
+    pub total: u32,
+    /// Pictures that could not be saved; their originals are unchanged.
+    pub failures: Vec<ErrorInfo>,
+    /// Nothing follows, also after `media.cancelEdit`.
+    pub finished: bool,
 }
 
 /// Values suggested by the "automatic" button.
@@ -226,11 +237,15 @@ contract! {
         GetVisuals = "media.visuals" (ItemsParams) -> Visuals;
         GetPreview = "media.preview" (ItemParams) -> Preview;
         GetProperties = "media.properties" (ItemParams) -> Properties;
-        ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditStarted;
+        ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;
+        /// Keeps the pictures that are already saved.
+        CancelEdit = "media.cancelEdit" (EditTask) -> Empty;
         SuggestEdit = "media.suggestEdit" (ItemParams) -> EditSuggestion;
         RestoreOriginal = "media.restoreOriginal" (ItemsParams) -> Empty;
         GetCacheInfo = "media.cacheInfo" (Empty) -> CacheInfo;
         ClearCache = "media.clearCache" (Empty) -> CacheInfo;
     }
-    events {}
+    events {
+        EditProgress = "media.editProgress";
+    }
 }
