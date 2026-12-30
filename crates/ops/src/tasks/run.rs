@@ -339,7 +339,16 @@ impl Shared {
         let broken = elevated.filter(|elevated| elevated.is_broken());
         let finished = if let Some(elevated) = &broken {
             // Only when the helper is gone can the disk tell what it still did.
-            elevated.end();
+            if !elevated.end() {
+                let (journal, elevated) = (self.journal.clone(), elevated.clone());
+                std::thread::spawn(move || {
+                    elevated.wait();
+                    drop(running);
+                    let _ = journal.recover();
+                });
+                task.lock().can_undo = false;
+                return;
+            }
             drop(running);
             None
         } else if attempt.control.is_cancelled()

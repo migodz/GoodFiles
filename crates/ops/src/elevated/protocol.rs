@@ -15,7 +15,7 @@ use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 
 /// Both sides come from the same build. An update between their starts must not mix them.
-pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " 1");
+pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " 2");
 
 /// Largest message: enough for a group of files with the longest paths.
 const LARGEST: usize = 8 << 20;
@@ -48,6 +48,9 @@ pub enum Request {
     Unrecycle(PathBuf, PathBuf),
     /// Contents of a folder for the interface, see `ops.readProtected`.
     Read(PathBuf),
+    /// Asks for nothing, but shows that the application is still there while the user thinks
+    /// about a question or has paused the operation.
+    Wait,
 }
 
 #[derive(Debug)]
@@ -140,6 +143,7 @@ impl Request {
             Self::Recycle(path) => out.paths(14, &[path]),
             Self::Unrecycle(place, to) => out.paths(15, &[place, to]),
             Self::Read(path) => out.paths(16, &[path]),
+            Self::Wait => out.byte(18),
             Self::KeepsAll(original, copy) => out.paths(17, &[original, copy]),
         }
         send(to, &out.0)
@@ -170,6 +174,7 @@ impl Request {
             15 => Self::Unrecycle(input.path()?, input.path()?),
             16 => Self::Read(input.path()?),
             17 => Self::KeepsAll(input.path()?, input.path()?),
+            18 => Self::Wait,
             _ => return Err(ErrorKind::InvalidData.into()),
         };
         input.end(request)
@@ -178,7 +183,7 @@ impl Request {
     /// Every path that the request names.
     pub fn paths(&self) -> Vec<&Path> {
         match self {
-            Self::Hello { .. } => vec![],
+            Self::Hello { .. } | Self::Wait => vec![],
             Self::Facts(path)
             | Self::List(path)
             | Self::CreateFolder(path, None)

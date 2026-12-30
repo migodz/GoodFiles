@@ -4,14 +4,17 @@ use crate::com::wide;
 use std::io;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::path::PathBuf;
-use windows::Win32::Foundation::{ERROR_NOT_ALL_ASSIGNED, GetLastError, HANDLE, LUID, WIN32_ERROR};
+use windows::Win32::Foundation::{
+    ERROR_NOT_ALL_ASSIGNED, FILETIME, GetLastError, HANDLE, LUID, WAIT_TIMEOUT, WIN32_ERROR,
+};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, SE_PRIVILEGE_ENABLED,
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_PRIVILEGES_ATTRIBUTES,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
+    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
+    WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -32,19 +35,51 @@ pub fn own_program() -> io::Result<PathBuf> {
     program(unsafe { GetCurrentProcess() })
 }
 
-pub fn program_of(process: u32) -> io::Result<PathBuf> {
-    // SAFETY: Ordinary call; the new handle has one owner.
-    let open = || unsafe {
-        OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process)
-            .map(|handle| OwnedHandle::from_raw_handle(handle.0))
-            .map_err(error)
-    };
-    let process = open().or_else(|refused| {
-        // It may belong to another user, when the user entered the account of an administrator.
-        let _allowed = Privilege::enable("SeDebugPrivilege").map_err(|_| refused)?;
-        open()
-    })?;
-    program(handle(&process))
+/// Another process. Its number belongs to it as long as this is kept, even after its end.
+pub struct Peer(OwnedHandle);
+
+impl Peer {
+    pub fn open(process: u32) -> io::Result<Self> {
+        let rights = PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE;
+        // SAFETY: Ordinary call; the new handle has one owner.
+        let open = || unsafe {
+            OpenProcess(rights, false, process)
+                .map(|handle| OwnedHandle::from_raw_handle(handle.0))
+                .map_err(error)
+        };
+        let process = open().or_else(|refused| {
+            // It may belong to another user, when the user entered the account of an
+            // administrator.
+            let _allowed = Privilege::enable("SeDebugPrivilege").map_err(|_| refused)?;
+            open()
+        })?;
+        Ok(Self(process))
+    }
+
+    /// The file from which it runs, under the name that the file has now.
+    pub fn program(&self) -> io::Result<PathBuf> {
+        program(handle(&self.0))
+    }
+
+    pub fn is_running(&self) -> bool {
+        // SAFETY: The handle is open.
+        unsafe { WaitForSingleObject(handle(&self.0), 0) == WAIT_TIMEOUT }
+    }
+
+    /// Whether it began before this process. A process that began later cannot have started this
+    /// one, and only has the number of the one that did.
+    pub fn is_older(&self) -> io::Result<bool> {
+        // SAFETY: The handle of the own process needs no closing.
+        Ok(began(handle(&self.0))? <= began(unsafe { GetCurrentProcess() })?)
+    }
+}
+
+fn began(process: HANDLE) -> io::Result<u64> {
+    let [mut began, mut ended, mut kernel, mut user] = [FILETIME::default(); 4];
+    // SAFETY: The four times live until the call returns.
+    unsafe { GetProcessTimes(process, &mut began, &mut ended, &mut kernel, &mut user) }
+        .map_err(error)?;
+    Ok(u64::from(began.dwHighDateTime) << 32 | u64::from(began.dwLowDateTime))
 }
 
 fn program(process: HANDLE) -> io::Result<PathBuf> {

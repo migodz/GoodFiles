@@ -16,24 +16,34 @@
 //!   are used. Computers in the network are refused, and other users except administrators,
 //!   because the user may enter the account of one.
 //! - The helper is the client. It asks Windows which process created the pipe and only obeys
-//!   `goodfiles.exe` from its own folder. It forbids the other side to act in its name.
+//!   `goodfiles.exe` from its own folder. It holds on to that process and to its file while it
+//!   checks them, and forbids the other side to act in its name.
 //! - The application asks Windows which process connected and only speaks to the one that it
 //!   started. It holds on to that process, so that the number cannot be used again.
+//! - Both check that the program of the other side is signed by the same publisher, see `trust`.
+//!   The application does so before it starts the helper, whose file it holds until then.
+//! - The helper loads libraries from the folder of Windows only, also those that Windows loads
+//!   before `main`, see `build.rs`: its own folder can usually be written by the user.
 //! - The helper takes exact paths only, serves one attempt, and ends with the application, with
-//!   the attempt, or when nothing was asked for half an hour.
+//!   the attempt, or when the application has been silent for half an hour.
 //!
-//! What remains: a program that already runs as this user can start the real helper itself, or
-//! change `goodfiles.exe` in memory, as it could change any installer that the user is about to
-//! confirm. Windows does not separate programs of one user; the question that it asks, with the
-//! signature of the helper, is the limit.
+//! What remains: a program that already runs as this user can change `goodfiles.exe` in memory,
+//! or have it load a foreign library, as it could with any installer that the user is about to
+//! confirm. Windows does not separate programs of one user; the question that it asks is the
+//! limit. An operation works with paths, too: whoever may write to a folder can replace a folder
+//! inside with a link between two steps. The steps do not follow a link that is the item itself
+//! or the folder that is listed; links above that are not refused, because the user may well work
+//! in a folder that is reached through one.
 //!
 //! # When the connection breaks
 //!
 //! Then nobody knows whether the last step happened. All steps fail from then on, and
-//! [`Records`] stops the journal from hearing that something did not happen. To the journal this is
-//! the same as a crash: drop [`Elevated`], which waits until the helper has ended, drop the
-//! running operation without finishing it, and call `recover`, which looks at the disk. What recovery must clean up may need administrator rights as well;
-//! it then waits until it can be reached, see `Journal::recover`.
+//! [`Records`] stops the journal from hearing that something did not happen. To the journal this
+//! is the same as a crash: call [`Elevated::end`], and only when the helper has ended drop the
+//! running operation without finishing it and call `recover`, which looks at the disk. A step on a
+//! network drive that does not answer can keep the helper for long; [`Elevated::wait`] waits for
+//! that. What recovery must clean up may need administrator rights as well; it then waits until it
+//! can be reached, see `Journal::recover`.
 
 #[cfg(windows)]
 mod drives;
@@ -51,12 +61,17 @@ mod serve;
 mod start;
 #[cfg(test)]
 mod tests;
+#[cfg(windows)]
+mod trust;
 
 #[cfg(windows)]
 pub use helper::run as run_helper;
+#[cfg(windows)]
+pub use trust::is_signed;
 
 use crate::disk::{Disk, Facts};
-use crate::effects::{Effect, Recorder};
+use crate::effects::{Effect, Recorder, Stamp};
+use crate::paths::shown;
 use gf_contracts::ops::ProtectedEntries;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -64,7 +79,8 @@ use protocol::{Reply, Request, write_answer};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Condvar, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// Steps that can run at the same time: the threads of a transfer, and some more.
 const CONNECTIONS: usize = 12;
@@ -74,12 +90,27 @@ trait Link: Read + Write + Send {}
 
 impl<T: Read + Write + Send> Link for T {}
 
+/// How often the helper hears that the application is still there, well within the time after
+/// which it gives up.
+const SIGN_OF_LIFE: Duration = Duration::from_secs(10 * 60);
+
+/// How long the end of the helper is waited for: longer than writing out what a fast drive has in
+/// its memory.
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Waits for the end of the helper, and tells whether it ended in that time.
+type Ended = Box<dyn Fn(Duration) -> bool + Send + Sync>;
+
 /// The disk as administrators can use it. Dropping it ends the helper.
 pub struct Elevated {
+    links: Arc<Links>,
+    ended: Ended,
+}
+
+/// The connections to the helper.
+struct Links {
     state: Mutex<State>,
     changed: Condvar,
-    /// Waits until the helper has ended.
-    ended: Box<dyn Fn() + Send + Sync>,
 }
 
 struct State {
@@ -109,19 +140,11 @@ impl Elevated {
 
     /// `links` all lead to the same helper, for whose end `ended` waits.
     fn new(
-        links: Vec<Box<dyn Link>>,
+        mut links: Vec<Box<dyn Link>>,
         user: &str,
-        ended: impl Fn() + Send + Sync + 'static,
+        sign_of_life: Duration,
+        ended: impl Fn(Duration) -> bool + Send + Sync + 'static,
     ) -> io::Result<Self> {
-        let elevated = Self {
-            state: Mutex::new(State {
-                idle: links,
-                broken: false,
-            }),
-            changed: Condvar::new(),
-            ended: Box::new(ended),
-        };
-        let mut links = std::mem::take(&mut elevated.lock().idle);
         for link in &mut links {
             let hello = Request::Hello {
                 version: protocol::VERSION.into(),
@@ -132,28 +155,109 @@ impl Elevated {
                 return Err(ErrorKind::ConnectionRefused.into());
             }
         }
-        elevated.lock().idle = links;
-        Ok(elevated)
+        let links = Arc::new(Links {
+            state: Mutex::new(State {
+                idle: links,
+                broken: false,
+            }),
+            changed: Condvar::new(),
+        });
+        let living = links.clone();
+        std::thread::Builder::new()
+            .name("elevated".into())
+            .spawn(move || living.show_life(sign_of_life))?;
+        Ok(Self {
+            links,
+            ended: Box::new(ended),
+        })
     }
 
     /// The helper is gone, and it is not known whether the last steps happened.
     pub fn is_broken(&self) -> bool {
-        self.lock().broken
+        self.links.lock().broken
     }
 
     /// Contents of a folder, for the interface.
     pub fn read(&self, folder: &Path) -> Result<ProtectedEntries> {
         let mut entries = vec![];
-        self.ask(&Request::Read(there(folder)), &mut never, &mut |reply| {
-            match reply {
-                Reply::Protected(part) => entries.extend(part),
-                other => return Some(other),
-            }
-            None
-        })
-        .and_then(done)
-        .map_err(|e| crate::paths::failed(&e, folder))?;
+        self.links
+            .ask(&Request::Read(there(folder)), &mut never, &mut |reply| {
+                match reply {
+                    Reply::Protected(part) => entries.extend(part),
+                    other => return Some(other),
+                }
+                None
+            })
+            .and_then(done)
+            .map_err(|e| crate::paths::failed(&e, folder))?;
         Ok(ProtectedEntries { entries })
+    }
+
+    fn simple(&self, request: &Request) -> io::Result<Reply> {
+        self.links.ask(request, &mut never, &mut Some)
+    }
+
+    /// Ends the helper. Every step fails from now on. `false` when the helper is still in the
+    /// middle of a step after a minute: then the disk cannot be asked yet what happened.
+    pub fn end(&self) -> bool {
+        // It may be in the middle of steps whose answers nobody hears.
+        !self.links.cut() || (self.ended)(PATIENCE)
+    }
+
+    /// Waits until the helper has ended, however long that takes. After [`Elevated::end`].
+    pub fn wait(&self) {
+        while !(self.ended)(PATIENCE) {}
+    }
+
+    fn with_steps(
+        &self,
+        request: &Request,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Reply> {
+        let mut stopped = None;
+        let mut step = |bytes| {
+            step(bytes).inspect_err(|error| stopped = Some(error.clone()))?;
+            Ok(())
+        };
+        let reply = self.links.ask(request, &mut step, &mut Some);
+        match (reply, stopped) {
+            // Its own reason, not that of the helper, which only knows that it was stopped.
+            (Ok(Reply::Io(_) | Reply::Failed(_)) | Err(_), Some(stopped)) => Err(stopped),
+            (Ok(Reply::Failed(error)), None) => Err(error),
+            (Ok(reply), _) => Ok(reply),
+            (Err(error), None) => Err(ErrorInfo::from_io(&error)),
+        }
+    }
+}
+
+impl Links {
+    /// Says at intervals that the application is still there.
+    fn show_life(&self, interval: Duration) {
+        loop {
+            let (mut state, _) = self
+                .changed
+                .wait_timeout_while(self.lock(), interval, |state| !state.broken)
+                .unwrap_or_else(|e| e.into_inner());
+            if state.broken {
+                return;
+            }
+            // When all are busy, the helper has something to do.
+            let link = state.idle.pop();
+            drop(state);
+            if let Some(link) = link {
+                let _ = self.ask_on(link, &Request::Wait, &mut never, &mut Some);
+            }
+        }
+    }
+
+    /// Closes the connections, and tells whether they were broken before.
+    fn cut(&self) -> bool {
+        let mut state = self.lock();
+        state.idle.clear();
+        let broken = std::mem::replace(&mut state.broken, true);
+        drop(state);
+        self.changed.notify_all();
+        broken
     }
 
     /// Sends a request and returns the last reply. `part` receives the ones before and returns
@@ -164,7 +268,16 @@ impl Elevated {
         step: &mut dyn FnMut(u64) -> Result<()>,
         part: &mut dyn FnMut(Reply) -> Option<Reply>,
     ) -> io::Result<Reply> {
-        let mut link = self.take()?;
+        self.ask_on(self.take()?, request, step, part)
+    }
+
+    fn ask_on(
+        &self,
+        mut link: Box<dyn Link>,
+        request: &Request,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+        part: &mut dyn FnMut(Reply) -> Option<Reply>,
+    ) -> io::Result<Reply> {
         let result = exchange(&mut *link, request, step, part);
         let mut state = self.lock();
         match result {
@@ -197,46 +310,6 @@ impl Elevated {
 
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    fn simple(&self, request: &Request) -> io::Result<Reply> {
-        self.ask(request, &mut never, &mut Some)
-    }
-
-    fn with_steps(
-        &self,
-        request: &Request,
-        step: &mut dyn FnMut(u64) -> Result<()>,
-    ) -> Result<Reply> {
-        let mut stopped = None;
-        let mut step = |bytes| {
-            step(bytes).inspect_err(|error| stopped = Some(error.clone()))?;
-            Ok(())
-        };
-        let reply = self.ask(request, &mut step, &mut Some);
-        match (reply, stopped) {
-            // Its own reason, not that of the helper, which only knows that it was stopped.
-            (Ok(Reply::Io(_) | Reply::Failed(_)) | Err(_), Some(stopped)) => Err(stopped),
-            (Ok(Reply::Failed(error)), None) => Err(error),
-            (Ok(reply), _) => Ok(reply),
-            (Err(error), None) => Err(ErrorInfo::from_io(&error)),
-        }
-    }
-}
-
-impl Elevated {
-    /// Ends the helper. Every step fails from now on.
-    pub fn end(&self) {
-        let mut state = self.lock();
-        state.idle.clear();
-        let broken = std::mem::replace(&mut state.broken, true);
-        drop(state);
-        self.changed.notify_all();
-        if broken {
-            // It may still be in the middle of steps whose answers nobody hears. The disk can
-            // only be asked what happened when these are over.
-            (self.ended)();
-        }
     }
 }
 
@@ -287,6 +360,23 @@ fn done(reply: Reply) -> io::Result<()> {
     }
 }
 
+/// Names an item in an error as the application knows it.
+fn as_asked(mut error: ErrorInfo, asked: &[&Path]) -> ErrorInfo {
+    let names = asked.iter().map(|path| (shown(&there(path)), shown(path)));
+    error.path = error.path.map(|path| named(path, names));
+    error
+}
+
+/// `names` tells under which path the helper finds an item, and which one the user sees.
+fn named(path: String, names: impl IntoIterator<Item = (String, String)>) -> String {
+    let below = |(there, here): (String, String)| {
+        let rest = path.strip_prefix(&there)?;
+        let inside = rest.is_empty() || rest.starts_with(std::path::is_separator);
+        inside.then(|| format!("{here}{rest}"))
+    };
+    names.into_iter().find_map(below).unwrap_or(path)
+}
+
 fn done_or_info(reply: io::Result<Reply>) -> Result<()> {
     match reply {
         Ok(Reply::Failed(error)) => Err(error),
@@ -313,18 +403,19 @@ impl Disk for Elevated {
 
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
         let mut entries = vec![];
-        self.ask(
-            &Request::List(there(folder)),
-            &mut never,
-            &mut |reply| match reply {
-                Reply::Entries(part) => {
-                    entries.extend(part);
-                    None
-                }
-                other => Some(other),
-            },
-        )
-        .and_then(done)?;
+        self.links
+            .ask(
+                &Request::List(there(folder)),
+                &mut never,
+                &mut |reply| match reply {
+                    Reply::Entries(part) => {
+                        entries.extend(part);
+                        None
+                    }
+                    other => Some(other),
+                },
+            )
+            .and_then(done)?;
         Ok(entries)
     }
 
@@ -333,9 +424,9 @@ impl Disk for Elevated {
     }
 
     fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
-        done_or_info(Ok(
-            self.with_steps(&Request::Copy(there(from), there(to)), step)?
-        ))
+        self.with_steps(&Request::Copy(there(from), there(to)), step)
+            .and_then(|reply| done_or_info(Ok(reply)))
+            .map_err(|error| as_asked(error, &[from, to]))
     }
 
     fn flush(&self, files: &[&Path]) -> io::Result<()> {
@@ -356,7 +447,8 @@ impl Disk for Elevated {
         b: &Path,
         step: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<bool> {
-        match self.with_steps(&Request::SameContents(there(a), there(b)), step)? {
+        let reply = self.with_steps(&Request::SameContents(there(a), there(b)), step);
+        match reply.map_err(|error| as_asked(error, &[a, b]))? {
             Reply::Same(same) => Ok(same),
             reply => done_or_info(Ok(reply)).and(Err(ErrorCode::Internal.into())),
         }
@@ -380,6 +472,7 @@ impl Disk for Elevated {
 
     fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
         done_or_info(self.simple(&Request::RemoveFile(there(path), *expected)))
+            .map_err(|error| as_asked(error, &[path]))
     }
 
     fn remove_folder(&self, path: &Path) -> io::Result<()> {
@@ -389,7 +482,9 @@ impl Disk for Elevated {
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         match self.simple(&Request::Recycle(there(path))) {
             Ok(Reply::Place(place)) => Ok(place),
-            reply => done_or_info(reply).and(Err(ErrorCode::Internal.into())),
+            reply => done_or_info(reply)
+                .map_err(|error| as_asked(error, &[path]))
+                .and(Err(ErrorCode::Internal.into())),
         }
     }
 
@@ -432,5 +527,20 @@ impl Recorder for Records<'_> {
     fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()> {
         self.check()?;
         self.recorder.settle(results)
+    }
+
+    fn reversed(&self, effects: &[u64]) -> Result<()> {
+        self.check()?;
+        self.recorder.reversed(effects)
+    }
+
+    fn kept(&self, effect: u64, stamp: Stamp) -> Result<()> {
+        self.check()?;
+        self.recorder.kept(effect, stamp)
+    }
+
+    fn refine(&self, effect: u64, parts: &[Effect]) -> Result<Vec<u64>> {
+        self.check()?;
+        self.recorder.refine(effect, parts)
     }
 }

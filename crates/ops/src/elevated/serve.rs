@@ -95,6 +95,7 @@ impl Serve<'_> {
         };
         let reply = match request {
             Request::Hello { .. } => return Err(ErrorKind::InvalidData.into()),
+            Request::Wait => Reply::Done,
             Request::Facts(path) => of_io(disk.facts(path).map(Reply::Facts)),
             Request::List(folder) => match disk.list(folder) {
                 Ok(entries) => {
@@ -141,6 +142,7 @@ impl Serve<'_> {
             Request::Recycle(path) => {
                 Reply::Failed(ErrorInfo::new(ErrorCode::NoRecycleBin).at(shown(path)))
             }
+            Request::Unrecycle(..) if !own_bin => Reply::Io(ErrorKind::PermissionDenied.into()),
             Request::Unrecycle(place, to) => plain(disk.unrecycle(place, to)),
         };
         match lost {

@@ -1,6 +1,7 @@
 //! The pipe between the application, which creates it, and the helper.
 
-use super::process::{error, handle, own_program, program_of};
+use super::process::{Peer, error, handle, own_program};
+use super::trust;
 use crate::com::wide;
 use crate::names::key;
 use std::fs::{File, OpenOptions};
@@ -10,8 +11,8 @@ use std::os::windows::io::{FromRawHandle, OwnedHandle};
 use std::path::Path;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    ERROR_IO_PENDING, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED, HLOCAL, LocalFree, WAIT_EVENT,
-    WAIT_OBJECT_0,
+    ERROR_BROKEN_PIPE, ERROR_IO_PENDING, ERROR_NO_DATA, ERROR_PIPE_BUSY, ERROR_PIPE_CONNECTED,
+    HLOCAL, LocalFree, WAIT_EVENT, WAIT_OBJECT_0,
 };
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
@@ -130,17 +131,23 @@ impl Listening {
         match result.map_err(error) {
             Ok(()) => {}
             Err(e) if is(&e, ERROR_PIPE_CONNECTED.0) => {}
+            // Someone connected and left already.
+            Err(e) if is(&e, ERROR_NO_DATA.0) => {}
             Err(e) if is(&e, ERROR_IO_PENDING.0) => self.pending = true,
             Err(e) => return Err(e),
         }
         Ok(())
     }
 
-    /// Waits until `helper` connects, whose number is `id`. Others are sent away.
+    /// Waits until `helper` connects, whose number is `id`. Others are sent away, and cannot
+    /// make this last longer than `until`.
     pub fn accept(mut self, helper: &OwnedHandle, id: u32, until: Instant) -> io::Result<Pipe> {
         loop {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return Err(ErrorKind::TimedOut.into());
+            }
             if self.pending {
-                let left = until.saturating_duration_since(Instant::now());
                 let waited = [handle(&self.pipe.event), handle(helper)];
                 // SAFETY: Both handles are open as long as this lasts.
                 let result =
@@ -151,8 +158,13 @@ impl Listening {
                     WAIT_EVENT(1) => return Err(ErrorKind::ConnectionRefused.into()),
                     _ => return Err(ErrorKind::TimedOut.into()),
                 }
-                self.pipe.finish(&self.call)?;
                 self.pending = false;
+                match self.pipe.finish(&self.call) {
+                    Err(e) if !is(&e, ERROR_NO_DATA.0) && !is(&e, ERROR_BROKEN_PIPE.0) => {
+                        return Err(e);
+                    }
+                    _ => {}
+                }
             }
             let mut client = 0;
             // SAFETY: Ordinary calls on an open pipe.
@@ -231,10 +243,10 @@ impl Write for Pipe {
     }
 }
 
-/// Opens the end of the helper, if the pipe was created by the program `expected`.
-pub fn open(name: &str, expected: &Path) -> io::Result<File> {
+/// Opens the end of the helper.
+pub fn open(name: &str) -> io::Result<File> {
     let until = Instant::now() + Duration::from_secs(10);
-    let pipe = loop {
+    loop {
         let opened = OpenOptions::new()
             .access_mode(USE)
             .share_mode(0)
@@ -245,16 +257,36 @@ pub fn open(name: &str, expected: &Path) -> io::Result<File> {
             Err(error) if is(&error, ERROR_PIPE_BUSY.0) && Instant::now() < until => {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            opened => break opened?,
+            opened => return opened,
         }
-    };
-    let mut server = 0;
-    // SAFETY: The pipe is open.
-    unsafe { GetNamedPipeServerProcessId(handle(&pipe), &mut server) }.map_err(error)?;
-    if key(program_of(server)?.as_os_str()) != key(expected.as_os_str()) {
-        return Err(ErrorKind::PermissionDenied.into());
     }
-    Ok(pipe)
+}
+
+/// The application that created all of the pipes, if it runs the program `expected`. It is
+/// that program as long as both results are kept.
+pub fn application(pipes: &[File], expected: &Path) -> io::Result<(Peer, File)> {
+    let creator = |pipe: &File| -> io::Result<u32> {
+        let mut process = 0;
+        // SAFETY: The pipe is open.
+        unsafe { GetNamedPipeServerProcessId(handle(pipe), &mut process) }.map_err(error)?;
+        Ok(process)
+    };
+    let refused = || io::Error::from(ErrorKind::PermissionDenied);
+    let first = creator(pipes.first().ok_or_else(refused)?)?;
+    let peer = Peer::open(first)?;
+    // From here on neither the number nor the file can become those of another program.
+    let file = trust::hold(expected)?;
+    for pipe in pipes {
+        if creator(pipe)? != first {
+            return Err(refused());
+        }
+    }
+    let same = key(peer.program()?.as_os_str()) == key(expected.as_os_str());
+    if same && peer.is_older()? && peer.is_running() {
+        Ok((peer, file))
+    } else {
+        Err(refused())
+    }
 }
 
 /// The program beside this one.
