@@ -192,3 +192,23 @@ test("the text of a tab has the same space on both sides", async ({ page }) => {
   });
   expect(right).toBe(left);
 });
+
+test("high contrast tells the keyboard from the current place", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.goto(open());
+  const here = page.locator("[data-area=sidebar] [aria-current=location]");
+  await expect(here).toHaveCSS("outline-width", "1px");
+  await page.getByRole("grid").waitFor();
+  await page.keyboard.press("F6");
+  await expect(here).toBeFocused();
+  await expect(here).toHaveCSS("outline-width", "2px");
+});
+
+test("high contrast shows where the floating sidebar ends", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await page.setViewportSize({ width: 960, height: 1040 });
+  await page.goto(open());
+  await page.locator("#folder-row-0").waitFor();
+  await page.keyboard.press("Control+b");
+  await expect(page.getByRole("dialog")).toHaveCSS("outline-style", "solid");
+});

@@ -569,3 +569,85 @@ test("dragging the scroll bar never leaves a gap, whether fast or slow", async (
   }
   await page.mouse.up();
 });
+
+const banner = (page: Page) => page.getByRole("alert");
+
+test("a folder whose reading was interrupted says so and keeps its rows", async ({ page }) => {
+  await page.goto(open({ state: "interrupted", rows: "400" }));
+  const last = page.locator("#folder-row-5");
+  await expect(last).toBeVisible();
+  const before = await last.boundingBox();
+  await expect(page.getByText("正在读取")).toBeVisible();
+
+  await expect(banner(page)).toContainText("无法连接到此位置");
+  await expect(banner(page)).toContainText("仅显示已载入的项目");
+  await expect(page.getByText("正在读取")).toHaveCount(0);
+  await expect(page.getByText("已载入 400 个项目")).toBeVisible();
+  // Nobody loses the row they point at, or the keyboard.
+  expect(await last.boundingBox()).toEqual(before);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await expect(banner(page)).toBeInViewport({ ratio: 1 });
+
+  await page.keyboard.press("End");
+  await expect(page.locator("#folder-row-399")).toBeInViewport({ ratio: 1 });
+  await expect(banner(page)).toBeInViewport({ ratio: 1 });
+  await page.getByRole("button", { name: "重试" }).click();
+  await expect(banner(page)).toHaveCount(0);
+  await expect(page.getByText("400 个项目", { exact: true })).toBeVisible();
+});
+
+test("reading can be stopped, and what was read stays", async ({ page }) => {
+  await page.goto(open({ state: "loading" }));
+  const stop = page.getByRole("button", { name: "停止" });
+  await stop.focus();
+  await page.keyboard.press("Enter");
+  await expect(banner(page)).toContainText("已停止读取");
+  await expect(page.getByText("已载入 16 个项目")).toBeVisible();
+  await expect(page.locator("#folder-row-0")).toBeVisible();
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+/** Leaves a long folder that was scrolled down, and comes back while only half of it is there. */
+async function comeBack(page: Page) {
+  await page.goto(open({ state: "parts", rows: "400" }));
+  await expect(page.getByText("400 个项目", { exact: true })).toBeVisible();
+  await page.locator("#folder-row-0").hover();
+  await page.mouse.wheel(0, 12_000);
+  await expect.poll(() => topOf(page)).toBe(12_000);
+  await page.getByRole("navigation").first().getByText("Data (D:)").click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Data (D:)");
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("工作");
+  await expect(page.getByText("正在读取")).toBeVisible();
+}
+const complete = (page: Page) =>
+  expect(page.getByText("400 个项目", { exact: true })).toBeVisible();
+
+test("a press while the rest arrives does not keep the old position away", async ({ page }) => {
+  await comeBack(page);
+  const box = await page.getByRole("tablist").boundingBox();
+  await page.mouse.click((box?.x ?? 0) + 40, (box?.y ?? 0) + 10);
+  await complete(page);
+  await expect.poll(() => topOf(page)).toBe(12_000);
+});
+
+test("scrolling while the rest arrives chooses the position", async ({ page }) => {
+  await comeBack(page);
+  await page.locator("[data-scroll-area]").hover();
+  const start = await topOf(page);
+  await page.mouse.wheel(0, -2000);
+  await expect.poll(() => topOf(page)).toBe(start - 2000);
+  await complete(page);
+  expect(await topOf(page)).toBe(start - 2000);
+});
+
+test("the scroll bar while the rest arrives chooses the position", async ({ page }) => {
+  await comeBack(page);
+  const bar = await page.locator('[data-scroll-area] + [aria-hidden="true"]').boundingBox();
+  if (!bar) throw new Error("No scroll bar");
+  await page.mouse.move(bar.x + bar.width / 2, bar.y + 1);
+  await page.mouse.down();
+  await page.mouse.up();
+  await complete(page);
+  expect(await topOf(page)).toBeLessThan(100);
+});

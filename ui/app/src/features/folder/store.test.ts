@@ -1,9 +1,10 @@
 import type { ViewSpec } from "@goodfiles/contracts";
 import { encodeEntries, encodeOrder } from "@goodfiles/contracts/testing";
-import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
 import { activeTab, navigate, placeOf } from "../../core/navigation";
 import {
+  chosePosition,
   closeFolder,
   leaveFolder,
   openFolder,
@@ -43,8 +44,11 @@ async function fail(request: Request | undefined, code = "offline"): Promise<voi
   await settle();
 }
 
-const progress = (listing: number, code: string) =>
-  receive.message({ event: "browse.progress", data: { listing, error: { code } } });
+const progress = (listing: number, code: string | null, complete = false) =>
+  receive.message({
+    event: "browse.progress",
+    data: { listing, complete, error: code === null ? null : { code } },
+  });
 
 function order(listing: number, revision: number, names: string[], complete = true): void {
   const entries = names.map((name) => ({ name, kind: "text" as const }));
@@ -146,25 +150,54 @@ test("coming back restores the selection when the items arrive in parts", async 
   expect(get()).toMatchObject({ current: 3, reveal: { top: 70 } });
 });
 
-test.each(["wheel", "pointerdown"])(
-  "a %s while the rest arrives keeps the position and restores the selection",
-  async (type) => {
-    const work = place("D:");
-    const names = ["a", "b", "c", "d"];
+describe("while the rest of a folder arrives that was seen before", () => {
+  const work = place("D:");
+  const names = ["a", "b", "c", "d"];
+  const chosen = () => [...get().selection.in(Uint32Array.of(0, 1, 2, 3))];
+  let listing: number;
+
+  beforeEach(async () => {
     void openFolder(work);
     await arrive("D:", names);
     select(0);
     select(3, "toggle");
     leaveFolder(work, 70);
     void openFolder(work);
-    const listing = await arrive("D:", names.slice(0, 2), false);
+    listing = await arrive("D:", names.slice(0, 2), false);
+  });
+
+  test("scrolling keeps the position and restores the selection", () => {
     const { reveal } = get();
-    listeners.get(type)?.();
+    chosePosition();
     order(listing, 2, names);
-    expect([...get().selection.in(Uint32Array.of(0, 1, 2, 3))]).toEqual([0, 3]);
+    expect(chosen()).toEqual([0, 3]);
     expect(get().reveal).toBe(reveal);
-  },
-);
+  });
+
+  test("a press does not count as scrolling", () => {
+    const { reveal } = get();
+    listeners.get("pointerdown")?.();
+    order(listing, 2, names);
+    expect(get().reveal).not.toBe(reveal);
+    expect(get().reveal).toEqual({ top: 70 });
+  });
+
+  test("the position is reached as soon as there are enough rows", () => {
+    const { reveal } = get();
+    order(listing, 2, names.slice(0, 3), false);
+    expect(get().reveal).not.toBe(reveal);
+    expect(get().reveal).toEqual({ top: 70 });
+  });
+
+  test("leaving again remembers where the reader went, and the whole selection", async () => {
+    chosePosition();
+    leaveFolder(work, 30);
+    void openFolder(work);
+    await arrive("D:", names);
+    expect(chosen()).toEqual([0, 3]);
+    expect(get().reveal).toEqual({ top: 30 });
+  });
+});
 
 test("answers that come after another folder was chosen change nothing", async () => {
   void openFolder(place("D:"));
@@ -225,6 +258,19 @@ test("an error while reading is shown whenever it comes, until the folder is rea
   expect(get()).toMatchObject({ error: null, listing: { rows: 2 } });
   progress(listing, "accessDenied");
   expect(get().error).toEqual({ code: "accessDenied" });
+  // The host went on by itself, and has everything now.
+  progress(listing, null);
+  expect(get().error).toEqual({ code: "accessDenied" });
+  progress(listing, null, true);
+  expect(get().error).toBeNull();
+});
+
+test("an error that was over before the folder is on screen is not shown", async () => {
+  void openFolder(place("D:"));
+  progress(lastListing + 1, "offline");
+  progress(lastListing + 1, null, true);
+  await arrive("D:");
+  expect(get().error).toBeNull();
 });
 
 test("going up twice goes up twice, also while the first folder is being read", async () => {

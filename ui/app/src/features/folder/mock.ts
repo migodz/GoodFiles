@@ -58,6 +58,9 @@ interface Open {
   view: ViewSpec;
 }
 
+/** Between the first part of a folder and what follows it. */
+const PART_MS = 500;
+
 const listings = new Map<number, Open>();
 let lastListing = 0;
 
@@ -89,17 +92,25 @@ function send(host: MockHost, listing: number, withEntries: boolean): void {
     host.frame(encodeEntries(listing, revision, 0, written));
   }
   const { state } = startParams;
-  const complete = state !== "loading" && (state !== "interrupted" || revision > 1);
-  host.frame(encodeOrder(listing, revision, all.length, sorted(open), complete));
-  if (state === "interrupted" && !complete) {
-    host.emit("browse.progress", {
-      listing,
-      loaded: all.length,
-      total: null,
-      complete: false,
-      error: { code: "offline" },
-    });
+  const first = revision === 1;
+  if (state === "parts" && first) {
+    const order = sorted(open);
+    const half = order.subarray(0, order.length / 2);
+    host.frame(encodeOrder(listing, revision, all.length, half, false));
+    setTimeout(() => host.frame(encodeOrder(listing, 2, all.length, order, true)), PART_MS);
+    open.revision = 2;
+    return;
   }
+  const complete = state !== "loading" && (state !== "interrupted" || !first);
+  host.frame(encodeOrder(listing, revision, all.length, sorted(open), complete));
+  if (state === "interrupted" && first) {
+    setTimeout(() => interrupt(host, listing, "offline"), PART_MS);
+  }
+}
+
+function interrupt(host: MockHost, listing: number, code: "offline" | "cancelled"): void {
+  const loaded = listings.get(listing)?.entries.length ?? 0;
+  host.emit("browse.progress", { listing, loaded, total: null, complete: false, error: { code } });
 }
 
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -107,7 +118,8 @@ let failures = startParams.state === "offline" ? 1 : 0;
 
 /**
  * States, given as `state` in the address: `empty`, `loading` (rows are still arriving),
- * `interrupted` (an error after some rows, gone after a refresh), `opening` (no answer), `slow`, `error`, `offline` (works on the second try), `gone`
+ * `parts` (half of the rows, then all), `interrupted` (an error after some rows, gone after a
+ * refresh), `opening` (no answer), `slow`, `error`, `offline` (works on the second try), `gone`
  * (refreshing finds the folder deleted), `changing` (refreshing finds one file more, one less).
  */
 export default {
@@ -142,6 +154,10 @@ export default {
       open.entries.push({ name: "新增文件.txt", kind: "text", size: 12 });
     }
     send(host, listing, true);
+    return {};
+  },
+  "browse.stop": ({ listing }, host) => {
+    interrupt(host, listing, "cancelled");
     return {};
   },
   "browse.close": ({ listing }) => {
