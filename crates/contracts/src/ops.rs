@@ -144,6 +144,16 @@ pub enum Operation {
     RestoreAll {
         scope: RecycleScope,
     },
+    /// Puts an earlier state, which `shell.versions` lists, in the place of the present one. The
+    /// replaced files are kept for undo; where there is no recycle bin, it fails with
+    /// `noRecycleBin` and replaces nothing.
+    RestoreVersion {
+        /// `Version::path`. A folder is united with the present one: files of the same name are
+        /// replaced, and those that came later stay.
+        version: String,
+        /// New path of the item, including the name, which can be missing by now.
+        target: String,
+    },
     /// Deletes items of the recycle bin for good.
     Purge {
         /// `RecycledItem::id`. An empty list is invalid, so that a mistake cannot delete
@@ -324,6 +334,8 @@ pub struct ItemFailure {
     pub error: ErrorInfo,
 }
 
+/// Sent as `ops.statusChanged` whenever the state or the conflicts change, and otherwise at most
+/// every 100 ms for each operation.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct OperationStatus {
@@ -381,8 +393,13 @@ pub struct OperationSummary {
     pub origin: Origin,
     pub source: Option<String>,
     pub target: Option<String>,
+    /// Items that were chosen: 5 for five folders, whatever they contain. 0 when the operation
+    /// has none, as for `EmptyRecycleBin`.
+    pub chosen_items: u32,
     /// Name of the first item, for labels such as "3 items including …".
     pub sample: Option<String>,
+    /// Kind of that item. `null` when it is not known, such as before `preparing` is over.
+    pub sample_kind: Option<FileKind>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -843,7 +860,9 @@ contract! {
         /// `cancelled` when it has changed nothing.
         SkipFailed = "ops.skipFailed" (SkipFailures) -> Empty;
         /// Like `ops.retryFailed`, with administrator rights for this one attempt. Windows asks
-        /// the user first; fails with `cancelled` when the user declines.
+        /// the user first; fails with `cancelled` when the user declines, and the state of the
+        /// operation stays as it is. After an answer without an error, the operation has already
+        /// left `partial` or `failed`.
         RetryElevated = "ops.retryElevated" (RetryFailures) -> Empty;
         /// Sends an operation that is paused by `diskFull` to another place, and goes on. Only
         /// while `OperationStatus::has_changes` is `false`, so that the items never end up in two
@@ -861,12 +880,14 @@ contract! {
         CheckTargetNames = "ops.checkTarget" (CheckTarget) -> TargetNames;
         /// Undoes the latest change that can still be undone. When one of its files was changed
         /// since, nothing is undone and the operation fails with `changed`; that change is
-        /// passed over from then on, so that earlier ones can be reached.
+        /// passed over from then on, so that earlier ones can be reached. Fails with `notFound`
+        /// when there is nothing to undo.
         Undo = "ops.undo" (Empty) -> TaskParams;
         /// Undoes one entry of the journal, such as a change made by AI or an MCP client, and
         /// leaves later ones in place. Fails with `superseded` when a later change concerns the
         /// same files.
         UndoEntry = "ops.undoEntry" (JournalEntryParams) -> TaskParams;
+        /// Fails with `notFound` when there is nothing to redo.
         Redo = "ops.redo" (Empty) -> TaskParams;
         GetRecycleBins = "ops.recycleBins" (Empty) -> RecycleBins;
         GetRecycled = "ops.recycled" (RecycledQuery) -> RecycledItems;
