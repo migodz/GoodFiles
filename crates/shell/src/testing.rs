@@ -131,6 +131,12 @@ impl Events {
         sent
     }
 
+    /// The first event of a type that `wanted` accepts, which may still have to come.
+    pub fn next<E: Event>(&self, wanted: impl Fn(&E) -> bool) -> E {
+        let sent = self.wait(|sent| typed(sent).iter().any(&wanted));
+        typed(&sent).into_iter().find(wanted).unwrap()
+    }
+
     /// Waits until `enough` holds, and fails after ten seconds.
     pub fn wait(&self, enough: impl Fn(&Sent) -> bool) -> Sent {
         let (sent, news) = &*self.0;
@@ -141,6 +147,12 @@ impl Events {
         assert!(!result.1.timed_out(), "{:?}", result.0);
         result.0.clone()
     }
+}
+
+fn typed<E: Event>(sent: &Sent) -> Vec<E> {
+    let sent = sent.iter().filter(|(name, _)| *name == E::NAME);
+    sent.map(|(_, data)| serde_json::from_value(data.clone()).unwrap())
+        .collect()
 }
 
 impl Sink for Events {

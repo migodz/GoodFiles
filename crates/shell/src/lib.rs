@@ -9,7 +9,12 @@ mod asked;
 #[cfg(windows)]
 mod blockers;
 #[cfg(windows)]
-#[expect(dead_code, reason = "used by the changes that follow")]
+mod clipboard;
+#[cfg(windows)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the changes that follow")
+)]
 mod data;
 #[cfg(windows)]
 mod details;
@@ -100,6 +105,8 @@ pub struct Shell {
     #[cfg(windows)]
     asked: asked::Asked,
     #[cfg(windows)]
+    clipboard: Arc<clipboard::Clipboard>,
+    #[cfg(windows)]
     removals: Arc<removal::Removals>,
     #[cfg(windows)]
     replacer: replace::Replacer,
@@ -118,6 +125,7 @@ impl Module for Shell {
         {
             actions::register(builder);
             apps::register(builder);
+            clipboard::register(&self.clipboard, builder);
             details::register(builder, &self.asked, &self.replacer);
             eject::register(builder, &self.removals);
             explorer::register(builder);
@@ -140,6 +148,7 @@ impl Module for Shell {
     fn start(&self, context: &Context) {
         #[cfg(windows)]
         {
+            self.clipboard.start(context);
             let replacer = self.replacer.clone();
             // It reads the disk.
             std::thread::spawn(move || replacer.recover());
@@ -158,6 +167,7 @@ impl Module for Shell {
     fn stop(&self) {
         #[cfg(windows)]
         {
+            self.clipboard.stop();
             self.watch.stop();
             self.removals.stop();
             images::wait_for_formats();

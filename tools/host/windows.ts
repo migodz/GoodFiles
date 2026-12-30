@@ -246,3 +246,40 @@ ConvertTo-Json -InputObject $found`) as Process[];
   }
   return memory;
 }
+
+const CLIPBOARD = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+function Done { ConvertTo-Json $true }
+`;
+
+/** What other programs find on the clipboard. */
+export function clipboardFiles(): { paths: string[]; effect: number } {
+  return powershell(`${CLIPBOARD}
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$data = [Windows.Forms.Clipboard]::GetDataObject()
+$effect = $data.GetData('Preferred DropEffect')
+@{
+  paths = @([Windows.Forms.Clipboard]::GetFileDropList())
+  effect = $(if ($effect) { $effect.ReadByte() } else { 0 })
+} | ConvertTo-Json`) as { paths: string[]; effect: number };
+}
+
+/** Fills the clipboard the way File Explorer does for "cut". */
+export function cutFiles(paths: string[]): void {
+  const quoted = paths.map((path) => `'${path.replaceAll("'", "''")}'`);
+  powershell(`${CLIPBOARD}
+$data = New-Object Windows.Forms.DataObject
+$list = New-Object Collections.Specialized.StringCollection
+$list.AddRange([string[]](${quoted.join(", ")}))
+$data.SetFileDropList($list)
+$data.SetData('Preferred DropEffect', (New-Object IO.MemoryStream (,[byte[]](2, 0, 0, 0))))
+[Windows.Forms.Clipboard]::SetDataObject($data, $true)
+Done`);
+}
+
+export function emptyClipboard(): void {
+  powershell(`${CLIPBOARD}
+[Windows.Forms.Clipboard]::Clear()
+Done`);
+}
