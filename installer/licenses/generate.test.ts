@@ -238,6 +238,28 @@ test("packages that contain only type declarations do not ship", () => {
   expect(shippedPackages({ MIT: [{ paths }] }).map((item) => item.name)).toEqual(["react"]);
 });
 
+test("what is downloaded later is listed and marked, and nothing else is", () => {
+  write({ "texts/server.txt": mit("Copyright (c) 2020 Server") });
+  const server: Component = {
+    name: "Server",
+    version: "b1",
+    license: "MIT",
+    url: "https://example.com",
+    files: ["texts/server.txt"],
+    onDemand: true,
+  };
+  const shipped = { files: { LICENSE: mit("Copyright (c) 2020 Shipped") } };
+  const result = collect(sources({ shipped }, { components: [server] }));
+  expect(result.problems).toEqual([]);
+  expect(result.items.map(({ name, onDemand }) => [name, onDemand])).toEqual([
+    ["Server", true],
+    ["shipped", undefined],
+  ]);
+  const text = notices(result);
+  expect(text).toMatch(/^Server b1 - MIT \[\d\]\n.*on demand/m);
+  expect(text).not.toMatch(/^shipped 1\.2\.3 - MIT \[\d\]\n.*on demand/m);
+});
+
 test("the texts of all entries are in the repository", () => {
   const repository = resolve(import.meta.dirname, "../..");
   const files = [...missingTexts, ...components].flatMap((entry) => entry.files);

@@ -1,5 +1,5 @@
 // What `cargo metadata` and `pnpm licenses` cannot tell: packages published without their
-// licence, and shipped code that is not a package of its own.
+// licence, and code that is not a package of its own, shipped or downloaded later.
 //
 // `versions` is the range that was checked: "0.39" covers 0.39.x. Any other version fails, so
 // that somebody looks again. Paths start at the root of the repository; "<crate>/" stands for
@@ -24,6 +24,8 @@ export interface Component {
   crate?: string;
   /** Versions of `crate`, or of the component itself when there is none. */
   versions?: string;
+  /** Not in the installer: GoodFiles downloads it when the user asks for a feature. */
+  onDemand?: true;
 }
 
 const texts = "installer/licenses/texts";
@@ -110,5 +112,15 @@ export const components: Component[] = [
     url: "https://github.com/BYVoid/OpenCC",
     files: [`${texts}/opencc.txt`],
     crate: "gf-matcher",
+  },
+  {
+    // The local model runs in the official build. The archives for Windows come without this
+    // text. Taken from LICENSE at the tag; keep the version equal to the one downloaded.
+    name: "llama.cpp",
+    version: "b13368",
+    license: "MIT",
+    url: "https://github.com/ggml-org/llama.cpp/tree/b13368",
+    files: [`${texts}/llama-cpp.txt`],
+    onDemand: true,
   },
 ];

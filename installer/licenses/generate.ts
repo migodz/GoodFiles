@@ -1,4 +1,4 @@
-// Lists the licences of everything that ships with the application.
+// Lists the licences of everything that ships with the application or is downloaded by it.
 //
 //   node installer/licenses/generate.ts --out <folder>   writes licenses.json, THIRD-PARTY-NOTICES.txt
 //   node installer/licenses/generate.ts --check          only checks that nothing is missing
@@ -41,6 +41,8 @@ export interface Item {
   url: string;
   /** Positions in `texts`. */
   text: number[];
+  /** Not in the installer, see `Component`. */
+  onDemand?: true;
 }
 
 export interface Licenses {
@@ -54,7 +56,7 @@ const NOT_SHIPPED = ["gf-devtools"];
 /**
  * The crates linked into the programs. Build dependencies and procedural macros run in the
  * compiler and are not part of its output; what a build script compiles into the program is in
- * the crate that has the script, see `needsEntry`.
+ * the crate that has the script, see `OTHER_CONTENT`.
  */
 export function shippedCrates({ packages, resolve }: Metadata) {
   const byId = new Map(packages.map((item) => [item.id, item]));
@@ -214,7 +216,7 @@ export function collect(sources: Sources): Licenses & { problems: string[] } {
         file.startsWith("<crate>/") && owner
           ? join(dirname(owner.manifest_path), file.slice("<crate>/".length))
           : join(sources.root, file);
-      const { name, license, url } = entry;
+      const { name, license, url, onDemand } = entry;
       const version =
         typeof entry.version === "string"
           ? entry.version
@@ -228,7 +230,8 @@ export function collect(sources: Sources): Licenses & { problems: string[] } {
         const subject = owner ? `${owner.name} ${checked}` : checked;
         problems.push(`${name}: registered for ${entry.versions}, not for ${subject}`);
       }
-      found.push({ name, version, license, url, texts: entry.files.map((f) => read(path(f))) });
+      const texts = entry.files.map((file) => read(path(file)));
+      found.push({ name, version, license, url, texts, ...(onDemand && { onDemand }) });
     }
   }
 
@@ -251,9 +254,13 @@ export function notices({ texts, items }: Licenses) {
     "GoodFiles 使用了以下第三方软件、字体和数据。方括号中的编号对应其后的许可证全文。",
     "GoodFiles includes the following third-party software, fonts and data. The numbers in",
     "brackets refer to the licence texts below.",
+    "标有“按需下载”的项目不随安装包提供，仅在启用相应功能时下载。",
+    "Items marked “downloaded on demand” are not in the installer. GoodFiles downloads them only",
+    "when you turn on the feature that needs them.",
     "",
-    ...items.flatMap(({ name, version, license, url, text }) => [
+    ...items.flatMap(({ name, version, license, url, text, onDemand }) => [
       `${name} ${version} - ${license} ${text.map((index) => `[${index + 1}]`).join(" ")}`,
+      ...(onDemand ? ["    按需下载 / downloaded on demand"] : []),
       `    ${url}`,
     ]),
     ...texts.flatMap((text, index) => [
