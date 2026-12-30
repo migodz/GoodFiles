@@ -17,6 +17,7 @@ import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
 import { reviewConflicts } from "../operations/conflict/store";
 import { useFolderLabel } from "../operations/path-text";
+import { allFailures } from "../operations/perform";
 import type { Task } from "../operations/tasks";
 import { changeTarget, elevate, resumeTask, retry, skip } from "./actions";
 import { type Problem, problemsOf, verbOf } from "./model";
@@ -75,8 +76,7 @@ function ProblemBanner({ problem, status }: { problem: Problem; status: Operatio
       );
     }
     case "elevation": {
-      // The status does not name all of them when there are very many.
-      const all = status.failedItems > status.failures.length;
+      const all = problem.count > problem.failures.length;
       const ids = all ? null : problem.failures.map(({ id }) => id);
       const ask = () => {
         setAsking(true);
@@ -125,7 +125,7 @@ function ProblemBanner({ problem, status }: { problem: Problem; status: Operatio
               {t(open ? "transfers.hideDetails" : "transfers.showDetails")}
             </Button>
           }
-          below={open && <Failures status={status} />}
+          below={open && <Failures status={status} others={problem.others} />}
         />
       );
     }
@@ -135,15 +135,24 @@ function ProblemBanner({ problem, status }: { problem: Problem; status: Operatio
 /** Read in parts of this size. */
 const PART = 100;
 
-function Failures({ status }: { status: OperationStatus }) {
+function Failures({ status, others }: { status: OperationStatus; others: ReadonlySet<number> }) {
   const { t } = useText();
   const { task, failedItems, failures } = status;
   /** Those after the ones that the status contains. */
   const [more, setMore] = useState<readonly ItemFailure[]>([]);
   const known = new Set(failures.map(({ id }) => id));
-  const items = [...failures, ...more.filter(({ id }) => !known.has(id))];
+  const read = [...failures, ...more.filter(({ id }) => !known.has(id))];
+  const items = read.filter(({ id }) => !others.has(id));
+  const rest = failedItems - read.length;
+  const retryAll = async () => {
+    const all = await allFailures(status);
+    await retry(
+      task,
+      all.map(({ id }) => id).filter((id) => !others.has(id)),
+    );
+  };
   const readMore = () =>
-    call("ops.failures", { task, offset: items.length, limit: PART }).then(
+    call("ops.failures", { task, offset: read.length, limit: PART }).then(
       (answer) => setMore([...more, ...answer.items]),
       showError,
     );
@@ -154,14 +163,14 @@ function Failures({ status }: { status: OperationStatus }) {
           <Failure key={failure.id} task={task} failure={failure} />
         ))}
       </ul>
-      {(items.length > 1 || items.length < failedItems) && (
+      {(items.length > 1 || rest > 0) && (
         <div className={css.actions}>
-          <Button icon={ArrowClockwise} onClick={() => void retry(task, null)}>
+          <Button icon={ArrowClockwise} onClick={() => void retryAll().catch(showError)}>
             {t("transfers.retryAll")}
           </Button>
-          {items.length < failedItems && (
+          {rest > 0 && (
             <Button variant="ghost" onClick={() => void readMore()}>
-              {t("transfers.moreFailures", { count: failedItems - items.length })}
+              {t("transfers.moreFailures", { count: rest })}
             </Button>
           )}
         </div>

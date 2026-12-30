@@ -5,6 +5,7 @@
   "transfers.cancelAllDescription": "{count} 项传输将停止。已完成的项目保留在目标位置。",
   "transfers.cancelAllTitle": "取消全部传输？",
   "transfers.cancelConfirm": "取消传输",
+  "transfers.cancelDescription": "{name}。{done}",
   "transfers.cancelDone": "已复制的 {count} 个项目将保留在目标位置。",
   "transfers.cancelKeep": "继续传输",
   "transfers.cancelMoved": "已移动的 {count} 个项目将保留在目标位置。",

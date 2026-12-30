@@ -71,11 +71,11 @@ effects.unshift((operation) => {
   return undefined;
 });
 
-effects.push((operation, host) => {
+effects.push((operation, host, task) => {
   if (operation.kind !== "checksum") return undefined;
   const { algorithm } = operation;
   const items = [{ path: "", value: CHECKSUMS[algorithm] }];
-  host.emit("ops.checksums", { task: 0, algorithm, items });
+  host.emit("ops.checksums", { task, algorithm, items });
   return {};
 });
 

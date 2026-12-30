@@ -55,6 +55,29 @@ test("the remaining time follows a lasting change within a few seconds", () => {
   expect(shown.at(-1)).toBeGreaterThan(396 * 0.9);
 });
 
+test("what is written does not go back and forth while the speed wavers", () => {
+  const TOTAL = 600;
+  for (const [part, most] of [
+    [0.05, 0],
+    [0.1, 0],
+    [0.2, 2],
+  ] as const) {
+    let progress: Progress | undefined;
+    const written: number[] = [];
+    let done = 0;
+    for (let second = 0; done < TOTAL - 1; second++) {
+      const speed = 1 + part * Math.sin((second / 10) * 2 * Math.PI);
+      done += speed;
+      const remainingMs = ((TOTAL - done) / speed) * 1000;
+      progress = advance(progress, status({ remainingMs }), second * 1000);
+      const { unit, count } = progress.remaining?.shown ?? { unit: "hours", count: 0 };
+      written.push(count * { seconds: 1, minutes: 60, hours: 3600 }[unit]);
+    }
+    const back = written.filter((time, i) => time > (written[i - 1] ?? Number.POSITIVE_INFINITY));
+    expect(back.length).toBeLessThanOrEqual(most);
+  }
+});
+
 test("the remaining time changes at most once a second", () => {
   const first = advance(undefined, status({ remainingMs: 60_000 }), 0);
   const soon = advance(first, status({ remainingMs: 90_000 }), 750);
@@ -67,8 +90,7 @@ test("there is no remaining time while paused", () => {
 });
 
 test("times are rounded up, and more coarsely when they are not reliable", () => {
-  const at = (ms: number, coarse = false) =>
-    timeLeft({ ms, atMs: 0, coarseUntilMs: coarse ? 1 : 0 });
+  const at = (ms: number, coarse = false) => timeLeft(ms, coarse);
   expect(at(8_200)).toEqual({ unit: "seconds", count: 9 });
   expect(at(0)).toEqual({ unit: "seconds", count: 1 });
   expect(at(41_000)).toEqual({ unit: "seconds", count: 45 });

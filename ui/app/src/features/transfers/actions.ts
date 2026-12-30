@@ -2,6 +2,7 @@ import type { TaskId } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { navigate } from "../../core/navigation";
 import { showError, showNotice } from "../../core/notice";
+import { selectWhenListed } from "../operations/perform";
 import { unlessEnded, useTasks } from "../operations/tasks";
 import { transfersOf } from "./model";
 
@@ -32,7 +33,12 @@ export async function changeTarget(task: TaskId): Promise<void> {
       suggestedName: null,
       extensions: [],
     });
-    if (path) await call("ops.changeTarget", { task, target: path });
+    const operation = useTasks.getState().tasks.get(task)?.status.operation;
+    if (!path || !operation) return;
+    // An archive is named by its own path, not by the folder that it lies in.
+    const name = operation.kind === "compress" ? operation.target?.split("\\").at(-1) : null;
+    const target = name ? `${path.replace(/\\$/, "")}\\${name}` : path;
+    await call("ops.changeTarget", { task, target });
   } catch (error) {
     showError(error);
   }
@@ -48,6 +54,9 @@ export function resumeAll(): void {
   for (const { status } of active()) if (status.state === "paused") void resumeTask(status.task);
 }
 
-export function openTarget(path: string | null): void {
-  if (path) navigate.to({ kind: "folder", path });
+/** `items` are selected there. */
+export function openTarget(path: string | null, items: readonly string[] = []): void {
+  if (!path) return;
+  navigate.to({ kind: "folder", path });
+  selectWhenListed(items);
 }

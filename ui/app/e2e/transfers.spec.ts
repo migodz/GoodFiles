@@ -1,4 +1,7 @@
+import type { OperationStatus } from "@goodfiles/contracts";
 import { expect, type Page, test } from "@playwright/test";
+import { sampleStatus } from "../src/features/operations/sample";
+import { hostSays, sentTo } from "./host";
 
 const open = async (page: Page, state = "") => {
   const query = new URLSearchParams({ page: "transfers", state, lang: "zh-CN", theme: "light" });
@@ -93,4 +96,64 @@ test("a transfer that stopped says why, and goes on", async ({ page }) => {
   await expect(page.getByText("的连接已断开")).toHaveCount(0);
   await button(page, "继续传输").click();
   await expect(page.getByText("空间不足")).toHaveCount(0);
+});
+
+/** The host tells the state of one of the sample tasks, or of a new one. */
+const status = (page: Page, change: Partial<OperationStatus>) =>
+  hostSays(page, "ops.statusChanged", sampleStatus(change));
+
+test("a menu ends with its task, and does not go over to the next one", async ({ page }) => {
+  await open(page);
+  const [first] = (await sentTo(page, "ops.speedHistory")) as { task: number }[];
+  await page.getByRole("region", { name: "复制“花絮原片”" }).click({ button: "right" });
+  await expect(page.getByRole("menuitem", { name: "暂停" })).toBeVisible();
+  await status(page, { task: first?.task ?? 0, state: "done" });
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  expect(await sentTo(page, "ops.pause")).toEqual([]);
+});
+
+test("the question names the transfer that it is about", async ({ page }) => {
+  await open(page);
+  await page
+    .getByRole("region", { name: "复制“花絮原片”" })
+    .getByRole("button", { name: "取消" })
+    .click();
+  await expect(page.getByRole("dialog")).toContainText("复制“花絮原片”。");
+});
+
+test("an archive keeps its name in another place", async ({ page }) => {
+  await open(page);
+  const summary = { ...sampleStatus().operation, kind: "compress" as const, sample: "印刷素材" };
+  await status(page, {
+    task: 50,
+    state: "paused",
+    hasChanges: false,
+    operation: { ...summary, target: "E:\\备份\\印刷素材.zip" },
+    paused: { kind: "diskFull", path: "E:\\", missingBytes: 1024 ** 3 },
+  });
+  await button(page, "更改目标位置").click();
+  await expect
+    .poll(() => sentTo(page, "ops.changeTarget"))
+    .toEqual([{ task: 50, target: "D:\\工作\\归档\\印刷素材.zip" }]);
+});
+
+test("records are read again when the last failure was left out", async ({ page }) => {
+  await open(page, "none");
+  const failure = { id: 1, error: { code: "inUse" as const, path: "D:\\a.txt" } };
+  const failed = { task: 50, failures: [failure], failedItems: 1 };
+  await status(page, { ...failed, state: "partial" });
+  await expect(button(page, "查看详细信息").first()).toBeVisible();
+  const before = (await sentTo(page, "ops.journal")).length;
+  await status(page, { task: 50, state: "done" });
+  await expect.poll(async () => (await sentTo(page, "ops.journal")).length).toBe(before + 1);
+});
+
+test("the details list what the banner counts, and all of it is tried again", async ({ page }) => {
+  await open(page, "failed");
+  await expect(page.getByText("2 个项目未能复制")).toBeVisible();
+  await button(page, "查看详细信息").click();
+  await expect(page.getByRole("button", { name: /^重试“/ })).toHaveCount(2);
+  await button(page, "全部重试").click();
+  const [asked] = (await sentTo(page, "ops.retryFailed")) as { failures: number[] }[];
+  expect(asked?.failures).toHaveLength(2);
 });

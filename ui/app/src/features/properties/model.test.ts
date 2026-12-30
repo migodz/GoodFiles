@@ -61,10 +61,14 @@ test("a user has one line, and what is refused counts more", () => {
   ]);
 });
 
-test("a pasted checksum is found in whatever form it was written", () => {
-  const values = ["d41d8cd98f00b204e9800998ecf8427e"];
+test("a pasted checksum is compared with the one of its algorithm alone", () => {
+  const values = { md5: "d41d8cd98f00b204e9800998ecf8427e" };
   expect(compare(" D41D8CD9 8F00B204 E9800998 ECF8427E\n", values)).toBe(true);
+  expect(compare("e41d8cd98f00b204e9800998ecf8427e", values)).toBe(false);
+  // Its value was never worked out.
+  expect(compare("0".repeat(64), values)).toBeNull();
+  // No algorithm has so few digits.
   expect(compare("d41d", values)).toBe(false);
   expect(compare("", values)).toBeNull();
-  expect(compare("d41d", [])).toBeNull();
+  expect(compare("d41d", {})).toBeNull();
 });

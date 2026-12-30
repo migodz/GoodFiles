@@ -33,6 +33,13 @@ const ENDS: Record<string, { icon: Icon; label: string }> = {
 
 const VERIFIED = { icon: SealCheck, label: "transfers.verified" };
 
+/** What can be shown in the folder: the only item, or the archive. A folder can hide the rest. */
+function itemsOf({ operation: { kind, target, source, sample, chosenItems } }: JournalEntry) {
+  if (kind === "compress") return target ? [target] : [];
+  const folder = target ?? source;
+  return folder && sample && chosenItems <= 1 ? [`${folder.replace(/\\$/, "")}\\${sample}`] : [];
+}
+
 interface Props {
   entry: JournalEntry;
   /** The one that the Tab key reaches. */
@@ -50,10 +57,11 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
   const folder = kind === "compress" && target ? parentPath(target) : (target ?? source);
   const end = verified && state === "done" ? VERIFIED : (ENDS[state] ?? ENDS.done);
   const name = words.name(operation, entry.items);
+  const open = () => openTarget(folder, itemsOf(entry));
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.key !== "Enter" || event.repeat) return;
     event.preventDefault();
-    openTarget(folder);
+    open();
   };
   if (!end) return null;
   const { icon: Glyph, label } = end;
@@ -63,7 +71,7 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
         className={css.record}
         tabIndex={stop ? 0 : -1}
         onFocus={() => onFocus(entry.id)}
-        onDoubleClick={() => openTarget(folder)}
+        onDoubleClick={open}
         onKeyDown={onKeyDown}
         onContextMenu={(event) => setMenu(placeOfMenu(event))}
       >
@@ -91,7 +99,7 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
               id: "open",
               label: t("transfers.openTarget"),
               icon: ArrowSquareOut,
-              onSelect: () => openTarget(folder),
+              onSelect: open,
             },
             {
               id: "path",

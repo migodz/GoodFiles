@@ -7,6 +7,7 @@ import { ConfirmDialog } from "../operations/confirm-dialog";
 import { isEnded } from "../operations/progress";
 import { cancelTask, useTasks } from "../operations/tasks";
 import { transfersOf, verbOf } from "./model";
+import { useWords } from "./words";
 
 export async function askToCancel(task: TaskId): Promise<void> {
   if (await ask((asking) => <CancelDialog asking={asking} task={task} />)) await cancelTask(task);
@@ -48,12 +49,14 @@ function CancelDialog({ asking, task }: { asking: Asking; task: TaskId }) {
   const { t } = useText();
   const status = useTasks(({ tasks }) => tasks.get(task)?.status);
   useCloseWhen(!status || isEnded(status.state), asking);
+  const words = useWords();
   const [text, count] = status ? doneOf(status) : ["", 0];
+  const name = status ? words.name(status.operation, status.totalItems) : "";
   return (
     <ConfirmDialog
       asking={asking}
       title={t("transfers.cancelTitle")}
-      description={text && t(text, { count })}
+      description={text && t("transfers.cancelDescription", { name, done: t(text, { count }) })}
       confirm={t("transfers.cancelConfirm")}
       keep={t("transfers.cancelKeep")}
       careful

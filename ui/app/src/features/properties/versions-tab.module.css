@@ -36,3 +36,29 @@
 .waiting > span {
   display: block;
 }
+
+/* Only when it takes a while. */
+.running {
+  display: flex;
+  align-items: center;
+  max-width: 260px;
+  margin-top: 12px;
+  gap: 12px;
+  animation: appear 0s 300ms both;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
+
+.done {
+  display: flex;
+  align-items: center;
+  min-height: 20px;
+  margin: 12px 0 0;
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+  gap: 6px;
+}

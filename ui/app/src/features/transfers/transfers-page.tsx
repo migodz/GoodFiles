@@ -2,7 +2,7 @@ import { Button, EmptyState } from "@goodfiles/kit";
 import { ArrowClockwise, ArrowsLeftRight, WarningCircle } from "@phosphor-icons/react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useText } from "../../core/environment";
-import { focusPage } from "../../core/focus";
+import { focusPage, usesKeyboard } from "../../core/focus";
 import { Page } from "../operations/page";
 import { isEnded, percentOf } from "../operations/progress";
 import { type Task, useTasks } from "../operations/tasks";
@@ -27,11 +27,13 @@ export function TransfersPage() {
   const empty = active.length + open.length + history.entries.length === 0;
   const nothing = loaded && history.loaded && empty;
 
-  // Again whenever a transfer ends.
+  // Again whenever a transfer ends, or ends in another way after its failures were left out.
   const ended = useTasks(({ tasks: all }) => {
-    let count = 0;
-    for (const { status } of all.values()) if (isEnded(status.state)) count += 1;
-    return count;
+    let ends = "";
+    for (const { status } of all.values()) {
+      if (isEnded(status.state)) ends += `${status.task} ${status.state} `;
+    }
+    return ends;
   });
   // biome-ignore lint/correctness/useExhaustiveDependencies: `ended` stands for a new record
   useEffect(() => void loadHistory(), [ended]);
@@ -41,6 +43,13 @@ export function TransfersPage() {
     const has = document.activeElement;
     if (loaded && has !== document.body && !has?.matches(":focus-visible")) focusPage();
   }, [loaded]);
+
+  // The buttons of a task go with it. The keyboard is not given to those of the next one.
+  const first = main?.status.task;
+  // biome-ignore lint/correctness/useExhaustiveDependencies: `first` stands for another task
+  useEffect(() => {
+    if (usesKeyboard() && document.activeElement === document.body) focusPage();
+  }, [first]);
 
   const summary =
     open.length > 0
@@ -86,7 +95,7 @@ export function TransfersPage() {
         </EmptyState>
       ) : (
         <div className={css.content}>
-          {main && <MainTask task={main} />}
+          {main && <MainTask key={main.status.task} task={main} />}
           {main && <Interruption status={main.status} />}
           {others.map((task) => (
             <Fragment key={task.status.task}>

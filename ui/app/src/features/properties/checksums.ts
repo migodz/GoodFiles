@@ -32,11 +32,23 @@ export async function calculate(item: ItemRef): Promise<void> {
   const own = ++round;
   const current = () => own === round;
   setState({ ...nothing, running: { task: null, index: 0 } });
-  const stop = on("ops.checksums", ({ algorithm, items }) => {
+  // Every window hears of the checksums of all of them. A value can also arrive before the number
+  // of its task is known here.
+  const found = new Map<TaskId, string>();
+  const algorithms = new Map<TaskId, ChecksumAlgorithm>();
+  const show = () => {
+    if (!current()) return;
+    const values: Checksums["values"] = {};
+    for (const [task, algorithm] of algorithms) {
+      const value = found.get(task);
+      if (value) values[algorithm] = value;
+    }
+    setState({ values });
+  };
+  const stop = on("ops.checksums", ({ task, items }) => {
     const value = items[0]?.value.toLowerCase();
-    const { running, values } = getState();
-    if (!current() || !value || ALGORITHMS[running?.index ?? -1]?.id !== algorithm) return;
-    setState({ values: { ...values, [algorithm]: value } });
+    if (value) found.set(task, value);
+    show();
   });
   try {
     for (const [index, { id }] of ALGORITHMS.entries()) {
@@ -45,7 +57,9 @@ export async function calculate(item: ItemRef): Promise<void> {
         void cancelTask(task);
         return;
       }
+      algorithms.set(task, id);
       setState({ running: { task, index } });
+      show();
       const { failures, state } = await whenEnded(task);
       if (!current()) return;
       if (failures[0]) throw new HostError(failures[0].error);

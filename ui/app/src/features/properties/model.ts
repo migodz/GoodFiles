@@ -1,4 +1,11 @@
-import type { DetailField, FileDetail, ItemFacts, Permissions, Rights } from "@goodfiles/contracts";
+import type {
+  ChecksumAlgorithm,
+  DetailField,
+  FileDetail,
+  ItemFacts,
+  Permissions,
+  Rights,
+} from "@goodfiles/contracts";
 
 /** What can be edited, as it is on the disk or as the reader has changed it. */
 export interface Values {
@@ -121,10 +128,26 @@ export function shared(items: readonly (readonly Account[])[]): Account[] {
 /** What someone has pasted, without the spaces and signs that programs put around it. */
 const clean = (text: string) => text.replace(/[\s:-]/g, "").toLowerCase();
 
-/** `null` while there is nothing to compare: no text, or values that are not known yet. */
-export function compare(text: string, values: Iterable<string>): boolean | null {
+/** Digits of each checksum, by which a pasted one is told apart. */
+const LENGTHS: Record<number, ChecksumAlgorithm> = {
+  32: "md5",
+  40: "sha1",
+  64: "sha256",
+  128: "sha512",
+};
+
+/**
+ * `null` while there is nothing to compare: no text, or no value of the same algorithm. A text that
+ * is no checksum at all cannot match.
+ */
+export function compare(
+  text: string,
+  values: Partial<Record<ChecksumAlgorithm, string>>,
+): boolean | null {
   const wanted = clean(text);
-  const known = [...values];
-  if (wanted === "" || known.length === 0) return null;
-  return known.includes(wanted);
+  if (wanted === "" || Object.keys(values).length === 0) return null;
+  const algorithm = LENGTHS[wanted.length];
+  if (!algorithm) return false;
+  const value = values[algorithm];
+  return value === undefined ? null : value === wanted;
 }

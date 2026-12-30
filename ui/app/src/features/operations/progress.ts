@@ -11,6 +11,8 @@ const HOUR = 60 * MINUTE;
 
 /** An estimate that differs less from the time shown only corrects it. */
 const STEADY = 0.2;
+/** A time that is longer by less than this is not worth a change. */
+const LONGER = 0.25;
 /** How long a coarse time stays after the estimate jumped. */
 const COARSE_MS = 5 * SECOND;
 
@@ -20,6 +22,8 @@ export interface Remaining {
   atMs: number;
   /** Until then the estimate is not reliable enough for an exact time. */
   coarseUntilMs: number;
+  /** What is written. It does not go back and forth when the time is close to a limit. */
+  shown: TimeLeft;
 }
 
 export interface Progress {
@@ -47,17 +51,21 @@ function nextRemaining(
   nowMs: number,
 ): Remaining | null {
   if (estimate === null) return null;
-  if (!before) return { ms: estimate, atMs: nowMs, coarseUntilMs: 0 };
+  if (!before) {
+    return { ms: estimate, atMs: nowMs, coarseUntilMs: 0, shown: timeLeft(estimate, false) };
+  }
   if (nowMs - before.atMs < SECOND) return before;
   const expected = Math.max(before.ms - (nowMs - before.atMs), 0);
   const change = estimate - expected;
   // A few seconds more or less mean little near the end.
   const small = Math.abs(change) <= Math.max(expected * STEADY, 2 * SECOND);
-  return {
-    ms: expected + change * (small ? 0.2 : 0.6),
-    atMs: nowMs,
-    coarseUntilMs: small ? before.coarseUntilMs : nowMs + COARSE_MS,
-  };
+  const ms = expected + change * (small ? 0.2 : 0.6);
+  const coarseUntilMs = small ? before.coarseUntilMs : nowMs + COARSE_MS;
+  const next = timeLeft(ms, nowMs < coarseUntilMs);
+  // A longer time only once it is clearly longer.
+  const isLonger = msOf(next) > msOf(before.shown);
+  const shown = isLonger && ms <= msOf(before.shown) * (1 + LONGER) ? before.shown : next;
+  return { ms, atMs: nowMs, coarseUntilMs, shown };
 }
 
 const stepOf = (fraction: number) => Math.min(Math.floor(fraction * CURVE_STEPS), CURVE_STEPS - 1);
@@ -111,9 +119,11 @@ export interface TimeLeft {
   count: number;
 }
 
+const UNITS = { seconds: SECOND, minutes: MINUTE, hours: HOUR };
+const msOf = ({ unit, count }: TimeLeft) => count * UNITS[unit];
+
 /** Rounded up. In wider steps while the estimate is not reliable. */
-export function timeLeft({ ms, atMs, coarseUntilMs }: Remaining): TimeLeft {
-  const coarse = atMs < coarseUntilMs;
+export function timeLeft(ms: number, coarse: boolean): TimeLeft {
   const up = (value: number, step: number) => Math.max(Math.ceil(value / step) * step, step);
   if (ms <= 55 * SECOND) {
     const seconds = ms / SECOND;

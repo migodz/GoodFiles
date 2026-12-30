@@ -1,15 +1,13 @@
 import type { Version } from "@goodfiles/contracts";
-import { IconButton } from "@goodfiles/kit";
-import { ArrowSquareOut, ClockCounterClockwise } from "@phosphor-icons/react";
+import { Button, IconButton, ProgressBar } from "@goodfiles/kit";
+import { ArrowSquareOut, CheckCircle, ClockCounterClockwise } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
-import { call, HostError } from "../../core/bridge";
-import { useEnvironment, useText } from "../../core/environment";
-import { ask } from "../operations/ask";
-import { ConfirmDialog } from "../operations/confirm-dialog";
-import { attempt } from "../operations/perform";
-import { shortName } from "../operations/short-name";
+import { call } from "../../core/bridge";
+import { useText } from "../../core/environment";
+import { cancelTask, useTasks } from "../operations/tasks";
+import { restore, useRestoring } from "./restore";
 import { useMoment, Waiting } from "./rows";
-import { readAgain, type Subject } from "./store";
+import type { Subject } from "./store";
 import css from "./versions-tab.module.css";
 
 interface Props {
@@ -22,6 +20,11 @@ export function VersionsTab({ subject, fixed, onError }: Props) {
   const { t, bytes } = useText();
   const moment = useMoment();
   const [versions, setVersions] = useState<readonly Version[]>();
+  const [failed, setFailed] = useState(false);
+  const task = useRestoring(({ tasks }) => tasks.get(subject.path));
+  const done = useRestoring((state) => (state.done?.subject === subject ? state.done : null));
+  const fraction = useTasks(({ tasks }) => tasks.get(task ?? -1)?.progress.fraction ?? null);
+  const running = task !== undefined;
   useEffect(() => {
     let wanted = true;
     const [item] = subject.items;
@@ -30,7 +33,7 @@ export function VersionsTab({ subject, fixed, onError }: Props) {
       (found) => wanted && setVersions(found.versions),
       (error: unknown) => {
         if (!wanted) return;
-        setVersions([]);
+        setFailed(true);
         onError(error);
       },
     );
@@ -41,6 +44,8 @@ export function VersionsTab({ subject, fixed, onError }: Props) {
 
   const open = ({ path }: Version) =>
     call("shell.open", { items: [{ kind: "path", path }], app: null }).catch(onError);
+  // The reason stands below.
+  if (failed) return null;
   if (!versions) {
     return (
       <div className={css.waiting}>
@@ -50,47 +55,49 @@ export function VersionsTab({ subject, fixed, onError }: Props) {
   }
   if (versions.length === 0) return <p className={css.empty}>{t("properties.versionsEmpty")}</p>;
   return (
-    <ul className={css.list}>
-      {versions.map((version) => (
-        <li key={version.path}>
-          <span className={css.time}>{moment(version.takenMs)}</span>
-          <span className={css.size}>{version.size !== null && bytes(version.size)}</span>
-          <IconButton
-            icon={ArrowSquareOut}
-            size={16}
-            label={t("properties.versionOpen")}
-            onClick={() => void open(version)}
-          />
-          <IconButton
-            icon={ClockCounterClockwise}
-            size={16}
-            label={t("properties.versionRestore")}
-            disabled={fixed !== undefined}
-            {...(fixed !== undefined && { reason: fixed })}
-            onClick={() => void restore(subject, version, moment(version.takenMs)).catch(onError)}
-          />
-        </li>
-      ))}
-    </ul>
+    <>
+      <ul className={css.list}>
+        {versions.map((version) => (
+          <li key={version.path}>
+            <span className={css.time}>{moment(version.takenMs)}</span>
+            <span className={css.size}>{version.size !== null && bytes(version.size)}</span>
+            <IconButton
+              icon={ArrowSquareOut}
+              size={16}
+              label={t("properties.versionOpen")}
+              onClick={() => void open(version)}
+            />
+            <IconButton
+              icon={ClockCounterClockwise}
+              size={16}
+              label={t("properties.versionRestore")}
+              disabled={fixed !== undefined || running}
+              {...(fixed !== undefined && { reason: fixed })}
+              onClick={() => void restore(subject, version, moment(version.takenMs))}
+            />
+          </li>
+        ))}
+      </ul>
+      {running && (
+        <div className={css.running}>
+          <ProgressBar value={fraction} label={t("properties.restoring")} />
+          {task !== null && (
+            <Button size="compact" onClick={() => void cancelTask(task)}>
+              {t("properties.stop")}
+            </Button>
+          )}
+        </div>
+      )}
+      <p className={css.done} role="status">
+        {done && (
+          <>
+            <CheckCircle size={16} aria-hidden />
+            {t("properties.restored", {
+              time: moment(versions.find(({ path }) => path === done.version)?.takenMs ?? 0),
+            })}
+          </>
+        )}
+      </p>
+    </>
   );
-}
-
-async function restore(subject: Subject, { path }: Version, time: string): Promise<void> {
-  const { t } = useEnvironment.getState().translator;
-  const yes = await ask((asking) => (
-    <ConfirmDialog
-      asking={asking}
-      title={t("properties.restoreTitle")}
-      description={t("properties.restoreDescription", { name: shortName(subject.name), time })}
-      confirm={t("properties.restoreConfirm")}
-    />
-  ));
-  if (!yes) return;
-  const { status } = await attempt({
-    kind: "restoreVersion",
-    version: path,
-    target: subject.path,
-  });
-  if (status.failures[0]) throw new HostError(status.failures[0].error);
-  await readAgain();
 }

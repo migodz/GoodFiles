@@ -31,6 +31,7 @@ import { sampleStatus } from "./sample";
 export type Effect = (
   operation: Operation,
   host: MockHost,
+  task: TaskId,
 ) => Partial<Omit<ItemsChanged, "task">> | undefined;
 export const effects: Effect[] = [changeFiles];
 
@@ -97,12 +98,15 @@ function begin(
   tasks.set(task, sampleStatus({ task, operation, step, totalItems, hasChanges: false }));
   update(host, task, {});
   const finish = () => {
+    if (isEnded(find(task).state)) return;
     const failure = end(task);
     if (failure) {
       const failures = [{ id: 1, error: failure }];
       // With the right password for some of the files only, those are there.
       const isPart = startParams.state === "locked-partly" && failure.code === "passwordRequired";
-      const hasChanges = isPart && find(task).operation.kind === "extract" && isSecondTry;
+      const isDenied = startParams.state === "denied-partly" && failure.code === "accessDenied";
+      const hasChanges =
+        isDenied || (isPart && find(task).operation.kind === "extract" && isSecondTry);
       update(host, task, {
         state: hasChanges ? "partial" : "failed",
         failedItems: 1,
@@ -191,6 +195,9 @@ function start(operation: Operation, host: MockHost) {
       countOf(operation),
       (task) => {
         isSecondTry = operation.kind === "extract" && operation.password !== null;
+        if (startParams.state === "denied-partly" && operation.kind === "setAttributes") {
+          return { code: "accessDenied", path: "D:\\工作\\合同.docx" };
+        }
         if (startParams.state === "denied-paste" && operation.kind === "copy") {
           return { code: "accessDenied", path: operation.target };
         }
@@ -199,7 +206,7 @@ function start(operation: Operation, host: MockHost) {
         if (operation.kind === "restoreVersion" && startParams.state === "no-bin") {
           return { code: "noRecycleBin" };
         }
-        const changed = effects.map((effect) => effect(operation, host)).find(Boolean);
+        const changed = effects.map((effect) => effect(operation, host, task)).find(Boolean);
         if (changed) {
           host.emit("ops.itemsChanged", {
             task,

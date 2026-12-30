@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { hostSays, sentTo, started } from "./host";
 
 const FOLDER = "D:\\工作\\秋季画册项目";
 const openFolder = async (page: Page, state = "") => {
@@ -46,6 +47,7 @@ test("a new name and an attribute are saved together", async ({ page }) => {
   await expect(properties(page)).toHaveCount(0);
   await expect(row(page, "画册终稿")).toHaveCount(1);
   await expect(row(page, "画册版式 V3")).toHaveCount(0);
+  await expect(row(page, "画册终稿")).toHaveAttribute("aria-selected", "true");
   await openOf(page, "画册终稿");
   await expect(page.getByRole("switch", { name: "Hidden" })).toBeChecked();
   await expect(page.getByRole("switch", { name: "Read-only" })).not.toBeChecked();
@@ -198,4 +200,97 @@ test("restoring a version replaces the file, and says why it cannot", async ({ p
   await expect(properties(page).getByRole("alert")).toContainText(
     "This location has no Recycle Bin",
   );
+});
+
+const versionsOf = async (page: Page, name: string) => {
+  await openOf(page, name);
+  await tab(page, "Previous versions").click();
+};
+const restoreFirst = async (page: Page) => {
+  await button(page, "Restore this version").first().click();
+  await page.keyboard.press("Enter");
+};
+
+test("a restored version is told, is asked for once, and old checksums go", async ({ page }) => {
+  await openFolder(page, "slow-operations");
+  await openOf(page, "画册版式 V3");
+  await tab(page, "Checksums").click();
+  await button(page, "Calculate checksums").click();
+  await expect(button(page, "Copy MD5")).toBeVisible();
+  await button(page, "Stop").click();
+  await tab(page, "Previous versions").click();
+  await restoreFirst(page);
+  await expect(button(page, "Restore this version").first()).toHaveAttribute(
+    "aria-disabled",
+    "true",
+  );
+  await expect(properties(page).getByRole("progressbar")).toBeVisible();
+  await expect(properties(page).getByRole("status")).toContainText("Restored the version from");
+  const operations = (await started(page)).filter(({ kind }) => kind === "restoreVersion");
+  expect(operations).toEqual([
+    {
+      kind: "restoreVersion",
+      version: "\\\\?\\Volume3\\工作\\画册版式 V3.pdf",
+      target: `${FOLDER}\\画册版式 V3.pdf`,
+    },
+  ]);
+  await tab(page, "Checksums").click();
+  await expect(button(page, "Copy MD5")).toHaveCount(0);
+});
+
+test("what came of a version is told after the dialog was closed, not in another", async ({
+  page,
+}) => {
+  await openFolder(page, "slow-operations");
+  await versionsOf(page, "画册版式 V3");
+  await restoreFirst(page);
+  await page.keyboard.press("Escape");
+  await openOf(page, "封面备选");
+  await expect(page.getByText("Restored 1 item")).toBeVisible();
+  await expect(properties(page).getByRole("status")).toHaveCount(0);
+  await expect(properties(page).getByRole("alert")).toHaveCount(0);
+});
+
+test("saving for a whole folder shows how far it is, and can be stopped", async ({ page }) => {
+  await openFolder(page, "slow-operations");
+  await openOf(page, "版式设计");
+  const readOnly = page.getByRole("switch", { name: "Read-only" });
+  await readOnly.click();
+  await page.getByRole("checkbox", { name: "Also apply to subfolders and files" }).click();
+  await button(page, "Save").click();
+  await expect(properties(page).getByRole("progressbar")).toBeVisible();
+  // Nothing is changed that would not be saved.
+  await page.getByRole("switch", { name: "Hidden" }).click();
+  await expect(page.getByRole("switch", { name: "Hidden" })).not.toBeChecked();
+  await button(page, "Stop").click();
+  await expect(button(page, "Save")).toBeEnabled();
+  expect(await sentTo(page, "ops.cancel")).toHaveLength(1);
+  await expect(properties(page).getByRole("alert")).toHaveCount(0);
+  // What was chosen is still there.
+  await expect(readOnly).toBeChecked();
+});
+
+test("what lacked the rights is tried again as administrator", async ({ page }) => {
+  await openFolder(page, "denied-partly");
+  await openOf(page, "版式设计");
+  await page.getByRole("switch", { name: "Read-only" }).click();
+  await button(page, "Save").click();
+  await button(page, "Retry as administrator").click();
+  await expect(properties(page)).toHaveCount(0);
+  expect(await sentTo(page, "ops.retryElevated")).toHaveLength(1);
+});
+
+test("checksums of another window are not taken for one's own", async ({ page }) => {
+  await openFolder(page, "slow-operations");
+  await openOf(page, "画册版式 V3");
+  await tab(page, "Checksums").click();
+  await button(page, "Calculate checksums").click();
+  await hostSays(page, "ops.checksums", {
+    task: 7,
+    algorithm: "md5",
+    items: [{ path: "D:\\other", value: "0".repeat(32) }],
+  });
+  await page.getByRole("textbox", { name: "Paste a checksum to compare" }).fill("0".repeat(32));
+  await expect(button(page, "Copy MD5")).toBeVisible();
+  await expect(properties(page).getByRole("status")).toContainText("don’t match");
 });

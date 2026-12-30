@@ -36,7 +36,8 @@ export function verbOf(kind: OperationKind, step: OperationStep = "do"): Verb | 
 export type Problem =
   | { kind: "conflicts"; count: number }
   | { kind: "elevation"; count: number; failures: readonly ItemFailure[] }
-  | { kind: "failures"; count: number }
+  /** `others` have a banner of their own. */
+  | { kind: "failures"; count: number; others: ReadonlySet<number> }
   | { kind: "verification"; failure: ItemFailure };
 
 /** `mayElevate` is false when the settings forbid to ask for administrator rights. */
@@ -48,11 +49,15 @@ export function problemsOf(status: OperationStatus, mayElevate = true): Problem[
   const denied = mayElevate ? failures.filter(({ error }) => error.code === "accessDenied") : [];
   const [unverified, ...more] = failures.filter(({ error }) => error.code === "verificationFailed");
   const single = unverified && more.length === 0;
-  const others = failedItems - denied.length - (single ? 1 : 0);
-  if (denied.length > 0) {
-    problems.push({ kind: "elevation", count: denied.length, failures: denied });
+  // Of very many, only the first are known here. They are taken to be like those.
+  const allDenied = denied.length > 0 && denied.length === failures.length;
+  const count = allDenied ? failedItems : denied.length;
+  const others = failedItems - count - (single ? 1 : 0);
+  if (denied.length > 0) problems.push({ kind: "elevation", count, failures: denied });
+  if (others > 0) {
+    const elsewhere = new Set([...denied, ...(single ? [unverified] : [])].map(({ id }) => id));
+    problems.push({ kind: "failures", count: others, others: elsewhere });
   }
-  if (others > 0) problems.push({ kind: "failures", count: others });
   if (single) problems.push({ kind: "verification", failure: unverified });
   return problems;
 }

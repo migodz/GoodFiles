@@ -1,4 +1,13 @@
-import { Banner, Button, FileName, IconButton, TagLabel, TextField } from "@goodfiles/kit";
+import type { TaskId } from "@goodfiles/contracts";
+import {
+  Banner,
+  Button,
+  FileName,
+  IconButton,
+  ProgressBar,
+  TagLabel,
+  TextField,
+} from "@goodfiles/kit";
 import { PencilSimple, WarningCircle, X } from "@phosphor-icons/react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { call, HostError } from "../../core/bridge";
@@ -11,6 +20,7 @@ import { useNameReason } from "../operations/name-reason";
 import { extensionStart } from "../operations/names";
 import { Paper } from "../operations/pictures";
 import { shortName } from "../operations/short-name";
+import { useTasks } from "../operations/tasks";
 import { useTypeName } from "../operations/type-name";
 import { clearChecksums } from "./checksums";
 import { ChecksumsTab } from "./checksums-tab";
@@ -25,6 +35,7 @@ import {
   type Subject,
   save,
   showTab,
+  stopSaving,
   type Tab,
   useProperties,
 } from "./store";
@@ -44,7 +55,7 @@ const setError = (error: unknown) => {
 
 function Opened({ subject }: { subject: Subject }) {
   const { t } = useText();
-  const { open, tab, saving, error } = useProperties();
+  const { open, tab, saving, task, error, elevate } = useProperties();
   const panel = useId();
   const several = subject.count > 1;
   const fixed = subject.canWrite ? undefined : t("properties.placeIsReadOnly");
@@ -93,10 +104,18 @@ function Opened({ subject }: { subject: Subject }) {
                   ? "properties.versionNoBin"
                   : `error.${error.info.code}`,
               )}
+              actions={
+                elevate && (
+                  <Button size="compact" onClick={() => void elevate()}>
+                    {t("operations.retryElevated")}
+                  </Button>
+                )
+              }
             />
           </div>
         )
       }
+      note={task !== null && <Saving task={task} />}
       footer={
         <>
           <Button size="large" disabled={saving} onClick={() => void close()}>
@@ -115,6 +134,20 @@ function Opened({ subject }: { subject: Subject }) {
         {tab === "checksums" && <ChecksumsTab subject={subject} onError={setError} />}
       </div>
     </Dialog>
+  );
+}
+
+/** Changing everything in a folder takes a while, and can be stopped. */
+function Saving({ task }: { task: TaskId }) {
+  const { t } = useText();
+  const fraction = useTasks(({ tasks }) => tasks.get(task)?.progress.fraction ?? null);
+  return (
+    <div className={css.saving}>
+      <ProgressBar value={fraction} label={t("properties.saving")} />
+      <Button size="compact" onClick={stopSaving}>
+        {t("properties.stop")}
+      </Button>
+    </div>
   );
 }
 

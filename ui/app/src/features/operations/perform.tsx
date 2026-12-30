@@ -19,6 +19,8 @@ export interface Outcome extends Ended {
   endedMs: number;
   /** What was selected when it began. */
   selection: Selection;
+  /** What was open when it began, such as the dialog that it was started from. */
+  dialogs: readonly Element[];
 }
 
 /** Says what came of it, and offers to undo it. */
@@ -51,21 +53,24 @@ export function tell(
   if (text) showNotice({ kind: "success", ...text, ...undoable(outcome) });
 }
 
-/** The first 100 failures are known here, so all are meant when there are more. */
+/** `null` for all: only the first 100 are known here, so all are meant when there are more. */
+export const idsOf = ({ failures, failedItems }: OperationStatus, some: readonly ItemFailure[]) =>
+  failedItems > failures.length || some.length === failures.length
+    ? null
+    : some.map(({ id }) => id);
+
 async function retryElevated(
   operation: Operation,
   outcome: Outcome,
   denied: readonly ItemFailure[],
 ): Promise<void> {
   const { status } = outcome;
-  const { failures, failedItems } = status;
-  const isAll = failedItems > failures.length || denied.length === failures.length;
-  const next = await elevate(status, isAll ? null : denied.map(({ id }) => id));
+  const next = await elevate(status, idsOf(status, denied));
   if (next) tell(operation, { ...outcome, status: next, endedMs: now().getTime() });
 }
 
 /** `null` when the rights were not given. */
-async function elevate(
+export async function elevate(
   status: OperationStatus,
   failures: number[] | null,
 ): Promise<OperationStatus | null> {
@@ -89,6 +94,7 @@ export async function attempt(
   const arrived = new Map<number, string[]>();
   const startedMs = now().getTime();
   const { selection } = useFolder.getState();
+  const dialogs = openDialogs();
   const stop = on("ops.itemsChanged", ({ task, created, moved }) => {
     const paths = [...created, ...moved.map(({ to }) => to)];
     arrived.set(task, [...(arrived.get(task) ?? []), ...paths]);
@@ -96,9 +102,9 @@ export async function attempt(
   try {
     const task = await startOperation(operation);
     onStart?.(task);
-    const status = await withRights(operation, await whenEnded(task), startedMs);
+    const status = await withRights(operation, await whenEnded(task), startedMs, dialogs);
     const created = arrived.get(task) ?? [];
-    return { status, created, startedMs, endedMs: now().getTime(), selection };
+    return { status, created, startedMs, endedMs: now().getTime(), selection, dialogs };
   } finally {
     stop();
   }
@@ -122,16 +128,21 @@ function nameOfDenied(operation: Operation, { failures }: OperationStatus): stri
 
 /** Whoever has waited longer may be busy with something else, so a notice tells it instead. */
 const ATTENTION_MS = 2000;
-const isBusy = () =>
-  useAsked.getState().asking.open || document.querySelector("[role='menu'], dialog:modal") !== null;
+const openDialogs = () => [...document.querySelectorAll("dialog:modal")];
+/** With something else than the dialogs in which it began. */
+const isBusy = (dialogs: readonly Element[] = []) =>
+  useAsked.getState().asking.open ||
+  document.querySelector("[role='menu']") !== null ||
+  openDialogs().some((dialog) => !dialogs.includes(dialog));
 
 async function withRights(
   operation: Operation,
   status: OperationStatus,
   startedMs: number,
+  dialogs: readonly Element[],
 ): Promise<OperationStatus> {
   const mayAsk = useSettings.getState()["settings.protectedFolders"] !== "never";
-  if (!mayAsk || !isDenied(status) || isBusy()) return status;
+  if (!mayAsk || !isDenied(status) || isBusy(dialogs)) return status;
   if (now().getTime() - startedMs > ATTENTION_MS) return status;
   const name = nameOfDenied(operation, status);
   if (await ask((asking) => <ElevateDialog asking={asking} name={name} />)) {
@@ -177,9 +188,10 @@ const PATIENCE_MS = 5000;
 export const selectCreated = ({
   created,
   selection,
-}: Pick<Outcome, "created" | "selection">): void => {
+  dialogs,
+}: Pick<Outcome, "created" | "selection" | "dialogs">): void => {
   const folder = openedFolder();
-  if (folder) selectIn(folder.path, created, selection);
+  if (folder) selectIn(folder.path, created, selection, dialogs);
 };
 
 /** The same in the folder that is about to open. */
@@ -213,7 +225,12 @@ const isSame = (before: Selection, after: Selection, ids: Uint32Array): boolean 
   (after.in(ids).every((id) => before.has(id)) && after.size === before.in(ids).length);
 
 /** Not once something else than `before` is selected, or a menu is open for what is selected. */
-function selectIn(folder: string, created: readonly string[], before: Selection): void {
+function selectIn(
+  folder: string,
+  created: readonly string[],
+  before: Selection,
+  dialogs: readonly Element[] = [],
+): void {
   const here = norm(folder);
   const names = new Set(
     created
@@ -225,7 +242,7 @@ function selectIn(folder: string, created: readonly string[], before: Selection)
   const look = (): boolean => {
     const { listing, ...shown } = useFolder.getState();
     if (!listing || shown.opened !== opened) return true;
-    if (isBusy() || !isSame(before, shown.selection, listing.ids())) return true;
+    if (isBusy(dialogs) || !isSame(before, shown.selection, listing.ids())) return true;
     const ids = listing.find(names);
     if (ids.length < names.size) return false;
     const current = listing.rowOf(ids[0] ?? 0);

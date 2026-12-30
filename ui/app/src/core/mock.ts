@@ -50,6 +50,8 @@ export async function mockTransport(): Promise<Transport> {
     emit: (event, data) => queueMicrotask(() => receive?.message({ event, data })),
     frame: (bytes) => queueMicrotask(() => receive?.frame(bytes)),
   };
+  // Tests let the host say something by itself.
+  Object.assign(globalThis, { hostSays: host.emit });
   return {
     start(target) {
       receive = target;

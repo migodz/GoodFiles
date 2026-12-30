@@ -5,6 +5,7 @@
   "transfers.cancelAllDescription": "{count, plural, one {# transfer} other {# transfers}} will stop. Items already transferred stay in place.",
   "transfers.cancelAllTitle": "Cancel all transfers?",
   "transfers.cancelConfirm": "Cancel transfer",
+  "transfers.cancelDescription": "{name}. {done}",
   "transfers.cancelDone": "{count, plural, one {# item already copied stays at the destination.} other {# items already copied stay at the destination.}}",
   "transfers.cancelKeep": "Continue transfer",
   "transfers.cancelMoved": "{count, plural, one {# item already moved stays at the destination.} other {# items already moved stay at the destination.}}",

@@ -60,3 +60,19 @@
   flex: none;
   padding: 12px 28px 0;
 }
+
+/* Only when it takes a while: most changes are saved at once. */
+.saving {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  max-width: 220px;
+  gap: 12px;
+  animation: appear 0s 300ms both;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}

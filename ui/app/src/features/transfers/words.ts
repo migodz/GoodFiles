@@ -1,6 +1,5 @@
 import type { OperationStatus, OperationSummary } from "@goodfiles/contracts";
 import { useText } from "../../core/environment";
-import { timeLeft } from "../operations/progress";
 import type { Task } from "../operations/tasks";
 import { verbOf } from "./model";
 
@@ -14,7 +13,7 @@ export function useWords() {
   const left = ({ progress, status }: Task, withSpeed: boolean): string | null => {
     const { remaining } = progress;
     if (!remaining) return null;
-    const { unit, count } = timeLeft(remaining);
+    const { unit, count } = remaining.shown;
     return withSpeed && status.bytesPerSecond > 0
       ? t(`transfers.speedAndLeft.${unit}`, { count, speed: speed(status.bytesPerSecond) })
       : t(`transfers.left.${unit}`, { count });

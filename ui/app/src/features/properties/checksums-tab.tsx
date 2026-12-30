@@ -26,9 +26,7 @@ export function ChecksumsTab({ subject, onError }: Props) {
   const progress = useChecksumProgress();
   const [pasted, setPasted] = useState("");
   const [item] = subject.items;
-  const same = compare(pasted, Object.values(values));
-  // The one it belongs to can still be on its way.
-  const result = same === false && running ? null : same;
+  const result = compare(pasted, values);
   const percent = `${Math.floor((progress ?? 0) * 100)}%`;
   const copy = (text: string) => call("shell.setClipboardText", { text }).catch(onError);
   return (
