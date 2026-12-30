@@ -41,9 +41,9 @@ export class Translator {
     this.#integer = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
     this.#percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
     this.#time = new Intl.DateTimeFormat(locale, {
-      hour: "2-digit",
+      hour: locale === "en" ? "numeric" : "2-digit",
       minute: "2-digit",
-      hourCycle: "h23",
+      hourCycle: locale === "en" ? "h12" : "h23",
     });
     const day = { month: locale === "en" ? "short" : "long", day: "numeric" } as const;
     this.#day = new Intl.DateTimeFormat(locale, day);
@@ -81,8 +81,8 @@ export class Translator {
     return `${number.format(amount)} ${UNITS[step]}`;
   };
 
-  /** `10:42`. */
-  time = (date: Date): string => this.#time.format(date);
+  /** `18:30` or `6:30 PM`. */
+  time = (date: Date): string => this.#time.format(date).replace(/\s/, " ");
 
   /** `12 月 28 日` or `Dec 28`; with the year when asked. */
   day = (date: Date, withYear = false): string => {

@@ -24,7 +24,7 @@ import { type Anchor, keepInside, keepPresses, placeAt, useFloating } from "./fl
 import floating from "./floating.module.css";
 import { startsWith } from "./initials";
 import { keysText } from "./keys";
-import { hasMoved, lastInput } from "./last-input";
+import { hasMoved, isHeld, lastInput } from "./last-input";
 import css from "./menu.module.css";
 import { firstField } from "./tab-order";
 import { showTip } from "./tooltip";
@@ -249,6 +249,7 @@ function OpenMenu(props: MenuProps) {
   const onPointerLeave = (event: PointerEvent, depth: number) => {
     if (event.pointerType !== "mouse") return;
     pointer.current.over = null;
+    if (!takesOver(event)) return;
     // The entry whose menu is open stays marked.
     if (open.length > depth + 1) return;
     clearTimeout(timer.current);
@@ -278,7 +279,7 @@ function OpenMenu(props: MenuProps) {
   const onKeyDown = (event: KeyboardEvent) => {
     // The page behind gets none of them. Windows still needs those with Alt.
     event.stopPropagation();
-    if (event.altKey) return;
+    if (event.altKey || isHeld(event.key)) return;
     event.preventDefault();
     if (event.nativeEvent.isComposing) return;
     clearTimeout(timer.current);

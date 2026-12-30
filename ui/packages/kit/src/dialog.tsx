@@ -11,6 +11,7 @@ import {
 } from "react";
 import { Button } from "./button";
 import css from "./dialog.module.css";
+import { ScrollArea } from "./scroll-area";
 import { firstField, keepTabInside } from "./tab-order";
 
 /** Open ones, the last on top. */
@@ -76,6 +77,7 @@ export function Dialog(props: DialogProps) {
 function Shown(props: DialogProps & { onGone: () => void }) {
   const { title, description, width, height, bare, footer, note, children, onGone } = props;
   const element = useRef<HTMLDialogElement>(null);
+  const scroller = useRef<HTMLDivElement>(null);
   /** The press that is going on began beside the dialog. */
   const pressed = useRef(false);
   const id = useId();
@@ -154,7 +156,7 @@ function Shown(props: DialogProps & { onGone: () => void }) {
         {bare ? (
           children
         ) : (
-          <div className={css.body}>
+          <ScrollArea scroller={scroller} className={css.body}>
             <h2 id={`${id}-title`} className={css.title}>
               {title}
             </h2>
@@ -164,7 +166,7 @@ function Shown(props: DialogProps & { onGone: () => void }) {
               </p>
             )}
             {children}
-          </div>
+          </ScrollArea>
         )}
         {footer && (
           <div className={css.footer}>
