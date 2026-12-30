@@ -187,13 +187,31 @@ impl Folder {
             let above: Vec<_> = path.ancestors().collect();
             let mut above = above.into_iter().rev();
             // Windows may not show folders further up.
-            let replaced = above.any(|path| look(path).is_ok_and(|info| info.is_symlink()));
+            let replaced = above.any(|path| {
+                look(path).is_ok_and(|info| info.is_symlink()) && !is_mounted_drive(path)
+            });
             let real = (!replaced).then(|| follow(&path)).flatten()?;
             let same = path_text(&real).to_lowercase() == self.text.to_lowercase();
             same.then_some(real)
         };
         self.place.get_or_init(place).as_deref()
     }
+}
+
+/// Whether the link is a drive that the user mounted in a folder. It is always one of this
+/// computer, and Windows names the files on it by this folder when it has no letter.
+fn is_mounted_drive(link: &Path) -> bool {
+    let target = link.read_link();
+    target.is_ok_and(|target| is_drive_name(&path_text(target)))
+}
+
+/// `\\?\Volume{…}\` and nothing below it.
+fn is_drive_name(target: &str) -> bool {
+    let name = [r"\\?\Volume{", r"\??\Volume{"]
+        .iter()
+        .find_map(|start| target.strip_prefix(start));
+    let id = name.and_then(|name| name.trim_end_matches('\\').strip_suffix('}'));
+    id.is_some_and(|id| id.chars().all(|c| c.is_ascii_hexdigit() || c == '-'))
 }
 
 /// Does not follow a link.
@@ -386,6 +404,25 @@ mod tests {
             (r"C:\é", &["C:", "é"]),
         ] {
             assert_eq!(parts(text).unwrap(), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn only_a_whole_drive_counts_as_mounted() {
+        let id = "0a1b2c3d-0000-0000-0000-100000000000";
+        for text in [r"\\?\Volume{id}\", r"\??\Volume{id}\", r"\\?\Volume{id}"] {
+            assert!(is_drive_name(&text.replace("id", id)), "{text}");
+        }
+        for text in [
+            r"\\?\Volume{id}\a",
+            r"\\?\Volume{id}\a}",
+            r"\\?\UNC\nas\Volume{id}\",
+            r"\\nas\Volume{id}\",
+            r"C:\Volume{id}\",
+            r"C:\",
+            "",
+        ] {
+            assert!(!is_drive_name(&text.replace("id", id)), "{text}");
         }
     }
 

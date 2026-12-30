@@ -2,6 +2,7 @@
 //! temporary folder of the test.
 
 use super::*;
+use crate::clients::Who;
 use gf_contracts::mcp::{
     McpAccess, McpAnswer, McpApproval, McpClientParams, McpClosing, McpDecision, McpStatus,
     UpdateMcpClient,
@@ -19,7 +20,7 @@ use gf_contracts::settings::{GetSettings, ResetSettings, SetSettings, SettingsKe
 use gf_contracts::{Command, ErrorCode, FileKind, ItemRef, TaskId};
 use gf_mcp_server::pipe::{Closer, Peer, Writer, connect};
 use gf_mcp_server::wire::{self, Caller, FromApp, ToApp, VERSION};
-use gf_runtime::{EventData, Result, Runtime, Sink, WindowId, WindowTask};
+use gf_runtime::{CancelToken, EventData, Result, Runtime, Sink, WindowId, WindowTask};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::fs;
@@ -506,6 +507,14 @@ struct Client {
     others: Vec<(u64, Answer)>,
 }
 
+/// The end of the program. On Windows a connection lasts until both its halves are gone, and
+/// closing it lets go of the reader.
+impl Drop for Client {
+    fn drop(&mut self) {
+        self.closer.close();
+    }
+}
+
 type Answer = std::result::Result<Value, String>;
 
 impl Client {
@@ -699,16 +708,27 @@ fn a_program_asks_to_connect_once_at_a_time() {
     let mut evil = world.connect("evil");
     let first = evil.start("search_files", arguments.clone());
     world.approval();
+    // Another name does not help a connection.
     for name in ["e1", "e2"] {
         evil.name = name.into();
         let message = evil.call("search_files", arguments.clone()).unwrap_err();
         assert!(message.contains("Too many"), "{message}");
-        let mut again = world.connect_from(name, "/apps/evil.exe");
-        assert!(again.call("search_files", arguments.clone()).is_err());
     }
+    assert_eq!(world.approvals().len(), 1);
+    // Applications in the same program can ask at the same time, but only a few.
+    let others = ["e1", "e2"].map(|name| {
+        let mut client = world.connect_from(name, "/apps/evil.exe");
+        client.start("search_files", arguments.clone());
+        client
+    });
+    until("three", || (world.approvals().len() == 3).then_some(()));
+    let mut fourth = world.connect_from("e3", "/apps/evil.exe");
+    let message = fourth.call("search_files", arguments.clone()).unwrap_err();
+    assert!(message.contains("same program"), "{message}");
     let mut good = world.connect("Good");
     good.start("search_files", arguments);
-    until("both", || (world.approvals().len() == 2).then_some(()));
+    until("all", || (world.approvals().len() == 4).then_some(()));
+    drop(others);
     wire::send(&mut evil.writer, &ToApp::Cancel { id: first }).unwrap();
     until("one", || (world.approvals().len() == 1).then_some(()));
     assert_eq!(world.approval().client.name, "Good");
@@ -729,26 +749,36 @@ fn a_program_that_is_never_answered_stops_asking() {
             .filter(|(name, _)| *name == "mcp.approvalRequested")
             .count()
     };
-    for n in 0..5 {
-        let mut client = world.connect_from(&format!("n{n}"), "/apps/evil.exe");
+    for _ in 0..5 {
+        let mut client = world.connect("evil");
         assert!(client.call("search_files", arguments.clone()).is_err());
     }
     assert_eq!(asked(&world), 3);
-    // Who gives up at once has more tries, but not without end.
-    let world = World::new("restless", quick());
-    let mut client = world.connect("evil");
-    for n in 0..12 {
-        client.name = format!("n{n}");
-        let call = client.start("search_files", arguments.clone());
-        until("an answer", || {
-            let refused = client.messages.try_recv();
-            let refused = matches!(refused, Ok(FromApp::Failed { .. }));
-            (refused || !world.approvals().is_empty()).then_some(())
-        });
-        wire::send(&mut client.writer, &ToApp::Cancel { id: call }).unwrap();
-        until("the end", || world.approvals().is_empty().then_some(()));
+    // Another name does not help for long.
+    for n in 0..6 {
+        let mut client = world.connect_from(&format!("n{n}"), "/apps/evil.exe");
+        assert!(client.call("search_files", arguments.clone()).is_err());
     }
-    assert_eq!(asked(&world), 9);
+    assert_eq!(asked(&world), 6);
+    // Who gives up at once has more tries, but not without end.
+    for (renames, most) in [(false, 9), (true, 18)] {
+        let world = World::new("restless", quick());
+        let mut client = world.connect("evil");
+        for n in 0..most + 3 {
+            if renames {
+                client.name = format!("n{n}");
+            }
+            let call = client.start("search_files", arguments.clone());
+            until("an answer", || {
+                let refused = client.messages.try_recv();
+                let refused = matches!(refused, Ok(FromApp::Failed { .. }));
+                (refused || !world.approvals().is_empty()).then_some(())
+            });
+            wire::send(&mut client.writer, &ToApp::Cancel { id: call }).unwrap();
+            until("the end", || world.approvals().is_empty().then_some(()));
+        }
+        assert_eq!(asked(&world), most);
+    }
 }
 
 #[test]
@@ -831,6 +861,51 @@ fn an_answer_for_nobody_has_no_effect() {
     assert_eq!(world.started(), 0);
 }
 
+/// A call that waits looks only now and then whether it was cancelled.
+#[test]
+fn a_call_cancelled_in_the_last_moment_has_no_effect() {
+    let world = World::new("moment", quick());
+    drop(world.client(CHANGE));
+    let caller = Caller {
+        name: "Tester".into(),
+        ..Caller::default()
+    };
+    let who = Who::new(
+        &caller,
+        &world.desk.setup.peer.lock().unwrap().clone().unwrap(),
+    )
+    .unwrap();
+    let cancel = CancelToken::new();
+    let changes = json!([{ "path": world.text("open/a.txt"), "new_name": "z.txt" }]);
+    let arguments = json!({ "changes": changes });
+    thread::scope(|scope| {
+        let call = scope.spawn(|| {
+            let turn = crate::desk::Caller {
+                connection: 0,
+                call: 0,
+                cancel: &cancel,
+                waiting: &|_| {},
+            };
+            crate::service::answer(&world.desk, &who, &turn, "rename_files", arguments)
+        });
+        let id = world.approval().id;
+        world.others.gate.store(true, Ordering::SeqCst);
+        let changes = vec![1];
+        let (world, asked) = (&world, id.clone());
+        let answer = scope.spawn(move || world.answer(&asked, McpDecision::Apply { changes }));
+        until("the check", || {
+            (world.others.at_gate.load(Ordering::SeqCst) == 1).then_some(())
+        });
+        cancel.cancel();
+        world.others.gate.store(false, Ordering::SeqCst);
+        let error = answer.join().unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::NotFound);
+        assert!(call.join().unwrap().is_err());
+        assert_eq!(world.closed(&id), [McpClosing::Withdrawn]);
+    });
+    assert_eq!(world.started(), 0);
+}
+
 #[test]
 fn a_declined_application_does_not_ask_again() {
     let world = World::new("decline", quick());
@@ -841,7 +916,8 @@ fn a_declined_application_does_not_ask_again() {
         .answer(&world.approval().id, McpDecision::Decline)
         .unwrap();
     assert!(client.finish(call).unwrap_err().contains("not given"));
-    assert!(client.call("read_preview", arguments.clone()).is_err());
+    let refusal = client.call("read_preview", arguments.clone()).unwrap_err();
+    assert!(refusal.contains("declined"), "{refusal}");
     // Neither under another name nor with a new connection.
     client.name = "Other".into();
     assert!(client.call("read_preview", arguments.clone()).is_err());
@@ -851,7 +927,8 @@ fn a_declined_application_does_not_ask_again() {
             .call("read_preview", arguments.clone())
             .is_err()
     );
-    for name in ["Two", "Three"] {
+    // Others in the same program can, but it could make up names.
+    for name in ["Two", "Three", "Four", "Five", "Six"] {
         let mut client = world.connect_from(name, "/apps/Tester.exe");
         let call = client.start("read_preview", arguments.clone());
         world
@@ -859,13 +936,36 @@ fn a_declined_application_does_not_ask_again() {
             .unwrap();
         assert!(client.finish(call).is_err());
     }
-    assert!(
-        world
-            .connect_from("Four", "/apps/Tester.exe")
-            .call("read_preview", arguments)
-            .is_err()
-    );
+    for program in ["/apps/Tester.exe", "/Apps/TESTER.exe"] {
+        let mut client = world.connect_from("Seven", program);
+        let refusal = client.call("read_preview", arguments.clone()).unwrap_err();
+        assert!(refusal.contains("same program"), "{refusal}");
+    }
     assert!(world.approvals().is_empty() && world.status().clients.is_empty());
+    // Whoever turns it off and on again wants to start afresh.
+    world.enable(false);
+    world.enable(true);
+    let mut client = world.connect("Tester");
+    client.start("read_preview", arguments);
+    world.approval();
+}
+
+#[test]
+fn a_declined_program_does_not_silence_one_with_the_same_name() {
+    let world = World::new("impostor", quick());
+    let arguments = json!({ "query": "x" });
+    let mut evil = world.connect_from("Tester", "/evil/Tester.exe");
+    let call = evil.start("search_files", arguments.clone());
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(evil.finish(call).is_err());
+    let mut again = world.connect_from("Tester", "/evil/Tester.exe");
+    assert!(again.call("search_files", arguments.clone()).is_err());
+    let mut real = world.connect("Tester");
+    real.start("search_files", arguments);
+    let program = world.approval().client.program;
+    assert_eq!(program.as_deref(), Some("/apps/Tester.exe"));
 }
 
 #[test]
@@ -912,12 +1012,7 @@ fn too_many_new_applications_cannot_flood_the_user() {
     assert!(clients[10].call("search_files", arguments.clone()).is_err());
     assert_eq!(world.approvals().len(), 10);
     // Those that are gone no longer count.
-    drop(
-        clients
-            .drain(..10)
-            .inspect(|client| client.closer.close())
-            .collect::<Vec<_>>(),
-    );
+    clients.drain(..10);
     until("the end", || world.approvals().is_empty().then_some(()));
 }
 
@@ -1106,6 +1201,52 @@ fn an_allowed_folder_that_was_replaced_by_a_link_opens_nothing() {
     fs::rename(world.root.join("open"), world.root.join("old")).unwrap();
     link(&world.path("secret"), &world.path("open"));
     assert!(client.read(&world.text("open/key.txt")).is_err());
+}
+
+/// A drive without a letter, from a file in the temporary folder. This needs an administrator
+/// and changes the drives of the computer for a moment, so it only happens on a machine that is
+/// thrown away afterwards.
+#[cfg(windows)]
+#[test]
+fn an_allowed_folder_on_a_drive_mounted_in_a_folder_is_open() {
+    if std::env::var_os("GITHUB_ACTIONS").is_none() {
+        return;
+    }
+    let diskpart = |world: &World, steps: &str| {
+        let script = world.root.join("steps.txt");
+        fs::write(&script, steps).unwrap();
+        let mut command = std::process::Command::new("diskpart");
+        let output = command.arg("/s").arg(script).output().unwrap();
+        let text = String::from_utf8_lossy(&output.stdout).into_owned();
+        assert!(output.status.success(), "{text}");
+    };
+    let world = World::new("mounted", quick());
+    let (disk, mount) = (world.path("drive.vhdx"), world.path("open/mnt"));
+    fs::create_dir(&mount).unwrap();
+    diskpart(
+        &world,
+        &format!(
+            "create vdisk file=\"{disk}\" maximum=64 type=expandable\r\nattach vdisk\r\n\
+             create partition primary\r\nformat fs=ntfs quick\r\nremove all noerr\r\n\
+             assign mount=\"{mount}\"\r\n"
+        ),
+    );
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        fs::create_dir(world.root.join("open/mnt/work")).unwrap();
+        fs::write(world.root.join("open/mnt/work/a.txt"), "mounted").unwrap();
+        let mut client = world.client(READ);
+        world.change(READ, &["open/mnt/work"]).unwrap();
+        let stored = world.status().clients[0].folders.clone();
+        assert_eq!(stored, [world.path("open/mnt/work")]);
+        let read = client.read(&world.text("open/mnt/work/a.txt"));
+        assert_eq!(read.unwrap()["text"], "mounted");
+        assert!(client.read(&world.text("open/a.txt")).is_err());
+    }));
+    diskpart(
+        &world,
+        &format!("select vdisk file=\"{disk}\"\r\ndetach vdisk\r\n"),
+    );
+    result.unwrap();
 }
 
 #[test]
@@ -1341,7 +1482,6 @@ fn cancelled_work_keeps_its_place_until_it_has_ended() {
         let mut client = world.connect("Tester");
         client.start("read_preview", arguments.clone());
         thread::sleep(Duration::from_millis(20));
-        client.closer.close();
     };
     (1..crate::service::CONNECTIONS_PER_PROGRAM).for_each(|_| begin());
     assert!(!world.is_welcome("/apps/Tester.exe"));
@@ -1381,7 +1521,7 @@ fn one_program_cannot_take_all_connections() {
         .collect();
     assert!(!world.is_welcome("/apps/Evil.exe"));
     assert!(world.is_welcome("/apps/Good.exe"));
-    all.iter().for_each(|client| client.closer.close());
+    drop(all);
     until("a place", || {
         world.is_welcome("/apps/Evil.exe").then_some(())
     });
@@ -1799,7 +1939,7 @@ fn a_call_ends_before_the_user_decides_and_the_outcome_can_be_asked_for() {
     assert_eq!(first["status"], "awaiting_approval");
     let id = first["request_id"].clone();
     // The same again is the same request, also from a new connection.
-    client.closer.close();
+    drop(client);
     let mut client = world.connect("Tester");
     assert_eq!(
         client.call("rename_files", arguments).unwrap()["request_id"],
@@ -1851,7 +1991,7 @@ fn changes_nobody_waits_for_are_withdrawn_and_old_ones_expire() {
     let id = world.approval().id;
     client.finish(call).unwrap();
     // It was handed over, so the end of the connection does not matter.
-    client.closer.close();
+    drop(client);
     until("the expiry", || {
         (world.closed(&id) == [McpClosing::Expired]).then_some(())
     });
@@ -1878,7 +2018,7 @@ fn an_application_can_only_have_a_few_requests() {
     });
     let call = client.rename(&a, "4");
     assert!(client.finish(call).unwrap_err().contains("Too many"));
-    client.closer.close();
+    drop(client);
     until("the end", || world.approvals().is_empty().then_some(()));
 }
 

@@ -351,7 +351,7 @@ impl Line {
     }
 }
 
-fn answer(
+pub fn answer(
     desk: &Desk,
     who: &Who,
     caller: &Caller,

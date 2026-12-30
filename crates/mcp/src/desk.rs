@@ -37,11 +37,16 @@ const PENDING_PER_CLIENT: usize = 3;
 /// Applications that ask to connect. One that wants to can take several places, by starting
 /// copies of itself, so this is more than a user ever needs.
 const PENDING_CONNECT: usize = 10;
-/// What a request to connect that led to nothing counts for its program, and how much of that
-/// is too much. Applications that give up early did nothing wrong, but may not go on for ever.
+/// Applications that run in the same program, such as `node.exe`, are told apart by the names
+/// they give. A program can make up names, so all of them together have a limit as well.
+const PENDING_CONNECT_PER_PROGRAM: usize = 3;
+/// What a request to connect that led to nothing counts, and how much of that is too much for
+/// one application and for all in its program. Applications that give up early did nothing
+/// wrong, but may not go on for ever.
 const REFUSED: u32 = 3;
 const LEFT: u32 = 1;
 const TOO_MUCH: u32 = 9;
+const TOO_MUCH_PER_PROGRAM: u32 = 18;
 /// The time of the last use is written and shown in steps of this.
 const USED_EVERY: TimestampMs = 60_000;
 const ENABLED: &str = "mcp.enabled";
@@ -83,6 +88,8 @@ pub struct State {
 /// A request to connect that led to nothing.
 struct Strike {
     who: String,
+    /// The full path. A refusal of a program that only calls itself like another one must not
+    /// silence that one.
     program: Option<String>,
     /// The user said no, so this application cannot ask again.
     declined: bool,
@@ -102,10 +109,11 @@ struct Request {
     handed_over: bool,
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct Waiter {
     call: u64,
     connection: u64,
+    cancel: CancelToken,
 }
 
 struct Wish {
@@ -153,9 +161,10 @@ impl Request {
         self.stage.is_open() && self.wish.is_none()
     }
 
-    /// Nobody would learn of a decision.
+    /// Nobody would learn of a decision. A cancelled call may still be about to leave.
     fn is_abandoned(&self) -> bool {
-        self.waiting.is_empty() && !self.handed_over
+        let gone = |waiter: &Waiter| waiter.cancel.is_cancelled();
+        self.waiting.iter().all(gone) && !self.handed_over
     }
 
     fn strike(&self, weight: u32, silence: Duration) -> Strike {
@@ -205,6 +214,7 @@ impl Caller<'_> {
         Waiter {
             call: self.call,
             connection: self.connection,
+            cancel: self.cancel.clone(),
         }
     }
 }
@@ -233,6 +243,15 @@ const CLOSED: &str = "The user has not given this application access. They can c
 const UNDECIDED: &str = "The user has not decided yet. Ask them to answer the request in \
     GoodFiles, then try again.";
 const BUSY: &str = "Too many requests are waiting for the user. Try again when they are answered.";
+const BUSY_PROGRAM: &str = "Too many requests are waiting for the user from applications that run \
+    in the same program as this one. Try again when they are answered.";
+const DECLINED: &str = "The user declined to give this application access, so GoodFiles does not \
+    ask them again for some minutes.";
+const TIRED: &str = "This application asked for access several times and got no answer, so \
+    GoodFiles does not ask the user again for some minutes.";
+const TIRED_PROGRAM: &str = "Applications that run in the same program as this one asked for \
+    access too often without getting it, so GoodFiles does not ask the user about any of them \
+    for some minutes.";
 
 impl Desk {
     pub fn new(setup: Setup) -> Self {
@@ -381,6 +400,8 @@ impl Desk {
             if value != Some(&Value::Bool(true)) {
                 state.wanted = false;
                 state.withdraw(|_| true, news);
+                // Whoever turns it on again wants to start afresh.
+                state.strikes.clear();
                 if let Some(service) = &state.service {
                     service.close_all();
                 }
@@ -958,6 +979,11 @@ fn folded(path: &str) -> String {
     path.to_lowercase()
 }
 
+/// Windows does not tell upper and lower case apart, and a program could be started with both.
+fn is_same_program(a: &Option<String>, b: &Option<String>) -> bool {
+    a.as_deref().map(folded) == b.as_deref().map(folded)
+}
+
 fn unknown(id: &str) -> String {
     format!("There is no request {id:?} of this application.")
 }
@@ -1049,29 +1075,22 @@ impl State {
             request.waiting.push(caller.waiter());
             return Admitted::Ask(request.approval.id.clone());
         }
-        self.strikes.retain(|strike| strike.until > Instant::now());
-        // Another name does not help for long.
-        let own = self
-            .strikes
-            .iter()
-            .filter(|strike| strike.program == who.program);
-        let refused = own.map(|strike| strike.weight).sum::<u32>() >= TOO_MUCH
-            || self
-                .strikes
-                .iter()
-                .any(|strike| strike.declined && strike.who == who.id)
-            || self
-                .service
-                .as_ref()
-                .is_some_and(|s| s.is_declined(caller.connection));
-        if refused {
-            return Admitted::No(CLOSED.into());
+        if let Some(message) = self.silenced(who, caller.connection) {
+            return Admitted::No(message.into());
         }
         let open = || self.requests.iter().filter(|request| request.connects());
-        // A connection belongs to one program, so it has no more than one either.
-        let own = |request: &Request| request.approval.client.program == who.program;
-        if open().any(own) || open().count() >= PENDING_CONNECT {
+        // Under whatever name.
+        let of_connection = |request: &Request| {
+            let mut waiting = request.waiting.iter();
+            waiting.any(|waiter| waiter.connection == caller.connection)
+        };
+        if open().any(of_connection) || open().count() >= PENDING_CONNECT {
             return Admitted::No(BUSY.into());
+        }
+        let own =
+            |request: &&Request| is_same_program(&request.approval.client.program, &who.program);
+        if open().filter(own).count() >= PENDING_CONNECT_PER_PROGRAM {
+            return Admitted::No(BUSY_PROGRAM.into());
         }
         let approval = McpApproval {
             id: self.new_id(),
@@ -1082,6 +1101,27 @@ impl State {
         let id = approval.id.clone();
         self.push(who.id.clone(), approval, None, caller, news);
         Admitted::Ask(id)
+    }
+
+    /// Why the user is not asked about this application now.
+    fn silenced(&mut self, who: &Who, connection: u64) -> Option<&'static str> {
+        self.strikes.retain(|strike| strike.until > Instant::now());
+        let of_program = || {
+            let strikes = self.strikes.iter();
+            strikes.filter(|strike| is_same_program(&strike.program, &who.program))
+        };
+        let own = || of_program().filter(|strike| strike.who == who.id);
+        let service = self.service.as_ref();
+        if own().any(|strike| strike.declined)
+            || service.is_some_and(|service| service.is_declined(connection))
+        {
+            return Some(DECLINED);
+        }
+        if own().map(|strike| strike.weight).sum::<u32>() >= TOO_MUCH {
+            return Some(TIRED);
+        }
+        let all: u32 = of_program().map(|strike| strike.weight).sum();
+        (all >= TOO_MUCH_PER_PROGRAM).then_some(TIRED_PROGRAM)
     }
 
     /// Finds a request for the same changes that is still open.

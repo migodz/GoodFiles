@@ -75,3 +75,38 @@ fn number(path: &Path, _info: &Metadata) -> Option<(u64, u128)> {
     let number = u128::from(info.nFileIndexHigh) << 32 | u128::from(info.nFileIndexLow);
     Some((info.dwVolumeSerialNumber.into(), number))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs::{self, File, FileTimes};
+
+    /// Everything that a replaced file can copy from the old one.
+    #[test]
+    fn another_file_with_the_same_size_and_times_is_another_item() {
+        let root = std::env::temp_dir().join(format!("gf-mcp-identity-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let time = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+        let identity = |name: &str| {
+            let path = root.join(name);
+            fs::write(&path, "same").unwrap();
+            let times = FileTimes::new().set_modified(time);
+            #[cfg(windows)]
+            let times = std::os::windows::fs::FileTimesExt::set_created(times, time);
+            let file = File::options().write(true).open(&path).unwrap();
+            file.set_times(times).unwrap();
+            drop(file);
+            let mut identity = Identity::of(&path).unwrap().0;
+            if cfg!(windows) {
+                assert_eq!(identity.created, Some(time));
+            }
+            // Other systems do not let anybody set it.
+            identity.created = Some(time);
+            identity
+        };
+        let first = identity("a");
+        assert_eq!(first, identity("a"));
+        assert_ne!(first, identity("b"));
+        fs::remove_dir_all(&root).unwrap();
+    }
+}
