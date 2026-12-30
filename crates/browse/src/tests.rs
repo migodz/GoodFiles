@@ -3,6 +3,8 @@ use gf_contracts::browse::{ChineseCollation, GetLocations, ListingParams, SortKe
 use gf_runtime::{Sink, WindowTask};
 use std::fs;
 
+mod commands;
+
 #[derive(Default)]
 struct Frames(Mutex<Vec<Vec<u8>>>);
 

@@ -5,11 +5,17 @@
 //! docs/architecture/modules.md lists what replaces it.
 
 mod folder;
+mod locations;
+mod reach;
+#[cfg(windows)]
+mod resolve;
+#[cfg(windows)]
+mod win;
 
 use folder::Folder;
 use gf_contracts::browse::{
-    Breadcrumb, CloseListing, FolderCapabilities, GetLocations, ListingOpened, Location,
-    LocationKind, Locations, OpenListing, RefreshListing, SetView, StopListing, ViewSpec,
+    Breadcrumb, CloseListing, FolderCapabilities, GetLocations, ListingOpened, OpenListing,
+    RefreshListing, SetView, StopListing, ViewSpec,
 };
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing};
 use gf_runtime::{Builder, CancelToken, Context, Listings, Module, Result, WindowId, perf};
@@ -23,6 +29,7 @@ pub struct Browse {
     last: AtomicU32,
     /// Never held while the disk is read.
     open: Mutex<HashMap<ListingId, Arc<Open>>>,
+    places: locations::Places,
 }
 
 struct Open {
@@ -184,8 +191,11 @@ impl Module for Browse {
             } else {
                 open.refresh(context)
             };
-            shown.inspect_err(|_| {
+            shown.inspect_err(|error| {
                 lock(&this.open).remove(&id);
+                if matches!(error.code, ErrorCode::Offline | ErrorCode::NotFound) {
+                    this.places.connection_changed(context, &path_text(&path));
+                }
             })?;
             Ok(ListingOpened {
                 listing: id,
@@ -230,7 +240,7 @@ impl Module for Browse {
             Ok(Empty {})
         });
 
-        builder.command::<GetLocations>(|_, _| Ok(locations()));
+        builder.command::<GetLocations>(move |context, _| Ok(self.places.get(context)));
     }
 
     fn window_closed(&self, window: WindowId) {
@@ -258,25 +268,6 @@ fn breadcrumbs(path: &Path) -> Vec<Breadcrumb> {
         }
     }
     crumbs
-}
-
-fn locations() -> Locations {
-    let drives = ('A'..='Z').map(|letter| format!("{letter}:\\"));
-    Locations {
-        items: drives
-            .filter(|path| cfg!(windows) && Path::new(path).exists())
-            .map(|path| Location {
-                kind: LocationKind::Fixed,
-                known: None,
-                checking: false,
-                label: path.trim_end_matches('\\').to_owned(),
-                path,
-                online: true,
-                total_bytes: None,
-                free_bytes: None,
-            })
-            .collect(),
-    }
 }
 
 #[cfg(test)]
