@@ -333,11 +333,14 @@ fn replaces_only_what_an_older_version_lacks() {
     )
     .unwrap();
     let installer = setup.installer();
-    let archive = setup.catalog.program.archive.bytes as f64;
+    let LocalModel::Installed { bytes } = setup.installed() else {
+        panic!()
+    };
     assert_eq!(
         installer.state(),
         LocalModel::Outdated {
-            download_bytes: archive
+            bytes,
+            download_bytes: setup.catalog.program.archive.bytes as f64,
         }
     );
     assert_eq!(installer.files(), None);
