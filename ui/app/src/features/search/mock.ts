@@ -1,5 +1,8 @@
 import type {
   FileKind,
+  IndexedLocation,
+  IndexState,
+  IndexStatus,
   ItemRef,
   Preview,
   SearchFilters,
@@ -8,7 +11,7 @@ import type {
   Tag,
 } from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
-import type { MockHandlers } from "../../core/mock";
+import type { MockHandlers, MockHost } from "../../core/mock";
 import { now, startParams } from "../../core/params";
 import { sampleMatch } from "./sample-match";
 
@@ -146,6 +149,54 @@ function findInside(text: string, filters: SearchFilters): SearchHit[] {
   });
 }
 
+const location = (path: string, state: IndexState, more = {}): IndexedLocation => ({
+  path,
+  enabled: true,
+  state,
+  items: 48_216,
+  progress: null,
+  updatedMs: now().getTime(),
+  checkMinutes: null,
+  partOf: null,
+  ...more,
+});
+
+const DRIVE: Record<string, IndexedLocation> = {
+  "index-building": location("D:\\", "building", { progress: 0.4 }),
+  "index-rebuilding": location("D:\\", "rebuilding", { progress: 0.629 }),
+  "index-failed": location("D:\\", "failed"),
+};
+
+/** The network location is not indexed. */
+let index: IndexStatus = {
+  locations: [
+    location("C:\\", "ready"),
+    DRIVE[startParams.state ?? ""] ?? location("D:\\", "ready"),
+  ],
+  excluded: [],
+  pendingContents: 0,
+  paused: startParams.state === "index-paused",
+  diskBytes: 180 * MB,
+};
+
+function setIndex(change: Partial<IndexStatus>, host: MockHost) {
+  index = { ...index, ...change };
+  host.emit("search.indexStatusChanged", index);
+}
+
+/** Indexes everything that is not ready, which takes a moment. */
+function build(locations: IndexedLocation[], host: MockHost): Record<string, never> {
+  setIndex({ locations }, host);
+  setTimeout(() => {
+    const ready = index.locations.map((each) => ({ ...each, state: "ready" as const }));
+    setIndex({ locations: ready }, host);
+  }, 1200);
+  return {};
+}
+
+/** Conditions that nobody understands, such as `date:soon`. */
+const ignoredIn = (text: string) => text.match(/\p{L}+[:：]\S*/gu) ?? [];
+
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Text that stands on the first page of a sample document. */
@@ -185,13 +236,16 @@ let failures = startParams.state === "search-fails" ? 1 : 0;
 /**
  * States, given as `state` in the address: `search-fails` (works on the second try),
  * `search-slow` (each answer takes a second), `no-history`,
- * `nothing-yet` (neither history nor recent files), `preview-slow`, `not-indexed`,
+ * `nothing-yet` (neither history nor recent files), `preview-slow`, `index-building`,
+ * `index-paused`, `index-rebuilding`, `index-failed`, `skipped` (folders outside the index),
  * `match-slow` (commands and settings are found after 200 ms).
  */
 export default {
-  "search.query": async ({ id, text, scope, filters, offset, limit }) => {
+  "search.query": async ({ id, text: typed, scope, filters, offset, limit }, host) => {
     if (failures-- > 0) throw new HostError({ code: "internal" });
     if (startParams.state === "search-slow") await pause(1000);
+    const ignored = ignoredIn(typed);
+    const text = ignored.reduce((rest, condition) => rest.replace(condition, ""), typed).trim();
     const hits = scope === "contents" ? findInside(text, filters) : find(text, filters);
     const results: SearchResults = {
       id,
@@ -199,15 +253,46 @@ export default {
       total: hits.length,
       elapsedMs: 2,
       more: false,
-      incomplete: startParams.state === "not-indexed",
+      incomplete: index.locations.some(({ state }) => state === "building"),
       reading: null,
       skipped: 0,
-      ignored: [],
+      ignored,
       error: null,
     };
-    return results;
+    const { within } = filters;
+    if (!within || index.locations.some(({ path }) => within.startsWith(path))) return results;
+    // Outside the index, the first ones come at once and the others a moment later.
+    setTimeout(() => {
+      const skipped = startParams.state === "skipped" ? 3 : 0;
+      host.emit("search.resultsChanged", { ...results, skipped });
+    }, 800);
+    const reading = { items: 1200, folder: within };
+    return { ...results, hits: results.hits.slice(0, 1), total: 1, more: true, reading };
   },
   "search.cancel": () => ({}),
+  "search.indexStatus": () => index,
+  "search.pauseIndexing": ({ paused }, host) => {
+    setIndex({ paused }, host);
+    return {};
+  },
+  "search.rebuild": ({ paths }, host) =>
+    build(
+      index.locations.map((each) =>
+        paths.length === 0 || paths.includes(each.path)
+          ? { ...each, state: "rebuilding", progress: 0.629 }
+          : each,
+      ),
+      host,
+    ),
+  "search.setLocations": ({ locations }, host) =>
+    build(
+      locations.map(
+        ({ path, enabled }) =>
+          index.locations.find((each) => each.path === path) ??
+          location(path, "building", { enabled }),
+      ),
+      host,
+    ),
   "search.matchTexts": async ({ text, candidates }) => {
     if (startParams.state === "match-slow") await pause(200);
     return {

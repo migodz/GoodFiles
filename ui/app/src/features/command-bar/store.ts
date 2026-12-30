@@ -1,8 +1,8 @@
 // What the command bar shows, and what happens when something in it is chosen.
-import type { RecentItem, SearchResults, TextMatch } from "@goodfiles/contracts";
+import type { IndexStatus, RecentItem, SearchResults, TextMatch } from "@goodfiles/contracts";
 import type { Translator } from "@goodfiles/i18n";
 import tokens from "@goodfiles/tokens/tokens.json";
-import { FileMagnifyingGlass, GlobeHemisphereEast } from "@phosphor-icons/react";
+import { FileMagnifyingGlass, GlobeHemisphereEast, WarningCircle } from "@phosphor-icons/react";
 import { flushSync } from "react-dom";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
@@ -16,6 +16,14 @@ import { markDrawn } from "../../core/perf";
 import { closeFloating } from "../frame/floating-sidebar";
 import { type Conditions, filtersOf, noConditions, onlyFiles } from "../search/conditions";
 import type { Focused } from "../search/conditions-row";
+import {
+  followIndex,
+  indexNotice,
+  isComplete,
+  type Notice,
+  remedyOf,
+  useIndex,
+} from "../search/index-status";
 import { type Query, SearchSession } from "../search/session";
 import { followTags } from "../search/tags";
 import { candidatesOf } from "../settings/search";
@@ -63,6 +71,12 @@ interface CommandBar extends Asked {
   failed: boolean;
   /** The index is not complete yet, so something can be missing. */
   incomplete: boolean;
+  /** Folders outside the index that could not be read. */
+  skipped: number;
+  /** Conditions in the text that are not understood. */
+  ignored: readonly string[];
+  /** What is to be known about all this. */
+  notice: Notice | null;
   /** It takes long enough to say that a search is going on. */
   searching: boolean;
   /** `key` of the current item. */
@@ -85,6 +99,9 @@ export const useCommandBar = create<CommandBar>(() => ({
   more: false,
   failed: false,
   incomplete: false,
+  skipped: 0,
+  ignored: [],
+  notice: null,
   searching: false,
   current: null,
   focused: null,
@@ -142,6 +159,7 @@ export function setup(): void {
     if (searches || recent) void loadStart({ searches, recent });
   });
   // The window is more urgent.
+  useIndex.subscribe(indexChanged);
   requestIdleCallback(() => void loadStart({ searches: true, recent: true }), { timeout: 2000 });
   // The dialog has to be in the page first.
   const { bar, within, contents } = startParams;
@@ -245,7 +263,15 @@ const sourceOf = (id: string): string =>
     : "command-bar.sourceSystem";
 
 /** Nothing is being searched for. */
-const DONE = { more: false, failed: false, incomplete: false, searching: false };
+const DONE = {
+  more: false,
+  failed: false,
+  incomplete: false,
+  skipped: 0,
+  ignored: [],
+  notice: null,
+  searching: false,
+};
 
 interface Opening {
   text?: string;
@@ -273,6 +299,7 @@ export function openCommandBar(opening: Opening = {}): void {
   // In a narrow window the sidebar floats above the page, and would stay above it.
   closeFloating();
   followTags();
+  followIndex();
   // The files may have changed since the last time, and which settings there are.
   forgetPictures();
   settings = null;
@@ -379,7 +406,10 @@ let patience: ReturnType<typeof setTimeout> | undefined;
 function goesOn(): void {
   const { shown, contents, groups } = getState();
   const isOther = shown !== null && shown.contents !== contents && groups[0]?.id === "actions";
-  setState({ searching: true, ...(isOther && { shown: null, groups: [], current: null }) });
+  setState({
+    searching: true,
+    ...(isOther && { shown: null, notice: null, groups: [], current: null }),
+  });
 }
 
 function answered(): void {
@@ -406,13 +436,57 @@ const searchContents = (): ActionItem => {
   };
 };
 
+const REMEDIES: { [K in Notice["kind"]]?: ActionItem["id"] } = {
+  paused: "resume",
+  failed: "rebuild",
+};
+
 /** What else can be done when nothing was found. */
-function actionsFor({ text, conditions, contents }: Asked): Group[] {
-  const items = [
+function actionsFor({ text, conditions, contents }: Asked, notice: Notice | null): Group[] {
+  const remedy = notice && REMEDIES[notice.kind];
+  const items: ActionItem[] = [
+    ...(remedy
+      ? [
+          {
+            kind: "action",
+            key: `action:${remedy}`,
+            id: remedy,
+            icon: WarningCircle,
+            shortcut: undefined,
+          } as const,
+        ]
+      : []),
     ...(conditions.within === null ? [] : [SEARCH_ALL]),
     ...(contents || text.trim() === "" ? [] : [searchContents()]),
   ];
   return items.length > 0 ? [{ id: "actions", items }] : [];
+}
+
+type Found = Pick<CommandBar, "failed" | "incomplete" | "skipped" | "more">;
+
+/** Only one thing is said. What concerns this search alone comes first. */
+function noticeFor({ failed, incomplete, skipped, more }: Found, within: string | null) {
+  if (failed) return { kind: "stopped" } as const;
+  if (skipped > 0 && !more) return { kind: "skipped", count: skipped } as const;
+  const notice = indexNotice(useIndex.getState(), within);
+  return notice ?? (incomplete ? ({ kind: "updating" } as const) : null);
+}
+
+/** The results and what is to be known about them, or what else can be done without any. */
+function withResults(found: Found, asked: Asked, groups: readonly Group[]): Partial<CommandBar> {
+  const notice = noticeFor(found, asked.conditions.within);
+  const nothing = groups.length === 0 && !found.more && !found.failed;
+  return { notice, ...withCurrent(nothing ? actionsFor(asked, notice) : groups) };
+}
+
+function indexChanged({ status }: { status: IndexStatus | null }): void {
+  const state = getState();
+  const { shown, groups, incomplete, more } = state;
+  if (!state.open || !shown) return;
+  setState(withResults(state, shown, groups[0]?.id === "actions" ? [] : groups));
+  const complete = status !== null && isComplete(status, shown.contents);
+  // The same search finds more now.
+  if (incomplete && complete && !more && !isBehind(state)) void search();
 }
 
 /** Files and commands appear together: the order of the kinds depends on both. */
@@ -443,16 +517,19 @@ async function search(): Promise<void> {
         : contents
           ? filesOnly("contents", hits)
           : groupResults(hits, others);
-    const nothing = groups.length === 0 && !more && !stopped;
+    const incomplete = found?.incomplete ?? false;
+    const skipped = found?.skipped ?? 0;
     if (!more) answered();
     setState({
       shown: now,
       total: (found?.total ?? 0) + others.length,
       more,
       ...(!more && { searching: false }),
-      incomplete: found?.incomplete ?? false,
+      incomplete,
+      skipped,
+      ignored: found?.ignored ?? [],
       failed: stopped,
-      ...withCurrent(nothing ? actionsFor(now) : groups),
+      ...withResults({ failed: stopped, incomplete, skipped, more }, now, groups),
     });
   };
   const [answer, texts] = await Promise.allSettled([
@@ -519,7 +596,11 @@ function leave(): void {
 export function run(item: Item, how: How = "open"): void {
   if (item.kind === "action") {
     if (item.id === "searchAll") setConditions({ within: null });
-    else setContents(true);
+    else if (item.id === "searchContents") setContents(true);
+    else {
+      const { notice } = getState();
+      if (notice) remedyOf(notice, searchAgain)?.run();
+    }
   } else if (item.kind === "history") {
     if (how === "open") setText(item.text);
   } else if (item.kind === "file") {

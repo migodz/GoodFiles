@@ -48,6 +48,29 @@ export default [
     query: { ...folder, bar: "b", state: "search-fails" },
     shows: { role: "dialog", message: "command-bar.stoppedEarly" },
   },
+  ...["building", "paused", "rebuilding", "failed"].map((state) => ({
+    name: `command-bar-index-${state}`,
+    query: { ...folder, bar: "xmjh", state: `index-${state}` },
+    shows: {
+      role: "dialog",
+      message: `search.notice.${state === "building" ? "updating" : state}`,
+    },
+  })),
+  {
+    name: "command-bar-empty-paused",
+    query: { ...folder, bar: "htzx", state: "index-paused" },
+    shows: { role: "dialog", message: "command-bar.action.resume" },
+  },
+  {
+    name: "command-bar-skipped",
+    query: { ...folder, bar: "s", within: "\\\\nas\\studio", state: "skipped" },
+    shows: { role: "dialog", message: "search.notice.skipped" },
+  },
+  {
+    name: "command-bar-ignored",
+    query: { ...folder, bar: "xmjh 日期:近期 大小:较大" },
+    shows: { role: "dialog", message: "command-bar.ignored" },
+  },
   {
     name: "command-bar-searching",
     query: { ...folder, bar: "xmjh", state: "search-slow" },

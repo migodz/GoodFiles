@@ -231,7 +231,7 @@ test("a search that failed can be tried again, also with the keyboard", async ({
 
 test("results stay when a part of the search failed", async ({ page }) => {
   await start(page, { bar: "b", state: "search-fails" });
-  await expect(page.getByText("搜索未完成，结果可能不完整。")).toBeVisible();
+  await expect(page.getByText("搜索未完成，结果可能不完整。").first()).toBeVisible();
   await expect(group(page, "命令").getByRole("option").first()).toBeVisible();
   await page.getByRole("button", { name: "重试" }).click();
   await expect(page.getByText("搜索未完成，结果可能不完整。")).toHaveCount(0);
@@ -431,7 +431,7 @@ test("at first use the bar shows some commands", async ({ page }) => {
 });
 
 test("while the index is not complete, nothing found is not certain", async ({ page }) => {
-  await start(page, { bar: "htzx", state: "not-indexed" });
+  await start(page, { bar: "htzx", state: "index-building" });
   await expect(page.getByText("索引正在更新，结果可能不完整。").first()).toBeVisible();
   await expect(page.getByText("搜索范围为全部位置。")).toHaveCount(0);
 });

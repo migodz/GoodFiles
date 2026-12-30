@@ -59,7 +59,7 @@ export interface HistoryItem extends Base {
 /** Another way to search, when nothing was found. */
 export interface ActionItem extends Base {
   kind: "action";
-  id: "searchAll" | "searchContents";
+  id: "searchAll" | "searchContents" | "resume" | "rebuild";
   icon: Icon;
   shortcut: string | undefined;
 }

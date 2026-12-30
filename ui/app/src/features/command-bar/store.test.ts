@@ -1,4 +1,6 @@
 import type {
+  IndexState,
+  IndexStatus,
   MatchMethod,
   SearchFilters,
   SearchHit,
@@ -536,4 +538,125 @@ test("without a text, the files are not said to contain something", async () => 
   setConditions({ types: ["images"] });
   await answerFiles(["a.jpg"]);
   expect(get().groups.map(({ id }) => id)).toEqual(["files"]);
+});
+
+const indexIs = (state: IndexState, more: Partial<IndexStatus> = {}) => {
+  const location = { path: "D:\\", enabled: true, state, items: 1, progress: null };
+  receive({
+    event: "search.indexStatusChanged",
+    data: {
+      locations: [{ ...location, updatedMs: 1, checkMinutes: null, partOf: null }],
+      excluded: [],
+      pendingContents: 0,
+      paused: false,
+      diskBytes: 1,
+      ...more,
+    } satisfies IndexStatus,
+  });
+};
+
+test("the state of the index is followed while results are shown", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["a.txt", "b.txt"]);
+  await answerNames();
+  expect(get().notice).toBeNull();
+  step(1);
+  indexIs("failed");
+  expect(get().notice).toEqual({ kind: "failed", paths: ["D:\\"] });
+  expect(get().current).toBe("file:D:\\b.txt");
+  indexIs("ready");
+  expect(get().notice).toBeNull();
+  // The results were complete.
+  expect(sent("search.query")).toHaveLength(1);
+});
+
+test("incomplete results are looked for again when the index is ready", async () => {
+  vi.useFakeTimers();
+  indexIs("building");
+  vi.advanceTimersByTime(300);
+  vi.useRealTimers();
+  openCommandBar({ text: "a" });
+  const request = last("search.query");
+  receive({
+    id: request.id,
+    result: { ...results(request, ["a.txt", "b.txt"]), incomplete: true },
+  });
+  await answerNames();
+  expect(get().notice).toEqual({ kind: "updating" });
+  step(1);
+  indexIs("building");
+  expect(sent("search.query")).toHaveLength(1);
+  indexIs("ready");
+  expect(sent("search.query")).toHaveLength(2);
+  // Until then nothing changes, and what was chosen stays.
+  expect(names()).toEqual(["a.txt", "b.txt"]);
+  await answerFiles(["new.txt", "a.txt", "b.txt"]);
+  await answerNames();
+  expect(names()).toEqual(["new.txt", "a.txt", "b.txt"]);
+  expect(get().current).toBe("file:D:\\b.txt");
+});
+
+test("an update that is over at once is not mentioned", async () => {
+  indexIs("ready");
+  openCommandBar({ text: "a" });
+  await answerFiles(["a.txt"]);
+  await answerNames();
+  vi.useFakeTimers();
+  indexIs("updating");
+  vi.advanceTimersByTime(299);
+  expect(get().notice).toBeNull();
+  indexIs("ready");
+  vi.advanceTimersByTime(1000);
+  expect(get().notice).toBeNull();
+  indexIs("updating");
+  vi.advanceTimersByTime(300);
+  expect(get().notice).toEqual({ kind: "updating" });
+  indexIs("ready");
+  vi.useRealTimers();
+});
+
+test("nothing found offers what can be done about the index first", async () => {
+  indexIs("ready", { paused: true });
+  openCommandBar({ text: "a" });
+  await answerFiles([]);
+  await answerNames();
+  expect(names()).toEqual(["resume", "searchContents"]);
+  step(1);
+  runCurrent();
+  expect(last("search.pauseIndexing").params).toEqual({ paused: false });
+  indexIs("ready");
+  expect(names()).toEqual(["searchContents"]);
+});
+
+test("a folder outside the index says so, and then what could not be read", async () => {
+  indexIs("ready");
+  openCommandBar({ text: "a", within: "E:\\" });
+  const request = last("search.query");
+  const found = results(request, ["a.txt"], true);
+  receive({ id: request.id, result: { ...found, skipped: 2 } });
+  await answerNames();
+  expect(get().notice).toEqual({ kind: "notIndexed", folder: "E:\\" });
+  receive({ event: "search.resultsChanged", data: { ...found, more: false, skipped: 2 } });
+  expect(get().notice).toEqual({ kind: "skipped", count: 2 });
+  receive({
+    event: "search.resultsChanged",
+    data: { ...found, more: false, skipped: 2, error: { code: "timeout" } },
+  });
+  expect(get().notice).toEqual({ kind: "stopped" });
+});
+
+test("Enter tries again when nothing could be searched", async () => {
+  openCommandBar({ text: "a" });
+  const fail = async () => {
+    for (const method of ["search.query", "search.matchTexts"]) {
+      receive({ id: last(method).id, error: { code: "internal" } });
+    }
+    await settle();
+  };
+  await fail();
+  runCurrent("location");
+  openCommandBar({ contents: true });
+  expect([sent("search.query").length, get().contents]).toEqual([1, false]);
+  runCurrent();
+  expect(sent("search.query")).toHaveLength(2);
 });

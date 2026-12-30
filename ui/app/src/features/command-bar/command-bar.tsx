@@ -1,4 +1,4 @@
-import { Banner, Button, Keys, ScrollArea, Spinner } from "@goodfiles/kit";
+import { Button, Keys, ScrollArea, Spinner } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
 import { FileMagnifyingGlass, Info, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
 import {
@@ -19,6 +19,7 @@ import { locationAt, useLocations } from "../../core/locations";
 import { folderName } from "../../core/navigation";
 import { isSet } from "../search/conditions";
 import { ConditionsRow } from "../search/conditions-row";
+import { SearchNotice, useNoticeText } from "../search/notice";
 import css from "./command-bar.module.css";
 import type { ActionItem, Item } from "./items";
 import { loadPictures } from "./pictures";
@@ -261,17 +262,18 @@ function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
 function Content() {
   const { t } = useText();
   // Typing alone draws nothing here, only what it finds.
-  const { shown, nothing, total, more, failed, incomplete, searching } = useCommandBar(
-    useShallow(({ shown, groups, total, more, failed, incomplete, searching }) => ({
+  const { shown, nothing, total, more, failed, notice, searching } = useCommandBar(
+    useShallow(({ shown, groups, total, more, failed, notice, searching }) => ({
       shown,
       nothing: shown !== null && !more && (groups[0]?.id ?? "actions") === "actions",
       total,
       more,
       failed,
-      incomplete,
+      notice,
       searching,
     })),
   );
+  const said = useNoticeText(notice);
   const settled = shown !== null && !more && !searching;
   return (
     <>
@@ -280,7 +282,7 @@ function Content() {
       ) : failed ? (
         <Failed />
       ) : (
-        <Nothing asked={shown} incomplete={incomplete} />
+        <Nothing asked={shown} said={notice?.kind === "notIndexed" ? null : said} />
       )}
       <p className={css.announced} role="status">
         {searching && t("command-bar.searching")}
@@ -288,7 +290,7 @@ function Content() {
           t(nothing && failed ? "command-bar.failedTitle" : "command-bar.found", { count: total })}
       </p>
       <p className={css.announced} role="status">
-        {settled && incomplete && t("command-bar.indexing")}
+        {settled && !(nothing && failed) && said}
       </p>
     </>
   );
@@ -296,13 +298,13 @@ function Content() {
 
 function Results() {
   const { t } = useText();
-  const { open, groups, current, shown, failed, chosen } = useCommandBar(
-    useShallow(({ open, groups, current, shown, failed, chosen }) => ({
+  const { open, groups, current, shown, notice, chosen } = useCommandBar(
+    useShallow(({ open, groups, current, shown, notice, chosen }) => ({
       open,
       groups,
       current,
       shown,
-      failed,
+      notice,
       chosen,
     })),
   );
@@ -354,14 +356,9 @@ function Results() {
     <div className={css.columns}>
       <ScrollArea scroller={scroller} className={css.scroller}>
         <div className={css.list}>
-          {failed && (
+          {notice && (
             <div className={css.banner}>
-              <Banner
-                icon={WarningCircle}
-                title={t("command-bar.stoppedEarly")}
-                tone="warning"
-                actions={<Button onClick={searchAgain}>{t("command-bar.retry")}</Button>}
-              />
+              <SearchNotice notice={notice} searchAgain={searchAgain} />
             </div>
           )}
           {groups[0]?.id === "history" && (
@@ -400,7 +397,8 @@ const REST_MS = Number.parseInt(tokens.delay.preview, 10);
 /** So much of a long search fits in the title. */
 const TITLE_LENGTH = 24;
 
-function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
+/** `said`: what is more important to know than where was searched. */
+function Nothing({ asked, said }: { asked: Asked; said: string | null }) {
   const { t } = useText();
   const { groups, current } = useCommandBar(
     useShallow(({ groups, current }) => ({ groups, current })),
@@ -427,13 +425,12 @@ function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
         {query ? t("command-bar.emptyTitle", { query }) : t("command-bar.noneMeets")}
       </h2>
       <p className={css.nothingScope}>
-        {incomplete
-          ? t("command-bar.indexing")
-          : within === null
+        {said ??
+          (within === null
             ? t("command-bar.emptyScopeAll")
             : t("command-bar.emptyScope", {
                 folder: locationAt(within, locations)?.label ?? folderName(within),
-              })}
+              }))}
       </p>
       {items.length > 0 && (
         <ScrollArea scroller={scroller} className={css.ways}>
@@ -462,8 +459,9 @@ function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
 }
 
 function Action({ id, item, current }: { id: string; item: ActionItem; current: boolean }) {
-  const { t } = useText();
+  const { t, has } = useText();
   const { icon: Glyph, shortcut } = item;
+  const text = `command-bar.action.${item.id}Text`;
   return (
     // biome-ignore lint/a11y/useKeyWithClickEvents: the field handles all keys
     <div
@@ -476,7 +474,7 @@ function Action({ id, item, current }: { id: string; item: ActionItem; current: 
       <Glyph size={20} aria-hidden />
       <span className={css.actionText}>
         <strong>{t(`command-bar.action.${item.id}`)}</strong>
-        <span>{t(`command-bar.action.${item.id}Text`)}</span>
+        {has(text) && <span>{t(text)}</span>}
       </span>
       {shortcut && <Keys shortcut={shortcut} />}
     </div>
@@ -494,7 +492,7 @@ function Failed() {
       <h2 className={css.nothingTitle}>{t("command-bar.failedTitle")}</h2>
       <p className={css.nothingScope}>{t("command-bar.failedText")}</p>
       <div className={css.again}>
-        <Button onClick={searchAgain}>{t("command-bar.retry")}</Button>
+        <Button onClick={searchAgain}>{t("search.retry")}</Button>
       </div>
     </div>
   );
@@ -553,6 +551,7 @@ function Footer() {
     <footer className={css.footer}>
       <span className={css.count}>
         {behind ? <Searching /> : shown === null ? <Start /> : <Count />}
+        <Ignored />
       </span>
       {/* From right to left, so that the first ones go when there is no room. */}
       <span className={css.hints}>
@@ -566,6 +565,31 @@ function Footer() {
           ))}
       </span>
     </footer>
+  );
+}
+
+const TYPING_MS = 500;
+
+/** Conditions that are not understood, once typing has stopped: until then one can be complete. */
+function Ignored() {
+  const { t } = useText();
+  const { text, ignored } = useCommandBar(useShallow(({ text, ignored }) => ({ text, ignored })));
+  const [rested, setRested] = useState<string | null>(null);
+  useEffect(() => {
+    const timer = setTimeout(() => setRested(text), TYPING_MS);
+    return () => clearTimeout(timer);
+  }, [text]);
+  if (ignored.length === 0 || rested !== text) return null;
+  const conditions = ignored.reduce((before, next, at) =>
+    at === ignored.length - 1
+      ? t("command-bar.listEnd", { before, last: next })
+      : t("command-bar.listMiddle", { before, next }),
+  );
+  const said = t("command-bar.ignored", { conditions });
+  return (
+    <span className={css.ignored} title={said}>
+      {said}
+    </span>
   );
 }
 

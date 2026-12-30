@@ -1,0 +1,111 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const start = async (page: Page, extra: Record<string, string>) => {
+  const query = { page: "folder", path: "D:\\工作", lang: "zh-CN", now: "2026-12-30T11:00" };
+  await page.goto(`/?${new URLSearchParams({ ...query, ...extra })}`);
+  await expect(field(page)).toBeFocused();
+};
+const bar = (page: Page) => page.getByRole("dialog", { name: "指令栏" });
+const field = (page: Page) => page.getByRole("combobox");
+const options = (page: Page) => page.getByRole("option");
+/** What is seen, and not what is only read out. */
+const seen = (page: Page, text: string) => bar(page).locator("strong, p, span").getByText(text);
+
+test("a paused index is said above the results, and goes on with the keyboard", async ({
+  page,
+}) => {
+  await start(page, { bar: "xmjh", state: "index-paused" });
+  const banner = bar(page).locator("strong", { hasText: "索引已暂停，搜索结果可能不完整。" });
+  await expect(banner).toBeVisible();
+  await expect(options(page)).toHaveCount(8);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "继续索引" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(banner).toHaveCount(0);
+  await expect(field(page)).toBeFocused();
+  await expect(options(page)).toHaveCount(8);
+});
+
+test("rebuilding asks first, and says when it is done", async ({ page }) => {
+  await start(page, { bar: "xmjh", state: "index-failed" });
+  const rebuild = bar(page).getByRole("button", { name: "重建索引" });
+  await rebuild.click();
+  const question = page.getByRole("dialog", { name: "重建索引？" });
+  await expect(question).toBeVisible();
+  // What is behind it does not get its keys.
+  await page.keyboard.press("Control+Shift+F");
+  await page.keyboard.press("Escape");
+  await expect(question).toBeHidden();
+  await expect(bar(page)).toBeVisible();
+  await expect(field(page)).toHaveValue("xmjh");
+  await expect(field(page)).toHaveAccessibleName("指令栏");
+  await rebuild.click();
+  await question.getByRole("button", { name: "重建索引" }).click();
+  await expect(question).toBeHidden();
+  await expect(
+    bar(page).locator("strong", { hasText: "正在重建索引，已完成 62%。搜索结果可能不是最新。" }),
+  ).toBeVisible();
+  await expect(options(page)).toHaveCount(8);
+  await expect(page.getByText("索引已重建")).toBeVisible();
+  await expect(bar(page).locator("strong", { hasText: "索引" })).toHaveCount(0);
+});
+
+test("a folder outside the index can be added to it", async ({ page }) => {
+  await start(page, { bar: "s", within: "\\\\nas\\studio" });
+  const banner = bar(page).locator("strong", {
+    hasText: "“Studio NAS”未编入索引，搜索所需时间会增加。",
+  });
+  await expect(banner).toBeVisible();
+  await page.getByRole("button", { name: "编入索引" }).click();
+  await expect(banner).toHaveCount(0);
+  await expect(field(page)).toBeFocused();
+});
+
+test("folders that could not be read are counted at the end", async ({ page }) => {
+  await start(page, { bar: "s", within: "\\\\nas\\studio", state: "skipped" });
+  await expect(bar(page).locator("strong", { hasText: "未编入索引" })).toBeVisible();
+  await expect(
+    bar(page).locator("strong", { hasText: "3 个文件夹无法读取，结果可能不完整。" }),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "编入索引" })).toHaveCount(0);
+});
+
+test("nothing found says what is wrong with the index, and offers the remedy first", async ({
+  page,
+}) => {
+  await start(page, { bar: "htzx", state: "index-paused" });
+  await expect(seen(page, "索引已暂停，搜索结果可能不完整。").first()).toBeVisible();
+  await expect(options(page)).toHaveText([/^继续索引$/, /^搜索文件内容/]);
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(options(page)).toHaveText([/^搜索文件内容/]);
+  await expect(bar(page).getByText("搜索范围为全部位置。")).toBeVisible();
+});
+
+test("without the index, nothing found still says where was searched", async ({ page }) => {
+  await start(page, { bar: "htzx", within: "\\\\nas\\studio" });
+  await expect(bar(page).getByText("搜索范围为“Studio NAS”及其子文件夹。")).toBeVisible();
+  await expect(options(page)).toHaveText([/搜索全部位置/, /搜索文件内容/]);
+});
+
+test("conditions that are not understood are named once typing has stopped", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  const said = bar(page).locator("footer").getByText("未识别的条件：日期:近期、大小:较大");
+  await page.keyboard.type(" 日期:近期 大小:较大");
+  await expect(options(page)).toHaveCount(8);
+  await expect(said).toHaveCount(0);
+  await expect(said).toBeVisible();
+  // As soon as one is gone, so is what was said about it.
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("xmjh");
+  await expect(said).toHaveCount(0);
+});
+
+test("a search that failed is tried again with Enter", async ({ page }) => {
+  await start(page, { bar: "xmjh", state: "search-fails" });
+  await expect(bar(page).locator("footer").getByText("重试", { exact: true })).toBeVisible();
+  await page.keyboard.press("Enter");
+  await expect(options(page)).toHaveCount(8);
+  await expect(field(page)).toBeFocused();
+});

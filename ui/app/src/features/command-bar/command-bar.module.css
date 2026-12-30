@@ -304,6 +304,24 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* The keys keep their room. */
+.count:has(> .ignored) {
+  max-width: 55%;
+}
+
+.count > * {
+  flex: none;
+}
+
+.count > .ignored {
+  flex: 0 1 auto;
+  margin-left: 5px;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* What does not fit wraps to a line below, which is cut off. */
 .hints {
   display: flex;
