@@ -522,7 +522,7 @@
 
 - 标题为 `recent.clearTitle`，说明为 `recent.clearDescription`，主要按钮为“清除”（`recent.clearConfirm`）。
 - “时间范围”（`recent.clearRange`）为下拉列表，依次为“全部”（`common.all`，默认）、“过去 1 小时”（`recent.clearLastHour`）、“今天”（`filter.dateToday`）、“过去 7 天”（`filter.dateLast7Days`）。按使用时间清除所选范围内的文件与文件夹记录，范围自当前时刻向前计算，“今天”自当日零时起。
-- `library.clearRecent` 没有时间范围参数，执行后清除全部记录，只在选择“全部”时使用。选择其他范围时不得调用；契约增加时间范围参数之前，以 `library.forgetRecent` 移除使用时间在范围内的各项。两个命令均同时移除“常用文件夹”的相应记录。
+- 时间范围以 `library.clearRecent` 的 `sinceMs` 指定，选择“全部”时省略。该命令同时移除“常用文件夹”和最近使用的目标中的相应记录。
 - 清除后立即更新列表和主页，不能撤销，不显示通知。
 
 ### 压缩
