@@ -2,7 +2,7 @@
 //! windows.
 
 use crate::Shell;
-use crate::desktop::Places;
+use crate::desktop::{Desktop, NoDesktop, Places};
 use crate::registry::tests::Scratch;
 use gf_contracts::Event;
 use gf_contracts::shell::DriveRemoval;
@@ -97,6 +97,31 @@ impl Drop for Folder {
     }
 }
 
+/// An application that has this window, or none.
+pub struct TestDesktop {
+    window: Option<WindowId>,
+    asked: Mutex<Vec<Option<WindowId>>>,
+}
+
+impl TestDesktop {
+    pub fn with(window: Option<WindowId>) -> Arc<Self> {
+        let asked = Mutex::default();
+        Arc::new(Self { window, asked })
+    }
+
+    /// The windows that were asked for.
+    pub fn shown(&self) -> Vec<Option<WindowId>> {
+        self.asked.lock().unwrap().clone()
+    }
+}
+
+impl Desktop for TestDesktop {
+    fn show(&self, window: Option<WindowId>) -> Option<WindowId> {
+        self.asked.lock().unwrap().push(window);
+        self.window
+    }
+}
+
 /// The commands of this crate. They change nothing outside these places.
 pub fn shell(folder: &Folder, keys: &Scratch) -> Shell {
     let places = Places {
@@ -105,7 +130,7 @@ pub fn shell(folder: &Folder, keys: &Scratch) -> Shell {
         program: "D:\\程序 文件\\goodfiles.exe".into(),
         real: false,
     };
-    Shell::at(places)
+    Shell::at(Arc::new(NoDesktop), places)
 }
 
 /// The commands of this crate, and where windows accept drops.
@@ -118,14 +143,33 @@ pub fn run(folder: &Folder) -> (Runtime, Events, crate::Drops) {
 }
 
 type Sent = Vec<(&'static str, EventData)>;
+type SentTo = Vec<(Option<WindowId>, &'static str, EventData)>;
 
 /// What the interface would get, in its order.
 #[derive(Clone, Default)]
-pub struct Events(Arc<(Mutex<Sent>, Condvar)>);
+pub struct Events(Arc<(Mutex<SentTo>, Condvar)>);
 
 impl Events {
     /// `register` adds what the test needs beside the commands of this crate.
     pub fn runtime(&self, register: impl Fn(&mut Builder) + Send + Sync + 'static) -> Runtime {
+        let (folder, keys) = (Folder::new("shell"), Scratch::new("shell"));
+        let shell = shell(&folder, &keys);
+        self.build(Builder::new().module(shell), move |builder| {
+            let _kept = (&folder, &keys);
+            register(builder);
+        })
+    }
+
+    /// Without the commands of this crate.
+    pub fn alone(&self, register: impl Fn(&mut Builder) + Send + Sync + 'static) -> Runtime {
+        self.build(Builder::new(), register)
+    }
+
+    fn build(
+        &self,
+        builder: Builder,
+        register: impl Fn(&mut Builder) + Send + Sync + 'static,
+    ) -> Runtime {
         struct Other<F>(F);
         impl<F: Fn(&mut Builder) + Send + Sync + 'static> Module for Other<F> {
             fn name(&self) -> &'static str {
@@ -135,19 +179,13 @@ impl Events {
                 (self.0)(builder);
             }
         }
-        let (folder, keys) = (Folder::new("shell"), Scratch::new("shell"));
-        let shell = shell(&folder, &keys);
-        let register = move |builder: &mut Builder| {
-            let _kept = (&folder, &keys);
-            register(builder);
-        };
-        Builder::new()
-            .module(shell)
+        builder
             .module(Other(register))
             .build(Arc::new(self.clone()))
     }
 
-    pub fn all(&self) -> Sent {
+    /// With the windows that got them; `None` for all.
+    pub fn sent(&self) -> SentTo {
         self.0.0.lock().unwrap().clone()
     }
 
@@ -157,6 +195,10 @@ impl Events {
         let mut sent = self.all();
         sent.retain(|(name, _)| *name == DriveRemoval::NAME);
         sent
+    }
+
+    pub fn all(&self) -> Sent {
+        without_windows(&self.0.0.lock().unwrap())
     }
 
     /// The events of one type.
@@ -179,10 +221,12 @@ impl Events {
         let (sent, news) = &*self.0;
         let limit = Duration::from_secs(10);
         let result = news
-            .wait_timeout_while(sent.lock().unwrap(), limit, |sent| !enough(sent))
+            .wait_timeout_while(sent.lock().unwrap(), limit, |sent| {
+                !enough(&without_windows(sent))
+            })
             .unwrap();
         assert!(!result.1.timed_out(), "{:?}", result.0);
-        result.0.clone()
+        without_windows(&result.0)
     }
 }
 
@@ -192,9 +236,14 @@ fn typed<E: Event>(sent: &Sent) -> Vec<E> {
         .collect()
 }
 
+fn without_windows(sent: &SentTo) -> Sent {
+    let sent = sent.iter();
+    sent.map(|(_, name, data)| (*name, data.clone())).collect()
+}
+
 impl Sink for Events {
-    fn event(&self, _: Option<WindowId>, name: &'static str, data: EventData) {
-        self.0.0.lock().unwrap().push((name, data));
+    fn event(&self, to: Option<WindowId>, name: &'static str, data: EventData) {
+        self.0.0.lock().unwrap().push((to, name, data));
         self.0.1.notify_all();
     }
     fn frame(&self, _: WindowId, _: Vec<u8>) {}

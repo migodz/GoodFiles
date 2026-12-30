@@ -12,7 +12,6 @@ mod blockers;
 mod clipboard;
 #[cfg(windows)]
 mod data;
-#[cfg(windows)]
 mod desktop;
 #[cfg(windows)]
 mod details;
@@ -34,6 +33,8 @@ mod explorer;
 mod facts;
 #[cfg(windows)]
 mod folder;
+#[cfg(windows)]
+mod hotkey;
 #[cfg(windows)]
 mod icon;
 #[cfg(windows)]
@@ -99,13 +100,14 @@ mod volume_name;
 #[cfg(windows)]
 mod watch;
 
+pub use desktop::Desktop;
 #[cfg(windows)]
 pub use drag::Drops;
 
+use desktop::NoDesktop;
 use gf_runtime::{Builder, Context, Module, WindowId};
 use std::sync::Arc;
 
-#[cfg_attr(not(windows), derive(Default))]
 pub struct Shell {
     #[cfg(windows)]
     asked: asked::Asked,
@@ -113,6 +115,8 @@ pub struct Shell {
     clipboard: Arc<clipboard::Clipboard>,
     #[cfg(windows)]
     drops: Drops,
+    #[cfg(windows)]
+    hotkey: Arc<hotkey::Hotkey>,
     #[cfg(windows)]
     integration: Arc<integration::Integrated>,
     #[cfg(windows)]
@@ -125,18 +129,32 @@ pub struct Shell {
     replacer: replace::Replacer,
     #[cfg(windows)]
     watch: watch::Watch,
+    /// False in tests, which start nothing that reaches the desktop.
+    #[cfg(windows)]
+    real: bool,
 }
 
-#[cfg(windows)]
+/// Without windows: the global shortcut does nothing when it is used.
 impl Default for Shell {
     fn default() -> Self {
-        Self::at(desktop::Places::real())
+        Self::with(Arc::new(NoDesktop))
     }
 }
 
-#[cfg(windows)]
 impl Shell {
-    fn at(places: desktop::Places) -> Self {
+    #[cfg(windows)]
+    pub fn with(desktop: Arc<dyn Desktop>) -> Self {
+        Self::at(desktop, desktop::Places::real())
+    }
+
+    #[cfg(not(windows))]
+    pub fn with(_: Arc<dyn Desktop>) -> Self {
+        Self {}
+    }
+
+    #[cfg(windows)]
+    fn at(desktop: Arc<dyn Desktop>, places: desktop::Places) -> Self {
+        let file = places.data.join("global-shortcut.txt");
         let language = Arc::<language::Language>::default();
         let received = places.data.join("received");
         let receiver = Arc::new(receive::Receiver::new(received, language.clone()));
@@ -145,6 +163,8 @@ impl Shell {
             asked: asked::Asked::default(),
             clipboard: Arc::default(),
             drops: Drops::new(receiver.clone(), language.clone()),
+            hotkey: Arc::new(hotkey::Hotkey::new(file, desktop)),
+            real: places.real,
             integration: Arc::new(integration::Integrated::new(places)),
             language,
             receiver,
@@ -155,6 +175,7 @@ impl Shell {
     }
 
     /// For the application, which says when a window can accept drops.
+    #[cfg(windows)]
     pub fn drops(&self) -> Drops {
         self.drops.clone()
     }
@@ -185,6 +206,7 @@ impl Module for Shell {
             eject::register(builder, &self.removals);
             explorer::register(builder);
             facts::register(builder, &self.asked);
+            self.hotkey.register(builder);
             self.integration.register(builder);
             language::register(&self.language, builder);
             network::register(builder, &self.removals);
@@ -217,6 +239,9 @@ impl Module for Shell {
                 replacer.recover();
             });
             self.watch.start(context.downgrade(), self.removals.clone());
+            if self.real {
+                self.hotkey.start(context);
+            }
         }
     }
 
@@ -234,6 +259,7 @@ impl Module for Shell {
         #[cfg(windows)]
         {
             self.clipboard.stop();
+            self.hotkey.stop();
             self.watch.stop();
             self.receiver.stop();
             self.removals.stop();
