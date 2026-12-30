@@ -59,7 +59,7 @@ interface Open {
 }
 
 /** Between the first part of a folder and what follows it. */
-const PART_MS = 500;
+const PART_MS = 1200;
 
 const listings = new Map<number, Open>();
 let lastListing = 0;

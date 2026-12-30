@@ -593,7 +593,7 @@ test("a folder whose reading was interrupted says so and keeps its rows", async 
   await expect(banner(page)).toBeInViewport({ ratio: 1 });
   await page.getByRole("button", { name: "重试" }).click();
   await expect(banner(page)).toHaveCount(0);
-  await expect(page.getByText("400 个项目", { exact: true })).toBeVisible();
+  await expect(page.getByText("400 个项目，已选择 1 个")).toBeVisible();
 });
 
 test("reading can be stopped, and what was read stays", async ({ page }) => {

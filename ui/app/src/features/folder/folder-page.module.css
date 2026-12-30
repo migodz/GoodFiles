@@ -79,6 +79,11 @@
   align-self: center;
 }
 
+/* Higher than the text, but the line stays as high as without it. */
+.reading > button {
+  margin-block: -6px;
+}
+
 @keyframes appear {
   from {
     opacity: 0;

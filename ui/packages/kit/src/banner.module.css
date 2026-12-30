@@ -48,4 +48,8 @@
   .banner {
     border: 1px solid CanvasText;
   }
+
+  .banner[data-tone] .icon {
+    color: CanvasText;
+  }
 }

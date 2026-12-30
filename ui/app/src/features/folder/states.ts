@@ -19,5 +19,10 @@ export default [
     query: { ...folder, state: "loading" },
     shows: { role: "grid", message: "folder.loading" },
   },
+  {
+    name: "folder-interrupted",
+    query: { ...folder, state: "interrupted" },
+    shows: { role: "alert", message: "folder.interruptedHint" },
+  },
   { name: "folder-error", query: { ...folder, state: "error" }, shows: { role: "alert" } },
 ] satisfies ScreenState[];
