@@ -7,6 +7,7 @@
 mod changes;
 mod clients;
 mod desk;
+mod identity;
 mod reach;
 mod reads;
 mod service;
@@ -41,6 +42,16 @@ pub struct Setup {
     /// The program that other applications start.
     pub connector: PathBuf,
     pub limits: Limits,
+    /// Who the next connections come from.
+    #[cfg(test)]
+    peer: Mutex<Option<gf_mcp_server::pipe::Peer>>,
+}
+
+#[cfg(test)]
+impl Setup {
+    fn peer(&self, real: gf_mcp_server::pipe::Peer) -> gf_mcp_server::pipe::Peer {
+        lock(&self.peer).clone().unwrap_or(real)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +103,8 @@ impl Default for Mcp {
             data: data_folder(),
             connector: program.with_file_name("goodfiles-mcp.exe"),
             limits: Limits::default(),
+            #[cfg(test)]
+            peer: Mutex::default(),
         })
     }
 }

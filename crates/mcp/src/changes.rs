@@ -2,20 +2,21 @@
 //! decided.
 
 use crate::clients::is_deceptive;
-use crate::reach::{Reach, is_ordinary};
+use crate::identity::Identity;
+use crate::reach::Reach;
 use crate::words::reason;
-use gf_access::real;
+use gf_access::changed_by_windows;
 use gf_contracts::ai::{ChangeKind, ProposedChange};
 use gf_contracts::ops::{
     CheckNames, CheckRename, Operation, Relocation, RenameChange, Resolution, TransferOptions,
 };
-use gf_contracts::path::{path_from_text, path_text};
+use gf_contracts::path::path_text;
 use gf_contracts::{FileKind, ItemRef, TimestampMs};
 use gf_mcp_server::tools::{MoveFiles, RenameFiles};
 use gf_runtime::Context;
 use std::collections::HashSet;
 use std::fs::Metadata;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 type Checked<T> = Result<T, String>;
@@ -37,26 +38,15 @@ struct Step {
     to: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone)]
 struct Item {
     /// Where it really is.
     path: PathBuf,
     folder: bool,
-    /// Tells another item that took the place.
-    created: Option<SystemTime>,
+    identity: Identity,
 }
 
 impl Item {
-    fn at(path: PathBuf) -> Option<(Self, Metadata)> {
-        let info = path.symlink_metadata().ok()?;
-        let item = Self {
-            path,
-            folder: info.is_dir(),
-            created: info.created().ok(),
-        };
-        Some((item, info))
-    }
-
     fn reference(&self) -> ItemRef {
         ItemRef::Path {
             path: path_text(&self.path),
@@ -66,10 +56,10 @@ impl Item {
 
 /// An item that may be moved or renamed.
 fn item(reach: &Reach, text: &str) -> Checked<(Item, Metadata)> {
-    let path = reach.find(text)?;
-    // Without a separator at the end, which would lead through the link.
-    let written: PathBuf = path_from_text(text).components().collect();
-    if written.is_symlink() {
+    let place = reach.locate(text).filter(|place| place.missing.is_empty());
+    let place = place.ok_or_else(|| reach.refusal(text))?;
+    let path = place.path;
+    if place.link {
         return Err(format!(
             "{text:?} is a link. Links can only be changed in GoodFiles."
         ));
@@ -85,7 +75,13 @@ fn item(reach: &Reach, text: &str) -> Checked<(Item, Metadata)> {
             "{text:?} contains a folder that is closed to other applications."
         ));
     }
-    Item::at(path).ok_or_else(|| reach.refusal(text))
+    let (identity, info) = Identity::of(&path).map_err(|_| reach.refusal(text))?;
+    let item = Item {
+        path,
+        folder: info.is_dir(),
+        identity,
+    };
+    Ok((item, info))
 }
 
 /// Every item is meant as it is now, which is unclear when one of them contains another.
@@ -107,21 +103,45 @@ fn apart(items: &[(Item, Metadata)]) -> Checked<()> {
     }
 }
 
-/// Whether another item is there. Names that only differ in their case can mean the same item.
-fn is_taken(to: &Path, by: Option<&Path>) -> bool {
-    to.symlink_metadata().is_ok() && !by.is_some_and(|by| real(to).is_ok_and(|to| to == by))
-}
-
 fn name_problem(name: &str) -> Option<&'static str> {
     let forbidden = |c: char| c < ' ' || r#"\/:*?"<>|"#.contains(c);
-    if name.is_empty() || name.ends_with(['.', ' ']) || name.contains(forbidden) {
+    if name.is_empty() || name.contains(forbidden) || changed_by_windows(name) {
         Some("is not a valid name")
     } else if name.contains(is_deceptive) {
         // The user could take the name for another one.
         Some("contains invisible characters")
+    } else if has_gap(name) {
+        Some("contains spaces that could hide a part of it")
     } else {
         None
     }
+}
+
+/// Spaces at the start or the end, or so many that what follows could go unnoticed.
+fn has_gap(name: &str) -> bool {
+    let mut run = 0;
+    let wide = name.chars().any(|c| {
+        // The wide ones of Chinese text count twice.
+        run = match c {
+            ' ' => run + 1,
+            c if c.is_whitespace() => run + 2,
+            _ => 0,
+        };
+        run > 2
+    });
+    wide || name.starts_with(char::is_whitespace) || name.ends_with(char::is_whitespace)
+}
+
+/// Whether the item may get the path `to`. What is excluded is refused as if it did not exist.
+fn place(reach: &Reach, to: &Path, by: Option<&Path>, text: &str) -> Checked<()> {
+    if reach.closed.contain(to) {
+        return Err(reach.refusal(&path_text(to)));
+    }
+    if !reach.is_vacant(to, by) {
+        let name = to.file_name().unwrap_or_default().to_string_lossy();
+        return Err(taken(&name, text));
+    }
+    Ok(())
 }
 
 fn change(id: u32, item: &Item, info: &Metadata, change: ChangeKind) -> ProposedChange {
@@ -171,9 +191,10 @@ impl Proposal {
                 return Err(format!("{:?} already has this name.", wish.path));
             }
             let folded = to.to_string_lossy().to_lowercase();
-            if !names.insert(folded) || is_taken(&to, Some(&item.path)) {
+            if !names.insert(folded) {
                 return Err(taken(name, &wish.path));
             }
+            place(reach, &to, Some(&item.path), &wish.path)?;
             let id = changes.len() as u32 + 1;
             let new_name = name.clone();
             check.push(RenameChange {
@@ -214,9 +235,8 @@ impl Proposal {
             .map(|path| item(reach, path))
             .collect::<Checked<Vec<_>>>()?;
         apart(&items)?;
-        let (destination, missing) = destination(reach, &request.destination)?;
+        let (mut to, missing) = destination(reach, &request.destination)?;
         let (mut changes, mut steps) = (vec![], vec![]);
-        let mut to = destination.clone();
         for name in missing {
             to.push(name);
             let id = changes.len() as u32 + 1;
@@ -250,9 +270,10 @@ impl Proposal {
             }
             let name = item.path.file_name().unwrap_or_default();
             let new = to.join(name);
-            if !names.insert(name.to_string_lossy().to_lowercase()) || is_taken(&new, None) {
+            if !names.insert(name.to_string_lossy().to_lowercase()) {
                 return Err(taken(&name.to_string_lossy(), text));
             }
+            place(reach, &new, None, text)?;
             let id = changes.len() as u32 + 1;
             let target = target.clone();
             changes.push(change(id, item, info, ChangeKind::Move { target }));
@@ -293,26 +314,13 @@ impl Proposal {
     /// Whether everything is as it was when the user was asked.
     pub fn still_fits(&self, reach: &Reach, ids: &[u32]) -> bool {
         self.chosen(ids).all(|step| {
-            let from = match &step.item {
-                Some(item) => {
-                    real(&item.path).is_ok_and(|path| path == item.path)
-                        && reach.holds(&item.path)
-                        && !reach.closed.begin_in(&item.path)
-                        && Item::at(item.path.clone()).is_some_and(|(now, _)| now == *item)
-                }
-                None => true,
-            };
-            // The folders above may have been replaced by links to other places.
-            let above = step
-                .to
-                .ancestors()
-                .skip(1)
-                .find(|path| path.symlink_metadata().is_ok());
-            let to = above.is_some_and(|above| {
-                real(above).is_ok_and(|path| path == above) && reach.holds(above)
+            let from = step.item.as_ref().is_none_or(|item| {
+                reach.holds(&item.path)
+                    && !reach.closed.begin_in(&item.path)
+                    && Identity::of(&item.path).is_ok_and(|(now, _)| now == item.identity)
             });
             let item = step.item.as_ref().map(|item| &*item.path);
-            from && to && !reach.closed.contain(&step.to) && !is_taken(&step.to, item)
+            from && reach.is_vacant(&step.to, item)
         })
     }
 
@@ -365,33 +373,15 @@ fn taken(name: &str, path: &str) -> String {
 
 /// The part of the destination that exists, as it really is, and the folders to create in it.
 fn destination(reach: &Reach, text: &str) -> Checked<(PathBuf, Vec<String>)> {
-    let path = path_from_text(text);
-    let plain = |part: Component| !matches!(part, Component::ParentDir);
-    if !is_ordinary(text) || !path.components().all(plain) {
-        return Err(reach.refusal(text));
+    let place = reach.locate(text).ok_or_else(|| reach.refusal(text))?;
+    // From here on it is certain that the application may know what is there.
+    if !place.path.is_dir() {
+        return Err(format!("{text:?} is not a folder."));
     }
-    let mut missing = vec![];
-    let mut existing = &*path;
-    loop {
-        // The message names what the application asked for, not the folder above.
-        if let Ok(found) = reach.find(&path_text(existing)) {
-            if !found.is_dir() {
-                return Err(format!("{text:?} is not a folder."));
-            }
-            missing.reverse();
-            return Ok((found, missing));
-        }
-        if existing.symlink_metadata().is_ok() {
-            return Err(reach.refusal(text));
-        }
-        let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
-            return Err(reach.refusal(text));
-        };
-        let name = path_text(name);
-        if let Some(problem) = name_problem(&name) {
+    for name in &place.missing {
+        if let Some(problem) = name_problem(name) {
             return Err(format!("The folder name {name:?} {problem}."));
         }
-        missing.push(name);
-        existing = parent;
     }
+    Ok((place.path, place.missing))
 }

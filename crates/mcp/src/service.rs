@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 
 const CONNECTIONS: usize = 64;
 /// One program must not take the places of all others.
-const CONNECTIONS_PER_PROGRAM: usize = 24;
+pub const CONNECTIONS_PER_PROGRAM: usize = 24;
 /// Calls of one connection at the same time.
 const CALLS: usize = 8;
 /// Arguments of one call in bytes.
@@ -87,12 +87,10 @@ impl Service {
         self.close_all();
     }
 
+    /// `client` is known. Names that the user has not let in would be without number.
     pub fn belongs_to(&self, connection: u64, client: &str) {
         if let Some(link) = lock(&self.links).get_mut(&connection) {
-            // Each call can give another name.
-            if link.clients.len() < 32 {
-                link.clients.insert(client.into());
-            }
+            link.clients.insert(client.into());
         }
     }
 
@@ -163,11 +161,14 @@ fn open(desk: &Arc<Desk>, connection: Connection, links: &Links) -> io::Result<(
         closer,
         peer,
     } = connection;
+    #[cfg(test)]
+    let peer = desk.setup.peer(peer);
     {
         let mut links = lock(links);
         let program = peer.started_by.clone().or_else(|| peer.program.clone());
         let same = links.values().filter(|link| link.program == program);
         if links.len() >= CONNECTIONS || same.count() >= CONNECTIONS_PER_PROGRAM {
+            closer.close();
             return Err(ErrorKind::QuotaExceeded.into());
         }
         let link = Link {
@@ -181,51 +182,59 @@ fn open(desk: &Arc<Desk>, connection: Connection, links: &Links) -> io::Result<(
         links.insert(id, link);
     }
     desk.connected();
-    let line = Line {
-        id,
+    let line = Arc::new(Line {
+        place: Taken {
+            id,
+            links: links.clone(),
+        },
         desk: desk.clone(),
-        links: links.clone(),
         peer,
-        writer: Mutex::new(writer),
+        writer: Mutex::new(Some(writer)),
         calls: Mutex::default(),
-    };
-    let ended = Ended {
-        id,
-        links: links.clone(),
-    };
+    });
     let listening = thread::Builder::new().name("mcp-link".into());
     listening.spawn(move || {
-        let _ended = ended;
-        let line = Arc::new(line);
         // Errors mean the same as the end.
         let _ = line.listen(&mut BufReader::new(reader));
         for cancel in lock(&line.calls).values() {
             cancel.cancel();
         }
-        line.close();
+        line.place.close();
+        // Calls that still have to end do not need it, and it would keep the address.
+        *lock(&line.writer) = None;
     })?;
     Ok(())
 }
 
-/// Gives the place of a connection back, also when its thread fails or cannot start.
-struct Ended {
+/// The place of a connection. Free again when all calls have ended as well: an application
+/// cannot have more of them at a time by connecting again.
+struct Taken {
     id: u64,
     links: Links,
 }
 
-impl Drop for Ended {
+impl Taken {
+    fn close(&self) {
+        if let Some(link) = lock(&self.links).get(&self.id) {
+            link.closer.close();
+        }
+    }
+}
+
+impl Drop for Taken {
     fn drop(&mut self) {
+        self.close();
         lock(&self.links).remove(&self.id);
     }
 }
 
 /// One connection.
 struct Line {
-    id: u64,
+    /// Before the writer, without which nothing can be closed.
+    place: Taken,
     desk: Arc<Desk>,
-    links: Links,
     peer: Peer,
-    writer: Mutex<Writer>,
+    writer: Mutex<Option<Writer>>,
     calls: Mutex<HashMap<u64, CancelToken>>,
 }
 
@@ -236,9 +245,10 @@ impl Line {
         };
         self.send(&FromApp::Ready { version: VERSION })?;
         if version != VERSION {
-            return Ok(());
+            // Closing now could take the answer away. Who stays is closed as a silent one.
+            return wire::receive::<Value>(from).map(drop);
         }
-        if let Some(link) = lock(&self.links).get_mut(&self.id) {
+        if let Some(link) = lock(&self.place.links).get_mut(&self.place.id) {
             link.greeted = true;
         }
         while let Some(message) = wire::receive(from)? {
@@ -285,12 +295,9 @@ impl Line {
     }
 
     fn send(&self, message: &FromApp) -> io::Result<()> {
-        wire::send(&mut *lock(&self.writer), message)
-    }
-
-    fn close(&self) {
-        if let Some(link) = lock(&self.links).get(&self.id) {
-            link.closer.close();
+        match &mut *lock(&self.writer) {
+            Some(writer) => wire::send(writer, message),
+            None => Err(ErrorKind::BrokenPipe.into()),
         }
     }
 
@@ -305,11 +312,11 @@ impl Line {
         let waiting = |message: &str| {
             let message = message.to_owned();
             if self.send(&FromApp::Waiting { id, message }).is_err() {
-                self.close();
+                self.place.close();
             }
         };
         let turn = Caller {
-            connection: self.id,
+            connection: self.place.id,
             call: number(),
             cancel,
             waiting: &waiting,
@@ -339,7 +346,7 @@ impl Line {
             sent => sent,
         };
         if sent.is_err() {
-            self.close();
+            self.place.close();
         }
     }
 }
@@ -369,12 +376,12 @@ fn answer(
         Call::Rename(rename) => {
             organise(&grant)?;
             let proposal = || Proposal::rename(&ctx, &reach, rename);
-            return desk.propose(&grant, caller, (tool, &arguments), proposal);
+            return desk.propose(who, &grant, caller, (tool, &arguments), proposal);
         }
         Call::Move(files) => {
             organise(&grant)?;
             let proposal = || Proposal::move_to(&reach, files);
-            return desk.propose(&grant, caller, (tool, &arguments), proposal);
+            return desk.propose(who, &grant, caller, (tool, &arguments), proposal);
         }
         Call::Status(_) => return Err(BROKEN.into()),
     };

@@ -16,7 +16,9 @@ const CONNECTOR: &str = "goodfiles-mcp";
 const LONGEST_NAME: usize = 60;
 
 /// Who calls. An application is known again by the name it gives and by the program it runs
-/// in; whoever takes both names is taken for it, which the user is told.
+/// in; whoever takes both names is taken for it. The folder of the program does not count, not
+/// even when others can write there, because updates of many applications change it. Requests
+/// show the program that really asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
     pub id: String,
@@ -109,8 +111,8 @@ fn kind(file: &str, name: &str) -> McpClientKind {
 pub fn is_deceptive(c: char) -> bool {
     c.is_control()
         || matches!(c,
-            '\u{AD}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{180E}' | '\u{200B}'..='\u{200F}'
-            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FEFF}'
+            '\u{AD}' | '\u{34F}' | '\u{61C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}' | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}'
+            | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{206F}' | '\u{2800}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
             | '\u{FFA0}' | '\u{FFF9}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}')
 }
 
@@ -191,8 +193,9 @@ impl Clients {
         Ok(result)
     }
 
-    pub fn used(&mut self, id: &str, now: TimestampMs) {
+    pub fn used(&mut self, id: &str, program: Option<String>, now: TimestampMs) {
         if let Ok(Some(client)) = self.find(id) {
+            client.program = program;
             client.last_used_ms = Some(now);
             self.unsaved = true;
         }
@@ -277,6 +280,7 @@ mod tests {
             name("  GoodFiles\n\n\"wants\u{202E} to\tdelete "),
             "GoodFiles \"wants to delete"
         );
+        assert_eq!(name("a\u{2800}\u{3000}b\u{34F}\u{FE0F}\u{A0}"), "a b");
         assert_eq!(name(&"长".repeat(500)).chars().count(), LONGEST_NAME);
     }
 

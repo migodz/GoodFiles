@@ -18,12 +18,13 @@ use gf_contracts::ops::{
     ItemsChanged, OperationState, OperationStatus, OperationStep, Origin, PathChange, Start,
     StartOperation,
 };
+use gf_contracts::path::path_from_text;
 use gf_contracts::settings::{GetSettings, SettingsChanged};
 use gf_contracts::{ErrorCode, ErrorInfo, TaskId, TimestampMs};
 use gf_mcp_server::pipe::Address;
 use gf_runtime::{CancelToken, Context, Result, WeakContext};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashSet, VecDeque};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -33,7 +34,14 @@ const TICK: Duration = Duration::from_millis(100);
 const KEPT: usize = 50;
 const PENDING: usize = 20;
 const PENDING_PER_CLIENT: usize = 3;
-const PENDING_CONNECT: usize = 5;
+/// Applications that ask to connect. One that wants to can take several places, by starting
+/// copies of itself, so this is more than a user ever needs.
+const PENDING_CONNECT: usize = 10;
+/// What a request to connect that led to nothing counts for its program, and how much of that
+/// is too much. Applications that give up early did nothing wrong, but may not go on for ever.
+const REFUSED: u32 = 3;
+const LEFT: u32 = 1;
+const TOO_MUCH: u32 = 9;
 /// The time of the last use is written and shown in steps of this.
 const USED_EVERY: TimestampMs = 60_000;
 const ENABLED: &str = "mcp.enabled";
@@ -66,11 +74,20 @@ pub struct State {
     compare: bool,
     stopping: bool,
     requests: VecDeque<Request>,
-    /// Applications whose request to connect was declined, and until when they are not to ask.
-    silent: HashMap<String, Instant>,
+    strikes: Vec<Strike>,
     /// What tasks did before it was known whose they are.
     early: Vec<ItemsChanged>,
     next: u64,
+}
+
+/// A request to connect that led to nothing.
+struct Strike {
+    who: String,
+    program: Option<String>,
+    /// The user said no, so this application cannot ask again.
+    declined: bool,
+    weight: u32,
+    until: Instant,
 }
 
 struct Request {
@@ -126,6 +143,28 @@ impl Request {
             if !matches!(stage, Stage::Ended(_)) {
                 wish.proposal = Proposal::default();
             }
+        }
+    }
+}
+
+impl Request {
+    /// An open request to connect.
+    fn connects(&self) -> bool {
+        self.stage.is_open() && self.wish.is_none()
+    }
+
+    /// Nobody would learn of a decision.
+    fn is_abandoned(&self) -> bool {
+        self.waiting.is_empty() && !self.handed_over
+    }
+
+    fn strike(&self, weight: u32, silence: Duration) -> Strike {
+        Strike {
+            who: self.who.clone(),
+            program: self.approval.client.program.clone(),
+            declined: self.stage == Stage::Declined,
+            weight,
+            until: Instant::now() + silence,
         }
     }
 }
@@ -211,7 +250,7 @@ impl Desk {
                 compare: true,
                 stopping: false,
                 requests: VecDeque::new(),
-                silent: HashMap::new(),
+                strikes: vec![],
                 early: vec![],
                 next: 1,
             }),
@@ -457,7 +496,7 @@ impl Desk {
 
     /// After a call that failed.
     pub fn forget(&self, call: u64) {
-        self.change(|state, news| state.leave(call, news));
+        self.change(|state, news| state.leave(call, self.limits().silence, news));
     }
 
     /// For the end of a call that read something, which may have taken long.
@@ -468,12 +507,13 @@ impl Desk {
     /// Asks the user for changes and waits for the outcome.
     pub fn propose(
         &self,
+        who: &Who,
         grant: &Grant,
         caller: &Caller,
         (tool, arguments): (&str, &Value),
         proposal: impl FnOnce() -> std::result::Result<Proposal, String>,
     ) -> std::result::Result<Value, String> {
-        let repeated = self.change(|state, _| state.join(grant, tool, arguments, caller));
+        let repeated = self.change(|state, _| state.join(who, tool, arguments, caller));
         let id = match repeated {
             Some(id) => id,
             None => {
@@ -481,7 +521,7 @@ impl Desk {
                 let expires_ms = after(self.limits().change);
                 self.change(|state, news| {
                     // The same call may have arrived twice at once.
-                    if let Some(id) = state.join(grant, tool, arguments, caller) {
+                    if let Some(id) = state.join(who, tool, arguments, caller) {
                         return Ok(id);
                     }
                     let wish = Wish {
@@ -494,7 +534,7 @@ impl Desk {
                         failures: vec![],
                         failed: 0,
                     };
-                    state.ask_changes(grant, wish, caller, expires_ms, news)
+                    state.ask_changes(who, grant, wish, caller, expires_ms, news)
                 })?
             }
         };
@@ -558,7 +598,7 @@ impl Desk {
                 }
             };
             if let Some(decided) = decided {
-                self.change(|state, news| state.leave(caller.call, news));
+                self.change(|state, news| state.leave(caller.call, self.limits().silence, news));
                 return decided;
             }
             if told.is_none_or(|told| told.elapsed() >= self.limits().remind) {
@@ -654,29 +694,37 @@ impl Desk {
         self.change(|state, _| state.check(id, |wish| wish.is_none()))?;
         let folders = chosen(ctx, folders, &[]);
         self.change(|state, news| {
-            let request = state.checked(id)?;
+            let request = state.checked(id, news)?;
             // Until it worked: the user can correct the folders and answer again.
             request.stage = Stage::Waiting;
             let mut client = request.approval.client.clone();
             client.access = access;
             client.folders = folders?;
+            let who = client.id.clone();
             state.clients.change(|clients| {
                 clients.retain(|other| other.id != client.id);
                 clients.push(client);
             })?;
-            state.checked_as(id, Stage::Connected);
-            news.push(News::Closed(id.into(), McpClosing::Answered));
+            // Also those of the same application in another folder.
+            let same = |request: &&mut Request| request.connects() && request.who == who;
+            for request in state.requests.iter_mut().filter(same) {
+                request.stage = Stage::Connected;
+                news.push(News::Closed(
+                    request.approval.id.clone(),
+                    McpClosing::Answered,
+                ));
+            }
             news.push(News::Status);
             Ok(())
         })
     }
 
     fn apply(&self, ctx: &Context, id: &str, ids: Vec<u32>) -> Result<()> {
-        let (proposal, who) = self.change(|state, _| {
+        let (proposal, who) = self.change(|state, news| {
             state.check(id, |wish| {
                 wish.is_some_and(|wish| wish.proposal.accepts(&ids))
             })?;
-            let request = state.checked(id)?;
+            let request = state.checked(id, news)?;
             let wish = request.wish.as_ref().ok_or(ErrorCode::Internal)?;
             Ok::<_, ErrorInfo>((wish.proposal.clone(), request.who.clone()))
         })?;
@@ -688,7 +736,7 @@ impl Desk {
         let origin = self.change(|state, news| {
             // The access may have changed while the files were looked at.
             let same = state.grant(&who).ok() == grant;
-            let request = state.checked(id)?;
+            let request = state.checked(id, news)?;
             let (stage, closing) = if fits && same && allows_changes(grant.as_ref()) {
                 (Stage::Running, McpClosing::Answered)
             } else {
@@ -786,13 +834,10 @@ impl Desk {
         let Ok(reach) = Reach::new(ctx, &folders) else {
             return;
         };
+        // They are stored as they really are.
         let closed: HashSet<&String> = folders
             .iter()
-            .filter(|folder| {
-                let path = gf_contracts::path::path_from_text(folder);
-                reach.closed.contain(&path)
-                    || gf_access::real(&path).is_ok_and(|path| reach.closed.contain(&path))
-            })
+            .filter(|folder| reach.closed.contain(&path_from_text(folder)))
             .collect();
         if closed.is_empty() {
             return;
@@ -892,6 +937,10 @@ impl Desk {
             self.change(|state, news| {
                 for request in state.requests.iter_mut().filter(|request| late(request)) {
                     request.end(Stage::Expired);
+                    if request.wish.is_none() {
+                        let strike = request.strike(REFUSED, self.limits().silence);
+                        state.strikes.push(strike);
+                    }
                     news.push(News::Closed(
                         request.approval.id.clone(),
                         McpClosing::Expired,
@@ -968,17 +1017,17 @@ impl State {
         news: &mut Vec<News>,
         limits: &Limits,
     ) -> Admitted {
-        if let Some(service) = &self.service {
-            service.belongs_to(caller.connection, &who.id);
-        }
         match self.clients.find(&who.id) {
             Ok(Some(client)) => {
                 let last = client.last_used_ms;
                 return match self.grant(&who.id) {
                     Ok(grant) => {
+                        if let Some(service) = &self.service {
+                            service.belongs_to(caller.connection, &who.id);
+                        }
                         let now = now();
                         if last.is_none_or(|last| (now - last).abs() >= USED_EVERY) {
-                            self.clients.used(&who.id, now);
+                            self.clients.used(&who.id, who.program.clone(), now);
                             self.clients.save_times();
                             news.push(News::Status);
                         }
@@ -991,29 +1040,37 @@ impl State {
             Ok(None) => return Admitted::No(OFF.into()),
             Err(_) => return Admitted::No(BROKEN.into()),
         }
-        let open = |request: &&mut Request| request.stage.is_open() && request.wish.is_none();
-        let same = |request: &&mut Request| request.who == who.id;
-        if let Some(request) = self.requests.iter_mut().filter(open).find(same) {
+        let same = |request: &&mut Request| {
+            request.connects()
+                && request.who == who.id
+                && request.approval.client.program == who.program
+        };
+        if let Some(request) = self.requests.iter_mut().find(same) {
             request.waiting.push(caller.waiter());
             return Admitted::Ask(request.approval.id.clone());
         }
-        self.silent.retain(|_, until| *until > Instant::now());
+        self.strikes.retain(|strike| strike.until > Instant::now());
         // Another name does not help for long.
-        let program = |id: &str| id.split('/').next().map(str::to_owned);
-        let others = self
-            .silent
-            .keys()
-            .filter(|id| program(id) == program(&who.id));
-        let declined = self.silent.contains_key(&who.id)
-            || others.count() >= PENDING_PER_CLIENT
+        let own = self
+            .strikes
+            .iter()
+            .filter(|strike| strike.program == who.program);
+        let refused = own.map(|strike| strike.weight).sum::<u32>() >= TOO_MUCH
+            || self
+                .strikes
+                .iter()
+                .any(|strike| strike.declined && strike.who == who.id)
             || self
                 .service
                 .as_ref()
                 .is_some_and(|s| s.is_declined(caller.connection));
-        if declined {
+        if refused {
             return Admitted::No(CLOSED.into());
         }
-        if self.requests.iter_mut().filter(open).count() >= PENDING_CONNECT {
+        let open = || self.requests.iter().filter(|request| request.connects());
+        // A connection belongs to one program, so it has no more than one either.
+        let own = |request: &Request| request.approval.client.program == who.program;
+        if open().any(own) || open().count() >= PENDING_CONNECT {
             return Admitted::No(BUSY.into());
         }
         let approval = McpApproval {
@@ -1030,7 +1087,7 @@ impl State {
     /// Finds a request for the same changes that is still open.
     fn join(
         &mut self,
-        grant: &Grant,
+        who: &Who,
         tool: &str,
         arguments: &Value,
         caller: &Caller,
@@ -1038,7 +1095,9 @@ impl State {
         let request = self.requests.iter_mut().find(|request| {
             let same = |wish: &Wish| wish.tool == tool && wish.arguments == *arguments;
             let open = request.stage.is_open() || request.stage == Stage::Running;
-            open && request.who == grant.id && request.wish.as_ref().is_some_and(same)
+            // The user was shown this program and no other.
+            let own = request.who == who.id && request.approval.client.program == who.program;
+            open && own && request.wish.as_ref().is_some_and(same)
         })?;
         request.waiting.push(caller.waiter());
         Some(request.approval.id.clone())
@@ -1046,6 +1105,7 @@ impl State {
 
     fn ask_changes(
         &mut self,
+        who: &Who,
         grant: &Grant,
         wish: Wish,
         caller: &Caller,
@@ -1064,10 +1124,12 @@ impl State {
             return Err(BUSY.into());
         }
         let client = self.clients.find(&grant.id).ok().flatten().cloned();
+        let mut client = client.ok_or(CLOSED)?;
+        client.program.clone_from(&who.program);
         let id = self.new_id();
         let approval = McpApproval {
             id: id.clone(),
-            client: client.ok_or(CLOSED)?,
+            client,
             plan: Some(ChangePlan {
                 id: id.clone(),
                 model: grant.name.clone(),
@@ -1119,17 +1181,23 @@ impl State {
     }
 
     /// A call no longer waits. When it was the last one, nobody would learn of the decision.
-    fn leave(&mut self, call: u64, news: &mut Vec<News>) {
+    fn leave(&mut self, call: u64, silence: Duration, news: &mut Vec<News>) {
         for request in &mut self.requests {
             let before = request.waiting.len();
             request.waiting.retain(|waiter| waiter.call != call);
-            let last = request.waiting.is_empty() && before > 0;
-            if last && !request.handed_over && request.stage == Stage::Waiting {
+            if request.waiting.len() == before || !request.is_abandoned() {
+                continue;
+            }
+            // While an answer is checked, `checked` does this.
+            if request.stage == Stage::Waiting {
                 request.end(Stage::Withdrawn);
                 news.push(News::Closed(
                     request.approval.id.clone(),
                     McpClosing::Withdrawn,
                 ));
+                if request.wish.is_none() {
+                    self.strikes.push(request.strike(LEFT, silence));
+                }
             }
         }
     }
@@ -1148,11 +1216,12 @@ impl State {
 
     fn decline(&mut self, id: &str, silence: Duration, news: &mut Vec<News>) -> Result<()> {
         self.check(id, |_| true)?;
-        let request = self.checked(id)?;
+        let request = self.checked(id, news)?;
         request.end(Stage::Declined);
         if request.wish.is_none() {
-            let (who, waiting) = (request.who.clone(), request.waiting.clone());
-            self.silent.insert(who, Instant::now() + silence);
+            let waiting = request.waiting.clone();
+            let strike = request.strike(REFUSED, silence);
+            self.strikes.push(strike);
             if let Some(service) = &self.service {
                 service.decline(waiting.iter().map(|waiter| waiter.connection));
             }
@@ -1175,17 +1244,18 @@ impl State {
         Ok(())
     }
 
-    /// The request, unless it was withdrawn since.
-    fn checked(&mut self, id: &str) -> Result<&mut Request> {
-        self.request_mut(id)
+    /// The request, unless it was withdrawn since, or everybody who waited has gone.
+    fn checked(&mut self, id: &str, news: &mut Vec<News>) -> Result<&mut Request> {
+        let request = self
+            .request_mut(id)
             .filter(|request| request.stage == Stage::Checking)
-            .ok_or_else(|| ErrorCode::NotFound.into())
-    }
-
-    fn checked_as(&mut self, id: &str, stage: Stage) {
-        if let Some(request) = self.request_mut(id) {
-            request.stage = stage;
+            .ok_or(ErrorCode::NotFound)?;
+        if request.is_abandoned() {
+            request.end(Stage::Withdrawn);
+            news.push(News::Closed(id.into(), McpClosing::Withdrawn));
+            return Err(ErrorCode::NotFound.into());
         }
+        Ok(request)
     }
 
     fn runs_as(&mut self, id: &str, task: TaskId) {

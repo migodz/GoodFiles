@@ -8,7 +8,7 @@ use gf_contracts::media::{
     CancelExtraction, ExtractText, ExtractTextParams, Extraction, GetProperties, ItemParams,
     PropertyValue,
 };
-use gf_contracts::path::{path_from_text, path_text};
+use gf_contracts::path::path_text;
 use gf_contracts::search::{
     CancelSearch, MatchMethod, QueryId, Search, SearchFilters, SearchHit, SearchParams,
     SearchResults, SearchScope, SearchSort,
@@ -38,7 +38,8 @@ fn number() -> u32 {
     0x4D00_0000 | (NEXT.fetch_add(1, Ordering::Relaxed) & 0x00FF_FFFF)
 }
 
-/// Calls another module, and stops waiting when `cancel` says so.
+/// Calls another module. After `cancel` it repeats `stop` until the module has ended: only then
+/// can the application begin something else in its place.
 fn ask<T: Send + 'static>(
     ctx: &Context,
     cancel: &CancelToken,
@@ -55,13 +56,11 @@ fn ask<T: Send + 'static>(
         .map_err(|_| ErrorCode::OutOfMemory)?;
     loop {
         match answered.recv_timeout(TICK) {
-            Ok(answer) => return answer,
+            Err(RecvTimeoutError::Timeout) if cancel.is_cancelled() => stop(),
             Err(RecvTimeoutError::Timeout) => {}
+            _ if cancel.is_cancelled() => return Err(ErrorCode::Cancelled.into()),
+            Ok(answer) => return answer,
             Err(RecvTimeoutError::Disconnected) => return Err(ErrorCode::Internal.into()),
-        }
-        if cancel.is_cancelled() {
-            stop();
-            return Err(ErrorCode::Cancelled.into());
         }
     }
 }
@@ -75,7 +74,11 @@ pub fn search(
 ) -> Answer {
     let within = match &request.folder {
         Some(folder) => vec![path_text(reach.find(folder)?)],
-        None => reach.folders().to_vec(),
+        None => {
+            let folders = reach.folders();
+            let there = folders.iter().filter_map(|folder| reach.find(folder).ok());
+            there.map(path_text).collect()
+        }
     };
     if within.is_empty() {
         return Err(reach.allowed());
@@ -127,14 +130,13 @@ pub fn search(
     }
     // Best first across the folders; what is equally good stays in its order.
     hits.sort_by_key(|hit| hit.method);
-    let reach = Reach::new(ctx, reach.folders()).map_err(|error| reason(error.code))?;
+    let reach = Reach::new(ctx, &reach.folders()).map_err(|error| reason(error.code))?;
     let mut seen = HashSet::new();
     let results: Vec<Value> = hits
         .iter()
         .filter_map(|hit| {
             // The index can be older than the exclusion of a folder, or lead through a link.
-            let path = reach.closed.check(&path_from_text(&hit.path)).ok()?;
-            let path = reach.holds(&path).then(|| path_text(path))?;
+            let path = path_text(reach.find(&hit.path).ok()?);
             seen.insert(path.clone()).then(|| found(hit, path))
         })
         .take(limit)
@@ -238,7 +240,7 @@ pub fn preview(
     let path = reach.find(&request.path)?;
     let failed = |error| format!("{:?} cannot be read: {error}.", request.path);
     let info = path
-        .metadata()
+        .symlink_metadata()
         .map_err(|error| failed(reason(ErrorInfo::from_io(&error).code)))?;
     if info.is_dir() {
         return Err(format!(
@@ -308,7 +310,7 @@ pub fn preview(
         Err(error) => return Err(failed(reason(error.code))),
     };
     // It may have been moved or closed while it was read.
-    let reach = Reach::new(ctx, reach.folders()).map_err(|error| failed(reason(error.code)))?;
+    let reach = Reach::new(ctx, &reach.folders()).map_err(|error| failed(reason(error.code)))?;
     if reach.find(&request.path)? != path {
         return Err(reach.refusal(&request.path));
     }
