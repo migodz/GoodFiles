@@ -1916,5 +1916,6 @@
   "settings.shortcuts.invalidGlobal": "全局快捷键须包含 Ctrl 或 Alt",
   "settings.shortcuts.conflictCommon": "此快捷键在其他应用中常用，请使用其他组合。",
   "settings.shortcuts.recordFor": "“{name}”的新快捷键",
-  "settings.preview.cache.failed": "无法清除缓存"
+  "settings.preview.cache.failed": "无法清除缓存",
+  "settings.shortcuts.invalidKey": "此按键不能用于全局快捷键，请使用其他按键。"
 }
