@@ -68,10 +68,10 @@ export function Panel() {
           <h2 className={css.title}>{t("recycle-bin.title")}</h2>
           <dl className={css.facts}>
             <Fact icon={File} label={t("recycle-bin.count")}>
-              {number(usage.items)}
+              {bin.bins && number(usage.items)}
             </Fact>
             <Fact icon={Database} label={t("recycle-bin.totalSize")}>
-              {bytes(usage.bytes)}
+              {bin.bins && bytes(usage.bytes)}
             </Fact>
           </dl>
         </div>

@@ -1,4 +1,4 @@
-import { ProgressBar } from "@goodfiles/kit";
+import { ProgressBar, tip } from "@goodfiles/kit";
 import { useText } from "../../core/environment";
 import { MiddleName } from "../operations/middle-name";
 import { percentOf } from "../operations/progress";
@@ -26,7 +26,7 @@ export function MainTask({ task }: { task: Task }) {
       <div className={css.head}>
         <OperationGlyph operation={status.operation} size={36} />
         <div className={css.what}>
-          <h2 className={css.name} title={name}>
+          <h2 className={css.name} {...tip(name, { cut: true })}>
             {name}
           </h2>
           <Route operation={status.operation} />

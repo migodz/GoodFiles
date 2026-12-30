@@ -87,8 +87,13 @@ test("undoing says what is there again, and redoing what was done again", () => 
   const restored = { kind: "restore", chosenItems: 2 } as const;
   expect(reversedText(ended(restored, { step: "undo" })).text).toBe("operations.redone.recycle");
   expect(reversedText(ended({ kind: "setAttributes" }, { step: "undo" })).text).toBe(
-    "operations.undone.other",
+    "operations.undone.properties",
   );
+  const version = { kind: "restore", sample: "表.xlsx", target: "D:\\表.xlsx" } as const;
+  expect(reversedText(ended(version, { step: "undo" }))).toEqual({
+    text: "operations.undone.version",
+    values: { name: "表.xlsx" },
+  });
 });
 
 test("a file in use is named, with what could not be done", () => {

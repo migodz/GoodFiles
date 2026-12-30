@@ -52,7 +52,7 @@ export default defineFeature({
     {
       id: "recycle-bin.deletePermanently",
       icon: Trash,
-      shortcuts: ["Delete", "Shift+Delete"],
+      shortcuts: ["Delete", "Ctrl+D", "Shift+Delete"],
       watch,
       enabled: hasSelection,
       run: purgeSelected,

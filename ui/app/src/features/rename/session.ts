@@ -1,5 +1,6 @@
 // What one page of new names knows: the items, the rules, and what is wrong with the names.
 import type { ErrorCode, FileKind, ItemRef, TaskId } from "@goodfiles/contracts";
+import type { Reveal } from "@goodfiles/kit";
 import { createStore, type StoreApi } from "zustand";
 import type { NameProblem } from "../operations/names";
 import {
@@ -42,6 +43,8 @@ export interface Session {
   /** Row that the keyboard is at. */
   current: number;
   /** Of the names as they were at the last check, by row. */
+  /** To be scrolled to. */
+  reveal: Reveal | null;
   marks: ReadonlyMap<number, Mark>;
   /** How many names change. */
   changes: number;
@@ -77,6 +80,7 @@ export function createSession(items: readonly RenameItem[], specs?: readonly Rul
     rules,
     open: new Set(rules.slice(0, 1).map(({ id }) => id)),
     current: 0,
+    reveal: null,
     marks: new Map(),
     changes: 0,
     gone: 0,
@@ -152,9 +156,17 @@ export const actionsOf = ({ getState, setState: set }: SessionStore) => {
     chooseAll() {
       setState(({ chosen }) => ({ chosen: new Uint8Array(chosen.length).fill(1) }));
     },
-    goTo(row: number) {
+    goTo(row: number, isSeen = false) {
       const last = getState().items.length - 1;
-      setState({ current: Math.max(0, Math.min(row, last)) });
+      const current = Math.max(0, Math.min(row, last));
+      setState({ current, ...(!isSeen && { reveal: { row: current } }) });
+    },
+    /** The next one whose new name cannot be used, and after the last the first again. */
+    goToProblem() {
+      const { marks, current } = getState();
+      const rows = [...marks.keys()].sort((a, b) => a - b);
+      const row = rows.find((each) => each > current) ?? rows[0];
+      if (row !== undefined) setState({ current: row, reveal: { row } });
     },
     add(kind: RuleKind): number {
       const rule = newRule(NEW_RULES[kind]);

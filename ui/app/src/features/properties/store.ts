@@ -1,5 +1,12 @@
 // What the dialog is about, what it has read, and what the reader has changed in it.
-import type { FileKind, ItemFacts, ItemRef, Operation, TaskId } from "@goodfiles/contracts";
+import type {
+  ErrorInfo,
+  FileKind,
+  ItemFacts,
+  ItemRef,
+  Operation,
+  TaskId,
+} from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError } from "../../core/bridge";
 import { activeTab, placeOf } from "../../core/navigation";
@@ -64,6 +71,8 @@ interface Properties {
   parts: { done: number; total: number; stopped: boolean } | null;
   /** Why it could not be saved. */
   error: HostError | null;
+  /** So many of several files could not be saved; the error is that of the first one. */
+  failedFiles: number;
   /** Tries again with administrator rights what failed for the lack of them. */
   elevate: (() => Promise<void>) | null;
 }
@@ -76,6 +85,7 @@ const INITIAL = {
   task: null,
   parts: null,
   error: null,
+  failedFiles: 0,
   elevate: null,
 };
 
@@ -103,6 +113,9 @@ const toSave = ({ before, now, unfinished }: Edited): Partial<Values> => ({
 });
 
 export const isDirty = (state: Edited): boolean => Object.keys(toSave(state)).length > 0;
+
+/** Only the name and the attributes come back with undoing. */
+export const changesDetails = (state: Edited): boolean => detailsOf(toSave(state)).length > 0;
 
 const lastPart = (path: string) => path.split("\\").findLast(Boolean) ?? path;
 
@@ -233,7 +246,7 @@ export async function save(): Promise<void> {
 
 /** One thing at a time, and what went wrong stays in the dialog. */
 async function whileSaving(work: () => Promise<void>): Promise<void> {
-  setState({ saving: true, error: null, elevate: null });
+  setState({ saving: true, error: null, failedFiles: 0, elevate: null });
   try {
     await work();
   } catch (error) {
@@ -259,12 +272,20 @@ async function saveDetails(subject: Subject, changes: Partial<Values>): Promise<
   const details = detailsOf(changes);
   if (details.length === 0) return;
   const total = subject.items.length;
+  const failed: ErrorInfo[] = [];
+  if (total > 1) setState({ parts: { done: 0, total, stopped: false } });
   for (let done = 0; done < total; done += PART) {
-    if (getState().parts?.stopped) throw new HostError({ code: "cancelled" });
-    if (total > 1) setState({ parts: { done, total, stopped: false } });
     const items = subject.items.slice(done, done + PART);
     const { failures } = await call("shell.setFileDetails", { items, details });
-    if (failures[0]) throw new HostError(failures[0]);
+    // One that is in use does not keep the others from being saved.
+    failed.push(...failures);
+    const { parts } = getState();
+    if (parts?.stopped) throw new HostError({ code: "cancelled" });
+    if (parts) setState({ parts: { ...parts, done: Math.min(done + PART, total) } });
+  }
+  if (failed[0]) {
+    setState({ failedFiles: failed.length });
+    throw new HostError(failed[0]);
   }
   const saved = Object.fromEntries(details.map(({ field }) => [field, changes[field as "title"]]));
   setState(({ before }) => ({ before: { ...before, ...saved }, parts: null }));

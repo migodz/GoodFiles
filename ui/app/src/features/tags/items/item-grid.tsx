@@ -1,4 +1,4 @@
-import { FileGlyph, FileName, Menu } from "@goodfiles/kit";
+import { FileGlyph, FileName, Menu, tip } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
 import { CheckCircle, Tag as TagIcon } from "@phosphor-icons/react";
 import {
@@ -285,7 +285,7 @@ function Heading({ group, left, width }: { group: Group; left: number; width: nu
       <button
         type="button"
         tabIndex={-1}
-        title={folder}
+        {...tip(folder)}
         onClick={() => navigate.to({ kind: "folder", path: folder })}
       >
         {label}

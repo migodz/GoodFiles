@@ -148,6 +148,8 @@ test("a failed change gives back the name", async ({ page }) => {
   await page.keyboard.type("清单");
   await page.keyboard.press("Enter");
   await expect(page.getByRole("dialog", { name: /administrator/i })).toBeVisible();
+  // It is not shown as done while the reader is asked.
+  await expect(row(page, "图片清单.json")).toHaveCount(1);
   await page.keyboard.press("Escape");
   await expect(row(page, "图片清单.json").getByText("图片清单")).toBeVisible();
 });

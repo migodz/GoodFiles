@@ -1,5 +1,5 @@
 import type { FileKind, OperationSummary } from "@goodfiles/contracts";
-import { FileGlyph } from "@goodfiles/kit";
+import { FileGlyph, tip } from "@goodfiles/kit";
 import { ArrowRight } from "@phosphor-icons/react";
 import { PathText } from "../operations/path-text";
 import { parentPath } from "../operations/paths";
@@ -16,7 +16,7 @@ export function Route({ operation }: { operation: OperationSummary }) {
       {source && target && <ArrowRight className={css.arrow} size={13} aria-hidden />}
       {target &&
         (beside ? (
-          <span className={css.name} title={target}>
+          <span className={css.name} {...tip(target)}>
             {target.split("\\").at(-1)}
           </span>
         ) : (

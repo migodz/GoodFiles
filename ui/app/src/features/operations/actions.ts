@@ -56,7 +56,10 @@ export async function paste(into?: string): Promise<void> {
     // They are there already.
     if (paths.every((path) => samePath(parentPath(path), target))) return;
     // They are on their way, and cannot be moved twice.
-    if (moving === version) return;
+    if (moving === version) {
+      notify({ kind: "info", text: "operations.stillMoving" });
+      return;
+    }
     moving = version;
     const items = paths.map(pathRef);
     try {

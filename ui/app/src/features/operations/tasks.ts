@@ -1,8 +1,8 @@
 // Every operation of the host as it stands now. Pages, dialogs and notices read it from here,
 // and start their own operations through `startOperation`.
-import type { Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
+import type { ErrorInfo, Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { create } from "zustand";
-import { call, on } from "../../core/bridge";
+import { call, HostError, on } from "../../core/bridge";
 import { showError } from "../../core/notice";
 import { now } from "../../core/params";
 import { type Moment, moment } from "./attention";
@@ -20,6 +20,8 @@ interface Tasks {
   tasks: ReadonlyMap<TaskId, Task>;
   /** False until the host has told what was there before this window. */
   loaded: boolean;
+  /** Why it could not. */
+  error: ErrorInfo | null;
   /** Started from this window, and when. It may ask about them right away. */
   own: ReadonlyMap<TaskId, Moment>;
 }
@@ -27,6 +29,7 @@ interface Tasks {
 export const useTasks = create<Tasks>(() => ({
   tasks: new Map(),
   loaded: false,
+  error: null,
   own: new Map(),
 }));
 
@@ -94,13 +97,24 @@ async function readHistory(task: TaskId): Promise<void> {
 
 export async function followTasks(): Promise<void> {
   on("ops.statusChanged", receiveStatus);
-  const { items } = await call("ops.list");
+  await loadTasks();
+}
+
+/** Again when it has failed. */
+export async function loadTasks(): Promise<void> {
+  let items: readonly OperationStatus[];
+  try {
+    ({ items } = await call("ops.list"));
+  } catch (error) {
+    useTasks.setState({ error: error instanceof HostError ? error.info : { code: "internal" } });
+    throw error;
+  }
   // What has arrived in the meantime is newer.
   for (const status of items) {
     if (!latest(status.task)) waiting.set(status.task, next(undefined, status));
   }
   draw();
-  useTasks.setState({ loaded: true });
+  useTasks.setState({ loaded: true, error: null });
   const running = items.filter(({ state }) => !isEnded(state) && state !== "queued");
   await Promise.all(running.map(({ task }) => readHistory(task)));
 }

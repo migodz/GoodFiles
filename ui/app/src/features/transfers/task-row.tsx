@@ -1,4 +1,4 @@
-import { ProgressBar } from "@goodfiles/kit";
+import { ProgressBar, tip } from "@goodfiles/kit";
 import { memo } from "react";
 import { percentOf } from "../operations/progress";
 import type { Task } from "../operations/tasks";
@@ -18,7 +18,7 @@ export const TaskRow = memo(function TaskRow({ task }: { task: Task }) {
     <section className={css.row} aria-label={name} onContextMenu={openMenu}>
       <OperationGlyph operation={status.operation} size={28} />
       <div className={css.what}>
-        <span className={css.name} title={name}>
+        <span className={css.name} {...tip(name, { cut: true })}>
           {name}
         </span>
         <Route operation={status.operation} />

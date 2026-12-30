@@ -2,7 +2,14 @@ import type { OperationState } from "@goodfiles/contracts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
 import { sampleStatus } from "./sample";
-import { followTasks, receiveStatus, startOperation, useTasks, whenEnded } from "./tasks";
+import {
+  followTasks,
+  loadTasks,
+  receiveStatus,
+  startOperation,
+  useTasks,
+  whenEnded,
+} from "./tasks";
 
 // Nothing has the keyboard.
 vi.stubGlobal("document", { activeElement: null });
@@ -64,6 +71,24 @@ test("the end of an operation is found also when it came before the answer", asy
   receiveStatus(status(2, "running"));
   receiveStatus(status(2, "cancelled"));
   await expect(later).resolves.toMatchObject({ state: "cancelled" });
+});
+
+test("a list that cannot be read is asked for again", async () => {
+  let receive: (data: unknown) => void = () => undefined;
+  let fails = true;
+  connect({
+    start: ({ message }) => {
+      receive = message;
+    },
+    send: ({ id }) =>
+      receive(fails ? { id, error: { code: "offline" } } : { id, result: { items: [] } }),
+  });
+  useTasks.setState({ loaded: false });
+  await expect(loadTasks()).rejects.toThrow();
+  expect(useTasks.getState()).toMatchObject({ loaded: false, error: { code: "offline" } });
+  fails = false;
+  await loadTasks();
+  expect(useTasks.getState()).toMatchObject({ loaded: true, error: null });
 });
 
 test("the list does not replace what has arrived since", async () => {

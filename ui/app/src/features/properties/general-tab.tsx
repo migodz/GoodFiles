@@ -1,4 +1,4 @@
-import { Button, Checkbox, IconButton, Switch, TextField } from "@goodfiles/kit";
+import { Button, Checkbox, IconButton, Switch, TextField, tip } from "@goodfiles/kit";
 import { Copy, Star } from "@phosphor-icons/react";
 import { type KeyboardEvent, useEffect, useId, useState } from "react";
 import { call } from "../../core/bridge";
@@ -112,9 +112,11 @@ function OpensWith({ subject, onError }: Omit<Props, "fixed">) {
     <Row
       label={t("properties.opensWith")}
       action={
-        <Button size="compact" onClick={() => void choose().catch(onError)}>
-          {t("properties.change")}
-        </Button>
+        !subject.inBin && (
+          <Button size="compact" onClick={() => void choose().catch(onError)}>
+            {t("properties.change")}
+          </Button>
+        )
       }
     >
       {app}
@@ -133,7 +135,7 @@ function Path({ path }: { path: string }) {
   const short =
     lengthOf(path) > MOST && steps.length > 2 ? [root, "…", ...steps.slice(-2)].join("\\") : path;
   return (
-    <span className={css.path} title={path}>
+    <span className={css.path} {...tip(path, { cut: short === path })}>
       {short}
     </span>
   );
@@ -150,7 +152,7 @@ function Detail({ field, label, fixed }: DetailProps) {
   if (value === null) return null;
   return (
     <Row label={label}>
-      <span className={css.field} title={fixed}>
+      <span className={css.field} {...tip(fixed)}>
         <TextField
           hideLabel
           size="compact"
@@ -183,7 +185,7 @@ function Rating({ value, fixed }: { value: number; fixed: string | undefined }) 
       role="slider"
       tabIndex={0}
       className={css.rating}
-      title={fixed}
+      {...tip(fixed)}
       aria-label={t("properties.editRating")}
       aria-valuemin={0}
       aria-valuemax={5}
@@ -233,7 +235,7 @@ function Attribute({ name, subject, fixed }: AttributeProps) {
       {...(!mixed && { htmlFor: id })}
       action={
         mixed ? (
-          <span title={fixed}>
+          <span {...tip(fixed)}>
             <Checkbox
               label={label}
               checked={value === true}

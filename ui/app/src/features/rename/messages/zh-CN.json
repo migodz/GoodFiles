@@ -42,6 +42,7 @@
   "rename.nameEnd": "名称末尾",
   "rename.nameStart": "名称开头",
   "rename.newName": "新名称",
+  "rename.nextProblem": "查看下一个问题（共 {count} 个）",
   "rename.nothing": "没有需要更改的名称。",
   "rename.numberDigits": "位数",
   "rename.numberStart": "起始序号",

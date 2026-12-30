@@ -39,6 +39,7 @@ const bin = (drive: string, items: number) => ({
 let all: RecycledItem[] = [];
 let queries: RecycledQuery[] = [];
 let fails = false;
+let answers: (() => void)[] | null = null;
 let started: Operation[] = [];
 let send: (data: unknown) => void = () => undefined;
 let stop: () => void = () => undefined;
@@ -49,6 +50,7 @@ beforeEach(async () => {
   queries = [];
   started = [];
   fails = false;
+  answers = null;
   useTasks.setState({ tasks: new Map() });
   connect({
     start: ({ message }) => {
@@ -66,7 +68,10 @@ beforeEach(async () => {
         return send({ id, result: { items: shown.slice(from, to), next } });
       }
       if (method === "ops.recycleBins") {
-        return send({ id, result: { bins: [bin("C:\\", 300), bin("D:\\", 150)] } });
+        const own = all.length;
+        const answer = () =>
+          send({ id, result: { bins: [bin("C:\\", own - 150), bin("D:\\", 150)] } });
+        return answers ? answers.push(answer) : answer();
       }
       if (method === "ops.start") {
         const { operation } = params as { operation: Operation };
@@ -157,4 +162,16 @@ test("a bin is nearly full with less than a tenth left", () => {
   expect(nearlyFull({ ...bin("C:\\", 0), bytes: 4600 })).toBe(true);
   expect(nearlyFull({ ...bin("C:\\", 0), bytes: 4500 })).toBe(false);
   expect(nearlyFull({ ...bin("C:\\", 0), bytes: 4600, capacity: null })).toBe(false);
+});
+
+test("an earlier answer about the totals does not replace a later one", async () => {
+  answers = [];
+  send({ event: "ops.recycleBinChanged", data: { drives: ["C:\\"] } });
+  all = all.slice(10);
+  send({ event: "ops.recycleBinChanged", data: { drives: ["C:\\"] } });
+  await vi.waitFor(() => expect(answers).toHaveLength(2));
+  for (const answer of [...(answers ?? [])].reverse()) answer();
+  await vi.waitFor(() => expect(usageOf(useBin.getState()).items).toBe(440));
+  await Promise.resolve();
+  expect(usageOf(useBin.getState()).items).toBe(440);
 });

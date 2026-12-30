@@ -147,6 +147,22 @@ test("an archive keeps its name in another place", async ({ page }) => {
     .toEqual([{ task: 50, target: "D:\\工作\\归档\\印刷素材.zip" }]);
 });
 
+test("the keyboard stays on the page when a question was answered and its button is gone", async ({
+  page,
+}) => {
+  await open(page);
+  await button(page, "处理").focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("ArrowDown");
+  for (let i = 0; i < 6 && (await page.locator("dialog[open]").count()) > 0; i++) {
+    await page.keyboard.press("Control+Enter");
+    await page.keyboard.press("Enter");
+  }
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await expect(page.locator("body")).not.toBeFocused();
+});
+
 test("records are read again when the last failure was left out", async ({ page }) => {
   await open(page, "none");
   const failure = { id: 1, error: { code: "inUse" as const, path: "D:\\a.txt" } };

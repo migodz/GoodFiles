@@ -188,6 +188,7 @@ function SpaceMenu({ at, onClose }: Props) {
     writable && canPaste && blank("operations.pasteShortcut"),
     "divider",
     blank("folder.selectAll"),
+    blank("folder.invertSelection"),
     blank("folder.refresh"),
     "divider",
     blank("operations.openInTerminal"),

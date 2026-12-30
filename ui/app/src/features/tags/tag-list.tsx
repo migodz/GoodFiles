@@ -66,7 +66,11 @@ export function TagList({ onRename }: { onRename: () => void }) {
   }, [selected?.id, tags]);
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (!selected || event.target !== grid.current || event.ctrlKey) return;
+    if (!selected || event.ctrlKey) return;
+    if (event.target !== grid.current) {
+      // A button of a row has the keyboard after its menu has closed.
+      if (event.key !== "F2" || !grid.current?.contains(event.target as Node)) return;
+    }
     const at = ids.indexOf(selected.id);
     const run = (action: () => void) => {
       event.preventDefault();

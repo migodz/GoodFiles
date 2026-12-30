@@ -138,8 +138,8 @@ test("one answer for all others is sent as such", async ({ page }) => {
   ]);
 });
 
-test("a file is never offered to replace a folder", async ({ page }) => {
-  await openFolder(page, "conflicts-mixed");
+test("a file is not offered to replace a folder that would be gone for good", async ({ page }) => {
+  await openFolder(page, "conflicts-mixed-for-good");
   await copyAndPaste(page);
   await expect(dialog(page)).toContainText("folder with this name");
   await expect(dialog(page).getByRole("radio")).toHaveCount(2);
@@ -273,4 +273,17 @@ test("a notice undoes its own operation, not another one like it", async ({ page
   await expect.poll(() => sentTo(page, "ops.undoEntry")).toHaveLength(2);
   const [, second] = await sentTo(page, "ops.undoEntry");
   expect(second).not.toEqual(first);
+});
+
+test("what was cut is not moved twice, which is said", async ({ page }) => {
+  await openFolder(page, "conflicts-slow");
+  await row(page, "图片清单").click();
+  await page.keyboard.press("Control+x");
+  await row(page, "归档").first().click({ button: "right" });
+  await item(page, "Paste").click();
+  await expect.poll(async () => (await started(page)).length).toBe(1);
+  await row(page, "归档").first().click({ button: "right" });
+  await item(page, "Paste").click();
+  await expect(page.getByText(/^The items you cut are still being moved/)).toBeVisible();
+  expect(await started(page)).toHaveLength(1);
 });

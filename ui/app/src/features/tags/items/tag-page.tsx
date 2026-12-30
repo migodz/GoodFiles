@@ -2,10 +2,18 @@ import { Button, EmptyState, IconButton, MenuButton, Slider, TagDot, tip } from 
 import {
   ArrowClockwise,
   ArrowsDownUp,
+  CalendarBlank,
+  Database,
+  FolderSimple,
+  type Icon,
   Image,
   List,
+  Minus,
+  SortAscending,
+  SortDescending,
   SquaresFour,
   Tag as TagIcon,
+  TextAa,
   WarningCircle,
 } from "@phosphor-icons/react";
 import { useEffect, useMemo, useRef } from "react";
@@ -128,10 +136,10 @@ const MODES = [
   { mode: "gallery", label: "tags.viewGallery", Glyph: SquaresFour },
 ] as const;
 
-const SORTS: { sort: Sort; label: string }[] = [
-  { sort: "name", label: "tags.name" },
-  { sort: "modified", label: "tags.modified" },
-  { sort: "size", label: "tags.size" },
+const SORTS: { sort: Sort; label: string; icon: Icon }[] = [
+  { sort: "name", label: "tags.name", icon: TextAa },
+  { sort: "modified", label: "tags.modified", icon: CalendarBlank },
+  { sort: "size", label: "tags.size", icon: Database },
 ];
 
 function ViewBar({ children }: { children: React.ReactNode }) {
@@ -172,9 +180,10 @@ function ViewBar({ children }: { children: React.ReactNode }) {
         align="end"
         entries={[
           { heading: t("tags.sortBy") },
-          ...SORTS.map(({ sort, label }) => ({
+          ...SORTS.map(({ sort, label, icon }) => ({
             id: sort,
             label: t(label),
+            icon,
             checked: view.sort === sort,
             onSelect: () => changeView({ sort, descending: sort !== "name" }),
           })),
@@ -182,6 +191,7 @@ function ViewBar({ children }: { children: React.ReactNode }) {
           ...[false, true].map((descending) => ({
             id: descending ? "descending" : "ascending",
             label: t(descending ? "tags.descending" : "tags.ascending"),
+            icon: descending ? SortDescending : SortAscending,
             checked: view.descending === descending,
             onSelect: () => changeView({ descending }),
           })),
@@ -190,6 +200,7 @@ function ViewBar({ children }: { children: React.ReactNode }) {
           ...[false, true].map((byFolder) => ({
             id: byFolder ? "folder" : "none",
             label: t(byFolder ? "tags.groupFolder" : "tags.groupNone"),
+            icon: byFolder ? FolderSimple : Minus,
             checked: view.byFolder === byFolder,
             onSelect: () => changeView({ byFolder }),
           })),

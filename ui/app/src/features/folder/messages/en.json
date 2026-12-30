@@ -4,6 +4,7 @@
   "folder.cancelled": "Loading stopped",
   "folder.cancelledHint": "No items were loaded. Load the folder again to see its contents.",
   "folder.command.clearSelection": "Clear selection",
+  "folder.command.invertSelection": "Invert selection",
   "folder.command.refresh": "Refresh",
   "folder.command.selectAll": "Select all",
   "folder.command.sortByModified": "Sort by date modified",

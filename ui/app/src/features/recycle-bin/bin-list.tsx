@@ -43,7 +43,7 @@ export function BinList({ scroller }: { scroller: RefObject<HTMLDivElement | nul
   const [reveal, setReveal] = useState<Reveal | null>(null);
   /** The ring is for the keyboard only. */
   const [keyboard, setKeyboard] = useState(false);
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; byKey: boolean } | null>(null);
   const rowHeight = Number.parseInt(
     tokens.size[useSyncExternalStore(watchCompact, () => compact.matches) ? "row-compact" : "row"],
     10,
@@ -112,12 +112,12 @@ export function BinList({ scroller }: { scroller: RefObject<HTMLDivElement | nul
     event.preventDefault();
     if (event.button === 2) {
       if (!(event.target as Element).closest("[data-row]")) return;
-      return setMenu({ x: event.clientX, y: event.clientY });
+      return setMenu({ x: event.clientX, y: event.clientY, byKey: false });
     }
     // From the keyboard, the event has no place of its own.
     if (selection.size === 0) select(current, "only");
     const row = document.getElementById(`recycled-${current}`)?.getBoundingClientRect();
-    if (row) setMenu({ x: row.left + 46, y: row.bottom - 8 });
+    if (row) setMenu({ x: row.left + 46, y: row.bottom - 8, byKey: true });
   };
 
   return (
@@ -171,6 +171,7 @@ export function BinList({ scroller }: { scroller: RefObject<HTMLDivElement | nul
         <Menu
           label={t("recycle-bin.selected", { count: selection.size })}
           anchor={menu}
+          start={menu.byKey ? "first" : undefined}
           entries={tidyEntries([
             commandEntry("recycle-bin.restore", t),
             commandEntry("recycle-bin.restoreTo", t),

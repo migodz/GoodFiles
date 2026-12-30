@@ -91,6 +91,20 @@ test("names that are invalid or taken keep the rules from being applied", async 
   await expect(page.getByRole("listbox")).toBeVisible();
 });
 
+test("a button leads to the names that cannot be used, one after the other", async ({ page }) => {
+  await open(page, "renameproblems");
+  const current = page.locator("[role='option'][data-current]");
+  const next = page.getByRole("button", { name: "查看下一个问题（共 3 个）" });
+  await next.click();
+  const first = await current.getAttribute("id");
+  await expect(current).toContainText(/名称(重复|无效)/);
+  await next.click();
+  await next.click();
+  await expect(current).toContainText(/名称(重复|无效)/);
+  await next.click();
+  expect(await current.getAttribute("id")).toBe(first);
+});
+
 test("Ctrl Enter applies from a text field, and Enter alone does not", async ({ page }) => {
   await open(page);
   await expect(page.getByLabel("查找")).toBeFocused();

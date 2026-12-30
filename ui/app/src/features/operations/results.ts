@@ -152,8 +152,9 @@ export function reversedText(status: OperationStatus): Text {
   // Taking back what was restored puts it into the recycle bin again.
   if (kind === "restore" && sample && nameOf(target ?? "") === sample) {
     // An earlier version in the place of the file.
-    return sentence(`${way}.other`);
+    return sentence(`${way}.version`, { name: shortName(sample) });
   }
+  if (kind === "setAttributes") return sentence(`${way}.properties`, { count });
   if (kind === "restore") return sentence(again ? "redone.restore" : "redone.recycle", { count });
   if (!SAID.has(kind)) return sentence(`${way}.other`);
   if (kind === "extract") {
@@ -166,6 +167,15 @@ export function reversedText(status: OperationStatus): Text {
   return sentence(`${way}.${kind}`, { count });
 }
 
+/** Something is in the way that the recycle bin does not take, and nobody agreed to lose it. */
+export const isNotReplaced = (
+  { operation, step }: OperationStatus,
+  { error }: ItemFailure,
+): boolean =>
+  error.code === "noRecycleBin" &&
+  step !== "undo" &&
+  !["recycle", "deletePermanently", "purge"].includes(operation.kind);
+
 /** For `error.inUse`, which does not say what could not be done. */
 const VERBS: Partial<Record<OperationKind, string>> = {
   move: "move",
@@ -175,8 +185,10 @@ const VERBS: Partial<Record<OperationKind, string>> = {
 };
 
 /** The reason of the first failure, with the name of the item where that helps. */
-export function failedText({ operation, failures }: OperationStatus, mayElevate = true): Text {
+export function failedText(status: OperationStatus, mayElevate = true): Text {
+  const { operation, failures } = status;
   const [first] = failures;
+  if (first && isNotReplaced(status, first)) return sentence("notReplaced");
   const { code, path } = first?.error ?? { code: "internal", path: null };
   const name = shortName(path ? nameOf(path) : (operation.sample ?? ""));
   if (name && code === "inUse") {
@@ -210,7 +222,8 @@ export function failureNotice(
   const counted = COUNTED[status.operation.kind];
   if (failedItems > 1 && counted) {
     const values = { count: failedItems };
-    const detail = `error.${first.error.code}`;
+    const isKept = isNotReplaced(status, first);
+    const detail = isKept ? "operations.notReplaced" : `error.${first.error.code}`;
     return { kind: "error", text: `transfers.not.${counted}`, values, detail };
   }
   return { kind: "error", ...failedText({ ...status, failures: [first] }, mayElevate) };

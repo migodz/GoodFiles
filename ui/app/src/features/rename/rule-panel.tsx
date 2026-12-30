@@ -158,7 +158,15 @@ export function RulePanel({ session, actions, page }: Props) {
           {t("rename.cancel")}
         </Button>
       </KeyGroup>
-      <p className={css.hint}>{t("rename.undoHint", { shortcut: "Ctrl Z" })}</p>
+      {marks.size > 0 ? (
+        <div className={css.hint}>
+          <Button variant="ghost" onClick={actions.goToProblem}>
+            {t("rename.nextProblem", { count: marks.size })}
+          </Button>
+        </div>
+      ) : (
+        <p className={css.hint}>{t("rename.undoHint", { shortcut: "Ctrl Z" })}</p>
+      )}
       <span className={css.hidden} role="status">
         {moved}
       </span>

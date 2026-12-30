@@ -117,7 +117,13 @@ effects.push((operation, host) => {
   items = items.filter((item) => !gone.includes(item));
   host.emit("ops.recycleBinChanged", { drives: [...new Set(gone.map(driveOf))] });
   const back = kind === "restore" || kind === "restoreAll";
-  return { created: back ? gone.map(({ originalPath }) => originalPath) : [] };
+  const target = kind === "restore" ? operation.target : null;
+  const restored = gone.map(({ name, originalPath, deletedMs }) => ({
+    from: originalPath,
+    to: target === null ? originalPath : `${target}\\${name}`,
+    deletedMs,
+  }));
+  return { restored: back ? restored : [] };
 });
 
 // What the pictures of the design have selected.

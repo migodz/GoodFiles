@@ -135,3 +135,16 @@ test("types of installed apps can be made, the well-known ones first", async ({ 
   await item(page, "Word document").click();
   await expect(selected(page)).toContainText("New Word document.docx");
 });
+
+test("the menu of the empty space turns the selection round", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1400 });
+  await open(page);
+  const all = page.locator("[role='row'][aria-selected]");
+  const count = await all.count();
+  await row(page, "封面设计").click();
+  await row(page, "封面设计").click({ modifiers: ["ControlOrMeta"] });
+  await expect(selected(page)).toHaveCount(0);
+  await page.mouse.click(700, 1250, { button: "right" });
+  await item(page, "Invert selection").click();
+  await expect(selected(page)).toHaveCount(count);
+});

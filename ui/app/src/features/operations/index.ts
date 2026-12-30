@@ -58,6 +58,11 @@ const only = (...kinds: FileKind[]) => {
   const found = selectedKinds();
   return found.size > 0 && [...found].every((kind) => kinds.includes(kind));
 };
+/** There is something to paste, be it files, text or a picture. */
+const hasContent = () => {
+  const { paths, content } = useClipboard.getState();
+  return paths.length > 0 || content !== null;
+};
 const t = (key: string) => useEnvironment.getState().translator.t(key);
 /** Ctrl C is then for the text. */
 const textIsSelected = () => getSelection()?.isCollapsed === false;
@@ -225,14 +230,16 @@ export default defineFeature({
         enabled: canWrite,
         run: () => newFile(`${t("operations.newMarkdownName")}.md`),
       },
-      {
-        id: "operations.newFromClipboard",
-        icon: ClipboardText,
-        shortcuts: ["Ctrl+Shift+V"],
-        enabled: canWrite,
-        run: newFromClipboard,
-      },
     ]),
+    {
+      id: "operations.newFromClipboard",
+      within: "noText",
+      icon: ClipboardText,
+      shortcuts: ["Ctrl+Shift+V"],
+      watch: [...watch, useClipboard],
+      enabled: () => canWrite() && hasContent(),
+      run: newFromClipboard,
+    },
     {
       id: "operations.paste",
       within: "noText",

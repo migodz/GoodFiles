@@ -44,7 +44,7 @@ let records = sampleRecords(startParams.state);
 let lastTask = 100;
 openSampleMenu(startParams.state);
 if (startParams.state?.startsWith("conflict") && tasks.has(3)) reviewConflicts(3);
-let clipboard: ClipboardFiles = { paths: [], effect: "copy", version: 0, content: null };
+let clipboard: ClipboardFiles = { paths: [], effect: "copy", version: 0, content: "text" };
 let limit: number | null = null;
 
 const KINDS: Partial<Record<Operation["kind"], OperationKind>> = {

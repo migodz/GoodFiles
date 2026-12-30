@@ -1,14 +1,8 @@
 import type { TextRange } from "@goodfiles/contracts";
-import { FileName, type Reveal, tip, VirtualRows } from "@goodfiles/kit";
+import { FileName, tip, VirtualRows } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
 import { ArrowRight, CheckSquare, Square, WarningCircle } from "@phosphor-icons/react";
-import {
-  type KeyboardEvent,
-  type RefObject,
-  useCallback,
-  useState,
-  useSyncExternalStore,
-} from "react";
+import { type KeyboardEvent, type RefObject, useCallback, useSyncExternalStore } from "react";
 import { useStore } from "zustand";
 import { useText } from "../../core/environment";
 import { useNameReason } from "../operations/name-reason";
@@ -40,9 +34,8 @@ interface Props {
 export function NameList({ session, actions, scroller }: Props) {
   const { t } = useText();
   const state = useStore(session);
-  const [reveal, setReveal] = useState<Reveal | null>(null);
   const rowHeight = useSyncExternalStore(watchCompact, () => compact.matches) ? 46 : 52;
-  const { items, chosen, rules, current, marks } = state;
+  const { items, chosen, rules, current, marks, reveal } = state;
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: what a new name depends on
   const renderRow = useCallback(
@@ -88,7 +81,6 @@ export function NameList({ session, actions, scroller }: Props) {
     if (target === undefined) return;
     event.preventDefault();
     actions.goTo(target);
-    setReveal({ row: session.getState().current });
   };
 
   return (
@@ -163,7 +155,7 @@ function Row({ row, item, chosen, name, mark, current, actions }: RowProps) {
         event.currentTarget
           .closest<HTMLElement>("[role='listbox']")
           ?.focus({ preventScroll: true });
-        if (event.button === 0) actions.goTo(row);
+        if (event.button === 0) actions.goTo(row, true);
       }}
     >
       {/* biome-ignore lint/a11y: the space bar does the same */}

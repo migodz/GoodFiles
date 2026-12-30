@@ -1,6 +1,21 @@
 .path {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  white-space: pre;
+}
+
+.start,
+.end {
   overflow: hidden;
   min-width: 0;
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.start {
+  flex: 0 1000 auto;
+}
+
+.end {
+  flex: 0 1 auto;
 }

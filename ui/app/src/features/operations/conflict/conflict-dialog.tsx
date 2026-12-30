@@ -1,5 +1,5 @@
 import type { Conflict, FileFacts, Resolution } from "@goodfiles/contracts";
-import { Button, Checkbox, RadioGroup, Spinner, TagLabel } from "@goodfiles/kit";
+import { Button, Checkbox, RadioGroup, Spinner, TagLabel, tip } from "@goodfiles/kit";
 import { Check, NotEquals } from "@phosphor-icons/react";
 import { type KeyboardEvent, useLayoutEffect, useRef, useState } from "react";
 import { useText } from "../../../core/environment";
@@ -140,7 +140,7 @@ function Ask({ open, waiting, question, moves }: Props) {
       header={
         <header className={css.header}>
           <h2>{title}</h2>
-          <p title={incoming.path}>{about}</p>
+          <p {...tip(incoming.path)}>{about}</p>
         </header>
       }
       width={680}

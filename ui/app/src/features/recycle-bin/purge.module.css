@@ -1,6 +1,7 @@
 .drives {
   max-height: 271px;
-  margin: 16px 0 0;
+  /* Its line is the end of the text, which has some room below it otherwise. */
+  margin: 16px 0 -6px;
   padding: 0;
   overflow-y: auto;
   border-bottom: 1px solid var(--line);

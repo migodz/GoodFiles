@@ -1,6 +1,19 @@
 import type { RecycledSortKey } from "@goodfiles/contracts";
 import { Banner, Button, EmptyState, IconButton, MenuButton } from "@goodfiles/kit";
-import { ArrowClockwise, ArrowsDownUp, Trash, WarningCircle } from "@phosphor-icons/react";
+import {
+  ArrowClockwise,
+  ArrowsDownUp,
+  CalendarBlank,
+  Database,
+  File,
+  FolderSimple,
+  type Icon,
+  SortAscending,
+  SortDescending,
+  TextAa,
+  Trash,
+  WarningCircle,
+} from "@phosphor-icons/react";
 import { useEffect, useRef } from "react";
 import { commandEntry, commandTitle } from "../../core/command-items";
 import { runCommand, useCommandEnabled } from "../../core/commands";
@@ -54,7 +67,7 @@ export function RecyclePage() {
       }
     >
       <div className={css.bar}>
-        <SortButton />
+        <SortButton takesFocus={nothing} />
         <Button disabled={!canRestoreAll} onClick={() => runCommand("recycle-bin.restoreAll")}>
           {commandTitle("recycle-bin.restoreAll", t)}
         </Button>
@@ -117,15 +130,16 @@ const Loading = ({ text }: { text: string }) => (
   </p>
 );
 
-const SORTS: { sort: RecycledSortKey; label: string }[] = [
-  { sort: "name", label: "recycle-bin.name" },
-  { sort: "originalPath", label: "recycle-bin.originalPath" },
-  { sort: "deleted", label: "recycle-bin.deleted" },
-  { sort: "kind", label: "recycle-bin.kind" },
-  { sort: "size", label: "recycle-bin.size" },
+const SORTS: { sort: RecycledSortKey; label: string; icon: Icon }[] = [
+  { sort: "name", label: "recycle-bin.name", icon: TextAa },
+  { sort: "originalPath", label: "recycle-bin.originalPath", icon: FolderSimple },
+  { sort: "deleted", label: "recycle-bin.deleted", icon: CalendarBlank },
+  { sort: "kind", label: "recycle-bin.kind", icon: File },
+  { sort: "size", label: "recycle-bin.size", icon: Database },
 ];
 
-function SortButton() {
+/** `takesFocus`: there is no list to have the keyboard. */
+function SortButton({ takesFocus }: { takesFocus: boolean }) {
   const { t } = useText();
   const { sort, descending } = useBin();
   return (
@@ -134,9 +148,10 @@ function SortButton() {
       align="end"
       entries={[
         { heading: t("recycle-bin.sortBy") },
-        ...SORTS.map(({ sort: key, label }) => ({
+        ...SORTS.map(({ sort: key, label, icon }) => ({
           id: key,
           label: t(label),
+          icon,
           checked: key === sort,
           onSelect: () => key !== sort && sortBy(key),
         })),
@@ -144,12 +159,20 @@ function SortButton() {
         ...[false, true].map((down) => ({
           id: down ? "descending" : "ascending",
           label: t(down ? "recycle-bin.descending" : "recycle-bin.ascending"),
+          icon: down ? SortDescending : SortAscending,
           checked: down === descending,
           onSelect: () => sortBy(sort, down),
         })),
       ]}
     >
-      {(trigger) => <IconButton icon={ArrowsDownUp} label={t("recycle-bin.sort")} {...trigger} />}
+      {(trigger) => (
+        <IconButton
+          icon={ArrowsDownUp}
+          label={t("recycle-bin.sort")}
+          data-page-focus={takesFocus || undefined}
+          {...trigger}
+        />
+      )}
     </MenuButton>
   );
 }

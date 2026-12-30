@@ -24,7 +24,7 @@ test("the line spans what is done, and never passes it", () => {
 
 test("a part that was not seen takes the speed that follows", () => {
   const points = curvePoints([undefined, 100, undefined, 50], 4 / CURVE_STEPS);
-  const heights = points.slice(1, -1).map(([, y]) => y);
+  const heights = points.slice(0, -1).map(([, y]) => y);
   expect(heights[0]).toBe(heights[1]);
   expect(heights[2]).toBe(heights[3]);
   expect(heights[1]).toBeLessThan(heights[2] ?? 0);

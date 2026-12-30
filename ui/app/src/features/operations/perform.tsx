@@ -1,7 +1,7 @@
 // Starts an operation, waits for its end, and tells what came of it.
 import type { ItemFailure, Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { call, HostError, on } from "../../core/bridge";
-import { notify } from "../../core/notice";
+import { notify, useNotices } from "../../core/notice";
 import { now } from "../../core/params";
 import { useSettings } from "../../core/settings";
 import { Selection } from "../folder/selection";
@@ -55,11 +55,26 @@ export function tell(
         ),
     };
     const id = noticeId(status.task);
-    if (notice) notify({ id, ...notice, ...(mayElevate && denied.length > 0 && { action }) });
+    if (!notice) return;
+    notify({ id, ...notice, ...(mayElevate && denied.length > 0 && { action }) });
+    if (failed === 1) void tellBlocker(id, failures[0]);
     return;
   }
   const text = status.state === "done" ? doneText(operation, outcome) : null;
   if (text) notify({ id: noticeId(status.task), kind: "success", ...text, ...undoable(outcome) });
+}
+
+/** Which app uses the file, as soon as that is known and while the notice is still there. */
+async function tellBlocker(id: string, failure: ItemFailure | undefined): Promise<void> {
+  const { code, path } = failure?.error ?? {};
+  if (code !== "inUse" || !path) return;
+  // The reason without a name is enough.
+  const { apps } = await call("ops.blockers", { paths: [path] }).catch(() => ({ apps: [] }));
+  const [first] = apps;
+  const shown = useNotices.getState().notices.find((notice) => notice.id === id);
+  if (!first || shown?.kind !== "error" || shown.leaving) return;
+  const { version: _, since: __, ...notice } = shown;
+  notify({ ...notice, detail: "transfers.usedBy", detailValues: { app: first.name } });
 }
 
 /** `null` for all: only the first 100 are known here, so all are meant when there are more. */
@@ -94,23 +109,32 @@ export async function elevate(
   }
 }
 
+interface AttemptOptions {
+  onStart?: (task: TaskId) => void;
+  /** Before the question about administrator rights: nothing has changed so far. */
+  onDenied?: () => void;
+  since?: Moment;
+}
+
 /** Leaves it to the caller to deal with what failed. Asks for administrator rights if needed. */
 export async function attempt(
   operation: Operation,
-  { onStart, since = moment() }: { onStart?: (task: TaskId) => void; since?: Moment } = {},
+  { onStart, onDenied, since = moment() }: AttemptOptions = {},
 ): Promise<Outcome> {
   // They can arrive before the number of the task is known.
   const arrived = new Map<number, string[]>();
   const startedMs = now().getTime();
   const { selection, listing } = useFolder.getState();
-  const stop = on("ops.itemsChanged", ({ task, created, moved }) => {
-    const paths = [...created, ...moved.map(({ to }) => to)];
+  const stop = on("ops.itemsChanged", ({ task, created, moved, restored }) => {
+    const paths = [...created, ...[...moved, ...restored].map(({ to }) => to)];
     arrived.set(task, [...(arrived.get(task) ?? []), ...paths]);
   });
   try {
     const task = await startOperation(operation, since);
     onStart?.(task);
-    const status = await withRights(operation, await whenEnded(task), startedMs, since);
+    const ended = await whenEnded(task);
+    if (isDenied(ended)) onDenied?.();
+    const status = await withRights(operation, ended, startedMs, since);
     const created = arrived.get(task) ?? [];
     return { status, created, selection, listing: listing?.id, since };
   } finally {

@@ -2,10 +2,11 @@ import { Banner, Button, EmptyState } from "@goodfiles/kit";
 import { ArrowClockwise, ArrowsLeftRight, WarningCircle } from "@phosphor-icons/react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useText } from "../../core/environment";
-import { focusPage, usesKeyboard } from "../../core/focus";
+import { focusPage } from "../../core/focus";
+import { showError } from "../../core/notice";
 import { Page } from "../operations/page";
 import { isEnded, percentOf } from "../operations/progress";
-import { type Task, useTasks } from "../operations/tasks";
+import { loadTasks, type Task, useTasks } from "../operations/tasks";
 import { pauseAll, resumeAll } from "./actions";
 import { loadHistory, useHistory } from "./history";
 import { PauseFilled, PlayFilled } from "./icons";
@@ -20,12 +21,17 @@ import { useWords } from "./words";
 
 export function TransfersPage() {
   const { t } = useText();
-  const { tasks, loaded } = useTasks();
+  const { tasks, loaded, error: tasksError } = useTasks();
   const { active, open } = useMemo(() => transfersOf(tasks), [tasks]);
   const [main, ...others] = active;
   const history = useHistory();
+  const error = tasksError ?? history.error;
+  const readAgain = () => {
+    if (tasksError) loadTasks().catch(showError);
+    if (history.error) void loadHistory();
+  };
   const empty = active.length + open.length + history.entries.length === 0;
-  const nothing = loaded && history.loaded && empty;
+  const nothing = (loaded || tasksError !== null) && history.loaded && empty;
 
   // Again whenever a transfer ends, or ends in another way after its failures were left out.
   const ended = useTasks(({ tasks: all }) => {
@@ -40,21 +46,21 @@ export function TransfersPage() {
 
   // After the press that opened the page; unless someone moves on with the keyboard elsewhere.
   useEffect(() => {
-    const has = document.activeElement;
-    if (loaded && has !== document.body && !has?.matches(":focus-visible")) focusPage();
+    if (loaded && !document.activeElement?.matches(":focus-visible")) focusPage();
   }, [loaded]);
 
-  // The buttons of a task go with it. The keyboard is not given to those of the next one.
-  const first = main?.status.task;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: `first` stands for another task
-  useEffect(() => {
-    if (usesKeyboard() && document.activeElement === document.body) focusPage();
-  }, [first]);
-
+  // One that has stopped by itself waits for the reader as well.
+  const stopped = active.filter(
+    ({ status: { state, paused } }) => state === "paused" && paused && paused.kind !== "user",
+  );
+  const going = active.length - stopped.length;
+  const waiting = open.length + stopped.length;
   const summary =
-    open.length > 0
-      ? t("transfers.summary", { active: active.length, waiting: open.length })
-      : active.length > 0 && t("transfers.summaryActive", { count: active.length });
+    waiting === 0
+      ? going > 0 && t("transfers.summaryActive", { count: going })
+      : going > 0
+        ? t("transfers.summary", { active: going, waiting })
+        : t("transfers.summaryWaiting", { count: waiting });
   const allPaused = active.length > 0 && active.every(({ status }) => status.state === "paused");
   return (
     <Page
@@ -76,18 +82,18 @@ export function TransfersPage() {
         )
       }
     >
-      {nothing && history.error ? (
+      {nothing && error ? (
         <EmptyState
           alert
           icon={WarningCircle}
           title={t("transfers.recordsFailed")}
           actions={
-            <Button icon={ArrowClockwise} onClick={() => void loadHistory()}>
+            <Button icon={ArrowClockwise} onClick={readAgain}>
               {t("transfers.readAgain")}
             </Button>
           }
         >
-          {t(`error.${history.error.code}`)}
+          {t(`error.${error.code}`)}
         </EmptyState>
       ) : nothing ? (
         <EmptyState icon={ArrowsLeftRight} title={t("transfers.empty")}>
@@ -106,19 +112,19 @@ export function TransfersPage() {
           {open.map((task) => (
             <Problems key={task.status.task} task={task} />
           ))}
-          {history.error && (
+          {error && (
             <Banner
               alert
               inside
               icon={WarningCircle}
               title={t("transfers.recordsFailed")}
               actions={
-                <Button icon={ArrowClockwise} onClick={() => void loadHistory()}>
+                <Button icon={ArrowClockwise} onClick={readAgain}>
                   {t("transfers.readAgain")}
                 </Button>
               }
             >
-              {t(`error.${history.error.code}`)}
+              {t(`error.${error.code}`)}
             </Banner>
           )}
           {history.entries.length > 0 && <Records />}

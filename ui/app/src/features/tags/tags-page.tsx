@@ -43,6 +43,7 @@ export function TagsPage() {
       summary={loaded && !nothing && t("tags.summary", { count: tags.length })}
       description={t("tags.description")}
       actions={nothing ? undefined : create}
+      centered
       aside={selected ? <TagPanel tag={selected} field={field} onRename={rename} /> : undefined}
     >
       {tags.length > 0 && <TagList onRename={rename} />}

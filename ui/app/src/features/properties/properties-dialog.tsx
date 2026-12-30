@@ -1,13 +1,5 @@
 import type { TaskId } from "@goodfiles/contracts";
-import {
-  Banner,
-  Button,
-  FileName,
-  IconButton,
-  ProgressBar,
-  TagLabel,
-  TextField,
-} from "@goodfiles/kit";
+import { Banner, Button, IconButton, ProgressBar, TagLabel, TextField } from "@goodfiles/kit";
 import { PencilSimple, WarningCircle, X } from "@phosphor-icons/react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { call, HostError } from "../../core/bridge";
@@ -17,6 +9,7 @@ import { ask } from "../operations/ask";
 import { moment } from "../operations/attention";
 import { ConfirmDialog } from "../operations/confirm-dialog";
 import { Dialog } from "../operations/dialog";
+import { MiddleName } from "../operations/middle-name";
 import { useNameReason } from "../operations/name-reason";
 import { extensionStart } from "../operations/names";
 import { Paper } from "../operations/pictures";
@@ -30,6 +23,7 @@ import { PermissionsTab } from "./permissions-tab";
 import css from "./properties-dialog.module.css";
 import {
   change,
+  changesDetails,
   closeProperties,
   isDirty,
   problemOfName,
@@ -56,7 +50,8 @@ const setError = (error: unknown) => {
 
 function Opened({ subject }: { subject: Subject }) {
   const { t } = useText();
-  const { open, tab, saving, task, parts, error, elevate } = useProperties();
+  const { open, tab, saving, task, parts, error, failedFiles, elevate } = useProperties();
+  const isFinal = useProperties(changesDetails);
   const panel = useId();
   const several = subject.count > 1;
   const fixed = subject.canWrite
@@ -80,8 +75,17 @@ function Opened({ subject }: { subject: Subject }) {
     label("general", "General"),
     label("permissions", "Permissions"),
     ...(several || subject.inBin ? [] : [label("versions", "Versions")]),
-    ...(several || subject.hasFolder ? [] : [label("checksums", "Checksums")]),
+    // The host reads nothing in the recycle bin.
+    ...(several || subject.hasFolder || subject.inBin ? [] : [label("checksums", "Checksums")]),
   ];
+  const code = error?.info.code;
+  const reason = t(
+    code === "noRecycleBin" ? "properties.versionRestoreUnavailable" : `error.${code}`,
+  );
+  const notSaved = t("properties.filesNotSaved", {
+    count: failedFiles,
+    name: shortName(error?.info.path?.split("\\").at(-1) ?? ""),
+  });
   return (
     <Dialog
       open={open}
@@ -105,11 +109,7 @@ function Opened({ subject }: { subject: Subject }) {
               tone="danger"
               inside
               alert
-              title={t(
-                error.info.code === "noRecycleBin"
-                  ? "properties.versionNoBin"
-                  : `error.${error.info.code}`,
-              )}
+              title={failedFiles > 0 && several ? notSaved : reason}
               actions={
                 elevate && (
                   <Button size="compact" onClick={() => void elevate()}>
@@ -117,15 +117,19 @@ function Opened({ subject }: { subject: Subject }) {
                   </Button>
                 )
               }
-            />
+            >
+              {failedFiles > 0 && several && reason}
+            </Banner>
           </div>
         )
       }
       note={
         task !== null ? (
           <Saving task={task} />
+        ) : parts ? (
+          <Stoppable fraction={parts.done / parts.total} />
         ) : (
-          parts && <Stoppable fraction={parts.done / parts.total} />
+          isFinal && <span className={css.final}>{t("properties.detailsNotUndone")}</span>
         )
       }
       footer={
@@ -244,7 +248,7 @@ function Name({ subject, fixed }: Omit<HeaderProps, "onClose">) {
     return (
       <div className={css.name}>
         <h2>
-          <FileName name={name} />
+          <MiddleName name={name} />
         </h2>
         {!isRoot && (
           <IconButton

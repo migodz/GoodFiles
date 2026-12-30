@@ -1,4 +1,4 @@
-import type { ItemFailure, OperationStatus } from "@goodfiles/contracts";
+import type { ItemFailure, OperationKind, OperationStatus } from "@goodfiles/contracts";
 import { Banner, Button, IconButton } from "@goodfiles/kit";
 import {
   ArrowClockwise,
@@ -16,8 +16,10 @@ import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
 import { reviewConflicts } from "../operations/conflict/store";
+import { MiddleName } from "../operations/middle-name";
 import { useFolderLabel } from "../operations/path-text";
 import { allFailures } from "../operations/perform";
+import { isNotReplaced } from "../operations/results";
 import type { Task } from "../operations/tasks";
 import { changeTarget, elevate, resumeTask, retry, skip } from "./actions";
 import { type Problem, problemsOf, verbOf } from "./model";
@@ -166,6 +168,7 @@ function Failures({ status, others }: { status: OperationStatus; others: Readonl
             key={failure.id}
             task={task}
             failure={failure}
+            isReplacing={isNotReplaced(status, failure)}
             onDealt={() => setLeft((ids) => new Set(ids).add(failure.id))}
           />
         ))}
@@ -189,10 +192,12 @@ function Failures({ status, others }: { status: OperationStatus; others: Readonl
 interface FailureProps {
   task: number;
   failure: ItemFailure;
+  /** The recycle bin does not take what is in its way. */
+  isReplacing: boolean;
   onDealt: () => void;
 }
 
-function Failure({ task, failure, onDealt }: FailureProps) {
+function Failure({ task, failure, isReplacing, onDealt }: FailureProps) {
   const { t } = useText();
   const [app, setApp] = useState<string | null>(null);
   const { path, code } = failure.error;
@@ -211,11 +216,13 @@ function Failure({ task, failure, onDealt }: FailureProps) {
   const name = nameOf(failure);
   return (
     <li>
-      <span className={css.name} title={path}>
-        {name}
+      <span className={css.name}>
+        <MiddleName name={name} path={path} />
       </span>
       <span className={css.reason}>
-        {app ? t("transfers.usedBy", { app }) : t(`error.${code}`)}
+        {app
+          ? t("transfers.usedBy", { app })
+          : t(isReplacing ? "operations.notReplaced" : `error.${code}`)}
       </span>
       <IconButton
         icon={ArrowClockwise}
@@ -232,6 +239,14 @@ function Failure({ task, failure, onDealt }: FailureProps) {
     </li>
   );
 }
+
+/** The host sends no other operations to another place. */
+const MOVABLE: ReadonlySet<OperationKind> = new Set<OperationKind>([
+  "copy",
+  "move",
+  "compress",
+  "extract",
+]);
 
 /** Why an operation stopped by itself, below it. Nothing when a person paused it. */
 export function Interruption({ status }: { status: OperationStatus }) {
@@ -265,7 +280,8 @@ export function Interruption({ status }: { status: OperationStatus }) {
     );
   }
   const values = { place, size: bytes(reason.missingBytes) };
-  return status.hasChanges ? (
+  const mayMove = !status.hasChanges && status.step === "do" && MOVABLE.has(status.operation.kind);
+  return !mayMove ? (
     <Note
       tone="warning"
       title={t("transfers.diskFull", values)}

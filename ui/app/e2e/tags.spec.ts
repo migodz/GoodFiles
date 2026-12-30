@@ -70,6 +70,16 @@ test("a name is checked while it is typed, and saved with Enter or on leaving", 
   await expect(names(page).first()).toHaveText("待确认");
 });
 
+test("F2 changes the name also from the button whose menu was closed", async ({ page }) => {
+  await open(page);
+  const rows = page.getByRole("grid").getByRole("row");
+  await rows.nth(1).getByRole("button", { name: "More actions" }).click();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await page.keyboard.press("F2");
+  await expect(page.getByRole("textbox", { name: "Name" })).toBeFocused();
+});
+
 test("other letter cases count as the same name", async ({ page }) => {
   await open(page);
   await field(page).fill("Print");

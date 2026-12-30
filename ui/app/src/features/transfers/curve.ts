@@ -22,7 +22,8 @@ export function curvePoints(
     next = curve[i] ?? (points.length > 0 ? next : first);
     points.unshift([Math.min((i + 0.5) / CURVE_STEPS, fraction), height(next)]);
   }
-  const start = points[0]?.[1] ?? 1;
   const end = points.at(-1)?.[1] ?? 1;
-  return [[0, start], ...points, [fraction, end]];
+  // The first one stands at the edge, so that the line does not begin with a level piece.
+  const [earliest, ...others] = points;
+  return [[0, earliest?.[1] ?? 1], ...others, [fraction, end]];
 }

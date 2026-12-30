@@ -1,6 +1,7 @@
 import {
   ArrowClockwise,
   ArrowUp,
+  Selection,
   SelectionAll,
   SelectionSlash,
   SortAscending,
@@ -10,6 +11,7 @@ import { defineFeature } from "../../core/feature";
 import { FolderPage } from "./folder-page";
 import {
   clearSelection,
+  invertSelection,
   isReading,
   openParent,
   parentOf,
@@ -72,6 +74,13 @@ export default defineFeature({
       watch: [useFolder],
       enabled: isOpen,
       run: selectAll,
+    },
+    {
+      id: "folder.invertSelection",
+      icon: Selection,
+      watch: [useFolder],
+      enabled: isOpen,
+      run: invertSelection,
     },
     {
       id: "folder.clearSelection",

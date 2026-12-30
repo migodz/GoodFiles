@@ -220,6 +220,10 @@
   gap: 10px;
 }
 
+.actions[data-centered] {
+  align-self: center;
+}
+
 .description {
   margin: 6px 0 0;
   overflow: hidden;

@@ -2,7 +2,7 @@
 import type {
   ErrorInfo,
   Operation,
-  OperationState,
+  OperationStatus,
   RecycleBin,
   RecycledItem,
   RecycledItems,
@@ -12,11 +12,21 @@ import type {
 } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError, on } from "../../core/bridge";
+import { useLocations } from "../../core/locations";
+import { navigate } from "../../core/navigation";
 import { notify, showError } from "../../core/notice";
-import { parentPath } from "../operations/paths";
-import { attempt, tell } from "../operations/perform";
+import { parentPath, pathSteps } from "../operations/paths";
+import {
+  attempt,
+  forgetFailures,
+  type Outcome,
+  selectWhenListed,
+  tell,
+} from "../operations/perform";
 import type { Pictured } from "../operations/pictures";
 import { isEnded } from "../operations/progress";
+import { noticeId } from "../operations/progress-notice";
+import { shortName } from "../operations/short-name";
 import { useTasks } from "../operations/tasks";
 import { showProperties } from "../properties/store";
 
@@ -271,17 +281,20 @@ export const selectedOf = ({ items, selection }: Pick<Bin, "items" | "selection"
   selection.size === 0 ? [] : items.filter(({ id }) => selection.has(id));
 
 /** To where they were, or into `target`. */
-export async function restore(ids: readonly string[], target: string | null = null): Promise<void> {
-  if (ids.length === 0) return;
+export async function restore(
+  ids: readonly string[],
+  target: string | null = null,
+): Promise<OperationStatus | null> {
+  if (ids.length === 0) return null;
   const only = ids.length === 1 && getState().items.find(({ id }) => id === ids[0]);
   for (const id of ids) leaving.add(id);
   follow();
   hideLeaving();
   try {
-    const state = await carryOut({ kind: "restore", items: [...ids], target }, only || null);
-    if (state === "cancelled") notify({ kind: "info", text: "recycle-bin.cancelled" });
+    return await carryOut({ kind: "restore", items: [...ids], target }, only || null);
   } catch (error) {
     showError(error);
+    return null;
   } finally {
     for (const id of ids) leaving.delete(id);
     follow();
@@ -319,8 +332,7 @@ export async function restoreAll(): Promise<void> {
   follow();
   hideLeaving();
   try {
-    const state = await carryOut({ kind: "restoreAll", scope: scopeOf(drive) });
-    if (state === "cancelled") notify({ kind: "info", text: "recycle-bin.cancelled" });
+    await carryOut({ kind: "restoreAll", scope: scopeOf(drive) });
   } catch (error) {
     showError(error);
   } finally {
@@ -334,30 +346,68 @@ export async function restoreAll(): Promise<void> {
 async function carryOut(
   operation: Operation,
   only: RecycledItem | null = null,
-): Promise<OperationState> {
+): Promise<OperationStatus> {
   const outcome = await attempt(operation);
-  const { failures, failedItems, state } = outcome.status;
-  const [first] = failures;
-  if (only && first && failedItems === 1 && state !== "cancelled") {
+  const { status } = outcome;
+  const [first] = status.failures;
+  if (status.state === "cancelled") notify({ kind: "info", text: "recycle-bin.cancelled" });
+  else if (only && first && status.failedItems === 1) {
+    // Its folder was to be made again, on a drive that is gone or in a place that is protected.
+    const noFolder = first.error.code === "notFound" || !only.originalFolderExists;
     notify({
       kind: "error",
-      text: "recycle-bin.notRestored",
+      text: noFolder ? "recycle-bin.restoreFailed" : "recycle-bin.notRestored",
       values: { name: only.name },
-      detail: `error.${first.error.code}`,
-      action: { text: "recycle-bin.chooseFolder", run: () => restoreInto([only.id]) },
+      ...(!noFolder && { detail: `error.${first.error.code}` }),
+      action: { text: "recycle-bin.chooseFolder", run: () => restoreInto([only.id], status) },
     });
-  } else tell(operation, outcome);
-  return state;
+  } else if (!tellWhere(outcome)) tell(operation, outcome);
+  return status;
 }
 
-async function restoreInto(ids: readonly string[]): Promise<void> {
+/** With the way there, when everything is back in one folder. */
+function tellWhere({ status, created }: Outcome): boolean {
+  const [first] = created;
+  const isWhole = status.state === "done" && status.skippedItems === 0;
+  if (!isWhole || first === undefined) return false;
+  const folder = parentPath(first);
+  const isHere = (path: string) => parentPath(path).toLowerCase() === folder.toLowerCase();
+  if (!created.every(isHere)) return false;
+  const run = () => {
+    navigate.to({ kind: "folder", path: folder });
+    selectWhenListed(created);
+  };
+  const name = shortName(first.slice(first.lastIndexOf("\\") + 1));
+  const steps = pathSteps(folder, useLocations.getState().items);
+  notify({
+    id: noticeId(status.task),
+    kind: "success",
+    ...(created.length === 1
+      ? {
+          text: "recycle-bin.restoredOne",
+          values: { name, folder: shortName(steps.at(-1) ?? folder) },
+        }
+      : { text: "operations.done.restored", values: { count: created.length } }),
+    action: { text: "recycle-bin.showInFolder", run },
+    adds: { to: `restored ${folder.toLowerCase()}`, many: "operations.done.restored" },
+  });
+  return true;
+}
+
+/** `failed` is the attempt that this one takes the place of. */
+async function restoreInto(
+  ids: readonly string[],
+  failed: OperationStatus | null = null,
+): Promise<void> {
   try {
     const { path } = await call("shell.pick", {
       kind: "folder",
       suggestedName: null,
       extensions: [],
     });
-    if (path) await restore(ids, path);
+    if (!path) return;
+    const status = await restore(ids, path);
+    if (failed && status?.state === "done") await forgetFailures(failed);
   } catch (error) {
     showError(error);
   }

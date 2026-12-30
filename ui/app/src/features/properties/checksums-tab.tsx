@@ -1,4 +1,4 @@
-import { Banner, Button, IconButton, ProgressBar, TextField } from "@goodfiles/kit";
+import { Banner, Button, IconButton, ProgressBar, TextField, tip } from "@goodfiles/kit";
 import { CheckCircle, Copy, WarningCircle } from "@phosphor-icons/react";
 import { useState } from "react";
 import { call } from "../../core/bridge";
@@ -48,7 +48,7 @@ export function ChecksumsTab({ subject, onError }: Props) {
               )
             }
           >
-            <span className={css.value} title={value}>
+            <span className={css.value} {...tip(value, { cut: true })}>
               {value ?? ""}
             </span>
           </Row>

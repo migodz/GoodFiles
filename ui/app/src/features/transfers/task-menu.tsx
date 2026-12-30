@@ -10,14 +10,16 @@ import { PauseFilled, PlayFilled } from "./icons";
 interface Place {
   x: number;
   y: number;
+  /** From the keyboard the first entry is chosen at once, and with the mouse the menu decides. */
+  start: "first" | undefined;
 }
 
 /** Where a menu opens: at the pointer, or below the row when it is opened with the keyboard. */
 export function placeOfMenu(event: MouseEvent<HTMLElement>): Place {
   event.preventDefault();
-  if (event.button === 2) return { x: event.clientX, y: event.clientY };
+  if (event.button === 2) return { x: event.clientX, y: event.clientY, start: undefined };
   const box = event.currentTarget.getBoundingClientRect();
-  return { x: box.left + 44, y: box.bottom - 8 };
+  return { x: box.left + 44, y: box.bottom - 8, start: "first" };
 }
 
 /** The handler for the row of a task, and its menu. */
@@ -32,7 +34,7 @@ export function useTaskMenu(
     <Menu
       label={name}
       anchor={place}
-      start="first"
+      start={place.start}
       onClose={() => setPlace(null)}
       entries={[
         {

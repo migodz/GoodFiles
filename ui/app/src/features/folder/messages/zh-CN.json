@@ -4,6 +4,7 @@
   "folder.cancelled": "已停止读取",
   "folder.cancelledHint": "尚未读取任何项目。重新读取即可查看此文件夹的内容。",
   "folder.command.clearSelection": "取消选择",
+  "folder.command.invertSelection": "反向选择",
   "folder.command.refresh": "刷新",
   "folder.command.selectAll": "全选",
   "folder.command.sortByModified": "按修改日期排序",

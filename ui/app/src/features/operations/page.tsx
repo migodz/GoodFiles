@@ -13,6 +13,7 @@ import {
 } from "react";
 import { CommandButton } from "../../core/command-items";
 import { useText } from "../../core/environment";
+import { focusPage, usesKeyboard } from "../../core/focus";
 import { navigate, type Place } from "../../core/navigation";
 import css from "./page.module.css";
 import { closePanel, openPanel, type PanelKind, usePanelPlace } from "./side-panel";
@@ -25,6 +26,8 @@ interface Props {
   summary?: ReactNode;
   /** Buttons at the right end of the title. */
   actions?: ReactNode;
+  /** They stand in the middle of the title instead of on its line of text. */
+  centered?: boolean;
   description?: ReactNode;
   /** Pages above this one in the path. */
   parents?: readonly { label: string; place: Place }[];
@@ -62,6 +65,11 @@ function useFading(node: ReactNode): { shown: ReactNode; motion: "in" | "out" | 
   return { shown: node || (isLeaving && before.current), motion: last.motion };
 }
 
+const keepKeyboard = () =>
+  void requestAnimationFrame(() => {
+    if (usesKeyboard() && document.activeElement === document.body) focusPage();
+  });
+
 export function Page(props: Props) {
   const { title, summary, actions, description, parents = [], aside, children } = props;
   const { asideKind = "preview" } = props;
@@ -79,6 +87,13 @@ export function Page(props: Props) {
     event.stopPropagation();
     closePanel();
   };
+  // What had the keyboard can go with a part of the page, or while a dialog was open that then
+  // could not give it back.
+  useEffect(keepKeyboard);
+  useEffect(() => {
+    addEventListener("close", keepKeyboard, { capture: true });
+    return () => removeEventListener("close", keepKeyboard, { capture: true });
+  }, []);
   const { t } = useText();
   const own = useRef<HTMLDivElement>(null);
   return (
@@ -125,7 +140,11 @@ export function Page(props: Props) {
           <span className={css.summary} role="status">
             {summary}
           </span>
-          {actions && <div className={css.actions}>{actions}</div>}
+          {actions && (
+            <div className={css.actions} data-centered={props.centered || undefined}>
+              {actions}
+            </div>
+          )}
         </header>
         {description && <p className={css.description}>{description}</p>}
         {children}

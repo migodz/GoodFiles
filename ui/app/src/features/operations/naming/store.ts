@@ -9,6 +9,7 @@ import { type Moment, moment } from "../attention";
 import { nameReason } from "../name-reason";
 import type { NameProblem } from "../names";
 import { nameProblem } from "../names";
+import { parentPath } from "../paths";
 import { attempt, selectCreated, tell } from "../perform";
 import { canWrite, isTaken, type OpenFolder, openedFolder } from "../selected";
 
@@ -136,51 +137,68 @@ export function nameNext(by: number): void {
 }
 
 /** By its path when the list that it was in is closed. */
-async function refOf({ listing, path, entry }: Naming): Promise<ItemRef> {
+async function refOf(
+  { listing, entry }: Naming,
+  path: Promise<string | undefined>,
+): Promise<ItemRef> {
   if (useFolder.getState().opened?.listing === listing) return { kind: "entry", listing, entry };
   const known = await path;
   if (known === undefined) throw new HostError({ code: "notFound" });
   return { kind: "path", path: known };
 }
 
-/** The new names that are being given, the last one of each item. */
-const giving = new Map<string, Promise<void>>();
+/** The new names that are being given, the last one of each item, and its path afterwards. */
+const giving = new Map<string, Promise<string | undefined>>();
 
 /** One after another: the second name is given to an item that has the first one already. */
-function rename(naming: Naming): Promise<void> {
+async function rename(naming: Naming): Promise<void> {
   const key = `${naming.listing} ${naming.entry}`;
   const since = moment();
   // Not when a click on another item has confirmed the name.
   const isSelected = useFolder.getState().selection.has(naming.entry);
-  const own = (giving.get(key) ?? Promise.resolve())
+  const before = giving.get(key);
+  const own = (before ?? Promise.resolve(undefined))
     .catch(() => undefined)
-    .then(() => carryOut(naming, since, isSelected))
+    // After a first name that was not given, it is still where it was before that.
+    .then((path) => carryOut(naming, before ? path : naming.path, since, isSelected))
     .finally(() => {
       if (giving.get(key) === own) giving.delete(key);
     });
   giving.set(key, own);
   setState(({ waiting }) => ({ waiting: new Map(waiting).set(naming.entry, naming) }));
-  return own;
+  await own;
 }
 
-async function carryOut(naming: Naming, since: Moment, isSelected: boolean): Promise<void> {
+/** The answer is the path of the item, whether it has the new name or not. */
+async function carryOut(
+  naming: Naming,
+  at: Promise<string | undefined> | string | undefined,
+  since: Moment,
+  isSelected: boolean,
+): Promise<string | undefined> {
   const { entry, name } = naming;
-  try {
-    const operation: Operation = {
-      kind: "rename",
-      changes: [{ item: await refOf(naming), newName: name }],
-    };
-    const outcome = await attempt(operation, { since });
-    tell(operation, outcome);
-    if (isSelected) selectCreated(outcome);
-    if (outcome.status.state === "done") await isListed(naming);
-  } finally {
+  const path = Promise.resolve(at);
+  const forget = () =>
     setState(({ waiting }) => {
       if (waiting.get(entry) !== naming) return {};
       const rest = new Map(waiting);
       rest.delete(entry);
       return { waiting: rest };
     });
+  try {
+    const operation: Operation = {
+      kind: "rename",
+      changes: [{ item: await refOf(naming, path), newName: name }],
+    };
+    const outcome = await attempt(operation, { since, onDenied: forget });
+    tell(operation, outcome);
+    if (isSelected) selectCreated(outcome);
+    const known = await path;
+    if (outcome.status.state !== "done") return known;
+    await isListed(naming);
+    return known && childPath(parentPath(known), name);
+  } finally {
+    forget();
   }
 }
 

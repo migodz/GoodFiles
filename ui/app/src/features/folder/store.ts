@@ -413,6 +413,13 @@ export function selectAll(): void {
   if (listing) setState({ selection: Selection.of(listing.ids()) });
 }
 
+export function invertSelection(): void {
+  const { listing, selection } = getState();
+  choseItems();
+  if (listing)
+    setState({ selection: Selection.of(listing.ids().filter((id) => !selection.has(id))) });
+}
+
 export function clearSelection(): void {
   choseItems();
   setState({ selection: Selection.none });

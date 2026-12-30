@@ -99,7 +99,8 @@ async function moveToBin(items: ItemRef[], since: Moment): Promise<void> {
   const outcome = await attempt(operation, { since });
   const { status } = outcome;
   if (status.state === "cancelled") return;
-  const isRefused = ({ error }: ItemFailure) => error.code === "noRecycleBin";
+  const isRefused = ({ error }: ItemFailure) =>
+    error.code === "noRecycleBin" && Boolean(error.path);
   const all = await allFailures(status);
   const refused = all.filter(isRefused);
   if (refused.length === 0) return tell(operation, outcome);

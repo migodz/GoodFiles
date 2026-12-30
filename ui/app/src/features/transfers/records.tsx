@@ -1,5 +1,5 @@
 import type { JournalEntry } from "@goodfiles/contracts";
-import { Menu } from "@goodfiles/kit";
+import { Menu, tip } from "@goodfiles/kit";
 import {
   ArrowSquareOut,
   Broom,
@@ -54,7 +54,7 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
   const { t, bytes } = useText();
   const words = useWords();
   const date = useListDate();
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
+  const [menu, setMenu] = useState<ReturnType<typeof placeOfMenu> | null>(null);
   const { operation, atMs, state, verified } = entry;
   const { source, target, kind } = operation;
   const folder = kind === "compress" && target ? parentPath(target) : (target ?? source);
@@ -85,7 +85,7 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
       >
         <OperationGlyph operation={operation} size={28} />
         <div className={css.what}>
-          <span className={css.name} title={name}>
+          <span className={css.name} {...tip(name, { cut: true })}>
             {name}
           </span>
           <Route operation={operation} />
@@ -94,7 +94,7 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
         <span className={css.date} data-long={isOfAnotherYear(atMs) || undefined}>
           {date(atMs, now())}
         </span>
-        <span className={css.state} data-state={state} title={label}>
+        <span className={css.state} data-state={state} {...tip(label)}>
           <Glyph size={18} role="img" aria-label={label} />
         </span>
       </li>
@@ -102,7 +102,7 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
         <Menu
           label={name}
           anchor={menu}
-          start="first"
+          start={menu.start}
           onClose={() => setMenu(null)}
           entries={[
             {

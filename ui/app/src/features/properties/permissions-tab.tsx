@@ -1,5 +1,5 @@
 import type { Permissions } from "@goodfiles/contracts";
-import { Button } from "@goodfiles/kit";
+import { Button, tip } from "@goodfiles/kit";
 import { Check } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { call } from "../../core/bridge";
@@ -84,7 +84,7 @@ export function PermissionsTab({ subject, onError }: Props) {
             {found ? (
               found.accounts.map((account) => (
                 <tr key={account.name}>
-                  <th scope="row" title={account.name}>
+                  <th scope="row" {...tip(account.name, { cut: true })}>
                     {account.name}
                   </th>
                   {RIGHTS.map(([right]) => (
@@ -108,9 +108,11 @@ export function PermissionsTab({ subject, onError }: Props) {
           </tbody>
         </table>
       )}
-      <div className={css.advanced}>
-        <Button onClick={() => void advanced()}>{t("properties.permissionAdvanced")}</Button>
-      </div>
+      {!subject.inBin && (
+        <div className={css.advanced}>
+          <Button onClick={() => void advanced()}>{t("properties.permissionAdvanced")}</Button>
+        </div>
+      )}
     </>
   );
 }

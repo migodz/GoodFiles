@@ -42,6 +42,7 @@
   "rename.nameEnd": "End of name",
   "rename.nameStart": "Start of name",
   "rename.newName": "New name",
+  "rename.nextProblem": "{count, plural, one {Show the problem} other {Show next of # problems}}",
   "rename.nothing": "No names will change.",
   "rename.numberDigits": "Digits",
   "rename.numberStart": "Start at",

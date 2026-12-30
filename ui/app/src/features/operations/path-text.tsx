@@ -1,3 +1,4 @@
+import { tip } from "@goodfiles/kit";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
 import css from "./path-text.module.css";
@@ -16,9 +17,13 @@ export function PathText({ path, short = false, withDrive = true }: PathProps) {
   const locations = useLocations((state) => state.items);
   const steps = pathSteps(path, locations);
   const shown = withDrive || steps.length < 2 ? steps : steps.slice(1);
+  const all = short ? lastSteps(steps) : shortSteps(shown);
+  const start = all.slice(0, -2);
   return (
-    <span className={css.path} title={path}>
-      {(short ? lastSteps(steps) : shortSteps(shown)).join(" / ")}
+    <span className={css.path} {...tip(path)}>
+      {/* The beginning gives way first: the last folders say most. */}
+      {start.length > 0 && <span className={css.start}>{`${start.join(" / ")} / `}</span>}
+      <span className={css.end}>{all.slice(-2).join(" / ")}</span>
     </span>
   );
 }

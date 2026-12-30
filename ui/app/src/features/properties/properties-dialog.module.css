@@ -76,3 +76,8 @@
     visibility: hidden;
   }
 }
+
+.final {
+  font-size: var(--text-size-caption);
+  line-height: 20px;
+}

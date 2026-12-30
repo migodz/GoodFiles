@@ -1,5 +1,6 @@
 .rows {
-  margin: 14px 0 0;
+  /* The last row brings its own room below the text. */
+  margin: 14px 0 -6px;
   padding: 8px 0 0;
   border-top: 1px solid var(--line);
   list-style: none;
