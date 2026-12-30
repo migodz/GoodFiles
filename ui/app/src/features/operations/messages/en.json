@@ -1,0 +1,9 @@
+{
+  "operations.command.redo": "Redo",
+  "operations.command.undo": "Undo",
+  "operations.nothingToRedo": "Nothing to redo",
+  "operations.nothingToUndo": "Nothing to undo",
+  "operations.path": "Path",
+  "operations.todayAt": "Today, {time}",
+  "operations.yesterdayAt": "Yesterday, {time}"
+}

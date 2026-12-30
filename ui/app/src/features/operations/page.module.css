@@ -1,0 +1,139 @@
+.page {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 36px;
+  padding: 0 12px;
+  gap: 2px;
+}
+
+.path {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  margin-left: 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  gap: 3px;
+}
+
+.path button,
+.here {
+  height: 26px;
+  padding: 0 5px;
+  overflow: hidden;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  line-height: 26px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.path button:hover {
+  background: var(--surface-hover);
+}
+
+.path .here {
+  color: var(--text-primary);
+}
+
+.scroller {
+  --space-top: 20px;
+  /* As `layout.steps` of the tokens. */
+  --space-end: 24px;
+
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--space-end) 40px var(--layout-padding);
+  /* Opaque, as on the page of a folder: scrolling drops frames without it. */
+  background: var(--surface-content);
+}
+
+.scroller > * {
+  flex: none;
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  padding-top: var(--space-top);
+  gap: 14px;
+}
+
+.title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-size-title);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: var(--text-line-title);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.summary {
+  flex: 1 1 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  align-self: center;
+  align-items: center;
+  gap: 10px;
+}
+
+.description {
+  margin: 6px 0 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .scroller {
+    --space-top: 12px;
+  }
+
+  .title {
+    font-size: var(--text-size-title-compact);
+    line-height: var(--text-line-title-compact);
+  }
+
+  .description {
+    margin-top: 2px;
+  }
+}
+
+@media (min-width: 1100px) {
+  .scroller {
+    --space-end: 32px;
+  }
+}
+
+@media (min-width: 1360px) {
+  .scroller {
+    --space-end: 40px;
+  }
+}
+
+@media (min-width: 1700px) {
+  .scroller {
+    --space-end: 72px;
+  }
+}
