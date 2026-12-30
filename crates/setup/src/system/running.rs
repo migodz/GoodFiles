@@ -73,6 +73,11 @@ impl Program {
         Ok((program, process))
     }
 
+    /// The application itself or its launcher, not what works for it.
+    pub fn is_application(&self) -> bool {
+        self.is(PROGRAM)
+    }
+
     fn is(&self, name: &str) -> bool {
         self.path
             .file_name()
@@ -137,11 +142,6 @@ pub(super) fn wait_until_gone(
     }
 }
 
-/// The application itself or its launcher, not what works for it.
-pub(super) fn is_application(program: &Program) -> bool {
-    program.is(PROGRAM)
-}
-
 #[derive(Debug)]
 pub enum CloseError {
     /// The application answers but does not want to close, which it does only while it changes
@@ -157,7 +157,7 @@ pub enum CloseError {
 pub fn close_application(installation: &Installation) -> Result<(), CloseError> {
     let versions = real(&installation.versions());
     // The launcher, which may still watch the first start of a version, ends with it.
-    let is_open = |program: &Program| is_application(program) && within(&program.path, &versions);
+    let is_open = |program: &Program| program.is_application() && within(&program.path, &versions);
     let mut open = running(installation).map_err(CloseError::Failed)?;
     open.retain(is_open);
     if open.is_empty() {

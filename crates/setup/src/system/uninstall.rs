@@ -1,6 +1,6 @@
 use super::location::{OWN_FILES, may_remove_from};
 use super::path::is_real_folder;
-use super::running::{is_application, wait_until_gone};
+use super::running::wait_until_gone;
 use super::win::patiently;
 use super::{
     DataError, Original, Program, REMOVE_INTEGRATION, Registration, Shortcuts, UNINSTALLER,
@@ -68,7 +68,7 @@ impl Uninstall<'_> {
     pub fn run(&self) -> Result<Removal, UninstallError> {
         let root = self.installation.root();
         may_remove_from(root).map_err(|_| UninstallError::Refused(root.to_owned()))?;
-        let running = wait_until_gone(self.installation, PATIENCE, is_application)
+        let running = wait_until_gone(self.installation, PATIENCE, Program::is_application)
             .map_err(UninstallError::Failed)?;
         if !running.is_empty() {
             return Err(UninstallError::Running(running));
@@ -188,7 +188,7 @@ fn remove_files(installation: &Installation) -> Vec<(PathBuf, io::Error)> {
 }
 
 /// Also those that are not complete, whose name begins with `~`.
-fn is_version(name: &str) -> bool {
+pub(super) fn is_version(name: &str) -> bool {
     semver::Version::parse(name.strip_prefix('~').unwrap_or(name)).is_ok()
 }
 

@@ -21,11 +21,17 @@ use windows::Win32::UI::Shell::{
 use windows::core::HSTRING;
 
 /// What the installation puts into its folder. Everything else there belongs to the user.
-pub(super) const OWN_FILES: [&str; 6] = [
+pub(super) const OWN_FILES: [&str; 11] = [
     PROGRAM,
+    // While the programs are being replaced.
+    "goodfiles.new",
+    "goodfiles.old",
+    "uninstall.new",
+    "uninstall.old",
     "state.json",
     "state.lock",
     "state.new",
+    "start.lock",
     "prepare.lock",
     UNINSTALLER,
 ];

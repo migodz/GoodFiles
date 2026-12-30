@@ -2,8 +2,9 @@ use std::io;
 use windows::Wdk::System::SystemServices::RtlGetVersion;
 use windows::Win32::System::SystemInformation::OSVERSIONINFOW;
 
-/// Windows 10 22H2, the last version of Windows 10. Every Windows 11 has a higher number.
+/// The last version of Windows 10. Every Windows 11 has a higher number.
 pub const MINIMUM_BUILD: u32 = 19045;
+pub const MINIMUM_NAME: &str = "Windows 10 22H2";
 
 /// The build of the running Windows, also when the program has no manifest that names it.
 pub fn build() -> io::Result<u32> {

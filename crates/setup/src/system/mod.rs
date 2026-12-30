@@ -6,6 +6,7 @@
 mod data;
 mod dialog;
 mod download;
+mod install;
 mod location;
 mod path;
 mod registration;
@@ -21,6 +22,7 @@ mod win;
 pub use data::{DataError, UserData};
 pub use dialog::choose_folder;
 pub use download::{DownloadError, download};
+pub use install::{Install, InstallError, installed_size, installed_version};
 pub use location::{Problem, check, default_folder, folder_for, is_installation};
 pub use registration::Registration;
 pub use running::{CloseError, Program, close_application, end_helpers, running};
@@ -28,7 +30,7 @@ pub use self_removal::{Original, clear_copies, run_copy};
 pub use shortcuts::{Place, ShortcutError, Shortcuts};
 pub use trust::is_signed_by;
 pub use uninstall::{Integration, Removal, Uninstall, UninstallError};
-pub use version::{MINIMUM_BUILD, build, is_supported};
+pub use version::{MINIMUM_BUILD, MINIMUM_NAME, build, is_supported};
 pub use webview::{BOOTSTRAPPER, RuntimeError, Step, install_runtime, runtime_version};
 
 /// Also the name of the folders, the shortcuts and the entry in the list of installed programs.

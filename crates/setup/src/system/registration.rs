@@ -75,14 +75,14 @@ impl Registration {
 
     /// The installation that Windows knows of, if it is still there.
     pub fn installation(&self) -> Option<Installation> {
-        self.location()
+        self.folder()
             .filter(|folder| super::is_installation(folder))
             .map(Installation::at)
     }
 
     /// Whether the entry is that of this installation and not of a later one elsewhere.
     pub fn belongs_to(&self, installation: &Installation) -> bool {
-        self.location()
+        self.folder()
             .is_some_and(|folder| same(&folder, installation.root()))
     }
 
@@ -97,7 +97,8 @@ impl Registration {
         }
     }
 
-    fn location(&self) -> Option<PathBuf> {
+    /// Where the application is or was: it may be damaged or gone.
+    pub fn folder(&self) -> Option<PathBuf> {
         read_text(HKEY_CURRENT_USER, &self.key, "InstallLocation")
             .filter(|text| !text.is_empty())
             .map(PathBuf::from)
