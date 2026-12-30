@@ -29,7 +29,7 @@ gf-shell = { path = "crates/shell" }
 gf-worker = { path = "crates/worker" }
 
 # Signatures and checksums of packages.
-ed25519-dalek = { version = "3", default-features = false, features = ["fast"] }
+ed25519-dalek = { version = "3", default-features = false }
 sha2 = { version = "0.11", default-features = false }
 
 rayon = "1"
