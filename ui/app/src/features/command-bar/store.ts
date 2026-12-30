@@ -1,5 +1,5 @@
 // What the command bar shows, and what happens when something in it is chosen.
-import type { IndexStatus, RecentItem, SearchResults, TextMatch } from "@goodfiles/contracts";
+import type { RecentItem, SearchResults, TextMatch } from "@goodfiles/contracts";
 import type { Translator } from "@goodfiles/i18n";
 import tokens from "@goodfiles/tokens/tokens.json";
 import { FileMagnifyingGlass, GlobeHemisphereEast, WarningCircle } from "@phosphor-icons/react";
@@ -19,7 +19,7 @@ import type { Focused } from "../search/conditions-row";
 import {
   followIndex,
   indexNotice,
-  isComplete,
+  isIndexing,
   type Notice,
   remedyOf,
   useIndex,
@@ -352,7 +352,9 @@ export function setText(text: string, composing = false): void {
   // Closing also ends what an input method is composing.
   if (!getState().open) return;
   if (text !== getState().text) setState({ text, chosen: false });
-  if (!composing && text !== asked) update();
+  if (composing) return;
+  if (text !== asked) update();
+  else searchIfReady();
 }
 
 export function setConditions(change: Partial<Conditions>): void {
@@ -474,19 +476,37 @@ function noticeFor({ failed, incomplete, skipped, more }: Found, within: string 
 
 /** The results and what is to be known about them, or what else can be done without any. */
 function withResults(found: Found, asked: Asked, groups: readonly Group[]): Partial<CommandBar> {
-  const notice = noticeFor(found, asked.conditions.within);
+  const next = noticeFor(found, asked.conditions.within);
+  const before = getState().notice;
+  // The same one is not drawn again.
+  const notice = JSON.stringify(next) === JSON.stringify(before) ? before : next;
   const nothing = groups.length === 0 && !found.more && !found.failed;
   return { notice, ...withCurrent(nothing ? actionsFor(asked, notice) : groups) };
 }
 
-function indexChanged({ status }: { status: IndexStatus | null }): void {
+/** Something that the last search looks at was still being indexed, then or since then. */
+let indexing = false;
+
+const isIndexingNow = ({ conditions, contents }: Asked): boolean => {
+  const { latest } = useIndex.getState();
+  return !latest || isIndexing(latest, { within: conditions.within, contents });
+};
+
+/** The same search finds more once everything is indexed. */
+function searchIfReady(): void {
   const state = getState();
-  const { shown, groups, incomplete, more } = state;
+  if (!state.open || !state.shown) return;
+  if (isIndexingNow(state.shown)) indexing = true;
+  else if (indexing && state.incomplete && !state.more && !isBehind(state)) void search();
+}
+
+function indexChanged(): void {
+  const state = getState();
+  const { shown, groups, notice } = state;
   if (!state.open || !shown) return;
-  setState(withResults(state, shown, groups[0]?.id === "actions" ? [] : groups));
-  const complete = status !== null && isComplete(status, shown.contents);
-  // The same search finds more now.
-  if (incomplete && complete && !more && !isBehind(state)) void search();
+  const change = withResults(state, shown, groups[0]?.id === "actions" ? [] : groups);
+  if (change.notice !== notice) setState(change);
+  searchIfReady();
 }
 
 /** Files and commands appear together: the order of the kinds depends on both. */
@@ -497,6 +517,7 @@ async function search(): Promise<void> {
   const since = performance.now();
   asked = text;
   waiting = null;
+  indexing = isIndexingNow(now);
   patience ??= setTimeout(goesOn, PATIENCE_MS);
   // Each time anew: what can be done changes while a folder is being read behind the bar.
   const candidates = contents || onlyFiles(conditions) ? [] : readCandidates();
@@ -531,6 +552,8 @@ async function search(): Promise<void> {
       failed: stopped,
       ...withResults({ failed: stopped, incomplete, skipped, more }, now, groups),
     });
+    // It can have become ready before the results came.
+    searchIfReady();
   };
   const [answer, texts] = await Promise.allSettled([
     files.run(queryFor(now), (later) => {

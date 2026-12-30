@@ -127,10 +127,15 @@
   padding-top: 10px;
 }
 
-.banner > div {
+.banner > div > div {
   padding: 12px 12px 12px 14px;
-  gap: 12px;
+  gap: 14px;
   border-radius: var(--radius-preview);
+}
+
+.banner svg {
+  width: 20px;
+  height: 20px;
 }
 
 .banner strong {
@@ -304,13 +309,9 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* The keys keep their room. */
-.count:has(> .ignored) {
-  max-width: 55%;
-}
-
 .count > * {
   flex: none;
+  white-space: nowrap;
 }
 
 .count > .ignored {
@@ -319,7 +320,10 @@
   overflow: hidden;
   color: var(--text-secondary);
   text-overflow: ellipsis;
-  white-space: nowrap;
+}
+
+.count > .ignored:empty {
+  display: none;
 }
 
 /* What does not fit wraps to a line below, which is cut off. */
@@ -334,6 +338,16 @@
   padding: 1px;
   overflow: hidden;
   gap: 18px;
+}
+
+/* What was not understood gets the room that the keys leave. */
+.count:has(> .ignored:not(:empty)) {
+  flex: 1 1 0;
+  min-width: 40%;
+}
+
+.count:has(> .ignored:not(:empty)) + .hints {
+  flex: 0 1 auto;
 }
 
 .hint {

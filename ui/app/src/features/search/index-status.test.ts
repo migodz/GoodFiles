@@ -1,6 +1,25 @@
 import type { IndexedLocation, IndexState, IndexStatus } from "@goodfiles/contracts";
-import { expect, test } from "vitest";
-import { indexNotice, isComplete } from "./index-status";
+import { expect, test, vi } from "vitest";
+import { connect } from "../../core/bridge";
+import { useNotice } from "../../core/notice";
+import {
+  addToIndex,
+  askRebuild,
+  followIndex,
+  indexNotice,
+  isIndexing,
+  rebuild,
+  useIndex,
+} from "./index-status";
+
+const asked: { id: number; method: string; params: unknown }[] = [];
+let receive: (data: unknown) => void = () => undefined;
+connect({
+  send: (message) => asked.push(message as (typeof asked)[number]),
+  start: (to) => {
+    receive = to.message;
+  },
+});
 
 const at = (path: string, state: IndexState, more = {}): IndexedLocation => ({
   path,
@@ -80,8 +99,123 @@ test("the progress counts what is rebuilt together, and is unknown when a part o
   expect(progress([part])).toMatchObject({ progress: 0.5 });
 });
 
-test("names are complete before contents are", () => {
-  const ready = status([at("C:\\", "ready")], { pendingContents: 3 });
-  expect([isComplete(ready, false), isComplete(ready, true)]).toEqual([true, false]);
-  expect(isComplete(status([at("C:\\", "updating")]), false)).toBe(false);
+test("only what a search looks at has to be indexed", () => {
+  const all = status([at("C:\\", "ready"), at("D:\\", "building")], { pendingContents: 3 });
+  const names = (within: string | null) => isIndexing(all, { within, contents: false });
+  expect([names(null), names("C:\\"), names("D:\\")]).toEqual([true, false, true]);
+  expect(isIndexing(all, { within: "C:\\", contents: true })).toBe(true);
+  expect(isIndexing({ ...all, paused: true }, { within: null, contents: true })).toBe(false);
+});
+
+test("what has not begun has no progress, and what is not connected does not count", () => {
+  const half = at("C:\\", "rebuilding", { progress: 0.5 });
+  const batch = ["C:\\", "D:\\"];
+  expect(notice(null, [half, at("D:\\", "notIndexed")], {}, batch)).toMatchObject({
+    progress: null,
+  });
+  expect(notice(null, [half, at("D:\\", "offline")], {}, batch)).toMatchObject({ progress: 0.5 });
+  expect(notice(null, [{ ...half, progress: 0.29 }])).toMatchObject({ progress: 0.29 });
+  expect(notice(null, [{ ...half, progress: 0.6299 }])).toMatchObject({ progress: 0.62 });
+});
+
+const tell = (locations: IndexedLocation[], more = {}) =>
+  receive({ event: "search.indexStatusChanged", data: status(locations, more) });
+const said = () => indexNotice(useIndex.getState(), null)?.kind;
+
+test("each location is given a moment before it is said that it changes", () => {
+  vi.useFakeTimers();
+  followIndex();
+  const slow = at("C:\\", "building", { progress: 0.2 });
+  tell([slow, at("D:\\", "ready")]);
+  const inside = () => indexNotice(useIndex.getState(), "D:\\");
+  tell([slow, at("D:\\", "updating")]);
+  vi.advanceTimersByTime(299);
+  tell([{ ...slow, progress: 0.3 }, at("D:\\", "updating")]);
+  expect(inside()).toBeNull();
+  vi.advanceTimersByTime(1);
+  expect(inside()).toEqual({ kind: "updating" });
+  tell([slow, at("D:\\", "ready")]);
+  expect(inside()).toBeNull();
+});
+
+test("what is ready before the others still counts in the progress", () => {
+  const [c, d] = [at("C:\\", "rebuilding", { progress: 0.5 }), at("D:\\", "rebuilding")];
+  tell([c, { ...d, progress: 0 }]);
+  vi.advanceTimersByTime(300);
+  tell([c, at("D:\\", "ready")]);
+  expect(indexNotice(useIndex.getState(), null)).toEqual({ kind: "rebuilding", progress: 0.75 });
+  tell([at("C:\\", "ready"), at("D:\\", "ready")]);
+  expect(said()).toBeUndefined();
+  // The next time starts anew.
+  tell([c, at("D:\\", "ready")]);
+  vi.advanceTimersByTime(300);
+  expect(indexNotice(useIndex.getState(), null)).toEqual({ kind: "rebuilding", progress: 0.5 });
+});
+
+/** How often it is said that the index is rebuilt after these states of C:. */
+function rebuilt(states: IndexedLocation[][], more = {}): number {
+  tell([at("C:\\", "failed"), at("D:\\", "failed")]);
+  let count = 0;
+  const stop = useNotice.subscribe(() => {
+    count += 1;
+  });
+  askRebuild(["C:\\"]);
+  void rebuild();
+  for (const locations of states) tell(locations, more);
+  stop();
+  return count;
+}
+
+test("it is said once when what was meant is rebuilt, however fast", () => {
+  const d = at("D:\\", "failed");
+  const ready = [at("C:\\", "ready"), d];
+  expect(rebuilt([[at("C:\\", "failed"), d], [at("C:\\", "rebuilding"), d], ready])).toBe(1);
+  expect(rebuilt([[at("C:\\", "building"), d], ready, ready])).toBe(1);
+  expect(rebuilt([ready])).toBe(1);
+  // The one before is not waited for any more.
+  expect(rebuilt([[at("C:\\", "rebuilding"), d]])).toBe(0);
+  expect(rebuilt([[at("C:\\", "rebuilding"), d], ready])).toBe(1);
+});
+
+test("nothing is said when the rebuilding fails or does not go on", () => {
+  const [began, d] = [at("C:\\", "rebuilding"), at("D:\\", "ready")];
+  for (const state of ["failed", "offline", "paused"] as const) {
+    expect(
+      rebuilt([
+        [began, d],
+        [at("C:\\", state), d],
+        [at("C:\\", state), d],
+      ]),
+    ).toBe(0);
+  }
+  expect(rebuilt([[began, d], [d]])).toBe(0);
+  expect(rebuilt([[at("C:\\", "ready"), d]], { paused: true })).toBe(0);
+});
+
+test("adding a folder keeps all other locations and what is left out", async () => {
+  vi.useRealTimers();
+  const others = [
+    at("C:\\", "ready"),
+    at("D:\\", "ready", { enabled: false }),
+    at("C:\\Work", "ready", { partOf: "C:\\" }),
+    at("E:\\Photos", "ready", { enabled: false }),
+  ];
+  const added = addToIndex("e:\\photos\\");
+  const reply = { id: asked.at(-1)?.id, result: status(others, { excluded: ["C:\\Temp"] }) };
+  receive(reply);
+  await new Promise((resolve) => setTimeout(resolve));
+  expect(asked.at(-1)).toMatchObject({
+    method: "search.setLocations",
+    params: {
+      locations: [
+        { path: "C:\\", enabled: true },
+        { path: "D:\\", enabled: false },
+        { path: "C:\\Work", enabled: true },
+        { path: "e:\\photos\\", enabled: true },
+      ],
+      excluded: ["C:\\Temp"],
+    },
+  });
+  receive({ id: asked.at(-1)?.id, result: {} });
+  await added;
 });

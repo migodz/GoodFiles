@@ -140,7 +140,7 @@ export function CommandBar() {
     >
       <Field input={input} />
       <Conditions onLeft={() => input.current?.focus()} />
-      <Content />
+      <Content input={input} />
       <Footer />
     </dialog>
   );
@@ -259,7 +259,7 @@ function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
   );
 }
 
-function Content() {
+function Content({ input }: { input: RefObject<HTMLInputElement | null> }) {
   const { t } = useText();
   // Typing alone draws nothing here, only what it finds.
   const { shown, nothing, total, more, failed, notice, searching } = useCommandBar(
@@ -274,6 +274,17 @@ function Content() {
     })),
   );
   const said = useNoticeText(notice);
+  // Every percent would be read out.
+  const spoken = useNoticeText(
+    notice?.kind === "rebuilding" ? { ...notice, progress: null } : notice,
+  );
+  // The button that had the keyboard can be gone with its notice.
+  // biome-ignore lint/correctness/useExhaustiveDependencies: each notice counts
+  useLayoutEffect(() => {
+    if (useCommandBar.getState().open && document.activeElement === document.body) {
+      input.current?.focus();
+    }
+  }, [notice]);
   const settled = shown !== null && !more && !searching;
   return (
     <>
@@ -290,7 +301,7 @@ function Content() {
           t(nothing && failed ? "command-bar.failedTitle" : "command-bar.found", { count: total })}
       </p>
       <p className={css.announced} role="status">
-        {settled && !(nothing && failed) && said}
+        {settled && !(nothing && failed) && spoken}
       </p>
     </>
   );
@@ -358,7 +369,7 @@ function Results() {
         <div className={css.list}>
           {notice && (
             <div className={css.banner}>
-              <SearchNotice notice={notice} searchAgain={searchAgain} />
+              <SearchNotice key={notice.kind} notice={notice} searchAgain={searchAgain} />
             </div>
           )}
           {groups[0]?.id === "history" && (
@@ -569,25 +580,31 @@ function Footer() {
 }
 
 const TYPING_MS = 500;
+const NONE: readonly string[] = [];
 
 /** Conditions that are not understood, once typing has stopped: until then one can be complete. */
 function Ignored() {
   const { t } = useText();
-  const { text, ignored } = useCommandBar(useShallow(({ text, ignored }) => ({ text, ignored })));
+  const text = useCommandBar((bar) => bar.text);
+  const ignored = useCommandBar((bar) => (isBehind(bar) ? NONE : bar.ignored));
   const [rested, setRested] = useState<string | null>(null);
   useEffect(() => {
     const timer = setTimeout(() => setRested(text), TYPING_MS);
     return () => clearTimeout(timer);
   }, [text]);
-  if (ignored.length === 0 || rested !== text) return null;
-  const conditions = ignored.reduce((before, next, at) =>
-    at === ignored.length - 1
-      ? t("command-bar.listEnd", { before, last: next })
-      : t("command-bar.listMiddle", { before, next }),
+  const list = rested === text ? ignored : NONE;
+  const conditions = list.reduce(
+    (before, next, at) =>
+      at === 0
+        ? next
+        : at === list.length - 1
+          ? t("command-bar.listEnd", { before, last: next })
+          : t("command-bar.listMiddle", { before, next }),
+    "",
   );
-  const said = t("command-bar.ignored", { conditions });
+  const said = conditions && t("command-bar.ignored", { conditions });
   return (
-    <span className={css.ignored} title={said}>
+    <span role="status" className={css.ignored} title={said || undefined}>
       {said}
     </span>
   );
@@ -629,14 +646,22 @@ function Count() {
     return (
       <>
         <Spinner />
-        {total > 0 ? t("command-bar.searchingFound", { count: total }) : t("command-bar.searching")}
+        <span>
+          {total > 0
+            ? t("command-bar.searchingFound", { count: total })
+            : t("command-bar.searching")}
+        </span>
       </>
     );
   }
   // Nothing found and not everything searched is no result.
   if (total === 0 && (failed || more)) return null;
   const listed = itemsOf(groups).length;
-  return listed < total
-    ? t("command-bar.countListed", { listed, count: total })
-    : t("command-bar.count", { count: total });
+  return (
+    <span>
+      {listed < total
+        ? t("command-bar.countListed", { listed, count: total })
+        : t("command-bar.count", { count: total })}
+    </span>
+  );
 }

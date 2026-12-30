@@ -596,6 +596,58 @@ test("incomplete results are looked for again when the index is ready", async ()
   expect(get().current).toBe("file:D:\\b.txt");
 });
 
+/** The same files, some of them still missing. */
+const answerIncomplete = async (more = false) => {
+  const request = last("search.query");
+  const found = { ...results(request, ["a.txt"], more), incomplete: true };
+  receive({ id: request.id, result: found });
+  await answerNames();
+  return found;
+};
+
+test("the search goes on when the index was ready before its results came", async () => {
+  indexIs("building");
+  openCommandBar({ text: "a" });
+  indexIs("ready");
+  await answerIncomplete();
+  expect(sent("search.query")).toHaveLength(2);
+  closeCommandBar();
+  asked = [];
+  indexIs("building");
+  openCommandBar({ text: "a" });
+  const found = await answerIncomplete(true);
+  indexIs("ready");
+  expect(sent("search.query")).toHaveLength(1);
+  receive({ event: "search.resultsChanged", data: { ...found, more: false } });
+  expect(sent("search.query")).toHaveLength(2);
+});
+
+test("while something else is typed, the search before is not repeated", async () => {
+  indexIs("building");
+  openCommandBar({ text: "a" });
+  await answerIncomplete();
+  setText("ab", true);
+  indexIs("ready");
+  expect(sent("search.query")).toHaveLength(1);
+  setText("a");
+  expect(sent("search.query")).toHaveLength(2);
+});
+
+test("a search is repeated once, and not at each change", async () => {
+  for (const state of ["failed", "offline", "ready"] as const) {
+    indexIs("building");
+    openCommandBar({ text: "a" });
+    await answerIncomplete();
+    for (let i = 0; i < 3; i++) indexIs(state);
+    expect(sent("search.query")).toHaveLength(2);
+    await answerIncomplete();
+    for (let i = 0; i < 3; i++) indexIs(state);
+    expect(sent("search.query")).toHaveLength(2);
+    closeCommandBar();
+    asked = [];
+  }
+});
+
 test("an update that is over at once is not mentioned", async () => {
   indexIs("ready");
   openCommandBar({ text: "a" });

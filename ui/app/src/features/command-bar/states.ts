@@ -46,7 +46,7 @@ export default [
   {
     name: "command-bar-incomplete",
     query: { ...folder, bar: "b", state: "search-fails" },
-    shows: { role: "dialog", message: "command-bar.stoppedEarly" },
+    shows: { role: "dialog", message: "search.notice.stopped" },
   },
   ...["building", "paused", "rebuilding", "failed"].map((state) => ({
     name: `command-bar-index-${state}`,
@@ -68,7 +68,7 @@ export default [
   },
   {
     name: "command-bar-ignored",
-    query: { ...folder, bar: "xmjh 日期:近期 大小:较大" },
+    query: { ...folder, bar: "xmjh 日期:近期 大小:较大 类型:未知 作者:编辑部 标签:没有这个标签" },
     shows: { role: "dialog", message: "command-bar.ignored" },
   },
   {

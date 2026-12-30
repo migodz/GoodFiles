@@ -92,14 +92,60 @@ test("without the index, nothing found still says where was searched", async ({ 
 test("conditions that are not understood are named once typing has stopped", async ({ page }) => {
   await start(page, { bar: "xmjh" });
   const said = bar(page).locator("footer").getByText("未识别的条件：日期:近期、大小:较大");
+  await expect(options(page)).toHaveCount(8);
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 60_000);
   await page.keyboard.type(" 日期:近期 大小:较大");
   await expect(options(page)).toHaveCount(8);
+  await page.clock.runFor(499);
   await expect(said).toHaveCount(0);
+  await page.clock.runFor(1);
   await expect(said).toBeVisible();
   // As soon as one is gone, so is what was said about it.
   await page.keyboard.press("Control+a");
   await page.keyboard.type("xmjh");
   await expect(said).toHaveCount(0);
+  await page.clock.runFor(1000);
+  await expect(said).toHaveCount(0);
+});
+
+test("what was said about conditions does not come back while a search is slow", async ({
+  page,
+}) => {
+  await start(page, { bar: "xmjh 日期:近期", state: "search-slow" });
+  const said = bar(page).locator("footer").getByText("未识别的条件：日期:近期");
+  await expect(said).toBeVisible();
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("xmjh");
+  await page.waitForTimeout(750);
+  await expect(bar(page).locator("footer").getByText("正在搜索").first()).toBeVisible();
+  await expect(said).toHaveCount(0);
+});
+
+for (const size of [
+  { width: 800, height: 560 },
+  { width: 1440, height: 900 },
+]) {
+  test(`many conditions leave the footer on one line: ${size.width}`, async ({ page }) => {
+    await page.setViewportSize(size);
+    await start(page, {
+      bar: "xmjh 日期:近期 大小:较大 color:verylongvaluethatdoesnotfit 标签:没有这个标签",
+    });
+    const footer = bar(page).locator("footer");
+    await expect(footer.getByText("未识别的条件")).toBeVisible();
+    const count = await footer.getByText("8 项结果", { exact: true }).boundingBox();
+    expect(count?.height).toBeLessThan(24);
+    await expect(footer.getByText("打开", { exact: true })).toBeInViewport();
+  });
+}
+
+test("the field gets the keyboard when a notice goes with its button", async ({ page }) => {
+  await start(page, { bar: "s", within: "\\\\nas\\studio", state: "skipped" });
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "编入索引" })).toBeFocused();
+  await expect(bar(page).locator("strong", { hasText: "无法读取" })).toBeVisible();
+  await expect(field(page)).toBeFocused();
 });
 
 test("a search that failed is tried again with Enter", async ({ page }) => {

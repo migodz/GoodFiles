@@ -1,5 +1,5 @@
 // What the state of the index means for a search, and what can be done about it.
-import type { IndexedLocation, IndexStatus } from "@goodfiles/contracts";
+import type { IndexedLocation, IndexState, IndexStatus } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
 import { showError, showNotice } from "../../core/notice";
@@ -18,12 +18,15 @@ export type Notice =
   | { kind: "updating" };
 
 interface Index {
+  /** As it is shown. */
   status: IndexStatus | null;
+  /** As it is. */
+  latest: IndexStatus | null;
   /** Locations that are indexed together, also those that are ready before the others. */
   batch: ReadonlySet<string>;
 }
 
-export const useIndex = create<Index>(() => ({ status: null, batch: new Set() }));
+export const useIndex = create<Index>(() => ({ status: null, latest: null, batch: new Set() }));
 
 /** Windows ignores the letter case of paths. The end marks where a name stops. */
 const comparable = (path: string) => `${path.replace(/\\+$/, "")}\\`.toLowerCase();
@@ -33,66 +36,93 @@ const isInside = (path: string, folder: string) => comparable(path).startsWith(c
 const locationsOf = ({ locations }: IndexStatus): IndexedLocation[] =>
   locations.filter(({ enabled, partOf }) => enabled && partOf === null);
 
-const isBuilt = ({ state }: IndexedLocation) => state === "building" || state === "rebuilding";
-const isUnfinished = (location: IndexedLocation) =>
-  isBuilt(location) || location.state === "notIndexed";
-const isBusy = (location: IndexedLocation) =>
-  isUnfinished(location) || location.state === "updating";
+const UNFINISHED: ReadonlySet<IndexState> = new Set(["notIndexed", "building", "rebuilding"]);
+const isBusy = ({ state }: IndexedLocation) => UNFINISHED.has(state) || state === "updating";
 
-/** What to say about a search in this folder, or everywhere. */
-export function indexNotice({ status, batch }: Index, within: string | null): Notice | null {
-  if (!status) return null;
-  const indexed = locationsOf(status);
-  if (within !== null && !indexed.some(({ path }) => isInside(within, path))) {
-    return { kind: "notIndexed", folder: within };
-  }
-  const searched = indexed.filter(
+/** The locations that a search in this folder looks at. */
+const searchedIn = (status: IndexStatus, within: string | null): IndexedLocation[] =>
+  locationsOf(status).filter(
     ({ path }) => within === null || isInside(within, path) || isInside(path, within),
   );
+
+/** Whole percents, and `null` when a part of it has no estimate. */
+function progressOf(locations: readonly IndexedLocation[], batch: Index["batch"]): number | null {
+  const parts = locations.flatMap(({ path, state, progress }) => {
+    if (UNFINISHED.has(state)) return [progress];
+    return batch.has(path) && state === "ready" ? [1] : [];
+  });
+  const known = parts.filter((part) => part !== null);
+  if (known.length < parts.length) return null;
+  const sum = known.reduce((all, part) => all + part, 0);
+  // Not a percent less because 0.29 is a little less than that.
+  return Math.floor((sum / parts.length) * 100 + 1e-6) / 100;
+}
+
+/** What to say about a search in this folder, or everywhere. */
+export function indexNotice(
+  { status, batch }: Pick<Index, "status" | "batch">,
+  within: string | null,
+): Notice | null {
+  if (!status) return null;
+  if (within !== null && !locationsOf(status).some(({ path }) => isInside(within, path))) {
+    return { kind: "notIndexed", folder: within };
+  }
+  const searched = searchedIn(status, within);
   if (searched.length === 0) return null;
   if (status.paused) return { kind: "paused" };
   const failed = searched.filter(({ state }) => state === "failed");
   if (failed.length > 0) return { kind: "failed", paths: failed.map(({ path }) => path) };
   if (searched.some(({ state }) => state === "rebuilding")) {
-    const parts = searched
-      .filter((location) => isBuilt(location) || batch.has(location.path))
-      .map((location) => (isBuilt(location) ? location.progress : 1));
-    const known = parts.filter((part) => part !== null);
-    const sum = known.reduce((all, part) => all + part, 0);
-    return {
-      kind: "rebuilding",
-      progress: known.length < parts.length ? null : sum / parts.length,
-    };
+    return { kind: "rebuilding", progress: progressOf(searched, batch) };
   }
   return searched.some(isBusy) ? { kind: "updating" } : null;
 }
 
-/** Nothing that is searched is still on its way into the index. */
-export const isComplete = (status: IndexStatus, contents: boolean): boolean =>
-  !locationsOf(status).some(isBusy) && !(contents && status.pendingContents > 0);
+/** Whether something that a search looks at is still on its way into the index. */
+export const isIndexing = (
+  status: IndexStatus,
+  { within, contents }: { within: string | null; contents: boolean },
+): boolean =>
+  !status.paused &&
+  (searchedIn(status, within).some(isBusy) || (contents && status.pendingContents > 0));
 
 /** An update that is over sooner is not worth to be shown. */
 const PATIENCE_MS = 300;
 
-let latest: IndexStatus | null = null;
-let patience: ReturnType<typeof setTimeout> | undefined;
+/** Locations that have only just begun, with the state that they are shown with until then. */
+const held = new Map<string, { state: IndexState; timer: ReturnType<typeof setTimeout> }>();
 
 function show(): void {
-  clearTimeout(patience);
-  patience = undefined;
+  const { latest, batch } = useIndex.getState();
   if (!latest) return;
-  const status = latest;
-  const working = locationsOf(status).filter(isUnfinished);
-  const before = working.length > 0 ? useIndex.getState().batch : [];
-  useIndex.setState({ status, batch: new Set([...before, ...working.map(({ path }) => path)]) });
+  const locations = latest.locations.map((location) => {
+    const before = held.get(location.path);
+    return before ? { ...location, state: before.state } : location;
+  });
+  const status = { ...latest, locations };
+  const working = locationsOf(status).filter(({ state }) => UNFINISHED.has(state));
+  const together = working.length > 0 ? [...batch, ...working.map(({ path }) => path)] : [];
+  useIndex.setState({ status, batch: new Set(together) });
 }
 
-function receive(status: IndexStatus): void {
-  latest = status;
-  const { status: before } = useIndex.getState();
-  const begins = before !== null && isComplete(before, false) && locationsOf(status).some(isBusy);
-  if (!begins) show();
-  else patience ??= setTimeout(show, PATIENCE_MS);
+function receive(latest: IndexStatus): void {
+  const shown = useIndex.getState().status?.locations ?? [];
+  for (const location of latest.locations) {
+    const { path } = location;
+    const before = shown.find((each) => each.path === path);
+    if (!isBusy(location)) {
+      clearTimeout(held.get(path)?.timer);
+      held.delete(path);
+    } else if (before && !isBusy(before) && !held.has(path)) {
+      const timer = setTimeout(() => {
+        held.delete(path);
+        show();
+      }, PATIENCE_MS);
+      held.set(path, { state: before.state, timer });
+    }
+  }
+  useIndex.setState({ latest });
+  show();
 }
 
 let followed = false;
@@ -102,9 +132,9 @@ export function followIndex(): void {
   if (!followed) on("search.indexStatusChanged", receive);
   followed = true;
   // Again, when it failed the last time. Without it, nothing is said about the index.
-  if (!latest) {
+  if (!useIndex.getState().latest) {
     call("search.indexStatus").then(
-      (status) => latest ?? receive(status),
+      (status) => useIndex.getState().latest ?? receive(status),
       () => undefined,
     );
   }
@@ -140,18 +170,34 @@ export const useRebuild = create<{ open: boolean; paths: readonly string[] }>(()
 export const askRebuild = (paths: readonly string[] = []): void =>
   useRebuild.setState({ open: true, paths });
 
+let stopWaiting: () => void = () => undefined;
+
+/** Says when these locations are rebuilt. Not when that has failed, or does not go on. */
+function waitForRebuilt(paths: readonly string[]): () => void {
+  const targets = (status: IndexStatus | null) =>
+    status ? locationsOf(status).filter(({ path }) => !paths.length || paths.includes(path)) : [];
+  const statesNow = () => targets(useIndex.getState().latest).map(({ state }) => state);
+  const before = statesNow().join();
+  let began = false;
+  const stop = useIndex.subscribe(({ latest }, { latest: last }) => {
+    if (latest === last) return;
+    const states = statesNow();
+    if (states.join() !== before) began = true;
+    const paused = latest?.paused === true;
+    if (!paused && (!began || targets(latest).some(isBusy))) return;
+    stop();
+    const ready = states.length > 0 && states.every((state) => state === "ready");
+    if (ready && !paused) showNotice({ kind: "info", text: "search.rebuilt" });
+  });
+  return stop;
+}
+
 export async function rebuild(): Promise<void> {
   const { paths } = useRebuild.getState();
   useRebuild.setState({ open: false });
-  let began = false;
-  const stop = useIndex.subscribe(({ status }) => {
-    const states = status ? locationsOf(status).map(({ state }) => state) : [];
-    if (states.includes("rebuilding")) began = true;
-    else if (began) {
-      stop();
-      if (!states.includes("failed")) showNotice({ kind: "info", text: "search.rebuilt" });
-    }
-  });
+  stopWaiting();
+  const stop = waitForRebuilt(paths);
+  stopWaiting = stop;
   try {
     await call("search.rebuild", { paths: [...paths] });
   } catch (error) {

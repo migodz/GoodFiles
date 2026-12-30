@@ -6,10 +6,14 @@ import { Info, WarningCircle } from "@phosphor-icons/react";
 import { useText } from "../../core/environment";
 import { locationAt, useLocations } from "../../core/locations";
 import { folderName } from "../../core/navigation";
+import { shortName } from "../command-bar/place-text";
 import { type Notice, remedyOf } from "./index-status";
 
 const percent = (value: number, { locale }: Translator) =>
   new Intl.NumberFormat(locale, { style: "percent", roundingMode: "floor" }).format(value);
+
+/** So much of a name leaves the sentence on two lines. */
+const NAME_LENGTH = 28;
 
 /** The whole sentence. */
 export function useNoticeText(notice: Notice | null): string | null {
@@ -22,7 +26,7 @@ export function useNoticeText(notice: Notice | null): string | null {
       return t("search.notice.skipped", { count: notice.count });
     case "notIndexed": {
       const folder = locationAt(notice.folder, locations)?.label ?? folderName(notice.folder);
-      return t("search.notice.notIndexed", { folder });
+      return t("search.notice.notIndexed", { folder: shortName(folder, NAME_LENGTH) });
     }
     case "rebuilding":
       return notice.progress === null
@@ -42,11 +46,13 @@ export function SearchNotice(props: { notice: Notice; searchAgain: () => void })
   const remedy = remedyOf(notice, searchAgain);
   const warns = WARNINGS.has(notice.kind);
   return (
-    <Banner
-      icon={warns ? WarningCircle : Info}
-      title={title}
-      tone={warns ? "warning" : "neutral"}
-      actions={remedy && <Button onClick={remedy.run}>{t(remedy.label)}</Button>}
-    />
+    <div title={notice.kind === "notIndexed" ? notice.folder : undefined}>
+      <Banner
+        icon={warns ? WarningCircle : Info}
+        title={title}
+        tone={warns ? "warning" : "neutral"}
+        actions={remedy && <Button onClick={remedy.run}>{t(remedy.label)}</Button>}
+      />
+    </div>
   );
 }
