@@ -17,6 +17,8 @@ const dialog = (page: Page) => page.getByRole("dialog", { name: /^(设置|Settin
 const row = (page: Page, name: string) => page.locator(`[id="settings.${name}"]`);
 const pages = { general: "常规", appearance: "外观", files: "文件与视图", preview: "预览" };
 const names = Object.values(pages);
+/** The last page. It has its own tests. */
+const LAST = "键盘快捷键";
 
 test.use({ locale: "zh-CN", colorScheme: "light" });
 
@@ -25,7 +27,7 @@ test("the arrow keys go through the pages, and each starts at its top", async ({
   await start(page, "general");
   const view = page.locator("#settings-panel [data-scroll-area]");
   const heading = dialog(page).getByRole("heading", { level: 2 });
-  for (const name of [...names.slice(1), "常规"]) {
+  for (const name of [...names.slice(1), LAST, "常规"]) {
     await view.evaluate((element) => element.scrollTo(0, 9999));
     await page.keyboard.press("ArrowDown");
     await expect(heading).toHaveText(name);
@@ -33,16 +35,16 @@ test("the arrow keys go through the pages, and each starts at its top", async ({
     expect(await view.evaluate((element) => element.scrollTop)).toBe(0);
   }
   await page.keyboard.press("End");
-  await expect(heading).toHaveText("预览");
+  await expect(heading).toHaveText(LAST);
   await page.keyboard.press("Home");
   await expect(heading).toHaveText("常规");
   await page.keyboard.press("ArrowUp");
-  await expect(heading).toHaveText("预览");
+  await expect(heading).toHaveText(LAST);
   // They open again where they were.
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
   await page.keyboard.press("Control+,");
-  await expect(heading).toHaveText("预览");
+  await expect(heading).toHaveText(LAST);
 });
 
 test("the first time, the settings open with the general ones", async ({ page }) => {
