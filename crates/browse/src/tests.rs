@@ -59,6 +59,7 @@ fn a_folder_is_sent_sorted_and_its_entries_have_paths() {
         .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
             path: folder.to_string_lossy().into_owned(),
             view: view(""),
+            elevated: false,
         })
         .unwrap();
     assert_eq!(
@@ -120,6 +121,7 @@ fn a_folder_that_cannot_be_opened_is_reported_with_its_path_and_forgotten() {
             .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
                 path: path.to_string_lossy().into_owned(),
                 view: view(""),
+                elevated: false,
             })
             .unwrap_err();
         assert_eq!(error.code, code);
@@ -162,6 +164,7 @@ fn open(name: &str, files: &[&str]) -> (PathBuf, Arc<Frames>, gf_runtime::Runtim
         .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
             path: folder.to_string_lossy().into_owned(),
             view: view(""),
+            elevated: false,
         })
         .unwrap();
     (folder, frames, runtime, opened.listing)
@@ -260,6 +263,7 @@ fn refreshes_that_wait_are_answered_by_one_reading() {
         .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
             path: path_text(&folder),
             view: view(""),
+            elevated: false,
         })
         .unwrap()
         .listing;
@@ -353,6 +357,7 @@ fn closing_a_listing_ends_its_reading() {
         .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
             path: path_text(&folder),
             view: view(""),
+            elevated: false,
         })
         .unwrap()
         .listing;
@@ -409,6 +414,7 @@ fn a_window_that_closes_before_its_request_runs_leaves_no_listing() {
     let params = gf_contracts::browse::OpenListingParams {
         path,
         view: view(""),
+        elevated: false,
     };
     let error = late.call::<OpenListing>(params).unwrap_err();
     assert_eq!(error.code, ErrorCode::Cancelled);
