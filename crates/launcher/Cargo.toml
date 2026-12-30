@@ -1,0 +1,32 @@
+[package]
+name = "gf-launcher"
+description = "goodfiles.exe beside the installed versions: starts the current one"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# Installed as `goodfiles.exe`; the application itself has that name in the build folder.
+[[bin]]
+name = "goodfiles-launcher"
+path = "src/main.rs"
+
+[dependencies]
+gf-install.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = [
+  "Win32_Foundation",
+  "Win32_Globalization",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+# Starts itself as the application, so it needs its own `main`.
+[[test]]
+name = "start"
+harness = false
+
+[lints]
+workspace = true
