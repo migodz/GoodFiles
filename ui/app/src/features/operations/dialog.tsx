@@ -7,6 +7,8 @@ interface Props {
   open: boolean;
   title: string;
   description?: ReactNode;
+  /** Takes the place of the title, which is then only read out. */
+  header?: ReactNode;
   width: number;
   /** Has a height of its own instead of that of its content. */
   className?: string | undefined;
@@ -17,13 +19,26 @@ interface Props {
   actions: ReactNode;
   /** At the left end of the buttons. */
   aside?: ReactNode;
+  /** Above the buttons, and always in sight. */
+  notice?: ReactNode;
   onSubmit: () => void;
   onKeyDown?: (event: KeyboardEvent<HTMLElement>) => void;
   children?: ReactNode;
 }
 
 export function Dialog(props: Props) {
-  const { open, title, description, width, className = "", children, actions, aside } = props;
+  const {
+    open,
+    title,
+    description,
+    header,
+    width,
+    className = "",
+    children,
+    actions,
+    aside,
+    notice,
+  } = props;
   const { onClose, dismissable = false, onSubmit, onKeyDown } = props;
   const dialog = useRef<HTMLDialogElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
@@ -45,7 +60,8 @@ export function Dialog(props: Props) {
       ref={dialog}
       className={`${css.dialog} ${className}`}
       style={{ width }}
-      aria-labelledby={`${id}-title`}
+      aria-label={header ? title : undefined}
+      aria-labelledby={header ? undefined : `${id}-title`}
       aria-describedby={description ? `${id}-description` : undefined}
       onCancel={(event) => {
         if (!outside(event)) return;
@@ -76,15 +92,18 @@ export function Dialog(props: Props) {
           if (open) onSubmit();
         }}
       >
-        <header className={css.header}>
-          <h2 id={`${id}-title`}>{title}</h2>
-          {description && <div id={`${id}-description`}>{description}</div>}
-        </header>
+        {header ?? (
+          <header className={css.header}>
+            <h2 id={`${id}-title`}>{title}</h2>
+            {description && <div id={`${id}-description`}>{description}</div>}
+          </header>
+        )}
         {children && (
           <ScrollArea scroller={scroller} className={css.content}>
             {children}
           </ScrollArea>
         )}
+        {notice}
         <footer className={css.footer}>
           <div className={css.aside}>{aside}</div>
           {actions}

@@ -1,0 +1,47 @@
+.tabs {
+  display: flex;
+  flex: none;
+  height: 41px;
+  padding: 0 28px;
+  border-bottom: 1px solid var(--line);
+  gap: 22px;
+}
+
+.tabs button {
+  position: relative;
+  height: 40px;
+  /* Centred above the line. */
+  padding: 0 2px 2px;
+  border: 0;
+  background: none;
+  color: var(--text-tertiary);
+  font: inherit;
+}
+
+.tabs button:focus-visible {
+  border-radius: 4px;
+  outline-offset: -2px;
+}
+
+.tabs button:hover {
+  color: var(--text-secondary);
+}
+
+.tabs button[aria-selected="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.tabs button[aria-selected="true"]::after {
+  position: absolute;
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--text-primary);
+  content: "";
+}
+
+@media (forced-colors: active) {
+  .tabs button[aria-selected="true"]::after {
+    background: Highlight;
+  }
+}

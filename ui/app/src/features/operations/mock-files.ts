@@ -2,7 +2,7 @@
 import type { FileKind, ItemRef, Operation } from "@goodfiles/contracts";
 import type { MockHost } from "../../core/mock";
 import { now } from "../../core/params";
-import { putIn, showChanges, takeOut } from "../folder/mock";
+import { putIn, rename, showChanges, takeOut } from "../folder/mock";
 import { childPath } from "../folder/path";
 import { select, useFolder } from "../folder/store";
 import { deletePermanently, recycle } from "./deletion";
@@ -41,7 +41,26 @@ const REMOVES = new Set<Operation["kind"]>([
   "createFolder",
 ]);
 
+/** The new names that an operation gives. */
+function renamed(operation: Operation): { item: ItemRef; newName: string }[] {
+  if (operation.kind === "rename") return operation.changes;
+  if (operation.kind !== "setAttributes" || !operation.newName) return [];
+  const { newName } = operation;
+  return operation.items.map((item) => ({ item, newName }));
+}
+
 export function changeFiles(operation: Operation, host: MockHost) {
+  const { path: folder } = useFolder.getState();
+  const moved = renamed(operation).flatMap(({ item, newName }) => {
+    const name = rename(item, newName);
+    return name && folder
+      ? [{ from: childPath(folder, name), to: childPath(folder, newName) }]
+      : [];
+  });
+  if (moved.length > 0) {
+    showChanges(host);
+    return { moved };
+  }
   const gone = REMOVES.has(operation.kind) && "items" in operation ? operation.items : [];
   const removed = gone
     .map((item) => typeof item !== "string" && takeOut(item))

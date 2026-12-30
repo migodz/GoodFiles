@@ -1,0 +1,38 @@
+.list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.list li {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+  gap: 4px;
+}
+
+.time {
+  flex: 1;
+  min-width: 0;
+}
+
+.size {
+  margin-right: 12px;
+  color: var(--text-tertiary);
+}
+
+.empty {
+  margin: 6px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.waiting {
+  padding: 11px 0;
+}
+
+.waiting > span {
+  display: block;
+}

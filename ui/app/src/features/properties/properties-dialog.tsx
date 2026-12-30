@@ -1,0 +1,256 @@
+import type { Tag } from "@goodfiles/contracts";
+import { Banner, Button, FileName, IconButton, TagLabel, TextField } from "@goodfiles/kit";
+import { PencilSimple, WarningCircle, X } from "@phosphor-icons/react";
+import { useCallback, useEffect, useId, useState } from "react";
+import { call, HostError } from "../../core/bridge";
+import { useText } from "../../core/environment";
+import { ask } from "../operations/ask";
+import { ConfirmDialog, shortName } from "../operations/confirm-dialog";
+import { Dialog } from "../operations/dialog";
+import { useNameReason } from "../operations/name-reason";
+import { extensionStart } from "../operations/names";
+import { Paper } from "../operations/pictures";
+import { useTypeName } from "../operations/type-name";
+import { clearChecksums } from "./checksums";
+import { ChecksumsTab } from "./checksums-tab";
+import { GeneralTab } from "./general-tab";
+import { PermissionsTab } from "./permissions-tab";
+import css from "./properties-dialog.module.css";
+import {
+  change,
+  closeProperties,
+  isDirty,
+  problemOfName,
+  type Subject,
+  save,
+  showTab,
+  type Tab,
+  useProperties,
+} from "./store";
+import { Tabs } from "./tabs";
+import { VersionsTab } from "./versions-tab";
+
+export function PropertiesDialog() {
+  const subject = useProperties((state) => state.subject);
+  const session = useProperties((state) => state.session);
+  return subject && <Opened key={session} subject={subject} />;
+}
+
+const setError = (error: unknown) => {
+  const reason = error instanceof HostError ? error : new HostError({ code: "internal" });
+  if (reason.info.code !== "cancelled") useProperties.setState({ error: reason });
+};
+
+function Opened({ subject }: { subject: Subject }) {
+  const { t } = useText();
+  const { open, tab, saving, error } = useProperties();
+  const panel = useId();
+  const several = subject.count > 1;
+  const fixed = subject.canWrite ? undefined : t("properties.placeIsReadOnly");
+  useEffect(() => (open ? clearChecksums : undefined), [open]);
+
+  const close = useCallback(async () => {
+    const state = useProperties.getState();
+    if (state.saving) return;
+    if (!isDirty(state) || (await ask((asking) => <Discard asking={asking} subject={subject} />))) {
+      closeProperties();
+    }
+  }, [subject]);
+
+  const label = (value: Tab, name: string) => ({ value, label: t(`properties.tab${name}`) });
+  const tabs = [
+    label("general", "General"),
+    label("permissions", "Permissions"),
+    ...(several ? [] : [label("versions", "Versions")]),
+    ...(several || subject.hasFolder ? [] : [label("checksums", "Checksums")]),
+  ];
+  return (
+    <Dialog
+      open={open}
+      title={several ? t("properties.multiTitle", { count: subject.count }) : t("properties.title")}
+      width={560}
+      className={css.dialog}
+      dismissable
+      onClose={() => void close()}
+      onSubmit={() => void save()}
+      header={
+        <>
+          <Header subject={subject} fixed={fixed} onClose={() => void close()} />
+          <Tabs tabs={tabs} value={tab} onChange={showTab} panel={panel} />
+        </>
+      }
+      notice={
+        error && (
+          <div className={css.notice}>
+            <Banner
+              icon={WarningCircle}
+              tone="danger"
+              inside
+              alert
+              title={t(`error.${error.info.code}`)}
+            />
+          </div>
+        )
+      }
+      actions={
+        <>
+          <Button size="large" disabled={saving} onClick={() => void close()}>
+            {t("operations.cancel")}
+          </Button>
+          <Button size="large" variant="primary" type="submit" disabled={saving}>
+            {t("properties.save")}
+          </Button>
+        </>
+      }
+    >
+      <div role="tabpanel" id={panel} aria-labelledby={`${panel}-${tab}`} className={css.panel}>
+        {tab === "general" && <GeneralTab subject={subject} fixed={fixed} onError={setError} />}
+        {tab === "permissions" && <PermissionsTab subject={subject} onError={setError} />}
+        {tab === "versions" && <VersionsTab subject={subject} fixed={fixed} onError={setError} />}
+        {tab === "checksums" && <ChecksumsTab subject={subject} onError={setError} />}
+      </div>
+    </Dialog>
+  );
+}
+
+function Discard({
+  asking,
+  subject,
+}: {
+  asking: Parameters<Parameters<typeof ask>[0]>[0];
+  subject: Subject;
+}) {
+  const { t } = useText();
+  return (
+    <ConfirmDialog
+      asking={asking}
+      title={t("properties.discardTitle")}
+      {...(subject.count === 1 && {
+        description: t("properties.discardDescription", { name: shortName(subject.name) }),
+      })}
+      confirm={t("properties.discardConfirm")}
+      careful
+    />
+  );
+}
+
+interface HeaderProps {
+  subject: Subject;
+  fixed: string | undefined;
+  onClose: () => void;
+}
+
+function Header({ subject, fixed, onClose }: HeaderProps) {
+  const { t } = useText();
+  const { nameOf } = useTypeName();
+  const [item] = subject.items;
+  const several = subject.count > 1;
+  return (
+    <header className={css.header}>
+      <div className={css.picture}>
+        {item && (
+          <Paper
+            of={{ item, id: subject.path, kind: subject.kind, modifiedMs: subject.modifiedMs }}
+            width={96}
+            height={64}
+            glyph={48}
+          />
+        )}
+      </div>
+      <div className={css.about}>
+        {several ? (
+          <h2>{t("properties.multiTitle", { count: subject.count })}</h2>
+        ) : (
+          <Name subject={subject} fixed={fixed} />
+        )}
+        {!several && (
+          <div className={css.type}>
+            <Tags path={subject.path} />
+            <span>{nameOf(subject.name, subject.kind)}</span>
+          </div>
+        )}
+      </div>
+      <IconButton icon={X} size={16} label={t("properties.close")} onClick={onClose} />
+    </header>
+  );
+}
+
+function Name({ subject, fixed }: Omit<HeaderProps, "onClose">) {
+  const { t } = useText();
+  const reasonOf = useNameReason();
+  const [editing, setEditing] = useState(false);
+  const { name } = useProperties((state) => state.now);
+  const old = useProperties((state) => state.before.name);
+  const problem = useProperties((state) => problemOfName(state.now.name, state));
+  const isFolder = subject.kind === "folder";
+  // The root of a drive has no name of its own.
+  const isRoot = subject.path === subject.folder;
+  if (!editing) {
+    return (
+      <div className={css.name}>
+        <h2>
+          <FileName name={name} />
+        </h2>
+        {!isRoot && (
+          <IconButton
+            icon={PencilSimple}
+            size={16}
+            label={t("properties.rename")}
+            disabled={fixed !== undefined}
+            {...(fixed !== undefined && { reason: fixed })}
+            onClick={() => setEditing(true)}
+          />
+        )}
+      </div>
+    );
+  }
+  return (
+    <div className={css.editing}>
+      <TextField
+        ref={(field) => {
+          if (!field || field.dataset.ready) return;
+          field.dataset.ready = "true";
+          field.focus();
+          field.setSelectionRange(0, extensionStart(name, isFolder));
+        }}
+        hideLabel
+        size="compact"
+        label={t("properties.name")}
+        value={name}
+        {...(problem && { error: reasonOf(problem, name) })}
+        onChange={(text) => change({ name: text })}
+        onKeyDown={(event) => {
+          if (event.key !== "Escape" || event.nativeEvent.isComposing) return;
+          // Gives up the name alone, not the dialog.
+          event.preventDefault();
+          event.stopPropagation();
+          change({ name: old });
+          setEditing(false);
+        }}
+      />
+    </div>
+  );
+}
+
+function Tags({ path }: { path: string }) {
+  const [tags, setTags] = useState<readonly Tag[]>([]);
+  useEffect(() => {
+    let wanted = true;
+    Promise.all([call("library.records", { paths: [path] }), call("library.tags")]).then(
+      ([{ items }, all]) => {
+        const own = new Set(items[0]?.tags);
+        if (wanted) setTags(all.tags.filter(({ id }) => own.has(id)));
+      },
+      // They are an addition here, and have a page of their own.
+      () => undefined,
+    );
+    return () => {
+      wanted = false;
+    };
+  }, [path]);
+  return tags.slice(0, 3).map(({ id, name, color }) => (
+    <TagLabel key={id} color={color}>
+      {name}
+    </TagLabel>
+  ));
+}

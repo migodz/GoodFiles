@@ -8,18 +8,21 @@ import { Dialog } from "./dialog";
 interface Props {
   asking: Asking;
   title: string;
-  description: string;
+  description?: string;
   /** What the button does, as a verb. */
   confirm: string;
   icon?: Icon;
   /** It cannot be undone. Enter then presses the other button until the reader moves on. */
   danger?: boolean;
+  /** The same, although it is not dangerous enough for a red button. */
+  careful?: boolean;
   aside?: ReactNode;
   children?: ReactNode;
 }
 
 export function ConfirmDialog(props: Props) {
-  const { asking, title, description, confirm, icon, danger = false, aside, children } = props;
+  const { asking, title, description, confirm, icon, aside, children } = props;
+  const { danger = false, careful = danger } = props;
   const { t } = useText();
   const { open, answer } = asking;
   return (
@@ -29,14 +32,14 @@ export function ConfirmDialog(props: Props) {
       description={description}
       width={500}
       onClose={() => answer(false)}
-      onSubmit={() => answer(!danger)}
+      onSubmit={() => answer(!careful)}
       onKeyDown={moveBetweenButtons}
       aside={aside}
       actions={
         <>
           <Button
             size="large"
-            {...(danger && { "data-initial-focus": true })}
+            {...(careful && { "data-initial-focus": true })}
             onClick={() => answer(false)}
           >
             {t("operations.cancel")}
@@ -45,7 +48,7 @@ export function ConfirmDialog(props: Props) {
             size="large"
             variant={danger ? "danger" : "primary"}
             {...(icon && { icon })}
-            {...(!danger && { "data-initial-focus": true })}
+            {...(!careful && { "data-initial-focus": true })}
             onClick={() => answer(true)}
           >
             {confirm}

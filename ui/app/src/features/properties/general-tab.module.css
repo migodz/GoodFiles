@@ -1,0 +1,38 @@
+.path {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.field {
+  flex: 1;
+  min-width: 0;
+}
+
+.rating {
+  display: flex;
+  margin-left: -3px;
+  border-radius: var(--radius-control);
+  color: var(--text-tertiary);
+}
+
+.rating > span {
+  display: grid;
+  width: 24px;
+  height: 28px;
+  place-items: center;
+}
+
+.rating > span[data-on] {
+  color: var(--tag-amber);
+}
+
+.rating[aria-disabled] {
+  opacity: 0.6;
+}
+
+.recursive {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  font-size: var(--text-size-label);
+}

@@ -1,0 +1,66 @@
+.dialog {
+  height: 630px;
+}
+
+.header {
+  display: flex;
+  flex: none;
+  align-items: flex-start;
+  min-height: 106px;
+  padding: 22px 16px 16px 28px;
+  gap: 18px;
+}
+
+.picture {
+  display: grid;
+  flex: none;
+  width: 96px;
+  height: 64px;
+  margin-top: 4px;
+  place-items: center;
+}
+
+.about {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+}
+
+.about h2 {
+  min-width: 0;
+  margin: 0;
+  font-size: var(--text-size-panel);
+  font-weight: 600;
+  line-height: 28px;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 8px;
+}
+
+.editing {
+  margin-left: -10px;
+}
+
+.type {
+  display: flex;
+  align-items: center;
+  min-height: 22px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  gap: 8px;
+}
+
+.panel {
+  padding-top: 14px;
+}
+
+.notice {
+  flex: none;
+  padding: 12px 28px 0;
+}

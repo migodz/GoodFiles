@@ -126,6 +126,7 @@ function ItemsMenu({ at, onClose }: Props) {
     maybe("operations.print", { icon: BLANK }),
     "divider",
     command("operations.copyPath"),
+    command("properties.open"),
     folder !== null && maybe("operations.openInTerminal", { icon: BLANK }),
     { id: "otherApps", label: t("operations.otherApps"), icon: PuzzlePiece, items: verbs },
     command("operations.showSystemMenu", {
@@ -167,6 +168,7 @@ function SpaceMenu({ at, onClose }: Props) {
     "divider",
     blank("operations.openInTerminal"),
     blank("operations.copyPath"),
+    blank("properties.open"),
     {
       ...commandEntry("operations.showSystemMenu", t),
       onSelect: () => void showSystemMenu(at).catch(showError),

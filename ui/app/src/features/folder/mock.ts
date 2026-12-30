@@ -126,6 +126,24 @@ export function takeOut(item: ItemRef): string | null {
   return name ?? null;
 }
 
+/** Gives an item of the folder on screen another name, and returns the one before. */
+export function rename(item: ItemRef, name: string): string | null {
+  const wanted = item.kind === "path" ? item.path.slice(item.path.lastIndexOf("\\") + 1) : null;
+  for (const [listing, { entries }] of listings) {
+    const at =
+      item.kind === "path"
+        ? entries.findIndex((entry) => entry?.name === wanted)
+        : item.listing === listing
+          ? item.entry
+          : -1;
+    const entry = entries[at];
+    if (!entry) continue;
+    entries[at] = { ...entry, name };
+    return entry.name;
+  }
+  return null;
+}
+
 export const putIn = (entry: SampleEntry): void => {
   for (const open of listings.values()) open.entries.push(entry);
 };
@@ -154,7 +172,7 @@ let failures = startParams.state === "offline" ? 1 : 0;
  * `parts` (half of the rows, then all), `interrupted` (an error after some rows, gone after a
  * refresh), `stopped` (the same after the user stopped it), `failing` (the same with an error
  * that has no words of its own here), `opening` (no answer), `slow`, `error`, `offline` (works on the second try), `gone`
- * (refreshing finds the folder deleted), `changing` (refreshing finds one file more, one less).
+ * (refreshing finds the folder deleted), `read-only`, `changing` (refreshing finds one file more, one less).
  */
 export default {
   "browse.open": async ({ path, view }, host) => {
@@ -171,7 +189,7 @@ export default {
       listing,
       path,
       breadcrumbs: breadcrumbsOf(path),
-      capabilities: { canWrite: true, hasRecycleBin: !isNetwork, isNetwork },
+      capabilities: { canWrite: state !== "read-only", hasRecycleBin: !isNetwork, isNetwork },
       cachedAtMs: null,
     };
   },

@@ -1,0 +1,50 @@
+.row {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  font-size: var(--text-size-label);
+  gap: 12px;
+}
+
+.label {
+  flex: none;
+  width: 92px;
+  color: var(--text-tertiary);
+}
+
+:lang(en) .label {
+  width: 138px;
+}
+
+.value {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  overflow: hidden;
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.waiting {
+  width: 120px;
+  height: 12px;
+  border-radius: 4px;
+  background: var(--surface-track);
+  animation: appear 0s 300ms backwards;
+}
+
+@keyframes appear {
+  from {
+    visibility: hidden;
+  }
+}
+
+.line {
+  height: 1px;
+  margin: 14px 0;
+  border: 0;
+  background: var(--line);
+}

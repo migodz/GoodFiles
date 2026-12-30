@@ -105,16 +105,23 @@ function begin(
 
 /**
  * Nothing can be deleted without administrator rights in the state `denied`, and the recycle bin
- * takes nothing in `too-large`.
+ * takes nothing in `too-large`. In `denied-changes`, names and attributes cannot be changed.
  */
 function refuse(host: MockHost, operation: Operation) {
   const { state } = startParams;
   const code = state === "denied" ? "accessDenied" : state === "too-large" ? "noRecycleBin" : null;
-  if (code === null || operation.kind !== "recycle") return undefined;
+  const isChange = operation.kind === "setAttributes" || operation.kind === "rename";
+  if (isChange ? state !== "denied-changes" : code === null || operation.kind !== "recycle") {
+    return undefined;
+  }
   const task = ++lastTask;
-  const failures = operation.items.map((_, id) => ({
+  const items = "items" in operation ? operation.items : [null];
+  const failures = items.map((_, id) => ({
     id,
-    error: { code, path: `D:\\工作\\秋季画册项目\\${REFUSED[id] ?? id}` } as const,
+    error: {
+      code: code ?? "accessDenied",
+      path: `D:\\工作\\秋季画册项目\\${REFUSED[id] ?? id}`,
+    } as const,
   }));
   tasks.set(task, sampleStatus({ task, hasChanges: false }));
   update(host, task, { state: "failed", failures, failedItems: failures.length });
@@ -260,8 +267,8 @@ export default {
     measure,
     files: 12 * items.length,
     folders: 0,
-    bytes: 96.4 * 1024 ** 2 * items.length,
-    diskBytes: 96.4 * 1024 ** 2 * items.length,
+    bytes: Math.round(96.4 * 1024 ** 2) * items.length,
+    diskBytes: Math.round(96.4 * 1024 ** 2) * items.length,
     unreadable: 0,
   }),
   "browse.stopMeasure": () => ({}),
