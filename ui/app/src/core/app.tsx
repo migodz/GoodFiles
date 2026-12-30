@@ -1,4 +1,4 @@
-import { GlyphSprite } from "@goodfiles/kit";
+import { GlyphSprite, Tooltips } from "@goodfiles/kit";
 import type { ComponentType, ReactNode } from "react";
 import { features, pageOf, type Slot } from "./feature";
 import { placeOf, useActiveTab } from "./navigation";
@@ -30,6 +30,7 @@ export function App({ frame: Frame }: { frame: ComponentType }) {
       <Frame />
       <SlotContent name="overlay" />
       <NoticeBar />
+      <Tooltips />
     </>
   );
 }

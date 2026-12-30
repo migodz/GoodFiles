@@ -1,6 +1,6 @@
 // Shows the components of the kit in all their states, for screenshots and reviews. Only the
 // build with sample data contains it: `?sheet=<name>` opens `<name>.sheet.tsx`.
-import { GlyphSprite } from "@goodfiles/kit";
+import { GlyphSprite, Tooltips } from "@goodfiles/kit";
 import type { ComponentType, ReactNode } from "react";
 import { useEnvironment } from "../environment";
 import css from "./sheet.module.css";
@@ -17,6 +17,7 @@ export async function loadSheet(name: string): Promise<ComponentType> {
       <main className={css.sheet}>
         <Content />
       </main>
+      <Tooltips />
     </>
   );
 }
