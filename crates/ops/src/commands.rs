@@ -53,6 +53,13 @@ pub fn plan(
     let mut verified = false;
     // Of an item that does not exist yet.
     let mut sample_kind = None;
+    // Items of the recycle bin, whose paths there say nothing to the user.
+    let mut recycled = vec![];
+    let places = |ids: &[String]| {
+        ids.iter()
+            .map(|id| recycle::place(id))
+            .collect::<Result<_>>()
+    };
     let kind;
     let (mut sources, mut target) = (vec![], None);
     let work: Box<dyn Work> = match operation {
@@ -271,6 +278,7 @@ pub fn plan(
                 return Err(ErrorCode::InvalidRequest.into());
             }
             target = folder.as_deref().map(place_of).transpose()?;
+            recycled = places(&items)?;
             Box::new(Restore::new(&items, target.clone())?)
         }
         Operation::RestoreAll { scope } => {
@@ -290,6 +298,7 @@ pub fn plan(
         }
         Operation::Purge { items } => {
             kind = OperationKind::Purge;
+            recycled = places(&items)?;
             Box::new(Purge::new(&items)?)
         }
         Operation::EmptyRecycleBin { scope } => {
@@ -297,19 +306,30 @@ pub fn plan(
             Box::new(EmptyRecycleBin::new(recycle::choose(&scope)?))
         }
     };
+    let source = common_folder(&sources);
+    let chosen_items = sources.len() + recycled.len();
+    let sample = recycled.into_iter().chain(sources).next();
+    // The place in the recycle bin says nothing to the user.
+    let known = |path: &PathBuf| {
+        let original = recycle::is_inside(path).then(|| recycle::original(path));
+        original
+            .and_then(Result::ok)
+            .unwrap_or_else(|| path.clone())
+    };
     Ok(Plan {
         summary: OperationSummary {
             kind,
             origin,
-            source: common_folder(&sources).as_deref().map(shown),
+            source: source.as_deref().map(shown),
             target: target.as_deref().map(shown),
-            chosen_items: u32::try_from(sources.len()).unwrap_or(u32::MAX),
+            chosen_items: u32::try_from(chosen_items).unwrap_or(u32::MAX),
             sample_kind,
-            sample: sources
-                .first()
-                .map(|path| path.file_name().map_or_else(|| shown(path), path_text)),
+            sample: sample
+                .as_ref()
+                .map(known)
+                .map(|path| path.file_name().map_or_else(|| shown(&path), path_text)),
         },
-        sample: sources.into_iter().next(),
+        sample,
         step: Step::Do,
         work,
         heavy,

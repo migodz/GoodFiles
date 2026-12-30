@@ -717,3 +717,54 @@ fn chosen_items_are_copied_later_and_others_given_up() {
     assert_eq!(journal.len(), 1, "one entry for all attempts");
     assert_eq!((journal[0].items, journal[0].state), (2, status.state));
 }
+
+/// With the recycle bin of this computer; touches only what the test put there.
+#[cfg(windows)]
+#[test]
+fn items_of_the_recycle_bin_have_names_in_the_list_of_operations() {
+    use gf_contracts::ops::{RecycledQuery, RecycledSortKey};
+    let names = [1, 2].map(|n| format!("gf-named-{}-{n}.txt", std::process::id()));
+    let f = Fixture::new(&[&*names[0], &*names[1]]);
+    for name in &names {
+        f.run(Operation::Recycle {
+            items: vec![f.item(name)],
+        });
+    }
+    let find = || {
+        let query = RecycledQuery {
+            scope: RecycleScope::All,
+            sort: RecycledSortKey::Name,
+            descending: false,
+            collation: gf_contracts::browse::ChineseCollation::Pinyin,
+            filter: format!("gf-named-{}", std::process::id()),
+            kinds: vec![],
+            deleted_after_ms: None,
+            deleted_before_ms: None,
+            limit: 10,
+            after: None,
+        };
+        f.call::<GetRecycled>(query).unwrap().items
+    };
+    let ids: Vec<String> = find().into_iter().map(|item| item.id).collect();
+    assert_eq!(ids.len(), 2);
+    let restore = Operation::Restore {
+        items: ids[..1].into(),
+        target: None,
+    };
+    let status = f.run(restore);
+    let told = (status.operation.chosen_items, status.operation.sample);
+    assert_eq!(told, (1, Some(names[0].clone())));
+    assert!(status.operation.sample_kind.is_some());
+    let status = f.run(Operation::Purge {
+        items: ids[1..].into(),
+    });
+    let told = (status.operation.chosen_items, status.operation.sample);
+    assert_eq!(told, (1, Some(names[1].clone())));
+    assert!(status.has_changes);
+    // Another item can have that path by now.
+    let gone = f.path(&names[1]);
+    let task = status.task;
+    let mut changes = f.changes().into_iter().filter(|change| change.task == task);
+    assert!(!changes.any(|change| change.removed.contains(&gone)));
+    assert!(find().is_empty());
+}
