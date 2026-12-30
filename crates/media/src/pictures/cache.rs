@@ -649,6 +649,17 @@ mod tests {
         fn file(&self) -> PathBuf {
             self.0.join("cache").join("pictures.db")
         }
+
+        /// The thread that writes ends after its cache. Until SQLite removes the log, which is
+        /// the last thing it does, changes to the file may be overwritten.
+        fn wait_until_closed(&self) {
+            let log = self.0.join("cache").join("pictures.db-wal");
+            let start = Instant::now();
+            while log.exists() {
+                assert!(start.elapsed() < PATIENCE, "the database stays open");
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     impl Drop for Folder {
@@ -775,7 +786,7 @@ mod tests {
         cache.close(PATIENCE);
         drop(cache);
 
-        std::thread::sleep(Duration::from_millis(200));
+        folder.wait_until_closed();
         let database = Connection::open(folder.file()).unwrap();
         database.execute_batch("PRAGMA user_version = 99").unwrap();
         drop(database);
@@ -794,7 +805,7 @@ mod tests {
         }
         cache.close(PATIENCE);
         drop(cache);
-        std::thread::sleep(Duration::from_millis(200));
+        folder.wait_until_closed();
         // The first page stays, so that opening does not notice.
         let mut contents = std::fs::read(folder.file()).unwrap();
         contents[8192..].fill(0xA5);
