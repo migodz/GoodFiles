@@ -150,7 +150,8 @@ fn link(folder: &Path, at: &Path) {
     assert!(
         std::process::Command::new("cmd")
             .args(["/c", "mklink", "/j"])
-            .args([at, folder])
+            // `/` would begin an option.
+            .args([at, folder].map(|path| path.components().collect::<PathBuf>()))
             .output()
             .unwrap()
             .status
