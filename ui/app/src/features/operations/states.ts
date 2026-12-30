@@ -34,6 +34,11 @@ export default [
     shows: { role: "dialog", message: "operations.command.deletePermanently" },
   },
   {
+    name: "recycle-confirm",
+    query: { page: "folder", path, state: "confirm-recycle" },
+    shows: { role: "dialog", message: "operations.dontAskAgain" },
+  },
+  {
     name: "compress",
     query: { page: "folder", path, state: "compress" },
     shows: { role: "dialog", message: "operations.archive.level" },
