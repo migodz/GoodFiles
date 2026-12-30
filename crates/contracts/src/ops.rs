@@ -126,20 +126,24 @@ pub enum Operation {
         /// not looked into and never among the differences, whatever they contain.
         recursive: bool,
     },
-    /// Copies the chosen differences to the other folder. Nothing is deleted. A replaced file is
-    /// kept for undo, or gone for good where `Resolution::Replace` says so. A change fails with
-    /// `changed` when a side is no longer as it was compared, and with `alreadyExists` when a file
-    /// would take the place of a folder or a folder that of a file.
+    /// Copies the chosen differences to the other folder. A replaced file goes to the recycle bin
+    /// and is kept for undo; nothing is deleted. A change fails with `changed` when a side is no
+    /// longer as it was compared, and with `alreadyExists` when a file would take the place of a
+    /// folder or a folder that of a file.
     Synchronise {
         left: String,
         right: String,
         changes: Vec<SyncChange>,
         verify: bool,
+        /// With `false`, a file that the recycle bin does not take, as on network locations, is
+        /// not replaced, and the change fails with `noRecycleBin`. `true` deletes such files for
+        /// good, and may only be sent after the user has agreed to that.
+        replace_for_good: bool,
     },
     /// Takes items out of the recycle bin. Folders that are missing are created, and names that
     /// are taken are conflicts as with `Move`. When several of the items had the same path, the
     /// one that was deleted last gets it. The others are conflicts, which arise when that one is
-    /// in its place.
+    /// in its place; should it stay in the bin, the next one gets the path.
     Restore {
         /// `RecycledItem::id`.
         items: Vec<String>,
@@ -152,9 +156,9 @@ pub enum Operation {
         scope: RecycleScope,
     },
     /// Puts an earlier state, which `shell.versions` lists, in the place of the present one. A
-    /// replaced file goes to the recycle bin and is kept for undo. One that cannot, because
-    /// there is no bin or it is too small, is not replaced and fails with `noRecycleBin`; that
-    /// is always so for files on network locations. Fails with `alreadyExists` when one of the
+    /// replaced file goes to the recycle bin and is kept for undo. One that cannot, because there
+    /// is no bin, it is switched off or too small, is not replaced and fails with `noRecycleBin`;
+    /// that is always so for files on network locations. Fails with `alreadyExists` when one of the
     /// two states is a folder and the other a file, and with `notFound` when the earlier state is
     /// not there any more. Its `OperationKind` is `restore`.
     ///
@@ -205,7 +209,9 @@ pub struct TransferOptions {
     /// anything. A copy that differs is removed and fails with `verificationFailed`.
     pub verify: bool,
     /// Decides conflicts in advance, within the limits of `ResolveConflicts::rest`. `null`
-    /// asks. Concerns the names in the first target only, see `ops.changeTarget`.
+    /// asks. A file that `replace` or `keepNewer` would delete for good is always asked about,
+    /// see `Conflict::replaced_is_kept`. Concerns the names in the first target only, see
+    /// `ops.changeTarget`.
     pub on_conflict: Option<Resolution>,
 }
 
@@ -340,8 +346,9 @@ pub enum PauseReason {
         path: String,
     },
     /// The drive `path` does not have enough space for the rest. Goes on with `ops.resume`, or
-    /// elsewhere with `ops.changeTarget` where that is possible. Found out before anything is
-    /// written, but only after the user has decided about the names that are taken.
+    /// elsewhere with `ops.changeTarget` where that is possible. Looked for before anything is
+    /// written, once the user has decided about the names that are taken, but it can also happen
+    /// later, when others use the space.
     DiskFull {
         path: String,
         /// How much more has to be free.
@@ -389,6 +396,7 @@ pub struct OperationStatus {
     pub failed_items: u32,
     /// The first 100 of them; `ops.failures` returns all.
     pub failures: Vec<ItemFailure>,
+    /// Something of it can be undone. Files that were deleted for good do not come back.
     pub can_undo: bool,
     /// `JournalEntry::id` for `ops.undoEntry`. `null` while the operation runs, also while failed
     /// items are tried again, and when it is not in the journal.
@@ -470,12 +478,14 @@ pub struct Conflict {
     /// Whether both files have the same content; `null` as long as that is not known, and for
     /// folders.
     pub identical: Option<bool>,
-    /// Whether undo can bring the existing item back after `replace`. `false` where there is no
-    /// recycle bin, as on network locations, where it is switched off, and when the item is too
-    /// big for it. The user has to be told before `replace` can be chosen, also for `rest`.
+    /// Whether the recycle bin takes the existing item when `replace` or `keepNewer` replaces it,
+    /// so that undo can bring it back. `false` where there is no bin, as on network locations,
+    /// where it is switched off, and when the item is too big for it. The user has to be told
+    /// before one of the two can be chosen. For a folder, `replace` cannot be offered then.
     ///
     /// When it is `true` and the bin refuses the item nevertheless, nothing is replaced, and the
-    /// incoming item fails with `noRecycleBin`.
+    /// incoming item fails with `noRecycleBin`. Like everything in the bin, a replaced item can
+    /// be removed later to make room.
     pub replaced_is_kept: bool,
     /// Name that the incoming item gets with `keepBoth`, a different one for each open conflict.
     /// It gets another one only if this one is taken before the decision is carried out.
@@ -507,15 +517,21 @@ pub struct ResolveConflicts {
     /// Decides all other conflicts of the operation, also those still to come. A folder is
     /// never replaced this way, only by a decision of its own:
     ///
-    /// - two folders are united, unless this is `skip` or `keepBoth`;
+    /// - two folders are united, unless this is `skip` or `keepBoth`, also when the operation
+    ///   itself has brought one of them;
     /// - a file and a folder with the same name are still asked about, unless this is `skip`
     ///   or `keepBoth`.
     ///
-    /// Nor does it replace what the operation itself has brought: when two of its items get the
+    /// Nor does it replace what the operation itself has brought: when two of its files get the
     /// same name, `replace` and `keepNewer` keep both. The others mean what they always do: the
     /// second is skipped, gets another name, or is united with the first. It does not settle a
     /// conflict that came back because a file was changed.
     pub rest: Option<Resolution>,
+    /// The user was told that files which the recycle bin does not take are gone for good, and
+    /// `rest` may replace them. With `false`, conflicts whose `replaced_is_kept` is `false` are
+    /// still asked about, unless `rest` leaves the existing item alone. Does not concern
+    /// `decisions`: whoever chooses there has seen the conflict.
+    pub replace_for_good: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
@@ -788,7 +804,7 @@ pub struct JournalEntry {
     pub state: OperationState,
     /// The copies were compared with the originals.
     pub verified: bool,
-    /// Number and size of what was finished.
+    /// Number and size of what was finished, without `skipped_items`.
     pub items: u32,
     pub bytes: f64,
     /// As in `OperationStatus`.
