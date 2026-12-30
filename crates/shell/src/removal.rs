@@ -57,20 +57,12 @@ impl Removals {
     }
 
     /// Windows says that the drive is there, perhaps again.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the changes that follow")
-    )]
     pub fn arrived(&self, letter: char) {
         let mut drives = self.drives.lock().unwrap_or_else(PoisonError::into_inner);
         drives.arrived(letter);
     }
 
     /// Windows says that a drive without an event of its own is gone.
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "used by the changes that follow")
-    )]
     pub fn left(&self, letter: char) {
         let mut drives = self.drives.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(State::Gone { heard }) = drives.0.get_mut(&letter) {

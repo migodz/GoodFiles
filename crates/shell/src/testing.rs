@@ -132,7 +132,6 @@ impl Events {
     }
 
     /// Waits until `enough` holds, and fails after ten seconds.
-    #[expect(dead_code, reason = "used by the changes that follow")]
     pub fn wait(&self, enough: impl Fn(&Sent) -> bool) -> Sent {
         let (sent, news) = &*self.0;
         let limit = Duration::from_secs(10);
