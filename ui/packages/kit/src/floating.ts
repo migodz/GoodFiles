@@ -89,18 +89,29 @@ export function placeAt(element: HTMLElement, box: Box, placement: Placement): b
   return turned;
 }
 
+const INPUTS = ["keydown", "pointerdown", "pointerup"];
+
+/** The browser would show the ring of the keyboard also after the mouse was used. */
+function giveBack(element: HTMLElement, byKey: boolean): void {
+  // A text field always shows that it has the keyboard.
+  const shown = byKey || element.matches("input, textarea");
+  element.focus({ preventScroll: true, ...(!shown && { focusVisible: false }) });
+}
+
 /**
  * Shows an element with `popover="manual"` above everything else, gives it the keyboard, and
  * closes it with a press elsewhere. The returned function closes it: the keyboard goes back at
- * once to the button that opened it, or to where it was before a menu at a point, and `onClosed` follows when the element has faded out.
+ * once to the button that opened it, or to where it was before a menu at a point, and
+ * `onClosed` follows when the element has faded out.
  */
 export function useFloating(
   ref: RefObject<HTMLElement | null>,
   anchor: Anchor,
   placement: Placement,
   onClosed: () => void,
+  byKey = false,
 ): () => void {
-  const state = useRef({ before: null as Element | null, closing: false, onClosed });
+  const state = useRef({ before: null as Element | null, closing: false, byKey, onClosed });
   useEffect(() => {
     state.current.onClosed = onClosed;
   }, [onClosed]);
@@ -112,7 +123,7 @@ export function useFloating(
     const { before } = state.current;
     const had = element.contains(document.activeElement);
     element.hidePopover();
-    if (had && before instanceof HTMLElement) before.focus({ preventScroll: true });
+    if (had && before instanceof HTMLElement) giveBack(before, state.current.byKey);
     const fading = element.getAnimations().map((animation) => animation.finished);
     void Promise.allSettled(fading).then(() => {
       // Whoever took it away may show another one by now, for example at the next right-click.
@@ -132,15 +143,20 @@ export function useFloating(
     play(element, { opacity: from, translate: `0 ${turned ? 4 : -4}px` });
     element.focus({ preventScroll: true });
 
+    const pressed = (event: Event) => {
+      state.current.byKey = event.type === "keydown";
+    };
     const elsewhere = (event: Event) => {
       if (!element.contains(event.target as Node)) close();
     };
     const options = { capture: true, passive: true };
+    for (const type of INPUTS) addEventListener(type, pressed, options);
     addEventListener("pointerdown", elsewhere, options);
     addEventListener("wheel", elsewhere, options);
     addEventListener("resize", close);
     addEventListener("blur", close);
     return () => {
+      for (const type of INPUTS) removeEventListener(type, pressed, options);
       removeEventListener("pointerdown", elsewhere, options);
       removeEventListener("wheel", elsewhere, options);
       removeEventListener("resize", close);

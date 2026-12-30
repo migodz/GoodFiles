@@ -1,4 +1,5 @@
 import {
+  Fragment,
   type KeyboardEvent,
   type MouseEvent,
   type PointerEvent,
@@ -23,6 +24,8 @@ interface Opened {
   byKey: boolean;
 }
 
+let count = 0;
+
 interface Props {
   kind: Trigger["aria-haspopup"];
   /** The button. */
@@ -36,11 +39,13 @@ interface Props {
  * and choose from it.
  */
 export function Opener({ kind, children, content }: Props) {
-  const [opened, setOpened] = useState<Opened | null>(null);
+  const [opened, setOpened] = useState<(Opened & { key: number }) | null>(null);
   const wasOpen = useRef(false);
   const open = (event: { currentTarget: HTMLElement }, byKey: boolean) => {
     if (event.currentTarget.ariaDisabled === "true") return;
-    setOpened({ anchor: event.currentTarget, byKey });
+    // What still fades out does not become the new one.
+    count += 1;
+    setOpened({ anchor: event.currentTarget, byKey, key: count });
   };
   const trigger: Trigger = {
     "aria-haspopup": kind,
@@ -66,13 +71,17 @@ export function Opener({ kind, children, content }: Props) {
       const { pointerType } = event.nativeEvent as globalThis.PointerEvent;
       const byKey = pointerType === "";
       // It may have been closed while the finger was still down.
-      if (pointerType !== "mouse" && !opened && (byKey || !wasOpen.current)) open(event, byKey);
+      if (byKey || (pointerType !== "mouse" && !opened && !wasOpen.current)) open(event, byKey);
     },
   };
   return (
     <>
       {children(trigger)}
-      {opened && content({ ...opened, onClose: () => setOpened(null) })}
+      {opened && (
+        <Fragment key={opened.key}>
+          {content({ ...opened, onClose: () => setOpened(null) })}
+        </Fragment>
+      )}
     </>
   );
 }
