@@ -1,10 +1,26 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { afterEach, beforeEach, expect, test } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import type { Component } from "./entries.ts";
-import { components, missingTexts } from "./entries.ts";
-import { collect, type Metadata, notices, type Sources, shippedPackages } from "./generate.ts";
+import { components, coveredContent, missingTexts } from "./entries.ts";
+import {
+  collect,
+  main,
+  type Metadata,
+  notices,
+  type Package,
+  type Sources,
+  shippedPackages,
+} from "./generate.ts";
 
 const mit = (holder: string) =>
   `MIT License\n\n${holder}\n\nPermission is hereby granted, free of charge, to any person ${"obtaining a copy ".repeat(30)}\nTHE SOFTWARE IS PROVIDED "AS IS".`;
@@ -50,7 +66,7 @@ function sources(crates: Record<string, Crate>, more: Partial<Sources> = {}): So
       license: crate.license === undefined ? "MIT" : crate.license,
       source: name === "app" ? null : "registry",
       manifest_path: join(root, name, "Cargo.toml"),
-      targets: [{ kind: [crate.kind ?? "lib"] }],
+      targets: [{ name, kind: [crate.kind ?? "lib"] }],
     };
   });
   const nodes = Object.entries(all).map(([id, { deps = [] }]) => ({
@@ -61,7 +77,25 @@ function sources(crates: Record<string, Crate>, more: Partial<Sources> = {}): So
     }),
   }));
   const metadata: Metadata = { packages, resolve: { nodes } };
-  return { root, metadata, packages: [], missingTexts: [], components: [], ...more };
+  return {
+    root,
+    metadata,
+    packages: [],
+    missingTexts: [],
+    components: [],
+    coveredContent: [],
+    ...more,
+  };
+}
+
+/** Packages of the interface, each in a folder of its own. */
+function interfacePackages(all: Record<string, Record<string, string>>): Package[] {
+  const paths = Object.entries(all).map(([name, files]) => {
+    write({ [`${name}/package.json`]: JSON.stringify({ name, version: "6.0.1", license: "MIT" }) });
+    for (const [file, text] of Object.entries(files)) write({ [`${name}/${file}`]: text });
+    return join(root, name);
+  });
+  return shippedPackages({ MIT: [{ paths }] });
 }
 
 /** The texts of one item. */
@@ -92,6 +126,13 @@ test("a package without a licence text is reported until it is registered for it
   expect(textsOf(registered("1.2"), "bare")).toEqual([mit("Copyright (c) 2020 Bare")]);
   expect(registered("1").problems).toEqual([]);
   expect(registered("1.20").problems).toEqual(["bare 1.2.3: has no licence text"]);
+  // 1.2 does not stand for 1.23 either.
+  const later = sources(
+    { bare: {} },
+    { missingTexts: [{ name: "bare", versions: "1.2", files: ["texts/bare.txt"], source: "" }] },
+  );
+  for (const item of later.metadata.packages) item.version = "1.23.0";
+  expect(collect(later).problems).toEqual(["bare 1.23.0: has no licence text"]);
 });
 
 test("a registered text that is not in the repository stops the program", () => {
@@ -165,6 +206,11 @@ test("only linked crates count, and the C code that a build script adds", () => 
   ]);
   expect(textsOf(result, "Library")).toEqual(["In the public domain."]);
 
+  const unreadable = { file: "<crate>/vendor/library.h", match: /RELEASE "([\d.]+)"/ };
+  const nameless = { ...library, version: unreadable };
+  expect(collect(sources(crates, { components: [nameless] })).problems).toEqual([
+    "Library: version not found",
+  ]);
   const outdated = { ...library, versions: "1.1" };
   expect(collect(sources(crates, { components: [outdated] })).problems).toEqual([
     "Library: registered for 1.1, not for binding 1.2.3",
@@ -174,6 +220,54 @@ test("only linked crates count, and the C code that a build script adds", () => 
   expect(
     collect(sources({ linked: { files: licence } }, { components: [absent] })).items,
   ).toHaveLength(1);
+});
+
+test.each([
+  "vendor/library.c",
+  "lib/library.lib",
+  "lib/library.a",
+  "bin/library.dll",
+  "bin/library.wasm",
+  "fonts/font.ttf",
+  "fonts/font.otf",
+  "fonts/font.woff2",
+])("%s in a crate or a package of the interface has to be registered", (file) => {
+  const files = { LICENSE: mit("Copyright (c) 2020 Code"), [file]: "" };
+  const packages = interfacePackages({ widget: files });
+  const crates = { binding: { files } };
+  expect(collect(sources(crates, { packages })).problems).toEqual([
+    `binding 1.2.3: includes ${file}, whose licence is not registered`,
+    `widget 6.0.1: includes ${file}, whose licence is not registered`,
+  ]);
+
+  const covered = (versions: string) =>
+    ["binding", "widget"].map((name) => ({ name, versions, reason: "" }));
+  const { problems } = collect(sources(crates, { packages, coveredContent: covered("6") }));
+  expect(problems).toEqual([
+    `binding 1.2.3: includes ${file}, whose licence is not registered`,
+  ]);
+});
+
+test("a licence explains only the files beside and below it", () => {
+  const files = {
+    LICENSE: mit("Copyright (c) 2020 Code"),
+    "one/LICENSE": other("One"),
+    "one/src/one.c": "",
+    "two/two.c": "",
+  };
+  expect(collect(sources({ binding: { files } })).problems).toEqual([
+    "binding 1.2.3: includes two/two.c, whose licence is not registered",
+  ]);
+});
+
+test("programs that stay with the developers do not count", () => {
+  const tool = { kind: "bin", deps: ["helper"] };
+  const crates = { "gf-devtools": tool, "gf-release": tool, helper: { kind: "rlib" } };
+  const made = sources(crates);
+  for (const item of made.metadata.packages) {
+    if (item.name.startsWith("gf-")) item.source = null;
+  }
+  expect(collect(made)).toEqual({ texts: [], items: [], problems: [] });
 });
 
 test("notices and the licences of included files are kept beside the chosen licence", () => {
@@ -227,6 +321,29 @@ test("of several licences, one that names the holder of the copyright is taken",
   expect(textsOf(result, "named")).toContain(other("BSD"));
 });
 
+test("a choice of licences drops the other options and nothing else", () => {
+  const holder = mit("Copyright (c) 2020 Holder");
+  const third = `${other("Third party")}\n${mit("Copyright (c) 2010 Third")}\n${apache}`;
+  const options = { "LICENSE-APACHE": apache, "LICENSE-MIT": holder, LICENSE: "MIT OR Apache-2.0" };
+  const result = collect(
+    sources({
+      choice: {
+        license: "MIT OR Apache-2.0",
+        files: { ...options, "LICENSE-3RD-PARTY": third, "LICENSE-NOTO": "See the Noto fonts." },
+      },
+      both: {
+        license: "(MIT OR Apache-2.0) AND Unicode-3.0",
+        files: { "LICENSE-APACHE": apache, "LICENSE-MIT": holder, "LICENSE-UNICODE": other("U") },
+      },
+    }),
+  );
+  expect(result.problems).toEqual([]);
+  expect(textsOf(result, "choice")?.toSorted()).toEqual(
+    [holder, third, "See the Noto fonts."].toSorted(),
+  );
+  expect(textsOf(result, "both")?.toSorted()).toEqual([apache, holder, other("U")].toSorted());
+});
+
 test("packages that contain only type declarations do not ship", () => {
   write({
     "react/package.json":
@@ -234,8 +351,17 @@ test("packages that contain only type declarations do not ship", () => {
     "types/package.json":
       '{ "name": "@types/react", "version": "19.0.0", "license": "MIT", "main": "", "types": "index.d.ts" }',
   });
-  const paths = [join(root, "react"), join(root, "types")];
-  expect(shippedPackages({ MIT: [{ paths }] }).map((item) => item.name)).toEqual(["react"]);
+  // Declares the same as the types, but `exports` leads to code.
+  write({
+    "modern/package.json":
+      '{ "name": "modern", "version": "1.0.0", "license": "MIT", "main": "", "types": "index.d.ts" }',
+    "modern/dist/index.mjs": "",
+  });
+  const paths = [join(root, "react"), join(root, "types"), join(root, "modern")];
+  expect(shippedPackages({ MIT: [{ paths }] }).map((item) => item.name)).toEqual([
+    "react",
+    "modern",
+  ]);
 });
 
 test("what is downloaded later is listed and marked, and nothing else is", () => {
@@ -258,6 +384,79 @@ test("what is downloaded later is listed and marked, and nothing else is", () =>
   const text = notices(result);
   expect(text).toMatch(/^Server b1 - MIT \[\d\]\n.*on demand/m);
   expect(text).not.toMatch(/^shipped 1\.2\.3 - MIT \[\d\]\n.*on demand/m);
+});
+
+test("every program and library in the application folder has to be known", () => {
+  const licence = { LICENSE: mit("Copyright (c) 2020 Shipped") };
+  write({
+    "texts/runtime.txt": other("Runtime"),
+    "out/app.exe": "",
+    "out/launcher/App.exe": "",
+    "out/ui/index.html": "",
+    "out/MSVCP140.dll": "",
+    "out/tests/helper.exe": "",
+  });
+  const runtime: Component = {
+    name: "Runtime",
+    version: "14",
+    license: "Proprietary",
+    url: "https://example.com",
+    files: ["texts/runtime.txt"],
+    binaries: ["msvcp140.dll", "helper.exe"],
+  };
+  const check = (components: Component[], folder = "out") =>
+    collect(
+      sources({ shipped: { files: licence } }, { components, application: join(root, folder) }),
+    ).problems;
+  expect(check([])).toEqual([
+    "MSVCP140.dll: is in the application folder, but not registered",
+    "tests/helper.exe: is in the application folder, but not registered",
+  ]);
+  expect(check([runtime])).toEqual([]);
+  // What is downloaded later has no place in the installer.
+  expect(check([{ ...runtime, onDemand: true }])).toHaveLength(2);
+  expect(check([runtime], "out/ui")).toEqual([
+    `${join(root, "out/ui")}: contains no programs`,
+  ]);
+  expect(() => check([runtime], "missing")).toThrow("ENOENT");
+});
+
+test("a problem fails the command and nothing is written", () => {
+  const stderr = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+  const stdout = vi.spyOn(process.stdout, "write").mockReturnValue(true);
+  const out = join(root, "out");
+  const start = (crate: Crate, args: string[]) => {
+    const { metadata } = sources({ crate });
+    process.exitCode = undefined;
+    main(args, (command) => (command.startsWith("cargo ") ? metadata : {}));
+    return process.exitCode;
+  };
+  try {
+    expect(start({}, ["--check"])).toBe(1);
+    expect(start({}, ["--out", out])).toBe(1);
+    expect(stderr).toHaveBeenCalledWith(expect.stringContaining("crate 1.2.3: has no licence text"));
+    expect(existsSync(out)).toBe(false);
+
+    const complete = { files: { LICENSE: mit("Copyright (c) 2020 Crate") } };
+    expect(start(complete, ["--check"])).toBeUndefined();
+    expect(start(complete, ["--out", out])).toBeUndefined();
+    expect(readdirSync(out).sort()).toEqual(["THIRD-PARTY-NOTICES.txt", "licenses.json"]);
+    // The folder made above holds no program.
+    expect(start(complete, ["--check", "--application", out])).toBe(1);
+    expect(() => start(complete, [])).toThrow("--check");
+  } finally {
+    process.exitCode = undefined;
+    stderr.mockRestore();
+    stdout.mockRestore();
+  }
+});
+
+test("the packages with the fonts of the interface are registered", () => {
+  const { dependencies } = JSON.parse(
+    readFileSync(resolve(import.meta.dirname, "../../ui/app/package.json"), "utf8"),
+  );
+  const fonts = Object.keys(dependencies).filter((name) => name.startsWith("@fontsource"));
+  expect(coveredContent.map((entry) => entry.name).sort()).toEqual(fonts.sort());
 });
 
 test("the texts of all entries are in the repository", () => {
