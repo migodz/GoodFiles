@@ -152,7 +152,7 @@
 |---|---|---|---|---|---|---|
 | “设为默认文件管理器”（`settings.general.defaultManager.title`） | 开关 | 开、关 | 关 | 立即。启用后 Win E 打开 GoodFiles，关闭后还原 Windows 原有设置 | 无 | `shell.setIntegration` |
 | “启动时显示”（`settings.general.startup.title`） | 下拉列表 | “上次打开的标签页”（`settings.general.startup.lastTabs`）、“主页”（`settings.general.startup.home`） | 上次打开的标签页 | 下次启动 | 无 | `settings.startWith` |
-| “登录 Windows 后在后台运行”（`settings.general.background.title`） | 开关 | 开、关 | 开 | 立即。关闭后，最后一个窗口关闭时退出应用。两项存储值均为开时，开关显示为开；更改时同时写入两项 | 无 | `settings.runInBackground`，以及 `Integration.start_with_windows`（由 `shell.setIntegration` 写入） |
+| “登录 Windows 后在后台运行”（`settings.general.background.title`） | 开关 | 开、关 | 开 | 立即。关闭后，最后一个窗口关闭时退出应用。两项存储值均为开时，开关显示为开；更改时同时写入两项。首次使用完成时，按默认值写入两项 | 无 | `settings.runInBackground`，以及 `Integration.start_with_windows`（由 `shell.setIntegration` 写入） |
 | “全局搜索快捷键”（`settings.general.globalShortcut.title`） | 键帽与修改按钮 | 含 Ctrl 或 Alt 的组合键、功能键，或“未设置”（`settings.shortcuts.notSet`） | Ctrl Alt F | 立即 | 应用未运行时无效 | `shell.setGlobalShortcut` |
 | “从其他应用打开文件夹”（`settings.general.openFrom.title`） | 下拉列表 | “在新标签页中打开”（`settings.general.openFrom.newTab`）、“在新窗口中打开”（`settings.general.openFrom.newWindow`） | 在新标签页中打开 | 立即，用于之后打开的文件夹 | 没有已打开的窗口时，始终新建窗口 | `settings.openFoldersIn` |
 | “关闭最后一个标签页时”（`settings.general.lastTab.title`） | 下拉列表 | “关闭窗口”（`settings.general.lastTab.closeWindow`）、“打开主页”（`settings.general.lastTab.openHome`） | 关闭窗口 | 立即 | 无 | — |
@@ -730,6 +730,7 @@
 |---|---|
 | 各页的设置项、快捷键方案与自定义内容 | 恢复默认值，“操作记录”的保留期限除外 |
 | 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用 |
+| 登录 Windows 后在后台运行 | 恢复为开。`settings.reset` 不包含 `Integration.start_with_windows`，须另以 `shell.setIntegration` 写入，默认文件管理器的状态不变 |
 | AI 功能与 MCP 服务 | 关闭。API 密钥、已下载的模型、已连接的应用及其权限保留，重新启用后可继续使用 |
 | 标签、收藏、排除的文件夹、索引位置、各类记录及其保留期限、默认文件管理器 | 保持不变。执行 `settings.reset` 时须列出要恢复的设置项，且不包含 `settings.historyDays`。不得以空列表重置全部设置，否则较早的记录会被清除 |
 
