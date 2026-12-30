@@ -6,11 +6,11 @@ use gf_runtime::Result;
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 pub struct Frail<D> {
     disk: D,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 #[derive(Default)]
@@ -29,7 +29,7 @@ impl<D: Disk> Frail<D> {
     pub fn new(disk: D) -> Self {
         Self {
             disk,
-            state: Mutex::default(),
+            state: Arc::default(),
         }
     }
 
@@ -37,6 +37,16 @@ impl<D: Disk> Frail<D> {
         let mut state = self.lock();
         state.lost = Some(folder.to_owned());
         state.copies = Some(copies);
+    }
+
+    pub fn inner(&self) -> &D {
+        &self.disk
+    }
+
+    /// Loses the connection when it is called.
+    pub fn losing(&self, folder: &Path) -> impl FnOnce() + Send + 'static {
+        let (state, folder) = (self.state.clone(), folder.to_owned());
+        move || state.lock().unwrap().lost = Some(folder)
     }
 
     pub fn find(&self) {

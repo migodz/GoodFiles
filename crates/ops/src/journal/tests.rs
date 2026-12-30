@@ -9,13 +9,15 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 /// Folders `a` and `b` of the test folder are drives of their own.
 struct Plain {
     root: PathBuf,
     /// Drives that are not connected.
     gone: Mutex<HashSet<PathBuf>>,
+    /// Finds items also by names in another letter case, as Windows does.
+    folds: AtomicBool,
 }
 
 impl Plain {
@@ -39,7 +41,16 @@ fn ticks(time: io::Result<SystemTime>) -> i64 {
 impl Disk for Plain {
     fn facts(&self, path: &Path) -> io::Result<Facts> {
         self.there(path)?;
-        let data = fs::symlink_metadata(path)?;
+        let mut found = path.to_owned();
+        if self.folds.load(Ordering::Relaxed) && !fs::exists(path)? {
+            let key = |path: &Path| crate::names::key(path.as_os_str());
+            let all = fs::read_dir(path.parent().unwrap())?.map(|item| item.unwrap().path());
+            found = all
+                .into_iter()
+                .find(|there| key(there) == key(path))
+                .unwrap_or(found);
+        }
+        let data = fs::symlink_metadata(found)?;
         Ok(Facts {
             kind: if data.is_dir() {
                 ItemKind::Folder
@@ -150,6 +161,7 @@ impl Fixture {
         let disk = Arc::new(Plain {
             root: root.clone(),
             gone: Mutex::default(),
+            folds: AtomicBool::new(false),
         });
         let journal = Journal::open(&root.join("journal.db"), disk.clone()).unwrap();
         Self {
@@ -840,6 +852,26 @@ fn damaged_files_are_kept_apart_until_the_history_is_cleared() {
 }
 
 #[test]
+fn a_new_letter_case_is_recorded_only_when_the_item_has_it() {
+    let f = Fixture::new();
+    f.disk.folds.store(true, Ordering::Relaxed);
+    for (number, renamed) in [false, true].into_iter().enumerate() {
+        let (old, new) = (format!("a/name{number}"), format!("a/NAME{number}"));
+        f.write(&old, "1");
+        let running = f.journal.begin(&user(), Step::Do).unwrap();
+        let change = f.moved(&old, &new, 1);
+        running.announce(&[(change.clone(), None)]).unwrap();
+        if renamed {
+            fs::rename(f.path(&old), f.path(&new)).unwrap();
+        }
+        drop(running);
+        assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+        let wanted = if renamed { vec![change] } else { vec![] };
+        assert_eq!(f.left(), wanted, "{renamed}");
+    }
+}
+
+#[test]
 fn many_processes_can_create_the_file_at_the_same_moment() {
     let f = Fixture::new();
     for round in 0..20 {
@@ -917,6 +949,7 @@ fn items_are_recognised_with_the_disk_of_the_operation() {
     let helper = Arc::new(Plain {
         root: f.root.clone(),
         gone: Mutex::default(),
+        folds: AtomicBool::new(false),
     });
     f.disk.gone.lock().unwrap().insert(f.path("a"));
     let running = f.journal.begin_on(&user(), Step::Do, helper).unwrap();

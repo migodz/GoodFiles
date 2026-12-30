@@ -278,11 +278,59 @@ fn a_transfer_goes_on_when_the_connection_is_back() {
                 disk.find();
                 control.resume();
             });
-            assert!(outcome.failures.is_empty(), "{side} {copies}");
+            let errors: Vec<_> = outcome.failures.iter().map(|f| &f.error).collect();
+            assert!(errors.is_empty(), "{side} {copies}, {errors:?}");
             assert_eq!(place.files("b/f").len(), wanted, "{side} {copies}");
             assert_eq!(place.has("a/f"), way.mode == Mode::Copy);
             check_stamps(&place, &notes);
             no_temporary_files(&place);
+        }
+    }
+}
+
+/// The connection to one side is lost at every step.
+#[test]
+fn a_connection_that_is_lost_at_any_step_fails_nothing() {
+    for (way, side) in [(COPY, "a"), (COPY, "b"), (MOVE, "a"), (MOVE, "b")] {
+        for step in 1.. {
+            let place = Place::new();
+            for file in ["a/f/x", "a/f/y", "a/f/sub/z", "a/f/empty/"] {
+                match file.strip_suffix('/') {
+                    Some(folder) => fs::create_dir_all(place.at(folder)).unwrap(),
+                    None => place.put(file, file),
+                }
+            }
+            fs::create_dir(place.at("b")).unwrap();
+            let disk = Frail::new(place.drives());
+            disk.inner().at_step(step, disk.losing(&place.at(side)));
+            let entries = vec![place.entry("a/f", "b/f")];
+            let way = Way { workers: 1, ..way };
+            let (control, notes) = (Control::new(Arc::default()), Notes::default());
+            let (conflicts, lost) = (Conflicts::new(None), || false);
+            let outcome = std::thread::scope(|scope| {
+                let run =
+                    || way.run_with(&control, &disk, &conflicts, entries, vec![], &notes, &lost);
+                let running = scope.spawn(run);
+                while !running.is_finished() {
+                    if control.is_paused() {
+                        disk.find();
+                        control.resume();
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                running.join().unwrap()
+            });
+            let what = format!("{:?}, {side}, {step}", way.mode);
+            let errors: Vec<_> = outcome.failures.iter().map(|f| &f.error).collect();
+            assert!(errors.is_empty(), "{what}, {errors:?}");
+            assert_eq!(place.files("b/f").len(), 3, "{what}");
+            assert!(place.has("b/f/empty"), "{what}");
+            assert_eq!(place.has("a/f"), way.mode == Mode::Copy, "{what}");
+            no_temporary_files(&place);
+            if !disk.inner().happened() {
+                assert!(step > 10);
+                break;
+            }
         }
     }
 }
