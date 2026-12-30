@@ -172,6 +172,7 @@ test.describe("the global shortcut", () => {
     const note = row(page, "general.globalShortcut").locator("[id$='.note']");
     // Would go to the search field otherwise.
     await page.keyboard.press("Control+f");
+    await expect(field(page)).toBeHidden();
     await expect(keys(page)).toHaveText("CtrlF");
     await edit(page).click();
     await page.keyboard.press("g");
