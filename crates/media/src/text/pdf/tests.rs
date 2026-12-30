@@ -273,6 +273,9 @@ fn text_given_for_glyphs_replaces_theirs() {
     assert_eq!(read(&[(1, "/Span /Named BDC "), (3, END)]), ["ofice"]);
     let utf8 = "/Span <</ActualText (\\357\\273\\277\\303\\251)>> BDC ";
     assert_eq!(read(&[(1, utf8), (3, END)]), ["oéce"]);
+    // The encoding for the strings of PDF itself.
+    let own = "/Span <</ActualText <41809384A09E30FF>>> BDC ";
+    assert_eq!(read(&[(1, own), (3, END)]), ["oA•fi—€ž0ÿce"]);
     // The outer one counts, and others give no text.
     let nested = [
         (0, "/P BMC "),

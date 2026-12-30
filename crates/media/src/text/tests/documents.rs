@@ -255,6 +255,16 @@ fn pages_of_an_open_document_are_right_or_unknown() {
     ]
     .concat();
     assert_eq!(read("5"), expected);
+    // Cut off within a paragraph, or within a note of it.
+    for end in ["<text:p>end", "<text:p>end<text:note><text:p>note"] {
+        let body = format!("<text:p>one</text:p>{end}");
+        let cut = text_document(own, &body);
+        let cut = cut.split("</office:text>").next().unwrap();
+        for contents in [cut, &cut[..cut.len() - 1]] {
+            let found = collect_file("a.odt", &open_document("text", contents, &[])).unwrap();
+            assert!(found.len() > 1 && found.iter().all(|(_, page)| *page == 0));
+        }
+    }
     // Pages also ended because they were full, and nobody noted where.
     let unknown = read("9");
     assert_eq!(unknown.len(), expected.len());

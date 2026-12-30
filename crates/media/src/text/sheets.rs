@@ -5,7 +5,7 @@
 use super::look::{Look, write_number, write_time};
 use super::office;
 use super::zipped::{
-    Archive, Link, attribute, characters, cut, events, main_part, part, reopen, visit,
+    Archive, Link, attribute, characters, check, cut, events, main_part, part, reopen, visit,
 };
 use super::{Stop, Text};
 use calamine::{
@@ -136,13 +136,15 @@ fn beside(archive: &mut Archive, main: &str, others: &mut Text) -> Result<(), St
 }
 
 /// The library keeps the strings and formats of the whole workbook in memory. A small file can
-/// unpack to thousands of times its size.
+/// unpack to thousands of times its size. The library also opens parts by itself, so that all of
+/// them are checked here.
 fn check_size(archive: &mut Archive, limit: u64) -> Result<(), Stop> {
-    let kept = ["sharedstrings.", "styles.", "workbook."];
+    let kept = ["sharedstrings.", "styles.", "workbook.", "theme"];
     for index in 0..archive.len() {
         let part = archive.by_index_data(index)?;
+        check(&part)?;
         let name = part.name()?.to_ascii_lowercase();
-        let name = name.rsplit('/').next().unwrap_or("");
+        let name = name.rsplit(['/', '\\']).next().unwrap_or("");
         // Unpacking fails when there is more than the file says.
         if part.size() > limit && kept.iter().any(|kept| name.starts_with(kept)) {
             return Err(ErrorCode::TooLarge.into());
@@ -203,9 +205,10 @@ fn look_of(style: &Style) -> Look {
     let number = format
         .format_id
         .and_then(|number| u16::try_from(number).ok());
-    match number.map(Look::built_in) {
-        Some(look) if look != Look::Plain => look,
-        _ => Look::of(&format.format_code),
+    // The library has a code for each format of the file, and for most built-in ones.
+    match Look::of(&format.format_code) {
+        Look::Plain => number.map_or(Look::Plain, Look::built_in),
+        look => look,
     }
 }
 

@@ -1,9 +1,10 @@
 import type { Translator } from "@goodfiles/i18n";
-import { FileGlyph, IconButton } from "@goodfiles/kit";
-import { Plus, SidebarSimple, X } from "@phosphor-icons/react";
+import { FileGlyph, tip } from "@goodfiles/kit";
+import { X } from "@phosphor-icons/react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { SlotContent } from "../../core/app";
 import { call, on } from "../../core/bridge";
+import { CommandButton, commandTip } from "../../core/command-items";
 import { runCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { keepFocus } from "../../core/focus";
@@ -14,17 +15,11 @@ import { enterSidebar } from "./sidebar";
 import css from "./title-bar.module.css";
 
 export function TitleBar({ showSidebarButton }: { showSidebarButton: boolean }) {
-  const { t } = useText();
   return (
     <header className={css.bar}>
       {showSidebarButton && <SidebarButton />}
       <Tabs />
-      <IconButton
-        icon={Plus}
-        label={t("frame.command.newTab")}
-        size={15}
-        onClick={() => runCommand("frame.newTab")}
-      />
+      <CommandButton command="frame.newTab" size={15} />
       <div className={css.gap}>
         <SlotContent name="titleBar" />
       </div>
@@ -34,16 +29,8 @@ export function TitleBar({ showSidebarButton }: { showSidebarButton: boolean }) 
 }
 
 function SidebarButton() {
-  const { t } = useText();
   useEffect(() => enterSidebar, []);
-  return (
-    <IconButton
-      icon={SidebarSimple}
-      label={t("frame.command.toggleSidebar")}
-      size={18}
-      onClick={() => runCommand("frame.toggleSidebar")}
-    />
-  );
+  return <CommandButton command="frame.toggleSidebar" size={18} />;
 }
 
 function Tabs() {
@@ -114,7 +101,7 @@ function Tabs() {
                 type="button"
                 className={css.close}
                 aria-label={t("frame.command.closeTab")}
-                title={t("frame.command.closeTab")}
+                {...commandTip("frame.closeTab", t)}
                 onClick={() => runCommand("frame.closeTab")}
               >
                 <X size={12} aria-hidden />
@@ -132,10 +119,13 @@ function TabLabel({ place }: { place: Place }) {
   const { items } = useLocations();
   const drive = place.kind === "folder" ? locationAt(place.path, items) : null;
   const Glyph = drive ? locationIcon(drive) : place.kind !== "folder" && placeIcons[place.kind];
+  const title = drive?.label ?? titleOf(place, t);
   return (
     <>
       {Glyph ? <Glyph size={17} aria-hidden /> : <FileGlyph kind="folder" size={18} />}
-      <span className={css.title}>{drive?.label ?? titleOf(place, t)}</span>
+      <span className={css.title} {...tip(title, { cut: true })}>
+        {title}
+      </span>
     </>
   );
 }
@@ -179,7 +169,7 @@ function WindowControls() {
           className={css.control}
           data-action={action}
           aria-label={label}
-          title={label}
+          {...tip(label)}
           onClick={() => void call("app.windowAction", { action })}
         >
           <svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">

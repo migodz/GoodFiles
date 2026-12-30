@@ -381,12 +381,14 @@ fn flow(
         _ => noted,
     };
     if !slides && !known {
-        for (_, page) in text.paragraphs.iter_mut().skip(begin) {
+        let added = text.paragraphs.iter_mut().skip(begin).map(|(_, page)| page);
+        // What stands before the damage may still be open.
+        let open = flow.open.iter_mut().flatten().chain(&mut flow.waiting);
+        for page in added.chain(open.map(|(_, page)| page)) {
             *page = 0;
         }
     }
     text.damaged |= !result?;
-    // What stands before the damage.
     while !flow.open.is_empty() {
         flow.close(text)?;
     }
