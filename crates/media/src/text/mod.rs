@@ -1,6 +1,7 @@
 //! All text of a document, for the content index. Runs in the separate process.
 
 pub(crate) mod biff;
+pub(crate) mod chinese;
 pub(crate) mod html;
 pub(crate) mod legacy;
 pub(crate) mod look;
@@ -294,7 +295,9 @@ fn extract_from<'a>(
 
 fn read(mut file: Source, path: &Path, text: &mut Text) -> Result<(), Stop> {
     let mut head = Vec::new();
-    file.by_ref().take(4096).read_to_end(&mut head)?;
+    file.by_ref()
+        .take(plain::HEAD as u64)
+        .read_to_end(&mut head)?;
     if mime::may_be_message(&head) {
         file.by_ref().take(64 << 10).read_to_end(&mut head)?;
     }

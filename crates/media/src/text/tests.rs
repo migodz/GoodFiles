@@ -274,6 +274,14 @@ fn unknown_files_are_read_when_they_are_text() {
             assert_eq!(found, Ok(on(0, &["第一行 text", "第二行"])), "{name}");
         }
     }
+    // The beginning that is looked at ends in the middle of a character.
+    for encoding in [encoding_rs::SHIFT_JIS, encoding_rs::GBK, encoding_rs::BIG5] {
+        for start in ["", "a"] {
+            let text = format!("{start}{}", "一二三四五六七八九十".repeat(300));
+            let found = collect_file("README", &encoding.encode(&text).0).unwrap();
+            assert_eq!(found[0].0, text, "{}", encoding.name());
+        }
+    }
     assert_eq!(collect_file("empty", b""), Ok(vec![]));
     let page = b"\n<!DOCTYPE html><title>one</title><p>two</p>";
     assert_eq!(collect_file("page", page), Ok(on(0, &["one", "two"])));
