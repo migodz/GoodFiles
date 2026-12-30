@@ -121,6 +121,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-worker"
+version = "0.1.0"
+dependencies = [
+ "gf-contracts",
+ "gf-runtime",
+ "serde",
+ "serde_json",
+ "windows",
+]
+
+[[package]]
+name = "gf-worker-process"
+version = "0.1.0"
+dependencies = [
+ "gf-contracts",
+ "gf-runtime",
+ "gf-worker",
+]
+
+[[package]]
 name = "itoa"
 version = "1.0.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"

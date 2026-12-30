@@ -24,6 +24,7 @@ gf-runtime = { path = "crates/runtime" }
 gf-search = { path = "crates/search" }
 gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
+gf-worker = { path = "crates/worker" }
 
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
