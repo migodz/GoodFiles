@@ -43,10 +43,24 @@ impl Pixels {
         Ok(())
     }
 
-    fn opaque(&self) -> bool {
+    pub fn opaque(&self) -> bool {
         self.data
             .par_chunks(1 << 20)
             .all(|part| part.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255))
+    }
+
+    /// For formats without transparency.
+    pub fn put_on_white(&mut self) {
+        self.data.par_chunks_mut(1 << 20).for_each(|part| {
+            for [colors @ .., alpha] in part.as_chunks_mut::<4>().0 {
+                let opaque = u32::from(*alpha);
+                for color in colors {
+                    let sum = u32::from(*color) * opaque + 255 * (255 - opaque);
+                    *color = ((sum + 127) / 255) as u8;
+                }
+                *alpha = 255;
+            }
+        });
     }
 }
 

@@ -14,7 +14,7 @@ const BLOCK: usize = 256 << 10;
 /// Enough for the size of most pictures. Reading on doubles it, up to [`BLOCK`].
 const FIRST_BLOCK: usize = 32 << 10;
 /// A sleeping disk or a slow connection needs some seconds.
-const PATIENCE: Duration = Duration::from_secs(30);
+pub const PATIENCE: Duration = Duration::from_secs(30);
 
 /// A buffer, where to begin and how much to read.
 type Ask = (Vec<u8>, u64, usize);
@@ -149,7 +149,7 @@ fn work(asked: &Receiver<Ask>, reply: &SyncSender<(Vec<u8>, io::Result<()>)>, mu
     }
 }
 
-fn wait<T>(answer: &Receiver<T>, patience: Duration, alive: &dyn Fn()) -> io::Result<T> {
+pub fn wait<T>(answer: &Receiver<T>, patience: Duration, alive: &dyn Fn()) -> io::Result<T> {
     let mut left = patience;
     while !left.is_zero() {
         let step = left.min(Duration::from_secs(1));

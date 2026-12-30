@@ -9,9 +9,9 @@
 //! - Only `isolated` reads the contents. It runs in the separate process.
 
 mod cache;
-mod contents;
+pub mod contents;
 mod facts;
-mod isolated;
+pub mod isolated;
 mod released;
 #[cfg(test)]
 mod scrolling;
@@ -21,7 +21,7 @@ mod turns;
 
 use crate::Media;
 use cache::{Cache, Key, Stored, key_of};
-use facts::{Facts, State, Version};
+pub use facts::{Facts, State, Version};
 use gf_contracts::media::{
     CacheInfo, ClearCache, GetCacheInfo, GetVisuals, PICTURE_HOST, Release, VisualInfo, Visuals,
 };

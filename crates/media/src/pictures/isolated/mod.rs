@@ -1,14 +1,14 @@
 //! The side of the separate process: everything that reads the contents of pictures.
 
-mod headers;
+pub mod headers;
 #[cfg(any(windows, test))]
-mod pixels;
+pub mod pixels;
 #[cfg(not(windows))]
 #[path = "other.rs"]
 mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
-mod platform;
+pub mod platform;
 mod raw;
 
 use super::contents::{Format, HEAD};
@@ -76,7 +76,7 @@ pub enum Encoding {
 }
 
 /// A picture on its way to the application.
-struct Encoded {
+pub struct Encoded {
     encoding: Encoding,
     bytes: Vec<u8>,
 }
@@ -118,15 +118,15 @@ pub fn register(services: &mut Services) {
 }
 
 /// A file that has begun to answer.
-struct Opened<'a> {
+pub struct Opened<'a> {
     path: &'a Path,
     source: Source<'a>,
-    format: Option<Format>,
+    pub format: Option<Format>,
 }
 
 /// A location that does not answer must not make a file count as damaged, whatever the
 /// decoders make of it.
-fn with_file<T>(
+pub fn with_file<T>(
     path: &Path,
     alive: &dyn Fn(),
     work: impl FnOnce(&mut Opened) -> Result<T, ErrorInfo>,
@@ -174,7 +174,7 @@ impl Opened<'_> {
     }
 
     /// Anything else gets the picture that Windows takes from it.
-    fn is_picture(&self) -> bool {
+    pub fn is_picture(&self) -> bool {
         self.format.is_some() || FileKind::of_extension(&self.extension()) == FileKind::Image
     }
 
@@ -183,7 +183,7 @@ impl Opened<'_> {
         Ok((shown.facts, shown.picture))
     }
 
-    fn is_raw(&self) -> bool {
+    pub fn is_raw(&self) -> bool {
         match self.format {
             Some(Format::Raf) => true,
             Some(Format::Tiff) => !raw::is_plain(&self.extension()),
@@ -207,7 +207,7 @@ impl Opened<'_> {
         }
     }
 
-    fn size(&mut self) -> Result<Header, ErrorInfo> {
+    pub fn size(&mut self) -> Result<Header, ErrorInfo> {
         if let Some(size) = self.raw().and_then(|raw| raw.full) {
             return Ok(size);
         }
@@ -220,7 +220,7 @@ impl Opened<'_> {
         platform::size(&self.whole()?)
     }
 
-    fn whole(&mut self) -> Result<Vec<u8>, ErrorInfo> {
+    pub fn whole(&mut self) -> Result<Vec<u8>, ErrorInfo> {
         let read = self
             .source
             .rewind()
@@ -233,19 +233,32 @@ impl Opened<'_> {
             let shown = platform::cover(self.path, step)?;
             return shown.picture.ok_or(ErrorCode::Unsupported.into());
         }
+        self.decode_with(step, |contents, header, place| {
+            platform::decode(contents, header, place, step)
+        })
+    }
+
+    /// Hands the contents of the picture that is best for this step to `decode`: those of the
+    /// file, or for a RAW file those of the JPEG in it. With them come the size, if it is
+    /// known, and the place of the first picture of an animation in the whole.
+    pub fn decode_with<T>(
+        &mut self,
+        step: u32,
+        decode: impl Fn(&[u8], Option<Header>, Option<(u32, u32)>) -> Result<T, ErrorInfo>,
+    ) -> Result<T, ErrorInfo> {
         let Some(raw) = self.raw() else {
             let header = self.header();
             let place = match self.format {
                 Some(Format::Gif) => headers::first_of_gif(&mut self.source),
                 _ => None,
             };
-            return platform::decode(&self.whole()?, header, place, step);
+            return decode(&self.whole()?, header, place);
         };
         let longer = |size: Header| size.width.max(size.height);
         let largest = raw.embedded.map_or(0, |embedded| longer(embedded.header));
         // Developing the sensor's data takes seconds: only when the camera's picture is small.
         if largest < step.min(raw.full.map_or(0, longer)) {
-            let developed = platform::decode(&self.whole()?, raw.full, None, step);
+            let developed = decode(&self.whole()?, raw.full, None);
             if developed.is_ok() || raw.embedded.is_none() {
                 return developed;
             }
@@ -253,12 +266,12 @@ impl Opened<'_> {
         let embedded = raw.embedded.ok_or(ErrorCode::Unsupported)?;
         let contents = raw::contents(&embedded, &mut self.source, LONGEST_FILE)
             .map_err(|error| ErrorInfo::from_io(&error))?;
-        platform::decode(&contents, Some(embedded.header), None, step)
+        decode(&contents, Some(embedded.header), None)
     }
 }
 
 /// What Windows shows for a file that is not a picture.
-struct Shown {
+pub struct Shown {
     facts: Facts,
     picture: Option<Encoded>,
 }

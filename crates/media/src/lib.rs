@@ -5,6 +5,9 @@
 
 mod edit;
 mod extract;
+// Shared with the previews, which also ask for folders.
+#[allow(dead_code)]
+mod location;
 mod pictures;
 mod requests;
 mod source;
