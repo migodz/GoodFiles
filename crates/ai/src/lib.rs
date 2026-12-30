@@ -1,5 +1,8 @@
 //! Optional AI features. Contract: `gf_contracts::ai`.
 
+pub mod http;
+pub mod model;
+
 use gf_runtime::{Builder, Module};
 use std::sync::Arc;
 
