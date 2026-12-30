@@ -48,7 +48,7 @@ flowchart LR
   worker["goodfiles-worker.exe<br/>第三方扩展、预览、解码"]
   model["llama-server.exe<br/>本地模型，启用后按需运行"]
   launcher["启动程序<br/>选择版本，启动失败时恢复"]
-  elevated["提升权限的一次性进程"]
+  elevated["goodfiles-elevated.exe<br/>提升权限的一次性进程"]
   mcp <-->|管道| modules
   web <-->|"请求、应答、事件（JSON）"| window
   window -->|"文件夹内容（共享内存）"| web
@@ -64,7 +64,7 @@ flowchart LR
 - **`goodfiles-mcp.exe`** 只实现 MCP 协议，所有读取与更改都交由宿主检查权限后执行。
 - **`llama-server.exe`** 为 llama.cpp 的官方程序（MIT），不随安装包提供。用户在首次使用或设置中选择本地模型时，显示大小并取得同意，再与模型文件一并下载；来源固定，下载后核对校验值，移除本地模型时一并删除。程序只在启用本地模型后按需运行，只监听 `127.0.0.1` 的随机端口，每次启动使用新的访问密钥，并随宿主进程结束而退出。
 - **启动程序**选择版本并启动宿主，新版本启动失败时恢复旧版本，不常驻。其耗时计入启动预算；L 加入启动程序时，须同时使 `pnpm perf` 从启动程序开始计时。
-- **提升权限**只针对单次操作，应用本身始终以普通权限运行。
+- **`goodfiles-elevated.exe`** 以管理员权限执行单次操作，由 Windows 请用户确认，操作结束后随即退出；应用本身的权限不变。由文件操作模块建立。它须与 `goodfiles.exe` 位于同一文件夹，只接受该文件夹中 `goodfiles.exe` 的指令；正式版本中，两者须由同一发布者签名，启动前相互核对，签名无效或发布者不同时拒绝执行。安装包须包含此程序，并在发布前检查其签名。
 - 目前有 `goodfiles.exe` 与 `goodfiles-worker.exe`，其余进程由对应模块添加。
 
 ## 3. 数据流
