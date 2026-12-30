@@ -14,8 +14,9 @@ mod source;
 mod text;
 
 use gf_contracts::media::Preview;
-use gf_runtime::{Builder, CancelToken, Module, Result, WindowId};
+use gf_runtime::{Builder, CancelToken, Context, Module, Result, WindowId};
 use gf_worker::Services;
+pub use pictures::Reduced;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -74,6 +75,19 @@ impl Media {
     /// `unsupported` for contents that this computer cannot read.
     pub fn preview_playable(&self, path: &Path, cancel: &CancelToken) -> Result<Preview> {
         self.playback.preview(&self.pictures, path, cancel)
+    }
+
+    /// A picture of a file for a model: no wider or higher than `size` and 1,024 pixels, not
+    /// enlarged, and without what the camera added. Fails with `unsupported` when the file has
+    /// no picture, and with `onlyInCloud` instead of downloading it.
+    pub fn picture(
+        &self,
+        context: &Context,
+        path: &Path,
+        size: u32,
+        cancel: &CancelToken,
+    ) -> Result<Reduced> {
+        self.pictures.reduced(context, path, size, cancel)
     }
 }
 

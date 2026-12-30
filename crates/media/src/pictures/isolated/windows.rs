@@ -770,6 +770,24 @@ mod tests {
         }
     }
 
+    /// A model must not learn where a photo was taken.
+    #[test]
+    fn nothing_that_a_camera_added_stays() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+        for name in ["pictures/turned.jpg", "playback/photo.jpg"] {
+            let own = std::fs::read(folder.join(name)).unwrap();
+            let has = |bytes: &[u8], text: &[u8]| bytes.windows(text.len()).any(|w| w == text);
+            assert!(has(&own, b"Exif"), "{name}");
+            // SAFETY: As in `shown`.
+            let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+            let encoded = with_file(&folder.join(name), &|| {}, |file| file.decode(1024));
+            let encoded = encoded.unwrap().bytes;
+            for text in [&b"Exif"[..], b"http://ns.adobe.com", b"Photoshop"] {
+                assert!(!has(&encoded, text), "{name}");
+            }
+        }
+    }
+
     #[test]
     fn profiles_and_inks_become_the_colors_of_the_screen() {
         // Its profile exchanges red and blue.
