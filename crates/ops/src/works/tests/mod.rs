@@ -1,0 +1,242 @@
+#[cfg(not(windows))]
+mod archive_steps;
+mod archives;
+mod changes;
+mod compare;
+#[cfg(not(windows))]
+mod recycling;
+#[cfg(not(windows))]
+mod steps;
+
+use super::*;
+use crate::clipboard::Content;
+use crate::control::Control;
+use crate::effects::Effect;
+#[cfg(not(windows))]
+use crate::effects::Recorder;
+#[cfg(not(windows))]
+use crate::journal::Running;
+use crate::journal::{End, Journal, Step};
+use crate::stamp::stamp_of;
+use crate::transfer::{Found, Phase, Watch};
+use crate::work::Work;
+#[cfg(not(windows))]
+use gf_contracts::ops::ConflictDecision;
+use gf_contracts::ops::{Difference, OperationKind, OperationSummary, Origin};
+use std::fs;
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+
+#[cfg(windows)]
+type Real = crate::disk::windows::WindowsDisk;
+#[cfg(not(windows))]
+type Real = crate::disk::portable::Portable;
+
+/// A folder of its own with a journal for each test.
+struct Place {
+    root: PathBuf,
+    journal: Option<Journal>,
+}
+
+impl Place {
+    fn new() -> Self {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let number = LAST.fetch_add(1, Ordering::Relaxed);
+        let name = format!("gf-works-{}-{number}", std::process::id());
+        let root = std::env::temp_dir().join(name);
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("bin")).unwrap();
+        let root = fs::canonicalize(root).unwrap();
+        let mut place = Self {
+            root,
+            journal: None,
+        };
+        let file = place.at("journal/journal.db");
+        place.journal = Some(Journal::open(&file, Arc::new(place.disk())).unwrap());
+        place
+    }
+
+    #[cfg(not(windows))]
+    fn disk(&self) -> Real {
+        Real::new(Some(self.at("bin")))
+    }
+
+    #[cfg(windows)]
+    fn disk(&self) -> Real {
+        crate::disk::windows::WindowsDisk
+    }
+
+    fn journal(&self) -> &Journal {
+        self.journal.as_ref().unwrap()
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        let parts = path.split('/').filter(|part| !part.is_empty());
+        parts.fold(self.root.clone(), |path, part| path.join(part))
+    }
+
+    /// Creates a file, and its folders.
+    fn put(&self, path: &str, text: &str) -> PathBuf {
+        let path = self.at(path);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn text(&self, path: &str) -> String {
+        fs::read_to_string(self.at(path)).unwrap_or_else(|e| panic!("{path}: {e}"))
+    }
+
+    fn has(&self, path: &str) -> bool {
+        fs::symlink_metadata(self.at(path)).is_ok()
+    }
+
+    /// Everything below a folder, with `/` between the names.
+    fn tree(&self, folder: &str) -> Vec<String> {
+        let mut found = vec![];
+        let root = self.at(folder);
+        let mut folders = vec![root.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                let below = path.strip_prefix(&root).unwrap();
+                let parts: Vec<_> = below.iter().map(|part| part.to_string_lossy()).collect();
+                found.push(parts.join("/"));
+                if fs::symlink_metadata(&path).unwrap().is_dir() {
+                    folders.push(path);
+                }
+            }
+        }
+        found.sort();
+        found
+    }
+
+    /// The effects that undoing would take back, the first one first.
+    fn effects(&self) -> Vec<Effect> {
+        let undo = self.journal().undoable().unwrap();
+        let effects = undo.map_or(vec![], |undo| undo.effects);
+        effects.into_iter().rev().map(|(_, e)| e).collect()
+    }
+
+    fn run(&self, work: &mut dyn Work) -> (Vec<ErrorInfo>, Notes) {
+        let (result, notes) = self.run_on(&self.disk(), work, &Conflicts::new(None));
+        (result.unwrap(), notes)
+    }
+
+    fn run_on(
+        &self,
+        disk: &dyn Disk,
+        work: &mut dyn Work,
+        conflicts: &Conflicts,
+    ) -> (Result<Vec<ErrorInfo>>, Notes) {
+        let notes = Notes::default();
+        let control = Control::new(Arc::default());
+        let running = self.journal().begin(&summary(), Step::Do).unwrap();
+        let tools = Tools {
+            disk,
+            control: &control,
+            recorder: &running,
+            watch: &notes,
+            conflicts,
+        };
+        let result = work.run(&tools);
+        running.finish(End::Done, 0).unwrap();
+        assert_eq!(control.items() as i64, notes.items.load(Ordering::Relaxed));
+        assert_eq!(control.bytes() as i64, notes.bytes.load(Ordering::Relaxed));
+        // Every stamp that was recorded is what the disk says.
+        for effect in self.effects() {
+            if let Effect::Created { path, stamp, .. } = effect
+                && !self.moved_into(&path)
+            {
+                let now = stamp_of(&self.disk(), &path, &mut || Ok(())).unwrap();
+                assert_eq!(now, stamp, "{}", path.display());
+            }
+        }
+        (result, notes)
+    }
+
+    fn moved_into(&self, folder: &Path) -> bool {
+        self.effects().iter().any(|effect| match effect {
+            Effect::Moved { to, .. } | Effect::Created { path: to, .. } => {
+                to != folder && to.starts_with(folder)
+            }
+            _ => false,
+        })
+    }
+
+    fn no_temporary_files(&self) {
+        for path in self.tree("") {
+            assert!(!path.contains("~gf-"), "{path}");
+        }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.journal = None;
+        let _ = fs::remove_dir_all(&self.root);
+    }
+}
+
+fn summary() -> OperationSummary {
+    OperationSummary {
+        kind: OperationKind::Create,
+        origin: Origin::User,
+        source: None,
+        target: None,
+        sample: None,
+    }
+}
+
+#[derive(Default)]
+struct Notes {
+    items: AtomicI64,
+    bytes: AtomicI64,
+    seen: Mutex<Vec<String>>,
+    checksums: Mutex<Vec<(String, String)>>,
+    differences: Mutex<Vec<Difference>>,
+    /// Paths that were shown.
+    current: Mutex<Vec<PathBuf>>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap()
+}
+
+impl Notes {
+    fn note(&self, what: &str, path: &Path) {
+        let name = path.file_name().unwrap().to_string_lossy();
+        lock(&self.seen).push(format!("{what} {name}"));
+    }
+}
+
+impl Watch for Notes {
+    fn total(&self, items: i64, bytes: i64) {
+        self.items.fetch_add(items, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
+    }
+    fn current(&self, path: &Path) {
+        lock(&self.current).push(path.to_owned());
+    }
+    fn phase(&self, _: Phase) {}
+    fn conflicts(&self) {}
+    fn created(&self, path: &Path) {
+        self.note("created", path);
+    }
+    fn moved(&self, _: &Path, to: &Path) {
+        self.note("moved", to);
+    }
+    fn removed(&self, path: &Path) {
+        self.note("removed", path);
+    }
+    fn found(&self, found: Found) {
+        match found {
+            Found::Checksum(_, found) => lock(&self.checksums).push((found.path, found.value)),
+            Found::Difference(found) => lock(&self.differences).push(found),
+        }
+    }
+}
+
+fn codes(errors: &[ErrorInfo]) -> Vec<ErrorCode> {
+    errors.iter().map(|error| error.code).collect()
+}
