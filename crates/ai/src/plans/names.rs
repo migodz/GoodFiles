@@ -1,0 +1,711 @@
+//! Composes names from rules. Reads and changes nothing.
+
+use crate::asking;
+use crate::clock::Date;
+use gf_contracts::ai::{DateFormat, NameRule, Renumbered};
+use gf_contracts::{ErrorCode, TimestampMs};
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
+
+/// NTFS counts UTF-16 units.
+const LONGEST: usize = 255;
+/// Of a part or folder name that a model wrote, in characters.
+const LONGEST_LABEL: usize = 60;
+const MOST_RULES: usize = 20;
+
+/// What the rules can use of a file.
+#[derive(Debug, Clone, Default)]
+pub struct Source {
+    pub folder: PathBuf,
+    /// Written as [`gf_contracts::path`] says.
+    pub name: String,
+    pub taken_ms: Option<TimestampMs>,
+    pub modified_ms: Option<TimestampMs>,
+    pub label: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Wish<'a> {
+    Rules,
+    /// Named by the user.
+    Own(&'a str),
+    /// The current name stays, and other items must not get it.
+    Keep,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+    pub renumbered: Option<Renumbered>,
+    pub problem: Option<ErrorCode>,
+}
+
+/// The names in some folders. Windows takes names for the same that differ only in case.
+#[derive(Debug, Clone, Default)]
+pub struct Existing(HashMap<PathBuf, HashMap<String, String>>);
+
+impl Existing {
+    pub fn insert(&mut self, folder: PathBuf, names: impl IntoIterator<Item = String>) {
+        let names = names.into_iter().map(|name| (key(&name), name));
+        self.0.insert(folder, names.collect());
+    }
+
+    pub fn add(&mut self, folder: &Path, name: &str) {
+        let names = self.0.entry(folder.to_owned()).or_default();
+        names.insert(key(name), name.to_owned());
+    }
+
+    pub fn remove(&mut self, folder: &PathBuf, name: &str) {
+        if let Some(names) = self.0.get_mut(folder) {
+            names.remove(&key(name));
+        }
+    }
+
+    pub fn get(&self, folder: &PathBuf, name: &str) -> Option<&str> {
+        let names = self.0.get(folder)?;
+        names.get(&key(name)).map(String::as_str)
+    }
+}
+
+pub fn are_valid(rules: &[NameRule]) -> bool {
+    let numbers = rules
+        .iter()
+        .filter(|rule| matches!(rule, NameRule::Number { .. }));
+    let each = rules.iter().all(|rule| match rule {
+        NameRule::Number { digits } => (1..=6).contains(digits),
+        NameRule::Text { text } => text.encode_utf16().count() <= LONGEST,
+        _ => true,
+    });
+    each && rules.len() <= MOST_RULES && numbers.count() <= 1
+}
+
+/// Names for all sources, in their order. All renames take effect together, so the names that
+/// the sources have now are free for others, except those that stay. `existing` holds all names
+/// in the folders of the sources.
+pub fn compose(
+    sources: &[Source],
+    wishes: &[Wish],
+    rules: &[NameRule],
+    mut existing: Existing,
+    day_of: impl Fn(TimestampMs) -> Option<Date>,
+) -> Vec<Named> {
+    let drafts: Vec<Draft> = sources
+        .iter()
+        .zip(wishes)
+        .map(|(source, wish)| match wish {
+            Wish::Rules => Draft::new(source, rules, &day_of),
+            Wish::Own(name) => Draft::Own(name),
+            Wish::Keep => Draft::Keep,
+        })
+        .collect();
+    let mut free = HashSet::new();
+    for (source, draft) in sources.iter().zip(&drafts) {
+        // A name can be written twice in `sources` only when the caller made a mistake.
+        if !matches!(draft, Draft::Keep) && free.insert((&source.folder, key(&source.name))) {
+            existing.remove(&source.folder, &source.name);
+        }
+    }
+
+    // What the user wrote goes before what the rules make.
+    let mut used = HashSet::new();
+    let mut names: Vec<Option<Named>> = sources
+        .iter()
+        .zip(&drafts)
+        .map(|(source, draft)| match draft {
+            Draft::Rules { .. } => None,
+            Draft::Keep => Some(Named::plain(source.name.clone())),
+            Draft::Own(name) => {
+                let taken = existing.get(&source.folder, name).is_some()
+                    || !used.insert((&source.folder, key(name)));
+                let problem = check(name)
+                    .err()
+                    .or(taken.then_some(ErrorCode::AlreadyExists))
+                    .filter(|_| *name != source.name);
+                Some(Named {
+                    problem,
+                    ..Named::plain((*name).to_owned())
+                })
+            }
+        })
+        .collect();
+
+    let mut counts: HashMap<String, u32> = HashMap::new();
+    for ((source, draft), named) in sources.iter().zip(&drafts).zip(&mut names) {
+        let Draft::Rules { parts, extension } = draft else {
+            continue;
+        };
+        let is_used = |used: &HashSet<_>, name: &str| used.contains(&(&source.folder, key(name)));
+        let Some(digits) = parts.iter().find_map(Piece::digits) else {
+            let name = join(parts, 0, extension);
+            let taken = existing.get(&source.folder, &name).is_some() || is_used(&used, &name);
+            let problem = check(&name)
+                .err()
+                .or(taken.then_some(ErrorCode::AlreadyExists));
+            used.insert((&source.folder, key(&name)));
+            *named = Some(Named {
+                problem,
+                ..Named::plain(name)
+            });
+            continue;
+        };
+        debug_assert!(digits > 0);
+        let group = parts.iter().filter_map(Piece::text);
+        let count = counts
+            .entry(key(&group.collect::<Vec<_>>().join("_")))
+            .or_default();
+        let mut first_taken = None;
+        let name = loop {
+            // Ends, because there are fewer names than numbers.
+            *count = count.saturating_add(1);
+            let name = join(parts, *count, extension);
+            if let Some(taken) = existing.get(&source.folder, &name) {
+                first_taken.get_or_insert_with(|| taken.to_owned());
+            } else if !is_used(&used, &name) || *count == u32::MAX {
+                break name;
+            }
+        };
+        used.insert((&source.folder, key(&name)));
+        *named = Some(Named {
+            problem: check(&name).err(),
+            renumbered: first_taken.map(|existing| Renumbered {
+                existing,
+                number: *count,
+            }),
+            name,
+        });
+    }
+    names.into_iter().flatten().collect()
+}
+
+impl Named {
+    fn plain(name: String) -> Self {
+        Self {
+            name,
+            renumbered: None,
+            problem: None,
+        }
+    }
+}
+
+enum Draft<'a> {
+    Rules {
+        parts: Vec<Piece>,
+        extension: String,
+    },
+    Own(&'a str),
+    Keep,
+}
+
+enum Piece {
+    Text(String),
+    Number(u8),
+}
+
+impl Piece {
+    fn digits(&self) -> Option<u8> {
+        match self {
+            Self::Number(digits) => Some(*digits),
+            Self::Text(_) => None,
+        }
+    }
+
+    fn text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::Number(_) => None,
+        }
+    }
+}
+
+impl<'a> Draft<'a> {
+    fn new(
+        source: &Source,
+        rules: &[NameRule],
+        day_of: impl Fn(TimestampMs) -> Option<Date>,
+    ) -> Self {
+        let (stem, extension) = split(&source.name);
+        let date = |ms: Option<TimestampMs>, format: &DateFormat| {
+            let date = day_of(ms?)?;
+            let Date { year, month, day } = date;
+            Some(match format {
+                DateFormat::Dashes => date.to_string(),
+                DateFormat::Compact => format!("{year:04}{month:02}{day:02}"),
+                DateFormat::Month => format!("{year:04}-{month:02}"),
+                DateFormat::Year => format!("{year:04}"),
+            })
+        };
+        let mut parts: Vec<Piece> = rules
+            .iter()
+            .filter_map(|rule| {
+                let text = match rule {
+                    NameRule::Number { digits } => return Some(Piece::Number(*digits)),
+                    NameRule::Taken { format } => date(source.taken_ms, format)?,
+                    NameRule::Modified { format } => date(source.modified_ms, format)?,
+                    NameRule::Content => source.label.clone()?,
+                    NameRule::Original => without_broken(stem),
+                    NameRule::Text { text } => text.clone(),
+                };
+                let text = text.trim().trim_end_matches(['.', ' ']);
+                (!text.is_empty()).then(|| Piece::Text(text.to_owned()))
+            })
+            .collect();
+        if parts.is_empty() {
+            return Self::Keep;
+        }
+        shorten(&mut parts, extension.encode_utf16().count());
+        Self::Rules {
+            parts,
+            extension: extension.to_owned(),
+        }
+    }
+}
+
+/// Takes from the longest part until the name fits, with room for the longest number.
+fn shorten(parts: &mut [Piece], extension: usize) {
+    let length = |part: &Piece| match part {
+        Piece::Text(text) => text.encode_utf16().count(),
+        Piece::Number(_) => 10,
+    };
+    loop {
+        // One more for the character that keeps a device name away.
+        let all = parts.iter().map(|part| length(part) + 1).sum::<usize>() + extension;
+        let longest = parts
+            .iter_mut()
+            .filter(|part| part.text().is_some_and(|text| text.chars().count() > 1))
+            .max_by_key(|part| length(part));
+        let Some(Piece::Text(text)) = longest.filter(|_| all > LONGEST) else {
+            return;
+        };
+        text.pop();
+        text.truncate(text.trim_end_matches(['.', ' ']).len());
+    }
+}
+
+fn join(parts: &[Piece], number: u32, extension: &str) -> String {
+    let parts: Vec<String> = parts
+        .iter()
+        .map(|part| match part {
+            Piece::Text(text) => text.clone(),
+            Piece::Number(digits) => format!("{number:0width$}", width = usize::from(*digits)),
+        })
+        .collect();
+    let name = parts.join("_") + extension;
+    if is_device(&name) {
+        format!("_{name}")
+    } else {
+        name
+    }
+}
+
+/// The name without its extension, and the extension with its dot.
+pub fn split(name: &str) -> (&str, &str) {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    }
+}
+
+/// Without the units that are no characters and stand in a name as `<D83D>`.
+fn without_broken(name: &str) -> String {
+    let mut rest = name;
+    let mut text = String::new();
+    while let Some(start) = rest.find('<') {
+        text.push_str(&rest[..start]);
+        rest = rest[start..]
+            .find('>')
+            .map_or("", |end| &rest[start + end + 1..]);
+    }
+    text + rest
+}
+
+/// Windows ignores the letter case. The few letters for which it follows other rules than
+/// Unicode are left to `ops`, which refuses a name that is taken.
+pub fn key(name: &str) -> String {
+    name.chars()
+        .map(|c| {
+            let mut upper = c.to_uppercase();
+            match (upper.next(), upper.next()) {
+                (Some(upper), None) => upper,
+                _ => c,
+            }
+        })
+        .collect()
+}
+
+/// The same rules as in `ops`, so that the interface can show the problem at once.
+pub fn check(name: &str) -> Result<(), ErrorCode> {
+    let invalid = |c: char| c < ' ' || r#"<>:"/\|?*"#.contains(c);
+    if name.is_empty() || name.contains(invalid) || name.ends_with([' ', '.']) || is_device(name) {
+        return Err(ErrorCode::InvalidName);
+    }
+    if name.encode_utf16().count() > LONGEST {
+        return Err(ErrorCode::PathTooLong);
+    }
+    Ok(())
+}
+
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
+    let stem = stem.to_ascii_uppercase();
+    if ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"].contains(&stem.as_str()) {
+        return true;
+    }
+    let number = stem.strip_prefix("COM").or(stem.strip_prefix("LPT"));
+    number.is_some_and(|number| {
+        let mut digits = number.chars();
+        digits.next().is_some_and(|c| "123456789¹²³".contains(c)) && digits.next().is_none()
+    })
+}
+
+/// What a model wrote as part of a name, or as the name of a folder, in a form that Windows
+/// accepts and that looks like what it is. `None` when nothing is left.
+pub fn clean(text: &str) -> Option<String> {
+    let mut clean = String::new();
+    for c in asking::visible(text).take(LONGEST_LABEL) {
+        let c = if r#"<>:"/\|?*"#.contains(c) { ' ' } else { c };
+        if c.is_whitespace() {
+            if !clean.ends_with(' ') {
+                clean.push(' ');
+            }
+        } else {
+            clean.push(c);
+        }
+    }
+    // At the start, `.` and `~` mark files that applications hide or delete.
+    let clean = clean
+        .trim_start_matches([' ', '.', '~', '$'])
+        .trim_end_matches([' ', '.']);
+    match clean {
+        "" => None,
+        name if is_device(name) => Some(format!("_{name}")),
+        name => Some(name.to_owned()),
+    }
+}
+
+/// A sentence that a model wrote, on one line.
+pub fn sentence(text: &str) -> Option<String> {
+    Some(asking::line(text, 400)).filter(|text| !text.is_empty())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const OCTOBER: i64 = 1_792_281_600_000; // 2026-10-18 00:00 UTC
+
+    fn source(name: &str) -> Source {
+        Source {
+            folder: "/f".into(),
+            name: name.into(),
+            ..Source::default()
+        }
+    }
+
+    fn photo(name: &str, label: &str) -> Source {
+        Source {
+            taken_ms: Some(OCTOBER),
+            label: Some(label.into()),
+            ..source(name)
+        }
+    }
+
+    fn existing(names: &[&str]) -> Existing {
+        let mut existing = Existing::default();
+        existing.insert("/f".into(), names.iter().map(|name| (*name).to_owned()));
+        existing
+    }
+
+    fn rules() -> Vec<NameRule> {
+        let format = DateFormat::Dashes;
+        vec![
+            NameRule::Taken { format },
+            NameRule::Content,
+            NameRule::Number { digits: 2 },
+        ]
+    }
+
+    fn names(named: &[Named]) -> Vec<&str> {
+        named.iter().map(|named| &*named.name).collect()
+    }
+
+    #[test]
+    fn parts_are_joined_and_the_same_ones_counted() {
+        let sources = [
+            photo("a.JPG", "建筑"),
+            photo("b.jpg", "人像"),
+            photo("c.png", "建筑"),
+            // No date.
+            Source {
+                label: Some("建筑".into()),
+                ..source("d.jpg")
+            },
+            source("e"),
+        ];
+        let named = compose(
+            &sources,
+            &[Wish::Rules; 5],
+            &rules(),
+            Existing::default(),
+            Date::of,
+        );
+        assert_eq!(
+            names(&named),
+            [
+                "2026-10-18_建筑_01.JPG",
+                "2026-10-18_人像_01.jpg",
+                "2026-10-18_建筑_02.png",
+                "建筑_01.jpg",
+                "01"
+            ]
+        );
+        assert!(named.iter().all(|named| named.problem.is_none()));
+    }
+
+    #[test]
+    fn dates_have_the_day_of_the_user() {
+        let day = |ms| Date::of(ms + 9 * 3_600_000);
+        let late = Source {
+            modified_ms: Some(OCTOBER - 1),
+            ..source("a.txt")
+        };
+        for (format, expected) in [
+            (DateFormat::Dashes, "2026-10-18.txt"),
+            (DateFormat::Compact, "20261018.txt"),
+            (DateFormat::Month, "2026-10.txt"),
+            (DateFormat::Year, "2026.txt"),
+        ] {
+            let rules = [NameRule::Modified { format }];
+            let none = Existing::default();
+            let named = compose(
+                std::slice::from_ref(&late),
+                &[Wish::Rules],
+                &rules,
+                none,
+                day,
+            );
+            assert_eq!(named[0].name, expected);
+        }
+    }
+
+    #[test]
+    fn numbers_go_on_after_names_that_others_have() {
+        let sources = [
+            photo("a.jpg", "x"),
+            photo("b.jpg", "x"),
+            photo("c.jpg", "x"),
+        ];
+        let others = existing(&["a.jpg", "b.jpg", "c.jpg", "2026-10-18_X_02.JPG"]);
+        let named = compose(&sources, &[Wish::Rules; 3], &rules(), others, Date::of);
+        assert_eq!(
+            names(&named),
+            [
+                "2026-10-18_x_01.jpg",
+                "2026-10-18_x_03.jpg",
+                "2026-10-18_x_04.jpg"
+            ]
+        );
+        let renumbered = Renumbered {
+            existing: "2026-10-18_X_02.JPG".into(),
+            number: 3,
+        };
+        assert_eq!(named[1].renumbered, Some(renumbered));
+        assert_eq!(named[2].renumbered, None);
+    }
+
+    #[test]
+    fn a_name_that_an_item_of_the_plan_gives_up_is_free() {
+        let sources = [source("1.txt"), source("2.txt"), source("3.txt")];
+        let rules = [NameRule::Number { digits: 1 }];
+        let all = ["1.txt", "2.txt", "3.txt"];
+        let wishes = [Wish::Keep, Wish::Rules, Wish::Rules];
+        let named = compose(&sources, &wishes, &rules, existing(&all), Date::of);
+        assert_eq!(names(&named), ["1.txt", "2.txt", "3.txt"]);
+        let wishes = [Wish::Own("3.txt"), Wish::Rules, Wish::Rules];
+        let named = compose(&sources, &wishes, &rules, existing(&all), Date::of);
+        assert_eq!(names(&named), ["3.txt", "1.txt", "2.txt"]);
+        assert!(named.iter().all(|named| named.problem.is_none()));
+    }
+
+    #[test]
+    fn problems_are_told() {
+        let sources = [source("a.txt"), source("b.txt"), source("c.txt")];
+        let all = existing(&["a.txt", "b.txt", "c.txt", "other.txt"]);
+        let own = |names: [&'static str; 3]| names.map(Wish::Own);
+        let problems = |wishes: &[Wish], rules: &[NameRule]| {
+            let named = compose(&sources, wishes, rules, all.clone(), Date::of);
+            named.into_iter().map(|n| n.problem).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            problems(&own(["OTHER.txt", "same", "SAME"]), &[]),
+            [
+                Some(ErrorCode::AlreadyExists),
+                None,
+                Some(ErrorCode::AlreadyExists)
+            ]
+        );
+        let long: &'static str = "x".repeat(256).leak();
+        assert_eq!(
+            problems(&own(["", "a/b", long]), &[]),
+            [
+                Some(ErrorCode::InvalidName),
+                Some(ErrorCode::InvalidName),
+                Some(ErrorCode::PathTooLong)
+            ]
+        );
+        let text = |text: &str| NameRule::Text { text: text.into() };
+        assert_eq!(
+            problems(&[Wish::Rules; 3], &[text("same")]),
+            [
+                None,
+                Some(ErrorCode::AlreadyExists),
+                Some(ErrorCode::AlreadyExists)
+            ]
+        );
+        assert_eq!(
+            problems(&[Wish::Rules; 3], &[text("a:b"), NameRule::Original]),
+            [Some(ErrorCode::InvalidName); 3]
+        );
+        // Nothing to make a name of.
+        let named = compose(
+            &sources,
+            &[Wish::Rules; 3],
+            &[NameRule::Content, text(" . ")],
+            all,
+            Date::of,
+        );
+        assert_eq!(names(&named), ["a.txt", "b.txt", "c.txt"]);
+    }
+
+    #[test]
+    fn rules_are_checked() {
+        let number = |digits| NameRule::Number { digits };
+        assert!(are_valid(&[NameRule::Content, number(6)]));
+        for wrong in [vec![number(0)], vec![number(7)], vec![number(1), number(2)]] {
+            assert!(!are_valid(&wrong));
+        }
+    }
+
+    #[test]
+    fn what_a_model_writes_becomes_a_harmless_part() {
+        for (text, expected) in [
+            ("建筑", Some("建筑")),
+            (" a\n\tb ", Some("a b")),
+            (r"..\..\Windows/System32", Some("Windows System32")),
+            ("photo\u{202E}gpj.exe", Some("photogpj.exe")),
+            ("NUL", Some("_NUL")),
+            ("com1.txt", Some("_com1.txt")),
+            ("~gf-1", Some("gf-1")),
+            ("...", None),
+            ("\u{200B}", None),
+        ] {
+            assert_eq!(clean(text).as_deref(), expected, "{text:?}");
+        }
+        assert_eq!(clean(&"长".repeat(500)).unwrap().chars().count(), 60);
+    }
+
+    #[test]
+    fn names_with_broken_characters_lose_only_those() {
+        let rules = [NameRule::Original, NameRule::Text { text: "x".into() }];
+        let named = compose(
+            &[source("a<D83D>b.txt")],
+            &[Wish::Rules],
+            &rules,
+            Existing::default(),
+            Date::of,
+        );
+        assert_eq!(named[0].name, "ab_x.txt");
+        assert_eq!(named[0].problem, None);
+    }
+
+    /// Small numbers that look random and are the same in every run.
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            (self.0 % sides as u64) as usize
+        }
+
+        fn pick<T: Clone>(&mut self, of: &[T]) -> T {
+            of[self.roll(of.len())].clone()
+        }
+    }
+
+    #[test]
+    fn no_two_items_ever_get_the_same_name() {
+        let long = "很长的名称".repeat(60);
+        let labels = [
+            "a",
+            "A",
+            "NUL",
+            "1",
+            "a_1",
+            "../x",
+            "\u{202E}b",
+            &long,
+            " ",
+            "b.",
+        ];
+        let endings = ["", ".txt", ".TXT", ".jpg"];
+        let mut dice = Dice(0x1234_5678_9ABC_DEF1);
+        for round in 0..3_000 {
+            let mut all: Vec<String> = vec![];
+            for _ in 0..12 {
+                let stem =
+                    dice.pick(&["a", "a_1", "a_01", "A_2", "1", "2", "_NUL", "b", "02", "c"]);
+                let name = format!("{stem}{}", dice.pick(&endings));
+                if !all.iter().any(|other| key(other) == key(&name)) {
+                    all.push(name);
+                }
+            }
+            let sources: Vec<Source> = all[..all.len() / 2 + 1]
+                .iter()
+                .map(|name| Source {
+                    label: clean(dice.pick(&labels)),
+                    taken_ms: dice.pick(&[None, Some(OCTOBER), Some(i64::MAX)]),
+                    ..source(name)
+                })
+                .collect();
+            let own = ["mine.txt", "a_1.txt", "bad?"];
+            let wishes: Vec<Wish> = sources
+                .iter()
+                .map(|_| match dice.roll(6) {
+                    0 => Wish::Keep,
+                    1 => Wish::Own(dice.pick(&own)),
+                    _ => Wish::Rules,
+                })
+                .collect();
+            let format = DateFormat::Year;
+            let mut rules = vec![
+                NameRule::Content,
+                NameRule::Original,
+                NameRule::Taken { format },
+                NameRule::Text { text: "a".into() },
+            ];
+            rules.retain(|_| dice.roll(2) == 0);
+            let numbered = dice.roll(3) > 0;
+            if numbered {
+                let digits = dice.roll(6) as u8 + 1;
+                rules.insert(dice.roll(rules.len() + 1), NameRule::Number { digits });
+            }
+            let all: Vec<&str> = all.iter().map(String::as_str).collect();
+            let named = compose(&sources, &wishes, &rules, existing(&all), Date::of);
+            assert_eq!(named.len(), sources.len());
+
+            let mut seen: HashSet<String> = all[sources.len()..].iter().map(|n| key(n)).collect();
+            for ((source, named), wish) in sources.iter().zip(&named).zip(&wishes) {
+                if named.problem.is_some() {
+                    assert!(!numbered || *wish != Wish::Rules, "{round}: {named:?}");
+                    continue;
+                }
+                assert!(check(&named.name).is_ok(), "{round}: {named:?}");
+                assert!(seen.insert(key(&named.name)), "{round}: {named:?} {all:?}");
+                if *wish == Wish::Rules {
+                    assert_eq!(split(&named.name).1, split(&source.name).1);
+                }
+            }
+        }
+    }
+}
