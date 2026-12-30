@@ -8,12 +8,16 @@ const stopsIn = (element: Element): HTMLElement[] =>
     (each) => each.tabIndex >= 0 && each.checkVisibility({ visibilityProperty: true }),
   );
 
-/** What gets the keyboard first: what asks for it, a text field, or else the first control. */
+/**
+ * What gets the keyboard first: what asks for it, a text field, the main button, or else
+ * the first control.
+ */
 export function firstField(element: Element): HTMLElement | undefined {
   const stops = stopsIn(element);
   return (
     stops.find((each) => each.matches("[data-initial-focus]")) ??
     stops.find((each) => each.matches("input:is([type='text'], :not([type])), textarea")) ??
+    stops.find((each) => each.matches("[type='submit']")) ??
     stops[0]
   );
 }

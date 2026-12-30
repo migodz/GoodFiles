@@ -1,6 +1,14 @@
 import css from "./keys.module.css";
 
-const SIGNS: Record<string, string> = { Up: "↑", Down: "↓", Left: "←", Right: "→" };
+const SIGNS: Record<string, string> = {
+  Up: "↑",
+  Down: "↓",
+  Left: "←",
+  Right: "→",
+  PageUp: "Page Up",
+  PageDown: "Page Down",
+  "-": "−",
+};
 const keysOf = (shortcut: string) => shortcut.split(/\+(?!$)/).map((key) => SIGNS[key] ?? key);
 
 /** Plain text, as in menus and tooltips. */
