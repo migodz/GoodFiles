@@ -578,7 +578,7 @@
 - **恢复单项默认值：** 录制时点击“恢复默认”，该命令恢复全部预设的组合，包括不能录制的单独按键，不显示确认对话框。预设的组合已用于其他命令时，按“与其他命令重复”处理。
 - 与其他命令重复时，只在两者作用范围重叠时提示。选择“保存”后，只从原命令中移除重复的组合，其余组合保留；原命令没有其他组合时显示“未设置”。
 - 任何修改均使方案变为“自定义方案”。切换到其他方案时，自定义内容保留，可再次选用。
-- “恢复默认”打开确认对话框（`dialog.restoreShortcuts.title`、`dialog.restoreShortcuts.description`、`dialog.restoreShortcuts.confirm`），确认后删除自定义内容并选用默认方案，全局搜索快捷键同时恢复为 Ctrl Alt F。
+- “恢复默认”打开确认对话框（`dialog.restoreShortcuts.title`、`dialog.restoreShortcuts.description`、`dialog.restoreShortcuts.confirm`），确认后删除自定义内容并选用默认方案，全局搜索快捷键同时恢复为 Ctrl Alt F。Ctrl Alt F 已被其他应用占用时，保留原有的组合，其余设置照常恢复，并在该行显示 `settings.shortcuts.conflictInUse`。
 - “在任何应用中搜索”（`shortcuts.globalSearch`）与“常规”中的全局搜索快捷键为同一设置。
 
 ### 窗口尺寸与语言
@@ -749,7 +749,7 @@
 | 内容 | 处理 |
 |---|---|
 | 各页的设置项、快捷键方案与自定义内容 | 恢复默认值，“操作记录”的保留期限除外 |
-| 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用 |
+| 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用。已被其他应用占用时，保留原有的组合，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts) |
 | 登录 Windows 后在后台运行 | 恢复为开。`settings.reset` 不包含 `Integration.start_with_windows`，须另以 `shell.setIntegration` 写入，默认文件管理器的状态不变 |
 | AI 功能与 MCP 服务 | 关闭，即恢复 `ai.enabled` 与 `mcp.enabled` 的默认值。API 密钥、已下载的模型、已连接的应用及其权限保留，重新启用后可继续使用 |
 | 标签、收藏、排除的文件夹、索引位置、各类记录及其保留期限、默认文件管理器 | 保持不变。执行 `settings.reset` 时须列出要恢复的设置项，且不包含 `settings.historyDays`。不得以空列表重置全部设置，否则较早的记录会被清除 |
