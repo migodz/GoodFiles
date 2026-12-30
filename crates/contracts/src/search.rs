@@ -32,7 +32,25 @@ pub struct SearchParams {
     pub text: String,
     pub scope: SearchScope,
     pub filters: SearchFilters,
+    pub order: SearchOrder,
+    /// Opposite of the usual direction, which is best, newest, largest and A first.
+    pub reversed: bool,
     pub limit: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub enum SearchOrder {
+    /// How well the name or the text matches.
+    Relevance,
+    Name,
+    Modified,
+    Size,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct SearchSession {
+    pub session: u32,
 }
 
 /// How the text matched, best first.
@@ -77,6 +95,9 @@ pub struct Excerpt {
     pub page: Option<u32>,
 }
 
+/// The answer to a query. For a folder outside the index the first answer comes at once, and
+/// more results follow as `search.resultsChanged`, sent to the window that asked, while its
+/// files are read; each of them replaces the one before.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct SearchResults {
@@ -86,6 +107,16 @@ pub struct SearchResults {
     pub elapsed_ms: f64,
     /// Some locations are still being indexed.
     pub incomplete: bool,
+    /// Set while a folder outside the index is being read. `null` in the last results.
+    pub reading: Option<SearchProgress>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SearchProgress {
+    /// Files and folders looked at so far. Their total number is unknown.
+    pub items: u32,
+    /// The folder that is being read.
+    pub folder: String,
 }
 
 /// Matches short lists that are not files: commands, settings, folders to move to.
@@ -150,6 +181,8 @@ pub struct IndexStatus {
     pub locations: Vec<IndexedLocation>,
     /// Folders left out, with everything below them.
     pub excluded: Vec<String>,
+    /// Documents whose contents are still to be read.
+    pub pending_contents: u32,
     pub disk_bytes: f64,
 }
 
@@ -168,6 +201,8 @@ pub struct RebuildParams {
 contract! {
     commands {
         Search = "search.query" (SearchParams) -> SearchResults;
+        /// Ends the query of a session. Closing the window does so as well.
+        CancelSearch = "search.cancel" (SearchSession) -> Empty;
         MatchTextList = "search.matchTexts" (MatchTexts) -> TextMatches;
         HighlightListing = "search.highlightListing" (ListingHighlights) -> Highlights;
         GetIndexStatus = "search.indexStatus" (Empty) -> IndexStatus;
@@ -175,6 +210,7 @@ contract! {
         RebuildIndex = "search.rebuild" (RebuildParams) -> Empty;
     }
     events {
+        SearchResults = "search.resultsChanged";
         IndexStatus = "search.indexStatusChanged";
     }
 }

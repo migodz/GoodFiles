@@ -276,7 +276,11 @@ export type IndexStatus = { locations: Array<IndexedLocation>,
 /**
  * Folders left out, with everything below them.
  */
-excluded: Array<string>, diskBytes: number, };
+excluded: Array<string>, 
+/**
+ * Documents whose contents are still to be read.
+ */
+pendingContents: number, diskBytes: number, };
 
 export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, updatedMs: number | null, 
 /**
@@ -763,19 +767,46 @@ export type SearchHit = { path: string, name: string, kind: FileKind, size: numb
  */
 excerpt: Excerpt | null, };
 
+export type SearchOrder = "relevance" | "name" | "modified" | "size";
+
 export type SearchParams = { 
 /**
  * Replaces the running query of the same session, so stale results never arrive.
  */
-session: number, text: string, scope: SearchScope, filters: SearchFilters, limit: number, };
+session: number, text: string, scope: SearchScope, filters: SearchFilters, order: SearchOrder, 
+/**
+ * Opposite of the usual direction, which is best, newest, largest and A first.
+ */
+reversed: boolean, limit: number, };
 
+export type SearchProgress = { 
+/**
+ * Files and folders looked at so far. Their total number is unknown.
+ */
+items: number, 
+/**
+ * The folder that is being read.
+ */
+folder: string, };
+
+/**
+ * The answer to a query. For a folder outside the index the first answer comes at once, and
+ * more results follow as `search.resultsChanged`, sent to the window that asked, while its
+ * files are read; each of them replaces the one before.
+ */
 export type SearchResults = { session: number, hits: Array<SearchHit>, total: number, elapsedMs: number, 
 /**
  * Some locations are still being indexed.
  */
-incomplete: boolean, };
+incomplete: boolean, 
+/**
+ * Set while a folder outside the index is being read. `null` in the last results.
+ */
+reading: SearchProgress | null, };
 
 export type SearchScope = "names" | "contents";
+
+export type SearchSession = { session: number, };
 
 /**
  * Text that logs and error messages never show.
@@ -1004,6 +1035,7 @@ export interface Commands {
   "ops.journalChanges": { params: JournalChangesQuery; result: JournalChanges };
   "ops.clearJournal": { params: Empty; result: Empty };
   "search.query": { params: SearchParams; result: SearchResults };
+  "search.cancel": { params: SearchSession; result: Empty };
   "search.matchTexts": { params: MatchTexts; result: TextMatches };
   "search.highlightListing": { params: ListingHighlights; result: Highlights };
   "search.indexStatus": { params: Empty; result: IndexStatus };
@@ -1075,6 +1107,7 @@ export interface Events {
   "ops.itemsChanged": ItemsChanged;
   "ops.checksums": Checksums;
   "ops.differences": Differences;
+  "search.resultsChanged": SearchResults;
   "search.indexStatusChanged": IndexStatus;
   "media.editProgress": EditProgress;
   "library.changed": LibraryChanged;
