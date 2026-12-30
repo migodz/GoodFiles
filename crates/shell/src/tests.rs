@@ -33,7 +33,7 @@ fn items(paths: &[&Path]) -> Vec<ItemRef> {
     paths.iter().map(path).collect()
 }
 
-/// A new folder, removed at the end.
+/// A new folder with one text file in it, removed at the end.
 struct Folder(PathBuf);
 
 impl Folder {
@@ -41,7 +41,12 @@ impl Folder {
         let folder =
             crate::items::tests::temp_dir().join(format!("gf-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("说明.txt"), "x").unwrap();
         Self(folder)
+    }
+
+    fn file(&self) -> PathBuf {
+        self.0.join("说明.txt")
     }
 }
 
@@ -55,6 +60,7 @@ impl Drop for Folder {
 fn a_request_without_items_is_invalid() {
     let none = || ShellItems { items: vec![] };
     let invalid = Some(ErrorCode::InvalidRequest);
+    assert_eq!(code::<GetOpenWithApps>(none()), invalid);
     assert_eq!(code::<ShowInExplorer>(none()), invalid);
 }
 
@@ -82,7 +88,36 @@ fn a_path_can_be_longer_than_260_characters() {
     let one = || ShellItems {
         items: items(&[&file]),
     };
+    assert_eq!(code::<GetOpenWithApps>(one()), None);
     // Windows may not be able to do the rest. It must not say that the file is gone.
     let gone = Some(ErrorCode::NotFound);
     assert_ne!(code::<ShowInExplorer>(one()), gone);
+}
+
+#[test]
+fn applications_are_asked_for_only_about_files_that_exist() {
+    let folder = Folder::new("types");
+    let named_like_a_file = folder.0.join("合同.txt");
+    std::fs::create_dir(&named_like_a_file).unwrap();
+    let apps = |path: &Path| {
+        let params = ShellItems {
+            items: items(&[path]),
+        };
+        let apps = runtime().context().call::<GetOpenWithApps>(params);
+        apps.map(|apps| apps.apps.len()).map_err(|error| error.code)
+    };
+    assert_eq!(apps(&named_like_a_file), Ok(0));
+    assert_eq!(apps(&folder.0.join("没有.txt")), Err(ErrorCode::NotFound));
+}
+
+#[test]
+fn applications_for_a_text_file_are_listed_once() {
+    let folder = Folder::new("apps");
+    let params = ShellItems {
+        items: items(&[&folder.file(), &folder.file()]),
+    };
+    let apps = runtime().context().call::<GetOpenWithApps>(params).unwrap();
+    let defaults = apps.apps.iter().filter(|app| app.default).count();
+    assert!(defaults <= 1);
+    assert!(apps.apps.iter().all(|app| !app.name.is_empty()));
 }
