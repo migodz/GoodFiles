@@ -10,10 +10,15 @@ use windows::Win32::Graphics::Imaging::{
     IWICBitmapSource, IWICImagingFactory, WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
     WICDecodeMetadataCacheOnDemand,
 };
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
 };
-use windows::Win32::UI::Shell::{SHCreateMemStream, SHDefExtractIconW, SHLoadIndirectString};
+use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+use windows::Win32::UI::Shell::{
+    SHCreateMemStream, SHDefExtractIconW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW, SHGetImageList, SHIL_EXTRALARGE, SHLoadIndirectString,
+};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 use windows::core::{HSTRING, Interface, Result};
 
@@ -69,6 +74,32 @@ fn found(location: &str, index: i32) -> Option<String> {
     // SAFETY: our own icon, which nothing uses after this.
     let _ = unsafe { DestroyIcon(icon) };
     Some(address(&png.ok()?))
+}
+
+/// The icon of a type of file. Needs an apartment.
+pub fn of_type(extension: &str) -> Option<String> {
+    let mut info = SHFILEINFOW::default();
+    let name = HSTRING::from(format!("a.{extension}"));
+    // SAFETY: the text and `info` live until the calls return; the icon is our own and
+    // destroyed once.
+    unsafe {
+        let found = SHGetFileInfoW(
+            &name,
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut info),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX,
+        );
+        if found == 0 {
+            return None;
+        }
+        // 48 pixels; the next size is smaller than `SIZE`.
+        let icons: IImageList = SHGetImageList(SHIL_EXTRALARGE.cast_signed()).ok()?;
+        let icon = icons.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok()?;
+        let png = png(icon);
+        let _ = DestroyIcon(icon);
+        Some(address(&png.ok()?))
+    }
 }
 
 /// Packages may bring much larger pictures than what is drawn.
@@ -203,6 +234,8 @@ mod tests {
     fn an_icon_of_windows_becomes_a_picture() {
         let address = sta::run(|| Ok(at("shell32.dll", 0))).unwrap().unwrap();
         // The first bytes of every PNG file.
+        assert!(address.starts_with("data:image/png;base64,iVBORw0KGgo"));
+        let address = sta::run(|| Ok(of_type("txt"))).unwrap().unwrap();
         assert!(address.starts_with("data:image/png;base64,iVBORw0KGgo"));
         assert_eq!(sta::run(|| Ok(at("C:\\没有.dll", 0))), Ok(None));
     }

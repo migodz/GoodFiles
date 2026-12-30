@@ -29,6 +29,8 @@ mod items;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+mod new_types;
+#[cfg(windows)]
 mod open;
 #[cfg(windows)]
 mod permissions;
@@ -90,6 +92,7 @@ impl Module for Shell {
             details::register(builder, &self.asked, &self.replacer);
             explorer::register(builder);
             facts::register(builder, &self.asked);
+            new_types::register(builder);
             open::register(builder);
             permissions::register(builder, &self.asked);
             pick::register(builder);
