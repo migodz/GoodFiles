@@ -6,7 +6,8 @@ import { defineConfig } from "@playwright/test";
 const port = process.env.PORT ?? "4173";
 
 export default defineConfig({
-  testDir: "ui/app/e2e",
+  testDir: ".",
+  testMatch: ["ui/app/e2e/**/*.spec.ts", "tools/perf/**/*.spec.ts"],
   outputDir: "test-results",
   timeout: 10_000,
   expect: { timeout: 3_000 },
