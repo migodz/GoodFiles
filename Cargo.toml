@@ -13,6 +13,7 @@ publish = false
 # Every third-party dependency is declared here and used with `workspace = true`.
 # One owner edits this table; see docs/architecture/modules.md.
 [workspace.dependencies]
+gf-access = { path = "crates/access" }
 gf-ai = { path = "crates/ai" }
 gf-browse = { path = "crates/browse" }
 gf-contracts = { path = "crates/contracts" }
@@ -27,6 +28,8 @@ gf-search = { path = "crates/search" }
 gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
 gf-worker = { path = "crates/worker" }
+
+zip = { version = "9.10", default-features = false, features = ["aes-crypto", "bzip2", "deflate-flate2-zlib-rs", "deflate64", "lzma", "ppmd", "xz", "zstd"] }
 
 rayon = "1"
 # The one SQLite of the application, built from source so that every computer has the same.
