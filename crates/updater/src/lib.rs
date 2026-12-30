@@ -5,6 +5,7 @@ mod engine;
 mod feed;
 #[cfg(windows)]
 mod http;
+mod priority;
 
 pub use engine::{Settings, Setup, Status, Transport, Updater, Web};
 pub use feed::Channel;

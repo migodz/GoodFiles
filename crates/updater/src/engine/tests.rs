@@ -29,10 +29,12 @@ fn version(text: &str) -> Version {
 #[derive(Default)]
 struct Server {
     files: Mutex<HashMap<String, Vec<u8>>>,
-    /// Until it changes, requests whose address ends like this wait or fail.
+    /// Until it changes, requests whose address contains this wait or fail.
     silent: Mutex<&'static str>,
     offline: Mutex<&'static str>,
     requests: Mutex<Vec<(String, Instant)>>,
+    /// Whether the thread was in background mode, for each request.
+    modes: Mutex<Vec<bool>>,
 }
 
 impl Server {
@@ -91,8 +93,8 @@ impl Server {
         requests.iter().map(|(url, _)| url.clone()).collect()
     }
 
-    fn wait_for(&self, end: &str) {
-        eventually(|| self.requests().iter().any(|url| url.ends_with(end)));
+    fn wait_for(&self, part: &str) {
+        eventually(|| self.requests().iter().any(|url| url.contains(part)));
     }
 }
 
@@ -111,9 +113,11 @@ impl Connection<'_> {
     fn answer(&self, url: &str) -> Result<Vec<u8>, FetchError> {
         let requests = &self.0.requests;
         requests.lock().unwrap().push((url.into(), Instant::now()));
+        let mode = priority::is_background();
+        self.0.modes.lock().unwrap().push(mode);
         let applies = |to: &Mutex<&'static str>| {
-            let end = *to.lock().unwrap();
-            !end.is_empty() && url.ends_with(end)
+            let part = *to.lock().unwrap();
+            !part.is_empty() && url.contains(part)
         };
         while applies(&self.0.silent) {
             if (self.1)() {
@@ -386,7 +390,7 @@ fn the_time_of_the_last_check_is_kept() {
     let later = SystemTime::now() + NAP * 9;
     let last = LastCheck {
         time: Some(later),
-        offered: None,
+        ..LastCheck::default()
     };
     for content in [serde_json::to_vec(&last).unwrap(), b"damaged".to_vec()] {
         let before = computer.server.requests().len();
@@ -428,9 +432,9 @@ fn automatic_checks_fail_silently_and_less_and_less_often() {
     *computer.server.offline.lock().unwrap() = ".pkg";
     assert_eq!(session.last(), Status::Idle, "goes on by itself");
     *computer.server.offline.lock().unwrap() = "";
-    let reports = std::iter::from_fn(|| Some(session.last()));
-    let hidden = |status: &Status| *status == Status::Idle;
-    assert_eq!(reports.skip_while(hidden).next(), Some(ready("1.1.0")));
+    let mut reports = std::iter::from_fn(|| Some(session.last()));
+    let shown = reports.find(|status| *status != Status::Idle);
+    assert_eq!(shown, Some(ready("1.1.0")));
 }
 
 #[test]
@@ -506,7 +510,8 @@ fn turning_automatic_updates_off_ends_a_download() {
     *computer.server.silent.lock().unwrap() = ".pkg";
     let session = computer.start(true, SOON);
     for request in [Request::Automatic, Request::Check] {
-        session.updater.shared.ask(request);
+        session.updater.shared.lock().ask(request);
+        session.updater.shared.wake.notify_one();
         eventually(|| matches!(session.updater.status(), Status::Downloading { .. }));
         session.updater.configure(settings(false));
         assert_eq!(session.last(), available("1.1.0"), "{request:?}");
@@ -651,13 +656,27 @@ fn leaving_the_preview_channel_changes_nothing_else() {
     session.wait();
     session.updater.configure(settings(true));
     assert_eq!(session.last(), ready("1.2.0"), "a stable version stays");
+    drop(session);
+
+    let repair = "1.2.0-preview.1+2";
+    computer.install(repair);
+    computer.store(State {
+        next: Some(repair.into()),
+        ..State::new("1.2.0-preview.1".into())
+    });
+    *computer.server.offline.lock().unwrap() = STABLE;
+    let session = computer.start_with(preview(false), SOON);
+    session.wait();
+    session.updater.configure(settings(false));
+    session.wait();
+    assert_eq!(computer.next().as_deref(), Some(repair));
 }
 
 #[test]
 fn leaving_the_preview_channel_ends_the_download_of_a_preview() {
     for (silent, is_requested) in [
-        ("preview.1-x64.pkg", false),
-        ("preview.1-x64.pkg", true),
+        ("GoodFiles-1.2.0-preview.1-", false),
+        ("GoodFiles-1.2.0-preview.1-", true),
         ("?per_page=20", false),
         ("?per_page=20", true),
     ] {
@@ -735,10 +754,14 @@ fn another_channel_does_not_install_a_version_that_did_not_work() {
 #[test]
 fn a_download_that_keeps_failing_does_not_start_again_with_the_application() {
     let computer = Computer::new();
+    let timing = || Timing {
+        day: NAP * 24,
+        ..SOON
+    };
     computer.server.release("1.1.0", &KEY);
     computer.server.damage("1.1.0");
     for _ in 0..3 {
-        let session = computer.start(true, SOON);
+        let session = computer.start(true, timing());
         eventually(|| computer.server.downloads() == 1);
         // The failure is stored before the last status.
         eventually(|| session.updater.status() == Status::Idle);
@@ -754,26 +777,26 @@ fn a_download_that_keeps_failing_does_not_start_again_with_the_application() {
         fs::write(&file, serde_json::to_vec(&last).unwrap()).unwrap();
     };
     earlier(1);
-    let session = computer.start(true, SOON);
+    let session = computer.start(true, timing());
     eventually(|| computer.server.downloads() == 2);
     session.last();
     drop(session);
     earlier(1);
-    let session = computer.start(true, SOON);
+    let session = computer.start(true, timing());
     thread::sleep(MOMENT);
     assert_eq!(computer.server.downloads(), 2);
     drop(session);
 
     // Another version has not failed yet.
     computer.server.release("1.1.1", &KEY);
-    *computer.server.silent.lock().unwrap() = "1.1.1-x64.pkg";
+    *computer.server.silent.lock().unwrap() = "GoodFiles-1.1.1-";
     earlier(1);
-    let session = computer.start(true, SOON);
-    computer.server.wait_for("1.1.1-x64.pkg");
+    let session = computer.start(true, timing());
+    computer.server.wait_for("GoodFiles-1.1.1-");
     drop(session);
     eventually(|| Arc::strong_count(&computer.server) == 1);
     *computer.server.silent.lock().unwrap() = "";
-    assert_eq!(computer.start(true, SOON).last(), ready("1.1.1"));
+    assert_eq!(computer.start(true, timing()).last(), ready("1.1.1"));
 }
 
 #[test]
@@ -841,6 +864,35 @@ fn a_release_has_a_limited_length() {
     let reason = FetchError::Unexpected("too long").to_string();
     let session = computer.start(false, SOON);
     assert_eq!(session.check(), Status::CheckFailed { reason });
+}
+
+/// Whoever waits for a lock would otherwise wait for a thread that nobody lets run.
+#[test]
+fn only_the_preparation_runs_in_the_background() {
+    if !priority::is_supported() {
+        return;
+    }
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    let (sender, reports) = channel();
+    let setup = Setup {
+        installation: Some(computer.installation.clone()),
+        keys: vec![PublicKey::of(&KEY)],
+        data: computer.installation.root().into(),
+        settings: settings(true),
+    };
+    let _updater = Updater::with(SOON, setup, computer.server.clone(), move |status| {
+        let _ = sender.send((status.clone(), priority::is_background()));
+    });
+    loop {
+        let (status, is_background) = reports.recv_timeout(LONG).unwrap();
+        assert!(!is_background, "{status:?}");
+        if status == ready("1.1.0") {
+            break;
+        }
+    }
+    let modes = computer.server.modes.lock().unwrap().clone();
+    assert_eq!(modes, [false, true], "the release, the package");
 }
 
 /// Changes the state while version 1.1.0 is being downloaded.
@@ -923,9 +975,15 @@ fn development_builds_check_nothing() {
 
     // Nothing takes requests here, so this looks at the wait itself.
     updater.shared.lock().asked = None;
-    let later = SystemTime::now() + NAP;
-    let due = updater.shared.next(later, NAP);
-    assert_eq!(due, Some(Request::Automatic), "the clock was set back");
+    let next = |clock, wait| {
+        let since = Instant::now();
+        let request = updater.shared.next(Moment(clock, since), wait);
+        assert_eq!(request, Some(Request::Automatic));
+        since.elapsed()
+    };
+    let now = SystemTime::now();
+    assert!(next(now + NAP, MOMENT) >= MOMENT, "the clock was set back");
+    assert!(next(now - NAP, NAP) < LONG, "the computer was asleep");
 }
 
 /// A folder in place of the lock is refused in the same way as a folder of the administrator.

@@ -22,6 +22,12 @@ pub enum Channel {
     Preview,
 }
 
+impl Channel {
+    pub fn offers(self, version: &Version) -> bool {
+        self == Self::Preview || version.pre.is_empty()
+    }
+}
+
 /// Downloads the signed `release.json` of the newest release. `None` when nothing is released.
 /// `get` takes an address and the most bytes to accept, see [`crate::Web::get`].
 pub fn newest(
@@ -72,7 +78,12 @@ pub fn package_address(version: &Version) -> String {
 /// Later ones do more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Request {
+    /// Automatic updates were turned off, so the user now decides about what was found.
+    Show,
     Automatic,
+    /// The channel has changed. The user waits for the result, but has not asked for a version
+    /// that did not work before.
+    Switched,
     /// The user asked for it, and may try a version again that did not work before.
     Check,
     Download,

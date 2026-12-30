@@ -6,6 +6,7 @@ mod tests;
 
 use crate::FetchError;
 use crate::feed::{self, Channel, Request};
+use crate::priority::{self, Background};
 use gf_install::{Installation, PackageError, PublicKey, Release, Source, version_of};
 use semver::Version;
 use serde::{Deserialize, Serialize};
@@ -16,19 +17,20 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// What the user sees of all this. Automatic checks say nothing before they have found something,
 /// nor when they fail.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
-    /// Never checked, or a development build.
+    /// There is nothing to say: never checked, a development build, or an automatic download that
+    /// is still to begin or to be tried again.
     Idle,
     Checking,
     Latest {
         checked: SystemTime,
     },
-    /// Waits for [`Updater::download`].
+    /// Waits for [`Updater::download`]. With automatic updates only after [`Updater::cancel`].
     Available {
         version: Version,
     },
@@ -40,7 +42,8 @@ pub enum Status {
     Ready {
         version: Version,
     },
-    /// The reasons are for reports of problems, not for the user.
+    /// Not reported while a version is `Ready`, which stays so. The reasons are for reports of
+    /// problems, not for the user.
     CheckFailed {
         reason: String,
     },
@@ -130,7 +133,10 @@ impl Updater {
             inner: Mutex::new(Inner {
                 status: Status::Idle,
                 settings: setup.settings,
+                channel: setup.settings.channel,
                 asked: None,
+                left_preview: false,
+                declined: None,
                 cancelled: false,
                 stopping: false,
             }),
@@ -158,33 +164,49 @@ impl Updater {
         self.shared.lock().status.clone()
     }
 
-    /// Checks now. Goes on with the download when updates are automatic. Also offers a version
-    /// again that was taken back.
+    /// Checks now. Goes on with the download when updates are automatic, unless the user has
+    /// cancelled it before. Also offers a version again that was taken back.
     pub fn check(&self) {
-        self.shared.ask(Request::Check);
+        self.shared.lock().ask(Request::Check);
+        self.shared.wake.notify_one();
     }
 
     /// Checks now, and downloads and prepares what there is.
     pub fn download(&self) {
-        self.shared.ask(Request::Download);
+        self.shared.lock().ask(Request::Download);
+        self.shared.wake.notify_one();
     }
 
-    /// Ends what is going on. The next automatic check is a day later.
+    /// Ends what is going on. A check that waits for it follows, but no download: the next one
+    /// that nobody asks for is a day later.
     pub fn cancel(&self) {
         let mut inner = self.shared.lock();
-        inner.asked = None;
+        if let Status::Downloading { version, .. } = &inner.status {
+            inner.declined = Some(version.clone());
+        }
+        let asked = inner.asked.min(Some(Request::Check));
+        inner.asked = asked.filter(|request| *request != Request::Automatic);
         inner.cancelled = true;
     }
 
     /// Turning automatic updates off ends a download that nobody asked for; turning them on, or
-    /// another channel, starts a check.
+    /// another channel, starts a check. Leaving the preview channel also ends the download of a
+    /// preview, and takes one back that waits for the next start.
     pub fn configure(&self, settings: Settings) {
-        let old = std::mem::replace(&mut self.shared.lock().settings, settings);
+        let mut inner = self.shared.lock();
+        let old = std::mem::replace(&mut inner.settings, settings);
         if settings.channel != old.channel {
-            self.shared.ask(Request::Check);
-        } else if settings.automatic && !old.automatic {
-            self.shared.ask(Request::Automatic);
+            inner.left_preview = settings.channel == Channel::Stable;
+            inner.ask(Request::Switched);
+        } else if settings.automatic != old.automatic {
+            inner.ask(if settings.automatic {
+                Request::Automatic
+            } else {
+                Request::Show
+            });
         }
+        drop(inner);
+        self.shared.wake.notify_one();
     }
 }
 
@@ -205,10 +227,22 @@ struct Shared {
 struct Inner {
     status: Status,
     settings: Settings,
+    /// The one that the request going on started with.
+    channel: Channel,
     /// Comes after what is going on.
     asked: Option<Request>,
+    /// A preview that waits for the next start is still to be taken back.
+    left_preview: bool,
+    /// The user has cancelled the download of this version.
+    declined: Option<Version>,
     cancelled: bool,
     stopping: bool,
+}
+
+impl Inner {
+    fn ask(&mut self, request: Request) {
+        self.asked = self.asked.max(Some(request));
+    }
 }
 
 impl Shared {
@@ -216,37 +250,31 @@ impl Shared {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn ask(&self, request: Request) {
-        let mut inner = self.lock();
-        inner.asked = inner.asked.max(Some(request));
-        self.wake.notify_one();
-    }
-
     /// Whether to end the request that is going on.
     fn is_cancelled(&self, request: Request) -> bool {
         let inner = self.lock();
-        let downloading = matches!(inner.status, Status::Downloading { .. });
+        let settings = inner.settings;
+        let (downloading, offered) = match &inner.status {
+            Status::Downloading { version, .. } => (true, settings.channel.offers(version)),
+            _ => (false, settings.channel == inner.channel),
+        };
         let wanted = match request {
             // Whoever asks does not wait for a check that nobody sees.
-            Request::Automatic => {
-                inner.settings.automatic && (downloading || inner.asked.is_none())
-            }
-            Request::Check => inner.settings.automatic || !downloading,
+            Request::Automatic => settings.automatic && (downloading || inner.asked.is_none()),
             Request::Download => true,
+            _ => settings.automatic || !downloading,
         };
-        inner.stopping || inner.cancelled || !wanted
+        inner.stopping || inner.cancelled || !offered || !wanted
     }
 
     /// Sleeps until there is something to do. `None` when the application ends.
-    fn next(&self, since: SystemTime, wait: Duration) -> Option<Request> {
+    fn next(&self, since: Moment, wait: Duration) -> Option<Request> {
         let mut inner = self.lock();
         loop {
             if inner.stopping {
                 return None;
             }
-            // Someone may have set the clock back.
-            let passed = since.elapsed().unwrap_or(wait);
-            let left = wait.saturating_sub(passed);
+            let left = wait.saturating_sub(since.elapsed());
             let automatic = inner.settings.automatic;
             let request = inner
                 .asked
@@ -255,6 +283,7 @@ impl Shared {
                 .filter(|request| automatic || *request != Request::Automatic);
             if request.is_some() {
                 inner.cancelled = false;
+                inner.channel = inner.settings.channel;
                 return request;
             }
             let nap = if automatic { left.min(NAP) } else { NAP };
@@ -264,11 +293,29 @@ impl Shared {
     }
 }
 
+/// On two clocks: the first can be set back, the second may stop while the computer sleeps.
+#[derive(Clone, Copy)]
+struct Moment(SystemTime, Instant);
+
+impl Moment {
+    fn now() -> Self {
+        Self(SystemTime::now(), Instant::now())
+    }
+
+    fn elapsed(&self) -> Duration {
+        self.0.elapsed().unwrap_or_default().max(self.1.elapsed())
+    }
+}
+
 /// Without the file, there is only one more check.
 #[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
 struct LastCheck {
     time: Option<SystemTime>,
     offered: Option<Version>,
+    /// How often in a row the download of this version has failed. Not to be forgotten with the
+    /// end of the application, or every start would download it again.
+    failures: u32,
 }
 
 struct Worker {
@@ -297,81 +344,138 @@ impl Worker {
             .ok()
             .and_then(|text| serde_json::from_slice(&text).ok())
             .unwrap_or_default();
-        let status = self.resting(Request::Automatic);
-        // The last run ended before it had prepared what it found.
-        let unfinished = matches!(status, Status::Available { .. });
-        self.set(status);
+        self.set(self.resting(Request::Automatic));
 
         let passed = self.last.time.and_then(|time| time.elapsed().ok());
-        let mut wait = match passed {
-            Some(passed) if !unfinished => self.timing.day.saturating_sub(passed),
-            _ => Duration::ZERO,
-        }
-        .max(self.timing.start);
-        let mut since = SystemTime::now();
-        let mut failures = 0;
+        // The last run may have ended before it had prepared what it found.
+        let mut wait = if self.is_unfinished() {
+            self.pause(self.last.failures)
+        } else {
+            self.timing.day
+        };
+        wait = passed.map_or(Duration::ZERO, |passed| wait.saturating_sub(passed));
+        wait = wait.max(self.timing.start);
+        let mut since = Moment::now();
+        let mut failed_checks = 0;
         while let Some(request) = self.shared.next(since, wait) {
+            if request == Request::Show {
+                if self.shared.lock().status == Status::Idle {
+                    self.set(self.resting(Request::Automatic));
+                }
+                continue;
+            }
             let result = self.work(request);
+            let is_cancelled = self.shared.is_cancelled(request);
             let failure = result
                 .err()
-                .filter(|_| !self.shared.is_cancelled(request))
+                .filter(|_| !is_cancelled)
                 .map(|error| error.to_string());
-            since = SystemTime::now();
+            since = Moment::now();
             wait = self.timing.day;
-            if failure.is_some() {
-                wait = wait.min(self.timing.retry * 2_u32.pow(failures));
-                failures = (failures + 1).min(16);
-            } else {
-                failures = 0;
+            if !is_cancelled {
+                let downloaded = matches!(self.shared.lock().status, Status::Downloading { .. });
+                let failures = if downloaded {
+                    &mut self.last.failures
+                } else {
+                    &mut failed_checks
+                };
+                *failures = failure.as_ref().map_or(0, |_| *failures + 1);
+                let failures = *failures;
+                if failure.is_some() {
+                    wait = self.pause(failures);
+                }
+                if downloaded {
+                    failed_checks = 0;
+                    self.save();
+                }
             }
             self.finish(request, failure);
             let _ = self.installation.tidy();
         }
+        // The settings may have changed just before.
+        let _ = self.leave_preview();
+    }
+
+    /// Before the next try, after so many failures in a row.
+    fn pause(&self, failures: u32) -> Duration {
+        match failures.checked_sub(1) {
+            Some(more) => (self.timing.retry * 2_u32.pow(more.min(16))).min(self.timing.day),
+            None => Duration::ZERO,
+        }
+    }
+
+    fn save(&self) {
+        let _ = serde_json::to_vec(&self.last).map(|text| fs::write(&self.file, text));
     }
 
     fn work(&mut self, request: Request) -> Result<(), Box<dyn Error>> {
         if request != Request::Automatic {
             self.set(Status::Checking);
         }
+        self.leave_preview()?;
         let shared = self.shared.clone();
-        let cancelled = || shared.is_cancelled(request);
+        // The window needs the lock, too.
+        let cancelled = || priority::lifted(|| shared.is_cancelled(request));
         let web = self.transport.connect(&cancelled)?;
-        let channel = shared.lock().settings.channel;
+        let channel = shared.lock().channel;
         let release = feed::newest(channel, |url, limit| web.get(url, limit))?
             .map(|envelope| Release::open(&envelope, &self.keys))
             .transpose()?;
+        let offered = release.as_ref().map(|r| r.manifest().version.clone());
         self.last = LastCheck {
             time: Some(SystemTime::now()),
-            offered: release.as_ref().map(|r| r.manifest().version.clone()),
+            failures: if offered == self.last.offered {
+                self.last.failures
+            } else {
+                0
+            },
+            offered,
         };
-        let _ = fs::write(&self.file, serde_json::to_vec(&self.last)?);
+        self.save();
 
         let Some(release) = release else {
             return Ok(());
         };
         let version = &release.manifest().version;
-        let goes_on = request == Request::Download || shared.lock().settings.automatic;
-        if !goes_on || !self.is_wanted(version, request)? {
+        if !self.is_wanted(version, request)? {
             return Ok(());
+        }
+        {
+            let mut inner = shared.lock();
+            let declined = inner.declined.as_ref() == Some(version);
+            let goes_on = match request {
+                Request::Download => true,
+                Request::Automatic => inner.settings.automatic,
+                _ => inner.settings.automatic && !declined,
+            };
+            if !goes_on {
+                return Ok(());
+            }
+            inner.declined = None;
         }
         let downloading = |percent| Status::Downloading {
             version: version.clone(),
             percent,
         };
         self.set(downloading(0));
+        // Only this takes long. It does not hold `state.lock`, for which the launcher waits.
+        let background = Background::begin();
         let prepared = self.installation.prepare(
             &release,
             &mut *web.source(&feed::package_address(version)),
             &mut |progress| {
-                let percent = (progress.done * 100).checked_div(progress.total);
-                self.set(downloading(percent.unwrap_or(0) as u8));
-                if cancelled() {
-                    ControlFlow::Break(())
-                } else {
-                    ControlFlow::Continue(())
-                }
+                priority::lifted(|| {
+                    let percent = (progress.done * 100).checked_div(progress.total);
+                    self.set(downloading(percent.unwrap_or(0) as u8));
+                    if cancelled() {
+                        ControlFlow::Break(())
+                    } else {
+                        ControlFlow::Continue(())
+                    }
+                })
             },
         );
+        drop(background);
         let name = match prepared {
             // Someone else was faster.
             Err(PackageError::Older(_)) => return Ok(()),
@@ -379,17 +483,45 @@ impl Worker {
         };
         // By now the installer or another session may have brought a newer version, or this one
         // may have been taken back. A version on trial stays so: the launcher deals with both.
+        // The user may have left the channel.
         self.installation.change(|state| {
-            if self.is_wanted(version, request)? {
+            let channel = self.shared.lock().settings.channel;
+            if channel.offers(version) && self.is_wanted(version, request)? {
                 state.next = Some(name);
             }
             Ok(())
         })?
     }
 
+    /// Takes a preview back that waits for the next start, after the user has left its channel.
+    /// One that runs already stays, also on trial.
+    fn leave_preview(&self) -> io::Result<()> {
+        if !self.shared.lock().left_preview {
+            return Ok(());
+        }
+        self.installation.change(|state| {
+            let next = state.next.as_deref().and_then(version_of);
+            let is_update = next > version_of(&state.current);
+            if is_update && next.is_some_and(|next| !Channel::Stable.offers(&next)) {
+                state.next = None;
+            }
+        })?;
+        self.shared.lock().left_preview = false;
+        Ok(())
+    }
+
     fn finish(&self, request: Request, failure: Option<String>) {
-        let downloading = matches!(self.shared.lock().status, Status::Downloading { .. });
-        let status = match failure.filter(|_| request != Request::Automatic) {
+        let (downloading, asked) = {
+            let inner = self.shared.lock();
+            let downloading = matches!(inner.status, Status::Downloading { .. });
+            (downloading, inner.asked)
+        };
+        // Its status follows at once.
+        if asked >= Some(Request::Switched) {
+            return;
+        }
+        let failure = failure.filter(|_| request != Request::Automatic && self.ready().is_none());
+        let status = match failure {
             None => self.resting(request),
             Some(reason) => match &self.last.offered {
                 Some(version) if downloading => Status::InstallFailed {
@@ -407,17 +539,20 @@ impl Worker {
         if let Some(version) = self.ready() {
             return Status::Ready { version };
         }
-        if let Some(version) = self.last.offered.clone() {
+        if let Some(version) = self.offered() {
             let is_wanted = |request| self.is_wanted(&version, request).unwrap_or(false);
             if is_wanted(request) {
-                return Status::Available { version };
+                let inner = self.shared.lock();
+                let goes_on = inner.settings.automatic && inner.declined.as_ref() != Some(&version);
+                return if goes_on {
+                    Status::Idle
+                } else {
+                    Status::Available { version }
+                };
             }
             if is_wanted(Request::Check) {
-                let failed = self
-                    .installation
-                    .state()
-                    .ok()
-                    .and_then(|state| state.failed);
+                let state = self.installation.state().ok();
+                let failed = state.and_then(|state| state.failed);
                 let reason = failed.map(|failed| failed.reason).unwrap_or_default();
                 return Status::InstallFailed { version, reason };
             }
@@ -426,6 +561,21 @@ impl Worker {
             Some(checked) => Status::Latest { checked },
             None => Status::Idle,
         }
+    }
+
+    /// What the last check found, unless the channel has changed since.
+    fn offered(&self) -> Option<Version> {
+        let channel = self.shared.lock().settings.channel;
+        let offered = self.last.offered.clone();
+        offered.filter(|version| channel.offers(version))
+    }
+
+    /// Whether the last check found a version that is still to be prepared.
+    fn is_unfinished(&self) -> bool {
+        self.offered().is_some_and(|version| {
+            self.is_wanted(&version, Request::Automatic)
+                .unwrap_or(false)
+        })
     }
 
     /// The version that waits for the next start.
