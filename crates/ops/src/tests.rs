@@ -5,8 +5,8 @@ use crate::testing::Place;
 use gf_contracts::ItemRef;
 use gf_contracts::ops::{
     CheckTarget, ConflictDecision, ItemsChanged, JournalChangesQuery, JournalPart, JournalQuery,
-    Operation, OperationState, OperationStatus, OperationStep, Origin, Relocation, RenameChange,
-    Resolution, ResolveConflicts, StartOperation, TransferOptions,
+    Operation, OperationState, OperationStatus, OperationStep, Origin, RecycleScope, Relocation,
+    RenameChange, Resolution, ResolveConflicts, StartOperation, TransferOptions,
 };
 use gf_runtime::{EventData, Runtime, Sink, WindowId, WindowTask};
 use std::time::Instant;
@@ -351,47 +351,91 @@ fn requests_that_make_no_sense_are_refused() {
 }
 
 #[test]
-fn the_recycle_bin_is_read_in_pages() {
-    let item = |n: i64| Recycled {
-        place: paths::from_text(&if cfg!(windows) {
-            format!(r"C:\$Recycle.Bin\S-1\$R{n:03}")
-        } else {
-            format!("/bin/$R{n:03}")
-        })
-        .unwrap(),
-        original: format!("/a/{n}.txt").into(),
-        folder: false,
-        size: 2,
-        // Several of each moment.
-        deleted: n / 7,
+fn what_is_in_the_recycle_bin_is_only_restored_or_purged() {
+    let f = Fixture::new(&["a"]);
+    let inside = f.path("$Recycle.Bin/S-1/$RAB");
+    let item = || ItemRef::Path {
+        path: inside.clone(),
     };
-    let mut all: Vec<Recycled> = (0..450).map(item).collect();
-    all.reverse();
-    let mut found = vec![];
-    let mut after: Option<String> = None;
-    loop {
-        let page = recycled(&all, 1000, after.as_deref()).unwrap();
-        assert_eq!((page.total_items, page.total_bytes), (450, 900.0));
-        assert!(page.items.len() <= 200);
-        found.extend(page.items);
-        after = page.next;
-        if after.is_none() {
-            break;
-        }
+    let operations = [
+        Operation::Recycle {
+            items: vec![f.item("a"), item()],
+        },
+        Operation::DeletePermanently {
+            items: vec![item()],
+        },
+        Operation::CreateFolder {
+            parent: inside.clone(),
+            name: "new".into(),
+            items: vec![],
+            copy: false,
+        },
+        Operation::CreateFolder {
+            parent: f.path(""),
+            name: "new".into(),
+            items: vec![item()],
+            copy: true,
+        },
+        Operation::CreateFile {
+            parent: inside.clone(),
+            name: "new".into(),
+            template: None,
+        },
+        Operation::CreateFromClipboard {
+            parent: inside.clone(),
+            name: None,
+        },
+        Operation::CreateShortcut {
+            items: vec![item()],
+            target: f.path(""),
+        },
+        Operation::SetAttributes {
+            items: vec![item()],
+            new_name: None,
+            read_only: Some(true),
+            hidden: None,
+            recursive: false,
+        },
+        Operation::RestoreVersion {
+            version: f.path("a"),
+            target: inside.clone(),
+        },
+    ];
+    let before = f.place.tree();
+    for operation in operations {
+        let start = StartOperation {
+            operation: operation.clone(),
+            origin: Origin::User,
+        };
+        let error = f.call::<Start>(start).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidRequest, "{operation:?}");
+        assert_eq!(error.path.as_ref(), Some(&inside), "{operation:?}");
     }
-    let ids = |items: &[Recycled]| -> Vec<String> {
-        let ids = items.iter().map(|item| paths::shown(&item.place));
-        ids.collect()
-    };
-    let found: Vec<String> = found.into_iter().map(|item| item.id).collect();
-    assert_eq!(found, ids(&all));
+    assert_eq!(f.place.tree(), before);
+    assert!(f.journal(false).is_empty());
+}
 
-    // The last item of a page is deleted before the next page is read.
-    let first = recycled(&all, 10, None).unwrap();
-    all.remove(9);
-    let second = recycled(&all, 10, first.next.as_deref()).unwrap();
-    assert_eq!(second.items[0].id, ids(&all)[9]);
-    assert!(recycled(&all, 5, Some("nonsense")).is_err());
+#[test]
+fn a_drive_without_a_bin_is_not_found() {
+    let f = Fixture::new(&["a"]);
+    let scope = RecycleScope::Drive { drive: f.path("a") };
+    for operation in [
+        Operation::EmptyRecycleBin {
+            scope: scope.clone(),
+        },
+        Operation::RestoreAll { scope },
+    ] {
+        let start = StartOperation {
+            operation,
+            origin: Origin::User,
+        };
+        assert_eq!(
+            f.call::<Start>(start).unwrap_err().code,
+            ErrorCode::NotFound
+        );
+    }
+    let bins = f.call::<GetRecycleBins>(Empty {}).unwrap().bins;
+    assert!(bins.iter().all(|bin| bin.drive.ends_with('\\')));
 }
 
 /// Two files whose names are taken in `b`, and one that is free.

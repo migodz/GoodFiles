@@ -1,6 +1,8 @@
 use super::{GROUP, count_one, expect, walk};
+use crate::disk::Facts;
 use crate::effects::Effect;
 use crate::paths::failed;
+use crate::rename::rename;
 use crate::transfer::Phase;
 use crate::work::{Tools, Work};
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -15,13 +17,15 @@ const HIDDEN: u32 = 0x2;
 pub struct SetAttributes {
     /// With everything inside, when the second value says so.
     items: Vec<(PathBuf, bool)>,
+    /// For the only item, as long as it does not have it.
+    new_name: Option<String>,
     read_only: Option<bool>,
     hidden: Option<bool>,
 }
 
 struct Change {
     path: PathBuf,
-    before: u32,
+    facts: Facts,
     after: u32,
 }
 
@@ -40,9 +44,30 @@ impl SetAttributes {
         };
         Self {
             items: items.into_iter().map(|item| (item, recursive)).collect(),
+            new_name: None,
             read_only,
             hidden,
         }
+    }
+
+    /// Also gives the only item another name, before anything else.
+    pub fn renaming(self, new_name: Option<String>) -> Result<Self> {
+        if new_name.is_some() && self.items.len() != 1 {
+            return Err(ErrorCode::InvalidRequest.into());
+        }
+        Ok(Self { new_name, ..self })
+    }
+
+    fn rename(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
+        let (Some(name), Some((path, _))) = (&self.new_name, self.items.first_mut()) else {
+            return Ok(vec![]);
+        };
+        let errors = rename(vec![(path.clone(), name.clone())]).run(tools)?;
+        if errors.is_empty() {
+            path.set_file_name(name);
+            self.new_name = None;
+        }
+        Ok(errors)
     }
 
     fn after(&self, before: u32, folder: bool) -> u32 {
@@ -67,7 +92,7 @@ impl SetAttributes {
     ) -> Result<()> {
         let effect = |change: &Change| Effect::Attributes {
             path: change.path.clone(),
-            before: change.before,
+            before: change.facts.attributes,
             after: change.after,
         };
         let announced: Vec<_> = changes.iter().map(|c| (effect(c), None)).collect();
@@ -76,8 +101,8 @@ impl SetAttributes {
         for (change, id) in changes.into_iter().zip(ids) {
             let result = tools.control.check().and_then(|()| {
                 tools.watch.current(&change.path);
-                let set = tools.disk.set_attributes(&change.path, change.after);
-                set.map_err(|e| failed(&e, &change.path))
+                let Change { path, facts, after } = &change;
+                tools.disk.set_attributes_judged(path, facts, *after)
             });
             settled.push((id, result.is_ok().then(|| effect(&change))));
             match result {
@@ -98,7 +123,10 @@ impl SetAttributes {
 impl Work for SetAttributes {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         let Tools { disk, control, .. } = *tools;
-        let mut errors = vec![];
+        let mut errors = self.rename(tools)?;
+        if !errors.is_empty() || (self.read_only, self.hidden) == (None, None) {
+            return Ok(errors);
+        }
         let mut found = vec![];
         tools.watch.phase(Phase::Preparing);
         for (item, deep) in std::mem::take(&mut self.items) {
@@ -122,7 +150,7 @@ impl Work for SetAttributes {
         let mut changes = vec![];
         for (item, facts, deep) in found {
             let mut problems = vec![];
-            let mut each = |path: &Path, facts: &crate::disk::Facts| {
+            let mut each = |path: &Path, facts: &Facts| {
                 let after = self.after(facts.attributes, facts.is_folder());
                 if after == facts.attributes {
                     control.finished_item();
@@ -130,7 +158,7 @@ impl Work for SetAttributes {
                 }
                 changes.push(Change {
                     path: path.to_owned(),
-                    before: facts.attributes,
+                    facts: *facts,
                     after,
                 });
                 if changes.len() < GROUP {

@@ -84,6 +84,7 @@ struct Recycled {
 }
 
 struct Attributes {
+    id: u64,
     path: PathBuf,
     before: u32,
     after: u32,
@@ -149,6 +150,7 @@ impl Reverse {
                     before,
                     after,
                 } => self.attributes.push(Attributes {
+                    id,
                     path,
                     before,
                     after,
@@ -508,7 +510,13 @@ impl Reverse {
         if self.moved.is_empty() || tools.disk.facts(folder).is_ok() {
             return path.to_owned();
         }
-        for above in folder.ancestors() {
+        self.before(folder, path)
+    }
+
+    /// The path that `path` had before `inner`, a folder above it or the item itself, moved
+    /// with one of those above.
+    fn before(&self, inner: &Path, path: &Path) -> PathBuf {
+        for above in inner.ancestors() {
             let wanted = key(above.as_os_str());
             if let Some(item) = self.moved.iter().find(|item| item.new == wanted)
                 && let Ok(below) = path.strip_prefix(above)
@@ -529,12 +537,24 @@ impl Reverse {
                 self.attributes.append(&mut now);
                 return Err(error);
             }
-            let back = |item: &Attributes| Effect::Attributes {
-                path: item.path.clone(),
+            // The item may have got its old name back.
+            let place = |item: &Attributes| {
+                if self.moved.is_empty() || tools.disk.facts(&item.path).is_ok() {
+                    return item.path.clone();
+                }
+                self.before(&item.path, &item.path)
+            };
+            let places: Vec<PathBuf> = group.iter().map(place).collect();
+            let back = |item: &Attributes, path: &Path| Effect::Attributes {
+                path: path.to_owned(),
                 before: item.after,
                 after: item.before,
             };
-            let changes: Vec<_> = group.iter().map(|item| (back(item), None)).collect();
+            let changes: Vec<_> = group
+                .iter()
+                .zip(&places)
+                .map(|(item, path)| (back(item, path), None))
+                .collect();
             let ids = match announce(tools, &changes) {
                 Ok(ids) => ids,
                 Err(error) => {
@@ -544,20 +564,26 @@ impl Reverse {
                 }
             };
             let mut settled = vec![];
-            for (item, id) in group.into_iter().zip(ids) {
+            let mut elsewhere = vec![];
+            for ((item, path), id) in group.into_iter().zip(places).zip(ids) {
                 self.finished(tools);
                 let changed = item.before ^ item.after;
-                let result = tools.disk.facts(&item.path).and_then(|facts| {
+                let result = tools.disk.facts(&path).and_then(|facts| {
                     let attributes = (facts.attributes & !changed) | (item.before & changed);
-                    tools.disk.set_attributes(&item.path, attributes)
+                    tools.disk.set_attributes(&path, attributes)
                 });
-                settled.push((id, result.is_ok().then(|| back(&item))));
+                settled.push((id, result.is_ok().then(|| back(&item, &path))));
                 if let Err(e) = result {
-                    errors.push(failed(&e, &item.path));
+                    errors.push(failed(&e, &path));
                     self.attributes.push(item);
+                } else if path != item.path {
+                    elsewhere.push(item.id);
                 }
             }
             let _ = tools.recorder.settle(&settled);
+            if !elsewhere.is_empty() {
+                let _ = tools.recorder.reversed(&elsewhere);
+            }
         }
         Ok(())
     }

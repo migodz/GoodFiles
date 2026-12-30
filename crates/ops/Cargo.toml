@@ -14,6 +14,7 @@ chardetng.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true
 gf-contracts.workspace = true
+gf-matcher.workspace = true
 gf-runtime.workspace = true
 lzma-rust2.workspace = true
 rar-reader.workspace = true

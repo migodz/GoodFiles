@@ -39,22 +39,21 @@ mod works;
 #[cfg(windows)]
 pub use elevated::{is_signed, run_helper};
 
-use commands::{plan, recycled, renames, resolve, reversal, taken, with_target};
+use commands::{plan, renames, resolve, reversal, taken, with_target};
 use control::Speed;
 use disk::Disk;
 use elevated::Elevated;
 use gf_contracts::ops::{
     Blockers, Cancel, CheckNames, CheckTargetNames, ClearJournal, ClearTransfers, Failures,
-    FindBlockers, GetFailures, GetJournal, GetJournalChanges, GetRecycled, GetSpeedHistory,
-    GetSpeedLimit, ListOperations, OperationList, Pause, ReadProtected, Redirect, Redo,
-    RenameProblems, Resolve, Resume, RetryElevated, RetryFailed, SetSpeedLimit, SkipFailed,
-    SpeedLimit, Start, TargetNames, TaskParams, Undo, UndoEntry,
+    FindBlockers, GetFailures, GetJournal, GetJournalChanges, GetRecycleBins, GetRecycled,
+    GetSpeedHistory, GetSpeedLimit, ListOperations, OperationList, Pause, ReadProtected,
+    RecycleBinChanged, Redirect, Redo, RenameProblems, Resolve, Resume, RetryElevated, RetryFailed,
+    SetSpeedLimit, SkipFailed, SpeedLimit, Start, TargetNames, TaskParams, Undo, UndoEntry,
 };
 use gf_contracts::settings::{GetSettings, SettingsChanged};
 use gf_contracts::{Empty, ErrorCode, ErrorInfo};
 use gf_runtime::{Builder, Context, Module, Result, data_folder};
 use journal::{Journal, Step};
-use recycle::Recycled;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -77,8 +76,7 @@ struct Parts {
     folder: PathBuf,
     ready: Mutex<Option<Arc<Ready>>>,
     speed: Arc<Speed>,
-    /// Contents of the recycle bin when its first page was read.
-    recycled: Mutex<Arc<Vec<Recycled>>>,
+    bins: recycle::Bins,
     /// The program ends.
     stopping: AtomicBool,
 }
@@ -95,7 +93,7 @@ impl Ops {
             folder,
             ready: Mutex::default(),
             speed: Arc::default(),
-            recycled: Mutex::default(),
+            bins: recycle::Bins::new(Box::new(recycle::System)),
             stopping: AtomicBool::new(false),
         }))
     }
@@ -154,6 +152,16 @@ impl Parts {
         };
         let task = ready.tasks.start(reversal(step, found, passes))?;
         Ok(TaskParams { task })
+    }
+
+    /// Ends long reading when nobody needs the answer any more.
+    fn check(&self, context: &Context) -> impl Fn() -> Result<()> + Sync {
+        || {
+            if context.window_closed() || self.stopping.load(Relaxed) {
+                return Err(ErrorCode::Cancelled.into());
+            }
+            Ok(())
+        }
     }
 
     /// Forgets old entries of the journal.
@@ -229,6 +237,7 @@ impl Module for Ops {
 
     fn stop(&self) {
         self.0.stopping.store(true, Relaxed);
+        self.0.bins.stop();
         let ready = lock(&self.0.ready).clone();
         if let Some(ready) = ready {
             ready.tasks.stop(Duration::from_millis(800));
@@ -351,18 +360,12 @@ impl Parts {
                 std::thread::spawn(move || this.expire(&context));
             }
         });
+        let this = self.clone();
+        builder.command::<GetRecycleBins>(move |context, _| {
+            this.bins.all(&this.check(context), tell(context))
+        });
         builder.command::<GetRecycled>(move |context, query| {
-            if query.after.is_none() {
-                let found = recycle::list(&|| {
-                    if context.window_closed() || self.stopping.load(Relaxed) {
-                        return Err(ErrorCode::Cancelled.into());
-                    }
-                    Ok(())
-                })?;
-                *lock(&self.recycled) = Arc::new(found);
-            }
-            let all = lock(&self.recycled).clone();
-            recycled(&all, query.limit as usize, query.after.as_deref())
+            self.bins.page(&query, &self.check(context), tell(context))
         });
         builder.command::<FindBlockers>(|_, params| {
             let paths = params.paths.iter().map(|path| paths::from_text(path));
@@ -404,6 +407,15 @@ fn emit(context: &Context, out: Out) {
         Out::Items(items) => context.emit(items),
         Out::Checksums(checksums) => context.emit(checksums),
         Out::Differences(differences) => context.emit(differences),
+    }
+}
+
+fn tell(context: &Context) -> impl Fn(RecycleBinChanged) + Send + 'static {
+    let weak = context.downgrade();
+    move |change| {
+        if let Some(context) = weak.upgrade() {
+            context.emit(change);
+        }
     }
 }
 

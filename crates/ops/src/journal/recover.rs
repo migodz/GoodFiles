@@ -711,7 +711,7 @@ impl<'a> Reachable<'a> {
         prefix: &str,
         open: &[Open],
     ) -> Found<()> {
-        let entries = match self.disk.list(folder) {
+        let entries = match self.disk.list_followed(folder) {
             Ok(entries) => entries,
             Err(error) => return self.missing(&error, folder, volume),
         };

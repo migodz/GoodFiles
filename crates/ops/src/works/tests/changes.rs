@@ -36,7 +36,7 @@ fn copying_and_moving_put_items_into_a_folder() {
 fn a_new_folder_takes_items_and_never_an_existing_name() {
     let place = Place::new();
     let item = place.put("one.txt", "one");
-    let mut create = CreateFolder::new(&place.root, "新建", vec![item.clone()]).unwrap();
+    let mut create = CreateFolder::new(&place.root, "新建", vec![item.clone()], false).unwrap();
     let (errors, notes) = place.run(&mut create);
     assert_eq!(errors, []);
     assert_eq!(*lock(&notes.seen), ["created 新建", "moved one.txt"]);
@@ -45,13 +45,13 @@ fn a_new_folder_takes_items_and_never_an_existing_name() {
     assert!(matches!(&effects[0], Effect::Created { stamp, .. } if stamp.items == 1));
     assert!(matches!(&effects[1], Effect::Moved { from, .. } if *from == item));
 
-    let mut create = CreateFolder::new(&place.root, "新建", vec![]).unwrap();
+    let mut create = CreateFolder::new(&place.root, "新建", vec![], false).unwrap();
     let (errors, _) = place.run(&mut create);
     assert_eq!(codes(&errors), [ErrorCode::AlreadyExists]);
     // Another attempt after the name became free.
     fs::rename(place.at("新建"), place.at("old")).unwrap();
     assert_eq!(place.run(&mut create).0, []);
-    assert!(CreateFolder::new(&place.root, "a/b", vec![]).is_err());
+    assert!(CreateFolder::new(&place.root, "a/b", vec![], false).is_err());
 }
 
 #[test]
@@ -86,6 +86,81 @@ fn a_new_file_is_empty_or_like_its_template_and_never_replaces() {
     let errors = create("x.docx", Some(place.at("gone"))).unwrap();
     assert_eq!(errors[0].path, Some(shown(&place.at("gone"))));
     assert!(create("a:b", None).is_err());
+    let errors = create("y.docx", Some(place.at("bin"))).unwrap();
+    assert_eq!(codes(&errors), [ErrorCode::InvalidRequest]);
+    place.no_temporary_files();
+}
+
+#[test]
+fn a_new_file_can_be_changed_whatever_its_template_is() {
+    let place = Place::new();
+    let template = place.put("template.txt", "template");
+    set_read_only(&template);
+    let old = fs::metadata(&template).unwrap().modified().unwrap();
+    let create = |name: &str, like: &str| {
+        let mut work = CreateFile::new(&place.root, name, Some(place.at(like))).unwrap();
+        assert_eq!(place.run(&mut work).0, []);
+        assert!(!is_read_only(&place.at(name)));
+        fs::write(place.at(name), "changed").unwrap();
+        assert_eq!(place.text("template.txt"), "template");
+        let now = fs::metadata(&template).unwrap();
+        assert!(now.permissions().readonly() && now.modified().unwrap() == old);
+    };
+    create("a.txt", "template.txt");
+    if can_link() {
+        link_file(&template, &place.at("link.txt"));
+        create("b.txt", "link.txt");
+        let new = fs::symlink_metadata(place.at("b.txt")).unwrap();
+        assert!(new.is_file());
+    }
+}
+
+#[test]
+fn what_was_prepared_elsewhere_gets_the_permissions_of_its_new_folder() {
+    let place = Place::new();
+    let folder = place.at("open");
+    fs::create_dir(&folder).unwrap();
+    #[cfg(windows)]
+    if can_link() {
+        // Everyone may do everything in here, and nobody else has rights.
+        let done = std::process::Command::new("icacls")
+            .arg(&*shown(&folder))
+            .args(["/inheritance:r", "/grant", "*S-1-1-0:(OI)(CI)F"])
+            .output();
+        assert!(done.unwrap().status.success());
+    }
+    let notes = Notes::default();
+    let control = Control::new(Arc::default());
+    let running = place.journal().begin(&summary(), Step::Do).unwrap();
+    let tools = Tools {
+        disk: &place.disk(),
+        control: &control,
+        recorder: &running,
+        watch: &notes,
+        conflicts: &Conflicts::new(None),
+    };
+    let staging = Staging::apart(&tools).unwrap();
+    assert!(!staging.path.starts_with(&place.root));
+    let prepared = staging.path.join("file");
+    crate::shortcut::write_new(&prepared, b"new").unwrap();
+    let before = place.disk().facts(&prepared).unwrap();
+    staging.place_new(prepared, &folder.join("new")).unwrap();
+    let left = staging.path.clone();
+    drop(staging);
+    running.finish(End::Done, 0).unwrap();
+    assert!(!left.exists());
+    assert_eq!(place.text("open/new"), "new");
+    // A copy, because an item that is moved keeps what it has.
+    assert_ne!(
+        place.disk().facts(&folder.join("new")).unwrap().id,
+        before.id
+    );
+    #[cfg(windows)]
+    {
+        let usual = place.put("open/usual", "");
+        let permissions = crate::disk::windows::tests::permissions;
+        assert_eq!(permissions(&folder.join("new")), permissions(&usual));
+    }
     place.no_temporary_files();
 }
 
@@ -93,27 +168,13 @@ fn a_new_file_is_empty_or_like_its_template_and_never_replaces() {
 fn clipboard_contents_and_shortcuts_get_a_number_when_the_name_is_taken() {
     let place = Place::new();
     place.put("图.png", "old");
-    let content = || Content {
-        bytes: b"new".into(),
-        extension: "png",
-    };
     let work = CreateFromClipboard::new(&place.root, Some("图".into())).unwrap();
-    assert_eq!(place.run(&mut work.with(content())).0, []);
+    assert_eq!(place.run(&mut work.with(picture())).0, []);
     assert_eq!(place.text("图 (2).png"), "new");
     let work = CreateFromClipboard::new(&place.at("bin"), None).unwrap();
-    assert_eq!(place.run(&mut work.with(content())).0, []);
+    assert_eq!(place.run(&mut work.with(picture())).0, []);
     assert!(place.tree("bin")[0].ends_with(".png"));
 
-    /// Makes shortcuts without the help of Windows.
-    struct Links(CreateShortcut);
-    impl Work for Links {
-        fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
-            self.0.create(tools, &|path: &Path| {
-                let there = fs::metadata(path).map_err(|e| failed(&e, path));
-                there.map(|_| shown(path).into_bytes())
-            })
-        }
-    }
     fs::create_dir(place.at("to")).unwrap();
     let items = vec![place.at("图.png"), place.at("bin"), place.at("later")];
     let mut links = Links(CreateShortcut::new(items.clone(), &place.at("to")));
@@ -124,37 +185,110 @@ fn clipboard_contents_and_shortcuts_get_a_number_when_the_name_is_taken() {
     assert_eq!(place.run(&mut again).0, []);
     let expected = ["bin.lnk", "later.lnk", "图.png (2).lnk", "图.png.lnk"];
     assert_eq!(place.tree("to"), expected.map(String::from));
+    // The longest names leave no room for the ending.
+    let name = "x".repeat(255);
+    let long = place.put(&name, "");
+    let mut links = Links(CreateShortcut::new(vec![long], &place.at("bin")));
+    assert_eq!(place.run(&mut links).0, []);
+    assert!(place.has(&format!("bin/{}.lnk", &name[..251])));
     place.no_temporary_files();
 }
 
 #[test]
-fn deleting_for_good_goes_on_after_a_failure_and_follows_no_links() {
+fn deleting_for_good_goes_on_after_a_failure() {
     let place = Place::new();
     for n in 0..5 {
         place.put(&format!("a/{n}/deep/{n}.txt"), "x");
+        place.put(&format!("a/{n}/one.txt"), "x");
     }
-    let locked = place.put("a/2/locked.txt", "x");
-    let mut permissions = fs::metadata(&locked).unwrap().permissions();
-    permissions.set_readonly(true);
-    fs::set_permissions(&locked, permissions).unwrap();
-    let kept = place.put("kept/file", "x");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(place.at("kept"), place.at("a/link")).unwrap();
+    set_read_only(&place.at("a/2/one.txt"));
+    let other = place.put("other/file", "x");
     // What is inside another item goes with it.
-    let items = vec![
-        place.at("a/1"),
-        place.at("a"),
-        kept.clone(),
-        place.at("gone"),
-    ];
-    let mut delete = DeletePermanently::new(items).unwrap();
+    let items = ["a/1", "a", "other/file", "gone"].map(|item| place.at(item));
+    let mut delete = DeletePermanently::new(items.into()).unwrap();
+    let disk = place.disk().keeping(place.at("a/3/deep"));
+    let (result, notes) = place.run_on(&disk, &mut delete, &Conflicts::new(None));
+    let errors = result.unwrap();
+    assert_eq!(
+        codes(&errors),
+        [ErrorCode::NotFound, ErrorCode::AccessDenied]
+    );
+    let path = |error: &ErrorInfo| error.path.clone().unwrap();
+    assert_eq!(path(&errors[0]), shown(&place.at("gone")));
+    assert_eq!(path(&errors[1]), shown(&place.at("a/3/deep/3.txt")));
+    // Everything else is gone, and that is told.
+    assert_eq!(
+        place.tree("a"),
+        ["3", "3/deep", "3/deep/3.txt"].map(String::from)
+    );
+    assert!(!other.exists());
+    let mut told = lock(&notes.seen).clone();
+    told.sort();
+    let gone = ["0", "1", "2", "4", "file", "one.txt"];
+    assert_eq!(told, gone.map(|name| format!("removed {name}")));
+    // Another attempt does the rest.
     let (errors, notes) = place.run(&mut delete);
     assert_eq!(codes(&errors), [ErrorCode::NotFound]);
-    assert_eq!(*lock(&notes.seen), ["removed a", "removed file"]);
-    assert!(!place.has("a") && place.has("kept"));
+    assert_eq!(*lock(&notes.seen), ["removed a"]);
+    assert!(!place.has("a") && place.has("other"));
     assert!(place.effects().is_empty(), "cannot be undone");
     let drive = place.root.ancestors().last().unwrap().to_owned();
     assert!(DeletePermanently::new(vec![drive]).is_err());
+}
+
+#[test]
+fn a_cancelled_deletion_tells_everything_that_is_gone() {
+    let names = ["a/one", "a/two", "a/x/one", "a/x/y/one", "a/z/one", "b"];
+    for step in 1.. {
+        let place = Place::new();
+        names.iter().for_each(|name| drop(place.put(name, "x")));
+        let control = Arc::new(Control::new(Arc::default()));
+        let disk = Faulty::new(place.disk(), 0, Fault::Call);
+        let cancelled = control.clone();
+        disk.at_step(step, move || cancelled.cancel());
+        let notes = Told::default();
+        let running = place.journal().begin(&summary(), Step::Do).unwrap();
+        let tools = Tools {
+            disk: &disk,
+            control: &control,
+            recorder: &running,
+            watch: &notes,
+            conflicts: &Conflicts::new(None),
+        };
+        let items = vec![place.at("a"), place.at("b")];
+        let result = DeletePermanently::new(items).unwrap().run(&tools);
+        running.finish(End::Cancelled, 0).unwrap();
+        let told = lock(&notes.0);
+        for name in ["a", "a/x", "a/x/y", "a/z"].iter().chain(&names) {
+            let path = place.at(name);
+            let gone = told.iter().any(|told| path.starts_with(told));
+            assert_eq!(gone, !path.exists(), "step {step}: {name}");
+        }
+        if !disk.happened() {
+            assert_eq!(result.unwrap(), []);
+            break;
+        }
+        if place.has("b") {
+            assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+        }
+    }
+}
+
+/// Everything that was said to be gone.
+#[derive(Default)]
+struct Told(Mutex<Vec<PathBuf>>);
+
+impl Watch for Told {
+    fn total(&self, _: i64, _: i64) {}
+    fn current(&self, _: &Path) {}
+    fn phase(&self, _: Phase) {}
+    fn conflicts(&self) {}
+    fn created(&self, _: &Path) {}
+    fn moved(&self, _: &Path, _: &Path) {}
+    fn removed(&self, path: &Path) {
+        lock(&self.0).push(path.to_owned());
+    }
+    fn found(&self, _: Found) {}
 }
 
 /// With the recycle bin of this computer; touches only what the test put there.
@@ -170,20 +304,25 @@ fn an_item_goes_to_the_recycle_bin_and_is_restored_or_deleted_there() {
         };
         (shown(&bin), bin)
     };
-    let mut recycle = Recycle::new(vec![place.at("folder")]);
-    assert_eq!(place.run(&mut recycle).0, []);
+    let run = |work: &mut dyn Work| {
+        let disk = crate::disk::windows::WindowsDisk;
+        let (result, _) = place.run_on(&disk, work, &Conflicts::new(None));
+        result.unwrap()
+    };
+    assert_eq!(run(&mut Recycle::new(vec![place.at("folder")])), []);
     assert!(!place.has("folder"));
     let (first, bin) = id(&place);
-    let mut restore = Restore::new(&[first]).unwrap();
-    assert_eq!(place.run(&mut restore).0, []);
+    let mut restore = Restore::new(&[first], None).unwrap();
+    assert_eq!(run(&mut restore), []);
     assert_eq!(place.text("folder/报告.txt"), "text");
-    let listed = crate::recycle::list(&|| Ok(())).unwrap();
+    let root = crate::recycle::choose(&gf_contracts::ops::RecycleScope::All).unwrap();
+    let listed = crate::recycle::list(&root, &|| Ok(())).unwrap();
     assert!(listed.iter().all(|item| item.place != bin));
     assert!(crate::recycle::original(&bin).is_err());
 
-    assert_eq!(place.run(&mut Recycle::new(vec![place.at("folder")])).0, []);
+    assert_eq!(run(&mut Recycle::new(vec![place.at("folder")])), []);
     let (second, bin) = id(&place);
-    assert_eq!(place.run(&mut Purge::new(&[second]).unwrap()).0, []);
+    assert_eq!(run(&mut Purge::new(&[second]).unwrap()), []);
     assert!(!bin.exists() && !place.has("folder"));
     assert!(Purge::new(&[]).is_err());
     assert!(Purge::new(&[shown(&place.root)]).is_err());

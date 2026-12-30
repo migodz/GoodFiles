@@ -13,7 +13,7 @@ use gf_runtime::Result;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
-/// Creates a folder and moves items into it.
+/// Creates a folder and moves or copies items into it.
 pub struct CreateFolder {
     path: PathBuf,
     done: bool,
@@ -21,11 +21,15 @@ pub struct CreateFolder {
 }
 
 impl CreateFolder {
-    pub fn new(parent: &Path, name: &str, items: Vec<PathBuf>) -> Result<Self> {
+    pub fn new(parent: &Path, name: &str, items: Vec<PathBuf>, copy: bool) -> Result<Self> {
         names::check(name)?;
         let path = parent.join(name);
         Ok(Self {
-            items: Transfers::relocate(items, &path, false)?,
+            items: if copy {
+                Transfers::copy(items, &path, false)?
+            } else {
+                Transfers::relocate(items, &path, false)?
+            },
             path,
             done: false,
         })
@@ -38,10 +42,11 @@ impl Work for CreateFolder {
             tools.watch.total(1, 0);
             let created = create_folder(tools, &self.path);
             tools.control.finished_item();
-            if let Err(error) = created {
-                return Ok(vec![error]);
+            match created {
+                Ok(()) => self.done = true,
+                Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+                Err(error) => return Ok(vec![error]),
             }
-            self.done = true;
         }
         self.items.run(tools)
     }
@@ -98,17 +103,47 @@ impl CreateFile {
         let prepared = staging.path.join("file");
         match &self.template {
             Some(template) => {
-                let mut step = |_| tools.control.check();
-                tools.disk.copy(template, &prepared, &mut step)?;
-                // The document is new, not its template.
-                let file = std::fs::File::options().write(true).open(&prepared);
-                let _ = file.and_then(|file| file.set_modified(SystemTime::now()));
-                let flushed = tools.disk.flush(&[&prepared]);
-                flushed.map_err(|e| failed(&e, &self.path))?;
+                self.fill(tools, template, &prepared)?;
             }
             None => shortcut::write_new(&prepared, b"")?,
         }
         staging.place_new(prepared, &self.path)
+    }
+}
+
+impl CreateFile {
+    /// The document is new, not its template: it can be changed, and gets the present date.
+    fn fill(&self, tools: &Tools<'_>, template: &Path, new: &Path) -> Result<()> {
+        const READ_ONLY: u32 = 0x1;
+        let disk = tools.disk;
+        let unread = |e: std::io::Error| failed(&e, template);
+        let mut facts = disk.facts(template).map_err(unread)?;
+        let mut source = template.to_owned();
+        if let ItemKind::Link { .. } = facts.kind {
+            // Changing a copy of the link would change the template.
+            source = std::fs::canonicalize(template).map_err(unread)?;
+            facts = disk.facts(&source).map_err(unread)?;
+        }
+        if facts.kind != ItemKind::File {
+            return Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(shown(template)));
+        }
+        let copied = disk.copy(&source, new, &mut |_| tools.control.check());
+        copied.map_err(|error| {
+            if error.path == Some(shown(&source)) {
+                error.at(shown(template))
+            } else {
+                error
+            }
+        })?;
+        let unwritten = |e: std::io::Error| failed(&e, &self.path);
+        if facts.attributes & READ_ONLY != 0 {
+            let attributes = facts.attributes & !READ_ONLY;
+            disk.set_attributes(new, attributes).map_err(unwritten)?;
+        }
+        let file = std::fs::File::options().write(true).open(new);
+        file.and_then(|file| file.set_modified(SystemTime::now()))
+            .map_err(unwritten)?;
+        disk.flush(&[new]).map_err(unwritten)
     }
 }
 
@@ -271,9 +306,9 @@ impl CreateShortcut {
     }
 }
 
-/// `报告.docx.lnk`; Windows never shows the last extension.
+/// `报告.docx.lnk`; Windows never shows the last extension. A long name is shortened.
 fn name_for(item: &Path) -> std::ffi::OsString {
-    let mut name = item.file_name().map_or_else(
+    let name = item.file_name().map_or_else(
         || {
             // A drive, `C:\`.
             let letters = shown(item);
@@ -282,8 +317,7 @@ fn name_for(item: &Path) -> std::ffi::OsString {
         },
         ToOwned::to_owned,
     );
-    name.push(".lnk");
-    name
+    names::with_ending(&name, ".lnk")
 }
 
 /// The item gets a number when its name is taken.

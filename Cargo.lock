@@ -470,6 +470,7 @@ dependencies = [
  "encoding_rs",
  "flate2",
  "gf-contracts",
+ "gf-matcher",
  "gf-runtime",
  "lzma-rust2",
  "rar-reader",

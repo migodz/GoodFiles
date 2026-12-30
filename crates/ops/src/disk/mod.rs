@@ -15,6 +15,8 @@ mod tests;
 #[cfg(windows)]
 pub mod windows;
 
+use crate::paths::{failed, shown};
+use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::ffi::OsString;
 use std::io;
@@ -34,8 +36,30 @@ pub trait Disk: Send + Sync {
     /// [`Facts::id`].
     fn facts(&self, path: &Path) -> io::Result<Facts>;
 
-    /// Names and facts of everything in a folder, without [`Facts::id`].
+    /// Names and facts of everything in a folder, without [`Facts::id`]. Fails for a link, also
+    /// for one that took the place of the folder a moment ago.
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>>;
+
+    /// Like [`Disk::list`], but goes where a link leads: for a folder that the user chose, and
+    /// never for one that was found in another.
+    fn list_followed(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        self.list(folder)
+    }
+
+    /// Like [`Disk::list`], but with [`Facts::id`], for changing or deleting what is in the
+    /// folder. Fails with `changed` when it is not the folder any more that `judged` tells about.
+    /// This and the two steps below only compare first here; the disks of this computer compare
+    /// what they have open.
+    fn list_judged(&self, folder: &Path, judged: &Facts) -> Result<Vec<(OsString, Facts)>> {
+        self.judge(folder, judged)?;
+        self.list(folder).map_err(|e| failed(&e, folder))
+    }
+
+    /// Fails with `changed` when the name does not belong to that item any more.
+    fn judge(&self, path: &Path, judged: &Facts) -> Result<()> {
+        let now = self.facts(path).map_err(|e| failed(&e, path))?;
+        now.must_be(judged, path)
+    }
 
     /// Creates a folder that does not exist yet. It takes over the attributes and alternate
     /// data of `like`, except for alternate data that the drive cannot store.
@@ -82,6 +106,14 @@ pub trait Disk: Send + Sync {
     /// Sets the attributes that a user can change, see [`Facts::attributes`], of a link its own.
     fn set_attributes(&self, path: &Path, attributes: u32) -> io::Result<()>;
 
+    /// Like [`Disk::set_attributes`]. Fails with `changed` when it is not the item any more that
+    /// `judged` tells about.
+    fn set_attributes_judged(&self, path: &Path, judged: &Facts, attributes: u32) -> Result<()> {
+        self.judge(path, judged)?;
+        self.set_attributes(path, attributes)
+            .map_err(|e| failed(&e, path))
+    }
+
     /// Deletes a file or link for good, also a read-only one. Fails with `changed` when it is
     /// no longer as `expected` says or another file has its name, and with `inUse` while someone
     /// is writing to it.
@@ -89,6 +121,13 @@ pub trait Disk: Send + Sync {
 
     /// Deletes an empty folder.
     fn remove_folder(&self, path: &Path) -> io::Result<()>;
+
+    /// Like [`Disk::remove_folder`]. Fails with `changed` when it is not the folder any more that
+    /// `judged` tells about.
+    fn remove_folder_judged(&self, path: &Path, judged: &Facts) -> Result<()> {
+        self.judge(path, judged)?;
+        self.remove_folder(path).map_err(|e| failed(&e, path))
+    }
 
     /// Moves an item to the recycle bin. Returns its place there. Fails with `noRecycleBin`,
     /// and leaves the item alone, where it would be deleted for good.
@@ -160,6 +199,24 @@ impl Facts {
         self.same_state(before) && !self.id.zip(before.id).is_some_and(other)
     }
 
+    /// Both tell about one item, whatever happened to its contents. Where items have no numbers,
+    /// the date on which it was created has to do.
+    pub fn is_same_item(&self, other: &Self) -> bool {
+        self.kind == other.kind
+            && match (self.id, other.id) {
+                (Some(own), Some(other)) => own == other,
+                _ => self.created == other.created,
+            }
+    }
+
+    /// Fails with `changed` when this, found at `path`, is not the item that `judged` tells about.
+    pub fn must_be(&self, judged: &Self, path: &Path) -> Result<()> {
+        if self.is_same_item(judged) {
+            return Ok(());
+        }
+        Err(ErrorInfo::new(ErrorCode::Changed).at(shown(path)))
+    }
+
     /// Milliseconds since 1970, as in the contracts.
     pub fn modified_ms(&self) -> i64 {
         since_1970(self.modified)
@@ -169,6 +226,14 @@ impl Facts {
     pub fn created_ms(&self) -> i64 {
         since_1970(self.created)
     }
+}
+
+/// Why a folder that was judged could not be listed: something else may have its name.
+fn unlisted(error: &io::Error, folder: &Path) -> ErrorInfo {
+    if error.kind() == io::ErrorKind::NotADirectory {
+        return ErrorInfo::new(ErrorCode::Changed).at(shown(folder));
+    }
+    failed(error, folder)
 }
 
 const FROM_1601_TO_1970: i64 = 11_644_473_600_000;

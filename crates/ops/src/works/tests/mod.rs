@@ -1,26 +1,25 @@
-#[cfg(not(windows))]
 mod archive_steps;
 mod archives;
+mod bins;
 mod changes;
 mod compare;
-#[cfg(not(windows))]
+mod links;
 mod recycling;
-#[cfg(not(windows))]
 mod steps;
+mod undoing;
+mod versions;
 
 use super::*;
 use crate::clipboard::Content;
 use crate::control::Control;
+use crate::disk::faulty::{Fault, Faulty};
 use crate::effects::Effect;
-#[cfg(not(windows))]
 use crate::effects::Recorder;
-#[cfg(not(windows))]
 use crate::journal::Running;
 use crate::journal::{End, Journal, Step};
 use crate::stamp::stamp_of;
 use crate::transfer::{Found, Phase, Watch};
 use crate::work::Work;
-#[cfg(not(windows))]
 use gf_contracts::ops::ConflictDecision;
 use gf_contracts::ops::{Difference, OperationKind, OperationSummary, Origin};
 use std::fs;
@@ -31,6 +30,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 type Real = crate::disk::windows::WindowsDisk;
 #[cfg(not(windows))]
 type Real = crate::disk::portable::Portable;
+type Test = Faulty<Real>;
 
 /// A folder of its own with a journal for each test.
 struct Place {
@@ -41,10 +41,14 @@ struct Place {
 impl Place {
     fn new() -> Self {
         static LAST: AtomicU32 = AtomicU32::new(0);
-        let number = LAST.fetch_add(1, Ordering::Relaxed);
-        let name = format!("gf-works-{}-{number}", std::process::id());
-        let root = std::env::temp_dir().join(name);
-        let _ = fs::remove_dir_all(&root);
+        let new = || {
+            let number = LAST.fetch_add(1, Ordering::Relaxed);
+            let name = format!("gf-works-{}-{number}", std::process::id());
+            let root = std::env::temp_dir().join(name);
+            // One of that name was left behind by a run that was stopped.
+            fs::create_dir(&root).is_ok().then_some(root)
+        };
+        let root = (0..1000).find_map(|_| new()).unwrap();
         fs::create_dir_all(root.join("bin")).unwrap();
         let root = fs::canonicalize(root).unwrap();
         let mut place = Self {
@@ -56,14 +60,14 @@ impl Place {
         place
     }
 
-    #[cfg(not(windows))]
-    fn disk(&self) -> Real {
-        Real::new(Some(self.at("bin")))
-    }
-
-    #[cfg(windows)]
-    fn disk(&self) -> Real {
-        crate::disk::windows::WindowsDisk
+    /// The disk of this computer with a recycle bin of its own.
+    fn disk(&self) -> Test {
+        #[cfg(windows)]
+        let real = crate::disk::windows::WindowsDisk;
+        #[cfg(not(windows))]
+        let real = Real::new(None);
+        let test = Faulty::new(real, 0, Fault::Call);
+        test.with_bin(Some(self.at("bin"))).quick()
     }
 
     fn journal(&self) -> &Journal {
@@ -171,6 +175,59 @@ impl Place {
     }
 }
 
+/// Creates a link to a folder, on Windows of the kind that needs no special right.
+#[cfg(windows)]
+fn link_folder(to: &Path, link: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/d", "/c", "mklink", "/J"])
+        .args([shown(link), shown(to)])
+        .output();
+    let made = made.unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
+#[cfg(not(windows))]
+fn link_folder(to: &Path, link: &Path) {
+    std::os::unix::fs::symlink(to, link).unwrap();
+}
+
+#[cfg(not(windows))]
+use std::os::unix::fs::symlink as make_file_link;
+#[cfg(windows)]
+use std::os::windows::fs::symlink_file as make_file_link;
+
+fn link_file(to: &Path, link: &Path) {
+    make_file_link(to, link).unwrap();
+}
+
+/// Wine cannot create links that work.
+fn can_link() -> bool {
+    cfg!(not(windows)) || std::env::var_os("CI").is_some()
+}
+
+impl Place {
+    /// Without checking the progress, because counting leaves out what cannot be read.
+    fn run_loosely(
+        &self,
+        disk: &dyn Disk,
+        work: &mut dyn Work,
+        conflicts: &Conflicts,
+    ) -> (Result<Vec<ErrorInfo>>, Notes) {
+        let notes = Notes::default();
+        let running = self.journal().begin(&summary(), Step::Do).unwrap();
+        let tools = Tools {
+            disk,
+            control: &Control::new(Arc::default()),
+            recorder: &running,
+            watch: &notes,
+            conflicts,
+        };
+        let result = work.run(&tools);
+        running.finish(End::Done, 0).unwrap();
+        (result, notes)
+    }
+}
+
 impl Drop for Place {
     fn drop(&mut self) {
         self.journal = None;
@@ -237,6 +294,43 @@ impl Watch for Notes {
             Found::Difference(found) => lock(&self.differences).push(found),
         }
     }
+}
+
+/// Makes shortcuts without the help of Windows.
+struct Links(CreateShortcut);
+
+impl Work for Links {
+    fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
+        self.0.create(tools, &|path: &Path| {
+            let there = fs::metadata(path).map_err(|e| failed(&e, path));
+            there.map(|_| shown(path).into_bytes())
+        })
+    }
+}
+
+fn picture() -> Content {
+    Content {
+        bytes: b"new".into(),
+        extension: "png",
+    }
+}
+
+/// `bin/0-a%b` came from `a/b`.
+fn original(path: &Path) -> Result<PathBuf> {
+    let root = path.parent().and_then(Path::parent).unwrap();
+    let name = path.file_name().unwrap().to_str().unwrap();
+    let path = name.split_once('-').unwrap().1.split('%');
+    Ok(path.fold(root.to_owned(), |path, part| path.join(part)))
+}
+
+fn is_read_only(path: &Path) -> bool {
+    fs::metadata(path).unwrap().permissions().readonly()
+}
+
+fn set_read_only(path: &Path) {
+    let mut permissions = fs::metadata(path).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions).unwrap();
 }
 
 fn codes(errors: &[ErrorInfo]) -> Vec<ErrorCode> {

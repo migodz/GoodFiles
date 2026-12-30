@@ -145,13 +145,25 @@ pub fn numbered(name: &OsStr, folder: bool, number: u32) -> OsString {
     };
     let suffix: Vec<u16> = format!(" ({number})").encode_utf16().collect();
     // Shorten the stem when the name would become too long.
-    let mut room = LONGEST.saturating_sub(suffix.len() + extension.len());
-    if room < stem.len() && (0xD800..0xDC00).contains(&stem[room - 1]) {
-        // Not in the middle of a character.
-        room -= 1;
-    }
-    let stem = &stem[..stem.len().min(room)];
+    let most = LONGEST.saturating_sub(suffix.len() + extension.len());
+    let stem = &stem[..room(stem, most)];
     from_wide(&[stem, &suffix, extension].concat())
+}
+
+/// The name with an ending that it must have, shortened before that when it would be too long.
+pub fn with_ending(name: &OsStr, ending: &str) -> OsString {
+    let mut wide = wide(name);
+    wide.truncate(room(&wide, LONGEST - ending.len()));
+    wide.extend(ending.encode_utf16());
+    from_wide(&wide)
+}
+
+/// How much of a name fits into so many units without cutting a character in half.
+fn room(name: &[u16], most: usize) -> usize {
+    match most.checked_sub(1).and_then(|last| name.get(last)) {
+        Some(last) if most < name.len() && (0xD800..0xDC00).contains(last) => most - 1,
+        _ => most.min(name.len()),
+    }
 }
 
 /// Splits ` (12)` off the end.
@@ -317,6 +329,16 @@ mod tests {
         let waits = waiting("~gf-1-", 1, &odd);
         assert_eq!(waited("~gf-1-", &waits), Some(odd.clone()));
         assert_ne!(key(&odd), key(&from_wide(&[0x61, 0xD83E, 0x2E, 0x62])));
+    }
+
+    #[test]
+    fn an_ending_always_fits() {
+        let name = |text: &str| with_ending(text.as_ref(), ".lnk").into_string().unwrap();
+        assert_eq!(name("报告.docx"), "报告.docx.lnk");
+        assert_eq!(name(&"长".repeat(251)), "长".repeat(251) + ".lnk");
+        assert_eq!(name(&"长".repeat(255)), "长".repeat(251) + ".lnk");
+        // Two units for each character.
+        assert_eq!(name(&"😀".repeat(127)), "😀".repeat(125) + ".lnk");
     }
 
     #[test]

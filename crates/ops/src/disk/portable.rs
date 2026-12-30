@@ -6,6 +6,7 @@ use gf_runtime::Result;
 use std::ffi::OsString;
 use std::fs::{self, File, FileTimes, Metadata, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -43,26 +44,24 @@ impl Portable {
 
 impl Disk for Portable {
     fn facts(&self, path: &Path) -> io::Result<Facts> {
-        let data = fs::symlink_metadata(path)?;
-        Ok(Facts {
-            id: Some(FileId {
-                volume: data.dev(),
-                file: data.ino().into(),
-            }),
-            ..facts(path, &data)
-        })
+        Ok(facts(path, &fs::symlink_metadata(path)?))
     }
 
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
-        let mut found = vec![];
-        for entry in fs::read_dir(folder)? {
-            let entry = entry?;
-            match entry.metadata() {
-                Ok(data) => found.push((entry.file_name(), facts(&entry.path(), &data))),
-                Err(e) if e.kind() == ErrorKind::NotFound => {}
-                Err(e) => return Err(e),
-            }
-        }
+        let (found, _) = list(folder, false)?;
+        let without = |(name, facts)| (name, Facts { id: None, ..facts });
+        Ok(found.into_iter().map(without).collect())
+    }
+
+    fn list_followed(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        let (found, _) = list(folder, true)?;
+        let without = |(name, facts)| (name, Facts { id: None, ..facts });
+        Ok(found.into_iter().map(without).collect())
+    }
+
+    fn list_judged(&self, folder: &Path, judged: &Facts) -> Result<Vec<(OsString, Facts)>> {
+        let (found, facts) = list(folder, false).map_err(|e| super::unlisted(&e, folder))?;
+        facts.must_be(judged, folder)?;
         Ok(found)
     }
 
@@ -226,6 +225,31 @@ impl Disk for Portable {
     }
 }
 
+/// Everything in a folder, and what the folder is. The folder is open while its name is
+/// compared, so that nothing can come between.
+fn list(folder: &Path, follow: bool) -> io::Result<(Vec<(OsString, Facts)>, Facts)> {
+    let open = File::open(folder)?;
+    let own = facts(folder, &open.metadata()?);
+    if !follow && facts(folder, &fs::symlink_metadata(folder)?).id != own.id {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    // Leads to what is open, whatever happens to the name.
+    let mut place = PathBuf::from(format!("/proc/self/fd/{}", open.as_raw_fd()));
+    if !place.exists() {
+        folder.clone_into(&mut place);
+    }
+    let mut found = vec![];
+    for entry in fs::read_dir(place)? {
+        let entry = entry?;
+        match entry.metadata() {
+            Ok(data) => found.push((entry.file_name(), facts(&entry.path(), &data))),
+            Err(e) if e.kind() == ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Ok((found, own))
+}
+
 fn facts(path: &Path, data: &Metadata) -> Facts {
     let kind = if data.is_symlink() {
         ItemKind::Link {
@@ -250,6 +274,9 @@ fn facts(path: &Path, data: &Metadata) -> Facts {
             })
         }),
         attributes: if folder { DIRECTORY } else { 0 } | if read_only { READ_ONLY } else { 0 },
-        id: None,
+        id: Some(FileId {
+            volume: data.dev(),
+            file: data.ino().into(),
+        }),
     }
 }

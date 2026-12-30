@@ -1,11 +1,12 @@
 //! The part of the helper that carries out requests.
 
 use super::protocol::{PART, Reply, Request, VERSION, read_answer};
-use crate::disk::Disk;
+use crate::disk::{Disk, Facts};
 use crate::paths::{exact, shown};
 use gf_contracts::ops::ProtectedEntry;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
+use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read, Write};
 use std::path::Path;
 use std::sync::Mutex;
@@ -97,15 +98,14 @@ impl Serve<'_> {
             Request::Hello { .. } => return Err(ErrorKind::InvalidData.into()),
             Request::Wait => Reply::Done,
             Request::Facts(path) => of_io(disk.facts(path).map(Reply::Facts)),
-            Request::List(folder) => match disk.list(folder) {
-                Ok(entries) => {
-                    for part in entries.chunks(PART) {
-                        Reply::Entries(part.to_vec()).write(link)?;
-                    }
-                    Reply::Done
-                }
-                Err(error) => Reply::Io(error),
-            },
+            Request::List(folder) => entries(disk.list(folder).map_err(Reply::Io), link)?,
+            Request::ListFollowed(folder) => {
+                entries(disk.list_followed(folder).map_err(Reply::Io), link)?
+            }
+            Request::ListJudged(folder, judged) => {
+                let found = disk.list_judged(folder, judged);
+                entries(found.map_err(Reply::Failed), link)?
+            }
             Request::Read(folder) => match (self.read)(folder) {
                 Ok(entries) => {
                     for part in entries.chunks(PART) {
@@ -134,10 +134,18 @@ impl Serve<'_> {
             Request::SetAttributes(path, attributes) => {
                 plain(disk.set_attributes(path, *attributes))
             }
+            Request::SetAttributesJudged(path, judged, attributes) => {
+                let set = disk.set_attributes_judged(path, judged, *attributes);
+                of_info(set.map(|()| Reply::Done))
+            }
             Request::RemoveFile(path, expected) => {
                 of_info(disk.remove_file(path, expected).map(|()| Reply::Done))
             }
             Request::RemoveFolder(path) => plain(disk.remove_folder(path)),
+            Request::RemoveFolderJudged(path, judged) => {
+                let removed = disk.remove_folder_judged(path, judged);
+                of_info(removed.map(|()| Reply::Done))
+            }
             Request::Recycle(path) if own_bin => of_info(disk.recycle(path).map(Reply::Place)),
             Request::Recycle(path) => {
                 Reply::Failed(ErrorInfo::new(ErrorCode::NoRecycleBin).at(shown(path)))
@@ -150,6 +158,21 @@ impl Serve<'_> {
             None => reply.write(link),
         }
     }
+}
+
+/// Sends what is in a folder in parts, and returns what follows them.
+fn entries(
+    found: std::result::Result<Vec<(OsString, Facts)>, Reply>,
+    link: &mut impl Write,
+) -> io::Result<Reply> {
+    let found = match found {
+        Ok(found) => found,
+        Err(reply) => return Ok(reply),
+    };
+    for part in found.chunks(PART) {
+        Reply::Entries(part.to_vec()).write(link)?;
+    }
+    Ok(Reply::Done)
 }
 
 fn plain(result: io::Result<()>) -> Reply {

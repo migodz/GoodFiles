@@ -3,6 +3,7 @@
 
 mod archives;
 mod attributes;
+mod careful;
 mod checksum;
 mod compare;
 mod create;
@@ -11,6 +12,7 @@ mod restore;
 #[cfg(test)]
 mod tests;
 mod transfers;
+mod version;
 
 pub use archives::{Compress, Extract};
 pub use attributes::SetAttributes;
@@ -20,11 +22,13 @@ pub use create::{CreateFile, CreateFolder, CreateFromClipboard, CreateShortcut};
 pub use remove::{DeletePermanently, EmptyRecycleBin, Purge, Recycle};
 pub use restore::Restore;
 pub use transfers::Transfers;
+pub use version::RestoreVersion;
 
 use crate::disk::{Disk, Facts, ItemKind};
 use crate::paths::{exact, failed, shown};
 use crate::transfer::{Conflicts, Entry, Mode, Names, Outcome, Transfer};
 use crate::work::Tools;
+use careful::Careful;
 use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -37,7 +41,7 @@ use std::time::Duration;
 const GROUP: usize = 512;
 
 /// Calls `each` for an item and everything below it, folders before their contents. Links are
-/// not followed. An error from `each` ends the walk; folders that cannot be read are returned.
+/// not followed, and neither is one that takes the place of a folder meanwhile. An error from `each` ends the walk; folders that cannot be read are returned.
 fn walk(
     tools: &Tools<'_>,
     path: &Path,
@@ -48,14 +52,13 @@ fn walk(
     let mut folders = vec![];
     each(path, facts)?;
     if facts.is_folder() {
-        folders.push(path.to_owned());
+        folders.push((path.to_owned(), *facts));
     }
-    while let Some(folder) = folders.pop() {
+    while let Some((folder, facts)) = folders.pop() {
         tools.control.check()?;
-        let entries = match tools.disk.list(&folder) {
+        let entries = match tools.disk.list_judged(&folder, &facts) {
             Ok(entries) => entries,
-            Err(e) => {
-                let error = failed(&e, &folder);
+            Err(error) => {
                 errors.push((folder, error));
                 continue;
             }
@@ -64,7 +67,7 @@ fn walk(
             let path = folder.join(name);
             each(&path, &facts)?;
             if facts.is_folder() {
-                folders.push(path);
+                folders.push((path, facts));
             }
         }
     }
@@ -109,16 +112,16 @@ fn outermost(items: Vec<PathBuf>) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Deletes an item of our own with everything inside, as far as that is possible.
-fn discard(disk: &dyn Disk, path: &Path, facts: &Facts) {
+/// Deletes an item of our own with everything inside, as far as that is possible. Returns
+/// whether nothing is left.
+fn discard(disk: &dyn Disk, path: &Path, facts: &Facts) -> bool {
     if !facts.is_folder() {
-        let _ = disk.remove_file(path, facts);
-        return;
+        return disk.remove_file(path, facts).is_ok();
     }
-    for (name, facts) in disk.list(path).unwrap_or_default() {
+    for (name, facts) in disk.list_judged(path, facts).unwrap_or_default() {
         discard(disk, &path.join(name), &facts);
     }
-    let _ = disk.remove_folder(path);
+    disk.remove_folder_judged(path, facts).is_ok()
 }
 
 /// A folder in which new items wait until they are complete. Deleted in the end with what was
@@ -126,6 +129,8 @@ fn discard(disk: &dyn Disk, path: &Path, facts: &Facts) {
 struct Staging<'a> {
     tools: &'a Tools<'a>,
     path: PathBuf,
+    /// Not in the folder that gets the new items, and so with other permissions.
+    apart: bool,
 }
 
 impl<'a> Staging<'a> {
@@ -143,10 +148,17 @@ impl<'a> Staging<'a> {
             }
             Err(e) if e.kind() == ErrorKind::PermissionDenied => {
                 drop(staging);
-                Self::create(tools, &exact(&std::env::temp_dir())?)
+                Self::apart(tools)
             }
             Err(e) => Err(failed(&e, folder)),
         }
+    }
+
+    /// Creates it among the temporary files of the user.
+    fn apart(tools: &'a Tools<'a>) -> Result<Self> {
+        let mut staging = Self::create(tools, &exact(&std::env::temp_dir())?)?;
+        staging.apart = true;
+        Ok(staging)
     }
 
     fn create(tools: &'a Tools<'a>, folder: &Path) -> Result<Self> {
@@ -159,7 +171,11 @@ impl<'a> Staging<'a> {
                 Ok(()) => {
                     // Only spares the user a strange name.
                     let _ = tools.disk.set_attributes(&path, HIDDEN);
-                    return Ok(Self { tools, path });
+                    return Ok(Self {
+                        tools,
+                        path,
+                        apart: false,
+                    });
                 }
                 // Left behind by an earlier step of this operation.
                 Err(e) if e.kind() == ErrorKind::AlreadyExists && number < 1000 => number += 1,
@@ -168,8 +184,15 @@ impl<'a> Staging<'a> {
         }
     }
 
-    /// Gives prepared items, which must be flushed, their places.
+    /// Gives prepared items, which must be flushed, their places. Their permissions are those
+    /// that the folder there gives to new items.
     fn place(&self, tools: &Tools<'_>, entries: Vec<Entry>, names: &Names) -> Outcome {
+        let copying = Careful::copying_from(tools.disk, &self.path);
+        let copying = Tools {
+            disk: &copying,
+            ..*tools
+        };
+        let tools = if self.apart { &copying } else { tools };
         Transfer {
             names: Some(names),
             ..Transfer::new(tools, Mode::Place)
@@ -236,12 +259,11 @@ impl<'a> Staging<'a> {
 impl Drop for Staging<'_> {
     fn drop(&mut self) {
         // Virus scanners like to hold new files open for a moment.
-        for wait in [0, 20, 100] {
-            std::thread::sleep(Duration::from_millis(wait));
+        for wait in [20, 100, 0] {
             match self.tools.disk.facts(&self.path) {
-                Ok(facts) => discard(self.tools.disk, &self.path, &facts),
+                Ok(facts) if discard(self.tools.disk, &self.path, &facts) => return,
                 Err(e) if e.kind() == ErrorKind::NotFound => return,
-                Err(_) => {}
+                _ => std::thread::sleep(Duration::from_millis(wait)),
             }
         }
     }

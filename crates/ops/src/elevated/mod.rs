@@ -193,6 +193,21 @@ impl Elevated {
         Ok(ProtectedEntries { entries })
     }
 
+    /// What is in a folder, and the reply after that.
+    fn entries(&self, request: &Request) -> io::Result<(Vec<(OsString, Facts)>, Reply)> {
+        let mut entries = vec![];
+        let reply = self
+            .links
+            .ask(request, &mut never, &mut |reply| match reply {
+                Reply::Entries(part) => {
+                    entries.extend(part);
+                    None
+                }
+                other => Some(other),
+            })?;
+        Ok((entries, reply))
+    }
+
     fn simple(&self, request: &Request) -> io::Result<Reply> {
         self.links.ask(request, &mut never, &mut Some)
     }
@@ -402,21 +417,24 @@ impl Disk for Elevated {
     }
 
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
-        let mut entries = vec![];
-        self.links
-            .ask(
-                &Request::List(there(folder)),
-                &mut never,
-                &mut |reply| match reply {
-                    Reply::Entries(part) => {
-                        entries.extend(part);
-                        None
-                    }
-                    other => Some(other),
-                },
-            )
-            .and_then(done)?;
-        Ok(entries)
+        let (entries, reply) = self.entries(&Request::List(there(folder)))?;
+        done(reply).map(|()| entries)
+    }
+
+    fn list_followed(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        let (entries, reply) = self.entries(&Request::ListFollowed(there(folder)))?;
+        done(reply).map(|()| entries)
+    }
+
+    fn list_judged(&self, folder: &Path, judged: &Facts) -> Result<Vec<(OsString, Facts)>> {
+        let mut found = vec![];
+        let reply = self.entries(&Request::ListJudged(there(folder), *judged));
+        let reply = reply.map(|(entries, reply)| {
+            found = entries;
+            reply
+        });
+        done_or_info(reply).map_err(|e| e.at(shown(folder)))?;
+        Ok(found)
     }
 
     fn create_folder(&self, path: &Path, like: Option<&Path>) -> io::Result<()> {
@@ -470,6 +488,11 @@ impl Disk for Elevated {
         done(self.simple(&Request::SetAttributes(there(path), attributes))?)
     }
 
+    fn set_attributes_judged(&self, path: &Path, judged: &Facts, attributes: u32) -> Result<()> {
+        let request = Request::SetAttributesJudged(there(path), *judged, attributes);
+        done_or_info(self.simple(&request)).map_err(|e| e.at(shown(path)))
+    }
+
     fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
         done_or_info(self.simple(&Request::RemoveFile(there(path), *expected)))
             .map_err(|error| as_asked(error, &[path]))
@@ -477,6 +500,11 @@ impl Disk for Elevated {
 
     fn remove_folder(&self, path: &Path) -> io::Result<()> {
         done(self.simple(&Request::RemoveFolder(there(path)))?)
+    }
+
+    fn remove_folder_judged(&self, path: &Path, judged: &Facts) -> Result<()> {
+        let request = Request::RemoveFolderJudged(there(path), *judged);
+        done_or_info(self.simple(&request)).map_err(|e| e.at(shown(path)))
     }
 
     fn recycle(&self, path: &Path) -> Result<PathBuf> {

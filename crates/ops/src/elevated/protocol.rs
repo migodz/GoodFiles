@@ -33,6 +33,8 @@ pub enum Request {
     },
     Facts(PathBuf),
     List(PathBuf),
+    ListFollowed(PathBuf),
+    ListJudged(PathBuf, Facts),
     CreateFolder(PathBuf, Option<PathBuf>),
     Copy(PathBuf, PathBuf),
     Flush(Vec<PathBuf>),
@@ -42,8 +44,10 @@ pub enum Request {
     Replace(PathBuf, PathBuf),
     FinishFolder(PathBuf, Facts),
     SetAttributes(PathBuf, u32),
+    SetAttributesJudged(PathBuf, Facts, u32),
     RemoveFile(PathBuf, Facts),
     RemoveFolder(PathBuf),
+    RemoveFolderJudged(PathBuf, Facts),
     Recycle(PathBuf),
     Unrecycle(PathBuf, PathBuf),
     /// Contents of a folder for the interface, see `ops.readProtected`.
@@ -143,8 +147,22 @@ impl Request {
             Self::Recycle(path) => out.paths(14, &[path]),
             Self::Unrecycle(place, to) => out.paths(15, &[place, to]),
             Self::Read(path) => out.paths(16, &[path]),
-            Self::Wait => out.byte(18),
+            Self::Wait => out.byte(22),
             Self::KeepsAll(original, copy) => out.paths(17, &[original, copy]),
+            Self::ListFollowed(path) => out.paths(18, &[path]),
+            Self::ListJudged(path, judged) => {
+                out.paths(19, &[path]);
+                out.facts(judged);
+            }
+            Self::SetAttributesJudged(path, judged, attributes) => {
+                out.paths(20, &[path]);
+                out.facts(judged);
+                out.0.extend(attributes.to_le_bytes());
+            }
+            Self::RemoveFolderJudged(path, judged) => {
+                out.paths(21, &[path]);
+                out.facts(judged);
+            }
         }
         send(to, &out.0)
     }
@@ -174,7 +192,14 @@ impl Request {
             15 => Self::Unrecycle(input.path()?, input.path()?),
             16 => Self::Read(input.path()?),
             17 => Self::KeepsAll(input.path()?, input.path()?),
-            18 => Self::Wait,
+            18 => Self::ListFollowed(input.path()?),
+            19 => Self::ListJudged(input.path()?, input.facts()?),
+            20 => {
+                let (path, judged) = (input.path()?, input.facts()?);
+                Self::SetAttributesJudged(path, judged, u32::from_le_bytes(input.take()?))
+            }
+            21 => Self::RemoveFolderJudged(input.path()?, input.facts()?),
+            22 => Self::Wait,
             _ => return Err(ErrorKind::InvalidData.into()),
         };
         input.end(request)
@@ -186,11 +211,15 @@ impl Request {
             Self::Hello { .. } | Self::Wait => vec![],
             Self::Facts(path)
             | Self::List(path)
+            | Self::ListFollowed(path)
+            | Self::ListJudged(path, _)
             | Self::CreateFolder(path, None)
             | Self::FinishFolder(path, _)
             | Self::SetAttributes(path, _)
+            | Self::SetAttributesJudged(path, _, _)
             | Self::RemoveFile(path, _)
             | Self::RemoveFolder(path)
+            | Self::RemoveFolderJudged(path, _)
             | Self::Recycle(path)
             | Self::Read(path) => vec![path],
             Self::CreateFolder(a, Some(b))

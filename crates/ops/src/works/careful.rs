@@ -1,0 +1,136 @@
+//! A disk on which some steps do not happen as they usually would.
+
+use crate::disk::{Disk, Facts};
+use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::io::{self, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
+
+type Entries = Vec<(OsString, Facts)>;
+
+pub struct Careful<'a> {
+    disk: &'a dyn Disk,
+    /// What leaves this folder is copied. An item that is renamed keeps its permissions; a copy
+    /// gets those of the folder in which it appears.
+    apart: Option<&'a Path>,
+    /// Items that could not be recycled, if nothing may be replaced for good.
+    kept: Option<Mutex<HashSet<PathBuf>>>,
+}
+
+impl<'a> Careful<'a> {
+    /// Items that leave `folder` are copied.
+    pub fn copying_from(disk: &'a dyn Disk, folder: &'a Path) -> Self {
+        Self {
+            disk,
+            apart: Some(folder),
+            kept: None,
+        }
+    }
+
+    /// An item that the recycle bin does not take is not replaced.
+    pub fn losing_nothing(disk: &'a dyn Disk) -> Self {
+        Self {
+            disk,
+            apart: None,
+            kept: Some(Mutex::default()),
+        }
+    }
+
+    /// Whether replacing this item failed because the recycle bin does not take it.
+    pub fn has_kept(&self, path: &Path) -> bool {
+        self.kept().is_some_and(|kept| kept.contains(path))
+    }
+
+    fn kept(&self) -> Option<MutexGuard<'_, HashSet<PathBuf>>> {
+        let kept = self.kept.as_ref()?;
+        Some(kept.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+}
+
+impl Disk for Careful<'_> {
+    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+        let leaves = |folder: &&Path| from.starts_with(folder) && !to.starts_with(folder);
+        if self.apart.as_ref().is_some_and(leaves) {
+            return Err(ErrorKind::CrossesDevices.into());
+        }
+        self.disk.rename(from, to)
+    }
+
+    fn recycle(&self, path: &Path) -> Result<PathBuf> {
+        let recycled = self.disk.recycle(path);
+        match (recycled, self.kept()) {
+            (Err(error), Some(mut kept)) if error.code == ErrorCode::NoRecycleBin => {
+                kept.insert(path.to_owned());
+                // Where there is no recycle bin, a file would be replaced without one.
+                Err(ErrorInfo {
+                    code: ErrorCode::Unsupported,
+                    ..error
+                })
+            }
+            (recycled, _) => recycled,
+        }
+    }
+
+    fn facts(&self, path: &Path) -> io::Result<Facts> {
+        self.disk.facts(path)
+    }
+    fn list(&self, folder: &Path) -> io::Result<Entries> {
+        self.disk.list(folder)
+    }
+    fn list_followed(&self, folder: &Path) -> io::Result<Entries> {
+        self.disk.list_followed(folder)
+    }
+    fn list_judged(&self, folder: &Path, judged: &Facts) -> Result<Entries> {
+        self.disk.list_judged(folder, judged)
+    }
+    fn create_folder(&self, path: &Path, like: Option<&Path>) -> io::Result<()> {
+        self.disk.create_folder(path, like)
+    }
+    fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
+        self.disk.copy(from, to, step)
+    }
+    fn flush(&self, files: &[&Path]) -> io::Result<()> {
+        self.disk.flush(files)
+    }
+    fn keeps_all(&self, original: &Path, copy: &Path) -> io::Result<bool> {
+        self.disk.keeps_all(original, copy)
+    }
+    fn same_contents(
+        &self,
+        a: &Path,
+        b: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<bool> {
+        self.disk.same_contents(a, b, step)
+    }
+    fn replace(&self, from: &Path, to: &Path) -> io::Result<()> {
+        self.disk.replace(from, to)
+    }
+    fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()> {
+        self.disk.finish_folder(path, like)
+    }
+    fn set_attributes(&self, path: &Path, attributes: u32) -> io::Result<()> {
+        self.disk.set_attributes(path, attributes)
+    }
+    fn set_attributes_judged(&self, path: &Path, judged: &Facts, attributes: u32) -> Result<()> {
+        self.disk.set_attributes_judged(path, judged, attributes)
+    }
+    fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
+        self.disk.remove_file(path, expected)
+    }
+    fn remove_folder(&self, path: &Path) -> io::Result<()> {
+        self.disk.remove_folder(path)
+    }
+    fn remove_folder_judged(&self, path: &Path, judged: &Facts) -> Result<()> {
+        self.disk.remove_folder_judged(path, judged)
+    }
+    fn recycled(&self, path: &Path, since: i64) -> io::Result<Option<PathBuf>> {
+        self.disk.recycled(path, since)
+    }
+    fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
+        self.disk.unrecycle(recycled, to)
+    }
+}
