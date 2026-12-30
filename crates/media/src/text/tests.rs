@@ -295,7 +295,7 @@ fn a_connection_that_breaks_is_not_taken_for_damage() {
             Ok(Opened {
                 length,
                 modified: None,
-                read: Box::new(move |block, start| {
+                read: Box::new(move |block, start, _| {
                     if start > 0 {
                         return Err(std::io::ErrorKind::NetworkUnreachable.into());
                     }
