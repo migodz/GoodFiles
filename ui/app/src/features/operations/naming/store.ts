@@ -49,7 +49,7 @@ export function problemOf({ name, before }: Naming): NamingProblem | null {
 }
 
 /** For the item with this number, or for the only one that is selected. */
-export function startNaming(entry?: number): void {
+export function startRename(entry?: number): void {
   const { listing, selection } = useFolder.getState();
   const folder = openedFolder()?.path;
   if (!listing || folder === undefined || !canWrite()) return;
@@ -107,7 +107,7 @@ export function nameNext(by: number): void {
     if (!listing.entry(id)) continue;
     // The order stays the one from the beginning.
     const kept = order;
-    startNaming(id);
+    startRename(id);
     order = kept;
     return;
   }

@@ -5,7 +5,7 @@ import { useEnvironment } from "../../core/environment";
 import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
 import { useSettings } from "../../core/settings";
-import { startNaming } from "./naming/store";
+import { startRename } from "./naming/store";
 import { freeName } from "./new-names";
 import { parentPath } from "./paths";
 import { attempt, type Outcome, perform, selectCreated, tell } from "./perform";
@@ -101,7 +101,7 @@ async function create(
   }
   tell(operation(free), outcome);
   // Its name is the next thing to say.
-  selectCreated({ ...outcome, onSelected: ([id]) => startNaming(id) });
+  selectCreated({ ...outcome, onSelected: ([id]) => startRename(id) });
 }
 
 const isRefused = ({ status }: Outcome) => status.failures[0]?.error.code === "alreadyExists";

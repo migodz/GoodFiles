@@ -8,7 +8,7 @@ import { childPath } from "../folder/path";
 import { select, useFolder } from "../folder/store";
 import { compressAs, extractHere, extractTo } from "./archive/actions";
 import { deletePermanently, recycle } from "./deletion";
-import { startNaming, typeName } from "./naming/store";
+import { startRename, typeName } from "./naming/store";
 
 const KINDS: Record<string, FileKind> = { txt: "text", md: "text", zip: "archive", png: "image" };
 const nameOf = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
@@ -149,9 +149,9 @@ const SHOWS: Record<string, () => void> = {
   extract: selectNamed("印刷素材.zip", extractTo),
   password: selectNamed("印刷素材.zip", extractHere),
   denied: selectAnd(9, 9, recycle),
-  naming: selectNamed("图片清单.json", async () => startNaming()),
+  naming: selectNamed("图片清单.json", async () => startRename()),
   "naming-problem": selectNamed("图片清单.json", async () => {
-    startNaming();
+    startRename();
     typeName("封面备选.png");
   }),
   "verify-copies": () => useSettings.setState({ "settings.verifyCopies": true }),
