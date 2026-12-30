@@ -46,7 +46,8 @@ export function TransfersPage() {
 
   // After the press that opened the page; unless someone moves on with the keyboard elsewhere.
   useEffect(() => {
-    if (loaded && !document.activeElement?.matches(":focus-visible")) focusPage();
+    const has = document.activeElement;
+    if (loaded && has !== document.body && !has?.matches(":focus-visible")) focusPage();
   }, [loaded]);
 
   // One that has stopped by itself waits for the reader as well.

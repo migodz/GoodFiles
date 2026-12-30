@@ -10,8 +10,9 @@
 .tabs button {
   position: relative;
   height: 40px;
-  /* Centred above the line. */
-  padding: 0 2px 2px;
+  /* Centred above the line, with some room for the focus ring. */
+  margin: 0 -6px;
+  padding: 0 8px 2px;
   border: 0;
   background: none;
   color: var(--text-tertiary);
@@ -34,7 +35,7 @@
 
 .tabs button[aria-selected="true"]::after {
   position: absolute;
-  inset: auto 0 -1px;
+  inset: auto 6px -1px;
   height: 2px;
   background: var(--text-primary);
   content: "";

@@ -68,7 +68,8 @@ test("recycling asks first when the settings say so, until told not to", async (
   await says(page, "Moved 3 items to the Recycle Bin");
   await row(page, "印刷素材").click();
   await page.keyboard.press("Delete");
-  await says(page, "Moved “印刷素材.zip” to the Recycle Bin");
+  // One notice for both, because they follow each other.
+  await says(page, "Moved 4 items to the Recycle Bin");
   await expect(dialog(page)).toHaveCount(0);
 });
 

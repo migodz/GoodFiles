@@ -1,4 +1,4 @@
-import { IconButton } from "@goodfiles/kit";
+import { IconButton, tip } from "@goodfiles/kit";
 import { CaretDown, CaretUp, DotsSixVertical, X } from "@phosphor-icons/react";
 import { type HTMLAttributes, type KeyboardEvent, useId } from "react";
 import { useStore } from "zustand";
@@ -31,6 +31,7 @@ export function RuleCard(props: Props) {
   const taken = useStore(session, ({ items }) => usesTaken(items));
   const options = useId();
   const { title, icon: Glyph, color } = LOOKS[rule.kind];
+  const summary = summaryOf(rule, t, taken);
   const Caret = open ? CaretUp : CaretDown;
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
     const by = { ArrowUp: -1, ArrowDown: 1 }[event.key];
@@ -67,7 +68,9 @@ export function RuleCard(props: Props) {
               {t(title)}
               <Caret className={css.caret} size={12} aria-hidden />
             </span>
-            <span className={css.summary}>{summaryOf(rule, t, taken)}</span>
+            <span className={css.summary} {...tip(summary, { cut: true })}>
+              {summary}
+            </span>
           </span>
         </button>
         <IconButton icon={X} size={15} label={t("rename.removeRule")} onClick={props.onRemove} />

@@ -27,11 +27,12 @@
   display: block;
   overflow: hidden;
   border-radius: 4px;
+  /* Those below it do not show through while it is loading. */
+  background: var(--surface-raised);
   box-shadow: var(--shadow-paper);
 }
 
 .sheet {
   display: grid;
-  background: var(--surface-raised);
   place-items: center;
 }

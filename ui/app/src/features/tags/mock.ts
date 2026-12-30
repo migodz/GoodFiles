@@ -136,7 +136,7 @@ type File = [
   look?: string,
 ];
 const MB = 1024 ** 2;
-const NAS = "\\\\studio-nas\\projects\\客户交付";
+const NAS = "\\\\nas\\studio\\客户交付";
 const FILES: File[] = [
   ["画册版式 V3.pdf", ALBUM, "pdf", 24.6 * MB, 2],
   ["封面备选.png", ALBUM, "image", 8.4 * MB, 3],

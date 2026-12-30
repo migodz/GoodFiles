@@ -198,7 +198,7 @@ test("restoring a version replaces the file, and says why it cannot", async ({ p
   await button(page, "Restore this version").first().click();
   await page.keyboard.press("Enter");
   await expect(properties(page).getByRole("alert")).toContainText(
-    "This location has no Recycle Bin",
+    "the current file can’t go to the Recycle Bin",
   );
 });
 
