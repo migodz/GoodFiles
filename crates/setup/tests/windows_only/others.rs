@@ -191,10 +191,8 @@ pub fn two_installers(folder: &Folder) {
                     let started = scope.spawn(move || {
                         second.install_with(folder, installation, &mut |_| {
                             waits.store(true, Ordering::Relaxed);
-                            match done.load(Ordering::Relaxed) {
-                                true => ControlFlow::Break(()),
-                                false => ControlFlow::Continue(()),
-                            }
+                            within_seconds(20, || done.load(Ordering::Relaxed));
+                            ControlFlow::Break(())
                         })
                     });
                     within_seconds(20, || waits.load(Ordering::Relaxed));
