@@ -46,19 +46,26 @@ flowchart LR
   web["WebView2 进程<br/>界面"]
   worker["goodfiles-worker.exe<br/>第三方扩展、预览、解码"]
   mcp["goodfiles-mcp.exe<br/>供其他应用连接"]
+  model["llama-server.exe<br/>本地模型，启用后按需运行"]
+  launcher["启动程序<br/>选择版本，启动失败时恢复"]
   elevated["提升权限的一次性进程"]
   web <-->|"请求、应答、事件（JSON）"| window
   window -->|"文件夹内容（共享内存）"| web
   window <--> pool --> modules
   modules <-->|管道| worker
   mcp <-->|管道| modules
+  modules <-->|"本机 HTTP"| model
+  launcher -->|启动| host
   modules -->|"单次操作，由用户确认"| elevated
 ```
 
 - **窗口线程**不读写文件，不等待其他线程。需要窗口线程的系统调用（如拖放）通过 `Context::on_window_thread` 执行。
 - **`goodfiles-worker.exe`** 运行第三方代码和有风险的解析。它崩溃或失去响应时，由宿主终止并重启，界面不受影响。由媒体模块建立，系统集成模块共用。
+- **`goodfiles-mcp.exe`** 只实现 MCP 协议，所有读取与更改都交由宿主检查权限后执行。
+- **`llama-server.exe`** 为 llama.cpp 的官方程序（MIT），版本与校验值固定，随安装包提供。仅在启用本地模型后运行，只监听 `127.0.0.1` 的随机端口，每次启动使用新的访问密钥，并随宿主进程结束而退出。模型文件由用户在设置中下载。
+- **启动程序**只选择版本并启动宿主，其耗时计入启动预算。
 - **提升权限**只针对单次操作，应用本身始终以普通权限运行。
-- 目前仅有 `goodfiles.exe`，其余进程由对应模块添加。
+- 目前有 `goodfiles.exe` 与 `goodfiles-worker.exe`，其余进程由对应模块添加。
 
 ## 3. 数据流
 
