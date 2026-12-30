@@ -1,0 +1,82 @@
+.scroller {
+  /* What stays at the top while the rows move. The list reads the sum. */
+  --bar-height: 44px;
+  --columns-height: 36px;
+  --heading-height: 34px;
+  --row-height: var(--size-row);
+
+  --covered-top: 114px;
+}
+
+.summary {
+  flex: none;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.description {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+}
+
+.bar {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--bar-height);
+  margin: 14px -10px;
+  padding: 0;
+  background: var(--surface-content);
+  gap: 2px;
+}
+
+/* Fills what is left of the page, so that a message can stand in its middle. */
+.content {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+.outline {
+  animation: appear var(--motion-slow) var(--motion-ease-out);
+}
+
+.outline > div {
+  display: flex;
+  align-items: center;
+  height: var(--row-height);
+  gap: 12px;
+}
+
+.block {
+  height: 12px;
+  border-radius: 6px;
+  background: var(--surface-track);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .scroller {
+    --columns-height: 32px;
+    --row-height: var(--size-row-compact);
+
+    --covered-top: 110px;
+  }
+
+  .description {
+    margin-top: 2px;
+  }
+
+  .bar {
+    margin: 6px -10px;
+  }
+}
