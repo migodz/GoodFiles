@@ -144,7 +144,6 @@ export default {
       ],
     };
   },
-  "library.tags": () => ({ tags: [{ id: "review", name: "待审核", color: "amber" }] }),
   "library.records": ({ paths }) => ({
     items: paths
       .filter((path) => path.endsWith("画册版式 V3.pdf"))

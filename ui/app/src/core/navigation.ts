@@ -5,6 +5,8 @@ export type Place =
   | { kind: "home" }
   | { kind: "folder"; path: string }
   | { kind: "tag"; tag: string }
+  /** All tags, to change them. */
+  | { kind: "tags" }
   | { kind: "search"; text: string }
   | { kind: "recent" }
   | { kind: "transfers" }

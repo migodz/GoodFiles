@@ -1,0 +1,6 @@
+.nothing {
+  display: grid;
+  justify-items: center;
+  padding-top: 32px;
+  margin-block: auto;
+}

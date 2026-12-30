@@ -198,3 +198,11 @@
   stroke-linecap: round;
   stroke-width: 1.1;
 }
+
+/* As wide as the icons of other tabs. */
+.tag {
+  display: grid;
+  flex: none;
+  width: 17px;
+  place-items: center;
+}

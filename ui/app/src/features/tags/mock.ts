@@ -1,0 +1,225 @@
+import type { FileKind, Tag, TagColor, TaggedItem, TagUse } from "@goodfiles/contracts";
+import { HostError } from "../../core/bridge";
+import type { MockHandlers, MockHost } from "../../core/mock";
+import { now, startParams } from "../../core/params";
+import { useTags } from "../../core/tags";
+import { samplePictures } from "../operations/mock-pictures";
+import { askToMerge } from "./merge-dialog";
+import { nothingUsed } from "./names";
+import { askForNewTag } from "./new-tag-dialog";
+
+type Item = [path: string, kind: FileKind, daysAgo: number, picture?: string];
+interface Sample {
+  id: string;
+  name: string;
+  color: TagColor;
+  items: number;
+  folders: number;
+  mainFolders: string[];
+  latest: Item[];
+}
+
+const ALBUM = "D:\\工作\\秋季画册项目";
+const MORE = "D:\\工作\\参考资料";
+const SAMPLES: Sample[] = [
+  {
+    id: "review",
+    name: "待审核",
+    color: "amber",
+    items: 15,
+    folders: 7,
+    mainFolders: [`${ALBUM}\\版式设计`, "D:\\工作\\客户交付"],
+    latest: [
+      [`${ALBUM}\\版式设计\\章节页_林海.psd`, "design", 1, "mist"],
+      [`${ALBUM}\\画册版式 V3.pdf`, "pdf", 2],
+      [`${ALBUM}\\封面备选.png`, "image", 2, "road"],
+    ],
+  },
+  {
+    id: "final",
+    name: "已定稿",
+    color: "green",
+    items: 32,
+    folders: 5,
+    mainFolders: [ALBUM, `${ALBUM}\\样片`],
+    latest: [
+      [`${ALBUM}\\样片\\定稿_01.jpg`, "image", 2, "fjord"],
+      [`${ALBUM}\\样片\\定稿_02.jpg`, "image", 3, "peak"],
+      [`${ALBUM}\\样片\\定稿_03.jpg`, "image", 3, "dawn"],
+    ],
+  },
+  {
+    id: "print",
+    name: "印刷",
+    color: "rose",
+    items: 9,
+    folders: 2,
+    mainFolders: [ALBUM, MORE],
+    latest: [
+      [`${ALBUM}\\印刷_封面.jpg`, "image", 4, "sunset"],
+      [`${ALBUM}\\印刷_扉页.jpg`, "image", 4, "beam"],
+      [`${MORE}\\印刷_色样.jpg`, "image", 6, "bridge"],
+    ],
+  },
+  {
+    id: "important",
+    name: "重要",
+    color: "violet",
+    items: 6,
+    folders: 2,
+    mainFolders: [`${ALBUM}\\合同与报价`, "D:\\工作\\会议"],
+    latest: [
+      [`${ALBUM}\\合同与报价\\报价附图.jpg`, "image", 5, "island"],
+      [`${ALBUM}\\合同与报价\\场地附图.jpg`, "image", 5, "snow"],
+      ["D:\\工作\\会议\\白板.jpg", "image", 8, "tree"],
+    ],
+  },
+  {
+    id: "reference",
+    name: "参考",
+    color: "blue",
+    items: 41,
+    folders: 2,
+    mainFolders: [MORE, "D:\\工作\\品牌规范"],
+    latest: [
+      [`${MORE}\\参考_田野.jpg`, "image", 7, "field"],
+      [`${MORE}\\参考_风车.jpg`, "image", 7, "windmill"],
+      [`${MORE}\\参考_花.jpg`, "image", 9, "poppy"],
+    ],
+  },
+  {
+    id: "archived",
+    name: "已归档",
+    color: "gray",
+    items: 28,
+    folders: 1,
+    mainFolders: ["D:\\工作\\归档"],
+    latest: [
+      ["D:\\工作\\归档\\旧版_01.jpg", "image", 12, "valley"],
+      ["D:\\工作\\归档\\旧版_02.jpg", "image", 12, "ridge"],
+      ["D:\\工作\\归档\\旧版_03.jpg", "image", 15, "flats"],
+    ],
+  },
+  {
+    id: "again",
+    name: "待补拍",
+    color: "rose",
+    items: 0,
+    folders: 0,
+    mainFolders: [],
+    latest: [],
+  },
+];
+
+for (const [path, , , picture] of SAMPLES.flatMap(({ latest }) => latest)) {
+  if (picture) samplePictures.push([path.slice(path.lastIndexOf("\\") + 1), picture]);
+}
+
+const itemOf = ([path, kind, daysAgo]: Item): TaggedItem => {
+  const date = new Date(now());
+  date.setDate(date.getDate() - daysAgo);
+  return { path, kind, taggedMs: date.setHours(18, 30, 0, 0) };
+};
+
+const state = startParams.state ?? "";
+const samples = { "tags-empty": 0, "tags-single": 1 }[state] ?? SAMPLES.length;
+
+interface Library {
+  tags: readonly Tag[];
+  uses: ReadonlyMap<string, TagUse>;
+}
+
+let library: Library = {
+  tags: SAMPLES.slice(0, samples).map(({ id, name, color }, i) => ({
+    id,
+    name,
+    color,
+    sidebar: i < 3,
+  })),
+  uses: new Map(
+    SAMPLES.map(({ id, items, folders, mainFolders, latest }) => [
+      id,
+      { tag: id, items, folders, mainFolders, latest: latest.map(itemOf) },
+    ]),
+  ),
+};
+
+const useOf = (tag: string): TagUse => library.uses.get(tag) ?? nothingUsed(tag);
+
+/** What was there before each change. */
+const before = new Map<string, Library>();
+
+function change(host: MockHost, next: Library) {
+  if (startParams.state === "disk-full") throw new HostError({ code: "diskFull" });
+  const id = String(before.size + 1);
+  before.set(id, library);
+  library = next;
+  report(host);
+  return { change: id };
+}
+
+const report = (host: MockHost): void =>
+  host.emit("library.changed", {
+    tags: true,
+    favorites: false,
+    recent: false,
+    searches: false,
+    paths: [],
+    more: false,
+  });
+
+/** What the names in the samples are read like, for finding them by typing. */
+const INITIALS: Record<string, string> = {
+  待审核: "dsh",
+  已定稿: "ydg",
+  印刷: "ys",
+  重要: "zy",
+  参考: "ck",
+  已归档: "ygd",
+  待补拍: "dbp",
+};
+
+if (state === "tags-new" || state === "tags-merge") {
+  const stop = useTags.subscribe(({ tags, loaded }) => {
+    const [tag] = tags;
+    if (!loaded || !tag) return;
+    stop();
+    // After the counts of the page.
+    setTimeout(() => void (state === "tags-new" ? askForNewTag() : askToMerge(tag)), 100);
+  });
+}
+
+export default {
+  "library.tags": () => ({ tags: [...library.tags] }),
+  "library.tagUses": () => ({ tags: library.tags.map(({ id }) => useOf(id)) }),
+  "library.setTags": ({ tags }, host) => change(host, { ...library, tags }),
+  "library.mergeTags": ({ from, into }, host) => {
+    const [a, b] = [useOf(from), useOf(into)];
+    const latest = [...a.latest, ...b.latest].sort((x, y) => y.taggedMs - x.taggedMs);
+    const use: TagUse = {
+      tag: into,
+      items: a.items + b.items,
+      folders: a.folders + b.folders,
+      mainFolders: [...b.mainFolders, ...a.mainFolders].slice(0, 2),
+      latest: latest.slice(0, 3),
+    };
+    return change(host, {
+      tags: library.tags.filter(({ id }) => id !== from),
+      uses: new Map(library.uses).set(into, use),
+    });
+  },
+  "library.revertTags": ({ change: id }, host) => {
+    const old = before.get(id);
+    if (!old) throw new HostError({ code: "notFound" });
+    library = old;
+    report(host);
+    return {};
+  },
+  "search.matchTexts": ({ text, candidates }) => ({
+    matches: candidates.flatMap((name, candidate) => {
+      const typed = text.toLowerCase();
+      const fits = name.toLowerCase().startsWith(typed) || INITIALS[name]?.startsWith(typed);
+      return fits ? [{ candidate, method: "exact" as const, highlights: [] }] : [];
+    }),
+  }),
+} satisfies MockHandlers;

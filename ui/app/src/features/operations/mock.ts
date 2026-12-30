@@ -222,7 +222,16 @@ export default {
       (task) => {
         const changed = effects.map((effect) => effect(operation, host)).find(Boolean);
         if (changed) {
-          host.emit("ops.itemsChanged", { task, created: [], moved: [], removed: [], ...changed });
+          host.emit("ops.itemsChanged", {
+            task,
+            startedMs: 0,
+            destination: null,
+            created: [],
+            moved: [],
+            removed: [],
+            restored: [],
+            ...changed,
+          });
         }
         return undefined;
       },

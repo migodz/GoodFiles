@@ -1,5 +1,6 @@
+import type { Tag } from "@goodfiles/contracts";
 import type { Translator } from "@goodfiles/i18n";
-import { FileGlyph, tip } from "@goodfiles/kit";
+import { FileGlyph, TagDot, tip } from "@goodfiles/kit";
 import { X } from "@phosphor-icons/react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { SlotContent } from "../../core/app";
@@ -10,6 +11,7 @@ import { useText } from "../../core/environment";
 import { keepFocus } from "../../core/focus";
 import { locationAt, useLocations } from "../../core/locations";
 import { folderName, navigate, type Place, placeOf, useNavigation } from "../../core/navigation";
+import { useTag } from "../../core/tags";
 import { locationIcon, placeIcons } from "./place";
 import { enterSidebar } from "./sidebar";
 import css from "./title-bar.module.css";
@@ -117,12 +119,21 @@ function Tabs() {
 function TabLabel({ place }: { place: Place }) {
   const { t } = useText();
   const { items } = useLocations();
+  const tag = useTag(place.kind === "tag" ? place.tag : null);
   const drive = place.kind === "folder" ? locationAt(place.path, items) : null;
   const Glyph = drive ? locationIcon(drive) : place.kind !== "folder" && placeIcons[place.kind];
-  const title = drive?.label ?? titleOf(place, t);
+  const title = drive?.label ?? titleOf(place, t, tag);
   return (
     <>
-      {Glyph ? <Glyph size={17} aria-hidden /> : <FileGlyph kind="folder" size={18} />}
+      {tag ? (
+        <span className={css.tag}>
+          <TagDot color={tag.color} />
+        </span>
+      ) : Glyph ? (
+        <Glyph size={17} aria-hidden />
+      ) : (
+        <FileGlyph kind="folder" size={18} />
+      )}
       <span className={css.title} {...tip(title, { cut: true })}>
         {title}
       </span>
@@ -130,14 +141,14 @@ function TabLabel({ place }: { place: Place }) {
   );
 }
 
-function titleOf(place: Place, t: Translator["t"]): string {
+function titleOf(place: Place, t: Translator["t"], tag: Tag | undefined): string {
   switch (place.kind) {
     case "folder":
       return folderName(place.path);
     case "search":
       return place.text;
     case "tag":
-      return place.tag;
+      return tag?.name ?? "";
     default:
       return t(`frame.${place.kind}`);
   }

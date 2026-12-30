@@ -1,0 +1,221 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 48px;
+  padding: 0 10px;
+  gap: 2px;
+}
+
+.space {
+  flex: 1;
+}
+
+.well {
+  position: relative;
+  display: grid;
+  flex: none;
+  height: 262px;
+  margin: 0 12px;
+  padding-bottom: 50px;
+  overflow: hidden;
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+  place-items: center;
+}
+
+.well > :last-child {
+  position: absolute;
+  bottom: 24px;
+}
+
+.well[data-empty] > :last-child {
+  position: static;
+}
+
+.well[data-empty] {
+  padding-bottom: 0;
+}
+
+.stack {
+  display: grid;
+  width: 300px;
+  height: 200px;
+  place-items: center;
+}
+
+.well[data-empty] .stack {
+  display: none;
+}
+
+.stack > * {
+  grid-area: 1 / 1;
+}
+
+/* The latest one lies on top. */
+.stack > :nth-last-child(1) {
+  z-index: 1;
+  transform: rotate(-1deg) translateY(4px);
+}
+
+.stack > :nth-last-child(2) {
+  transform: translate(-66px, -8px) rotate(-8deg) scale(0.8);
+}
+
+.stack > :nth-last-child(3) {
+  transform: translate(66px, -6px) rotate(7deg) scale(0.8);
+}
+
+.form {
+  flex: 1;
+  min-height: 0;
+  padding: 20px 24px;
+  overflow: hidden auto;
+}
+
+.line {
+  display: flex;
+  align-items: center;
+  min-height: 34px;
+  gap: 12px;
+}
+
+.line + .line {
+  margin-top: 16px;
+}
+
+.line + .line + .line {
+  margin-top: 12px;
+}
+
+.label,
+.wide {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.label {
+  flex: none;
+  align-self: flex-start;
+  width: 64px;
+  line-height: 34px;
+}
+
+.wide {
+  flex: 1;
+}
+
+.field {
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+.form hr {
+  height: 1px;
+  margin: 14px 0 12px;
+  border: 0;
+  background: var(--line);
+}
+
+.heading {
+  margin: 0 0 4px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-weight: 400;
+  line-height: 20px;
+}
+
+.latest {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.item {
+  display: flex;
+  align-items: center;
+  width: calc(100% + 16px);
+  height: 34px;
+  margin: 0 -8px;
+  padding: 0 8px;
+  border-radius: var(--radius-control);
+  font-weight: 500;
+  gap: 12px;
+}
+
+.item:hover {
+  background: var(--surface-hover);
+}
+
+.item[aria-pressed="true"] {
+  background: var(--surface-selected);
+}
+
+.item > :nth-child(2) {
+  flex: 1;
+  min-width: 0;
+  text-align: left;
+}
+
+.date {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-variant-numeric: tabular-nums;
+  font-weight: 400;
+}
+
+.footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 0 24px 20px;
+  gap: 8px;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .well {
+    height: 206px;
+    padding-bottom: 40px;
+  }
+
+  .well[data-empty] {
+    padding-bottom: 0;
+  }
+
+  .stack {
+    zoom: 0.8;
+  }
+
+  .form {
+    padding: 14px 18px;
+  }
+
+  .line + .line {
+    margin-top: 12px;
+  }
+
+  .line + .line + .line {
+    margin-top: 8px;
+  }
+
+  .form hr {
+    margin: 12px 0 10px;
+  }
+
+  .latest > :nth-child(3) {
+    display: none;
+  }
+
+  .footer {
+    padding: 0 18px 14px;
+  }
+}

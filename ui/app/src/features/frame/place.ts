@@ -22,6 +22,7 @@ export const placeIcons: Record<Exclude<PlaceKind, "folder">, Icon> = {
   settings: GearSix,
   search: MagnifyingGlass,
   tag: Tag,
+  tags: Tag,
 };
 
 export const locationIcon = ({ kind }: Location): Icon =>

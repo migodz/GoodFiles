@@ -1,0 +1,221 @@
+.grid {
+  margin-top: 24px;
+}
+
+.grid:focus-visible {
+  outline: none;
+}
+
+.columns {
+  position: sticky;
+  top: 0;
+  z-index: 4;
+  display: flex;
+  align-items: center;
+  height: 33px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-content);
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  gap: 14px;
+}
+
+.nameColumn {
+  flex: 1;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 62px;
+  margin: 0 -10px;
+  padding: 0 10px;
+  border-radius: var(--radius-preview);
+  gap: 14px;
+  /* Around the pictures that overlap. */
+  --ground: 0 0 0 2px var(--surface-content);
+}
+
+.row:hover {
+  --ground: 0 0 0 2px var(--surface-hover), 0 0 0 2px var(--surface-content);
+
+  background: var(--surface-hover);
+}
+
+.row[aria-selected="true"] {
+  --text-tertiary: var(--text-secondary);
+  /* The color of the row lets some of what is behind it through. */
+  --ground: 0 0 0 2px var(--surface-selected), 0 0 0 2px var(--surface-content);
+
+  background: var(--surface-selected);
+}
+
+.row[data-dragged] {
+  opacity: 0.5;
+}
+
+.row[data-line]::after {
+  position: absolute;
+  right: 10px;
+  left: 10px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent);
+  content: "";
+  pointer-events: none;
+}
+
+.row[data-line="above"]::after {
+  top: -1px;
+}
+
+.row[data-line="below"]::after {
+  bottom: -1px;
+}
+
+.sidebar[data-hidden] button {
+  color: var(--text-tertiary);
+}
+
+.grid[data-keyboard]:focus .row[data-current],
+.grid[data-keyboard]:focus .row > [data-current] button {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.handle {
+  display: grid;
+  flex: none;
+  align-self: stretch;
+  width: 16px;
+  margin: 0 -4px 0 -2px;
+  color: var(--text-tertiary);
+  place-items: center;
+}
+
+.handle:has(svg) {
+  cursor: grab;
+  touch-action: none;
+}
+
+.row[data-dragged] .handle {
+  cursor: grabbing;
+}
+
+.plate {
+  display: grid;
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-image);
+  background: var(--soft);
+  place-items: center;
+}
+
+.plate > span {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: var(--dot);
+  forced-color-adjust: none;
+}
+
+.name {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name > * {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name strong {
+  font-weight: 600;
+}
+
+.folders {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.latest {
+  display: flex;
+  flex: none;
+  width: 78px;
+}
+
+.thumb {
+  position: relative;
+  z-index: 3;
+  width: 34px;
+  height: 26px;
+  border-radius: var(--radius-tag);
+  box-shadow: var(--ground);
+}
+
+.thumb + .thumb {
+  z-index: 2;
+  margin-left: -12px;
+}
+
+.thumb + .thumb + .thumb {
+  z-index: 1;
+}
+
+.count {
+  flex: none;
+  width: 84px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.columns .count {
+  font-size: inherit;
+}
+
+.sidebar {
+  display: flex;
+  flex: none;
+  justify-content: center;
+  width: 52px;
+}
+
+.more {
+  display: flex;
+  flex: none;
+  width: 28px;
+}
+
+.said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .grid {
+    margin-top: 14px;
+  }
+
+  .row {
+    height: 54px;
+  }
+}
+
+@container page (max-width: 520px) {
+  .latest {
+    display: none;
+  }
+}

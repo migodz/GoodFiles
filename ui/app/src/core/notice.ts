@@ -1,12 +1,17 @@
 // One short message at the bottom of the window, for what has no better place on the page.
+import type { MessageValues } from "@goodfiles/i18n";
 import { create } from "zustand";
 import { HostError } from "./bridge";
 
 export interface Notice {
-  kind: "info" | "error";
+  kind: "info" | "success" | "error";
   /** Message keys. */
   text: string;
+  /** For `text`. */
+  values?: MessageValues;
   detail?: string;
+  /** One thing to do about it, such as undoing what was done. It closes the notice. */
+  action?: { label: string; run: () => void | Promise<void> };
 }
 
 /** The last notice stays while it fades out. */
