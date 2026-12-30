@@ -148,7 +148,7 @@ pub struct Excerpt {
 /// index, or looking for similar names when few match as typed. More results follow then as
 /// `search.resultsChanged`, sent to the window that asked, at most five times a second, each
 /// replacing the one before. Similar names come after all others, whatever the order, and so move
-/// none of them.
+/// none of them. What is in the recycle bin is never found.
 /// Results of the event can overtake the answer, which is out of date then.
 ///
 /// A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
@@ -283,7 +283,7 @@ pub struct IndexedLocation {
     pub check_minutes: Option<u32>,
     /// The outermost location that contains this one and is switched on. This one is indexed
     /// with it and has its state, also when it is switched off itself; its items are counted
-    /// there, so `items` is 0. Leave it out when adding up items or progress.
+    /// there, so `items` is 0. Leave this location out when adding up items or progress.
     pub part_of: Option<String>,
 }
 
