@@ -31,9 +31,13 @@ const POLL: Duration = Duration::from_millis(50);
 
 /// GitHub uses two.
 const MOST_REDIRECTS: usize = 5;
-/// For each range; the waits are 1, 2, 4 and 8 seconds.
-const MOST_RETRIES: u32 = 4;
+/// In a row without [`PROGRESS`]. The waits double from one second to about one minute, three
+/// minutes in all: a failure costs everything that has been downloaded.
+const MOST_RETRIES: u32 = 8;
 const FIRST_WAIT: Duration = Duration::from_secs(1);
+const MOST_DOUBLINGS: u32 = 6;
+/// So much has to arrive on one connection. With less, a download might never end.
+const PROGRESS: u64 = 16 << 10;
 
 /// Windows Sockets, whose errors WinHTTP sometimes passes on.
 const WSAETIMEDOUT: u32 = 10060;
@@ -275,6 +279,7 @@ impl Source for RangeSource<'_> {
             response: None,
             position: offset,
             end,
+            received: 0,
             retries: 0,
         }))
     }
@@ -286,6 +291,8 @@ struct Range<'a> {
     response: Option<Response<'a>>,
     position: u64,
     end: u64,
+    /// Since the last failure.
+    received: u64,
     retries: u32,
 }
 
@@ -335,14 +342,20 @@ impl Read for Range<'_> {
             match self.receive(buffer) {
                 Ok(count) => {
                     self.position += count as u64;
+                    self.received += count as u64;
+                    if self.received >= PROGRESS {
+                        self.retries = 0;
+                    }
                     return Ok(count);
                 }
                 Err(
                     FetchError::Unreachable(_) | FetchError::Timeout | FetchError::Server(500..),
                 ) if self.retries < MOST_RETRIES => {
                     self.response = None;
+                    self.received = 0;
                     let client = self.source.client;
-                    client.pause(client.first_wait * 2_u32.pow(self.retries))?;
+                    let doublings = self.retries.min(MOST_DOUBLINGS);
+                    client.pause(client.first_wait * 2_u32.pow(doublings))?;
                     self.retries += 1;
                 }
                 Err(error) => {

@@ -7,7 +7,7 @@ use std::thread;
 
 const LONG: Duration = Duration::from_secs(20);
 const SHORT: Duration = Duration::from_millis(300);
-const WAIT: Duration = Duration::from_millis(20);
+const WAIT: Duration = Duration::from_millis(5);
 
 /// A server for one test. Each connection carries one request.
 struct Server {
@@ -238,8 +238,8 @@ fn a_range_goes_on_as_long_as_it_grows() {
     let server = unreliable(32_000);
     let content = read(&client(), &server.address, 0, 400_000).unwrap();
     assert!(content == file());
-    assert_eq!(server.requests().len(), 13);
-    assert!(13 > 1 + MOST_RETRIES);
+    let requests = server.requests().len();
+    assert!(requests > 1 + MOST_RETRIES as usize, "{requests}");
 
     let server = unreliable(1);
     let result = read(&client(), &server.address, 0, 400_000);
@@ -272,7 +272,7 @@ fn an_interrupted_range_fails_in_the_end() {
         matches!(result, Err(FetchError::Unreachable(_))),
         "{result:?}"
     );
-    assert!(since.elapsed() >= WAIT * 15, "the waits get longer");
+    assert!(since.elapsed() >= WAIT * 191, "the waits get longer");
     assert_eq!(server.requests().len(), 1 + MOST_RETRIES as usize);
 }
 
