@@ -1,4 +1,4 @@
-import type { FileKind, ViewSpec } from "@goodfiles/contracts";
+import type { ErrorCode, FileKind, ViewSpec } from "@goodfiles/contracts";
 import { encodeEntries, encodeOrder, type SampleEntry } from "@goodfiles/contracts/testing";
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
@@ -56,6 +56,7 @@ interface Open {
   /** By entry number. `null` for a file that is gone; its number is not used again. */
   entries: (SampleEntry | null)[];
   view: ViewSpec;
+  stopped?: boolean;
 }
 
 /** Between the first part of a folder and what follows it. */
@@ -97,18 +98,26 @@ function send(host: MockHost, listing: number, withEntries: boolean): void {
     const order = sorted(open);
     const half = order.subarray(0, order.length / 2);
     host.frame(encodeOrder(listing, revision, all.length, half, false));
-    setTimeout(() => host.frame(encodeOrder(listing, 2, all.length, order, true)), PART_MS);
+    setTimeout(() => {
+      if (!open.stopped) host.frame(encodeOrder(listing, 2, all.length, order, true));
+    }, PART_MS);
     open.revision = 2;
     return;
   }
-  const complete = state !== "loading" && (state !== "interrupted" || !first);
+  const code = first ? INTERRUPTED[state ?? ""] : undefined;
+  const complete = state !== "loading" && !code;
   host.frame(encodeOrder(listing, revision, all.length, sorted(open), complete));
-  if (state === "interrupted" && first) {
-    setTimeout(() => interrupt(host, listing, "offline"), PART_MS);
-  }
+  if (code) setTimeout(() => interrupt(host, listing, code), PART_MS);
 }
 
-function interrupt(host: MockHost, listing: number, code: "offline" | "cancelled"): void {
+/** What ends the reading, by state. */
+const INTERRUPTED: Record<string, ErrorCode> = {
+  interrupted: "offline",
+  stopped: "cancelled",
+  failing: "network",
+};
+
+function interrupt(host: MockHost, listing: number, code: ErrorCode): void {
   const loaded = listings.get(listing)?.entries.length ?? 0;
   host.emit("browse.progress", { listing, loaded, total: null, complete: false, error: { code } });
 }
@@ -119,7 +128,8 @@ let failures = startParams.state === "offline" ? 1 : 0;
 /**
  * States, given as `state` in the address: `empty`, `loading` (rows are still arriving),
  * `parts` (half of the rows, then all), `interrupted` (an error after some rows, gone after a
- * refresh), `opening` (no answer), `slow`, `error`, `offline` (works on the second try), `gone`
+ * refresh), `stopped` (the same after the user stopped it), `failing` (the same with an error
+ * that has no words of its own here), `opening` (no answer), `slow`, `error`, `offline` (works on the second try), `gone`
  * (refreshing finds the folder deleted), `changing` (refreshing finds one file more, one less).
  */
 export default {
@@ -157,6 +167,8 @@ export default {
     return {};
   },
   "browse.stop": ({ listing }, host) => {
+    const open = listings.get(listing);
+    if (open) open.stopped = true;
     interrupt(host, listing, "cancelled");
     return {};
   },

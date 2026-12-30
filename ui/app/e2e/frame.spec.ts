@@ -308,8 +308,22 @@ test("holding Enter shows the sidebar once", async ({ page }) => {
   await toggle(page).focus();
   await hold(page, "Enter", 6);
   await expect(sidebar(page)).toBeVisible();
-  await page.waitForTimeout(250);
+  // Long enough for the sidebar to be gone again.
+  await page.waitForTimeout(600);
   await expect(sidebar(page)).toBeVisible();
+});
+
+test("holding Enter in the sidebar opens a place once", async ({ page }) => {
+  await start(page, folder);
+  const entry = sidebar(page).getByRole("button", { name: "Data (D:)" });
+  await entry.evaluate((button) => {
+    button.addEventListener("click", () => {
+      button.dataset.clicks = String(Number(button.dataset.clicks ?? 0) + 1);
+    });
+  });
+  await entry.focus();
+  await hold(page, "Enter", 6);
+  await expect(entry).toHaveAttribute("data-clicks", "1");
 });
 
 test("F6 leaves out a sidebar that is going", async ({ page }) => {

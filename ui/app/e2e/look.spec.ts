@@ -238,3 +238,16 @@ test("high contrast keeps the drawing of an empty folder", async ({ page }) => {
   const front = page.locator("[data-scroll-area] svg + [class*=front]");
   await expect(front).toHaveCSS("background-image", /gradient/);
 });
+
+for (const theme of ["light", "dark"]) {
+  test(`the banner of a stopped reading stands out from the page, ${theme}`, async ({ page }) => {
+    await page.goto(open({ state: "stopped", theme }));
+    const color = (of: string) =>
+      page.locator(of).evaluate((element) => getComputedStyle(element).backgroundColor);
+    await page.getByRole("alert").waitFor();
+    const levels = (text: string) => (text.match(/\d+/g) ?? []).slice(0, 3).map(Number);
+    const [banner, behind] = [await color("[role=alert]"), await color("[data-scroll-area]")];
+    const apart = levels(banner).map((level, i) => Math.abs(level - (levels(behind)[i] ?? 0)));
+    expect(Math.min(...apart)).toBeGreaterThanOrEqual(12);
+  });
+}

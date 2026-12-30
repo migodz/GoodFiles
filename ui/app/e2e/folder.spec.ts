@@ -689,3 +689,65 @@ test("only the rows in view are drawn while the scroll bar is dragged", async ({
   await page.mouse.up();
   await expect(view).not.toHaveAttribute("data-dragged");
 });
+
+test("Esc stops reading, after it let go of the selection", async ({ page }) => {
+  await page.goto(open({ state: "loading" }));
+  await page.locator("#folder-row-2").click();
+  await page.keyboard.press("Escape");
+  await expect(selected(page)).toHaveCount(0);
+  await expect(page.getByText("正在读取")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(banner(page)).toContainText("已停止读取");
+});
+
+test("a folder that does not answer can be stopped", async ({ page }) => {
+  await page.goto(open({ state: "opening" }));
+  await page.getByRole("button", { name: "停止" }).click();
+  await expect(banner(page)).toContainText("已停止读取");
+  await expect(page.getByRole("button", { name: "重新读取" })).toBeVisible();
+});
+
+test("scrolling with the space bar while the rest arrives chooses the position", async ({
+  page,
+}) => {
+  await comeBack(page);
+  const start = await topOf(page);
+  await page.keyboard.press("Shift+Space");
+  await expect.poll(() => topOf(page)).toBeLessThan(start - 500);
+  const chosen = await topOf(page);
+  await complete(page);
+  expect(Math.abs((await topOf(page)) - chosen)).toBeLessThan(400);
+});
+
+test("the current row stays in view when the banner appears below it", async ({ page }) => {
+  await page.goto(open({ state: "interrupted", rows: "400" }));
+  await page.keyboard.press("End");
+  await expect(page.locator("#folder-row-399")).toBeInViewport({ ratio: 1 });
+  await expect(banner(page)).toBeVisible();
+  const top = async () => (await banner(page).boundingBox())?.y ?? 0;
+  const bottom = async () => {
+    const box = await page.locator("#folder-row-399").boundingBox();
+    return (box?.y ?? 0) + (box?.height ?? 0);
+  };
+  await expect.poll(async () => (await bottom()) <= (await top())).toBe(true);
+});
+
+test("the banner gives the reason when only the code is known", async ({ page }) => {
+  await page.goto(open({ state: "failing" }));
+  await expect(banner(page)).toContainText("读取已中断");
+  await expect(banner(page)).toContainText("网络连接失败");
+  await page.locator("#folder-row-2").click();
+  await expect(page.getByText("已载入 16 个项目，已选择 1 个")).toBeVisible();
+});
+
+test("going through the column headings with Tab does not scroll", async ({ page }) => {
+  await page.goto(open({ rows: "400" }));
+  await page.locator("#folder-row-0").hover();
+  await page.mouse.wheel(0, 4000);
+  await expect.poll(() => topOf(page)).toBe(4000);
+  await page.keyboard.press("Shift+Tab");
+  await expect(page.getByRole("button", { name: "大小" })).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await page.waitForTimeout(100);
+  expect(await topOf(page)).toBe(4000);
+});

@@ -5,6 +5,7 @@ import { connect } from "../../core/bridge";
 import { activeTab, navigate, placeOf } from "../../core/navigation";
 import {
   chosePosition,
+  clearSelection,
   closeFolder,
   leaveFolder,
   openFolder,
@@ -13,6 +14,7 @@ import {
   select,
   setup,
   sortBy,
+  stopReading,
   useFolder,
 } from "./store";
 
@@ -189,6 +191,48 @@ describe("while the rest of a folder arrives that was seen before", () => {
     expect(get().reveal).toEqual({ top: 70 });
   });
 
+  test("whoever scrolled is not taken back by any of the parts", () => {
+    const { reveal } = get();
+    chosePosition();
+    order(listing, 2, names.slice(0, 3), false);
+    order(listing, 3, names);
+    expect(get().reveal).toBe(reveal);
+  });
+
+  test("moving with the keyboard chooses the position", () => {
+    select(0, "only", true);
+    const { reveal } = get();
+    order(listing, 2, names);
+    expect(get().reveal).toBe(reveal);
+    expect(chosen()).toEqual([0]);
+  });
+
+  test("letting go of the selection keeps the way back to the position", async () => {
+    clearSelection();
+    order(listing, 2, names);
+    expect(get().reveal).toEqual({ top: 70 });
+    expect(chosen()).toEqual([]);
+
+    leaveFolder(work, 70);
+    void openFolder(work);
+    await arrive("D:", names.slice(0, 2), false);
+    clearSelection();
+    leaveFolder(work, 0);
+    void openFolder(work);
+    await arrive("D:", names);
+    expect(get().reveal).toEqual({ top: 70 });
+    expect(chosen()).toEqual([]);
+  });
+
+  test("another order leaves the old position behind", async () => {
+    void sortBy("size");
+    await answer(sent("browse.setView").at(-1));
+    const { reveal } = get();
+    order(listing, 2, names);
+    expect(get().reveal).toBe(reveal);
+    expect(chosen()).toEqual([0, 3]);
+  });
+
   test("scrolling in one folder does not count for the next", async () => {
     chosePosition();
     void openFolder(place("E:"));
@@ -292,4 +336,55 @@ test("going up twice goes up twice, also while the first folder is being read", 
   openParent();
   openParent();
   expect(placeOf(activeTab())).toMatchObject({ path: "D:\\A" });
+});
+
+test("trying again in vain keeps what was read", async () => {
+  void openFolder(place("D:"));
+  const listing = await arrive("D:", ["a", "b"], false);
+  progress(listing, "offline");
+  void refresh();
+  await fail(sent("browse.refresh")[0], "offline");
+  expect(get()).toMatchObject({ error: { code: "offline" }, listing: { rows: 2 } });
+
+  // Nothing of it is there any more.
+  void refresh();
+  await fail(sent("browse.refresh")[1], "notFound");
+  expect(get()).toMatchObject({ error: { code: "notFound" }, listing: null });
+});
+
+test("after stopping, the folder can be read again at once", async () => {
+  void openFolder(place("D:"));
+  const listing = await arrive("D:", ["a", "b"], false);
+  progress(listing, "offline");
+  void refresh();
+  void stopReading();
+  progress(listing, "cancelled");
+  void refresh();
+  expect(sent("browse.refresh")).toHaveLength(2);
+  expect(get().error).toBeNull();
+  await fail(sent("browse.refresh")[0], "cancelled");
+  expect(get()).toMatchObject({ error: null, listing: { rows: 2 } });
+  await fail(sent("browse.refresh")[1], "cancelled");
+  expect(get()).toMatchObject({ error: { code: "cancelled" }, listing: { rows: 2 } });
+});
+
+test("a folder that does not answer can be stopped", async () => {
+  void openFolder(place("D:"));
+  await vi.advanceTimersByTimeAsync(400);
+  expect(get().loading).toBe(true);
+  await stopReading();
+  expect(get()).toMatchObject({ path: "D:", loading: false, error: { code: "cancelled" } });
+  await arrive("D:");
+  expect(get()).toMatchObject({ listing: null, error: { code: "cancelled" } });
+  void refresh();
+  await arrive("D:");
+  expect(get()).toMatchObject({ error: null, listing: { rows: 4 } });
+});
+
+test("a report without news draws nothing", async () => {
+  void openFolder(place("D:"));
+  const listing = await arrive("D:", ["a"], false);
+  const before = get();
+  progress(listing, null);
+  expect(get()).toBe(before);
 });
