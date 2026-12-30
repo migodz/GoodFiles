@@ -55,14 +55,33 @@ pub trait Model: Send + Sync {
 /// Tokens that a picture of at most 512 pixels takes, at most.
 pub const PICTURE_TOKENS: usize = 1_200;
 
-/// Estimate that is rather too high: about one per Chinese character, one per three others.
+/// Estimate that is rather too high, because a prompt that does not fit fails. Models split
+/// numbers into single digits, and most scripts other than the Latin one into short pieces.
 pub fn tokens(text: &str) -> usize {
-    let (wide, narrow) = text.chars().fold((0, 0), |(wide, narrow), c| {
-        if c >= '\u{2E80}' {
-            (wide + 1, narrow)
-        } else {
-            (wide, narrow + 1)
-        }
-    });
-    wide + narrow / 3 + 1
+    // In sixths of a token.
+    let size = |c: char| match c {
+        'a'..='z' | 'A'..='Z' | ' ' => 2,
+        '\0'..='\x7F' => 6,
+        // Latin with accents, Greek and Cyrillic.
+        '\u{80}'..'\u{590}' => 3,
+        '\u{590}'..='\u{FFFF}' => 6,
+        // Rare characters and emoji are several bytes to a model.
+        _ => 18,
+    };
+    text.chars().map(size).sum::<usize>() / 6 + 1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn digits_and_marks_count_one_by_one() {
+        let line = "2026-12-30,6222021234567890,-1234.56\n";
+        assert!(tokens(line) > line.len());
+        assert_eq!(tokens("合同编号"), 5);
+        assert_eq!(tokens("translation of the text"), 8);
+        assert!(tokens("Привет") >= 3);
+        assert!(tokens("😀") >= 3);
+    }
 }
