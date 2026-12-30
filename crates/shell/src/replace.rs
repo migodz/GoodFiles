@@ -101,12 +101,6 @@ pub struct Replacer {
     records: PathBuf,
 }
 
-impl Default for Replacer {
-    fn default() -> Self {
-        Self::new(&gf_runtime::data_folder())
-    }
-}
-
 impl Replacer {
     pub fn new(data: &Path) -> Self {
         Self {

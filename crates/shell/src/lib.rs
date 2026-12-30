@@ -11,10 +11,6 @@ mod blockers;
 #[cfg(windows)]
 mod clipboard;
 #[cfg(windows)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the changes that follow")
-)]
 mod data;
 #[cfg(windows)]
 mod details;
@@ -39,13 +35,11 @@ mod icon;
 #[cfg(windows)]
 mod images;
 #[cfg(windows)]
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "used by the changes that follow")
-)]
 mod incoming;
 #[cfg(windows)]
 mod items;
+#[cfg(windows)]
+mod language;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
@@ -66,6 +60,8 @@ mod program;
 mod properties;
 #[cfg(windows)]
 mod quick_access;
+#[cfg(windows)]
+mod receive;
 #[cfg(windows)]
 mod registry;
 #[cfg(windows)]
@@ -100,18 +96,47 @@ mod watch;
 use gf_runtime::{Builder, Context, Module, WindowId};
 use std::sync::Arc;
 
-#[derive(Default)]
+#[cfg_attr(not(windows), derive(Default))]
 pub struct Shell {
     #[cfg(windows)]
     asked: asked::Asked,
     #[cfg(windows)]
     clipboard: Arc<clipboard::Clipboard>,
     #[cfg(windows)]
+    language: Arc<language::Language>,
+    #[cfg(windows)]
+    receiver: Arc<receive::Receiver>,
+    #[cfg(windows)]
     removals: Arc<removal::Removals>,
     #[cfg(windows)]
     replacer: replace::Replacer,
     #[cfg(windows)]
     watch: watch::Watch,
+}
+
+#[cfg(windows)]
+impl Default for Shell {
+    fn default() -> Self {
+        Self::at(&gf_runtime::data_folder())
+    }
+}
+
+#[cfg(windows)]
+impl Shell {
+    fn at(data: &std::path::Path) -> Self {
+        let language = Arc::<language::Language>::default();
+        let received = data.join("received");
+        let receiver = Arc::new(receive::Receiver::new(received, language.clone()));
+        Self {
+            asked: asked::Asked::default(),
+            clipboard: Arc::default(),
+            language,
+            receiver,
+            removals: Arc::default(),
+            replacer: replace::Replacer::new(data),
+            watch: watch::Watch::default(),
+        }
+    }
 }
 
 impl Module for Shell {
@@ -130,6 +155,7 @@ impl Module for Shell {
             eject::register(builder, &self.removals);
             explorer::register(builder);
             facts::register(builder, &self.asked);
+            language::register(&self.language, builder);
             network::register(builder, &self.removals);
             new_types::register(builder);
             open::register(builder);
@@ -137,6 +163,7 @@ impl Module for Shell {
             pick::register(builder);
             properties::register(builder);
             quick_access::register(builder);
+            receive::register(&self.receiver, builder);
             share::register(builder);
             shortcut::register(builder, &self.replacer);
             versions::register(builder, &self.asked);
@@ -149,9 +176,15 @@ impl Module for Shell {
         #[cfg(windows)]
         {
             self.clipboard.start(context);
+            let (language, receiver) = (self.language.clone(), self.receiver.clone());
             let replacer = self.replacer.clone();
-            // It reads the disk.
-            std::thread::spawn(move || replacer.recover());
+            let kept = context.clone();
+            // All of them read the disk.
+            std::thread::spawn(move || {
+                language.read(&kept);
+                receiver.clean_up();
+                replacer.recover();
+            });
             self.watch.start(context.downgrade(), self.removals.clone());
         }
     }
@@ -161,6 +194,7 @@ impl Module for Shell {
         #[cfg(windows)]
         {
             self.asked.stop(window);
+            self.receiver.window_closed(window);
         }
     }
 
@@ -169,6 +203,7 @@ impl Module for Shell {
         {
             self.clipboard.stop();
             self.watch.stop();
+            self.receiver.stop();
             self.removals.stop();
             images::wait_for_formats();
         }

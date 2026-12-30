@@ -291,6 +291,15 @@ pub fn content(data: &IDataObject) -> Option<ClipboardContent> {
     }
 }
 
+/// Text that is not empty, where it goes before a picture; see [`content`].
+pub fn text(data: &IDataObject) -> Option<String> {
+    let medium = found(data, CF_UNICODETEXT.0).ok()??;
+    let units: Vec<u16> = units(&medium.memory()?)
+        .take_while(|&unit| unit != 0)
+        .collect();
+    (!units.is_empty()).then(|| String::from_utf16_lossy(&units))
+}
+
 pub fn has_picture(data: &IDataObject) -> bool {
     has(data, format(PNG)) || has(data, CF_DIBV5.0) || has(data, CF_DIB.0)
 }

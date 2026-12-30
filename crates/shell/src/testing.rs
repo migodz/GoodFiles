@@ -113,8 +113,14 @@ impl Events {
                 (self.0)(builder);
             }
         }
+        let folder = Folder::new("shell");
+        let shell = Shell::at(folder.path());
+        let register = move |builder: &mut Builder| {
+            let _kept = &folder;
+            register(builder);
+        };
         Builder::new()
-            .module(Shell::default())
+            .module(shell)
             .module(Other(register))
             .build(Arc::new(self.clone()))
     }

@@ -278,6 +278,12 @@ $data.SetData('Preferred DropEffect', (New-Object IO.MemoryStream (,[byte[]](2, 
 Done`);
 }
 
+export function copyPicture(): void {
+  powershell(`${CLIPBOARD}
+[Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap 3, 2))
+Done`);
+}
+
 export function emptyClipboard(): void {
   powershell(`${CLIPBOARD}
 [Windows.Forms.Clipboard]::Clear()

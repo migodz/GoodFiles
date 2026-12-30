@@ -2,7 +2,7 @@ use super::*;
 use crate::data::Medium;
 use crate::data::tests::{Offer, file_list};
 use crate::testing::Events;
-use gf_contracts::shell::ClipboardContent;
+use gf_contracts::shell::{ClipboardContent, Receive, ReceiveFiles, ReceiveFrom, Received};
 use std::time::Instant;
 use windows::Win32::System::Com::TYMED_HGLOBAL;
 
@@ -249,6 +249,28 @@ fn files_are_announced_and_leave_after_a_move() {
     assert_eq!(finish(cut, TransferEffect::Copy).len(), 1);
     assert!(finish(cut, TransferEffect::Move).is_empty());
     events.next::<ClipboardFiles>(|files| files.version > cut && files.paths.is_empty());
+    runtime.stop();
+    clear();
+}
+
+#[test]
+fn a_picture_is_fetched_from_the_clipboard_unless_it_has_changed() {
+    let _one = exclusive();
+    let events = Events::default();
+    let runtime = events.runtime(|_| ());
+    let context = runtime.context();
+    let version = put(vec![(data::format(data::PNG), b"\x89PNG".to_vec())]);
+    let ask = |receive, version| {
+        let from = ReceiveFrom::Clipboard { version };
+        context.call::<Receive>(ReceiveFiles { receive, from })
+    };
+    let files = context.call::<GetClipboardFiles>(Empty {}).unwrap();
+    assert_eq!(files.content, Some(ClipboardContent::Image));
+    assert_eq!(ask(1, version - 1).unwrap_err().code, ErrorCode::NotFound);
+    ask(2, version).unwrap();
+    let received = events.next::<Received>(|received| received.finished);
+    assert_eq!((received.receive, received.error), (2, None));
+    assert_eq!(std::fs::read(&received.paths[0]).unwrap(), b"\x89PNG");
     runtime.stop();
     clear();
 }
