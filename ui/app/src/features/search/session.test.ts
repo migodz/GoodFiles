@@ -23,6 +23,7 @@ const results = (id: SearchResults["id"], total: number): SearchResults => ({
   incomplete: false,
   reading: null,
   skipped: 0,
+  ignored: [],
   error: null,
 });
 
