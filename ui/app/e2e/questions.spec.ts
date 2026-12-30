@@ -156,7 +156,7 @@ test("a file that would be gone for good is only replaced after that was said", 
   await page.keyboard.press("Enter");
   await expect(dialog(page)).toHaveCount(0);
   expect(await sentTo(page, "ops.resolve")).toMatchObject([
-    { rest: "replace", replace_for_good: true },
+    { rest: "replace", replaceForGood: true },
   ]);
 });
 
@@ -169,7 +169,7 @@ test("an answer for all others does not delete one for good unasked", async ({ p
   await expect(dialog(page).getByText(GONE)).toBeVisible();
   await expect(option(page, "Keep both files")).toBeChecked();
   expect(await sentTo(page, "ops.resolve")).toMatchObject([
-    { rest: "replace", replace_for_good: false },
+    { rest: "replace", replaceForGood: false },
   ]);
 });
 

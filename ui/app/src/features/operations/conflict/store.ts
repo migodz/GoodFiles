@@ -147,7 +147,7 @@ export async function decide(
       task,
       decisions: [{ conflict: id, resolution }],
       rest: rest ? resolution : null,
-      replace_for_good: rest && isForGood(conflict, resolution),
+      replaceForGood: rest && isForGood(conflict, resolution),
     });
     if (rest) {
       quiet.set(task, { questions, sending: false });

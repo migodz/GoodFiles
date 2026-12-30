@@ -404,7 +404,7 @@ export default {
     update(host, task, { state: "cancelled", ...ended, ...done });
     return {};
   },
-  "ops.resolve": async ({ task, decisions, rest, replace_for_good }, host) => {
+  "ops.resolve": async ({ task, decisions, rest, replaceForGood }, host) => {
     // Reading the target again takes its time.
     if (startParams.state === "conflicts-for-good-slow") {
       await new Promise((done) => setTimeout(done, 1000));
@@ -413,7 +413,7 @@ export default {
     const isKept = rest !== "replace" && rest !== "keepNewer";
     const resolutions = open.map(({ id, replacedIsKept }) => {
       const own = decisions.find(({ conflict }) => conflict === id)?.resolution;
-      return own ?? (isKept || replacedIsKept || replace_for_good ? rest : null);
+      return own ?? (isKept || replacedIsKept || replaceForGood ? rest : null);
     });
     const conflicts = open.filter((_, i) => !resolutions[i]);
     const state = conflicts.length > 0 ? "needsDecision" : "running";
