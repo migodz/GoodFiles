@@ -51,7 +51,9 @@ pub struct SearchParams {
     pub descending: bool,
     pub collation: ChineseCollation,
     /// Leaves out this many from the start of the order. 0 unless the user scrolls further
-    /// down.
+    /// down. That is a new query of the session; one with the same `within` goes on with what
+    /// was read of a folder outside the index. While `more` is set, items can still move from
+    /// one part of the order to another, so ask for the parts on screen again when it is not.
     pub offset: u32,
     /// How many are returned from there on, 200 at most.
     pub limit: u32,
@@ -118,7 +120,8 @@ pub struct Excerpt {
 /// The answer to a query. It does not wait for what takes longer: reading a folder outside the
 /// index, or looking for similar names when few match as typed. More results follow then as
 /// `search.resultsChanged`, sent to the window that asked, at most five times a second, each
-/// replacing the one before. Similar names are added after the others and move none of them.
+/// replacing the one before. Similar names come after all others, whatever the order, and so move
+/// none of them.
 /// Results of the event can overtake the answer, which is out of date then.
 ///
 /// A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
@@ -131,6 +134,8 @@ pub struct SearchResults {
     /// All matches, not only the ones returned.
     pub total: u32,
     pub elapsed_ms: f64,
+    /// More results of this query follow. Nothing found is final only when this is false.
+    pub more: bool,
     /// Some of the names or contents searched are not completely indexed yet. The same query
     /// finds more once `search.indexStatusChanged` says that they are.
     pub incomplete: bool,
