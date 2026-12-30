@@ -161,14 +161,8 @@ impl App {
         let mut deadline = None;
         loop {
             match connect(&self.address) {
-                Ok(connection) if self.trusts(&connection.peer) => return Ok(connection),
-                Ok(_) => {
-                    return Err(
-                        "Another copy of GoodFiles is running. Ask the user to close it, \
-                                or to connect this application with the command that GoodFiles \
-                                shows under Settings > MCP server."
-                            .into(),
-                    );
+                Ok(connection) => {
+                    return self.recognise(&connection.peer).map(|()| connection);
                 }
                 Err(error) if error.kind() == ErrorKind::NotFound => match deadline {
                     None => {
@@ -190,15 +184,27 @@ impl App {
         }
     }
 
-    fn trusts(&self, peer: &Peer) -> bool {
-        // Unknown when it runs as administrator and this program does not.
-        let (Some(expected), Some(actual)) = (&self.program, &peer.program) else {
-            return true;
+    /// Only for a program that is known to be GoodFiles.
+    fn recognise(&self, peer: &Peer) -> Result<(), String> {
+        let Some(expected) = &self.program else {
+            return Ok(());
+        };
+        let Some(actual) = &peer.program else {
+            return Err(
+                "The program that answers for GoodFiles could not be identified. If the user runs \
+                 GoodFiles as administrator, ask them to restart it normally, then try again."
+                    .into(),
+            );
         };
         // One of them may go through a link or a short name.
         match (expected.canonicalize(), actual.canonicalize()) {
-            (Ok(expected), Ok(actual)) => expected == actual,
-            _ => false,
+            (Ok(expected), Ok(actual)) if expected == actual => Ok(()),
+            _ => Err(
+                "Another copy of GoodFiles is running. Ask the user to close it, or to connect \
+                 this application with the command that GoodFiles shows under Settings > MCP \
+                 server."
+                    .into(),
+            ),
         }
     }
 
@@ -543,11 +549,14 @@ mod tests {
             program,
             ..Peer::default()
         };
-        assert!(app.trusts(&peer(Some(own.clone()))));
+        assert!(app.recognise(&peer(Some(own.clone()))).is_ok());
         app.program = Some(own.clone());
-        assert!(app.trusts(&peer(Some(own.clone()))));
-        assert!(app.trusts(&peer(None)));
-        assert!(!app.trusts(&peer(Some(own.with_file_name("other")))));
-        assert!(!app.trusts(&peer(own.parent().map(Into::into))));
+        assert!(app.recognise(&peer(Some(own.clone()))).is_ok());
+        for other in [own.with_file_name("other"), own.with_file_name("")] {
+            let error = app.recognise(&peer(Some(other))).unwrap_err();
+            assert!(error.contains("Another copy"), "{error}");
+        }
+        let error = app.recognise(&peer(None)).unwrap_err();
+        assert!(error.contains("could not be identified"), "{error}");
     }
 }
