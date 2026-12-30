@@ -1,9 +1,18 @@
 import { ignoreHeldKey, ScrollArea, showTip, TextField, tip } from "@goodfiles/kit";
 import { MagnifyingGlass } from "@phosphor-icons/react";
-import { Fragment, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import {
+  Fragment,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useEnvironment, useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
+import { type Cut, cutAround } from "./cut";
 import css from "./navigation.module.css";
 import { candidatesOf, type Found, searchSettings } from "./search";
 import {
@@ -194,6 +203,7 @@ function Results({ id, found, active, onChoose }: ResultsProps) {
           id={`${id}-${i}`}
           role="option"
           aria-selected={i === active}
+          aria-label={nameOf(result, t)}
           className={css.result}
           // The search field keeps the keyboard until the setting receives it.
           onMouseDown={(event) => event.preventDefault()}
@@ -209,37 +219,49 @@ function Results({ id, found, active, onChoose }: ResultsProps) {
   );
 }
 
+const SEPARATOR = "\n";
+
+type Text = ReturnType<typeof useText>;
+
+/** The whole text, also where it is cut on screen. */
+function nameOf({ section, entry, label, instead }: Found, t: Text["t"]): string {
+  const page = t(entry ? sectionTitle(section) : "settings.title");
+  const where = instead ? t("settings.searchMatch", { page, match: instead.text }) : page;
+  return t("settings.searchMatch", { page: label, match: where });
+}
+
 /** The page, and what matches when it is not the name. */
 function Where({ result: { section, entry, instead } }: { result: Found }) {
   const { t } = useText();
+  const line = useRef<HTMLSpanElement>(null);
   const page = t(entry ? sectionTitle(section) : "settings.title");
-  if (!instead) return <span className={css.where}>{page}</span>;
-  const { text, highlights } = instead;
+  const [cut, setCut] = useState<Cut>({ page: page.length, from: 0 });
+  const { text = "", highlights = [] } = instead ?? {};
   const start = highlights[0]?.start ?? 0;
   const end = highlights.at(-1)?.end ?? 0;
-  const inside = highlights.map((range) => ({
-    start: range.start - start,
-    end: range.end - start,
-  }));
-  const [before, after] = t("settings.searchMatch", { page: "\n", match: "\r" }).split(/[\n\r]/, 2);
+  const between = t("settings.searchMatch", { page: SEPARATOR, match: SEPARATOR })
+    .split(SEPARATOR)
+    .join("");
+  useLayoutEffect(() => {
+    if (!line.current || !text) return;
+    setCut(cutAround(line.current, { page, between, text, start, end }));
+  }, [page, between, text, start, end]);
+  if (!instead) return <span className={css.where}>{page}</span>;
+  const shown = highlights
+    .map((range) => ({ start: range.start - cut.from, end: range.end - cut.from }))
+    .filter((range) => range.start >= 0);
+  const whole = cut.from === 0 && cut.page === page.length;
   return (
     <span
+      ref={line}
       className={css.where}
       data-where
-      {...tip(t("settings.searchMatch", { page, match: text }), { cut: true })}
+      {...tip(t("settings.searchMatch", { page, match: text }), { cut: whole })}
     >
-      <span className={css.name}>
-        {before}
-        {page}
-      </span>
-      <span className={css.between}>{after}</span>
-      <span className={css.match}>
-        <span className={css.before}>
-          <bdi>{text.slice(0, start)}</bdi>
-        </span>
-        <span className={css.found}>{marked(text.slice(start, end), inside)}</span>
-        <span className={css.after}>{text.slice(end)}</span>
-      </span>
+      {cut.page < page.length ? `${page.slice(0, cut.page).trimEnd()}…` : page}
+      {between}
+      {cut.from > 0 && "…"}
+      {marked(text.slice(cut.from), shown)}
     </span>
   );
 }

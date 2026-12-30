@@ -375,7 +375,10 @@
 
 - F6 在两个窗格之间切换，点击窗格的任意位置也使其成为活动窗格。Tab 只经过活动窗格的路径栏、视图栏与文件区域，之后移至操作栏。
 - 复制、移动和同步后，焦点保持在原窗格。左侧为活动窗格时，Ctrl Shift ←、Ctrl Alt ← 不执行操作；右侧为活动窗格时，Ctrl Shift →、Ctrl Alt → 不执行操作。
-- “同步差异”打开 [确认对话框](../components.md#14-对话框)：标题 `split.syncTitle`，说明 `split.syncSummary`，按钮为 `common.cancel` 与 `split.syncStart`。仅一侧存在和较新的项目复制到另一侧，不删除文件；“内容不同”的项目不处理。没有差异时以通知显示 `split.syncNothing`。完成后显示 `toast.synced`，并提供撤销。
+- “同步差异”打开 [确认对话框](../components.md#14-对话框)：标题 `split.syncTitle`，说明 `split.syncSummary`，按钮为 `common.cancel` 与 `split.syncStart`。仅一侧存在和较新的项目复制到另一侧，不删除文件；“内容不同”的项目不处理。没有差异时以通知显示 `split.syncNothing`。完成后显示 `toast.synced`，含“撤销”（`common.undo`）；没有可撤销的内容时，例如现有文件全部被永久删除并替换，不含“撤销”。
+- 同步时需要替换的现有文件不能移到回收站的（条件见[同名文件](operations.md#同名文件-conflict)），默认不替换，不计入说明中的数量。对话框的说明下方 16 处增加复选框“同时替换 {count} 个较旧的文件” `split.syncReplaceForGood`，默认未选中，其下为“被替换的文件不会移到回收站，将永久删除，无法撤销。” `split.syncReplaceForGoodDescription`，12 / 20 `danger`，与复选框的文字左对齐。选中后，数量包括这些文件，说明改为不含“不删除任何文件”的 `split.syncSummaryReplace`，“开始同步”改为危险按钮。没有其他差异且未选中时，“开始同步”不可用。
+- 显示该复选框时，对话框打开后焦点位于“取消”。选中复选框后焦点不移动，此时在复选框上按 Enter 不执行操作。说明区域按 `split.syncSummary` 与 `split.syncSummaryReplace` 中较高的一种保留高度，选中前后对话框的尺寸和位置不变。
+- 同意只对复选框所列的文件有效。同步期间新发现的此类文件不替换，按[部分失败](operations.md#传输-transfers)处理，原因为 `error.notReplaced`。
 - 双窗格提供列表、图库和分栏三种视图，Ctrl 1、Ctrl 2、Ctrl 3 作用于活动窗格。时间线不可用，不显示该选项，Ctrl 4 不生效。原视图为时间线的文件夹以列表显示，不更改其已保存的视图。
 - 关闭一个窗格后，另一窗格占用整个标签页，保留其路径、选择与滚动位置，焦点移至该窗格。再次按 Ctrl \ 关闭非活动窗格。
 - 分隔线的朗读名称为 `aria.resizePane`，获得焦点后按 ←、→ 每次移动 16 px。右键单击分隔线显示 `split.swapPanes` 与 `split.close`。

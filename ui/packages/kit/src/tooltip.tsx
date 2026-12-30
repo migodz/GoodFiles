@@ -97,7 +97,10 @@ export function Tooltips() {
         goTo(next);
       },
       focusout: () => goTo(null),
-      [ASK]: (event) => goTo(tipAt(event)),
+      [ASK]: (event) => {
+        arrived = performance.now();
+        goTo(tipAt(event));
+      },
       // The press says enough. It comes back when the pointer has been elsewhere.
       pointerdown: hide,
       keydown: hide,

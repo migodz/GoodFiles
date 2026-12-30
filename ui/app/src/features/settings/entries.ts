@@ -83,6 +83,7 @@ const findable: Record<string, readonly string[]> = {
   ...choices,
   "settings.appearance.reduceMotion": ["system"],
   "settings.preview.networkLimit": ["none"],
+  "settings.preview.cache": ["clear"],
 };
 
 /** Title of a group and its settings. Without a title for rows that stand alone. */
