@@ -31,7 +31,6 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
-  useState,
   useSyncExternalStore,
 } from "react";
 import { SlotContent } from "../../core/app";
@@ -45,6 +44,7 @@ import { PathBar } from "./path-bar";
 import {
   clearSelection,
   closeFolder,
+  descendingNext,
   leaveFolder,
   openFolder,
   openRow,
@@ -74,7 +74,8 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   // Together with the effect above, so that the page of another tab opens its folder after this.
   useLayoutEffect(() => closeFolder, []);
 
-  // The previous folder stays complete until the next one can be drawn.
+  // The previous folder stays complete until the next one can be drawn. Title and path share
+  // these names, so a drive's own name is put in here for both.
   const shown = opened?.path ?? path ?? place.path;
   const crumbs = opened?.breadcrumbs ?? breadcrumbsOf(shown);
   const title = crumbs.at(-1)?.label ?? shown;
@@ -82,9 +83,11 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   const reading = loading || listing?.complete === false;
   return (
     <div className={css.page}>
-      <div className={css.toolbar}>
-        <HistoryButton icon={ArrowLeft} command="back" />
-        <HistoryButton icon={ArrowRight} command="forward" />
+      {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is */}
+      <div className={css.toolbar} onMouseDown={keepFocus}>
+        <ToolButton icon={ArrowLeft} command="frame.back" label="frame.command.back" />
+        <ToolButton icon={ArrowRight} command="frame.forward" label="frame.command.forward" />
+        <ToolButton icon={ArrowClockwise} command="folder.refresh" label="folder.command.refresh" />
         <PathBar crumbs={crumbs} />
         <SlotContent name="toolbar" />
       </div>
@@ -92,25 +95,25 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
         scroller={scroller}
         className={css.scroller}
         onMouseDown={(event) => {
-          if (!(event.target as Element).closest("button, [role='row']")) clearSelection();
+          const target = event.target as Element;
+          if (target.closest("[id^='folder-row']")) return;
+          keepFocus(event);
+          if (!target.closest("button, [role='row']")) clearSelection();
         }}
       >
         <header className={css.head}>
           <h1 className={css.title}>{title}</h1>
-          {rows > 0 && !reading && (
-            <span className={css.count} role="status">
-              {selection.size > 0
+          {/* In one place, so that the rows stay where they are when reading ends. */}
+          <span className={`${css.count} ${reading ? css.reading : ""}`} role="status">
+            {reading && <ProgressLine />}
+            {reading && (rows > 0 ? t("folder.loading", { count: rows }) : t("folder.opening"))}
+            {!reading &&
+              rows > 0 &&
+              (selection.size > 0
                 ? t("folder.selected", { count: rows, selected: number(selection.size) })
-                : t("folder.items", { count: rows })}
-            </span>
-          )}
+                : t("folder.items", { count: rows }))}
+          </span>
         </header>
-        {reading && (
-          <div className={css.reading} role="status">
-            <ProgressLine />
-            {rows > 0 ? t("folder.loading", { loaded: number(rows) }) : t("folder.opening")}
-          </div>
-        )}
         {rows > 0 && <Rows title={title} scroller={scroller} />}
         {reading && rows === 0 && <Placeholder />}
         {error && <Problem code={error.code} osCode={error.osCode} path={shown} />}
@@ -132,15 +135,23 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   );
 }
 
-function HistoryButton({ icon, command }: { icon: Icon; command: "back" | "forward" }) {
+/** Keys go on working in the list after a press on a button or an empty place. */
+function keepFocus(event: MouseEvent) {
+  if ((event.target as Element).closest("input, textarea")) return;
+  const list = document.querySelector<HTMLElement>("[data-page-focus]");
+  if (!list) return;
+  event.preventDefault();
+  list.focus({ preventScroll: true });
+}
+
+function ToolButton(props: { icon: Icon; command: string; label: string }) {
   const { t } = useText();
-  const id = `frame.${command}`;
   return (
     <IconButton
-      icon={icon}
-      label={t(`frame.command.${command}`)}
-      disabled={!useCommandEnabled(id)}
-      onClick={() => runCommand(id)}
+      icon={props.icon}
+      label={t(props.label)}
+      disabled={!useCommandEnabled(props.command)}
+      onClick={() => runCommand(props.command)}
     />
   );
 }
@@ -162,27 +173,34 @@ function Problem({
 }) {
   const { t } = useText();
   const known = code in problems;
+  // Trying again rarely finds a folder that is gone, but its parent may show where it went.
+  const parentFirst = code === "notFound" && parentOf(path) !== null;
+  const actions = [
+    <Button
+      key="retry"
+      variant={parentFirst ? "secondary" : "primary"}
+      icon={ArrowClockwise}
+      onClick={() => runCommand("folder.refresh")}
+    >
+      {t("folder.retry")}
+    </Button>,
+    parentOf(path) !== null && (
+      <Button
+        key="up"
+        variant={parentFirst ? "primary" : "secondary"}
+        icon={ArrowUp}
+        onClick={() => runCommand("folder.up")}
+      >
+        {t("folder.command.up")}
+      </Button>
+    ),
+  ];
   return (
     <EmptyState
       alert
       icon={problems[code] ?? WarningCircle}
       title={t(known ? `folder.${code}` : "folder.failed")}
-      actions={
-        <>
-          <Button
-            variant="primary"
-            icon={ArrowClockwise}
-            onClick={() => runCommand("folder.refresh")}
-          >
-            {t("folder.retry")}
-          </Button>
-          {parentOf(path) !== null && (
-            <Button icon={ArrowUp} onClick={() => runCommand("folder.up")}>
-              {t("folder.command.up")}
-            </Button>
-          )}
-        </>
-      }
+      actions={parentFirst ? actions.toReversed() : actions}
       note={
         osCode !== undefined &&
         t("folder.errorCode", { code: `0x${osCode.toString(16).toUpperCase().padStart(8, "0")}` })
@@ -210,6 +228,19 @@ function Placeholder() {
   );
 }
 
+/**
+ * One character from each of the eight font files with the most common Chinese characters.
+ * Loaded ahead, or the first folder with such names would wait for them.
+ */
+const COMMON_CHARACTERS = "新合计音印银屏桌";
+
+function loadCommonCharacters() {
+  if (!document.documentElement.lang.startsWith("zh")) return;
+  const { fontFamily } = getComputedStyle(document.body);
+  // Without them, text appears in a font of the system first.
+  document.fonts.load(`1em ${fontFamily}`, COMMON_CHARACTERS).catch(() => undefined);
+}
+
 const columns = [
   { key: "name", command: "folder.sortByName", label: "folder.name" },
   { key: "modified", command: "folder.sortByModified", label: "folder.modified" },
@@ -223,13 +254,17 @@ interface RowsProps {
 
 function Rows({ title, scroller }: RowsProps) {
   const { t } = useText();
-  const { listing, version, current, selection, reveal, view } = useFolder();
+  const { listing, version, current, selection, reveal, view, keyboard } = useFolder();
   const grid = useRef<HTMLDivElement>(null);
-  /** The focus is drawn only while the keyboard is in use. */
-  const [byKeyboard, setByKeyboard] = useState(false);
   const compact = useSyncExternalStore(watchCompact, () => compactQuery.matches);
   const rowHeight = Number.parseInt(tokens.size[compact ? "row-compact" : "row"], 10);
   const id = listing?.id;
+
+  // After the first rows are on screen, and once is enough: loaded files are kept.
+  useEffect(() => {
+    const idle = requestIdleCallback(loadCommonCharacters);
+    return () => cancelIdleCallback(idle);
+  }, []);
 
   // Keys work at once in a folder that was just opened, unless someone is typing or moving
   // through the sidebar with the keyboard.
@@ -264,12 +299,16 @@ function Rows({ title, scroller }: RowsProps) {
   );
 
   const onKeyDown = (event: KeyboardEvent) => {
-    setByKeyboard(true);
     if (event.altKey || event.target !== grid.current) return;
-    if (event.key === "Enter") return openRow(current);
+    if (event.key === "Enter") {
+      // Only what can be seen to be chosen. A held key does not go on into the next folder.
+      const id = listing?.idAt(current) ?? -1;
+      if (!event.repeat && (keyboard || selection.has(id))) openRow(current);
+      return;
+    }
     if (event.key === " " && event.ctrlKey) {
       event.preventDefault();
-      return select(current, "toggle");
+      return select(current, "toggle", true);
     }
     const page = Math.floor((scroller.current?.clientHeight ?? 0) / rowHeight) - 1;
     // The first arrow key selects the item that the keyboard is at.
@@ -284,7 +323,7 @@ function Rows({ title, scroller }: RowsProps) {
     }[event.key];
     if (target === undefined) return;
     event.preventDefault();
-    select(target, event.shiftKey ? "range" : event.ctrlKey ? "none" : "only");
+    select(target, event.shiftKey ? "range" : event.ctrlKey ? "none" : "only", true);
   };
 
   if (!listing) return null;
@@ -298,9 +337,9 @@ function Rows({ title, scroller }: RowsProps) {
       aria-activedescendant={`folder-row-${current}`}
       tabIndex={0}
       className={css.grid}
-      data-keyboard={byKeyboard || undefined}
+      data-page-focus
+      data-keyboard={keyboard || undefined}
       onKeyDown={onKeyDown}
-      onPointerDown={() => setByKeyboard(false)}
     >
       <div role="row" className={css.columns}>
         {columns.map(({ key, command, label }) => {
@@ -316,7 +355,7 @@ function Rows({ title, scroller }: RowsProps) {
                 {t(label)}
                 <ArrowDown
                   className={css.direction}
-                  data-up={!view.descending || undefined}
+                  data-up={!(sorted ? view.descending : descendingNext(view, key)) || undefined}
                   data-shown={sorted || undefined}
                   size={12}
                   weight="bold"
@@ -328,6 +367,7 @@ function Rows({ title, scroller }: RowsProps) {
         })}
       </div>
       <VirtualRows
+        key={id}
         count={listing.rows}
         rowHeight={rowHeight}
         renderRow={renderRow}
