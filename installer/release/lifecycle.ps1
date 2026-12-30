@@ -160,6 +160,10 @@ Assert (-not (Test-Path $root) -and -not (Test-Path $entry)) 'GoodFiles is insta
 $before = @(Get-Snapshot | Sort-Object -Unique)
 $rows = [ordered]@{ 'Size of the installer (MB)' = Get-Megabytes (Get-Item $Setup).Length }
 
+# What is published has none of the options for tests.
+$refused = Start-Process $Setup '--simulate', 'install' -PassThru -Wait
+Assert ($refused.ExitCode -eq 2) "--simulate ended with $($refused.ExitCode)"
+
 $version = Get-VersionOf $Setup
 $rows['Installation (s)'] = Invoke-Program $Setup '--silent'
 Assert-Installed $version
