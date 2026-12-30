@@ -1,7 +1,7 @@
 use crate::pool::Lanes;
 use crate::resource::{Resource, ResourceHandler, ResourceRequest};
 use crate::{CancelToken, Pool, Result, perf};
-use gf_contracts::{Command, ErrorCode, ErrorInfo, Event, ItemRef, ListingId};
+use gf_contracts::{Command, ErrorCode, ErrorInfo, Event, ItemRef, ListingId, path_from_text};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -311,7 +311,7 @@ impl Context {
 
     pub fn path_of(&self, item: &ItemRef) -> Result<PathBuf> {
         match item {
-            ItemRef::Path { path } => Ok(PathBuf::from(path)),
+            ItemRef::Path { path } => Ok(path_from_text(path)),
             ItemRef::Entry { listing, entry } => self
                 .shared
                 .listings

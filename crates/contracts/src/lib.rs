@@ -15,11 +15,13 @@ pub mod listing;
 pub mod mcp;
 pub mod media;
 pub mod ops;
+pub mod path;
 pub mod search;
 pub mod settings;
 pub mod shell;
 
 pub use common::*;
+pub use path::{path_from_text, path_text};
 
 use serde::{Serialize, de::DeserializeOwned};
 use ts_rs::TS;
