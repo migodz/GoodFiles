@@ -110,8 +110,8 @@ test("settings are stored and survive a restart", async () => {
   expect(JSON.parse(readFileSync(join(data, "settings.json"), "utf8"))).toEqual({ values });
   await app.close();
   const marks: { name: string; atMs: number }[] = JSON.parse(readFileSync(STEPS, "utf8"));
-  const steps = marks.filter(({ name }) => /^(app|window|webview|page):/.test(name));
-  // Shows which step was slow when a run fails.
+  const steps = marks.filter(({ name }) => /^(app|window|webview|ui):/.test(name));
+  // To compare with other runs. A start that fails leaves its step in error.log instead.
   for (const { name, atMs } of steps.slice(0, 20)) {
     process.stdout.write(`first start: ${name} after ${Math.round(atMs)} ms\n`);
   }

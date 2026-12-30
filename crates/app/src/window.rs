@@ -16,7 +16,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
@@ -53,7 +53,8 @@ thread_local! {
 }
 
 fn windows() -> Option<Rc<Windows>> {
-    WINDOWS.with(|cell| cell.get().cloned())
+    // Windows still sends messages while a thread that owns windows ends.
+    WINDOWS.try_with(|cell| cell.get().cloned()).ok().flatten()
 }
 
 pub struct Windows {
@@ -183,7 +184,7 @@ impl Windows {
         let Some(environment) = self.environment.borrow().clone() else {
             return;
         };
-        window.step.set("its view");
+        window.waits_for("its view");
         let kept = window.clone();
         let created = WebView::create(&environment, window.handle, move |result| {
             let Some(windows) = windows() else { return };
@@ -197,7 +198,7 @@ impl Windows {
     }
 
     fn show_page(&self, window: &Rc<Window>, view: WebView) -> Result<()> {
-        window.step.set("the page");
+        window.waits_for("the page");
         view.resize(window.client());
         let hosts = self.runtime.get().into_iter();
         view.load(
@@ -302,7 +303,8 @@ impl Windows {
         self.outbox.push(Outgoing::Do(Box::new(move || {
             let Some(windows) = windows() else { return };
             // It may have appeared before the message loop came to this.
-            if windows.get(id).is_some_and(|window| !window.ready.get()) {
+            if let Some(window) = windows.get(id).filter(|window| !window.ready.get()) {
+                window.notice.take();
                 show_error(None, Problem::Window, &text);
             }
             windows.close_failed(id);
@@ -348,17 +350,13 @@ impl Windows {
 
     /// The window has not appeared after `READY_LIMIT_MS`.
     fn is_slow(&self, window: &Window) {
-        if window.ready.get() || window.notice.borrow().is_some() {
+        if window.ready.get() || window.reported.get() || window.notice.borrow().is_some() {
             return;
         }
-        let step = window.step.get();
-        std::thread::spawn(move || {
-            write_error_log(&format!(
-                "Opening a window takes long; it waits for {step}."
-            ));
-        });
+        window.log_step();
+        let starting = !self.started.get();
         // Without a notice the window still appears when it is ready.
-        if let Ok(notice) = Notice::new(self.instance, window.handle, window.id) {
+        if let Ok(notice) = Notice::new(self.instance, window.handle, window.id, starting) {
             window.notice.replace(Some(notice));
             window.notice.borrow().as_ref().inspect(|it| it.appear());
         }
@@ -429,7 +427,7 @@ impl Listener for Page {
 
     fn loaded(&self) {
         if let Some(window) = windows().and_then(|all| all.get(self.0)) {
-            window.step.set("the first drawing");
+            window.waits_for("the first drawing");
         }
     }
 
@@ -504,6 +502,23 @@ impl Window {
         if let Some(view) = self.view.get() {
             use_view(view);
         }
+    }
+
+    /// What comes next on the way to the first drawing. The log says so when that takes long.
+    fn waits_for(&self, step: &'static str) {
+        self.step.set(step);
+        if self.notice.borrow().is_some() {
+            self.log_step();
+        }
+    }
+
+    fn log_step(&self) {
+        let step = self.step.get();
+        std::thread::spawn(move || {
+            log_wait(&format!(
+                "Opening a window takes long; it waits for {step}."
+            ));
+        });
     }
 
     /// Starts the time after which a notice asks for patience.
@@ -840,14 +855,38 @@ pub enum Problem {
     Contents,
 }
 
+/// Whether `error.log` has an error of this run. Locked while a wait is written to it.
+fn failed() -> MutexGuard<'static, bool> {
+    static FAILED: Mutex<bool> = Mutex::new(false);
+    FAILED.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn log_wait(text: &str) {
+    let failed = failed();
+    if !*failed {
+        write_error_log(text);
+    }
+}
+
+/// Tests must not write to the data of the person.
+fn log_folder() -> PathBuf {
+    if cfg!(test) {
+        std::env::temp_dir().join(format!("goodfiles-test-{}", std::process::id()))
+    } else {
+        gf_runtime::data_folder()
+    }
+}
+
 fn write_error_log(text: &str) {
-    let data = gf_runtime::data_folder();
+    let data = log_folder();
     let _ = std::fs::create_dir_all(&data);
     let _ = std::fs::write(data.join("error.log"), text);
 }
 
 /// Shows an error in a box of Windows and keeps it in `error.log`.
 pub fn show_error(owner: Option<HWND>, problem: Problem, error: &str) {
+    // An error stays; what a window waits for does not replace it.
+    *failed() = true;
     write_error_log(error);
     let chinese = environment::info().locale.starts_with("zh");
     let missing = webview::runtime_version().is_none();
@@ -897,7 +936,7 @@ mod tests {
     /// The windows of this thread, with `window` as the only one.
     fn windows_with(window: &Rc<Window>, started: bool) -> Rc<Windows> {
         let windows = Rc::new(Windows {
-            instance: HINSTANCE::default(),
+            instance: instance(),
             outbox: Arc::default(),
             pages: Rc::new(Pages::Folder(PathBuf::new())),
             runtime: OnceCell::new(),
@@ -939,6 +978,40 @@ mod tests {
     }
 
     #[test]
+    fn every_new_window_is_awaited() {
+        let first = Rc::new(window());
+        let windows = windows_with(&first, true);
+        windows.open(None).unwrap();
+        let window = windows.get(WindowId(2)).unwrap();
+        // SAFETY: a plain call on a window of this thread. It fails without a timer.
+        unsafe { KillTimer(Some(window.handle), READY_TIMER) }.unwrap();
+    }
+
+    #[test]
+    fn the_log_says_what_a_slow_window_waits_for() {
+        let window = Rc::new(window());
+        let windows = windows_with(&window, true);
+        windows.is_slow(&window);
+        window.waits_for("the step of this test");
+        let file = log_folder().join("error.log");
+        let read = || std::fs::read_to_string(&file).unwrap_or_default();
+        let start = std::time::Instant::now();
+        while !read().contains("the step of this test") {
+            assert!(start.elapsed().as_secs() < 5, "{}", read());
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn a_window_that_has_failed_gets_no_notice() {
+        let window = Rc::new(window());
+        let windows = windows_with(&window, true);
+        window.reported.set(true);
+        windows.is_slow(&window);
+        assert!(window.notice.borrow().is_none());
+    }
+
+    #[test]
     fn closing_the_notice_gives_up_its_window() {
         let window = Rc::new(window());
         let windows = windows_with(&window, true);
@@ -976,16 +1049,20 @@ mod tests {
         }
     }
 
-    /// A window without a page.
-    fn window() -> Window {
+    fn instance() -> HINSTANCE {
         /// The tests run side by side, and the class belongs to the process.
         static CLASS_EXISTS: std::sync::Once = std::sync::Once::new();
         // SAFETY: a plain call.
         let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }.unwrap().into();
         CLASS_EXISTS.call_once(|| register_class(instance, CLASS, window_procedure).unwrap());
+        instance
+    }
+
+    /// A window without a page.
+    fn window() -> Window {
         Window {
             id: WindowId(1),
-            handle: create_window(instance, 1).unwrap(),
+            handle: create_window(instance(), 1).unwrap(),
             folder: None,
             view: OnceCell::new(),
             ready: Cell::new(false),

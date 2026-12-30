@@ -8,8 +8,9 @@ use std::ffi::c_void;
 use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Gdi::{
-    CreateFontIndirectW, CreateSolidBrush, DT_CALCRECT, DT_NOPREFIX, DeleteObject, DrawTextW,
-    FillRect, GetDC, HBRUSH, HDC, HFONT, ReleaseDC, SelectObject, SetBkColor, SetTextColor,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, CreateSolidBrush, DT_CALCRECT,
+    DT_NOPREFIX, DeleteObject, DrawTextW, FillRect, GetDC, GetSysColor, HBRUSH, HDC, HFONT,
+    ReleaseDC, SelectObject, SetBkColor, SetTextColor,
 };
 use windows::Win32::UI::HiDpi::{
     AdjustWindowRectExForDpi, GetDpiForWindow, SystemParametersInfoForDpi,
@@ -25,18 +26,59 @@ const SPACE: i32 = 28;
 pub struct Notice {
     handle: HWND,
     font: HFONT,
-    background: HBRUSH,
+    colors: Colors,
+}
+
+/// Chosen when the notice appears, so that it stays in one piece when the theme changes.
+#[derive(Clone, Copy)]
+struct Colors {
+    background: COLORREF,
+    text: COLORREF,
+    brush: HBRUSH,
+}
+
+impl Colors {
+    fn now(dark: bool, high_contrast: bool) -> Self {
+        let (background, text) = if high_contrast {
+            // SAFETY: plain calls.
+            let color = |index| COLORREF(unsafe { GetSysColor(index) });
+            (color(COLOR_WINDOW), color(COLOR_WINDOWTEXT))
+        } else {
+            let color = |[r, g, b]: [u8; 3]| COLORREF(u32::from_le_bytes([r, g, b, 0]));
+            (color(colors::background(dark)), color(colors::text(dark)))
+        };
+        Self {
+            background,
+            text,
+            // SAFETY: a plain call; the notice deletes it.
+            brush: unsafe { CreateSolidBrush(background) },
+        }
+    }
+}
+
+/// `starting` when no window has appeared yet; closing the notice then ends the application.
+fn text(chinese: bool, starting: bool) -> &'static str {
+    match (chinese, starting) {
+        (true, true) => {
+            "GoodFiles 正在启动，所需时间较长。\n启动完成后，此窗口将自动关闭。如需取消启动，请关闭此窗口。"
+        }
+        (true, false) => {
+            "正在打开新窗口，所需时间较长。\n打开完成后，此窗口将自动关闭。如需取消，请关闭此窗口。"
+        }
+        (false, true) => {
+            "GoodFiles is still starting. This can take a while.\nThis window closes when GoodFiles is ready. To cancel, close it now."
+        }
+        (false, false) => {
+            "The new window is still opening. This can take a while.\nThis message closes when the window is ready. To cancel, close it now."
+        }
+    }
 }
 
 impl Notice {
     /// Appears on the monitor of the window that is awaited. Closing it gives that one up.
-    pub fn new(instance: HINSTANCE, awaited: HWND, id: WindowId) -> Result<Self> {
+    pub fn new(instance: HINSTANCE, awaited: HWND, id: WindowId, starting: bool) -> Result<Self> {
         let info = environment::info();
-        let text = if info.locale.starts_with("zh") {
-            "正在打开 GoodFiles，所需时间比平时长。\n如果长时间没有响应，请关闭此窗口，然后重试。"
-        } else {
-            "Opening GoodFiles is taking longer than usual.\nIf nothing happens, close this window and try again."
-        };
+        let text = text(info.locale.starts_with("zh"), starting);
         // SAFETY: plain calls; everything they point at lives until they return.
         unsafe {
             // Fails when an earlier notice has registered it.
@@ -56,11 +98,13 @@ impl Notice {
                 bottom: size.cy + 2 * space,
                 ..Default::default()
             };
-            AdjustWindowRectExForDpi(&mut outer, STYLE, false, WINDOW_EX_STYLE(0), dpi)?;
+            AdjustWindowRectExForDpi(&mut outer, STYLE, false, WS_EX_DLGMODALFRAME, dpi)?;
             let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
             let work = monitor_of(awaited).rcWork;
             let handle = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
+                // It belongs to the window that is awaited, so tools take that one for the main
+                // window. Without an icon as long as the application has none.
+                WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME,
                 CLASS,
                 w!("GoodFiles"),
                 STYLE,
@@ -68,7 +112,7 @@ impl Notice {
                 work.top + (work.bottom - work.top - height) / 2,
                 width,
                 height,
-                None,
+                Some(awaited),
                 None,
                 Some(instance),
                 Some(id.0 as usize as *const c_void),
@@ -77,7 +121,7 @@ impl Notice {
             let notice = Self {
                 handle,
                 font,
-                background: CreateSolidBrush(color(colors::background(dark))),
+                colors: Colors::now(dark, info.accessibility.high_contrast),
             };
             let title = BOOL::from(dark);
             let _ = DwmSetWindowAttribute(
@@ -129,7 +173,7 @@ impl Drop for Notice {
         unsafe {
             let _ = DestroyWindow(self.handle);
             let _ = DeleteObject(self.font.into());
-            let _ = DeleteObject(self.background.into());
+            let _ = DeleteObject(self.colors.brush.into());
         }
     }
 }
@@ -167,18 +211,14 @@ fn measure(text: &str, font: HFONT) -> SIZE {
     }
 }
 
-fn color([r, g, b]: [u8; 3]) -> COLORREF {
-    COLORREF(u32::from_le_bytes([r, g, b, 0]))
-}
-
 unsafe extern "system" fn procedure(handle: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     // SAFETY: plain calls on the window that receives the message, with the arguments of
     // Windows. `l` is used as a pointer only for the message that documents it as one.
     unsafe {
         let id = WindowId(GetWindowLongPtrW(handle, GWLP_USERDATA) as u32);
-        let brush = || {
+        let colors = || {
             let window = windows().and_then(|all| all.get(id));
-            window.and_then(|window| Some(window.notice.borrow().as_ref()?.background))
+            window.and_then(|window| Some(window.notice.borrow().as_ref()?.colors))
         };
         match message {
             WM_CREATE => {
@@ -188,18 +228,17 @@ unsafe extern "system" fn procedure(handle: HWND, message: u32, w: WPARAM, l: LP
             WM_ERASEBKGND => {
                 let mut area = RECT::default();
                 let _ = GetClientRect(handle, &mut area);
-                if let Some(brush) = brush() {
-                    FillRect(HDC(w.0 as *mut c_void), &area, brush);
+                if let Some(colors) = colors() {
+                    FillRect(HDC(w.0 as *mut c_void), &area, colors.brush);
                     return LRESULT(1);
                 }
             }
             WM_CTLCOLORSTATIC => {
-                let dark = environment::prefers_dark();
-                let context = HDC(w.0 as *mut c_void);
-                SetTextColor(context, color(colors::text(dark)));
-                SetBkColor(context, color(colors::background(dark)));
-                if let Some(brush) = brush() {
-                    return LRESULT(brush.0 as isize);
+                if let Some(colors) = colors() {
+                    let context = HDC(w.0 as *mut c_void);
+                    SetTextColor(context, colors.text);
+                    SetBkColor(context, colors.background);
+                    return LRESULT(colors.brush.0 as isize);
                 }
             }
             WM_CLOSE => {
