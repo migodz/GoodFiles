@@ -650,7 +650,7 @@
 | “最近使用的文件”（`settings.privacy.recentFiles.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepRecent` |
 | “搜索记录”（`settings.privacy.searchHistory.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepSearchHistory` |
 | “操作记录”（`settings.privacy.activity.title`） | 下拉列表 | “保留 {count} 天”（`settings.privacy.activity.keepDays`），天数为 7、30、90、365；“不自动清除”（`settings.privacy.activity.keepForever`），保存为 0 | 30 天 | 立即。缩短期限时，超过期限的记录在下次启动时清除 | 最近使用的记录采用相同的期限 | `settings.historyDays` |
-| “清除全部记录”（`settings.privacy.clear.title`） | 按钮 | — | — | 确认后立即，同时清除最近使用、搜索和操作记录 | 无 | 依次执行 `library.clearRecent`、`library.clearSearchHistory`、`ops.clearJournal` |
+| “清除全部记录”（`settings.privacy.clear.title`） | 按钮 | — | — | 确认后立即，同时清除最近使用、搜索和操作记录 | 无 | 依次执行 `library.clearRecent`、`library.clearSearchHistory`、`ops.clearJournal`、`library.clearTagChanges`、`browse.clearCached` |
 | “访问受保护的文件夹”（`settings.privacy.protected.title`） | 分段控件 | “每次询问”（`settings.privacy.protected.ask`）、“不允许”（`settings.privacy.protected.never`） | 每次询问 | 立即 | 无 | `settings.protectedFolders` |
 | “错误报告”（`settings.privacy.crashReports.title`） | 按钮“打开文件夹”（`settings.privacy.crashReports.open`） | — | — | — | 没有报告时，按钮的位置改为“没有错误报告”（`settings.privacy.crashReports.empty`，13 / 20，`text-tertiary`） | 无 |
 

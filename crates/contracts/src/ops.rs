@@ -9,6 +9,30 @@ use crate::{Empty, ErrorInfo, FileKind, ItemRef, Secret, TaskId, TimestampMs, co
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
+/// Contents are deleted for good only in these cases, each of which the user has to have agreed to:
+///
+/// - `DeletePermanently`, `Purge` and `EmptyRecycleBin`;
+/// - `ConflictDecision` with `replace` or `keepNewer`, for a file whose `replaced_is_kept` is
+///   `false`;
+/// - `ResolveConflicts::replace_for_good` and `SyncChange::replace_for_good`, for files that the
+///   recycle bin does not take.
+///
+/// Nothing else does, in particular not `on_conflict`, undoing, redoing, or an attempt at failed
+/// items that goes beyond what was agreed to. What the recycle bin does not take stays where it is
+/// and fails with `noRecycleBin`.
+///
+/// The recycle bin itself has a limit. When something new goes there, Windows removes the oldest
+/// items for good to make room, and nobody is asked. That is why "kept" and "can be undone" hold
+/// only as long as the item is in the bin. An operation never causes it for what it is about:
+///
+/// - Items that one operation recycles, or replaces, count together. Those with which the limit
+///   would be exceeded count as too big, so that an operation never pushes out what it has put
+///   there itself.
+/// - Restoring and undoing take an item out of the bin before they put anything in.
+///
+/// Every item that is replaced stays until the new one is complete. A move to another drive
+/// deletes a file only after its copy is complete and has the name at the target, and only while
+/// the file is as it was when it was copied.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(
     tag = "kind",
@@ -38,6 +62,7 @@ pub enum Operation {
         moves: Vec<Relocation>,
         options: TransferOptions,
     },
+    /// Never replaces anything and never asks: fails with `alreadyExists` when a name is taken.
     Rename {
         changes: Vec<RenameChange>,
     },
@@ -58,17 +83,20 @@ pub enum Operation {
         /// Copies the items instead of moving them.
         copy: bool,
     },
+    /// Fails with `alreadyExists` when the name is taken.
     CreateFile {
         parent: String,
         name: String,
         template: Option<String>,
     },
-    /// Saves the picture or text of the clipboard as a file.
+    /// Saves the picture or text of the clipboard as a file, which gets a number when its name is
+    /// taken.
     CreateFromClipboard {
         parent: String,
         /// Without extension, which follows from the content. `null` chooses a name.
         name: Option<String>,
     },
+    /// A shortcut gets a number when its name is taken.
     CreateShortcut {
         items: Vec<ItemRef>,
         target: String,
@@ -126,19 +154,17 @@ pub enum Operation {
         /// not looked into and never among the differences, whatever they contain.
         recursive: bool,
     },
-    /// Copies the chosen differences to the other folder. A replaced file goes to the recycle bin
-    /// and is kept for undo; nothing is deleted. A change fails with `changed` when a side is no
-    /// longer as it was compared, and with `alreadyExists` when a file would take the place of a
-    /// folder or a folder that of a file.
+    /// Copies the chosen differences to the other folder; nothing is only deleted. A replaced file
+    /// goes to the recycle bin and is kept for undo. Where the bin does not take it,
+    /// `SyncChange::replace_for_good` decides. A change fails with `changed` when a side is no
+    /// longer as it was compared, with `alreadyExists` when a file would take the place of a folder
+    /// or a folder that of a file, and with `invalidRequest` when `to` is the only side that has
+    /// the item.
     Synchronise {
         left: String,
         right: String,
         changes: Vec<SyncChange>,
         verify: bool,
-        /// With `false`, a file that the recycle bin does not take, as on network locations, is
-        /// not replaced, and the change fails with `noRecycleBin`. `true` deletes such files for
-        /// good, and may only be sent after the user has agreed to that.
-        replace_for_good: bool,
     },
     /// Takes items out of the recycle bin. Folders that are missing are created, and names that
     /// are taken are conflicts as with `Move`. When several of the items had the same path, the
@@ -230,11 +256,16 @@ pub enum Side {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct SyncChange {
     /// As it was received. A folder stands for everything inside.
     pub difference: Difference,
     /// The side that is changed.
     pub to: Side,
+    /// The user has agreed to lose the file that this change replaces if the recycle bin does not
+    /// take it, see `Conflict::replaced_is_kept`. With `false`, such a file is not replaced, and
+    /// the change fails with `noRecycleBin`. A file that the bin takes goes there in any case.
+    pub replace_for_good: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
@@ -396,7 +427,9 @@ pub struct OperationStatus {
     pub failed_items: u32,
     /// The first 100 of them; `ops.failures` returns all.
     pub failures: Vec<ItemFailure>,
-    /// Something of it can be undone. Files that were deleted for good do not come back.
+    /// Something of it can be undone. Files that were deleted for good do not come back. `false`
+    /// when undoing would have to recycle new items where there is no bin, as after a copy to a
+    /// network location.
     pub can_undo: bool,
     /// `JournalEntry::id` for `ops.undoEntry`. `null` while the operation runs, also while failed
     /// items are tried again, and when it is not in the journal.
@@ -480,12 +513,13 @@ pub struct Conflict {
     pub identical: Option<bool>,
     /// Whether the recycle bin takes the existing item when `replace` or `keepNewer` replaces it,
     /// so that undo can bring it back. `false` where there is no bin, as on network locations,
-    /// where it is switched off, and when the item is too big for it. The user has to be told
-    /// before one of the two can be chosen. For a folder, `replace` cannot be offered then.
+    /// where it is switched off, where its limit is not known, and when the item is too big for
+    /// it. The user has to be told before one of the two can be chosen. For a folder, neither can
+    /// be offered then.
     ///
-    /// When it is `true` and the bin refuses the item nevertheless, nothing is replaced, and the
-    /// incoming item fails with `noRecycleBin`. Like everything in the bin, a replaced item can
-    /// be removed later to make room.
+    /// When it is `true` and the bin refuses the item nevertheless, also because of what the
+    /// operation has put there before, nothing is replaced, and the incoming item fails with
+    /// `noRecycleBin`.
     pub replaced_is_kept: bool,
     /// Name that the incoming item gets with `keepBoth`, a different one for each open conflict.
     /// It gets another one only if this one is taken before the decision is carried out.
@@ -504,12 +538,14 @@ pub enum Resolution {
     /// never deleted that way: it stays, and the incoming item fails with `noRecycleBin`.
     Replace,
     KeepBoth,
-    /// Replaces only when the incoming file is newer, otherwise skips it.
+    /// Replaces only when the incoming file is newer, otherwise skips it. For two files only: a
+    /// decision about a folder with it is an `invalidRequest`.
     KeepNewer,
     Skip,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct ResolveConflicts {
     pub task: TaskId,
     /// Those about conflicts that are no longer there are passed over.
@@ -547,13 +583,43 @@ pub struct OperationList {
 
 /// Items that a running operation has finished with. Sent in groups while it runs, so that
 /// open folders, tags, notes and favourites can follow without reading the disk again.
+///
+/// Everything in one event happened at once: `from` and `removed` are paths before it, `to`
+/// and `created` are paths after it. Two items that exchange their names are two entries of
+/// `moved`. What depends on an earlier change comes in a later event.
+///
+/// The contents of a folder are not listed when all of it was copied, moved, restored or
+/// deleted. They are when it was merged into a folder that was there, and when only a part of
+/// it is done, for example after a failure or `ops.cancel`: then each item that has arrived or
+/// is gone is listed. Once the source folder is deleted, it is in `removed` after a merge.
+/// Otherwise it is in `moved`, to the folder that the operation made for it, and what is in
+/// that folder already stays as it is.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct ItemsChanged {
     pub task: TaskId,
+    /// When the operation last began to work, not when it was put in the queue: undoing, redoing
+    /// and trying again each begin anew. When a target is neither in `removed` nor a source in
+    /// the same event, nothing was there. So what the user wrote about that path since then is
+    /// meant for the item that arrived there.
+    pub started_ms: TimestampMs,
+    /// The folder that the user chose in `Copy`, `Move` or `Extract`, or that `CreateFolder`
+    /// made for the items. `null` for other operations, for those of an assistant, and when one
+    /// is undone or redone.
+    pub destination: Option<String>,
+    /// New and copied items.
     pub created: Vec<String>,
-    /// Renamed or moved, also to another drive. Contents of a moved folder are not listed.
+    /// Renamed or moved, also to another drive.
     pub moved: Vec<PathChange>,
-    /// Deleted or recycled.
+    /// Items that are back after they were deleted: restored from the recycle bin, or by undoing
+    /// or redoing an operation, also folders that this creates again. From where they were
+    /// deleted, and to where they are now. They are not in `created`.
+    pub restored: Vec<RestoredItem>,
+    /// Deleted or recycled, but not what is deleted from the recycle bin: another item can have
+    /// its former path. An item that `created`, `moved` or `restored` has replaced is here as
+    /// well, with the path that both have, and all that was written about it until now belongs
+    /// to it. When it goes long before the other arrives, as a folder that is replaced from
+    /// another drive, an event of its own says so at once.
     pub removed: Vec<String>,
 }
 
@@ -575,7 +641,8 @@ pub struct RecycleBin {
     pub items: u32,
     pub bytes: f64,
     /// Limit in the settings of Windows. `Recycle` fails with `noRecycleBin` for larger items.
-    /// `null` when Windows does not tell.
+    /// The usual one of Windows when nobody has chosen one, and `null` when the size of the drive
+    /// cannot be read, in which case nothing counts as kept.
     pub capacity: Option<f64>,
 }
 
@@ -591,6 +658,16 @@ pub struct RecycleBins {
 pub struct RecycleBinChanged {
     /// `RecycleBin::drive`.
     pub drives: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct RestoredItem {
+    pub from: String,
+    pub to: String,
+    /// Tells apart several items that were deleted at the same path. `null` for a folder that
+    /// is created again.
+    pub deleted_ms: Option<TimestampMs>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -968,12 +1045,20 @@ contract! {
         /// since, nothing is undone and the operation fails with `changed`; that change is
         /// passed over from then on, so that earlier ones can be reached. Fails with `notFound`
         /// when there is nothing to undo.
+        ///
+        /// New items go to the recycle bin. Where it does not take them, nothing is undone, the
+        /// operation fails with `noRecycleBin`, and that change is passed over as well. When an
+        /// item that was replaced is gone, because it was deleted for good or removed from the bin
+        /// since, the one that took its place stays there and is among the `skipped_items`, so that
+        /// one of the two is always left.
         Undo = "ops.undo" (Empty) -> TaskParams;
         /// Undoes one entry of the journal, such as a change made by AI or an MCP client, and
         /// leaves later ones in place. Fails with `superseded` when a later change concerns the
         /// same files.
         UndoEntry = "ops.undoEntry" (JournalEntryParams) -> TaskParams;
-        /// Fails with `notFound` when there is nothing to redo.
+        /// Fails with `notFound` when there is nothing to redo. Consent to lose files is not
+        /// repeated: where a file would have to be replaced for good, that item fails with
+        /// `noRecycleBin` and nothing is replaced.
         Redo = "ops.redo" (Empty) -> TaskParams;
         GetRecycleBins = "ops.recycleBins" (Empty) -> RecycleBins;
         GetRecycled = "ops.recycled" (RecycledQuery) -> RecycledItems;
