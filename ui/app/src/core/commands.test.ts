@@ -64,6 +64,9 @@ test("a command that fails says why, and one that does not apply does nothing", 
     useNotices.setState({ notices: [] });
     expect(runCommand(id)).toBe(true);
     await vi.waitFor(() => expect(useNotices.getState().notices).toHaveLength(1));
-    expect(useNotices.getState().notices[0]).toMatchObject({ kind: "error", text: "error.offline" });
+    expect(useNotices.getState().notices[0]).toMatchObject({
+      kind: "error",
+      text: "error.offline",
+    });
   }
 });

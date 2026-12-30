@@ -1,4 +1,4 @@
-import { Button, IconButton, Keys, play, ProgressBar, useTopDialog } from "@goodfiles/kit";
+import { Button, IconButton, Keys, ProgressBar, play, useTopDialog } from "@goodfiles/kit";
 import { CheckCircle, Info, WarningCircle, X } from "@phosphor-icons/react";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
@@ -15,6 +15,7 @@ export function Notices() {
 }
 
 function List() {
+  const { t } = useText();
   const { notices } = useNotices();
   const box = useRef<HTMLDivElement>(null);
   const [held, setHeld] = useState(false);
@@ -32,8 +33,9 @@ function List() {
     <div
       ref={box}
       popover="manual"
-      aria-live="polite"
-      data-area="notices"
+      role="log"
+      aria-label={t("notice.area")}
+      data-area={notices.length > 0 ? "notices" : undefined}
       className={css.notices}
       onPointerEnter={() => setHeld(true)}
       onPointerLeave={() => setHeld(false)}
@@ -64,12 +66,14 @@ function useMoves(box: RefObject<HTMLElement | null>) {
 
 function Item({ notice, held }: { notice: ShownNotice; held: boolean }) {
   const { t, percent } = useText();
-  const { id, kind, version, leaving, action, onOpen, progress } = notice;
+  const { id, kind, version, since, leaving, action, onOpen, progress } = notice;
   const item = useRef<HTMLDivElement>(null);
 
   useLayoutEffect(() => {
-    if (item.current) play(item.current, { opacity: 0, translate: "0 12px" });
-  }, []);
+    // Not again when a dialog opens or closes, which draws it in another place.
+    const appears = performance.now() - since < 100;
+    if (item.current && appears) play(item.current, { opacity: 0, translate: "0 12px" });
+  }, [since]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new version starts the time again
   useEffect(() => {
     const stays = STAYS_MS[kind];

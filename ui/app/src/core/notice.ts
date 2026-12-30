@@ -46,6 +46,8 @@ export interface ShownNotice extends Notice {
   id: string;
   /** Changes when it is replaced, and the time starts again. */
   version: number;
+  /** When it appeared, in the time of `performance.now()`. */
+  since: number;
   leaving?: boolean;
 }
 
@@ -62,18 +64,24 @@ export function notify(notice: Notice): string {
   const same = notices.find(
     (each) =>
       each.id === notice.id ||
-      (notice.adds && !each.leaving && each.adds?.to === notice.adds.to && each.kind === notice.kind),
+      (notice.adds &&
+        !each.leaving &&
+        each.adds?.to === notice.adds.to &&
+        each.kind === notice.kind),
   );
   const id = same?.id ?? notice.id ?? `notice-${last}`;
-  const shown: ShownNotice = { ...notice, id, version: last };
+  const shown: ShownNotice = {
+    ...notice,
+    id,
+    version: last,
+    since: same?.since ?? performance.now(),
+  };
   if (same && notice.adds && same.id !== notice.id) {
     const count = Number(same.values?.count ?? 1) + Number(notice.values?.count ?? 1);
     shown.text = notice.adds.many;
     shown.values = { ...notice.values, count };
   }
-  const next = same
-    ? notices.map((each) => (each === same ? shown : each))
-    : [...notices, shown];
+  const next = same ? notices.map((each) => (each === same ? shown : each)) : [...notices, shown];
   useNotices.setState({ notices: next });
   const staying = next.filter((each) => !each.leaving && each !== shown);
   if (staying.length >= MOST) {
