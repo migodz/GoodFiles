@@ -74,8 +74,7 @@ impl Http for World {
             let Some(answer) = self.answers.lock().unwrap().pop() else {
                 self.crashed.store(true, Ordering::SeqCst);
                 self.answers.lock().unwrap().push(r#"{"done":true}"#);
-                // Not worth another attempt, which would only take time here.
-                return Err(ErrorCode::Internal.into());
+                return Err(ErrorCode::Network.into());
             };
             let event = serde_json::json!({"choices": [
                 {"delta": {"content": answer}, "finish_reason": "stop"},

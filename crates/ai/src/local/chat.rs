@@ -4,7 +4,7 @@ use super::catalog::NAME;
 use super::server::Damaged;
 use super::{Endpoint, Installer, Lease, Server};
 use crate::cloud::{ChatModel, Format};
-use crate::http::Http;
+use crate::http::{Http, Request, Response};
 use crate::model::{Answer, Model, Prompt};
 use gf_contracts::{ErrorCode, Secret};
 use gf_runtime::{CancelToken, Result};
@@ -43,9 +43,12 @@ impl Model for LocalChat {
         written: &mut dyn FnMut(&str),
     ) -> Result<Answer> {
         loop {
-            let lease = self.open(cancel)?;
+            let lease = Arc::new(self.open(cancel)?);
             let mut begun = false;
-            let service = chat(lease.endpoint()).over(self.http.clone());
+            let service = chat(lease.endpoint()).over(Arc::new(WhileRunning {
+                lease: lease.clone(),
+                http: self.http.clone(),
+            }));
             let answer = service.ask(prompt, cancel, &mut |text| {
                 begun = true;
                 written(text);
@@ -75,6 +78,23 @@ impl LocalChat {
             }
             failure.reason
         })
+    }
+}
+
+/// Sends nothing more once the program has ended: the port may belong to another one by then,
+/// and waiting would not help.
+struct WhileRunning {
+    lease: Arc<Lease>,
+    http: Arc<dyn Http>,
+}
+
+impl Http for WhileRunning {
+    fn send(&self, request: &Request, cancel: &CancelToken) -> Result<Response> {
+        if self.lease.fault().is_some() {
+            // Ends the attempts. The reason is looked up afterwards.
+            return Err(ErrorCode::Internal.into());
+        }
+        self.http.send(request, cancel)
     }
 }
 
