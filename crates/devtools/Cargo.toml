@@ -1,0 +1,16 @@
+[package]
+name = "gf-devtools"
+description = "Developer commands: TypeScript contract generation and test data. Never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+gf-contracts.workspace = true
+ts-rs.workspace = true
+
+[lints]
+workspace = true
