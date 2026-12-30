@@ -174,7 +174,7 @@ pub enum AiRequest {
         description: String,
         within: Option<String>,
         /// Conditions that the user changed. They are used as they are.
-        conditions: Option<FindConditions>,
+        conditions: Option<Box<FindConditions>>,
     },
     /// Finds files that resemble one file.
     FindSimilar {

@@ -3,6 +3,7 @@
 
 use crate::name::{Cell, Class, Name};
 use crate::pattern::{Pattern, Positions, SPACE, Typing};
+use crate::readings::Marks;
 
 /// Most places at which something may be left out.
 const MOST: usize = 2;
@@ -117,7 +118,7 @@ pub fn find(pattern: &Pattern, name: &Name) -> Option<Found> {
 }
 
 /// Marks the cells that the match covers.
-pub fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) {
+pub fn mark(pattern: &Pattern, name: &Name, marks: &mut Marks) {
     let mut before = vec![];
     let Some(found) = run(pattern, name, |layers| before.push(layers)) else {
         return;
@@ -135,6 +136,7 @@ pub fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) {
     }
     loop {
         // How the characters up to this one were typed: until here by their sound or as text.
+        let typing = last.is_none().then_some(Typing::Mixed);
         let from = last
             .take()
             .or_else(|| step(at, gaps, after))
@@ -143,7 +145,12 @@ pub fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) {
             return;
         };
         let symbol = name.cells[at].is_symbol();
-        marked[at] |= position != after.0 && !(symbol && pattern.units()[position] == SPACE);
+        if position != after.0 && !(symbol && pattern.units()[position] == SPACE) {
+            marks.cells[at] = true;
+            marks.explain(at, || {
+                pattern.typed(typing, &name.cells[at], position..after.0)
+            });
+        }
         if position == 0 || at == 0 {
             return;
         }
