@@ -1,6 +1,7 @@
 """Creates the documents in this folder. Needs LibreOffice, python-docx, python-pptx, openpyxl,
-reportlab, the GNU Unifont and Liberation fonts (OFL-1.1), and Chromium, whose path is in the
-variable CHROMIUM. All contents are written for this purpose."""
+reportlab, the fonts GNU Unifont and Liberation (OFL-1.1), FreeSerif and Loma (GPL with an
+exception for documents), and Chromium, whose path is in the variable CHROMIUM. All contents are
+written for this purpose."""
 
 import datetime
 import os
@@ -155,18 +156,44 @@ body { font: 16px "Unifont-JP", "Unifont JP"; margin: 0 }
 <p class="latin">Cafe&#x301; nai&#x308;ve</p>"""
 
 
-def writing():
-    """Scripts that run in other directions, as a browser prints them."""
-    page = os.path.join(work, "writing.html")
+def browse(html, target):
+    """Prints a page with Chromium."""
+    page = os.path.join(work, "page.html")
     with open(page, "w", encoding="utf-8") as file:
-        file.write(WRITING)
-    target = os.path.join(here, "writing.pdf")
+        file.write(html)
     subprocess.run(
         [os.environ["CHROMIUM"], "--headless", "--no-sandbox", "--no-pdf-header-footer",
-         f"--print-to-pdf={target}", f"file://{page}"],
+         f"--print-to-pdf={os.path.join(here, target)}", f"file://{page}"],
         check=True,
         stderr=subprocess.DEVNULL,
     )
+
+
+def writing():
+    """Scripts that run in other directions, as a browser prints them."""
+    browse(WRITING, "writing.pdf")
+
+
+def joined():
+    """Marks and letters whose glyphs do not tell their text, which stands beside them. The
+    fonts Loma, FreeSerif and Unifont join them in different ways."""
+    thai = "ผู้ใช้ ความ น้ำ ที่นี่"
+    french, vietnamese = "résumé façade", "tiếng Việt có dấu é"
+    rows = [("FreeSerif", thai), ("Unifont", thai), ("Loma", thai),
+            ("FreeSerif", french), ("FreeSerif", vietnamese)]
+    document = docx.Document()
+    for font, text in rows:
+        run = document.add_paragraph().add_run(text)
+        run.font.name = font
+        for script in ("w:cs", "w:eastAsia"):
+            run._element.rPr.rFonts.set(qn(script), font)
+    path = os.path.join(work, "joined.docx")
+    sign(document.core_properties)
+    document.save(path)
+    convert(path, "pdf")
+    rows = [("Loma", thai), ("FreeSerif", thai), ("FreeSerif", f"{french} {vietnamese}")]
+    text = "".join(f"<p style='font-family: {font}'>{text}</p>" for font, text in rows)
+    browse(f"<!doctype html><meta charset=utf-8><title>GoodFiles</title>{text}", "thai.pdf")
 
 
 def mixed():
@@ -361,6 +388,7 @@ sheets()
 small_pdfs()
 writing()
 mixed()
+joined()
 process, desktop = office()
 notes(desktop)
 extras(desktop)

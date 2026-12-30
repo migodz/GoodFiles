@@ -7,8 +7,9 @@ use gf_contracts::ErrorCode;
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use std::io::{BufReader, Read, Seek};
-use zip::ZipArchive;
+use zip::read::{ZipFile, ZipFileEntry};
 use zip::result::ZipError;
+use zip::{CompressionMethod, ZipArchive};
 
 /// A part that is longer once unpacked is cut off.
 pub const LONGEST_PART: u64 = 256 << 20;
@@ -102,13 +103,37 @@ pub fn reopen(archive: Archive<'_>) -> Result<Source<'_>, Stop> {
     Ok(file)
 }
 
+/// Documents use one method of compression and lock their contents in their own ways. What else
+/// the library can read depends on the needs of other modules, which must not change anything
+/// here.
+pub fn check(part: &ZipFileEntry) -> Result<(), Stop> {
+    if part.encrypted() {
+        return Err(ErrorCode::PasswordRequired.into());
+    }
+    match part.compression() {
+        CompressionMethod::Stored | CompressionMethod::Deflated => Ok(()),
+        _ => Err(ErrorCode::Unsupported.into()),
+    }
+}
+
+/// Opens a part for reading. `None` when there is no such part.
+pub fn open_part<'a, 'b>(
+    archive: &'a mut Archive<'b>,
+    name: &str,
+) -> Result<Option<ZipFile<'a, BufReader<Source<'b>>>>, Stop> {
+    let Some(index) = archive.index_for_name(name) else {
+        return Ok(None);
+    };
+    check(&archive.by_index_data(index)?)?;
+    Ok(Some(archive.by_index(index)?))
+}
+
 /// `None` when there is no such part.
 pub fn part(archive: &mut Archive, name: &str) -> Result<Option<String>, Stop> {
-    match archive.by_name(name) {
-        Ok(part) => Ok(Some(xml_of(cut(part, LONGEST_PART)?.0))),
-        Err(ZipError::FileNotFound) => Ok(None),
-        Err(error) => Err(error.into()),
-    }
+    let Some(part) = open_part(archive, name)? else {
+        return Ok(None);
+    };
+    Ok(Some(xml_of(cut(part, LONGEST_PART)?.0)))
 }
 
 /// Like [`part`], and notes in the text when the part is longer than what is read.
@@ -117,10 +142,9 @@ pub fn part_for(
     archive: &mut Archive,
     name: &str,
 ) -> Result<Option<String>, Stop> {
-    (text.alive)();
-    let part = match archive.by_name(name) {
-        Err(ZipError::FileNotFound) => return Ok(None),
-        part => part?,
+    text.go_on()?;
+    let Some(part) = open_part(archive, name)? else {
+        return Ok(None);
     };
     let (bytes, truncated) = cut(part, LONGEST_PART)?;
     text.truncated |= truncated;
@@ -272,7 +296,7 @@ pub fn folder_of(part: &str) -> &str {
 
 fn book(archive: &mut Archive, text: &mut Text) -> Result<(), Stop> {
     for chapter in Book::open(archive)?.chapters {
-        (text.alive)();
+        text.go_on()?;
         match part_for(text, archive, &chapter)? {
             Some(contents) => html::add(&contents, text)?,
             None => text.damaged = true,

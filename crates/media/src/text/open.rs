@@ -56,7 +56,7 @@ pub fn read(archive: &mut Archive, kind: Kind, text: &mut Text) -> Result<(), St
     let pages = part(archive, "meta.xml")?.and_then(|meta| page_count(&meta));
     flow(&contents, &styles, pages, kind, &objects, text)?;
     if kind == Kind::Text {
-        text.page(0);
+        text.page(0)?;
         margins(&styles, text)?;
     }
     Ok(())
@@ -75,7 +75,7 @@ pub fn read_flat(xml: &str, text: &mut Text) -> Result<(), Stop> {
     };
     flow(xml, "", page_count(xml), kind, &objects, text)?;
     if kind == Kind::Text {
-        text.page(0);
+        text.page(0)?;
         margins(xml, text)?;
     }
     Ok(())
@@ -284,7 +284,7 @@ fn flow(
         Ok(())
     })?;
     let slides = kind == Kind::Slides;
-    text.page(u32::from(!slides));
+    text.page(u32::from(!slides))?;
     let begin = text.paragraphs.len();
     let mut flow = Flow::default();
     let mut skip = Skip::default();
@@ -326,17 +326,17 @@ fn flow(
                         let style = attribute(element, "style-name").unwrap_or_default();
                         let (before, after) = styles.breaks(family, &style);
                         if ended || before && begun {
-                            text.page(text.page + 1);
+                            text.page(text.page + 1)?;
                             begun = false;
                         }
                         ended = after;
                         begun |= name != "table:table";
                     }
                     "text:soft-page-break" if !slides => {
-                        text.page(text.page + 1);
+                        text.page(text.page + 1)?;
                         begun = !flow.open.is_empty();
                     }
-                    "draw:page" if slides => text.page(text.page + 1),
+                    "draw:page" if slides => text.page(text.page + 1)?,
                     "draw:object" => {
                         let address = attribute(element, "href").unwrap_or_default();
                         let found = objects.get(&resolve("", &address));
@@ -371,18 +371,24 @@ fn flow(
         Ok(())
     });
     // The program noted where pages began, and may count one more for the endnotes. Without
-    // that, only a count that is the same as what the styles tell shows that it is right.
+    // that, only a count that is the same as what the styles tell shows that it is right, and
+    // only when all of the text was seen.
     let noted = xml.contains("use-soft-page-breaks=\"true\"");
-    let known = counted.map_or(noted, |counted| {
-        counted == text.page || noted && counted > text.page
-    });
+    let known = match counted {
+        Some(counted) if matches!(result, Ok(true)) => {
+            counted == text.page || noted && counted > text.page
+        }
+        _ => noted,
+    };
     if !slides && !known {
-        for (_, page) in text.paragraphs.iter_mut().skip(begin) {
+        let added = text.paragraphs.iter_mut().skip(begin).map(|(_, page)| page);
+        // What stands before the damage may still be open.
+        let open = flow.open.iter_mut().flatten().chain(&mut flow.waiting);
+        for page in added.chain(open.map(|(_, page)| page)) {
             *page = 0;
         }
     }
     text.damaged |= !result?;
-    // What stands before the damage.
     while !flow.open.is_empty() {
         flow.close(text)?;
     }
@@ -466,7 +472,7 @@ fn sheets(xml: &str, objects: &Objects, text: &mut Text) -> Result<(), Stop> {
                         depth += 1;
                         if depth == 1 {
                             number += 1;
-                            text.page(number);
+                            text.page(number)?;
                             text.add(&attribute(element, "name").unwrap_or_default())?;
                         }
                     }

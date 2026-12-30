@@ -308,7 +308,7 @@ fn pictures_are_saved_restored_and_converted() {
     let task = task.unwrap();
     assert_eq!(scratch.failed(task), 1);
     let results = scratch.results(task).unwrap();
-    assert_eq!(results.items[0].path, Some(path_text(&path)));
+    assert_eq!(results.items[0].paths, [path_text(&path)]);
     assert!(results.items[0].error.is_none());
     let error = results.items[1].error.clone().unwrap();
     assert_eq!(error.path, Some(path_text(&text)));
@@ -337,8 +337,8 @@ fn pictures_are_saved_restored_and_converted() {
     let converted = convert(80).unwrap();
     assert_eq!(scratch.failed(converted), 0);
     let png = path.with_extension("png");
-    let written = scratch.results(converted).unwrap().items.remove(0).path;
-    assert_eq!(written, Some(path_text(&png)));
+    let written = scratch.results(converted).unwrap().items.remove(0).paths;
+    assert_eq!(written, [path_text(&png)]);
     assert!(read(&png).starts_with(b"\x89PNG"));
     let undone = context.call::<UndoEdit>(converted);
     assert_eq!(undone.unwrap_err().code, ErrorCode::NotFound);

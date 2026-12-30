@@ -2,13 +2,13 @@
 //! contents that nobody can read.
 
 use gf_contracts::{ErrorCode, ErrorInfo};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 const BLOCK: usize = 256 << 10;
 /// Enough for the size of most pictures. Reading on doubles it, up to [`BLOCK`].
@@ -44,17 +44,72 @@ pub struct Source<'a> {
     patience: Duration,
 }
 
-/// What went wrong while reading. Libraries report it as damaged contents.
+/// What went wrong while reading, which libraries report as damaged contents, and how long the
+/// work on the file has taken.
 #[derive(Clone, Default)]
-pub struct Trouble(Rc<RefCell<Option<ErrorInfo>>>);
+pub struct Trouble(Rc<Progress>);
+
+struct Progress {
+    error: RefCell<Option<ErrorInfo>>,
+    /// Reading fails when the work has taken longer.
+    most: Duration,
+    /// Work until it was counted last, without waiting for the location of the file.
+    done: Cell<Duration>,
+    counted: Cell<Instant>,
+}
+
+impl Default for Progress {
+    fn default() -> Self {
+        Self {
+            error: RefCell::default(),
+            most: Duration::MAX,
+            done: Cell::default(),
+            counted: Cell::new(Instant::now()),
+        }
+    }
+}
 
 impl Trouble {
+    /// Ends the work on a file after this time. A small file can refer to the same contents
+    /// thousands of times, or unpack to more than fits on a disk.
+    pub fn within(most: Duration) -> Self {
+        Self(Rc::new(Progress {
+            most,
+            ..Progress::default()
+        }))
+    }
+
     pub fn take(&self) -> Option<ErrorInfo> {
-        self.0.take()
+        self.0.error.take()
     }
 
     fn keep(&self, error: ErrorInfo) {
-        self.0.borrow_mut().get_or_insert(error);
+        self.0.error.borrow_mut().get_or_insert(error);
+    }
+
+    pub fn most(&self) -> Duration {
+        self.0.most
+    }
+
+    /// How long the work has taken. Must be asked every few seconds.
+    pub fn worked(&self) -> Duration {
+        // The application ends the process when a step takes longer, so more than that is a
+        // computer that slept.
+        const LONGEST_STEP: Duration = Duration::from_secs(10);
+        let now = Instant::now();
+        let step = now - self.0.counted.replace(now);
+        let done = self.0.done.get() + step.min(LONGEST_STEP);
+        self.0.done.set(done);
+        done
+    }
+
+    pub fn is_late(&self) -> bool {
+        self.worked() > self.0.most
+    }
+
+    /// The time since the work was counted last was spent waiting.
+    fn waited(&self) {
+        self.0.counted.set(Instant::now());
     }
 }
 
@@ -129,7 +184,9 @@ impl<'a> Source<'a> {
         let gone = |_| io::Error::from(io::ErrorKind::BrokenPipe);
         let ask = (block, self.position, self.next_block);
         self.ask.send(ask).map_err(gone)?;
-        let (block, result) = wait(&self.answer, self.patience, self.alive)?;
+        let answer = wait(&self.answer, self.patience, self.alive);
+        self.trouble.waited();
+        let (block, result) = answer?;
         // A slow location that keeps answering makes progress, too.
         (self.alive)();
         result?;
@@ -205,12 +262,14 @@ pub fn only_in_cloud(metadata: &std::fs::Metadata) -> bool {
 
 impl Read for Source<'_> {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        if self.rest().is_empty()
-            && self.position < self.length
-            && let Err(error) = self.load()
-        {
-            self.trouble.keep(ErrorInfo::from_io(&error));
-            return Err(error);
+        if self.rest().is_empty() && self.position < self.length {
+            if self.trouble.is_late() {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            if let Err(error) = self.load() {
+                self.trouble.keep(ErrorInfo::from_io(&error));
+                return Err(error);
+            }
         }
         let rest = self.rest();
         let count = rest.len().min(into.len());
@@ -245,7 +304,6 @@ pub fn whole(source: &mut Source, limit: u64) -> io::Result<Result<Vec<u8>, Erro
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::cell::Cell;
 
     #[test]
     fn contents_are_read_in_any_order() {
@@ -318,6 +376,28 @@ mod tests {
         let mut source = Source::start(file, PATIENCE, &alive, Trouble::default()).unwrap();
         whole(&mut source, 1 << 30).unwrap().unwrap();
         assert_eq!(told.get(), 3);
+    }
+
+    #[test]
+    fn work_on_a_file_ends_but_waiting_for_it_does_not_count() {
+        const MOST: Duration = Duration::from_millis(400);
+        let length = 4 * FIRST_BLOCK as u64;
+        let read = |busy: bool| {
+            let trouble = Trouble::within(MOST);
+            let file = slow(length, Duration::from_millis(300));
+            let mut source = Source::start(file, PATIENCE, &|| {}, trouble.clone()).unwrap();
+            source.read_exact(&mut vec![0; FIRST_BLOCK]).unwrap();
+            if busy {
+                std::thread::sleep(MOST);
+            }
+            let rest = source.read_to_end(&mut vec![]);
+            // The file itself is all right.
+            assert_eq!(trouble.take(), None);
+            assert_eq!(trouble.is_late(), busy);
+            rest.map_err(|error| error.kind())
+        };
+        assert_eq!(read(false), Ok(3 * FIRST_BLOCK));
+        assert_eq!(read(true), Err(io::ErrorKind::TimedOut));
     }
 
     #[test]

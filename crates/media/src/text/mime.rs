@@ -8,17 +8,47 @@ use std::io::Read;
 /// Of messages within messages.
 const DEEPEST: usize = 8;
 
+fn is_header(line: &str) -> bool {
+    let name = line.split(':').next().unwrap_or("");
+    name.len() < line.len()
+        && !name.is_empty()
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+}
+
+/// Whether nothing but header lines has been read until now, so that what says that it is a
+/// message may still follow. Every server on the way adds some lines at the beginning.
+pub fn may_be_message(head: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(head);
+    let mut lines = head.lines();
+    // The last line may be cut off.
+    lines.next_back();
+    let goes_on = |line: &str| line.starts_with([' ', '\t']);
+    lines.clone().next().is_some_and(is_header)
+        && lines.all(|line| is_header(line) || goes_on(line))
+}
+
 /// Whether the beginning of a text is that of a message: header lines, one of which says so.
 pub fn is_message(head: &str) -> bool {
     let mut lines = head.lines().take_while(|line| !line.is_empty());
-    let is_header = |line: &str| {
-        let name = line.split(':').next().unwrap_or("");
-        name.len() < line.len()
-            && !name.is_empty()
-            && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-    };
     lines.clone().next().is_some_and(is_header)
         && lines.any(|line| starts_with(line, "mime-version:"))
+}
+
+/// Whether the beginning of a file that is named like a message is one. Old programs and some
+/// servers do not write the line that says so.
+pub fn is_old_message(head: &str) -> bool {
+    const USUAL: [&str; 6] = [
+        "from:",
+        "to:",
+        "subject:",
+        "date:",
+        "received:",
+        "message-id:",
+    ];
+    let mut lines = head.lines().take_while(|line| !line.is_empty());
+    let found = |name: &&&str| lines.clone().any(|line| starts_with(line, name));
+    let count = USUAL.iter().filter(found).count();
+    lines.next().is_some_and(is_header) && count >= 2
 }
 
 fn starts_with(line: &str, name: &str) -> bool {

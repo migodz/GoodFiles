@@ -236,7 +236,7 @@ fn a_file_is_replaced_and_restored_exactly() {
     assert!(!scratch.folder.join("originals").exists());
 
     let saved = scratch.edit(&path, turned(1)).unwrap();
-    assert_eq!(saved.path.as_ref(), Some(&path));
+    assert_eq!(saved.paths, std::slice::from_ref(&path));
     let new = std::fs::read(&path).unwrap();
     assert_eq!(new, made(&scratch, &original, turned(1), ImageFormat::Jpeg));
     let edited = scratch.edited(&path).unwrap();
@@ -252,7 +252,7 @@ fn a_file_is_replaced_and_restored_exactly() {
     assert_eq!(modified(&path), long_ago());
     assert!(scratch.edited(&path).is_none());
     // There is nothing more to restore, which is no failure.
-    assert!(scratch.restore(&path).unwrap().path.is_none());
+    assert!(scratch.restore(&path).unwrap().paths.is_empty());
     assert_eq!(scratch.names(), ["a.jpg"]);
 }
 
@@ -262,7 +262,7 @@ fn every_edit_starts_from_the_original() {
     let original = photo("one");
     let path = scratch.write("a.jpg", &original);
     for quarter_turns in [1, 2, 3] {
-        assert!(scratch.turn(&path).unwrap().path.is_some());
+        assert!(scratch.turn(&path).unwrap().paths.len() == 1);
         let expected = made(
             &scratch,
             &original,
@@ -279,7 +279,7 @@ fn every_edit_starts_from_the_original() {
     // The same edit again changes nothing.
     scratch.edit(&path, brighter()).unwrap();
     let once = modified(&path);
-    assert!(scratch.edit(&path, brighter()).unwrap().path.is_none());
+    assert!(scratch.edit(&path, brighter()).unwrap().paths.is_empty());
     assert_eq!(modified(&path), once);
     // One original for all of them.
     let kept = std::fs::read_dir(scratch.folder.join("originals")).unwrap();
@@ -348,13 +348,28 @@ fn what_another_program_wrote_is_kept_as_well() {
     assert_eq!(new, made(&scratch, &two, brighter(), ImageFormat::Jpeg));
     let copies = Work::Restore { as_copy: true };
     let saved = scratch.save(&path, &copies).unwrap();
-    assert_eq!(saved.path, Some(scratch.path("a (2).jpg")));
+    let written = ["a (2).jpg", "a (3).jpg"].map(|name| scratch.path(name));
+    assert_eq!(saved.paths, written);
     let names = ["a (2).jpg", "a (3).jpg", "a.jpg"];
     assert_eq!(scratch.names(), names);
     assert_eq!(std::fs::read(scratch.path(names[0])).unwrap(), two);
     assert_eq!(std::fs::read(scratch.path(names[1])).unwrap(), one);
     assert_eq!(modified(&scratch.path(names[1])), long_ago());
     assert_eq!(std::fs::read(&path).unwrap(), new);
+
+    // One copy is there when the next one fails.
+    let mut copied = 0;
+    let full = move || {
+        copied += 1;
+        let ok = copied == 1;
+        ok.then_some(()).ok_or(io::ErrorKind::StorageFull.into())
+    };
+    let some = run_at(Step::Write, full, || scratch.save(&path, &copies)).unwrap();
+    assert_eq!(some.paths, [scratch.path("a (4).jpg")]);
+    assert_eq!(
+        some.error.map(|error| error.code),
+        Some(ErrorCode::DiskFull)
+    );
 
     // Restoring brings back the original before.
     scratch.restore(&path).unwrap();
@@ -732,7 +747,7 @@ fn copies_never_replace_anything() {
     let path = scratch.write("a.jpg", &original);
     scratch.write("a (2).jpg", b"mine");
     let saved = scratch.save(&path, &copying(brighter(), None)).unwrap();
-    assert_eq!(saved.path, Some(scratch.path("a (3).jpg")));
+    assert_eq!(saved.paths, [scratch.path("a (3).jpg")]);
     assert!(saved.replaced.is_none());
     assert_eq!(std::fs::read(&path).unwrap(), original);
     assert_eq!(modified(&path), long_ago());
@@ -745,14 +760,14 @@ fn copies_never_replace_anything() {
     };
     let work = copying(brighter(), None);
     let saved = run_at(Step::Place, take, || scratch.save(&path, &work));
-    assert_eq!(saved.unwrap().path, Some(scratch.path("a (5).jpg")));
+    assert_eq!(saved.unwrap().paths, [scratch.path("a (5).jpg")]);
     for name in ["a (2).jpg", "a (4).jpg"] {
         assert_eq!(std::fs::read(scratch.path(name)).unwrap(), b"mine");
     }
 
     // Without an edit it is the same file again.
     let same = scratch.save(&path, &copying(ImageEdit::default(), None));
-    let same = same.unwrap().path.unwrap();
+    let same = same.unwrap().paths.remove(0);
     assert_eq!(std::fs::read(&same).unwrap(), original);
     // From the original, with the edit that the file has.
     scratch.turn(&path).unwrap();
@@ -762,7 +777,7 @@ fn copies_never_replace_anything() {
         keep_metadata: true,
     };
     let png = scratch.save(&path, &convert(ImageFormat::Png)).unwrap();
-    assert_eq!(png.path, Some(scratch.path("a.png")));
+    assert_eq!(png.paths, [scratch.path("a.png")]);
     let expected = made(&scratch, &original, turned(1), ImageFormat::Png);
     assert_eq!(std::fs::read(scratch.path("a.png")).unwrap(), expected);
 
@@ -829,7 +844,7 @@ fn a_link_stays_a_link_and_rights_stay() {
     let link = scratch.path("link.jpg");
     symlink(&target, &link).unwrap();
     let saved = scratch.turn(&link).unwrap();
-    assert_eq!(saved.path.as_ref(), Some(&link));
+    assert_eq!(saved.paths, std::slice::from_ref(&link));
     assert!(std::fs::symlink_metadata(&link).unwrap().is_symlink());
     assert_ne!(std::fs::read(&target).unwrap(), photo("one"));
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
@@ -844,7 +859,7 @@ fn a_link_stays_a_link_and_rights_stay() {
     assert_eq!(std::fs::read(&target).unwrap(), photo("one"));
     // A copy goes to where the user sees the file.
     let copy = scratch.save(&link, &copying(turned(1), None)).unwrap();
-    assert_eq!(copy.path, Some(scratch.path("link (2).jpg")));
+    assert_eq!(copy.paths, [scratch.path("link (2).jpg")]);
 }
 
 #[cfg(windows)]
@@ -894,7 +909,7 @@ mod on_windows {
         let plain = scratch.write("b.jpg", &photo("two"));
         scratch.turn(&plain).unwrap();
         let copy = scratch.save(&plain, &copying(brighter(), None)).unwrap();
-        for path in [plain, copy.path.unwrap()] {
+        for path in [plain, copy.paths[0].clone()] {
             assert_eq!(std::fs::metadata(path).unwrap().file_attributes() & 2, 0);
         }
         assert_eq!(scratch.names(), ["a.jpg", "b (2).jpg", "b.jpg"]);

@@ -1,8 +1,10 @@
 //! All text of a document, for the content index. Runs in the separate process.
 
 pub(crate) mod biff;
+pub(crate) mod chinese;
 pub(crate) mod html;
 pub(crate) mod legacy;
+pub(crate) mod look;
 pub(crate) mod mime;
 pub(crate) mod office;
 pub(crate) mod open;
@@ -19,12 +21,15 @@ use gf_worker::{Answer, Call, FilePath, Services};
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek};
 use std::path::Path;
+use std::time::Duration;
 
 /// See `ExtractedText`. Most books have less than 2 MB of text.
 const MOST_TEXT: usize = 16 << 20;
 const MOST_PARAGRAPHS: usize = 200_000;
 /// Longer paragraphs, such as a minified script, are divided.
 const LONGEST_PARAGRAPH: usize = 16 << 10;
+/// Work on one file, so that it does not keep others from being read.
+const MOST_WORK: Duration = Duration::from_secs(120);
 
 pub(crate) enum ReadText {}
 
@@ -131,10 +136,13 @@ pub(crate) struct Text<'a> {
     /// Contents are broken, so that something may be missing.
     damaged: bool,
     alive: &'a dyn Fn(),
+    file: Trouble,
+    /// Reading ends when the work has taken longer.
+    until: Duration,
 }
 
 impl<'a> Text<'a> {
-    fn new(alive: &'a dyn Fn()) -> Self {
+    fn new(alive: &'a dyn Fn(), file: Trouble, until: Duration) -> Self {
         Self {
             text: String::new(),
             paragraphs: vec![],
@@ -142,7 +150,27 @@ impl<'a> Text<'a> {
             truncated: false,
             damaged: false,
             alive,
+            file,
+            until,
         }
+    }
+
+    /// For what is read separately and added later. It may take a part of the time.
+    fn beside(&self) -> Self {
+        let done = self.file.worked();
+        let until = done + self.until.saturating_sub(done) / 4;
+        Self::new(self.alive, self.file.clone(), until)
+    }
+
+    /// Between steps of the work, each of which takes less than a second or so: tells that it
+    /// goes on, and ends it when it has taken too long.
+    fn go_on(&mut self) -> Result<(), Full> {
+        (self.alive)();
+        if self.file.worked() > self.until {
+            self.truncated = true;
+            return Err(Full);
+        }
+        Ok(())
     }
 
     /// Keeps what stands before the damage. Everything else that went wrong ends reading.
@@ -167,9 +195,9 @@ impl<'a> Text<'a> {
     }
 
     /// Paragraphs that follow are on this page, from 1; 0 for none.
-    fn page(&mut self, page: u32) {
-        (self.alive)();
+    fn page(&mut self, page: u32) -> Result<(), Full> {
         self.page = page;
+        self.go_on()
     }
 
     /// Adds a paragraph. Runs of white space become one space, and what shows only where a line
@@ -205,7 +233,7 @@ impl<'a> Text<'a> {
             self.paragraphs
                 .push((u32::try_from(length).unwrap_or(0), self.page));
             if self.paragraphs.len().is_multiple_of(1024) {
-                (self.alive)();
+                self.go_on()?;
             }
         }
         if self.text.len() >= MOST_TEXT || self.paragraphs.len() >= MOST_PARAGRAPHS {
@@ -233,7 +261,7 @@ fn pieces(mut word: &str) -> impl Iterator<Item = &str> {
 }
 
 pub(crate) fn extract<'a>(path: &Path, alive: &'a dyn Fn()) -> Result<Text<'a>, ErrorInfo> {
-    let trouble = Trouble::default();
+    let trouble = Trouble::within(MOST_WORK);
     let file = Source::open(path, alive, trouble.clone())?;
     extract_from(file, path, &trouble, alive)
 }
@@ -244,11 +272,16 @@ fn extract_from<'a>(
     trouble: &Trouble,
     alive: &'a dyn Fn(),
 ) -> Result<Text<'a>, ErrorInfo> {
-    let mut text = Text::new(alive);
+    let mut text = Text::new(alive, trouble.clone(), trouble.most());
     let result = read(file, path, &mut text);
     // A reader that keeps what stands before the damage must not take this for damage.
     if let Some(error) = trouble.take() {
         return Err(error);
+    }
+    // Whatever a library says about contents that it could not read to the end.
+    if trouble.is_late() {
+        text.truncated = true;
+        return Ok(text);
     }
     match result {
         Err(Stop::Failed(error)) => Err(error),
@@ -262,7 +295,12 @@ fn extract_from<'a>(
 
 fn read(mut file: Source, path: &Path, text: &mut Text) -> Result<(), Stop> {
     let mut head = Vec::new();
-    file.by_ref().take(4096).read_to_end(&mut head)?;
+    file.by_ref()
+        .take(plain::HEAD as u64)
+        .read_to_end(&mut head)?;
+    if mime::may_be_message(&head) {
+        file.by_ref().take(64 << 10).read_to_end(&mut head)?;
+    }
     file.rewind()?;
     // By contents, because names lie; only text without a mark of its own needs the name.
     if head.starts_with(b"PK\x03\x04") {
@@ -284,6 +322,11 @@ fn read(mut file: Source, path: &Path, text: &mut Text) -> Result<(), Stop> {
         let (bytes, truncated) = plain::bytes(file)?;
         text.truncated |= truncated;
         return read(&zipped::xml_of(bytes), text);
+    }
+    let is_mail = extension == "eml"
+        && plain::sample(&head, true).is_some_and(|head| mime::is_old_message(head.trim_start()));
+    if is_mail {
+        return mime::read(file, text);
     }
     match (FileKind::of_extension(&extension), extension.as_str()) {
         (_, "html" | "htm" | "xhtml" | "shtml") => html::read(file, text),
@@ -382,8 +425,14 @@ pub(crate) mod testing {
     /// Text and page of every paragraph.
     pub type Found = Vec<(String, u32)>;
 
+    impl Text<'_> {
+        pub fn unlimited() -> Self {
+            Self::new(&|| {}, Trouble::default(), Duration::MAX)
+        }
+    }
+
     pub fn collect(reader: impl FnOnce(&mut Text) -> Result<(), Stop>) -> Result<Found, ErrorCode> {
-        let mut text = Text::new(&|| {});
+        let mut text = Text::unlimited();
         match reader(&mut text) {
             Ok(()) | Err(Stop::Full) => Ok(found(text).0),
             Err(Stop::Failed(error)) => Err(error.code),

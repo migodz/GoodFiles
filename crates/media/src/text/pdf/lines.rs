@@ -46,6 +46,9 @@ pub struct Sign<'a> {
     pub size: f64,
     pub along: Vec2,
     pub vertical: bool,
+    /// The document says what it means, so it is not what one sees: a bracket in Hebrew text
+    /// looks like the other one.
+    pub given: bool,
 }
 
 impl Sign<'_> {
@@ -76,6 +79,7 @@ struct Placed {
     from: f64,
     to: f64,
     kind: Kind,
+    given: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -194,6 +198,7 @@ impl Row {
             from,
             to,
             kind,
+            given: sign.given,
         });
     }
 
@@ -352,8 +357,8 @@ impl Row {
         };
         let from = signs.first().map_or(0.0, |sign| sign.from);
         let spacing = self.spacing(signs);
-        // Each with the end of its place, together with the spaces that were not drawn.
-        let mut seen: Vec<(&str, f64)> = Vec::with_capacity(signs.len() + signs.len() / 4);
+        // Each with the end of its place and whether its text was given, together with the spaces that were not drawn.
+        let mut seen: Vec<(&str, (f64, bool))> = Vec::with_capacity(signs.len() + signs.len() / 4);
         let mut before = Kind::Space;
         let mut end = from;
         for sign in signs {
@@ -367,16 +372,16 @@ impl Row {
                     && !spread
                     && sign.from - end - spacing > least * self.size
                 {
-                    seen.push((" ", sign.from));
+                    seen.push((" ", (sign.from, false)));
                 }
                 before = sign.kind;
             }
             end = sign.to.max(end);
-            seen.push((part(sign), end));
+            seen.push((part(sign), (end, sign.given)));
         }
         let mut direction = Direction::Right;
         if seen.iter().any(|(text, _)| text.contains(is_leftward)) {
-            (seen, direction) = script::reorder(&seen);
+            (seen, direction) = script::reorder(&seen, |&(_, given)| given);
         }
         script::join_parts(&mut seen);
         let place = |distance: f64| self.origin + self.along * distance;
@@ -392,7 +397,7 @@ impl Row {
             after_other: false,
             before_other: false,
         };
-        for (text, end) in seen {
+        for (text, (end, _)) in seen {
             line.text.push_str(text);
             line.ends
                 .push((offset(line.text.len()), (end - from) as f32));
@@ -522,14 +527,18 @@ pub fn paragraphs(lines: &[Line]) -> Vec<String> {
 fn join(paragraph: &mut String, line: &str) {
     let line = line.trim_start();
     let next = line.chars().next().unwrap_or(' ');
-    paragraph.truncate(paragraph.trim_end().len());
+    let written = paragraph.trim_end().len();
+    let spaced = written < paragraph.len();
+    paragraph.truncate(written);
     let mut end = paragraph.chars().rev();
     match (end.next(), end.next()) {
         // A word divided at the end of the line.
         (Some('-'), Some(before)) if before.is_alphabetic() && next.is_lowercase() => {
             paragraph.pop();
         }
-        (Some(last), _) if is_wide(last) || is_wide(next) => {}
+        (Some(last), _) if is_wide(last) && is_wide(next) => {}
+        // Between Chinese and Latin, writers differ.
+        (Some(last), _) if (is_wide(last) || is_wide(next)) && !spaced => {}
         _ => paragraph.push(' '),
     }
     paragraph.push_str(line);

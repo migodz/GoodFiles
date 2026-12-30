@@ -7,17 +7,20 @@ pub use lines::Line;
 
 use super::{Stop, Text};
 use crate::source::{Source, whole};
+use encoding_rs::Encoding;
 use gf_contracts::ErrorCode;
 use hayro_interpret::font::{Glyph, GlyphRun};
 use hayro_interpret::hayro_cmap::{BfString, WritingMode};
+use hayro_interpret::hayro_syntax::object::{Dict, String as PdfString};
 use hayro_interpret::hayro_syntax::page::Page;
 use hayro_interpret::hayro_syntax::{LoadPdfError, Pdf};
-use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect};
+use hayro_interpret::kurbo::{Affine, BezPath, Point, Rect, Vec2};
 use hayro_interpret::{
     BlendMode, ClipPath, Context, Device, DrawMode, DrawProps, Image, ImageDrawProps,
     InterpreterCache, InterpreterSettings, RenderContent, SoftMask, interpret_page,
 };
 use lines::Sign;
+use unicode_normalization::UnicodeNormalization;
 
 /// The reader needs the whole file in memory.
 const LARGEST_FILE: u64 = 1 << 30;
@@ -34,7 +37,7 @@ pub fn read(mut file: Source, text: &mut Text) -> Result<(), Stop> {
     let pdf = open(&mut file)?;
     let cache = InterpreterCache::new();
     for (number, page) in (1..).zip(pdf.pages().iter()) {
-        text.page(number);
+        text.page(number)?;
         for paragraph in lines::paragraphs(&lines_of(page, &cache, &pdf)) {
             text.add(&paragraph)?;
         }
@@ -42,12 +45,7 @@ pub fn read(mut file: Source, text: &mut Text) -> Result<(), Stop> {
     Ok(())
 }
 
-fn read_page<'a>(
-    page: &Page<'a>,
-    cache: &InterpreterCache<'a>,
-    pdf: &'a Pdf,
-    signs: &mut lines::Page,
-) {
+fn read_page<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>, pdf: &'a Pdf, reader: &mut Reader) {
     let settings = InterpreterSettings {
         render_content: RenderContent::all(),
         ..Default::default()
@@ -57,23 +55,119 @@ fn read_page<'a>(
     let transform = Affine::new(page.initial_transform(true).as_coeffs());
     let area = Rect::new(0.0, 0.0, width.into(), height.into());
     let mut context = Context::new(transform, area, cache, pdf.xref(), settings);
-    interpret_page(page, &mut context, signs);
+    interpret_page(page, &mut context, reader);
 }
 
 /// The lines of a page, in the order in which they were written.
 pub fn lines_of<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>, pdf: &'a Pdf) -> Vec<Line> {
-    let mut signs = lines::Page::default();
-    read_page(page, cache, pdf, &mut signs);
-    signs.lines()
+    let mut reader = Reader::default();
+    read_page(page, cache, pdf, &mut reader);
+    reader.end_group();
+    reader.signs.lines()
 }
 
-impl<'a> Device<'a> for lines::Page {
+/// Collects what is drawn on a page.
+#[derive(Default)]
+struct Reader {
+    signs: lines::Page,
+    /// For each marked part of the page that is open, whether it began the group.
+    marks: Vec<bool>,
+    group: Option<Group>,
+}
+
+/// Glyphs whose text stands beside them, because a glyph stands for several characters or has
+/// the name of another one. They count as one sign as large as all of them.
+struct Group {
+    text: String,
+    /// Which way the text runs.
+    along: Option<(Vec2, bool)>,
+    glyphs: Vec<(Point, Point, f64)>,
+}
+
+impl Reader {
+    fn end_group(&mut self) {
+        let Some(group) = self.group.take() else {
+            return;
+        };
+        let Some((along, vertical)) = group.along else {
+            return;
+        };
+        let length = |glyph: &(Point, Point, f64)| (glyph.1 - glyph.0).dot(along);
+        // Marks stand higher or lower than the character.
+        let base = group.glyphs.iter().copied();
+        let Some(base) = base.reduce(|a, b| if length(&b) > length(&a) { b } else { a }) else {
+            return;
+        };
+        let (mut from, mut to) = (0.0_f64, length(&base));
+        for glyph in &group.glyphs {
+            let step = glyph.0 - base.0;
+            // What the text says on another line has no place of its own.
+            if step.cross(along).abs() < base.2 {
+                from = from.min(step.dot(along));
+                to = to.max(step.dot(along) + length(glyph));
+            }
+        }
+        self.signs.add(&Sign {
+            text: &group.text,
+            start: base.0 + along * from,
+            end: base.0 + along * to,
+            size: base.2,
+            along,
+            vertical,
+            given: true,
+        });
+    }
+}
+
+/// Text of a PDF string, with accents as parts of their letters.
+fn string_of(bytes: &[u8]) -> String {
+    match Encoding::for_bom(bytes) {
+        Some((encoding, _)) => encoding.decode(bytes).0.nfc().collect(),
+        None => bytes.iter().map(|byte| simple(*byte)).nfc().collect(),
+    }
+}
+
+/// A character in the encoding that PDF has for its own strings. It is Latin-1 apart from these.
+fn simple(byte: u8) -> char {
+    const ACCENTS: [char; 8] = ['˘', 'ˇ', 'ˆ', '˙', '˝', '˛', '˚', '˜'];
+    const SIGNS: [char; 33] = [
+        '•', '†', '‡', '…', '—', '–', 'ƒ', '⁄', '‹', '›', '−', '‰', '„', '“', '”', '‘', '’', '‚',
+        '™', 'ﬁ', 'ﬂ', 'Ł', 'Œ', 'Š', 'Ÿ', 'Ž', 'ı', 'ł', 'œ', 'š', 'ž', '\u{FFFD}', '€',
+    ];
+    let other = match byte {
+        0x18..=0x1F => ACCENTS.get(usize::from(byte - 0x18)),
+        0x80..=0xA0 => SIGNS.get(usize::from(byte - 0x80)),
+        _ => None,
+    };
+    other.copied().unwrap_or(char::from(byte))
+}
+
+impl<'a> Device<'a> for Reader {
+    fn begin_marked_content(&mut self, _: &[u8], properties: Option<&Dict<'_>>) {
+        let text = match self.group {
+            // The outer text stands for everything within it.
+            Some(_) => None,
+            None => properties.and_then(|given| given.get::<PdfString>("ActualText")),
+        };
+        self.marks.push(text.is_some());
+        if let Some(text) = text {
+            self.group = Some(Group {
+                text: string_of(text.as_bytes()),
+                along: None,
+                glyphs: vec![],
+            });
+        }
+    }
+
+    fn end_marked_content(&mut self) {
+        if self.marks.pop() == Some(true) {
+            self.end_group();
+        }
+    }
+
     fn draw_glyph_run(&mut self, run: &GlyphRun<'_, 'a>, props: DrawProps<'a>, _: &DrawMode) {
         let vertical = run.writing_mode() == WritingMode::Vertical;
         for glyph in run.glyphs() {
-            let Some(unicode) = glyph.as_unicode() else {
-                continue;
-            };
             let advance = match &**glyph {
                 Glyph::Outline(outline) => outline.advance_width(),
                 Glyph::Type3(shape) => shape.advance_width(),
@@ -97,17 +191,27 @@ impl<'a> Device<'a> for lines::Page {
             if !usual(size) || !usual(length) {
                 continue;
             }
+            let (start, end, along) = (place * start, place * end, along / length);
+            if let Some(group) = &mut self.group {
+                group.along.get_or_insert((along, vertical));
+                group.glyphs.push((start, end, size));
+                continue;
+            }
+            let Some(unicode) = glyph.as_unicode() else {
+                continue;
+            };
             let mut buffer = [0; 4];
-            self.add(&Sign {
+            self.signs.add(&Sign {
                 text: match &unicode {
                     BfString::Char(c) => c.encode_utf8(&mut buffer),
                     BfString::String(text) => text,
                 },
-                start: place * start,
-                end: place * end,
+                start,
+                end,
                 size,
-                along: along / length,
+                along,
                 vertical,
+                given: false,
             });
         }
     }

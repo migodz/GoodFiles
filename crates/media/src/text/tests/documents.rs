@@ -255,6 +255,16 @@ fn pages_of_an_open_document_are_right_or_unknown() {
     ]
     .concat();
     assert_eq!(read("5"), expected);
+    // Cut off within a paragraph, or within a note of it.
+    for end in ["<text:p>end", "<text:p>end<text:note><text:p>note"] {
+        let body = format!("<text:p>one</text:p>{end}");
+        let cut = text_document(own, &body);
+        let cut = cut.split("</office:text>").next().unwrap();
+        for contents in [cut, &cut[..cut.len() - 1]] {
+            let found = collect_file("a.odt", &open_document("text", contents, &[])).unwrap();
+            assert!(found.len() > 1 && found.iter().all(|(_, page)| *page == 0));
+        }
+    }
     // Pages also ended because they were full, and nobody noted where.
     let unknown = read("9");
     assert_eq!(unknown.len(), expected.len());
@@ -460,4 +470,77 @@ fn a_long_sheet_shows_signs_of_life() {
     std::fs::remove_dir_all(&folder).unwrap();
     assert!(found.unwrap() > 1);
     assert!(signs.get() > 20, "{}", signs.get());
+}
+
+/// A small file that refers to the same contents again and again would keep others from being
+/// read for hours.
+#[test]
+fn work_on_one_file_has_an_end() {
+    const TIMES: usize = 20_000;
+    let long = format!("<p>one</p>{}", "<i></i>".repeat(20_000));
+    let package = format!(
+        r#"<package><item id="a" href="a.html"/>{}</package>"#,
+        r#"<itemref idref="a"/>"#.repeat(TIMES)
+    );
+    let book = archive(&[
+        ("mimetype", "application/epub+zip"),
+        ("META-INF/container.xml", r#"<rootfile full-path="a.opf"/>"#),
+        ("a.opf", &package),
+        ("a.html", &long),
+    ]);
+    let chart = links(&vec![("chart", "chart.xml"); TIMES]);
+    let text = word(
+        "<w:p><w:r><w:t>one</w:t></w:r></w:p>",
+        &[
+            ("word/_rels/document.xml.rels", &chart),
+            ("word/chart.xml", &long),
+        ],
+    );
+    for (name, contents) in [("a.epub", book), ("a.docx", text)] {
+        let length = contents.len() as u64;
+        let open = move || {
+            Ok(Opened {
+                length,
+                modified: None,
+                read: Box::new(move |block, start, length| {
+                    let rest = contents.get(start as usize..).unwrap_or_default();
+                    block.extend_from_slice(&rest[..rest.len().min(length)]);
+                    Ok(())
+                }),
+            })
+        };
+        let start = std::time::Instant::now();
+        let trouble = Trouble::within(Duration::from_secs(1));
+        let file = Source::start(open, Duration::from_secs(9), &|| {}, trouble.clone()).unwrap();
+        let text = extract_from(file, Path::new(name), &trouble, &|| {}).unwrap();
+        assert!(text.truncated && text.paragraphs().count() > 0, "{name}");
+        assert!(start.elapsed().as_secs() < 9, "{name}");
+    }
+}
+
+/// Nobody can compare what is left with the number of pages.
+#[test]
+fn an_open_document_that_was_cut_has_no_doubtful_pages() {
+    let styles = r#"<style:style style:name="P" style:family="paragraph">
+        <style:paragraph-properties fo:break-before="page"/></style:style>"#;
+    let body = r#"<text:p>one</text:p><text:p text:style-name="P">two</text:p>
+        <text:p text:style-name="P">three</text:p>"#;
+    let whole = text_document(styles, body);
+    let meta = r#"<meta:document-statistic meta:page-count="2"/>"#;
+    let read = |contents: &str| {
+        let contents = open_document("text", contents, &[("meta.xml", meta)]);
+        let (found, truncated) = read_file("a.odt", &contents).unwrap();
+        assert!(truncated);
+        found
+    };
+    let cut = whole.split("three").next().unwrap();
+    let cut = &cut[..cut.rfind("<text:p").unwrap()];
+    assert_eq!(read(cut), on(0, &["one", "two"]));
+    // The program noted where they began.
+    let noted = cut.replace(
+        "<office:text>",
+        r#"<office:text text:use-soft-page-breaks="true">"#,
+    );
+    let expected = [on(1, &["one"]), on(2, &["two"])].concat();
+    assert_eq!(read(&noted), expected);
 }

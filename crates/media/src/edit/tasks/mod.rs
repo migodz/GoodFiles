@@ -52,7 +52,7 @@ pub struct Task {
 }
 
 struct Results {
-    all: Vec<Option<Result<Saved, ErrorInfo>>>,
+    all: Vec<Option<Saved>>,
     done: u32,
     failed: u32,
     /// When progress was told last, and how many were done.
@@ -72,11 +72,11 @@ impl Task {
         self.results.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn finish(&self, item: usize, result: Result<Saved, ErrorInfo>) {
+    fn finish(&self, item: usize, saved: Saved) {
         let mut results = self.lock();
         results.done += 1;
-        results.failed += u32::from(result.is_err());
-        results.all[item] = Some(result);
+        results.failed += u32::from(saved.error.is_some());
+        results.all[item] = Some(saved);
         if results.done as usize == self.items.len() {
             // Its copies are no longer needed when it is forgotten.
             *self.undoes.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -105,7 +105,7 @@ impl Task {
 
     fn replaced(&self, item: usize) -> Option<Replaced> {
         match self.lock().all.get(item) {
-            Some(Some(Ok(saved))) => saved.replaced.clone(),
+            Some(Some(saved)) => saved.replaced.clone(),
             _ => None,
         }
     }
@@ -180,7 +180,7 @@ impl Queue {
         };
         for item in self.waiting.remove(at).into_iter().flat_map(|(_, all)| all) {
             self.leave(&place_of(&task.items[item].path), (task.id.0, item));
-            task.finish(item, Err(ErrorCode::Cancelled.into()));
+            task.finish(item, Saved::from(ErrorInfo::from(ErrorCode::Cancelled)));
         }
     }
 
@@ -309,17 +309,14 @@ impl<P: Painter> Tasks<P> {
         let task = self.find(query.task).ok_or(ErrorCode::NotFound)?;
         let results = task.lock();
         let all = results.all.iter().enumerate();
-        let known = all.filter_map(|(item, result)| Some((item, result.as_ref()?)));
-        let wanted = known.filter(|(_, result)| !query.failed || result.is_err());
+        let known = all.filter_map(|(item, saved)| Some((item, saved.as_ref()?)));
+        let wanted = known.filter(|(_, saved)| !query.failed || saved.error.is_some());
         let wanted: Vec<_> = wanted.collect();
         let page = wanted.iter().skip(query.offset as usize).take(PAGE);
-        let items = page.map(|&(item, result)| EditResult {
+        let items = page.map(|&(item, saved)| EditResult {
             item: item as u32,
-            path: result.as_ref().ok().and_then(|saved| {
-                let path = saved.path.as_ref()?;
-                Some(path_text(path))
-            }),
-            error: result.as_ref().err().cloned(),
+            paths: saved.paths.iter().map(path_text).collect(),
+            error: saved.error.clone(),
         });
         Ok(EditResults {
             items: items.collect(),
@@ -350,13 +347,14 @@ impl<P: Painter> Tasks<P> {
                 let run = || self.run(&job);
                 let result = catch_unwind(AssertUnwindSafe(run));
                 let result = result.unwrap_or(Err(ErrorCode::Internal.into()));
-                let result = result.map_err(|error| match error.path {
-                    Some(_) => error,
-                    None => error.at(path_text(&job.task.items[job.item].path)),
-                });
+                let mut saved = result.unwrap_or_else(Saved::from);
+                if let Some(error) = &mut saved.error {
+                    let path = || path_text(&job.task.items[job.item].path);
+                    error.path.get_or_insert_with(path);
+                }
                 queue = self.lock();
                 queue.busy.remove(&job.place);
-                job.task.finish(job.item, result);
+                job.task.finish(job.item, saved);
                 self.changed.notify_all();
             } else if queue.waiting.is_empty() {
                 break;

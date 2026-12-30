@@ -80,18 +80,30 @@ impl std::fmt::Debug for Replaced {
     }
 }
 
-/// Without a path, the file was already as it should be.
+/// Without paths, the file was already as it should be.
 #[derive(Debug, Default)]
 pub struct Saved {
-    pub path: Option<PathBuf>,
+    /// More than one only for copies of several originals.
+    pub paths: Vec<PathBuf>,
     pub replaced: Option<Replaced>,
+    /// Why there are not more copies.
+    pub error: Option<ErrorInfo>,
+}
+
+impl From<ErrorInfo> for Saved {
+    fn from(error: ErrorInfo) -> Self {
+        Self {
+            error: Some(error),
+            ..Self::default()
+        }
+    }
 }
 
 impl Saved {
-    fn copy(path: PathBuf) -> Self {
+    fn copies(paths: Vec<PathBuf>) -> Self {
         Self {
-            path: Some(path),
-            replaced: None,
+            paths,
+            ..Self::default()
         }
     }
 }
@@ -177,8 +189,9 @@ impl<P: Painter> Saver<P> {
             };
             self.exchange(file, &New::Bytes(&new), None, after, made, cancel)?;
             return Ok(Saved {
-                path: Some(path.to_owned()),
+                paths: vec![path.to_owned()],
                 replaced: Some(replaced),
+                error: None,
             });
         }
         let part = self.originals.new_part(&file.path)?;
@@ -206,7 +219,7 @@ impl<P: Painter> Saver<P> {
         let made = Some((source, &edit));
         let kept = self.exchange(file, &New::Bytes(&new), None, after, made, cancel)?;
         Ok(Saved {
-            path: Some(path.to_owned()),
+            paths: vec![path.to_owned()],
             replaced: Some(Replaced {
                 path: path.to_owned(),
                 before: Spare::kept(kept.unwrap_or(original)),
@@ -214,6 +227,7 @@ impl<P: Painter> Saver<P> {
                 modified,
                 after,
             }),
+            error: None,
         })
     }
 
@@ -343,8 +357,9 @@ impl<P: Painter> Saver<P> {
         let modified = Some(kept.modified);
         self.exchange(file, &new, modified, kept.contents, None, cancel)?;
         Ok(Saved {
-            path: Some(path.to_owned()),
+            paths: vec![path.to_owned()],
             replaced: Some(replaced),
+            error: None,
         })
     }
 
@@ -364,8 +379,9 @@ impl<P: Painter> Saver<P> {
         let modified = Some(change.modified);
         self.exchange(file, &new, modified, change.contents, None, cancel)?;
         Ok(Saved {
-            path: Some(change.path.clone()),
+            paths: vec![change.path.clone()],
             replaced: Some(replaced),
+            error: None,
         })
     }
 
@@ -410,7 +426,7 @@ impl<P: Painter> Saver<P> {
             };
             let new = New::Kept(&original, contents);
             let copy = self.place(&name, &new, Some(modified), cancel)?;
-            return Ok(Saved::copy(copy));
+            return Ok(Saved::copies(vec![copy]));
         }
         let size = match &kept {
             Some(kept) => (kept.width, kept.height),
@@ -419,7 +435,7 @@ impl<P: Painter> Saver<P> {
         let new = self.make(&original, size, edit)(format, QUALITY, true, cancel)?;
         file.check_unchanged()?;
         let copy = self.place(&name, &New::Bytes(&new), None, cancel)?;
-        Ok(Saved::copy(copy))
+        Ok(Saved::copies(vec![copy]))
     }
 
     fn convert(
@@ -443,23 +459,32 @@ impl<P: Painter> Saver<P> {
         file.check_unchanged()?;
         let name = named(path, format);
         let copy = self.place(&name, &New::Bytes(&new), None, cancel)?;
-        Ok(Saved::copy(copy))
+        Ok(Saved::copies(vec![copy]))
     }
 
-    /// Tells the name of the latest one.
+    /// The latest one first. What was saved before a failure stays, as after cancelling.
     fn restore_copies(&self, path: &Path, cancel: &CancelToken) -> Result<Saved, ErrorInfo> {
         let mut file = Target::for_reading(path)?;
         let Some((latest, _)) = self.original_of(&mut file, cancel)? else {
             return Ok(Saved::default());
         };
-        let mut first = None;
+        let mut copies = vec![];
         for kept in self.originals.chain(latest)? {
             // The file may have got another name since, but its format is still the same.
             let new = New::Kept(&kept.file, kept.contents);
-            let copy = self.place(path, &new, Some(kept.modified), cancel)?;
-            first.get_or_insert(copy);
+            let copy = self.place(path, &new, Some(kept.modified), cancel);
+            match copy {
+                Ok(copy) => copies.push(copy),
+                Err(error) if copies.is_empty() => return Err(error),
+                Err(error) => {
+                    return Ok(Saved {
+                        error: Some(error),
+                        ..Saved::copies(copies)
+                    });
+                }
+            }
         }
-        Ok(first.map_or_else(Saved::default, Saved::copy))
+        Ok(Saved::copies(copies))
     }
 
     /// A new file with this name or one that follows it.
