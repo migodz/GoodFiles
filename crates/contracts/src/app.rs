@@ -76,6 +76,9 @@ pub struct OpenRequested {
     pub path: String,
     /// Items to select inside the folder.
     pub select: Vec<String>,
+    /// `false` shows it in the current tab, because the window has appeared for this folder and
+    /// has nothing else to show.
+    pub new_tab: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]

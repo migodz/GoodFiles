@@ -550,6 +550,7 @@ mod tests {
                 context.emit_to_window(OpenRequested {
                     path,
                     select: vec![],
+                    new_tab: true,
                 });
                 Ok(Empty {})
             });

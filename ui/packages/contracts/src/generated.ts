@@ -674,7 +674,12 @@ export type OpenRequested = { path: string,
 /**
  * Items to select inside the folder.
  */
-select: Array<string>, };
+select: Array<string>, 
+/**
+ * `false` shows it in the current tab, because the window has appeared for this folder and
+ * has nothing else to show.
+ */
+newTab: boolean, };
 
 export type OpenWindowInfo = { id: number, 
 /**
