@@ -149,13 +149,45 @@ fn a_damaged_state_is_replaced_by_the_newest_version() {
 }
 
 #[test]
-fn a_version_that_failed_is_not_chosen_again() {
-    let folder = Folder::new("other", &["1.0.0", "1.1.0", "1.2.0"]);
-    let mut state = on_trial("1.2.0", "1.1.0", 1);
-    state.take_back("it fails");
-    let other = folder.0.other(&state).unwrap();
-    assert_eq!(other.current, "1.0.0");
-    assert_eq!(other.failed, state.failed);
+fn changes_wait_for_each_other() {
+    const CHANGES: u32 = 200;
+    let folder = Folder::new("changes", &["1.0.0", "1.1.0"]);
+    folder.0.set(&on_trial("1.1.0", "1.0.0", 0)).unwrap();
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..CHANGES / 4 {
+                    let count = |state: &mut State| state.trial.as_mut().unwrap().starts += 1;
+                    folder.0.change(count).unwrap();
+                }
+            });
+        }
+    });
+    let state = folder.0.state().unwrap();
+    assert_eq!(state, on_trial("1.1.0", "1.0.0", CHANGES));
+}
+
+/// Like a virus scanner, which lets nobody else use the file for a moment.
+#[cfg(windows)]
+#[test]
+fn a_state_in_use_is_tried_again() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let folder = Folder::new("scanned", &["1.0.0", "1.1.0"]);
+    folder.0.set(&State::new("1.0.0".into())).unwrap();
+    let scanned = |action: &dyn Fn()| {
+        let file = folder.0.root().join("state.json");
+        let file = fs::OpenOptions::new().read(true).share_mode(0).open(file);
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                drop(file.unwrap());
+            });
+            action();
+        });
+    };
+    scanned(&|| assert_eq!(folder.0.state().unwrap().current, "1.0.0"));
+    scanned(&|| folder.0.set(&State::new("1.1.0".into())).unwrap());
+    assert_eq!(folder.0.state().unwrap().current, "1.1.0");
 }
 
 #[test]
@@ -173,21 +205,25 @@ fn only_the_current_version_confirms() {
     let folder = Folder::new("confirms", &["1.0.0", "1.1.0"]);
     let state = on_trial("1.1.0", "1.0.0", 1);
     folder.0.set(&state).unwrap();
-    assert!(!folder.0.confirm(&folder.0.program("1.0.0")).unwrap());
+    let (old, new) = (folder.0.program("1.0.0"), folder.0.program("1.1.0"));
+    assert!(!folder.0.is_on_trial(&old));
+    assert!(folder.0.is_on_trial(&new));
+    assert!(!folder.0.confirm(&old).unwrap());
     assert_eq!(folder.0.state().unwrap(), state);
-    assert!(folder.0.confirm(&folder.0.program("1.1.0")).unwrap());
+    assert!(folder.0.confirm(&new).unwrap());
+    assert!(!folder.0.is_on_trial(&new));
     assert_eq!(folder.0.state().unwrap(), State::new("1.1.0".into()));
 }
 
 #[test]
 fn unused_versions_are_removed() {
-    let versions = ["1.0.0", "1.1.0", "1.2.0", "1.3.0", "~1.4.0"];
-    let folder = Folder::new("tidy", &versions);
+    let versions = ["1.0.0", "1.1.0", "1.2.0", "other"];
+    let folder = Folder::new("tidy", &[&versions[..], &["1.3.0", "~1.4.0"]].concat());
     let mut state = on_trial("1.1.0", "1.0.0", 1);
     state.next = Some("1.2.0".into());
     folder.0.set(&state).unwrap();
     folder.0.tidy().unwrap();
-    assert_eq!(folder.versions(), versions[..3]);
+    assert_eq!(folder.versions(), versions);
 }
 
 #[cfg(unix)]

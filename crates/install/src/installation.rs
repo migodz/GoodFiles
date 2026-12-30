@@ -18,7 +18,6 @@ pub struct Installation {
 
 const STATE: &str = "state.json";
 const VERSIONS: &str = "versions";
-const PAUSE: Duration = Duration::from_millis(50);
 
 impl Installation {
     pub fn at(root: impl Into<PathBuf>) -> Self {
@@ -68,16 +67,39 @@ impl Installation {
         is_name(name) && self.program(name).is_file()
     }
 
-    /// Whether the version runs, for any user session.
+    /// Whether the application runs in this version, for any user session.
     pub fn runs(&self, name: &str) -> bool {
         is_name(name) && in_use(&self.program(name))
+    }
+
+    /// The version in which the application runs, which does not have to be the current one.
+    pub fn running(&self) -> Option<String> {
+        let state = self.state().unwrap_or_default();
+        if self.runs(&state.current) {
+            return Some(state.current);
+        }
+        // A virus scanner looks like it for a moment, above all at a version that is still new.
+        self.names().ok()?.into_iter().find(|name| {
+            state.next.as_ref() != Some(name) && self.runs(name) && {
+                std::thread::sleep(Duration::from_millis(500));
+                self.runs(name)
+            }
+        })
+    }
+
+    /// The folders of versions, complete or damaged.
+    fn names(&self) -> io::Result<Vec<String>> {
+        let names = fs::read_dir(self.versions())?
+            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
+            .filter(|name| is_name(name));
+        Ok(names.collect())
     }
 
     /// Without a usable file, this is what [`Installation::other`] finds.
     pub fn state(&self) -> io::Result<State> {
         match self.stored()? {
             Some(state) => Ok(state),
-            None => self.other(&State::default()),
+            None => self.other(&[]),
         }
     }
 
@@ -97,7 +119,7 @@ impl Installation {
         let stored = self.stored()?;
         let mut state = match &stored {
             Some(state) => state.clone(),
-            None => self.other(&State::default())?,
+            None => self.other(&[])?,
         };
         let result = edit(&mut state);
         if stored.as_ref() != Some(&state) {
@@ -125,36 +147,29 @@ impl Installation {
     /// Waits for the other processes that hold it. Dropping the file gives the lock back, and so
     /// does the end of the process.
     fn lock(&self, name: &str) -> io::Result<File> {
-        let file = File::create(self.root.join(name))?;
+        let file = patiently(|| File::create(self.root.join(name)))?;
         file.lock()?;
         Ok(file)
     }
 
     /// Held by the launcher that installs an update, until the new version has answered.
-    /// `None` when another launcher does so for longer than `patience`.
-    pub fn turn(&self, patience: Duration) -> io::Result<Option<File>> {
-        let file = File::create(self.root.join("start.lock"))?;
-        let since = Instant::now();
-        loop {
-            match file.try_lock() {
-                Ok(()) => return Ok(Some(file)),
-                Err(TryLockError::WouldBlock) if since.elapsed() < patience => {
-                    std::thread::sleep(PAUSE);
-                }
-                Err(TryLockError::WouldBlock) => return Ok(None),
-                Err(TryLockError::Error(error)) => return Err(error),
-            }
+    /// `None` while another launcher has it.
+    pub fn turn(&self) -> io::Result<Option<File>> {
+        let file = patiently(|| File::create(self.root.join("start.lock")))?;
+        match file.try_lock() {
+            Ok(()) => Ok(Some(file)),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
         }
     }
 
-    /// What to start when `state` is of no use: the newest other version, on trial if there is
-    /// one more to come back to.
-    pub fn other(&self, state: &State) -> io::Result<State> {
-        let failed = state.failed.as_ref().map(|failed| failed.version.as_str());
-        let mut names: Vec<_> = fs::read_dir(self.versions())?
-            .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
-            .filter(|name| *name != state.current && Some(name.as_str()) != failed)
-            .filter(|name| self.has(name))
+    /// What to start when the state is of no use: the newest version, on trial if there is one
+    /// more to come back to.
+    pub fn other(&self, except: &[&str]) -> io::Result<State> {
+        let mut names: Vec<_> = self
+            .names()?
+            .into_iter()
+            .filter(|name| self.has(name) && !except.contains(&name.as_str()))
             .filter_map(|name| Some((semver::Version::parse(&name).ok()?, name)))
             .collect();
         names.sort();
@@ -164,7 +179,6 @@ impl Installation {
                 previous,
                 starts: 0,
             }),
-            failed: state.failed.clone(),
             ..State::new(current)
         })
     }
@@ -176,10 +190,13 @@ impl Installation {
         let state = self.state()?;
         for entry in fs::read_dir(self.versions())?.flatten() {
             let name = entry.file_name();
-            if name.to_str().is_some_and(|name| state.uses(name)) {
-                continue;
+            // Anything else in there is not ours.
+            let unused = name
+                .to_str()
+                .is_some_and(|name| is_name(name.trim_start_matches('~')) && !state.uses(name));
+            if unused {
+                let _ = remove_version(&entry.path());
             }
-            let _ = remove_version(&entry.path());
         }
         Ok(())
     }
@@ -242,7 +259,8 @@ const SHARING_VIOLATION: i32 = 32;
 /// Only what a version number consists of, so that a damaged state never leads out of the
 /// installation.
 fn is_name(name: &str) -> bool {
-    name.starts_with(|first: char| first.is_ascii_digit())
+    name.len() <= 64
+        && name.starts_with(|first: char| first.is_ascii_digit())
         && name
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || ".-+".contains(c))
@@ -265,17 +283,19 @@ pub fn confirm_start() -> io::Result<bool> {
 /// Whether the launcher still waits for [`confirm_start`]. When the start fails now, the version
 /// before it starts instead; end with a failure and leave out the message to the user.
 pub fn is_first_start() -> bool {
-    Installation::current()
-        .and_then(|installation| installation.state().ok())
-        .is_some_and(|state| state.trial.is_some())
+    std::env::current_exe().is_ok_and(|program| {
+        Installation::of(&program).is_some_and(|installation| installation.is_on_trial(&program))
+    })
+}
+
+/// The version that a program belongs to.
+fn version_of(program: &Path) -> Option<&str> {
+    program.parent()?.file_name()?.to_str()
 }
 
 impl Installation {
     pub(crate) fn confirm(&self, program: &Path) -> io::Result<bool> {
-        let own = program
-            .parent()
-            .and_then(Path::file_name)
-            .and_then(|name| name.to_str());
+        let own = version_of(program);
         // Reading takes no lock: nearly every start ends here.
         let state = self.state()?;
         if own != Some(state.current.as_str()) || state.trial.is_none() {
@@ -287,6 +307,12 @@ impl Installation {
                 state.confirm();
             }
             is_current
+        })
+    }
+
+    pub(crate) fn is_on_trial(&self, program: &Path) -> bool {
+        self.state().is_ok_and(|state| {
+            state.trial.is_some() && version_of(program) == Some(state.current.as_str())
         })
     }
 }

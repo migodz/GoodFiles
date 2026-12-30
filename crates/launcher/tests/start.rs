@@ -3,10 +3,10 @@
 // Clippy recognises tests by `#[test]`, which a program with its own `main` does not have.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use gf_install::{Installation, PROGRAM, State};
+use gf_install::{Installation, PROGRAM, State, Trial};
 use gf_launcher::{AFTER_EXIT, Patience};
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
@@ -30,6 +30,8 @@ const TIMED: &str = "timed";
 const STAYS: &str = "stays";
 /// Keeps the state from being stored, then fails, or stays open while the file `open` exists.
 const BLOCKS: &str = "blocks";
+/// Reports that it works when the launcher has just given up.
+const LATE: &str = "late";
 /// Stays open without a report.
 const SILENT: &str = "silent";
 
@@ -40,7 +42,7 @@ fn main() -> ExitCode {
     if program.file_name().is_some_and(|name| name == PROGRAM) {
         return application(program.parent().unwrap());
     }
-    let tests: [(&str, Test); 18] = [
+    let tests: [(&str, Test); 26] = [
         ("a known version starts with all arguments", known),
         ("an update that works stays", update_works),
         ("an update that fails is taken back", update_fails),
@@ -54,6 +56,16 @@ fn main() -> ExitCode {
         ("a restart waits for the application to close", restart),
         ("a missing version is replaced", missing),
         ("a damaged version is replaced", damaged),
+        ("every damaged version is tried once", all_damaged),
+        (
+            "a damaged version while nothing can be stored",
+            damaged_unwritable,
+        ),
+        ("a program in use for a moment starts", scanned),
+        ("a state that cannot be read", unreadable),
+        ("the version that runs gets the arguments", old_version_runs),
+        ("a silent version gets the arguments", silent_version_runs),
+        ("an answer in the last moment counts", late_answer),
         ("an update waits while nothing can be stored", unwritable),
         (
             "a failed update that cannot be recorded",
@@ -66,6 +78,7 @@ fn main() -> ExitCode {
         ("a second start waits for the outcome", second_start),
         ("many starts at a time install once", many_starts),
         ("a version in use is not removed", in_use),
+        ("a version being scanned does not run", scanned_update),
         ("nothing to start is an error", nothing),
         ("the program itself takes little time", real_launcher),
     ];
@@ -106,16 +119,24 @@ fn application(folder: &Path) -> ExitCode {
         .unwrap()
         .as_str()
     {
-        WORKS => drop(gf_install::confirm_start().unwrap()),
+        // Tests look at the state; some keep it from being stored.
+        WORKS => drop(gf_install::confirm_start()),
         FAILS => return ExitCode::FAILURE,
         HANGS => std::thread::sleep(LONG),
         CLOSES => {}
         TIMED => fs::write(root.join("began"), now().to_string()).unwrap(),
         STAYS => {
-            assert!(gf_install::confirm_start().unwrap());
+            let _ = gf_install::confirm_start();
             stay();
         }
         SILENT => stay(),
+        LATE => Installation::at(root)
+            .change(|state| {
+                // Meanwhile the launcher waits to take this version back.
+                std::thread::sleep(PATIENCE.first_start + Duration::from_secs(1));
+                state.confirm();
+            })
+            .unwrap(),
         BLOCKS => {
             fs::create_dir(root.join("state.new")).unwrap();
             if !root.join("open").exists() {
@@ -301,14 +322,136 @@ fn missing(folder: &Folder) {
     assert_eq!(folder.state(), State::new("1.0.0".into()));
 }
 
-fn damaged(folder: &Folder) {
+fn damaged_files(folder: &Folder) {
     folder.add("1.0.0", WORKS);
     folder.add("1.1.0", WORKS);
     fs::write(folder.installation.program("1.1.0"), "damaged").unwrap();
     folder.set("1.1.0", None);
+}
+
+fn damaged(folder: &Folder) {
+    damaged_files(folder);
     folder.start(&["x"]).unwrap();
     assert_eq!(folder.started(1), ["1.0.0 x"]);
     assert_eq!(folder.state().current, "1.0.0");
+}
+
+fn all_damaged(folder: &Folder) {
+    for version in ["1.0.0", "1.1.0", "1.2.0", "1.3.0"] {
+        folder.add(version, WORKS);
+        fs::write(folder.installation.program(version), "damaged").unwrap();
+    }
+    folder.set("1.2.0", None);
+    assert!(gf_launcher::is_damaged(&folder.start(&[]).unwrap_err()));
+    folder.add("1.0.0", WORKS);
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(1), ["1.0.0 x"]);
+    assert_eq!(folder.state().current, "1.0.0");
+}
+
+fn damaged_unwritable(folder: &Folder) {
+    damaged_files(folder);
+    block(folder);
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(1), ["1.0.0 x"]);
+    fs::remove_dir(folder.file("state.new")).unwrap();
+}
+
+/// Opens a file like a virus scanner does, so that it can neither run nor be changed.
+fn scan(file: &Path) -> File {
+    let mut options = OpenOptions::new();
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(options.read(true), 0);
+    #[cfg(not(windows))]
+    options.append(true);
+    options.open(file).unwrap()
+}
+
+fn scanned(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.set("1.0.0", None);
+    let scan = scan(&folder.installation.program("1.0.0"));
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(scan);
+        });
+        folder.start(&["x"]).unwrap();
+    });
+    assert_eq!(folder.started(1), ["1.0.0 x"]);
+}
+
+fn scanned_update(folder: &Folder) {
+    folder.add("1.0.0", STAYS);
+    folder.add("1.1.0", WORKS);
+    folder.set("1.0.0", Some("1.1.0"));
+    if cfg!(windows) {
+        let _scan = scan(&folder.installation.program("1.1.0"));
+        assert_eq!(folder.installation.running(), None);
+    }
+    folder.start(&[]).unwrap();
+    assert_eq!(folder.started(1), ["1.1.0 "]);
+}
+
+/// A folder in its place can neither be read nor replaced.
+fn unreadable(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", WORKS);
+    fs::create_dir(folder.file("state.json")).unwrap();
+    folder.start(&["x"]).unwrap();
+    // Nobody knows whether the newer one has ever worked.
+    assert_eq!(folder.started(1), ["1.0.0 x"]);
+}
+
+fn trial(current: &str, previous: &str) -> State {
+    State {
+        trial: Some(Trial {
+            previous: previous.into(),
+            starts: 1,
+        }),
+        ..State::new(current.into())
+    }
+}
+
+/// The state of an update that failed when nothing could be stored.
+fn old_version_runs(folder: &Folder) {
+    folder.add("1.0.0", STAYS);
+    folder.add("1.1.0", WORKS);
+    folder.set("1.0.0", None);
+    fs::write(folder.file("open"), "").unwrap();
+    folder.start(&[]).unwrap();
+    folder.started(1);
+    let state = trial("1.1.0", "1.0.0");
+    folder.installation.set(&state).unwrap();
+    folder.start(&["x"]).unwrap();
+    assert_eq!(folder.started(2)[1], "1.0.0 x");
+    assert_eq!(folder.state(), state);
+    fs::remove_file(folder.file("open")).unwrap();
+}
+
+/// The launcher that watched it was ended, or its answer could not be stored.
+fn silent_version_runs(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", SILENT);
+    folder.set("1.1.0", None);
+    fs::write(folder.file("open"), "").unwrap();
+    folder.start(&[]).unwrap();
+    folder.started(1);
+    folder.installation.set(&trial("1.1.0", "1.0.0")).unwrap();
+    let since = Instant::now();
+    folder.start(&["x"]).unwrap();
+    assert!(since.elapsed() < PATIENCE.first_start, "it waited");
+    assert_eq!(folder.started(2)[1], "1.1.0 x");
+    fs::remove_file(folder.file("open")).unwrap();
+}
+
+fn late_answer(folder: &Folder) {
+    folder.add("1.0.0", WORKS);
+    folder.add("1.1.0", LATE);
+    folder.set("1.0.0", Some("1.1.0"));
+    folder.start(&[]).unwrap();
+    assert_eq!(folder.started(1), ["1.1.0 "]);
+    assert_eq!(folder.state(), State::new("1.1.0".into()));
 }
 
 /// A folder in the place of the temporary file keeps the state from being stored.

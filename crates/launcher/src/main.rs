@@ -40,13 +40,13 @@ fn show_error(error: &std::io::Error) {
             "GoodFiles 无法启动，程序文件缺失或损坏。\n请重新安装 GoodFiles，设置与数据将保留。".to_owned()
         }
         (true, false) => {
-            "GoodFiles can’t start because program files are missing or damaged.\nInstall GoodFiles again. Your settings and data are kept.".to_owned()
+            "GoodFiles can’t start because program files are missing or damaged.\nReinstall GoodFiles. Your settings and data will be kept.".to_owned()
         }
         (false, true) => format!(
-            "GoodFiles 无法启动，Windows 或安全软件阻止了程序运行。\n请检查安全软件的设置，然后重试。\n\n错误代码：{code}"
+            "GoodFiles 无法启动，程序可能被 Windows 或安全软件阻止。\n请检查安全软件的设置，然后重试。\n\n错误代码：{code}"
         ),
         (false, false) => format!(
-            "GoodFiles can’t start because Windows or security software blocked it.\nCheck the settings of your security software, then try again.\n\nError code: {code}"
+            "GoodFiles can’t start. Windows or security software may have blocked it.\nCheck the settings of your security software, then try again.\n\nError code: {code}"
         ),
     };
     // SAFETY: The texts live until the call returns.
