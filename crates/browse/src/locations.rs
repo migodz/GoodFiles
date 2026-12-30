@@ -413,6 +413,9 @@ fn drive_label(name: &str, path: &str) -> String {
 #[path = "locations/windows.rs"]
 mod platform;
 
+#[cfg(windows)]
+pub use platform::drives;
+
 /// Stands in while developing on other systems.
 #[cfg(not(windows))]
 mod platform {

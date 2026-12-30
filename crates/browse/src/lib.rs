@@ -5,22 +5,23 @@
 //! docs/architecture/modules.md lists what replaces it.
 
 mod folder;
+mod item;
 mod locations;
 mod reach;
-#[cfg(windows)]
 mod resolve;
+mod suggest;
 #[cfg(windows)]
 mod win;
 
 use folder::Folder;
 use gf_contracts::browse::{
-    Breadcrumb, CloseListing, FolderCapabilities, GetLocations, ListingOpened, OpenListing,
-    RefreshListing, SetView, StopListing, ViewSpec,
+    CloseListing, FolderCapabilities, GetLocations, ListingOpened, OpenListing, RefreshListing,
+    SetView, StopListing, SuggestPaths, ViewSpec,
 };
-use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing, path_text};
 use gf_runtime::{Builder, CancelToken, Context, Listings, Module, Result, WindowId, perf};
 use std::collections::HashMap;
-use std::path::{Component, Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -30,6 +31,7 @@ pub struct Browse {
     /// Never held while the disk is read.
     open: Mutex<HashMap<ListingId, Arc<Open>>>,
     places: locations::Places,
+    suggestions: suggest::Suggestions,
 }
 
 struct Open {
@@ -101,7 +103,7 @@ impl Open {
     fn read(&self, context: &Context) -> Result<()> {
         let found = {
             let _span = perf::span("browse:read");
-            Folder::read(&self.path, &self.closed).map_err(|e| {
+            Folder::read(&resolve::on_disk(&self.path), &self.closed).map_err(|e| {
                 let mut error = ErrorInfo::from_io(&e).at(path_text(&self.path));
                 // File systems report this in different ways.
                 if self.path.is_file() {
@@ -168,8 +170,7 @@ impl Module for Browse {
             if params.elevated {
                 return Err(ErrorCode::Unavailable.into());
             }
-            let path = std::path::absolute(&params.path)
-                .map_err(|e| ErrorInfo::from_io(&e).at(&params.path))?;
+            let path = resolve::resolve(&params.path)?;
             let id = ListingId(this.last.fetch_add(1, Ordering::Relaxed) + 1);
             let open = Arc::new(Open {
                 id,
@@ -197,12 +198,14 @@ impl Module for Browse {
                     this.places.connection_changed(context, &path_text(&path));
                 }
             })?;
+            let shown = resolve::real(&path);
             Ok(ListingOpened {
                 listing: id,
-                path: path_text(&path),
-                breadcrumbs: breadcrumbs(&path),
+                path: path_text(&shown),
+                breadcrumbs: resolve::breadcrumbs(&shown),
                 capabilities: FolderCapabilities {
-                    can_write: std::fs::metadata(&path).is_ok_and(|m| !m.permissions().readonly()),
+                    can_write: std::fs::metadata(resolve::on_disk(&path))
+                        .is_ok_and(|m| !m.permissions().readonly()),
                     has_recycle_bin: true,
                     is_network: path.as_os_str().as_encoded_bytes().starts_with(b"\\\\"),
                     is_virtual: false,
@@ -240,34 +243,15 @@ impl Module for Browse {
             Ok(Empty {})
         });
 
-        builder.command::<GetLocations>(move |context, _| Ok(self.places.get(context)));
+        let this = self.clone();
+        builder.command::<GetLocations>(move |context, _| Ok(this.places.get(context)));
+
+        builder.command::<SuggestPaths>(move |_, params| Ok(self.suggestions.get(&params.path)));
     }
 
     fn window_closed(&self, window: WindowId) {
         self.close(|open| open.window == window);
     }
-}
-
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-fn breadcrumbs(path: &Path) -> Vec<Breadcrumb> {
-    let mut crumbs: Vec<Breadcrumb> = vec![];
-    let mut so_far = PathBuf::new();
-    for part in path.components() {
-        so_far.push(part);
-        let label = part.as_os_str().to_string_lossy().into_owned();
-        match (part, crumbs.last_mut()) {
-            // `D:` and the root that follows it are one step.
-            (Component::RootDir, Some(drive)) => drive.path = path_text(&so_far),
-            _ => crumbs.push(Breadcrumb {
-                label,
-                path: path_text(&so_far),
-            }),
-        }
-    }
-    crumbs
 }
 
 #[cfg(test)]
