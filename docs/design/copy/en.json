@@ -1916,5 +1916,6 @@
   "settings.shortcuts.invalidGlobal": "Global shortcuts must include Ctrl or Alt",
   "settings.shortcuts.conflictCommon": "Other apps often use this shortcut. Choose a different one.",
   "settings.shortcuts.recordFor": "New shortcut for “{name}”",
-  "settings.preview.cache.failed": "Can’t clear the cache"
+  "settings.preview.cache.failed": "Can’t clear the cache",
+  "settings.shortcuts.invalidKey": "This key can’t be used in a global shortcut. Choose a different one."
 }

@@ -170,7 +170,7 @@
 
 ### 状态与操作
 
-- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，不使用整行底色，只改变文字颜色：操作提示为 `text-tertiary`，组合无效为 `danger`，其余错误说明为 `tag-amber`。说明为单行时，行高不变；窗口较窄、说明可能换行时，进入录制状态即按最长的说明确定控件位置与行高，录制期间不再改变。按 Backspace 清除后停用全局搜索快捷键。
+- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，不使用整行底色，只改变文字颜色：操作提示为 `text-tertiary`，组合无效和按键不能使用为 `danger`，其余错误说明为 `tag-amber`。说明为单行时，行高不变；窗口较窄、说明可能换行时，进入录制状态即按最长的说明确定控件位置与行高，录制期间不再改变。按 Backspace 清除后停用全局搜索快捷键。
 - 已保存的快捷键因被其他应用占用而未生效时（`GlobalShortcutState.active` 为 `false`），该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。录制的快捷键已被其他应用占用时，保留原有的快捷键，说明为 `settings.shortcuts.conflictInUse`，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。
 
 ## 外观 `settings-appearance`
@@ -556,6 +556,7 @@
 | 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
 | 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态。全局搜索快捷键改为“全局快捷键须包含 Ctrl 或 Alt”（`settings.shortcuts.invalidGlobal`） |
+| 按键不能使用，只用于全局搜索快捷键 | 名称下方改为“此按键不能用于全局快捷键，请使用其他按键。”（`settings.shortcuts.invalidKey`），12 / 20，`danger`，保持录制状态。适用于数字小键盘、Caps Lock 和带变音符号的字母等 |
 | 在其他应用中常用，只用于全局搜索快捷键 | 底色为 `tag-amber-soft`，其他样式与“由 Windows 保留”相同，说明为“此快捷键在其他应用中常用，请使用其他组合。”（`settings.shortcuts.conflictCommon`），保持录制状态 |
 | 没有结果 | 分组区域顶部显示“没有匹配的快捷键”（`settings.shortcuts.empty`），`text-tertiary` |
 
