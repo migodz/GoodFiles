@@ -28,6 +28,8 @@ const texts = {
     cancel: "取消",
     note: "已有 12 个标签",
     help: "说明",
+    clear: "删除标签",
+    clearText: "请输入标签名称以确认删除。",
     long: "长内容",
     paragraph: "同名文件将按所选方式处理。处理结果显示在传输页中，可以随时查看。",
     nested: "删除此标签…",
@@ -74,6 +76,8 @@ const texts = {
     cancel: "Cancel",
     note: "You have 12 tags",
     help: "About",
+    clear: "Delete tag",
+    clearText: "Type the name of the tag to confirm.",
     long: "Long content",
     paragraph: "Files with the same name are handled as chosen. The result is shown in Transfers.",
     nested: "Delete this tag…",
@@ -135,7 +139,7 @@ const show = {
 export default function Dialogs() {
   const t = useSample(texts);
   const [last, setLast] = useState("");
-  const [open, setOpen] = useState<"form" | "help" | "long" | null>(null);
+  const [open, setOpen] = useState<"form" | "clear" | "help" | "long" | null>(null);
   useEffect(() => {
     if (startParams.state === "notices") {
       show.progress(t, 0.46, setLast);
@@ -170,6 +174,9 @@ export default function Dialogs() {
         </Line>
         <Line>
           <Button onClick={() => setOpen("form")}>{t.form}</Button>
+          <Button destructive onClick={() => setOpen("clear")}>
+            {t.clear}
+          </Button>
           <Button onClick={() => setOpen("help")}>{t.help}</Button>
           <Button onClick={() => setOpen("long")}>{t.long}</Button>
         </Line>
@@ -183,6 +190,14 @@ export default function Dialogs() {
         onClose={() => setOpen(null)}
         onSubmit={() => {
           setLast(t.submitted);
+          setOpen(null);
+        }}
+      />
+      <Clear
+        open={open === "clear"}
+        onClose={() => setOpen(null)}
+        onSubmit={() => {
+          setLast(t.clear);
           setOpen(null);
         }}
       />
@@ -214,7 +229,48 @@ export default function Dialogs() {
 const askToRemove = (t: Texts) =>
   confirm({ title: t.removeTitle, description: t.removeText, confirm: t.remove, danger: true });
 
-function Form(props: { open: boolean; onClose: () => void; onSubmit: () => void }) {
+interface FormProps {
+  open: boolean;
+  onClose: () => void;
+  onSubmit: () => void;
+}
+
+/** What cannot be undone, with a field in the same dialog. */
+function Clear(props: FormProps) {
+  const t = useSample(texts);
+  const [name, setName] = useState("");
+  const [color, setColor] = useState("0");
+  return (
+    <Dialog
+      {...props}
+      title={t.clear}
+      description={t.clearText}
+      width={500}
+      footer={
+        <>
+          <Button size="large" onClick={props.onClose}>
+            {t.cancel}
+          </Button>
+          <Button type="submit" size="large" variant="danger">
+            {t.remove}
+          </Button>
+        </>
+      }
+    >
+      <div className={css.form}>
+        <TextField label={t.name} value={name} onChange={setName} />
+        <RadioGroup
+          label={t.color}
+          value={color}
+          onChange={setColor}
+          options={t.colors.map((label, at) => ({ value: String(at), label }))}
+        />
+      </div>
+    </Dialog>
+  );
+}
+
+function Form(props: FormProps) {
   const t = useSample(texts);
   const [name, setName] = useState("");
   const [color, setColor] = useState("0");

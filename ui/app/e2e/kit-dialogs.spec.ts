@@ -96,6 +96,24 @@ test("a form has its first field ready, is sent with Enter and keeps Tab inside"
   await expect(button(page, "新建标签")).toBeFocused();
 });
 
+test("Enter in a field does not do what cannot be undone", async ({ page }) => {
+  await button(page, "删除标签").click();
+  const form = dialog(page, "删除标签");
+  await expect(form.getByRole("textbox", { name: "名称" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(form.getByRole("radio", { name: "工作" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(last(page)).toHaveText("");
+  await expect(form).toBeVisible();
+  // On the button itself it does.
+  for (const _ of ["cancel", "delete"]) await page.keyboard.press("Tab");
+  await expect(form.getByRole("button", { name: "永久删除" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(form).toHaveCount(0);
+  await expect(last(page)).toHaveText("删除标签");
+});
+
 test("one dialog over another closes alone", async ({ page }) => {
   await button(page, "新建标签").click();
   const form = dialog(page, "新建标签");
