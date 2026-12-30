@@ -3,16 +3,18 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { appPath, launch, newDataFolder, type RunningApp, request } from "./launch";
+import { appPath, launch, newDataFolder, type RunningApp, removeFolder, request } from "./launch";
 import { windowState } from "./windows";
 
 const OUT = "test-results/host";
-const data = newDataFolder();
+// Playwright also loads this file to list the tests, so nothing is created here.
+let data: string;
 let folder: string;
 let app: RunningApp;
 
 test.beforeAll(async () => {
   mkdirSync(OUT, { recursive: true });
+  data = newDataFolder();
   folder = mkdtempSync(join(tmpdir(), "goodfiles-files-"));
   mkdirSync(join(folder, "样片"));
   for (const name of ["项目计划书.docx", "画册版式 V3.pdf", "图片清单.json", "README"]) {
@@ -28,9 +30,7 @@ test.afterAll(async () => {
   try {
     await app?.close();
   } finally {
-    for (const path of [folder, data]) {
-      rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
-    }
+    for (const path of [folder, data]) await removeFolder(path);
   }
 });
 

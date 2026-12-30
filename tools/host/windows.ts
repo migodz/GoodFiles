@@ -134,20 +134,55 @@ while (-not $app.HasExited -and [DateTime]::UtcNow -lt $limit) {
   };
 }
 
-/** Memory in MB that the application and the WebView2 processes it started do not share. */
-export function privateMemory(pid: number): number {
-  const bytes = powershell(`
+export interface Process {
+  name: string;
+  /** What WebView2 uses it for. */
+  type: string;
+  /** Memory that no other process shares. */
+  bytes: number;
+}
+
+/** Memory in MB, together and for each kind of process. */
+export interface Memory {
+  total: number;
+  kinds: Record<string, number>;
+}
+
+/** Adds up processes of the same kind: WebView2 starts several helpers. */
+export function byKind(processes: readonly Process[]): Memory {
+  const memory: Memory = { total: 0, kinds: {} };
+  for (const { name, type, bytes } of processes) {
+    const kind = name.toLowerCase() === "msedgewebview2.exe" ? `WebView2 ${type}` : name;
+    const size = bytes / 1024 / 1024;
+    memory.total += size;
+    memory.kinds[kind] = (memory.kinds[kind] ?? 0) + size;
+  }
+  return memory;
+}
+
+/** Memory that the application and the WebView2 processes it started do not share. */
+export function privateMemory(pid: number): Memory {
+  const processes = powershell(`
 $ErrorActionPreference = 'Stop'
-$all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId
+$all = Get-CimInstance Win32_Process -Property ProcessId, ParentProcessId, Name, CommandLine
 $ids = @(${pid})
 for ($i = 0; $i -lt $ids.Count; $i++) {
   $ids += @($all | Where-Object { $_.ParentProcessId -eq $ids[$i] -and $ids -notcontains $_.ProcessId } |
     ForEach-Object { $_.ProcessId })
 }
-(Get-CimInstance Win32_PerfRawData_PerfProc_Process | Where-Object { $ids -contains $_.IDProcess } |
-  Measure-Object WorkingSetPrivate -Sum).Sum | ConvertTo-Json`);
-  if (typeof bytes !== "number" || bytes <= 0) {
+$found = @(Get-CimInstance Win32_PerfRawData_PerfProc_Process |
+  Where-Object { $ids -contains $_.IDProcess } | ForEach-Object {
+    $figures = $_
+    $process = $all | Where-Object { $_.ProcessId -eq $figures.IDProcess }
+    # The line itself can contain any path, which would arrive in another encoding.
+    $type = if ($process.CommandLine -match '--type=([a-z-]+)') { $Matches[1] }
+      elseif ($process.CommandLine) { 'browser' } else { 'unknown' }
+    @{ name = $process.Name; type = $type; bytes = $figures.WorkingSetPrivate }
+  })
+ConvertTo-Json -InputObject $found`) as Process[];
+  const memory = byKind(processes);
+  if (!(memory.total > 0)) {
     throw new Error("Windows gives no memory figures; its performance counters may be off");
   }
-  return bytes / 1024 / 1024;
+  return memory;
 }
