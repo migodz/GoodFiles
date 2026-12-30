@@ -1,4 +1,5 @@
 import type { Breadcrumb } from "@goodfiles/contracts";
+import { tip } from "@goodfiles/kit";
 import { useText } from "../../core/environment";
 import { navigate } from "../../core/navigation";
 import css from "./path-bar.module.css";
@@ -22,7 +23,7 @@ export function PathBar({ crumbs }: { crumbs: readonly Breadcrumb[] }) {
                 type="button"
                 className={css.more}
                 aria-label={nearest.label}
-                title={nearest.path}
+                {...tip(nearest.path)}
                 onClick={() => navigate.to({ kind: "folder", path: nearest.path })}
               >
                 …
@@ -32,7 +33,7 @@ export function PathBar({ crumbs }: { crumbs: readonly Breadcrumb[] }) {
           )}
           <button
             type="button"
-            title={crumb.path}
+            {...tip(crumb.label, { cut: true })}
             aria-current={i === steps.length - 1 ? "page" : undefined}
             onClick={() => navigate.to({ kind: "folder", path: crumb.path })}
           >

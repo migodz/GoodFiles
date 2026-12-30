@@ -42,7 +42,7 @@ for (const { width, height } of windows) {
         middle: row.y + row.height / 2,
         rowHeight: box("#folder-row-1").y - row.y,
         icon: box("#folder-row-0 [data-glyph]").x,
-        name: box("#folder-row-0 [title]").x,
+        name: box("#folder-row-0 [data-tip]").x,
         modified: box("#folder-row-0 > :nth-child(2)").x,
         size: box("#folder-row-0 > :nth-child(3)").right,
       };
