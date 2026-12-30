@@ -14,6 +14,7 @@ chardetng.workspace = true
 encoding_rs.workspace = true
 flate2.workspace = true
 gf-contracts.workspace = true
+gf-matcher.workspace = true
 gf-runtime.workspace = true
 lzma-rust2.workspace = true
 rar-reader.workspace = true
@@ -32,6 +33,9 @@ windows = { workspace = true, features = [
   "Win32_Security",
   "Win32_Security_Authorization",
   "Win32_Security_Cryptography",
+  "Win32_Security_Cryptography_Catalog",
+  "Win32_Security_Cryptography_Sip",
+  "Win32_Security_WinTrust",
   "Win32_Storage_FileSystem",
   "Win32_System_Com",
   "Win32_System_Com_StructuredStorage",
