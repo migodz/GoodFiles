@@ -541,6 +541,7 @@ name = "gf-worker-process"
 version = "0.1.0"
 dependencies = [
  "gf-contracts",
+ "gf-media",
  "gf-runtime",
  "gf-worker",
 ]

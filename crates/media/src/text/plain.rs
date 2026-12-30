@@ -1,0 +1,266 @@
+//! Plain text in any encoding.
+
+use super::zipped::cut;
+use super::{Stop, Text};
+use chardetng::{EncodingDetector, Iso2022JpDetection, Utf8Detection};
+use encoding_rs::{Encoding, ISO_2022_JP, UTF_8};
+use std::io::Read;
+
+/// Read from the file; more is not worth the time for an index.
+const MOST_BYTES: u64 = 64 << 20;
+const SAMPLE: usize = 1 << 20;
+
+pub fn read(file: impl Read, text: &mut Text) -> Result<(), Stop> {
+    let (bytes, truncated) = bytes(file)?;
+    text.truncated |= truncated;
+    add(&decode(&bytes, None), text)
+}
+
+/// Every line is a paragraph, however the lines end.
+pub fn add(contents: &str, text: &mut Text) -> Result<(), Stop> {
+    for line in contents.split(['\n', '\r', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}']) {
+        text.add(line)?;
+    }
+    Ok(())
+}
+
+/// Reads as much of a text as counts. Also tells whether there is more.
+pub fn bytes(file: impl Read) -> Result<(Vec<u8>, bool), Stop> {
+    Ok(cut(file, MOST_BYTES)?)
+}
+
+/// `known` is what the format says about the encoding. Many texts are said to be UTF-8 and are
+/// not, so that is checked.
+pub fn decode(bytes: &[u8], known: Option<&'static Encoding>) -> String {
+    let known = known.filter(|known| *known != UTF_8);
+    if known.is_none()
+        && let Some(contents) = utf32(bytes)
+    {
+        return contents;
+    }
+    let encoding = known.unwrap_or_else(|| guess(bytes));
+    // Follows a byte order mark if there is one.
+    encoding.decode(bytes).0.into_owned()
+}
+
+/// The beginning of a file as text, if it is that: control characters show that it is not. A
+/// few may stand in a file whose name says that it is text.
+pub fn sample(head: &[u8], named: bool) -> Option<String> {
+    let contents = decode(head, None);
+    let control = |c: &char| c.is_control() && !c.is_whitespace() && *c != '\u{1B}';
+    let count = contents.chars().filter(control).count();
+    let most = if named {
+        contents.chars().count() / 20
+    } else {
+        0
+    };
+    (count <= most).then_some(contents)
+}
+
+/// UTF-8 when it is that; UTF-16 is recognised without a mark, because Windows programs write
+/// it; otherwise the most probable of the old encodings, such as GB 18030.
+pub fn guess(bytes: &[u8]) -> &'static Encoding {
+    if let Some((encoding, _)) = Encoding::for_bom(bytes) {
+        return encoding;
+    }
+    let is_utf8 = is_utf8(bytes);
+    if let Some(encoding) = utf16(&bytes[..bytes.len().min(SAMPLE)], is_utf8) {
+        return encoding;
+    }
+    // The first character that tells something may come late, such as in a long log.
+    let Some(first) = bytes.iter().position(|byte| !byte.is_ascii()) else {
+        let marks: [&[u8]; 2] = [b"\x1B$B", b"\x1B$@"];
+        let japanese = bytes.windows(3).any(|three| marks.contains(&three));
+        return if japanese { ISO_2022_JP } else { UTF_8 };
+    };
+    if is_utf8 {
+        return UTF_8;
+    }
+    let sample = &bytes[first..bytes.len().min(first + SAMPLE)];
+    let mut detector = EncodingDetector::new(Iso2022JpDetection::Deny);
+    detector.feed(sample, true);
+    detector.guess(None, Utf8Detection::Deny)
+}
+
+/// Whether most characters beyond ASCII are valid. A few broken ones, or a beginning or an end
+/// in the middle of a character, do not make it a text in another encoding: there, nearly all
+/// would be broken.
+fn is_utf8(bytes: &[u8]) -> bool {
+    if std::str::from_utf8(bytes).is_ok() {
+        return true;
+    }
+    let goes_on = |byte: &&u8| **byte & 0xC0 == 0x80;
+    let cut = bytes.iter().take(3).take_while(goes_on).count();
+    let (mut valid, mut broken, mut last) = (0_usize, 0_usize, false);
+    for chunk in bytes[cut..].utf8_chunks() {
+        // Every character has one byte that does not go on with another.
+        let first = |byte: &&u8| **byte >= 0xC0;
+        valid += chunk.valid().as_bytes().iter().filter(first).count();
+        // Whether it stands at the end shows only when nothing follows.
+        broken += usize::from(last);
+        last = !chunk.invalid().is_empty();
+    }
+    valid > 0 && valid >= 10 * broken
+}
+
+/// Text in UTF-16 has line ends, spaces and digits with a byte that is zero; other encodings
+/// have no zeros at all, apart from a few by mistake.
+fn utf16(sample: &[u8], is_utf8: bool) -> Option<&'static Encoding> {
+    let zeros = sample.iter().filter(|byte| **byte == 0).count();
+    if zeros == 0 || is_utf8 && zeros < sample.len() / 8 {
+        return None;
+    }
+    // The bytes of other texts can look like Korean, which has many spaces.
+    let korean = zeros > sample.len() / 50;
+    let usual = |unit: u16| match unit {
+        0x09 | 0x0A | 0x0D | 0x20..=0x7E | 0xA0..=0x06FF | 0x0E00..=0x0E7F => true,
+        0x2000..=0x206F | 0x3000..=0x30FF | 0x4E00..=0x9FFF | 0xFF00..=0xFF5E => true,
+        0xAC00..=0xD7A3 => korean,
+        _ => false,
+    };
+    let pairs = sample.as_chunks::<2>().0;
+    let count = |read: fn([u8; 2]) -> u16| pairs.iter().filter(|pair| usual(read(**pair))).count();
+    let (little, big) = (count(u16::from_le_bytes), count(u16::from_be_bytes));
+    if little.max(big) < pairs.len() - pairs.len() / 5 {
+        return None;
+    }
+    Some(match little >= big {
+        true => encoding_rs::UTF_16LE,
+        false => encoding_rs::UTF_16BE,
+    })
+}
+
+/// UTF-32, which few programs write and no library reads. Two characters in UTF-16 are never a
+/// valid one here.
+fn utf32(bytes: &[u8]) -> Option<String> {
+    let units = bytes.as_chunks::<4>().0;
+    let read = |of: fn([u8; 4]) -> u32| {
+        let characters = |units: &[[u8; 4]]| {
+            let character = |unit: &[u8; 4]| char::from_u32(of(*unit)).filter(|c| *c != '\0');
+            units.iter().map(character).collect::<Option<String>>()
+        };
+        // Nearly every other text ends here.
+        characters(units.get(..2)?)?;
+        characters(units)
+    };
+    let contents = read(u32::from_le_bytes).or_else(|| read(u32::from_be_bytes))?;
+    Some(contents.trim_start_matches('\u{FEFF}').to_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::testing::collect;
+    use super::*;
+
+    const LINES: &str = "第一段：文件管理器支持拼音搜索。\r\n\r\n  第二段\t含有空白  \r\n";
+
+    fn lines(bytes: &[u8]) -> Vec<String> {
+        let found = collect(|text| read(bytes, text)).unwrap();
+        found.into_iter().map(|(text, _)| text).collect()
+    }
+
+    #[test]
+    fn every_usual_encoding_is_recognised() {
+        let expected = ["第一段：文件管理器支持拼音搜索。", "第二段 含有空白"];
+        let wide = |bytes: fn(u16) -> [u8; 2]| LINES.encode_utf16().flat_map(bytes).collect();
+        let little: Vec<u8> = wide(u16::to_le_bytes);
+        let big: Vec<u8> = wide(u16::to_be_bytes);
+        let marked = [&[0xFF, 0xFE], little.as_slice()].concat();
+        let old = encoding_rs::GB18030.encode(LINES).0.into_owned();
+        for bytes in [LINES.as_bytes().to_vec(), little, big, marked, old] {
+            assert_eq!(lines(&bytes), expected);
+        }
+    }
+
+    #[test]
+    fn utf16_without_a_mark_may_have_zeros_in_both_bytes() {
+        // 一 is U+4E00, the wide space U+3000.
+        let text = "一\u{3000}二\u{3000}一一\r\n一百一十一\r\n";
+        for bytes in [u16::to_le_bytes, u16::to_be_bytes] {
+            let bytes: Vec<u8> = text.encode_utf16().flat_map(bytes).collect();
+            assert_eq!(lines(&bytes), ["一 二 一一", "一百一十一"]);
+        }
+        // A zero by mistake does not make a text UTF-16.
+        assert_eq!(
+            lines(b"some ordinary text\0with a zero"),
+            ["some ordinary text with a zero"]
+        );
+    }
+
+    #[test]
+    fn a_few_broken_characters_do_not_change_the_encoding() {
+        let text = "文件管理器支持拼音搜索。";
+        let mut broken = text.repeat(3).into_bytes();
+        broken.insert(36, 0xFF);
+        assert!(lines(&broken)[0].contains("搜索。文件") || lines(&broken)[0].ends_with(text));
+        assert!(!lines(&broken)[0].contains('锟'));
+        assert!(lines(&broken)[0].starts_with(text));
+        // Begins and ends in the middle of a character.
+        let part = &text.as_bytes()[1..text.len() - 1];
+        assert!(lines(part)[0].contains("件管理器支持拼音搜索"));
+        // One accent in an old encoding is not a mistake.
+        assert_eq!(lines(b"a caf\xE9 in the town"), ["a café in the town"]);
+    }
+
+    #[test]
+    fn what_comes_late_in_a_long_text_counts() {
+        let mut bytes = b"2026-12-30 started\n".repeat(80_000);
+        bytes.extend(
+            encoding_rs::GBK
+                .encode("错误：找不到文件，请检查路径")
+                .0
+                .iter(),
+        );
+        assert_eq!(
+            lines(&bytes).last().unwrap(),
+            "错误：找不到文件，请检查路径"
+        );
+    }
+
+    #[test]
+    fn rare_encodings_are_read() {
+        let japanese = encoding_rs::ISO_2022_JP.encode("日本語の文章\n二行目").0;
+        assert_eq!(lines(&japanese), ["日本語の文章", "二行目"]);
+        for bytes in [u32::to_le_bytes, u32::to_be_bytes] {
+            for text in ["\u{FEFF}中文 text\n第二行", "中文 text\n第二行"] {
+                let bytes: Vec<u8> = text.chars().flat_map(|c| bytes(c.into())).collect();
+                assert_eq!(lines(&bytes), ["中文 text", "第二行"]);
+            }
+        }
+    }
+
+    #[test]
+    fn lines_may_end_in_every_way() {
+        assert_eq!(
+            lines(b"one\rtwo\r\nthree\nfour"),
+            ["one", "two", "three", "four"]
+        );
+    }
+
+    #[test]
+    fn long_lines_are_divided_between_characters() {
+        let word = "漢".repeat(40_000);
+        let found = lines(word.as_bytes());
+        assert!(found.len() > 1);
+        assert!(
+            found
+                .iter()
+                .all(|part| part.len() <= super::super::LONGEST_PARAGRAPH)
+        );
+        assert_eq!(found.concat(), word);
+
+        let sentences = "这是一句话。".repeat(4_000);
+        let found = lines(sentences.as_bytes());
+        assert!(found.len() > 1 && found.iter().all(|part| part.ends_with('。')));
+        assert_eq!(found.concat(), sentences);
+    }
+
+    #[test]
+    fn a_long_text_is_cut_and_says_so() {
+        let line = format!("{}\n", "word ".repeat(200));
+        let bytes = line.repeat(super::super::MOST_TEXT / line.len() + 100);
+        let mut text = Text::new(&|| {});
+        assert!(matches!(read(bytes.as_bytes(), &mut text), Err(Stop::Full)));
+        assert!(text.truncated);
+    }
+}
