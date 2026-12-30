@@ -4,6 +4,7 @@ use gf_contracts::media::Picture;
 use gf_runtime::{CancelToken, Result};
 use serde_json::Value;
 
+#[derive(Clone)]
 pub enum Part {
     Text(String),
     Picture(Picture),

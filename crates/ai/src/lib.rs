@@ -358,10 +358,12 @@ impl Ai {
                 ctx,
                 report,
                 model: &*model,
+                task: cancel,
                 cancel,
                 allowed,
                 language: of_job,
                 closed,
+                blind: Arc::default(),
                 searches: &this.searches,
             };
             this.work(&job, request)

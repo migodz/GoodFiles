@@ -4,7 +4,7 @@
 use super::names::{self, Existing};
 use super::rename::{batches, glimpse, is_about_one, show};
 use super::{Known, Made, Plan, Plans, is_inside, key_of, look_up, names_in};
-use crate::asking::{Data, ask, in_order, instruction, language, list, object};
+use crate::asking::{Data, ask, ask_seeing, in_order, instruction, language, list, object};
 use crate::clock::Date;
 use crate::job::Job;
 use crate::model::{Part, tokens};
@@ -75,7 +75,7 @@ pub fn organise(
             job,
             job.model.parallel(),
             part,
-            |index| look(job, &items[*index]),
+            |job, index| look(job, &items[*index]),
             |look| {
                 looks.push(look);
                 done += 1;
@@ -177,10 +177,16 @@ fn is_hidden(entry: &DirEntry) -> bool {
     name.starts_with(['.', '~']) || name == "desktop.ini" || name == "thumbs.db"
 }
 
-fn folders_in(folder: &Path) -> Vec<PathBuf> {
+/// The folders in one that is open, without closed ones.
+fn folders_in(folder: &Path, closed: &Closed) -> Vec<PathBuf> {
     let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    let folders = entries.filter(|entry| !is_hidden(entry) && entry.path().is_dir());
-    let mut folders: Vec<PathBuf> = folders.map(|entry| entry.path()).collect();
+    let mut folders: Vec<PathBuf> = entries
+        // A link can lead to a folder.
+        .filter(|entry| entry.file_type().is_ok_and(|kind| !kind.is_file()))
+        .filter(|entry| !is_hidden(entry))
+        .map(|entry| entry.path())
+        .filter(|path| closed.check(path).is_ok_and(|real| real.is_dir()))
+        .collect();
     folders.sort();
     folders
 }
@@ -214,12 +220,13 @@ impl Targets {
                     .collect::<Result<_>>()?,
                 closed,
             };
-            let own: Vec<PathBuf> = folders_in(&at)
+            let own: Vec<PathBuf> = folders_in(&at, &open.closed)
                 .into_iter()
                 .filter(|folder| open.take(folder))
                 .collect();
             let mut offered: Vec<PathBuf> = own.iter().take(MOST_OWN).cloned().collect();
-            let (places, inside): (Vec<_>, Vec<_>) = look_into(places).into_iter().unzip();
+            let (places, inside): (Vec<_>, Vec<_>) =
+                look_into(places, &open.closed).into_iter().unzip();
             let others = places.into_iter().chain(inside.into_iter().flatten());
             offered.extend(others.filter(|folder| open.take(folder)));
             offered.truncate(MOST_OFFERED);
@@ -299,13 +306,13 @@ fn places(job: &Job) -> Result<Vec<PathBuf>> {
 }
 
 /// Each place with the folders in it. All at once, because one of them can be far away.
-fn look_into(places: Vec<PathBuf>) -> Vec<(PathBuf, Vec<PathBuf>)> {
+pub fn look_into(places: Vec<PathBuf>, closed: &Closed) -> Vec<(PathBuf, Vec<PathBuf>)> {
     let (found, results) = mpsc::channel();
     for (order, place) in places.into_iter().enumerate() {
-        let found = found.clone();
+        let (found, closed) = (found.clone(), closed.clone());
         let look = move || {
-            if place.is_dir() {
-                let inside = folders_in(&place);
+            if closed.check(&place).is_ok_and(|real| real.is_dir()) {
+                let inside = folders_in(&place, &closed);
                 let _ = found.send((order, (place, inside)));
             }
         };
@@ -338,9 +345,10 @@ fn look(job: &Job, known: &Known) -> Result<(Option<TimestampMs>, Option<String>
     let system = "Tell in one sentence of at most 25 words what this file is and what it is for. \
                   Name the project, organisation or event that it belongs to, if it tells.";
     let system = system.to_owned() + &data.rule();
-    let parts = show(job, &data, known, Some(seen));
+    let mut parts = vec![];
+    let pictures = show(job, &data, known, Some(seen), &mut parts);
     let schema = object(json!({ "about": { "type": "string" } }));
-    match ask::<Value>(job, system, parts, schema, 200) {
+    match ask_seeing::<Value>(job, system, parts, pictures, schema, 200) {
         Ok(answer) => {
             let about = answer.as_ref().and_then(|answer| answer["about"].as_str());
             Ok((taken, about.and_then(names::sentence)))
@@ -453,6 +461,7 @@ impl Sorting {
         }
         for index in batch {
             self.decided[*index].get_or_insert(Place::Stays);
+            self.plan.items[*index].offered = true;
         }
     }
 

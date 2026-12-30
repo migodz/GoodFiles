@@ -3,7 +3,7 @@
 
 use super::names::{self, Existing, Wish};
 use super::{Known, Made, Plan, Plans, look_up, names_beside};
-use crate::asking::{Data, ask, in_order, instruction, language, list, object};
+use crate::asking::{Data, ask, ask_seeing, in_order, instruction, language, list, object};
 use crate::job::Job;
 use crate::model::{Part, tokens};
 use gf_contracts::ai::{AiUpdate, ChangeKind, DateFormat, NameRule, ReadCategory};
@@ -49,7 +49,7 @@ pub fn rename(
         job,
         READERS,
         &plan.items,
-        |known| Ok(job.taken(&known.item)),
+        |job, known| Ok(job.taken(&known.item)),
         |time| {
             taken.push(time);
             Ok(())
@@ -62,6 +62,9 @@ pub fn rename(
     let existing = job.wait(move |_| names_beside(folders.iter()), || {})?;
     if write {
         write_labels(plans, job, &mut plan, instruction, &existing)?;
+    }
+    for known in &mut plan.items {
+        known.offered = true;
     }
 
     let mut shown = plan.names(&vec![Wish::Rules; plan.items.len()], existing.clone());
@@ -142,7 +145,7 @@ fn read_rule(rule: &Value) -> Option<NameRule> {
         },
         "original" => NameRule::Original,
         "text" => NameRule::Text {
-            text: names::clean(rule["text"].as_str()?)?,
+            text: names::label(rule["text"].as_str()?)?,
         },
         _ => return None,
     })
@@ -172,7 +175,6 @@ fn write_labels(
         job,
         plan,
         existing,
-        labelled: vec![false; files.len()],
         done: 0,
         next: 10,
         last: Instant::now(),
@@ -187,7 +189,7 @@ fn write_labels(
         job,
         job.model.parallel(),
         &files,
-        |known| look_and_write(job, known, instruction),
+        |job, known| look_and_write(job, known, instruction),
         |seen| {
             let Some(index) = indices.next() else {
                 return Ok(());
@@ -219,7 +221,7 @@ fn write_labels(
             job,
             job.model.parallel(),
             &batches,
-            |batch| match write_by_names(job, &files, batch, instruction) {
+            |job, batch| match write_by_names(job, &files, batch, instruction) {
                 Err(error) if is_about_one(&error) => Ok((unlabelled(batch), Some(error))),
                 labels => Ok((labels?, None)),
             },
@@ -257,17 +259,25 @@ pub fn glimpse(job: &Job, known: &Known) -> Result<Option<Part>> {
     }
 }
 
-/// What may be known about one file, for a question.
-pub fn show(job: &Job, data: &Data, known: &Known, seen: Option<Part>) -> Vec<Part> {
-    let name = job
-        .may_read(ReadCategory::Names)
-        .then_some(&known.item.name);
-    let name = name.map(|name| Part::Text(data.wrap("name", name)));
-    let seen = seen.map(|seen| match seen {
-        Part::Text(text) => Part::Text(data.wrap("beginning", &text)),
-        picture => picture,
-    });
-    name.into_iter().chain(seen).collect()
+/// Adds what may be known about one file to a question. Returns the picture when the question
+/// makes sense without it.
+pub fn show(
+    job: &Job,
+    data: &Data,
+    known: &Known,
+    seen: Option<Part>,
+    parts: &mut Vec<Part>,
+) -> Vec<Part> {
+    let named = job.may_read(ReadCategory::Names);
+    if named {
+        parts.push(Part::Text(data.wrap("name", &known.item.name)));
+    }
+    match seen {
+        Some(Part::Text(text)) => parts.push(Part::Text(data.wrap("beginning", &text))),
+        Some(picture) if named => return vec![picture],
+        picture => parts.extend(picture),
+    }
+    vec![]
 }
 
 fn look_and_write(job: &Job, known: &Known, wanted: &str) -> Result<Seen> {
@@ -276,10 +286,11 @@ fn look_and_write(job: &Job, known: &Known, wanted: &str) -> Result<Seen> {
     };
     let data = Data::new();
     let mut parts: Vec<Part> = instruction(wanted).into_iter().collect();
-    parts.extend(show(job, &data, known, Some(seen)));
+    let pictures = show(job, &data, known, Some(seen), &mut parts);
+    let system = label_task(job)? + &data.rule();
     let schema = object(json!({ "label": { "type": "string" } }));
-    match ask::<Value>(job, label_task(job)? + &data.rule(), parts, schema, 200) {
-        Ok(Some(answer)) => Ok(Seen::Label(answer["label"].as_str().and_then(names::clean))),
+    match ask_seeing::<Value>(job, system, parts, pictures, schema, 200) {
+        Ok(Some(answer)) => Ok(Seen::Label(answer["label"].as_str().and_then(names::label))),
         Ok(None) => Ok(Seen::Failed(ErrorCode::Internal.into())),
         Err(error) if is_about_one(&error) => Ok(Seen::Failed(error)),
         Err(error) => Err(error),
@@ -351,7 +362,7 @@ fn write_by_names(
         let number = label["file"].as_u64().and_then(|n| usize::try_from(n).ok());
         // The first answer for a file counts, and one for a file that was not asked for does not.
         if let Some((_, known @ None)) = number.and_then(|number| labels.get_mut(number)) {
-            *known = label["label"].as_str().and_then(names::clean);
+            *known = label["label"].as_str().and_then(names::label);
         }
     }
     Ok(labels)
@@ -363,7 +374,6 @@ struct Progress<'a> {
     job: &'a Job<'a>,
     plan: &'a mut Plan,
     existing: &'a Existing,
-    labelled: Vec<bool>,
     done: usize,
     next: usize,
     last: Instant,
@@ -372,25 +382,22 @@ struct Progress<'a> {
 impl Progress<'_> {
     fn add(&mut self, labels: &[(usize, Option<String>)]) {
         for (index, label) in labels {
-            self.plan.items[*index].label.clone_from(label);
-            self.labelled[*index] = true;
+            let known = &mut self.plan.items[*index];
+            known.label.clone_from(label);
+            known.offered = true;
         }
         self.done += labels.len();
         (self.job.report)(AiUpdate::Reading {
             done: self.done as u32,
-            total: self.labelled.len() as u32,
+            total: self.plan.items.len() as u32,
         });
         if self.done < self.next || self.last.elapsed() < Duration::from_secs(1) {
             return;
         }
         self.next = self.done + self.done / 2;
         self.last = Instant::now();
-        let wish = |labelled: &bool| if *labelled { Wish::Rules } else { Wish::Keep };
-        let wishes: Vec<Wish> = self.labelled.iter().map(wish).collect();
-        let mut shown = self.plan.names(&wishes, self.existing.clone());
-        shown
-            .changes
-            .retain(|change| self.labelled[change.id as usize]);
+        let wishes = vec![Wish::Rules; self.plan.items.len()];
+        let shown = self.plan.names(&wishes, self.existing.clone());
         self.plans.keep(self.plan.clone());
         (self.job.report)(AiUpdate::Plan { plan: shown });
     }
@@ -398,7 +405,8 @@ impl Progress<'_> {
 
 pub fn suggest(plans: &Plans, job: &Job, item: &ItemRef) -> Result<bool> {
     let (mut items, _) = look_up(job, std::slice::from_ref(item), 1)?;
-    let known = items.pop().ok_or(ErrorCode::InvalidRequest)?;
+    let mut known = items.pop().ok_or(ErrorCode::InvalidRequest)?;
+    known.offered = true;
     if known.item.is_folder() {
         return Err(ErrorCode::InvalidRequest.into());
     }
@@ -408,12 +416,14 @@ pub fn suggest(plans: &Plans, job: &Job, item: &ItemRef) -> Result<bool> {
         language(&job.language)?
     );
     let data = Data::new();
-    let parts = show(job, &data, &known, glimpse(job, &known)?);
+    let mut parts = vec![];
+    let pictures = show(job, &data, &known, glimpse(job, &known)?, &mut parts);
     if parts.is_empty() {
         return Err(ErrorCode::ConsentRequired.into());
     }
     let schema = object(json!({ "names": list(json!({ "type": "string" })) }));
-    let answer: Option<Value> = ask(job, task + &data.rule(), parts, schema, 500)?;
+    let system = task + &data.rule();
+    let answer: Option<Value> = ask_seeing(job, system, parts, pictures, schema, 500)?;
     let answer = answer.ok_or(ErrorCode::Internal)?;
     let beside = known.item.clone();
     let mut existing = job.wait(move |_| names_beside([&beside].into_iter()), || {})?;
@@ -424,9 +434,12 @@ pub fn suggest(plans: &Plans, job: &Job, item: &ItemRef) -> Result<bool> {
     for name in written.filter_map(Value::as_str) {
         let (stem, end) = names::split(name);
         let same = !extension.is_empty() && names::key(end) == names::key(extension);
-        let Some(stem) = names::clean(if same { stem } else { name }) else {
+        let Some(mut stem) = names::label(if same { stem } else { name }) else {
             continue;
         };
+        if extension.is_empty() {
+            stem = stem.replace('.', "_");
+        }
         if !stems.iter().any(|s| names::key(s) == names::key(&stem)) {
             stems.push(stem);
         }

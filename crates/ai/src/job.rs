@@ -1,6 +1,6 @@
 //! What one task works with.
 
-use crate::model::{Model, Part, tokens};
+use crate::model::{Answer, Model, Part, Prompt, tokens};
 use crate::searches::Searches;
 use gf_access::Closed;
 use gf_contracts::ai::{AiUpdate, ReadCategory};
@@ -12,7 +12,8 @@ use gf_contracts::path::path_text;
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, ItemRef, TimestampMs};
 use gf_runtime::{CancelToken, Context, Result};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -22,23 +23,40 @@ const PICTURE_SIZE: u32 = 512;
 pub const CHECK_EVERY: Duration = Duration::from_millis(50);
 
 /// A request that was checked: the model is ready, and the user allowed what it reads.
+#[derive(Clone)]
 pub struct Job<'a> {
     pub ctx: &'a Context,
     /// Receives every result.
     pub report: &'a (dyn Fn(AiUpdate) + Sync),
     pub model: &'a dyn Model,
+    /// Of the whole task.
+    pub task: &'a CancelToken,
+    /// Can also end only a part of the task.
     pub cancel: &'a CancelToken,
     /// Everything else must not reach the model.
     pub allowed: Vec<ReadCategory>,
     /// Of what the model writes for the user, as a BCP 47 tag.
     pub language: String,
     pub closed: Closed,
+    /// Whether the model turned out not to accept pictures.
+    pub blind: Arc<AtomicBool>,
     pub searches: &'a Searches,
 }
 
 impl Job<'_> {
+    /// Every question to the model goes through here.
+    pub fn ask(&self, prompt: &Prompt, written: &mut dyn FnMut(&str)) -> Result<Answer> {
+        self.task.check()?;
+        self.model.ask(prompt, self.cancel, written)
+    }
+
     pub fn may_read(&self, category: ReadCategory) -> bool {
         self.allowed.contains(&category)
+    }
+
+    /// Whether pictures are of use where the task can do without them.
+    pub fn sees(&self) -> bool {
+        self.may_read(ReadCategory::Images) && !self.blind.load(Ordering::Relaxed)
     }
 
     /// Fails with `excluded` for an item in a closed folder.
@@ -77,9 +95,7 @@ impl Job<'_> {
     /// did not allow it.
     pub fn glimpse(&self, item: &Item, longest: usize) -> Result<Option<Part>> {
         let seen = match item.kind {
-            FileKind::Image | FileKind::Video | FileKind::Design
-                if self.may_read(ReadCategory::Images) =>
-            {
+            FileKind::Image | FileKind::Video | FileKind::Design if self.sees() => {
                 self.picture(item).map(Part::Picture)
             }
             FileKind::Document
@@ -155,6 +171,9 @@ impl Job<'_> {
         ask: impl FnOnce(&Context) -> Result<T> + Send + 'static,
         stop: impl Fn(),
     ) -> Result<T> {
+        // The user may have withdrawn a permission.
+        let task = self.task.clone();
+        let ask = move |ctx: &Context| task.check().and_then(|()| ask(ctx));
         wait(self.ctx, self.cancel, ask, stop)
     }
 }
