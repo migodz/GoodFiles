@@ -315,9 +315,9 @@
 | 状态 | 图标 | 标题 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “索引已是最新”（`settings.index.status.upToDate`） | “重建索引”（`settings.index.rebuild`） |
-| 建立中 | 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`）。百分比为本次建立索引的各位置 `progress` 的平均值，已完成的位置按 100% 计算，向下取整；任一未完成的位置没有进度时，显示“正在建立索引”（`settings.index.status.buildingUnknown`） | “暂停索引”（`settings.index.pause`） |
-| 重建中 | 进度环，`text-secondary` | “正在重建索引，已完成 {percent}”（`settings.index.status.rebuilding`）。百分比的算法同上，没有进度时显示“正在重建索引”（`settings.index.status.rebuildingUnknown`） | “暂停索引” |
-| 更新中 | 进度环，`text-secondary` | “正在更新索引”（`settings.index.status.updating`） | “暂停索引” |
+| 建立中 | 24 px 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`）。百分比为本次建立索引的各位置 `progress` 的平均值，已完成的位置按 100% 计算，向下取整；任一未完成的位置没有进度时，显示“正在建立索引”（`settings.index.status.buildingUnknown`） | “暂停索引”（`settings.index.pause`） |
+| 重建中 | 24 px 进度环，`text-secondary` | “正在重建索引，已完成 {percent}”（`settings.index.status.rebuilding`）。百分比的算法同上，没有进度时显示“正在重建索引”（`settings.index.status.rebuildingUnknown`） | “暂停索引” |
+| 更新中 | 24 px 进度环，`text-secondary` | “正在更新索引”（`settings.index.status.updating`） | “暂停索引” |
 | 已暂停 | `pause`（fill），16 px，`text-secondary` | “索引已暂停”（`settings.index.status.paused`） | “继续索引”（`settings.index.resume`） |
 | 失败 | `warning-circle`，20 px，`danger` | “索引未能更新”（`settings.index.status.failed`） | “重建索引” |
 | 未连接 | `cloud-slash`，18 px，`text-secondary` | “索引位置未连接”（`settings.index.status.offline`），已启用的位置均未连接时显示 | “重建索引”，不可用 |
@@ -720,9 +720,9 @@
 | 状态 | 图标 | 文字 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “已是最新版本，上次检查：{time}”（`settings.about.upToDate`） | “检查更新”（`settings.about.checkUpdates`） |
-| 检查中 | 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，处理中 |
+| 检查中 | 14 px 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，处理中 |
 | 有可用更新 | `info`，`text-secondary` | “有可用更新：{version}”（`settings.about.available`） | “下载”（`settings.about.download`）。“自动更新”开启时直接进入“下载中”，不显示此状态 |
-| 下载中 | 进度环 | “正在下载更新，已完成 {percent}”（`settings.about.downloading`） | 不显示 |
+| 下载中 | 14 px 进度环 | “正在下载更新，已完成 {percent}”（`settings.about.downloading`） | 不显示 |
 | 已下载 | `check-circle`（fill），`success` | “更新已下载，重新启动 GoodFiles 后安装。”（`settings.about.ready`） | “重新启动”（`settings.about.restart`） |
 | 失败 | `warning-circle`，`danger` | `error.updateCheckFailed` 或 `error.updateFailed` | “重试”（`common.retry`） |
 

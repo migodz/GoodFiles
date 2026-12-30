@@ -1334,7 +1334,7 @@
   "error.transferVerifyFailedAction": "重新复制",
   "error.indexPaused": "索引已暂停，搜索结果可能不完整。",
   "error.indexPausedAction": "继续索引",
-  "error.indexFailed": "索引未能更新，搜索结果可能不完整。请重建索引。",
+  "error.indexFailed": "索引未能更新，搜索结果可能不完整。",
   "error.indexFailedAction": "重建索引",
   "error.indexRebuilding": "正在重建索引，已完成 {percent}。搜索结果可能不是最新。",
   "error.modelNotInstalled": "尚未安装本地模型，AI 功能无法使用。下载需要 {size} 空间。",

@@ -38,15 +38,31 @@
 ### 状态
 
 - 首个结果始终为当前结果，结果更新后重新定位到首项。使用 ↑ 或 ↓ 选择后，结果更新时保留当前项；该项已不在结果中时回到首项。
-- 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），结果陆续加入，页脚左侧按下述规则显示进度。搜索结束后，如有无法读取的文件夹，横幅改为警告样式，内容为“{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`），没有操作按钮。搜索提前中止时，保留已有结果，横幅内容为“搜索未完成，结果可能不完整。”（`search.stoppedEarly`），操作为“重试”（`common.retry`）。
-- 索引状态只考虑与搜索范围重叠的已启用位置，即位于范围内或包含该范围的位置。各位置的状态不同时，按[搜索与索引](settings.md#搜索与索引-settings-index)规定的顺序采用首个符合的状态。索引建立中（包括尚未开始）和更新中时，列表顶部显示 `search.indexingNotice`，没有操作按钮；索引暂停（`IndexStatus.paused` 为真）、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。“重建索引”须先经[确认](settings.md#搜索与索引-settings-index)。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。重建期间使用原有索引，可以继续搜索。
-- 每次只显示一个横幅。多种情况同时存在时，依次优先显示搜索提前中止、文件夹无法读取、位置未编入索引、索引状态。
+- 结果可能不完整或需要更多时间时，列表顶部显示[横幅](#横幅)，结果照常显示。搜索未编入索引的位置时，结果陆续加入，页脚左侧按下述规则显示进度。
+- 索引状态只考虑与搜索范围重叠的已启用位置，即位于范围内或包含该范围的位置。各位置的状态不同时，按[搜索与索引](settings.md#搜索与索引-settings-index)规定的顺序采用首个符合的状态。重建期间使用原有索引，可以继续搜索。
 - 输入中有不能识别或不支持的条件时，页脚左侧在结果数量之后间隔 12 显示“未生效的条件：{conditions}”（`search.ignoredConditions`），12 px `text-secondary`，多个条件按[列表](../copy.md#3-消息与参数)的格式连接。为避免输入过程中闪烁，停止输入 500 ms 后显示，条件有效后立即移除。超出可用宽度时在末尾截断，工具提示显示全部内容。这些条件不影响结果。[结果标签页](#结果标签页)中显示在摘要行的结果数量之后。
-- 横幅宽 492，样式见[横幅](../components.md#22-选项卡横幅与设置行)，随列表滚动。搜索完成且没有匹配项时不显示横幅，改用[无搜索结果](#无搜索结果-search-empty)中的说明。
 - 文件与文件夹合计最多显示 40 项，命令与设置各最多 20 项。
 - 显示搜索结果时，页脚左侧为结果数量（`search.resultCount`），各页面另有规定的除外。已显示的行少于全部匹配项时，改为“显示前 40 项，共 60 项结果”（`search.resultCountListed`），前一个数量为各分组已显示的行数之和。
 - 搜索超过 300 ms 仍未完成时，页脚左侧改为 14 px 进度环与“正在搜索”（`search.inProgress`），间距 6；已得到部分结果时，文字为 `search.searching`。
 - 结果更新的规则见[反馈与读取](../interaction.md#7-反馈与读取)。更新后以 `aria.live.searchResults` 播报数量。
+
+### 横幅
+
+每次只显示一个横幅。多种情况同时存在时，显示下表中靠前的一项。
+
+| 情况 | 样式与图标 | 内容 | 操作 |
+|---|---|---|---|
+| 搜索提前中止，保留已有结果 | 警告，`warning-circle` | “搜索未完成，结果可能不完整。”（`search.stoppedEarly`） | “重试”（`common.retry`） |
+| 搜索结束后，有无法读取的文件夹 | 警告，`warning-circle` | “{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`） | 无 |
+| 搜索范围未编入索引 | 一般，`magnifying-glass` | ““{folder}”未编入索引，搜索所需时间会增加。”（`search.notIndexedNotice`） | “编入索引”（`search.addToIndex`） |
+| 索引已暂停（`IndexStatus.paused` 为真） | 一般，`pause`（fill），16 px | “索引已暂停，搜索结果可能不完整。”（`error.indexPaused`） | “继续索引”（`error.indexPausedAction`） |
+| 索引更新失败 | 警告，`warning-circle` | “索引未能更新，搜索结果可能不完整。”（`error.indexFailed`） | “重建索引”（`error.indexFailedAction`），须先经[确认](settings.md#搜索与索引-settings-index) |
+| 正在重建索引 | 一般，14 px 进度环 | “正在重建索引，已完成 {percent}。搜索结果可能不是最新。”（`error.indexRebuilding`），没有进度时为 `error.indexRebuildingUnknown`。百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index) | 无 |
+| 索引建立中（包括尚未开始）或更新中 | 一般，14 px 进度环 | “索引正在更新，结果可能不完整。”（`search.indexingNotice`） | 无 |
+
+- 采用列表内部的[横幅](../components.md#22-选项卡横幅与设置行)样式。一般样式为 `tag-gray-soft` 底、`tag-gray` 文字，警告样式为 `tag-amber-soft` 底、`tag-amber` 文字，图标与文字颜色相同。图标为 20 px，表中另有规定的除外，均在 20 px 宽的区域内居中。
+- 宽度与结果行相同，1440 × 900 时为 492，1280 × 720 时为 440，与上方内容间隔 10。左内边距 14，右内边距 12，间距 12。文字为 14 / 20 / 500，最多两行，超出时在末尾截断，工具提示显示全部内容。操作为高 32 的次要按钮，垂直居中。
+- 横幅随列表滚动。搜索完成且没有匹配项时不显示横幅，改用[无搜索结果](#无搜索结果-search-empty)中的说明。
 
 ### 操作
 
@@ -406,14 +422,14 @@
 | 使用 AI 查找 | `sparkle` | `search.searchAi`、`search.searchAiDescription` | Ctrl J |
 
 - 标题中的输入内容超过 24 个字符时，在末尾截断。
-- 存在应以[横幅](#状态)显示的情况时，说明优先显示横幅的内容，不再显示搜索范围。横幅有操作时，该操作作为首个操作项，图标为 `warning-circle`，只有名称，在行内垂直居中，没有键帽。位置未编入索引时除外，说明仍为搜索范围，也不列出“编入索引”。
+- 存在应以[横幅](#横幅)显示的情况时，说明优先显示横幅的内容，不再显示搜索范围。横幅有操作时，该操作作为首个操作项，图标为 `warning-circle`，只有名称，在行内垂直居中，没有键帽。位置未编入索引时除外，说明仍为搜索范围，也不列出“编入索引”。
 - 范围为全部位置时，搜索范围的说明为 `search.emptyScopeAll`，不显示“搜索全部位置”，Ctrl Enter 不执行操作。
 - 已搜索文件内容时，不显示“搜索文件内容”。AI 功能关闭时，不显示“使用 AI 查找”。
 
 ### 状态
 
 - 操作项悬停为 `surface-hover`，当前项为 `surface-selected`，描边不变。显示时没有当前项。
-- **搜索失败：** 搜索提前中止，并且没有任何匹配项时，沿用本页的图标、标题与说明的位置。图标为 `warning-circle`，标题为“搜索未完成”（`search.failedTitle`），说明为“暂时无法读取搜索结果，请重试。”（`search.failedDescription`），操作项改为居中的“重试”次要按钮（`common.retry`），上间距 28。页脚左侧不显示数量，右侧为 Enter 与“重试”、Esc 与“清除”。在输入框中按 Enter 执行“重试”，焦点保持在输入框；Ctrl Enter、Ctrl Shift F、Ctrl J 不执行操作。已有部分匹配项时，以列表与[横幅](#状态)显示。
+- **搜索失败：** 搜索提前中止，并且没有任何匹配项时，沿用本页图标、标题与说明的位置和样式，图标改为 28 px `warning-circle`，颜色仍为 `text-secondary`。标题为“搜索未完成”（`search.failedTitle`），说明为“暂时无法读取搜索结果，请重试。”（`search.failedDescription`），操作项改为居中的“重试”次要按钮（`common.retry`），高 32，上间距 28。页脚左侧不显示数量，右侧为 Enter 与“重试”、Esc 与“清除”。在输入框中按 Enter 执行“重试”，焦点保持在输入框；Ctrl Enter、Ctrl Shift F、Ctrl J 不执行操作。已有部分匹配项时，以列表与[横幅](#横幅)显示。
 - 继续输入并得到结果后，立即改为结果列表，对话框尺寸不变。
 
 ### 操作
