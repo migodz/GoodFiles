@@ -73,7 +73,10 @@ export interface MenuProps {
   /** Read out when the menu opens. */
   label: string;
   entries: readonly MenuEntry[];
-  /** A point for the menu of the right mouse button. With a new object the menu opens again. */
+  /**
+   * A point for the menu of the right mouse button. With another object the menu opens again,
+   * so keep it in a state instead of writing it down where the menu is rendered.
+   */
   anchor: Anchor;
   align?: "start" | "end";
   /** For what is in it already: the keyboard starts at the first entry, or at the chosen one. */
@@ -112,6 +115,7 @@ function OpenMenu(props: MenuProps) {
     anchor,
     point ? { side: "point" } : { side: "below", align, gap: 6 },
     onClose,
+    byKey,
   );
   const [levels, setLevels] = useState<readonly Level[]>(() => {
     const actions = entries.filter(isAction);
@@ -152,6 +156,8 @@ function OpenMenu(props: MenuProps) {
   };
   const openItems = (depth: number, action: MenuAction, byKey: boolean) => {
     if (open[depth + 1]?.id !== action.id) action.onOpen?.();
+    // It can cover the pointer, which chooses in it only once it has moved there.
+    pointer.current.over = null;
     setLevels([
       ...open.slice(0, depth),
       { id: open[depth]?.id ?? "", active: action.id, entered: true },
