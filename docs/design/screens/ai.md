@@ -176,7 +176,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 - 结果数量与范围为 `ai.searchResultScope`；没有网络位置时为 `ai.searchResultScopeLocal`。
 - 结果默认按相关程度排列，不分组。匹配说明由模型生成，使用界面语言。
 - 预览面板的属性依次为标签（`preview.tags`）、类型（`preview.typeWithSheets` 等）、修改日期（`preview.modified`）、位置（`preview.location`），不显示大小、备注、目录和工作表。
-- “匹配依据”（`ai.searchReason`）位于 1 px `line` 之后，标题 13 / 20 `text-tertiary`。每个条件对应一行，13 / 22，间距 8，行首为 15 px `check`，粗体，`success`，间距 9。依据为该项目的实际取值：类型为 `ai.searchReasonType`，修改日期为 `ai.searchReasonModified`，大小为 `ai.searchReasonSize`；标签包括该项目符合条件的标签和条件中排除的标签，多个标签按列表的格式连接；两种均有时合并为一行（`ai.searchReasonTag`），只有一种时为 `ai.searchReasonTagged` 或 `ai.searchReasonNotTagged`；内容条件由模型生成。
+- “匹配依据”（`ai.searchReason`）位于 1 px `line` 之后，标题 13 / 20 `text-tertiary`。每个条件对应一行，13 / 22，间距 8，行首为 15 px `check`，粗体，`success`，间距 9。依据为该项目的实际取值：类型为 `ai.searchReasonType`（类型与扩展名两个条件合并为一行），修改日期为 `ai.searchReasonModified`，大小为 `ai.searchReasonSize`；标签包括该项目符合条件的标签和条件中排除的标签，多个标签按列表的格式连接；两种均有时合并为一行（`ai.searchReasonTag`），只有一种时为 `ai.searchReasonTagged` 或 `ai.searchReasonNotTagged`；内容条件由模型生成。
 
 ### 状态
 

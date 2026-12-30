@@ -1040,8 +1040,8 @@
   "settings.privacy.protected.description": "Needs administrator permission, for the current action only.",
   "settings.privacy.protected.ask": "Ask",
   "settings.privacy.protected.never": "Never",
-  "settings.privacy.crashReports.title": "Send crash reports",
-  "settings.privacy.crashReports.description": "Never includes file names, paths or contents.",
+  "settings.privacy.crashReports.title": "Crash reports",
+  "settings.privacy.crashReports.description": "Kept on this device only. Never include file names, paths or contents.",
   "settings.about.version": "Version {version} (64-bit)",
   "settings.about.upToDate": "Up to date. Last checked {time}",
   "settings.about.checkUpdates": "Check for updates",
@@ -1058,7 +1058,7 @@
   "settings.about.channel.preview": "Preview",
   "settings.about.sectionSettings": "Settings",
   "settings.about.backup.title": "Back up and transfer",
-  "settings.about.backup.description": "Appearance, shortcuts, tags and favorites. Files aren’t included.",
+  "settings.about.backup.description": "Appearance, shortcuts, tags and favorites. Not files, AI, MCP or history limits.",
   "settings.about.backup.import": "Import…",
   "settings.about.backup.export": "Export…",
   "settings.about.restore.title": "Restore default settings",
@@ -1951,5 +1951,7 @@
   "ai.searchReasonType": "Type is “{type}”",
   "ai.searchReasonSize": "Size is {size}",
   "ai.searchReasonTagged": "Tagged “{tag}”",
-  "ai.searchReasonNotTagged": "Not tagged “{tag}”"
+  "ai.searchReasonNotTagged": "Not tagged “{tag}”",
+  "settings.privacy.crashReports.open": "Open folder",
+  "settings.privacy.crashReports.empty": "No crash reports"
 }
