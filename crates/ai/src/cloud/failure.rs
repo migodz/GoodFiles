@@ -103,7 +103,10 @@ fn known(body: &Value) -> Option<ErrorCode> {
             }
             "api_key_invalid" | "invalid_api_key" => ErrorCode::Unauthorized,
             "model_not_found" | "modelnotfound" | "1211" => ErrorCode::ModelMissing,
-            "context_length_exceeded" | "1261" => ErrorCode::TooLarge,
+            // The last one is of llama-server.
+            "context_length_exceeded" | "1261" | "exceed_context_size_error" => {
+                ErrorCode::TooLarge
+            }
             // The service does not want to answer this.
             "content_filter"
             | "data_inspection_failed"
