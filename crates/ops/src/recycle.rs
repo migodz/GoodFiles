@@ -45,7 +45,7 @@ mod windows_only;
 pub use bins::Bins;
 #[cfg(not(windows))]
 pub use elsewhere::{System, accepts, forget, original, place, refresh, user};
-pub use records::{delete, list};
+pub use records::{Record, delete, listed, read_listed};
 #[cfg(windows)]
 pub use {
     drives::System,

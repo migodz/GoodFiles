@@ -38,7 +38,7 @@ pub fn place(_id: &str) -> Result<PathBuf> {
     absent()
 }
 
-pub fn original(_place: &Path) -> Result<PathBuf> {
+pub fn original(_place: &Path) -> Result<(PathBuf, i64)> {
     absent()
 }
 

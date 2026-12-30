@@ -15,7 +15,8 @@ pub fn fill(place: &Place, drive: &str) {
 }
 
 fn list(place: &Place, drive: &str) -> Vec<Recycled> {
-    recycle::list(&[place.at(drive)], &|| Ok(())).unwrap()
+    let found = recycle::listed(&[place.at(drive)]).unwrap();
+    recycle::read_listed(&found, &|| Ok(())).unwrap()
 }
 
 /// Items in the bin of a drive.
@@ -24,7 +25,7 @@ pub fn items(place: &Place, drive: &str) -> usize {
 }
 
 #[test]
-fn emptying_leaves_what_was_not_there_when_it_began() {
+fn emptying_leaves_what_was_not_there_when_it_was_asked_for() {
     let place = Place::new();
     fill(&place, "C");
     fill(&place, "D");
@@ -37,7 +38,9 @@ fn emptying_leaves_what_was_not_there_when_it_began() {
     disk.at_step(2, move || {
         put(&late, "LATE", &late.join("late"), start());
     });
-    let mut work = EmptyRecycleBin::new(vec![root.clone()]);
+    let mut work = EmptyRecycleBin::new(std::slice::from_ref(&root)).unwrap();
+    // While the operation waits for its turn.
+    put(&root, "EARLY", &root.join("early"), start() - 1);
     let (result, notes) = place.run_on(&disk, &mut work, &Conflicts::new(None));
     assert!(disk.happened());
     assert_eq!(result.unwrap(), []);
@@ -45,7 +48,7 @@ fn emptying_leaves_what_was_not_there_when_it_began() {
     let known = [root.join("folder"), root.join("gone").join("file")];
     assert!(lock(&notes.current).iter().all(|path| known.contains(path)));
     let left: Vec<_> = list(&place, "C").into_iter().map(|i| i.original).collect();
-    assert_eq!(left, [root.join("late")]);
+    assert_eq!(left, [root.join("late"), root.join("early")]);
     assert!(odd.exists());
     assert_eq!(items(&place, "D"), 2);
 }
@@ -69,7 +72,7 @@ fn emptying_ends_when_it_is_cancelled() {
         watch: &Notes::default(),
         conflicts: &Conflicts::new(None),
     };
-    let result = EmptyRecycleBin::new(vec![root]).run(&tools);
+    let result = EmptyRecycleBin::new(&[root]).unwrap().run(&tools);
     assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
     running.finish(End::Cancelled, 0).unwrap();
     let left = items(&place, "C");
@@ -82,11 +85,14 @@ fn everything_goes_back_or_into_one_folder() {
     fill(&place, "C");
     fill(&place, "D");
     let roots = vec![place.at("C"), place.at("D")];
-    assert_eq!(place.run(&mut Restore::all(roots)).0, []);
+    let mut work = Restore::all(&roots).unwrap();
+    put(&place.at("C"), "LATE", &place.at("C/late"), start());
+    assert_eq!(place.run(&mut work).0, []);
     for path in ["C/gone/file", "C/folder/inside", "D/gone/file"] {
         assert!(place.has(path), "{path}");
     }
-    assert_eq!(items(&place, "C") + items(&place, "D"), 0);
+    assert!(!place.has("C/late"));
+    assert_eq!((items(&place, "C"), items(&place, "D")), (1, 0));
 
     let place = Place::new();
     place.put("bin/0-gone%x", "x");
@@ -101,4 +107,47 @@ fn everything_goes_back_or_into_one_folder() {
     texts.sort();
     assert_eq!(texts, ["another", "x"]);
     assert!(!place.has("gone") && !place.has("other"));
+}
+
+#[test]
+fn of_items_from_one_path_the_last_one_gets_its_name() {
+    let place = Place::new();
+    // In no useful order, and with one below another.
+    place.put("bin/5-x.txt", "middle");
+    place.put("bin/9-x.txt", "last");
+    place.put("bin/2-x.txt", "first");
+    place.put("bin/3-f/inside", "older folder");
+    place.put("bin/7-f/inside", "newer folder");
+    place.put("bin/1-f%below", "below");
+    let places = ["5-x.txt", "9-x.txt", "2-x.txt", "3-f", "7-f", "1-f%below"];
+    let places = places.map(|name| place.at(&format!("bin/{name}")));
+    let mut work = Restore::of(places.into(), original);
+    let conflicts = Conflicts::new(None);
+    let asked = std::thread::scope(|scope| {
+        let answer = scope.spawn(|| {
+            let mut asked = vec![];
+            while asked.len() < 3 {
+                for conflict in conflicts.open(10) {
+                    asked.push(conflict.keep_both_name);
+                    let decision = ConflictDecision {
+                        conflict: conflict.id,
+                        resolution: Resolution::KeepBoth,
+                    };
+                    conflicts.decide(&[decision], None).unwrap();
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            asked
+        });
+        let (result, _) = place.run_on(&place.disk(), &mut work, &conflicts);
+        assert_eq!(result.unwrap(), []);
+        answer.join().unwrap()
+    });
+    assert_eq!(asked.len(), 3);
+    assert_eq!(place.text("x.txt"), "last");
+    assert_eq!(place.text("x (2).txt"), "middle");
+    assert_eq!(place.text("x (3).txt"), "first");
+    assert_eq!(place.text("f/inside"), "newer folder");
+    assert_eq!(place.text("f (2)/inside"), "older folder");
+    assert_eq!(place.text("f/below"), "below");
 }

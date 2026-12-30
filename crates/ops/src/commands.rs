@@ -275,7 +275,7 @@ pub fn plan(
         }
         Operation::RestoreAll { scope } => {
             kind = OperationKind::Restore;
-            Box::new(Restore::all(recycle::choose(&scope)?))
+            Box::new(Restore::all(&recycle::choose(&scope)?)?)
         }
         Operation::RestoreVersion {
             version,
@@ -294,7 +294,7 @@ pub fn plan(
         }
         Operation::EmptyRecycleBin { scope } => {
             kind = OperationKind::Purge;
-            Box::new(EmptyRecycleBin::new(recycle::choose(&scope)?))
+            Box::new(EmptyRecycleBin::new(&recycle::choose(&scope)?)?)
         }
     };
     Ok(Plan {
