@@ -26,6 +26,8 @@ gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
 
 rayon = "1"
+# The one SQLite of the application, built from source so that every computer has the same.
+rusqlite = { version = "0.44", default-features = false, features = ["bundled", "cache"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ts-rs = "12"
