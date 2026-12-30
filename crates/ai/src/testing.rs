@@ -10,8 +10,7 @@ use gf_access::Folders;
 use gf_contracts::ai::{AiUpdate, ReadCategory};
 use gf_contracts::browse::{GetLocations, Locations};
 use gf_contracts::library::{
-    Favorites, FindTagged, GetFavorites, GetFrequent, GetTags, ItemRecord, ItemRecords, RecentItem,
-    RecentItems, Tag, TagColor, TagList,
+    Favorites, GetFavorites, GetFrequent, GetTags, RecentItem, RecentItems, Tag, TagColor, TagList,
 };
 use gf_contracts::media::{
     CancelExtraction, ExtractText, ExtractedText, GetPicture, GetPreview, GetProperties, Paragraph,
@@ -181,7 +180,12 @@ impl Files {
                 SearchScope::Names => name.contains(&params.text),
                 SearchScope::Contents => excerpt.is_some(),
             };
+            let has = |tag: &String| {
+                let tagged = self.tagged.lock().unwrap();
+                tagged.get(tag).is_some_and(|paths| paths.contains(path))
+            };
             let fits = (filters.kinds.is_empty() || filters.kinds.contains(&kind))
+                && !filters.without_tags.iter().any(has)
                 && filters.within.as_ref().is_none_or(|w| path.starts_with(w));
             if found && fits {
                 hits.push(SearchHit {
@@ -210,6 +214,7 @@ impl Files {
             reading: None,
             skipped: 0,
             error: None,
+            ignored: vec![],
         }
     }
 }
@@ -329,19 +334,6 @@ impl Files {
             };
             let tags = vec![tag("t1", "已归档"), tag("t2", "Important")];
             Ok(TagList { tags })
-        });
-        let files = self.clone();
-        builder.command::<FindTagged>(move |_, params| {
-            let tagged = files.tagged.lock().unwrap();
-            let paths = tagged.get(&params.tag).cloned().unwrap_or_default();
-            let record = |path| ItemRecord {
-                path,
-                tags: vec![params.tag.clone()],
-                note: None,
-                view: None,
-            };
-            let items = paths.into_iter().map(record).collect();
-            Ok(ItemRecords { items })
         });
         let files = self.clone();
         builder.command::<GetFavorites>(move |_, _| {
