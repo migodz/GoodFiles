@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { compare, percentile } from "./stats";
+import { compare, judge, percentile, type Samples } from "./stats";
 
 test("percentiles take a measured value", () => {
   const values = [5, 1, 4, 2, 3];
@@ -129,4 +129,61 @@ test("a few samples with missing rows are worse than none", () => {
   expect(worse(0, 0)).toBe(false);
   expect(worse(0.01, 0.015)).toBe(false);
   expect(worse(0.01, 0.03)).toBe(true);
+});
+
+/** Key presses, of which `share` wait for the next frame. */
+const keys = (share: number) => mixed(400, 3.3, 15, share);
+
+const twice = async (before: number[], after: number[], again: [number[], number[]]) => {
+  const samples: [Samples, Samples] = [
+    { key: [...before], sort: [30, 30, 30] },
+    { key: [...after], sort: [30, 30, 30] },
+  ];
+  const asked: string[][] = [];
+  const verdict = await judge(...samples, async (names) => {
+    asked.push(names);
+    samples[0].key?.push(...again[0]);
+    samples[1].key?.push(...again[1]);
+  });
+  return { ...verdict, asked };
+};
+
+test("a build that is not worse is measured once", async () => {
+  const { asked, comparisons, worse } = await twice(keys(0.06), keys(0.07), [[], []]);
+  expect(asked).toEqual([]);
+  expect(comparisons).toHaveLength(1);
+  expect(worse).toEqual([]);
+});
+
+test("a chance difference is gone with twice the samples", async () => {
+  // The shares of two measurements of the same build.
+  const { asked, comparisons, worse } = await twice(keys(0.035), keys(0.085), [
+    keys(0.07),
+    keys(0.06),
+  ]);
+  expect(asked).toEqual([["key"]]);
+  expect(comparisons[0]?.find(({ name }) => name === "key")?.worse).toBe(true);
+  expect(worse).toEqual([]);
+});
+
+test("a build that stays worse is worse", async () => {
+  const slower = mixed(400, 3.3, 30, 0.1);
+  const { comparisons, worse } = await twice(keys(0.06), slower, [keys(0.06), slower]);
+  expect(comparisons).toHaveLength(2);
+  expect(worse).toEqual(["key"]);
+});
+
+test("a measure that is missing stays missing", async () => {
+  const { worse } = await judge({ start: [1, 1, 1] }, {}, async () => undefined);
+  expect(worse).toEqual(["start"]);
+});
+
+test("a measure that only the second measurement finds worse does not count", async () => {
+  const before: Samples = { a: [10, 10, 10], b: [10, 10, 10] };
+  const after: Samples = { a: [30, 30, 30], b: [10, 10, 10] };
+  const { comparisons, worse } = await judge(before, after, async () => {
+    after.b = [30, 30, 30];
+  });
+  expect(comparisons[1]?.filter((change) => change.worse)).toHaveLength(2);
+  expect(worse).toEqual(["a"]);
 });

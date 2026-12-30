@@ -126,3 +126,32 @@ export function compare(before: Samples, after: Samples): Change[] {
       };
     });
 }
+
+export interface Verdict {
+  /** One comparison, or two when the first one found something worse. */
+  comparisons: Change[][];
+  /** Names of what is worse in every comparison. */
+  worse: string[];
+}
+
+/**
+ * Compares two builds, and measures again before it calls one worse. The share of key presses
+ * that wait for the next frame differs from start to start by more than chance explains, so ten
+ * starts of the same build are sometimes "worse" than ten others. `measureAgain` adds samples to
+ * both builds for the named measures; all samples together then decide. A measure that seems
+ * worse only in the second comparison is shown, but does not count.
+ */
+export async function judge(
+  before: Samples,
+  after: Samples,
+  measureAgain: (names: string[]) => Promise<void>,
+): Promise<Verdict> {
+  const names = (changes: Change[]) => changes.filter(({ worse }) => worse).map(({ name }) => name);
+  const first = compare(before, after);
+  const suspects = names(first);
+  if (suspects.length === 0) return { comparisons: [first], worse: [] };
+  await measureAgain(suspects);
+  const second = compare(before, after);
+  const still = new Set(names(second));
+  return { comparisons: [first, second], worse: suspects.filter((name) => still.has(name)) };
+}

@@ -27,7 +27,7 @@ import {
   selectAll,
   sort,
 } from "./measures.ts";
-import { budgets, compare, percentile, type Samples } from "./stats.ts";
+import { budgets, judge, percentile, type Samples } from "./stats.ts";
 
 const { values: options } = parseArgs({
   options: {
@@ -130,6 +130,10 @@ async function round(exe: string, files: string, data: string, samples: Samples)
   add(samples, "folder of 100,000: first screen", opened[3]?.durationMs);
 }
 
+/** What `lookAtRows` measures; the rest comes from `round`. */
+const ofRows = (name: string) =>
+  name.startsWith("scroll bar at rest") || name.endsWith("missing rows");
+
 /** Another start for what else can go wrong in a long list. Each start keeps its window short. */
 async function lookAtRows(exe: string, files: string, data: string, samples: Samples) {
   const app = await launchOnTop({ exe, data, folder: join(files, "files-100k") });
@@ -197,25 +201,45 @@ try {
     { name: "candidate", exe: options.app, samples: {} as Samples },
     ...(options.base ? [{ name: "base", exe: options.base, samples: {} as Samples }] : []),
   ];
-  // The first start of each build fills the caches and is not counted.
-  for (let i = 0; i <= Number(options.rounds); i++) {
-    for (const build of builds) {
-      const data = join(work, build.name);
-      mkdirSync(data, { recursive: true });
-      await round(build.exe, files, data, i === 0 ? {} : build.samples);
-      if (i > 0) await lookAtRows(build.exe, files, data, build.samples);
+  const measure = async (rounds: number, parts: { round: boolean; rows: boolean }) => {
+    for (let i = 0; i < rounds; i++) {
+      for (const { name, exe, samples } of builds) {
+        const data = join(work, name);
+        if (parts.round) await round(exe, files, data, samples);
+        if (parts.rows) await lookAtRows(exe, files, data, samples);
+      }
     }
+  };
+  // The first start of each build fills the caches and is not counted.
+  for (const { name, exe } of builds) {
+    const data = join(work, name);
+    mkdirSync(data, { recursive: true });
+    await round(exe, files, data, {});
   }
+  await measure(Number(options.rounds), { round: true, rows: true });
   const [candidate, base] = builds;
   if (!candidate) throw new Error("Nothing was measured");
   const met = report(candidate.name, candidate.samples);
   let failed = options.budgets && !met;
   if (base) {
     report(base.name, base.samples);
-    const changes = compare(base.samples, candidate.samples);
-    // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
-    console.table(changes);
-    failed ||= changes.some((change) => change.worse);
+    const { comparisons, worse } = await judge(base.samples, candidate.samples, async (names) => {
+      process.stdout.write(`\nPerhaps worse, so measured again: ${names.join(", ")}\n`);
+      const rows = names.filter(ofRows);
+      await measure(Number(options.rounds), {
+        round: rows.length < names.length,
+        rows: rows.length > 0,
+      });
+    });
+    for (const changes of comparisons) {
+      // biome-ignore lint/suspicious/noConsole: the table is the output of this tool
+      console.table(changes);
+    }
+    if (comparisons.length > 1) {
+      const result = worse.length > 0 ? `worse: ${worse.join(", ")}` : "nothing is worse";
+      process.stdout.write(`\nWith all samples of both measurements, ${result}\n`);
+    }
+    failed ||= worse.length > 0;
   }
   mkdirSync(join(options.out, ".."), { recursive: true });
   writeFileSync(
