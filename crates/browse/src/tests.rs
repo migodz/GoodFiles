@@ -1,4 +1,5 @@
 use super::*;
+use crate::folder::Folder;
 use gf_contracts::browse::{ChineseCollation, GetLocations, ListingParams, SortKey, ViewSpec};
 use gf_contracts::library::{GetFolderRecords, GetTags};
 use gf_runtime::{Context, Sink, WindowTask};
@@ -6,6 +7,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::hash::BuildHasher;
 use std::ops::Range;
+use std::sync::atomic::AtomicBool;
 use std::time::Instant;
 
 #[derive(Default)]
@@ -561,7 +563,7 @@ impl WithTags {
         // Windows does not tell letter cases apart.
         lock(&library.names).push("a.txt");
         let reports = Arc::new(Reports::default());
-        let browse = Arc::new(Browse::new(reports.clone(), LONG));
+        let browse = Arc::new(Browse::new(reports.clone(), LONG, None));
         let frames = Arc::new(Frames::default());
         let runtime = Builder::new()
             .module(Shared(browse.clone()))
@@ -1078,7 +1080,18 @@ fn groups_leave_just_before_the_order_with_the_same_revision() {
 
 /// Reports what a test tells it to, and counts the folders that are watched.
 #[derive(Default)]
-struct Reports(Mutex<Vec<watch::Listener>>, Arc<AtomicU32>);
+struct Reports(Mutex<Vec<watch::Listener>>, Arc<AtomicU32>, Network);
+
+/// Set when the folders are on a network.
+#[derive(Default)]
+struct Network {
+    used: AtomicBool,
+    gone: AtomicBool,
+    /// They are on drives that have their letters only while they are connected.
+    letters: AtomicBool,
+    /// While it is locked, folders with `silent` in their names do not answer.
+    silent: Mutex<()>,
+}
 
 struct Watching(Arc<AtomicU32>);
 
@@ -1090,10 +1103,27 @@ impl Drop for Watching {
 
 impl Source for Reports {
     fn watch(&self, folder: &Path, listener: watch::Listener) -> std::io::Result<Box<dyn Send>> {
+        if folder.to_string_lossy().contains("silent") {
+            drop(lock(&self.2.silent));
+        }
         fs::metadata(folder)?;
         lock(&self.0).push(listener);
         self.1.fetch_add(1, Ordering::Relaxed);
         Ok(Box::new(Watching(self.1.clone())))
+    }
+
+    fn place(&self, _: &Path) -> place::Place {
+        if self.2.letters.load(Ordering::Relaxed) && self.2.gone.load(Ordering::Relaxed) {
+            place::Place::Missing
+        } else if self.2.used.load(Ordering::Relaxed) {
+            place::Place::Network
+        } else {
+            place::Place::Local
+        }
+    }
+
+    fn is_connected(&self, _: &Path) -> bool {
+        !self.2.gone.load(Ordering::Relaxed)
     }
 }
 
@@ -1113,6 +1143,8 @@ struct Received {
     frames: Vec<Vec<u8>>,
     /// Errors of `browse.progress`, `None` when all is well again.
     progress: Vec<Option<String>>,
+    /// Times of `browse.sourceChanged`.
+    sources: Vec<Option<i64>>,
 }
 
 #[derive(Default)]
@@ -1123,6 +1155,9 @@ impl Sink for Window {
         if name == "browse.progress" {
             let code = data["error"]["code"].as_str().map(str::to_owned);
             lock(&self.0).progress.push(code);
+        }
+        if name == "browse.sourceChanged" {
+            lock(&self.0).sources.push(data["cachedAtMs"].as_i64());
         }
     }
     fn frame(&self, _: WindowId, bytes: Vec<u8>) {
@@ -1136,6 +1171,7 @@ struct Live {
     folder: PathBuf,
     reports: Arc<Reports>,
     browse: Arc<Browse>,
+    library: Arc<Tagged>,
     window: Arc<Window>,
     runtime: gf_runtime::Runtime,
     listing: ListingId,
@@ -1151,10 +1187,13 @@ impl Live {
         }
         let reports = Arc::new(Reports::default());
         let source = source.unwrap_or_else(|| reports.clone());
-        let browse = Arc::new(Browse::new(source, check));
+        let cache = folder.with_extension("cache");
+        let browse = Arc::new(Browse::new(source, check, Some(cache)));
+        let library = Arc::new(Tagged::default());
         let window = Arc::new(Window::default());
         let runtime = Builder::new()
             .module(Shared(browse.clone()))
+            .module(Library(library.clone()))
             .build(window.clone());
         let opened = runtime
             .context()
@@ -1169,6 +1208,7 @@ impl Live {
             folder,
             reports,
             browse,
+            library,
             window,
             runtime,
             listing: opened.listing,
@@ -1236,7 +1276,7 @@ impl Live {
 
     /// Only the test looks at the folder from now on.
     fn follow_by_hand(&self) -> (Arc<Open>, Context) {
-        self.browse.schedule.remove(self.listing);
+        self.browse.services.schedule.remove(self.listing);
         let open = self.browse.get(self.listing).unwrap();
         (open, self.runtime.context().for_window(WindowId(1)))
     }
@@ -1256,6 +1296,62 @@ impl Live {
     fn end(self) {
         self.runtime.window_closed(WindowId(1));
         let _ = fs::remove_dir_all(&self.folder);
+        let cache = self.folder.with_extension("cache");
+        if cache.exists() {
+            // A listing that was closed can still be storing its contents.
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = fs::remove_dir_all(cache);
+        }
+    }
+
+    /// A folder on a network, stored for the time without a connection.
+    fn network(name: &str, files: &[&str]) -> Self {
+        let reports = Arc::new(Reports::default());
+        reports.2.used.store(true, Ordering::Relaxed);
+        let source = Some(reports.clone() as Arc<dyn Source>);
+        let mut live = Self::new(name, files, source, Duration::from_millis(500));
+        live.reports = reports;
+        live.wait("a stored folder", |live| live.stored() == 1);
+        live
+    }
+
+    fn stored(&self) -> usize {
+        fs::read_dir(self.folder.with_extension("cache")).map_or(0, |files| {
+            files
+                .filter(|file| {
+                    let path = file.as_ref().unwrap().path();
+                    path.extension().is_some_and(|e| e == "folder")
+                })
+                .count()
+        })
+    }
+
+    fn disconnect(&self) {
+        self.reports.2.gone.store(true, Ordering::Relaxed);
+        move_folder(&self.folder, &self.folder.with_extension("away"));
+    }
+
+    fn connect(&self) {
+        move_folder(&self.folder.with_extension("away"), &self.folder);
+        self.reports.2.gone.store(false, Ordering::Relaxed);
+    }
+
+    fn open_again(&mut self, view: ViewSpec) -> Result<ListingOpened> {
+        let context = self.runtime.context().for_window(WindowId(1));
+        let listing = self.listing;
+        context.call::<CloseListing>(ListingParams { listing })?;
+        *lock(&self.window.0) = Received::default();
+        let opened = context.call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+            path: path_text(&self.folder),
+            view,
+            elevated: false,
+        })?;
+        self.listing = opened.listing;
+        Ok(opened)
+    }
+
+    fn sources(&self) -> Vec<Option<i64>> {
+        lock(&self.window.0).sources.clone()
     }
 }
 
@@ -1984,6 +2080,292 @@ fn operations_of_the_application_show_at_once_without_reports() {
     let number = |row: usize| live.rows()[row].0;
     let renamed = [0, 3, 2].map(|row| before[row].0);
     assert_eq!([number(0), number(3), number(4)], renamed);
+    live.end();
+}
+
+#[test]
+fn stored_contents_are_shown_without_a_connection() {
+    let mut live = Live::network("offline", &["a", "b"]);
+    live.disconnect();
+    let opened = live.open_again(view("")).unwrap();
+    assert!(opened.cached_at_ms.is_some() && opened.capabilities.is_network);
+    assert!(!opened.capabilities.can_write);
+    assert_eq!(live.names(), ["a", "b"]);
+    let numbers = live.rows();
+    lock(&live.library.names).push("b");
+    live.open_again(blue()).unwrap();
+    assert_eq!(live.names(), ["b"]);
+    live.open_again(view("")).unwrap();
+
+    fs::write(live.folder.with_extension("away").join("c"), "").unwrap();
+    live.connect();
+    live.wait("the folder itself", |live| live.names() == ["a", "b", "c"]);
+    assert_eq!(live.rows()[..2], numbers);
+    assert_eq!(live.sources(), [None]);
+    assert_eq!(live.progress(), []);
+    assert!(live.open_again(view("")).unwrap().capabilities.can_write);
+    live.end();
+}
+
+#[test]
+fn a_drive_without_its_letter_is_the_one_that_was_there() {
+    let mut live = Live::network("letters", &["a"]);
+    live.reports.2.letters.store(true, Ordering::Relaxed);
+    live.disconnect();
+    let opened = live.open_again(view("")).unwrap();
+    assert!(opened.cached_at_ms.is_some() && opened.capabilities.is_network);
+    // Longer than until it is tried again.
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!((live.sources(), live.progress()), (vec![], vec![]));
+    live.connect();
+    live.wait("the connection", |live| live.sources() == [None]);
+    // From here on it is stored and checked as before.
+    let stored = || live.browse.services.cache.as_ref()?.read(&live.folder);
+    let before = stored().unwrap().read_at;
+    fs::write(live.folder.join("b"), "").unwrap();
+    live.wait("a new file", |live| live.names() == ["a", "b"]);
+    live.disconnect();
+    live.wait("the loss", |live| live.sources().len() == 2);
+    // Closing stores what is not stored yet.
+    live.runtime.window_closed(WindowId(1));
+    let two = || stored().is_some_and(|stored| stored.folder.len() == 2);
+    let limit = Instant::now() + LONG;
+    while !two() {
+        assert!(Instant::now() < limit);
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(stored().unwrap().read_at > before);
+    live.connect();
+    live.end();
+}
+
+#[test]
+fn stored_contents_do_not_replace_those_that_were_read() {
+    let live = Live::network("overtaken", &["a"]);
+    let open = live.browse.get(live.listing).unwrap();
+    let context = live.runtime.context().for_window(WindowId(1));
+    let sent = lock(&live.window.0).frames.len();
+    assert_eq!(open.show_stored(&context), None);
+    assert_eq!(lock(&live.window.0).frames.len(), sent);
+    live.end();
+}
+
+#[test]
+fn contents_that_keep_changing_are_stored_now_and_then() {
+    let live = Live::network("interval", &["a"]);
+    let stored = || {
+        let stored = live.browse.services.cache.as_ref()?.read(&live.folder);
+        stored.map(|stored| stored.folder.len())
+    };
+    fs::write(live.folder.join("b"), "").unwrap();
+    live.reports.tell(|changes| changes.touch(&units("b")));
+    live.wait("a new file", |live| live.names().len() == 2);
+    // It is not written to the disk with every change.
+    assert_eq!(stored(), Some(1));
+    live.wait("the new contents", |_| stored() == Some(2));
+    live.end();
+}
+
+/// What goes wrong when a folder on a network is read.
+struct Failing {
+    /// Number of an error of Windows, or 0 when everything is well.
+    error: AtomicU32,
+    readings: AtomicU32,
+}
+
+impl Source for Failing {
+    fn watch(&self, _: &Path, _: watch::Listener) -> std::io::Result<Box<dyn Send>> {
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+    fn read(&self, folder: &Path, cancel: &gf_runtime::CancelToken) -> std::io::Result<Folder> {
+        self.readings.fetch_add(1, Ordering::Relaxed);
+        match self.error.load(Ordering::Relaxed) {
+            0 => read::folder(folder, cancel),
+            error => Err(std::io::Error::from_raw_os_error(error as i32)),
+        }
+    }
+    fn place(&self, _: &Path) -> place::Place {
+        place::Place::Network
+    }
+}
+
+#[test]
+fn a_login_that_is_refused_is_not_tried_again() {
+    const LOGON_FAILURE: u32 = 1326;
+    let source = Arc::new(Failing {
+        error: AtomicU32::new(0),
+        readings: AtomicU32::new(0),
+    });
+    let check = Duration::from_millis(200);
+    let mut live = Live::new("login", &["a"], Some(source.clone()), check);
+    live.wait("a stored folder", |live| live.stored() == 1);
+    source.error.store(LOGON_FAILURE, Ordering::Relaxed);
+    let refused = [Some("unauthorized".into())];
+    // While it is open, when it is opened with stored contents, and without them.
+    live.wait("an error", |live| live.progress() == refused);
+    assert_eq!(live.sources().len(), 1);
+    assert!(live.open_again(view("")).unwrap().cached_at_ms.is_some());
+    assert_eq!(
+        (live.names(), live.progress()),
+        (vec!["a".into()], refused.into())
+    );
+    let readings = source.readings.load(Ordering::Relaxed);
+    std::thread::sleep(check * 3);
+    assert_eq!(source.readings.load(Ordering::Relaxed), readings);
+
+    source.error.store(0, Ordering::Relaxed);
+    live.refresh();
+    assert_eq!(
+        (live.sources(), live.progress().last()),
+        (vec![None], Some(&None))
+    );
+    source.error.store(LOGON_FAILURE, Ordering::Relaxed);
+    live.browse.get(live.listing).unwrap().store();
+    live.browse
+        .services
+        .cache
+        .as_ref()
+        .unwrap()
+        .clear()
+        .unwrap();
+    let error = live.open_again(view("")).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unauthorized);
+    live.end();
+}
+
+#[test]
+fn a_reading_that_fails_unexpectedly_is_answered() {
+    struct Broken;
+    impl Source for Broken {
+        fn watch(&self, _: &Path, _: watch::Listener) -> std::io::Result<Box<dyn Send>> {
+            panic!("as this test wants it")
+        }
+    }
+    let browse = Browse::new(Arc::new(Broken), LONG, None);
+    let runtime = Builder::new()
+        .module(browse)
+        .build(Arc::new(Frames::default()));
+    let context = runtime.context().for_window(WindowId(1));
+    let (send, answer) = std::sync::mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let opened = context.call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+                path: path_text(std::env::temp_dir()),
+                view: view(""),
+                elevated: false,
+            });
+            let _ = send.send(opened.map_err(|error| error.code));
+        });
+        let answer = answer.recv_timeout(LONG);
+        runtime.window_closed(WindowId(1));
+        assert_eq!(answer.unwrap().err(), Some(ErrorCode::Internal));
+    });
+}
+
+#[test]
+fn a_connection_that_is_lost_is_told_once_and_the_rows_stay() {
+    let live = Live::network("dropped", &["a", "b"]);
+    let before = SystemTimeMs::now();
+    live.disconnect();
+    live.wait("the loss", |live| !live.sources().is_empty());
+    let at = live.sources()[0].unwrap();
+    assert!((before.0 - 60_000..=SystemTimeMs::now().0).contains(&at));
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!((live.sources().len(), live.names().len()), (1, 2));
+    live.connect();
+    live.wait("the connection", |live| live.sources().len() == 2);
+    assert_eq!((live.sources()[1], live.progress()), (None, vec![]));
+    // The server is there, but not the folder.
+    fs::remove_dir_all(&live.folder).unwrap();
+    live.wait("an error", |live| !live.progress().is_empty());
+    assert_eq!(live.progress(), [Some("notFound".into())]);
+    assert_eq!(live.sources().len(), 2);
+    live.end();
+}
+
+struct SystemTimeMs(i64);
+
+impl SystemTimeMs {
+    fn now() -> Self {
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        Self(since.unwrap().as_millis() as i64)
+    }
+}
+
+#[test]
+fn stored_contents_can_be_cleared() {
+    let mut live = Live::network("cleared", &["a"]);
+    let clear = |live: &Live| live.runtime.context().call::<ClearCached>(Empty {});
+    clear(&live).unwrap();
+    assert_eq!(live.stored(), 0);
+    live.disconnect();
+    let error = live.open_again(view("")).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Offline);
+    // What Windows said.
+    assert_eq!(error.os_code.is_some(), cfg!(windows));
+    live.connect();
+    live.end();
+}
+
+#[test]
+fn folders_on_local_drives_are_not_stored() {
+    let live = Live::new("local", &["a"], None, Duration::from_millis(100));
+    fs::write(live.folder.join("b"), "").unwrap();
+    live.reports.tell(|changes| changes.read_all());
+    live.wait("a change", |live| live.names().len() == 2);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(live.stored(), 0);
+    live.end();
+}
+
+#[test]
+fn a_folder_that_does_not_answer_holds_up_nothing_else() {
+    let mut live = Live::network("silent", &["a"]);
+    let reports = live.reports.clone();
+    let silent = lock(&reports.2.silent);
+    let began = std::time::Instant::now();
+    // Its stored contents come instead.
+    assert!(live.open_again(view("")).unwrap().cached_at_ms.is_some());
+    assert_eq!(live.names(), ["a"]);
+
+    // Another listing opens, changes its view and closes meanwhile.
+    let other = new_folder("other");
+    let params = |path: &Path| gf_contracts::browse::OpenListingParams {
+        path: path_text(path),
+        view: view(""),
+        elevated: false,
+    };
+    let context = live.runtime.context().for_window(WindowId(2));
+    let opened = context.call::<OpenListing>(params(&other)).unwrap();
+    assert!(opened.cached_at_ms.is_none());
+    let listing = opened.listing;
+    let view = view("a");
+    context
+        .call::<SetView>(gf_contracts::browse::SetViewParams { listing, view })
+        .unwrap();
+    context
+        .call::<CloseListing>(ListingParams { listing })
+        .unwrap();
+
+    // Without stored contents an opening waits, until its window closes.
+    live.runtime
+        .context()
+        .call::<ClearCached>(Empty {})
+        .unwrap();
+    std::thread::scope(|scope| {
+        let context = live.runtime.context().for_window(WindowId(3));
+        let params = params(&live.folder);
+        let opening = scope.spawn(move || context.call::<OpenListing>(params));
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!opening.is_finished());
+        live.runtime.window_closed(WindowId(3));
+        let error = opening.join().unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+    });
+    assert!(began.elapsed() < LONG / 2);
+    drop(silent);
+    live.wait("an answer", |live| live.sources() == [None]);
+    fs::remove_dir_all(other).unwrap();
     live.end();
 }
 

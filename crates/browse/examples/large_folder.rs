@@ -331,7 +331,7 @@ fn measure(folder: &Path, rounds: usize) -> Result<()> {
     let library = Library(names.into_iter().step_by(100).collect());
     let window = Arc::new(Window::default());
     let runtime = Builder::new()
-        .module(Browse::default())
+        .module(Browse::without_cache())
         .module(library)
         .build(window.clone());
     let mut measured = Measured {

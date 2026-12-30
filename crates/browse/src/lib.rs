@@ -4,29 +4,33 @@
 //! `read` takes a folder from the disk, `folder` keeps it, `tags` adds what the library knows
 //! about it, and `sort` decides which rows are shown and in what order. `watch` reports what
 //! changes on the disk, `changes` collects that until `schedule` lets `open`, the listing
-//! itself, look at it. This file connects them with the windows that show the folder.
+//! itself, look at it. `cache` stores folders that are not always there. This file connects
+//! all this with the windows that show the folder.
 
+mod cache;
 mod changes;
 mod folder;
 mod group;
 #[cfg(any(windows, test))]
 mod notify;
 mod open;
+mod place;
 mod read;
 mod schedule;
 mod sort;
 mod tags;
 mod watch;
 
+use cache::Cache;
 use gf_contracts::browse::{
-    Breadcrumb, CloseListing, FolderCapabilities, GetLocations, ListingOpened, Location,
-    LocationKind, Locations, OpenListing, RefreshListing, SetView, StopListing,
+    Breadcrumb, ClearCached, CloseListing, FolderCapabilities, GetLocations, ListingOpened,
+    Location, LocationKind, Locations, OpenListing, RefreshListing, SetView, StopListing,
 };
 use gf_contracts::library::LibraryChanged;
 use gf_contracts::ops::ItemsChanged;
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, path_from_text, path_text};
 use gf_runtime::{Builder, Listings, Module, Pool, Result, WindowId};
-use open::Open;
+use open::{Open, Services};
 use schedule::Schedule;
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
@@ -39,17 +43,16 @@ pub struct Browse {
     last: AtomicU32,
     /// Never held while the disk is read.
     open: Mutex<HashMap<ListingId, Arc<Open>>>,
-    /// For work that no request waits for.
-    background: Pool,
-    schedule: Schedule,
-    source: Arc<dyn Source>,
-    /// See [`Open`].
-    check: Duration,
+    services: Services,
 }
+
+/// See [`Services::check`].
+const CHECK: Duration = Duration::from_secs(5);
 
 impl Default for Browse {
     fn default() -> Self {
-        Self::new(Arc::new(System), Duration::from_secs(5))
+        let cache = gf_runtime::data_folder().join("folders");
+        Self::new(Arc::new(System), CHECK, Some(cache))
     }
 }
 
@@ -58,14 +61,22 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Browse {
-    fn new(source: Arc<dyn Source>, check: Duration) -> Self {
+    /// Stores nothing about any folder. For measuring.
+    pub fn without_cache() -> Self {
+        Self::new(Arc::new(System), CHECK, None)
+    }
+
+    fn new(source: Arc<dyn Source>, check: Duration, cache: Option<PathBuf>) -> Self {
         Self {
             last: AtomicU32::default(),
             open: Mutex::default(),
-            background: Pool::new(),
-            schedule: Schedule::default(),
-            source,
-            check,
+            services: Services {
+                source,
+                check,
+                schedule: Schedule::default(),
+                cache: cache.map(|folder| Arc::new(Cache::new(folder))),
+                background: Pool::new(),
+            },
         }
     }
 
@@ -132,12 +143,10 @@ impl Module for Browse {
                 context.window(),
                 path.clone(),
                 params.view,
-                (this.source.clone(), this.check),
-                this.schedule.clone(),
-                this.background.clone(),
+                this.services.clone(),
             ));
             let (weak, later) = (Arc::downgrade(&open), context.downgrade());
-            this.schedule.add(id, move || {
+            this.services.schedule.add(id, move || {
                 let (open, context) = (weak.upgrade()?, later.upgrade()?);
                 open.follow(&context)
             });
@@ -147,9 +156,9 @@ impl Module for Browse {
             let shown = if context.window_closed() {
                 Err(ErrorCode::Cancelled.into())
             } else {
-                open.refresh(context)
+                open.start(context)
             };
-            shown.inspect_err(|_| {
+            let cached_at_ms = shown.inspect_err(|_| {
                 this.close(|other, _| other == id);
             })?;
             Ok(ListingOpened {
@@ -157,12 +166,13 @@ impl Module for Browse {
                 path: path_text(&path),
                 breadcrumbs: breadcrumbs(&path),
                 capabilities: FolderCapabilities {
-                    can_write: std::fs::metadata(&path).is_ok_and(|m| !m.permissions().readonly()),
+                    can_write: cached_at_ms.is_none()
+                        && std::fs::metadata(&path).is_ok_and(|m| !m.permissions().readonly()),
                     has_recycle_bin: true,
-                    is_network: path.as_os_str().as_encoded_bytes().starts_with(b"\\\\"),
+                    is_network: open.is_network(),
                     is_virtual: false,
                 },
-                cached_at_ms: None,
+                cached_at_ms,
             })
         });
 
@@ -228,6 +238,14 @@ impl Module for Browse {
             for open in lock(&this.open).values() {
                 open.operated(&moves);
             }
+        });
+
+        let this = self.clone();
+        builder.command::<ClearCached>(move |_, _| {
+            if let Some(cache) = &this.services.cache {
+                cache.clear().map_err(|e| ErrorInfo::from_io(&e))?;
+            }
+            Ok(Empty {})
         });
 
         builder.command::<GetLocations>(|_, _| Ok(locations()));

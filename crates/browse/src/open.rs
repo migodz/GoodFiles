@@ -1,36 +1,53 @@
 //! One open listing: what it shows, and how that follows the disk.
 
+use crate::cache::{self, Cache};
 use crate::changes::Changes;
 use crate::folder::{self, Folder, Updated};
+use crate::place::Place;
 use crate::read::Identity;
 use crate::schedule::{Next, Schedule};
 use crate::sort;
 use crate::tags::Tags;
-use crate::watch::{self, Listener, Source};
+use crate::watch::{Listener, Source};
 use crate::{is_in, lock, read};
-use gf_contracts::browse::{ListingGroups, ListingProgress, PathParams, ViewSpec};
+use gf_contracts::browse::{ListingGroups, ListingProgress, ListingSource, PathParams, ViewSpec};
 use gf_contracts::library::{GetFolderRecords, GetTags};
-use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing, path_from_text, path_text};
+use gf_contracts::{
+    Empty, ErrorCode, ErrorInfo, ListingId, TimestampMs, listing, path_from_text, path_text,
+};
 use gf_runtime::{CancelToken, Context, Pool, Result, WindowId, perf};
 use std::collections::{BTreeSet, HashSet};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
 /// The shortest time between two looks at a folder, or at tags, that keep changing.
 pub const PAUSE: Duration = Duration::from_millis(200);
 
+/// What all listings share.
+#[derive(Clone)]
+pub struct Services {
+    pub source: Arc<dyn Source>,
+    /// Time between two checks of a folder: whether it is still there, and whether anything has
+    /// changed when not all changes are reported.
+    pub check: Duration,
+    pub schedule: Schedule,
+    /// Nothing is stored without it.
+    pub cache: Option<Arc<Cache>>,
+    /// For work that no request waits for.
+    pub background: Pool,
+}
+
 pub struct Open {
     id: ListingId,
     pub window: WindowId,
     path: PathBuf,
-    remote: bool,
-    /// Time between two checks of a folder: whether it is still there, and whether anything has
-    /// changed when not all changes are reported.
-    check: Duration,
-    source: Arc<dyn Source>,
+    /// As it was when the drive was last there.
+    place: Mutex<Place>,
+    services: Services,
     listener: Listener,
     watch: Mutex<Option<Watch>>,
     /// Held while the folder is read, so that an older reading cannot replace a newer one.
@@ -39,7 +56,6 @@ pub struct Open {
     pub closed: CancelToken,
     pub views: Views,
     asking: Mutex<Asking>,
-    background: Pool,
     /// Held while frames are sent, so that they leave in the order of their revisions.
     pub shown: Mutex<Shown>,
 }
@@ -58,13 +74,13 @@ pub struct Reading {
     last: Option<(f64, Result<()>)>,
     /// Number of times in a row that the folder could not be read.
     failures: u32,
-    /// Why, when it could not be read the last time.
-    error: Option<ErrorCode>,
     /// Of the last whole reading: when it ended, how long it took, and when the folder had
     /// been changed.
     ended: Option<Instant>,
     took: Duration,
     modified: Option<SystemTime>,
+    /// When the contents were stored for the time without a connection.
+    stored: Option<Instant>,
 }
 
 pub struct Shown {
@@ -75,6 +91,27 @@ pub struct Shown {
     tags: Tags,
     /// See [`parts`].
     parts: Vec<Range<u32>>,
+    /// When the rows were last known to be current.
+    current_ms: TimestampMs,
+    /// They are not stored yet as they are now.
+    unsaved: bool,
+    /// The user is not logged in. The folder is not read again until a refresh: every attempt
+    /// can bring the account closer to being locked.
+    refused: bool,
+    /// What the window was told: that there is no connection, and why the rows are not current.
+    disconnected: bool,
+    error: Option<ErrorCode>,
+}
+
+impl Shown {
+    /// Takes over a folder in which nothing is known by a number yet.
+    fn set_folder(&mut self, folder: Folder) -> Updated {
+        self.folder = folder;
+        Updated {
+            entries: self.folder.entries().map(|entry| entry as u32).collect(),
+            ..Updated::default()
+        }
+    }
 }
 
 /// About the requests for another view, which run one after another.
@@ -113,36 +150,156 @@ impl Open {
         window: WindowId,
         path: PathBuf,
         view: ViewSpec,
-        (source, check): (Arc<dyn Source>, Duration),
-        schedule: Schedule,
-        background: Pool,
+        services: Services,
     ) -> Self {
         Self {
             id,
             window,
-            remote: watch::is_remote(&path),
+            place: Mutex::new(Place::Missing),
             path,
-            check,
-            source,
             listener: Listener {
                 listing: id,
                 changes: Arc::default(),
-                schedule,
+                schedule: services.schedule.clone(),
             },
+            services,
             watch: Mutex::default(),
             reading: Mutex::default(),
             closed: CancelToken::new(),
             views: Views::default(),
             asking: Mutex::default(),
-            background,
             shown: Mutex::new(Shown {
                 view,
                 revision: 0,
                 folder: Folder::default(),
                 tags: Tags::default(),
                 parts: vec![],
+                current_ms: 0,
+                unsaved: false,
+                refused: false,
+                disconnected: false,
+                error: None,
             }),
         }
+    }
+
+    fn place(&self) -> Place {
+        *lock(&self.place)
+    }
+
+    pub fn is_network(&self) -> bool {
+        self.place() == Place::Network
+    }
+
+    /// Shows the folder for the first time. When it cannot be reached or does not answer, its
+    /// stored contents are shown, and the answer is when they were read; the folder itself
+    /// follows as soon as it is there. Ends when the listing is closed, although the disk may
+    /// hold up a thread for longer.
+    pub fn start(self: &Arc<Self>, context: &Context) -> Result<Option<TimestampMs>> {
+        const LOOK: Duration = Duration::from_millis(20);
+        let (send, answer) = mpsc::channel();
+        let (open, asked) = (self.clone(), context.clone());
+        self.services.background.run(move || {
+            let _ = send.send(open.refresh(&asked));
+        });
+        let patience = Instant::now() + self.services.check / 5;
+        let mut stored = false;
+        loop {
+            match answer.recv_timeout(LOOK) {
+                Ok(Ok(())) => return Ok(None),
+                Ok(Err(error)) => {
+                    let away = matches!(error.code, ErrorCode::Offline | ErrorCode::Unauthorized);
+                    let Some(read_at) = away.then(|| self.show_stored(context)).flatten() else {
+                        return Err(error);
+                    };
+                    self.tell(context, &mut lock(&self.shown), &error, false);
+                    return Ok(Some(read_at));
+                }
+                Err(RecvTimeoutError::Disconnected) => return Err(ErrorCode::Internal.into()),
+                Err(RecvTimeoutError::Timeout) => {
+                    self.closed.check()?;
+                    if Instant::now() > patience && !std::mem::replace(&mut stored, true) {
+                        let shown = self.show_stored(context);
+                        if shown.is_some() {
+                            return Ok(shown);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// Why the folder could not be read. Can take long when its drive does not answer.
+    fn explain(&self, error: &std::io::Error) -> ErrorInfo {
+        let mut info = ErrorInfo::from_io(error).at(path_text(&self.path));
+        if error.raw_os_error().is_some_and(read::is_login) {
+            info.code = ErrorCode::Unauthorized;
+        }
+        if matches!(
+            info.code,
+            ErrorCode::Offline | ErrorCode::Unauthorized | ErrorCode::AccessDenied
+        ) {
+            return info;
+        }
+        let source = &self.services.source;
+        // File systems report both in different ways.
+        if self.path.is_file() {
+            info.code = ErrorCode::NotAFolder;
+        } else if (self.place() != Place::Local || source.place(&self.path) == Place::Missing)
+            && !source.is_connected(&self.path)
+        {
+            info.code = ErrorCode::Offline;
+        }
+        info
+    }
+
+    /// Nothing when the folder has been read meanwhile, or never before.
+    pub fn show_stored(&self, context: &Context) -> Option<TimestampMs> {
+        let stored = self.services.cache.as_ref()?.read(&self.path)?;
+        let mut shown = self.with_tags(context, None, false);
+        if shown.revision > 0 || self.closed.is_cancelled() {
+            return None;
+        }
+        {
+            let mut place = lock(&self.place);
+            match *place {
+                // The letter belongs to another drive now.
+                Place::Local => return None,
+                Place::Missing => *place = stored.place,
+                Place::Removable | Place::Network => {}
+            }
+        }
+        let Updated { entries, .. } = shown.set_folder(stored.folder);
+        shown.tags.forget_entries();
+        shown.current_ms = stored.read_at;
+        shown.disconnected = true;
+        self.send(context, &mut shown, &entries);
+        Some(stored.read_at)
+    }
+
+    /// Stores the contents, if they are worth it and have changed.
+    pub fn store(&self) {
+        let Some(cache) = &self.services.cache else {
+            return;
+        };
+        let stored = {
+            let mut shown = lock(&self.shown);
+            if !std::mem::take(&mut shown.unsaved) {
+                return;
+            }
+            cache::encode(&self.path, shown.current_ms, self.place(), &shown.folder)
+        };
+        if let Some(stored) = stored {
+            // When that fails there is nothing to show without a connection, as before.
+            let _ = cache.write(&self.path, &stored);
+        }
+    }
+
+    /// Time until the contents are to be stored: soon at first, then once a minute.
+    fn store_after(&self, reading: &Reading) -> Option<Duration> {
+        let wait = |stored: Instant| (self.services.check * 12).saturating_sub(stored.elapsed());
+        let unsaved = lock(&self.shown).unsaved;
+        unsaved.then(|| reading.stored.map_or(Duration::ZERO, wait))
     }
 
     pub fn path_of(&self, entry: u32) -> Option<PathBuf> {
@@ -157,7 +314,10 @@ impl Open {
         let open = self.clone();
         // A drive that does not answer can hold this up, and the thread of the window does not
         // wait for that.
-        self.background.run(move || open.unwatch());
+        self.services.background.run(move || {
+            open.unwatch();
+            open.store();
+        });
     }
 
     pub fn contains(&self, item: &Path) -> bool {
@@ -176,8 +336,9 @@ impl Open {
         let began_ms = perf::now_ms();
         let result = self.read(context, &mut reading, &self.take_changes(), true);
         reading.last = Some((began_ms, result.clone()));
-        let again = self.next(&reading);
-        self.listener.schedule.after(self.id, again);
+        if let Some(again) = self.next(&reading) {
+            self.listener.schedule.after(self.id, again);
+        }
         result
     }
 
@@ -228,11 +389,16 @@ impl Open {
             }
             std::mem::take(&mut *changes)
         };
+        if lock(&self.shown).refused {
+            return Some(Next {
+                pause: PAUSE,
+                again: None,
+            });
+        }
         let gone = self.is_gone();
         if gone {
             self.unwatch();
         }
-        let before = reading.error;
         let whole = gone || changes.lost || changes.all || reading.failures > 0;
         let result = if whole || self.must_check(&reading) {
             self.read(context, &mut reading, &changes, false)
@@ -242,48 +408,114 @@ impl Open {
         if self.closed.is_cancelled() {
             return None;
         }
-        if reading.error != before {
-            let error = result.err();
-            context.emit_to_window(ListingProgress {
-                listing: self.id,
-                loaded: lock(&self.shown).folder.len() as u32,
-                total: None,
-                complete: error.is_none(),
-                error,
-            });
+        if result.is_ok() {
+            lock(&self.shown).current_ms = now_ms();
+        }
+        if self.store_after(&reading) == Some(Duration::ZERO) {
+            self.store();
+            reading.stored = Some(Instant::now());
         }
         Some(Next {
             // A folder that takes long to read and changes all the time leaves room for others.
             pause: (now.elapsed() * 2).max(PAUSE),
-            again: Some(self.next(&reading)),
+            again: self.next(&reading),
         })
+    }
+
+    /// `answered` when the window learns about the error in another way.
+    fn failed(
+        &self,
+        context: &Context,
+        reading: &mut Reading,
+        shown: &mut Shown,
+        error: &ErrorInfo,
+        answered: bool,
+    ) {
+        reading.failures += 1;
+        if error.code == ErrorCode::Unauthorized {
+            shown.refused = true;
+        }
+        self.tell(context, shown, error, answered);
+    }
+
+    /// Tells the window that its rows are not current, once for each reason.
+    fn tell(&self, context: &Context, shown: &mut Shown, error: &ErrorInfo, answered: bool) {
+        if shown.revision == 0 {
+            // The answer to `browse.open` tells.
+            return;
+        }
+        let offline = error.code == ErrorCode::Offline;
+        if self.place() != Place::Local && (offline || error.code == ErrorCode::Unauthorized) {
+            if !std::mem::replace(&mut shown.disconnected, true) {
+                context.emit_to_window(ListingSource {
+                    listing: self.id,
+                    cached_at_ms: Some(shown.current_ms),
+                });
+            }
+            if offline {
+                // That says it all.
+                return;
+            }
+        }
+        if shown.error.replace(error.code) != Some(error.code) && !answered {
+            self.progress(context, shown.folder.len(), Some(error.clone()));
+        }
+    }
+
+    fn tell_current(&self, context: &Context, shown: &mut Shown) {
+        shown.refused = false;
+        shown.current_ms = now_ms();
+        if std::mem::take(&mut shown.disconnected) {
+            context.emit_to_window(ListingSource {
+                listing: self.id,
+                cached_at_ms: None,
+            });
+        }
+        if shown.error.take().is_some() {
+            self.progress(context, shown.folder.len(), None);
+        }
+    }
+
+    fn progress(&self, context: &Context, loaded: usize, error: Option<ErrorInfo>) {
+        context.emit_to_window(ListingProgress {
+            listing: self.id,
+            loaded: loaded as u32,
+            total: None,
+            complete: error.is_none(),
+            error,
+        });
     }
 
     /// Whether everything that happens is reported.
     fn is_watched(&self) -> bool {
-        !self.remote && lock(&self.watch).is_some()
+        !self.is_network() && lock(&self.watch).is_some()
     }
 
     /// Whether the path no longer leads to the folder that is watched. Windows does not report
     /// that a folder itself is moved, for example to the recycle bin.
     fn is_gone(&self) -> bool {
         let watched = lock(&self.watch).as_ref().and_then(|watch| watch.folder);
-        !self.remote && watched.is_some_and(|folder| read::identity(&self.path) != Some(folder))
+        watched.is_some_and(|folder| read::identity(&self.path) != Some(folder))
     }
 
     /// Time until the folder is looked at although nothing was reported.
-    fn next(&self, reading: &Reading) -> Duration {
-        match reading.failures {
-            0 => self.check,
-            // More and more rarely, up to half a minute.
-            failures => self.check * (1 << failures.min(6)) / 10,
+    fn next(&self, reading: &Reading) -> Option<Duration> {
+        if lock(&self.shown).refused {
+            return None;
         }
+        let check = self.services.check;
+        let look = match reading.failures {
+            0 => check,
+            // More and more rarely, up to half a minute.
+            failures => check * (1 << failures.min(6)) / 10,
+        };
+        Some(self.store_after(reading).unwrap_or(look).min(look))
     }
 
     /// Whether the folder differs from the last reading, or that was long ago. Files that are
     /// written to do not change the time of their folder.
     fn must_check(&self, reading: &Reading) -> bool {
-        let limit = (self.check * 12).max(reading.took * 20);
+        let limit = (self.services.check * 12).max(reading.took * 20);
         !self.is_watched()
             && (reading.ended.is_none_or(|ended| ended.elapsed() > limit)
                 || self.modified() != reading.modified)
@@ -299,10 +531,11 @@ impl Open {
             return;
         }
         // Before watching: when the folder is exchanged in between, the next check finds out.
-        let folder = read::identity(&self.path);
-        let reports = self.source.watch(&self.path, self.listener.clone());
+        let folder = (!self.is_network()).then(|| read::identity(&self.path));
+        let source = &self.services.source;
+        let reports = source.watch(&self.path, self.listener.clone());
         *lock(&self.watch) = reports.ok().map(|reports| Watch {
-            folder,
+            folder: folder.flatten(),
             _reports: reports,
         });
         if self.closed.is_cancelled() {
@@ -333,6 +566,12 @@ impl Open {
         if changes.lost {
             self.unwatch();
         }
+        let source = &self.services.source;
+        // Another drive can have the letter by now.
+        let place = source.place(&self.path);
+        if place != Place::Missing {
+            *lock(&self.place) = place;
+        }
         // Before reading, so that nothing is missed in between.
         self.watch();
         let began = Instant::now();
@@ -341,30 +580,28 @@ impl Open {
         let modified = modified.filter(|&time| !is_now(time));
         let found = {
             let _span = perf::span("browse:read");
-            read::folder(&self.path, &self.closed)
+            source.read(&self.path, &self.closed)
         };
         self.closed.check()?;
         let found = found.map_err(|e| {
-            reading.failures += 1;
             // What is watched is not what the path stands for any more.
             self.unwatch();
-            let mut error = ErrorInfo::from_io(&e).at(path_text(&self.path));
-            // File systems report this in different ways.
-            if self.path.is_file() {
-                error.code = ErrorCode::NotAFolder;
-            }
-            reading.error = Some(error.code);
+            let error = self.explain(&e);
+            self.failed(context, reading, &mut lock(&self.shown), &error, answer);
             error
         })?;
         *reading = Reading {
             last: reading.last.take(),
             failures: 0,
-            error: None,
             ended: Some(Instant::now()),
             took: began.elapsed(),
             modified,
+            stored: reading.stored,
         };
-        self.show(context, found, changes, answer, true);
+        let mut shown = self.with_tags(context, None, answer);
+        self.show(context, &mut shown, found, changes, answer, true);
+        self.tell_current(context, &mut shown);
+        drop(shown);
         self.closed.check()
     }
 
@@ -388,8 +625,9 @@ impl Open {
         };
         match found {
             Ok(found) if !short(&found) => {
+                let mut shown = self.with_tags(context, None, false);
                 self.closed.check()?;
-                self.show(context, found, changes, false, false);
+                self.show(context, &mut shown, found, changes, false, false);
                 Ok(())
             }
             // The other way tells what is wrong.
@@ -398,30 +636,38 @@ impl Open {
     }
 
     /// Takes over what was found: the whole folder, or the items that `changes` names.
-    fn show(&self, context: &Context, found: Folder, changes: &Changes, answer: bool, whole: bool) {
-        let mut shown = self.with_tags(context, None, answer);
+    fn show(
+        &self,
+        context: &Context,
+        shown: &mut Shown,
+        found: Folder,
+        changes: &Changes,
+        answer: bool,
+        whole: bool,
+    ) {
         let updated = if shown.folder.is_new() {
-            shown.folder = found;
-            Updated {
-                entries: shown.folder.entries().map(|entry| entry as u32).collect(),
-                ..Updated::default()
-            }
+            shown.set_folder(found)
         } else {
             let asked = (!whole).then_some(&changes.names);
             shown.folder.update(&found, &changes.renames, asked)
         };
-        let Shown { folder, tags, .. } = &mut *shown;
         if updated.moved {
-            tags.forget_entries();
+            shown.tags.forget_entries();
         } else {
-            tags.look_up_again(folder, &updated.entries);
+            shown.tags.look_up_again(&shown.folder, &updated.entries);
         }
         if !answer && !updated.removed && updated.entries.is_empty() {
             return;
         }
+        shown.unsaved = self.place() != Place::Local;
+        self.send(context, shown, &updated.entries);
+    }
+
+    /// Sends these entries and the order.
+    fn send(&self, context: &Context, shown: &mut Shown, entries: &[u32]) {
         shown.revision += 1;
-        let Shown { folder, parts, .. } = &mut *shown;
-        let numbers = updated.entries.iter().map(|&entry| folder.number(entry));
+        let Shown { folder, parts, .. } = shown;
+        let numbers = entries.iter().map(|&entry| folder.number(entry));
         for part in self::parts(numbers, folder.given(), parts) {
             context.send_frame(listing::encode_entries(
                 self.id,
@@ -432,7 +678,7 @@ impl Open {
             ));
         }
         // When a view overtakes this, it shows the new rows.
-        let _ = self.send_order(context, &mut shown);
+        let _ = self.send_order(context, shown);
     }
 
     /// A request for another view has arrived. It makes what the ones before it do useless.
@@ -478,7 +724,7 @@ impl Open {
             asking.following = true;
         }
         let (open, context) = (Arc::downgrade(self), context.downgrade());
-        self.background.run(move || {
+        self.services.background.run(move || {
             // Neither the listing nor the application waits for the end of a pause.
             let update = || open.upgrade()?.update_tags(&context.upgrade()?);
             while let Some(pause) = update() {
@@ -545,7 +791,7 @@ impl Open {
                 lock(&self.asking).used = number;
                 let old = std::mem::replace(&mut shown.tags, tags);
                 // This takes a while when there are many, and nobody has to wait for it.
-                self.background.run(move || drop(old));
+                self.services.background.run(move || drop(old));
             }
         }
         shown
@@ -607,6 +853,11 @@ impl Open {
         ));
         Ok(())
     }
+}
+
+fn now_ms() -> TimestampMs {
+    let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    since.map_or(0, |time| time.as_millis() as TimestampMs)
 }
 
 /// Whether the time of a file can still be the present one. Some file systems store it in steps of

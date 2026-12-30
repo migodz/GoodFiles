@@ -53,6 +53,27 @@ pub fn items(path: &Path, names: &HashSet<Vec<u16>>, cancel: &CancelToken) -> Re
     Ok(found)
 }
 
+/// Whether Windows refuses the connection because of the user name, the password or the state of
+/// the account.
+pub fn is_login(error: i32) -> bool {
+    const INVALID_PASSWORD: i32 = 86;
+    const NOT_AUTHENTICATED: i32 = 1244;
+    /// Unknown user or bad password, restrictions, hours, computer, password expired, disabled.
+    const LOGON: std::ops::RangeInclusive<i32> = 1326..=1331;
+    const PASSWORD_MUST_CHANGE: i32 = 1907;
+    const ACCOUNT_LOCKED_OUT: i32 = 1909;
+    const BAD_USERNAME: i32 = 2202;
+    LOGON.contains(&error)
+        || [
+            INVALID_PASSWORD,
+            NOT_AUTHENTICATED,
+            PASSWORD_MUST_CHANGE,
+            ACCOUNT_LOCKED_OUT,
+            BAD_USERNAME,
+        ]
+        .contains(&error)
+}
+
 /// Tells folders apart, also when one has taken the place of another.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct Identity {
