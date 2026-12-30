@@ -335,8 +335,16 @@ impl Context {
 
     /// For how long no window has asked for anything, and zero while a request is waiting or
     /// being answered. Calls between modules do not count. Work in the background makes way for
-    /// the user with it. Set a limit to how long it waits: a request can take minutes, and an
-    /// interface that asks again and again leaves no time between.
+    /// the user with it:
+    ///
+    /// - Set a limit to how long it waits. A request can take minutes, and an interface that asks
+    ///   again and again leaves no time between.
+    /// - Run it at a low priority as well. Scrolling, moving the selection and selecting all send
+    ///   no request, so this keeps growing meanwhile.
+    /// - Do not call this while handling a request. That request counts too, so it is always zero.
+    ///
+    /// A request ends with its answer. Work that a module continues after that does not count.
+    /// Reports of the interface about its own speed do.
     pub fn quiet_for(&self) -> Duration {
         let requests = &self.shared.requests;
         if requests.open.load(Ordering::Acquire) > 0 {
@@ -705,11 +713,81 @@ mod tests {
         // Also after a quick one has ended meanwhile.
         ask(&runtime, r#"{"id":2,"method":"app.nothing"}"#).unwrap();
         assert_eq!(context.quiet_for(), Duration::ZERO);
+        let released = Instant::now();
         release.send(()).unwrap();
         answer.recv_timeout(Duration::from_secs(5)).unwrap();
         wait_until_answered(context);
+        // It starts again with the end of the request; both times are cut to milliseconds.
+        let quiet = context.quiet_for();
+        assert!(quiet <= released.elapsed() + Duration::from_millis(1));
         std::thread::sleep(pause);
         assert!(context.quiet_for() >= pause);
+    }
+
+    #[test]
+    fn requests_count_while_they_wait_and_while_a_resource_is_read() {
+        /// Tells when it begins and ends when it is told to.
+        struct Held(mpsc::Sender<()>, Arc<Mutex<mpsc::Receiver<()>>>);
+        impl Module for Held {
+            fn name(&self) -> &'static str {
+                "browse"
+            }
+            fn register(self: Arc<Self>, builder: &mut Builder) {
+                let this = self.clone();
+                builder.ordered::<RefreshListing>(
+                    "browse.refresh",
+                    |_| 0,
+                    move |_, _| {
+                        this.0.send(()).unwrap();
+                        this.1.lock().unwrap().recv().unwrap();
+                        Ok(Empty {})
+                    },
+                );
+                builder.resources("picture.example", move |_, _| {
+                    self.0.send(()).unwrap();
+                    self.1.lock().unwrap().recv().unwrap();
+                    Resource::status(200)
+                });
+            }
+        }
+        let long = Duration::from_secs(5);
+        let (begin, begun) = mpsc::channel();
+        let (release, wait) = mpsc::channel();
+        let runtime = Builder::new()
+            .module(Held(begin, Arc::new(Mutex::new(wait))))
+            .build(Arc::new(Recorder::default()));
+        let context = runtime.context();
+        // Others end a little after their answer.
+        let wait_until_open = |count| {
+            let began = Instant::now();
+            while context.shared.requests.open.load(Ordering::Acquire) != count {
+                assert!(began.elapsed() < long);
+                std::thread::yield_now();
+            }
+        };
+
+        runtime.load(WINDOW, "https://picture.example/a", None, |_| {});
+        begun.recv_timeout(long).unwrap();
+        wait_until_open(1);
+        assert_eq!(context.quiet_for(), Duration::ZERO);
+        release.send(()).unwrap();
+        wait_until_answered(context);
+
+        for _ in 0..2 {
+            let message =
+                json!({ "id": 1, "method": "browse.refresh", "params": { "listing": 1 } });
+            runtime.receive(WINDOW, message.to_string(), |_| {});
+        }
+        begun.recv_timeout(long).unwrap();
+        // Messages are read in order, so the second one waits for its turn once a later one is
+        // answered.
+        ask(&runtime, r#"{"id":2,"method":"app.nothing"}"#).unwrap();
+        wait_until_open(2);
+        assert_eq!(context.quiet_for(), Duration::ZERO);
+        for _ in 0..2 {
+            release.send(()).unwrap();
+        }
+        wait_until_answered(context);
     }
 
     #[test]
