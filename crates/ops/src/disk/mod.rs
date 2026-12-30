@@ -45,7 +45,8 @@ pub trait Disk: Send + Sync {
     /// may wait, and an error from it ends the copy. A failed copy leaves nothing behind.
     fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()>;
 
-    /// Returns when the contents of these files would survive a power failure.
+    /// Returns when these files with their contents, or these folders, would survive a power
+    /// failure. Much faster for many at once than one by one.
     fn flush(&self, files: &[&Path]) -> io::Result<()>;
 
     /// Whether the drive of a copy could store all that a file or folder has, except for the note

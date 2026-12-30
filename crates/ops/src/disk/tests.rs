@@ -198,6 +198,34 @@ fn a_copy_has_the_contents_the_date_and_the_attributes() {
 }
 
 #[test]
+fn files_and_empty_folders_can_be_flushed_together() {
+    let place = Place::new();
+    let mut paths: Vec<_> = (0..300)
+        .map(|i| place.put(&format!("{i}"), "text"))
+        .collect();
+    paths.push(place.folder("empty"));
+    let read_only = place.put("read-only", "text");
+    place.disk.set_attributes(&read_only, READ_ONLY).unwrap();
+    paths.push(read_only.clone());
+    let all: Vec<&Path> = paths.iter().map(|path| &**path).collect();
+    place.disk.flush(&all).unwrap();
+    // Still protected.
+    let facts = place.disk.facts(&read_only).unwrap();
+    assert_eq!(facts.attributes & READ_ONLY, READ_ONLY);
+    place.disk.flush(&[&place.at("missing")]).unwrap_err();
+}
+
+#[test]
+fn a_drive_that_stores_everything_keeps_everything() {
+    let place = Place::new();
+    let (original, copy) = (place.put("a", "text"), place.at("b"));
+    #[cfg(windows)]
+    fs::write(place.at("a:note"), "a note").unwrap();
+    place.disk.copy(&original, &copy, &mut go).unwrap();
+    assert!(place.disk.keeps_all(&original, &copy).unwrap());
+}
+
+#[test]
 fn only_the_file_that_was_seen_is_deleted() {
     let place = Place::new();
     let a = place.put("a", "one");
