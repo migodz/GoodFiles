@@ -97,21 +97,43 @@ fn a_folder_is_sent_sorted_and_its_entries_have_paths() {
 }
 
 #[test]
-fn a_missing_folder_is_reported_with_its_path() {
+fn a_folder_that_cannot_be_opened_is_reported_with_its_path_and_forgotten() {
+    let browse = Arc::new(Browse::default());
     let runtime = Builder::new()
-        .module(Browse::default())
+        .module(Shared(browse.clone()))
         .build(Arc::new(Frames::default()));
-    let path = std::env::temp_dir().join("gf-does-not-exist");
-    let error = runtime
-        .context()
-        .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
-            path: path.to_string_lossy().into_owned(),
-            view: view(""),
-        })
-        .unwrap_err();
-    assert_eq!(error.code, ErrorCode::NotFound);
-    assert_eq!(error.path.as_deref(), path.to_str());
+    let missing = std::env::temp_dir().join("gf-does-not-exist");
+    let file = std::env::temp_dir().join(format!("gf-browse-file-{}", std::process::id()));
+    fs::write(&file, "").unwrap();
+    for (path, code) in [
+        (missing, ErrorCode::NotFound),
+        (file.clone(), ErrorCode::NotAFolder),
+    ] {
+        let error = runtime
+            .context()
+            .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+                path: path.to_string_lossy().into_owned(),
+                view: view(""),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, code);
+        assert_eq!(error.path.as_deref(), path.to_str());
+    }
+    assert!(lock(&browse.open).is_empty());
     assert!(runtime.context().call::<GetLocations>(Empty {}).is_ok());
+    fs::remove_file(file).unwrap();
+}
+
+/// Registers a module that the test also looks into.
+struct Shared(Arc<Browse>);
+
+impl Module for Shared {
+    fn name(&self) -> &'static str {
+        self.0.name()
+    }
+    fn register(self: Arc<Self>, builder: &mut Builder) {
+        self.0.clone().register(builder);
+    }
 }
 
 /// Opens a new folder with these files in window 1.
@@ -211,6 +233,73 @@ fn frames_leave_in_order_and_the_last_view_stays() {
         entry: order(frames.last().unwrap())[0],
     };
     assert!(context.path_of(&first).unwrap().ends_with("199"));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn refreshes_that_wait_are_answered_by_one_reading() {
+    let folder = std::env::temp_dir().join(format!("gf-browse-one-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    let browse = Arc::new(Browse::default());
+    let frames = Arc::new(Frames::default());
+    let runtime = Builder::new()
+        .module(Shared(browse.clone()))
+        .build(frames.clone());
+    let listing = runtime
+        .context()
+        .for_window(WindowId(1))
+        .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+            path: path_text(&folder),
+            view: view(""),
+        })
+        .unwrap()
+        .listing;
+    let (send, answers) = std::sync::mpsc::channel();
+    {
+        // Another reading is under way while F5 is held down.
+        let open = browse.get(listing).unwrap();
+        let _busy = lock(&open.reading);
+        for id in 0..90 {
+            let send = send.clone();
+            let message = format!(
+                r#"{{"id":{id},"method":"browse.refresh","params":{{"listing":{}}}}}"#,
+                listing.0
+            );
+            runtime.receive(WindowId(1), message, move |answer| {
+                let _ = send.send(answer);
+            });
+        }
+    }
+    for _ in 0..90 {
+        let limit = std::time::Duration::from_secs(10);
+        let answer = answers.recv_timeout(limit).unwrap();
+        assert!(answer.contains("result"), "{answer}");
+    }
+    // Two frames for each reading: one when the folder was opened and one for all requests.
+    assert_eq!(frames.0.lock().unwrap().len(), 4);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn of_two_readings_the_later_one_stays() {
+    // Two requests at the same moment read one after the other, never at the same time.
+    let (folder, frames, runtime, listing) = open("serial", &["a"]);
+    std::thread::scope(|scope| {
+        for writer in 0..4 {
+            let (runtime, folder) = (&runtime, &folder);
+            scope.spawn(move || {
+                for i in 0..25 {
+                    fs::write(folder.join(format!("{writer}-{i}")), "").unwrap();
+                    let context = runtime.context().for_window(WindowId(1));
+                    context
+                        .call::<RefreshListing>(ListingParams { listing })
+                        .unwrap();
+                }
+            });
+        }
+    });
+    // What the last request saw includes every file, also those of other requests.
+    assert_eq!(order(frames.0.lock().unwrap().last().unwrap()).len(), 101);
     fs::remove_dir_all(folder).unwrap();
 }
 

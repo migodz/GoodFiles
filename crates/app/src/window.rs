@@ -3,17 +3,19 @@
 //! the outbox.
 
 use crate::outbox::{Outbox, Outgoing, WM_OUTBOX};
-use crate::webview::{self, Environment, Pages, WebView};
+use crate::webview::{self, Environment, Listener, Pages, ResourceQuestion, WebView};
 use crate::{colors, environment};
 use gf_contracts::app::{EnvironmentChanged, WindowAction, WindowStateChanged};
-use gf_runtime::{NativeWindow, Pool, Runtime, WindowId, perf};
+use gf_runtime::{NativeWindow, Runtime, WindowId, perf};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
-use windows::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    COLORREF, E_FAIL, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
 };
@@ -37,6 +39,11 @@ const DISPATCHER_CLASS: PCWSTR = w!("GoodFiles.Dispatcher");
 const MIN_SIZE: (i32, i32) = (720, 480);
 const FIRST_SIZE: (i32, i32) = (1440, 900);
 
+/// A window that has not appeared this long after its last step forward has failed: the script
+/// did not run, or WebView2 does not answer.
+const READY_LIMIT_MS: u32 = 10_000;
+const READY_TIMER: usize = 1;
+
 thread_local! {
     static WINDOWS: OnceCell<Rc<Windows>> = const { OnceCell::new() };
 }
@@ -49,11 +56,12 @@ pub struct Windows {
     instance: HINSTANCE,
     outbox: Arc<Outbox>,
     pages: Rc<Pages>,
-    pool: Pool,
     runtime: OnceCell<Arc<Runtime>>,
     environment: RefCell<Option<Environment>>,
     open: RefCell<HashMap<u32, Rc<Window>>>,
     last: Cell<u32>,
+    /// A window has appeared, so an error is no longer one of the start.
+    started: Cell<bool>,
     failure: RefCell<Option<windows::core::Error>>,
 }
 
@@ -62,6 +70,10 @@ struct Window {
     handle: HWND,
     folder: Option<PathBuf>,
     view: OnceCell<WebView>,
+    /// The interface has drawn its first frame.
+    ready: Cell<bool>,
+    /// The person was told that something does not work here; once is enough.
+    reported: Cell<bool>,
     /// Placement before full screen, `None` in a normal window.
     before_fullscreen: RefCell<Option<WINDOWPLACEMENT>>,
 }
@@ -79,18 +91,7 @@ impl Windows {
             (CLASS, window_procedure as WndProc),
             (DISPATCHER_CLASS, dispatcher_procedure),
         ] {
-            let class = WNDCLASSW {
-                hInstance: instance,
-                lpszClassName: name,
-                lpfnWndProc: Some(procedure),
-                // SAFETY: loads a cursor of Windows.
-                hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }?,
-                ..Default::default()
-            };
-            // SAFETY: the class and its strings live until the call returns.
-            if unsafe { RegisterClassW(&class) } == 0 {
-                return Err(windows::core::Error::from_thread().into());
-            }
+            register_class(instance, name, procedure)?;
         }
         // SAFETY: creates a window that only receives messages.
         let dispatcher = unsafe {
@@ -114,11 +115,11 @@ impl Windows {
             instance,
             outbox,
             pages: Rc::new(pages),
-            pool: Pool::new(),
             runtime: OnceCell::new(),
             environment: RefCell::new(None),
             open: RefCell::new(HashMap::new()),
             last: Cell::new(0),
+            started: Cell::new(false),
             failure: RefCell::new(None),
         });
         let _ = WINDOWS.with(|cell| cell.set(this.clone()));
@@ -127,8 +128,7 @@ impl Windows {
             match result {
                 Ok(environment) => {
                     *windows.environment.borrow_mut() = Some(environment);
-                    let open: Vec<_> = windows.open.borrow().values().cloned().collect();
-                    for window in open {
+                    for window in windows.all() {
                         windows.create_view(&window);
                     }
                 }
@@ -146,32 +146,19 @@ impl Windows {
     pub fn open(&self, folder: Option<&Path>) -> Result<()> {
         let id = self.last.get() + 1;
         self.last.set(id);
-        // SAFETY: the class is registered; the id fits in the pointer-sized parameter.
-        let handle = unsafe {
-            CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                CLASS,
-                w!("GoodFiles"),
-                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-                CW_USEDEFAULT,
-                CW_USEDEFAULT,
-                FIRST_SIZE.0,
-                FIRST_SIZE.1,
-                None,
-                None,
-                Some(self.instance),
-                Some(id as usize as *const c_void),
-            )
-        }?;
+        let handle = create_window(self.instance, id)?;
         let window = Rc::new(Window {
             id: WindowId(id),
             handle,
             folder: folder.map(Path::to_owned),
             view: OnceCell::new(),
+            ready: Cell::new(false),
+            reported: Cell::new(false),
             before_fullscreen: RefCell::new(None),
         });
         window.scale_first_size();
         window.apply_theme();
+        window.expect_ready();
         self.open.borrow_mut().insert(id, window.clone());
         perf::mark("window:created");
         self.create_view(&window);
@@ -183,96 +170,123 @@ impl Windows {
         let Some(environment) = self.environment.borrow().clone() else {
             return;
         };
+        window.expect_ready();
         let kept = window.clone();
         let created = WebView::create(&environment, window.handle, move |result| {
             let Some(windows) = windows() else { return };
             if let Err(error) = result.and_then(|view| windows.show_page(&kept, view)) {
-                windows.fail(error);
+                windows.window_failed(kept.id, &error);
             }
         });
         if let Err(error) = created {
-            self.fail(error);
+            self.window_failed(window.id, &error);
         }
     }
 
     fn show_page(&self, window: &Rc<Window>, view: WebView) -> Result<()> {
-        let id = window.id;
+        window.expect_ready();
         view.resize(window.client());
+        let hosts = self.runtime.get().into_iter();
         view.load(
             &self.pages,
             window.folder.as_deref(),
             environment::prefers_dark(),
-            move |message| {
-                if let Some(windows) = windows() {
-                    windows.answer(id, message);
-                }
-            },
-            |error| {
-                if let Some(windows) = windows() {
-                    windows.fail(error);
-                }
-            },
+            hosts.flat_map(|runtime| runtime.resource_hosts()),
+            Page(window.id),
         )?;
         let _ = window.view.set(view);
         Ok(())
     }
 
-    /// Runs a request on the command pool; the answer returns through the outbox.
-    fn answer(&self, window: WindowId, message: String) {
-        let Some(runtime) = self.runtime.get().cloned() else {
+    /// Delivers one item from the worker threads.
+    fn deliver(&self) {
+        let Some(item) = self.outbox.next() else {
             return;
         };
-        let outbox = self.outbox.clone();
-        self.pool.run(move || {
-            if let Some(answer) = runtime.handle(window, &message) {
-                outbox.push(Outgoing::Message(Some(window), answer));
+        match item {
+            Outgoing::Message(Some(id), json) => {
+                if let Some(window) = self.get(id) {
+                    window.with_view(|view| view.send(&json));
+                }
             }
-        });
+            Outgoing::Message(None, json) => {
+                for window in self.all() {
+                    window.with_view(|view| view.send(&json));
+                }
+            }
+            Outgoing::Frame(id, bytes) => {
+                if let Some(window) = self.get(id) {
+                    let sent = {
+                        let _span = perf::span("webview:frame");
+                        window
+                            .view
+                            .get()
+                            .map_or(Ok(()), |view| view.send_frame(&bytes))
+                    };
+                    if let Err(error) = sent
+                        && !window.reported.replace(true)
+                    {
+                        show_error(Some(window.handle), Problem::Contents, &error.to_string());
+                    }
+                }
+            }
+            // Dropping a task for a closed window tells its sender.
+            Outgoing::Task(id, task) => {
+                if let Some(window) = self.get(id) {
+                    task(window.handle.0 as NativeWindow);
+                }
+            }
+            Outgoing::Resource(id, number, resource) => {
+                if let Some(window) = self.get(id) {
+                    // The page sees a picture that did not load, and draws the icon instead.
+                    window.with_view(|view| drop(view.answer(number, &resource)));
+                }
+            }
+            Outgoing::Do(task) => task(),
+        }
     }
 
-    fn deliver(&self) {
-        for item in self.outbox.take() {
-            match item {
-                Outgoing::Message(Some(id), json) => {
-                    if let Some(window) = self.get(id) {
-                        window.with_view(|view| view.send(&json));
-                    }
-                }
-                Outgoing::Message(None, json) => {
-                    for window in self.open.borrow().values() {
-                        window.with_view(|view| view.send(&json));
-                    }
-                }
-                Outgoing::Frame(id, bytes) => {
-                    if let Some(window) = self.get(id) {
-                        window.with_view(|view| {
-                            let _span = perf::span("webview:frame");
-                            if let Err(error) = view.send_frame(&bytes) {
-                                self.fail(error);
-                            }
-                        });
-                    }
-                }
-                // Dropping a task for a closed window tells its sender.
-                Outgoing::Task(id, task) => {
-                    if let Some(window) = self.get(id) {
-                        task(window.handle.0 as NativeWindow);
-                    }
-                }
-                Outgoing::Do(task) => task(),
-            }
-        }
+    fn all(&self) -> Vec<Rc<Window>> {
+        self.open.borrow().values().cloned().collect()
     }
 
     fn get(&self, id: WindowId) -> Option<Rc<Window>> {
         self.open.borrow().get(&id.0).cloned()
     }
 
-    /// Ends the message loop with an error.
+    fn of_handle(&self, handle: NativeWindow) -> Option<Rc<Window>> {
+        let handle = HWND(handle as *mut c_void);
+        let open = self.open.borrow();
+        open.values()
+            .find(|window| window.handle == handle)
+            .cloned()
+    }
+
+    /// Ends the message loop with an error of the start.
     fn fail(&self, error: windows::core::Error) {
         self.failure.borrow_mut().get_or_insert(error);
         // SAFETY: posts a message to this thread.
         unsafe { PostQuitMessage(1) };
+    }
+
+    /// A window cannot show the interface. If it is the first one, the application could not
+    /// start. Later, only this window closes, after a message.
+    fn window_failed(&self, id: WindowId, error: &windows::core::Error) {
+        if !self.started.get() {
+            self.fail(error.clone());
+            return;
+        }
+        let Some(window) = self.get(id) else { return };
+        if window.reported.replace(true) {
+            return;
+        }
+        let (handle, text) = (window.handle.0 as isize, error.to_string());
+        // From the message loop, because WebView2 must not be used in a loop within its events.
+        self.outbox.push(Outgoing::Do(Box::new(move || {
+            show_error(None, Problem::Window, &text);
+            // SAFETY: fails when the window is already gone.
+            let _ = unsafe { DestroyWindow(HWND(handle as *mut c_void)) };
+        })));
     }
 
     fn closed(&self, id: u32) {
@@ -312,27 +326,75 @@ pub fn open_another(folder: Option<&str>) {
     if let Some(windows) = windows()
         && let Err(error) = windows.open(folder.map(Path::new))
     {
-        windows.fail(error);
+        show_error(None, Problem::Window, &error.to_string());
+    }
+}
+
+/// Process time at which the page of a window began to load. Call on the window thread.
+pub fn page_start_ms(window: NativeWindow) -> f64 {
+    let window = windows().and_then(|all| all.of_handle(window));
+    let view = window.as_ref().and_then(|window| window.view.get());
+    view.map_or(0.0, WebView::page_start_ms)
+}
+
+/// Passes on what the page of a window reports.
+struct Page(WindowId);
+
+impl Listener for Page {
+    fn message(&self, json: String) {
+        let Some(windows) = windows() else { return };
+        let (Some(runtime), id) = (windows.runtime.get(), self.0) else {
+            return;
+        };
+        let outbox = windows.outbox.clone();
+        runtime.receive(id, json, move |answer| {
+            outbox.push(Outgoing::Message(Some(id), answer));
+        });
+    }
+
+    fn loaded(&self) {
+        if let Some(window) = windows().and_then(|all| all.get(self.0)) {
+            window.expect_ready();
+        }
+    }
+
+    fn failed(&self, error: windows::core::Error) {
+        if let Some(windows) = windows() {
+            windows.window_failed(self.0, &error);
+        }
+    }
+
+    fn resource(&self, question: ResourceQuestion) {
+        let Some(windows) = windows() else { return };
+        let (Some(runtime), id) = (windows.runtime.get(), self.0) else {
+            return;
+        };
+        let outbox = windows.outbox.clone();
+        let ResourceQuestion {
+            number,
+            address,
+            range,
+        } = question;
+        runtime.load(id, &address, range, move |resource| {
+            outbox.push(Outgoing::Resource(id, number, resource));
+        });
     }
 }
 
 /// Performs an action that the interface asked for. Call on the window thread.
 pub fn act(window: NativeWindow, action: WindowAction) {
-    let handle = HWND(window as *mut c_void);
     let Some(windows) = windows() else { return };
-    let Some(window) = windows
-        .open
-        .borrow()
-        .values()
-        .find(|window| window.handle == handle)
-        .cloned()
-    else {
+    let Some(window) = windows.of_handle(window) else {
         return;
     };
+    let handle = window.handle;
     // SAFETY: plain calls on a live window of this thread.
     unsafe {
         match action {
             WindowAction::Ready => {
+                window.ready.set(true);
+                let _ = KillTimer(Some(handle), READY_TIMER);
+                windows.started.set(true);
                 let _ = ShowWindow(handle, SW_SHOWNORMAL);
                 let _ = SetForegroundWindow(handle);
                 window.with_view(WebView::focus);
@@ -368,6 +430,16 @@ impl Window {
         }
     }
 
+    /// Starts the time in which the next step towards the first drawing must come. The page can
+    /// finish loading after that drawing; then nothing is awaited any more.
+    fn expect_ready(&self) {
+        if self.ready.get() {
+            return;
+        }
+        // SAFETY: a timer of a live window; one that runs already begins again.
+        unsafe { SetTimer(Some(self.handle), READY_TIMER, READY_LIMIT_MS, None) };
+    }
+
     fn client(&self) -> RECT {
         let mut bounds = RECT::default();
         // SAFETY: `bounds` lives until the call returns. A failure leaves it empty.
@@ -375,7 +447,9 @@ impl Window {
         bounds
     }
 
-    /// The first size is for 100% scaling; Windows chose the monitor just now.
+    /// The first size is for 100% scaling; Windows chose the monitor just now. The size may
+    /// stay the same, and Windows asks for the frame without a title bar only when it changes
+    /// or with `SWP_FRAMECHANGED`.
     fn scale_first_size(&self) {
         // SAFETY: plain calls on a live window.
         unsafe {
@@ -390,7 +464,7 @@ impl Window {
                 work.top + (work.bottom - work.top - height) / 2,
                 width,
                 height,
-                SWP_NOZORDER | SWP_NOACTIVATE,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
             );
         }
     }
@@ -470,6 +544,42 @@ impl Window {
         };
         runtime.context().for_window(self.id).emit_to_window(state);
     }
+}
+
+fn create_window(instance: HINSTANCE, id: u32) -> Result<HWND> {
+    // SAFETY: the class is registered; the id fits in the pointer-sized parameter.
+    unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            CLASS,
+            w!("GoodFiles"),
+            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+            CW_USEDEFAULT,
+            CW_USEDEFAULT,
+            FIRST_SIZE.0,
+            FIRST_SIZE.1,
+            None,
+            None,
+            Some(instance),
+            Some(id as usize as *const c_void),
+        )
+    }
+}
+
+fn register_class(instance: HINSTANCE, name: PCWSTR, procedure: WndProc) -> Result<()> {
+    let class = WNDCLASSW {
+        hInstance: instance,
+        lpszClassName: name,
+        lpfnWndProc: Some(procedure),
+        // SAFETY: loads a cursor of Windows.
+        hCursor: unsafe { LoadCursorW(None, IDC_ARROW) }?,
+        ..Default::default()
+    };
+    // SAFETY: the class and its strings live until the call returns.
+    if unsafe { RegisterClassW(&class) } == 0 {
+        return Err(windows::core::Error::from_thread());
+    }
+    Ok(())
 }
 
 fn monitor_of(window: HWND) -> MONITORINFO {
@@ -600,6 +710,15 @@ unsafe extern "system" fn window_procedure(
                     }
                 }
             }
+            WM_TIMER if w.0 == READY_TIMER => {
+                let _ = KillTimer(Some(handle), READY_TIMER);
+                if let Some(windows) = windows() {
+                    let text = "The interface did not report that it is ready.";
+                    let error = windows::core::Error::new(E_FAIL, text);
+                    windows.window_failed(WindowId(id), &error);
+                }
+                return LRESULT(0);
+            }
             WM_DESTROY => {
                 if let Some(windows) = windows() {
                     windows.closed(id);
@@ -639,30 +758,110 @@ unsafe fn remove_title_bar(handle: HWND, size: &mut NCCALCSIZE_PARAMS) {
     }
 }
 
-/// Last resort when the interface cannot be shown. Also keeps the error in `error.log`.
-pub fn show_fatal_error(error: &webview2_com::Error) {
+/// What the interface cannot report itself.
+#[derive(Clone, Copy)]
+pub enum Problem {
+    Start,
+    /// One window did not open; the others go on.
+    Window,
+    /// A window no longer receives folder contents.
+    Contents,
+}
+
+/// Shows an error in a box of Windows and keeps it in `error.log`.
+pub fn show_error(owner: Option<HWND>, problem: Problem, error: &str) {
     let data = gf_runtime::data_folder();
     let _ = std::fs::create_dir_all(&data);
-    let _ = std::fs::write(data.join("error.log"), error.to_string());
+    let _ = std::fs::write(data.join("error.log"), error);
     let chinese = environment::info().locale.starts_with("zh");
     let missing = webview::runtime_version().is_none();
-    let text = match (chinese, missing) {
-        (true, true) => {
-            "未安装 Microsoft Edge WebView2 运行时，无法显示界面。\n请从 Microsoft 网站安装后，重新启动 GoodFiles。".to_owned()
+    let text = match (problem, missing, chinese) {
+        (Problem::Start, true, true) => {
+            "未安装 Microsoft Edge WebView2 运行时，无法显示界面。\n请从 Microsoft 网站安装后，重新启动 GoodFiles。"
         }
-        (true, false) => format!("GoodFiles 无法启动。\n请重新启动应用；如果问题仍然存在，请重新安装。\n\n{error}"),
-        (false, true) => {
-            "Microsoft Edge WebView2 Runtime isn’t installed, so the window can’t be shown.\nInstall it from the Microsoft website, then start GoodFiles again.".to_owned()
+        (Problem::Start, true, false) => {
+            "Microsoft Edge WebView2 Runtime isn’t installed, so the window can’t be shown.\nInstall it from the Microsoft website, then start GoodFiles again."
         }
-        (false, false) => format!("GoodFiles can’t start.\nStart it again. If the problem continues, reinstall it.\n\n{error}"),
+        (Problem::Start, false, true) => {
+            "GoodFiles 无法启动。\n请重新启动应用；如果问题仍然存在，请重新安装。"
+        }
+        (Problem::Start, false, false) => {
+            "GoodFiles can’t start.\nStart it again. If the problem continues, reinstall it."
+        }
+        (Problem::Window, _, true) => {
+            "无法打开新窗口。\n请重试；如果问题仍然存在，请重新启动 GoodFiles。"
+        }
+        (Problem::Window, _, false) => {
+            "The new window can’t be opened.\nTry again. If the problem continues, restart GoodFiles."
+        }
+        (Problem::Contents, _, true) => {
+            "无法在此窗口中显示文件夹内容。\n请关闭此窗口，然后重新打开文件夹。"
+        }
+        (Problem::Contents, _, false) => {
+            "Folder contents can’t be shown in this window.\nClose the window, then open the folder again."
+        }
     };
     // SAFETY: the texts live until the call returns.
     unsafe {
         MessageBoxW(
-            None,
-            &HSTRING::from(text),
+            owner,
+            &HSTRING::from(format!("{text}\n\n{error}")),
             w!("GoodFiles"),
             MB_OK | MB_ICONERROR,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Gdi::ClientToScreen;
+
+    /// A window without a page.
+    fn window() -> Window {
+        // SAFETY: plain calls. Registering a second time fails and changes nothing.
+        let instance: HINSTANCE = unsafe { GetModuleHandleW(None) }.unwrap().into();
+        let _ = register_class(instance, CLASS, window_procedure);
+        Window {
+            id: WindowId(1),
+            handle: create_window(instance, 1).unwrap(),
+            folder: None,
+            view: OnceCell::new(),
+            ready: Cell::new(false),
+            reported: Cell::new(false),
+            before_fullscreen: RefCell::new(None),
+        }
+    }
+
+    #[test]
+    fn a_window_that_is_ready_awaits_nothing() {
+        let window = window();
+        // SAFETY: plain calls on a window of this thread. Ending a timer fails without one.
+        unsafe {
+            window.expect_ready();
+            KillTimer(Some(window.handle), READY_TIMER).unwrap();
+            window.ready.set(true);
+            window.expect_ready();
+            assert!(KillTimer(Some(window.handle), READY_TIMER).is_err());
+            DestroyWindow(window.handle).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_new_window_has_no_title_bar_even_when_its_first_size_stays() {
+        let window = window();
+        // SAFETY: plain calls on a window of this thread.
+        unsafe {
+            // The second time nothing about the size changes, as on a monitor at 100% scaling.
+            for _ in 0..2 {
+                window.scale_first_size();
+            }
+            let mut outer = RECT::default();
+            GetWindowRect(window.handle, &mut outer).unwrap();
+            let mut client = POINT::default();
+            assert!(ClientToScreen(window.handle, &mut client).as_bool());
+            assert_eq!(client.y, outer.top);
+            DestroyWindow(window.handle).unwrap();
+        }
     }
 }

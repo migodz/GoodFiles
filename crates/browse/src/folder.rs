@@ -1,6 +1,7 @@
 use gf_contracts::FileKind;
 use gf_contracts::browse::{SortKey, ViewSpec};
 use gf_contracts::listing::{EntryRow, attributes};
+use gf_runtime::CancelToken;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -30,8 +31,10 @@ struct Entry {
 }
 
 impl Folder {
-    pub fn read(path: &Path) -> std::io::Result<Self> {
-        Self::collect(std::fs::read_dir(path)?, Entry::new)
+    /// Ends early, with what was read so far, when `cancel` is cancelled.
+    pub fn read(path: &Path, cancel: &CancelToken) -> std::io::Result<Self> {
+        let items = std::fs::read_dir(path)?.take_while(|_| !cancel.is_cancelled());
+        Self::collect(items, Entry::new)
     }
 
     /// Fails when the list itself cannot be read to its end. An item that disappears while it
@@ -248,5 +251,45 @@ mod tests {
         assert_eq!(vanished.unwrap().len(), 0);
         let broken = [Ok(1), Err(std::io::ErrorKind::NetworkDown.into())];
         assert!(Folder::collect(broken.into_iter(), item).is_err());
+    }
+
+    /// Attributes and links as Windows stores them. `attrib` and `mklink` need no rights that
+    /// an ordinary user lacks.
+    #[cfg(windows)]
+    #[test]
+    fn windows_attributes_and_links_are_recognised() {
+        let folder =
+            std::env::temp_dir().join(format!("gf-browse-attributes-{}", std::process::id()));
+        std::fs::create_dir_all(folder.join("target")).unwrap();
+        for name in ["plain.txt", "marked.txt"] {
+            std::fs::write(folder.join(name), "").unwrap();
+        }
+        let run = |program: &str, arguments: &[&str]| {
+            let done = std::process::Command::new(program)
+                .args(arguments)
+                .current_dir(&folder)
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{program}: {done:?}");
+        };
+        run("attrib", &["+R", "+H", "+S", "marked.txt"]);
+        run("cmd", &["/c", "mklink", "/J", "junction", "target"]);
+
+        let read = Folder::read(&folder, &CancelToken::new()).unwrap();
+        let found = |name: &str| {
+            let entry = read.entries.iter().find(|entry| entry.name == name);
+            let entry = entry.unwrap();
+            (entry.kind, entry.attributes)
+        };
+        // Before the checks, so that a failure leaves nothing that is hard to delete.
+        run("attrib", &["-R", "-H", "-S", "marked.txt"]);
+        std::fs::remove_dir(folder.join("junction")).unwrap();
+        std::fs::remove_dir_all(&folder).unwrap();
+
+        let all = attributes::READ_ONLY | attributes::HIDDEN | attributes::SYSTEM;
+        assert_eq!(found("plain.txt"), (FileKind::Text, 0));
+        assert_eq!(found("marked.txt"), (FileKind::Text, all));
+        assert_eq!(found("target"), (FileKind::Folder, 0));
+        assert_eq!(found("junction"), (FileKind::Folder, attributes::LINK));
     }
 }

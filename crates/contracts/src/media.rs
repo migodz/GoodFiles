@@ -1,12 +1,14 @@
 //! Thumbnails, previews and image editing.
 //!
-//! Pictures never travel as JSON. The interface requests
-//! `https://thumb.goodfiles.example/<token>?w=<px>` and the host answers from its cache or
-//! decodes on demand; a cancelled request cancels the decoding.
+//! Pictures never travel as JSON. The interface requests `https://<PICTURE_HOST>/<token>?w=<px>`
+//! and the host answers from its cache or decodes on demand.
 
 use crate::{Empty, ItemRef, TaskId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
+
+/// Host name of every address in this module. Reserved (RFC 6761), so that it never resolves.
+pub const PICTURE_HOST: &str = "thumb.goodfiles.example";
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ItemsParams {

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { appPath, launch, newDataFolder, type RunningApp, request } from "./launch";
+import { windowState } from "./windows";
 
 const OUT = "test-results/host";
 const data = newDataFolder();
@@ -48,6 +49,36 @@ test("a folder given on the command line is shown and can be scrolled", async ()
   await page.keyboard.press("Home");
   await expect(page.locator("#folder-row-0")).toBeInViewport();
   await page.screencast.stop();
+});
+
+test("the interface begins at the top of the window, without a title bar of Windows", () => {
+  expect(windowState(app.pid).titleBar).toBe(0);
+});
+
+test("a file in place of a folder says why", async () => {
+  const code = await request(app.page, "browse.open", {
+    path: join(folder, "README"),
+    view: {
+      sort: "name",
+      descending: false,
+      foldersFirst: true,
+      showHidden: false,
+      collation: "pinyin",
+      filter: "",
+    },
+  }).catch((error: Error) => error.message);
+  expect(code).toContain("notAFolder");
+});
+
+test("settings changed in quick succession keep their order", async () => {
+  const { page } = app;
+  // Sent without waiting; the last one must win.
+  const sent = Array.from({ length: 50 }, (_, i) =>
+    request(page, "settings.set", { values: { "test.last": i } }),
+  );
+  await Promise.all(sent);
+  expect(await request(page, "settings.get", {})).toEqual({ values: { "test.last": 49 } });
+  await request(page, "settings.reset", { keys: ["test.last"] });
 });
 
 test("refresh shows new files, and a folder that is gone says why", async () => {

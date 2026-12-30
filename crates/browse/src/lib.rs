@@ -12,7 +12,7 @@ use gf_contracts::browse::{
     LocationKind, Locations, OpenListing, RefreshListing, SetView, StopListing, ViewSpec,
 };
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, ListingId, listing};
-use gf_runtime::{Builder, Context, Listings, Module, Result, WindowId, perf};
+use gf_runtime::{Builder, CancelToken, Context, Listings, Module, Result, WindowId, perf};
 use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -30,9 +30,17 @@ struct Open {
     window: WindowId,
     path: PathBuf,
     /// Held during a reading of the folder, so that an older one cannot replace a newer one.
-    reading: Mutex<()>,
+    reading: Mutex<Option<Reading>>,
+    /// Cancelled when the listing is closed; a reading ends then.
+    closed: CancelToken,
     /// Held while frames are sent, so that they leave in the order of their revisions.
     shown: Mutex<Shown>,
+}
+
+/// The last reading of a folder.
+struct Reading {
+    began_ms: f64,
+    result: Result<()>,
 }
 
 struct Shown {
@@ -50,17 +58,52 @@ impl Browse {
         let open = lock(&self.open).get(&id).cloned();
         open.ok_or_else(|| ErrorCode::NotFound.into())
     }
+
+    /// Ends the listings that `ends` selects, and the readings that run for them.
+    fn close(&self, ends: impl Fn(&Open) -> bool) {
+        lock(&self.open).retain(|_, open| {
+            let ends = ends(open);
+            if ends {
+                open.closed.cancel();
+            }
+            !ends
+        });
+    }
 }
 
 impl Open {
-    /// Reads the folder again and sends all its rows.
+    /// Shows the folder as it is now. A reading that began after the request arrived answers
+    /// it as well, so of many refreshes one runs and one more follows for all that wait.
+    fn refresh(&self, context: &Context) -> Result<()> {
+        let mut last = lock(&self.reading);
+        if let Some(last) = &*last
+            && last.began_ms > context.arrived_ms()
+        {
+            return last.result.clone();
+        }
+        let began_ms = perf::now_ms();
+        let result = self.read(context);
+        *last = Some(Reading {
+            began_ms,
+            result: result.clone(),
+        });
+        result
+    }
+
+    /// Reads the folder and sends all its rows.
     fn read(&self, context: &Context) -> Result<()> {
-        let _reading = lock(&self.reading);
         let found = {
             let _span = perf::span("browse:read");
-            Folder::read(&self.path)
-                .map_err(|e| ErrorInfo::from_io(&e).at(path_text(&self.path)))?
+            Folder::read(&self.path, &self.closed).map_err(|e| {
+                let mut error = ErrorInfo::from_io(&e).at(path_text(&self.path));
+                // File systems report this in different ways.
+                if self.path.is_file() {
+                    error.code = ErrorCode::NotAFolder;
+                }
+                error
+            })?
         };
+        self.closed.check()?;
         let mut shown = lock(&self.shown);
         shown.folder.update(found);
         shown.revision += 1;
@@ -123,6 +166,7 @@ impl Module for Browse {
                 window: context.window(),
                 path: path.clone(),
                 reading: Mutex::default(),
+                closed: CancelToken::new(),
                 shown: Mutex::new(Shown {
                     view: params.view,
                     revision: 0,
@@ -131,7 +175,7 @@ impl Module for Browse {
             });
             // Known from the start, so that closing the window meanwhile also ends this one.
             lock(&this.open).insert(id, open.clone());
-            open.read(context).inspect_err(|_| {
+            open.refresh(context).inspect_err(|_| {
                 lock(&this.open).remove(&id);
             })?;
             Ok(ListingOpened {
@@ -148,22 +192,31 @@ impl Module for Browse {
         });
 
         let this = self.clone();
-        builder.command::<SetView>(move |context, params| {
-            this.get(params.listing)?.set_view(context, params.view);
-            Ok(Empty {})
-        });
+        builder.ordered::<SetView>(
+            "browse.view",
+            |params| params.listing.0,
+            move |context, params| {
+                this.get(params.listing)?.set_view(context, params.view);
+                Ok(Empty {})
+            },
+        );
 
         let this = self.clone();
-        builder.command::<RefreshListing>(move |context, params| {
-            this.get(params.listing)?.read(context)?;
-            Ok(Empty {})
-        });
+        // Apart from the views: sorting does not wait for a slow drive.
+        builder.ordered::<RefreshListing>(
+            "browse.refresh",
+            |params| params.listing.0,
+            move |context, params| {
+                this.get(params.listing)?.refresh(context)?;
+                Ok(Empty {})
+            },
+        );
 
         builder.command::<StopListing>(|_, _| Ok(Empty {}));
 
         let this = self.clone();
         builder.command::<CloseListing>(move |_, params| {
-            lock(&this.open).remove(&params.listing);
+            this.close(|open| open.id == params.listing);
             Ok(Empty {})
         });
 
@@ -171,7 +224,7 @@ impl Module for Browse {
     }
 
     fn window_closed(&self, window: WindowId) {
-        lock(&self.open).retain(|_, open| open.window != window);
+        self.close(|open| open.window == window);
     }
 }
 

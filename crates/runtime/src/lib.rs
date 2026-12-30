@@ -7,6 +7,7 @@ mod cancel;
 pub mod perf;
 mod pool;
 mod registry;
+mod resource;
 
 pub use cancel::CancelToken;
 pub use pool::Pool;
@@ -14,6 +15,7 @@ pub use registry::{
     Builder, Context, Listings, Module, NativeWindow, Runtime, Sink, WeakContext, WindowId,
     WindowTask,
 };
+pub use resource::{Resource, ResourceRequest};
 
 /// Contents of an event on its way to the interface.
 pub use serde_json::Value as EventData;

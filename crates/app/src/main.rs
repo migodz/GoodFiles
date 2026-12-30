@@ -22,7 +22,7 @@ fn main() -> std::process::ExitCode {
     match app::run(args::Args::from_env()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(error) => {
-            window::show_fatal_error(&error);
+            window::show_error(None, window::Problem::Start, &error.to_string());
             std::process::ExitCode::FAILURE
         }
     }
