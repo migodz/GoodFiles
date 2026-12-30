@@ -63,6 +63,7 @@ CREATE TABLE effects (
 ) STRICT;
 CREATE INDEX effects_operation ON effects(operation);
 CREATE INDEX effects_path ON effects(path);
+CREATE INDEX effects_moved ON effects(other) WHERE kind = 1;
 CREATE TABLE staging (
     operation INTEGER NOT NULL REFERENCES operations(id) ON DELETE CASCADE,
     folder BLOB NOT NULL,
@@ -195,11 +196,10 @@ impl Stored {
             Effect::FolderRemoved { path, .. } => (FOLDER_REMOVED, path, None),
         };
         let (a, b, digest) = match effect {
-            Effect::Created { stamp, .. } | Effect::Moved { stamp, .. } => (
-                stamp.items.cast_signed(),
-                stamp.bytes.cast_signed(),
-                Some(stamp.digest.to_le_bytes()),
-            ),
+            Effect::Created { stamp, .. } | Effect::Moved { stamp, .. } => {
+                let (items, bytes, digest) = self::stamp(*stamp);
+                (items, bytes, Some(digest))
+            }
             Effect::Recycled { .. } => (0, 0, None),
             Effect::Attributes { before, after, .. } => ((*before).into(), (*after).into(), None),
             Effect::FolderRemoved { attributes, .. } => ((*attributes).into(), 0, None),
@@ -213,6 +213,12 @@ impl Stored {
             digest,
         }
     }
+}
+
+/// The columns `a`, `b` and `digest`.
+pub fn stamp(stamp: Stamp) -> (i64, i64, [u8; 16]) {
+    let (items, bytes) = (stamp.items.cast_signed(), stamp.bytes.cast_signed());
+    (items, bytes, stamp.digest.to_le_bytes())
 }
 
 /// Reads [`COLUMNS`], which begin at column `at`.

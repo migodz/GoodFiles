@@ -4,6 +4,7 @@
 #![allow(dead_code, unused_imports)]
 
 mod archive;
+mod arrange;
 mod blockers;
 mod clipboard;
 #[cfg(windows)]
@@ -12,11 +13,16 @@ mod control;
 mod disk;
 mod effects;
 mod journal;
+mod look;
 mod names;
 mod paths;
 mod recycle;
+mod rename;
+mod reverse;
 mod shortcut;
 mod stamp;
+#[cfg(test)]
+mod testing;
 mod transfer;
 mod work;
 

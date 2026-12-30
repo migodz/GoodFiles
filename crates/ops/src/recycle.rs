@@ -22,7 +22,7 @@ pub struct Recycled {
 }
 
 #[cfg(windows)]
-pub use windows_only::{empty, list, place, purge, recycle, unrecycle};
+pub use windows_only::{empty, latest, list, place, purge, recycle, unrecycle};
 
 #[cfg(not(windows))]
 pub use elsewhere::{empty, list, place, purge, recycle, unrecycle};
@@ -218,7 +218,7 @@ mod windows_only {
     }
 
     /// The most recently recycled item that came from `original`.
-    fn latest(original: &Path) -> Option<PathBuf> {
+    pub fn latest(original: &Path) -> Option<PathBuf> {
         let same = |item: &Recycled| {
             crate::names::key(item.original.as_os_str()) == crate::names::key(original.as_os_str())
         };

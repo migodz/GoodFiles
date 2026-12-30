@@ -73,6 +73,12 @@ pub trait Disk: Send + Sync {
     /// and leaves the item alone, where it would be deleted for good.
     fn recycle(&self, path: &Path) -> Result<PathBuf>;
 
+    /// Place in the recycle bin of the item that was recycled last from this path. For the case
+    /// that nobody was left to hear the answer of [`Disk::recycle`].
+    fn recycled(&self, _path: &Path) -> Option<PathBuf> {
+        None
+    }
+
     /// Moves an item from its place in the recycle bin to a name that does not exist yet.
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()>;
 }

@@ -2,9 +2,10 @@
 
 use crate::disk::{Disk, Facts, ItemKind};
 use crate::effects::Stamp;
-use crate::names::wide;
+use crate::names::{SLASH, key, wide};
 use crate::paths::failed;
 use gf_runtime::Result;
+use std::collections::HashSet;
 use std::path::Path;
 
 impl Stamp {
@@ -34,6 +35,19 @@ impl Stamp {
         }
     }
 
+    /// Of a folder in which nothing is.
+    pub fn empty_folder() -> Self {
+        let folder = Facts {
+            kind: ItemKind::Folder,
+            size: 0,
+            modified: 0,
+            created: 0,
+            attributes: 0,
+            id: None,
+        };
+        Self::of(Path::new(""), &folder)
+    }
+
     pub fn add(&mut self, other: Self) {
         self.items += other.items;
         self.bytes += other.bytes;
@@ -48,6 +62,25 @@ pub fn stamp_of(
     path: &Path,
     check: &mut dyn FnMut() -> Result<()>,
 ) -> Result<Stamp> {
+    stamp_without(disk, path, &HashSet::new(), check)
+}
+
+/// Like [`stamp_of`], without the items inside whose paths have one of the keys in `others`,
+/// and without everything below those. An operation records what it brought into a folder
+/// on its own, so the folder does not count it.
+pub fn stamp_without(
+    disk: &dyn Disk,
+    path: &Path,
+    others: &HashSet<Vec<u16>>,
+    check: &mut dyn FnMut() -> Result<()>,
+) -> Result<Stamp> {
+    let own = key(path.as_os_str());
+    let below = |other: &Vec<u16>| {
+        let rest = other.strip_prefix(own.as_slice());
+        rest.is_some_and(|rest| rest.first() == Some(&SLASH))
+    };
+    // Mostly there are none, and then the paths need not be compared.
+    let compare = others.iter().any(below);
     let facts = disk.facts(path).map_err(|e| failed(&e, path))?;
     let mut stamp = Stamp::of(Path::new(""), &facts);
     let mut folders = vec![];
@@ -58,6 +91,9 @@ pub fn stamp_of(
         check()?;
         for (name, facts) in disk.list(&folder).map_err(|e| failed(&e, &folder))? {
             let item = folder.join(name);
+            if compare && others.contains(&key(item.as_os_str())) {
+                continue;
+            }
             stamp.add(Stamp::of(item.strip_prefix(path).unwrap_or(&item), &facts));
             if facts.is_folder() {
                 folders.push(item);

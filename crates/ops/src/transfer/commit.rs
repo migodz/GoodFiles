@@ -197,6 +197,10 @@ impl Run<'_> {
         let durable = if with.moving() {
             self.flush(arrived.iter().map(|(_, placed)| &*placed.to).collect())
         } else {
+            // Without the new name there would be neither the old file nor the new one.
+            let replaced = arrived.iter().map(|(_, placed)| placed);
+            let replaced = replaced.filter(|placed| placed.cleared.is_some());
+            self.flush(replaced.map(|placed| &*placed.to).collect());
             arrived.iter().map(|_| Ok(())).collect()
         };
         let mut settled = vec![];

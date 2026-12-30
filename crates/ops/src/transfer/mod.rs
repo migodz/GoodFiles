@@ -384,6 +384,10 @@ impl Opened {
         }
     }
 
+    pub fn source(&self) -> &Path {
+        &self.source
+    }
+
     /// For another attempt. The effect of the first one is complete, so what happens to the
     /// folder now is recorded.
     fn again(&self) -> Self {

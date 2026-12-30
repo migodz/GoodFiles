@@ -59,6 +59,17 @@ pub fn key(name: &OsStr) -> Vec<u16> {
         .collect()
 }
 
+/// Separates the names in the key of a path.
+pub const SLASH: u16 = std::path::MAIN_SEPARATOR as u16;
+
+/// Keys of everything above the path with this key, from the inside to the outside.
+pub fn folders(key: &[u16]) -> impl Iterator<Item = &[u16]> {
+    let above = |key: &[u16]| key.iter().rposition(|unit| *unit == SLASH);
+    std::iter::successors(above(key).map(|end| &key[..end]), move |key| {
+        above(key).map(|end| &key[..end])
+    })
+}
+
 /// `报告.docx` becomes `报告 (2).docx`; `number` counts on until a name is free. The name of a
 /// folder has no extension.
 pub fn numbered(name: &OsStr, folder: bool, number: u32) -> OsString {
@@ -98,6 +109,31 @@ fn counted(stem: &[u16]) -> Option<(&[u16], u32)> {
     Some((before, digits.parse().ok()?))
 }
 
+/// Name for an item that waits while others change their names. In contrast to all other
+/// names with the prefix of an operation it stands for the only copy of the item, so it tells
+/// the real name, as far as there is room for it.
+pub fn waiting(prefix: &str, number: usize, name: &OsStr) -> OsString {
+    let mut wide: Vec<u16> = format!("{prefix}{WAITS}{number}-").encode_utf16().collect();
+    let name = self::wide(name);
+    let cut = name.len().saturating_sub(LONGEST - wide.len());
+    // The end is worth more, because it has the extension.
+    let rest = &name[cut..];
+    let half = rest.first().is_some_and(|u| (0xDC00..0xE000).contains(u));
+    wide.extend(&rest[usize::from(cut > 0 && half)..]);
+    from_wide(&wide)
+}
+
+/// The real name, for a name made by [`waiting`].
+pub fn waited(prefix: &str, name: &OsStr) -> Option<OsString> {
+    let start: Vec<u16> = format!("{prefix}{WAITS}").encode_utf16().collect();
+    let wide = wide(name);
+    let rest = wide.strip_prefix(start.as_slice())?;
+    let dash = rest.iter().position(|unit| *unit == u16::from(b'-'))?;
+    Some(from_wide(&rest[dash + 1..])).filter(|name| !name.is_empty())
+}
+
+const WAITS: &str = "waits";
+
 /// The name in the units in which Windows stores it.
 #[cfg(windows)]
 pub fn wide(name: &OsStr) -> Vec<u16> {
@@ -105,7 +141,7 @@ pub fn wide(name: &OsStr) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn from_wide(name: &[u16]) -> OsString {
+pub fn from_wide(name: &[u16]) -> OsString {
     std::os::windows::ffi::OsStringExt::from_wide(name)
 }
 
@@ -115,7 +151,7 @@ pub fn wide(name: &OsStr) -> Vec<u16> {
 }
 
 #[cfg(not(windows))]
-fn from_wide(name: &[u16]) -> OsString {
+pub fn from_wide(name: &[u16]) -> OsString {
     String::from_utf16_lossy(name).into()
 }
 

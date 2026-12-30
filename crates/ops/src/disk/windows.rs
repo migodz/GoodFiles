@@ -234,6 +234,10 @@ impl Disk for WindowsDisk {
         crate::recycle::recycle(path)
     }
 
+    fn recycled(&self, path: &Path) -> Option<PathBuf> {
+        crate::recycle::latest(path)
+    }
+
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
         crate::recycle::unrecycle(recycled, to)
     }

@@ -1,0 +1,235 @@
+//! Compares the effects of an operation with the disk before they are taken back.
+
+use crate::disk::Facts;
+use crate::effects::{Effect, Stamp};
+use crate::look::Look;
+use crate::names::{folders, key};
+use crate::paths::{failed, shown};
+use crate::stamp::{stamp_of, stamp_without};
+use crate::work::Tools;
+use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+
+/// Moves of folders whose old folders exist, with what takes their place, see [`parts`].
+pub type Merges = Vec<(u64, Vec<Effect>)>;
+
+struct Check<'a, 't> {
+    tools: &'a Tools<'t>,
+    look: Look<'a>,
+    /// Keys of what the operation brought, which leaves now.
+    leaving: HashSet<Vec<u16>>,
+    /// Keys of what it took away, which comes back.
+    returning: HashSet<Vec<u16>>,
+    /// Folders in which something can come back.
+    folders: HashMap<PathBuf, bool>,
+}
+
+/// Fails with `changed` and the path when something is no longer as the operation left it, or
+/// when an item cannot come back.
+pub fn check(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Merges> {
+    let mut leaving = HashSet::new();
+    let mut returning = HashSet::new();
+    let mut paths = vec![];
+    for (_, effect) in effects {
+        let (new, old) = match effect {
+            Effect::Created { path, .. } => (Some(path), None),
+            Effect::Moved { from, to, .. } => (Some(to), Some(from)),
+            Effect::Recycled { path, .. } | Effect::FolderRemoved { path, .. } => {
+                (None, Some(path))
+            }
+            Effect::Attributes { path, .. } => {
+                paths.push(&**path);
+                (None, None)
+            }
+        };
+        leaving.extend(new.map(|path| key(path.as_os_str())));
+        returning.extend(old.map(|path| key(path.as_os_str())));
+        paths.extend(new.into_iter().chain(old).map(PathBuf::as_path));
+    }
+    let mut check = Check {
+        tools,
+        look: Look::new(tools.disk, paths.into_iter()),
+        leaving,
+        returning,
+        folders: HashMap::new(),
+    };
+    let mut merges = vec![];
+    for (id, effect) in effects {
+        tools.control.check()?;
+        merges.extend(check.effect(effect)?.map(|parts| (*id, parts)));
+    }
+    Ok(merges)
+}
+
+/// Exchanges effects for their parts, in the journal, too.
+pub fn split(tools: &Tools<'_>, effects: &mut Vec<(u64, Effect)>, merges: Merges) -> Result<()> {
+    for (id, parts) in merges {
+        let ids = tools.recorder.refine(id, &parts)?;
+        effects.retain(|(other, _)| *other != id);
+        effects.extend(ids.into_iter().zip(parts));
+    }
+    Ok(())
+}
+
+impl Check<'_, '_> {
+    fn effect(&mut self, effect: &Effect) -> Result<Option<Vec<Effect>>> {
+        match effect {
+            Effect::Created { path, stamp, .. } => self.unchanged(path, stamp, true)?,
+            Effect::Moved { from, to, stamp } => {
+                self.unchanged(to, stamp, stamp.items > 1)?;
+                self.has_folder(from)?;
+                if !self.is_free(from) {
+                    return self.parts(from, to).map(Some);
+                }
+            }
+            Effect::Recycled { path, bin } => {
+                self.has_folder(path)?;
+                if bin.as_os_str().is_empty() || self.tools.disk.facts(bin).is_err() {
+                    // Gone for good, or restored in another way.
+                    return Err(changed(path));
+                }
+                if !self.is_free(path) {
+                    return Err(changed(path));
+                }
+            }
+            Effect::FolderRemoved { path, .. } => {
+                self.has_folder(path)?;
+                let there = self.look.facts(path);
+                if !self.is_free(path) && !there.is_ok_and(|facts| facts.is_folder()) {
+                    return Err(changed(path));
+                }
+            }
+            Effect::Attributes {
+                path,
+                before,
+                after,
+            } => {
+                let facts = self.look.facts(path).map_err(|e| gone(&e, path))?;
+                if (facts.attributes ^ after) & (before ^ after) != 0 {
+                    return Err(changed(path));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    /// `whole` compares what is in a folder, too.
+    fn unchanged(&mut self, path: &Path, stamp: &Stamp, whole: bool) -> Result<()> {
+        let own = |facts: &Facts| Stamp::of(Path::new(""), facts);
+        let mut facts = self.look.facts(path).map_err(|e| gone(&e, path))?;
+        if !facts.is_folder() && own(&facts) != *stamp {
+            // The folder can be behind with what it says about its files.
+            facts = self.tools.disk.facts(path).map_err(|e| gone(&e, path))?;
+        }
+        let found = if facts.is_folder() && whole {
+            let mut go_on = || self.tools.control.check();
+            let found = stamp_without(self.tools.disk, path, &self.leaving, &mut go_on);
+            found.map_err(|error| match error.code {
+                ErrorCode::NotFound => changed(path),
+                _ => error,
+            })?
+        } else {
+            own(&facts)
+        };
+        if found == *stamp {
+            Ok(())
+        } else {
+            Err(changed(path))
+        }
+    }
+
+    /// Whether the name will be free once everything has left.
+    fn is_free(&mut self, path: &Path) -> bool {
+        let own = key(path.as_os_str());
+        let leaves = self.leaving.contains(&own)
+            || folders(&own).any(|folder| self.leaving.contains(folder));
+        leaves || !self.look.is_taken(path)
+    }
+
+    /// Fails when the folder of an old path neither exists nor comes back.
+    fn has_folder(&mut self, path: &Path) -> Result<()> {
+        let folder = path.parent().unwrap_or(path);
+        let known = self.folders.get(folder).copied();
+        let there = known.unwrap_or_else(|| {
+            let returns = |above: &Path| self.returning.contains(&key(above.as_os_str()));
+            let leaves = || self.leaving.contains(&key(folder.as_os_str()));
+            let there = folder.ancestors().any(returns)
+                || (!leaves() && self.tools.disk.facts(folder).is_ok());
+            self.folders.insert(folder.to_owned(), there);
+            there
+        });
+        if there { Ok(()) } else { Err(changed(path)) }
+    }
+
+    /// For a folder of which something stayed behind, or whose old folder is there again: what
+    /// is in it goes back item by item. As effects of the operation this is a new folder into
+    /// which the items were moved. A file that is in both places is a copy.
+    fn parts(&self, from: &Path, to: &Path) -> Result<Vec<Effect>> {
+        let disk = self.tools.disk;
+        let facts = |path| disk.facts(path).map_err(|e| failed(&e, path));
+        // The original could not be deleted, or it is there again since a crash.
+        let copy = |from: PathBuf, to: PathBuf| {
+            let stamp = stamp_of(disk, &to, &mut || self.tools.control.check())?;
+            Ok(Effect::Created {
+                path: to,
+                source: Some(from),
+                stamp,
+            })
+        };
+        let (old, new) = (facts(from)?, facts(to)?);
+        if !old.same_state(&new) {
+            return Err(changed(from));
+        }
+        if !old.is_folder() {
+            return copy(from.to_owned(), to.to_owned()).map(|copy| vec![copy]);
+        }
+        let mut parts = vec![];
+        let mut open = vec![(from.to_owned(), to.to_owned())];
+        while let Some((from, to)) = open.pop() {
+            self.tools.control.check()?;
+            let list = |folder| disk.list(folder).map_err(|e| failed(&e, folder));
+            let taken: HashMap<Vec<u16>, Facts> = list(&from)?
+                .into_iter()
+                .map(|(name, facts)| (key(&name), facts))
+                .collect();
+            parts.push(Effect::Created {
+                path: to.clone(),
+                source: None,
+                stamp: Stamp::empty_folder(),
+            });
+            for (name, facts) in list(&to)? {
+                let (old, new) = (from.join(&name), to.join(&name));
+                if self.leaving.contains(&key(new.as_os_str())) {
+                    // Has an effect of its own.
+                    continue;
+                }
+                match taken.get(&key(&name)) {
+                    None => parts.push(Effect::Moved {
+                        from: old,
+                        to: new,
+                        stamp: Stamp::of(Path::new(""), &facts),
+                    }),
+                    Some(other) if other.is_folder() && facts.is_folder() => open.push((old, new)),
+                    Some(other) if other.same_state(&facts) => parts.push(copy(old, new)?),
+                    Some(_) => return Err(changed(&old)),
+                }
+            }
+        }
+        Ok(parts)
+    }
+}
+
+fn changed(path: &Path) -> ErrorInfo {
+    ErrorInfo::new(ErrorCode::Changed).at(shown(path))
+}
+
+fn gone(error: &std::io::Error, path: &Path) -> ErrorInfo {
+    if error.kind() == ErrorKind::NotFound {
+        changed(path)
+    } else {
+        failed(error, path)
+    }
+}

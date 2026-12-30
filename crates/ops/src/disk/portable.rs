@@ -25,9 +25,17 @@ pub struct Portable {
 
 impl Portable {
     pub fn new(bin: Option<PathBuf>) -> Self {
+        // Another one may have used the folder before.
+        let used = bin.as_ref().and_then(|bin| fs::read_dir(bin).ok());
+        let number = |item: io::Result<fs::DirEntry>| {
+            let name = item.ok()?.file_name();
+            name.to_str()?.split_once('-')?.0.parse::<u32>().ok()
+        };
+        let last = used.and_then(|used| used.filter_map(number).max());
+        let first = last.map_or(0, |last| last + 1);
         Self {
             bin,
-            recycled: AtomicU32::new(0),
+            recycled: AtomicU32::new(first),
         }
     }
 }
@@ -184,6 +192,17 @@ impl Disk for Portable {
         let place = bin.join(name);
         self.rename(path, &place).map_err(failed)?;
         Ok(place)
+    }
+
+    fn recycled(&self, path: &Path) -> Option<PathBuf> {
+        let name = path.file_name()?.to_str()?;
+        let places = fs::read_dir(self.bin.as_ref()?).ok()?;
+        let number = |place: std::io::Result<fs::DirEntry>| {
+            let place = place.ok()?.path();
+            let (number, rest) = place.file_name()?.to_str()?.split_once('-')?;
+            (rest == name).then_some((number.parse::<u32>().ok()?, place.clone()))
+        };
+        places.filter_map(number).max().map(|(_, place)| place)
     }
 
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {

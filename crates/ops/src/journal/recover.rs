@@ -1,15 +1,17 @@
 //! Finds operations that a crash or power failure ended, and brings files and journal to an
 //! orderly state: every item has its proper name, and the journal says what happened.
 
-use super::{End, Journal, close, fail, lock_file, open_lock, select, settle, store};
+use super::{
+    End, Journal, REDO, UNDO, close, fail, keep, lock_file, open_lock, select, settle, store,
+};
 use crate::disk::{Disk, Facts, FileId};
 use crate::effects::{Effect, Stamp};
 use crate::names;
-use crate::stamp::stamp_of;
+use crate::stamp::stamp_without;
 use gf_contracts::ErrorCode;
 use gf_runtime::Result;
-use rusqlite::params;
-use std::collections::HashMap;
+use rusqlite::{OptionalExtension, params};
+use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
@@ -137,10 +139,33 @@ impl Journal {
             },
         )?;
         let mut disk = Reachable::new(&*self.0.disk);
-        // Whether an item went to the recycle bin decides about the one that takes its place.
-        open.sort_by_key(|open| !matches!(open.effect, Effect::Recycled { .. }));
+        disk.arrivals = select(
+            &self.0.lock(),
+            "SELECT iif(kind = ?2, other, path) FROM effects
+             WHERE operation = ?1 AND kind IN (?2, ?3)",
+            params![operation.id, store::MOVED, store::CREATED],
+            |row| {
+                let path = store::from_blob(&row.get::<_, Vec<u8>>(0)?);
+                Ok(names::key(path.as_os_str()))
+            },
+        )?
+        .into_iter()
+        .collect();
+        disk.sort(&mut open);
+        disk.left = select(
+            &self.0.lock(),
+            "SELECT path FROM effects WHERE operation = ?1 AND kind IN (?2, ?3) AND settled = 1",
+            params![operation.id, store::MOVED, store::FOLDER_REMOVED],
+            |row| {
+                let path = store::from_blob(&row.get::<_, Vec<u8>>(0)?);
+                Ok(names::key(path.as_os_str()))
+            },
+        )?
+        .into_iter()
+        .collect();
         let mut complete = true;
-        for open in &open {
+        for open in &mut open {
+            disk.follow(open);
             let replaced = match &open.effect {
                 Effect::Created { path: to, .. } | Effect::Moved { to, .. } => {
                     self.is_recycled(operation.id, to)?
@@ -148,16 +173,18 @@ impl Journal {
                 _ => false,
             };
             match disk.outcome(open, operation, replaced) {
-                Ok(effect) => self.0.write(|db| {
-                    settle(
-                        db,
-                        operation.entry,
-                        operation.step,
-                        open.id,
-                        effect.as_ref(),
-                    )
-                    .map_err(fail)
-                })?,
+                Ok(effect) => {
+                    disk.remember(open, effect.as_ref());
+                    self.0.write(|db| {
+                        let (entry, step) = (operation.entry, operation.step);
+                        settle(db, entry, step, open.id, effect.as_ref()).map_err(fail)
+                    })?;
+                    if let Some(Effect::Moved { from, to, .. }) = &effect
+                        && open.is_filled()
+                    {
+                        complete &= self.keep_rest(operation, &mut disk, from, to)?;
+                    }
+                }
                 Err(Unreachable) => complete = false,
             }
         }
@@ -200,6 +227,63 @@ impl Journal {
         Ok(complete)
     }
 
+    /// When a folder went back only in part, what moved it can be undone again.
+    fn keep_rest(
+        &self,
+        operation: &Unfinished,
+        disk: &mut Reachable<'_>,
+        from: &Path,
+        to: &Path,
+    ) -> Result<bool> {
+        if operation.step != UNDO && operation.step != REDO {
+            return Ok(true);
+        }
+        let there = match disk.facts(from, None) {
+            Ok(there) => there,
+            Err(Unreachable) => return Ok(false),
+        };
+        if !there.is_some_and(|facts| facts.is_folder()) {
+            return Ok(true);
+        }
+        let earlier = "FROM effects e JOIN operations o ON o.id = e.operation
+             WHERE o.entry = ?1 AND (o.step = 1) = ?2";
+        let undone = operation.step == REDO;
+        let own: HashSet<Vec<u16>> = select(
+            &self.0.lock(),
+            &format!("SELECT iif(e.kind = 1, e.other, e.path) {earlier} AND e.kind IN (0, 1)"),
+            params![operation.entry, undone],
+            |row| {
+                let path = store::from_blob(&row.get::<_, Vec<u8>>(0)?);
+                Ok(names::key(path.as_os_str()))
+            },
+        )?
+        .into_iter()
+        .collect();
+        let Ok(stamp) = stamp_without(&*self.0.disk, from, &own, &mut || Ok(())) else {
+            return Ok(false);
+        };
+        self.0.write(|db| {
+            let effect: Option<i64> = db
+                .query_row(
+                    &format!(
+                        "SELECT e.id {earlier} AND e.kind = 1 AND e.path = ?3 AND e.other = ?4
+                         ORDER BY e.id DESC LIMIT 1"
+                    ),
+                    params![
+                        operation.entry,
+                        undone,
+                        store::to_blob(to),
+                        store::to_blob(from)
+                    ],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(fail)?;
+            effect.map_or(Ok(()), |effect| keep(db, effect, stamp).map_err(fail))
+        })?;
+        Ok(true)
+    }
+
     /// Whether the operation moved what was at `path` to the recycle bin.
     fn is_recycled(&self, operation: i64, path: &Path) -> Result<bool> {
         self.0
@@ -217,15 +301,85 @@ impl Journal {
 /// A disk that tells an item that is gone from a drive that is not connected.
 struct Reachable<'a> {
     disk: &'a dyn Disk,
-    /// Roots of drives with their volume; `None` when they cannot be read.
-    roots: HashMap<PathBuf, Option<Option<u64>>>,
+    /// On which volumes folders are, or were; `None` when that cannot be read.
+    volumes: HashMap<PathBuf, Option<Option<u64>>>,
+    /// Keys of what the operation brought somewhere.
+    arrivals: HashSet<Vec<u16>>,
+    /// Keys of what it took away from somewhere. Another folder can have the name now.
+    left: HashSet<Vec<u16>>,
+    /// Folders that waited and got to another place than the one that was planned.
+    elsewhere: Vec<(PathBuf, PathBuf)>,
 }
 
 impl<'a> Reachable<'a> {
     fn new(disk: &'a dyn Disk) -> Self {
         Self {
             disk,
-            roots: HashMap::new(),
+            volumes: HashMap::new(),
+            arrivals: HashSet::new(),
+            left: HashSet::new(),
+            elsewhere: vec![],
+        }
+    }
+
+    /// Puts the changes in an order in which each finds decided what it depends on.
+    fn sort(&mut self, open: &mut [Open]) {
+        let waiting: Vec<bool> = open
+            .iter()
+            .map(|open| self.waits(open).is_ok_and(|waits| waits.is_some()))
+            .collect();
+        let key = |path: &Path| names::key(path.as_os_str());
+        let mut arriving = HashSet::new();
+        let mut ids = HashSet::new();
+        for (open, _) in open.iter().zip(waiting).filter(|(_, waits)| *waits) {
+            if let Effect::Moved { to, .. } = &open.effect {
+                arriving.insert(key(to));
+                ids.insert(open.id);
+            }
+        }
+        let inside = |path: &Path| {
+            !arriving.is_empty() && names::folders(&key(path)).any(|above| arriving.contains(above))
+        };
+        open.sort_by_cached_key(|open| match &open.effect {
+            // Decides about the item that takes its place.
+            Effect::Recycled { .. } => (0, 0),
+            // Goes back only into the same folder, so those above come first.
+            Effect::Moved { from, to, .. } if from == to || ids.contains(&open.id) => {
+                (2, from.as_os_str().len())
+            }
+            // Is there only when the folder is.
+            Effect::Moved { to: path, .. } | Effect::Created { path, .. } if inside(path) => (3, 0),
+            _ => (1, 0),
+        });
+    }
+
+    /// Notes what matters for changes that are looked at later.
+    fn remember(&mut self, open: &Open, effect: Option<&Effect>) {
+        if let Some(Effect::Moved { from: path, .. } | Effect::FolderRemoved { path, .. }) = effect
+        {
+            self.left.insert(names::key(path.as_os_str()));
+        }
+        if let (Effect::Moved { from, to, .. }, Some(_)) = (&open.effect, &open.through) {
+            let now = match effect {
+                Some(Effect::Moved { to, .. }) => to,
+                _ => from,
+            };
+            if now != to {
+                self.elsewhere.push((to.clone(), now.clone()));
+            }
+        }
+    }
+
+    /// Finds an item in a folder that got to another place.
+    fn follow(&self, open: &mut Open) {
+        if let Effect::Moved { to: path, .. } | Effect::Created { path, .. } = &mut open.effect {
+            let below = |(planned, now): &(PathBuf, PathBuf)| {
+                let below = path.strip_prefix(planned).ok()?;
+                (!below.as_os_str().is_empty()).then(|| now.join(below))
+            };
+            if let Some(now) = self.elsewhere.iter().find_map(below) {
+                *path = now;
+            }
         }
     }
 
@@ -242,11 +396,25 @@ impl<'a> Reachable<'a> {
         if !matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) {
             return Err(Unreachable);
         }
-        let root = path.ancestors().last().unwrap_or(path);
-        let found = *self
-            .roots
-            .entry(root.to_owned())
-            .or_insert_with(|| Some(self.disk.facts(root).ok()?.id.map(|id| id.volume)));
+        let folder = path.parent().unwrap_or(path);
+        let found = if let Some(known) = self.volumes.get(folder) {
+            *known
+        } else {
+            // The folder can be gone, too. On a drive that is not there everything is.
+            let root = path.ancestors().last().unwrap_or(path);
+            let connected = self.disk.facts(root).is_ok();
+            let folders = folder.ancestors().filter(|_| connected);
+            let mut above = folders.map(|above| self.disk.facts(above));
+            let gone = |found: &io::Result<Facts>| {
+                let kind = found.as_ref().map_err(io::Error::kind);
+                matches!(kind, Err(ErrorKind::NotFound | ErrorKind::NotADirectory))
+            };
+            let nearest = above.find(|found| !gone(found));
+            let found = nearest.and_then(io::Result::ok);
+            let found = found.map(|facts| facts.id.map(|id| id.volume));
+            self.volumes.insert(folder.to_owned(), found);
+            found
+        };
         match (found, volume) {
             // Another drive has the letter now, or the item was on one mounted in a folder.
             (Some(Some(found)), Some(volume)) if found != volume => Err(Unreachable),
@@ -275,7 +443,9 @@ impl<'a> Reachable<'a> {
                 self.filled(open, to, operation)
             }
             Effect::FolderRemoved { path, .. } => {
-                let there = self.facts(path, volume)?.is_some();
+                // Something else may have its name already.
+                let there = self.facts(path, volume)?;
+                let there = there.is_some_and(|facts| open.is_item(&facts, facts.size));
                 Ok(effect().filter(|_| !there))
             }
             Effect::Attributes {
@@ -289,10 +459,21 @@ impl<'a> Reachable<'a> {
                 Ok(effect().filter(|_| done))
             }
             Effect::Recycled { path, .. } => {
-                // The place in the recycle bin stays unknown.
+                if let Some(through) = self.waits(open)? {
+                    // It was about to be deleted for good.
+                    self.rename_near(through, path)?;
+                    return Ok(None);
+                }
                 let there = self.facts(path, volume)?;
-                let there = there.is_some_and(|facts| open.is_item(&facts, facts.size));
-                Ok(effect().filter(|_| !there))
+                if there.is_some_and(|facts| open.is_item(&facts, facts.size)) {
+                    return Ok(None);
+                }
+                // Stays unknown when it is no longer in the recycle bin.
+                let bin = self.disk.recycled(path).unwrap_or_default();
+                Ok(Some(Effect::Recycled {
+                    path: path.clone(),
+                    bin,
+                }))
             }
             Effect::Created {
                 path,
@@ -302,14 +483,26 @@ impl<'a> Reachable<'a> {
                 let there = self.facts(path, volume)?;
                 let ours = there.is_some_and(|facts| match &open.through {
                     Some(_) => open.is_item(&facts, stamp.bytes),
-                    None => operation.may_have_created(&facts),
+                    None => {
+                        let was_there = open.item.is_some() && open.item == facts.id;
+                        !was_there && operation.may_have_created(&facts)
+                    }
                 });
                 if !ours {
                     let waits = self.waits(open)?;
                     let (Some(through), None) = (waits, there) else {
                         return Ok(None);
                     };
-                    self.rename(through, path)?;
+                    let name = through.file_name().unwrap_or_default();
+                    if name
+                        .as_encoded_bytes()
+                        .starts_with(operation.prefix.as_bytes())
+                    {
+                        self.rename(through, path)?;
+                    } else if self.disk.unrecycle(through, path).is_err() {
+                        // It stays in the recycle bin, where the earlier operation put it.
+                        return Ok(None);
+                    }
                 }
                 self.created(path, source.clone()).map(Some)
             }
@@ -320,6 +513,10 @@ impl<'a> Reachable<'a> {
                 let there = self.facts(to, volume)?;
                 if !there.is_some_and(|facts| open.is_item(&facts, stamp.bytes)) {
                     return Ok(None);
+                }
+                if from == to {
+                    // Into another folder that has the name of the old one now.
+                    return Ok(effect().filter(|_| self.folder_left(from)));
                 }
                 // Without an identity both can look like the item; then nothing was moved.
                 let original = self.facts(from, None)?;
@@ -376,6 +573,12 @@ impl<'a> Reachable<'a> {
         Ok(facts.map(|_| through))
     }
 
+    /// Whether a folder above an old path is no longer the one in which the item was.
+    fn folder_left(&self, from: &Path) -> bool {
+        let own = names::key(from.as_os_str());
+        names::folders(&own).any(|folder| self.left.contains(folder))
+    }
+
     /// Ends a move that stopped at its temporary name.
     fn leave(
         &mut self,
@@ -399,12 +602,17 @@ impl<'a> Reachable<'a> {
                 Ok(Some(open.moved_to(to)))
             };
         }
-        if self.facts(from, None)?.is_none() {
-            self.rename(through, from)?;
+        if !self.folder_left(from)
+            && self.facts(from, None)?.is_none()
+            && self.rename(through, from).is_ok()
+        {
             return Ok(None);
         }
-        // Another item has the old name already, as in the middle of an exchange.
+        // Another item has the old name already, as in the middle of an exchange, or the folder
+        // of the old name moved away. The folder of the new one may not be there yet.
+        let beside = through.with_file_name(from.file_name().unwrap_or_default());
         self.rename_near(through, to)
+            .or_else(|_| self.rename_near(through, &beside))
             .map(|to| Some(open.moved_to(to)))
     }
 
@@ -428,7 +636,7 @@ impl<'a> Reachable<'a> {
     }
 
     fn stamp(&self, path: &Path) -> Found<Stamp> {
-        stamp_of(self.disk, path, &mut || Ok(())).map_err(|_| Unreachable)
+        stamp_without(self.disk, path, &self.arrivals, &mut || Ok(())).map_err(|_| Unreachable)
     }
 
     fn created(&self, path: &Path, source: Option<PathBuf>) -> Found<Effect> {
@@ -456,7 +664,12 @@ impl<'a> Reachable<'a> {
             if !name.as_encoded_bytes().starts_with(prefix.as_bytes()) {
                 continue;
             }
-            let path = folder.join(name);
+            let path = folder.join(&name);
+            if let Some(name) = names::waited(prefix, &name) {
+                // An item that has left this name already, but the disk lost that.
+                result = result.and(self.rename_near(&path, &folder.join(name)).map(drop));
+                continue;
+            }
             let Ok(facts) = self.disk.facts(&path) else {
                 result = Err(Unreachable);
                 continue;
@@ -498,6 +711,14 @@ impl Unfinished {
 }
 
 impl Open {
+    /// Whether this is a folder into which items were brought one by one.
+    fn is_filled(&self) -> bool {
+        matches!(
+            &self.effect,
+            Effect::Created { stamp, .. } | Effect::Moved { stamp, .. } if stamp.items == 0
+        )
+    }
+
     /// Whether this is the item that was announced. File systems without identities have
     /// to do with the size.
     fn is_item(&self, facts: &Facts, size: u64) -> bool {

@@ -1,8 +1,9 @@
 //! A disk that fails on request.
 
-use super::{Disk, Facts};
+use super::{Disk, Facts, FileId};
 use gf_contracts::ErrorInfo;
 use gf_runtime::Result;
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind};
@@ -106,10 +107,10 @@ impl<D: Disk> Faulty<D> {
     }
 
     fn same_drive(&self, a: &Path, b: &Path) -> io::Result<()> {
-        if self.drive(a) == self.drive(b) {
-            Ok(())
-        } else {
-            Err(ErrorKind::CrossesDevices.into())
+        // The recycle bin is outside, and serves all.
+        match (self.drive(a), self.drive(b)) {
+            (Some(a), Some(b)) if a != b => Err(ErrorKind::CrossesDevices.into()),
+            _ => Ok(()),
         }
     }
 
@@ -130,8 +131,13 @@ impl<D: Disk> Disk for Faulty<D> {
     fn facts(&self, path: &Path) -> io::Result<Facts> {
         self.step()?;
         let mut facts = self.disk.facts(path)?;
-        if let (Some(id), Some(drive)) = (&mut facts.id, self.drive(path)) {
-            id.volume = drive.as_os_str().as_encoded_bytes()[0].into();
+        if self.drives.is_some() {
+            // The recycle bin serves all drives, so nobody knows on which its items are.
+            let drive = self.drive(path);
+            facts.id = facts.id.zip(drive).map(|(id, drive)| FileId {
+                volume: drive.as_os_str().as_encoded_bytes()[0].into(),
+                ..id
+            });
         }
         Ok(facts)
     }
@@ -162,8 +168,9 @@ impl<D: Disk> Disk for Faulty<D> {
         self.step()?;
         self.disk.flush(files)?;
         let mut state = self.state();
-        state.unflushed.retain(|file| !files.contains(&&**file));
-        state.renamed.retain(|(new, _)| !files.contains(&&**new));
+        let files: HashSet<&Path> = files.iter().copied().collect();
+        state.unflushed.retain(|file| !files.contains(&**file));
+        state.renamed.retain(|(new, _)| !files.contains(&**new));
         Ok(())
     }
 
@@ -214,6 +221,11 @@ impl<D: Disk> Disk for Faulty<D> {
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         self.step().map_err(|e| ErrorInfo::from_io(&e))?;
         self.disk.recycle(path)
+    }
+
+    fn recycled(&self, path: &Path) -> Option<PathBuf> {
+        self.step().ok()?;
+        self.disk.recycled(path)
     }
 
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {

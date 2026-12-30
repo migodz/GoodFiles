@@ -1,0 +1,313 @@
+//! Carries out operations in tests, with the real journal.
+
+use crate::control::Control;
+use crate::disk::Disk;
+use crate::disk::faulty::{Fault, Faulty};
+#[cfg(not(windows))]
+use crate::disk::portable::Portable as Real;
+#[cfg(windows)]
+use crate::disk::windows::WindowsDisk as Real;
+use crate::effects::{Effect, Recorder, Stamp};
+use crate::journal::{End, Journal, Reversal, Running, Step};
+use crate::reverse::Reverse;
+use crate::transfer::{Conflicts, Entry, Mode, Phase, Transfer, Watch};
+use crate::work::{Tools, Work};
+use gf_contracts::ops::{OperationKind, OperationSummary, Origin, Resolution};
+use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// A folder of its own for each test, with a recycle bin and a journal beside it.
+pub struct Place {
+    all: PathBuf,
+    /// The folders directly inside pretend to be drives.
+    pub drives: bool,
+    pub bin: bool,
+}
+
+impl Place {
+    pub fn new() -> Self {
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let number = LAST.fetch_add(1, Ordering::Relaxed);
+        let temp = std::env::temp_dir().canonicalize().unwrap();
+        let all = temp.join(format!("gf-ops-{}-{number}", std::process::id()));
+        let _ = fs::remove_dir_all(&all);
+        fs::create_dir_all(all.join("files")).unwrap();
+        fs::create_dir_all(all.join("bin")).unwrap();
+        Self {
+            all,
+            drives: false,
+            bin: true,
+        }
+    }
+
+    pub fn at(&self, path: &str) -> PathBuf {
+        let files = self.all.join("files");
+        path.split('/')
+            .fold(files, |folder, name| folder.join(name))
+    }
+
+    /// Creates files, and folders where the path ends with a slash.
+    pub fn put(&self, items: &[&str]) {
+        for item in items {
+            let path = self.at(item);
+            if item.ends_with('/') {
+                fs::create_dir_all(path).unwrap();
+            } else {
+                fs::create_dir_all(path.parent().unwrap()).unwrap();
+                fs::write(path, format!("contents of {item}")).unwrap();
+            }
+        }
+    }
+
+    pub fn disk(&self) -> Arc<Faulty<Real>> {
+        self.failing(0, Fault::Crash)
+    }
+
+    pub fn failing(&self, at: usize, fault: Fault) -> Arc<Faulty<Real>> {
+        #[cfg(not(windows))]
+        let real = Real::new(self.bin.then(|| self.all.join("bin")));
+        #[cfg(windows)]
+        let real = Real;
+        let mut disk = Faulty::new(real, at, fault);
+        if self.drives {
+            disk = disk.with_drives(&self.at(""));
+        }
+        Arc::new(disk)
+    }
+
+    pub fn journal_unrecovered(&self, disk: Arc<dyn Disk>) -> Journal {
+        Journal::open(&self.all.join("journal.db"), disk).unwrap()
+    }
+
+    /// As after a restart.
+    pub fn journal(&self, disk: Arc<dyn Disk>) -> Journal {
+        let journal = self.journal_unrecovered(disk);
+        assert_eq!(journal.recover().unwrap().waiting, 0);
+        journal
+    }
+
+    /// Undoes everything that can be undone after a restart, if there is something.
+    pub fn undo(&self, what: &str) {
+        let disk = self.disk();
+        let journal = self.journal(disk.clone());
+        if let Some(next) = journal.undoable().unwrap() {
+            let told = format!("{what}, {:#?}, {:#?}", self.tree(), next.effects);
+            let (step, mut work) = reversal(next, false);
+            let (result, _) = attempt(&mut work, &disk, &journal, step, None);
+            assert_eq!(result, Ok(vec![]), "{told}");
+        }
+    }
+
+    /// Everything that the user sees, with contents. Folders have none.
+    pub fn tree(&self) -> BTreeMap<String, String> {
+        read(&self.at(""))
+    }
+
+    /// Contents of all files, also of those in the recycle bin where that belongs to the test.
+    pub fn contents(&self) -> Vec<String> {
+        let mut all: Vec<String> = self.tree().into_values().collect();
+        all.extend(read(&self.all.join("bin")).into_values());
+        all.retain(|text| !text.is_empty());
+        all.sort();
+        all.dedup();
+        all
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.all);
+    }
+}
+
+fn read(root: &Path) -> BTreeMap<String, String> {
+    let mut found = BTreeMap::new();
+    let mut open = vec![root.to_owned()];
+    while let Some(folder) = open.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(root).unwrap().to_str().unwrap();
+            let name = name.replace(std::path::MAIN_SEPARATOR, "/");
+            if path.is_dir() {
+                found.insert(format!("{name}/"), String::new());
+                open.push(path);
+            } else {
+                found.insert(name, fs::read_to_string(path).unwrap());
+            }
+        }
+    }
+    found
+}
+
+/// Counts and notes what an operation reports.
+#[derive(Default)]
+pub struct Notes {
+    total: AtomicI64,
+    pub moved: Mutex<Vec<(PathBuf, PathBuf)>>,
+    pub entry: String,
+    /// Cancelled as soon as an item moved.
+    cancel: Option<Arc<Control>>,
+}
+
+impl Watch for Notes {
+    fn total(&self, items: i64, _: i64) {
+        self.total.fetch_add(items, Ordering::Relaxed);
+    }
+    fn current(&self, _: &Path) {}
+    fn phase(&self, _: Phase) {}
+    fn conflicts(&self) {}
+    fn created(&self, _: &Path) {}
+    fn moved(&self, from: &Path, to: &Path) {
+        let mut moved = self.moved.lock().unwrap();
+        moved.push((from.to_owned(), to.to_owned()));
+        if let Some(control) = &self.cancel {
+            control.cancel();
+        }
+    }
+    fn removed(&self, _: &Path) {}
+}
+
+/// The journal, until the power fails.
+struct Recording<'a> {
+    running: &'a Running,
+    disk: &'a Faulty<Real>,
+}
+
+impl Recording<'_> {
+    fn check(&self) -> Result<()> {
+        if self.disk.crashed() {
+            Err(ErrorCode::Internal.into())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Recorder for Recording<'_> {
+    fn prefix(&self) -> &str {
+        self.running.prefix()
+    }
+    fn staging(&self, folder: &Path) -> Result<()> {
+        self.check()?;
+        self.running.staging(folder)
+    }
+    fn announce(&self, changes: &[(Effect, Option<PathBuf>)]) -> Result<Vec<u64>> {
+        self.check()?;
+        let ids = self.running.announce(changes)?;
+        if self.disk.crashed() {
+            // Nothing was written, because the power failed before.
+            let nothing: Vec<_> = ids.iter().map(|id| (*id, None)).collect();
+            self.running.settle(&nothing)?;
+        }
+        self.check()?;
+        Ok(ids)
+    }
+    fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()> {
+        self.check()?;
+        self.running.settle(results)
+    }
+    fn reversed(&self, effects: &[u64]) -> Result<()> {
+        self.check()?;
+        self.running.reversed(effects)
+    }
+    fn kept(&self, effect: u64, stamp: Stamp) -> Result<()> {
+        self.check()?;
+        self.running.kept(effect, stamp)
+    }
+    fn refine(&self, effect: u64, parts: &[Effect]) -> Result<Vec<u64>> {
+        self.check()?;
+        self.running.refine(effect, parts)
+    }
+}
+
+/// One attempt. After a crash the journal is left as it was then.
+pub fn attempt(
+    work: &mut dyn Work,
+    disk: &Faulty<Real>,
+    journal: &Journal,
+    step: Step,
+    rest: Option<Resolution>,
+) -> (Result<Vec<ErrorInfo>>, Notes) {
+    let control = Arc::new(Control::new(Arc::default()));
+    carry_out(work, disk, journal, step, rest, &control, None)
+}
+
+/// One attempt that is cancelled after the first change.
+pub fn cancelled(work: &mut dyn Work, disk: &Faulty<Real>, journal: &Journal) -> Notes {
+    let control = Arc::new(Control::new(Arc::default()));
+    let cancel = Some(control.clone());
+    let (result, notes) = carry_out(work, disk, journal, Step::Do, None, &control, cancel);
+    assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
+    notes
+}
+
+fn carry_out(
+    work: &mut dyn Work,
+    disk: &Faulty<Real>,
+    journal: &Journal,
+    step: Step,
+    rest: Option<Resolution>,
+    control: &Control,
+    cancel: Option<Arc<Control>>,
+) -> (Result<Vec<ErrorInfo>>, Notes) {
+    let summary = OperationSummary {
+        kind: OperationKind::Arrange,
+        origin: Origin::User,
+        source: None,
+        target: None,
+        sample: None,
+    };
+    let running = journal.begin(&summary, step).unwrap();
+    let notes = Notes {
+        entry: running.entry(),
+        cancel,
+        ..Notes::default()
+    };
+    let result = work.run(&Tools {
+        disk,
+        control,
+        recorder: &Recording {
+            running: &running,
+            disk,
+        },
+        watch: &notes,
+        conflicts: &Conflicts::new(rest),
+    });
+    if !disk.crashed() {
+        if result.is_ok() && !disk.reached() {
+            let total = notes.total.load(Ordering::Relaxed);
+            assert_eq!(control.items() as i64, total, "progress");
+        }
+        running.finish(End::Done, 1).unwrap();
+    }
+    (result, notes)
+}
+
+/// The step for a reversal, and its work.
+pub fn reversal(reversal: Reversal, redo: bool) -> (Step, Reverse) {
+    let step = if redo { Step::Redo } else { Step::Undo };
+    (step(reversal.entry), Reverse::new(reversal.effects))
+}
+
+/// Copies or moves with the transfer engine.
+pub struct Transferring {
+    pub mode: Mode,
+    pub entries: Vec<Entry>,
+}
+
+impl Work for Transferring {
+    fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
+        let transfer = Transfer {
+            workers: 1,
+            ..Transfer::new(tools, self.mode)
+        };
+        let outcome = transfer.run(std::mem::take(&mut self.entries), vec![]);
+        let failures = outcome.failures.into_iter();
+        Ok(failures.map(|failure| failure.error).collect())
+    }
+}

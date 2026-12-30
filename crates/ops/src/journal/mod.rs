@@ -12,7 +12,7 @@ mod store;
 mod tests;
 
 use crate::disk::{Disk, FileId};
-use crate::effects::{Effect, Recorder};
+use crate::effects::{Effect, Recorder, Stamp};
 use crate::{names, paths};
 use gf_contracts::ops::{
     Journal as Entries, JournalChange, JournalChanges, JournalChangesQuery, JournalEntry,
@@ -122,20 +122,21 @@ impl Journal {
         };
         self.0.write(|db| {
             if let Some(entry) = entry {
-                let undone: Option<bool> = db
+                // An undo whose items failed goes on, even if the entry counts as undone.
+                let found: Option<(bool, i64)> = db
                     .query_row(
-                        "SELECT undone FROM operations WHERE id = ?1 AND step = 0
+                        "SELECT o.undone, l.step FROM operations o JOIN operations l
+                         ON l.id = o.latest WHERE o.id = ?1 AND o.step = 0
                          AND NOT EXISTS (SELECT 1 FROM operations WHERE entry = ?1 AND state = 0)",
                         [entry.cast_signed()],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()
                     .map_err(fail)?;
-                let fits = match (undone, number) {
-                    (Some(_), AGAIN) => true,
-                    (Some(undone), _) => undone == (number == REDO),
-                    (None, _) => false,
-                };
+                let fits = found.is_some_and(|(undone, latest)| match number {
+                    AGAIN => true,
+                    _ => latest == number || undone == (number == REDO),
+                });
                 if !fits {
                     return Err(ErrorCode::InUse.into());
                 }
@@ -409,7 +410,7 @@ fn is_superseded(
     let mut above = HashSet::new();
     for (path, deep) in effects.iter().flat_map(|(_, effect)| touched(effect)) {
         let key = names::key(path.as_os_str());
-        for folder in folders(&key) {
+        for folder in names::folders(&key) {
             if !above.insert(folder.to_vec()) {
                 break;
             }
@@ -429,7 +430,7 @@ fn is_superseded(
             let key = names::key(path.as_os_str());
             if own.contains_key(&key)
                 || (deep && above.contains(&key))
-                || folders(&key).any(|folder| own.get(folder) == Some(&true))
+                || names::folders(&key).any(|folder| own.get(folder) == Some(&true))
             {
                 return Ok(true);
             }
@@ -451,15 +452,6 @@ fn touched(effect: &Effect) -> impl Iterator<Item = (&PathBuf, bool)> {
         .map(move |path| (path, deep))
 }
 
-/// Everything above a path, from the inside to the outside.
-fn folders(key: &[u16]) -> impl Iterator<Item = &[u16]> {
-    const SLASH: u16 = std::path::MAIN_SEPARATOR as u16;
-    let end = |key: &[u16]| key.iter().rposition(|unit| *unit == SLASH);
-    std::iter::successors(end(key).map(|end| &key[..end]), move |key| {
-        end(key).map(|end| &key[..end])
-    })
-}
-
 /// An operation that is being carried out.
 pub struct Running {
     journal: Arc<Inner>,
@@ -474,19 +466,6 @@ impl Running {
     /// `JournalEntry::id` of the entry that this makes, undoes or redoes.
     pub fn entry(&self) -> String {
         self.entry.to_string()
-    }
-
-    /// Marks effects of the entry, see [`Reversal::effects`], as taken back. Needed only where
-    /// that has no effect of its own, as when a copy is deleted for good.
-    pub fn reversed(&self, effects: &[u64]) -> Result<()> {
-        self.journal.write(|db| {
-            for effect in effects {
-                db.prepare_cached("UPDATE effects SET reversed = 1 WHERE id = ?1")
-                    .and_then(|mut mark| mark.execute([effect.cast_signed()]))
-                    .map_err(fail)?;
-            }
-            Ok(())
-        })
     }
 
     /// Ends the operation. `items` is the number that the journal shows. Returns whether the
@@ -535,9 +514,13 @@ impl Recorder for Running {
         // Files are looked up before the database is locked.
         let mut rows = Vec::with_capacity(changes.len());
         for (effect, through) in changes {
-            let waiting = through
-                .as_ref()
-                .and_then(|path| self.journal.disk.facts(path).ok());
+            let waiting = match through.as_ref().map(|path| self.journal.disk.facts(path)) {
+                Some(Err(e)) if e.kind() != std::io::ErrorKind::NotFound => {
+                    // Whether that is a complete copy must not be recorded wrongly.
+                    return Err(ErrorInfo::from_io(&e));
+                }
+                found => found.and_then(std::io::Result::ok),
+            };
             let id = match (effect, &waiting) {
                 (_, Some(facts)) => facts.id,
                 // Only the drive is known yet, from the folder above.
@@ -553,8 +536,10 @@ impl Recorder for Running {
                     rows.push((Stored::new(effect), through, false, volume, None));
                     continue;
                 }
+                // For a new item this is what has its name until now.
                 (
-                    Effect::Moved { from: path, .. }
+                    Effect::Created { path, .. }
+                    | Effect::Moved { from: path, .. }
                     | Effect::Recycled { path, .. }
                     | Effect::FolderRemoved { path, .. },
                     None,
@@ -615,6 +600,52 @@ impl Recorder for Running {
             Ok(())
         })
     }
+
+    fn reversed(&self, effects: &[u64]) -> Result<()> {
+        self.journal.write(|db| {
+            for effect in effects {
+                db.prepare_cached("UPDATE effects SET reversed = 1 WHERE id = ?1")
+                    .and_then(|mut mark| mark.execute([effect.cast_signed()]))
+                    .map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn kept(&self, effect: u64, stamp: Stamp) -> Result<()> {
+        self.journal
+            .write(|db| keep(db, effect.cast_signed(), stamp).map_err(fail))
+    }
+
+    fn refine(&self, effect: u64, parts: &[Effect]) -> Result<Vec<u64>> {
+        self.journal.write(|db| {
+            let operation: i64 = db
+                .query_row(
+                    "DELETE FROM effects WHERE id = ?1 AND settled = 1 RETURNING operation",
+                    [effect.cast_signed()],
+                    |row| row.get(0),
+                )
+                .map_err(fail)?;
+            let mut insert = db
+                .prepare_cached(
+                    "INSERT INTO effects (operation, kind, path, other, a, b, digest, settled)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)",
+                )
+                .map_err(fail)?;
+            parts
+                .iter()
+                .map(|part| {
+                    let row = Stored::new(part);
+                    insert
+                        .insert(params![
+                            operation, row.kind, row.path, row.other, row.a, row.b, row.digest
+                        ])
+                        .map(i64::cast_unsigned)
+                        .map_err(fail)
+                })
+                .collect()
+        })
+    }
 }
 
 impl Drop for Running {
@@ -655,30 +686,89 @@ fn settle(
     .execute(params![
         id, row.kind, row.path, row.other, row.a, row.b, row.digest
     ])?;
+    if row.kind == store::MOVED && step != DO {
+        join_moves(db, entry, step, id, &row)?;
+    }
     if step == DO || step == AGAIN {
         return Ok(());
     }
     let (kind, path, other) = match row.kind {
         // Also the removal of a folder, below.
-        store::CREATED => (store::RECYCLED, Some(row.path), None),
-        store::RECYCLED | store::FOLDER_REMOVED => (store::CREATED, Some(row.path), None),
-        store::MOVED => (store::MOVED, row.other, Some(row.path)),
-        _ => (row.kind, Some(row.path), None),
+        store::CREATED => (store::RECYCLED, &row.path, None),
+        store::RECYCLED | store::FOLDER_REMOVED => (store::CREATED, &row.path, None),
+        store::MOVED => (
+            store::MOVED,
+            row.other.as_ref().unwrap_or(&row.path),
+            Some(&row.path),
+        ),
+        _ => (row.kind, &row.path, None),
     };
     let also = if row.kind == store::CREATED {
         store::FOLDER_REMOVED
     } else {
         kind
     };
-    db.prepare_cached(
-        "UPDATE effects SET reversed = 1 WHERE id = (
-             SELECT e.id FROM effects e JOIN operations o ON o.id = e.operation
-             WHERE e.path = ?1 AND (?2 IS NULL OR e.other = ?2) AND (e.kind = ?3 OR e.kind = ?6)
-             AND e.reversed = 0 AND o.entry = ?4 AND (o.step = 1) = ?5
-             ORDER BY e.id DESC LIMIT 1)",
-    )?
-    .execute(params![path, other, kind, entry, step == REDO, also])
-    .map(drop)
+    let reversed = db
+        .prepare_cached(
+            "UPDATE effects SET reversed = 1 WHERE id = (
+                 SELECT e.id FROM effects e JOIN operations o ON o.id = e.operation
+                 WHERE e.path = ?1 AND (?2 IS NULL OR e.other = ?2)
+                 AND (e.kind = ?3 OR e.kind = ?6)
+                 AND e.reversed = 0 AND o.entry = ?4 AND (o.step = 1) = ?5
+                 ORDER BY e.id DESC LIMIT 1)",
+        )?
+        .execute(params![path, other, kind, entry, step == REDO, also])?;
+    if reversed == 0 && row.kind == store::MOVED {
+        // The item got another name than the one that it had before, from which the next
+        // attempt can start.
+        db.prepare_cached(&format!(
+            "UPDATE effects SET other = ?4 WHERE id = ({MOVED_TO} AND (o.step = 1) = ?3
+             ORDER BY e.id DESC LIMIT 1)"
+        ))?
+        .execute(params![row.path, entry, step == REDO, row.other])?;
+    }
+    Ok(())
+}
+
+/// See [`Recorder::kept`].
+fn keep(db: &Connection, effect: i64, stamp: Stamp) -> rusqlite::Result<()> {
+    let stamp = store::stamp(stamp);
+    db.prepare_cached("UPDATE effects SET reversed = 0, a = ?2, b = ?3, digest = ?4 WHERE id = ?1")?
+        .execute(params![effect, stamp.0, stamp.1, stamp.2])
+        .map(drop)
+}
+
+/// The effect of an entry that moved an item to a path.
+const MOVED_TO: &str = "SELECT e.id FROM effects e JOIN operations o ON o.id = e.operation
+    WHERE e.other = ?1 AND e.kind = 1 AND e.reversed = 0 AND o.entry = ?2";
+
+/// Makes one move of two when an earlier attempt had brought the item only to another name.
+/// All effects that are taken back together have to be independent of their order.
+fn join_moves(
+    db: &Connection,
+    entry: i64,
+    step: i64,
+    id: i64,
+    row: &Stored,
+) -> rusqlite::Result<()> {
+    let earlier: Option<(i64, Vec<u8>)> = db
+        .prepare_cached(&format!(
+            "SELECT id, path FROM effects WHERE id = ({MOVED_TO} AND (o.step = 1) = ?3
+             AND o.id < (SELECT operation FROM effects WHERE id = ?4)
+             ORDER BY e.id DESC LIMIT 1)"
+        ))?
+        .query_row(params![row.path, entry, step == UNDO, id], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?;
+    let Some((earlier, from)) = earlier else {
+        return Ok(());
+    };
+    db.prepare_cached("UPDATE effects SET path = ?2 WHERE id = ?1")?
+        .execute(params![id, from])?;
+    db.prepare_cached("DELETE FROM effects WHERE id = ?1")?
+        .execute([earlier])
+        .map(drop)
 }
 
 /// Ends an operation and updates its entry. Returns whether the entry can be undone.

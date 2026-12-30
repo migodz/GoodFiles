@@ -1,5 +1,6 @@
 //! What an operation did, in the form from which it can be undone.
 
+use gf_contracts::ErrorCode;
 use gf_runtime::Result;
 use std::path::{Path, PathBuf};
 
@@ -32,14 +33,16 @@ pub enum Effect {
         before: u32,
         after: u32,
     },
-    /// An empty folder that was deleted because its contents moved into another one.
+    /// An empty folder that was deleted, for example because its contents moved into another
+    /// one. `path` is meant as it was before the operation, like `from` of a move.
     FolderRemoved { path: PathBuf, attributes: u32 },
 }
 
 /// Recognises whether an item is still as the operation left it.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Stamp {
-    /// Files and folders, the item itself included. 0 announces a new folder that is still to
+    /// Files and folders, the item itself included, but not what has an effect of its own in
+    /// the same operation. 0 announces a new folder that is still to
     /// be filled.
     pub items: u64,
     pub bytes: u64,
@@ -79,4 +82,22 @@ pub trait Recorder: Send + Sync {
 
     /// Settles announced changes: the final effect, or `None` when it did not happen.
     fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()>;
+
+    /// Marks effects that this operation undoes as taken back. Settling does that by itself
+    /// for an opposite effect with the same paths, so this is only for all other cases.
+    fn reversed(&self, _effects: &[u64]) -> Result<()> {
+        Err(ErrorCode::Unsupported.into())
+    }
+
+    /// Says that only a part of a folder went back to its old place. `stamp` is that of what is
+    /// still at the new one, so that the effect that moved it there can be undone again.
+    fn kept(&self, _effect: u64, _stamp: Stamp) -> Result<()> {
+        Err(ErrorCode::Unsupported.into())
+    }
+
+    /// Replaces an effect that this operation undoes by several that amount to the same, so
+    /// that they can be taken back one by one. Returns their numbers.
+    fn refine(&self, _effect: u64, _parts: &[Effect]) -> Result<Vec<u64>> {
+        Err(ErrorCode::Unsupported.into())
+    }
 }
