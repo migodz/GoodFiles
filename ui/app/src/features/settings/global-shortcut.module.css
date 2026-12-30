@@ -9,3 +9,17 @@
   color: var(--text-tertiary);
   font-size: var(--text-size-label);
 }
+
+.steady {
+  display: grid;
+}
+
+.steady > span,
+.steady::after {
+  grid-area: 1 / 1;
+}
+
+.steady::after {
+  visibility: hidden;
+  content: attr(data-longest);
+}

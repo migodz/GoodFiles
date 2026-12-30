@@ -155,6 +155,8 @@ function Cache() {
       showNotice({ kind: "success", text: `${name}.cleared`, values: { size } });
     } catch (error) {
       showError(error, `${name}.failed`);
+      // Some of it may be gone.
+      await call("media.cacheInfo").then(setInfo, () => undefined);
     }
     setClearing(false);
   };

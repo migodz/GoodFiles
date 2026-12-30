@@ -26,12 +26,12 @@ const FUNCTION = /^F([1-9]|1\d|2[0-4])$/;
 /** Commands that people use all the time, in nearly every application. */
 const COMMON = /^Ctrl\+[ACFNOPSTVWXYZ]$/;
 
-/** `taken` is only known when it is tried. */
-export type Problem = "invalid" | "system" | "common" | "taken";
+/** `key` is for one that no shortcut can have. `taken` is only known when it is tried. */
+export type Problem = "key" | "invalid" | "system" | "common" | "taken";
 
 const partsOf = (shortcut: string) => shortcut.split(/\+(?!$)/);
 
-/** Whether the pressed key can be in a shortcut at all. What cannot does nothing. */
+/** Whether the pressed key can be in a shortcut at all. */
 export function isUsable(event: KeyboardEvent, everywhere: boolean): boolean {
   const key = partsOf(shortcutOf(event)).at(-1) ?? "";
   // Windows tells the numbers beside the letters from those in the block at the side.

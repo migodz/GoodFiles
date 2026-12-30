@@ -1,5 +1,6 @@
 import type { Integration } from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
+import { shortcutOf } from "../../core/commands";
 import type { MockHandlers } from "../../core/mock";
 import { startParams } from "../../core/params";
 
@@ -39,17 +40,33 @@ let integration: Integration = { defaultFileManager: false, startWithWindows: tr
 let globalShortcut: string | null = "Ctrl+Alt+F";
 let cache = { bytes: 286 * 1024 ** 2, limitBytes: 1024 ** 3 };
 /** Windows and the disk do not answer at once. */
-const soon = () => new Promise((done) => setTimeout(done, 40));
+const soon = () =>
+  new Promise((done) => setTimeout(done, startParams.state === "windows-slow" ? 400 : 40));
 const failsWhenFull = () => {
   if (startParams.state === "disk-full") throw new HostError({ code: "diskFull" });
 };
 
+let pressed: (() => void) | null = null;
+addEventListener(
+  "keydown",
+  (event) => {
+    if (!pressed || startParams.state === "shortcut-taken") return;
+    if (shortcutOf(event) !== globalShortcut) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    pressed();
+  },
+  { capture: true },
+);
+
+/** States in which no page is left out. */
+const EVERY = ["every-setting", "cache-in-use"];
 const STORED = "settings";
 const stored = (): Record<string, unknown> => JSON.parse(sessionStorage.getItem(STORED) ?? "{}");
 
 export default {
   "settings.get": () => ({
-    values: { ...(startParams.state === "every-setting" && everySetting), ...stored() },
+    values: { ...(EVERY.includes(startParams.state ?? "") && everySetting), ...stored() },
   }),
   // Kept until the tab of the browser is closed, so that a reload works like a new start.
   "settings.set": ({ values }) => {
@@ -65,10 +82,12 @@ export default {
     integration = wanted;
     return integration;
   },
-  "shell.globalShortcut": () => ({
-    shortcut: globalShortcut,
-    active: globalShortcut !== "Ctrl+Alt+F" || startParams.state !== "shortcut-taken",
-  }),
+  "shell.globalShortcut": (_, host) => {
+    // Like Windows, which keeps the keys to itself.
+    pressed = () => host.emit("shell.globalShortcutPressed", {});
+    const active = globalShortcut !== "Ctrl+Alt+F" || startParams.state !== "shortcut-taken";
+    return { shortcut: globalShortcut, active };
+  },
   "shell.setGlobalShortcut": async ({ shortcut }) => {
     await soon();
     failsWhenFull();
@@ -80,6 +99,10 @@ export default {
   "media.clearCache": async () => {
     await soon();
     failsWhenFull();
+    if (startParams.state === "cache-in-use") {
+      cache = { ...cache, bytes: 120 * 1024 ** 2 };
+      throw new HostError({ code: "inUse" });
+    }
     cache = { ...cache, bytes: 0 };
     return cache;
   },

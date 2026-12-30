@@ -1,4 +1,4 @@
-import { ignoreHeldKey, ScrollArea, TextField } from "@goodfiles/kit";
+import { ignoreHeldKey, ScrollArea, showTip, TextField, tip } from "@goodfiles/kit";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import { Fragment, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useEnvironment, useText } from "../../core/environment";
@@ -62,7 +62,9 @@ export function Navigation() {
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!by || !found?.length) return;
     event.preventDefault();
-    setActive((active + by + found.length) % found.length);
+    const next = (active + by + found.length) % found.length;
+    setActive(next);
+    showTip(document.querySelector(`#${CSS.escape(`${list}-${next}`)} [data-where]`));
   };
   return (
     <div className={css.navigation}>
@@ -197,17 +199,52 @@ function Results({ id, found, active, onChoose }: ResultsProps) {
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => onChoose(result)}
         >
-          <span className={css.label}>{marked(result)}</span>
-          <span className={css.where}>
-            {t(result.entry ? sectionTitle(result.section) : "settings.title")}
+          <span className={css.label} {...tip(result.label, { cut: true })}>
+            {marked(result.label, result.highlights)}
           </span>
+          <Where result={result} />
         </div>
       ))}
     </div>
   );
 }
 
-function marked({ label, highlights }: Found) {
+/** The page, and what matches when it is not the name. */
+function Where({ result: { section, entry, instead } }: { result: Found }) {
+  const { t } = useText();
+  const page = t(entry ? sectionTitle(section) : "settings.title");
+  if (!instead) return <span className={css.where}>{page}</span>;
+  const { text, highlights } = instead;
+  const start = highlights[0]?.start ?? 0;
+  const end = highlights.at(-1)?.end ?? 0;
+  const inside = highlights.map((range) => ({
+    start: range.start - start,
+    end: range.end - start,
+  }));
+  const [before, after] = t("settings.searchMatch", { page: "\n", match: "\r" }).split(/[\n\r]/, 2);
+  return (
+    <span
+      className={css.where}
+      data-where
+      {...tip(t("settings.searchMatch", { page, match: text }), { cut: true })}
+    >
+      <span className={css.name}>
+        {before}
+        {page}
+      </span>
+      <span className={css.between}>{after}</span>
+      <span className={css.match}>
+        <span className={css.before}>
+          <bdi>{text.slice(0, start)}</bdi>
+        </span>
+        <span className={css.found}>{marked(text.slice(start, end), inside)}</span>
+        <span className={css.after}>{text.slice(end)}</span>
+      </span>
+    </span>
+  );
+}
+
+function marked(label: string, highlights: Found["highlights"]) {
   let at = 0;
   return (
     <>

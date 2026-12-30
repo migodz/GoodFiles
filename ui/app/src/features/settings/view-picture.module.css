@@ -10,7 +10,7 @@
   background: var(--surface-content);
 }
 
-/* Smaller where the window is narrow. */
+/* Smaller where the window is narrow, and then lower, so that it stays in the middle. */
 .picture > * {
   --fit: min(1, tan(atan2(100cqw + 16px, 143px)));
 
@@ -20,6 +20,10 @@
   height: calc(100% / var(--fit));
   scale: var(--fit);
   transform-origin: top;
+}
+
+.picture > :is(.list, .gallery, .timeline) {
+  margin-top: calc((1 - var(--fit)) * 36px);
 }
 
 .line {

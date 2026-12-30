@@ -51,11 +51,21 @@ async function setGlobalShortcut(shortcut: string | null): Promise<Problem | nul
 const USUAL = "Ctrl+Alt+F";
 
 const messages: Record<Problem, string> = {
+  key: "settings.shortcuts.invalidKey",
   invalid: "settings.shortcuts.invalidGlobal",
   system: "settings.shortcuts.conflictSystem",
   common: "settings.shortcuts.conflictCommon",
   taken: "settings.shortcuts.conflictInUse",
 };
+
+const HINT = "settings.shortcuts.recordHint";
+
+/** Takes as much room as the longest one, so that nothing moves when the text changes. */
+const steady = (text: string, all: readonly string[]) => (
+  <span className={css.steady} data-longest={all.reduce((a, b) => (b.length > a.length ? b : a))}>
+    <span>{text}</span>
+  </span>
+);
 
 /** The shortcut that works in every application. The host keeps it. */
 export function GlobalShortcut({ name }: { name: string }) {
@@ -65,6 +75,9 @@ export function GlobalShortcut({ name }: { name: string }) {
   const [storing, setStoring] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const row = useRef<HTMLSpanElement>(null);
+  /** Also known to what began earlier. */
+  const live = useRef(false);
+  live.current = recording;
   const back = useRef(false);
   useEffect(() => void read(), []);
   useEffect(() => {
@@ -79,7 +92,10 @@ export function GlobalShortcut({ name }: { name: string }) {
     setRecording(false);
   };
   const note = recording
-    ? t(problem ? messages[problem] : "settings.shortcuts.recordHint")
+    ? steady(
+        t(problem ? messages[problem] : HINT),
+        [HINT, ...Object.values(messages)].map((id) => t(id)),
+      )
     : active || !shortcut
       ? undefined
       : t("settings.shortcuts.conflictGlobal");
@@ -88,7 +104,11 @@ export function GlobalShortcut({ name }: { name: string }) {
       name={name}
       note={note}
       tone={
-        problem === "invalid" ? "danger" : problem || (!recording && note) ? "warning" : undefined
+        problem === "invalid" || problem === "key"
+          ? "danger"
+          : problem || (!recording && note)
+            ? "warning"
+            : undefined
       }
       disabled={Boolean(unavailable)}
     >
@@ -105,10 +125,12 @@ export function GlobalShortcut({ name }: { name: string }) {
               setStoring(true);
               const refused = await setGlobalShortcut(next);
               setStoring(false);
-              const here = row.current?.contains(document.activeElement) ?? false;
-              if (!refused) stop(here);
+              if (live.current) {
+                if (refused) setProblem(refused);
+                else stop(row.current?.contains(document.activeElement) ?? false);
+              }
               // Somebody has gone on, and no longer looks here.
-              else if (!here) showNotice({ kind: "error", text: messages[refused] });
+              else if (refused) showNotice({ kind: "error", text: messages[refused] });
               return refused;
             }}
           />

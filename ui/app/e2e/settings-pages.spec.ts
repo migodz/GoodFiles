@@ -68,13 +68,15 @@ for (const [section, name] of Object.entries(pages)) {
       elements
         // Controls and explanations belong to their rows.
         .filter(({ id }) => !/\.(switch|note|title)$/.test(id))
+        // The title of a group leads to its settings, see below.
+        .filter((element) => !element.querySelector("h3"))
         .map((element) => {
           const title = ["h3", "label", "span"].map((tag) => element.querySelector(tag));
           const first = title.find((each) => each)?.firstChild;
           return { id: element.id, title: (first ?? element).textContent ?? "" };
         }),
     );
-    expect(rows.length).toBeGreaterThan(5);
+    expect(rows.length).toBeGreaterThanOrEqual(5);
     for (const { id, title } of rows) {
       expect(title, id).not.toBe("");
       await dialog(page).getByRole("combobox", { name: "搜索设置" }).fill(title);
@@ -219,9 +221,17 @@ test.describe("the global shortcut", () => {
     await expect(note).toHaveText("此快捷键在其他应用中常用，请使用其他组合。");
     await page.keyboard.press("Shift+F9");
     await expect(note).toHaveText("全局快捷键须包含 Ctrl 或 Alt");
-    // Does something of its own, and is no key for this.
-    await page.keyboard.press("Control+CapsLock");
-    await expect(field(page)).toHaveText("请按下新的快捷键");
+    // Does something of its own, or is not what it looks like.
+    for (const key of ["Control+CapsLock", "Control+Numpad1"]) {
+      await page.keyboard.press("Shift+F9");
+      await page.keyboard.press(key);
+      await expect(note).toHaveText("此按键不能用于全局快捷键，请使用其他按键。");
+      await expect(field(page)).toHaveText("请按下新的快捷键");
+    }
+    // Nor does the window use the keys for itself.
+    await page.keyboard.press("Control+f");
+    await expect(note).toHaveText("此快捷键在其他应用中常用，请使用其他组合。");
+    await expect(field(page)).toBeFocused();
     await page.keyboard.press("Control+F9");
     await expect(field(page)).toBeHidden();
     await expect(keys(page)).toHaveText("CtrlF9");
@@ -272,6 +282,62 @@ test.describe("the global shortcut", () => {
     await expect(field(page)).toBeHidden();
     await expect(keys(page)).toHaveText("CtrlAltF");
     await expect(edit(page)).toBeFocused();
+  });
+
+  test("pressed as it is now, it stays", async ({ page }) => {
+    await start(page, "general");
+    await edit(page).click();
+    await page.keyboard.press("Control+Alt+f");
+    await expect(field(page)).toBeHidden();
+    await expect(keys(page)).toHaveText("CtrlAltF");
+    await expect(edit(page)).toBeFocused();
+    await expect(page.getByRole("dialog")).toHaveCount(1);
+  });
+
+  test("a refusal that comes later is a notice, and is forgotten", async ({ page }) => {
+    await start(page, "general", { state: "windows-slow" });
+    const note = row(page, "general.globalShortcut").locator("[id$='.note']");
+    await edit(page).click();
+    await page.keyboard.press("Control+Alt+g");
+    await dialog(page).getByRole("heading", { level: 2 }).click();
+    await expect(field(page)).toBeHidden();
+    await expect(dialog(page).getByRole("alert")).toContainText("此快捷键已被其他应用占用");
+    await expect(keys(page)).toHaveText("CtrlAltF");
+    await edit(page).click();
+    await expect(note).toHaveText("按 Esc 取消，按 Backspace 清除");
+  });
+
+  test("while one is stored, nothing else can be", async ({ page }) => {
+    await start(page, "general", { state: "windows-slow" });
+    await edit(page).click();
+    await page.keyboard.press("Control+Alt+k");
+    await expect(field(page)).toBeHidden();
+    await edit(page).click();
+    await page.keyboard.press("Control+Alt+j");
+    const usual = dialog(page).getByRole("button", { name: "恢复默认" });
+    await expect(usual).toHaveAttribute("aria-busy", "true");
+    await usual.click();
+    await expect(field(page)).toBeHidden();
+    await expect(edit(page)).not.toHaveAttribute("aria-busy");
+    await expect(keys(page)).toHaveText("CtrlAltJ");
+  });
+
+  test("a narrow window does not move while it says something else", async ({ page }) => {
+    await page.setViewportSize({ width: 800, height: 560 });
+    await start(page, "general", { lang: "en" });
+    await edit(page).click();
+    const field = row(page, "general.globalShortcut").getByRole("button").first();
+    await expect(field).toHaveText("Press the new shortcut");
+    const place = async () => ({
+      row: await row(page, "general.globalShortcut").boundingBox(),
+      field: await field.boundingBox(),
+    });
+    const before = await place();
+    for (const key of ["g", "Alt+F4", "Control+c", "Control+Numpad1"]) {
+      await page.keyboard.press(key);
+      await expect(field).toHaveText("Press the new shortcut");
+      expect(await place()).toEqual(before);
+    }
   });
 
   test("a key whose release got lost does not stop the recording", async ({ page }) => {
@@ -364,6 +430,25 @@ test("the view and the date format are shown as they will look", async ({ page }
     String(yesterday.getDate()).padStart(2, "0"),
   ];
   await expect(formats).toHaveText(["昨天 11:08", `${year}/${month}/${day} 11:08`]);
+});
+
+test("a cache that cannot be cleared says so, and is measured again", async ({ page }) => {
+  await start(page, "preview", { state: "cache-in-use" });
+  const cache = row(page, "preview.cache");
+  const clear = cache.getByRole("button", { name: "清除缓存" });
+  await clear.click();
+  await expect(clear).toHaveAttribute("aria-busy", "true");
+  await expect(dialog(page).getByRole("alert")).toContainText("无法清除缓存");
+  await expect(cache).toContainText("120 MB，上限 1 GB");
+  await expect(clear).toBeEnabled();
+});
+
+test("the title of a group leads to its settings", async ({ page }) => {
+  await start(page, "files");
+  await dialog(page).getByRole("combobox", { name: "搜索设置" }).fill("排序");
+  const results = page.getByRole("option");
+  await expect(results).toHaveText(["中文名称排序文件与视图", "文件夹排在前面文件与视图 · 排序"]);
+  await expect(results.last().locator("mark")).toHaveText("排序");
 });
 
 test("the cache can be cleared once, and says how much that was", async ({ page }) => {

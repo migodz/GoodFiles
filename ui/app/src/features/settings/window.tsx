@@ -13,6 +13,7 @@ import { shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { NoticeBar } from "../../core/notice-bar";
 import { Navigation } from "./navigation";
+import { isRecording } from "./recording";
 import { closeSettings, PANEL, sectionTitle, setQuery, useSettingsWindow } from "./store";
 import css from "./window.module.css";
 
@@ -47,6 +48,8 @@ export function SettingsWindow() {
 
   const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    // One that is open above this has its own keys.
+    if ((event.target as Element).closest("dialog") !== event.currentTarget) return;
     const search = event.currentTarget.querySelector("[data-search]");
     const input = search?.querySelector("input");
     if (event.key === "Escape") {
@@ -59,6 +62,7 @@ export function SettingsWindow() {
       if (search?.contains(document.activeElement)) input?.focus();
     } else if (shortcutOf(event.nativeEvent) === "Ctrl+F") {
       event.preventDefault();
+      if (isRecording()) return;
       input?.focus();
       input?.select();
     } else keepTabInside(event);

@@ -98,9 +98,11 @@ function pageEntries(groups: readonly Group[]): readonly SettingsEntry[] {
     return !key || hasSetting(key);
   };
   return groups.flatMap(({ title, rows }) => [
-    ...(title ? [{ id: title, label: title, shown: () => rows.some(shown) }] : []),
+    // The settings are found by the title of their group.
+    ...(title && !rows.length ? [{ id: title, label: title }] : []),
     ...settingsEntries(rows).map((entry) => ({
       ...entry,
+      ...(title && { group: title }),
       choices: (findable[entry.id] ?? []).map((value) => `${entry.id}.${value}`),
       shown: () => shown(entry.id),
     })),

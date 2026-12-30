@@ -5,6 +5,7 @@ import { candidatesOf, plainMatches, resultsOf } from "./search";
 
 const messages: Record<string, string> = {
   "settings.settings.appearance": "Appearance",
+  "settings.appearance": "Looks",
   "settings.appearance.theme.title": "Theme",
   "settings.appearance.language.title": "Language",
   "settings.appearance.language.description": "Changes the appearance right away.",
@@ -58,12 +59,14 @@ test("a setting appears once, marked in its name", () => {
       entry: "settings.appearance.language",
       label: "Language",
       highlights: range(0, 3),
+      instead: null,
     },
     {
       section: "settings.appearance",
       entry: null,
       label: "Appearance",
       highlights: range(0, 10),
+      instead: null,
     },
   ]);
 });
@@ -81,10 +84,27 @@ test("a match in the name goes before one in an explanation", () => {
   expect(results.map(({ label }) => label)).toEqual(["Theme", "Language"]);
 });
 
-test("a match in the explanation does not mark the name", () => {
-  const candidates = candidatesOf([section([entry("settings.appearance.language")])], text);
-  const [result] = resultsOf(candidates, [{ candidate: 2, highlights: [{ start: 0, end: 7 }] }]);
-  expect(result).toMatchObject({ label: "Language", highlights: [] });
+test("without one in the name, a result says what matches", () => {
+  const own = {
+    ...entry("settings.appearance.language"),
+    group: "settings.appearance",
+    choices: ["settings.appearance.theme.title"],
+  };
+  const candidates = candidatesOf([section([own])], text);
+  const highlights = [{ start: 0, end: 1 }];
+  const instead = (...matches: number[]) =>
+    resultsOf(
+      candidates,
+      matches.map((candidate) => ({ candidate, highlights })),
+    ).map((result) => result.instead?.text);
+  // After the page and the name: a choice, the group, the explanation.
+  expect(instead(4, 3, 2)).toEqual(["Theme"]);
+  expect(instead(4, 3)).toEqual(["Looks"]);
+  expect(instead(4)).toEqual(["Changes the appearance right away."]);
+  expect(instead(4, 1)).toEqual([undefined]);
+  expect(resultsOf(candidates, [{ candidate: 4, highlights }])).toMatchObject([
+    { label: "Language", highlights: [], instead: { highlights } },
+  ]);
 });
 
 test("without the host, letters match in either case", () => {

@@ -14,7 +14,7 @@ interface Props {
   everywhere?: boolean;
   /**
    * All keys have been let go. `null` for no shortcut any more. The keys stay on screen until it
-   * is stored, and with an answer it goes on listening.
+   * is stored. With an answer it goes on listening, if it is still there.
    */
   onRecord: (shortcut: string | null) => Promise<Problem | null>;
   /** The combination cannot be used. */
@@ -53,7 +53,6 @@ export function Recorder(props: Props) {
     setStoring(true);
     const problem = await onRecord(shortcut);
     setStoring(false);
-    onProblem(problem);
     if (problem) setShown("");
   };
   const onKeyDown = (event: KeyboardEvent) => {
@@ -67,7 +66,7 @@ export function Recorder(props: Props) {
     if (alone && key === "Escape") return onCancel();
     if (alone && key === "Backspace") return void store(null);
     const { shortcut, complete } = pressedOf(event.nativeEvent);
-    if (complete && !isUsable(event.nativeEvent, everywhere)) return;
+    if (complete && !isUsable(event.nativeEvent, everywhere)) return onProblem("key");
     if (complete) {
       // The news that a key was let go can get lost. Then it does not count any more.
       if (wanted.current !== shortcut) down.current.clear();
@@ -119,7 +118,7 @@ export function Recorder(props: Props) {
         {shown ? <Keys shortcut={shown} /> : t("settings.shortcuts.record")}
       </button>
       {usual && (
-        <Button aria-busy={storing || undefined} onClick={() => void store(usual)}>
+        <Button variant="ghost" busy={storing} onClick={() => void store(usual)}>
           {t("settings.shortcuts.restore")}
         </Button>
       )}
