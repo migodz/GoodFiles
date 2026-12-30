@@ -73,9 +73,11 @@ pub enum MatchMethod {
     PinyinFull,
     PinyinInitials,
     PinyinMixed,
+    /// First letters of Latin words, such as `gfs` for `GoodFilesSetup`.
+    WordInitials,
     /// Sounds that people do not tell apart, or other characters of the same sound.
     SimilarSound,
-    /// With typing errors, or with something left out.
+    /// With typing errors, with something left out, or with other symbols between the words.
     Fuzzy,
     Content,
 }

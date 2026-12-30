@@ -468,7 +468,7 @@ export type Locations = { items: Array<Location>, };
 /**
  * How the text matched, best first.
  */
-export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pinyinInitials" | "pinyinMixed" | "similarSound" | "fuzzy" | "content";
+export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pinyinInitials" | "pinyinMixed" | "wordInitials" | "similarSound" | "fuzzy" | "content";
 
 /**
  * Matches short lists that are not files: commands, settings, folders to move to.
