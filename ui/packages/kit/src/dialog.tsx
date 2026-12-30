@@ -50,7 +50,10 @@ export interface DialogProps {
   onClose: () => void;
   /** Also closes with a press beside it. Not for a question that needs an answer. */
   dismissable?: boolean;
-  /** Enter in a field, or a button in the footer with `type="submit"`. */
+  /**
+   * The button in the footer with `type="submit"`, or Enter in a field, unless that button is
+   * a dangerous one.
+   */
   onSubmit?: () => void;
   /** Buttons, the main one last. */
   footer?: ReactNode;
@@ -113,11 +116,16 @@ function Shown(props: DialogProps & { onGone: () => void }) {
       if (!event.repeat && props.open) props.onClose();
     } else if (event.key === "Enter") {
       const target = event.target as Element;
-      if (event.repeat) event.preventDefault();
+      const main = element.current?.querySelector<HTMLElement>("[type='submit']");
+      const field = target.matches(
+        "input, select, [role='radio'], [role='switch'], [role='combobox']",
+      );
+      // What cannot be undone is only done with its button.
+      if (event.repeat || (field && main?.matches("[data-danger]"))) event.preventDefault();
       else if (target.matches("[role='radio'], [role='switch'], [role='combobox']")) {
         // They are changed with the space bar and the arrow keys.
         event.preventDefault();
-        element.current?.querySelector<HTMLElement>("[type='submit']")?.click();
+        main?.click();
       }
     } else keepTabInside(event);
   };

@@ -31,7 +31,11 @@ const DELAY_MS = Number.parseInt(tokens.delay.tooltip, 10);
 const NEXT_MS = 300;
 
 const isCut = (element: Element) =>
-  [element, ...element.querySelectorAll("*")].some((each) => each.scrollWidth > each.clientWidth);
+  [element, ...element.querySelectorAll("*")].some(
+    (each) =>
+      each.scrollWidth > each.clientWidth ||
+      (each.scrollHeight > each.clientHeight && getComputedStyle(each).webkitLineClamp !== "none"),
+  );
 
 /**
  * One element shows the tooltips of the whole window, so that buttons and rows cost nothing.

@@ -183,6 +183,20 @@ test("the same action again changes the notice, and there are at most three", as
   await expect(page.getByRole("alert")).toBeVisible();
 });
 
+test("a text that is too long can be read in a tooltip", async ({ page }) => {
+  await button(page, "错误与原因").click();
+  const text = page.getByRole("alert").getByText("年度画册最终确认版本");
+  await text.hover();
+  const tooltip = page.locator("[popover][aria-hidden='true']");
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText("才能移动到其他文件夹");
+  await page.mouse.move(5, 5);
+  await expect(tooltip).toBeHidden();
+  await page.getByRole("alert").getByText("发生内部错误").hover();
+  await page.waitForTimeout(700);
+  await expect(tooltip).toBeHidden();
+});
+
 test("work shows how far it is, and one notice tells its end", async ({ page }) => {
   await button(page, "进度").click();
   const bar = page.getByRole("progressbar", { name: "正在复制 1,204 个文件" });

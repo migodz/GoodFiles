@@ -121,8 +121,9 @@ dialog > .notices {
   font-weight: 600;
 }
 
+/* On the line of the text, which stands a little below the middle. */
 .amount {
-  padding-right: 8px;
+  padding: 4px 8px 0 0;
   color: var(--text-tertiary);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
