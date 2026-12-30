@@ -30,7 +30,7 @@
   "folder.opening": "Loading",
   "folder.path": "Path",
   "folder.readAgain": "Load again",
-  "folder.retry": "Try again",
+  "folder.retry": "Retry",
   "folder.selected": "{count, plural, one {# item} other {# items}}, {selected} selected",
   "folder.size": "Size",
   "folder.stop": "Stop",

@@ -49,8 +49,9 @@ const SETTLED_MS = 100;
 
 /**
  * Draws only the rows near the visible part. Rows that leave are reused for rows that enter,
- * so scrolling creates and moves no elements. `--covered-top` of the `ScrollArea` tells how
- * much of it is covered by content that stays in place. Not `scroll-padding-top`: with it, the
+ * so scrolling creates and moves no elements. `--covered-top` and
+ * `--covered-bottom` of the `ScrollArea` tell in pixels how much of it is covered by content
+ * that stays in place. Not `scroll-padding-top`: with it, the
  * browser scrolls when that content itself receives the keyboard. With another `key` for other
  * content, only the visible rows have to be drawn before that content appears. The same is
  * true when the page jumps: dragging the scroll bar does so in every frame. The wheel and touch
@@ -132,15 +133,17 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
       if (view.scrollTop !== before) jumping.current = true;
     };
     if ("top" in reveal) return scrollTo(reveal.top);
-    const covered =
-      Number.parseFloat(getComputedStyle(view).getPropertyValue("--covered-top")) || 0;
+    const style = getComputedStyle(view);
+    const covered = (edge: string) =>
+      Number.parseFloat(style.getPropertyValue(`--covered-${edge}`)) || 0;
+    const [from, to] = [covered("top"), view.clientHeight - covered("bottom")];
     const viewTop = view.getBoundingClientRect().top;
     const top = rows.getBoundingClientRect().top + reveal.row * rowHeight - viewTop;
     const bottom = top + rowHeight;
     // The first row also shows what stands above the list.
     if (reveal.row === 0) scrollTo(0);
-    else if (top < covered) scrollTo(before + top - covered);
-    else if (bottom > view.clientHeight) scrollTo(before + bottom - view.clientHeight);
+    else if (top < from) scrollTo(before + top - from);
+    else if (bottom > to) scrollTo(before + bottom - to);
   }, [reveal, rowHeight]);
 
   // The effects above come first, so that only rows at the final position are drawn.

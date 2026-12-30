@@ -167,6 +167,7 @@ export async function openFolder(place: FolderPlace): Promise<void> {
     // Sorted in another way while this folder was being read.
     const { view: chosen } = getState();
     if (chosen === view) return;
+    chosePosition();
     await showView(opened).catch(() => {
       // The items stay, in the order in which they came.
       if (getState().opened === opened && getState().view === chosen) setState({ view });
@@ -201,7 +202,10 @@ function restored(listing: Listing, place: Place): Partial<FolderState> {
 function goOnRestoring(listing: Listing, place: Place, still: NonNullable<typeof returning>): void {
   if (listing.complete) {
     returning = null;
-    const { reveal, ...items } = restored(listing, place);
+    // Looked up only when needed: there can be 100,000 names.
+    const top = visits.get(place)?.top;
+    const fromTop = top === undefined ? null : { reveal: { top } };
+    const { reveal, ...items } = still.selection || !fromTop ? restored(listing, place) : fromTop;
     if (still.selection) setState(items);
     if (still.position && reveal) setState({ reveal });
   } else if (still.position) {
@@ -215,16 +219,15 @@ function goOnRestoring(listing: Listing, place: Place, still: NonNullable<typeof
 export function leaveFolder(place: FolderPlace, top: number): void {
   const { listing, current: row, selection } = getState();
   if (place !== shown || !listing) return;
-  const chosen = {
+  // What could not be restored yet is still true the next time.
+  const before = visits.get(place);
+  const items = (returning?.selection && before) || {
     selected: listing.names(selection.in(listing.ids())),
     current: listing.entryAt(row)?.name ?? null,
     row,
   };
-  // What could not be restored yet is still true the next time.
-  const before = visits.get(place);
   visits.set(place, {
-    ...chosen,
-    ...(returning?.selection && before),
+    ...items,
     ...(returning?.position ? before?.top !== undefined && { top: before.top } : { top }),
   });
 }

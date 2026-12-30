@@ -61,6 +61,9 @@ import {
   useFolder,
 } from "./store";
 
+/** Height in which the rows fade out above the banner. */
+const FADE = 16;
+
 const compactQuery = matchMedia(`(max-height: ${tokens.layout.compactHeight - 1}px)`);
 const watchCompact = (changed: () => void) => {
   compactQuery.addEventListener("change", changed);
@@ -91,8 +94,10 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   const title = crumbs.at(-1)?.label ?? shown;
   const rows = listing?.rows ?? 0;
   const reading = isReading(folder);
+  /** An error stands below the rows, and not in their place. */
+  const partly = error !== null && rows > 0;
   return (
-    <div className={css.page}>
+    <div className={css.page} style={{ "--covered-bottom": partly ? `${FADE}px` : "0px" }}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is */}
       <div className={css.toolbar} onMouseDown={keepFocus}>
         <ToolButton icon={ArrowLeft} command="frame.back" label="frame.command.back" />
@@ -134,7 +139,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
         {error && rows === 0 && <Problem code={error.code} osCode={error.osCode} path={shown} />}
         {listing?.complete && rows === 0 && !error && <Empty />}
       </ScrollArea>
-      {error && rows > 0 && <Interrupted code={error.code} osCode={error.osCode} />}
+      {partly && <Interrupted code={error.code} osCode={error.osCode} />}
     </div>
   );
 }
@@ -199,7 +204,8 @@ function Interrupted({ code, osCode }: ProblemProps) {
     const { keyboard, current } = useFolder.getState();
     const row = document.getElementById(`folder-row-${current}`)?.getBoundingClientRect();
     const own = box.current?.getBoundingClientRect();
-    if (keyboard && row && own && row.bottom > own.top && row.top < own.bottom) revealCurrent();
+    if (!keyboard || !row || !own) return;
+    if (row.bottom > own.top - FADE && row.top < own.bottom) revealCurrent();
   }, []);
   const stopped = code === "cancelled";
   const known = code in problems;
@@ -221,9 +227,13 @@ function Interrupted({ code, osCode }: ProblemProps) {
           </Button>
         }
       >
+        {!known && (
+          <span className={css.reason}>
+            {t(`error.${code}`)}
+            <ErrorCodeNote osCode={osCode} />
+          </span>
+        )}
         {t("folder.interruptedHint")}
-        {!known && <span className={css.reason}>{t(`error.${code}`)}</span>}
-        {!known && <ErrorCodeNote osCode={osCode} />}
       </Banner>
     </div>
   );
@@ -264,7 +274,7 @@ function ErrorCodeNote({ osCode }: { osCode?: number | undefined }) {
   const { t } = useText();
   if (osCode === undefined) return null;
   const code = `0x${osCode.toString(16).toUpperCase().padStart(8, "0")}`;
-  return <span className={css.reason}>{t("folder.errorCode", { code })}</span>;
+  return <span>{t("folder.errorCode", { code })}</span>;
 }
 
 function Problem({ code, osCode, path }: ProblemProps & { path: string }) {
