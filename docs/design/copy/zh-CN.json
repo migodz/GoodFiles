@@ -1861,7 +1861,7 @@
   "menu.sidebar.properties": "属性",
   "search.matchFuzzy": "近似匹配",
   "search.matchWordInitials": "单词首字母匹配",
-  "search.ignoredConditions": "未识别的条件：{conditions}",
+  "search.ignoredConditions": "未生效的条件：{conditions}",
   "search.stoppedEarly": "搜索未完成，结果可能不完整。",
   "search.skippedFolders": "{count} 个文件夹无法读取，结果可能不完整。",
   "settings.about.download": "下载",
