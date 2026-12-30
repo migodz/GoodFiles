@@ -45,6 +45,8 @@ pub fn exact(path: &Path) -> Result<PathBuf> {
         parts.pop();
     }
     let odd = |part: &&[u16]| part.is_empty() || **part == [46] || **part == [46, 46];
+    // Would lead to the alternate data of a file, which is no item.
+    let stream = |part: &&[u16]| part.contains(&u16::from(b':'));
     let complete = if network {
         parts.len() >= 2
     } else {
@@ -52,6 +54,9 @@ pub fn exact(path: &Path) -> Result<PathBuf> {
     };
     if !complete || parts.iter().any(odd) || wide.contains(&0) {
         return Err(refused());
+    }
+    if parts.iter().skip(usize::from(drive)).any(stream) {
+        return Err(ErrorInfo::new(ErrorCode::InvalidName).at(shown(path)));
     }
     let mut exact = text(prefix);
     exact.extend(parts.join(&SLASH));
@@ -139,6 +144,40 @@ mod tests {
             let error = exact(Path::new(given)).unwrap_err();
             assert_eq!(error.code, ErrorCode::InvalidRequest, "{given}");
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_path_does_not_lead_to_alternate_data() {
+        for given in [
+            r"C:\a:b",
+            r"C:\a.txt:Zone.Identifier",
+            r"\\?\C:\a\b::$DATA",
+            r"\\nas\share\会议 10:30.docx",
+        ] {
+            let error = exact(Path::new(given)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidName, "{given}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn long_paths_and_half_characters_survive() {
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        let long = format!(r"D:{}\a.txt", r"\长长长长".repeat(1600));
+        let path = exact(Path::new(&long)).unwrap();
+        assert_eq!(shown(&path), long);
+        assert_eq!(from_text(&shown(&path)).unwrap(), path);
+
+        let units: Vec<u16> = r"D:\x-y".encode_utf16().chain([0xD83D, 0x61]).collect();
+        let path = exact(Path::new(&std::ffi::OsString::from_wide(&units))).unwrap();
+        let back = from_text(&shown(&path)).unwrap();
+        assert!(
+            back.as_os_str()
+                .encode_wide()
+                .eq(path.as_os_str().encode_wide())
+        );
+        assert!(back.as_os_str().encode_wide().any(|unit| unit == 0xD83D));
     }
 
     #[cfg(not(windows))]

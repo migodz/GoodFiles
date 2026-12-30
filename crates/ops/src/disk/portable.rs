@@ -4,9 +4,9 @@ use super::{Disk, Facts, FileId, ItemKind};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::ffi::OsString;
-use std::fs::{self, File, FileTimes, Metadata, OpenOptions};
+use std::fs::{self, File, FileTimes, Metadata, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
@@ -70,14 +70,14 @@ impl Disk for Portable {
     }
 
     fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
-        let failed = |e: io::Error| crate::paths::failed(&e, from);
-        let data = fs::symlink_metadata(from).map_err(failed)?;
+        let unread = |e: io::Error| crate::paths::failed(&e, from);
+        let failed = |e: io::Error| crate::paths::failed(&e, to);
+        let data = fs::symlink_metadata(from).map_err(unread)?;
         if data.is_symlink() {
-            return fs::read_link(from)
-                .and_then(|target| symlink(target, to))
-                .map_err(failed);
+            let target = fs::read_link(from).map_err(unread)?;
+            return symlink(target, to).map_err(failed);
         }
-        let mut source = File::open(from).map_err(failed)?;
+        let mut source = File::open(from).map_err(unread)?;
         let mut copy = OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -86,14 +86,14 @@ impl Disk for Portable {
         let mut work = || {
             let mut piece = vec![0; PIECE.min(data.len() as usize + 1)];
             loop {
-                let read = source.read(&mut piece).map_err(failed)?;
+                let read = source.read(&mut piece).map_err(unread)?;
                 if read == 0 {
                     break;
                 }
                 copy.write_all(&piece[..read]).map_err(failed)?;
                 step(read as u64)?;
             }
-            let times = FileTimes::new().set_modified(data.modified().map_err(failed)?);
+            let times = FileTimes::new().set_modified(data.modified().map_err(unread)?);
             copy.set_times(times).map_err(failed)?;
             fs::set_permissions(to, data.permissions()).map_err(failed)
         };
@@ -150,6 +150,7 @@ impl Disk for Portable {
     }
 
     fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()> {
+        self.set_attributes(path, like.attributes)?;
         if like.modified == 0 {
             return Ok(());
         }
@@ -164,14 +165,22 @@ impl Disk for Portable {
     }
 
     fn set_attributes(&self, path: &Path, attributes: u32) -> io::Result<()> {
-        let mut permissions = fs::metadata(path)?.permissions();
-        permissions.set_readonly(attributes & READ_ONLY != 0);
-        fs::set_permissions(path, permissions)
+        let data = fs::symlink_metadata(path)?;
+        if data.is_symlink() {
+            // Has none here, and the call below would change what it points to.
+            return Err(ErrorKind::Unsupported.into());
+        }
+        let mode = if attributes & READ_ONLY != 0 {
+            data.mode() & !0o222
+        } else {
+            data.mode() | 0o200
+        };
+        fs::set_permissions(path, Permissions::from_mode(mode))
     }
 
     fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
         let failed = |e: io::Error| crate::paths::failed(&e, path);
-        if !self.facts(path).map_err(failed)?.same_state(expected) {
+        if !self.facts(path).map_err(failed)?.is_still(expected) {
             return Err(ErrorInfo::new(ErrorCode::Changed).at(crate::paths::shown(path)));
         }
         fs::remove_file(path).map_err(failed)
@@ -194,7 +203,7 @@ impl Disk for Portable {
         Ok(place)
     }
 
-    fn recycled(&self, path: &Path) -> Option<PathBuf> {
+    fn recycled(&self, path: &Path, _since: i64) -> Option<PathBuf> {
         let name = path.file_name()?.to_str()?;
         let places = fs::read_dir(self.bin.as_ref()?).ok()?;
         let number = |place: std::io::Result<fs::DirEntry>| {

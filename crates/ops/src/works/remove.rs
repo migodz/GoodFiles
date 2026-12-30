@@ -297,7 +297,7 @@ impl Work for EmptyRecycleBin {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         // Windows does it in one step that shows no progress and cannot be cancelled, so it only
         // gets the rest: items of unknown kinds, and the icon on the desktop.
-        let items = recycle::list();
+        let items = recycle::list(&|| tools.control.check())?;
         let (mut errors, left) = purge(tools, items.into_iter().map(|i| i.place).collect())?;
         match recycle::empty() {
             Ok(()) => {

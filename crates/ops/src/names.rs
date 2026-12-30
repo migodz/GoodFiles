@@ -52,18 +52,65 @@ pub fn is_temporary(name: &OsStr) -> bool {
 }
 
 /// Two names with the same key are the same name to Windows, which ignores the letter case.
-/// The file system has the last word: its table differs for a few rare letters.
 pub fn key(name: &OsStr) -> Vec<u16> {
-    wide(name)
-        .into_iter()
-        .map(|unit| {
-            let mut upper = char::from_u32(unit.into()).map(char::to_uppercase);
-            match upper.as_mut().map(|upper| (upper.next(), upper.next())) {
-                Some((Some(upper), None)) => u16::try_from(u32::from(upper)).unwrap_or(unit),
-                _ => unit,
+    let mut name = wide(name);
+    for unit in &mut name {
+        *unit = upper(*unit);
+    }
+    name
+}
+
+/// With the table of the system, which differs from that of Unicode for a few rare letters.
+#[cfg(windows)]
+fn upper(unit: u16) -> u16 {
+    use std::sync::LazyLock;
+    use windows::Win32::Foundation::LPARAM;
+    use windows::Win32::Globalization::{LCMAP_UPPERCASE, LCMapStringEx, LOCALE_NAME_INVARIANT};
+
+    static TABLE: LazyLock<Vec<u16>> = LazyLock::new(|| {
+        let mut table: Vec<u16> = (0..=u16::MAX).collect();
+        // Halves of characters stay as they are, as in the file system.
+        for part in [0..0xD800, 0xE000..table.len()] {
+            let from = table[part.clone()].to_vec();
+            // SAFETY: both texts are passed with their length. Without the linguistic rules
+            // each unit is mapped on its own, so the result has the same length.
+            let mapped = unsafe {
+                LCMapStringEx(
+                    LOCALE_NAME_INVARIANT,
+                    LCMAP_UPPERCASE,
+                    &from,
+                    Some(&mut table[part.clone()]),
+                    None,
+                    None,
+                    LPARAM(0),
+                )
+            };
+            if usize::try_from(mapped) != Ok(from.len()) {
+                for (to, from) in table[part].iter_mut().zip(from) {
+                    *to = unicode_upper(from);
+                }
             }
-        })
-        .collect()
+        }
+        table
+    });
+    // Most names are plain, and this is asked for every letter.
+    match unit {
+        0..0x80 => u8::try_from(unit).map_or(unit, |unit| unit.to_ascii_uppercase().into()),
+        _ => TABLE[usize::from(unit)],
+    }
+}
+
+#[cfg(not(windows))]
+fn upper(unit: u16) -> u16 {
+    unicode_upper(unit)
+}
+
+fn unicode_upper(unit: u16) -> u16 {
+    let mut upper = char::from_u32(unit.into()).map(char::to_uppercase);
+    match upper.as_mut().map(|upper| (upper.next(), upper.next())) {
+        Some((Some(upper), None)) => u16::try_from(u32::from(upper)).unwrap_or(unit),
+        _ => unit,
+    }
 }
 
 /// Separates the names in the key of a path.
@@ -77,13 +124,17 @@ pub fn folders(key: &[u16]) -> impl Iterator<Item = &[u16]> {
     })
 }
 
+/// What a longer extension must leave free: the longest number, and a character before it.
+const ROOM: usize = " (4294967295)".len() + 2;
+
 /// `报告.docx` becomes `报告 (2).docx`; `number` counts on until a name is free. The name of a
 /// folder has no extension.
 pub fn numbered(name: &OsStr, folder: bool, number: u32) -> OsString {
     let wide = wide(name);
     let dot = u16::from(b'.');
     let end = match wide.iter().rposition(|unit| *unit == dot) {
-        Some(dot) if dot > 0 && !folder => dot,
+        // What takes nearly the whole name is no extension.
+        Some(dot) if dot > 0 && !folder && wide.len() - dot <= LONGEST - ROOM => dot,
         _ => wide.len(),
     };
     let (stem, extension) = wide.split_at(end);
@@ -95,7 +146,7 @@ pub fn numbered(name: &OsStr, folder: bool, number: u32) -> OsString {
     let suffix: Vec<u16> = format!(" ({number})").encode_utf16().collect();
     // Shorten the stem when the name would become too long.
     let mut room = LONGEST.saturating_sub(suffix.len() + extension.len());
-    if room < stem.len() && (0xD800..0xDC00).contains(&stem[room.saturating_sub(1)]) {
+    if room < stem.len() && (0xD800..0xDC00).contains(&stem[room - 1]) {
         // Not in the middle of a character.
         room -= 1;
     }
@@ -110,7 +161,8 @@ fn counted(stem: &[u16]) -> Option<(&[u16], u32)> {
     let before = stem[..open].strip_suffix(&[u16::from(b' ')])?;
     let digits = String::from_utf16(digits).ok()?;
     // Longer numbers are years or article numbers rather than copies.
-    if before.is_empty() || digits.starts_with('0') || digits.len() > 3 {
+    let number = digits.len() <= 3 && digits.bytes().all(|digit| digit.is_ascii_digit());
+    if before.is_empty() || !number || digits.starts_with('0') {
         return None;
     }
     Some((before, digits.parse().ok()?))
@@ -222,6 +274,49 @@ mod tests {
         assert!(same("Straße Ä.TXT", "straße ä.txt"));
         assert!(!same("ß", "SS"));
         assert!(!same("a", "ａ"));
+        assert!(same("\u{e000}😀", "\u{e000}😀"));
+        #[cfg(windows)]
+        for (a, b) in [("µ", "μ"), ("ı", "i"), ("ſ", "s")] {
+            // Unicode turns them into the same letter, and NTFS keeps both files.
+            assert!(!same(a, b), "{a} {b}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_waits_tells_the_real_one() {
+        let prefix = "~gf-1a2b-";
+        for (number, name) in [(0, "a"), (7, "报告 - 1.docx"), (123_456, "-")] {
+            let waits = waiting(prefix, number, name.as_ref());
+            assert!(is_temporary(&waits));
+            assert_eq!(waited(prefix, &waits).unwrap(), name);
+        }
+        // Too long: the end stays, without half a character at its start.
+        for name in ["长".repeat(251) + ".txt", "😀".repeat(125) + "a.txt"] {
+            let waits = waiting(prefix, 1, name.as_ref());
+            assert!(wide(&waits).len() <= LONGEST);
+            let kept = waited(prefix, &waits).unwrap().into_string().unwrap();
+            assert!(name.ends_with(&kept) && kept.len() > 400, "{kept}");
+        }
+        for name in [
+            "a",
+            "~gf-1a2b-3.tmp",
+            "~gf-1a2b-waits1-",
+            "~gf-other-waits1-a",
+        ] {
+            assert_eq!(waited(prefix, name.as_ref()), None, "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn half_a_character_in_a_name_is_kept() {
+        let odd = from_wide(&[0x61, 0xD83D, 0x2E, 0x62]);
+        let copy = numbered(&odd, false, 2);
+        assert_eq!(wide(&copy)[..2], [0x61, 0xD83D]);
+        assert_eq!(copy.to_string_lossy(), "a\u{fffd} (2).b");
+        let waits = waiting("~gf-1-", 1, &odd);
+        assert_eq!(waited("~gf-1-", &waits), Some(odd.clone()));
+        assert_ne!(key(&odd), key(&from_wide(&[0x61, 0xD83E, 0x2E, 0x62])));
     }
 
     #[test]
@@ -239,5 +334,19 @@ mod tests {
         assert_eq!(numbered("(2)", false, 2), "(2) (2)");
         let long = numbered(&format!("{}😀.txt", "a".repeat(246)), false, 2);
         assert_eq!(long, format!("{} (2).txt", "a".repeat(246)));
+        assert_eq!(numbered("a (+1).txt", false, 2), "a (+1) (2).txt");
+        // The longest names that exist, with a dot anywhere.
+        for start in ["1", "😀", "(2)"] {
+            for stem in 0..250 {
+                let name = format!("{start}{}.", "a".repeat(stem));
+                let rest = LONGEST - name.encode_utf16().count();
+                let name = name + &"长".repeat(rest);
+                for number in [2, u32::MAX] {
+                    let copy = numbered(&name, false, number);
+                    assert!(copy.encode_utf16().count() <= LONGEST, "{copy}");
+                    assert!(copy.contains(&format!(" ({number})")) && !copy.contains('\u{fffd}'));
+                }
+            }
+        }
     }
 }

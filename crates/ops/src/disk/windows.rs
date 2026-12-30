@@ -7,17 +7,17 @@ use gf_runtime::Result;
 use std::ffi::{OsString, c_void};
 use std::fs::{File, Metadata, OpenOptions};
 use std::io::{self, ErrorKind, Read};
-use std::os::windows::ffi::OsStrExt;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{
     FileTypeExt, MetadataExt, OpenOptionsExt, symlink_dir as create_folder_link,
     symlink_file as create_file_link,
 };
 use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
-use std::sync::LazyLock;
+use std::sync::{LazyLock, Mutex};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_EXISTS, ERROR_INVALID_FUNCTION,
-    ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PRIVILEGE_NOT_HELD,
+    ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_EXISTS, ERROR_HANDLE_EOF,
+    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PRIVILEGE_NOT_HELD,
     ERROR_SHARING_VIOLATION, GENERIC_WRITE, HANDLE, NTSTATUS, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
@@ -31,11 +31,13 @@ use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
     FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
-    FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FlushFileBuffers,
-    GetFileInformationByHandle, GetFileInformationByHandleEx, LPPROGRESS_ROUTINE_CALLBACK_REASON,
-    MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE,
-    SetFileInformationByHandle,
+    FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
+    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
+    FileRemoteProtocolInfo, FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+    FlushFileBuffers, GetFileInformationByHandle, GetFileInformationByHandleEx,
+    GetVolumeInformationByHandleW, LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS,
+    MOVEFILE_REPLACE_EXISTING, MoveFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+    SetFileInformationByHandle, WIN32_FIND_STREAM_DATA,
 };
 use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
@@ -92,25 +94,24 @@ impl Disk for WindowsDisk {
             // SAFETY: both texts end with 0 and live until the call returns.
             let created =
                 unsafe { CreateDirectoryExW(PCWSTR(like.as_ptr()), PCWSTR(new.as_ptr()), None) };
-            match created.map_err(error) {
-                Ok(()) => return Ok(()),
-                Err(error)
-                    if matches!(
-                        error.kind(),
-                        ErrorKind::AlreadyExists | ErrorKind::StorageFull
-                    ) =>
-                {
-                    return Err(error);
-                }
-                // Drives without alternate data refuse a folder that has some.
-                Err(_) => {}
+            if created.is_ok() {
+                return Ok(());
             }
         }
-        std::fs::create_dir(path)
+        // Tells the reason when it is the new folder that is impossible.
+        std::fs::create_dir(path)?;
+        // Otherwise it was the other one, for example because the new drive cannot store the
+        // alternate data. Nothing is left out unless that is so.
+        let copied = like.map_or(Ok(()), |like| copy_streams(like, path));
+        copied.inspect_err(|_| {
+            let _ = std::fs::remove_dir(path);
+        })
     }
 
     fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
-        let facts = self.facts(from).map_err(|e| failed(&e, from))?;
+        // Without the number of the file, which nobody needs here.
+        let metadata = std::fs::symlink_metadata(from).map_err(|e| failed(&e, from))?;
+        let facts = facts(&metadata, None);
         match facts.kind {
             ItemKind::Folder => Err(ErrorInfo::new(ErrorCode::InvalidRequest)),
             ItemKind::Link { folder } => copy_link(from, to, folder, &facts).map_err(|e| {
@@ -126,15 +127,16 @@ impl Disk for WindowsDisk {
 
     fn flush(&self, files: &[&Path]) -> io::Result<()> {
         // Every file is written out first and each drive told to empty its own memory only
-        // once, which is much faster than doing both for each file.
+        // once, which is much faster than doing both for each file. Only the drives of this
+        // computer that write a journal can do that.
         let mut drives: Vec<(u64, File)> = vec![];
         for path in files {
             let file = open_to_flush(path)?;
-            let drive = id_of(&file).map_or(0, |id| id.volume);
-            if !write_out(&file) || drive == 0 {
-                sync(&file)?;
-            } else if !drives.iter().any(|(known, _)| *known == drive) {
-                drives.push((drive, file));
+            let own = volume_of(handle(&file)).filter(|(_, volume)| volume.journal);
+            match own.filter(|_| !is_remote(&file) && write_out(&file)) {
+                None => sync(&file)?,
+                Some((drive, _)) if drives.iter().any(|(known, _)| *known == drive) => {}
+                Some((drive, _)) => drives.push((drive, file)),
             }
         }
         drives.iter().try_for_each(|(_, file)| sync(file))
@@ -146,6 +148,18 @@ impl Disk for WindowsDisk {
         b: &Path,
         step: &mut dyn FnMut(u64) -> Result<()>,
     ) -> Result<bool> {
+        let kind = |path: &Path| match std::fs::symlink_metadata(path) {
+            Ok(metadata) => Ok(facts(&metadata, None).kind),
+            Err(error) => Err(failed(&error, path)),
+        };
+        let (a_kind, b_kind) = (kind(a)?, kind(b)?);
+        if a_kind != b_kind {
+            return Ok(false);
+        }
+        if let ItemKind::Link { .. } = a_kind {
+            let link = |path: &Path| leads_to(path).map_err(|e| failed(&e, path));
+            return Ok(link(a)? == link(b)?);
+        }
         let open = |path: &Path| {
             let read = |flags| OpenOptions::new().read(true).custom_flags(flags).open(path);
             read(FILE_FLAG_NO_BUFFERING.0)
@@ -215,7 +229,7 @@ impl Disk for WindowsDisk {
             .open(path)
             .map_err(error)?;
         let facts = facts_of(&file).map_err(error)?;
-        if facts.is_folder() || !facts.same_state(expected) {
+        if facts.is_folder() || !facts.is_still(expected) {
             return Err(ErrorInfo::new(ErrorCode::Changed).at(crate::paths::shown(path)));
         }
         self.remove(file, path, &facts).map_err(error)
@@ -234,8 +248,8 @@ impl Disk for WindowsDisk {
         crate::recycle::recycle(path)
     }
 
-    fn recycled(&self, path: &Path) -> Option<PathBuf> {
-        crate::recycle::latest(path)
+    fn recycled(&self, path: &Path, since: i64) -> Option<PathBuf> {
+        crate::recycle::latest(path, since)
     }
 
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
@@ -282,6 +296,7 @@ fn copy_file(
         size,
         seen: 0,
         started: false,
+        copy: None,
         stopped: None,
     };
     let (source, target) = (wide(from), wide(to));
@@ -309,10 +324,11 @@ fn copy_file(
             }
             // Windows does not say on which side it failed. Most causes, such as a file in use,
             // are on the side of the original; space and protection belong to the copy.
-            let copy = matches!(
-                error.kind(),
-                ErrorKind::StorageFull | ErrorKind::ReadOnlyFilesystem
-            );
+            let copy = match error.kind() {
+                ErrorKind::StorageFull | ErrorKind::ReadOnlyFilesystem => true,
+                ErrorKind::NotFound | ErrorKind::PermissionDenied => File::open(from).is_ok(),
+                _ => false,
+            };
             Err(failed(&error, if copy { to } else { from }))
         }
         // Small and cloned files may end without a report.
@@ -322,8 +338,9 @@ fn copy_file(
         }
     };
     if result.is_err() && progress.started {
-        // Windows does this itself in most cases. The copy is ours: the name was free.
-        if let Ok(facts) = WindowsDisk.facts(to) {
+        // Windows does this itself in most cases, and then somebody else can have the name.
+        let own = |facts: &Facts| facts.id == progress.copy || progress.copy.is_none();
+        if let Some(facts) = WindowsDisk.facts(to).ok().filter(own) {
             let _ = WindowsDisk.remove_file(to, &facts);
         }
     }
@@ -336,6 +353,7 @@ struct Progress<'a> {
     seen: u64,
     /// The copy exists.
     started: bool,
+    copy: Option<FileId>,
     stopped: Option<ErrorInfo>,
 }
 
@@ -348,12 +366,14 @@ unsafe extern "system" fn on_progress(
     _stream: u32,
     _reason: LPPROGRESS_ROUTINE_CALLBACK_REASON,
     _from: HANDLE,
-    _to: HANDLE,
+    to: HANDLE,
     progress: *const c_void,
 ) -> COPYPROGRESSROUTINE_PROGRESS {
     // SAFETY: `copy_file` passes its `Progress` and does not touch it while the copy runs.
     let progress = unsafe { &mut *progress.cast_mut().cast::<Progress<'_>>() };
-    progress.started = true;
+    if !std::mem::replace(&mut progress.started, true) {
+        progress.copy = id_of(to);
+    }
     // Alternate data is not part of the size that the user sees.
     let done = done
         .cast_unsigned()
@@ -371,11 +391,8 @@ unsafe extern "system" fn on_progress(
 
 /// Creates a link to the same place. Nothing of what it points to is read.
 fn copy_link(from: &Path, to: &Path, folder: bool, facts: &Facts) -> io::Result<()> {
-    const SYMLINK: u32 = 0xA000_000C;
     let source = open(from, FILE_READ_ATTRIBUTES.0)?;
-    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
-    get(&source, FileAttributeTagInfo, &mut tag)?;
-    if tag.ReparseTag == SYMLINK {
+    if tag_of(&source)? == SYMLINK {
         // Unlike the general way, this works without administrator rights in developer mode.
         let target = std::fs::read_link(from)?;
         if folder {
@@ -384,35 +401,20 @@ fn copy_link(from: &Path, to: &Path, folder: bool, facts: &Facts) -> io::Result<
             create_file_link(target, to)?;
         }
     } else {
-        let mut data = vec![0_u8; 16 << 10];
-        let mut length = 0;
-        // SAFETY: the buffer has the length given and `length` receives how much was filled.
-        unsafe {
-            DeviceIoControl(
-                handle(&source),
-                FSCTL_GET_REPARSE_POINT,
-                None,
-                0,
-                Some(data.as_mut_ptr().cast()),
-                data.len() as u32,
-                Some(&mut length),
-                None,
-            )
-        }
-        .map_err(error)?;
+        let data = link_data(&source)?;
         if folder {
             std::fs::create_dir(to)?;
         } else {
             File::create_new(to)?;
         }
         let linked = open(to, GENERIC_WRITE.0).and_then(|target| {
-            // SAFETY: as above; Windows only reads the buffer.
+            // SAFETY: the buffer has the length given, and Windows only reads it.
             unsafe {
                 DeviceIoControl(
                     handle(&target),
                     FSCTL_SET_REPARSE_POINT,
                     Some(data.as_ptr().cast()),
-                    length,
+                    data.len() as u32,
                     None,
                     0,
                     Some(&mut 0),
@@ -434,6 +436,107 @@ fn copy_link(from: &Path, to: &Path, folder: bool, facts: &Facts) -> io::Result<
     let _ = open(to, FILE_WRITE_ATTRIBUTES.0 | FILE_READ_ATTRIBUTES.0)
         .and_then(|file| set_basic(&file, facts.modified, facts.attributes));
     Ok(())
+}
+
+const SYMLINK: u32 = 0xA000_000C;
+const FILE_NAMED_STREAMS: u32 = 0x0004_0000;
+
+/// Kind of a link.
+fn tag_of(link: &File) -> io::Result<u32> {
+    let mut tag = FILE_ATTRIBUTE_TAG_INFO::default();
+    get(link, FileAttributeTagInfo, &mut tag)?;
+    Ok(tag.ReparseTag)
+}
+
+/// Everything that is stored about a link, as it is stored.
+fn link_data(link: &File) -> io::Result<Vec<u8>> {
+    let mut data = vec![0_u8; 16 << 10];
+    let mut length = 0;
+    // SAFETY: the buffer has the length given and `length` receives how much was filled.
+    unsafe {
+        DeviceIoControl(
+            handle(link),
+            FSCTL_GET_REPARSE_POINT,
+            None,
+            0,
+            Some(data.as_mut_ptr().cast()),
+            data.len() as u32,
+            Some(&mut length),
+            None,
+        )
+    }
+    .map_err(error)?;
+    data.truncate(length as usize);
+    Ok(data)
+}
+
+/// Kind and target of a link, for comparing it with another one.
+fn leads_to(path: &Path) -> io::Result<(u32, OsString)> {
+    let link = open(path, FILE_READ_ATTRIBUTES.0)?;
+    let tag = tag_of(&link)?;
+    let target = if tag == SYMLINK {
+        // The stored data also has the form in which the target was typed.
+        std::fs::read_link(path)?.into_os_string()
+    } else {
+        let units: Vec<u16> = link_data(&link)?.into_iter().map(u16::from).collect();
+        OsString::from_wide(&units)
+    };
+    Ok((tag, target))
+}
+
+/// Copies the alternate data of a folder, where the drive of the new one can store any.
+fn copy_streams(from: &Path, to: &Path) -> io::Result<()> {
+    let new = open(to, FILE_READ_ATTRIBUTES.0)?;
+    if volume_of(handle(&new)).is_some_and(|(_, volume)| !volume.streams) {
+        return Ok(());
+    }
+    for name in streams(from)? {
+        let within = |folder: &Path| {
+            let mut path = folder.as_os_str().to_owned();
+            path.push(&name);
+            path
+        };
+        let mut old = File::open(within(from))?;
+        io::copy(&mut old, &mut File::create(within(to))?)?;
+    }
+    Ok(())
+}
+
+/// Names of the alternate data of an item, such as `:note:$DATA`.
+fn streams(path: &Path) -> io::Result<Vec<OsString>> {
+    let path = wide(path);
+    let mut data = WIN32_FIND_STREAM_DATA::default();
+    let mut found = vec![];
+    // SAFETY: the text ends with 0, `data` is the structure of this level, and the search is
+    // closed after its last use.
+    unsafe {
+        let to = (&raw mut data).cast();
+        let first = FindFirstStreamW(PCWSTR(path.as_ptr()), FindStreamInfoStandard, to, None);
+        let search = match first.map_err(error) {
+            Ok(search) => search,
+            // There are none, or there cannot be any.
+            Err(error) if is(&error, ERROR_HANDLE_EOF) || is_unknown(&error) => return Ok(found),
+            Err(error) => return Err(error),
+        };
+        let result = loop {
+            let name = &data.cStreamName;
+            let end = name.iter().position(|unit| *unit == 0);
+            let name = OsString::from_wide(&name[..end.unwrap_or(name.len())]);
+            // The contents of a file.
+            if name != "::$DATA" {
+                found.push(name);
+            }
+            if let Err(e) = FindNextStreamW(search, (&raw mut data).cast()).map_err(error) {
+                break if is(&e, ERROR_HANDLE_EOF) {
+                    Ok(())
+                } else {
+                    Err(e)
+                };
+            }
+        };
+        let _ = FindClose(search);
+        result.map(|()| found)
+    }
 }
 
 /// Opens the item itself, also a folder or link, while others may use it in any way.
@@ -509,7 +612,7 @@ fn move_file(from: &Path, to: &Path, flags: MOVE_FILE_FLAGS) -> io::Result<()> {
 }
 
 fn facts_of(file: &File) -> io::Result<Facts> {
-    Ok(facts(&file.metadata()?, id_of(file)))
+    Ok(facts(&file.metadata()?, id_of(handle(file))))
 }
 
 fn facts(metadata: &Metadata, id: Option<FileId>) -> Facts {
@@ -533,10 +636,15 @@ fn facts(metadata: &Metadata, id: Option<FileId>) -> Facts {
     }
 }
 
-/// `None` on drives that do not number their files.
-fn id_of(file: &File) -> Option<FileId> {
+/// `None` on drives that do not number their files, or only by their place in the folder.
+fn id_of(file: HANDLE) -> Option<FileId> {
+    let number = number_of(file)?;
+    volume(file, number.volume)?.numbers.then_some(number)
+}
+
+fn number_of(file: HANDLE) -> Option<FileId> {
     let mut id = FILE_ID_INFO::default();
-    if get(file, FileIdInfo, &mut id).is_ok() {
+    if ask(file, FileIdInfo, &mut id).is_ok() {
         return Some(FileId {
             volume: id.VolumeSerialNumber,
             file: u128::from_le_bytes(id.FileId.Identifier),
@@ -545,12 +653,63 @@ fn id_of(file: &File) -> Option<FileId> {
     // Older kinds of drives and some network servers.
     let mut all = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is open and `all` receives the answer.
-    unsafe { GetFileInformationByHandle(handle(file), &mut all) }.ok()?;
+    unsafe { GetFileInformationByHandle(file, &mut all) }.ok()?;
     let file = u128::from(all.nFileIndexHigh) << 32 | u128::from(all.nFileIndexLow);
     (file != 0).then_some(FileId {
         volume: all.dwVolumeSerialNumber.into(),
         file,
     })
+}
+
+/// What the file system of a drive can do.
+#[derive(Clone, Copy)]
+struct Volume {
+    /// The number of a file stays the same when it is renamed.
+    numbers: bool,
+    /// Its own changes and the memory of the drive are written by one flush.
+    journal: bool,
+    streams: bool,
+}
+
+/// The drive of a file with its number. `None` where that is unknown.
+fn volume_of(file: HANDLE) -> Option<(u64, Volume)> {
+    let number = number_of(file)?.volume;
+    Some((number, volume(file, number)?))
+}
+
+fn volume(file: HANDLE, number: u64) -> Option<Volume> {
+    static KNOWN: Mutex<Vec<(u64, Volume)>> = Mutex::new(vec![]);
+    let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, found)) = known().iter().find(|(other, _)| *other == number) {
+        return Some(*found);
+    }
+    let mut name = [0; 32];
+    let mut flags = 0;
+    // SAFETY: the handle is open, and the buffers live until the call returns.
+    unsafe {
+        GetVolumeInformationByHandleW(file, None, None, None, Some(&mut flags), Some(&mut name))
+    }
+    .ok()?;
+    let end = name.iter().position(|unit| *unit == 0)?;
+    let name = String::from_utf16_lossy(&name[..end]).to_ascii_uppercase();
+    let volume = Volume {
+        // FAT32 and exFAT make them up from the position of the entry in its folder.
+        numbers: !name.contains("FAT"),
+        journal: name == "NTFS" || name == "REFS",
+        streams: flags & FILE_NAMED_STREAMS != 0,
+    };
+    known().push((number, volume));
+    Some(volume)
+}
+
+/// A server reports the file system of its drive, and flushes only the file that it is told.
+fn is_remote(file: &File) -> bool {
+    get(
+        file,
+        FileRemoteProtocolInfo,
+        &mut FILE_REMOTE_PROTOCOL_INFO::default(),
+    )
+    .is_ok()
 }
 
 /// `modified` 0 leaves the date as it is.
@@ -571,9 +730,13 @@ fn set_basic(file: &File, modified: i64, attributes: u32) -> io::Result<()> {
 }
 
 fn get<T>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS, info: &mut T) -> io::Result<()> {
+    ask(handle(file), class, info)
+}
+
+fn ask<T>(file: HANDLE, class: FILE_INFO_BY_HANDLE_CLASS, info: &mut T) -> io::Result<()> {
     let size = size_of::<T>() as u32;
     // SAFETY: the callers pair each class with its structure, whose size is given.
-    unsafe { GetFileInformationByHandleEx(handle(file), class, (&raw mut *info).cast(), size) }
+    unsafe { GetFileInformationByHandleEx(file, class, (&raw mut *info).cast(), size) }
         .map_err(error)
 }
 
@@ -644,7 +807,6 @@ mod tests {
     use super::*;
     use crate::paths::exact;
     use std::fs;
-    use std::os::windows::ffi::OsStringExt;
     use std::process::Command;
 
     /// A new folder, deleted at the end with everything inside.
@@ -923,6 +1085,10 @@ mod tests {
             WindowsDisk.remove_file(&to, &facts).unwrap();
             let moved = folder.0.join("moved");
             WindowsDisk.rename(&from, &moved).unwrap();
+            // The original has the same size and date, but it is another file.
+            let error = WindowsDisk.remove_file(&moved, &facts).unwrap_err();
+            assert_eq!(error.code, ErrorCode::Changed);
+            let facts = WindowsDisk.facts(&moved).unwrap();
             WindowsDisk.remove_file(&moved, &facts).unwrap();
         }
     }
@@ -1016,13 +1182,7 @@ mod tests {
         ] {
             fs::write(&path, "contents").unwrap();
             fs::write(stream(&path, "Zone.Identifier"), "ZoneId=3").unwrap();
-            // Not the rights that a copy would inherit.
-            let done = Command::new("icacls")
-                .arg(crate::paths::shown(&path))
-                .args(["/grant", "*S-1-1-0:(R)"])
-                .output()
-                .unwrap();
-            assert!(done.status.success(), "{done:?}");
+            grant_everyone(&path);
             let old = Facts {
                 modified: 131_000_000_000_000_000,
                 attributes,
@@ -1031,6 +1191,7 @@ mod tests {
             WindowsDisk.finish_folder(&path, &old).unwrap();
         }
         for (path, attributes) in [(&inner, HIDDEN), (&source, 0)] {
+            grant_everyone(path);
             let old = Facts {
                 modified: 132_000_000_000_000_000,
                 attributes,
@@ -1066,18 +1227,37 @@ mod tests {
                     } else {
                         facts.modified
                     },
-                    // File Explorer drops those of folders. They are kept here, because the
-                    // original may be deleted after this.
-                    if facts.is_folder() {
-                        vec![]
-                    } else {
-                        streams(&path)
-                    },
                     permissions(&path),
                 )
             };
             assert_eq!(of(&ours), of(&theirs), "{item}");
+            // The original has rights of its own, which neither copy takes along.
+            let everyone = |root: &Path| permissions(&root.join(item)).contains(";;;WD)");
+            assert!(everyone(&folder.0) && !everyone(&ours), "{item}");
+            // File Explorer drops the alternate data of folders. It is kept here, because the
+            // original may be deleted after this.
+            let expected = match item {
+                "source" => ([(":note:$DATA".into(), 6)].into(), vec![]),
+                r"source\inner" => (vec![], vec![]),
+                _ => {
+                    let zone = (":Zone.Identifier:$DATA".into(), 8);
+                    let all = vec![zone, ("::$DATA".into(), 8)];
+                    (all.clone(), all)
+                }
+            };
+            let found = [&ours, &theirs].map(|root| all_streams(&root.join(item)));
+            assert_eq!(found, <[_; 2]>::from(expected), "{item}");
         }
+    }
+
+    /// Rights that a copy would not inherit.
+    fn grant_everyone(path: &Path) {
+        let done = Command::new("icacls")
+            .arg(crate::paths::shown(path))
+            .args(["/grant", "*S-1-1-0:(R)"])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
     }
 
     fn copy_tree(from: &Path, to: &Path) {
@@ -1133,7 +1313,7 @@ mod tests {
     }
 
     /// Names and sizes of the alternate data.
-    fn streams(path: &Path) -> Vec<(String, i64)> {
+    fn all_streams(path: &Path) -> Vec<(String, i64)> {
         use windows::Win32::Storage::FileSystem::{
             FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
             WIN32_FIND_STREAM_DATA,

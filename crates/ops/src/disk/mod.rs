@@ -8,6 +8,8 @@
 pub mod faulty;
 #[cfg(not(windows))]
 pub mod portable;
+#[cfg(test)]
+mod tests;
 #[cfg(windows)]
 pub mod windows;
 
@@ -34,7 +36,7 @@ pub trait Disk: Send + Sync {
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>>;
 
     /// Creates a folder that does not exist yet. It takes over the attributes and alternate
-    /// data of `like`.
+    /// data of `like`, except for alternate data that the drive cannot store.
     fn create_folder(&self, path: &Path, like: Option<&Path>) -> io::Result<()>;
 
     /// Copies a file, or a link as a link, to a name that does not exist yet, with contents,
@@ -47,7 +49,8 @@ pub trait Disk: Send + Sync {
     fn flush(&self, files: &[&Path]) -> io::Result<()>;
 
     /// Compares two files to the end, as they are on the disk and not in memory where the
-    /// system allows that. `step` as in [`Disk::copy`], with the bytes of one file.
+    /// system allows that. `step` as in [`Disk::copy`], with the bytes of one file. Links are
+    /// equal when they are of one kind and lead to the same place, which nobody visits.
     fn same_contents(
         &self,
         a: &Path,
@@ -67,11 +70,12 @@ pub trait Disk: Send + Sync {
     /// contents are complete. A date of 0 leaves it as it is.
     fn finish_folder(&self, path: &Path, like: &Facts) -> io::Result<()>;
 
-    /// Sets the attributes that a user can change, see [`Facts::attributes`].
+    /// Sets the attributes that a user can change, see [`Facts::attributes`], of a link its own.
     fn set_attributes(&self, path: &Path, attributes: u32) -> io::Result<()>;
 
     /// Deletes a file or link for good, also a read-only one. Fails with `changed` when it is
-    /// no longer as `expected` says, and with `inUse` while someone is writing to it.
+    /// no longer as `expected` says or another file has its name, and with `inUse` while someone
+    /// is writing to it.
     fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()>;
 
     /// Deletes an empty folder.
@@ -81,9 +85,10 @@ pub trait Disk: Send + Sync {
     /// and leaves the item alone, where it would be deleted for good.
     fn recycle(&self, path: &Path) -> Result<PathBuf>;
 
-    /// Place in the recycle bin of the item that was recycled last from this path. For the case
-    /// that nobody was left to hear the answer of [`Disk::recycle`].
-    fn recycled(&self, _path: &Path) -> Option<PathBuf> {
+    /// Place in the recycle bin of the item that was recycled last from this path, unless that
+    /// was before `since`, in the units of [`Facts::modified`]. For the case that nobody was
+    /// left to hear the answer of [`Disk::recycle`].
+    fn recycled(&self, _path: &Path, _since: i64) -> Option<PathBuf> {
         None
     }
 
@@ -114,7 +119,8 @@ pub struct Facts {
     pub id: Option<FileId>,
 }
 
-/// Tells whether two paths lead to the same item. Stays the same when it is renamed.
+/// Tells whether two paths lead to the same item. Stays the same when it is renamed; items on
+/// drives that cannot promise that have none.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileId {
     pub volume: u64,
@@ -132,6 +138,13 @@ impl Facts {
             && (self.is_folder() || (self.size == other.size && self.modified == other.modified))
     }
 
+    /// The item is still the one that `before` tells about, and unchanged as far as
+    /// [`Facts::same_state`] can tell.
+    pub fn is_still(&self, before: &Self) -> bool {
+        let other = |(now, before)| now != before;
+        self.same_state(before) && !self.id.zip(before.id).is_some_and(other)
+    }
+
     /// Milliseconds since 1970, as in the contracts.
     pub fn modified_ms(&self) -> i64 {
         since_1970(self.modified)
@@ -142,7 +155,13 @@ impl Facts {
     }
 }
 
+const FROM_1601_TO_1970: i64 = 11_644_473_600_000;
+
 pub fn since_1970(time: i64) -> i64 {
-    const FROM_1601_TO_1970: i64 = 11_644_473_600_000;
     time.div_euclid(10_000) - FROM_1601_TO_1970
+}
+
+/// The reverse of [`since_1970`].
+pub fn since_1601(ms: i64) -> i64 {
+    ms.saturating_add(FROM_1601_TO_1970).saturating_mul(10_000)
 }

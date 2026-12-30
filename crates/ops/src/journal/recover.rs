@@ -4,7 +4,7 @@
 use super::{
     End, Journal, REDO, UNDO, close, fail, keep, lock_file, open_lock, select, settle, store,
 };
-use crate::disk::{Disk, Facts, FileId};
+use crate::disk::{Disk, Facts, FileId, since_1601};
 use crate::effects::{Effect, Stamp};
 use crate::names;
 use crate::stamp::stamp_without;
@@ -475,7 +475,8 @@ impl<'a> Reachable<'a> {
                     return Ok(None);
                 }
                 // Stays unknown when it is no longer in the recycle bin.
-                let bin = self.disk.recycled(path).unwrap_or_default();
+                let bin = self.disk.recycled(path, since_1601(operation.at_ms));
+                let bin = bin.unwrap_or_default();
                 Ok(Some(Effect::Recycled {
                     path: path.clone(),
                     bin,
