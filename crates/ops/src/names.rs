@@ -105,7 +105,7 @@ pub fn wide(name: &OsStr) -> Vec<u16> {
 }
 
 #[cfg(windows)]
-fn from_wide(name: &[u16]) -> OsString {
+pub fn from_wide(name: &[u16]) -> OsString {
     std::os::windows::ffi::OsStringExt::from_wide(name)
 }
 
@@ -115,7 +115,7 @@ pub fn wide(name: &OsStr) -> Vec<u16> {
 }
 
 #[cfg(not(windows))]
-fn from_wide(name: &[u16]) -> OsString {
+pub fn from_wide(name: &[u16]) -> OsString {
     String::from_utf16_lossy(name).into()
 }
 

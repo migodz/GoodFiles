@@ -247,9 +247,17 @@ impl<'a> Reachable<'a> {
             .roots
             .entry(root.to_owned())
             .or_insert_with(|| Some(self.disk.facts(root).ok()?.id.map(|id| id.volume)));
+        // A drive can also be mounted in a folder. Then the folders that still exist tell.
+        let above = || {
+            let mut folders = path.ancestors().skip(1);
+            let facts = folders.find_map(|folder| self.disk.facts(folder).ok());
+            facts.and_then(|facts| facts.id).map(|id| id.volume)
+        };
         match (found, volume) {
-            // Another drive has the letter now, or the item was on one mounted in a folder.
-            (Some(Some(found)), Some(volume)) if found != volume => Err(Unreachable),
+            // Another drive has the letter now, or the mounted one is gone.
+            (Some(Some(found)), Some(volume)) if found != volume && above() != Some(volume) => {
+                Err(Unreachable)
+            }
             (Some(_), _) => Ok(()),
             (None, _) => Err(Unreachable),
         }

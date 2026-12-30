@@ -128,7 +128,7 @@ impl Facts {
     }
 }
 
-fn since_1970(time: i64) -> i64 {
+pub fn since_1970(time: i64) -> i64 {
     const FROM_1601_TO_1970: i64 = 11_644_473_600_000;
     time.div_euclid(10_000) - FROM_1601_TO_1970
 }
