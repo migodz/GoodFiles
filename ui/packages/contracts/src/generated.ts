@@ -161,7 +161,7 @@ export type Empty = Record<symbol, never>;
  */
 export type EnvironmentChanged = { info: AppInfo, };
 
-export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network";
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "onlyInCloud" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network";
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
@@ -178,6 +178,30 @@ path?: string,
 osCode?: number, };
 
 export type Excerpt = { text: string, highlights: Array<TextRange>, page: number | null, };
+
+export type ExtractTextParams = { item: ItemRef, 
+/**
+ * Chosen by the caller, unique among the extractions that have not been answered; see
+ * `media.cancelExtraction`.
+ */
+extraction: number, };
+
+/**
+ * All text of a document, for the content index. `Preview` holds what the interface shows.
+ */
+export type ExtractedText = { 
+/**
+ * In reading order, without empty ones. None at all when the document holds only
+ * pictures, such as a scan. In a sheet every row is a paragraph, in plain text every
+ * line. Those above 16 KB are divided, at white space where there is some.
+ */
+paragraphs: Array<Paragraph>, 
+/**
+ * The document has more than 16 MB of text or 200,000 paragraphs; the rest is left out.
+ */
+truncated: boolean, };
+
+export type Extraction = { extraction: number, };
 
 export type Failures = { items: Array<ErrorInfo>, };
 
@@ -276,19 +300,33 @@ crop: Crop | null, outputWidth: number | null, outputHeight: number | null, adju
 
 export type IndexLocations = { paths: Array<string>, excluded: Array<string>, };
 
-export type IndexState = "notIndexed" | "building" | "ready" | "offline" | "failed";
+export type IndexPause = { paused: boolean, };
+
+export type IndexState = "notIndexed" | "building" | "paused" | "ready" | "offline" | "failed";
 
 export type IndexStatus = { locations: Array<IndexedLocation>, 
 /**
  * Folders left out, with everything below them.
  */
-excluded: Array<string>, diskBytes: number, };
-
-export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, updatedMs: number | null, 
+excluded: Array<string>, 
 /**
- * Whether changes arrive at once or by periodic checks.
+ * Documents whose contents are still to be read.
  */
-live: boolean, };
+pendingContents: number, 
+/**
+ * By the user, see `search.pauseIndexing`. Stays so after a restart.
+ */
+paused: boolean, diskBytes: number, };
+
+export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, 
+/**
+ * Estimate from 0 to 1 while the state is `building`, if there is one.
+ */
+progress: number | null, updatedMs: number | null, 
+/**
+ * Minutes between checks for changes. `null` when changes arrive at once.
+ */
+checkMinutes: number | null, };
 
 export type Integration = { defaultFileManager: boolean, startWithWindows: boolean, };
 
@@ -504,7 +542,7 @@ export type Locations = { items: Array<Location>, };
 /**
  * How the text matched, best first.
  */
-export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pinyinInitials" | "pinyinMixed" | "fuzzy" | "content";
+export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pinyinInitials" | "pinyinMixed" | "wordInitials" | "similarSound" | "fuzzy" | "content";
 
 /**
  * Matches short lists that are not files: commands, settings, folders to move to.
@@ -692,6 +730,14 @@ export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "k
 
 export type OutlineItem = { title: string, page: number, level: number, };
 
+export type Paragraph = { text: string, 
+/**
+ * Page on which the paragraph begins, slide or sheet, from 1. `null` when the file does
+ * not tell: plain text has no pages, and a text document has them only when the program
+ * that saved it noted its page breaks. Never estimated.
+ */
+page: number | null, };
+
 export type PathChange = { from: string, to: string, };
 
 export type PathParams = { path: string, };
@@ -759,6 +805,23 @@ attributes: number,
 reparseTag: number, };
 
 export type ProtectedFolder = { path: string, };
+
+/**
+ * Which query is meant. Whoever asks picks the numbers.
+ */
+export type QueryId = { 
+/**
+ * A place that shows results, such as a search page or the command bar; unique within its
+ * window. The interface uses numbers below 1,000. Modules of the host use the others, a
+ * different one for each piece of work.
+ */
+session: number, 
+/**
+ * Grows with every query of the session. A query replaces those with smaller numbers, and
+ * one that arrives after its successor is dropped, whatever the order of arrival. Starts
+ * at the current time in seconds, so that it also grows when the page is loaded again.
+ */
+number: number, };
 
 export type RebuildParams = { 
 /**
@@ -854,7 +917,8 @@ searches: Array<SavedSearch>, };
 
 export type SearchFilters = { 
 /**
- * Search below this folder only.
+ * Search below this folder only. Folders that the user excluded are never searched, also
+ * when one of them is named here: it has no results then.
  */
 within: string | null, kinds: Array<FileKind>, extensions: Array<string>, tags: Array<string>, modifiedAfterMs: number | null, modifiedBeforeMs: number | null, minBytes: number | null, maxBytes: number | null, };
 
@@ -869,19 +933,79 @@ export type SearchHit = { path: string, name: string, kind: FileKind, size: numb
  */
 excerpt: Excerpt | null, };
 
-export type SearchParams = { 
+export type SearchParams = { id: QueryId, text: string, scope: SearchScope, filters: SearchFilters, sort: SearchSort, 
 /**
- * Replaces the running query of the same session, so stale results never arrive.
+ * Has no effect on `SearchSort::Relevance`, which is always best first.
  */
-session: number, text: string, scope: SearchScope, filters: SearchFilters, limit: number, };
+descending: boolean, collation: ChineseCollation, 
+/**
+ * Leaves out this many from the start of the order. 0 unless the user scrolls further
+ * down. That is a new query of the session; one with the same `within` goes on with what
+ * was read of a folder outside the index, and reads it again when that was more than ten
+ * seconds ago. While `more` is set, items can still move from one part of the order to
+ * another, so ask for the parts on screen again when it is not.
+ */
+offset: number, 
+/**
+ * How many are returned from there on, 200 at most.
+ */
+limit: number, };
 
-export type SearchResults = { session: number, hits: Array<SearchHit>, total: number, elapsedMs: number, 
+export type SearchProgress = { 
 /**
- * Some locations are still being indexed.
+ * Files and folders looked at so far. Their total number is unknown.
  */
-incomplete: boolean, };
+items: number, 
+/**
+ * The folder that is being read.
+ */
+folder: string, };
+
+/**
+ * The answer to a query. It does not wait for what takes longer: reading a folder outside the
+ * index, or looking for similar names when few match as typed. More results follow then as
+ * `search.resultsChanged`, sent to the window that asked, at most five times a second, each
+ * replacing the one before. Similar names come after all others, whatever the order, and so move
+ * none of them.
+ * Results of the event can overtake the answer, which is out of date then.
+ *
+ * A query that is replaced or cancelled before its answer fails with `cancelled`. After that,
+ * or after the answer, a replaced or cancelled query sends nothing any more.
+ */
+export type SearchResults = { id: QueryId, hits: Array<SearchHit>, 
+/**
+ * All matches, not only the ones returned.
+ */
+total: number, elapsedMs: number, 
+/**
+ * More results of this query follow. Nothing found is final only when this is false.
+ */
+more: boolean, 
+/**
+ * Some of the names or contents searched are not completely indexed yet. The same query
+ * finds more once `search.indexStatusChanged` says that they are.
+ */
+incomplete: boolean, 
+/**
+ * Set while a folder outside the index is being read. `null` in the last results.
+ */
+reading: SearchProgress | null, 
+/**
+ * Folders that could not be read while this query looked through a folder outside the
+ * index, for example without permission. Their items are missing.
+ */
+skipped: number, 
+/**
+ * Reading a folder outside the index stopped early; the results so far stay valid.
+ */
+error: ErrorInfo | null, };
 
 export type SearchScope = "names" | "contents";
+
+/**
+ * Items without the property come last in both directions. Equal ones are sorted by name.
+ */
+export type SearchSort = "relevance" | "name" | "modified" | "size";
 
 export type SearchText = { text: string, };
 
@@ -1120,14 +1244,18 @@ export interface Commands {
   "ops.journalChanges": { params: JournalChangesQuery; result: JournalChanges };
   "ops.clearJournal": { params: Empty; result: Empty };
   "search.query": { params: SearchParams; result: SearchResults };
+  "search.cancel": { params: QueryId; result: Empty };
   "search.matchTexts": { params: MatchTexts; result: TextMatches };
   "search.highlightListing": { params: ListingHighlights; result: Highlights };
   "search.indexStatus": { params: Empty; result: IndexStatus };
   "search.setLocations": { params: IndexLocations; result: Empty };
   "search.rebuild": { params: RebuildParams; result: Empty };
+  "search.pauseIndexing": { params: IndexPause; result: Empty };
   "media.visuals": { params: ItemsParams; result: Visuals };
   "media.release": { params: ReleaseParams; result: Empty };
   "media.preview": { params: ItemParams; result: Preview };
+  "media.extractText": { params: ExtractTextParams; result: ExtractedText };
+  "media.cancelExtraction": { params: Extraction; result: Empty };
   "media.properties": { params: ItemParams; result: Properties };
   "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
   "media.cancelEdit": { params: EditTask; result: Empty };
@@ -1201,6 +1329,7 @@ export interface Events {
   "ops.itemsChanged": ItemsChanged;
   "ops.checksums": Checksums;
   "ops.differences": Differences;
+  "search.resultsChanged": SearchResults;
   "search.indexStatusChanged": IndexStatus;
   "media.editProgress": EditProgress;
   "library.changed": LibraryChanged;

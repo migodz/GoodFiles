@@ -84,6 +84,32 @@ test("30 ms more during a rest show in the frames", async ({ page }) => {
   expect(Math.min(...(await dragWithRests(page)).longest)).toBeGreaterThan(30);
 });
 
+test("contents that come later do not end a rest early", async ({ page }) => {
+  await restsAreSlow(page, 30);
+  await page.addInitScript(() => {
+    const change = () => {
+      for (const row of document.querySelectorAll("[role=row][id] *")) {
+        row.toggleAttribute("data-late");
+        (row as HTMLElement).style.order = String(performance.now() % 2);
+      }
+    };
+    addEventListener("scroll", () => setTimeout(change, 20), true);
+  });
+  await open(page);
+  expect(Math.min(...(await dragWithRests(page)).longest)).toBeGreaterThan(30);
+});
+
+test("a list that draws nothing during a rest is waited for only once", async ({ page }) => {
+  await page.addInitScript(() => {
+    const wait = globalThis.setTimeout;
+    const never = (run: () => void, time?: number) => (time === 100 ? 0 : wait(run, time));
+    globalThis.setTimeout = never as typeof setTimeout;
+  });
+  await open(page);
+  // Six waits of five seconds would take longer than this test may.
+  expect((await dragWithRests(page)).longest).toEqual([]);
+});
+
 test("slow drawing during a rest shows in the work", async ({ page, context }) => {
   await open(page);
   const usual = await dragWithRests(page);
