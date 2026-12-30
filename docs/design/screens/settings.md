@@ -414,7 +414,7 @@
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
 | “启用 AI 功能” | 开关 | 开、关 | 关 | 立即，不显示确认对话框。关闭后隐藏全部 AI 入口，取消进行中的 AI 任务，暂停模型下载，不产生网络请求 | 无 | `ai.enabled` |
-| “模型” | 单选卡片 | “本地模型”（`settings.ai.local.title`）、“云端模型”（`settings.ai.cloud.title`） | 首次使用时的选择，跳过时为本地模型 | 立即，用于之后开始的任务。改为云端模型时，读取权限的处理见[读取权限](ai.md#读取权限) | AI 功能关闭时不可用 | `ai.model` |
+| “模型” | 单选卡片 | “本地模型”（`settings.ai.local.title`）、“云端模型”（`settings.ai.cloud.title`） | 本地模型，首次使用时可以更改 | 立即，用于之后开始的任务。改为云端模型时，读取权限的处理见[读取权限](ai.md#读取权限) | AI 功能关闭时不可用 | `ai.model` |
 | “文件名和属性”（`settings.ai.readNames.title`） | 分段控件 | “允许”（`settings.ai.permission.allow`）、“每次询问”（`settings.ai.permission.ask`）、“不允许”（`settings.ai.permission.deny`） | 允许 | 立即 | AI 功能关闭，或选用本地模型且状态为“未安装”时不可用 | `ai.readNames` |
 | “文件内容”（`settings.ai.readContents.title`） | 分段控件 | 同上 | 每次询问 | 立即 | 同上 | `ai.readContents` |
 | “图片画面”（`settings.ai.readImages.title`） | 分段控件 | 同上 | 每次询问 | 立即 | 同上 | `ai.readImages` |
@@ -743,7 +743,7 @@
 ### 操作
 
 - “重新启动”执行 `app.installUpdate`。有未结束的传输时，包括只有已暂停、需要处理或等待重新连接的任务，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。上述任务未结束时继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
-- “导出…”打开系统的保存窗口，内容包括设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用、操作记录，以及 `ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`、`settings.historyDays`。文件中含有这 5 项时，导入时忽略，当前的取值不变，以免恢复对其他服务的读取权限，或清除较早的记录。该限制由 `settings.export` 和 `settings.import` 执行，不得先写入再更正。
+- “导出…”打开系统的保存窗口，内容包括设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用、操作记录，以及 `ai.enabled`、`ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`、`mcp.enabled`、`settings.historyDays`。文件中含有这 7 项时，导入时忽略，当前的取值不变，以免恢复已失效的读取权限、重新启用已关闭的功能，或清除较早的记录。该限制由 `settings.export` 和 `settings.import` 执行，不得先写入再更正，`settings.changed` 也不包含所忽略的设置项。
 - “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。处理方式如下：
 
 | 内容 | 处理 |
