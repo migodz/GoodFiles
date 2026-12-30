@@ -29,15 +29,16 @@ use windows::Win32::System::Diagnostics::ToolHelp::{
 };
 use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
 use windows::Win32::System::Pipes::{
-    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeServerProcessId,
-    PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES,
-    PIPE_WAIT, WaitNamedPipeW,
+    ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, GetNamedPipeClientSessionId,
+    GetNamedPipeServerProcessId, GetNamedPipeServerSessionId, PIPE_READMODE_BYTE,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
+    WaitNamedPipeW,
 };
 use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
 use windows::Win32::System::Threading::{
     CreateEventW, GetCurrentProcess, GetProcessTimes, INFINITE, OpenProcess, OpenProcessToken,
     PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, SetEvent,
-    WaitForMultipleObjects,
+    WaitForMultipleObjects, WaitForSingleObject,
 };
 use windows::core::{Error, HRESULT, HSTRING, PCWSTR, PWSTR};
 
@@ -45,10 +46,14 @@ const BUFFER: u32 = 64 * 1024;
 
 /// User and session.
 pub fn user() -> io::Result<String> {
+    Ok(format!("{}-{}", own_sid()?, own_session()?))
+}
+
+fn own_session() -> io::Result<u32> {
     let mut session = 0;
     // SAFETY: `session` lives through the call.
     unsafe { ProcessIdToSessionId(std::process::id(), &mut session) }?;
-    Ok(format!("{}-{session}", own_sid()?))
+    Ok(session)
 }
 
 pub fn address(name: &str) -> String {
@@ -115,6 +120,11 @@ impl Event {
     fn set(&self) {
         // SAFETY: The handle is open.
         let _ = unsafe { SetEvent(raw(&self.0)) };
+    }
+
+    fn is_set(&self) -> bool {
+        // SAFETY: The handle is open.
+        unsafe { WaitForSingleObject(raw(&self.0), 0) == WAIT_OBJECT_0 }
     }
 }
 
@@ -255,6 +265,7 @@ pub struct Listener {
     /// the name.
     waiting: Mutex<OwnedHandle>,
     stopped: Event,
+    session: u32,
 }
 
 impl Listener {
@@ -279,6 +290,7 @@ impl Listener {
             name,
             waiting: Mutex::new(first),
             stopped: Event::new()?,
+            session: own_session()?,
         })
     }
 
@@ -305,13 +317,20 @@ impl Listener {
                 Err(End::Windows(error)) if is(&error, ERROR_NO_DATA) => true,
                 Err(end) => return Err(end.into()),
             };
+            // The client can have been there before the stop.
+            if self.stopped.is_set() {
+                return Ok(None);
+            }
             // Exists before the old one can end, so that the name stays taken.
             let next = instance(&self.name, false)?;
             let handle = std::mem::replace(&mut *waiting, next);
-            if gone {
+            let (mut session, mut process) = (0, 0);
+            // The rights do not tell the sessions of a user apart.
+            // SAFETY: The pipe is open and `session` lives through the call.
+            let known = unsafe { GetNamedPipeClientSessionId(raw(&handle), &mut session) }.is_ok();
+            if gone || !known || session != self.session {
                 continue;
             }
-            let mut process = 0;
             // SAFETY: The pipe is open and `process` lives through the call.
             let _ = unsafe { GetNamedPipeClientProcessId(raw(&handle), &mut process) };
             return connection(handle, process).map(Some);
@@ -369,8 +388,12 @@ fn instance(name: &HSTRING, first: bool) -> windows::core::Result<OwnedHandle> {
 }
 
 /// Fails with `NotFound` when nobody listens, and with `PermissionDenied` when the one who
-/// listens is not the same user.
+/// listens is not the same user in the same session.
 pub fn connect(address: &Address) -> io::Result<Connection> {
+    connect_within(address, own_session()?)
+}
+
+fn connect_within(address: &Address, own: u32) -> io::Result<Connection> {
     let name = HSTRING::from(&address.0);
     let handle = open(&name).map_err(|error| {
         if is(&error, ERROR_FILE_NOT_FOUND) {
@@ -379,12 +402,15 @@ pub fn connect(address: &Address) -> io::Result<Connection> {
             io::Error::from(error)
         }
     })?;
-    if owner(&handle)? != own_sid()? {
+    let (mut session, mut process) = (0, 0);
+    // SAFETY: The pipe is open and the numbers live through the calls.
+    unsafe {
+        GetNamedPipeServerSessionId(raw(&handle), &mut session)?;
+        GetNamedPipeServerProcessId(raw(&handle), &mut process)?;
+    }
+    if session != own || owner(&handle)? != own_sid()? {
         return Err(ErrorKind::PermissionDenied.into());
     }
-    let mut process = 0;
-    // SAFETY: The pipe is open and `process` lives through the call.
-    unsafe { GetNamedPipeServerProcessId(raw(&handle), &mut process) }?;
     connection(handle, process)
 }
 
@@ -527,5 +553,39 @@ fn parent(process: u32) -> Option<u32> {
             more = Process32NextW(raw(&all), &mut entry).is_ok();
         }
         more.then_some(entry.th32ParentProcessID)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn address(name: &str) -> Address {
+        Address::of(Some(format!("{name}-{}", std::process::id()).as_ref())).unwrap()
+    }
+
+    #[test]
+    fn clients_of_another_session_are_dropped() {
+        let address = address("client-session");
+        let mut listener = Listener::new(&address).unwrap();
+        listener.session += 1;
+        let listener = Arc::new(listener);
+        let accepting = std::thread::spawn({
+            let listener = listener.clone();
+            move || listener.accept().unwrap().is_none()
+        });
+        let mut client = connect(&address).unwrap();
+        assert_eq!(client.reader.read(&mut [0]).unwrap(), 0);
+        listener.stop();
+        assert!(accepting.join().unwrap());
+    }
+
+    #[test]
+    fn a_server_of_another_session_is_refused() {
+        let address = address("server-session");
+        let _listener = Listener::new(&address).unwrap();
+        let other = own_session().unwrap() + 1;
+        let error = connect_within(&address, other).err().unwrap();
+        assert_eq!(error.kind(), ErrorKind::PermissionDenied);
     }
 }
