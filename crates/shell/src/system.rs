@@ -6,10 +6,15 @@ use crate::{apps, execute, items};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{NativeWindow, Result};
 use std::path::{Path, PathBuf};
+use windows::Win32::Foundation::{ERROR_NOT_SUPPORTED, POINTL};
+use windows::Win32::System::Com::{CLSCTX_ALL, CoCreateInstance};
+use windows::Win32::System::Ole::{DROPEFFECT_COPY, DROPEFFECT_NONE, IDropTarget};
+use windows::Win32::System::SystemServices::{MK_LBUTTON, MODIFIERKEYS_FLAGS};
 use windows::Win32::UI::Shell::{
-    OAIF_ALLOW_REGISTRATION, OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SHOpenWithDialog,
+    BHID_SFViewObject, FOLDERID_Fonts, IShellItem, KF_FLAG_DEFAULT, OAIF_ALLOW_REGISTRATION,
+    OAIF_EXEC, OAIF_REGISTER_EXT, OPENASINFO, SHGetKnownFolderItem, SHOpenWithDialog,
 };
-use windows::core::{HSTRING, PCWSTR};
+use windows::core::{GUID, HSTRING, PCWSTR};
 
 /// Called on threads with an apartment that stay as long as they are needed.
 pub trait System {
@@ -18,6 +23,9 @@ pub trait System {
     fn choose_app(&self, owner: NativeWindow, path: &Path) -> Result<()>;
     /// Gives all files to one application: the one with the identifier, or the default one.
     fn hand_over(&self, paths: &[PathBuf], app: Option<&str>) -> Result<()>;
+    /// Drops all files on an object that a type has registered for printing.
+    fn print_together(&self, class: GUID, paths: &[PathBuf]) -> Result<()>;
+    fn install_fonts(&self, paths: &[PathBuf]) -> Result<()>;
 }
 
 pub struct Windows;
@@ -39,6 +47,45 @@ impl System for Windows {
     fn hand_over(&self, paths: &[PathBuf], app: Option<&str>) -> Result<()> {
         apps::hand_over(paths, app)
     }
+
+    fn print_together(&self, class: GUID, paths: &[PathBuf]) -> Result<()> {
+        // SAFETY: a plain call.
+        let target = unsafe { CoCreateInstance(&class, None, CLSCTX_ALL) };
+        drop_on(target, paths)
+    }
+
+    /// What File Explorer does when files are dropped on the folder with the fonts. The command
+    /// in the context menu needs the extensions of all applications.
+    fn install_fonts(&self, paths: &[PathBuf]) -> Result<()> {
+        // SAFETY: plain calls.
+        let target = unsafe {
+            SHGetKnownFolderItem(&FOLDERID_Fonts, KF_FLAG_DEFAULT, None)
+                .and_then(|fonts: IShellItem| fonts.BindToHandler(None, &BHID_SFViewObject))
+        };
+        drop_on(target, paths)
+    }
+}
+
+fn drop_on(target: windows::core::Result<IDropTarget>, paths: &[PathBuf]) -> Result<()> {
+    let data = items::data_object(paths)?;
+    let dropped = target.and_then(|target| {
+        let mut effect = DROPEFFECT_COPY;
+        let place = POINTL::default();
+        // SAFETY: plain calls on live objects of this thread, in the order of a drag.
+        unsafe {
+            target.DragEnter(&data, MK_LBUTTON, place, &mut effect)?;
+            if effect == DROPEFFECT_NONE {
+                target.DragLeave()?;
+                return Err(ERROR_NOT_SUPPORTED.to_hresult().into());
+            }
+            effect = DROPEFFECT_COPY;
+            target.Drop(&data, MODIFIERKEYS_FLAGS(0), place, &mut effect)
+        }
+    });
+    dropped.map_err(|cause| match paths.first() {
+        Some(path) => execute::error(&cause, path),
+        None => items::error(&cause),
+    })
 }
 
 fn ask_for_app(
@@ -87,6 +134,8 @@ pub mod tests {
         Start(Start),
         ChooseApp(PathBuf),
         HandOver(Vec<PathBuf>, Option<String>),
+        PrintTogether(GUID, Vec<PathBuf>),
+        InstallFonts(Vec<PathBuf>),
     }
 
     /// Answers with the errors in turn, then with success.
@@ -122,6 +171,14 @@ pub mod tests {
 
         fn hand_over(&self, paths: &[PathBuf], app: Option<&str>) -> Result<()> {
             self.note(Call::HandOver(paths.to_vec(), app.map(str::to_owned)))
+        }
+
+        fn print_together(&self, class: GUID, paths: &[PathBuf]) -> Result<()> {
+            self.note(Call::PrintTogether(class, paths.to_vec()))
+        }
+
+        fn install_fonts(&self, paths: &[PathBuf]) -> Result<()> {
+            self.note(Call::InstallFonts(paths.to_vec()))
         }
     }
 }

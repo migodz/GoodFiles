@@ -118,9 +118,19 @@ fn only_actions_that_apply_are_carried_out() {
         })
     };
     let unsupported = Some(ErrorCode::Unsupported);
-    for action in [SystemAction::RunAsAdministrator, SystemAction::OpenTerminal] {
+    for action in [
+        SystemAction::Mount,
+        SystemAction::RunAsAdministrator,
+        SystemAction::FormatDrive,
+        SystemAction::OpenTerminal,
+    ] {
         assert_eq!(perform(action, &folder.file()), unsupported);
     }
+    // Never offered for the drive with Windows.
+    assert_eq!(
+        perform(SystemAction::FormatDrive, Path::new("C:\\")),
+        unsupported
+    );
 }
 
 #[test]

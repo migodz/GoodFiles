@@ -26,6 +26,7 @@ pub fn register(builder: &mut Builder) {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
     Security,
+    Tools,
 }
 
 impl Page {
@@ -40,6 +41,8 @@ impl Page {
             Self::Security if TRADITIONAL.contains(&language) => "安全性",
             Self::Security if chinese => "安全",
             Self::Security => "Security",
+            Self::Tools if chinese => "工具",
+            Self::Tools => "Tools",
         }
     }
 }
@@ -90,13 +93,14 @@ mod tests {
 
     #[test]
     fn pages_are_named_in_the_language_of_windows() {
-        for (language, security) in [
-            (0x0804, "安全"),
-            (0x0404, "安全性"),
-            (0x0409, "Security"),
-            (0x0407, "Security"),
+        for (language, security, tools) in [
+            (0x0804, "安全", "工具"),
+            (0x0404, "安全性", "工具"),
+            (0x0409, "Security", "Tools"),
+            (0x0407, "Security", "Tools"),
         ] {
             assert_eq!(Page::Security.title(language), security);
+            assert_eq!(Page::Tools.title(language), tools);
         }
     }
 

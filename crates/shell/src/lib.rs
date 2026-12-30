@@ -5,17 +5,23 @@ mod actions;
 #[cfg(windows)]
 mod apps;
 #[cfg(windows)]
+mod drives;
+#[cfg(windows)]
 mod execute;
 #[cfg(windows)]
 mod explorer;
 #[cfg(windows)]
 mod icon;
 #[cfg(windows)]
+mod images;
+#[cfg(windows)]
 mod items;
 #[cfg(windows)]
 mod open;
 #[cfg(windows)]
 mod pick;
+#[cfg(windows)]
+mod print;
 #[cfg(windows)]
 mod program;
 #[cfg(windows)]
@@ -59,5 +65,10 @@ impl Module for Shell {
             properties::register(builder);
             share::register(builder);
         }
+    }
+
+    fn stop(&self) {
+        #[cfg(windows)]
+        images::wait_for_formats();
     }
 }
