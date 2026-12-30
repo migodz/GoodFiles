@@ -18,7 +18,7 @@ use super::win::{new_temporary_folder, own, patiently, raw, wait};
 use super::{Program, UNINSTALLER};
 use gf_install::Installation;
 use std::ffi::OsString;
-use std::fs::{self, OpenOptions};
+use std::fs::{self, File, OpenOptions};
 use std::io::{self, ErrorKind};
 use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsHandle, AsRawHandle, OwnedHandle};
@@ -145,22 +145,30 @@ impl Original {
         &self.installation
     }
 
-    /// Removes the file of the running `uninstall.exe` from the installation.
-    pub(super) fn remove(&self) -> io::Result<()> {
+    /// Moves the file of the running `uninstall.exe` out of the installation. Where Windows does
+    /// not allow that, returns the file for [`Original::remove`]; it can be removed then.
+    pub(super) fn take_out(&self) -> io::Result<Option<File>> {
         let file = self.installation.root().join(UNINSTALLER);
         let own = std::env::current_exe()?;
         if self.process.is_some()
             && let Some(folder) = own.parent()
             && fs::rename(&file, folder.join(MOVED)).is_ok()
         {
-            return Ok(());
+            return Ok(None);
         }
         // Opened before the other program ends, so that this removes only that file, even if
         // someone installs the application again at the same moment.
-        let file = OpenOptions::new()
-            .access_mode(DELETE.0)
-            .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
-            .open(file)?;
+        let file = patiently(PATIENCE, || {
+            OpenOptions::new()
+                .access_mode(DELETE.0)
+                .share_mode((FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE).0)
+                .open(&file)
+        })?;
+        Ok(Some(file))
+    }
+
+    /// Lets `uninstall.exe` end, and then removes its file.
+    pub(super) fn remove(&self, file: &File) -> io::Result<()> {
         self.release()?;
         patiently(PATIENCE, || {
             let gone = FILE_DISPOSITION_INFO { DeleteFile: true };

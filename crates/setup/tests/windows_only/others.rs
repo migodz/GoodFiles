@@ -1,10 +1,10 @@
 //! What belongs to the user and to other programs: nothing of it is replaced or removed, not
 //! even when it has the names that the application uses.
 
-use super::install::{Real, Small, names};
+use super::install::{Real, Small, end_application, names};
 use super::stand_ins::Behaviour;
-use super::{Folder, Running, entries, is_wine, junction, within_seconds};
-use gf_install::Installation;
+use super::{Folder, Running, copy_self, entries, is_wine, junction, within_seconds};
+use gf_install::{Installation, State};
 use gf_setup::system::*;
 use std::fs::{self, OpenOptions};
 use std::ops::ControlFlow;
@@ -12,7 +12,7 @@ use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A program of somebody else, which keeps itself in the same way.
 struct Other(Vec<(PathBuf, &'static str)>);
@@ -61,7 +61,7 @@ pub fn chosen_folders(folder: &Folder) {
     }
     // Written into the registry, where it has to mean the same for every program.
     let here = std::env::current_dir().unwrap();
-    assert_eq!(folder_for(Path::new("Tools")), here.join("Tools"));
+    assert_eq!(folder_for(Path::new("not there")), here.join("not there"));
     let new = folder.path.join("new");
     let long_way = folder.path.join("x").join("..").join("new").join("");
     assert_eq!(folder_for(&long_way), new);
@@ -110,6 +110,11 @@ pub fn versions(folder: &Folder) {
     let removal = folder.uninstall(&installation).unwrap();
     intact("removal");
     assert!(removal.is_complete, "{removal:?}");
+    let mut kept = removal.kept;
+    kept.sort();
+    let mut mine = mine.map(|file| file.parent().unwrap().to_owned());
+    mine.sort();
+    assert_eq!(kept, mine);
     assert_eq!(names(installation.root()), ["versions"]);
     assert_eq!(
         names(&installation.versions()),
@@ -227,6 +232,55 @@ pub fn unreadable_state(folder: &Folder) {
     assert_eq!(installation.state().unwrap().current, "1.0.0");
 }
 
+/// The computer has lost power before the end of the first installation, or the state is gone.
+pub fn interrupted(folder: &Folder) {
+    let installation = Installation::at(folder.path.join("app"));
+    let mut setup = Small::new(folder, "1.0.0");
+    // From its beginning, the next installation can find the folder, and Windows does not show
+    // it.
+    let check = &mut |_| {
+        assert!(folder.registration().belongs_to(&installation));
+        assert_eq!(folder.text("DisplayName"), None);
+        ControlFlow::Continue(())
+    };
+    setup.install_with(folder, &installation, check).unwrap();
+    fs::remove_file(installation.root().join("state.json")).unwrap();
+    assert!(installed_version(&installation).unwrap().is_none());
+    assert!(is_usable(installation.root(), &folder.registration()));
+
+    // Canceling takes back only what is new.
+    assert!(setup.install_until(folder, &installation, 1).is_err());
+    assert!(installation.launcher().exists() && installation.has("1.0.0"));
+    assert_eq!(folder.text("DisplayName").as_deref(), Some(NAME));
+    assert!(folder.shortcuts.exists(Place::Desktop, &installation));
+
+    fs::remove_file(folder.shortcuts.desktop.join("GoodFiles.lnk")).unwrap();
+    setup.install(folder, &installation);
+    assert!(folder.shortcuts.exists(Place::Desktop, &installation));
+    assert_eq!(installation.state().unwrap(), State::new("1.0.0".into()));
+
+    // The user has removed the application by hand, and has something else there now.
+    fs::remove_dir_all(installation.root()).unwrap();
+    let other = Other::in_folder(installation.root());
+    assert!(!is_usable(installation.root(), &folder.registration()));
+    assert!(
+        setup
+            .install_until(folder, &installation, usize::MAX)
+            .is_err()
+    );
+    other.is_intact();
+}
+
+/// On Windows, tests run as an administrator, so this goes through the Explorer.
+pub fn opened(folder: &Folder) {
+    let installation = folder.install("有 空格, 与逗号", Behaviour::Closes);
+    start(&installation).unwrap();
+    within_seconds(30, || !running(&installation).unwrap().is_empty());
+    end_application(&installation);
+    fs::remove_file(installation.launcher()).unwrap();
+    assert!(start(&installation).is_err());
+}
+
 fn open_alone(path: &Path, share: u32) -> fs::File {
     let mut options = OpenOptions::new();
     options.read(true).share_mode(share).open(path).unwrap()
@@ -277,7 +331,10 @@ pub fn shared_data(folder: &Folder) {
     assert!(removal.is_complete, "{removal:?}");
     assert!(!one.root().exists());
     assert!(data.folder().exists());
-    assert!(matches!(removal.data, Some(Err(_))), "{removal:?}");
+    assert!(
+        matches!(&removal.data, Some(Err(DataError::Needed(by))) if by == other.root()),
+        "{removal:?}"
+    );
     folder.uninstall_with(&other, Some(&data)).unwrap();
     assert!(!data.folder().exists());
 }
@@ -290,7 +347,7 @@ pub fn elevated(folder: &Folder) {
     let mut helper = Running::start(&program);
     let before = entries(installation.root());
     let result = folder.uninstall(&installation);
-    assert!(result.is_err(), "{result:?}");
+    assert!(matches!(result, Err(UninstallError::Busy)), "{result:?}");
     assert!(helper.is_open());
     assert_eq!(entries(installation.root()), before);
     assert!(folder.shortcuts.exists(Place::Desktop, &installation));
@@ -362,19 +419,25 @@ pub fn real(folder: &Folder) {
 
 /// Windows looks for the libraries of a program in its folder first, and the folder for
 /// downloads may have any. Everything here has the name of a library of Windows and is none, so
-/// the program does not start, or fails, as soon as it takes one.
+/// a program does not start, or fails, as soon as it takes one.
 pub fn libraries(folder: &Folder) {
     let setup = folder.path.join("setup.exe");
     fs::copy(super::install::SETUP, &setup).unwrap();
-    let render = |out: &Path| {
-        let mut command = Command::new(&setup);
-        command.args(["--simulate", "install", "--language", "en", "--render"]);
-        command.arg(out).args(["--theme", "light", "--scale", "1"]);
-        command.status().unwrap().code()
-    };
     if is_wine("the search for libraries") {
         return;
     }
+    let pictures = folder.path.join("pictures");
+    let mut render = Command::new(&setup);
+    render.args(["--simulate", "install", "--language", "en", "--render"]);
+    render.arg(&pictures);
+    render.args(["--theme", "light", "--scale", "1"]);
+    // This program does not protect itself, which shows that the libraries are in the way.
+    let unprotected = folder.path.join("unprotected.exe");
+    copy_self(&unprotected);
+    let mut unprotected = Command::new(unprotected);
+    unprotected.arg("the name of no test");
+    assert_eq!(code(&mut unprotected), Some(0));
+
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
     let mut count = 0;
     for name in names(&system) {
@@ -384,7 +447,20 @@ pub fn libraries(folder: &Folder) {
         }
     }
     assert!(count > 1000, "{count}");
-    let started = Command::new(&setup).arg("--unknown").status().unwrap();
-    assert_eq!(started.code(), Some(2), "{started}");
-    assert_eq!(render(&folder.path.join("pictures")), Some(0));
+    assert_ne!(code(&mut unprotected), Some(0));
+    assert_eq!(code(Command::new(&setup).arg("--unknown")), Some(2));
+    assert_eq!(code(&mut render), Some(0));
+}
+
+/// `None` when it does not end, such as while Windows shows a message about it.
+fn code(command: &mut Command) -> Option<i32> {
+    let mut running = Running(command.spawn().unwrap());
+    let since = Instant::now();
+    while since.elapsed() < Duration::from_secs(20) {
+        if let Some(status) = running.0.try_wait().unwrap() {
+            return status.code();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    None
 }

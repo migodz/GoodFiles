@@ -8,7 +8,6 @@ use gf_setup::system::{self, *};
 use std::io::{self, ErrorKind};
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
@@ -68,12 +67,14 @@ impl Installer {
         let version = &release.manifest().version;
         let folder = self.usual_folder().map_err(|error| other(&error))?;
         let installation = Installation::at(&folder);
+        let installed =
+            installed_version(&installation).map_err(|error| write_problem(&error, &folder, 0))?;
         let start = Start {
             version: version.to_string(),
             running: is_running(&installation),
             folder,
             task: Task::Install {
-                installed: match installed_version(&installation) {
+                installed: match installed {
                     None => Installed::No,
                     Some(installed) if installed < *version => {
                         Installed::Older(installed.to_string())
@@ -92,10 +93,12 @@ impl Installer {
 
     /// Where the application is, or was, or goes by itself.
     fn usual_folder(&self) -> io::Result<PathBuf> {
-        let registered = Registration::default().folder();
-        match registered.filter(|folder| folder.is_dir()) {
+        let registration = Registration::default();
+        // The user may have removed it by hand, and may have something else there since then.
+        let is_still_there = |folder: &PathBuf| folder.is_dir() && is_usable(folder, &registration);
+        match registration.folder().filter(is_still_there) {
             Some(folder) => Ok(folder),
-            None => default_folder(),
+            None => Ok(folder_for(&default_folder()?)),
         }
     }
 
@@ -123,8 +126,10 @@ impl Installer {
         let release = release(bundle)?;
         let installation = Installation::at(&choice.folder);
         *lock(&self.installation) = installation.clone();
-        let is_first = installed_version(&installation).is_none();
         let needed = installed_size(&release, bundle);
+        let is_first = installed_version(&installation)
+            .map_err(|error| write_problem(&error, &choice.folder, needed))?
+            .is_none();
         check(&choice.folder, needed)
             .map(drop)
             .or_else(|problem| match problem {
@@ -134,6 +139,10 @@ impl Installer {
                 _ => Ok(()),
             })
             .map_err(|problem| unsuitable(problem, &choice.folder))?;
+        // The installation checks it again. This is before anything else happens.
+        if !is_usable(&choice.folder, &Registration::default()) {
+            return Err(Problem::Folder(Unsuitable::Taken));
+        }
         close(&installation)?;
 
         let go_on = || match progress.canceled() {
@@ -164,6 +173,7 @@ impl Installer {
             go_on()
         })
         .map_err(|error| match error {
+            InstallError::Taken => Problem::Folder(Unsuitable::Taken),
             InstallError::Newer(installed)
             | InstallError::Package(PackageError::Older(installed)) => Problem::Newer {
                 installed: installed.to_string(),
@@ -205,6 +215,8 @@ impl Installer {
         .map_err(|error| match error {
             UninstallError::Refused(folder) => Problem::AccessDenied { folder },
             UninstallError::Running(programs) => in_use(&programs),
+            UninstallError::Busy => Problem::Busy,
+            UninstallError::Installing => in_use(&[]),
             UninstallError::Failed(error) => other(&error),
         })?;
         if !removal.is_complete {
@@ -212,13 +224,17 @@ impl Installer {
         }
         match removal.data {
             Some(Err(DataError::Refused(folder))) => Err(Problem::Data { folder }),
+            Some(Err(DataError::Needed(by))) => Err(Problem::DataNeeded { by }),
             Some(Err(DataError::Failed(_))) => Err(Problem::Data {
                 folder: data
                     .map(|data| data.folder().to_owned())
                     .unwrap_or_default(),
             }),
             // Without `data` a developer keeps theirs in the usual folder.
-            Some(Ok(())) | None => Ok(()),
+            Some(Ok(())) | None => match removal.kept.into_iter().next() {
+                Some(folder) => Err(Problem::Kept { folder }),
+                None => Ok(()),
+            },
         }
     }
 }
@@ -258,12 +274,7 @@ impl Work for Installer {
     }
 
     fn open(&self) -> io::Result<()> {
-        let installation = lock(&self.installation);
-        Command::new(installation.launcher())
-            // Otherwise it would keep the folder of this program, such as the one for downloads.
-            .current_dir(installation.root())
-            .spawn()
-            .map(drop)
+        start(&lock(&self.installation))
     }
 }
 

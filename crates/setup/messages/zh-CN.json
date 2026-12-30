@@ -48,6 +48,7 @@
   "done.uninstall": "卸载完成",
   "done.uninstallText": "设置与数据已保留，重新安装后可继续使用。",
   "done.uninstallAllText": "设置与数据已一并删除。",
+  "done.uninstallKeptText": "以下文件夹可能不属于 GoodFiles，因此已保留。如不再需要，请手动删除。",
   "done.open": "打开 GoodFiles(&O)",
 
   "uninstall.title": "卸载 GoodFiles？",
@@ -66,6 +67,7 @@
   "failed.folderRemovable": "不支持可移动磁盘。请选择本机磁盘中的文件夹。",
   "failed.folderSystem": "更改该文件夹需要管理员权限。请选择其他文件夹。",
   "failed.folderData": "该文件夹用于保存 GoodFiles 的设置与数据。请选择其他文件夹。",
+  "failed.folderTaken": "该文件夹中已有其他文件。请选择其他文件夹。",
   "failed.folderTooLong": "文件夹路径过长。请选择路径较短的文件夹。",
   "failed.folderUnavailable": "找不到该位置所在的磁盘。请选择其他文件夹。",
   "failed.damaged": "安装程序已损坏",
@@ -85,6 +87,7 @@
   "failed.uninstall": "无法卸载 GoodFiles",
   "failed.data": "无法删除设置与数据",
   "failed.dataText": "GoodFiles 已卸载，但以下文件夹未能完全删除。请手动删除该文件夹。",
+  "failed.dataNeededText": "此处的 GoodFiles 已卸载。以下位置仍安装有 GoodFiles，因此设置与数据已保留。",
   "failed.open": "无法打开 GoodFiles",
   "failed.openText": "程序未能启动。请重试；仍然失败时，请重新安装。",
   "failed.startText": "无法读取安装程序或系统信息。请重新启动 Windows 后重试。",

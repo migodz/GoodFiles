@@ -9,7 +9,8 @@ use std::os::windows::io::{AsHandle, OwnedHandle};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    ERROR_FAIL_NOACTION_REBOOT, ERROR_FAIL_SHUTDOWN, FILETIME, HWND, LPARAM, STILL_ACTIVE,
+    E_ACCESSDENIED, ERROR_FAIL_NOACTION_REBOOT, ERROR_FAIL_SHUTDOWN, FILETIME, HWND, LPARAM,
+    STILL_ACTIVE,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -31,6 +32,10 @@ use windows::core::{BOOL, HSTRING, PWSTR};
 /// Programs without windows, which the application or an assistant has started. They change no
 /// files themselves, so they can be ended at any time.
 const HELPERS: [&str; 2] = ["goodfiles-worker.exe", "goodfiles-mcp.exe"];
+
+/// Changes files for the application with the rights of an administrator, and ends when that is
+/// done. Nothing here ever ends it.
+const ELEVATED: &str = "goodfiles-elevated.exe";
 
 /// A program that runs, or ran a moment ago.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,6 +85,11 @@ impl Program {
         self.is(PROGRAM)
     }
 
+    /// Whether ending it, or removing its files, could leave files of the user half done.
+    pub(super) fn is_elevated_helper(&self) -> bool {
+        self.is(ELEVATED)
+    }
+
     fn is(&self, name: &str) -> bool {
         self.path
             .file_name()
@@ -100,7 +110,7 @@ impl Program {
 }
 
 /// The programs in the folder of the installation that run now, except this one. Programs of
-/// other users cannot be seen.
+/// other users cannot be seen, except the one that has the rights of an administrator.
 pub fn running(installation: &Installation) -> io::Result<Vec<Program>> {
     let root = real(installation.root());
     let mut entry = PROCESSENTRY32W {
@@ -114,17 +124,34 @@ pub fn running(installation: &Installation) -> io::Result<Vec<Program>> {
         let mut more = Process32FirstW(raw(&snapshot), &mut entry);
         while more.is_ok() {
             let id = entry.th32ProcessID;
-            if id != 0
-                && id != std::process::id()
-                && let Ok((program, _)) = Program::open(id, PROCESS_ACCESS_RIGHTS(0))
-                && within(&program.path, &root)
-            {
-                programs.push(program);
+            if id != 0 && id != std::process::id() {
+                match Program::open(id, PROCESS_ACCESS_RIGHTS(0)) {
+                    Ok((program, _)) if within(&program.path, &root) => programs.push(program),
+                    // Another account may have given it its rights, and then Windows tells only
+                    // the name. Rather wait for that of another installation.
+                    Err(error) if error.raw_os_error() == Some(E_ACCESSDENIED.0) => {
+                        let name = PathBuf::from(from_fixed(&entry.szExeFile));
+                        let program = Program {
+                            id,
+                            path: name,
+                            started: (0, 0),
+                        };
+                        if program.is_elevated_helper() {
+                            programs.push(program);
+                        }
+                    }
+                    _ => {}
+                }
             }
             more = Process32NextW(raw(&snapshot), &mut entry);
         }
     }
     Ok(programs)
+}
+
+fn from_fixed(text: &[u16]) -> std::ffi::OsString {
+    let end = text.iter().position(|unit| *unit == 0);
+    HSTRING::from_wide(&text[..end.unwrap_or(text.len())]).to_os_string()
 }
 
 /// Waits until none of these programs runs, and returns those that still do.

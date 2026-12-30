@@ -80,7 +80,7 @@ pub fn model(name: &str, language: &str) -> Option<Model> {
     let simulation = Simulation::named(name)?;
     let messages = Messages::new(Language::named(language));
     let mut model = Model::new(messages);
-    model.started(simulation.start(), None);
+    model.started(simulation.start());
     simulation.advance(name, &mut model);
     Some(model)
 }

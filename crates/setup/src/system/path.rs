@@ -5,10 +5,8 @@
 use std::ffi::OsStr;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
-use std::os::windows::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
-use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT;
 
 /// The path without links, replaced drive letters and short names, as far as it exists.
 pub fn real(path: &Path) -> PathBuf {
@@ -24,7 +22,7 @@ pub fn real(path: &Path) -> PathBuf {
 }
 
 /// `C:\folder` instead of `\\?\C:\folder`.
-fn plain(path: &Path) -> PathBuf {
+pub fn plain(path: &Path) -> PathBuf {
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
         return path.to_owned();
@@ -73,7 +71,8 @@ pub fn is_real_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|found| found.is_dir() && !is_link(&found))
 }
 
-/// Junctions, symbolic links and placeholders of cloud storage: what leads out of a folder.
+/// Junctions and symbolic links: what leads out of a folder. Folders in cloud storage are none,
+/// although Windows marks them in a similar way.
 pub fn is_link(found: &fs::Metadata) -> bool {
-    found.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+    found.is_symlink()
 }

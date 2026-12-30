@@ -14,8 +14,8 @@ pub trait Work: Send + Sync {
     /// that takes long.
     fn start(&self) -> Result<Start, Problem>;
 
-    /// Where the application goes when the person has chosen this folder. Only for a first
-    /// installation.
+    /// Where the application goes when the person, or a script, has chosen this folder. Only for
+    /// a first installation.
     fn folder_in(&self, chosen: &Path) -> PathBuf;
 
     /// Installs, updates or repairs. Leaves the computer as it was unless it succeeds.
@@ -112,6 +112,15 @@ pub enum Problem {
     Data {
         folder: PathBuf,
     },
+    /// The application is gone, but its data is not: it is also installed in this folder.
+    DataNeeded {
+        by: PathBuf,
+    },
+    /// The application is gone. This folder has the name of one of its versions, but may be of
+    /// somebody else, like every other file that stays.
+    Kept {
+        folder: PathBuf,
+    },
     /// Ended because `Progress::canceled` became true.
     Canceled,
     Other {
@@ -127,6 +136,8 @@ pub enum Unsuitable {
     System,
     /// Has the settings and data.
     Data,
+    /// Has files of others.
+    Taken,
     TooLong,
     /// There is no such drive.
     Unavailable,
@@ -146,7 +157,9 @@ impl Problem {
             Self::InUse { .. } | Self::Busy => 15,
             Self::Canceled => 16,
             Self::Newer { .. } => EXIT_NEWER,
-            Self::Data { .. } => 18,
+            Self::Data { .. } | Self::DataNeeded { .. } => 18,
+            // Nothing is wrong, but a person should know.
+            Self::Kept { .. } => 0,
         }
     }
 }

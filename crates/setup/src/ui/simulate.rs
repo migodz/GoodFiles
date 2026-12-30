@@ -58,6 +58,8 @@ pub const NAMES: &[&str] = &[
     "uninstalled-all",
     "uninstall-error",
     "uninstall-data-error",
+    "uninstall-data-needed",
+    "uninstalled-kept",
 ];
 
 impl Simulation {
@@ -116,6 +118,12 @@ impl Simulation {
             "busy" => Some(Problem::Busy),
             "uninstall-data-error" => Some(Problem::Data {
                 folder: r"C:\Users\name\AppData\Local\GoodFiles".into(),
+            }),
+            "uninstall-data-needed" => Some(Problem::DataNeeded {
+                by: r"D:\Tools\GoodFiles".into(),
+            }),
+            "uninstalled-kept" => Some(Problem::Kept {
+                folder: r"C:\Users\name\AppData\Local\Programs\GoodFiles\versions\3.1.4".into(),
             }),
             "install-error" | "uninstall-error" => Some(Problem::Other {
                 code: "0x80070057".to_owned(),

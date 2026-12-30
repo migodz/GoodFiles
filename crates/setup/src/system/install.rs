@@ -1,11 +1,10 @@
 use super::location::OWN_FILES;
-use super::path::{is_real_folder, same_name};
-use super::uninstall::is_version;
+use super::path::same_name;
+use super::turn::Turn;
 use super::win::patiently;
-use super::{Place, Registration, ShortcutError, Shortcuts, UNINSTALLER};
-use gf_install::{Bundle, Installation, LAUNCHER, PackageError, Progress, Release, State};
+use super::{Place, Registration, ShortcutError, Shortcuts, UNINSTALLER, is_usable};
+use gf_install::{Bundle, Installation, LAUNCHER, PackageError, Progress, Release};
 use semver::Version;
-use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -32,6 +31,8 @@ pub struct Install<'a> {
 pub enum InstallError {
     /// This version is installed, and newer than the release.
     Newer(Version),
+    /// The folder has files of others, or Windows or the user needs it. Nothing was changed.
+    Taken,
     /// Never [`PackageError::Older`], which is the same.
     Package(PackageError),
     Failed(io::Error),
@@ -52,12 +53,13 @@ impl From<io::Error> for InstallError {
     }
 }
 
-/// The version that starts next. `None` when none is installed.
-pub fn installed_version(installation: &Installation) -> Option<Version> {
-    if !super::is_installation(installation.root()) {
-        return None;
+/// The version that starts next. `None` when none is installed, or its installation was
+/// interrupted. An error says nothing about that.
+pub fn installed_version(installation: &Installation) -> io::Result<Option<Version>> {
+    if !installation.exists() || installation.stored()?.is_none() {
+        return Ok(None);
     }
-    installation.installed_version().ok()?
+    installation.installed_version()
 }
 
 /// Bytes that a release takes on the disk.
@@ -82,13 +84,20 @@ impl Install<'_> {
         &mut self,
         progress: &mut dyn FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<(), InstallError> {
-        let installed = installed_version(self.installation);
+        // Everything below relies on what was there before, so it has to stay like that.
+        let Some(_turn) = Turn::wait(|| progress(Progress::default()).is_continue())? else {
+            return Err(PackageError::Cancelled.into());
+        };
+        if !is_usable(self.installation.root(), self.registration) {
+            return Err(InstallError::Taken);
+        }
+        let installed = installed_version(self.installation)?;
         if let Some(newer) = &installed
             && *newer > self.release.manifest().version
         {
             return Err(InstallError::Newer(newer.clone()));
         }
-        let before = Before::new(self.installation);
+        let before = Before::new(self);
         let result = self.place(installed.as_ref(), &before, progress);
         if result.is_err() {
             self.undo(&before, installed.is_none());
@@ -112,6 +121,14 @@ impl Install<'_> {
         let version = &release.manifest().version;
         let size = installed_size(release, self.bundle);
 
+        // Without the folder itself.
+        let made = before.missing.iter();
+        let made = made.filter(|made| installation.root().starts_with(made));
+        let made = made.count().saturating_sub(1);
+        let claim = || registration.claim(installation, made);
+        if installed.is_none() && registration.folder().is_none() {
+            claim()?;
+        }
         let name = installation.prepare(release, self.bundle, progress)?;
         // The launcher and the uninstaller work with every version, so they can come first:
         // the state decides at the very end what starts.
@@ -125,10 +142,10 @@ impl Install<'_> {
 
         let register = || registration.write(installation, &version.to_string(), size);
         if installed.is_none() {
+            if !registration.belongs_to(installation) {
+                claim()?;
+            }
             register()?;
-            let root = installation.root();
-            let made = before.missing.iter().filter(|made| root.starts_with(made));
-            registration.set_made_folders(made.count().saturating_sub(1))?;
             match shortcuts.create(Place::StartMenu, installation) {
                 // The user already has something else called GoodFiles there.
                 Ok(()) | Err(ShortcutError::Taken) => {}
@@ -138,8 +155,6 @@ impl Install<'_> {
                 // Not worth giving up for. The desktop may be on a drive that is not there.
                 let _ = shortcuts.create(Place::Desktop, installation);
             }
-            installation.set(&State::new(name))?;
-            return Ok(());
         }
 
         installation.change(|state| {
@@ -153,7 +168,9 @@ impl Install<'_> {
             state.failed = None;
         })?;
         // The new version is installed; what is left can be done again by a repair.
-        let _ = register();
+        if installed.is_some() {
+            let _ = register();
+        }
         if installed == Some(version) {
             let _ = shortcuts.create(Place::StartMenu, installation);
         }
@@ -164,18 +181,21 @@ impl Install<'_> {
     /// Removes only what was not there before.
     fn undo(&self, before: &Before, is_first: bool) {
         let root = self.installation.root();
-        for name in names(&self.installation.versions()).difference(&before.versions) {
-            let folder = self.installation.versions().join(name);
-            if name.to_str().is_some_and(is_version) && is_real_folder(&folder) {
-                let _ = patiently(PATIENCE, || fs::remove_dir_all(&folder));
+        for (name, _) in self.installation.folders() {
+            if !before.versions.contains(&name) {
+                let _ = patiently(PATIENCE, || self.installation.remove(&name));
             }
         }
         if !is_first {
             return;
         }
-        // Compare folders, which works only while they are there.
-        self.shortcuts.remove(self.installation);
-        if self.registration.belongs_to(self.installation) {
+        for place in [Place::StartMenu, Place::Desktop] {
+            if !before.shortcuts.contains(&place) {
+                self.shortcuts.take_back(place, self.installation);
+            }
+        }
+        // Compares folders, which works only while they are there.
+        if !before.is_registered && self.registration.belongs_to(self.installation) {
             let _ = self.registration.remove();
         }
         for name in OWN_FILES {
@@ -196,30 +216,32 @@ impl Install<'_> {
 
 /// What was there before an installation.
 struct Before {
-    files: HashSet<OsString>,
-    versions: HashSet<OsString>,
+    files: Vec<OsString>,
+    versions: Vec<String>,
     /// Folders that it has to create, the innermost first.
     missing: Vec<PathBuf>,
+    /// An interrupted installation, or one that has lost its state, may have these.
+    is_registered: bool,
+    shortcuts: Vec<Place>,
 }
 
 impl Before {
-    fn new(installation: &Installation) -> Self {
-        let versions = installation.versions();
+    fn new(install: &Install) -> Self {
+        let installation = install.installation;
+        let files = fs::read_dir(installation.root()).into_iter().flatten();
+        let versions = installation.folders().into_iter();
+        let missing = installation.versions();
+        let missing = missing.ancestors().take_while(|folder| !folder.exists());
+        let mut shortcuts = vec![Place::StartMenu, Place::Desktop];
+        shortcuts.retain(|place| install.shortcuts.exists(*place, installation));
         Self {
-            files: names(installation.root()),
-            missing: versions
-                .ancestors()
-                .take_while(|folder| !folder.exists())
-                .map(Path::to_owned)
-                .collect(),
-            versions: names(&versions),
+            files: files.flatten().map(|entry| entry.file_name()).collect(),
+            versions: versions.map(|(name, _)| name).collect(),
+            missing: missing.map(Path::to_owned).collect(),
+            is_registered: install.registration.belongs_to(installation),
+            shortcuts,
         }
     }
-}
-
-fn names(folder: &Path) -> HashSet<OsString> {
-    let entries = fs::read_dir(folder).into_iter().flatten().flatten();
-    entries.map(|entry| entry.file_name()).collect()
 }
 
 /// Puts a program in the place of another one, which may be running: Windows then keeps its

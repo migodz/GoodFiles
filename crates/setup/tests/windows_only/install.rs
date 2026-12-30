@@ -156,6 +156,11 @@ impl Small {
     }
 }
 
+fn installed(installation: &Installation) -> String {
+    let version = installed_version(installation).unwrap();
+    version.unwrap().to_string()
+}
+
 fn read(path: impl AsRef<Path>) -> String {
     fs::read_to_string(path).unwrap()
 }
@@ -178,7 +183,7 @@ fn everything(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 
 pub fn first(folder: &Folder) {
     let installation = Installation::at(folder.path.join(r"a\b"));
-    assert_eq!(installed_version(&installation), None);
+    assert!(installed_version(&installation).unwrap().is_none());
     let mut setup = Small::new(folder, "1.0.0");
     setup.install(folder, &installation);
     let root = installation.root();
@@ -197,10 +202,7 @@ pub fn first(folder: &Folder) {
     assert!(folder.registration().belongs_to(&installation));
     assert_eq!(folder.text("DisplayVersion").unwrap(), "1.0.0");
     assert!(folder.number("EstimatedSize") > 1000);
-    assert_eq!(
-        installed_version(&installation).unwrap().to_string(),
-        "1.0.0"
-    );
+    assert_eq!(installed(&installation), "1.0.0");
 
     let removal = folder.uninstall(&installation).unwrap();
     assert!(removal.is_complete);
@@ -300,10 +302,7 @@ pub fn update(folder: &Folder) {
     assert_eq!(read(installation.program("1.1.0")), "program 1.1.0");
     assert_eq!(folder.text("DisplayVersion").unwrap(), "1.1.0");
     assert!(!folder.shortcuts.exists(Place::Desktop, &installation));
-    assert_eq!(
-        installed_version(&installation).unwrap().to_string(),
-        "1.1.0"
-    );
+    assert_eq!(installed(&installation), "1.1.0");
     drop(running);
 
     let before = everything(installation.root());
@@ -388,10 +387,7 @@ pub fn repair(folder: &Folder) {
     assert_eq!(state.next.as_deref(), Some("1.0.0+2"));
     let page = installation.version("1.0.0+2").join(PAGE);
     assert_eq!(read(page), "page 1.0.0");
-    assert_eq!(
-        installed_version(&installation).unwrap().to_string(),
-        "1.0.0"
-    );
+    assert_eq!(installed(&installation), "1.0.0");
 
     // Nothing is left that could start, so nothing has to be tried.
     fs::remove_dir_all(installation.versions()).unwrap();
@@ -704,7 +700,7 @@ pub fn names(folder: &Path) -> Vec<String> {
     names
 }
 
-fn end_application(installation: &Installation) {
+pub fn end_application(installation: &Installation) {
     for program in running(installation).unwrap() {
         let id = program.id.to_string();
         let ended = Command::new("taskkill").args(["/f", "/pid", &id]).status();

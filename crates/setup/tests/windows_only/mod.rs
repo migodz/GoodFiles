@@ -29,7 +29,7 @@ pub fn main() -> ExitCode {
     if let Some(code) = stand_ins::run() {
         return code;
     }
-    let tests: [(&str, Test); 45] = [
+    let tests: [(&str, Test); 47] = [
         ("an installation gets a folder of its own", own_folder),
         ("folders that cannot be used have a reason", problems),
         ("the entry in Windows comes, changes and goes", registration),
@@ -96,6 +96,11 @@ pub fn main() -> ExitCode {
             "a state that cannot be read changes nothing",
             others::unreadable_state,
         ),
+        (
+            "an interrupted installation can be repeated",
+            others::interrupted,
+        ),
+        ("the application opens with usual rights", others::opened),
         ("an uninstallation can be repeated", others::retry),
         (
             "data stays while another copy needs it",

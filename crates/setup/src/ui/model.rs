@@ -2,7 +2,7 @@
 
 use super::messages::{Label, Messages, shorten, size};
 use super::work::{Installed, Problem, Start, Step, Task, Unsuitable};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub struct Model {
@@ -171,17 +171,13 @@ impl Model {
         }
     }
 
-    /// Now it is known what this program would do. `folder` is what the person has asked for on
-    /// the command line.
-    pub fn started(&mut self, start: Result<Start, Problem>, folder: Option<&Path>) {
+    /// Now it is known what this program would do.
+    pub fn started(&mut self, start: Result<Start, Problem>) {
         match start {
             Ok(start) => {
                 self.folder = start.folder.clone();
                 self.start = Some(start);
                 self.screen = Screen::Ready;
-                if let Some(folder) = folder {
-                    self.set_folder(folder.to_owned());
-                }
             }
             Err(problem) => self.fail(problem),
         }
@@ -510,6 +506,7 @@ impl Model {
     fn failed(&self, view: &mut View, problem: &Problem) {
         view.badge = Some(match problem {
             Problem::Busy => Badge::Wait,
+            Problem::Kept { .. } => Badge::Done,
             _ => Badge::Failed,
         });
         if self.is_new() {
@@ -563,6 +560,7 @@ impl Model {
                     Unsuitable::Removable => "failed.folderRemovable",
                     Unsuitable::System => "failed.folderSystem",
                     Unsuitable::Data => "failed.folderData",
+                    Unsuitable::Taken => "failed.folderTaken",
                     Unsuitable::TooLong => "failed.folderTooLong",
                     Unsuitable::Unavailable => "failed.folderUnavailable",
                 }),
@@ -574,6 +572,16 @@ impl Model {
                 view.folder = FolderPose::EMPTY;
                 view.middle = Middle::Path(folder.display().to_string());
                 ("failed.data", self.text("failed.dataText"))
+            }
+            Problem::DataNeeded { by } => {
+                view.folder = FolderPose::EMPTY;
+                view.middle = Middle::Path(by.display().to_string());
+                ("failed.data", self.text("failed.dataNeededText"))
+            }
+            Problem::Kept { folder } => {
+                view.folder = FolderPose::EMPTY;
+                view.middle = Middle::Path(folder.display().to_string());
+                ("done.uninstall", self.text("done.uninstallKeptText"))
             }
             Problem::WebView => ("failed.webview", self.text("failed.webviewText")),
             Problem::Windows { required } => (
@@ -611,9 +619,14 @@ impl Model {
         // Trying again would end the same way.
         let is_final = matches!(
             problem,
-            Problem::Windows { .. } | Problem::Damaged | Problem::NoKey | Problem::Data { .. }
+            Problem::Windows { .. }
+                | Problem::Damaged
+                | Problem::NoKey
+                | Problem::Data { .. }
+                | Problem::DataNeeded { .. }
+                | Problem::Kept { .. }
         );
-        view.buttons = if matches!(problem, Problem::Data { .. }) {
+        view.buttons = if matches!(problem, Problem::Data { .. } | Problem::Kept { .. }) {
             vec![
                 self.secondary(Action::OpenFolder, "action.openFolder"),
                 self.button(Action::Close, "action.close", Look::Primary),
@@ -719,6 +732,7 @@ mod tests {
     use super::super::messages::Language;
     use super::*;
     use std::collections::HashSet;
+    use std::path::Path;
 
     fn model(task: Task) -> Model {
         let start = Start {
@@ -728,7 +742,7 @@ mod tests {
             task,
         };
         let mut model = Model::new(Messages::new(Language::English));
-        model.started(Ok(start), None);
+        model.started(Ok(start));
         model
     }
 
@@ -865,7 +879,7 @@ mod tests {
             Problem::Damaged,
         ] {
             let mut model = Model::new(Messages::new(Language::English));
-            model.started(Err(problem.clone()), None);
+            model.started(Err(problem.clone()));
             assert_eq!(actions(&model), [Action::Close]);
             let mut model = install(Installed::No);
             model.begin();

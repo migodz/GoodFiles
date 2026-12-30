@@ -4,14 +4,14 @@
 //! Only what still leads to this installation is removed: another copy, or another program that
 //! has become the default file manager since then, keeps its entries.
 
-use super::path::{real, same_name, within};
+use super::location::Programs;
+use super::path::{real, same_name};
 use super::registry::{Key, Raw, delete_empty, delete_tree, delete_value, keys_in, read_text};
 use super::win::Com;
 use super::{APP_ID, NAME};
-use gf_install::Installation;
 use std::ffi::{OsStr, OsString};
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 use windows::UI::Notifications::ToastNotificationManager;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
@@ -52,14 +52,12 @@ impl Entries {
         }
     }
 
-    /// Call it while the folder of the installation is there, because it compares paths.
-    pub(super) fn remove(&self, installation: &Installation) -> io::Result<()> {
-        let root = real(installation.root());
-        let ours = |key: &str| self.leads_to(key, "", &root);
+    pub(super) fn remove(&self, programs: &Programs) -> io::Result<()> {
+        let ours = |key: &str| self.leads_to(key, "", programs);
 
         // Every part is tried, and the first failure is reported.
-        let start = self.remove_start(&root);
-        let notes = self.take_back(&root);
+        let start = self.remove_start(programs);
+        let notes = self.take_back(programs);
         let class = self.key(CLASSES);
         let mut folders = Ok(());
         for shell in OPEN.map(|shell| format!(r"{class}\{shell}")) {
@@ -75,7 +73,7 @@ impl Entries {
         if ours(&explorer) {
             folders = folders.and(remove_command(&explorer, &class));
         }
-        let notifications = self.remove_notifications(&class, &root);
+        let notifications = self.remove_notifications(&class, programs);
         delete_empty(&self.key(OWN));
         if self.below.is_empty() {
             // SAFETY: A plain call without data.
@@ -101,14 +99,14 @@ impl Entries {
         format!("{}{key}", self.below)
     }
 
-    fn leads_to(&self, key: &str, value: &str, root: &Path) -> bool {
+    fn leads_to(&self, key: &str, value: &str, programs: &Programs) -> bool {
         read_text(HKEY_CURRENT_USER, key, value)
-            .is_some_and(|command| is_command_in(&command, root))
+            .is_some_and(|command| is_command_of(&command, programs))
     }
 
-    fn remove_start(&self, root: &Path) -> io::Result<()> {
+    fn remove_start(&self, programs: &Programs) -> io::Result<()> {
         let (run, approved) = (self.key(RUN), self.key(APPROVED));
-        let ours = self.leads_to(&run, NAME, root);
+        let ours = self.leads_to(&run, NAME, programs);
         if ours {
             delete_value(&run, NAME)?;
         }
@@ -120,7 +118,7 @@ impl Entries {
     }
 
     /// Goes back to what was there before the application became the default file manager.
-    fn take_back(&self, root: &Path) -> io::Result<()> {
+    fn take_back(&self, programs: &Programs) -> io::Result<()> {
         let notes = self.key(NOTES);
         // The last change comes first, so a command goes after what belongs to it.
         for name in keys_in(&notes).iter().rev() {
@@ -130,7 +128,7 @@ impl Entries {
                 delete_tree(&from)?;
                 continue;
             };
-            if !is_command_in(&note.command, root) {
+            if !is_command_of(&note.command, programs) {
                 continue;
             }
             self.undo(&note)?;
@@ -162,10 +160,10 @@ impl Entries {
         Ok(())
     }
 
-    fn remove_notifications(&self, classes: &str, root: &Path) -> io::Result<()> {
+    fn remove_notifications(&self, classes: &str, programs: &Programs) -> io::Result<()> {
         let activator = format!(r"{classes}\{ACTIVATOR}");
         let server = format!(r"{activator}\LocalServer32");
-        if !self.leads_to(&server, "", root) {
+        if !self.leads_to(&server, "", programs) {
             return Ok(());
         }
         if self.below.is_empty() {
@@ -260,13 +258,13 @@ fn delete_levels(key: &str, classes: &str, count: usize) {
     levels.all(delete_empty);
 }
 
-/// Whether the command starts a program of the installation in this real folder.
-fn is_command_in(command: &OsStr, root: &Path) -> bool {
+/// Whether the command starts one of these programs.
+fn is_command_of(command: &OsStr, programs: &Programs) -> bool {
     // The application always writes them with quotes.
     let text = command.to_string_lossy();
     let program = text.strip_prefix('"').and_then(|rest| rest.split_once('"'));
     program.is_some_and(|(program, _)| {
         let program = PathBuf::from(program);
-        program.is_absolute() && within(&real(&program), root)
+        program.is_absolute() && programs.has(&real(&program))
     })
 }

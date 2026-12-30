@@ -35,6 +35,8 @@ pub enum DataError {
     /// The folder is a link, holds an installation or is not the expected one. Nothing was
     /// removed.
     Refused(PathBuf),
+    /// The application is still installed in this folder. Nothing was removed.
+    Needed(PathBuf),
     /// Some of it may be gone.
     Failed(io::Error),
 }

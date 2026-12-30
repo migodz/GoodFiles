@@ -23,7 +23,6 @@ use super::work::{Choice, Problem, Progress, Work};
 use gf_setup::system::{build, choose_folder};
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -142,8 +141,6 @@ pub struct Window {
     ending: RefCell<Option<std::result::Result<(), Problem>>>,
     /// When and where the person has clicked last.
     clicked: Cell<(f64, POINT)>,
-    /// What the command line says about the installation.
-    folder_wanted: Option<PathBuf>,
     /// A dialog is open, or the application is starting.
     waiting: Cell<bool>,
     born: Instant,
@@ -189,10 +186,15 @@ impl Window {
         // Both go on while this thread prepares the rest.
         {
             let (work, mailbox) = (work.clone(), mailbox.clone());
+            let wanted = arguments.folder.clone();
             std::thread::spawn(move || {
                 let start = catch_unwind(AssertUnwindSafe(|| work.start()));
                 let start = start.unwrap_or_else(|_| Err(unexpected()));
-                mailbox.put(|inbox| inbox.started = Some(start));
+                let folder = wanted.map(|folder| work.folder_in(&folder));
+                mailbox.put(|inbox| {
+                    inbox.started = Some(start);
+                    inbox.folder = folder;
+                });
             });
         }
         let theme = fixed_theme.unwrap_or_else(environment::theme);
@@ -225,7 +227,6 @@ impl Window {
             focus: Cell::new(handle),
             ending: RefCell::new(None),
             clicked: Cell::new((f64::NEG_INFINITY, POINT::default())),
-            folder_wanted: arguments.folder.clone(),
             waiting: Cell::new(false),
             born: Instant::now(),
             fixed_theme,
@@ -858,7 +859,9 @@ impl Window {
             }
             Action::OpenFolder => {
                 let folder = match &self.state.borrow().model.screen {
-                    Screen::Failed(Problem::Data { folder }) => HSTRING::from(folder.as_path()),
+                    Screen::Failed(Problem::Data { folder } | Problem::Kept { folder }) => {
+                        HSTRING::from(folder.as_path())
+                    }
                     _ => return,
                 };
                 open(folder);
@@ -948,9 +951,8 @@ impl Window {
             self.redraw();
         }
         if let Some(start) = news.started {
-            let folder = self.folder_wanted.as_deref();
             self.change(|model| {
-                model.started(start, folder);
+                model.started(start);
                 #[cfg(any(debug_assertions, feature = "simulate"))]
                 if let Some(advance) = &self.advance {
                     advance(model);

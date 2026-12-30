@@ -1,5 +1,5 @@
 use super::path::same;
-use super::registry::{Key, delete_key, read_text};
+use super::registry::{Key, delete_key, delete_value, read_text};
 use super::{NAME, SILENT, UNINSTALLER};
 use gf_install::Installation;
 use std::io;
@@ -7,8 +7,12 @@ use std::path::PathBuf;
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
 use windows::Win32::System::SystemInformation::GetLocalTime;
 
-/// See [`Registration::set_made_folders`].
+/// See [`Registration::claim`].
 const MADE_FOLDERS: &str = "MadeFolders";
+
+const LOCATION: &str = "InstallLocation";
+/// See [`Registration::hide`].
+const SHOWN: &str = "DisplayName";
 
 const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
 
@@ -39,7 +43,7 @@ impl Registration {
         let uninstaller = root.join(UNINSTALLER);
         let uninstaller = uninstaller.display();
         let key = Key::create(&self.key)?;
-        key.set_text("InstallLocation", root)?;
+        key.set_text(LOCATION, root)?;
         key.set_text("DisplayIcon", &launcher)?;
         key.set_text("Publisher", NAME)?;
         key.set_text("UninstallString", format!("\"{uninstaller}\""))?;
@@ -53,8 +57,8 @@ impl Registration {
         key.set_number("NoModify", 1)?;
         key.set_number("NoRepair", 1)?;
         set_version(&key, version, size)?;
-        // Windows leaves out entries without a name, so an interrupted one never shows.
-        key.set_text("DisplayName", NAME)
+        // Last, so that an interrupted one never shows.
+        self.show()
     }
 
     /// Call it when another version has become current. Does nothing when this installation is
@@ -71,11 +75,27 @@ impl Registration {
         Ok(())
     }
 
-    /// How many folders around that of the installation were not there before, such as
-    /// `%LOCALAPPDATA%\Programs` for the first program of a user. They go with it if they are
-    /// empty then. Later updates leave the number as it is.
-    pub(super) fn set_made_folders(&self, count: usize) -> io::Result<()> {
-        Key::open(&self.key)?.set_text(MADE_FOLDERS, count.to_string())
+    /// Before a first installation writes any file: if it is interrupted, the next one finds the
+    /// folder. Windows shows the entry only after [`Registration::write`].
+    ///
+    /// `made_folders` is how many folders around that of the installation were not there before,
+    /// such as `%LOCALAPPDATA%\Programs` for the first program of a user. They go with it if they
+    /// are empty then. Later updates leave the number as it is.
+    pub(super) fn claim(&self, installation: &Installation, made_folders: usize) -> io::Result<()> {
+        self.hide()?;
+        let key = Key::create(&self.key)?;
+        key.set_text(MADE_FOLDERS, made_folders.to_string())?;
+        key.set_text(LOCATION, installation.root())
+    }
+
+    /// Windows leaves out entries without a name.
+    pub(super) fn hide(&self) -> io::Result<()> {
+        delete_value(&self.key, SHOWN)
+    }
+
+    /// Takes [`Registration::hide`] back.
+    pub(super) fn show(&self) -> io::Result<()> {
+        Key::open(&self.key)?.set_text(SHOWN, NAME)
     }
 
     pub(super) fn made_folders(&self) -> usize {
@@ -104,7 +124,7 @@ impl Registration {
 
     /// Where the application is or was: it may be damaged or gone.
     pub fn folder(&self) -> Option<PathBuf> {
-        read_text(HKEY_CURRENT_USER, &self.key, "InstallLocation")
+        read_text(HKEY_CURRENT_USER, &self.key, LOCATION)
             .filter(|text| !text.is_empty())
             .map(PathBuf::from)
     }

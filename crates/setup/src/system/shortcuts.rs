@@ -1,4 +1,5 @@
-use super::path::{is_link, real, same_name, within};
+use super::location::Programs;
+use super::path::{is_link, real, same, same_name};
 use super::win::{Com, known_folder};
 use super::{APP_ID, NAME};
 use gf_install::{Installation, PROGRAM};
@@ -75,7 +76,7 @@ impl Shortcuts {
     pub fn exists(&self, place: Place, installation: &Installation) -> bool {
         Com::new()
             .and_then(|_com| target(&self.file(place)))
-            .is_ok_and(|target| within(&target, &real(installation.root())))
+            .is_ok_and(|target| same(&target, &installation.launcher()))
     }
 
     /// Creates it, or replaces one of an installation that was somewhere else.
@@ -109,11 +110,17 @@ impl Shortcuts {
         Ok(())
     }
 
-    /// Removes every shortcut that leads into this installation: those in the Start menu, also
+    /// Takes back what [`Shortcuts::create`] has made.
+    pub(super) fn take_back(&self, place: Place, installation: &Installation) {
+        if self.exists(place, installation) {
+            let _ = fs::remove_file(self.file(place));
+        }
+    }
+
+    /// Removes every shortcut that leads to one of these programs: those in the Start menu, also
     /// where the user has moved them, on the desktop and on the taskbar. Returns those that
     /// could not be removed.
-    pub(super) fn remove(&self, installation: &Installation) -> Vec<(PathBuf, io::Error)> {
-        let root = real(installation.root());
+    pub(super) fn remove(&self, programs: &Programs) -> Vec<(PathBuf, io::Error)> {
         let com = match Com::new() {
             Ok(com) => com,
             Err(error) => return vec![(self.file(Place::StartMenu), error)],
@@ -126,7 +133,7 @@ impl Shortcuts {
         }
         let failed = links
             .into_iter()
-            .filter(|link| target(link).is_ok_and(|target| within(&target, &root)))
+            .filter(|link| target(link).is_ok_and(|target| programs.has(&target)))
             .filter_map(|link| {
                 // Only takes it off the taskbar; the file can go without it.
                 let _ = unpin(&link);

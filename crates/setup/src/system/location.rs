@@ -1,10 +1,10 @@
 //! Where the application can be installed.
 
-use super::path::{real, same_name, within};
+use super::path::{plain, real, same_name, within};
 use super::win::known_folder;
-use super::{NAME, UNINSTALLER, data};
+use super::{NAME, Registration, UNINSTALLER, data};
 use gf_install::{Installation, PROGRAM};
-use std::fs;
+use std::fs::{self, DirEntry};
 use std::io::{self, ErrorKind};
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -13,10 +13,14 @@ use windows::Win32::System::WindowsProgramming::{
     DRIVE_FIXED, DRIVE_NO_ROOT_DIR, DRIVE_RAMDISK, DRIVE_REMOTE,
 };
 use windows::Win32::UI::Shell::{
-    FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, FOLDERID_LocalAppData,
-    FOLDERID_Music, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData,
-    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_RoamingAppData,
-    FOLDERID_UserProgramFiles, FOLDERID_Videos, FOLDERID_Windows,
+    FOLDERID_Contacts, FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads,
+    FOLDERID_Favorites, FOLDERID_Links, FOLDERID_LocalAppData, FOLDERID_LocalAppDataLow,
+    FOLDERID_Music, FOLDERID_OneDrive, FOLDERID_Pictures, FOLDERID_Profile, FOLDERID_ProgramData,
+    FOLDERID_ProgramFiles, FOLDERID_ProgramFilesX86, FOLDERID_Public, FOLDERID_PublicDesktop,
+    FOLDERID_PublicDocuments, FOLDERID_PublicDownloads, FOLDERID_PublicMusic,
+    FOLDERID_PublicPictures, FOLDERID_PublicVideos, FOLDERID_RoamingAppData, FOLDERID_SavedGames,
+    FOLDERID_SavedSearches, FOLDERID_StartMenu, FOLDERID_Startup, FOLDERID_UserProgramFiles,
+    FOLDERID_Videos, FOLDERID_Windows,
 };
 use windows::core::HSTRING;
 
@@ -35,6 +39,7 @@ pub(super) const OWN_FILES: [&str; 11] = [
     "prepare.lock",
     UNINSTALLER,
 ];
+const LOCKS: [&str; 3] = ["state.lock", "start.lock", "prepare.lock"];
 pub(super) const VERSIONS: &str = "versions";
 
 /// Windows starts programs only from paths of up to 259 characters. This leaves room for the
@@ -53,34 +58,56 @@ fn programs() -> io::Result<PathBuf> {
 }
 
 /// Where the application goes when the user has chosen this folder: into the folder itself if
-/// it is empty or has the application already, otherwise into a new one in it.
+/// nothing else is there, otherwise into a new one in it. A complete path, however it was
+/// written.
 pub fn folder_for(chosen: &Path) -> PathBuf {
     let chosen = std::path::absolute(chosen).unwrap_or_else(|_| chosen.to_owned());
-    if !is_shared(&chosen) && (is_installation(&chosen) || has_only_own(&chosen)) {
+    // Without a separator at its end.
+    let chosen: PathBuf = plain(&chosen).components().collect();
+    if !is_shared(&chosen) && is_free(&chosen) {
         chosen
     } else {
         chosen.join(NAME)
     }
 }
 
-/// Whether a version of the application is installed there.
+/// Whether the application is installed there, complete or not. Goes by what it has written, not
+/// by names.
 pub fn is_installation(folder: &Path) -> bool {
-    let installation = Installation::at(folder);
-    installation.versions().is_dir() && installation.state().is_ok()
+    Installation::at(folder).exists()
 }
 
-/// Empty, not there yet, or with what an installation that did not finish has left.
-fn has_only_own(folder: &Path) -> bool {
+/// Whether an installation may put its files into this folder, and replace those that have the
+/// same names. The uninstaller accepts every such folder.
+pub fn is_usable(folder: &Path, registration: &Registration) -> bool {
+    // Windows still lists the application, but its versions are gone.
+    let is_remnant = || {
+        let installation = Installation::at(folder);
+        registration.belongs_to(&installation) && matches!(installation.stored(), Ok(Some(_)))
+    };
+    !is_shared(folder) && (is_free(folder) || is_remnant())
+}
+
+/// Not there yet, empty, or with an installation.
+fn is_free(folder: &Path) -> bool {
+    is_installation(folder)
+        || all(folder, |entry| {
+            // An installation that was interrupted at its very beginning has made these.
+            let is_empty = |file: fs::Metadata| file.is_file() && file.len() == 0;
+            match entry.file_name().to_str() {
+                Some(VERSIONS) => {
+                    fs::read_dir(entry.path()).is_ok_and(|mut all| all.next().is_none())
+                }
+                Some(name) => LOCKS.contains(&name) && entry.metadata().is_ok_and(is_empty),
+                None => false,
+            }
+        })
+}
+
+fn all(folder: &Path, fits: impl Fn(&DirEntry) -> bool) -> bool {
     match fs::read_dir(folder) {
-        Ok(entries) => entries.flatten().all(|entry| {
-            let name = entry.file_name();
-            OWN_FILES
-                .iter()
-                .chain([&VERSIONS])
-                .any(|own| same_name(&name, own.as_ref()))
-        }),
-        // Whatever is wrong with it, `check` finds the reason.
-        Err(_) => true,
+        Ok(mut entries) => entries.all(|entry| entry.is_ok_and(|entry| fits(&entry))),
+        Err(error) => error.kind() == ErrorKind::NotFound,
     }
 }
 
@@ -89,14 +116,30 @@ pub(super) fn is_shared(folder: &Path) -> bool {
     let folder = real(folder);
     folder.parent().is_none()
         || [
+            FOLDERID_Contacts,
             FOLDERID_Desktop,
             FOLDERID_Documents,
             FOLDERID_Downloads,
+            FOLDERID_Favorites,
+            FOLDERID_Links,
             FOLDERID_LocalAppData,
+            FOLDERID_LocalAppDataLow,
             FOLDERID_Music,
+            FOLDERID_OneDrive,
             FOLDERID_Pictures,
             FOLDERID_Profile,
+            FOLDERID_Public,
+            FOLDERID_PublicDesktop,
+            FOLDERID_PublicDocuments,
+            FOLDERID_PublicDownloads,
+            FOLDERID_PublicMusic,
+            FOLDERID_PublicPictures,
+            FOLDERID_PublicVideos,
             FOLDERID_RoamingAppData,
+            FOLDERID_SavedGames,
+            FOLDERID_SavedSearches,
+            FOLDERID_StartMenu,
+            FOLDERID_Startup,
             FOLDERID_Videos,
         ]
         .iter()
@@ -215,19 +258,56 @@ fn free_space(folder: &Path) -> io::Result<u64> {
     Ok(free)
 }
 
-/// Whether what an installation puts into this folder may be removed from it. The names of
-/// what is removed are fixed; this keeps a wrong path from coming that far.
-pub(super) fn may_remove_from(folder: &Path) -> io::Result<()> {
-    let plausible = folder.is_absolute()
+/// Whether what an installation puts into this folder may be removed from it. Accepts whatever
+/// [`is_usable`] and [`check`] have accepted, and an earlier attempt may have left.
+pub(super) fn may_remove_from(folder: &Path, is_registered: bool) -> bool {
+    folder.is_absolute()
         && !folder
             .components()
             .any(|part| matches!(part, Component::ParentDir))
         && !is_shared(folder)
         && !is_system(folder)
-        && (is_installation(folder) || folder.join(UNINSTALLER).is_file());
-    if plausible {
-        Ok(())
-    } else {
-        Err(ErrorKind::InvalidInput.into())
+        && (is_registered || is_installation(folder))
+}
+
+/// The programs of an installation. Shortcuts and entries in Windows that lead to anything else
+/// in its folder belong to others.
+pub(super) struct Programs {
+    root: PathBuf,
+    versions: Vec<String>,
+}
+
+impl Programs {
+    /// Call it while they are there: which versions are ours depends on their content.
+    pub fn of(installation: &Installation) -> Self {
+        let versions = installation.folders().into_iter();
+        Self {
+            root: real(installation.root()),
+            versions: versions
+                .filter_map(|(name, ours)| ours.then_some(name))
+                .collect(),
+        }
+    }
+
+    /// Expects what [`real`] returns.
+    pub fn has(&self, path: &Path) -> bool {
+        if !within(path, &self.root) {
+            return false;
+        }
+        let rest = path.components().skip(self.root.components().count());
+        let rest: Vec<_> = rest.map(|part| part.as_os_str()).collect();
+        match rest[..] {
+            [file] => [PROGRAM, UNINSTALLER]
+                .iter()
+                .any(|own| same_name(file, own.as_ref())),
+            [versions, version, _, ..] => {
+                same_name(versions, VERSIONS.as_ref())
+                    && self
+                        .versions
+                        .iter()
+                        .any(|own| same_name(version, own.as_ref()))
+            }
+            _ => false,
+        }
     }
 }
