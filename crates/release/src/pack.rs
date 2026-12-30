@@ -1,7 +1,7 @@
 //! Compresses the files of a version one by one into a package.
 
 use crate::Error;
-use gf_install::{Manifest, PackedFile, Sha256, WINDOW};
+use gf_install::{ARCHITECTURE, Manifest, PackedFile, Sha256, WINDOW};
 use lzma_rust2::{CheckType, FilterType, LzmaOptions, XzOptions, XzWriter};
 use sha2::Digest;
 use std::fs;
@@ -50,6 +50,7 @@ pub fn pack(
     let mut package = Package {
         manifest: Manifest {
             version,
+            architecture: ARCHITECTURE.to_owned(),
             notes,
             files: Vec::new(),
         },
@@ -97,10 +98,7 @@ fn compress(file: &Found) -> Result<(PackedFile, Vec<u8>), Error> {
     let content = fs::read(&file.from).map_err(|error| at(&file.from, error))?;
     let mut lzma = LzmaOptions::with_preset(9);
     lzma.nice_len = LzmaOptions::NICE_LEN_MAX;
-    // More than the file has no use, but costs memory on both sides.
-    lzma.dict_size = u32::try_from(content.len()).map_or(WINDOW, |size| {
-        size.max(4096).next_power_of_two().min(WINDOW)
-    });
+    lzma.dict_size = window(content.len());
     let mut options = XzOptions {
         lzma_options: lzma,
         check_type: CheckType::Crc32,
@@ -123,6 +121,22 @@ fn compress(file: &Found) -> Result<(PackedFile, Vec<u8>), Error> {
     Ok((entry, packed))
 }
 
-fn at(path: &Path, error: impl std::fmt::Display) -> Error {
+/// More than the file has no use, but costs memory on both sides.
+fn window(size: usize) -> u32 {
+    u32::try_from(size).map_or(WINDOW, |size| size.clamp(4096, WINDOW).next_power_of_two())
+}
+
+pub fn at(path: &Path, error: impl std::fmt::Display) -> Error {
     format!("{}: {error}", path.display()).into()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn no_file_needs_more_memory_than_installing_allows() {
+        let sizes = [0, 4097, WINDOW as usize, WINDOW as usize + 1, usize::MAX];
+        assert_eq!(sizes.map(window), [4096, 8192, WINDOW, WINDOW, WINDOW]);
+    }
 }

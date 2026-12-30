@@ -11,9 +11,9 @@ mod state;
 mod tests;
 
 pub use installation::{Installation, confirm_start, is_first_start};
-pub use manifest::{Manifest, PackedFile, PublicKey, Release, Sha256};
+pub use manifest::{ARCHITECTURE, Manifest, PackedFile, PublicKey, Release, Sha256};
 pub use package::{PackageError, Progress, Source, WINDOW};
-pub use state::{Attempt, Failure, State, Trial};
+pub use state::{Attempt, Failure, State, Trial, version_of};
 
 /// File name of the application, both of the launcher and of what it starts.
 pub const PROGRAM: &str = if cfg!(windows) {

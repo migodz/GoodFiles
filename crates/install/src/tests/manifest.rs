@@ -1,4 +1,6 @@
-use crate::{Manifest, PROGRAM, PackageError, PackedFile, PublicKey, Release, Sha256};
+use crate::{
+    ARCHITECTURE, Manifest, PROGRAM, PackageError, PackedFile, PublicKey, Release, Sha256,
+};
 use ed25519_dalek::{Signer, SigningKey};
 
 const KEY: [u8; 32] = [7; 32];
@@ -15,6 +17,7 @@ fn manifest(paths: &[&str]) -> Manifest {
     };
     Manifest {
         version: "1.2.0".parse().unwrap(),
+        architecture: ARCHITECTURE.to_owned(),
         notes: None,
         files: (0..).zip(paths).map(file).collect(),
     }
@@ -88,6 +91,24 @@ fn a_signature_for_something_else_does_not_count() {
 }
 
 #[test]
+fn a_key_that_fits_any_text_is_no_key() {
+    // With the neutral element as key, this one signature is valid for everything.
+    let mut neutral = [0; 32];
+    neutral[0] = 1;
+    let mut signature = [0; 64];
+    signature[0] = 1;
+    let envelope = serde_json::json!({
+        "manifest": text(&manifest(&[PROGRAM])),
+        "signature": crate::hex::encode(&signature),
+    });
+    let key = ed25519_dalek::VerifyingKey::from_bytes(&neutral).unwrap();
+    let signed = ed25519_dalek::Signature::from_bytes(&signature);
+    ed25519_dalek::Verifier::verify(&key, b"anything", &signed).unwrap();
+    let error = Release::open(envelope.to_string().as_bytes(), &[PublicKey(neutral)]).unwrap_err();
+    assert!(matches!(error, PackageError::Signature));
+}
+
+#[test]
 fn text_that_is_no_release_is_damaged() {
     for text in ["", "{}", "[]", r#"{"manifest":1,"signature":""}"#] {
         let error = Release::open(text.as_bytes(), &[PublicKey::of(&KEY)]).unwrap_err();
@@ -137,6 +158,7 @@ fn only_plain_paths_are_accepted() {
         "é",
         "release.json",
         "RELEASE.JSON",
+        "Release.json/a",
         &long,
     ] {
         assert!(is_damaged(&manifest(&[PROGRAM, path])), "{path:?}");
@@ -174,6 +196,10 @@ fn a_manifest_must_be_plausible() {
         assert!(is_damaged(&manifest), "{what}");
     };
     refuse("build", |m| m.version = "1.2.0+2".parse().unwrap());
+    refuse("architecture", |m| m.architecture = "x86".into());
+    refuse("long", |m| {
+        m.version = format!("1.2.0-{}", "a".repeat(56)).parse().unwrap();
+    });
     refuse("notes", |m| m.notes = Some("file:///a".into()));
     refuse("overlap", |m| m.files[0].packed = 2);
     refuse("same place", |m| m.files[2].offset = 1);

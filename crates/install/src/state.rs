@@ -1,6 +1,15 @@
 //! Which version runs. A plain value; [`crate::Installation`] stores it.
 
+use semver::{BuildMetadata, Version};
 use serde::{Deserialize, Serialize};
+
+/// The version in the folder with this name. `1.2.0+2` is a repair of `1.2.0`: always compare
+/// what this returns, never the names.
+pub fn version_of(name: &str) -> Option<Version> {
+    let mut version = Version::parse(name).ok()?;
+    version.build = BuildMetadata::EMPTY;
+    Some(version)
+}
 
 /// The names are those of folders in `versions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -104,6 +113,16 @@ impl State {
                 reason: reason.into(),
             });
         }
+    }
+
+    /// Whether this version is the one that was taken back. Nothing installs it again unless the
+    /// user asks for it.
+    pub fn has_failed(&self, version: &Version) -> bool {
+        let failed = self.failed.as_ref();
+        failed
+            .and_then(|failed| version_of(&failed.version))
+            .as_ref()
+            == Some(version)
     }
 
     pub(crate) fn names(&self) -> impl Iterator<Item = &str> {

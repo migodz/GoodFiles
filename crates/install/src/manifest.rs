@@ -1,5 +1,6 @@
 //! What a version consists of, signed by the publisher.
 
+use crate::installation::is_name;
 use crate::{PROGRAM, PackageError, hex};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -20,9 +21,18 @@ const MOST_BYTES: u64 = 1 << 30;
 
 const LONGEST_PATH: usize = 200;
 
+/// What this program was built for, and the only one whose versions it installs.
+pub const ARCHITECTURE: &str = if cfg!(target_arch = "aarch64") {
+    "arm64"
+} else {
+    "x64"
+};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     pub version: semver::Version,
+    /// See [`ARCHITECTURE`].
+    pub architecture: String,
     /// Address of the release notes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
@@ -55,6 +65,12 @@ impl Manifest {
         if !self.version.build.is_empty() {
             // Repairs use it to name a second folder of the same version.
             return wrong("the version has build metadata");
+        }
+        if !is_name(&format!("{}+99", self.version)) {
+            return wrong("the version is too long for the name of a folder");
+        }
+        if self.architecture != ARCHITECTURE {
+            return wrong(&format!("it is for {:?}", self.architecture));
         }
         if let Some(notes) = &self.notes
             && !notes.starts_with("https://")
@@ -98,8 +114,10 @@ impl Manifest {
         if !total(|file| file.size) || !total(|file| file.packed) {
             return wrong("the files are too large");
         }
+        let mut files: Vec<_> = self.files.iter().collect();
+        files.sort_by_key(|file| file.offset);
         let mut end = 0;
-        for file in self.in_package() {
+        for file in files {
             if file.offset < end || file.packed == 0 {
                 return wrong("files overlap in the package");
             }
@@ -110,21 +128,14 @@ impl Manifest {
         }
         Ok(())
     }
-
-    /// The files as they follow each other in the package.
-    pub fn in_package(&self) -> Vec<&PackedFile> {
-        let mut files: Vec<_> = self.files.iter().collect();
-        files.sort_by_key(|file| file.offset);
-        files
-    }
 }
 
 /// Allows only what the application needs. This leaves out everything that Windows understands
 /// in its own way: drives, streams, short names such as `GOODFI~1.EXE` and other scripts, where
-/// upper and lower case depend on the disk.
+/// upper and lower case depend on the disk. Expects lower case.
 fn is_path(path: &str) -> bool {
     path.len() <= LONGEST_PATH
-        && path != RELEASE
+        && path.split('/').next() != Some(RELEASE)
         && path.split('/').all(|name| {
             !name.is_empty()
                 && !name.ends_with('.')

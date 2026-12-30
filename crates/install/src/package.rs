@@ -1,13 +1,15 @@
 //! Turns a signed release and the content of its package into an installed version.
 
 use crate::Installation;
-use crate::installation::is_name;
+use crate::installation::{is_name, patiently};
 use crate::manifest::{Manifest, PackedFile, RELEASE, Release, Sha256};
 use lzma_rust2::XzReader;
+use semver::Version;
 use sha2::Digest;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions, TryLockError};
-use std::io::{self, BufReader, ErrorKind, Read, Write};
+use std::io::{self, BufReader, ErrorKind, Read, Take, Write};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -25,6 +27,10 @@ const GAP: u64 = 64 << 10;
 
 const CHUNK: usize = 64 << 10;
 const PAUSE: Duration = Duration::from_millis(100);
+
+/// Virus scanners look at every new program, and Windows neither renames nor removes a folder
+/// with open files. A failure would cost the whole download.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Where the package comes from.
 pub trait Source {
@@ -50,6 +56,8 @@ pub enum PackageError {
     Signature,
     /// The release or the package is not what the publisher made. Says where.
     Damaged(String),
+    /// This version is installed, and newer than the release.
+    Older(Version),
     /// The [`Source`] failed.
     Source(io::Error),
     /// The installation folder failed; [`ErrorKind::StorageFull`] when the disk is full.
@@ -62,6 +70,7 @@ impl fmt::Display for PackageError {
         match self {
             Self::Signature => f.write_str("the release has no valid signature"),
             Self::Damaged(what) => write!(f, "damaged: {what}"),
+            Self::Older(installed) => write!(f, "older than {installed}, which is installed"),
             Self::Source(error) => write!(f, "the package cannot be read: {error}"),
             Self::Write(error) => write!(f, "the version cannot be written: {error}"),
             Self::Cancelled => f.write_str("cancelled"),
@@ -78,16 +87,44 @@ impl error::Error for PackageError {
     }
 }
 
-type Report<'a> = &'a mut dyn FnMut(Progress) -> ControlFlow<()>;
+/// For the one who waits, and may cancel. Shared by what reads the package and what writes the
+/// files: either can take long without the other.
+struct Reporter<'a> {
+    call: RefCell<&'a mut dyn FnMut(Progress) -> ControlFlow<()>>,
+    progress: Cell<Progress>,
+}
+
+impl Reporter<'_> {
+    /// These are the files that have to come from the package.
+    fn expect(&self, missing: &[&PackedFile]) {
+        self.progress.set(Progress {
+            total: download_size(missing),
+            done: 0,
+        });
+    }
+
+    fn report(&self) -> Result<(), PackageError> {
+        match (self.call.borrow_mut())(self.progress.get()) {
+            ControlFlow::Continue(()) => Ok(()),
+            ControlFlow::Break(()) => Err(PackageError::Cancelled),
+        }
+    }
+}
 
 impl Installation {
     /// Puts the release into `versions` and returns its name there. Nothing else changes: the
     /// caller stores the name in the [`crate::State`]. Until then, [`Installation::tidy`] may
     /// remove the version again, which only means that it has to be prepared once more.
     ///
+    /// Refuses to go back to a version before [`Installation::installed_version`]: its signature
+    /// is still valid, so whoever controls the source could bring back what an update repaired.
+    /// Whether to install the same version again, or one that [`crate::State::has_failed`], is
+    /// up to the caller.
+    ///
     /// Files that an installed version already has are copied, the others come from the
     /// package. Without a complete result, nothing stays behind. `progress` is called at least
-    /// every 64 KiB, also while another process prepares a version, which this one waits for.
+    /// every 64 KiB that are read or written, and while this waits for another process that
+    /// prepares a version. When other programs have files open, it can pause for a few seconds.
     ///
     /// When this version is already there but damaged, the new one is called `1.2.0+2`: the
     /// damaged one may be running.
@@ -99,15 +136,24 @@ impl Installation {
     ) -> Result<String, PackageError> {
         use PackageError::Write;
 
+        let reporter = Reporter {
+            call: RefCell::new(progress),
+            progress: Cell::default(),
+        };
         let manifest = release.manifest();
         fs::create_dir_all(self.versions()).map_err(Write)?;
         let _preparing = loop {
             match self.preparing().map_err(Write)? {
                 Some(lock) => break lock,
-                None => report(progress, Progress::default())?,
+                None => reporter.report()?,
             }
             std::thread::sleep(PAUSE);
         };
+
+        let installed = self.installed_version().map_err(Write)?;
+        if let Some(installed) = installed.filter(|installed| *installed > manifest.version) {
+            return Err(PackageError::Older(installed));
+        }
 
         let mut repair = 1;
         let name = loop {
@@ -119,7 +165,7 @@ impl Installation {
             if !folder.try_exists().map_err(Write)? {
                 break name;
             }
-            if is_intact(&folder, release, progress)? {
+            if is_intact(&folder, release, &reporter)? {
                 return Ok(name);
             }
             repair += 1;
@@ -132,14 +178,14 @@ impl Installation {
                 fs::create_dir_all(parent).map_err(Write)?;
             }
         }
-        let missing = self.copy_installed(manifest, folder, progress)?;
-        unpack(&missing, folder, source, progress)?;
+        let missing = self.copy_installed(manifest, folder, &reporter)?;
+        unpack(&missing, folder, source, &reporter)?;
         let mut file = File::create_new(folder.join(RELEASE)).map_err(Write)?;
         file.write_all(release.envelope())
             .and_then(|()| file.sync_all())
             .map_err(Write)?;
         drop(file);
-        rename(folder, &self.version(&name)).map_err(Write)?;
+        patiently(PATIENCE, || fs::rename(folder, self.version(&name))).map_err(Write)?;
         Ok(name)
     }
 
@@ -165,14 +211,14 @@ impl Installation {
         &self,
         manifest: &'a Manifest,
         folder: &Path,
-        progress: Report,
+        reporter: &Reporter,
     ) -> Result<Vec<&'a PackedFile>, PackageError> {
         let installed = self.installed_files();
         let (copies, mut missing): (Vec<_>, Vec<_>) = manifest
             .files
             .iter()
             .partition(|file| installed.contains_key(&file.sha256));
-        let mut total = download_size(&missing);
+        reporter.expect(&missing);
         for file in copies {
             let mut copied = false;
             for from in installed.get(&file.sha256).into_iter().flatten() {
@@ -180,10 +226,7 @@ impl Installation {
                 let Ok(mut content) = File::open(from) else {
                     continue;
                 };
-                let state = Progress { total, done: 0 };
-                let mut content = Watched::new(&mut content, state, progress);
-                let written = write(&mut content, file, folder);
-                match content.outcome(written) {
+                match write(&mut content, file, folder, reporter) {
                     Err(error @ (PackageError::Write(_) | PackageError::Cancelled)) => {
                         return Err(error);
                     }
@@ -196,7 +239,7 @@ impl Installation {
             }
             if !copied {
                 missing.push(file);
-                total = download_size(&missing);
+                reporter.expect(&missing);
             }
         }
         missing.sort_by_key(|file| file.offset);
@@ -235,11 +278,13 @@ struct Unfinished(PathBuf);
 
 impl Unfinished {
     fn new(folder: PathBuf) -> io::Result<Self> {
-        match fs::remove_dir_all(&folder) {
-            Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
-            _ => {}
-        }
-        fs::create_dir(&folder)?;
+        patiently(PATIENCE, || {
+            match fs::remove_dir_all(&folder) {
+                Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
+                _ => {}
+            }
+            fs::create_dir(&folder)
+        })?;
         Ok(Self(folder))
     }
 }
@@ -250,23 +295,7 @@ impl Drop for Unfinished {
     }
 }
 
-/// Virus scanners open new programs for a moment, and Windows does not rename a folder with
-/// open files.
-fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    const ATTEMPTS: u32 = 50;
-    let mut attempt = 1;
-    loop {
-        match fs::rename(from, to) {
-            Err(_) if cfg!(windows) && attempt < ATTEMPTS => {
-                attempt += 1;
-                std::thread::sleep(PAUSE);
-            }
-            result => return result,
-        }
-    }
-}
-
-fn is_intact(folder: &Path, release: &Release, progress: Report) -> Result<bool, PackageError> {
+fn is_intact(folder: &Path, release: &Release, reporter: &Reporter) -> Result<bool, PackageError> {
     if fs::read(folder.join(RELEASE)).ok().as_deref() != Some(release.envelope()) {
         return Ok(false);
     }
@@ -274,9 +303,7 @@ fn is_intact(folder: &Path, release: &Release, progress: Report) -> Result<bool,
         let Ok(mut content) = File::open(folder.join(&file.path)) else {
             return Ok(false);
         };
-        let mut content = Watched::new(&mut content, Progress::default(), progress);
-        let compared = copy(&mut content, file, &mut io::sink());
-        match content.outcome(compared) {
+        match copy(&mut content, file, &mut io::sink(), reporter) {
             Ok(()) => {}
             Err(PackageError::Cancelled) => return Err(PackageError::Cancelled),
             Err(_) => return Ok(false),
@@ -305,17 +332,16 @@ fn unpack(
     files: &[&PackedFile],
     folder: &Path,
     source: &mut dyn Source,
-    progress: Report,
+    reporter: &Reporter,
 ) -> Result<(), PackageError> {
-    let mut state = Progress {
-        total: download_size(files),
-        done: 0,
-    };
+    reporter.expect(files);
     for (start, length, run) in runs(files) {
-        let mut stream = source.read(start, length).map_err(PackageError::Source)?;
-        let mut stream = stream.by_ref().take(length);
-        let mut input = Watched::new(&mut stream, state, progress);
-        input.owed = length;
+        let stream = source.read(start, length).map_err(PackageError::Source)?;
+        let input = Watched {
+            input: stream.take(length),
+            reporter,
+            failure: None,
+        };
         let mut input = BufReader::with_capacity(CHUNK, input);
         let mut position = start;
         for file in run {
@@ -326,7 +352,7 @@ fn unpack(
             );
             let mut packed = input.by_ref().take(file.packed);
             let mut content = XzReader::new_mem_limit(&mut packed, false, MEMORY);
-            let written = write(&mut content, file, folder);
+            let written = write(&mut content, file, folder, reporter);
             drop(content);
             let unread = packed.limit();
             input.get_mut().outcome(written)?;
@@ -335,15 +361,19 @@ fn unpack(
             }
             position = file.offset + file.packed;
         }
-        state = input.get_ref().state;
     }
     Ok(())
 }
 
-fn write(content: &mut dyn Read, file: &PackedFile, folder: &Path) -> Result<(), PackageError> {
+fn write(
+    content: &mut dyn Read,
+    file: &PackedFile,
+    folder: &Path,
+    reporter: &Reporter,
+) -> Result<(), PackageError> {
     // Overwrites what a damaged copy left.
     let mut output = File::create(folder.join(&file.path)).map_err(PackageError::Write)?;
-    copy(content, file, &mut output)?;
+    copy(content, file, &mut output, reporter)?;
     output.sync_all().map_err(PackageError::Write)
 }
 
@@ -352,6 +382,7 @@ fn copy(
     content: &mut dyn Read,
     file: &PackedFile,
     output: &mut dyn Write,
+    reporter: &Reporter,
 ) -> Result<(), PackageError> {
     let mut hash = sha2::Sha256::new();
     let mut left = file.size;
@@ -367,6 +398,7 @@ fn copy(
         let bytes = chunk.get(..read).unwrap_or_default();
         hash.update(bytes);
         output.write_all(bytes).map_err(PackageError::Write)?;
+        reporter.report()?;
     }
     if left > 0 || hash.finalize() != file.sha256.0 {
         return Err(damaged(file));
@@ -378,28 +410,16 @@ fn damaged(file: &PackedFile) -> PackageError {
     PackageError::Damaged(file.path.clone())
 }
 
-/// Reports every read, and keeps the reason when one fails: what reads from this, such as the
-/// decompression, only passes on that something was wrong.
-struct Watched<'a> {
-    input: &'a mut dyn Read,
-    progress: Report<'a>,
-    state: Progress,
-    /// What the input still has to deliver. Zero for files, which end where they end.
-    owed: u64,
+/// The input from a [`Source`]. Reports every read, and keeps the reason when one fails: the
+/// decompression only passes on that something was wrong.
+struct Watched<'a, 'b> {
+    /// Its limit is what the source still has to deliver.
+    input: Take<Box<dyn Read + 'a>>,
+    reporter: &'a Reporter<'b>,
     failure: Option<PackageError>,
 }
 
-impl<'a> Watched<'a> {
-    fn new(input: &'a mut dyn Read, state: Progress, progress: Report<'a>) -> Self {
-        Self {
-            input,
-            progress,
-            state,
-            owed: 0,
-            failure: None,
-        }
-    }
-
+impl Watched<'_, '_> {
     fn step(&mut self, buffer: &mut [u8]) -> Result<usize, PackageError> {
         let read = loop {
             match self.input.read(buffer) {
@@ -407,13 +427,13 @@ impl<'a> Watched<'a> {
                 result => break result.map_err(PackageError::Source)?,
             }
         };
-        if read == 0 && self.owed > 0 {
+        if read == 0 && self.input.limit() > 0 {
             return Err(PackageError::Source(ErrorKind::UnexpectedEof.into()));
         }
-        let owed = self.owed.min(read as u64);
-        self.owed -= owed;
-        self.state.done += owed;
-        report(self.progress, self.state)?;
+        let mut progress = self.reporter.progress.get();
+        progress.done += read as u64;
+        self.reporter.progress.set(progress);
+        self.reporter.report()?;
         Ok(read)
     }
 
@@ -423,7 +443,7 @@ impl<'a> Watched<'a> {
     }
 }
 
-impl Read for Watched<'_> {
+impl Read for Watched<'_, '_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         if self.failure.is_none() {
             match self.step(buffer) {
@@ -432,12 +452,5 @@ impl Read for Watched<'_> {
             }
         }
         Err(ErrorKind::Other.into())
-    }
-}
-
-fn report(progress: Report, state: Progress) -> Result<(), PackageError> {
-    match progress(state) {
-        ControlFlow::Continue(()) => Ok(()),
-        ControlFlow::Break(()) => Err(PackageError::Cancelled),
     }
 }

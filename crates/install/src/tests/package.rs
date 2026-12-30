@@ -1,10 +1,11 @@
 use super::Folder;
 use crate::{
-    Failure, Installation, Manifest, PROGRAM, PackageError, PackedFile, Progress, PublicKey,
-    Release, Sha256, Source, State, WINDOW,
+    ARCHITECTURE, Failure, Installation, Manifest, PROGRAM, PackageError, PackedFile, Progress,
+    PublicKey, Release, Sha256, Source, State, WINDOW,
 };
 use lzma_rust2::{XzOptions, XzWriter};
 use sha2::Digest;
+use std::cell::Cell;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::ops::ControlFlow;
@@ -40,6 +41,7 @@ impl Package {
         let mut package = Self {
             manifest: Manifest {
                 version: version.parse().unwrap(),
+                architecture: ARCHITECTURE.to_owned(),
                 notes: None,
                 files: Vec::new(),
             },
@@ -239,6 +241,8 @@ fn an_installed_version_is_repaired_beside_itself() {
 
     fs::remove_file(folder.0.program("1.0.0+2")).unwrap();
     assert_eq!(package.prepare(&folder).unwrap(), "1.0.0+3");
+    fs::write(folder.0.version("1.0.0+3").join("release.json"), "{}").unwrap();
+    assert_eq!(package.prepare(&folder).unwrap(), "1.0.0+4");
 }
 
 #[test]
@@ -362,31 +366,29 @@ fn preparing_can_be_cancelled_at_any_time() {
     Package::new("1.0.0", &old).prepare(&folder).unwrap();
     let mut package = Package::new("1.1.0", &[(PROGRAM, &program), ("page", &page)]);
     let release = package.release();
-    // In turn while copying, while reading, and while a complete version is compared.
-    for steps in 1.. {
-        let mut left = steps;
-        let result = folder.0.prepare(&release, &mut package, &mut |_| {
-            left -= 1;
-            assert!(left >= 0, "called again after it was cancelled");
-            if left == 0 {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        });
-        match result {
-            Err(error) => assert!(matches!(error, PackageError::Cancelled)),
-            Ok(_) => {
-                assert!(steps > 4);
-                break;
+    // First while copying and reading, then while the complete version is compared.
+    for before in [&["1.0.0"][..], &["1.0.0", "1.1.0"]] {
+        for steps in 1.. {
+            assert_eq!(folder.versions(), before);
+            let mut left = steps;
+            let result = folder.0.prepare(&release, &mut package, &mut |_| {
+                left -= 1;
+                assert!(left >= 0, "called again after it was cancelled");
+                if left == 0 {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            });
+            match result {
+                Err(error) => assert!(matches!(error, PackageError::Cancelled)),
+                Ok(_) => {
+                    assert!(steps > 4);
+                    break;
+                }
             }
         }
-        assert_eq!(folder.versions(), ["1.0.0"]);
     }
-    let result = folder
-        .0
-        .prepare(&release, &mut package, &mut |_| ControlFlow::Break(()));
-    assert!(matches!(result, Err(PackageError::Cancelled)));
     assert_eq!(folder.versions(), ["1.0.0", "1.1.0"]);
 }
 
@@ -489,4 +491,170 @@ fn what_was_interrupted_is_replaced() {
     Package::new("1.0.0", &files).prepare(&folder).unwrap();
     assert_eq!(folder.versions(), ["1.0.0"]);
     assert_eq!(content(&folder.0.version("1.0.0")), expected(&files));
+}
+
+#[test]
+fn nothing_goes_back_to_an_older_version() {
+    let folder = Folder::new("older", &["1.0.0", "1.1.0+2", "1.2.0"]);
+    let prepare = |version| Package::new(version, &[(PROGRAM, b"program")]).prepare(&folder);
+    let refused = |version, installed: &str| {
+        let error = prepare(version).unwrap_err();
+        assert!(matches!(error, PackageError::Older(found) if found.to_string() == installed));
+    };
+    folder.0.set(&State::new("1.1.0+2".into())).unwrap();
+    refused("1.0.0", "1.1.0");
+    refused("1.1.0-preview.1", "1.1.0");
+    assert_eq!(prepare("1.1.0").unwrap(), "1.1.0");
+
+    // One that waits for the next start counts as soon as it is complete.
+    let mut state = State {
+        next: Some("1.3.0".into()),
+        ..State::new("1.1.0".into())
+    };
+    folder.0.set(&state).unwrap();
+    assert_eq!(prepare("1.1.1").unwrap(), "1.1.1");
+    state.next = Some("1.2.0".into());
+    folder.0.set(&state).unwrap();
+    refused("1.1.1", "1.2.0");
+    assert_eq!(folder.versions().len(), 5);
+}
+
+#[test]
+fn a_repair_that_failed_is_the_version_that_failed() {
+    let mut state = State::new("1.0.0".into());
+    let version = |text: &str| text.parse().unwrap();
+    assert!(!state.has_failed(&version("1.1.0")));
+    state.failed = Some(Failure {
+        version: "1.1.0+2".into(),
+        reason: String::new(),
+    });
+    assert!(state.has_failed(&version("1.1.0")));
+    assert!(!state.has_failed(&version("1.1.1")));
+}
+
+#[test]
+fn files_that_are_compressed_well_are_reported_as_they_are_written() {
+    let folder = Folder::new("zeros", &[]);
+    let zeros = vec![0; 64 * LARGE];
+    let mut package = Package::new("1.0.0", &[(PROGRAM, &zeros)]);
+    let release = package.release();
+    let mut reports = 0;
+    let mut prepare = |most| {
+        reports = 0;
+        folder.0.prepare(&release, &mut package, &mut |_| {
+            reports += 1;
+            if reports == most {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
+        })
+    };
+    let error = prepare(50).unwrap_err();
+    assert!(matches!(error, PackageError::Cancelled));
+    prepare(0).unwrap();
+    assert!(reports >= zeros.len() / (64 << 10));
+}
+
+/// Has more than it was asked for, and delivers it slowly. Counts what is taken from it.
+struct Slow<'a>(&'a Package, &'a Cell<usize>);
+
+impl Source for Slow<'_> {
+    fn read(&mut self, offset: u64, _: u64) -> io::Result<Box<dyn Read + '_>> {
+        struct Slowly<'a>(io::Cursor<Vec<u8>>, &'a Cell<usize>);
+        impl Read for Slowly<'_> {
+            fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+                let most = buffer.len().min(1000);
+                let read = self.0.read(&mut buffer[..most])?;
+                self.1.set(self.1.get() + read);
+                Ok(read)
+            }
+        }
+        let content = [&self.0.content[offset as usize..], &[1; 1000]].concat();
+        Ok(Box::new(Slowly(io::Cursor::new(content), self.1)))
+    }
+}
+
+#[test]
+fn every_read_is_reported_and_none_goes_too_far() {
+    let folder = Folder::new("slow", &[]);
+    let program = noise(1, LARGE);
+    let package = Package::new("1.0.0", &[(PROGRAM, &program)]);
+    let (taken, mut reports) = (Cell::new(0), 0);
+    folder
+        .0
+        .prepare(&package.release(), &mut Slow(&package, &taken), &mut |_| {
+            reports += 1;
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    assert_eq!(taken.get(), package.content.len());
+    assert!(reports >= package.content.len() / 1000);
+}
+
+#[test]
+fn nothing_is_downloaded_when_the_disk_fails_while_copying() {
+    let folder = Folder::new("write-copy", &[]);
+    let files = [(PROGRAM, &b"program"[..]), ("page", b"page")];
+    Package::new("1.0.0", &files).prepare(&folder).unwrap();
+    let mut package = Package::new("1.1.0", &files);
+    let release = package.release();
+    // After the first file, a folder is where the second one has to go.
+    let blocked = folder.0.version("~1.1.0").join("page");
+    let error = folder
+        .0
+        .prepare(&release, &mut package, &mut |_| {
+            let _ = fs::create_dir(&blocked);
+            ControlFlow::Continue(())
+        })
+        .unwrap_err();
+    assert!(matches!(error, PackageError::Write(_)), "{error}");
+    assert_eq!(package.reads, []);
+    assert_eq!(folder.versions(), ["1.0.0"]);
+}
+
+/// What a virus scanner does with new files.
+#[cfg(windows)]
+#[test]
+fn files_that_others_have_open_are_waited_for() {
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::time::Duration;
+
+    let hold = |path: std::path::PathBuf, share| {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(share)
+            .open(path)
+            .unwrap();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(1500));
+            drop(file);
+        })
+    };
+    let mut package = Package::new("1.0.0", &[(PROGRAM, b"program"), ("page", b"page")]);
+    // What an interrupted download left. Others can let it be read only, or removed as well.
+    for share in [1, 7] {
+        let folder = Folder::new("held-old", &["~1.0.0"]);
+        let left = hold(folder.0.program("~1.0.0"), share);
+        package.prepare(&folder).unwrap();
+        left.join().unwrap();
+    }
+
+    // The finished folder.
+    let folder = Folder::new("held-new", &[]);
+    let release = package.release();
+    let mut held = None;
+    let program = folder.0.program("~1.0.0");
+    let page = folder.0.version("~1.0.0").join("page");
+    folder
+        .0
+        .prepare(&release, &mut package, &mut |_| {
+            if held.is_none() && page.exists() {
+                held = Some(hold(program.clone(), 7));
+            }
+            ControlFlow::Continue(())
+        })
+        .unwrap();
+    held.unwrap().join().unwrap();
+    assert_eq!(folder.versions(), ["1.0.0"]);
 }
