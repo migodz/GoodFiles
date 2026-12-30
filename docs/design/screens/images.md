@@ -446,9 +446,24 @@
 
 - **预览底：** 内容宽 312，在预览底中居中，各部分间距 18。上部为波形，312 × 96，共 64 个柱形，宽 2.5，间距 2.4；已播放部分为 `text-primary`，其余为 `waveform-rest`。中部左侧为当前时间，右侧为总时长，12 / 20 / 400，`text-tertiary`。下部为后退 10 秒 `clock-counter-clockwise`、播放、前进 10 秒 `clock-clockwise`，间距 10。播放按钮为 46 × 46 圆形，`action` 底，`action-text` 图标。
 - **属性：** `preview.type`（`preview.typeWithSampleRate`）、`preview.modified`、`preview.size`。有标签时，标签为第一项。文件含有艺术家或专辑信息时，以 `preview.author` 显示艺术家。
-- **附加区域：** 转写文本。本机生成时标题为 `preview.transcript`，云端生成时为 `preview.transcriptCloud`。每段为时间（宽 36，12 / 22，`text-tertiary`）与文字（13 / 22 / 400，`text-secondary`），间距 12，段落间距 12。正在播放的一段为 500 字重、`text-primary`。没有转写文本时显示文字按钮“生成转写文本”（`preview.generateTranscript`）。生成依赖文件内容，受[读取权限](ai.md#读取权限)约束：为“每次询问”时，单击后先显示权限对话框；为“不允许”时按钮不可用，工具提示为 `ai.deniedContents`，并附操作 `ai.openSettings`。AI 功能关闭时不显示该按钮，已有的转写文本仍显示，没有转写文本时不显示该区域。
-- **底部操作：** 有转写文本时，次要按钮为“导出文本”（`preview.exportText`，`file-text`）。
+- **附加区域：** 转写文本。本机生成时标题为 `preview.transcript`，云端生成时为 `preview.transcriptCloud`。每段为时间（宽 36，12 / 22，`text-tertiary`）与文字（13 / 22 / 400，`text-secondary`），间距 12，段落间距 12。正在播放的一段为 500 字重、`text-primary`。各状态的表现见下表。生成依赖文件内容，受[读取权限](ai.md#读取权限)约束：为“每次询问”时，单击后先显示权限对话框；为“不允许”时按钮不可用，工具提示为 `ai.deniedContents`，并附操作 `ai.openSettings`。AI 功能关闭时不显示生成按钮，已有的转写文本仍显示并可导出，没有转写文本时不显示该区域。
+- **底部操作：** 有转写文本时，次要按钮为“导出文本”（`preview.exportText`，`file-text`），在原文件旁保存为 .txt 文件，已有同名文件时自动命名为“名称 (2)”，完成后显示 `toast.fileCreated`，含“撤销”（`common.undo`）。原文件所在位置为只读或未连接时，按钮不可用，并说明原因。生成完成前不显示该按钮。
 - **操作：** 单击或拖动波形定位，单击一段文字从该处播放。播放时按钮改为 `pause`，提示由 `tooltip.play` 改为 `tooltip.pause`，另两个按钮的提示为 `tooltip.back10`、`tooltip.forward10`。播放期间，转写文本自动滚动至当前段落；手动滚动后停止跟随，再次定位后恢复。
+
+转写文本的状态：
+
+| 状态 | 表现 |
+|---|---|
+| 尚未生成 | 文字按钮“生成转写文本”（`preview.generateTranscript`） |
+| 生成中 | 标题右侧为文字按钮“停止”（`common.stop`）。标题下方为 14 px 进度环和 `preview.transcribing`，12 / 20 `text-tertiary`，间距 6，其下逐段显示已生成的内容 |
+| 已停止 | 保留已生成的内容，末尾显示文字按钮“重新生成”（`ai.regenerate`）。未完成的内容不保存，选择其他文件后清除 |
+| 已完成 | 显示全部段落。文件过长、只处理了部分内容时，标题下方显示 `ai.truncated`，样式见[其他 AI 命令](ai.md#共同行为) |
+| 没有语音 | `preview.transcriptEmpty`，13 / 20 `text-tertiary` |
+| 失败 | 错误说明，13 / 20 `danger`，其下为对应操作的文字按钮，文案见 [AI 页面的共同规则](ai.md#状态)。已生成的内容保留在其后 |
+
+- 完成比例为最后一段的结束时间与总时长之比，取整数百分比。
+- 生成期间选择其他文件时继续生成，返回后显示当前进度。完成时该文件不在预览中的，显示通知 `toast.transcriptReady`，含“查看”（`common.view`），点击后转到所在文件夹并选中该文件。关闭窗口后停止生成。
+- 文件更改后，原有的转写文本失效，恢复为“尚未生成”。
 
 ### 视频
 

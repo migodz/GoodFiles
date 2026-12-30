@@ -23,6 +23,7 @@
   {"id": "ai-search", "title": "AI 搜索", "group": "ai", "size": [1440, 900], "board": "3-AIFind", "titleEn": "AI search"},
   {"id": "ai-rename", "title": "AI 批量重命名", "group": "ai", "size": [1440, 900], "board": "4-Rename", "titleEn": "AI batch rename"},
   {"id": "ai-organise", "title": "AI 整理", "group": "ai", "size": [1440, 900], "board": "4-Organise", "titleEn": "AI organize"},
+  {"id": "ai-dialogs", "title": "AI 与 MCP 对话框", "group": "ai", "size": [1704, 1140], "board": "14-AIDialogs", "titleEn": "AI and MCP dialogs"},
   {"id": "context-menu", "title": "右键菜单", "group": "operations", "size": [1440, 900], "board": "5-Context", "titleEn": "Context menu"},
   {"id": "menus", "title": "工具栏与标签页菜单", "group": "operations", "size": [1888, 700], "board": "5-Menus", "titleEn": "Toolbar and tab menus"},
   {"id": "transfers", "title": "传输", "group": "operations", "size": [1440, 900], "board": "5-Transfer", "titleEn": "Transfers"},

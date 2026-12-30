@@ -1,6 +1,6 @@
 # 设计规范
 
-本目录是界面的开发依据，内容来自已批准的 55 个界面。开发、审核与验收均以此为准。
+本目录是界面的开发依据，内容来自已批准的 56 个界面。开发、审核与验收均以此为准。
 
 ## 1. 内容
 
@@ -14,11 +14,11 @@
 | [keyboard.md](keyboard.md)、[keymap.json](keymap.json) | 键盘操作规则与快捷键 |
 | [copy.md](copy.md)、[copy/](copy/) | 文案写作规则、术语表、日期与数字格式，中英文界面文案 |
 | [screens/](screens/) | 各页面的规范：尺寸、内容、状态、操作与快捷键，以及使用的契约 |
-| [screenshots/](screenshots/) | 55 个界面及组件页的参考截图，浅色为 `<编号>.webp`，深色为 `<编号>-dark.webp` |
+| [screenshots/](screenshots/) | 56 个界面及组件页的参考截图，浅色为 `<编号>.webp`，深色为 `<编号>-dark.webp` |
 | [visual-review.md](visual-review.md) | 界面审核的步骤、检查项与允许误差 |
 | [tokens.json](tokens.json) | 颜色、文字、圆角、尺寸、层级与动效的取值 |
 | [icons.json](icons.json)、[icons/](icons/) | 界面图标清单，本项目绘制的文件夹、文件类型与应用图标 |
-| [prototypes/](prototypes/) | 55 个界面及组件页的 HTML 原型 |
+| [prototypes/](prototypes/) | 56 个界面及组件页的 HTML 原型 |
 | [tools/](tools/) | 令牌生成与比对、截图、尺寸测量、示例图片生成 |
 
 各页面的规范按功能分为八个文件，各界面使用的契约及尚缺的数据见 [screens/data.md](screens/data.md)：

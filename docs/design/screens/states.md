@@ -78,6 +78,8 @@
 | “使用云端模型” `onboarding.aiCloudTitle` | `cloud` | `onboarding.aiCloudDescription` | 进入主窗口后打开设置的 AI 页，焦点位于云端模型的“配置…” `settings.ai.cloud.setUp` |
 | “暂不使用” `onboarding.aiNoneTitle` | `prohibit` | `onboarding.aiNoneDescription` | AI 功能保持关闭，不显示入口，不访问网络 |
 
+选择前两项时，进入主窗口时写入 `ai.enabled` 与 `ai.model`；选择“暂不使用”时不写入。
+
 默认选中“暂不使用”。选中的卡片为 1.5 px `accent` 描边、`accent-soft` 底，图标为 `accent`。
 
 ### 操作
