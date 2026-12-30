@@ -142,7 +142,11 @@ export type Favorites = {
  */
 paths: Array<string>, };
 
-export type FileFacts = { path: string, size: number, modifiedMs: number, };
+export type FileFacts = { path: string, kind: FileKind, 
+/**
+ * `null` for folders.
+ */
+size: number | null, modifiedMs: number, };
 
 /**
  * Broad file type. Decides the icon, the preview and the default layout.
@@ -196,11 +200,15 @@ perspectiveX: number, perspectiveY: number,
  */
 crop: Crop | null, outputWidth: number | null, outputHeight: number | null, adjust: Adjustments, };
 
-export type IndexLocations = { paths: Array<string>, };
+export type IndexLocations = { paths: Array<string>, excluded: Array<string>, };
 
 export type IndexState = "notIndexed" | "building" | "ready" | "offline" | "failed";
 
-export type IndexStatus = { locations: Array<IndexedLocation>, diskBytes: number, };
+export type IndexStatus = { locations: Array<IndexedLocation>, 
+/**
+ * Folders left out, with everything below them.
+ */
+excluded: Array<string>, diskBytes: number, };
 
 export type IndexedLocation = { path: string, enabled: boolean, state: IndexState, items: number, updatedMs: number | null, 
 /**
@@ -238,9 +246,25 @@ items: Array<ItemRecord>, };
  * Points at a file or folder.
  *
  * Prefer `entry` for items that come from an open listing: it also works for names that
- * cannot be represented as Unicode text.
+ * cannot be represented as Unicode text. An entry number belongs to one name for as long as
+ * the listing is open: refreshing keeps it, and the number of a removed item is not used
+ * again, so a command can never reach a different file than the one on screen.
  */
 export type ItemRef = { "kind": "path", path: string, } | { "kind": "entry", listing: ListingId, entry: number, };
+
+/**
+ * Items that a running operation has finished with. Sent in groups while it runs, so that
+ * open folders, tags, notes and favourites can follow without reading the disk again.
+ */
+export type ItemsChanged = { task: TaskId, created: Array<string>, 
+/**
+ * Renamed or moved, also to another drive. Contents of a moved folder are not listed.
+ */
+moved: Array<PathChange>, 
+/**
+ * Deleted or recycled.
+ */
+removed: Array<string>, };
 
 export type ItemsParams = { items: Array<ItemRef>, };
 
@@ -266,7 +290,11 @@ paths: Array<string>, };
 /**
  * Highlights for the rows of a filtered listing.
  */
-export type ListingHighlights = { listing: ListingId, entries: Array<number>, };
+export type ListingHighlights = { listing: ListingId, 
+/**
+ * The filter text of the view.
+ */
+text: string, entries: Array<number>, };
 
 /**
  * An open, sorted and filtered folder view.
@@ -371,9 +399,17 @@ export type OpenWithApp = { id: string, name: string, recommended: boolean, };
 
 export type OpenWithApps = { apps: Array<OpenWithApp>, };
 
-export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, } | { "kind": "move", items: Array<ItemRef>, target: string, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createShortcut", items: Array<ItemRef>, target: string, } | { "kind": "compress", items: Array<ItemRef>, archive: string, } | { "kind": "extract", archives: Array<ItemRef>, target: string, } | { "kind": "restore", items: Array<string>, };
+export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, } | { "kind": "move", items: Array<ItemRef>, target: string, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, } | { "kind": "createFile", parent: string, name: string, template: string | null, } | { "kind": "createShortcut", items: Array<ItemRef>, target: string, } | { "kind": "compress", items: Array<ItemRef>, archive: string, } | { "kind": "extract", archives: Array<ItemRef>, target: string, } | { "kind": "restore", 
+/**
+ * `RecycledItem::id`.
+ */
+items: Array<string>, } | { "kind": "purge", 
+/**
+ * `RecycledItem::id`. Empty means everything.
+ */
+items: Array<string>, };
 
-export type OperationKind = "copy" | "move" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore";
+export type OperationKind = "copy" | "move" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore" | "purge";
 
 export type OperationList = { items: Array<OperationStatus>, };
 
@@ -390,6 +426,8 @@ sample: string | null, };
 export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "kind": "mcp", client: string, plan: string, };
 
 export type OutlineItem = { title: string, page: number, level: number, };
+
+export type PathChange = { from: string, to: string, };
 
 export type PathParams = { path: string, };
 
@@ -431,11 +469,25 @@ export type PropertyValue = { "type": "text", "value": string } | { "type": "num
 
 export type ProposedChange = { id: number, path: string, change: ChangeKind, reason: string | null, problem: ErrorInfo | null, };
 
+export type RebuildParams = { 
+/**
+ * Locations to index again. Empty means all.
+ */
+paths: Array<string>, };
+
 export type RecentItem = { path: string, folder: boolean, openedMs: number, };
 
 export type RecentItems = { items: Array<RecentItem>, };
 
 export type RecentQuery = { limit: number, };
+
+export type RecycledItem = { 
+/**
+ * Identifies the item in the recycle bin.
+ */
+id: string, name: string, originalPath: string, kind: FileKind, size: number | null, deletedMs: number, };
+
+export type RecycledItems = { items: Array<RecycledItem>, };
 
 export type RenameChange = { item: ItemRef, newName: string, };
 
@@ -445,7 +497,7 @@ export type RenameProblems = {
  */
 problems: Array<ErrorInfo | null>, };
 
-export type Resolution = "replace" | "keepBoth" | "skip";
+export type Resolution = "merge" | "replace" | "keepBoth" | "skip";
 
 export type ResolveConflicts = { task: TaskId, decisions: Array<ConflictDecision>, };
 
@@ -544,6 +596,8 @@ export type TagList = {
  */
 tags: Array<Tag>, };
 
+export type TagParams = { tag: string, };
+
 /**
  * A long-running piece of work that reports progress and can be cancelled.
  */
@@ -629,6 +683,7 @@ export interface Commands {
   "ops.checkRename": { params: CheckRename; result: RenameProblems };
   "ops.undo": { params: Empty; result: TaskParams };
   "ops.redo": { params: Empty; result: TaskParams };
+  "ops.recycled": { params: Empty; result: RecycledItems };
   "ops.journal": { params: JournalQuery; result: Journal };
   "ops.clearJournal": { params: Empty; result: Empty };
   "search.query": { params: SearchParams; result: SearchResults };
@@ -636,7 +691,7 @@ export interface Commands {
   "search.highlightListing": { params: ListingHighlights; result: Highlights };
   "search.indexStatus": { params: Empty; result: IndexStatus };
   "search.setLocations": { params: IndexLocations; result: Empty };
-  "search.rebuild": { params: IndexLocations; result: Empty };
+  "search.rebuild": { params: RebuildParams; result: Empty };
   "media.visuals": { params: ItemsParams; result: Visuals };
   "media.preview": { params: ItemParams; result: Preview };
   "media.properties": { params: ItemParams; result: Properties };
@@ -648,6 +703,7 @@ export interface Commands {
   "library.tags": { params: Empty; result: TagList };
   "library.setTags": { params: TagList; result: Empty };
   "library.assignTags": { params: AssignTags; result: Empty };
+  "library.tagged": { params: TagParams; result: ItemRecords };
   "library.records": { params: PathsParams; result: ItemRecords };
   "library.setNote": { params: SetNote; result: Empty };
   "library.setFolderView": { params: SetFolderView; result: Empty };
@@ -696,6 +752,7 @@ export interface Events {
   "browse.progress": ListingProgress;
   "browse.locationsChanged": Locations;
   "ops.statusChanged": OperationStatus;
+  "ops.itemsChanged": ItemsChanged;
   "search.indexStatusChanged": IndexStatus;
   "library.changed": LibraryChanged;
   "shell.dragOver": DragOver;
