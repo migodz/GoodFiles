@@ -472,9 +472,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-access"
+version = "0.1.0"
+dependencies = [
+ "gf-contracts",
+ "gf-runtime",
+]
+
+[[package]]
 name = "gf-ai"
 version = "0.1.0"
 dependencies = [
+ "gf-access",
  "gf-contracts",
  "gf-runtime",
  "serde",

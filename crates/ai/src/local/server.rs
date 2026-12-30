@@ -11,6 +11,7 @@ use gf_runtime::{CancelToken, Result};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
 use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
@@ -500,19 +501,34 @@ impl End {
 struct Program(&'static str);
 
 impl Program {
-    /// `inherited` are the names in the environment of the application.
-    fn command(&self, start: &Start, inherited: impl Iterator<Item = OsString>) -> Command {
+    /// `application` is the folder of this application, and `inherited` its environment.
+    fn command(
+        &self,
+        start: &Start,
+        application: &Path,
+        inherited: impl Iterator<Item = (OsString, OsString)>,
+    ) -> io::Result<Command> {
         let folder = &start.files.program;
         let mut command = Command::new(folder.join(self.0));
-        // Settings of the user's own llama.cpp must not reach this one.
-        for name in inherited {
+        let mut path = (OsString::from("PATH"), OsString::new());
+        for (name, value) in inherited {
             // Windows does not tell upper from lower case.
             let upper = name.to_string_lossy().to_uppercase();
+            // Settings of the user's own llama.cpp must not reach this one.
             if upper.starts_with("LLAMA_") || upper.starts_with("GGML_") {
                 command.env_remove(name);
+            } else if upper == "PATH" {
+                path = (name, value);
             }
         }
+        // The Visual C++ runtime lies beside this application, and not every computer has it in
+        // the system folder. Windows looks there first, and in these folders last.
+        let folders =
+            std::env::split_paths(&path.1).filter(|folder| !folder.as_os_str().is_empty());
+        let folders = std::iter::once(application.to_owned()).chain(folders);
+        let folders = std::env::join_paths(folders).map_err(io::Error::other)?;
         command
+            .env(path.0, folders)
             .env("LLAMA_API_KEY", start.key)
             .arg("--model")
             .arg(&start.files.model)
@@ -541,14 +557,16 @@ impl Program {
             // The interface goes first when the model needs the whole processor.
             command.creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0);
         }
-        command
+        Ok(command)
     }
 }
 
 impl Launch for Program {
     fn launch(&self, start: &Start) -> io::Result<Box<dyn Process>> {
-        let names = std::env::vars_os().map(|(name, _)| name);
-        Ok(Box::new(Running::spawn(self.command(start, names))?))
+        let program = std::env::current_exe()?;
+        let application = program.parent().ok_or(ErrorKind::NotFound)?;
+        let command = self.command(start, application, std::env::vars_os())?;
+        Ok(Box::new(Running::spawn(command)?))
     }
 }
 
