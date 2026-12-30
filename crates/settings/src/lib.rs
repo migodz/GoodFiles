@@ -368,4 +368,49 @@ mod tests {
         assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
         std::fs::remove_dir_all(folder).unwrap();
     }
+
+    #[test]
+    fn a_process_that_hangs_delays_neither_reading_nor_the_end() {
+        let folder = folder("prompt");
+        let file = folder.join("settings.json");
+        let settings = Settings::new(file.clone());
+        set(&settings, "first").unwrap();
+        let _hanging = lock_of_another_process(&file);
+
+        std::thread::scope(|scope| {
+            let change = scope.spawn(|| set(&settings, "second"));
+            std::thread::sleep(Duration::from_millis(50));
+
+            // Also while a change of this process waits.
+            let start = Instant::now();
+            assert_eq!(settings.values().unwrap().values.len(), 1);
+            assert!(start.elapsed() < Duration::from_secs(1));
+
+            let start = Instant::now();
+            settings.stop();
+            assert!(start.elapsed() < Duration::from_secs(1));
+            assert_eq!(change.join().unwrap().unwrap_err().code, ErrorCode::InUse);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn reading_a_damaged_file_leaves_it_to_the_process_that_replaces_it() {
+        let folder = folder("damaged");
+        let file = folder.join("settings.json");
+        std::fs::write(&file, "{ not json").unwrap();
+        // Another process is about to write the settings anew.
+        let _writing = lock_of_another_process(&file);
+        let mut settings = Settings::new(file.clone());
+        settings.patience = Duration::ZERO;
+        assert!(settings.values().unwrap().values.is_empty());
+        assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    fn lock_of_another_process(file: &Path) -> File {
+        let lock = File::create(file.with_extension("lock")).unwrap();
+        lock.try_lock().unwrap();
+        lock
+    }
 }
