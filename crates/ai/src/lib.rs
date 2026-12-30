@@ -6,6 +6,7 @@ pub mod credential;
 #[cfg(not(windows))]
 mod elsewhere;
 pub mod http;
+pub mod job;
 pub mod local;
 pub mod model;
 pub mod schema;

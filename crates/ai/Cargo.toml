@@ -9,6 +9,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+gf-access.workspace = true
 gf-contracts.workspace = true
 gf-runtime.workspace = true
 serde.workspace = true
