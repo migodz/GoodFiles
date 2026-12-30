@@ -13,7 +13,7 @@
   "folder.errorCode": "错误代码 {code}",
   "folder.failed": "无法打开此文件夹",
   "folder.items": "{count, plural, other {# 个项目}}",
-  "folder.loading": "正在读取，已载入 {loaded} 个项目",
+  "folder.loading": "正在读取，已载入 {count, plural, other {# 个项目}}",
   "folder.modified": "修改日期",
   "folder.name": "名称",
   "folder.notFound": "找不到此文件夹",

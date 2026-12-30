@@ -22,7 +22,8 @@ test("the keyboard moves through a folder of 100,000 items", async ({ page }) =>
 
 test("scrolling reuses rows instead of creating elements", async ({ page }) => {
   await page.goto(open({ rows: "100000" }));
-  await page.locator("#folder-row-0").waitFor();
+  // The rows outside the window follow after the first picture.
+  await expect.poll(() => page.locator('[id^="folder-row"]').count()).toBeGreaterThan(30);
   const result = await page.evaluate(async () => {
     const scroller = document.querySelector('[role="grid"]')?.parentElement;
     if (!scroller) throw new Error("No list");
@@ -165,6 +166,182 @@ test("another folder starts at the top, and going back restores the position", a
   expect(await top()).toBe(6000);
   await page.keyboard.press("Home");
   await expect.poll(top).toBe(0);
+});
+
+const topOf = (page: Page) => scrollerOf(page).evaluate((view) => view.scrollTop);
+
+/** Rows that are visible below the column headings. */
+const visibleRows = (page: Page) =>
+  page.evaluate(() => {
+    const heading = document.querySelector('[role="columnheader"]')?.parentElement;
+    const view = document.querySelector("[data-scroll-area]")?.getBoundingClientRect();
+    const top = heading?.getBoundingClientRect().bottom ?? 0;
+    return [...document.querySelectorAll('[id^="folder-row"]')]
+      .map((row) => ({ index: Number(row.id.slice(11)), box: row.getBoundingClientRect() }))
+      .filter(({ box }) => box.bottom > top && box.top < (view?.bottom ?? 0))
+      .map(({ index }) => index)
+      .sort((a, b) => a - b);
+  });
+
+test("another window height keeps the first visible row in place", async ({ page }) => {
+  await page.setViewportSize({ width: 1200, height: 850 });
+  await page.goto(open({ rows: "1000" }));
+  await page.locator("#folder-row-0").waitFor();
+  await page.keyboard.press("ArrowDown");
+  await scrollerOf(page).evaluate((view) => view.scrollTo({ top: 6000 }));
+  await expect.poll(async () => (await visibleRows(page))[0]).toBeGreaterThan(100);
+  const [first = 0] = await visibleRows(page);
+  for (const height of [760, 850]) {
+    await page.setViewportSize({ width: 1200, height });
+    await expect
+      .poll(async () => Math.abs(((await visibleRows(page))[0] ?? 0) - first))
+      .toBeLessThan(2);
+  }
+  await page.setViewportSize({ width: 1000, height: 850 });
+  expect(await topOf(page)).toBeGreaterThan(5000);
+});
+
+test("a double-click opens the row under the pointer after a small scroll", async ({ page }) => {
+  await page.goto(open({ rows: "1000" }));
+  await page.locator("#folder-row-0").waitFor();
+  await scrollerOf(page).evaluate((view) => view.scrollTo({ top: 40 }));
+  const box = await page.locator("#folder-row-0").boundingBox();
+  if (!box) throw new Error("No row");
+  const at = [box.x + 100, box.y + box.height / 2] as const;
+  await page.mouse.click(...at);
+  expect(await topOf(page)).toBe(40);
+  await page.mouse.dblclick(...at);
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("版式设计");
+});
+
+test("going back restores all selected items and the current one", async ({ page }) => {
+  await page.goto(open());
+  await row(page, "封面设计").click();
+  await row(page, "图片清单").click({ modifiers: ["Control"] });
+  const current = await page.getByRole("grid").getAttribute("aria-activedescendant");
+  await page.getByRole("button", { name: "Data (D:)" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("D:");
+  await expect(selected(page)).toHaveCount(0);
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(selected(page)).toHaveCount(2);
+  await expect(page.getByText("已选择 2 个")).toBeVisible();
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-activedescendant", current ?? "");
+});
+
+test("arrow keys go on after a press on the title, a heading or a button", async ({ page }) => {
+  await page.goto(open());
+  await row(page, "封面设计").click();
+  const press = {
+    title: () => page.getByRole("heading", { level: 1 }).click(),
+    heading: () => page.getByRole("columnheader", { name: "修改日期" }).getByRole("button").click(),
+    button: () => page.getByRole("button", { name: "刷新" }).click(),
+  };
+  for (const click of Object.values(press)) {
+    await click();
+    await expect(page.locator("[data-page-focus]")).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(selected(page)).toHaveCount(1);
+  }
+});
+
+test("Enter opens only an item that can be seen to be chosen", async ({ page }) => {
+  await page.goto(open());
+  const heading = page.getByRole("heading", { level: 1 });
+  await expect(page.getByRole("grid")).toBeFocused();
+  const outline = () =>
+    page.locator("#folder-row-0").evaluate((item) => getComputedStyle(item).outlineStyle);
+  expect(await outline()).toBe("none");
+  await page.keyboard.press("Enter");
+  await expect(heading).toHaveText("工作");
+  // The keyboard is in use now, so the current item is marked and the next press opens it.
+  await expect.poll(outline).toBe("solid");
+  await page.keyboard.press("Enter");
+  await expect(heading).toHaveText("版式设计");
+  await expect.poll(outline).toBe("solid");
+});
+
+test("the keyboard goes on from the selected file after sorting", async ({ page }) => {
+  await page.goto(open());
+  await row(page, "封面设计").click();
+  await page.getByRole("columnheader", { name: "大小" }).getByRole("button").click();
+  await expect(page.locator("#folder-row-4")).toContainText("印刷素材");
+  const at = Number((await selected(page).getAttribute("id"))?.slice(11));
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-activedescendant", `folder-row-${at}`);
+  await page.keyboard.press("ArrowDown");
+  await expect(page.locator(`#folder-row-${at + 1}`)).toHaveAttribute("aria-selected", "true");
+});
+
+test("after a refresh, the keyboard goes on and files that are gone leave the selection", async ({
+  page,
+}) => {
+  await page.goto(open({ state: "changing" }));
+  await row(page, "《山与水》").click();
+  await row(page, "封面设计").click({ modifiers: ["Control"] });
+  await expect(page.getByText("已选择 2 个")).toBeVisible();
+  await page.keyboard.press("F5");
+  await expect(page.getByText("已选择 1 个")).toBeVisible();
+  const at = await selected(page).getAttribute("id");
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-activedescendant", at ?? "");
+});
+
+test("column headings stay at the top, above the rows", async ({ page }) => {
+  await page.goto(open({ rows: "1000" }));
+  await page.locator("#folder-row-0").waitFor();
+  await scrollerOf(page).evaluate((view) => view.scrollTo({ top: 3000 }));
+  const distance = await page.evaluate(() => {
+    const heading = document.querySelector('[role="columnheader"]')?.parentElement;
+    const view = document.querySelector("[data-scroll-area]");
+    if (!heading || !view) throw new Error("No list");
+    return heading.getBoundingClientRect().top - view.getBoundingClientRect().top;
+  });
+  expect(distance).toBe(0);
+  // Moving up brings a row below the headings, not behind them.
+  await page.keyboard.press("Home");
+  await page.keyboard.press("PageDown");
+  await page.keyboard.press("PageDown");
+  for (let i = 0; i < 30; i++) await page.keyboard.press("ArrowUp");
+  const current = await page.getByRole("grid").getAttribute("aria-activedescendant");
+  const [heading, item] = await Promise.all([
+    page.getByRole("columnheader").first().locator("..").boundingBox(),
+    page.locator(`#${current}`).boundingBox(),
+  ]);
+  expect(item?.y).toBeGreaterThanOrEqual((heading?.y ?? 0) + (heading?.height ?? 0));
+});
+
+test("the arrow of a heading shows the direction that a click leads to", async ({ page }) => {
+  await page.goto(open());
+  for (const [name, direction] of [
+    ["修改日期", "descending"],
+    ["名称", "ascending"],
+    ["大小", "descending"],
+  ] as const) {
+    const heading = page.getByRole("columnheader", { name });
+    const up = () => heading.locator("svg").getAttribute("data-up");
+    const before = await up();
+    await heading.getByRole("button").click();
+    await expect(heading).toHaveAttribute("aria-sort", direction);
+    expect(await up()).toBe(before);
+  }
+});
+
+test("rows do not move when reading ends", async ({ page }) => {
+  const topOfRows = async (state: string) => {
+    await page.goto(open({ state }));
+    return (await page.locator("#folder-row-0").boundingBox())?.y;
+  };
+  const reading = await topOfRows("loading");
+  await expect(page.getByText("正在读取，已载入 16 个项目")).toBeVisible();
+  expect(await topOfRows("")).toBe(reading);
+});
+
+test("a folder that is gone offers its parent first", async ({ page }) => {
+  await page.goto(open({ state: "gone" }));
+  await page.locator("#folder-row-0").waitFor();
+  await page.getByRole("button", { name: "刷新" }).click();
+  const actions = page.getByRole("alert").getByRole("button");
+  await expect(actions).toHaveText(["打开上级文件夹", "重试"]);
+  await actions.first().click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("D:");
 });
 
 test("dragging the scroll bar always shows rows", async ({ page }) => {

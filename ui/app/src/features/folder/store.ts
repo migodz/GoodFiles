@@ -24,6 +24,8 @@ interface FolderState {
   current: number;
   selection: Selection;
   reveal: Reveal | null;
+  /** The keyboard was used last to move around, so the current row is marked. */
+  keyboard: boolean;
 }
 
 const nothing = {
@@ -33,13 +35,14 @@ const nothing = {
   error: null,
   current: 0,
   selection: Selection.none,
-  reveal: { top: 0 },
+  reveal: null,
 } satisfies Partial<FolderState>;
 
 export const useFolder = create<FolderState>(() => ({
   ...nothing,
   path: null,
   version: 0,
+  keyboard: false,
   view: {
     sort: "name",
     descending: false,
@@ -59,14 +62,31 @@ const { getState, setState } = useFolder;
 let request = 0;
 let openedAt = 0;
 
-/** Frames can arrive before the answer to `browse.open`. */
+/** Frames that arrive before the answer to `browse.open`, `null` while nothing is opened. */
 let early: Frame[] | null = null;
+let patience: ReturnType<typeof setTimeout> | undefined;
 
 /** Entry of the last single choice, where a range starts. */
 let anchor: number | null = null;
 
-/** Where the reader was, by history entry. `name` alone selects that item. */
-const places = new WeakMap<Place, { name: string | null; row?: number; top?: number }>();
+interface Visit {
+  /** Names of the selected items. */
+  selected: ReadonlySet<string>;
+  /** Item that the keyboard was at, and its row then. */
+  current: string | null;
+  row: number;
+  /** Missing when the folder was never on screen: the current item is shown then. */
+  top?: number;
+}
+
+/** The place that was asked for last, and the one whose items are on screen. */
+let wanted: FolderPlace | null = null;
+let shown: FolderPlace | null = null;
+/** Its earlier visit is restored completely once all items have arrived. */
+let returning = false;
+
+/** Where the reader was, by history entry. */
+const visits = new WeakMap<Place, Visit>();
 
 const errorInfo = (error: unknown): ErrorInfo =>
   error instanceof HostError ? error.info : { code: "internal" };
@@ -80,15 +100,18 @@ function release(): void {
 export async function openFolder(place: FolderPlace): Promise<void> {
   const { path } = place;
   const mine = ++request;
+  wanted = place;
   openedAt = performance.now();
   early = [];
   if (getState().path === null) setState({ ...nothing, path });
-  const slow = setTimeout(() => {
+  clearTimeout(patience);
+  patience = setTimeout(() => {
     release();
     setState({ ...nothing, path, loading: true });
   }, PATIENCE_MS);
   try {
-    const opened = await call("browse.open", { path, view: getState().view });
+    const { view } = getState();
+    const opened = await call("browse.open", { path, view });
     if (mine !== request) {
       call("browse.close", { listing: opened.listing }).catch(() => undefined);
       return;
@@ -97,8 +120,11 @@ export async function openFolder(place: FolderPlace): Promise<void> {
     for (const frame of early ?? []) listing.apply(frame);
     release();
     anchor = null;
+    shown = place;
+    returning = visits.has(place) && !listing.complete;
     setState(({ version }) => ({
       ...nothing,
+      reveal: { top: 0 },
       ...restored(listing, place),
       path,
       opened,
@@ -106,61 +132,85 @@ export async function openFolder(place: FolderPlace): Promise<void> {
       version: version + 1,
     }));
     if (listing.rows > 0) markDrawn("folder:first-screen", openedAt);
+    // Sorted in another way while this folder was being read.
+    if (getState().view !== view) await showView(opened);
   } catch (error) {
     if (mine !== request) return;
     release();
     setState({ ...nothing, path, error: errorInfo(error) });
   } finally {
-    clearTimeout(slow);
-    if (mine === request) early = null;
+    if (mine === request) {
+      clearTimeout(patience);
+      early = null;
+    }
   }
 }
 
-/** Current item and position from the last visit. */
+/** Selection, current item and position from the last visit. */
 function restored(listing: Listing, place: Place): Partial<FolderState> {
-  const { name, row = 0, top } = places.get(place) ?? { name: null };
-  if (name === null) return { reveal: { top: top ?? 0 } };
-  let current = listing.entryAt(row)?.name === name ? row : -1;
-  for (let i = 0; current < 0 && i < listing.rows; i++) {
-    if (listing.entryAt(i)?.name === name) current = i;
+  const visit = visits.get(place);
+  if (!visit) return {};
+  const { selected, current: name, row, top } = visit;
+  const selection = selected.size > 0 ? Selection.of(listing.find(selected)) : Selection.none;
+  let current = Math.min(row, Math.max(listing.rows - 1, 0));
+  if (name !== null && listing.entryAt(current)?.name !== name) {
+    const [id] = listing.find(new Set([name]));
+    if (id !== undefined) current = listing.rowOf(id);
   }
-  const id = listing.idAt(current);
-  if (id === null) return { reveal: { top: top ?? 0 } };
-  return {
-    current,
-    selection: Selection.of([id]),
-    reveal: top === undefined ? { row: current } : { top },
-  };
+  return { selection, current, reveal: top === undefined ? { row: current } : { top } };
 }
 
 /** Remembers the position in a folder that is about to be left. */
 export function leaveFolder(place: FolderPlace, top: number): void {
-  const { path, listing, current, selection } = getState();
-  if (path !== place.path || !listing) return;
-  const entry = listing.entryAt(current);
-  const name = entry && selection.has(entry.id) ? entry.name : null;
-  places.set(place, { name, row: current, top });
+  const { listing, current: row, selection } = getState();
+  if (place !== shown || !listing || returning) return;
+  visits.set(place, {
+    selected: listing.names(selection.in(listing.ids())),
+    current: listing.entryAt(row)?.name ?? null,
+    row,
+    top,
+  });
 }
 
 /** Nothing is read or kept while no folder is on screen. */
 export function closeFolder(): void {
   request++;
+  clearTimeout(patience);
+  early = null;
   release();
   setState({ ...nothing, path: null });
 }
 
+/** The refresh that is running. More requests meanwhile lead to one more reading at most. */
+let running: { opened: ListingOpened; again: boolean } | null = null;
+
 export async function refresh(): Promise<void> {
   const { path, opened } = getState();
-  if (path === null) return;
-  if (!opened) return openFolder({ kind: "folder", path });
+  // A folder that is being opened is read anyway.
+  if (path === null || early) return;
+  if (!opened) return openFolder(wanted ?? { kind: "folder", path });
+  if (running?.opened === opened) {
+    running.again = true;
+    return;
+  }
+  const mine = { opened, again: true };
+  running = mine;
   try {
-    await call("browse.refresh", { listing: opened.listing });
+    while (mine.again && getState().opened === opened) {
+      mine.again = false;
+      await call("browse.refresh", { listing: opened.listing });
+    }
   } catch (error) {
     if (getState().opened !== opened) return;
     release();
     setState({ ...nothing, error: errorInfo(error) });
+  } finally {
+    if (running === mine) running = null;
   }
 }
+
+/** Keys that move around or open something. */
+const MOVES = /^(Arrow|Page|Home$|End$|Enter$|Tab$| $)/;
 
 export function setup(): void {
   onFrame((frame) => {
@@ -174,9 +224,17 @@ export function setup(): void {
     const id = listing.idAt(current);
     if (!listing.apply(frame)) return;
     setState({ version: version + 1 });
-    if (frame.type === "order") follow(listing, id, selection);
+    if (returning && shown && listing.complete) {
+      returning = false;
+      setState(restored(listing, shown));
+    } else if (frame.type === "order") follow(listing, id, selection);
     if (wasEmpty && listing.rows > 0) markDrawn("folder:first-screen", openedAt);
   });
+  // After the list has handled the key, which depends on what was marked before.
+  addEventListener("keydown", ({ key }) => {
+    if (MOVES.test(key)) setState({ keyboard: true });
+  });
+  addEventListener("pointerdown", () => setState({ keyboard: false }), { capture: true });
   on("browse.progress", ({ listing, error }) => {
     if (error && listing === getState().listing?.id) setState({ error });
   });
@@ -190,21 +248,29 @@ function follow(listing: Listing, id: number | null, before: Selection): void {
   setState({ selection, current: row >= 0 ? row : Math.min(getState().current, last) });
 }
 
+/** Direction that sorting by this key leads to: names from A to Z, newest and largest first. */
+export const descendingNext = (view: ViewSpec, sort: SortKey): boolean =>
+  view.sort === sort ? !view.descending : sort !== "name";
+
 export async function sortBy(sort: SortKey): Promise<void> {
   const { view: before, opened } = getState();
-  // Newest and largest first, names from A to Z.
-  const descending = before.sort === sort ? !before.descending : sort !== "name";
-  const view = { ...before, sort, descending };
+  const view = { ...before, sort, descending: descendingNext(before, sort) };
   setState({ view });
   if (!opened) return;
   try {
-    await call("browse.setView", { listing: opened.listing, view });
-    const { selection, current } = getState();
-    setState({ reveal: selection.size > 0 ? { row: current } : { top: 0 } });
+    await showView(opened);
   } catch (error) {
-    setState({ view: before });
+    if (getState().opened !== opened) return;
+    if (getState().view === view) setState({ view: before });
     throw error;
   }
+}
+
+async function showView(opened: ListingOpened): Promise<void> {
+  await call("browse.setView", { listing: opened.listing, view: getState().view });
+  if (getState().opened !== opened) return;
+  const { selection, current } = getState();
+  setState({ reveal: selection.size > 0 ? { row: current } : { top: 0 } });
 }
 
 export type SelectHow =
@@ -217,13 +283,19 @@ export type SelectHow =
   /** Moves without selecting. */
   | "none";
 
-export function select(to: number, how: SelectHow = "only"): void {
+/**
+ * With `reveal`, scrolls to the row. A row under the pointer stays where it is, so that a
+ * second click reaches it too.
+ */
+export function select(to: number, how: SelectHow = "only", reveal = false): void {
   const { listing, selection } = getState();
   if (!listing || listing.rows === 0) return;
   const row = Math.min(Math.max(to, 0), listing.rows - 1);
   const id = listing.idAt(row);
   if (id === null) return;
-  const next = { current: row, reveal: { row } };
+  returning = false;
+  const next: Partial<FolderState> = { current: row };
+  if (reveal) next.reveal = { row };
   if (how === "none") setState(next);
   else if (how === "range") {
     const from = anchor === null ? -1 : listing.rowOf(anchor);
@@ -239,10 +311,12 @@ export function select(to: number, how: SelectHow = "only"): void {
 
 export function selectAll(): void {
   const { listing } = getState();
+  returning = false;
   if (listing) setState({ selection: Selection.of(listing.ids()) });
 }
 
 export function clearSelection(): void {
+  returning = false;
   setState({ selection: Selection.none });
 }
 
@@ -262,6 +336,7 @@ export function openParent(): void {
   const parent = parentOf(here);
   if (parent === null) return;
   const place: Place = { kind: "folder", path: parent };
-  places.set(place, { name: breadcrumbsOf(here).at(-1)?.label ?? null });
+  const name = breadcrumbsOf(here).at(-1)?.label ?? "";
+  visits.set(place, { selected: new Set([name]), current: name, row: 0 });
   navigate.to(place);
 }
