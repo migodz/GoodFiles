@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
+use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Duration;
 
 /// A part of the application with its own commands. See docs/architecture/modules.md.
@@ -19,7 +19,8 @@ pub trait Module: Send + Sync + 'static {
     /// Called once, after every module is registered. Start background work here and return.
     fn start(&self, _context: &Context) {}
 
-    /// A window closed; release what was opened for it.
+    /// A window closed; release what was opened for it. Requests of the window can still run:
+    /// see [`Context::window_closed`].
     fn window_closed(&self, _window: WindowId) {}
 
     /// Called once before the process ends. Finish writes within one second. Ordered requests
@@ -196,6 +197,7 @@ impl Builder {
                 listeners: self.listeners,
                 listings: self.listings,
                 resources: self.resources,
+                windows: Mutex::default(),
                 sink,
             }),
             window: WindowId::NONE,
@@ -211,7 +213,6 @@ impl Builder {
             modules: self.modules,
             waiting: Arc::new(Lanes::new(pool.clone(), 1)),
             loading: Lanes::new(pool.clone(), processors),
-            pages: Mutex::default(),
             pool,
         }
     }
@@ -222,7 +223,17 @@ struct Shared {
     listeners: HashMap<&'static str, Vec<Listener>>,
     listings: Option<Arc<dyn Listings>>,
     resources: HashMap<&'static str, ResourceHandler>,
+    /// Cancelled when the window closes. Kept after that, because requests of the window can
+    /// still run; numbers of windows are never used again.
+    windows: Mutex<HashMap<WindowId, CancelToken>>,
     sink: Arc<dyn Sink>,
+}
+
+impl Shared {
+    fn closed(&self, window: WindowId) -> CancelToken {
+        let mut windows = self.windows.lock().unwrap_or_else(|e| e.into_inner());
+        windows.entry(window).or_default().clone()
+    }
 }
 
 /// Handle for calling other modules and sending events. Cheap to clone. It remembers the
@@ -268,6 +279,13 @@ impl Context {
             window,
             ..self.clone()
         }
+    }
+
+    /// Whether this context's window has closed. That is so before [`Module::window_closed`]
+    /// is called. A module that keeps something for a window enters it first and asks then:
+    /// either the module finds it when the window closes, or the answer here is yes.
+    pub fn window_closed(&self) -> bool {
+        self.shared.closed(self.window).is_cancelled()
     }
 
     /// When the request that is being handled arrived, on the clock of [`perf::now_ms`]. It
@@ -371,8 +389,6 @@ pub struct Runtime {
     pool: Pool,
     waiting: Arc<Lanes<Turn>>,
     loading: Lanes<()>,
-    /// Cancelled when the window closes.
-    pages: Mutex<HashMap<WindowId, CancelToken>>,
 }
 
 struct Request {
@@ -460,7 +476,7 @@ impl Runtime {
         answer: impl FnOnce(Resource) + Send + 'static,
     ) {
         let context = self.context.for_window(window).arrived_now();
-        let cancel = self.pages().entry(window).or_default().clone();
+        let cancel = context.shared.closed(window);
         let request = ResourceRequest::read(address, range, cancel);
         self.loading.run((), move || {
             let found = request.as_ref().and_then(|(host, request)| {
@@ -477,14 +493,9 @@ impl Runtime {
         });
     }
 
-    fn pages(&self) -> MutexGuard<'_, HashMap<WindowId, CancelToken>> {
-        self.pages.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
     pub fn window_closed(&self, window: WindowId) {
-        if let Some(page) = self.pages().remove(&window) {
-            page.cancel();
-        }
+        // Before the modules are told, see `Context::window_closed`.
+        self.context.shared.closed(window).cancel();
         for module in &self.modules {
             module.window_closed(window);
         }
@@ -789,5 +800,37 @@ mod tests {
         // The handler may not have begun; then the request ends without it.
         runtime.window_closed(WINDOW);
         assert!([410, 404].contains(&answer().0));
+        // Also a request that comes after the window closed.
+        load("https://picture.example/a", None);
+        assert_eq!(answer().0, 404);
+    }
+
+    #[test]
+    fn a_window_counts_as_closed_before_the_modules_are_told() {
+        struct Told(Mutex<Option<Context>>, Arc<Mutex<Vec<bool>>>);
+        impl Module for Told {
+            fn name(&self) -> &'static str {
+                "browse"
+            }
+            fn register(self: Arc<Self>, _: &mut Builder) {}
+            fn start(&self, context: &Context) {
+                *self.0.lock().unwrap() = Some(context.clone());
+            }
+            fn window_closed(&self, window: WindowId) {
+                let context = self.0.lock().unwrap().take().unwrap();
+                let closed = context.for_window(window).window_closed();
+                self.1.lock().unwrap().push(closed);
+            }
+        }
+        let told = Arc::new(Mutex::new(vec![]));
+        let runtime = Builder::new()
+            .module(Told(Mutex::default(), told.clone()))
+            .build(Arc::new(Recorder::default()));
+        let window = runtime.context().for_window(WINDOW);
+        assert!(!window.window_closed());
+        runtime.window_closed(WINDOW);
+        assert_eq!(*told.lock().unwrap(), [true]);
+        assert!(window.window_closed());
+        assert!(!window.for_window(WindowId(8)).window_closed());
     }
 }
