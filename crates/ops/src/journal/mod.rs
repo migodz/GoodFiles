@@ -817,14 +817,23 @@ fn settle(
             .map(drop);
     };
     let row = Stored::new(effect);
-    db.prepare_cached(
-        "UPDATE effects SET kind = ?2, path = ?3, other = ?4, a = ?5, b = ?6, digest = ?7,
-         settled = 1, through = NULL, volume = NULL, file = NULL, folder = NULL,
-         size = NULL, date = NULL WHERE id = ?1",
-    )?
-    .execute(params![
-        id, row.kind, row.path, row.other, row.a, row.b, row.digest
-    ])?;
+    let values = params![id, row.kind, row.path, row.other, row.a, row.b, row.digest];
+    // Mostly it turned out as announced, and then the indexes can stay as they are.
+    let as_announced = db
+        .prepare_cached(
+            "UPDATE effects SET a = ?5, b = ?6, digest = ?7, settled = 1, through = NULL,
+             volume = NULL, file = NULL, folder = NULL, size = NULL, date = NULL
+             WHERE id = ?1 AND +kind = ?2 AND path = ?3 AND other IS ?4",
+        )?
+        .execute(values)?;
+    if as_announced == 0 {
+        db.prepare_cached(
+            "UPDATE effects SET kind = ?2, path = ?3, other = ?4, a = ?5, b = ?6, digest = ?7,
+             settled = 1, through = NULL, volume = NULL, file = NULL, folder = NULL,
+             size = NULL, date = NULL WHERE id = ?1",
+        )?
+        .execute(values)?;
+    }
     if row.kind == store::MOVED && step != DO {
         join_moves(db, entry, step, id, &row)?;
     }
@@ -847,13 +856,15 @@ fn settle(
     } else {
         kind
     };
+    // SQLite compiles a query again whenever a value is bound that could change its plan: one for
+    // a plain `kind`, on which an index depends, or a 0 or 1 that is compared alone.
     let reversed = db
         .prepare_cached(
             "UPDATE effects SET reversed = 1 WHERE id = (
                  SELECT e.id FROM effects e JOIN operations o ON o.id = e.operation
-                 WHERE e.path = ?1 AND (?2 IS NULL OR e.other = ?2)
-                 AND (e.kind = ?3 OR e.kind = ?6)
-                 AND e.reversed = 0 AND o.entry = ?4 AND (o.step = 1) = ?5
+                 WHERE e.path = ?1 AND e.other IS coalesce(?2, e.other)
+                 AND +e.kind IN (?3, ?6)
+                 AND e.reversed = 0 AND o.entry = ?4 AND (o.step = 1) = (?5 = 1)
                  ORDER BY e.id DESC LIMIT 1)",
         )?
         .execute(params![path, other, kind, entry, step == REDO, also])?;
@@ -861,7 +872,7 @@ fn settle(
         // The item got another name than the one that it had before, from which the next
         // attempt can start.
         db.prepare_cached(&format!(
-            "UPDATE effects SET other = ?4 WHERE id = ({MOVED_TO} AND (o.step = 1) = ?3
+            "UPDATE effects SET other = ?4 WHERE id = ({MOVED_TO} AND (o.step = 1) = (?3 = 1)
              ORDER BY e.id DESC LIMIT 1)"
         ))?
         .execute(params![row.path, entry, step == REDO, row.other])?;
@@ -890,9 +901,19 @@ fn join_moves(
     id: i64,
     row: &Stored,
 ) -> rusqlite::Result<()> {
+    // Spares looking for the path of every item in the first attempt.
+    let is_first = db
+        .prepare_cached(
+            "SELECT NOT EXISTS (SELECT 1 FROM operations WHERE entry = ?1
+             AND (step = 1) = (?2 = 1) AND id < (SELECT operation FROM effects WHERE id = ?3))",
+        )?
+        .query_row(params![entry, step == UNDO, id], |row| row.get(0))?;
+    if is_first {
+        return Ok(());
+    }
     let earlier: Option<(i64, Vec<u8>)> = db
         .prepare_cached(&format!(
-            "SELECT id, path FROM effects WHERE id = ({MOVED_TO} AND (o.step = 1) = ?3
+            "SELECT id, path FROM effects WHERE id = ({MOVED_TO} AND (o.step = 1) = (?3 = 1)
              AND o.id < (SELECT operation FROM effects WHERE id = ?4)
              ORDER BY e.id DESC LIMIT 1)"
         ))?
