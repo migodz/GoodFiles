@@ -66,7 +66,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | I 文件操作界面 | `features/{operations,transfers,properties,tags,recycle-bin}` |
 | J 设置、主页与首次使用 | `features/{settings,shortcuts,home,recent,onboarding}` |
 | K AI 与 MCP | `crates/{ai,mcp,mcp-server}`、`features/ai` |
-| L 安装、更新与发布 | `installer`、`crates/{install,launcher,setup,updater,release}`、`.github/workflows/release.yml` |
+| L 安装、更新与发布 | `crates/install`（公共库：安装位置、版本状态与安装包格式）、`crates/launcher`（启动程序）、`crates/setup`（安装与卸载程序）、`crates/updater`（检查与下载更新）、`crates/release`（打包工具，不随应用分发）、`installer`（打包所需的资源与配置）、`.github/workflows/release.yml` |
 | M 集成与质量 | 见下 |
 
 **M 集成与质量**负责所有共享文件，其他模块不直接修改：
