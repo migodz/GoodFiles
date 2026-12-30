@@ -1922,5 +1922,6 @@
   "settings.ai.cloud.saveFailed": "配置未能保存。请重试。",
   "settings.unavailable.cloudIncomplete": "需要先填写接口地址、密钥和模型。",
   "toast.aiPermissionReset": "文件内容和图片画面的读取权限已恢复为“每次询问”",
-  "common.showOptions": "显示选项"
+  "common.showOptions": "显示选项",
+  "settings.shortcuts.conflictInUse": "此快捷键已被其他应用占用，请使用其他组合。"
 }

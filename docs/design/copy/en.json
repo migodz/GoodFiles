@@ -1922,5 +1922,6 @@
   "settings.ai.cloud.saveFailed": "The settings couldn’t be saved. Try again.",
   "settings.unavailable.cloudIncomplete": "Enter the endpoint, key and model first.",
   "toast.aiPermissionReset": "File and image content permissions were reset to “Ask”",
-  "common.showOptions": "Show options"
+  "common.showOptions": "Show options",
+  "settings.shortcuts.conflictInUse": "Another app uses this shortcut. Choose a different one."
 }

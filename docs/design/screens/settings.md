@@ -170,7 +170,7 @@
 ### 状态与操作
 
 - 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。按 Backspace 清除后停用全局搜索快捷键。
-- 快捷键已被其他应用占用时，该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。
+- 已保存的快捷键因被其他应用占用而未生效时（`GlobalShortcutState.active` 为 `false`），该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。录制的快捷键已被其他应用占用时，保留原有的快捷键，说明为 `settings.shortcuts.conflictInUse`，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。
 
 ## 外观 `settings-appearance`
 
@@ -452,7 +452,7 @@
 - 两张卡片为一个单选组，← 和 → 切换。卡片中的操作按钮为单独的停留位置，点击时不改变选择。
 - 选择未配置的“云端模型”时打开配置对话框，保存后选中，取消后保持原选择。
 - 配置对话框宽 500，标题为“云端模型”，依次为“服务商”（`settings.ai.cloud.provider`，下拉列表）、“接口地址”（`settings.ai.cloud.endpoint`）、“API 密钥”（`settings.ai.cloud.apiKey`，隐藏输入，下方为 `settings.ai.cloud.apiKeyDescription`）、“模型”（`settings.ai.cloud.model`，可输入的下拉列表，规则见[文本输入](../components.md#4-文本输入)）。已保存密钥时，密钥框的占位文字为 `settings.ai.cloud.apiKeySaved`。底部左侧为“测试连接”（`settings.ai.cloud.test`），已配置时其右侧为“移除”（`common.remove`）；底部右侧为“取消”“保存”（`common.save`）。
-- 测试结果显示在“模型”下方 6 处，12 / 20：尚未测试时为 `settings.ai.cloud.testHint`，测试中为 `settings.ai.cloud.testing`，通过后为 `settings.ai.cloud.testPassed`。更改任一字段后恢复为尚未测试。
+- 测试结果显示在“模型”下方 6 处，12 / 20：尚未测试时为 `settings.ai.cloud.testHint`，测试中为 `settings.ai.cloud.testing`，通过后为 `settings.ai.cloud.testPassed`。说明与测试中为 `text-tertiary`，通过为 `success`，测试失败和保存失败为 `danger`，失败的说明可换行。更改任一字段后恢复为尚未测试。
 - 测试失败时，按原因显示 `settings.ai.cloud.keyInvalid`、`error.cloudUnreachable`、`error.cloudRateLimited` 或 `error.cloudQuota`，其他原因为 `settings.ai.cloud.testFailed`。保存失败时对话框保持打开，在相同位置显示 `settings.ai.cloud.saveFailed`。“移除”经确认（`dialog.removeCloud.title`、`dialog.removeCloud.description`、`dialog.removeCloud.confirm`，使用危险按钮，焦点初始位于“取消”）后执行 `ai.removeCloud` 并关闭配置对话框，状态恢复为“尚未配置”，所选模型不变。
 - 服务商列表来自 `ai.status`，名称为空的一项显示为“其他兼容服务”（`settings.ai.cloud.providerOther`），位于末尾。选择服务商后，填入其建议的接口地址和首选模型，均可更改；没有建议时留空。测试通过后，“模型”的选项改为该服务返回的模型，返回为空时保持不变，已填写的模型不变。
 - 已保存密钥时，密钥框留空表示不更改。更改服务商，或更改接口地址中的服务器后，已保存的密钥不再适用，占位文字移除，密钥框下方改为 `settings.ai.cloud.apiKeyRequired`；选择“其他兼容服务”时改为 `settings.ai.cloud.apiKeyOptional`。
@@ -562,7 +562,8 @@
 | 状态 | 外观 |
 |---|---|
 | 录制 | 键帽处改为宽 200、高 32 的输入框，显示“请按下新的快捷键”（`settings.shortcuts.record`），名称下方显示“按 Esc 取消，按 Backspace 清除”（`settings.shortcuts.recordHint`），行高 58。该命令已更改时，输入框右侧为高 32 的文字按钮“恢复默认”（`settings.shortcuts.restore`） |
-| 与其他应用冲突 | 整行为 `tag-amber-soft` 底，高 58，左右各延伸 14，上下外边距 2，圆角 `radius-preview`。名称下方为 `settings.shortcuts.conflictGlobal`，12 / 20，`tag-amber`。修改按钮改为高 30 的“重新设置”（`settings.shortcuts.reassign`），底色 `surface-raised` |
+| 与其他应用冲突，即已保存的全局搜索快捷键未生效（`GlobalShortcutState.active` 为 `false`） | 整行为 `tag-amber-soft` 底，高 58，左右各延伸 14，上下外边距 2，圆角 `radius-preview`。名称下方为 `settings.shortcuts.conflictGlobal`，12 / 20，`tag-amber`。修改按钮改为高 30 的“重新设置”（`settings.shortcuts.reassign`），底色 `surface-raised` |
+| 已被其他应用占用，只用于全局搜索快捷键 | 录制后 `shell.setGlobalShortcut` 返回 `alreadyExists`。底色同上，说明为 `settings.shortcuts.conflictInUse`，保留原有的组合，保持录制状态 |
 | 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
 | 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态 |
@@ -660,7 +661,7 @@
 |---|---|---|---|---|---|---|
 | “排除的文件夹” | 列表与按钮 | 任意文件夹，包含其子文件夹 | 空 | 立即。从索引、最近使用和缓存中移除已有内容 | 无 | `search.setLocations` |
 | “最近使用的文件”（`settings.privacy.recentFiles.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepRecent` |
-| “搜索记录”（`settings.privacy.searchHistory.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | — |
+| “搜索记录”（`settings.privacy.searchHistory.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepSearchHistory` |
 | “操作记录”（`settings.privacy.activity.title`） | 下拉列表 | “保留 {count} 天”（`settings.privacy.activity.keepDays`），天数为 7、30、90、365；“不自动清除”（`settings.privacy.activity.keepForever`），保存为 0 | 30 天 | 立即。缩短期限时，超过期限的记录在下次启动时清除 | 最近使用的记录采用相同的期限 | `settings.historyDays` |
 | “清除全部记录”（`settings.privacy.clear.title`） | 按钮 | — | — | 确认后立即，同时清除最近使用、搜索和操作记录 | 无 | 依次执行 `library.clearRecent`、`library.clearSearchHistory`、`ops.clearJournal` |
 | “访问受保护的文件夹”（`settings.privacy.protected.title`） | 分段控件 | “每次询问”（`settings.privacy.protected.ask`）、“不允许”（`settings.privacy.protected.never`） | 每次询问 | 立即 | 无 | `settings.protectedFolders` |
