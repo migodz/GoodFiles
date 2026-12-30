@@ -11,14 +11,19 @@ use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Every request reads the file, which is small. No copy is kept, because another process of
 /// the application may have changed it.
 pub struct Settings {
     file: PathBuf,
     using: Mutex<()>,
+    patience: Duration,
 }
+
+/// How long a request waits for another process. A slow drive needs a fraction of it for one
+/// change; a process that takes longer hangs.
+const PATIENCE: Duration = Duration::from_secs(5);
 
 /// Lane of all requests: a value that was set is what the next request reads.
 const LANE: &str = "settings";
@@ -28,49 +33,61 @@ impl Settings {
         Self {
             file,
             using: Mutex::default(),
+            patience: PATIENCE,
         }
     }
 
     fn values(&self) -> Result<SettingsMap> {
-        let _using = self.using();
+        let _own = self.own();
+        // The file is always complete, so it can be read beside a process that hangs.
+        let _others = lock(&self.file, self.patience);
         read(&self.file)
     }
 
-    /// While the file cannot be read, nothing is written either, so that stored values are
-    /// never replaced by defaults.
+    /// While the file cannot be read or another process keeps it, nothing is written either, so
+    /// that stored values are never replaced by defaults and no change is lost.
     fn change(&self, edit: impl FnOnce(&mut SettingsMap)) -> Result<()> {
-        let _using = self.using();
+        let _own = self.own();
+        let _others = lock(&self.file, self.patience)?;
         let mut values = read(&self.file)?;
         edit(&mut values);
         write(&self.file, &values)
     }
 
-    /// Keeps every other user of the file waiting until the result is dropped.
-    fn using(&self) -> (MutexGuard<'_, ()>, Option<File>) {
-        let own = self.using.lock().unwrap_or_else(|e| e.into_inner());
-        (own, lock(&self.file))
+    /// Keeps the other threads of this process waiting until the result is dropped.
+    fn own(&self) -> MutexGuard<'_, ()> {
+        self.using.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
-/// Keeps other processes away from the file until the result is dropped. Without it, for
-/// example on a drive that has no locks or beside a process that hangs, a change still
-/// replaces the file as a whole, and only a change made at the same moment could be lost.
-fn lock(file: &Path) -> Option<File> {
-    std::fs::create_dir_all(file.parent()?).ok()?;
-    let lock = OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(file.with_extension("lock"))
-        .ok()?;
-    for _ in 0..100 {
+/// Keeps other processes away from the file until the result is dropped, and fails with
+/// `InUse` when one of them does not let go of it. `None` where locks do not exist, as on some
+/// network drives: a change still replaces the file as a whole there, and only a change made
+/// at the same moment could be lost.
+fn lock(file: &Path, patience: Duration) -> Result<Option<File>> {
+    let open = || {
+        std::fs::create_dir_all(file.parent()?).ok()?;
+        OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(file.with_extension("lock"))
+            .ok()
+    };
+    let Some(lock) = open() else { return Ok(None) };
+    let start = Instant::now();
+    loop {
         match lock.try_lock() {
-            Ok(()) => return Some(lock),
-            Err(TryLockError::WouldBlock) => std::thread::sleep(Duration::from_millis(5)),
-            Err(TryLockError::Error(_)) => return None,
+            Ok(()) => return Ok(Some(lock)),
+            Err(TryLockError::Error(_)) => return Ok(None),
+            Err(TryLockError::WouldBlock) if start.elapsed() < patience => {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(TryLockError::WouldBlock) => {
+                return Err(ErrorInfo::new(ErrorCode::InUse).at(file.to_string_lossy()));
+            }
         }
     }
-    None
 }
 
 impl Module for Settings {
@@ -297,6 +314,25 @@ mod tests {
             set(&other, "other").unwrap();
         });
         assert_eq!(keys(&file), ["other", "slow"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn nothing_is_written_while_another_process_hangs() {
+        let folder = folder("hangs");
+        let file = folder.join("settings.json");
+        let mut settings = Settings::new(file.clone());
+        settings.patience = Duration::from_millis(50);
+        set(&settings, "first").unwrap();
+
+        let hanging = lock(&file, Duration::ZERO).unwrap();
+        let error = set(&settings, "second").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InUse);
+        assert_eq!(settings.values().unwrap().values.len(), 1);
+
+        drop(hanging);
+        set(&settings, "second").unwrap();
+        assert_eq!(keys(&file), ["first", "second"]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
