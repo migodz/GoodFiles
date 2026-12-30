@@ -1,11 +1,12 @@
 //! The requests that run, from their start to the one update that ends them.
 
+use crate::consent::Granted;
 use gf_contracts::ai::{AiProgress, AiUpdate, ModelPlace};
 use gf_contracts::{ErrorCode, TaskId};
 use gf_runtime::{CancelToken, Context, Result, WindowId};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::Duration;
 
 /// Of one window at the same time; others wait.
@@ -22,10 +23,29 @@ pub struct Tasks {
     next: AtomicU32,
 }
 
+/// What a task was started on. It ends when the user changes that.
+#[derive(Debug)]
+pub struct Basis {
+    pub place: ModelPlace,
+    pub granted: Vec<Granted>,
+    /// Folders that were closed when it began to read.
+    pub excluded: OnceLock<Vec<String>>,
+}
+
+impl Basis {
+    pub fn new(place: ModelPlace, granted: Vec<Granted>) -> Arc<Self> {
+        Arc::new(Self {
+            place,
+            granted,
+            excluded: OnceLock::new(),
+        })
+    }
+}
+
 struct Entry {
     task: TaskId,
     window: WindowId,
-    place: ModelPlace,
+    basis: Arc<Basis>,
     cancel: CancelToken,
     running: bool,
 }
@@ -51,13 +71,13 @@ impl Tasks {
 
     /// The caller asks afterwards whether the window is still open and AI still on: either the
     /// one who ends them finds the task here, or the caller finds out.
-    pub fn list(self: &Arc<Self>, window: WindowId, place: ModelPlace) -> Listed {
+    pub fn list(self: &Arc<Self>, window: WindowId, basis: Arc<Basis>) -> Listed {
         let task = TaskId(self.next.fetch_add(1, Ordering::Relaxed) + 1);
         let cancel = CancelToken::new();
         self.lock().push(Entry {
             task,
             window,
-            place,
+            basis,
             cancel: cancel.clone(),
             running: false,
         });
@@ -82,7 +102,19 @@ impl Tasks {
     }
 
     pub fn cancel_place(&self, place: ModelPlace) {
-        self.cancel_where(|entry| entry.place == place);
+        self.cancel_where(|entry| entry.basis.place == place);
+    }
+
+    pub fn cancel_granted(&self, withdrawn: impl Fn(&Granted) -> bool) {
+        self.cancel_where(|entry| entry.basis.granted.iter().any(&withdrawn));
+    }
+
+    /// Ends the tasks that began before one of these folders was closed.
+    pub fn close(&self, excluded: &[String]) {
+        self.cancel_where(|entry| {
+            let before = entry.basis.excluded.get();
+            before.is_some_and(|before| excluded.iter().any(|folder| !before.contains(folder)))
+        });
     }
 
     pub fn cancel_all(&self) {

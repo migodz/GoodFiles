@@ -641,4 +641,4 @@ impl Drop for Ended {
 
 #[cfg(test)]
 #[path = "server_tests.rs"]
-pub(super) mod tests;
+pub(crate) mod tests;

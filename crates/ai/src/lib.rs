@@ -42,6 +42,7 @@ use gf_access::Folders;
 use gf_contracts::ai::*;
 use gf_contracts::ops::OperationStatus;
 use gf_contracts::path::{path_from_text, path_text};
+use gf_contracts::search::{GetIndexStatus, IndexStatus};
 use gf_contracts::settings::SettingsChanged;
 use gf_contracts::{Empty, ErrorCode, ErrorInfo, FileKind, ItemRef};
 use gf_runtime::{
@@ -56,8 +57,9 @@ use plans::Plans;
 use save::{Gathered, Saves};
 use searches::Searches;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
-use tasks::{Listed, Report, Tasks};
+use tasks::{Basis, Listed, Report, Tasks};
 
 /// Changes of the model wait for each other.
 const LANE: &str = "ai";
@@ -81,6 +83,8 @@ pub struct Ai {
     switching: Mutex<()>,
     /// How often AI was turned off. Whoever read the settings before that does not open the gate.
     turned_off: Mutex<u32>,
+    /// How often the user withdrew a permission.
+    withdrawn: AtomicU32,
     /// Held from reading the status until it is sent, for the same reason.
     telling: Mutex<()>,
 }
@@ -111,6 +115,7 @@ impl Ai {
             context: OnceLock::new(),
             switching: Mutex::default(),
             turned_off: Mutex::default(),
+            withdrawn: AtomicU32::default(),
             telling: Mutex::default(),
         }
     }
@@ -195,8 +200,15 @@ impl Ai {
             *turned_off += 1;
             self.gate.set(false);
             drop(turned_off);
-            self.tasks.cancel_all();
+            // Now, because AI may be on again before anyone reads the settings.
+            self.end();
         }
+        if let Some(withdrawn) = consent::withdraws(change) {
+            self.withdrawn.fetch_add(1, Ordering::SeqCst);
+            self.tasks.cancel_granted(withdrawn);
+        }
+        // If this fails, `ask` finds out.
+        let _ = consent::follow(ctx, change, || setup::server(&self.cloud().ok()??));
         // The rest waits for the disk, and this is the thread of the one who made the change.
         let (this, context) = (self.clone(), ctx.clone());
         let follow = move || {
@@ -238,8 +250,8 @@ impl Ai {
 
     /// Fails when the window or the gate closed before the task was in the list, where nobody
     /// could find it.
-    fn list(&self, ctx: &Context, place: ModelPlace) -> Result<Listed> {
-        let listed = self.tasks.list(ctx.window(), place);
+    fn list(&self, ctx: &Context, basis: Arc<Basis>) -> Result<Listed> {
+        let listed = self.tasks.list(ctx.window(), basis);
         if ctx.window_closed() {
             return Err(ErrorCode::Cancelled.into());
         }
@@ -265,7 +277,7 @@ impl Ai {
     fn test_cloud(&self, ctx: &Context, setup: CloudSetup) -> Result<CloudModels> {
         self.enabled_settings(ctx)?;
         let setup = setup::check(setup, self.cloud()?.as_ref())?;
-        let listed = self.list(ctx, ModelPlace::Cloud)?;
+        let listed = self.list(ctx, Basis::new(ModelPlace::Cloud, vec![]))?;
         let models = cloud::list_models(&setup, &self.gate, &listed.cancel);
         listed.cancel.check()?;
         let models = models.map_err(|error| match error.code {
@@ -318,8 +330,10 @@ impl Ai {
             language,
         } = params;
         check(&request, &language)?;
-        let settings = self.enabled_settings(ctx)?;
-        let model = self.model(settings.place, service.as_deref())?;
+        let withdrawn = self.withdrawn.load(Ordering::SeqCst);
+        let mut settings = self.enabled_settings(ctx)?;
+        let (server, model) = self.model(settings.place, service.as_deref())?;
+        settings.use_for(ctx, server.as_deref());
 
         // A drive can take long to answer, so none is asked before this returns. The task looks
         // again and follows links; whatever it finds arrives as `AiUpdate::Failed`.
@@ -344,16 +358,27 @@ impl Ai {
             let extension = path.extension().unwrap_or_default();
             FileKind::of_extension(&extension.to_string_lossy())
         });
-        settings.demand(&consent::needed(&request, kind), &once)?;
+        let granted = settings.grant(&consent::uses(&request, kind), &once)?;
         if matches!(request, AiRequest::Transcribe { .. }) {
             return Err(ErrorCode::ModelUnsupported.into());
         }
 
-        let allowed = settings.allowed(&once);
-        let this = self.clone();
+        let allowed = granted.iter().map(|granted| granted.category).collect();
+        let basis = Basis::new(settings.place, granted);
+        let (this, seen) = (self.clone(), basis.clone());
         let of_job = language.clone();
         let work = move |ctx: &Context, cancel: &CancelToken, report: Report| {
-            let closed = job::wait(ctx, cancel, Folders::closed, || {})?;
+            // Withdrawn before the task was in the list, where it would have ended.
+            if this.withdrawn.load(Ordering::SeqCst) != withdrawn {
+                return Err(ErrorCode::ConsentRequired.into());
+            }
+            let close = move |ctx: &Context| {
+                // Before the folders are looked up, so that none is closed unnoticed in between.
+                let status = ctx.call::<GetIndexStatus>(Empty {})?;
+                let _ = seen.excluded.set(status.excluded);
+                Folders::closed(ctx)
+            };
+            let closed = job::wait(ctx, cancel, close, || {})?;
             let job = Job {
                 ctx,
                 report,
@@ -368,19 +393,19 @@ impl Ai {
             };
             this.work(&job, request)
         };
-        self.begin(ctx, settings.place, source, language, work)
+        self.begin(ctx, basis, source, language, work)
     }
 
     /// Starts a task and keeps its result, when that is one that can be saved beside `source`.
     fn begin(
         self: &Arc<Self>,
         ctx: &Context,
-        place: ModelPlace,
+        basis: Arc<Basis>,
         source: Option<PathBuf>,
         language: String,
         work: impl FnOnce(&Context, &CancelToken, Report) -> Result<bool> + Send + 'static,
     ) -> Result<AiTask> {
-        let listed = self.list(ctx, place)?;
+        let listed = self.list(ctx, basis)?;
         let gathered = Arc::new(Gathered::default());
         let gather = gathered.clone();
         let work = move |ctx: &Context, cancel: &CancelToken, report: Report| {
@@ -432,8 +457,13 @@ impl Ai {
         }
     }
 
-    /// The model that is chosen, when it is the one that the user saw.
-    fn model(self: &Arc<Self>, place: ModelPlace, seen: Option<&str>) -> Result<Box<dyn Model>> {
+    /// The model that is chosen, when it is the one that the user saw, and the server that gets
+    /// what it reads. `None` is this computer.
+    fn model(
+        self: &Arc<Self>,
+        place: ModelPlace,
+        seen: Option<&str>,
+    ) -> Result<(Option<String>, Box<dyn Model>)> {
         match place {
             ModelPlace::Local => {
                 if seen.is_some() {
@@ -443,7 +473,7 @@ impl Ai {
                 if local.installer.files().is_none() {
                     return Err(ErrorCode::ModelMissing.into());
                 }
-                Ok(Box::new(local.clone()))
+                Ok((None, Box::new(local.clone())))
             }
             ModelPlace::Cloud => {
                 let setup = self.cloud()?.ok_or(ErrorCode::ModelMissing)?;
@@ -451,7 +481,8 @@ impl Ai {
                     return Err(ErrorCode::ModelChanged.into());
                 }
                 let http = Arc::new(self.gate.clone());
-                Ok(Box::new(cloud::connect(&setup, http)?))
+                let server = setup::server(&setup).ok_or(ErrorCode::ModelMissing)?;
+                Ok((Some(server), Box::new(cloud::connect(&setup, http)?)))
             }
         }
     }
@@ -467,6 +498,8 @@ impl Module for Ai {
         builder.on(move |ctx, change: SettingsChanged| ai.settings_changed(ctx, &change));
         let ai = self.clone();
         builder.on(move |_, status: OperationStatus| ai.saves.operation_changed(&status));
+        let ai = self.clone();
+        builder.on(move |_, status: IndexStatus| ai.tasks.close(&status.excluded));
 
         self.searches.listen(builder);
 

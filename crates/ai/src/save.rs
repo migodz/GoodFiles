@@ -148,7 +148,11 @@ impl Saves {
         }
         let name = format!("{}-{count}{extension}", std::process::id());
         let file = self.folder.join(name);
-        fs::write(&file, contents).map_err(failed)?;
+        fs::write(&file, contents).map_err(|error| {
+            // Such as the first part of it, when the disk is full.
+            let _ = fs::remove_file(&file);
+            failed(error)
+        })?;
         Ok(file)
     }
 
@@ -383,5 +387,19 @@ mod tests {
         assert_eq!(language("en-GB", true), "英语");
         assert_eq!(language("zh-TW", false), "Traditional Chinese");
         assert_eq!(language("est", false), "est");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_file_that_could_not_be_written_whole_is_removed() {
+        let folder = crate::testing::scratch();
+        let saves = Saves::new(folder.clone());
+        // Everything written there meets a full disk.
+        let file = folder.join(format!("{}-1.docx", std::process::id()));
+        std::os::unix::fs::symlink("/dev/full", &file).unwrap();
+        let error = saves.write(b"text", ".docx").unwrap_err();
+        assert_eq!(error.code, ErrorCode::DiskFull);
+        assert!(fs::symlink_metadata(&file).is_err());
+        fs::remove_dir_all(folder).unwrap();
     }
 }

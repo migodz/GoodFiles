@@ -48,6 +48,13 @@ pub fn check(setup: CloudSetup, stored: Option<&CloudSetup>) -> Result<CloudSetu
     Ok(checked)
 }
 
+/// The server alone, by which it is told from others.
+pub fn server(setup: &CloudSetup) -> Option<String> {
+    let address = Address::parse(&setup.base_url).ok()?;
+    let path = String::new();
+    Some(Address { path, ..address }.to_string())
+}
+
 /// Whether the same server receives the data as before.
 pub fn same_server(stored: Option<&CloudSetup>, new: &CloudSetup) -> bool {
     let new = Address::parse(&new.base_url);

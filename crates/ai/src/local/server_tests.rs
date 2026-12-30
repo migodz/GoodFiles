@@ -97,7 +97,7 @@ impl Http for World {
 }
 
 /// Files that exist; what they contain does not matter here. The program has none.
-fn files() -> ModelFiles {
+pub fn files() -> ModelFiles {
     let file = std::env::current_exe().unwrap();
     let program = std::env::temp_dir().join(format!("gf-ai-{}-no-program", std::process::id()));
     std::fs::create_dir_all(&program).unwrap();
@@ -121,7 +121,7 @@ fn until(done: impl Fn() -> bool) {
     }
 }
 
-fn running(world: &World) -> usize {
+pub fn running(world: &World) -> usize {
     world.running.load(Ordering::SeqCst)
 }
 

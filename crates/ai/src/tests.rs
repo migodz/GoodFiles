@@ -144,6 +144,8 @@ struct Preferences {
     read: AtomicUsize,
     /// The file cannot be written.
     stuck: AtomicBool,
+    /// What was read arrives only when this is over.
+    slow: AtomicBool,
 }
 
 struct Shared<T>(Arc<T>);
@@ -156,8 +158,11 @@ impl Module for Shared<Preferences> {
     fn register(self: Arc<Self>, builder: &mut Builder) {
         let (this, this_too) = (self.0.clone(), self.0.clone());
         builder.command::<GetSettings>(move |_, _| {
-            this.read.fetch_add(1, Ordering::SeqCst);
             let values = lock(&this.values).clone();
+            this.read.fetch_add(1, Ordering::SeqCst);
+            while this.slow.load(Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             Ok(SettingsMap { values })
         });
         // First the value, then the event.
@@ -282,7 +287,11 @@ impl World {
 
     /// AI is on, with a service that is set up.
     fn ready() -> Self {
-        let world = Self::new();
+        Self::new().with_service()
+    }
+
+    fn with_service(self) -> Self {
+        let world = self;
         world.set(json!({"ai.enabled": true, "ai.model": "cloud"}));
         world.call::<SetCloud>(setup(Some(KEY))).unwrap();
         world.until(|| world.ai.gate.is_open());
@@ -334,9 +343,8 @@ impl World {
         work: impl FnOnce(&Context, &CancelToken, Report) -> Result<bool> + Send + 'static,
     ) -> TaskId {
         let language = "zh-CN".into();
-        let begun = self
-            .ai
-            .begin(&self.ctx(), ModelPlace::Cloud, source, language, work);
+        let basis = Basis::new(ModelPlace::Cloud, vec![]);
+        let begun = self.ai.begin(&self.ctx(), basis, source, language, work);
         begun.unwrap().task
     }
 
@@ -562,6 +570,73 @@ fn turning_ai_off_ends_everything_at_once() {
     });
     // At most the download asked once more before the switch.
     assert!(world.sent() <= sent + 1);
+}
+
+#[test]
+fn turning_ai_off_counts_also_when_it_is_on_again_at_once() {
+    use crate::local::{install, server};
+    let world = World::new();
+    let program = Arc::new(server::tests::World::default());
+    let (_folder, installer) = install::tests::installed("off");
+    let local = LocalChat {
+        installer: Arc::new(installer),
+        server: Arc::new(server::tests::server(&program, Duration::from_secs(60))),
+        http: program.clone(),
+    };
+    let files = server::tests::files();
+    drop(local.server.open(&files, &CancelToken::new()).unwrap());
+    assert!(world.ai.local.set(local).is_ok());
+    let world = world.with_service();
+    assert_eq!(server::tests::running(&program), 1);
+    let task = world.begin_waiting();
+
+    world.set(json!({"ai.enabled": false}));
+    world.set(json!({"ai.enabled": true}));
+    assert_eq!(server::tests::running(&program), 0);
+    assert_eq!(failed(&world.end(task)), "cancelled");
+}
+
+#[test]
+fn turning_ai_off_pauses_the_download_until_the_user_goes_on() {
+    let world = World::ready();
+    world.net.waits.store(true, Ordering::SeqCst);
+    world.call::<InstallLocalModel>(Empty {}).unwrap();
+    world.until(|| world.sent() > 0);
+    let is_loading = || {
+        let state = world.ai.local().installer.state();
+        matches!(state, LocalModel::Downloading { .. })
+    };
+    assert!(is_loading());
+    world.set(json!({"ai.enabled": false}));
+    world.set(json!({"ai.enabled": true}));
+    assert!(!is_loading());
+    let sent = world.sent();
+    world.until(|| world.ai.gate.is_open());
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!is_loading());
+    assert_eq!(world.sent(), sent);
+}
+
+#[test]
+fn an_older_value_does_not_turn_ai_on_again() {
+    let world = World::ready();
+    let slow = &world.preferences.slow;
+    slow.store(true, Ordering::SeqCst);
+    let read = world.preferences.read.load(Ordering::SeqCst);
+    std::thread::scope(|scope| {
+        let settings = scope.spawn(|| world.ai.settings(&world.ctx()));
+        world.until(|| world.preferences.read.load(Ordering::SeqCst) > read);
+        world.set(json!({"ai.enabled": false}));
+        slow.store(false, Ordering::SeqCst);
+        assert!(!settings.join().unwrap().unwrap().enabled);
+    });
+    assert!(!world.ai.gate.is_open());
+
+    // Turned off after a command read the settings, and before its task was in the list.
+    let basis = Basis::new(ModelPlace::Cloud, vec![]);
+    let late = world.ai.list(&world.ctx(), basis);
+    assert_eq!(code(late), Some(ErrorCode::Unavailable));
+    assert!(world.idle());
 }
 
 #[test]
