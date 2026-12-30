@@ -5,6 +5,7 @@ use crate::environment;
 use crate::instance;
 use crate::outbox::{Outbox, Outgoing};
 use crate::prefs::Prefs;
+use crate::reports;
 use crate::state::{self, Store};
 use crate::transfers::Transfers;
 use crate::webview::Pages;
@@ -56,6 +57,7 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
         // Who replaces the files must know when the other copy has not ended.
         return Ok(instance.map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS));
     }
+    reports::watch(&data_folder());
     let transfers = Transfers::default();
     let file = data_folder().join("windows.json");
     // One small file, read before there is a window that could wait for it.
@@ -84,6 +86,7 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     windows.attach(runtime.clone(), drops);
 
     let result = windows.run();
+    reports::reaches("the end");
     within(STOP_LIMIT, move || runtime.stop());
     store.finish(Duration::from_secs(3));
     write_perf_log();

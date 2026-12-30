@@ -5,6 +5,7 @@ use super::lifetime::destroy;
 use super::opening::Opening;
 use super::{Page, Window, Windows, chinese, keep_error, windows};
 use crate::outbox::Outgoing;
+use crate::reports;
 use crate::webview::{self, Crash};
 use gf_runtime::WindowId;
 use std::cell::{Cell, RefCell};
@@ -40,6 +41,8 @@ pub struct Recovery {
     pub stuck: Cell<Option<Instant>>,
     /// Nothing happens any more until somebody asks for it.
     pub given_up: Cell<bool>,
+    /// Exit code of the process that ended last.
+    code: Cell<Option<u32>>,
     attempts: RefCell<Vec<Instant>>,
 }
 
@@ -94,6 +97,8 @@ pub struct Actions {
     pub start: Box<dyn Fn() -> Result<()>>,
     /// Asks whether to load the interface again after all.
     pub ask: Box<dyn Fn(HWND) -> bool>,
+    /// Keeps a report, with the exit code of the process that has failed.
+    pub report: Box<dyn Fn(Option<u32>)>,
 }
 
 impl Default for Actions {
@@ -106,6 +111,7 @@ impl Default for Actions {
         Self {
             start: Box::new(move || webview::start_environment(done)),
             ask: Box::new(ask),
+            report: Box::new(reports::interface_failed),
         }
     }
 }
@@ -132,10 +138,13 @@ fn soon(windows: &Windows, task: impl FnOnce(&Windows) + Send + 'static) {
 }
 
 impl Page {
-    pub(super) fn has_crashed(&self, crash: Crash) {
+    pub(super) fn has_crashed(&self, crash: Crash, code: Option<u32>) {
         let (id, view) = (self.window, self.view);
         if let Some(windows) = windows() {
             soon(&windows, move |windows| {
+                if let Some(window) = windows.get(id) {
+                    window.recovery.code.set(code);
+                }
                 windows.crashed(id, view, crash, Instant::now());
             });
         }
@@ -272,6 +281,7 @@ impl Windows {
         if self.browser.asking.replace(true) {
             return;
         }
+        (self.browser.actions.report)(first.recovery.code.get());
         affected.iter().for_each(|window| drop(window.wait.take()));
         // A window that has not appeared cannot own a box that should be seen.
         let owner = match first.contents.shown.get() {
@@ -388,6 +398,7 @@ pub(super) mod tests {
     thread_local! {
         static STARTS: Cell<u32> = const { Cell::new(0) };
         static ASKED: Cell<u32> = const { Cell::new(0) };
+        static REPORTED: Cell<Option<u32>> = const { Cell::new(None) };
         static ANSWER: Cell<bool> = const { Cell::new(false) };
     }
 
@@ -403,6 +414,7 @@ pub(super) mod tests {
                 ASKED.with(count);
                 ANSWER.get()
             }),
+            report: Box::new(|code| REPORTED.set(code)),
         }
     }
 
@@ -525,9 +537,17 @@ pub(super) mod tests {
             done()
         };
         assert_eq!(again(ATTEMPTS), (3, 0));
+        let page = Page {
+            window: window.id,
+            view: u32::MAX,
+        };
+        webview::Listener::crashed(&page, Crash::Page, Some(7));
+        test.settle();
+        assert_eq!(REPORTED.take(), None);
         // The person wants to try again, which counts from the beginning.
         ANSWER.set(true);
         assert_eq!(again(1), (1, 1));
+        assert_eq!(REPORTED.take(), Some(7));
         assert_eq!(again(ATTEMPTS), (3, 0));
         ANSWER.set(false);
         assert_eq!(again(1), (0, 1));

@@ -13,6 +13,8 @@ mod outbox;
 #[cfg(windows)]
 mod prefs;
 #[cfg(windows)]
+mod reports;
+#[cfg(windows)]
 mod state;
 #[cfg(windows)]
 mod transfers;

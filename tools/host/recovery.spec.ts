@@ -1,5 +1,6 @@
 // What happens in the real application when a process of WebView2 ends. The tests end only
 // processes of the application that they started.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import { appPath, launch, newDataFolder, type RunningApp, removeFolder, request } from "./launch";
@@ -75,6 +76,13 @@ ConvertTo-Json $found`) as boolean;
 
 const RETRY = 4;
 
+/** What the application has kept about its crashes. */
+function reports(): unknown[] {
+  const folder = join(data, "reports");
+  if (!existsSync(folder)) return [];
+  return readdirSync(folder).map((name) => JSON.parse(readFileSync(join(folder, name), "utf8")));
+}
+
 test("a page whose process ends loads again with its tabs", async () => {
   app = await launch({ exe, data });
   const before = handles(app.pid);
@@ -130,8 +138,16 @@ test("after several crashes the person decides whether to try again", async () =
     await app.page.waitForTimeout(1200);
   }
   expect(answerBox(pid, RETRY)).toBe(false);
+  expect(reports()).toEqual([]);
   await crashBrowser(app);
   await expect.poll(() => answerBox(pid, RETRY), { timeout: 20_000 }).toBe(true);
   await app.reconnect();
   expect(handles(pid)).toHaveLength(1);
+
+  // It may be read while it is written.
+  await expect(() =>
+    expect(reports()).toEqual([expect.objectContaining({ cause: "interface" })]),
+  ).toPass({ timeout: 5000 });
+  // Without a path, for example.
+  expect(JSON.stringify(reports())).not.toContain("\\");
 });

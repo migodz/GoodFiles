@@ -145,6 +145,16 @@ impl Crash {
     }
 }
 
+/// `None` for a process that still runs, and with a WebView2 that does not say.
+fn exit_code(event: &ICoreWebView2ProcessFailedEventArgs) -> Option<u32> {
+    let mut code = 0;
+    let event = event.cast::<ICoreWebView2ProcessFailedEventArgs2>().ok()?;
+    // SAFETY: the event is live during its handler; `code` outlives the call.
+    unsafe { event.ExitCode(&mut code) }.ok()?;
+    // `STILL_ACTIVE`
+    (code != 259).then_some(code as u32)
+}
+
 /// What a page tells its window.
 pub trait Listener: 'static {
     fn message(&self, json: String);
@@ -154,8 +164,8 @@ pub trait Listener: 'static {
     fn loaded(&self);
     /// The interface cannot be shown.
     fn failed(&self, error: Error);
-    /// A process behind the page has ended or does not react.
-    fn crashed(&self, crash: Crash);
+    /// A process behind the page has ended, with this code, or does not react.
+    fn crashed(&self, crash: Crash, code: Option<u32>);
     /// To be answered with [`WebView::answer`], also when there is no such resource.
     fn resource(&self, question: ResourceQuestion);
 }
@@ -267,7 +277,7 @@ impl WebView {
             // SAFETY: the event is live during its handler; `kind` outlives the call.
             unsafe { event.ProcessFailedKind(&mut kind) }?;
             if let Some(crash) = Crash::of(kind) {
-                watcher.crashed(crash);
+                watcher.crashed(crash, exit_code(&event));
             }
             Ok(())
         }));

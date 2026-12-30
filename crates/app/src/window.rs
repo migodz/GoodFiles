@@ -27,7 +27,7 @@ use crate::prefs::Prefs;
 use crate::state::{SavedWindow, Store};
 use crate::transfers::Transfers;
 use crate::webview::{self, Crash, Environment, Listener, Pages, ResourceQuestion, WebView};
-use crate::{colors, environment};
+use crate::{colors, environment, reports};
 use gf_contracts::app::WindowAction;
 use gf_runtime::{NativeWindow, Runtime, WindowId, perf};
 use gf_shell::Drops;
@@ -706,8 +706,8 @@ impl Listener for Page {
         }
     }
 
-    fn crashed(&self, crash: Crash) {
-        self.has_crashed(crash);
+    fn crashed(&self, crash: Crash, code: Option<u32>) {
+        self.has_crashed(crash, code);
     }
 
     fn resource(&self, question: ResourceQuestion) {
@@ -738,6 +738,7 @@ pub fn act(window: NativeWindow, action: WindowAction) {
     unsafe {
         match action {
             WindowAction::Ready => {
+                reports::reaches("the interface is shown");
                 window.ready.set(true);
                 if !windows.started.swap(true, Ordering::Relaxed) {
                     crate::app::confirm_start();
@@ -779,6 +780,7 @@ impl Window {
     /// What comes next on the way to the first drawing.
     fn reaches(&self, step: &'static str) {
         self.step.set(step);
+        reports::reaches(step);
         if let Some(wait) = &*self.wait.borrow() {
             wait.reaches(step);
         }
