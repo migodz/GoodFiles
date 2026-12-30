@@ -85,7 +85,6 @@ const results = (request: Request, files: string[], more = false): SearchResults
   skipped: 0,
   ignored: [],
   error: null,
-  ignored: [],
 });
 
 const last = (method: string): Request => {
