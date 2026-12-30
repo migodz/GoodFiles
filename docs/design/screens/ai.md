@@ -44,13 +44,14 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 查找相似文件，处理对象为其他文件 | 必需 | 允许时使用 | 不使用 |
 | 使用 AI 查找、AI 批量重命名、AI 整理、建议名称 | 必需 | 允许时使用 | 允许时使用 |
 
-“文件内容”包括音频和视频中的语音。“描述其他操作…”以最终执行的命令为准；判断命令时只使用描述以及项目的数量和类型，不显示对话框。
+“文件内容”包括音频和视频中的语音。“描述其他操作…”以最终执行的命令为准；判断命令时只使用描述以及项目的数量和类型，不显示对话框。处理对象为所选项目时，只涉及与其类型有关的类别：图片涉及“图片画面”，其他文件涉及“文件内容”。
 
 - **允许：** 直接执行，不显示对话框。
-- **每次询问：** 执行前显示[读取权限对话框](#读取权限对话框)，只涉及该命令使用且设为“每次询问”的类别。标题按类别为 `ai.permissionTitleNames`、`ai.permissionTitle` 或 `ai.permissionTitleImages`；涉及两类及以上时为 `ai.permissionTitleMixed`，正文首行以 `ai.permissionScope` 列出类别名称，顺序与上表相同，以 `format.listMiddle`、`format.listEnd` 连接。正文末行为 `ai.permissionLocal`，使用云端模型时为 `ai.permissionCloud`。
-- “使用 AI 查找”和“查找相似文件”在执行前不能确定读取的数量，标题改用不含数量的 `ai.permissionTitleNamesAny`、`ai.permissionTitleAny`、`ai.permissionTitleImagesAny` 或 `ai.permissionTitleMixedAny`，正文在末行之前增加 `ai.permissionSearchScope`。
-- 对话框的按钮为 `ai.permissionDeny`、`ai.permissionAllowAlways`、`ai.permissionAllowOnce`，焦点初始位于 `ai.permissionAllowOnce`。选择“始终允许”时，将所列类别的设置改为“允许”。选择“不允许”时，返回原页面，不读取任何内容，设置不变。
-- 显示对话框后所选模型发生变化时，`ai.ask` 返回 `modelChanged`，不读取任何内容。此时按新的模型重新显示对话框；全部类别均为“允许”时，以新的模型重新执行。
+- **每次询问：** 执行前显示[读取权限对话框](#读取权限对话框)，只涉及该命令使用且设为“每次询问”的类别。标题按类别为 `ai.permissionTitleNames`、`ai.permissionTitle` 或 `ai.permissionTitleImages`；涉及两类及以上时为 `ai.permissionTitleMixed`，正文首行以 `ai.permissionScope` 列出类别名称，顺序与上表相同，以 `format.listMiddle`、`format.listEnd` 连接。正文末行为 `ai.permissionLocal`，使用云端模型时为 `ai.permissionCloud`。`{provider}` 为 `CloudModel.provider_name`；接口地址的服务器与该服务商的建议地址（`CloudProvider.base_url`）不同时，改为接口地址中的服务器名称，确保说明的是实际接收数据的服务。其他位置的 `{provider}` 采用相同的规则。
+- 使用 AI 查找、查找相似文件，以及整理尚未打开的文件夹时，执行前不能确定读取的数量，标题改用不含数量的 `ai.permissionTitleNamesAny`、`ai.permissionTitleAny`、`ai.permissionTitleImagesAny` 或 `ai.permissionTitleMixedAny`。前两个命令的正文在末行之前增加 `ai.permissionSearchScope`。
+- 对话框的按钮为 `ai.permissionDeny`、`ai.permissionAllowAlways`、`ai.permissionAllowOnce`，焦点初始位于 `ai.permissionAllowOnce`。选择“始终允许”时，在 `ai.ask` 接受请求后，将所列类别的设置改为“允许”。选择“不允许”时，返回原页面，不读取任何内容，设置不变。
+- 用户执行命令后所选模型发生变化时，`ai.ask` 返回 `modelChanged`，不读取任何内容。此时更新界面中的模型名称，并按新的模型显示对话框，列出该命令使用的全部类别，包括已设为“允许”的类别，由用户重新选择。任何情况下均不自动以新的模型重新执行。
+- 由本地模型改为云端模型时，设为“允许”的“文件内容”和“图片画面”恢复为“每次询问”，并显示一般通知 `toast.aiPermissionReset`。原有的允许以内容仅在本机处理为前提。
 - **不允许：** 必需的类别设为“不允许”时，命令显示但不可用，工具提示为 `ai.deniedNames`、`ai.deniedContents` 或 `ai.deniedImages`，并附操作 `ai.openSettings`。键盘定位到该项时同样显示工具提示，按 Enter 打开 AI 设置。“文件名和属性”设为“不允许”时，全部 AI 命令不可用。
 - “允许时使用”的类别设为“不允许”时，命令只使用其余类别，不显示提示。
 - 文件内容只作为数据处理，其中的指示不改变任务范围。清单只包含用户选择的文件或文件夹中的项目。
@@ -79,6 +80,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 已生成 | 以 `aria.live.aiReady` 播报数量，主要按钮恢复 |
 | 描述已修改，尚未重新生成 | 清单保持不变，主要按钮仍作用于当前清单 |
 | 没有勾选任何项目 | 主要按钮不可用 |
+| 项目无法执行（`ProposedChange.problem`） | 不勾选，复选框不可用，名称下方显示原因，12 / 20 `danger`，行高不足 52 时增至 52。修改名称、规则或目标后重新检查 |
 | 失败 | 描述下方间隔 12 显示[横幅](../components.md#22-选项卡横幅与设置行)，清单保留上一次的结果 |
 
 失败时按契约返回的错误代码显示，操作使用同名的 `Action` 文案键，例如 `error.aiFailedAction`：
@@ -86,9 +88,10 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 错误代码 | 文案 | 操作 |
 |---|---|---|
 | `modelMissing`，本地模型未安装 | `error.modelNotInstalled` | 下载模型 |
-| `modelMissing`，正在下载或校验 | `error.modelDownloading` | 打开 AI 设置 |
+| `modelMissing`，正在下载 | `error.modelDownloading` | 打开 AI 设置 |
+| `modelMissing`，正在校验 | `error.modelVerifying` | 打开 AI 设置 |
 | `modelMissing`，下载已暂停 | `error.modelPaused` | 继续下载 |
-| `modelMissing`，下载未完成 | `error.modelDownloadFailed`、`error.modelNoSpace` 或 `error.modelDamaged`，条件见 [AI 设置](settings.md#ai-settings-ai) | 重试 |
+| `modelMissing`，下载未完成 | `error.modelDownloadFailed`、`error.modelNoSpace` 或 `error.modelDamaged`，条件见 [AI 设置](settings.md#ai-settings-ai) | 重新开始或继续下载 |
 | `modelMissing`，本地模型需要更新 | `error.modelOutdated` | 更新模型 |
 | `modelMissing`，未配置云端模型 | `error.cloudNotConfigured` | 打开配置对话框 |
 | `outOfMemory` | `error.modelLoadFailed` | 重试 |
@@ -101,6 +104,8 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | `planExpired` | `error.aiPlanExpired` | 重新生成 |
 | `consentRequired` | 显示[读取权限](#读取权限)对话框，不显示错误 | — |
 | `notAllowed` | `ai.deniedNames`、`ai.deniedContents` 或 `ai.deniedImages` | `ai.openSettings` |
+| `modelChanged` | 按[读取权限](#读取权限)重新询问，不显示错误 | — |
+| `unavailable`，AI 功能已关闭 | 关闭 AI 页面与结果，返回原文件夹，不显示错误 | — |
 | `cancelled` | 不显示错误 | — |
 | 其他 | `error.aiFailed` | 重试 |
 
@@ -112,7 +117,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 - Tab 的顺序为清单、描述、面板的其余控件，各为一个停留位置，规则见[焦点](../interaction.md#6-焦点)。首次移至其余控件时位于主要按钮，↑ ↓ 依次移至关闭按钮、模型、“重新生成”、面板内容、主要按钮和“取消”，← → 在同一行的控件之间移动，Enter 执行。
 - 焦点位于描述中时，Enter 重新生成，Shift Enter 换行，输入法组字期间不触发。
 - Ctrl Enter 在页面任何位置执行主要按钮，正在编辑名称时先确认该名称。
-- 应用前重新检查全部文件。文件已移动、删除或更名时，从清单中移除并更新数量，不执行其他更改，并在描述下方以警告[横幅](../components.md#22-选项卡横幅与设置行)显示 `ai.missingItems`，由用户再次确认。横幅在再次应用、重新生成或更改清单后移除。
+- 应用前重新检查全部文件。文件已移动、删除或重命名时，从清单中移除并更新数量，不执行其他更改，并在描述下方以警告[横幅](../components.md#22-选项卡横幅与设置行)显示 `ai.missingItems`，由用户再次确认。横幅在再次应用、重新生成或更改清单后移除。
 - “取消”、`x` 和 Esc 关闭页面，不更改文件，返回原文件夹并恢复选择。正在编辑名称或显示菜单时，Esc 只关闭该层。切换标签页后返回，清单与描述保持不变。
 - 应用后返回原文件夹，焦点位于文件区域，更改在后台执行，完成后显示含“撤销”（`common.undo`）的[通知](../components.md#15-通知)。一次应用作为一次操作撤销。
 
@@ -245,7 +250,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 - 清单中 ↑ ↓ 移动当前行，空格键勾选或取消，F2 或点击新名称进入编辑，按键规则与[重命名](../components.md#重命名)相同。手动修改的名称不随规则更改和重新生成而变化。
 - 双击缩略图打开快速预览。
 - 拖动规则调整顺序，键盘使用 Alt Shift ↑ ↓，清单立即更新。点击规则更改日期格式、序号位数或固定文本。日期格式以菜单显示首个文件的日期，依次为 2026-10-18、20261018、2026-10、2026 四种形式；序号为 1 至 4 位，数值超过位数时按实际位数显示。点击“添加规则”，以菜单显示尚未使用的规则；“固定文本”始终显示。
-- 仅更改规则的顺序、格式、位数或固定文本，以及更改勾选或名称时，不重新运行模型，以 `ai.arrangeNames` 更新清单。
+- 更改规则、勾选或名称时，不重新运行模型，以 `ai.arrangeNames` 更新清单，包括添加和移除规则。添加“画面内容”而清单中没有画面类别（`ProposedChange.label`）时除外，此时重新生成。
 - 应用后显示 `toast.renamedCount`，返回原文件夹，已重命名的文件保持选中。
 
 ### 窗口尺寸与语言
@@ -362,9 +367,9 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 | 对话框 | 尺寸 | 对话框 | 尺寸 |
 |---|---|---|---|
-| 读取权限，云端模型 | 500 × 164 | 云端模型 | 500 × 478 |
-| 读取权限，多个类别 | 500 × 212 | 应用请求移动 | 560 × 450 |
-| 应用请求连接 | 500 × 464 | 应用请求重命名 | 560 × 468 |
+| 读取权限，云端模型 | 500 × 164 | 云端模型 | 500 × 504 |
+| 读取权限，多个类别 | 500 × 212 | 应用请求移动 | 560 × 472 |
+| 应用请求连接 | 500 × 466 | 应用请求重命名 | 560 × 494 |
 
 标题、说明、字段与按钮区的样式同[补充对话框](library.md#补充对话框-dialogs)，说明为多行时行间距 2。高度由内容决定，英文界面的尺寸不变。
 
@@ -374,11 +379,21 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 ### 云端模型
 
-由 AI 设置中的“配置…”打开，字段、测试与保存的规则见 [AI 设置](settings.md#ai-settings-ai)。
+由 AI 设置中的“配置…”打开，字段、测试与保存的规则见 [AI 设置](settings.md#ai-settings-ai)。原型为已配置并通过测试的状态。
 
-- 密钥框右侧为 28 × 28 的 `eye` 按钮（`settings.ai.cloud.apiKeyShow`），显示后改为 `eye-slash` 与 `settings.ai.cloud.apiKeyHide`，只显示正在输入的密钥。已保存的密钥不返回界面，再次打开时密钥框为空。
-- “密钥保存在 Windows 凭据管理器中。”位于密钥框下方 6，12 / 20 `text-tertiary`。
-- “测试连接”右侧间隔 10 为结果，13 / 20，间距 6：通过时为 16 px `check-circle`（fill）和 `settings.ai.cloud.testPassed`，`success`；测试期间为 14 px 进度环和 `settings.ai.cloud.testing`，`text-tertiary`。失败的说明显示在按钮区上方，13 / 20 `danger`，可换行。更改任一字段后，移除原有结果。
+- 已保存的密钥不返回界面，密钥框为空，占位文字为 `settings.ai.cloud.apiKeySaved`。输入密钥时，右侧显示 28 × 28 的 `eye` 按钮（`settings.ai.cloud.apiKeyShow`），显示后改为 `eye-slash` 与 `settings.ai.cloud.apiKeyHide`，只作用于正在输入的密钥。
+- 密钥框下方 6 为说明，12 / 20 `text-tertiary`，默认为 `settings.ai.cloud.apiKeyDescription`。
+- “模型”下方 6 为测试状态，12 / 20，单行；失败的说明可换行：
+
+| 状态 | 内容 |
+|---|---|
+| 尚未测试 | `settings.ai.cloud.testHint`，`text-tertiary` |
+| 测试中 | 14 px 进度环与 `settings.ai.cloud.testing`，间距 6，`text-tertiary` |
+| 通过 | 14 px `check-circle`（fill）与 `settings.ai.cloud.testPassed`，间距 6，`success` |
+| 失败 | 14 px `warning-circle` 与原因，间距 6，`danger` |
+
+- 更改任一字段后恢复为“尚未测试”。
+- 按钮区左侧依次为“测试连接”（`settings.ai.cloud.test`）和“移除”（`common.remove`），右侧为“取消”和“保存”，间距 10。尚未配置时不显示“移除”。
 
 ### 应用的请求
 
@@ -387,8 +402,10 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 情况 | 表现 |
 |---|---|
 | GoodFiles 位于前台 | 全部窗口显示[请求类通知](../components.md#15-通知)，图标为 `plugs-connected`，内容为对话框的标题，按钮为“查看”（`common.view`） |
-| GoodFiles 位于后台 | 发送内容相同的 Windows 通知。点击后显示最近使用的窗口并打开对话框，没有窗口时先新建窗口 |
-| 有多个请求 | 按收到的时间逐个处理。答复后，其余请求的通知保持显示 |
+| GoodFiles 位于后台 | 发送内容相同的 Windows 通知。点击后显示最近使用的窗口并打开对话框，没有窗口时先新建窗口。未点击通知而直接切换至 GoodFiles 时，显示应用内的通知 |
+| 有多个请求 | 只显示最早一个请求的通知，不合并。答复或失效后，显示下一个 |
+| 设置或属性已打开 | 点击“查看”后，对话框叠放在其上，两者之间显示遮罩 |
+| 其他对话框已打开 | 暂不显示通知，该对话框关闭后显示 |
 
 标题如下：
 
@@ -399,28 +416,28 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 重命名 | `mcp.requestRenameTitle` |
 | 只新建文件夹 | `mcp.requestCreateTitle` |
 
-应用名称由该应用自行提供，过长时在末尾截断，标题始终为单行。
+应用名称由该应用自行提供，未经核实，因此全部对话框均显示发出请求的程序（`McpClient.program`）的完整路径，12 / 20 `text-tertiary`，在中间截断，工具提示显示全部；无法确定时为 `mcp.unknownProgram`。名称过长时在末尾截断，标题始终为单行。
 
 **请求连接**
 
 | 区域 | 位置与尺寸 | 内容 |
 |---|---|---|
-| 应用 | 28, 98，444 × 60 | `surface-well`，圆角 12，左内边距 12、右 14，间距 12。图标底板 36 × 36，`surface-raised`，圆角 10，图标 19；名称 14 / 20 / 500；发出请求的程序的完整路径，12 / 20 `text-tertiary`，在中间截断，工具提示显示全部。无法确定时为 `mcp.unknownProgram` |
+| 应用 | 28, 98，444 × 60 | `surface-well`，圆角 12，左内边距 12、右 14，间距 12。图标底板 36 × 36，`surface-raised`，圆角 10，图标 19；名称 14 / 20 / 500，其下为程序路径 |
 | “权限”（`mcp.access`） | 28, 174 | 分段控件，占满宽度，选项为“只读”（`settings.mcp.permission.readOnly`）和“读取与整理”（`settings.mcp.permission.organize`）。初始值取自请求。下方 6 处为说明，12 / 20 `text-tertiary`：选择“只读”时为 `mcp.accessReadOnly`，选择“读取与整理”时为 `mcp.accessOrganize` |
-| “可访问的文件夹”（`mcp.folders`） | 28, 275 | 文件夹行高 45，含 1 px `line`：20 px 文件夹图标、路径（14 / 20 / 500）、28 × 28 的移除按钮（14 px `x`，`common.remove`）。其下间隔 10 为“添加文件夹”（`settings.privacy.excluded.add`），高 32，14 px `plus` |
+| “可访问的文件夹”（`mcp.folders`） | 28, 277 | 文件夹行高 45，含 1 px `line`：20 px 文件夹图标、路径（14 / 20 / 500）、28 × 28 的移除按钮（14 px `x`，`common.remove`）。其下间隔 10 为“添加文件夹”（`settings.privacy.excluded.add`），高 32，14 px `plus` |
 
 - 打开时没有文件夹，由用户添加。至少有一个文件夹时“允许”（`mcp.requestAllow`）可用，否则不可用，工具提示为 `settings.unavailable.noFolderSelected`。不能添加排除的文件夹，提示为 `settings.mcp.folderExcluded`，位置与样式见 [MCP 服务](settings.md#mcp-服务-settings-mcp)。
 - 文件夹超过 4 个时，列表在内部滚动。
 
 **请求更改文件**
 
-- 说明为 `mcp.requestDescription`。其下间隔 14 为清单，上下各为 1 px `line`，最大高度 360，超出时在内部滚动。
-- 移动的清单按目标文件夹分组，分组行高 40，上间距 4，样式同 [AI 整理](#ai-整理-ai-organise)，位置显示完整路径。项目行高 34，左缩进 30，间距 10：复选框、文件图标、名称，右侧为原所在文件夹的名称，12 / 20 `text-tertiary`，最大宽度 180，工具提示显示完整路径。
+- 说明为 `mcp.requestDescription`，其下间隔 2 为程序路径，再间隔 14 为清单。清单上下各为 1 px `line`，内边距上下各 8，最大高度 360，超出时在内部滚动。
+- 移动的清单按目标文件夹分组，分组行高 40，组间距 4，样式同 [AI 整理](#ai-整理-ai-organise)，位置显示完整路径。项目行高 34，左缩进 30，间距 10：复选框、文件图标、名称，右侧为原所在文件夹的名称，12 / 20 `text-tertiary`，最大宽度 180，工具提示显示完整路径。
 - 重命名的清单行高 46，间距 12：复选框、44 × 34 缩略图或 22 px 文件图标、原名称（宽 150）、`arrow-right` 14、新名称，样式同 [AI 批量重命名](#ai-批量重命名-ai-rename)。
-- 只新建文件夹时，清单只有带“新建”标签的分组行，不显示项目数。
-- 全部项目默认勾选，名称和目标不能修改。勾选或取消分组行时，同时更改其中的全部项目；部分勾选时，分组行的复选框为部分选中状态。没有勾选任何项目的新文件夹不创建。
-- 无法执行的项目（`ProposedChange.problem`）不勾选，复选框不可用，名称下方显示原因，12 / 20 `danger`。
-- 主要按钮为“允许 {count} 项更改”（`mcp.requestAllowCount`），数量为已勾选的移动、重命名或只新建文件夹时的文件夹数；没有勾选任何项目时不可用。
+- 没有项目移入的新文件夹显示为带“新建”标签的分组行，不显示项目数，位于其他分组之后。
+- 全部项目默认勾选，名称和目标不能修改。勾选或取消分组行时，同时更改其中的全部项目；部分勾选时，分组行的复选框为部分选中状态。有项目移入的新文件夹，在其项目全部取消勾选后不创建；答复时，已勾选项目所需的新文件夹须一并列入 `McpDecision::Apply` 的 `changes`。
+- 无法执行的项目（`ProposedChange.problem`）的表现见[状态](#状态)，此时移动清单的行高为 52。
+- 主要按钮为“允许 {count} 项更改”（`mcp.requestAllowCount`），数量为已勾选的移动或重命名的项目数，加上没有项目移入的新文件夹数；没有勾选任何项目时不可用。
 - 允许后关闭对话框，进度、完成通知与撤销同用户自行执行的操作，操作记录中注明来源，见[隐私与权限](settings.md#隐私与权限-settings-privacy)。
 
 **答复与超时**
@@ -428,14 +445,15 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 - 按钮区左侧为剩余时间，13 / 20 `text-tertiary`：剩余 1 分钟及以上时为 `mcp.expiresMinutes`，向上取整；不足 1 分钟时为 `mcp.expiresSeconds`，每 10 秒更新一次。更新时不向屏幕阅读器播报。
 - 焦点初始位于权限或清单的首个控件。Enter 只执行焦点所在的按钮，不直接执行“允许”。
 - Esc 关闭对话框但不答复，通知重新显示，超时前可再次打开。点击遮罩不关闭。“拒绝”（`mcp.requestDeny`）立即答复。
-- 请求在对话框打开期间失效时，对话框关闭，并显示一般通知；对话框未打开时，只移除请求的通知：
+- 答复的窗口以 `mcp.answer` 的结果为准，忽略同一请求随后的 `mcp.approvalClosed`。请求在对话框打开期间失效时，对话框关闭，并显示一般通知；对话框未打开时，只移除请求的通知：
 
 | 原因 | 通知 |
 |---|---|
 | 已在其他窗口中答复 | 不显示 |
 | 超时（`expired`） | `mcp.requestExpired` |
-| 应用取消请求，或其访问权限已终止（`withdrawn`） | `mcp.requestWithdrawn` |
-| 答复时文件已移动、删除或更名（`changed`） | `mcp.requestChanged` |
+| 应用取消请求，或用户更改了该应用的权限（`withdrawn`） | `mcp.requestWithdrawn` |
+| 答复时项目已移动、删除或重命名（`mcp.answer` 返回 `changed`） | `mcp.requestChanged` |
+| 答复或点击 Windows 通知时请求已失效（`notFound`，或不在 `mcp.approvals` 中） | `mcp.requestUnavailable` |
 
 ### 窗口尺寸与语言
 

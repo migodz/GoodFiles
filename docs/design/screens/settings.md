@@ -109,8 +109,9 @@
 | 不可用的控件 | 条件 | 工具提示 |
 |---|---|---|
 | AI 页面中启用行以外的控件，“删除模型”除外 | AI 功能已关闭 | “需要先启用 AI 功能。”（`settings.unavailable.aiOff`） |
-| “AI 可读取的内容”的 3 项 | 选用本地模型，但模型尚未安装 | “需要先下载本地模型。”（`settings.unavailable.modelMissing`） |
+| “AI 可读取的内容”的 3 项 | 选用本地模型，且状态为“未安装” | “需要先下载本地模型。”（`settings.unavailable.modelMissing`） |
 | 连接命令的“复制”、各应用的权限 | MCP 服务已关闭 | “需要先启用 MCP 服务。”（`settings.unavailable.mcpOff`） |
+| 云端模型对话框中的“测试连接”“保存” | 接口地址或模型为空，或没有可用的密钥 | “需要先填写接口地址、密钥和模型。”（`settings.unavailable.cloudIncomplete`） |
 | “可访问的文件夹”对话框中的“保存” | 没有文件夹，且应用的权限不是“停用” | “至少选择一个文件夹。”（`settings.unavailable.noFolderSelected`） |
 | “受保护的系统文件” | “隐藏的项目”已关闭 | “需要先显示隐藏的项目。”（`settings.unavailable.systemFiles`） |
 | “多音字”“模糊音” | “全拼与首字母”已关闭 | “需要先开启拼音搜索。”（`settings.unavailable.pinyin`） |
@@ -413,8 +414,8 @@
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
 |---|---|---|---|---|---|---|
 | “启用 AI 功能” | 开关 | 开、关 | 关 | 立即，不显示确认对话框。关闭后隐藏全部 AI 入口，取消进行中的 AI 任务，暂停模型下载，不产生网络请求 | 无 | `ai.enabled` |
-| “模型” | 单选卡片 | “本地模型”（`settings.ai.local.title`）、“云端模型”（`settings.ai.cloud.title`） | 首次使用时的选择，跳过时为本地模型 | 立即，用于之后开始的任务 | AI 功能关闭时不可用 | `ai.model` |
-| “文件名和属性”（`settings.ai.readNames.title`） | 分段控件 | “允许”（`settings.ai.permission.allow`）、“每次询问”（`settings.ai.permission.ask`）、“不允许”（`settings.ai.permission.deny`） | 允许 | 立即 | AI 功能关闭，或选用本地模型但尚未安装时不可用 | `ai.readNames` |
+| “模型” | 单选卡片 | “本地模型”（`settings.ai.local.title`）、“云端模型”（`settings.ai.cloud.title`） | 首次使用时的选择，跳过时为本地模型 | 立即，用于之后开始的任务。改为云端模型时，读取权限的处理见[读取权限](ai.md#读取权限) | AI 功能关闭时不可用 | `ai.model` |
+| “文件名和属性”（`settings.ai.readNames.title`） | 分段控件 | “允许”（`settings.ai.permission.allow`）、“每次询问”（`settings.ai.permission.ask`）、“不允许”（`settings.ai.permission.deny`） | 允许 | 立即 | AI 功能关闭，或选用本地模型且状态为“未安装”时不可用 | `ai.readNames` |
 | “文件内容”（`settings.ai.readContents.title`） | 分段控件 | 同上 | 每次询问 | 立即 | 同上 | `ai.readContents` |
 | “图片画面”（`settings.ai.readImages.title`） | 分段控件 | 同上 | 每次询问 | 立即 | 同上 | `ai.readImages` |
 | “重命名和移动文件”（`settings.ai.changeFiles.title`） | 无 | 固定 | 始终需要确认 | — | 不可更改 | 无 |
@@ -438,20 +439,23 @@
 | 云端，未配置 | “尚未配置”（`settings.ai.cloud.notConfigured`） | “配置…”（`settings.ai.cloud.setUp`） |
 | 云端，已配置 | “已配置，{provider}”（`settings.ai.cloud.configured`） | “配置…” |
 
+- 卡片中的操作为文字按钮，12 / 20 / 500 `text-primary`，与状态文字同行，间距 12，没有内边距，可点击区域上下各扩展 4。
 - 大小均为模型与运行程序的合计。下载、继续、重试和更新均执行 `ai.installLocal`，暂停执行 `ai.pauseLocal`，取消执行 `ai.cancelLocal` 并删除已下载的部分。
 - 关闭 AI 功能或退出应用时暂停下载，保留已下载的部分。之后由用户选择“继续”，不自动下载。
-- 应用更新后需要其他版本的模型时，显示为“需要更新”，不自动下载，大小只包括有变化的部分。更新期间的状态与下载相同，取消后恢复为“需要更新”。完成前不能使用本地模型，“AI 可读取的内容”仍可更改。
+- 应用更新后需要其他版本的模型时，显示为“需要更新”，不自动下载，大小只包括有变化的部分。更新期间的状态与下载相同，取消后恢复为“需要更新”。完成前不能使用本地模型。
 - 下载失败的原因显示在两张卡片下方 10 处，13 / 20，`danger`，其后内容相应下移：磁盘空间不足（`diskFull`）时为 `error.modelNoSpace`，校验未通过（`corrupt`）时为 `error.modelDamaged`，其他原因为 `error.modelDownloadFailed`。
-- 所选模型未安装时，AI 入口仍显示，执行时显示对应的错误与操作（`error.modelNotInstalled`）。“AI 可读取的内容”不可用，直至安装完成。
+- 所选模型未安装时，AI 入口仍显示，执行时显示对应的错误与操作（`error.modelNotInstalled`）。“AI 可读取的内容”在开始下载前不可用。
 - AI 功能关闭时，启用行以外的控件不可用，“删除模型”除外。已选的值保留，重新启用后恢复。
 
 ### 操作
 
 - 两张卡片为一个单选组，← 和 → 切换。卡片中的操作按钮为单独的停留位置，点击时不改变选择。
 - 选择未配置的“云端模型”时打开配置对话框，保存后选中，取消后保持原选择。
-- 配置对话框宽 500，标题为“云端模型”，依次为“服务商”（`settings.ai.cloud.provider`，下拉列表）、“接口地址”（`settings.ai.cloud.endpoint`）、“API 密钥”（`settings.ai.cloud.apiKey`，隐藏输入，下方为 `settings.ai.cloud.apiKeyDescription`）、“模型”（`settings.ai.cloud.model`，可输入的下拉列表）。底部左侧为“测试连接”（`settings.ai.cloud.test`）及结果（`settings.ai.cloud.testing`、`settings.ai.cloud.testPassed`，失败时为 `error.apiKeyInvalid`、`error.cloudUnreachable`、`error.cloudRateLimited` 或 `error.cloudQuota`），右侧为“取消”“保存”（`common.save`）。已配置时，测试连接右侧增加“移除”（`common.remove`），执行 `ai.removeCloud`。密钥保存后不再显示，密钥框留空表示不更改。
+- 配置对话框宽 500，标题为“云端模型”，依次为“服务商”（`settings.ai.cloud.provider`，下拉列表）、“接口地址”（`settings.ai.cloud.endpoint`）、“API 密钥”（`settings.ai.cloud.apiKey`，隐藏输入，下方为 `settings.ai.cloud.apiKeyDescription`）、“模型”（`settings.ai.cloud.model`，样式同下拉列表，文字可编辑，点击右侧图标显示选项）。结构与测试状态见[云端模型](ai.md#云端模型)。
+- 测试失败时，按原因显示 `error.apiKeyInvalid`、`error.cloudUnreachable`、`error.cloudRateLimited` 或 `error.cloudQuota`，其他原因为 `settings.ai.cloud.testFailed`。保存失败时对话框保持打开，在相同位置显示 `settings.ai.cloud.saveFailed`。“移除”执行 `ai.removeCloud` 并关闭对话框；当前使用云端模型时，状态恢复为“尚未配置”，所选模型不变。
 - 服务商列表来自 `ai.status`，名称为空的一项显示为“其他兼容服务”（`settings.ai.cloud.providerOther`），位于末尾。选择服务商后，填入其建议的接口地址和首选模型，均可更改；没有建议时留空。测试通过后，“模型”的选项改为该服务返回的模型，返回为空时保持不变，已填写的模型不变。
-- 更改服务商，或更改接口地址中的服务器后，已保存的密钥不再适用。密钥框下方改为 `settings.ai.cloud.apiKeyRequired`，输入密钥前“测试连接”与“保存”不可用。接口地址或模型为空时同样不可用。“测试连接”不保存任何内容，也不运行模型。
+- 已保存密钥时，密钥框留空表示不更改。更改服务商，或更改接口地址中的服务器后，已保存的密钥不再适用，占位文字移除，密钥框下方改为 `settings.ai.cloud.apiKeyRequired`。
+- 没有适用的已保存密钥时须输入密钥，“其他兼容服务”除外：此时密钥可以留空，密钥框下方为 `settings.ai.cloud.apiKeyOptional`。接口地址、模型或必需的密钥为空时，“测试连接”与“保存”不可用。“测试连接”不保存任何内容，也不运行模型。
 - “删除模型”打开确认对话框（`dialog.deleteModel.title`、`dialog.deleteModel.description`、`dialog.deleteModel.confirm`）。
 - 在询问对话框中选择“始终允许”（`ai.permissionAllowAlways`）后，所列类别的设置随即改为“允许”，设置已打开时同步更新。
 
@@ -492,7 +496,7 @@
 |---|---|---|---|---|---|---|
 | “启用 MCP 服务” | 开关 | 开、关 | 关 | 立即。关闭后断开全部连接，应用列表与权限保留 | 与 AI 功能相互独立 | `mcp.enabled` |
 | 各应用的权限 | 下拉列表 | “读取与整理”（`settings.mcp.permission.organize`）、“只读”（`settings.mcp.permission.readOnly`）、“停用”（`settings.mcp.permission.none`） | 应用请求连接时由用户选择 | 立即，正在等待确认的更改请求随之取消 | MCP 服务关闭时不可用。没有可访问的文件夹时，选择“停用”以外的权限先打开“可访问的文件夹”对话框，保存后生效，取消后保持原权限 | `mcp.updateClient` |
-| 可访问的文件夹（`settings.mcp.changeFolders`） | 更多操作菜单 | 一个或多个文件夹 | 应用请求连接时由用户选择 | 立即 | 排除的文件夹始终不可访问。已选择的文件夹之后被排除时，从列表中移除，取消排除后不恢复 | `mcp.updateClient` |
+| 可访问的文件夹（`settings.mcp.changeFolders`） | 更多操作菜单 | 一个或多个文件夹 | 应用请求连接时由用户选择 | 立即，正在等待确认的更改请求随之取消 | 排除的文件夹始终不可访问。已选择的文件夹之后被排除时，从列表中移除，取消排除后不恢复 | `mcp.updateClient` |
 
 ### 数据
 
