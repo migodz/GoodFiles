@@ -140,7 +140,7 @@ pub enum ClipboardContent {
     Image,
     /// Saved with `createFromClipboard`.
     Text,
-    /// Files without a path, such as mail attachments; see `shell.takeClipboardFiles`.
+    /// Files without a path, such as mail attachments; see `shell.receiveFiles`.
     Files,
 }
 
@@ -187,9 +187,9 @@ pub struct DragOver {
     pub paths: Vec<String>,
     /// What the source permits.
     pub allowed: Vec<TransferEffect>,
-    /// Content without a file, such as a mail attachment or a picture of a web page. With
-    /// `drop`, `paths` are copies in a temporary folder, to be moved to the target.
-    pub temporary: bool,
+    /// Content without a path, such as a mail attachment or a picture of a web page. `paths` is
+    /// empty; after `drop`, `shell.receiveFiles` fetches it.
+    pub without_paths: bool,
     /// Dragged with the right button: the interface asks what to do after the drop.
     pub right_button: bool,
     pub ctrl: bool,
@@ -212,6 +212,49 @@ pub struct DropTarget {
     pub effect: Option<TransferEffect>,
     /// Name of the target. Windows writes it beside the pointer, as in "Copy to Documents".
     pub name: Option<String>,
+}
+
+/// Fetches files without a path into a temporary folder, from where the interface moves them to
+/// the target with `ops`. What is left there is deleted by the host when the application ends.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct ReceiveFiles {
+    /// Number chosen by the interface, unique in the window.
+    pub receive: u32,
+    pub from: ReceiveFrom,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum ReceiveFrom {
+    /// `ClipboardFiles::version`. When the clipboard has changed since then, the command fails
+    /// with `notFound`.
+    Clipboard { version: u32 },
+    /// The last drop on this window.
+    Drop,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct StopReceive {
+    pub receive: u32,
+}
+
+/// Progress of `shell.receiveFiles`, sent several times a second to the window that asked.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Received {
+    pub receive: u32,
+    pub done_bytes: f64,
+    /// `null` when the source does not tell.
+    pub total_bytes: Option<f64>,
+    pub finished: bool,
+    /// Set with `finished`: the files and folders that were fetched completely.
+    pub paths: Vec<String>,
+    /// Set with `finished` when something is missing; `cancelled` after `shell.stopReceive`.
+    pub error: Option<ErrorInfo>,
 }
 
 /// Asks for a context menu.
@@ -449,8 +492,8 @@ pub enum Rights {
 pub struct Version {
     /// Can be opened, and copied with `ops`, like any other path. It cannot be changed.
     pub path: String,
-    /// Name of the item. File history adds a time to the name in `path`; a restored copy needs
-    /// this one.
+    /// Name of the item. File history adds a time to the name in `path`, so a restored copy
+    /// must be given this one.
     pub name: String,
     pub taken_ms: TimestampMs,
     pub modified_ms: TimestampMs,
@@ -554,9 +597,10 @@ pub struct ItemFacts {
     pub hidden: Option<bool>,
 }
 
-/// A running count, chosen by the interface: `(window, measure)` is unique.
+/// Counts items with everything inside. Answered at once; `shell.measured` follows.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct StartMeasure {
+    /// Number chosen by the interface, unique in the window.
     pub measure: u32,
     pub items: Vec<ItemRef>,
 }
@@ -595,6 +639,8 @@ pub struct PlacePreview {
     /// 0 hides it for a moment and keeps it open.
     pub width: f64,
     pub height: f64,
+    /// Moves the keyboard into the preview. Esc and F6 bring it back to the page.
+    pub focus: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -616,9 +662,9 @@ contract! {
         SetClipboardFiles = "shell.setClipboard" (SetClipboard) -> Empty;
         SetClipboardText = "shell.setClipboardText" (ClipboardText) -> Empty;
         GetClipboardFiles = "shell.clipboard" (Empty) -> ClipboardFiles;
-        /// Copies the clipboard's files without a path to a temporary folder, to be moved from
-        /// there. Can take long: the source may have to load them first.
-        TakeClipboardFiles = "shell.takeClipboardFiles" (Empty) -> ShellPaths;
+        /// Answered at once; `shell.received` follows.
+        Receive = "shell.receiveFiles" (ReceiveFiles) -> Empty;
+        StopReceiving = "shell.stopReceive" (StopReceive) -> Empty;
         FinishPaste = "shell.finishPaste" (PasteFinished) -> Empty;
         BeginItemDrag = "shell.beginDrag" (BeginDrag) -> DragEnded;
         SetDropTarget = "shell.setDropTarget" (DropTarget) -> Empty;
@@ -664,5 +710,6 @@ contract! {
         GlobalShortcutPressed = "shell.globalShortcutPressed";
         DriveRemoval = "shell.driveRemoval";
         Measured = "shell.measured";
+        Received = "shell.received";
     }
 }

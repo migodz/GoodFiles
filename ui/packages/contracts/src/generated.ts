@@ -155,10 +155,10 @@ paths: Array<string>,
  */
 allowed: Array<TransferEffect>, 
 /**
- * Content without a file, such as a mail attachment or a picture of a web page. With
- * `drop`, `paths` are copies in a temporary folder, to be moved to the target.
+ * Content without a path, such as a mail attachment or a picture of a web page. `paths` is
+ * empty; after `drop`, `shell.receiveFiles` fetches it.
  */
-temporary: boolean, 
+withoutPaths: boolean, 
 /**
  * Dragged with the right button: the interface asks what to do after the drop.
  */
@@ -834,7 +834,11 @@ item: ItemRef | null, x: number, y: number,
 /**
  * 0 hides it for a moment and keeps it open.
  */
-width: number, height: number, };
+width: number, height: number, 
+/**
+ * Moves the keyboard into the preview. Esc and F6 bring it back to the page.
+ */
+focus: boolean, };
 
 export type Point = { x: number, y: number, };
 
@@ -860,6 +864,35 @@ export type RebuildParams = {
  * Locations to index again. Empty means all.
  */
 paths: Array<string>, };
+
+/**
+ * Fetches files without a path into a temporary folder, from where the interface moves them to
+ * the target with `ops`. What is left there is deleted by the host when the application ends.
+ */
+export type ReceiveFiles = { 
+/**
+ * Number chosen by the interface, unique in the window.
+ */
+receive: number, from: ReceiveFrom, };
+
+export type ReceiveFrom = { "kind": "clipboard", version: number, } | { "kind": "drop" };
+
+/**
+ * Progress of `shell.receiveFiles`, sent several times a second to the window that asked.
+ */
+export type Received = { receive: number, doneBytes: number, 
+/**
+ * `null` when the source does not tell.
+ */
+totalBytes: number | null, finished: boolean, 
+/**
+ * Set with `finished`: the files and folders that were fetched completely.
+ */
+paths: Array<string>, 
+/**
+ * Set with `finished` when something is missing; `cancelled` after `shell.stopReceive`.
+ */
+error: ErrorInfo | null, };
 
 export type RecentItem = { path: string, folder: boolean, openedMs: number, };
 
@@ -1048,13 +1081,19 @@ export type SpeedLimit = {
 bytesPerSecond: number | null, };
 
 /**
- * A running count, chosen by the interface: `(window, measure)` is unique.
+ * Counts items with everything inside. Answered at once; `shell.measured` follows.
  */
-export type StartMeasure = { measure: number, items: Array<ItemRef>, };
+export type StartMeasure = { 
+/**
+ * Number chosen by the interface, unique in the window.
+ */
+measure: number, items: Array<ItemRef>, };
 
 export type StartOperation = { operation: Operation, origin: Origin, };
 
 export type StopMeasure = { measure: number, };
+
+export type StopReceive = { receive: number, };
 
 export type SummaryPoint = { text: string, pages: string | null, };
 
@@ -1131,8 +1170,8 @@ export type Version = {
  */
 path: string, 
 /**
- * Name of the item. File history adds a time to the name in `path`; a restored copy needs
- * this one.
+ * Name of the item. File history adds a time to the name in `path`, so a restored copy
+ * must be given this one.
  */
 name: string, takenMs: number, modifiedMs: number, 
 /**
@@ -1303,7 +1342,8 @@ export interface Commands {
   "shell.setClipboard": { params: SetClipboard; result: Empty };
   "shell.setClipboardText": { params: ClipboardText; result: Empty };
   "shell.clipboard": { params: Empty; result: ClipboardFiles };
-  "shell.takeClipboardFiles": { params: Empty; result: ShellPaths };
+  "shell.receiveFiles": { params: ReceiveFiles; result: Empty };
+  "shell.stopReceive": { params: StopReceive; result: Empty };
   "shell.finishPaste": { params: PasteFinished; result: Empty };
   "shell.beginDrag": { params: BeginDrag; result: DragEnded };
   "shell.setDropTarget": { params: DropTarget; result: Empty };
@@ -1371,6 +1411,7 @@ export interface Events {
   "shell.globalShortcutPressed": GlobalShortcutPressed;
   "shell.driveRemoval": DriveRemoval;
   "shell.measured": Measured;
+  "shell.received": Received;
   "ai.statusChanged": AiStatus;
   "ai.progress": AiProgress;
   "mcp.statusChanged": McpStatus;
