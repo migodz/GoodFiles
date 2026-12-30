@@ -282,11 +282,16 @@ fn many_candidates_are_judged_in_parts() {
     let asked = world.model.asked.lock().unwrap();
     let size = |a: &Asked| tokens(&a.system) + tokens(&a.text);
     assert!(asked.iter().map(size).max().unwrap() <= 6_000);
-    assert!(
-        !asked.iter().any(|a| a.text.contains("a060")
-            && a.text.contains("文字")
-            && !a.text.contains("a059"))
-    );
+    let mut opened = HashSet::new();
+    for asked in asked.iter().filter(|asked| is_judging(asked)) {
+        for file in data(asked, "files").as_array().unwrap() {
+            if file.get("beginning").is_some() {
+                opened.insert(file["name"].as_str().unwrap().to_owned());
+            }
+        }
+    }
+    let first = (0..OPENED).map(|number| format!("a{number:03}.txt"));
+    assert_eq!(opened, first.collect());
 }
 
 #[test]
