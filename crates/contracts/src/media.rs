@@ -20,6 +20,12 @@ pub struct ItemParams {
     pub item: ItemRef,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ReleaseParams {
+    /// Addresses exactly as they were requested, including the size.
+    pub urls: Vec<String>,
+}
+
 /// Size and address of a picture; enough to lay out a gallery before decoding anything.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
@@ -237,6 +243,10 @@ pub struct CacheInfo {
 contract! {
     commands {
         GetVisuals = "media.visuals" (ItemsParams) -> Visuals;
+        /// Pictures that left the screen before they appeared. WebView2 does not tell the host
+        /// that a page has given up a request, so the interface does. Decoding that has not
+        /// begun is dropped and the request answered with 404; asking again starts anew.
+        Release = "media.release" (ReleaseParams) -> Empty;
         GetPreview = "media.preview" (ItemParams) -> Preview;
         GetProperties = "media.properties" (ItemParams) -> Properties;
         ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;
