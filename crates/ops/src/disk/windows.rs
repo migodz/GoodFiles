@@ -6,7 +6,7 @@ use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::ffi::{OsString, c_void};
 use std::fs::{File, Metadata, OpenOptions};
-use std::io::{self, ErrorKind, Read, Write};
+use std::io::{self, ErrorKind, Read};
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::os::windows::fs::{
     FileTypeExt, MetadataExt, OpenOptionsExt, symlink_dir as create_folder_link,
@@ -20,9 +20,6 @@ use windows::Win32::Foundation::{
     ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PRIVILEGE_NOT_HELD,
     ERROR_SHARING_VIOLATION, GENERIC_WRITE, HANDLE, NTSTATUS, WIN32_ERROR,
 };
-use windows::Win32::Security::{
-    ATTRIBUTE_SECURITY_INFORMATION, GetKernelObjectSecurity, SECURITY_DESCRIPTOR_RELATIVE,
-};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS,
     COPY_FILE_NO_BUFFERING, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW, CreateDirectoryExW, DELETE,
@@ -33,11 +30,10 @@ use windows::Win32::Storage::FileSystem::{
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FLAG_SEQUENTIAL_SCAN, FILE_ID_INFO,
-    FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES, FILE_REMOTE_PROTOCOL_INFO, FILE_RENAME_INFO,
-    FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES, FileAttributeTagInfo, FileBasicInfo,
-    FileDispositionInfo, FileDispositionInfoEx, FileIdInfo, FileRemoteProtocolInfo, FileRenameInfo,
-    FileStreamInfo, FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
+    FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
+    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
+    FileRemoteProtocolInfo, FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
     FlushFileBuffers, GetFileInformationByHandle, GetFileInformationByHandleEx,
     GetVolumeInformationByHandleW, LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS,
     MOVEFILE_REPLACE_EXISTING, MoveFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE,
@@ -53,9 +49,6 @@ pub struct WindowsDisk;
 /// From this size on the system's memory for files is passed by: it would only push out what
 /// other applications need, and the final flush would take long.
 const LARGE: u64 = 256 << 20;
-
-/// Up to this size a file is read at once.
-const SMALL: u64 = 1 << 20;
 
 /// Attributes that a user can change.
 const CHANGEABLE: u32 = FILE_ATTRIBUTE_READONLY.0
@@ -133,65 +126,31 @@ impl Disk for WindowsDisk {
     }
 
     fn flush(&self, files: &[&Path]) -> io::Result<()> {
-        let open = files.iter().map(|path| open_to_flush(path));
-        let open = open.collect::<io::Result<Vec<File>>>()?;
-        flush_group(&open.iter().collect::<Vec<_>>())
-    }
-
-    fn copy_open(
-        &self,
-        from: &Path,
-        to: &Path,
-        step: &mut dyn FnMut(u64) -> Result<()>,
-    ) -> Result<Option<File>> {
-        // Whatever is in the way here, the general way finds it as well and reports it.
-        let Ok(Some((contents, facts))) = read_plain(from) else {
-            return Ok(None);
+        // All contents are written out first. Then the notes about all files go into the journal
+        // of the drive in few pieces instead of one for each file. In the end each drive has to
+        // empty its own memory only once. Together this takes a tenth of the time that flushing
+        // one after another does. Only the drives of this computer that write a journal can.
+        let own = |file: &File| {
+            let known = volume_of(handle(file)).filter(|(_, volume)| volume.journal);
+            known.filter(|_| !is_remote(file)).map(|(drive, _)| drive)
         };
-        let created = OpenOptions::new()
-            .write(true)
-            .access_mode(GENERIC_WRITE.0 | FILE_READ_ATTRIBUTES.0 | DELETE.0)
-            .create_new(true)
-            // As for every new file.
-            .attributes(facts.attributes & CHANGEABLE | FILE_ATTRIBUTE_ARCHIVE.0)
-            .open(to);
-        let mut file = match created {
-            Ok(file) => file,
-            Err(e) if e.kind() == ErrorKind::AlreadyExists => return Err(failed(&e, to)),
-            Err(_) => return Ok(None),
-        };
-        let info = FILE_BASIC_INFO {
-            LastWriteTime: facts.modified,
-            ..Default::default()
-        };
-        let written = file
-            .write_all(&contents)
-            .and_then(|()| set(&file, FileBasicInfo, &info))
-            .map_err(|e| failed(&e, to))
-            .and_then(|()| step(facts.size));
-        match written {
-            Ok(()) => Ok(Some(file)),
-            Err(error) => {
-                let _ = self.remove(file, to, &facts);
-                Err(error)
+        let mut together: Vec<(u64, File)> = vec![];
+        for path in files {
+            let file = open_to_flush(path)?;
+            match own(&file) {
+                Some(drive) if write_out(&file, WriteOut::Contents) => together.push((drive, file)),
+                _ => sync(&file)?,
             }
         }
-    }
-
-    fn facts_open(&self, file: &File, _path: &Path) -> io::Result<Facts> {
-        facts_of(file)
-    }
-
-    fn flush_open(&self, files: &[(&File, &Path)]) -> io::Result<()> {
-        flush_group(&files.iter().map(|(file, _)| *file).collect::<Vec<_>>())
-    }
-
-    fn rename_open(&self, file: &File, from: &Path, to: &Path) -> io::Result<()> {
-        match rename_by_handle(file, to) {
-            // Some servers.
-            Err(error) if is_unknown(&error) => self.rename(from, to),
-            result => result,
+        let mut drives: Vec<(u64, &File)> = vec![];
+        for (drive, file) in &together {
+            if !write_out(file, WriteOut::All) {
+                sync(file)?;
+            } else if drives.iter().all(|(known, _)| known != drive) {
+                drives.push((*drive, file));
+            }
         }
+        drives.iter().try_for_each(|(_, file)| sync(file))
     }
 
     fn keeps_all(&self, original: &Path, copy: &Path) -> io::Result<bool> {
@@ -631,94 +590,6 @@ fn open_to_flush(path: &Path) -> io::Result<File> {
     opened
 }
 
-/// Contents of a small file that has nothing but these, a date and attributes that every drive
-/// knows. `None` for all others, which only the system copies completely.
-fn read_plain(path: &Path) -> io::Result<Option<(Vec<u8>, Facts)>> {
-    let mut file = OpenOptions::new()
-        .read(true)
-        .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN.0 | FILE_FLAG_OPEN_REPARSE_POINT.0)
-        .open(path)?;
-    let facts = facts(&file.metadata()?, None);
-    // Such as compressed, encrypted, sparse, or kept in the cloud.
-    let peculiar = facts.attributes & !(CHANGEABLE | FILE_ATTRIBUTE_NORMAL.0) != 0;
-    if peculiar || facts.kind != ItemKind::File || facts.size > SMALL {
-        return Ok(None);
-    }
-    // Servers copy among themselves, and only what a drive of this kind stores is known here.
-    let journal = volume_of(handle(&file)).is_some_and(|(_, volume)| volume.journal);
-    if !journal || is_remote(&file) || !has_only_contents(&file) {
-        return Ok(None);
-    }
-    let mut contents = Vec::with_capacity(facts.size as usize + 1);
-    file.read_to_end(&mut contents)?;
-    // It is just being written.
-    Ok((contents.len() as u64 == facts.size).then_some((contents, facts)))
-}
-
-/// No alternate data, extended attributes, or properties that belong to the permissions.
-fn has_only_contents(file: &File) -> bool {
-    // Enough for the entry of the contents and the beginning of another one.
-    let mut streams = [0_u64; 16];
-    let size = size_of_val(&streams) as u32;
-    // SAFETY: the buffer is aligned for the structure and has the size given.
-    let listed = unsafe {
-        let to = streams.as_mut_ptr().cast();
-        GetFileInformationByHandleEx(handle(file), FileStreamInfo, to, size)
-    };
-    // The first field tells where the next entry is.
-    if listed.is_err() || streams[0] as u32 != 0 {
-        return false;
-    }
-    let Some(native) = native() else { return false };
-    let (mut status, mut attributes) = (IO_STATUS_BLOCK::default(), 0_u32);
-    const EA_SIZE: i32 = 7;
-    // SAFETY: the class answers with one number of this size.
-    let asked = unsafe {
-        let to = (&raw mut attributes).cast();
-        (native.query)(handle(file), &mut status, to, 4, EA_SIZE)
-    };
-    if asked.is_err() || attributes != 0 {
-        return false;
-    }
-    let mut needed = 0;
-    // SAFETY: without a buffer only the size is told.
-    let _ = unsafe {
-        let kind = ATTRIBUTE_SECURITY_INFORMATION.0;
-        GetKernelObjectSecurity(handle(file), kind, None, 0, &mut needed)
-    };
-    needed as usize == size_of::<SECURITY_DESCRIPTOR_RELATIVE>()
-}
-
-type Flush =
-    unsafe extern "system" fn(HANDLE, u32, *const c_void, u32, *mut IO_STATUS_BLOCK) -> NTSTATUS;
-type Query =
-    unsafe extern "system" fn(HANDLE, *mut IO_STATUS_BLOCK, *mut c_void, u32, i32) -> NTSTATUS;
-
-/// Functions that are not part of the usual interface. Looked up while running, because Wine, on
-/// which the tests run as well, does not have all of them.
-struct Native {
-    flush: Flush,
-    query: Query,
-}
-
-fn native() -> Option<&'static Native> {
-    type Unknown = unsafe extern "system" fn() -> isize;
-    static NATIVE: LazyLock<Option<Native>> = LazyLock::new(|| {
-        // SAFETY: the library is part of every process, and these are the types of its functions
-        // `NtFlushBuffersFileEx` and `NtQueryInformationFile`.
-        unsafe {
-            let library = GetModuleHandleW(w!("ntdll.dll")).ok()?;
-            let flush = GetProcAddress(library, s!("NtFlushBuffersFileEx"))?;
-            let query = GetProcAddress(library, s!("NtQueryInformationFile"))?;
-            Some(Native {
-                flush: std::mem::transmute::<Unknown, Flush>(flush),
-                query: std::mem::transmute::<Unknown, Query>(query),
-            })
-        }
-    });
-    NATIVE.as_ref()
-}
-
 #[derive(Clone, Copy)]
 enum WriteOut {
     Contents = 1,
@@ -729,54 +600,30 @@ enum WriteOut {
 /// Hands a file to the drive without waiting until it is safe there. Returns whether that
 /// worked.
 fn write_out(file: &File, what: WriteOut) -> bool {
-    let Some(native) = native() else { return false };
+    type Flush = unsafe extern "system" fn(
+        HANDLE,
+        u32,
+        *const c_void,
+        u32,
+        *mut IO_STATUS_BLOCK,
+    ) -> NTSTATUS;
+    // Looked up while running, because Wine, on which the tests run as well, does not have it.
+    static FLUSH: LazyLock<Option<Flush>> = LazyLock::new(|| {
+        // SAFETY: the library is part of every process, and this is the type of its function
+        // `NtFlushBuffersFileEx`.
+        unsafe {
+            let library = GetModuleHandleW(w!("ntdll.dll")).ok()?;
+            let function = GetProcAddress(library, s!("NtFlushBuffersFileEx"))?;
+            Some(std::mem::transmute::<
+                unsafe extern "system" fn() -> isize,
+                Flush,
+            >(function))
+        }
+    });
+    let Some(flush) = *FLUSH else { return false };
     let mut status = IO_STATUS_BLOCK::default();
     // SAFETY: the handle is open for writing; there are no parameters.
-    unsafe { (native.flush)(handle(file), what as u32, std::ptr::null(), 0, &mut status) }.is_ok()
-}
-
-/// Flushes files together. All contents are written out first. Then the notes about all of them
-/// go into the journal of the drive in few pieces instead of one for each file. In the end each
-/// drive has to empty its own memory only once. Only the drives of this computer that write a
-/// journal can do that.
-fn flush_group(files: &[&File]) -> io::Result<()> {
-    let own = |file: &File| {
-        let known = volume_of(handle(file)).filter(|(_, volume)| volume.journal);
-        known.filter(|_| !is_remote(file)).map(|(drive, _)| drive)
-    };
-    let mut together: Vec<(u64, &File)> = vec![];
-    for file in files {
-        match own(file) {
-            Some(drive) if write_out(file, WriteOut::Contents) => together.push((drive, file)),
-            _ => sync(file)?,
-        }
-    }
-    let mut drives: Vec<(u64, &File)> = vec![];
-    for (drive, file) in together {
-        if !write_out(file, WriteOut::All) {
-            sync(file)?;
-        } else if drives.iter().all(|(known, _)| *known != drive) {
-            drives.push((drive, file));
-        }
-    }
-    drives.iter().try_for_each(|(_, file)| sync(file))
-}
-
-/// Never replaces anything.
-fn rename_by_handle(file: &File, to: &Path) -> io::Result<()> {
-    let name: Vec<u16> = to.as_os_str().encode_wide().collect();
-    let size = size_of::<FILE_RENAME_INFO>() + size_of_val(name.as_slice());
-    let mut memory = vec![0_u64; size.div_ceil(size_of::<u64>())];
-    let info = memory.as_mut_ptr().cast::<FILE_RENAME_INFO>();
-    // SAFETY: the memory is aligned, zero, and large enough for the structure with the name at
-    // its end.
-    unsafe {
-        (*info).FileNameLength = size_of_val(name.as_slice()) as u32;
-        let place = (&raw mut (*info).FileName).cast::<u16>();
-        std::ptr::copy_nonoverlapping(name.as_ptr(), place, name.len());
-        SetFileInformationByHandle(handle(file), FileRenameInfo, info.cast(), size as u32)
-    }
-    .map_err(error)
+    unsafe { flush(handle(file), what as u32, std::ptr::null(), 0, &mut status) }.is_ok()
 }
 
 fn sync(file: &File) -> io::Result<()> {

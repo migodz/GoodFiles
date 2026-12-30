@@ -103,20 +103,6 @@ impl Disk for Portable {
         })
     }
 
-    fn copy_open(
-        &self,
-        from: &Path,
-        to: &Path,
-        step: &mut dyn FnMut(u64) -> Result<()>,
-    ) -> Result<Option<File>> {
-        let failed = |e: io::Error| crate::paths::failed(&e, from);
-        if !fs::symlink_metadata(from).map_err(failed)?.is_file() {
-            return Ok(None);
-        }
-        self.copy(from, to, step)?;
-        File::open(to).map(Some).map_err(failed)
-    }
-
     fn flush(&self, files: &[&Path]) -> io::Result<()> {
         for file in files {
             if !fs::symlink_metadata(file)?.is_symlink() {

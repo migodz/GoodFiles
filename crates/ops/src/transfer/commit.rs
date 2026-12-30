@@ -9,7 +9,6 @@ use crate::paths::{failed, shown};
 use crate::stamp::stamp_of;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
-use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -26,8 +25,6 @@ struct Copied {
     item: Item,
     action: Option<Action>,
     temporary: PathBuf,
-    /// Set as long as the copy is open.
-    file: Option<File>,
     /// The source as it was before.
     expected: Facts,
     copy: Facts,
@@ -35,10 +32,8 @@ struct Copied {
 }
 
 /// An item that is about to get its name.
-struct Place<'a> {
+struct Place {
     from: PathBuf,
-    /// Set when the item is open.
-    file: Option<&'a File>,
     to: PathBuf,
     action: Option<Action>,
     folder: bool,
@@ -85,13 +80,12 @@ pub(super) enum NotPlaced {
     Failed(ErrorInfo),
 }
 
-/// Limits of one group. Larger groups save little and delay the first results.
-const FILES: usize = 64;
+/// Limits of one group. Each one has the drive empty its memory once or twice, which takes far
+/// longer than copying a small file. Larger groups delay the first results.
+const FILES: usize = 256;
 const BYTES: u64 = 64 << 20;
 const TIME: Duration = Duration::from_millis(500);
 const LARGE: u64 = 8 << 20;
-/// Larger files gain nothing from staying open.
-const SMALL: u64 = 1 << 20;
 
 /// Tells the queue about finished work, also when a thread panics.
 struct Taken<'a, 'b>(&'a Run<'b>, usize);
@@ -147,25 +141,17 @@ impl Run<'_> {
             let temporary = self.temporary_name(folder);
             let large = item.facts.kind == ItemKind::File && item.facts.size >= LARGE;
             let _alone = large.then(|| lock(&self.large));
-            let mut step = |more| {
+            with.disk.copy(&item.source, &temporary, &mut |more| {
                 bytes += more;
                 with.control.moved(more)
-            };
-            let mut file = None;
-            if item.facts.kind == ItemKind::File && item.facts.size <= SMALL {
-                file = with.disk.copy_open(&item.source, &temporary, &mut step)?;
-            }
-            if file.is_none() {
-                with.disk.copy(&item.source, &temporary, &mut step)?;
-            }
-            Ok((expected, temporary, file))
+            })?;
+            Ok((expected, temporary))
         })();
         match result {
-            Ok((expected, temporary, file)) => Some(Copied {
+            Ok((expected, temporary)) => Some(Copied {
                 item,
                 action,
                 temporary,
-                file,
                 expected,
                 copy: expected,
                 bytes,
@@ -185,11 +171,7 @@ impl Run<'_> {
 
     fn commit(&self, group: Vec<Copied>) {
         let with = self.with;
-        let written = self.flush_all(
-            (group.iter())
-                .map(|copied| (copied.file.as_ref(), &*copied.temporary))
-                .collect(),
-        );
+        let written = self.flush(group.iter().map(|copied| &*copied.temporary).collect());
         let mut good = vec![];
         for (mut copied, written) in group.into_iter().zip(written) {
             match written.and_then(|()| self.check(&copied)) {
@@ -205,7 +187,6 @@ impl Run<'_> {
             let stamp = Stamp::of(Path::new(""), &copied.copy);
             Place {
                 from: copied.temporary.clone(),
-                file: copied.file.as_ref(),
                 to: copied.item.target.clone(),
                 action: copied.action,
                 folder: false,
@@ -215,13 +196,12 @@ impl Run<'_> {
         });
         let placed = self.place(places.collect());
         let mut arrived = vec![];
-        for (mut copied, placed) in good.into_iter().zip(placed) {
+        for (copied, placed) in good.into_iter().zip(placed) {
             match placed {
                 Ok(placed) => arrived.push((copied, placed)),
                 Err(NotPlaced::Failed(error)) => self.discard(copied, error),
                 Err(NotPlaced::OtherDrive) => self.discard(copied, ErrorCode::Internal.into()),
                 Err(NotPlaced::Taken) => {
-                    copied.file = None;
                     self.remove_temporary(&copied.temporary);
                     with.control.forget(copied.bytes);
                     self.look_again(copied.item);
@@ -235,16 +215,14 @@ impl Run<'_> {
             with.moving() || placed.cleared.is_some()
         };
         let named = arrived.iter().filter(|(_, placed)| needed(placed));
-        let named = named.map(|(copied, placed)| (copied.file.as_ref(), &*placed.to));
-        let flushed = self.flush_all(named.collect());
+        let flushed = self.flush(named.map(|(_, placed)| &*placed.to).collect());
         let durable = if with.moving() {
             flushed
         } else {
             arrived.iter().map(|_| Ok(())).collect()
         };
         let mut settled = vec![];
-        for ((mut copied, placed), durable) in arrived.into_iter().zip(durable) {
-            copied.file = None;
+        for ((copied, placed), durable) in arrived.into_iter().zip(durable) {
             let removed = durable.and_then(|()| {
                 if with.moving() {
                     with.disk.remove_file(&copied.item.source, &copied.expected)
@@ -327,11 +305,10 @@ impl Run<'_> {
     fn check(&self, copied: &Copied) -> Result<Facts> {
         let with = self.with;
         let temporary = &copied.temporary;
-        let facts = match &copied.file {
-            Some(file) => with.disk.facts_open(file, temporary),
-            None => with.disk.facts(temporary),
-        };
-        let facts = facts.map_err(|e| failed(&e, temporary))?;
+        let facts = with
+            .disk
+            .facts(temporary)
+            .map_err(|e| failed(&e, temporary))?;
         let file = facts.kind == ItemKind::File;
         // Without comparing, a source is still not deleted for a copy of another size.
         let mut same = !file || !with.moving() || facts.size == copied.expected.size;
@@ -362,39 +339,15 @@ impl Run<'_> {
 
     /// Flushes all at once, and one by one when that fails to find out which file is at fault.
     pub(super) fn flush(&self, files: Vec<&Path>) -> Vec<Result<()>> {
-        self.flush_all(files.into_iter().map(|path| (None, path)).collect())
-    }
-
-    /// The same for files of which some are open.
-    fn flush_all(&self, files: Vec<(Option<&File>, &Path)>) -> Vec<Result<()>> {
         let disk = self.with.disk;
-        let flush = |files: &[(Option<&File>, &Path)]| {
-            let mut open = vec![];
-            let mut closed = vec![];
-            for (file, path) in files {
-                match file {
-                    Some(file) => open.push((*file, *path)),
-                    None => closed.push(*path),
-                }
-            }
-            if !closed.is_empty() {
-                disk.flush(&closed)?;
-            }
-            if open.is_empty() {
-                Ok(())
-            } else {
-                disk.flush_open(&open)
-            }
-        };
-        if flush(&files).is_ok() {
+        if files.is_empty() || disk.flush(&files).is_ok() {
             return files.iter().map(|_| Ok(())).collect();
         }
-        let alone = |file: &(_, &Path)| flush(&[*file]).map_err(|e| failed(&e, file.1));
-        files.iter().map(alone).collect()
+        let flush = |file: &&Path| disk.flush(&[file]).map_err(|e| failed(&e, file));
+        files.iter().map(flush).collect()
     }
 
-    fn discard(&self, mut copied: Copied, error: ErrorInfo) {
-        copied.file = None;
+    fn discard(&self, copied: Copied, error: ErrorInfo) {
         self.remove_temporary(&copied.temporary);
         self.with.control.forget(copied.bytes);
         self.fail(copied.item, error);
@@ -424,7 +377,6 @@ impl Run<'_> {
             .zip(&stamps)
             .map(|((item, action), stamp)| Place {
                 from: item.source.clone(),
-                file: None,
                 to: item.target.clone(),
                 action: *action,
                 folder: item.facts.is_folder(),
@@ -456,7 +408,7 @@ impl Run<'_> {
 
     /// Announces the new names together, then gives them one by one. The caller settles what
     /// was placed.
-    fn place(&self, mut places: Vec<Place<'_>>) -> Vec<std::result::Result<Placed, NotPlaced>> {
+    fn place(&self, mut places: Vec<Place>) -> Vec<std::result::Result<Placed, NotPlaced>> {
         let mut effects = vec![];
         let mut numbers = vec![2; places.len()];
         let wanted: Vec<PathBuf> = places.iter().map(|place| place.to.clone()).collect();
@@ -493,7 +445,7 @@ impl Run<'_> {
 
     fn place_one(
         &self,
-        mut place: Place<'_>,
+        mut place: Place,
         wanted: &Path,
         number: &mut u32,
         clear: Option<(u64, Existing)>,
@@ -524,10 +476,10 @@ impl Run<'_> {
                 // Before it happens, so that nobody takes the item for somebody else's.
                 self.with.conflicts.brought(&place.to);
             }
-            let result = match place.file {
-                _ if lost => disk.replace(&place.from, &place.to),
-                Some(file) => disk.rename_open(file, &place.from, &place.to),
-                None => disk.rename(&place.from, &place.to),
+            let result = if lost {
+                disk.replace(&place.from, &place.to)
+            } else {
+                disk.rename(&place.from, &place.to)
             };
             let Err(e) = result else {
                 return Ok(Placed {
@@ -567,7 +519,7 @@ impl Run<'_> {
         }
     }
 
-    fn arrival(&self, place: &Place<'_>) -> Option<(Effect, Option<PathBuf>)> {
+    fn arrival(&self, place: &Place) -> Option<(Effect, Option<PathBuf>)> {
         let (source, stamp) = place.record.as_ref()?;
         let effect = self.with.arrival(source, &place.to, *stamp, true);
         Some((effect, place.prepared.then(|| place.from.clone())))
