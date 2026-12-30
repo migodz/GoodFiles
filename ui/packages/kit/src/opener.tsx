@@ -3,6 +3,7 @@ import {
   type MouseEvent,
   type PointerEvent,
   type ReactNode,
+  useRef,
   useState,
 } from "react";
 import { ignoreHeldKey } from "./button";
@@ -36,6 +37,7 @@ interface Props {
  */
 export function Opener({ kind, children, content }: Props) {
   const [opened, setOpened] = useState<Opened | null>(null);
+  const wasOpen = useRef(false);
   const open = (event: { currentTarget: HTMLElement }, byKey: boolean) => {
     if (event.currentTarget.ariaDisabled === "true") return;
     setOpened({ anchor: event.currentTarget, byKey });
@@ -45,13 +47,16 @@ export function Opener({ kind, children, content }: Props) {
     "aria-expanded": opened !== null,
     // With a second press, what is open closes itself.
     onPointerDown: (event) => {
+      wasOpen.current = opened !== null;
       if (event.button === 0 && event.pointerType === "mouse" && !opened) open(event, false);
     },
     // The keyboard goes to what opens, and afterwards back to where it was before.
     onMouseDown: (event) => event.preventDefault(),
     onKeyDown: (event) => {
       ignoreHeldKey(event);
-      if (event.key !== "ArrowDown" || event.altKey || event.ctrlKey || kind === "dialog") return;
+      const up = event.key === "ArrowUp" && kind === "listbox";
+      const down = event.key === "ArrowDown" && kind !== "dialog";
+      if ((!up && !down) || event.ctrlKey || (event.altKey && kind !== "listbox")) return;
       event.preventDefault();
       event.stopPropagation();
       open(event, true);
@@ -59,7 +64,9 @@ export function Opener({ kind, children, content }: Props) {
     // From the keyboard, a finger or a screen reader.
     onClick: (event) => {
       const { pointerType } = event.nativeEvent as globalThis.PointerEvent;
-      if (pointerType !== "mouse" && !opened) open(event, pointerType !== "touch");
+      const byKey = pointerType === "";
+      // It may have been closed while the finger was still down.
+      if (pointerType !== "mouse" && !opened && (byKey || !wasOpen.current)) open(event, byKey);
     },
   };
   return (

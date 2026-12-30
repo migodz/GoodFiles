@@ -19,6 +19,13 @@ export const tip = (text: string | undefined, { keys, cut = false }: TipOptions 
   "data-tip-cut": cut || undefined,
 });
 
+const ASK = "goodfiles-tip";
+
+/** Shows the tooltip of what is active without having the keyboard, such as a menu entry. */
+export const showTip = (element: Element | null): void => {
+  element?.dispatchEvent(new CustomEvent(ASK, { bubbles: true }));
+};
+
 const DELAY_MS = Number.parseInt(tokens.delay.tooltip, 10);
 /** So soon after one was seen, the next appears at once. */
 const NEXT_MS = 300;
@@ -39,6 +46,7 @@ export function Tooltips() {
     let target: HTMLElement | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let seen = Number.NEGATIVE_INFINITY;
+    let watching: ReturnType<typeof setInterval> | undefined;
 
     const show = () => {
       const element = box.current;
@@ -48,11 +56,20 @@ export function Tooltips() {
       text.current.textContent = words;
       keys.current.textContent = tipKeys ? keysText(tipKeys) : "";
       element.showPopover();
-      placeAt(element, boxOf(target), { side: "below", align: "center", gap: 6 });
+      // Beside a menu, and not over its next entries.
+      const menu = target.closest("[role='menu'], [role='listbox']");
+      if (menu && target !== menu) {
+        const { left, right } = boxOf(menu);
+        const { top, bottom } = boxOf(target);
+        placeAt(element, { left, right, top, bottom }, { side: "right", gap: 6 });
+      } else placeAt(element, boxOf(target), { side: "below", align: "center", gap: 6 });
+      // Nothing tells when what it belongs to is gone.
+      watching = setInterval(() => target?.isConnected || hide(), 200);
       if (performance.now() - seen > NEXT_MS) play(element, { opacity: 0 });
     };
     const hide = () => {
       clearTimeout(timer);
+      clearInterval(watching);
       if (!box.current?.matches(":popover-open")) return;
       box.current.hidePopover();
       seen = performance.now();
@@ -75,6 +92,7 @@ export function Tooltips() {
         if (next?.matches(":focus-visible")) goTo(next);
       },
       focusout: () => goTo(null),
+      [ASK]: (event) => goTo(tipAt(event)),
       // The press says enough. It comes back when the pointer has been elsewhere.
       pointerdown: hide,
       keydown: hide,
