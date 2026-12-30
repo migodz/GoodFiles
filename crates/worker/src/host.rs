@@ -1,7 +1,7 @@
 //! The processes of one kind, as the application sees them.
 
 use crate::process::{LOOK, Process};
-use crate::wire::{self, Request};
+use crate::wire::{Frame, Kind, Request};
 use crate::{Answer, Call, Failure, Profile};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::CancelToken;
@@ -40,6 +40,9 @@ struct State {
 
 impl Workers {
     /// At most `most` processes, each handling one call at a time. None is started yet.
+    ///
+    /// Further calls wait until one is free, so allow for those that take long: a command of
+    /// another application occupies its process until its dialog is closed.
     pub fn new(profile: Profile, most: usize) -> Self {
         let program = std::env::current_exe().ok().map(|application| {
             application.with_file_name(format!("goodfiles-worker{}", std::env::consts::EXE_SUFFIX))
@@ -90,9 +93,20 @@ impl Workers {
     }
 
     /// Takes one process for calls that belong together, such as building a menu and then
-    /// running one of its commands. Dropping the result returns the process.
+    /// running one of its commands, or reading a document page by page to show progress.
+    /// Dropping the result returns the process, with everything that the functions keep in
+    /// it, such as the menu; the first of the calls should replace that.
+    ///
+    /// Prefers a process that has loaded its libraries. When [`Worker::used`] says so and the
+    /// calls end with [`Failure::Crashed`], something earlier may be the cause: begin again
+    /// with [`Workers::reserve_new`] before blaming the file or the extension.
     pub fn reserve(&self, cancel: &CancelToken) -> Result<Worker, Failure> {
         self.take(false, cancel)
+    }
+
+    /// Like [`Workers::reserve`], but always a process that has not handled any call.
+    pub fn reserve_new(&self, cancel: &CancelToken) -> Result<Worker, Failure> {
+        self.take(true, cancel)
     }
 
     fn take(&self, fresh: bool, cancel: &CancelToken) -> Result<Worker, Failure> {
@@ -100,6 +114,8 @@ impl Workers {
         let mut state = shared.lock();
         loop {
             if cancel.is_cancelled() {
+                // The news that woke this call may be meant for another one.
+                shared.freed.notify_one();
                 return Err(Failure::Cancelled);
             }
             // The one used last, so that the others can end.
@@ -190,30 +206,57 @@ impl Worker {
         self.process.as_ref().map(Process::id)
     }
 
+    /// Whether the process has handled calls, also before it was reserved.
+    pub fn used(&self) -> bool {
+        self.used
+    }
+
     /// Calls a function in this process, once. After a crash, a missing answer or a
-    /// cancellation the process is gone, and further calls fail with [`Failure::Crashed`].
+    /// cancellation of a running call the process is gone, and further calls fail with
+    /// [`Failure::Crashed`].
     pub fn call<C: Call>(
         &mut self,
         params: &C::Params,
         cancel: &CancelToken,
     ) -> Result<Answer<C::Result>, Failure> {
-        let internal = || Failure::Refused(ErrorInfo::new(ErrorCode::Internal));
         let request = Request {
             name: C::NAME.to_owned(),
             limited: C::LIMIT.is_some(),
-            params: serde_json::to_value(params).map_err(|_| internal())?,
+            params: serde_json::to_value(params).map_err(|_| refused(ErrorCode::Internal))?,
         };
-        let request = wire::encode(&request, &[]).map_err(|_| internal())?;
+        let request =
+            Frame::new(Kind::Call, &request, vec![]).map_err(|_| refused(ErrorCode::TooLarge))?;
         let process = self.process.as_mut().ok_or(Failure::Crashed)?;
-        let answer = process.call(request, C::LIMIT, cancel);
+        // Nothing may begin that the user no longer wants.
+        if cancel.is_cancelled() {
+            return Err(Failure::Cancelled);
+        }
         self.used = true;
+        let answer = process
+            .call(request, C::LIMIT, cancel)
+            .and_then(understand::<C>);
         if !matches!(answer, Ok(_) | Err(Failure::Refused(_))) {
+            process.end();
             self.process = None;
         }
-        let (result, bytes) = answer?;
-        let result = serde_json::from_value(result).map_err(|_| internal())?;
-        Ok(Answer { result, bytes })
+        answer
     }
+}
+
+fn refused(code: ErrorCode) -> Failure {
+    Failure::Refused(code.into())
+}
+
+/// Reads the text as the type it should have and nothing else, because the process may be
+/// under the control of a malicious file.
+fn understand<C: Call>(frame: Frame) -> Result<Answer<C::Result>, Failure> {
+    let Frame { kind, text, bytes } = frame;
+    if kind == Kind::Failed {
+        let error: ErrorInfo = serde_json::from_slice(&text).map_err(|_| Failure::Crashed)?;
+        return Err(Failure::Refused(error));
+    }
+    let result = serde_json::from_slice(&text).map_err(|_| Failure::Crashed)?;
+    Ok(Answer { result, bytes })
 }
 
 impl Drop for Worker {

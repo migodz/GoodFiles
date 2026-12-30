@@ -46,12 +46,22 @@ call!(Port(()) -> u16);
 call!(SleepUnlimited(u64) -> (), None);
 call!(Print(()) -> ());
 call!(Unregistered(()) -> ());
+call!(LongText(()) -> String);
+// Ends the process soon after the answer.
+call!(EndSoon(()) -> ());
 #[cfg(windows)]
 call!(Write(FilePath) -> bool);
 #[cfg(windows)]
 call!(Launch(()) -> bool);
 #[cfg(windows)]
 call!(Allocate(usize) -> ());
+#[cfg(windows)]
+call!(OpenWindow(()) -> ());
+#[cfg(windows)]
+call!(UseWindow(()) -> String, None);
+// Whether a program started here has the error mode that is given.
+#[cfg(windows)]
+call!(InheritsErrorMode(u32) -> bool);
 
 #[inline(never)]
 fn overflow(depth: u64) -> u64 {
@@ -118,9 +128,22 @@ fn register(_profile: Profile, services: &mut Services) {
     services.add::<Print>(|_, ()| {
         // Where the pipes were; other systems only run the tests and leave them in place.
         #[cfg(windows)]
-        println!("text of a library");
+        {
+            println!("text of a library");
+            windows_only::print_from_c();
+        }
         Ok(().into())
     });
+    services.add::<LongText>(|_, ()| Ok("a".repeat(17 << 20).into()));
+    services.add::<EndSoon>(|_, ()| {
+        std::thread::spawn(|| {
+            std::thread::sleep(SHORT / 5);
+            std::process::exit(0);
+        });
+        Ok(().into())
+    });
+    #[cfg(windows)]
+    windows_only::register(services);
     #[cfg(windows)]
     services.add::<Write>(|_, path| Ok(std::fs::write(path.0, "changed").is_ok().into()));
     #[cfg(windows)]
@@ -164,13 +187,23 @@ fn wait_until_closed(port: u16) -> Duration {
     start.elapsed()
 }
 
+fn not_unicode() -> FilePath {
+    #[cfg(windows)]
+    let name: std::ffi::OsString = std::os::windows::ffi::OsStringExt::from_wide(&[0xD800, 0x61]);
+    #[cfg(not(windows))]
+    let name: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(vec![0xFF, 0x61]);
+    assert!(name.to_str().is_none());
+    FilePath(name.into())
+}
+
 fn a_call_returns_its_result_and_binary_contents() {
     for profile in [Profile::Files, Profile::Extensions] {
         let workers = of(profile, 1);
-        let path = FilePath("D:\\工作\\图片.jpg".into());
-        let answer = workers.call::<Reverse>(&path, &CancelToken::new()).unwrap();
-        assert_eq!(answer.result, path);
-        assert_eq!(answer.bytes, vec![7; 3_000_000]);
+        for path in [FilePath("D:\\工作\\图片.jpg".into()), not_unicode()] {
+            let answer = workers.call::<Reverse>(&path, &CancelToken::new()).unwrap();
+            assert_eq!(answer.result, path);
+            assert_eq!(answer.bytes, vec![7; 3_000_000]);
+        }
         go::<Print>(&workers, ()).unwrap();
         assert_eq!(go::<Count>(&workers, ()).unwrap(), 1);
     }
@@ -189,13 +222,15 @@ fn an_error_or_panic_ends_only_the_call() {
     assert_eq!(error.code, ErrorCode::Internal);
     let error = refused(go::<Unregistered>(&workers, ()));
     assert_eq!(error.code, ErrorCode::UnknownCommand);
+    let error = refused(go::<LongText>(&workers, ()).map(|_| ()));
+    assert_eq!(error.code, ErrorCode::TooLarge);
     // The same process as before.
     assert_eq!(go::<Count>(&workers, ()).unwrap(), 2);
 }
 
 fn a_crash_is_reported_and_the_next_call_works() {
-    let workers = workers(1);
-    for _ in 0..2 {
+    for profile in [Profile::Files, Profile::Extensions] {
+        let workers = of(profile, 1);
         let start = Instant::now();
         assert!(matches!(go::<Abort>(&workers, ()), Err(Failure::Crashed)));
         assert!(matches!(go::<Overflow>(&workers, 0), Err(Failure::Crashed)));
@@ -213,6 +248,28 @@ fn a_crash_caused_by_an_earlier_call_is_not_blamed_on_the_next() {
     let workers = workers(1);
     go::<Count>(&workers, ()).unwrap();
     go::<CrashWhenUsed>(&workers, ()).unwrap();
+
+    // Calls that belong together cannot be repeated one by one; their caller begins again.
+    go::<Count>(&workers, ()).unwrap();
+    let cancel = CancelToken::new();
+    let mut worker = workers.reserve(&cancel).unwrap();
+    assert!(worker.used());
+    let crash = worker.call::<CrashWhenUsed>(&(), &cancel);
+    assert!(matches!(crash, Err(Failure::Crashed)));
+    drop(worker);
+    go::<Count>(&workers, ()).unwrap();
+    let mut worker = workers.reserve_new(&cancel).unwrap();
+    assert!(!worker.used());
+    worker.call::<CrashWhenUsed>(&(), &cancel).unwrap();
+    assert!(worker.used());
+}
+
+fn a_process_that_ended_while_idle_is_replaced() {
+    let workers = workers(1);
+    go::<EndSoon>(&workers, ()).unwrap();
+    std::thread::sleep(SHORT);
+    let worker = workers.reserve(&CancelToken::new()).unwrap();
+    assert!(!worker.used());
 }
 
 fn a_hanging_call_ends_after_its_limit() {
@@ -251,6 +308,18 @@ fn cancelling_stops_a_running_and_a_waiting_call() {
     }
     wait_until_closed(port);
     assert_eq!(go::<Count>(&workers, ()).unwrap(), 1);
+}
+
+fn nothing_begins_after_a_cancellation() {
+    let workers = workers(1);
+    let cancel = CancelToken::new();
+    let mut worker = workers.reserve(&cancel).unwrap();
+    cancel.cancel();
+    let result = worker.call::<Count>(&(), &cancel);
+    assert!(matches!(result, Err(Failure::Cancelled)));
+    // The process was not told about it and can go on.
+    let count = worker.call::<Count>(&(), &CancelToken::new());
+    assert_eq!(count.unwrap().result, 1);
 }
 
 fn calls_run_side_by_side_up_to_the_limit() {
@@ -301,9 +370,15 @@ fn idle_processes_end() {
     wait_until_closed(port);
 }
 
-fn a_missing_program_is_an_error() {
+fn a_program_that_does_not_start_is_an_error() {
     let workers = workers(1).program("/nowhere/goodfiles-worker".into());
-    for _ in 0..2 {
+    // Starts, but is not ours, like a process that could not be prepared.
+    let other = if cfg!(windows) {
+        std::env::var("COMSPEC").unwrap()
+    } else {
+        "/bin/false".to_owned()
+    };
+    for workers in [workers.clone(), workers.program(other.into())] {
         let failure = go::<Count>(&workers, ()).unwrap_err();
         assert!(matches!(failure, Failure::NotStarted(_)));
         assert_eq!(ErrorInfo::from(failure).code, ErrorCode::Unavailable);
@@ -366,6 +441,120 @@ fn the_files_process_has_few_rights() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// A menu lives across calls on the thread that built it, and its windows get messages.
+#[cfg(windows)]
+fn extensions_find_what_they_need() {
+    let workers = of(Profile::Extensions, 1);
+    let cancel = CancelToken::new();
+    let mut menu = workers.reserve(&cancel).unwrap();
+    menu.call::<OpenWindow>(&(), &cancel).unwrap();
+    std::thread::sleep(SHORT);
+    let text = menu.call::<UseWindow>(&(), &cancel).unwrap().result;
+    assert_eq!(text, "图片");
+
+    let ours = windows_only::error_mode();
+    assert!(go::<InheritsErrorMode>(&workers, ours).unwrap());
+}
+
+#[cfg(windows)]
+mod windows_only {
+    use super::*;
+    use std::cell::RefCell;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
+    use windows::Win32::System::Diagnostics::Debug::GetErrorMode;
+    use windows::Win32::UI::Shell::{IShellLinkW, ShellLink};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, HWND_MESSAGE, PostMessageW, RegisterClassW, WM_APP,
+        WNDCLASSW,
+    };
+    use windows::core::{HSTRING, w};
+
+    thread_local! {
+        static MESSAGES: Cell<u32> = const { Cell::new(0) };
+        static OBJECT: RefCell<Option<IShellLinkW>> = const { RefCell::new(None) };
+    }
+
+    // SAFETY: As declared in <stdio.h>.
+    unsafe extern "C" {
+        fn puts(text: *const std::ffi::c_char) -> i32;
+        fn fflush(stream: *mut std::ffi::c_void) -> i32;
+    }
+
+    pub fn print_from_c() {
+        // SAFETY: The text ends with a zero; no stream means all of them.
+        unsafe {
+            assert!(puts(c"text of a C library".as_ptr()) >= 0);
+            assert_eq!(fflush(std::ptr::null_mut()), 0);
+        }
+    }
+
+    pub fn error_mode() -> u32 {
+        // SAFETY: Only reads a value.
+        unsafe { GetErrorMode() }
+    }
+
+    unsafe extern "system" fn receive(window: HWND, message: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+        if message == WM_APP {
+            MESSAGES.set(MESSAGES.get() + 1);
+        }
+        // SAFETY: The parameters are those that Windows passed.
+        unsafe { DefWindowProcW(window, message, w, l) }
+    }
+
+    pub fn register(services: &mut Services) {
+        services.add::<OpenWindow>(|_, ()| {
+            let class = WNDCLASSW {
+                lpfnWndProc: Some(receive),
+                lpszClassName: w!("gf-worker-test"),
+                ..Default::default()
+            };
+            // SAFETY: The class and its function live as long as the process.
+            unsafe {
+                assert_ne!(RegisterClassW(&class), 0);
+                let window = CreateWindowExW(
+                    Default::default(),
+                    class.lpszClassName,
+                    None,
+                    Default::default(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    Some(HWND_MESSAGE),
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap();
+                PostMessageW(Some(window), WM_APP, WPARAM(0), LPARAM(0)).unwrap();
+                let object: IShellLinkW =
+                    CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).unwrap();
+                object.SetDescription(&HSTRING::from("图片")).unwrap();
+                OBJECT.set(Some(object));
+            }
+            // Not before the call has ended.
+            assert_eq!(MESSAGES.get(), 0);
+            Ok(().into())
+        });
+        services.add::<UseWindow>(|_, ()| {
+            assert_eq!(MESSAGES.get(), 1);
+            let mut text = [0; 64];
+            OBJECT.with_borrow(|object| {
+                // SAFETY: Same thread as above; the length of the text is passed along.
+                unsafe { object.as_ref().unwrap().GetDescription(&mut text) }.unwrap();
+            });
+            let length = text.iter().position(|&unit| unit == 0).unwrap();
+            Ok(String::from_utf16(&text[..length]).unwrap().into())
+        });
+        services.add::<InheritsErrorMode>(|_, expected| {
+            let mut started = Command::new(std::env::current_exe().unwrap());
+            let status = started.arg("error-mode").status().unwrap();
+            Ok((status.code() == Some(expected.cast_signed())).into())
+        });
+    }
+}
+
 macro_rules! tests {
     ($($(#[$on:meta])* $test:ident),* $(,)?) => {
         [$($(#[$on])* (stringify!($test), $test as fn())),*]
@@ -376,6 +565,8 @@ fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.iter().map(String::as_str).collect::<Vec<_>>()[..] {
         ["files" | "extensions"] => return gf_worker::run(register),
+        #[cfg(windows)]
+        ["error-mode"] => std::process::exit(windows_only::error_mode().cast_signed()),
         ["application", during] => {
             application(during);
             return ExitCode::SUCCESS;
@@ -387,16 +578,20 @@ fn main() -> ExitCode {
         an_error_or_panic_ends_only_the_call,
         a_crash_is_reported_and_the_next_call_works,
         a_crash_caused_by_an_earlier_call_is_not_blamed_on_the_next,
+        a_process_that_ended_while_idle_is_replaced,
         a_hanging_call_ends_after_its_limit,
         progress_extends_the_limit,
         cancelling_stops_a_running_and_a_waiting_call,
+        nothing_begins_after_a_cancellation,
         calls_run_side_by_side_up_to_the_limit,
         a_reserved_process_belongs_to_one_user,
         idle_processes_end,
-        a_missing_program_is_an_error,
+        a_program_that_does_not_start_is_an_error,
         processes_end_with_the_application,
         #[cfg(windows)]
         the_files_process_has_few_rights,
+        #[cfg(windows)]
+        extensions_find_what_they_need,
     ];
     let filter = args.iter().find(|arg| !arg.starts_with('-'));
     let mut failed = false;

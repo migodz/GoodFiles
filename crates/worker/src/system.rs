@@ -3,9 +3,11 @@
 use crate::Profile;
 use std::fs::File;
 use std::io;
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{
+    AsRawHandle, BorrowedHandle, FromRawHandle, IntoRawHandle, OwnedHandle,
+};
 use std::sync::mpsc::{Receiver, TryRecvError};
-use windows::Win32::Foundation::{HANDLE, LUID};
+use windows::Win32::Foundation::{HANDLE, HANDLE_FLAG_INHERIT, LUID, SetHandleInformation};
 use windows::Win32::Security::{
     AdjustTokenPrivileges, CreateWellKnownSid, GetLengthSid, GetTokenInformation,
     LUID_AND_ATTRIBUTES, LookupPrivilegeValueW, PSID, SE_CHANGE_NOTIFY_NAME, SE_PRIVILEGE_REMOVED,
@@ -18,7 +20,8 @@ use windows::Win32::System::Console::{
     GetStdHandle, STD_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
 };
 use windows::Win32::System::Diagnostics::Debug::{
-    SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX, SetErrorMode,
+    EXCEPTION_POINTERS, SEM_FAILCRITICALERRORS, SEM_NOGPFAULTERRORBOX, SEM_NOOPENFILEERRORBOX,
+    SetErrorMode, SetThreadErrorMode, SetUnhandledExceptionFilter,
 };
 use windows::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_PROCESS_MEMORY,
@@ -43,29 +46,37 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const MOST_MEMORY: usize = 2 << 30;
 
 /// Prepares the process for its work. When this fails, it must not handle any call.
+///
+/// A crash must end the process at once, without a dialog or a report that delays the answer.
 pub fn enter(profile: Profile) -> io::Result<()> {
-    // SAFETY: Plain values. A crash then ends the process at once, without a dialog or a report
-    // that would delay the answer to the user.
-    unsafe {
-        SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
-    }
+    let quiet = SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX;
     match profile {
         Profile::Files => {
+            // SAFETY: A plain value.
+            unsafe { SetErrorMode(quiet) };
             limit_memory()?;
             give_up_rights()?;
             // SAFETY: First use of COM on this thread, which keeps it until the process ends.
             unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }.ok()?;
         }
         Profile::Extensions => {
-            // SAFETY: As above; no window exists yet. The first call fails only when a manifest
-            // already sets the awareness.
+            // SAFETY: Plain values and a function that lives as long as the process. Programs
+            // that an extension starts would inherit the error mode of the process, but not
+            // these two. No window exists yet; setting the awareness fails only when a manifest
+            // already did.
             unsafe {
+                SetThreadErrorMode(quiet, None)?;
+                SetUnhandledExceptionFilter(Some(end_after_crash));
                 let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
                 OleInitialize(None)?;
             }
         }
     }
     Ok(())
+}
+
+unsafe extern "system" fn end_after_crash(_: *const EXCEPTION_POINTERS) -> i32 {
+    terminate(1)
 }
 
 /// A small file can describe an enormous picture; then the decoder runs out of memory and not
@@ -177,27 +188,52 @@ fn remove_privileges(token: HANDLE) -> io::Result<()> {
     Ok(())
 }
 
-pub fn terminate() {
+pub fn terminate(code: u32) -> ! {
     // SAFETY: Ends this process; nothing runs after it.
-    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    let _ = unsafe { TerminateProcess(GetCurrentProcess(), code) };
+    std::process::abort()
+}
+
+// SAFETY: As declared in <io.h> of the C runtime, which every Rust program on Windows uses.
+unsafe extern "C" {
+    fn _open_osfhandle(handle: isize, flags: i32) -> i32;
+    fn _dup2(from: i32, to: i32) -> i32;
 }
 
 pub fn take_pipes() -> io::Result<(File, File)> {
-    Ok((take(STD_INPUT_HANDLE)?, take(STD_OUTPUT_HANDLE)?))
+    // Takes the place of the pipes until the process ends.
+    let nothing = File::options().read(true).write(true).open("NUL")?;
+    let nothing = nothing.into_raw_handle();
+    // SAFETY: The handle is open and now belongs to the C runtime.
+    let descriptor = unsafe { _open_osfhandle(nothing as isize, 0) };
+    if descriptor < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let nothing = HANDLE(nothing);
+    Ok((
+        take(STD_INPUT_HANDLE, 0, nothing, descriptor)?,
+        take(STD_OUTPUT_HANDLE, 1, nothing, descriptor)?,
+    ))
 }
 
-fn take(which: STD_HANDLE) -> io::Result<File> {
-    // SAFETY: Runs before anything else in the process, so nothing else uses the handle. It is
-    // closed by its new owner; the copy cannot be inherited by programs that an extension
-    // starts, which would keep the pipe open.
+/// Returns a copy of the pipe that programs started by an extension do not inherit; otherwise
+/// they would keep it open. `number` is the C runtime's descriptor for the pipe. The runtime
+/// has kept the handle since the process started, so it has to be the one that closes it.
+fn take(which: STD_HANDLE, number: i32, nothing: HANDLE, descriptor: i32) -> io::Result<File> {
+    // SAFETY: Runs before anything else in the process, so nothing else uses the handle. The
+    // C runtime owns it and is asked to replace it; both descriptors are valid numbers.
     unsafe {
         let handle = GetStdHandle(which)?;
-        SetStdHandle(which, HANDLE::default())?;
         if handle.is_invalid() {
             return Err(io::ErrorKind::BrokenPipe.into());
         }
-        let inherited = OwnedHandle::from_raw_handle(handle.0);
-        Ok(inherited.try_clone()?.into())
+        let pipe = BorrowedHandle::borrow_raw(handle.0).try_clone_to_owned()?;
+        SetHandleInformation(handle, HANDLE_FLAG_INHERIT.0, Default::default())?;
+        SetStdHandle(which, nothing)?;
+        if _dup2(descriptor, number) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(pipe.into())
     }
 }
 

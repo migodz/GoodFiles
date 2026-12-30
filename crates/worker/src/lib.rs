@@ -34,7 +34,11 @@
 //! // let pages = workers.call::<CountPages>(&params, &cancel)?.result;
 //! ```
 //!
-//! Every process handles one call at a time, so a crash concerns exactly one file.
+//! Every process handles one call at a time, so a crash concerns exactly one file. Calls wait
+//! for their answer: never make them on a window's thread.
+//!
+//! Tests of a module can start the test program itself as the separate process, as
+//! `tests/isolation.rs` does, because `goodfiles-worker` is not built for them.
 
 mod host;
 mod process;
@@ -85,8 +89,10 @@ impl<T> From<T> for Answer<T> {
 /// What the separate process may do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Profile {
-    /// Reads files that nobody checked. It cannot change files or settings of the user, start
-    /// programs, or use more than 2 GB of memory. Calls run in a multithreaded COM apartment.
+    /// Reads files that nobody checked. It cannot start programs, change settings, or use more
+    /// than 2 GB of memory. Windows also refuses it to change files on drives that have
+    /// permissions, such as NTFS. FAT and exFAT have none, so there it is only our own code that
+    /// does not write. Calls run in a multithreaded COM apartment.
     Files,
     /// Runs extensions of other applications, with the rights of the user. Calls run on a
     /// single-threaded COM apartment that handles window messages between calls.
@@ -115,7 +121,7 @@ pub enum Failure {
     /// Nothing was heard within [`Call::LIMIT`]; the process was ended.
     NoAnswer,
     Cancelled,
-    /// The process could not be started.
+    /// The process could not be started, or not be prepared. Says nothing about the file.
     NotStarted(std::io::Error),
 }
 

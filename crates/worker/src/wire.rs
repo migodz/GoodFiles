@@ -1,15 +1,42 @@
-//! What goes through the pipes: a frame is two lengths (`u32`, little endian), a JSON text
-//! and binary contents.
+//! What goes through the pipes: frames of a kind, two lengths (`u32`, little endian), a JSON
+//! text and binary contents.
 
-use gf_contracts::ErrorInfo;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 use std::ffi::OsString;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
-const LONGEST_TEXT: u32 = 256 << 20;
+/// Once read, a JSON text can take many times its length in memory, so it stays short. Long
+/// contents belong in the binary part.
+const LONGEST_TEXT: u32 = 16 << 20;
 const LONGEST_BYTES: u32 = 1 << 30;
+/// Reserved at once for binary contents; more only when it arrives.
+const RESERVED: u32 = 32 << 20;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Kind {
+    /// To the separate process, with a [`Request`].
+    Call,
+    /// The process has started and gave up the rights it does not need.
+    Ready,
+    /// The call goes on.
+    Alive,
+    /// With the result.
+    Done,
+    /// With an `ErrorInfo`.
+    Failed,
+}
+
+impl Kind {
+    const ALL: [Self; 5] = [
+        Self::Call,
+        Self::Ready,
+        Self::Alive,
+        Self::Done,
+        Self::Failed,
+    ];
+}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Request {
@@ -19,58 +46,69 @@ pub(crate) struct Request {
     pub params: Value,
 }
 
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Reply {
-    /// The call goes on.
-    Alive,
-    /// The binary contents follow in the same frame.
-    Done(Value),
-    Failed(ErrorInfo),
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct Frame {
+    pub kind: Kind,
+    /// JSON, or empty.
+    pub text: Vec<u8>,
+    pub bytes: Vec<u8>,
 }
 
-pub(crate) fn encode(message: &impl Serialize, bytes: &[u8]) -> io::Result<Vec<u8>> {
-    let too_long = |_| io::Error::from(io::ErrorKind::FileTooLarge);
-    let mut frame = vec![0; 8];
-    serde_json::to_writer(&mut frame, message)?;
-    let text = u32::try_from(frame.len() - 8).map_err(too_long)?;
-    let binary = u32::try_from(bytes.len()).map_err(too_long)?;
-    if text > LONGEST_TEXT || binary > LONGEST_BYTES {
-        return Err(io::ErrorKind::FileTooLarge.into());
+impl Frame {
+    /// Fails with `FileTooLarge` for contents that do not fit in a frame.
+    pub fn new(kind: Kind, message: &impl Serialize, bytes: Vec<u8>) -> io::Result<Self> {
+        let text = serde_json::to_vec(message)?;
+        if text.len() > LONGEST_TEXT as usize || bytes.len() > LONGEST_BYTES as usize {
+            return Err(io::ErrorKind::FileTooLarge.into());
+        }
+        Ok(Self { kind, text, bytes })
     }
-    frame[..4].copy_from_slice(&text.to_le_bytes());
-    frame[4..8].copy_from_slice(&binary.to_le_bytes());
-    frame.extend_from_slice(bytes);
-    Ok(frame)
-}
 
-pub(crate) fn write(
-    pipe: &mut impl Write,
-    message: &impl Serialize,
-    bytes: &[u8],
-) -> io::Result<()> {
-    pipe.write_all(&encode(message, bytes)?)?;
-    pipe.flush()
-}
-
-/// The other side is not trusted: memory grows with what really arrives, not with what the
-/// lengths promise.
-pub(crate) fn read<T: for<'a> Deserialize<'a>>(pipe: &mut impl Read) -> io::Result<(T, Vec<u8>)> {
-    let mut length = [0; 4];
-    pipe.read_exact(&mut length)?;
-    let text = u32::from_le_bytes(length);
-    pipe.read_exact(&mut length)?;
-    let bytes = u32::from_le_bytes(length);
-    if text > LONGEST_TEXT || bytes > LONGEST_BYTES {
-        return Err(io::ErrorKind::InvalidData.into());
+    pub fn empty(kind: Kind) -> Self {
+        Self {
+            kind,
+            text: vec![],
+            bytes: vec![],
+        }
     }
-    let text = read_part(pipe, text)?;
-    let message = serde_json::from_slice(&text)?;
-    Ok((message, read_part(pipe, bytes)?))
+
+    pub fn write(&self, pipe: &mut impl Write) -> io::Result<()> {
+        let mut head = Vec::with_capacity(9 + self.text.len());
+        head.push(self.kind as u8);
+        for part in [&self.text, &self.bytes] {
+            let length = u32::try_from(part.len()).map_err(|_| io::ErrorKind::FileTooLarge)?;
+            head.extend_from_slice(&length.to_le_bytes());
+        }
+        head.extend_from_slice(&self.text);
+        pipe.write_all(&head)?;
+        pipe.write_all(&self.bytes)?;
+        pipe.flush()
+    }
+
+    /// The other side is not trusted: memory grows with what really arrives, not with what
+    /// the lengths promise.
+    pub fn read(pipe: &mut impl Read) -> io::Result<Self> {
+        let mut kind = [0; 1];
+        pipe.read_exact(&mut kind)?;
+        let mut lengths = [[0; 4]; 2];
+        for length in &mut lengths {
+            pipe.read_exact(length)?;
+        }
+        let [text, bytes] = lengths.map(u32::from_le_bytes);
+        let kind = Kind::ALL.get(usize::from(kind[0]));
+        match kind {
+            Some(&kind) if text <= LONGEST_TEXT && bytes <= LONGEST_BYTES => Ok(Self {
+                kind,
+                text: read_part(pipe, text)?,
+                bytes: read_part(pipe, bytes)?,
+            }),
+            _ => Err(io::ErrorKind::InvalidData.into()),
+        }
+    }
 }
 
 fn read_part(pipe: &mut impl Read, length: u32) -> io::Result<Vec<u8>> {
-    let mut part = Vec::with_capacity(length.min(1 << 20) as usize);
+    let mut part = Vec::with_capacity(length.min(RESERVED) as usize);
     pipe.take(length.into()).read_to_end(&mut part)?;
     if part.len() == length as usize {
         Ok(part)
@@ -150,25 +188,33 @@ mod tests {
     #[test]
     fn frames_keep_text_and_binary_contents() {
         let mut pipe = Vec::new();
-        write(&mut pipe, &"图片", &[1, 2, 3]).unwrap();
-        write(&mut pipe, &"", &[]).unwrap();
+        let first = Frame::new(Kind::Done, &"图片", vec![1, 2, 3]).unwrap();
+        first.write(&mut pipe).unwrap();
+        Frame::empty(Kind::Ready).write(&mut pipe).unwrap();
         let mut pipe = pipe.as_slice();
-        let first: (String, _) = read(&mut pipe).unwrap();
-        assert_eq!(first, ("图片".into(), vec![1, 2, 3]));
-        let second: (String, _) = read(&mut pipe).unwrap();
-        assert_eq!(second, (String::new(), vec![]));
-        assert!(read::<String>(&mut pipe).is_err());
+        assert_eq!(Frame::read(&mut pipe).unwrap(), first);
+        assert_eq!(Frame::read(&mut pipe).unwrap(), Frame::empty(Kind::Ready));
+        assert!(Frame::read(&mut pipe).is_err());
     }
 
     #[test]
-    fn false_lengths_are_refused() {
+    fn false_frames_are_refused() {
         // Cut off.
-        let mut frame = encode(&"text", &[7; 100]).unwrap();
+        let mut frame = Vec::new();
+        let whole = Frame::new(Kind::Done, &"text", vec![7; 100]).unwrap();
+        whole.write(&mut frame).unwrap();
         frame.pop();
-        assert!(read::<String>(&mut frame.as_slice()).is_err());
-        // Promises more than any answer has.
-        let frame = [0xFF; 64];
-        assert!(read::<String>(&mut frame.as_slice()).is_err());
+        assert!(Frame::read(&mut frame.as_slice()).is_err());
+        // An unknown kind.
+        assert!(Frame::read(&mut [0xFF, 0, 0, 0, 0, 0, 0, 0, 0].as_slice()).is_err());
+        // A text that would take gigabytes once read, although all of it arrives.
+        let length = LONGEST_TEXT + 1;
+        let mut frame = vec![Kind::Done as u8];
+        frame.extend_from_slice(&length.to_le_bytes());
+        frame.extend_from_slice(&[0; 4]);
+        frame.resize(frame.len() + length as usize, b' ');
+        let error = Frame::read(&mut frame.as_slice()).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
     }
 
     #[test]

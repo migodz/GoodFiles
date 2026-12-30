@@ -1,6 +1,6 @@
 //! The side of the separate process.
 
-use crate::wire::{self, Reply, Request};
+use crate::wire::{Frame, Kind, Request};
 use crate::{Answer, Call, Profile};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use serde_json::Value;
@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-type Handler = Box<dyn Fn(&Task, Value) -> Result<(Value, Vec<u8>), ErrorInfo>>;
+type Handler = Box<dyn Fn(&Task, Value) -> Result<Frame, ErrorInfo>>;
 
 /// The functions that this process offers.
 #[derive(Default)]
@@ -24,6 +24,12 @@ pub struct Services(HashMap<&'static str, Handler>);
 impl Services {
     /// Functions run on the main thread, one at a time, and may keep something for the next
     /// call, such as an open menu. A panic is reported as `internal` and ends only the call.
+    /// The JSON text of a result may have up to 16 MB, its binary contents up to 1 GB; longer
+    /// ones are reported as `tooLarge`.
+    ///
+    /// The process may end as soon as a function has returned and no other call follows.
+    /// A function that starts threads or opens windows, or runs an extension that does, waits
+    /// for them; its call then has no [`Call::LIMIT`].
     pub fn add<C: Call>(
         &mut self,
         handler: impl Fn(&Task, C::Params) -> Result<Answer<C::Result>, ErrorInfo> + 'static,
@@ -32,15 +38,18 @@ impl Services {
             let params = serde_json::from_value(params)
                 .map_err(|_| ErrorInfo::new(ErrorCode::InvalidRequest))?;
             let Answer { result, bytes } = handler(task, params)?;
-            let result =
-                serde_json::to_value(result).map_err(|_| ErrorInfo::new(ErrorCode::Internal))?;
-            Ok((result, bytes))
+            Frame::new(Kind::Done, &result, bytes).map_err(|error| {
+                ErrorInfo::new(match error.kind() {
+                    io::ErrorKind::FileTooLarge => ErrorCode::TooLarge,
+                    _ => ErrorCode::Internal,
+                })
+            })
         });
         let previous = self.0.insert(C::NAME, handler);
         debug_assert!(previous.is_none(), "{} is registered twice", C::NAME);
     }
 
-    fn run(&self, task: &Task, request: Request) -> Result<(Value, Vec<u8>), ErrorInfo> {
+    fn run(&self, task: &Task, request: Request) -> Result<Frame, ErrorInfo> {
         let handler = self
             .0
             .get(request.name.as_str())
@@ -63,7 +72,7 @@ impl Task {
         if self.told.get().elapsed() >= Duration::from_secs(1) {
             self.told.set(Instant::now());
             // Fails only when the application is gone; then this process ends as well.
-            let _ = wire::write(&mut *self.pipe.borrow_mut(), &Reply::Alive, &[]);
+            let _ = Frame::empty(Kind::Alive).write(&mut *self.pipe.borrow_mut());
         }
     }
 }
@@ -78,10 +87,7 @@ pub fn run(register: impl FnOnce(Profile, &mut Services)) -> ExitCode {
     let Some(profile) = profile else {
         return ExitCode::from(2);
     };
-    match serve(profile, register) {
-        Ok(()) => leave(),
-        Err(_) => ExitCode::FAILURE,
-    }
+    leave(serve(profile, register).is_ok())
 }
 
 fn serve(profile: Profile, register: impl FnOnce(Profile, &mut Services)) -> io::Result<()> {
@@ -95,21 +101,15 @@ fn serve(profile: Profile, register: impl FnOnce(Profile, &mut Services)) -> io:
         told: Cell::new(Instant::now()),
     };
     let inbox = Inbox::open(input, profile)?;
+    Frame::empty(Kind::Ready).write(&mut *task.pipe.borrow_mut())?;
     while let Some(request) = inbox.next() {
         task.told.set(Instant::now());
-        let (reply, bytes) = match services.run(&task, request) {
-            Ok((result, bytes)) => (Reply::Done(result), bytes),
-            Err(error) => (Reply::Failed(error), vec![]),
+        let reply = match services.run(&task, request) {
+            Ok(reply) => reply,
+            Err(error) => Frame::new(Kind::Failed, &error, vec![])?,
         };
         inbox.unlimited.store(false, Ordering::Release);
-        let mut pipe = task.pipe.borrow_mut();
-        match wire::write(&mut *pipe, &reply, &bytes) {
-            Err(error) if error.kind() == io::ErrorKind::FileTooLarge => {
-                let error = ErrorInfo::new(ErrorCode::TooLarge);
-                wire::write(&mut *pipe, &Reply::Failed(error), &[])?;
-            }
-            result => result?,
-        }
+        reply.write(&mut *task.pipe.borrow_mut())?;
     }
     Ok(())
 }
@@ -150,7 +150,10 @@ impl Inbox {
         std::thread::Builder::new()
             .name("requests".into())
             .spawn(move || {
-                while let Ok((request, _)) = wire::read::<Request>(&mut input) {
+                while let Ok(frame) = Frame::read(&mut input) {
+                    let Ok(request) = serde_json::from_slice::<Request>(&frame.text) else {
+                        break;
+                    };
                     unlimited.store(!request.limited, Ordering::Release);
                     if send.send(request).is_err() {
                         break;
@@ -163,7 +166,7 @@ impl Inbox {
                 if !unlimited.load(Ordering::Acquire) {
                     // Time to end in an orderly way, unless the call hangs.
                     std::thread::sleep(Duration::from_secs(1));
-                    leave();
+                    leave(true);
                 }
             })?;
         Ok(inbox)
@@ -179,10 +182,12 @@ impl Inbox {
 }
 
 /// Ends the process without running code of libraries, which may be the reason why it hangs.
-fn leave() -> ! {
+fn leave(orderly: bool) -> ! {
+    let code = u8::from(!orderly).into();
     #[cfg(windows)]
-    crate::system::terminate();
-    std::process::exit(0)
+    crate::system::terminate(code);
+    #[cfg(not(windows))]
+    std::process::exit(code)
 }
 
 /// The pipes to the application. They stop being the standard input and output, so that
