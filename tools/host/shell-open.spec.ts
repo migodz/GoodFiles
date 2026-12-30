@@ -25,7 +25,7 @@ const refused = (sent: Promise<unknown>) =>
 test.beforeAll(async () => {
   folder = mkdtempSync(join(tmpdir(), "goodfiles-files-"));
   mkdirSync(join(folder, "样片"));
-  for (const name of ["说明.txt", "照片.jpg", "程序.exe", "无扩展名"]) {
+  for (const name of ["说明.txt", "照片.jpg", "系统.iso", "程序.exe", "无扩展名"]) {
     writeFileSync(join(folder, name), "sample");
   }
   app = await launch({ exe: appPath(), folder, data });
@@ -52,6 +52,7 @@ test("applications for a text file come with names and pictures, the default fir
 test("each kind of item offers what Windows can do with it", async () => {
   expect(await actions("样片")).toEqual(["openTerminal", "openTerminalAsAdministrator"]);
   expect(await actions("照片.jpg")).toContain("setAsWallpaper");
+  expect(await actions("系统.iso")).toContain("mount");
   expect(await actions("程序.exe")).toContain("runAsAdministrator");
   expect(await actions("无扩展名")).toEqual(["chooseApp"]);
   expect(await actions("说明.txt", "样片")).toEqual([]);
@@ -67,8 +68,8 @@ test("a name without an extension never means the program next to it", async () 
 
 test("what does not apply is refused and says why", async () => {
   const { page } = app;
-  const terminal = { action: "openTerminal" as const, ...items("说明.txt") };
-  expect(await refused(request(page, "shell.performAction", terminal))).toContain("unsupported");
+  const mount = { action: "mount" as const, ...items("说明.txt") };
+  expect(await refused(request(page, "shell.performAction", mount))).toContain("unsupported");
   expect(await refused(request(page, "shell.share", items("样片")))).toContain("unsupported");
   expect(await refused(request(page, "shell.open", { ...items("没有.txt"), app: null }))).toContain(
     "notFound",
