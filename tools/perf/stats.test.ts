@@ -65,6 +65,8 @@ test("key presses that wait for the next frame are worse only when there are mor
   expect(worse(0.06, 0.04)).toBe(false);
   expect(worse(0.05, 0.1)).toBe(true);
   expect(worse(0, 0.05)).toBe(true);
+  // More than chance, but fewer than 4 percentage points.
+  expect(worse(0.01, 0.04)).toBe(false);
 });
 
 test("the same share of slow key presses is worse when they become slower", () => {
