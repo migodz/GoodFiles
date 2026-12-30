@@ -5,6 +5,9 @@
   align-items: center;
   justify-content: center;
   white-space: nowrap;
+  transition:
+    background var(--motion-fast),
+    transform var(--motion-fast) var(--motion-ease-out);
 }
 
 .button {
@@ -49,4 +52,13 @@
 .button:disabled,
 .icon:disabled {
   opacity: 0.4;
+}
+
+.icon:disabled {
+  background: none;
+}
+
+.button:active:not(:disabled),
+.icon:active:not(:disabled) {
+  transform: scale(0.96);
 }

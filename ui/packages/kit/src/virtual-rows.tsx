@@ -1,29 +1,29 @@
-import {
-  memo,
-  type ReactNode,
-  type RefObject,
-  useCallback,
-  useLayoutEffect,
-  useRef,
-  useState,
-} from "react";
+import { memo, type ReactNode, useCallback, useLayoutEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import css from "./virtual-rows.module.css";
+
+/** Scrolls once for each new object: a row into view, or to a position. */
+export type Reveal = { row: number } | { top: number };
 
 interface Props {
   count: number;
   rowHeight: number;
-  /** Element that scrolls. Rows may start below other content inside it. */
-  scroller: RefObject<HTMLElement | null>;
   /**
    * Draws a row from data that is already in memory. Keep the function stable between
    * renders, and change it when row contents change.
    */
   renderRow: (index: number) => ReactNode;
-  /** Scrolls this row into the visible part whenever the number changes. */
-  reveal?: number;
+  reveal?: Reveal | null;
   /** Pixels drawn above and below the visible part. */
   overscan?: number;
 }
+
+/**
+ * The `ScrollArea` around the rows, which may contain other content above them. Looked up in
+ * the document because a ref of an outer element is still empty when the rows first appear.
+ */
+const scrollerOf = (rows: HTMLElement | null) =>
+  rows?.closest<HTMLElement>("[data-scroll-area]") ?? null;
 
 interface Range {
   first: number;
@@ -35,52 +35,51 @@ interface Range {
  * Draws only the rows near the visible part. Rows that leave are reused for rows that enter,
  * so scrolling creates and moves no elements.
  */
-export function VirtualRows({
-  count,
-  rowHeight,
-  scroller,
-  renderRow,
-  reveal,
-  overscan = 800,
-}: Props) {
+export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 800 }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const [range, setRange] = useState<Range>({ first: 0, slots: 0 });
 
   const update = useCallback(() => {
-    const view = scroller.current;
+    const view = scrollerOf(box.current);
     const rows = box.current;
     if (!view || !rows) return;
     const top = view.getBoundingClientRect().top - rows.getBoundingClientRect().top;
     const first = Math.max(0, Math.floor((top - overscan) / rowHeight));
     const slots = Math.ceil((view.clientHeight + 2 * overscan) / rowHeight) + 1;
     setRange((now) => (now.first === first && now.slots === slots ? now : { first, slots }));
-  }, [scroller, rowHeight, overscan]);
+  }, [rowHeight, overscan]);
 
   useLayoutEffect(() => {
-    const view = scroller.current;
+    const view = scrollerOf(box.current);
     if (!view) return;
     update();
-    const resized = new ResizeObserver(update);
+    // Within the event, so that rows appear in the same frame as the new position.
+    const scrolled = () => flushSync(update);
+    const resized = new ResizeObserver(scrolled);
     resized.observe(view);
-    view.addEventListener("scroll", update, { passive: true });
+    view.addEventListener("scroll", scrolled, { passive: true });
     return () => {
       resized.disconnect();
-      view.removeEventListener("scroll", update);
+      view.removeEventListener("scroll", scrolled);
     };
-  }, [scroller, update]);
+  }, [update]);
 
   useLayoutEffect(() => {
-    const view = scroller.current;
+    const view = scrollerOf(box.current);
     const rows = box.current;
-    if (reveal === undefined || !view || !rows) return;
+    if (!reveal || !view || !rows) return;
+    if ("top" in reveal) {
+      view.scrollTop = reveal.top;
+      return;
+    }
     const viewTop = view.getBoundingClientRect().top;
-    const top = rows.getBoundingClientRect().top + reveal * rowHeight - viewTop;
+    const top = rows.getBoundingClientRect().top + reveal.row * rowHeight - viewTop;
     const bottom = top + rowHeight;
     // The first row also shows what stands above the list.
-    if (reveal === 0) view.scrollTop = 0;
+    if (reveal.row === 0) view.scrollTop = 0;
     else if (top < 0) view.scrollTop += top;
     else if (bottom > view.clientHeight) view.scrollTop += bottom - view.clientHeight;
-  }, [scroller, reveal, rowHeight]);
+  }, [reveal, rowHeight]);
 
   const { first, slots } = range;
   const rows: ReactNode[] = [];
