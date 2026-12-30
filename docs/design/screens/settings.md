@@ -170,7 +170,7 @@
 ### 状态与操作
 
 - 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。按 Backspace 清除后停用全局搜索快捷键。
-- 快捷键已被其他应用占用时，该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。
+- 已保存的快捷键因被其他应用占用而未生效时（`GlobalShortcutState.active` 为 `false`），该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。录制的快捷键已被其他应用占用时，保留原有的快捷键，说明为 `settings.shortcuts.conflictInUse`，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。
 
 ## 外观 `settings-appearance`
 
@@ -561,7 +561,8 @@
 | 状态 | 外观 |
 |---|---|
 | 录制 | 键帽处改为宽 200、高 32 的输入框，显示“请按下新的快捷键”（`settings.shortcuts.record`），名称下方显示“按 Esc 取消，按 Backspace 清除”（`settings.shortcuts.recordHint`），行高 58。该命令已更改时，输入框右侧为高 32 的文字按钮“恢复默认”（`settings.shortcuts.restore`） |
-| 与其他应用冲突 | 整行为 `tag-amber-soft` 底，高 58，左右各延伸 14，上下外边距 2，圆角 `radius-preview`。名称下方为 `settings.shortcuts.conflictGlobal`，12 / 20，`tag-amber`。修改按钮改为高 30 的“重新设置”（`settings.shortcuts.reassign`），底色 `surface-raised` |
+| 与其他应用冲突，即已保存的全局搜索快捷键未生效（`GlobalShortcutState.active` 为 `false`） | 整行为 `tag-amber-soft` 底，高 58，左右各延伸 14，上下外边距 2，圆角 `radius-preview`。名称下方为 `settings.shortcuts.conflictGlobal`，12 / 20，`tag-amber`。修改按钮改为高 30 的“重新设置”（`settings.shortcuts.reassign`），底色 `surface-raised` |
+| 已被其他应用占用，只用于全局搜索快捷键 | 录制后 `shell.setGlobalShortcut` 返回 `alreadyExists`。底色同上，说明为 `settings.shortcuts.conflictInUse`，保留原有的组合，保持录制状态 |
 | 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
 | 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态 |
@@ -659,7 +660,7 @@
 |---|---|---|---|---|---|---|
 | “排除的文件夹” | 列表与按钮 | 任意文件夹，包含其子文件夹 | 空 | 立即。从索引、最近使用和缓存中移除已有内容 | 无 | `search.setLocations` |
 | “最近使用的文件”（`settings.privacy.recentFiles.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepRecent` |
-| “搜索记录”（`settings.privacy.searchHistory.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | — |
+| “搜索记录”（`settings.privacy.searchHistory.title`） | 开关 | 开、关 | 开 | 立即。关闭后停止记录，已有记录不再显示 | 无 | `settings.keepSearchHistory` |
 | “操作记录”（`settings.privacy.activity.title`） | 下拉列表 | “保留 {count} 天”（`settings.privacy.activity.keepDays`），天数为 7、30、90、365；“不自动清除”（`settings.privacy.activity.keepForever`），保存为 0 | 30 天 | 立即。缩短期限时，超过期限的记录在下次启动时清除 | 最近使用的记录采用相同的期限 | `settings.historyDays` |
 | “清除全部记录”（`settings.privacy.clear.title`） | 按钮 | — | — | 确认后立即，同时清除最近使用、搜索和操作记录 | 无 | 依次执行 `library.clearRecent`、`library.clearSearchHistory`、`ops.clearJournal` |
 | “访问受保护的文件夹”（`settings.privacy.protected.title`） | 分段控件 | “每次询问”（`settings.privacy.protected.ask`）、“不允许”（`settings.privacy.protected.never`） | 每次询问 | 立即 | 无 | `settings.protectedFolders` |
