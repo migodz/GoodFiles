@@ -3,12 +3,16 @@
 
 use std::fmt;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub trait Work: Send + Sync {
     /// What this program would do on this computer. The window appears with the answer.
     fn start(&self) -> Result<Start, Problem>;
+
+    /// Where the application goes when the person has chosen this folder. Only for a first
+    /// installation.
+    fn folder_in(&self, chosen: &Path) -> PathBuf;
 
     /// Installs, updates or repairs. Leaves the computer as it was unless it succeeds.
     fn install(&self, choice: &Choice, progress: &Progress) -> Result<(), Problem>;
@@ -26,7 +30,8 @@ pub struct Start {
     pub version: String,
     /// Where the application is, or will be unless the person chooses another folder.
     pub folder: PathBuf,
-    pub application: Application,
+    /// The application is open, and closes when the work begins.
+    pub running: bool,
     pub task: Task,
 }
 
@@ -51,14 +56,6 @@ pub enum Installed {
     Newer(String),
 }
 
-/// What closing the application would interrupt.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Application {
-    Closed,
-    Running,
-    Transferring,
-}
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Choice {
     pub folder: PathBuf,
@@ -67,10 +64,10 @@ pub struct Choice {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Step {
-    /// Unpacks and checks the files.
-    Files,
     /// Downloads and installs WebView2, only where it is missing.
     WebView,
+    /// Unpacks and checks the files.
+    Files,
     /// Deletes the files, when uninstalling.
     Remove,
 }
@@ -86,22 +83,49 @@ pub enum Problem {
     AccessDenied {
         folder: PathBuf,
     },
-    /// The package does not match its signed list of files.
+    /// The chosen folder cannot have the application.
+    Folder(Unsuitable),
+    /// The package does not match its signed list of files, or is not there in full.
     Damaged,
+    /// Built without the key that the package is checked with.
+    NoKey,
     WebView,
-    /// Windows is older than `required`, for example `Windows 10 1809`.
+    /// Windows is older than `required`, for example `Windows 10 22H2`.
     Windows {
         required: String,
     },
+    /// The chosen folder has this version already, which stays.
+    Newer {
+        installed: String,
+    },
+    /// The application is copying or changing files, and stays open for that.
+    Busy,
     InUse {
-        /// Name of the application that holds the files, if Windows tells it.
+        /// Name of the program that holds the files, if Windows tells it.
         program: Option<String>,
+    },
+    /// The application is gone, but not all of its data.
+    Data {
+        folder: PathBuf,
     },
     /// Ended because `Progress::canceled` became true.
     Canceled,
     Other {
         code: String,
     },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unsuitable {
+    Network,
+    Removable,
+    /// Belongs to Windows or to all users.
+    System,
+    /// Has the settings and data.
+    Data,
+    TooLong,
+    /// There is no such drive.
+    Unavailable,
 }
 
 impl Problem {
@@ -111,17 +135,19 @@ impl Problem {
         match self {
             Self::Other { .. } => 3,
             Self::DiskFull { .. } => 10,
-            Self::AccessDenied { .. } => 11,
-            Self::Damaged => 12,
+            Self::AccessDenied { .. } | Self::Folder(_) => 11,
+            Self::Damaged | Self::NoKey => 12,
             Self::WebView => 13,
             Self::Windows { .. } => 14,
-            Self::InUse { .. } => 15,
+            Self::InUse { .. } | Self::Busy => 15,
             Self::Canceled => 16,
+            Self::Newer { .. } => EXIT_NEWER,
+            Self::Data { .. } => 18,
         }
     }
 }
 
-/// `--silent` found a newer version installed.
+/// A newer version is installed.
 pub const EXIT_NEWER: u8 = 17;
 
 /// Connects one run with the window that shows it.

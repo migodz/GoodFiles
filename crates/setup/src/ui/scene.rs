@@ -9,7 +9,6 @@ use super::messages::Label;
 use super::model::{Action, Badge, Button, FolderPose, Look, Middle, View};
 use super::text::{Align, Fonts, Style};
 use super::theme::{Color, Theme, radius};
-use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::core::Result;
 
 /// What the pointer or the focus can be on.
@@ -25,8 +24,6 @@ pub enum Spot {
 pub struct Moment {
     /// 0 when the page has just changed, 1 when it is there.
     pub entered: f32,
-    /// How far the picture is from its place, while it moves there from the last page.
-    pub shift: f32,
     pub pose: FolderPose,
     pub progress: f32,
     /// Position of the moving part, from 0 to 1, when the progress is not known. `None`
@@ -44,10 +41,10 @@ pub struct Moment {
 
 impl Moment {
     /// The view at rest.
+    #[cfg(debug_assertions)]
     pub fn of(view: &View) -> Self {
         Self {
             entered: 1.0,
-            shift: 0.0,
             pose: view.folder,
             progress: match view.middle {
                 Middle::Progress { done, .. } => done.unwrap_or(0.0),
@@ -85,13 +82,15 @@ pub struct Scene<'a> {
 }
 
 impl Scene<'_> {
-    pub fn draw(&self, target: &ID2D1RenderTarget, scale: f32, folder: &mut Folder) -> Result<()> {
+    pub fn draw(&self, mut canvas: Canvas, folder: &mut Folder) -> Result<()> {
         let (colors, moment) = (&self.theme.colors, self.moment);
-        let mut canvas = Canvas::new(target, scale)?;
         // SAFETY: the colour lives until the call returns.
-        unsafe { target.Clear(Some(&super::canvas::raw(colors.content, 1.0))) };
+        unsafe {
+            canvas
+                .target
+                .Clear(Some(&super::canvas::raw(colors.content, 1.0)))
+        };
         self.title_bar(&canvas)?;
-        canvas.moved(moment.shift);
         let place = self.layout.folder;
         folder.draw(&canvas, place.x, place.y, self.theme, moment.pose)?;
         canvas.alpha = moment.entered;
@@ -133,7 +132,6 @@ impl Scene<'_> {
             canvas.text(&text, x - text.width / 2.0, y - text.height / 2.0, color)?;
             self.focus(&canvas, Action::License, rect, radius::TAG, 0.0)?;
         }
-        canvas.moved(0.0);
         if self.theme.high_contrast {
             // Contrast themes remove the shadow of windows.
             let window = Rect::new(0.0, 0.0, WIDTH, super::layout::HEIGHT);
@@ -301,7 +299,7 @@ impl Scene<'_> {
         // Not on whole pixels, because it moves.
         let brush = canvas.brush(colors.accent)?;
         let snapped = canvas.snap(bar);
-        let filled = Rect::new(filled.x, snapped.y, filled.w.max(snapped.h), snapped.h);
+        let filled = Rect::new(filled.x, snapped.y, filled.w, snapped.h);
         // SAFETY: the rectangle lives until the call returns.
         unsafe {
             canvas
@@ -398,16 +396,16 @@ impl Scene<'_> {
     fn tick(&self, canvas: &Canvas, action: Action, rect: Rect, on: bool) -> Result<()> {
         let colors = &self.theme.colors;
         let hover = self.moment.hover(Spot::Control(action));
-        let corner = (rect.x, rect.y);
+        let shape = rect.grown(-1.0);
         if on {
-            canvas.icon(Icon::CheckBoxOn, corner, rect.w, colors.accent)?;
-            canvas.icon(Icon::Check, corner, rect.w, colors.action_text)?;
+            canvas.fill(shape, radius::KEY, colors.accent)?;
+            let icon = rect.grown(2.0);
+            canvas.icon(Icon::Check, (icon.x, icon.y), icon.w, colors.action_text)?;
         } else {
             let color = mix(colors.text_tertiary, colors.text, hover);
-            canvas.icon(Icon::CheckBox, corner, rect.w, color)?;
+            canvas.outline(shape, radius::KEY, 1.5, color)?;
         }
-        let shape = rect.grown(-rect.w / 8.0);
-        self.focus(canvas, action, shape, 1.25, 2.0)
+        self.focus(canvas, action, shape, radius::KEY, 2.0)
     }
 
     fn focus(

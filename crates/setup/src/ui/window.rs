@@ -5,6 +5,7 @@
 //! module again.
 
 use super::arguments::Arguments;
+use super::canvas::Canvas;
 use super::controls::{Control, PARTS, Part, is_check_box};
 use super::environment;
 use super::folder::Folder;
@@ -19,9 +20,9 @@ use super::surface::Surface;
 use super::text::Fonts;
 use super::theme::Theme;
 use super::work::{Choice, Problem, Progress, Work};
+use gf_setup::system::choose_folder;
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -37,7 +38,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
-    CoTaskMemFree, CoUninitialize,
+    CoUninitialize,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
@@ -53,13 +54,10 @@ use windows::Win32::UI::HiDpi::{
     SetProcessDpiAwarenessContext,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetActiveWindow, GetFocus, GetKeyState, SetFocus, TME_LEAVE, TME_NONCLIENT, TRACKMOUSEEVENT,
-    TrackMouseEvent, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_TAB,
+    GetActiveWindow, GetDoubleClickTime, GetFocus, GetKeyState, SetFocus, TME_LEAVE, TME_NONCLIENT,
+    TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_MENU, VK_RETURN, VK_SHIFT, VK_TAB,
 };
-use windows::Win32::UI::Shell::{
-    FOS_FORCEFILESYSTEM, FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, IShellItem,
-    SHCreateItemFromParsingName, SIGDN_FILESYSPATH, ShellExecuteW,
-};
+use windows::Win32::UI::Shell::ShellExecuteW;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, Result, w};
 
@@ -366,7 +364,8 @@ impl Window {
                 theme: &state.theme,
                 moment: &state.moment(now, focus),
             };
-            scene.draw(target, state.scale, &mut self.folder.borrow_mut())
+            let canvas = Canvas::new(target, state.scale)?;
+            scene.draw(canvas, &mut self.folder.borrow_mut())
         })
     }
 
@@ -500,7 +499,12 @@ impl Window {
         match message.message {
             WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_NCLBUTTONDOWN => {
                 self.use_keyboard(false, false);
-                false
+                // The second half of a double click on the last page must not press the button
+                // that took the place of the first one.
+                // SAFETY: a plain call.
+                let double = f64::from(unsafe { GetDoubleClickTime() });
+                message.message == WM_LBUTTONDOWN
+                    && self.now() - self.state.borrow().turned < double
             }
             WM_SYSKEYDOWN if key == VK_MENU.0 => {
                 self.use_keyboard(true, true);
@@ -595,11 +599,19 @@ impl Window {
             Action::Begin => self.begin(),
             Action::ChangeFolder => {
                 self.waiting.set(true);
-                let now = self.state.borrow().model.folder.clone();
-                let chosen = choose_folder(self.handle, &now);
+                let (now, title) = {
+                    let model = &self.state.borrow().model;
+                    let title = model.messages.text("install.choose").to_owned();
+                    (model.folder.clone(), title)
+                };
+                let chosen = choose_folder(self.handle, &title, &now);
                 self.waiting.set(false);
-                if let Some(chosen) = chosen {
-                    self.change(|model| model.choose_folder(&chosen));
+                if let Ok(Some(chosen)) = chosen {
+                    let (work, mailbox) = (self.work.clone(), self.mailbox.clone());
+                    std::thread::spawn(move || {
+                        let folder = work.folder_in(&chosen);
+                        mailbox.put(|inbox| inbox.folder = Some(folder));
+                    });
                 }
             }
             Action::DesktopShortcut => {
@@ -696,6 +708,11 @@ impl Window {
             if closing && canceled {
                 self.close();
             }
+        }
+        if let Some(folder) = news.folder
+            && !self.state.borrow().model.is_busy()
+        {
+            self.change(|model| model.set_folder(folder));
         }
         if let Some(opened) = news.opened {
             self.waiting.set(false);
@@ -1079,35 +1096,6 @@ unsafe extern "system" fn procedure(handle: HWND, message: u32, w: WPARAM, l: LP
             .filter(|window| window.handle == handle)
             .and_then(|window| window.message(message, w, l))
             .unwrap_or_else(|| DefWindowProcW(handle, message, w, l))
-    }
-}
-
-/// Lets the person choose a folder in the dialog of Windows, which starts near `now`.
-fn choose_folder(owner: HWND, now: &Path) -> Option<PathBuf> {
-    // SAFETY: plain calls; Windows allocates the path, which is freed here.
-    unsafe {
-        let dialog: IFileOpenDialog =
-            CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let options = dialog.GetOptions().ok()?;
-        dialog
-            .SetOptions(options | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM)
-            .ok()?;
-        // The folder itself does not exist yet.
-        let start = now.ancestors().skip(1).find_map(|folder| {
-            SHCreateItemFromParsingName::<_, _, IShellItem>(&HSTRING::from(folder), None).ok()
-        });
-        if let Some(start) = start {
-            let _ = dialog.SetFolder(&start);
-        }
-        dialog.Show(Some(owner)).ok()?;
-        let chosen = dialog
-            .GetResult()
-            .ok()?
-            .GetDisplayName(SIGDN_FILESYSPATH)
-            .ok()?;
-        let path = chosen.to_string().ok().map(PathBuf::from);
-        CoTaskMemFree(Some(chosen.0.cast()));
-        path
     }
 }
 

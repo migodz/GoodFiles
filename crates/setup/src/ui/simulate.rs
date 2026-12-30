@@ -1,9 +1,9 @@
 //! Every state of the window without an installation, for tests and pictures.
 
 use super::model::{Model, Screen};
-use super::work::{Application, Choice, Installed, Problem, Progress, Start, Step, Task, Work};
+use super::work::{Choice, Installed, Problem, Progress, Start, Step, Task, Unsuitable, Work};
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -35,20 +35,23 @@ pub const NAMES: &[&str] = &[
     "repaired",
     "disk-full",
     "access-denied",
+    "wrong-folder",
     "damaged",
+    "no-key",
     "no-webview",
     "old-windows",
     "in-use",
+    "busy",
     "install-error",
     "uninstall",
     "uninstall-data",
     "uninstall-running",
-    "uninstall-transferring",
     "uninstall-focus",
     "uninstalling",
     "uninstalled",
     "uninstalled-all",
     "uninstall-error",
+    "uninstall-data-error",
 ];
 
 impl Simulation {
@@ -68,7 +71,7 @@ impl Simulation {
         } else {
             Task::Install {
                 installed: match name {
-                    "update" | "update-running" | "updated" | "in-use" => {
+                    "update" | "update-running" | "updated" | "in-use" | "busy" => {
                         Installed::Older("0.9.2".to_owned())
                     }
                     "repair" | "repaired" => Installed::Same,
@@ -80,11 +83,7 @@ impl Simulation {
         };
         let start = Start {
             version: "1.0.0".to_owned(),
-            application: match name {
-                "update-running" | "uninstall-running" => Application::Running,
-                "uninstall-transferring" => Application::Transferring,
-                _ => Application::Closed,
-            },
+            running: matches!(name, "update-running" | "uninstall-running"),
             folder: folder.clone(),
             task,
         };
@@ -95,13 +94,19 @@ impl Simulation {
                 drive: "C:".to_owned(),
             }),
             "access-denied" => Some(Problem::AccessDenied { folder }),
+            "wrong-folder" => Some(Problem::Folder(Unsuitable::System)),
             "damaged" => Some(Problem::Damaged),
+            "no-key" => Some(Problem::NoKey),
             "no-webview" => Some(Problem::WebView),
             "old-windows" => Some(Problem::Windows {
-                required: "Windows 10 1809".to_owned(),
+                required: "Windows 10 22H2".to_owned(),
             }),
             "in-use" => Some(Problem::InUse {
                 program: Some("Code.exe".to_owned()),
+            }),
+            "busy" => Some(Problem::Busy),
+            "uninstall-data-error" => Some(Problem::Data {
+                folder: r"C:\Users\name\AppData\Local\GoodFiles".into(),
             }),
             "install-error" | "uninstall-error" => Some(Problem::Other {
                 code: "0x80070057".to_owned(),
@@ -110,7 +115,7 @@ impl Simulation {
         };
         Some(Self {
             start: match &problem {
-                Some(problem @ Problem::Windows { .. }) => Err(problem.clone()),
+                Some(problem @ (Problem::Windows { .. } | Problem::NoKey)) => Err(problem.clone()),
                 _ => Ok(start),
             },
             webview: matches!(name, "webview" | "no-webview"),
@@ -163,11 +168,15 @@ impl Work for Simulation {
         self.start.clone()
     }
 
+    fn folder_in(&self, chosen: &Path) -> PathBuf {
+        chosen.join("GoodFiles")
+    }
+
     fn install(&self, _: &Choice, progress: &Progress) -> Result<(), Problem> {
-        self.run(Step::Files, progress)?;
         if self.webview {
             self.run(Step::WebView, progress)?;
         }
+        self.run(Step::Files, progress)?;
         self.result.clone()
     }
 

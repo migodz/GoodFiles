@@ -8,6 +8,11 @@ pub enum Ease {
     Linear,
 }
 
+/// `ease-in-out` of CSS, for the bar whose progress is not known.
+pub fn in_out(part: f64) -> f64 {
+    curve([0.42, 0.0, 0.58, 1.0], part)
+}
+
 /// A value on its way to another one. Times are in milliseconds.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Moving {

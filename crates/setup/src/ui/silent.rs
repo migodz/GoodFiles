@@ -29,10 +29,10 @@ pub fn run(work: &dyn Work, arguments: &Arguments) -> u8 {
 
 #[cfg(test)]
 mod tests {
-    use super::super::work::{Application, Problem, Start};
+    use super::super::work::{Problem, Start};
     use super::*;
     use std::io;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
     use std::sync::Mutex;
 
     struct Recorder {
@@ -44,6 +44,10 @@ mod tests {
     impl Work for Recorder {
         fn start(&self) -> Result<Start, Problem> {
             self.start.clone()
+        }
+
+        fn folder_in(&self, _: &Path) -> PathBuf {
+            unreachable!()
         }
 
         fn install(&self, choice: &Choice, _: &Progress) -> Result<(), Problem> {
@@ -69,7 +73,7 @@ mod tests {
             start: Ok(Start {
                 version: "1.0.0".to_owned(),
                 folder: PathBuf::from("usual"),
-                application: Application::Closed,
+                running: false,
                 task,
             }),
             result,

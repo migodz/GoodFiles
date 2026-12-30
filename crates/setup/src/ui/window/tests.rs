@@ -236,6 +236,10 @@ impl Work for Hasty {
         self.0.start()
     }
 
+    fn folder_in(&self, chosen: &std::path::Path) -> std::path::PathBuf {
+        chosen.to_owned()
+    }
+
     fn install(&self, _: &Choice, progress: &Progress) -> std::result::Result<(), Problem> {
         while !self.1.load(Ordering::Relaxed) {
             progress.report(Step::Files, Some(0.5));

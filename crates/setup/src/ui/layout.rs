@@ -1,5 +1,5 @@
-//! Where everything on the window goes, at 100% scaling. The parts stand in one column, which
-//! is centred between the title bar and the lower edge.
+//! Where everything on the window goes, at 100% scaling. The folder, the title and the buttons
+//! have the same place on every page, so that only what is between them changes.
 
 use super::canvas::Rect;
 use super::folder;
@@ -21,6 +21,14 @@ const BUTTON_PADDING: f32 = 16.0;
 const BUTTON_WIDTH: f32 = 88.0;
 const BUTTON_GAP: f32 = 10.0;
 const BAR_WIDTH: f32 = 280.0;
+
+/// The fixed places, from the top.
+const FOLDER: f32 = 80.0;
+const HEADLINE: f32 = 218.0;
+const CONTENT: f32 = 304.0;
+const BUTTONS: f32 = 410.0;
+const LICENSE: f32 = 457.0;
+const ROW: f32 = 44.0;
 pub const BOX: f32 = 20.0;
 
 const TITLE: Style = Style::new(text::WELCOME, 38.0, 700);
@@ -90,15 +98,8 @@ pub enum Block {
 
 impl Layout {
     pub fn new(view: &View, fonts: &Fonts) -> Result<Self> {
-        let left = (WIDTH - COLUMN) / 2.0;
-        let mut y = 0.0;
-        // Lays the next part below the others and returns its place.
-        let mut next = |gap: f32, width: f32, height: f32| {
-            let rect = Rect::new((WIDTH - width) / 2.0, y + gap, width, height);
-            y = rect.bottom();
-            rect
-        };
-        let picture = next(0.0, folder::WIDTH, folder::HEIGHT);
+        let at =
+            |y: f32, width: f32, height: f32| Rect::new((WIDTH - width) / 2.0, y, width, height);
         let title = fonts.text(
             &view.title,
             TITLE,
@@ -106,14 +107,15 @@ impl Layout {
             Align::Center,
         )?;
         let title = Placed {
-            rect: next(20.0, WIDTH - MARGIN * 2.0, title.height),
+            rect: at(HEADLINE, WIDTH - MARGIN * 2.0, title.height),
             text: title,
         };
         let text = fonts.paragraph(&view.text, LEAD, COLUMN)?;
         let text = Placed {
-            rect: centred(next(4.0, COLUMN, text.height), &text),
+            rect: centred(at(title.rect.bottom() + 4.0, COLUMN, text.height), &text),
             text,
         };
+        let content = CONTENT.max(text.rect.bottom() + 16.0);
         let notice = match &view.notice {
             None => None,
             Some(notice) => {
@@ -125,7 +127,7 @@ impl Layout {
                     Some(COLUMN - start - padding),
                     Align::Left,
                 )?;
-                let rect = next(16.0, COLUMN, text.height + padding * 2.0);
+                let rect = at(content, COLUMN, text.height + padding * 2.0);
                 Some(Notice {
                     rect,
                     icon: Rect::new(rect.x + padding, rect.y + padding, icon, icon),
@@ -136,7 +138,6 @@ impl Layout {
                 })
             }
         };
-        let gap = if notice.is_some() { 10.0 } else { 20.0 };
         let middle = match &view.middle {
             Middle::None => Block::None,
             Middle::Install {
@@ -146,8 +147,7 @@ impl Layout {
                 shortcut,
                 ..
             } => {
-                let (first, second) = (50.0, 44.0);
-                let card = next(gap, COLUMN, first + second);
+                let card = at(content, COLUMN, ROW * 2.0);
                 let inner = card.x + PADDING;
                 let width = |text| -> Result<f32> {
                     Ok(fonts.text(text, SMALL_NAME, None, Align::Left)?.width)
@@ -156,7 +156,7 @@ impl Layout {
                 let width = (width(&change.text)? + 22.0).max(width(&change.with_key)? + 12.0);
                 let button = Rect::new(
                     card.right() - PADDING - width,
-                    card.y + (first - 28.0) / 2.0,
+                    card.y + (ROW - 28.0) / 2.0,
                     width,
                     28.0,
                 );
@@ -169,26 +169,26 @@ impl Layout {
                 });
                 let folder = fonts.text(&short, PATH, None, Align::Left)?;
                 let name = fonts.text(&shortcut.text, NAME, None, Align::Left)?;
-                let row = Rect::new(card.x, card.y + first, card.w, second);
+                let row = Rect::new(card.x, card.y + ROW, card.w, ROW);
                 Block::Install {
                     card,
                     folder: Placed {
-                        rect: in_row(card, first, button.x - 12.0 - folder.width, &folder),
+                        rect: in_row(card, button.x - 12.0 - folder.width, &folder),
                         text: folder,
                     },
                     title: Placed {
-                        rect: in_row(card, first, inner, &title),
+                        rect: in_row(card, inner, &title),
                         text: title,
                     },
                     change: button,
                     line: Rect::new(inner, row.y, card.w - PADDING * 2.0, 1.0),
                     shortcut_name: Placed {
-                        rect: in_row(row, second, inner, &name),
+                        rect: in_row(row, inner, &name),
                         text: name,
                     },
                     shortcut_box: Rect::new(
-                        row.right() - PADDING + 2.0 - BOX,
-                        row.y + (second - BOX) / 2.0,
+                        row.right() - PADDING + 1.0 - BOX,
+                        row.y + (ROW - BOX) / 2.0,
                         BOX,
                         BOX,
                     ),
@@ -196,16 +196,16 @@ impl Layout {
                 }
             }
             Middle::Uninstall { data, text, .. } => {
-                let start = PADDING - 2.0 + BOX + 10.0;
+                let start = PADDING - 1.0 + BOX + 9.0;
                 let room = COLUMN - start - PADDING;
                 let name = fonts.text(&data.text, NAME, Some(room), Align::Left)?;
                 let text = fonts.text(text, NOTE, Some(room), Align::Left)?;
                 let padding = 12.0;
-                let card = next(gap, COLUMN, name.height + text.height + padding * 2.0);
+                let card = at(content, COLUMN, name.height + text.height + padding * 2.0);
                 let (x, top) = (card.x + start, card.y + padding);
                 Block::Uninstall {
                     card,
-                    tick: Rect::new(card.x + PADDING - 2.0, top, BOX, BOX),
+                    tick: Rect::new(card.x + PADDING - 1.0, top, BOX, BOX),
                     text: Placed {
                         rect: Rect::new(x, top + name.height, text.width, text.height),
                         text,
@@ -217,9 +217,9 @@ impl Layout {
                 }
             }
             Middle::Progress { done, .. } => {
-                let bar = next(26.0, BAR_WIDTH, 4.0);
+                let bar = at(content + 28.0, BAR_WIDTH, 4.0);
                 // The place stays when the number is not known, so that nothing jumps.
-                let place = next(10.0, BAR_WIDTH, PERCENT.line);
+                let place = at(bar.bottom() + 10.0, BAR_WIDTH, PERCENT.line);
                 let percent = match done {
                     None => None,
                     Some(done) => {
@@ -240,79 +240,29 @@ impl Layout {
         let mut buttons = Vec::new();
         if !widths.is_empty() {
             let gaps = BUTTON_GAP * (widths.len() - 1) as f32;
-            let gap = match middle {
-                Block::Progress { .. } => 16.0,
-                _ => 22.0,
-            };
-            let row = next(gap, widths.iter().sum::<f32>() + gaps, size::BUTTON);
+            let row = at(BUTTONS, widths.iter().sum::<f32>() + gaps, size::BUTTON);
             let mut x = row.x;
             for width in widths {
                 buttons.push(Rect::new(x, row.y, width, row.h));
                 x += width + BUTTON_GAP;
             }
         }
-        let mut layout = Self {
-            folder: picture,
+        let license = match &view.license {
+            None => None,
+            Some(license) => {
+                let text = fonts.text(&license.text, CAPTION, None, Align::Left)?;
+                Some(at(LICENSE, text.width + 16.0, 24.0))
+            }
+        };
+        Ok(Self {
+            folder: at(FOLDER, folder::WIDTH, folder::HEIGHT),
             title,
             text,
             notice,
             middle,
             buttons,
-            license: None,
-        };
-        let mut bottom = HEIGHT - 28.0;
-        if let Some(license) = &view.license {
-            let text = fonts.text(&license.text, CAPTION, None, Align::Left)?;
-            let width = text.width + 16.0;
-            layout.license = Some(Rect::new((WIDTH - width) / 2.0, HEIGHT - 40.0, width, 24.0));
-            bottom = HEIGHT - 48.0;
-        }
-        layout.move_down((TITLE_BAR + (bottom - TITLE_BAR - y) / 2.0).round());
-        debug_assert!(left >= MARGIN);
-        Ok(layout)
-    }
-
-    fn move_down(&mut self, by: f32) {
-        let mut rects = vec![&mut self.folder, &mut self.title.rect, &mut self.text.rect];
-        if let Some(notice) = &mut self.notice {
-            rects.extend([&mut notice.rect, &mut notice.icon, &mut notice.text.rect]);
-        }
-        match &mut self.middle {
-            Block::None => {}
-            Block::Install {
-                card,
-                title,
-                folder,
-                change,
-                line,
-                shortcut,
-                shortcut_name,
-                shortcut_box,
-            } => rects.extend([
-                card,
-                &mut title.rect,
-                &mut folder.rect,
-                change,
-                line,
-                shortcut,
-                &mut shortcut_name.rect,
-                shortcut_box,
-            ]),
-            Block::Uninstall {
-                card,
-                name,
-                text,
-                tick,
-            } => rects.extend([card, &mut name.rect, &mut text.rect, tick]),
-            Block::Progress { bar, percent } => {
-                rects.push(bar);
-                rects.extend(percent.iter_mut().map(|percent| &mut percent.rect));
-            }
-        }
-        rects.extend(self.buttons.iter_mut());
-        for rect in rects {
-            rect.y += by;
-        }
+            license,
+        })
     }
 
     /// Where the controls react.
@@ -335,11 +285,11 @@ impl Layout {
     }
 }
 
-/// In the middle of the first `height` of `row`.
-fn in_row(row: Rect, height: f32, x: f32, text: &Text) -> Rect {
+/// In the middle of the first row of a card.
+fn in_row(card: Rect, x: f32, text: &Text) -> Rect {
     Rect::new(
         x,
-        row.y + (height - text.height) / 2.0,
+        card.y + (ROW - text.height) / 2.0,
         text.width,
         text.height,
     )
@@ -442,6 +392,15 @@ mod tests {
             _ => {}
         }
         let end = layout.license.map_or(HEIGHT - 16.0, |license| license.y);
+        let above = match &layout.middle {
+            Block::None => layout
+                .notice
+                .as_ref()
+                .map_or(layout.text.rect, |at| at.rect),
+            Block::Install { card, .. } | Block::Uninstall { card, .. } => *card,
+            Block::Progress { bar, .. } => *bar,
+        };
+        assert!(above.bottom() + 12.0 <= BUTTONS, "{name}: {above:?}");
         for (button, rect) in view.buttons.iter().zip(&layout.buttons) {
             inside(*rect, page, "button");
             assert!(width(&button.label, NAME) + 16.0 <= rect.w, "{name}");

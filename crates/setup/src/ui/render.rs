@@ -1,12 +1,13 @@
 //! Writes pictures of every state, so that people and tests can look at them.
 
 use super::arguments::Arguments;
+use super::canvas::Canvas;
 use super::environment;
 use super::folder::Folder;
 use super::layout::{HEIGHT, Layout, WIDTH};
 use super::messages::{Language, Messages};
 use super::model::Model;
-use super::pixels::{Pixels, Studio};
+use super::pixels::{Pixels, Studio, detail};
 use super::scene::{Moment, Scene};
 use super::simulate::{NAMES, Simulation};
 use super::surface::Surface;
@@ -15,7 +16,8 @@ use super::theme::{Theme, theme};
 use super::work::Work;
 use windows::Win32::Foundation::E_INVALIDARG;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
-use windows::core::Result;
+use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows::core::{Result, s, w};
 
 const LANGUAGES: [&str; 2] = ["zh-CN", "en"];
 const THEMES: [&str; 2] = ["light", "dark"];
@@ -94,12 +96,12 @@ fn picture(
         moment.focus = view.first_focus();
         moment.keys = true;
     }
-    let surface = Surface::new(
-        studio,
-        (WIDTH * scale).round() as i32,
-        (HEIGHT * scale).round() as i32,
-    )?;
-    surface.draw(scale, |target| {
+    // Direct2D of Wine draws edges without smoothing them. A larger picture made smaller looks
+    // as on Windows.
+    let detail = if is_wine() { detail(scale) } else { 1 };
+    let size = |length: f32| ((length * scale).round() as u32 * detail) as i32;
+    let surface = Surface::new(studio, size(WIDTH), size(HEIGHT))?;
+    surface.draw(scale * detail as f32, |target| {
         let scene = Scene {
             view: &view,
             layout: &layout,
@@ -107,7 +109,20 @@ fn picture(
             theme,
             moment: &moment,
         };
-        scene.draw(target, scale, folder)
+        scene.draw(Canvas::larger(target, scale, detail as f32)?, folder)
     })?;
-    Ok(surface.pixels())
+    let pixels = surface.pixels();
+    Ok(if detail > 1 {
+        pixels.shrunk(detail)
+    } else {
+        pixels
+    })
+}
+
+fn is_wine() -> bool {
+    // SAFETY: plain calls; the library belongs to every process.
+    unsafe {
+        GetModuleHandleW(w!("ntdll.dll"))
+            .is_ok_and(|system| GetProcAddress(system, s!("wine_get_version")).is_some())
+    }
 }

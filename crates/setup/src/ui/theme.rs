@@ -200,6 +200,7 @@ pub fn high_contrast(system: SystemColors) -> Theme {
 }
 
 pub mod radius {
+    pub const KEY: f32 = 5.0;
     pub const TAG: f32 = 6.0;
     pub const ICON_BUTTON: f32 = 7.0;
     pub const CONTROL: f32 = 9.0;
@@ -314,6 +315,7 @@ mod tests {
     fn sizes_and_durations_follow_the_design_tokens() {
         let tokens = tokens();
         for (group, token, value) in [
+            ("radius", "key", radius::KEY),
             ("radius", "tag", radius::TAG),
             ("radius", "icon-button", radius::ICON_BUTTON),
             ("radius", "control", radius::CONTROL),

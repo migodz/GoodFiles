@@ -195,17 +195,9 @@ mod tests {
 
     #[test]
     fn every_message_in_the_source_exists_and_every_message_is_used() {
-        let sources = [
-            include_str!("model.rs"),
-            #[cfg(windows)]
-            include_str!("window.rs"),
-        ]
-        .concat();
+        let sources = [include_str!("model.rs"), include_str!("window.rs")].concat();
         let messages = Messages::new(Language::English);
         for key in messages.texts.keys() {
-            if !cfg!(windows) && key.starts_with("window.") {
-                continue;
-            }
             assert!(sources.contains(&format!("\"{key}\"")), "{key} is not used");
         }
         for text in sources.split('"').skip(1).step_by(2) {

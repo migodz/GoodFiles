@@ -4,10 +4,10 @@
 use super::canvas::{Canvas, Part, Rect, matrix};
 use super::model::FolderPose;
 use super::pixels::{Pixels, Studio};
-use super::theme::{Color, Gradient, Shadow, Theme, rgb};
+use super::theme::{Color, Shadow, Theme, rgb};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
-use windows::core::Result;
+use windows::core::{Interface, Result};
 
 pub const WIDTH: f32 = 176.0;
 pub const HEIGHT: f32 = 120.0;
@@ -19,14 +19,21 @@ const ABOVE: f32 = 36.0;
 /// The design describes the folder at this width.
 const UNIT: f32 = WIDTH / 196.0;
 const RADIUS: f32 = 12.9 * UNIT;
-const FRONT: f32 = 77.7 * UNIT;
+const FRONT: Rect = Rect::new(0.0, HEIGHT - 77.7 * UNIT, WIDTH, 77.7 * UNIT);
+const FRONT_SHADOW: Shadow = Shadow {
+    y: -2.0,
+    blur: 8.0,
+    spread: 0.0,
+    color: Color {
+        a: 0.08,
+        ..rgb(0x28_1E14)
+    },
+};
 const BLUR: f32 = WIDTH * 0.035;
 const SATURATION: f32 = 1.5;
 
-/// Pixels for one unit in the small picture behind the front. Three box filters of this
-/// radius then have the wanted blur.
-const BOX: usize = 3;
-const COARSE: f32 = 3.464 / BLUR;
+/// From where a sheet drops into the folder, as a part of the height.
+const DROP: f32 = 0.24;
 
 struct Sheet {
     /// Parts of the size of the folder.
@@ -75,22 +82,39 @@ const PHOTOS: [&[u8]; 2] = [
 pub struct Folder {
     studio: Studio,
     photos: [IWICBitmapSource; 2],
+    layers: Option<Layers>,
     /// The last picture, because the folder rarely changes while the rest does.
-    drawn: Option<(Key, Pixels)>,
+    drawn: Option<(Places, Pixels)>,
 }
 
-#[derive(Clone, Copy, PartialEq)]
-struct Key {
+/// The parts of the folder, each on a picture of the whole. They are drawn once, larger than
+/// needed, so that their edges are smooth in every direction. A movement only lays them over
+/// each other by whole pixels.
+struct Layers {
     scale: f32,
     theme: Theme,
-    pose: FolderPose,
+    back: Pixels,
+    /// None of these with a contrast theme.
+    sheets: Vec<Pixels>,
+    front: Option<Front>,
 }
+
+struct Front {
+    shadow: Pixels,
+    shape: Pixels,
+    /// Light and lines on the edge.
+    edge: Pixels,
+}
+
+/// How many pixels lower than usual each sheet is, and how opaque.
+type Places = [(i32, f32); 3];
 
 impl Folder {
     pub fn new(studio: Studio) -> Result<Self> {
         Ok(Self {
             photos: [studio.decode(PHOTOS[0])?, studio.decode(PHOTOS[1])?],
             studio,
+            layers: None,
             drawn: None,
         })
     }
@@ -104,27 +128,33 @@ impl Folder {
         theme: &Theme,
         pose: FolderPose,
     ) -> Result<()> {
-        // While the application is installed the contents rise very slowly. Steps of a pixel
-        // look the same and need a new picture only now and then.
-        let steps = |value: f32, count: f32| (value * count).round() / count;
-        let key = Key {
-            scale: canvas.scale,
-            theme: *theme,
-            pose: FolderPose {
-                lift: steps(pose.lift, HEIGHT * canvas.scale),
-                filled: steps(pose.filled, 64.0),
-            },
-        };
-        if self.drawn.as_ref().is_none_or(|(drawn, _)| *drawn != key) {
-            self.drawn = Some((key, self.picture(&key)?));
+        let scale = canvas.scale;
+        let known = |layers: &Layers| layers.scale == scale && layers.theme == *theme;
+        if !self.layers.as_ref().is_some_and(known) {
+            self.layers = Some(self.layers(scale, theme)?);
+            self.drawn = None;
+        }
+        let places = pose.sheets.map(|inside| {
+            let up = pose.lift + (1.0 - inside) * DROP;
+            // Opaque well before it is in the folder.
+            let alpha = (inside * 1.6).min(1.0);
+            (-(up * HEIGHT * scale).round() as i32, alpha)
+        });
+        if self
+            .drawn
+            .as_ref()
+            .is_none_or(|(drawn, _)| *drawn != places)
+            && let Some(layers) = &self.layers
+        {
+            self.drawn = Some((places, layers.picture(places)));
         }
         if let Some((_, pixels)) = &self.drawn {
             let at = canvas.snap(Rect::new(x - MARGIN, y - ABOVE, 0.0, 0.0));
             let place = Rect::new(
                 at.x,
                 at.y,
-                pixels.width as f32 / canvas.scale,
-                pixels.height as f32 / canvas.scale,
+                pixels.width as f32 / scale,
+                pixels.height as f32 / scale,
             );
             let bitmap = pixels.bitmap(canvas.target)?;
             // SAFETY: the rectangle lives until the call returns.
@@ -141,139 +171,105 @@ impl Folder {
         Ok(())
     }
 
-    fn picture(&self, key: &Key) -> Result<Pixels> {
-        let Key { scale, theme, pose } = *key;
+    fn layers(&self, scale: f32, theme: &Theme) -> Result<Layers> {
         let colors = &theme.colors;
         let size = |length: f32| (length * scale).ceil() as u32;
-        self.studio.draw(
-            size(WIDTH + MARGIN * 2.0),
-            size(HEIGHT + ABOVE + MARGIN),
-            |target| {
-                let canvas = Canvas::new(target, scale)?;
-                let origin = ((MARGIN * scale).round(), (ABOVE * scale).round());
-                place(target, scale, origin, None);
-                let back = canvas.shape((0.0, RADIUS), &back())?;
-                let front = Rect::new(0.0, HEIGHT - FRONT, WIDTH, FRONT);
-                if theme.high_contrast {
-                    let line = canvas.brush(colors.text)?;
-                    let inside = canvas.brush(colors.content)?;
-                    // SAFETY: plain calls.
-                    unsafe {
-                        target.FillGeometry(&back, &inside, None);
-                        target.DrawGeometry(&back, &line, canvas.hair(1.0), &canvas.round);
-                    }
-                    canvas.fill(front, RADIUS, colors.content)?;
-                    return canvas.outline(front, RADIUS, 1.0, colors.text);
-                }
-                let brush = canvas.gradient(
-                    [colors.folder_back_top, colors.folder_back_bottom],
-                    0.0,
-                    HEIGHT,
-                )?;
+        let (width, height) = (size(WIDTH + MARGIN * 2.0), size(HEIGHT + ABOVE + MARGIN));
+        let draw = |turned: Rect, degrees: f32, paint: &dyn Fn(&Canvas) -> Result<()>| {
+            self.studio.draw_smoothly(width, height, scale, |canvas| {
+                canvas.placed((MARGIN, ABOVE), turned, degrees);
+                paint(canvas)
+            })
+        };
+        let level = Rect::default();
+        let contrast = theme.high_contrast;
+        let back = draw(level, 0.0, &|canvas| {
+            let fill = |inset: f32, brush: &ID2D1Brush| -> Result<()> {
+                let (start, parts) = back(inset);
+                let shape = canvas.shape(start, &parts)?;
                 // SAFETY: a plain call.
-                unsafe { target.FillGeometry(&back, &brush, None) };
-                let room = Rect::new(-MARGIN, -ABOVE, WIDTH + 2.0 * MARGIN, ABOVE + HEIGHT - 1.0);
-                // SAFETY: the rectangle lives until the call returns.
-                unsafe {
-                    target.PushAxisAlignedClip(&room.raw(), D2D1_ANTIALIAS_MODE_PER_PRIMITIVE);
-                }
-                let sheets = self.sheets(&canvas, origin, &theme, pose);
-                // SAFETY: ends the clip from above, also after an error.
-                unsafe { target.PopAxisAlignedClip() };
-                sheets?;
-                canvas.shadow(
-                    front,
-                    RADIUS,
-                    Shadow {
-                        y: -2.0,
-                        blur: 8.0,
-                        spread: 0.0,
-                        color: Color {
-                            a: 0.08,
-                            ..rgb(0x28_1E14)
-                        },
-                    },
-                )?;
-                self.frosted(&canvas, &theme, pose, front)
-            },
-        )
-    }
-
-    /// The front lets the contents through, blurred.
-    fn frosted(&self, canvas: &Canvas, theme: &Theme, pose: FolderPose, front: Rect) -> Result<()> {
-        let size = |length: f32| (length * COARSE).ceil() as u32;
-        let mut behind = self.studio.draw(size(WIDTH), size(HEIGHT), |target| {
-            let canvas = Canvas::new(target, COARSE)?;
-            let all = Rect::new(-1.0, -1.0, WIDTH + 2.0, HEIGHT + 2.0);
-            canvas.fill(all, 0.0, theme.colors.folder_back_bottom)?;
-            self.sheets(&canvas, (0.0, 0.0), theme, pose)
+                unsafe { canvas.target.FillGeometry(&shape, brush, None) };
+                Ok(())
+            };
+            if !contrast {
+                let colors = [colors.folder_back_top, colors.folder_back_bottom];
+                return fill(0.0, &canvas.gradient(colors, 0.0, HEIGHT)?);
+            }
+            // Leaves a line around it.
+            fill(0.0, &canvas.brush(colors.text)?.cast()?)?;
+            fill(canvas.hair(1.0), &canvas.brush(colors.content)?.cast()?)?;
+            canvas.fill(FRONT, RADIUS, colors.content)?;
+            canvas.outline(FRONT, RADIUS, 1.0, colors.text)
         })?;
-        blur(&mut behind);
-        filter(&mut behind, SATURATION, theme.folder_brightness);
-        tint(&mut behind, theme.folder_front, front);
-        let bitmap = behind.bitmap(canvas.target)?;
-        let shape = front.rounded(RADIUS);
-        // SAFETY: plain calls; every argument lives until its call returns.
-        unsafe {
-            let brush = canvas.target.CreateBitmapBrush(
-                &bitmap,
-                Some(&D2D1_BITMAP_BRUSH_PROPERTIES {
-                    extendModeX: D2D1_EXTEND_MODE_CLAMP,
-                    extendModeY: D2D1_EXTEND_MODE_CLAMP,
-                    interpolationMode: D2D1_BITMAP_INTERPOLATION_MODE_LINEAR,
-                }),
-                None,
-            )?;
-            let size = 1.0 / COARSE;
-            brush.SetTransform(&matrix!(size, 0.0, 0.0, size, 0.0, 0.0));
-            canvas.target.FillRoundedRectangle(&shape, &brush);
-            let light =
-                canvas.shape((front.x, front.y + RADIUS), &edge(front, canvas.hair(1.0)))?;
-            let color = canvas.brush(theme.colors.folder_edge)?;
-            canvas.target.FillGeometry(&light, &color, None);
-        }
-        canvas.outline(front, RADIUS, 0.5, theme.colors.folder_ring)
-    }
-
-    fn sheets(
-        &self,
-        canvas: &Canvas,
-        origin: (f32, f32),
-        theme: &Theme,
-        pose: FolderPose,
-    ) -> Result<()> {
-        if pose.filled <= 0.0 {
-            return Ok(());
-        }
-        let mut canvas = Canvas::new(canvas.target, canvas.scale)?;
-        canvas.alpha = pose.filled;
-        let radius = 3.5 * UNIT;
-        for sheet in &SHEETS {
-            let rect = Rect::new(
-                sheet.place.x * WIDTH,
-                (sheet.place.y - pose.lift) * HEIGHT,
-                sheet.place.w * WIDTH,
-                sheet.place.h * HEIGHT,
-            );
-            place(
-                canvas.target,
-                canvas.scale,
-                origin,
-                Some((rect, sheet.turn)),
-            );
-            for shadow in theme.paper_shadow {
-                canvas.shadow(rect, radius, *shadow)?;
+        let mut sheets = Vec::new();
+        let mut front = None;
+        if !contrast {
+            let shadow = |shadow: &Shadow, rect: Rect, radius: f32, degrees: f32| {
+                let blurry = self.studio.draw(width, height, |target| {
+                    let canvas = Canvas::new(target, scale)?;
+                    canvas.placed((MARGIN, ABOVE + shadow.y), rect, degrees);
+                    let rect = rect.grown(shadow.spread);
+                    canvas.fill(rect, radius + shadow.spread, shadow.color)
+                })?;
+                // The blur of CSS is two deviations.
+                Result::Ok(blurry.blurred(shadow.blur / 2.0 * scale))
+            };
+            for sheet in &SHEETS {
+                let rect = Rect::new(
+                    sheet.place.x * WIDTH,
+                    sheet.place.y * HEIGHT,
+                    sheet.place.w * WIDTH,
+                    sheet.place.h * HEIGHT,
+                );
+                let radius = 3.5 * UNIT;
+                let (soft, sharp): (Vec<_>, Vec<_>) = theme
+                    .paper_shadow
+                    .iter()
+                    .rev()
+                    .partition(|shadow| shadow.blur > 0.0);
+                let mut picture = Pixels::filled(width, height, Color { a: 0.0, ..rgb(0) });
+                for soft in soft {
+                    picture.cover(&shadow(soft, rect, radius, sheet.turn)?, 0, 1.0);
+                }
+                let paper = draw(rect, sheet.turn, &|canvas| {
+                    for line in &sharp {
+                        let rect = canvas.snap(rect).grown(line.spread);
+                        rounded(canvas, rect, radius + line.spread, line.color)?;
+                    }
+                    match sheet.photo {
+                        Some(photo) => self.photo(canvas, photo, rect, radius),
+                        None => document(canvas, theme, rect, radius),
+                    }
+                })?;
+                picture.cover(&paper, 0, 1.0);
+                sheets.push(picture);
             }
-            match sheet.photo {
-                Some(photo) => self.photo(&canvas, photo, rect, radius)?,
-                None => document(&canvas, theme, rect, radius)?,
-            }
+            front = Some(Front {
+                shadow: shadow(&FRONT_SHADOW, FRONT, RADIUS, 0.0)?,
+                shape: draw(level, 0.0, &|canvas| {
+                    canvas.fill(FRONT, RADIUS, rgb(0xFF_FFFF))
+                })?,
+                edge: draw(level, 0.0, &|canvas| {
+                    let light = edge(FRONT, canvas.hair(1.0));
+                    let light = canvas.shape((FRONT.x, FRONT.y + RADIUS), &light)?;
+                    let brush = canvas.brush(colors.folder_edge)?;
+                    // SAFETY: a plain call.
+                    unsafe { canvas.target.FillGeometry(&light, &brush, None) };
+                    canvas.outline(FRONT, RADIUS, 0.5, colors.folder_ring)
+                })?,
+            });
         }
-        place(canvas.target, canvas.scale, origin, None);
-        Ok(())
+        Ok(Layers {
+            scale,
+            theme: *theme,
+            back,
+            sheets,
+            front,
+        })
     }
 
     fn photo(&self, canvas: &Canvas, photo: usize, rect: Rect, radius: f32) -> Result<()> {
+        let rect = canvas.snap(rect);
         // SAFETY: plain calls; every argument lives until its call returns.
         unsafe {
             let bitmap = canvas
@@ -289,7 +285,6 @@ impl Folder {
                 }),
                 None,
             )?;
-            brush.SetOpacity(canvas.alpha);
             brush.SetTransform(&matrix!(
                 rect.w / size.width,
                 0.0,
@@ -306,38 +301,114 @@ impl Folder {
     }
 }
 
-fn document(canvas: &Canvas, theme: &Theme, rect: Rect, radius: f32) -> Result<()> {
-    let fill = |rect: Rect, radius: f32, color| -> Result<()> {
-        let brush = canvas.brush(color)?;
-        // SAFETY: the rectangle lives until the call returns.
-        unsafe {
-            canvas
-                .target
-                .FillRoundedRectangle(&rect.rounded(radius), &brush);
+impl Layers {
+    fn picture(&self, places: Places) -> Pixels {
+        let mut picture = self.back.clone();
+        let Some(front) = &self.front else {
+            return picture;
+        };
+        let (width, height) = (picture.width, picture.height);
+        let mut contents = Pixels::filled(width, height, Color { a: 0.0, ..rgb(0) });
+        for (sheet, (down, alpha)) in self.sheets.iter().zip(places) {
+            if alpha > 0.0 {
+                contents.cover(sheet, down, alpha);
+            }
         }
-        Ok(())
-    };
-    fill(rect, radius, theme.colors.paper)?;
-    let line = |[top, width, height]: [f32; 3]| {
-        Rect::new(
-            rect.x + rect.w * 0.12,
-            rect.y + rect.h * top,
-            rect.w * width,
-            rect.h * height,
-        )
-    };
-    let heading = line(HEADING);
-    fill(heading, heading.h / 2.0, theme.colors.paper_text)?;
-    for at in LINES {
-        let line = line(at);
-        fill(line, line.h / 2.0, theme.colors.paper_line)?;
+        let pixel = |length: f32| (length * self.scale).round() as u32;
+        // Nothing hangs out of the folder below.
+        let mut contents = contents.rows(0, pixel(ABOVE) + pixel(HEIGHT - 1.0));
+        picture.cover(&contents, 0, 1.0);
+        picture.cover(&front.shadow, 0, 1.0);
+        // Only what the front shows, and as much above it as its blur reaches.
+        let first = pixel(ABOVE + FRONT.y - BLUR * 3.0);
+        contents = contents.rows(first, contents.height);
+        let color = self.theme.colors.folder_back_bottom;
+        let mut behind = Pixels::filled(width, contents.height, color);
+        behind.cover(&contents, 0, 1.0);
+        let behind = behind.blurred(BLUR * self.scale);
+        self.glass(&mut picture, &behind, first, &front.shape);
+        picture.cover(&front.edge, 0, 1.0);
+        picture
+    }
+
+    /// Lays the front over the picture: what is `behind` it from row `first` on, with
+    /// `saturate()` and `brightness()` of CSS, and the translucent colours over that.
+    fn glass(&self, picture: &mut Pixels, behind: &Pixels, first: u32, shape: &Pixels) {
+        let mix = |from: f32, to: f32, part: f32| from + (to - from) * part;
+        let [top, bottom] = self.theme.folder_front;
+        let row = picture.width as usize * 4;
+        let start = first as usize * row;
+        let below = picture.data[start..].chunks_exact_mut(row);
+        // The last row behind stands for the one that has nothing.
+        let last = behind.height.saturating_sub(1) as usize;
+        for (index, (line, shape)) in below.zip(shape.data[start..].chunks_exact(row)).enumerate() {
+            let y = (first as f32 + index as f32 + 0.5) / self.scale - ABOVE;
+            let part = ((y - FRONT.y) / FRONT.h).clamp(0.0, 1.0);
+            let alpha = mix(top.a, bottom.a, part);
+            let over = [(top.b, bottom.b), (top.g, bottom.g), (top.r, bottom.r)]
+                .map(|(top, bottom)| mix(top.into(), bottom.into(), part));
+            let behind = &behind.data[index.min(last) * row..][..row];
+            let pixels = line.as_chunks_mut::<4>().0.iter_mut();
+            let shape = shape.as_chunks::<4>().0.iter();
+            for ((pixel, behind), shape) in pixels.zip(behind.as_chunks::<4>().0).zip(shape) {
+                if shape[3] == 0 {
+                    continue;
+                }
+                let covered = f32::from(shape[3]) / 255.0;
+                let [b, g, r] = [0, 1, 2].map(|channel| f32::from(behind[channel]));
+                let gray = 0.213 * r + 0.715 * g + 0.072 * b;
+                let mut colors = [255.0; 4];
+                for ((color, from), over) in colors.iter_mut().zip([b, g, r]).zip(over) {
+                    let vivid = (gray + (from - gray) * SATURATION) * self.theme.folder_brightness;
+                    *color = mix(vivid.clamp(0.0, 255.0), over, alpha);
+                }
+                for (value, color) in pixel.iter_mut().zip(colors) {
+                    *value = mix((*value).into(), color, covered).round() as u8;
+                }
+            }
+        }
+    }
+}
+
+/// Not on whole pixels, because it is turned.
+fn rounded(canvas: &Canvas, rect: Rect, radius: f32, color: Color) -> Result<()> {
+    let brush = canvas.brush(color)?;
+    // SAFETY: the rectangle lives until the call returns.
+    unsafe {
+        canvas
+            .target
+            .FillRoundedRectangle(&rect.rounded(radius), &brush);
     }
     Ok(())
 }
 
-/// Outline of the back with its tab, from the left end of the upper left corner.
-fn back() -> [Part; 10] {
-    let at = |x: f32, y: f32| (x * UNIT, y * UNIT);
+fn document(canvas: &Canvas, theme: &Theme, rect: Rect, radius: f32) -> Result<()> {
+    let rect = canvas.snap(rect);
+    rounded(canvas, rect, radius, theme.colors.paper)?;
+    let line = |[top, width, height]: [f32; 3], color| {
+        let height = rect.h * height;
+        let line = Rect::new(
+            rect.x + rect.w * 0.12,
+            rect.y + rect.h * top,
+            rect.w * width,
+            height,
+        );
+        rounded(canvas, line, height / 2.0, color)
+    };
+    line(HEADING, theme.colors.paper_text)?;
+    for at in LINES {
+        line(at, theme.colors.paper_line)?;
+    }
+    Ok(())
+}
+
+/// Outline of the back with its tab, smaller by `inset` on every side: the left end of the upper
+/// left corner, and the way from there.
+fn back(inset: f32) -> ((f32, f32), [Part; 10]) {
+    let at = |x: f32, y: f32| {
+        let inside = |value: f32, size: f32| inset + value * UNIT * (1.0 - 2.0 * inset / size);
+        (inside(x, WIDTH), inside(y, HEIGHT))
+    };
     // A corner of the design, a quadratic curve, written as a cubic one.
     let corner = |from: (f32, f32), over: (f32, f32), to: (f32, f32)| {
         let near = |end: (f32, f32)| {
@@ -349,7 +420,7 @@ fn back() -> [Part; 10] {
         Part::Curve(near(from), near(to), to)
     };
     let bottom = HEIGHT / UNIT;
-    [
+    let parts = [
         corner(at(0.0, 12.9), at(0.0, 0.0), at(12.9, 0.0)),
         Part::Line(at(62.7, 0.0)),
         Part::Curve(at(72.5, 0.0), at(73.5, 11.4), at(83.3, 11.4)),
@@ -364,7 +435,8 @@ fn back() -> [Part; 10] {
         Part::Line(at(12.9, bottom)),
         corner(at(12.9, bottom), at(0.0, bottom), at(0.0, bottom - 12.9)),
         Part::Line(at(0.0, 12.9)),
-    ]
+    ];
+    (at(0.0, 12.9), parts)
 }
 
 /// Light on the upper edge, `width` wide, that runs out around the corners: the shape of the
@@ -399,82 +471,4 @@ fn edge(front: Rect, width: f32) -> [Part; 6] {
             (left, side),
         ),
     ]
-}
-
-/// Draws from `origin` in pixels on, turned around the middle of a rectangle.
-fn place(target: &ID2D1RenderTarget, scale: f32, origin: (f32, f32), turned: Option<(Rect, f32)>) {
-    let (rect, degrees) = turned.unwrap_or_default();
-    let (sin, cos) = degrees.to_radians().sin_cos();
-    let (x, y) = rect.center();
-    // SAFETY: the matrix lives until the call returns.
-    unsafe {
-        target.SetTransform(&matrix!(
-            scale * cos,
-            scale * sin,
-            -scale * sin,
-            scale * cos,
-            scale * (x - x * cos + y * sin) + origin.0,
-            scale * (y - x * sin - y * cos) + origin.1
-        ));
-    }
-}
-
-/// Three box filters in each direction come close to a Gaussian one.
-fn blur(pixels: &mut Pixels) {
-    let (width, height) = (pixels.width as usize, pixels.height as usize);
-    let mut pass = |count: usize, length: usize, step: usize, next: usize| {
-        let mut line = vec![0u32; length];
-        for start in 0..count {
-            for channel in 0..4 {
-                let at = |index: usize| (start * next + index * step) * 4 + channel;
-                for (index, value) in line.iter_mut().enumerate() {
-                    let window = index as isize - BOX as isize..=(index + BOX) as isize;
-                    *value = window
-                        .map(|index| {
-                            let index = index.clamp(0, length as isize - 1) as usize;
-                            u32::from(pixels.data[at(index)])
-                        })
-                        .sum();
-                }
-                let size = 2 * BOX as u32 + 1;
-                for (index, value) in line.iter().enumerate() {
-                    pixels.data[at(index)] = ((value + size / 2) / size) as u8;
-                }
-            }
-        }
-    };
-    for _ in 0..3 {
-        pass(height, width, 1, width);
-        pass(width, height, width, 1);
-    }
-}
-
-/// `saturate()` and `brightness()` of CSS.
-fn filter(pixels: &mut Pixels, saturation: f32, brightness: f32) {
-    for pixel in pixels.data.as_chunks_mut::<4>().0 {
-        let [b, g, r] = [0, 1, 2].map(|channel| f32::from(pixel[channel]));
-        let gray = 0.213 * r + 0.715 * g + 0.072 * b;
-        for (channel, value) in [b, g, r].into_iter().enumerate() {
-            let value = (gray + (value - gray) * saturation) * brightness;
-            pixel[channel] = value.round().clamp(0.0, 255.0) as u8;
-        }
-    }
-}
-
-/// Lays the translucent colours of the front over what is behind it.
-fn tint(pixels: &mut Pixels, [top, bottom]: Gradient, front: Rect) {
-    let mix = |from: f32, to: f32, part: f32| from + (to - from) * part;
-    let rows = pixels.data.chunks_exact_mut(pixels.width as usize * 4);
-    for (row, line) in rows.enumerate() {
-        let y = (row as f32 + 0.5) / COARSE;
-        let part = ((y - front.y) / front.h).clamp(0.0, 1.0);
-        let alpha = mix(top.a, bottom.a, part);
-        let over = [(top.b, bottom.b), (top.g, bottom.g), (top.r, bottom.r)]
-            .map(|(top, bottom)| mix(top.into(), bottom.into(), part));
-        for pixel in line.as_chunks_mut::<4>().0 {
-            for (value, over) in pixel.iter_mut().zip(over) {
-                *value = mix((*value).into(), over, alpha).round() as u8;
-            }
-        }
-    }
 }

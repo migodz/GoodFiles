@@ -1,6 +1,9 @@
 //! The picture of the window. Every control of Windows on it copies its part from here.
 
-use super::pixels::{Pixels, Studio, properties};
+#[cfg(debug_assertions)]
+use super::pixels::Pixels;
+use super::pixels::{Studio, properties};
+#[cfg(debug_assertions)]
 use std::ffi::c_void;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
@@ -12,6 +15,7 @@ pub struct Surface {
     context: HDC,
     bitmap: HBITMAP,
     before: HGDIOBJ,
+    #[cfg(debug_assertions)]
     bits: *mut c_void,
     target: ID2D1DCRenderTarget,
     pub width: i32,
@@ -60,6 +64,7 @@ impl Surface {
                 context,
                 bitmap,
                 before,
+                #[cfg(debug_assertions)]
                 bits,
                 target,
                 width,
@@ -106,6 +111,7 @@ impl Surface {
         }
     }
 
+    #[cfg(debug_assertions)]
     pub fn pixels(&self) -> Pixels {
         let length = (self.width * self.height * 4) as usize;
         // SAFETY: Windows allocated this many bytes for the bitmap, which `self` keeps.

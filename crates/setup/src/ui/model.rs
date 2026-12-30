@@ -1,11 +1,8 @@
 //! What the window shows and how it changes, without any drawing.
 
 use super::messages::{Label, Messages, shorten, size};
-use super::work::{Application, Installed, Problem, Start, Step, Task};
-use std::path::{Path, PathBuf};
-
-/// Name of the folder that receives the files, whatever folder the person chooses.
-const FOLDER: &str = "GoodFiles";
+use super::work::{Installed, Problem, Start, Step, Task, Unsuitable};
+use std::path::PathBuf;
 
 #[derive(Debug)]
 pub struct Model {
@@ -109,14 +106,32 @@ pub enum Badge {
     Failed,
 }
 
-/// The picture of the window tells the state too: its contents rise while the application is
-/// installed, and are gone once it is uninstalled.
+/// The picture of the window tells the state too: while the application is installed, one sheet
+/// after the other drops into the folder. Uninstalling takes them out again.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct FolderPose {
     /// How far the contents stand higher than usual, as a part of the height.
     pub lift: f32,
-    /// Opacity of the contents.
-    pub filled: f32,
+    /// For every sheet, from the back to the front: 1 in the folder, 0 above it and not visible.
+    pub sheets: [f32; 3],
+}
+
+impl FolderPose {
+    const FULL: Self = Self {
+        lift: 0.0,
+        sheets: [1.0; 3],
+    };
+    const EMPTY: Self = Self {
+        lift: 0.0,
+        sheets: [0.0; 3],
+    };
+
+    /// `done` is the part of the work that each sheet stands for.
+    fn after(done: f32) -> Self {
+        // The first comes at once, so that the person sees that it has begun.
+        let sheets = [0.0, 0.36, 0.72].map(|at| f32::from(u8::from(done >= at)));
+        Self { lift: 0.0, sheets }
+    }
 }
 
 const LIFTED: f32 = 0.16;
@@ -204,6 +219,16 @@ impl Model {
         self.screen = match result {
             Ok(()) => Screen::Done,
             Err(Problem::Canceled) => Screen::Ready,
+            Err(Problem::Newer { installed: newer }) => {
+                if let Some(Start {
+                    task: Task::Install { installed, .. },
+                    ..
+                }) = &mut self.start
+                {
+                    *installed = Installed::Newer(newer);
+                }
+                Screen::Ready
+            }
             Err(problem) => Screen::Failed(problem),
         };
     }
@@ -212,21 +237,10 @@ impl Model {
     pub fn set_folder(&mut self, folder: PathBuf) {
         if self.is_new() {
             self.folder = folder;
-        }
-    }
-
-    pub fn choose_folder(&mut self, chosen: &Path) {
-        let named = chosen
-            .file_name()
-            .is_some_and(|name| name.eq_ignore_ascii_case(FOLDER));
-        self.folder = if named {
-            chosen.to_owned()
-        } else {
-            chosen.join(FOLDER)
-        };
-        // The old reason, such as a full disk, belongs to the old folder.
-        if matches!(self.screen, Screen::Failed(_)) {
-            self.screen = Screen::Ready;
+            // The old reason, such as a full disk, belongs to the old folder.
+            if matches!(self.screen, Screen::Failed(_)) {
+                self.screen = Screen::Ready;
+            }
         }
     }
 
@@ -244,10 +258,7 @@ impl Model {
             buttons: Vec::new(),
             license: None,
             badge: None,
-            folder: FolderPose {
-                lift: 0.0,
-                filled: 1.0,
-            },
+            folder: FolderPose::FULL,
         };
         match (&self.screen, &self.start) {
             (Screen::Failed(problem), _) => self.failed(&mut view, problem),
@@ -289,12 +300,12 @@ impl Model {
                     name: self.text("working.progress"),
                     done: *done,
                 };
-                let part = done.unwrap_or(0.0);
-                match step {
-                    Step::Remove => view.folder.filled = 1.0 - part,
-                    Step::Files => view.folder.lift = LIFTED * part * 0.75,
-                    Step::WebView => view.folder.lift = LIFTED * 0.75,
-                }
+                view.folder = match (step, *done) {
+                    (Step::Remove, None) => FolderPose::EMPTY,
+                    (Step::Remove, Some(done)) => FolderPose::after(1.0 - done),
+                    (Step::Files, Some(done)) => FolderPose::after(done),
+                    (Step::Files, None) | (Step::WebView, _) => FolderPose::after(0.0),
+                };
                 if *step != Step::Remove {
                     let mut cancel = self.secondary(Action::Cancel, "action.cancel");
                     cancel.enabled = !canceling;
@@ -307,18 +318,15 @@ impl Model {
 
     fn ready(&self, view: &mut View, start: &Start) {
         let version = start.version.as_str();
-        view.notice = match start.application {
-            Application::Closed => None,
-            Application::Running => Some(self.text("notice.running")),
-            Application::Transferring => Some(self.text("notice.transferring")),
-        };
+        let notice = start.running.then(|| self.text("notice.running"));
         let Task::Install {
             installed,
             size: needed,
         } = &start.task
         else {
             view.title = self.text("uninstall.title");
-            view.text = self.text("uninstall.text");
+            // The title says the rest.
+            view.text = notice.unwrap_or_else(|| self.text("uninstall.text"));
             view.middle = Middle::Uninstall {
                 data: self.messages.label("uninstall.data"),
                 text: self.text("uninstall.dataText"),
@@ -330,6 +338,7 @@ impl Model {
             ];
             return;
         };
+        view.notice = notice;
         let begin = match installed {
             Installed::No => {
                 view.title = self.text("install.title");
@@ -377,8 +386,7 @@ impl Model {
         view.folder.lift = LIFTED;
         let (title, text) = match &start.task {
             Task::Uninstall => {
-                view.folder.filled = 0.0;
-                view.folder.lift = 0.0;
+                view.folder = FolderPose::EMPTY;
                 let text = if self.delete_data {
                     "done.uninstallAllText"
                 } else {
@@ -445,7 +453,28 @@ impl Model {
                     self.format(key, &[("folder", &short(&folder.display().to_string()))]),
                 )
             }
+            Problem::Folder(reason) => (
+                "failed.folder",
+                self.text(match reason {
+                    Unsuitable::Network => "failed.folderNetwork",
+                    Unsuitable::Removable => "failed.folderRemovable",
+                    Unsuitable::System => "failed.folderSystem",
+                    Unsuitable::Data => "failed.folderData",
+                    Unsuitable::TooLong => "failed.folderTooLong",
+                    Unsuitable::Unavailable => "failed.folderUnavailable",
+                }),
+            ),
             Problem::Damaged => ("failed.damaged", self.text("failed.damagedText")),
+            Problem::NoKey => ("failed.noKey", self.text("failed.noKeyText")),
+            Problem::Busy => ("failed.busy", self.text("failed.busyText")),
+            Problem::Data { folder } => {
+                view.folder = FolderPose::EMPTY;
+                let folder = short(&folder.display().to_string());
+                (
+                    "failed.data",
+                    self.format("failed.dataText", &[("folder", &folder)]),
+                )
+            }
             Problem::WebView => ("failed.webview", self.text("failed.webviewText")),
             Problem::Windows { required } => (
                 "failed.windows",
@@ -467,13 +496,22 @@ impl Model {
                 self.format("failed.otherText", &[("code", code)]),
             ),
             // Handled by `finish`.
-            Problem::Canceled => ("step.canceling", String::new()),
+            Problem::Canceled | Problem::Newer { .. } => ("step.canceling", String::new()),
         };
         view.title = self.text(title);
         view.text = text;
-        // Without an answer to `start`, there is nothing to do again.
-        view.buttons = if self.start.is_none() || matches!(problem, Problem::Windows { .. }) {
+        // Trying again would end the same way.
+        let is_final = matches!(
+            problem,
+            Problem::Windows { .. } | Problem::NoKey | Problem::Data { .. }
+        );
+        view.buttons = if self.start.is_none() || is_final {
             vec![self.button(Action::Close, "action.close", Look::Primary)]
+        } else if matches!(problem, Problem::Folder(_)) && self.is_new() {
+            vec![
+                self.secondary(Action::Close, "action.close"),
+                self.button(Action::ChangeFolder, "action.location", Look::Primary),
+            ]
         } else {
             vec![
                 if other_folder && self.is_new() {
@@ -551,12 +589,13 @@ mod tests {
     use super::super::messages::Language;
     use super::*;
     use std::collections::HashSet;
+    use std::path::Path;
 
     fn model(task: Task) -> Model {
         let start = Start {
             version: "1.0.0".to_owned(),
             folder: PathBuf::from("Programs/GoodFiles"),
-            application: Application::Closed,
+            running: false,
             task,
         };
         Model::new(Messages::new(Language::English), Ok(start))
@@ -657,7 +696,7 @@ mod tests {
             },
             Problem::Damaged,
             Problem::WebView,
-            Problem::InUse { program: None },
+            Problem::Busy,
             Problem::Other {
                 code: "0x80070005".to_owned(),
             },
@@ -681,11 +720,11 @@ mod tests {
 
     #[test]
     fn a_computer_that_is_too_old_offers_only_to_close() {
-        let required = "Windows 10 1809".to_owned();
+        let required = "Windows 10 22H2".to_owned();
         let messages = Messages::new(Language::English);
         let model = Model::new(messages, Err(Problem::Windows { required }));
         assert_eq!(actions(&model), [Action::Close]);
-        assert!(model.view().text.contains("Windows 10 1809"));
+        assert!(model.view().text.contains("Windows 10 22H2"));
     }
 
     #[test]
@@ -697,11 +736,45 @@ mod tests {
             drive: "C:".to_owned(),
         }));
         assert_eq!(actions(&model), [Action::ChangeFolder, Action::Begin]);
-        model.choose_folder(Path::new("Tools"));
+        model.set_folder("Tools/GoodFiles".into());
         assert_eq!(model.screen, Screen::Ready);
-        assert_eq!(model.folder, Path::new("Tools").join("GoodFiles"));
-        model.choose_folder(Path::new("goodfiles"));
-        assert_eq!(model.folder, Path::new("goodfiles"));
+        assert_eq!(model.folder, Path::new("Tools/GoodFiles"));
+        // The same folder again would not help here.
+        model.finish(Err(Problem::Folder(Unsuitable::Network)));
+        assert_eq!(actions(&model), [Action::Close, Action::ChangeFolder]);
+    }
+
+    #[test]
+    fn a_newer_version_in_the_chosen_folder_stays() {
+        let mut model = install(Installed::No);
+        model.begin();
+        model.finish(Err(Problem::Newer {
+            installed: "2.0.0".to_owned(),
+        }));
+        assert_eq!(actions(&model), [Action::Close, Action::Open]);
+        assert!(model.view().text.contains("2.0.0"));
+    }
+
+    #[test]
+    fn the_sheets_drop_into_the_folder_as_the_work_goes_on() {
+        let mut model = install(Installed::No);
+        assert_eq!(model.view().folder.sheets, [1.0; 3]);
+        model.begin();
+        let mut seen = Vec::new();
+        for done in [None, Some(0.2), Some(0.5), Some(0.99)] {
+            model.report(Step::Files, done);
+            seen.push(model.view().folder.sheets.iter().sum::<f32>());
+        }
+        assert_eq!(seen, [1.0, 1.0, 2.0, 3.0]);
+        model.finish(Ok(()));
+        assert_eq!(model.view().folder.sheets, [1.0; 3]);
+
+        let mut model = self::model(Task::Uninstall);
+        model.begin();
+        model.report(Step::Remove, Some(0.5));
+        assert_eq!(model.view().folder.sheets, [1.0, 1.0, 0.0]);
+        model.finish(Ok(()));
+        assert_eq!(model.view().folder.sheets, [0.0; 3]);
     }
 
     #[test]

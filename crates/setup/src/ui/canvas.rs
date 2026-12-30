@@ -1,7 +1,7 @@
 //! Shapes in the look of the design, on top of Direct2D. All sizes are those at 100% scaling.
 
 use super::text::Text;
-use super::theme::{Color, Gradient, Shadow};
+use super::theme::{Color, Gradient};
 use windows::Win32::Graphics::Direct2D::Common::*;
 use windows::Win32::Graphics::Direct2D::*;
 use windows::core::{Interface, Result};
@@ -39,10 +39,6 @@ impl Rect {
             self.w + by * 2.0,
             self.h + by * 2.0,
         )
-    }
-
-    pub fn moved(&self, x: f32, y: f32) -> Self {
-        Self::new(self.x + x, self.y + y, self.w, self.h)
     }
 
     pub fn raw(&self) -> D2D_RECT_F {
@@ -95,17 +91,17 @@ pub enum Icon {
     Close,
     Check,
     Warning,
-    CheckBox,
-    CheckBoxOn,
 }
 
 pub struct Canvas<'a> {
     pub target: &'a ID2D1RenderTarget,
     factory: ID2D1Factory,
-    /// Lines with round ends and corners.
-    pub round: ID2D1StrokeStyle,
+    /// Lines with round ends.
+    round: ID2D1StrokeStyle,
     /// Pixels for one unit.
     pub scale: f32,
+    /// Pixels of the target for one of these, in each direction.
+    detail: f32,
     /// Everything is drawn this much opaque.
     pub alpha: f32,
 }
@@ -121,6 +117,11 @@ pub fn raw(color: Color, alpha: f32) -> D2D1_COLOR_F {
 
 impl<'a> Canvas<'a> {
     pub fn new(target: &'a ID2D1RenderTarget, scale: f32) -> Result<Self> {
+        Self::larger(target, scale, 1.0)
+    }
+
+    /// For a picture that is made smaller by `detail` afterwards.
+    pub fn larger(target: &'a ID2D1RenderTarget, scale: f32, detail: f32) -> Result<Self> {
         // SAFETY: plain calls; the structure lives until the call returns.
         unsafe {
             let factory = target.GetFactory()?;
@@ -140,20 +141,30 @@ impl<'a> Canvas<'a> {
                 factory,
                 round,
                 scale,
+                detail,
                 alpha: 1.0,
             };
-            this.moved(0.0);
+            this.placed((0.0, 0.0), Rect::default(), 0.0);
             Ok(this)
         }
     }
 
-    /// Moves what follows down, by whole pixels so that edges stay sharp.
-    pub fn moved(&self, by: f32) {
-        let by = (by * self.scale).round();
+    /// Moves what follows by `by`, on whole pixels, and turns it around the middle of `rect`.
+    pub fn placed(&self, by: (f32, f32), rect: Rect, degrees: f32) {
+        let pixel = |length: f32| (length * self.scale).round() * self.detail;
+        let size = self.scale * self.detail;
+        let (sin, cos) = degrees.to_radians().sin_cos();
+        let (x, y) = rect.center();
         // SAFETY: the matrix lives until the call returns.
         unsafe {
-            self.target
-                .SetTransform(&matrix!(self.scale, 0.0, 0.0, self.scale, 0.0, by));
+            self.target.SetTransform(&matrix!(
+                size * cos,
+                size * sin,
+                -size * sin,
+                size * cos,
+                size * (x - x * cos + y * sin) + pixel(by.0),
+                size * (y - x * sin - y * cos) + pixel(by.1)
+            ));
         }
     }
 
@@ -291,9 +302,6 @@ impl<'a> Canvas<'a> {
             }
             Ok(())
         };
-        let part = |left: f32, size: f32| {
-            Rect::new(x + left * unit, y + left * unit, size * unit, size * unit)
-        };
         match icon {
             Icon::Minimize => {
                 // On whole pixels, where a level line would blur between two rows.
@@ -315,11 +323,6 @@ impl<'a> Canvas<'a> {
                 lines(&[(128.0, 80.0), (128.0, 136.0)], 18.0, color)?;
                 self.circle((x + 128.0 * unit, y + 172.0 * unit), 12.0 * unit, color)
             }
-            Icon::CheckBox => {
-                let rect = self.snap(part(32.0, 192.0));
-                self.outline(rect, 16.0 * unit, 16.0 * unit, color)
-            }
-            Icon::CheckBoxOn => self.fill(part(32.0, 192.0), 16.0 * unit, color),
         }
     }
 
@@ -380,47 +383,6 @@ impl<'a> Canvas<'a> {
             sink.Close()?;
             Ok(shape)
         }
-    }
-
-    /// A soft shadow behind `rect`, made of thin layers. Direct2D can blur, but only on a
-    /// graphics card, which this program does without.
-    pub fn shadow(&self, rect: Rect, radius: f32, shadow: Shadow) -> Result<()> {
-        let rect = rect.moved(0.0, shadow.y).grown(shadow.spread);
-        let radius = (radius + shadow.spread).max(0.0);
-        if shadow.blur == 0.0 {
-            let brush = self.brush(shadow.color)?;
-            // SAFETY: the rectangle lives until the call returns.
-            unsafe {
-                self.target
-                    .FillRoundedRectangle(&rect.rounded(radius), &brush);
-            }
-            return Ok(());
-        }
-        const LAYERS: usize = 12;
-        // How dark a blurred edge is at `at`, from -1 inside to 1 outside.
-        let dark = |at: f32| {
-            let part = (1.0 - at) / 2.0;
-            part * part * (3.0 - 2.0 * part)
-        };
-        for layer in 0..LAYERS {
-            let edge = |index: usize| 1.0 - index as f32 * 2.0 / LAYERS as f32;
-            let (outer, inner) = (edge(layer), edge(layer + 1));
-            let grown = rect.grown(outer * shadow.blur);
-            if grown.w <= 0.0 || grown.h <= 0.0 {
-                break;
-            }
-            let brush = self.brush(Color {
-                a: shadow.color.a * (dark(inner) - dark(outer)),
-                ..shadow.color
-            })?;
-            let radius = (radius + outer * shadow.blur).max(0.0);
-            // SAFETY: the rectangle lives until the call returns.
-            unsafe {
-                self.target
-                    .FillRoundedRectangle(&grown.rounded(radius), &brush);
-            }
-        }
-        Ok(())
     }
 }
 

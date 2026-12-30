@@ -1,6 +1,6 @@
 //! What the window shows now, on its way from one page to the next.
 
-use super::animation::{Ease, Moving};
+use super::animation::{Ease, Moving, in_out};
 use super::canvas::Rect;
 use super::controls::{PARTS, Part, Shown};
 use super::environment;
@@ -19,10 +19,11 @@ pub struct State {
     pub theme: Theme,
     pub scale: f32,
     pub still: bool,
+    /// When the last page came.
+    pub turned: f64,
     pub entered: Moving,
-    pub shift: Moving,
     pub lift: Moving,
-    pub filled: Moving,
+    pub sheets: [Moving; 3],
     pub progress: Moving,
     /// Since when the progress is not known.
     pub pulse: Option<f64>,
@@ -45,10 +46,10 @@ impl State {
             theme: theme.unwrap_or_else(environment::theme),
             scale: 1.0,
             still: environment::reduces_motion(),
+            turned: f64::NEG_INFINITY,
             entered: Moving::at_rest(1.0),
-            shift: Moving::at_rest(0.0),
             lift: Moving::at_rest(view.folder.lift),
-            filled: Moving::at_rest(view.folder.filled),
+            sheets: view.folder.sheets.map(Moving::at_rest),
             progress: Moving::at_rest(progress_of(&view)),
             pulse: None,
             hover: Vec::new(),
@@ -69,30 +70,24 @@ impl State {
 
     pub fn moves(&self, now: f64) -> bool {
         self.pulse.is_some()
-            || [
-                self.entered,
-                self.shift,
-                self.lift,
-                self.filled,
-                self.progress,
-            ]
-            .iter()
-            .chain(self.hover.iter().map(|(_, visible)| visible))
-            .any(|value| value.moves(now))
+            || [self.entered, self.lift, self.progress]
+                .iter()
+                .chain(&self.sheets)
+                .chain(self.hover.iter().map(|(_, visible)| visible))
+                .any(|value| value.moves(now))
     }
 
     pub fn moment(&self, now: f64, focus: Option<Action>) -> Moment {
         Moment {
             entered: self.entered.at(now),
-            shift: self.shift.at(now),
             pose: FolderPose {
                 lift: self.lift.at(now),
-                filled: self.filled.at(now),
+                sheets: self.sheets.map(|sheet| sheet.at(now)),
             },
             progress: self.progress.at(now),
             pulse: self
                 .pulse
-                .map(|start| ((now - start) / motion::PULSE).fract() as f32),
+                .map(|start| in_out(((now - start) / motion::PULSE).fract()) as f32),
             hover: self
                 .hover
                 .iter()
@@ -130,22 +125,18 @@ impl State {
     pub fn show(&mut self, view: View, layout: Layout, now: f64) -> bool {
         let turned = view.title != self.view.title;
         let progress = progress_of(&view);
-        let FolderPose { lift, filled } = view.folder;
+        let FolderPose { lift, sheets } = view.folder;
+        self.lift = self.lift.to(lift, now, motion::SLOW, Ease::Out);
+        for (sheet, to) in self.sheets.iter_mut().zip(sheets) {
+            *sheet = sheet.to(to, now, motion::SLOW, Ease::Out);
+        }
         if turned {
-            // The folder glides to its new place, and the page appears with it.
-            let from = self.layout.folder.y + self.shift.at(now) - layout.folder.y;
-            self.shift = Moving::between(from, 0.0, now, motion::SLOW, Ease::Out);
+            self.turned = now;
             self.entered = Moving::between(0.0, 1.0, now, motion::SLOW, Ease::Out);
-            self.lift = self.lift.to(lift, now, motion::SLOW, Ease::Out);
-            self.filled = self.filled.to(filled, now, motion::SLOW, Ease::Out);
             self.progress = Moving::at_rest(0.0);
             self.pressed = None;
             self.hover
                 .retain(|(spot, _)| !matches!(spot, Spot::Control(_)));
-        } else {
-            // As even as the reports come in.
-            self.lift = self.lift.to(lift, now, motion::NORMAL, Ease::Linear);
-            self.filled = self.filled.to(filled, now, motion::NORMAL, Ease::Linear);
         }
         // A new step begins at its left end.
         self.progress = if progress < self.progress.at(now) {
@@ -159,9 +150,8 @@ impl State {
         self.start_pulse(now);
         if self.still {
             self.entered = Moving::at_rest(1.0);
-            self.shift = Moving::at_rest(0.0);
             self.lift = Moving::at_rest(lift);
-            self.filled = Moving::at_rest(filled);
+            self.sheets = sheets.map(Moving::at_rest);
             self.progress = Moving::at_rest(progress);
         }
         turned
