@@ -9,6 +9,9 @@ mod asked;
 #[cfg(windows)]
 mod blockers;
 #[cfg(windows)]
+#[expect(dead_code, reason = "used by the changes that follow")]
+mod data;
+#[cfg(windows)]
 mod details;
 #[cfg(windows)]
 mod device;
@@ -30,6 +33,12 @@ mod folder;
 mod icon;
 #[cfg(windows)]
 mod images;
+#[cfg(windows)]
+#[cfg_attr(
+    not(test),
+    expect(dead_code, reason = "used by the changes that follow")
+)]
+mod incoming;
 #[cfg(windows)]
 mod items;
 #[cfg(windows)]
