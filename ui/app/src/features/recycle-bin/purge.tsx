@@ -2,7 +2,7 @@
 import type { ItemRef } from "@goodfiles/contracts";
 import { HardDrive, Trash } from "@phosphor-icons/react";
 import { useEnvironment, useText } from "../../core/environment";
-import { showNotice } from "../../core/notice";
+import { notify } from "../../core/notice";
 import { type Asking, ask } from "../operations/ask";
 import { moment } from "../operations/attention";
 import { ConfirmDialog } from "../operations/confirm-dialog";
@@ -47,7 +47,7 @@ export async function emptyBin(): Promise<void> {
   const yes = await ask((asking) => <EmptyDialog asking={asking} drive={drive} />, moment());
   if (!yes) return;
   // It can have begun while the question was open, for example in another window.
-  if (isReturning()) showNotice({ kind: "info", text: "recycle-bin.notEmptied" });
+  if (isReturning()) notify({ kind: "info", text: "recycle-bin.notEmptied" });
   else await perform({ kind: "emptyRecycleBin", scope: scopeOf(drive) });
 }
 

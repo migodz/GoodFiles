@@ -2,7 +2,7 @@
 import type { ItemFailure, ItemRef, Operation, OperationStatus } from "@goodfiles/contracts";
 import { useEnvironment } from "../../core/environment";
 import { locationOf, useLocations } from "../../core/locations";
-import { showNotice } from "../../core/notice";
+import { notify } from "../../core/notice";
 import { setSetting, useSettings } from "../../core/settings";
 import { ask } from "./ask";
 import { type Moment, moment } from "./attention";
@@ -114,7 +114,7 @@ async function moveToBin(items: ItemRef[], since: Moment): Promise<void> {
   const hasFailed = others.length > 0 || (deleted !== null && deleted.state !== "done");
   if (hasFailed || status.doneItems === 0) return;
   const values = { count: status.doneItems };
-  showNotice({ kind: "success", text: "operations.done.recycled", values, ...undoable(outcome) });
+  notify({ kind: "success", text: "operations.done.recycled", values, ...undoable(outcome) });
 }
 
 /** The reader is busy with something else, and asks for the question when it suits them. */
@@ -128,11 +128,11 @@ function offerToDelete(
       await forgetFailures(status, refused);
     }
   };
-  showNotice({
+  notify({
     kind: "error",
     text: "operations.deleteRefused",
     values: { count: paths.length },
-    action: { label: "operations.command.deletePermanently", run },
+    action: { text: "operations.command.deletePermanently", run },
   });
 }
 

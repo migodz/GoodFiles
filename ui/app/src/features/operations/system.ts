@@ -15,7 +15,7 @@ import { call } from "../../core/bridge";
 import { runCommand } from "../../core/commands";
 import type { CommandSpec } from "../../core/feature";
 import { navigate } from "../../core/navigation";
-import { showNotice } from "../../core/notice";
+import { notify } from "../../core/notice";
 import { useFolder } from "../folder/store";
 import { paste, pasteShortcut } from "./actions";
 import { hasGoneOn, moment } from "./attention";
@@ -105,7 +105,7 @@ async function changeTarget(): Promise<void> {
     name: shortName(entry.name),
     target: shortName(target.slice(target.lastIndexOf("\\") + 1) || target),
   };
-  showNotice({ kind: "success", text: "operations.targetChanged", values });
+  notify({ kind: "success", text: "operations.targetChanged", values });
 }
 
 /** What GoodFiles does itself when it is chosen in the menu of Windows. */

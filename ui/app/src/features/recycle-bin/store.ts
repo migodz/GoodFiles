@@ -12,7 +12,7 @@ import type {
 } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError, on } from "../../core/bridge";
-import { showError, showNotice } from "../../core/notice";
+import { notify, showError } from "../../core/notice";
 import { parentPath } from "../operations/paths";
 import { attempt, tell } from "../operations/perform";
 import type { Pictured } from "../operations/pictures";
@@ -279,7 +279,7 @@ export async function restore(ids: readonly string[], target: string | null = nu
   hideLeaving();
   try {
     const state = await carryOut({ kind: "restore", items: [...ids], target }, only || null);
-    if (state === "cancelled") showNotice({ kind: "info", text: "recycle-bin.cancelled" });
+    if (state === "cancelled") notify({ kind: "info", text: "recycle-bin.cancelled" });
   } catch (error) {
     showError(error);
   } finally {
@@ -320,7 +320,7 @@ export async function restoreAll(): Promise<void> {
   hideLeaving();
   try {
     const state = await carryOut({ kind: "restoreAll", scope: scopeOf(drive) });
-    if (state === "cancelled") showNotice({ kind: "info", text: "recycle-bin.cancelled" });
+    if (state === "cancelled") notify({ kind: "info", text: "recycle-bin.cancelled" });
   } catch (error) {
     showError(error);
   } finally {
@@ -339,12 +339,12 @@ async function carryOut(
   const { failures, failedItems, state } = outcome.status;
   const [first] = failures;
   if (only && first && failedItems === 1 && state !== "cancelled") {
-    showNotice({
+    notify({
       kind: "error",
       text: "recycle-bin.notRestored",
       values: { name: only.name },
       detail: `error.${first.error.code}`,
-      action: { label: "recycle-bin.chooseFolder", run: () => restoreInto([only.id]) },
+      action: { text: "recycle-bin.chooseFolder", run: () => restoreInto([only.id]) },
     });
   } else tell(operation, outcome);
   return state;

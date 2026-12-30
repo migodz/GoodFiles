@@ -1,7 +1,7 @@
 // Starts an operation, waits for its end, and tells what came of it.
 import type { ItemFailure, Operation, OperationStatus, TaskId } from "@goodfiles/contracts";
 import { call, HostError, on } from "../../core/bridge";
-import { showNotice } from "../../core/notice";
+import { notify } from "../../core/notice";
 import { now } from "../../core/params";
 import { useSettings } from "../../core/settings";
 import { Selection } from "../folder/selection";
@@ -45,7 +45,7 @@ export function tell(
     const notice = failureNotice(status, failures, failed, mayElevate);
     const denied = failures.filter(({ error }) => error.code === "accessDenied");
     const action = {
-      label: "operations.retryElevated",
+      text: "operations.retryElevated",
       run: () =>
         retryElevated(
           operation,
@@ -53,11 +53,11 @@ export function tell(
           isAll ? idsOf(status, denied) : denied.map(({ id }) => id),
         ),
     };
-    if (notice) showNotice({ ...notice, ...(mayElevate && denied.length > 0 && { action }) });
+    if (notice) notify({ ...notice, ...(mayElevate && denied.length > 0 && { action }) });
     return;
   }
   const text = status.state === "done" ? doneText(operation, outcome) : null;
-  if (text) showNotice({ kind: "success", ...text, ...undoable(outcome) });
+  if (text) notify({ kind: "success", ...text, ...undoable(outcome) });
 }
 
 /** `null` for all: only the first 100 are known here, so all are meant when there are more. */
@@ -87,7 +87,7 @@ export async function elevate(
     return await ended;
   } catch (error) {
     if (!(error instanceof HostError) || error.info.code !== "cancelled") throw error;
-    showNotice({ kind: "error", text: "operations.notElevated" });
+    notify({ kind: "error", text: "operations.notElevated" });
     return null;
   }
 }

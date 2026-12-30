@@ -1,6 +1,6 @@
 import type { Tag } from "@goodfiles/contracts";
 import { beforeEach, expect, test, vi } from "vitest";
-import { useNotice } from "../../core/notice";
+import { useNotices } from "../../core/notice";
 import { loadTags } from "../../core/tags";
 
 const tag = (id: string): Tag => ({ id, name: id, color: "blue", sidebar: false });
@@ -24,7 +24,7 @@ vi.mock("../../core/bridge", async (original) => ({
 const { deleteTag, mergedInto, mergeInto } = await import("./store");
 
 const undo = async () => {
-  await useNotice.getState().notice?.action?.run();
+  await useNotices.getState().notices.at(-1)?.action?.run();
   await loadTags();
 };
 

@@ -1,10 +1,6 @@
 import type { Tag } from "@goodfiles/contracts";
 import type { Translator } from "@goodfiles/i18n";
-<<<<<<< HEAD
 import { FileGlyph, TagDot, tip } from "@goodfiles/kit";
-=======
-import { FileGlyph, tip } from "@goodfiles/kit";
->>>>>>> origin/main
 import { X } from "@phosphor-icons/react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { SlotContent } from "../../core/app";
@@ -126,7 +122,6 @@ function TabLabel({ place }: { place: Place }) {
   const tag = useTag(place.kind === "tag" ? place.tag : null);
   const drive = place.kind === "folder" ? locationAt(place.path, items) : null;
   const Glyph = drive ? locationIcon(drive) : place.kind !== "folder" && placeIcons[place.kind];
-<<<<<<< HEAD
   const title = drive?.label ?? titleOf(place, t, tag);
   return (
     <>
@@ -139,12 +134,6 @@ function TabLabel({ place }: { place: Place }) {
       ) : (
         <FileGlyph kind="folder" size={18} />
       )}
-=======
-  const title = drive?.label ?? titleOf(place, t);
-  return (
-    <>
-      {Glyph ? <Glyph size={17} aria-hidden /> : <FileGlyph kind="folder" size={18} />}
->>>>>>> origin/main
       <span className={css.title} {...tip(title, { cut: true })}>
         {title}
       </span>

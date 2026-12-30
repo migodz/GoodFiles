@@ -2,7 +2,7 @@
 import type { ItemRef } from "@goodfiles/contracts";
 import { call } from "../../../core/bridge";
 import { navigate } from "../../../core/navigation";
-import { showNotice } from "../../../core/notice";
+import { notify } from "../../../core/notice";
 import { childPath } from "../../folder/path";
 import { ask } from "../ask";
 import { hasGoneOn, type Moment, moment } from "../attention";
@@ -98,11 +98,11 @@ function offerToUnlock(
 ): void {
   const [first] = archives;
   if (!first) return;
-  showNotice({
+  notify({
     kind: "error",
     text: "operations.archive.locked",
     values: { count: archives.length, name: shortName(first.name) },
-    action: { label: "operations.archive.enterPassword", run: () => again(moment()) },
+    action: { text: "operations.archive.enterPassword", run: () => again(moment()) },
   });
 }
 
@@ -120,7 +120,7 @@ function showExtracted({ created, done, isIncomplete }: Extracted, target: strin
   const values = { folder: nameOf(target) || target };
   // One press undoes everything or is not offered.
   const undo = done.length === 1 && undoable(first);
-  showNotice({ kind: "success", text: "operations.archive.extracted", values, ...undo });
+  notify({ kind: "success", text: "operations.archive.extracted", values, ...undo });
 }
 
 export async function extractTo(): Promise<void> {

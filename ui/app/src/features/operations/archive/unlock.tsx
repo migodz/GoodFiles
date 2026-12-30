@@ -2,7 +2,7 @@
 // host with the operation and is kept nowhere else.
 import type { ItemFailure, ItemRef, Operation, OperationStatus } from "@goodfiles/contracts";
 import { HostError } from "../../../core/bridge";
-import { showError, showNotice } from "../../../core/notice";
+import { notify, showError } from "../../../core/notice";
 import { useFolder } from "../../folder/store";
 import { ask } from "../ask";
 import type { Moment } from "../attention";
@@ -102,10 +102,10 @@ function report(
   const name = names.get(norm(path)) ?? [...names.values()][0] ?? "";
   if (code === "corrupt" && hasChanges) {
     const values = { failed: failedItems };
-    showNotice({ kind: "error", text: "operations.archive.partial", values });
+    notify({ kind: "error", text: "operations.archive.partial", values });
   } else if (code === "corrupt" || code === "unsupported") {
     const text = `operations.archive.${code === "corrupt" ? "corrupted" : "unsupported"}`;
-    showNotice({ kind: "error", text, values: { name } });
+    notify({ kind: "error", text, values: { name } });
   } else showError(new HostError(first.error));
 }
 

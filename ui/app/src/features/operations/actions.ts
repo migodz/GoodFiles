@@ -3,7 +3,7 @@ import type { ItemRef, Operation } from "@goodfiles/contracts";
 import { call } from "../../core/bridge";
 import { useEnvironment } from "../../core/environment";
 import { navigate } from "../../core/navigation";
-import { showNotice } from "../../core/notice";
+import { notify } from "../../core/notice";
 import { useSettings } from "../../core/settings";
 import { moment } from "./attention";
 import { startRename } from "./naming/store";
@@ -106,7 +106,7 @@ export async function copyPath(): Promise<void> {
   const text = paths.length > 0 ? paths.join("\r\n") : openedFolder()?.path;
   if (!text) return;
   await call("shell.setClipboardText", { text });
-  showNotice({ kind: "info", text: "operations.pathCopied" });
+  notify({ kind: "info", text: "operations.pathCopied" });
 }
 
 /** With the next free name, also when the list does not show yet that one is taken. */

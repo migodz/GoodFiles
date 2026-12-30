@@ -1,6 +1,6 @@
 import type { OperationStatus, TaskParams } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
-import { type Notice, showError, showNotice } from "../../core/notice";
+import { type Notice, notify, showError } from "../../core/notice";
 import { moment } from "./attention";
 import { reversedText } from "./results";
 import { adopt, whenEnded } from "./tasks";
@@ -20,7 +20,8 @@ export const undoable = ({
   canUndo && entry !== null
     ? {
         action: {
-          label: "operations.command.undo",
+          text: "operations.command.undo",
+          shortcut: "Ctrl+Z",
           run: () => carryOut(() => call("ops.undoEntry", { entry }), "operations.nothingToUndo"),
         },
       }
@@ -34,7 +35,7 @@ async function carryOut(start: () => Promise<TaskParams>, nothing: string): Prom
     adopt(task, since);
   } catch (error) {
     if (!(error instanceof HostError) || error.info.code !== "notFound") throw error;
-    showNotice({ kind: "info", text: nothing });
+    notify({ kind: "info", text: nothing });
     return;
   }
   tellReversed(await whenEnded(task));
@@ -43,12 +44,12 @@ async function carryOut(start: () => Promise<TaskParams>, nothing: string): Prom
 function tellReversed(status: OperationStatus): void {
   const { state, step, failures, failedItems, doneItems } = status;
   const reason = failures[0]?.error;
-  if (state === "done") showNotice({ kind: "success", ...reversedText(status) });
+  if (state === "done") notify({ kind: "success", ...reversedText(status) });
   else if (!reason || state === "cancelled") return;
   else if (step === "undo" && state === "partial") {
     const values = { done: doneItems, failed: failedItems };
-    showNotice({ kind: "error", text: "operations.undoPartial", values });
+    notify({ kind: "error", text: "operations.undoPartial", values });
   } else if (step === "undo" && reason.code === "changed") {
-    showNotice({ kind: "error", text: "operations.undoFailed" });
+    notify({ kind: "error", text: "operations.undoFailed" });
   } else showError(new HostError(reason));
 }

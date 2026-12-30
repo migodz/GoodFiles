@@ -2,7 +2,7 @@
 import type { Tag, TagColor, TagUse } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
-import { type Notice, showError, showNotice } from "../../core/notice";
+import { type Notice, notify, showError } from "../../core/notice";
 import { changeTags, mergeTags, removeTag, useTags } from "../../core/tags";
 import { moved, neighbour, nothingUsed, tagKey } from "./names";
 
@@ -72,7 +72,7 @@ export function changeTag(id: string, change: Partial<Omit<Tag, "id">>): void {
   report(
     changeTags(apply).then(() => {
       if (name === undefined || !tagsNow().some(isNamed)) return;
-      showNotice({ kind: "error", text: "tags.nameExists", values: { name } });
+      notify({ kind: "error", text: "tags.nameExists", values: { name } });
     }),
   );
 }
@@ -113,7 +113,8 @@ export const undoable = (change: string | null, onUndone?: () => void): Pick<Not
     ? {}
     : {
         action: {
-          label: "tags.undo",
+          text: "tags.undo",
+          shortcut: "Ctrl+Z",
           run: async () => {
             await call("library.revertTags", { change });
             onUndone?.();
@@ -126,7 +127,7 @@ export async function deleteTag({ id, name }: Tag): Promise<void> {
   const tags = tagsNow();
   if (selectedOf(tags, getState().selected)?.id === id) setState({ selected: neighbour(tags, id) });
   const change = await removeTag(id);
-  showNotice({ kind: "success", text: "tags.deleted", values: { name }, ...undoable(change) });
+  notify({ kind: "success", text: "tags.deleted", values: { name }, ...undoable(change) });
 }
 
 /** For the pages of those that were merged. */
@@ -156,5 +157,5 @@ export async function mergeInto(from: Tag, into: Tag): Promise<void> {
   });
   const values = { name: from.name, target: into.name };
   const undo = undoable(change, () => merged.delete(from.id));
-  showNotice({ kind: "success", text: "tags.merged", values, ...undo });
+  notify({ kind: "success", text: "tags.merged", values, ...undo });
 }

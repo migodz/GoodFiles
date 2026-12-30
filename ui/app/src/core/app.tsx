@@ -1,9 +1,10 @@
 import { GlyphSprite, Tooltips } from "@goodfiles/kit";
 import type { ComponentType, ReactNode } from "react";
+import { Questions } from "./confirm";
 import { useReplacement } from "./content";
 import { features, pageOf, type Slot } from "./feature";
 import { placeOf, useActiveTab } from "./navigation";
-import { NoticeBar } from "./notice-bar";
+import { Notices } from "./notices";
 
 const slotComponents = (slot: Slot) =>
   features().flatMap((feature) => {
@@ -32,7 +33,8 @@ export function App({ frame: Frame }: { frame: ComponentType }) {
       <GlyphSprite />
       <Frame />
       <SlotContent name="overlay" />
-      <NoticeBar />
+      <Questions />
+      <Notices />
       <Tooltips />
     </>
   );

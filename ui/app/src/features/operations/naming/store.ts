@@ -2,7 +2,7 @@
 import type { ItemRef, Operation } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError } from "../../../core/bridge";
-import { showError, showNotice } from "../../../core/notice";
+import { notify, showError } from "../../../core/notice";
 import { childPath } from "../../folder/path";
 import { revealCurrent, select, useFolder } from "../../folder/store";
 import { type Moment, moment } from "../attention";
@@ -113,7 +113,7 @@ export function leaveNaming(): void {
   giveUpNaming();
   if (problem) {
     const reason = nameReason(problem, naming.name);
-    showNotice({ kind: "error", text: "operations.notRenamed", values: { reason } });
+    notify({ kind: "error", text: "operations.notRenamed", values: { reason } });
   }
 }
 

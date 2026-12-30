@@ -5,7 +5,7 @@ import { replaceContent } from "../../core/content";
 import { useText } from "../../core/environment";
 import { focusPage } from "../../core/focus";
 import { useLocations } from "../../core/locations";
-import { showError, showNotice } from "../../core/notice";
+import { notify, showError } from "../../core/notice";
 import { Page } from "../operations/page";
 import { parentPath, stepsTo } from "../operations/paths";
 import { allFailures, attempt, type Outcome, selectWhenListed, tell } from "../operations/perform";
@@ -91,7 +91,7 @@ async function showRenamed(operation: Operation, outcome: Outcome): Promise<void
   selectWhenListed(left.length > 0 ? left : outcome.created);
   if (state === "cancelled" && hasChanges) {
     const values = { count: doneItems };
-    showNotice({ kind: "info", text: "rename.stopped", values, ...undoable(outcome) });
+    notify({ kind: "info", text: "rename.stopped", values, ...undoable(outcome) });
     return;
   }
   if (state !== "partial" || doneItems === 0) {
@@ -99,7 +99,7 @@ async function showRenamed(operation: Operation, outcome: Outcome): Promise<void
     return;
   }
   const values = { done: doneItems, failed: failedItems };
-  showNotice({ kind: "error", text: "rename.partial", values, ...undoable(outcome) });
+  notify({ kind: "error", text: "rename.partial", values, ...undoable(outcome) });
 }
 
 function BatchRename({ session, close }: { session: SessionStore; close: () => void }) {

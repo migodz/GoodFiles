@@ -3,7 +3,7 @@ import type { ItemRecord } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError, on } from "../../../core/bridge";
 import { activeTab, navigate, placeOf } from "../../../core/navigation";
-import { showError, showNotice } from "../../../core/notice";
+import { notify, showError } from "../../../core/notice";
 import { useTags } from "../../../core/tags";
 import { selectWhenListed } from "../../operations/perform";
 import { assign } from "../assigned";
@@ -167,7 +167,8 @@ export async function openSelected(): Promise<void> {
   const [first] = items;
   if (!first) return;
   if (items.some(({ state }) => state === "offline")) {
-    return showNotice({ kind: "error", text: "error.networkUnreachable" });
+    notify({ kind: "error", text: "error.networkUnreachable" });
+    return;
   }
   const files = items.filter(({ kind }) => kind !== "folder");
   if (files.length > 0) {
@@ -203,7 +204,7 @@ export async function copyPaths(): Promise<void> {
     .join("\r\n");
   if (!text) return;
   await call("shell.setClipboardText", { text });
-  showNotice({ kind: "info", text: "operations.pathCopied" });
+  notify({ kind: "info", text: "operations.pathCopied" });
 }
 
 export async function copyFiles(): Promise<void> {

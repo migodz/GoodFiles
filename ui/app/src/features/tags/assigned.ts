@@ -2,7 +2,7 @@
 import type { Tag } from "@goodfiles/contracts";
 import { useEffect, useState } from "react";
 import { call, on } from "../../core/bridge";
-import { showError, showNotice } from "../../core/notice";
+import { notify, showError } from "../../core/notice";
 import { undoable } from "./store";
 
 /** Whether all of the items have a tag, only some, or none. */
@@ -79,5 +79,5 @@ export async function assign(
   if (change === null) return;
   const text = add ? "tags.tagged" : "tags.untagged";
   const values = { count: paths.length, tag: name };
-  showNotice({ kind: "success", text, values, ...undoable(change) });
+  notify({ kind: "success", text, values, ...undoable(change) });
 }

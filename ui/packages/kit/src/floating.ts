@@ -90,16 +90,6 @@ export function placeAt(element: HTMLElement, box: Box, placement: Placement): b
   return turned;
 }
 
-/** Moves it up when its content grows beyond the window. Returns how to stop that. */
-export function keepInside(element: HTMLElement): () => void {
-  const observer = new ResizeObserver(() => {
-    const over = element.offsetTop + element.offsetHeight - (innerHeight - EDGE);
-    if (over > 0) element.style.top = `${Math.max(EDGE, element.offsetTop - over)}px`;
-  });
-  observer.observe(element);
-  return () => observer.disconnect();
-}
-
 /** Closes each one that is open, by what it floats beside. */
 const openAt = new Map<Anchor, () => void>();
 /** The press that closed each one last. One press can close several, one in the other. */
@@ -123,6 +113,16 @@ function giveBack(element: HTMLElement): void {
   // A text field always shows that it has the keyboard.
   const ring = lastInput.byKey || element.matches(WRITTEN);
   element.focus({ preventScroll: true, ...(!ring && { focusVisible: false }) });
+}
+
+/** Moves it up when its content grows beyond the window. Returns how to stop that. */
+export function keepInside(element: HTMLElement): () => void {
+  const observer = new ResizeObserver(() => {
+    const over = element.offsetTop + element.offsetHeight - (innerHeight - EDGE);
+    if (over > 0) element.style.top = `${Math.max(EDGE, element.offsetTop - over)}px`;
+  });
+  observer.observe(element);
+  return () => observer.disconnect();
 }
 
 /**

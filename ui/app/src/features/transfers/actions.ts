@@ -1,7 +1,7 @@
 import type { TaskId } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { navigate } from "../../core/navigation";
-import { showError, showNotice } from "../../core/notice";
+import { notify, showError } from "../../core/notice";
 import { selectWhenListed } from "../operations/perform";
 import { unlessEnded, useTasks } from "../operations/tasks";
 import { transfersOf } from "./model";
@@ -29,7 +29,7 @@ export async function elevate(task: TaskId, failures: number[] | null): Promise<
     await call("ops.retryElevated", { task, failures });
   } catch (error) {
     const declined = error instanceof HostError && error.info.code === "cancelled";
-    if (declined) showNotice({ kind: "error", text: "transfers.elevationCancelled" });
+    if (declined) notify({ kind: "error", text: "transfers.elevationCancelled" });
     else showError(error);
   }
 }

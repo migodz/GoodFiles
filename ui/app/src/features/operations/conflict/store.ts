@@ -3,7 +3,7 @@ import type { Conflict, OperationStatus, Resolution, TaskId } from "@goodfiles/c
 import { create } from "zustand";
 import { call } from "../../../core/bridge";
 import { activeTab, placeOf } from "../../../core/navigation";
-import { showError, showNotice } from "../../../core/notice";
+import { notify, showError } from "../../../core/notice";
 import { askNext, useAsked, waitForDialog } from "../ask";
 import { hasGoneOn, moment } from "../attention";
 import { shortName } from "../short-name";
@@ -115,11 +115,11 @@ function tellLate(): void {
     if (placeOf(activeTab()).kind === "transfers") continue;
     const { sample } = status.operation;
     const text = isMove(status) ? "operations.conflict.foundMove" : "operations.conflict.found";
-    showNotice({
+    notify({
       kind: "error",
       text,
       values: { name: shortName(sample ?? ""), count: status.openConflicts },
-      action: { label: "operations.conflict.review", run: () => reviewConflicts(task) },
+      action: { text: "operations.conflict.review", run: () => reviewConflicts(task) },
     });
   }
 }

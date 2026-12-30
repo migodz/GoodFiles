@@ -27,6 +27,7 @@ export class Translator {
   #number: Intl.NumberFormat;
   #decimal: Intl.NumberFormat;
   #integer: Intl.NumberFormat;
+  #percent: Intl.NumberFormat;
   #time: Intl.DateTimeFormat;
   #day: Intl.DateTimeFormat;
   #dayWithYear: Intl.DateTimeFormat;
@@ -38,6 +39,7 @@ export class Translator {
     this.#number = new Intl.NumberFormat(locale);
     this.#decimal = new Intl.NumberFormat(locale, { maximumFractionDigits: 1 });
     this.#integer = new Intl.NumberFormat(locale, { maximumFractionDigits: 0 });
+    this.#percent = new Intl.NumberFormat(locale, { style: "percent", maximumFractionDigits: 0 });
     this.#time = new Intl.DateTimeFormat(locale, {
       hour: "2-digit",
       minute: "2-digit",
@@ -63,6 +65,9 @@ export class Translator {
   has = (key: string): boolean => key in this.#catalog;
 
   number = (value: number): string => this.#number.format(value);
+
+  /** `42%` from 0.429: it is not done before it is done. */
+  percent = (value: number): string => this.#percent.format(Math.floor(value * 100) / 100);
 
   /** File size with binary steps, as Windows counts: 1 KB is 1,024 bytes. */
   bytes = (value: number): string => {
