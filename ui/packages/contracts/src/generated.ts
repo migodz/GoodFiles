@@ -99,6 +99,12 @@ export type Checksums = { task: TaskId, algorithm: ChecksumAlgorithm, items: Arr
 
 export type ChineseCollation = "pinyin" | "stroke";
 
+export type ClearRecentParams = { 
+/**
+ * Only what was used last at this time or later. Without it, everything.
+ */
+sinceMs?: number, };
+
 export type ClipboardContent = "image" | "text" | "files";
 
 export type ClipboardFiles = { 
@@ -390,6 +396,13 @@ export type FolderSummary = { path: string, items: number,
  */
 samples: Array<string>, };
 
+export type ForgottenRecent = { 
+/**
+ * For `library.restoreRecent`. Kept in memory only, so that nothing of it stays on the
+ * disk. `null` when nothing was forgotten.
+ */
+forgotten: string | null, };
+
 export type FoundGroup = { title: string, hits: Array<FoundItem>, };
 
 export type FoundItem = { hit: SearchHit, 
@@ -422,6 +435,8 @@ export type GroupKey = "modified" | "kind" | "size" | "tag" | "initial";
  * The interface owns the wording.
  */
 export type GroupLabel = { "by": "modified", "value": DateRange } | { "by": "kind", "value": FileKind } | { "by": "size", "value": SizeRange } | { "by": "tag", "value": string | null } | { "by": "initial", "value": string };
+
+export type HiddenFolders = { paths: Array<string>, };
 
 export type Highlights = { ranges: Array<Array<TextRange>>, };
 
@@ -479,6 +494,22 @@ export type Integration = { defaultFileManager: boolean, startWithWindows: boole
 
 export type InvokeVerb = { menu: number, verb: number, };
 
+export type ItemDetails = { path: string, state: ItemState, 
+/**
+ * By the extension while the item cannot be read.
+ */
+kind: FileKind, 
+/**
+ * `null` for folders and for items that cannot be read.
+ */
+size: number | null, modifiedMs: number | null, };
+
+export type ItemDetailsList = { 
+/**
+ * Same order as the request.
+ */
+items: Array<ItemDetails>, };
+
 /**
  * What the properties show at once. A value is `null` when the items differ.
  */
@@ -529,17 +560,50 @@ items: Array<ItemRecord>, };
  */
 export type ItemRef = { "kind": "path", path: string, } | { "kind": "entry", listing: ListingId, entry: number, };
 
+export type ItemState = "present" | "missing" | "offline";
+
 /**
  * Items that a running operation has finished with. Sent in groups while it runs, so that
  * open folders, tags, notes and favourites can follow without reading the disk again.
+ *
+ * Everything in one event happened at once: `from` and `removed` are paths before it, `to`
+ * and `created` are paths after it. Two items that exchange their names are two entries of
+ * `moved`. What depends on an earlier change comes in a later event.
+ *
+ * The contents of a folder are not listed, except when it is merged into a folder that was
+ * there: then each item is listed, and the source folder is in `removed` once it is deleted.
  */
-export type ItemsChanged = { task: TaskId, created: Array<string>, 
+export type ItemsChanged = { task: TaskId, 
 /**
- * Renamed or moved, also to another drive. Contents of a moved folder are not listed.
+ * When the operation last began to work, not when it was put in the queue: undoing, redoing
+ * and trying again each begin anew. Nothing was at a target that is not in `removed`. So
+ * what the user wrote about that path since then is meant for the item that arrived there.
+ */
+startedMs: number, 
+/**
+ * The folder that the user copied or moved to. `null` for other operations, and when one
+ * is undone or redone.
+ */
+destination: string | null, 
+/**
+ * New and copied items.
+ */
+created: Array<string>, 
+/**
+ * Renamed or moved, also to another drive.
  */
 moved: Array<PathChange>, 
 /**
- * Deleted or recycled.
+ * Items that are back after they were deleted: restored from the recycle bin, or by undoing
+ * or redoing an operation, also folders that this creates again. From where they were
+ * deleted, and to where they are now. They are not in `created`.
+ */
+restored: Array<PathChange>, 
+/**
+ * Deleted or recycled, but not what is deleted from the recycle bin: another item can have
+ * its former path. An item that `created`, `moved` or `restored` has replaced is here as
+ * well, with the path that both have, and all that was written about it until now belongs
+ * to it.
  */
 removed: Array<string>, };
 
@@ -620,7 +684,7 @@ export type KnownFolder = "home" | "desktop" | "documents" | "downloads" | "pict
  */
 export type LibraryChanged = { tags: boolean, favorites: boolean, 
 /**
- * Recent items or frequent folders.
+ * Recent items and destinations, frequent folders or the hidden ones.
  */
 recent: boolean, 
 /**
@@ -827,6 +891,11 @@ items: Array<ItemRef>,
  * results; Windows then offers only what applies to all of them.
  */
 folder: string | null, };
+
+/**
+ * Every item with the tag `from` gets the tag `into`, and `from` is deleted.
+ */
+export type MergeTagsParams = { from: string, into: string, };
 
 export type MoveTab = { 
 /**
@@ -1256,9 +1325,28 @@ paths: Array<string>,
  */
 error: ErrorInfo | null, };
 
-export type RecentItem = { path: string, folder: boolean, openedMs: number, };
+/**
+ * Folders that the user copied or moved something to, the latest first.
+ */
+export type RecentDestinations = { paths: Array<string>, };
 
-export type RecentItems = { items: Array<RecentItem>, };
+export type RecentItem = { path: string, folder: boolean, 
+/**
+ * By the extension.
+ */
+kind: FileKind, openedMs: number, };
+
+export type RecentItems = { items: Array<RecentItem>, 
+/**
+ * How many there are without the limit.
+ */
+total: number, };
+
+export type RecentItemsQuery = { limit: number, 
+/**
+ * `true` for folders only, `false` for files only. Without it, both.
+ */
+folders?: boolean, };
 
 export type RecentQuery = { limit: number, };
 
@@ -1409,11 +1497,19 @@ rest: Resolution | null, };
 
 export type ResolvedTheme = "light" | "dark";
 
+export type RestoreRecentParams = { forgotten: string, };
+
 export type RetryFailures = { task: TaskId, 
 /**
  * `ItemFailure::id`. `null` means all.
  */
 failures: Array<number> | null, };
+
+export type RevertTagsParams = { change: string, 
+/**
+ * Makes the change again after it was undone.
+ */
+redo?: boolean, };
 
 /**
  * The levels of the Windows dialog.
@@ -1568,6 +1664,15 @@ note: string, };
  */
 export type SetShortcut = { item: ItemRef, shortcut: Shortcut, };
 
+/**
+ * The view of the page that lists everything with a tag.
+ */
+export type SetTagViewParams = { tag: string, 
+/**
+ * `null` returns to the default.
+ */
+view: unknown, };
+
 export type SetViewParams = { listing: ListingId, view: ViewSpec, };
 
 export type SettingsChanged = { values: Record<string, unknown>, reset: Array<string>, };
@@ -1636,10 +1741,7 @@ x: number, y: number, };
 
 export type Side = "left" | "right";
 
-/**
- * The ranges of File Explorer.
- */
-export type SizeRange = "empty" | "tiny" | "small" | "medium" | "large" | "huge" | "gigantic" | "unknown";
+export type SizeRange = "small" | "medium" | "large" | "huge" | "unknown";
 
 export type SkipFailures = { task: TaskId, 
 /**
@@ -1724,7 +1826,21 @@ at: Point | null, };
 
 export type TabTarget = { "kind": "newWindow" } | { "kind": "window", id: number, } | { "kind": "pointer" };
 
-export type Tag = { id: string, name: string, color: TagColor, };
+export type Tag = { id: string, name: string, color: TagColor, 
+/**
+ * Whether the sidebar shows it.
+ */
+sidebar: boolean, };
+
+/**
+ * Answer of the commands that change tags or what has them.
+ */
+export type TagChange = { 
+/**
+ * For `library.revertTags`, at least until the application ends and as long as the
+ * operation journal keeps entries. `null` when nothing changed.
+ */
+change: string | null, };
 
 export type TagColor = "amber" | "green" | "rose" | "blue" | "violet" | "gray";
 
@@ -1735,6 +1851,46 @@ export type TagList = {
 tags: Array<Tag>, };
 
 export type TagParams = { tag: string, };
+
+/**
+ * What has a tag, also items that are not there now.
+ */
+export type TagUse = { tag: string, items: number, 
+/**
+ * How many different folders the items are in.
+ */
+folders: number, 
+/**
+ * Up to two of these folders, the one with the most items first.
+ */
+mainFolders: Array<string>, 
+/**
+ * Up to three items that got the tag last, the latest first.
+ */
+latest: Array<TaggedItem>, };
+
+export type TagUses = { 
+/**
+ * Every tag, in display order.
+ */
+tags: Array<TagUse>, };
+
+export type TaggedItem = { path: string, 
+/**
+ * By the extension; `folder` for what was a folder when it got the tag.
+ */
+kind: FileKind, taggedMs: number, };
+
+export type TaggedItems = { 
+/**
+ * All of them, also those that are not there now. Sizes, dates and whether an item is
+ * there come from `browse.itemDetails`.
+ */
+items: Array<ItemRecord>, 
+/**
+ * Set by `library.setTagView`.
+ */
+view: unknown, };
 
 export type TargetNames = { 
 /**
@@ -1905,6 +2061,7 @@ export interface Commands {
   "browse.close": { params: ListingParams; result: Empty };
   "browse.locations": { params: Empty; result: Locations };
   "browse.itemPaths": { params: ItemsParams; result: PathsParams };
+  "browse.itemDetails": { params: PathsParams; result: ItemDetailsList };
   "browse.measure": { params: MeasureItems; result: Measured };
   "browse.stopMeasure": { params: MeasureParams; result: Empty };
   "browse.clearCached": { params: Empty; result: Empty };
@@ -1958,24 +2115,34 @@ export interface Commands {
   "media.cacheInfo": { params: Empty; result: CacheInfo };
   "media.clearCache": { params: Empty; result: CacheInfo };
   "library.tags": { params: Empty; result: TagList };
-  "library.setTags": { params: TagList; result: Empty };
-  "library.assignTags": { params: AssignTags; result: Empty };
-  "library.tagged": { params: TagParams; result: ItemRecords };
+  "library.setTags": { params: TagList; result: TagChange };
+  "library.mergeTags": { params: MergeTagsParams; result: TagChange };
+  "library.assignTags": { params: AssignTags; result: TagChange };
+  "library.revertTags": { params: RevertTagsParams; result: Empty };
+  "library.tagUses": { params: Empty; result: TagUses };
+  "library.tagged": { params: TagParams; result: TaggedItems };
+  "library.setTagView": { params: SetTagViewParams; result: Empty };
   "library.records": { params: PathsParams; result: ItemRecords };
   "library.folderRecords": { params: PathParams; result: ItemRecords };
   "library.setNote": { params: SetNote; result: Empty };
   "library.setFolderView": { params: SetFolderView; result: Empty };
+  "library.clearFolderViews": { params: Empty; result: Empty };
   "library.favorites": { params: Empty; result: Favorites };
   "library.setFavorites": { params: Favorites; result: Empty };
-  "library.recent": { params: RecentQuery; result: RecentItems };
+  "library.recent": { params: RecentItemsQuery; result: RecentItems };
   "library.recordOpened": { params: PathsParams; result: Empty };
-  "library.forgetRecent": { params: PathsParams; result: Empty };
-  "library.clearRecent": { params: Empty; result: Empty };
+  "library.forgetRecent": { params: PathsParams; result: ForgottenRecent };
+  "library.restoreRecent": { params: RestoreRecentParams; result: Empty };
+  "library.clearRecent": { params: ClearRecentParams; result: Empty };
+  "library.recentDestinations": { params: RecentQuery; result: RecentDestinations };
   "library.frequent": { params: RecentQuery; result: RecentItems };
+  "library.hiddenFolders": { params: Empty; result: HiddenFolders };
+  "library.setHiddenFolders": { params: HiddenFolders; result: Empty };
   "library.savedSearches": { params: Empty; result: SavedSearches };
   "library.setSavedSearches": { params: SavedSearches; result: Empty };
   "library.searchHistory": { params: RecentQuery; result: SearchHistory };
   "library.recordSearch": { params: SearchText; result: Empty };
+  "library.forgetSearch": { params: SearchText; result: Empty };
   "library.clearSearchHistory": { params: Empty; result: Empty };
   "shell.open": { params: OpenItems; result: Empty };
   "shell.openWithApps": { params: ShellItems; result: OpenWithApps };
