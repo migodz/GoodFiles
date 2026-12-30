@@ -63,6 +63,10 @@
   width: 92px;
 }
 
+.records:has([data-long]) .date {
+  width: 124px;
+}
+
 :global(:root:lang(en)) .date {
   width: 138px;
 }

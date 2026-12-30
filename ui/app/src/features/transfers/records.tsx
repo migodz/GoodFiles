@@ -40,6 +40,9 @@ function itemsOf({ operation: { kind, target, source, sample, chosenItems } }: J
   return folder && sample && chosenItems <= 1 ? [`${folder.replace(/\\$/, "")}\\${sample}`] : [];
 }
 
+/** Such a date is longer, and then the column is wider for all of them. */
+const isOfAnotherYear = (ms: number) => new Date(ms).getFullYear() !== now().getFullYear();
+
 interface Props {
   entry: JournalEntry;
   /** The one that the Tab key reaches. */
@@ -83,7 +86,9 @@ const Record = memo(function Record({ entry, stop, onFocus }: Props) {
           <Route operation={operation} />
         </div>
         <span className={css.size}>{entry.bytes > 0 && bytes(entry.bytes)}</span>
-        <span className={css.date}>{date(atMs, now())}</span>
+        <span className={css.date} data-long={isOfAnotherYear(atMs) || undefined}>
+          {date(atMs, now())}
+        </span>
         <span className={css.state} data-state={state} title={t(label)}>
           <Glyph size={18} role="img" aria-label={t(label)} />
         </span>

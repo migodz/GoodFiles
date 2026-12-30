@@ -96,7 +96,8 @@
   box-shadow: var(--shadow-panel);
 }
 
-.scroller > * {
+/* Weak, so that a message in place of the content can fill what is left. */
+:where(.scroller) > * {
   flex: none;
 }
 
