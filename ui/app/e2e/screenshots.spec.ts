@@ -33,7 +33,7 @@ for (const look of looks) {
         if (role) await expect(main.locator(`[role="${role}"]`)).toBeVisible();
         if (message) await expect(main.getByText(messageStart(message, look.lang))).toBeVisible();
         await page.evaluate(() => document.fonts.ready);
-        await page.screenshot({ path: `test-results/screenshots/${state.name}-${look.id}.png` });
+        await page.screenshot({ animations: "disabled", path: `test-results/screenshots/${state.name}-${look.id}.png` });
       });
     }
   });

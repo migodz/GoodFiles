@@ -9,7 +9,7 @@ async function start(page: Page, query: Record<string, string> = {}) {
 }
 const folder = { page: "folder", path: "D:\\工作" };
 const picture = (page: Page, name: string) =>
-  page.screenshot({ path: `test-results/screenshots/${name}.png` });
+  page.screenshot({ animations: "disabled", path: `test-results/screenshots/${name}.png` });
 
 const sidebar = (page: Page) => page.getByRole("navigation", { name: "导航" });
 const toggle = (page: Page) => page.getByRole("button", { name: "显示或隐藏侧栏" });
