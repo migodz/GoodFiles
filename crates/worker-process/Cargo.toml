@@ -13,6 +13,7 @@ name = "goodfiles-worker"
 path = "src/main.rs"
 
 [dependencies]
+gf-media.workspace = true
 gf-worker.workspace = true
 
 [dev-dependencies]
