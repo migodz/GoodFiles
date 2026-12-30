@@ -146,6 +146,11 @@ pub fn drive_letter(path: &Path) -> Option<char> {
     }
 }
 
+/// Root of a drive, such as `E:\`.
+pub fn root(letter: char) -> String {
+    format!("{letter}:\\")
+}
+
 /// `E:\`, `E:` and `e:/` name a whole drive; `E:\资料` does not.
 pub fn whole_drive(path: &Path) -> Option<char> {
     let rest = path.components().skip(1);

@@ -1,8 +1,14 @@
-//! Files for the tests, only in temporary folders of their own.
+//! Files for the tests, only in temporary folders of their own, and an application without
+//! windows.
 
-use gf_runtime::{EventData, Sink, WindowId, WindowTask};
+use crate::Shell;
+use gf_contracts::Event;
+use gf_contracts::shell::DriveRemoval;
+use gf_runtime::{Builder, EventData, Module, Runtime, Sink, WindowId, WindowTask};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// Removed with everything inside at the end of the test.
 pub struct Folder(PathBuf);
@@ -87,4 +93,62 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }
+}
+
+type Sent = Vec<(&'static str, EventData)>;
+
+/// What the interface would get, in its order.
+#[derive(Clone, Default)]
+pub struct Events(Arc<(Mutex<Sent>, Condvar)>);
+
+impl Events {
+    /// `register` adds what the test needs beside the commands of this crate.
+    pub fn runtime(&self, register: impl Fn(&mut Builder) + Send + Sync + 'static) -> Runtime {
+        struct Other<F>(F);
+        impl<F: Fn(&mut Builder) + Send + Sync + 'static> Module for Other<F> {
+            fn name(&self) -> &'static str {
+                "test"
+            }
+            fn register(self: Arc<Self>, builder: &mut Builder) {
+                (self.0)(builder);
+            }
+        }
+        Builder::new()
+            .module(Shell::default())
+            .module(Other(register))
+            .build(Arc::new(self.clone()))
+    }
+
+    pub fn all(&self) -> Sent {
+        self.0.0.lock().unwrap().clone()
+    }
+
+    /// Only what was said about drives. Changes of the clipboard are told to everybody as well,
+    /// also those that other tests make.
+    pub fn removals(&self) -> Sent {
+        let mut sent = self.all();
+        sent.retain(|(name, _)| *name == DriveRemoval::NAME);
+        sent
+    }
+
+    /// Waits until `enough` holds, and fails after ten seconds.
+    #[expect(dead_code, reason = "used by the changes that follow")]
+    pub fn wait(&self, enough: impl Fn(&Sent) -> bool) -> Sent {
+        let (sent, news) = &*self.0;
+        let limit = Duration::from_secs(10);
+        let result = news
+            .wait_timeout_while(sent.lock().unwrap(), limit, |sent| !enough(sent))
+            .unwrap();
+        assert!(!result.1.timed_out(), "{:?}", result.0);
+        result.0.clone()
+    }
+}
+
+impl Sink for Events {
+    fn event(&self, _: Option<WindowId>, name: &'static str, data: EventData) {
+        self.0.0.lock().unwrap().push((name, data));
+        self.0.1.notify_all();
+    }
+    fn frame(&self, _: WindowId, _: Vec<u8>) {}
+    fn run(&self, _: WindowId, _: WindowTask) {}
 }
