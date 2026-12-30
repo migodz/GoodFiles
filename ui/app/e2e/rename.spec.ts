@@ -1,0 +1,140 @@
+import { expect, type Page, test } from "@playwright/test";
+
+const open = async (page: Page, state = "rename", rows = 0) => {
+  const query = new URLSearchParams({
+    page: "folder",
+    path: "D:\\工作\\秋季画册项目\\样片",
+    state,
+    lang: "zh-CN",
+    theme: "light",
+    ...(rows && { rows: String(rows) }),
+  });
+  await page.goto(`/?${query}`);
+  await expect(page.getByRole("listbox")).toBeVisible();
+};
+const button = (page: Page, name: string) => page.getByRole("button", { name, exact: true });
+const card = (page: Page, name: string) => page.getByRole("group", { name, exact: true });
+const row = (page: Page, from: string) => page.getByRole("option", { name: from }).first();
+const apply = (page: Page) => page.getByRole("button", { name: /^应用/ });
+
+test("typing shows the new names at once", async ({ page }) => {
+  await open(page, "renamenew");
+  await expect(page.getByLabel("查找")).toBeFocused();
+  await expect(apply(page)).toHaveAttribute("aria-disabled", "true");
+  await page.keyboard.type("img_");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("湖畔 ");
+  await expect(row(page, "IMG_4021.jpg")).toContainText("湖畔 4021.jpg");
+  await expect(row(page, "DSC00318.JPG")).toContainText("DSC00318.JPG");
+  await expect(apply(page)).toHaveText(/应用 6 项更改/);
+});
+
+test("numbers count the chosen items only", async ({ page }) => {
+  await open(page, "renameoptions");
+  await expect(row(page, "IMG_4037.jpg")).toContainText("秋季_003_4037.jpg");
+  await page.getByRole("listbox").focus();
+  await page.keyboard.press("Space");
+  await expect(row(page, "IMG_4021.jpg")).toHaveAttribute("aria-selected", "false");
+  await expect(row(page, "IMG_4037.jpg")).toContainText("秋季_002_4037.jpg");
+  await expect(apply(page)).toHaveText(/应用 9 项更改/);
+  await button(page, "全选").click();
+  await expect(apply(page)).toHaveText(/应用 10 项更改/);
+  await button(page, "全选").click();
+  await expect(apply(page)).toHaveText(/应用 0 项更改/);
+});
+
+test("a rule is added, moved and removed with the keyboard", async ({ page }) => {
+  await open(page);
+  await button(page, "添加规则").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("Enter");
+  await expect(page.getByLabel("文字", { exact: true })).toBeFocused();
+  await page.keyboard.type("新");
+  await expect(row(page, "IMG_4021.jpg")).toContainText("新20261018_样片_4021.jpg");
+  await page.keyboard.press("Alt+Shift+ArrowUp");
+  await page.keyboard.press("Alt+Shift+ArrowUp");
+  await expect(row(page, "IMG_4021.jpg")).toContainText("20261018_新样片_4021.jpg");
+  await expect(page.getByText("“添加文字”已移到第 2 位")).toBeAttached();
+  await expect(page.getByLabel("文字", { exact: true })).toBeFocused();
+  await card(page, "添加文字").getByRole("button", { name: "移除规则" }).click();
+  await expect(card(page, "添加文字")).toHaveCount(0);
+  await expect(card(page, "添加日期").getByRole("button").first()).toBeFocused();
+});
+
+test("dragging changes the order", async ({ page }) => {
+  await open(page);
+  const names = () =>
+    page.getByRole("group").evaluateAll((all) => all.map((each) => each.ariaLabel));
+  expect(await names()).toEqual(["替换文字", "添加日期", "更改大小写"]);
+  const handle = card(page, "更改大小写").getByRole("button", { name: "拖动排序" });
+  const from = await handle.boundingBox();
+  const to = await card(page, "替换文字").boundingBox();
+  if (!from || !to) throw new Error("Not visible");
+  await page.mouse.move(from.x + 10, from.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(from.x + 10, to.y + 10, { steps: 12 });
+  await page.mouse.up();
+  expect(await names()).toEqual(["更改大小写", "替换文字", "添加日期"]);
+  await expect(card(page, "更改大小写")).toHaveCSS("transform", "none");
+});
+
+test("names that are invalid or taken keep the rules from being applied", async ({ page }) => {
+  await open(page, "renameproblems");
+  await expect(page.getByText("名称重复")).toHaveCount(2);
+  await expect(page.getByText("名称无效")).toHaveCount(1);
+  await expect(apply(page)).toHaveAttribute("aria-disabled", "true");
+  await page.getByText("名称无效").hover();
+  await expect(page.locator("[class*=tooltip]")).toContainText("名称不能包含下列字符");
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByRole("listbox")).toBeVisible();
+});
+
+test("Ctrl Enter applies from a text field, and Enter alone does not", async ({ page }) => {
+  await open(page);
+  await expect(page.getByLabel("查找")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.keyboard.press("Control+Enter");
+  await expect(page.getByRole("heading", { name: "样片", exact: true })).toBeVisible();
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+});
+
+test("Esc closes a menu first, then the page", async ({ page }) => {
+  await open(page);
+  await button(page, "添加规则").click();
+  await expect(page.getByRole("menu")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("menu")).toHaveCount(0);
+  await expect(page.getByRole("listbox")).toBeVisible();
+  await page.getByLabel("查找").focus();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "样片", exact: true })).toBeVisible();
+});
+
+test("only one rule stays open when there is no room for more", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 640 });
+  await open(page, "renameoptions");
+  await card(page, "添加序号").getByRole("button").first().click();
+  await expect(page.getByLabel("位数")).toBeVisible();
+  await expect(page.getByLabel("字符数")).toHaveCount(0);
+});
+
+test("typing stays smooth with a hundred thousand names", async ({ page }) => {
+  await open(page, "renamenew", 100_000);
+  await page.getByLabel("查找").fill("IMG_");
+  await page.getByLabel("替换为").focus();
+  await page.evaluate(() => {
+    const lasted: number[] = [];
+    Object.assign(window, { lasted });
+    new PerformanceObserver((list) => {
+      for (const { duration } of list.getEntries()) lasted.push(duration);
+    }).observe({ type: "longtask" });
+  });
+  await page.keyboard.type("sample_", { delay: 60 });
+  await expect(row(page, "IMG_4021 0.jpg")).toContainText("sample_4021 0.jpg");
+  const lasted = await page.evaluate(() => (window as unknown as { lasted: number[] }).lasted);
+  // Generous, because the computers of the tests are slow. Nothing may depend on all names.
+  expect(Math.max(0, ...lasted)).toBeLessThan(150);
+});

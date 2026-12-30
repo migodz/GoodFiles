@@ -1,0 +1,139 @@
+.card {
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+}
+
+.card[data-dragged] {
+  position: relative;
+  z-index: 1;
+  box-shadow: var(--shadow-panel);
+}
+
+.head {
+  display: flex;
+  align-items: center;
+  height: 56px;
+  padding: 0 6px 0 10px;
+  gap: 12px;
+}
+
+.toggle {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  height: 44px;
+  border-radius: var(--radius-control);
+  text-align: start;
+  gap: 12px;
+}
+
+.plate {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-control);
+}
+
+.plate[data-color="green"] {
+  background: var(--tag-green-soft);
+  color: var(--tag-green);
+}
+
+.plate[data-color="gray"] {
+  background: var(--tag-gray-soft);
+  color: var(--tag-gray);
+}
+
+.plate[data-color="blue"] {
+  background: var(--tag-blue-soft);
+  color: var(--tag-blue);
+}
+
+.plate[data-color="violet"] {
+  background: var(--tag-violet-soft);
+  color: var(--tag-violet);
+}
+
+.plate[data-color="amber"] {
+  background: var(--tag-amber-soft);
+  color: var(--tag-amber);
+}
+
+.plate[data-color="rose"] {
+  background: var(--tag-rose-soft);
+  color: var(--tag-rose);
+}
+
+.what {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name {
+  display: flex;
+  align-items: center;
+  font-weight: 500;
+  gap: 5px;
+}
+
+.caret {
+  color: var(--text-tertiary);
+}
+
+.toggle:hover .caret {
+  color: var(--text-primary);
+}
+
+.summary {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.handle {
+  display: flex;
+  touch-action: none;
+}
+
+.options {
+  display: flex;
+  flex-direction: column;
+  padding: 2px 12px 12px 58px;
+  gap: 8px;
+}
+
+.field {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 76px minmax(0, 1fr);
+  gap: 10px;
+}
+
+.field > :first-child {
+  color: var(--text-secondary);
+  font-size: var(--text-size-caption);
+}
+
+.field [role="combobox"] {
+  width: 100%;
+  min-width: 0;
+  background: var(--surface-content);
+  font-size: var(--text-size-label);
+}
+
+.field [role="combobox"]:hover {
+  background: linear-gradient(var(--surface-hover) 0 0) var(--surface-content);
+}
+
+@media (max-height: 799px) {
+  .head {
+    height: 52px;
+  }
+}

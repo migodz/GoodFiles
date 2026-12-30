@@ -56,6 +56,33 @@
   background: var(--surface-content);
 }
 
+.page[data-aside] {
+  --aside: 384px;
+
+  /* The panel and its distance to the window. */
+  padding-right: calc(var(--aside) + 12px);
+}
+
+.page[data-aside] .toolbar {
+  padding-right: 28px;
+}
+
+.page[data-aside] .scroller {
+  --space-end: 28px;
+}
+
+.aside {
+  position: absolute;
+  top: 8px;
+  right: 12px;
+  bottom: 12px;
+  width: var(--aside);
+  overflow: hidden;
+  border-radius: var(--radius-panel);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-panel);
+}
+
 .scroller > * {
   flex: none;
 }
@@ -134,5 +161,18 @@
 @media (min-width: 1700px) {
   .scroller {
     --space-end: 72px;
+  }
+}
+
+/* One less than the width from which the panel has its full size. */
+@media (max-width: 1359px) {
+  .page[data-aside] {
+    --aside: 336px;
+  }
+}
+
+@media (max-width: 899px) {
+  .page[data-aside] {
+    --aside: 288px;
   }
 }

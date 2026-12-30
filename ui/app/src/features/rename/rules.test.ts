@@ -98,9 +98,7 @@ test("a folder has no extension", () => {
   const rule = { id: 1, kind: "case", part: "extension", to: "upper" } as const;
   const folder = { name: "V1.beta", isFolder: true, dateMs: 0 };
   expect(renamed(folder, [rule], 0).text).toBe("V1.beta");
-  expect(
-    renamed(folder, [{ ...rule, id: 2, kind: "replace", ...replace("beta", "2") }], 0).text,
-  ).toBe("V1.2");
+  expect(renamed(folder, [{ ...replace("beta", "2"), id: 2 }], 0).text).toBe("V1.2");
 });
 
 test("a name that is lost or not allowed is a problem", () => {

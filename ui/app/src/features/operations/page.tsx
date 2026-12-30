@@ -15,25 +15,29 @@ interface Props {
   description?: ReactNode;
   /** Pages above this one in the path. */
   parents?: readonly { label: string; place: Place }[];
+  /** The last step of the path, when that is not the title. */
+  here?: string;
   /** For content that scrolls itself into view or draws only what can be seen. */
   scroller?: RefObject<HTMLDivElement | null>;
   /** Stands below the content and does not scroll. */
   footer?: ReactNode;
+  /** A panel on the right, beside the content. */
+  aside?: ReactNode;
   children: ReactNode;
 }
 
 export function Page(props: Props) {
-  const { title, summary, actions, description, parents = [], footer, children } = props;
+  const { title, summary, actions, description, parents = [], footer, aside, children } = props;
   const { t } = useText();
   const own = useRef<HTMLDivElement>(null);
   return (
-    <div className={css.page}>
+    <div className={css.page} data-aside={aside !== undefined || undefined}>
       <div className={css.toolbar}>
         <CommandButton command="frame.back" />
         <CommandButton command="frame.forward" />
         <nav className={css.path} aria-label={t("operations.path")}>
           {parents.map(({ label, place }) => (
-            <Fragment key={label}>
+            <Fragment key={JSON.stringify(place)}>
               <button type="button" onClick={() => navigate.to(place)}>
                 {label}
               </button>
@@ -41,7 +45,7 @@ export function Page(props: Props) {
             </Fragment>
           ))}
           <span aria-current="page" className={css.here}>
-            {title}
+            {props.here ?? title}
           </span>
         </nav>
       </div>
@@ -57,6 +61,7 @@ export function Page(props: Props) {
         {children}
       </ScrollArea>
       {footer}
+      {aside && <aside className={css.aside}>{aside}</aside>}
     </div>
   );
 }

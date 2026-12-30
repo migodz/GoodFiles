@@ -1,0 +1,103 @@
+.panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.head {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 52px;
+  padding: 0 10px 0 20px;
+  gap: 9px;
+}
+
+.title {
+  flex: 1;
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-size-heading);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.area {
+  flex: 1;
+  min-height: 0;
+  /* With the space for the scroll bar on both sides. */
+  padding: 8px 8px 12px;
+  overflow-y: auto;
+  scrollbar-gutter: stable both-edges;
+}
+
+.heading {
+  margin: 0 0 10px;
+  font-size: var(--text-size-body);
+  font-weight: 600;
+}
+
+.rules {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.more {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 8px;
+}
+
+.more button {
+  height: var(--size-control);
+}
+
+.gone {
+  flex: none;
+  margin: 0;
+  padding: 0 20px 12px;
+  color: var(--tag-amber);
+  font-size: var(--text-size-caption);
+}
+
+.actions {
+  display: flex;
+  flex: none;
+  padding: 0 20px;
+  gap: 8px;
+}
+
+.actions > :first-child {
+  flex: 1;
+}
+
+.actions > :last-child {
+  padding: 0 12px;
+}
+
+.keys {
+  margin-left: 3px;
+  font-size: var(--text-size-caption);
+  font-weight: 400;
+  opacity: 0.72;
+}
+
+.hint {
+  flex: none;
+  margin: 0;
+  padding: 12px 20px 20px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  text-align: center;
+}
+
+.hidden {
+  position: absolute;
+  overflow: hidden;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+}

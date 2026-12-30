@@ -11,13 +11,26 @@ export const parentPath = (path: string): string => {
   return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
 };
 
-/** The steps of a path as people know them: a drive by its own name, then the folders. */
-export function pathSteps(path: string, locations: readonly Location[]): string[] {
-  const location = locationOf(path, locations);
-  if (location) return [location.label, ...parts(path.slice(location.path.length))];
-  const share = /^\\\\[^\\]+\\[^\\]+/.exec(path)?.[0];
-  return share ? [share, ...parts(path.slice(share.length))] : parts(path);
+export interface Step {
+  label: string;
+  path: string;
 }
+
+/** The steps of a path as people know them: a drive by its own name, then the folders. */
+export function stepsTo(path: string, locations: readonly Location[]): Step[] {
+  const location = locationOf(path, locations);
+  const share = /^\\\\[^\\]+\\[^\\]+/.exec(path)?.[0];
+  const root = location?.path ?? share ?? parts(path)[0] ?? path;
+  const steps = [{ label: location?.label ?? root, path: root }];
+  for (const label of parts(path.slice(root.length))) {
+    const parent = steps.at(-1)?.path.replace(/\\$/, "");
+    steps.push({ label, path: `${parent}\\${label}` });
+  }
+  return steps;
+}
+
+export const pathSteps = (path: string, locations: readonly Location[]): string[] =>
+  stepsTo(path, locations).map(({ label }) => label);
 
 /** Keeps the first step and the last two. */
 export const shortSteps = (steps: readonly string[]): readonly string[] =>

@@ -1,6 +1,12 @@
 {
   "operations.command.redo": "重做",
   "operations.command.undo": "撤销",
+  "operations.name.characters": "名称不能包含下列字符：{characters}",
+  "operations.name.empty": "名称不能为空。请输入名称。",
+  "operations.name.reserved": "“{name}”是 Windows 保留的名称。请使用其他名称。",
+  "operations.name.taken": "此位置已有名为“{name}”的项目。请使用其他名称。",
+  "operations.name.tooLong": "名称不能超过 {max} 个字符，当前为 {count} 个。",
+  "operations.name.trailing": "名称不能以句点或空格结尾。请删除末尾的字符。",
   "operations.nothingToRedo": "没有可重做的操作",
   "operations.nothingToUndo": "没有可撤销的操作",
   "operations.path": "路径",

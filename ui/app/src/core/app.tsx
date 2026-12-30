@@ -1,5 +1,6 @@
 import { GlyphSprite, Tooltips } from "@goodfiles/kit";
 import type { ComponentType, ReactNode } from "react";
+import { useReplacement } from "./content";
 import { features, pageOf, type Slot } from "./feature";
 import { placeOf, useActiveTab } from "./navigation";
 import { NoticeBar } from "./notice-bar";
@@ -20,6 +21,8 @@ export function CurrentPage({ fallback }: { fallback: ReactNode }) {
   const tab = useActiveTab();
   const place = placeOf(tab);
   const Page = pageOf(place.kind);
+  const Replacement = useReplacement(place);
+  if (Replacement) return <Replacement key={tab.id} />;
   return Page ? <Page key={tab.id} place={place} /> : fallback;
 }
 

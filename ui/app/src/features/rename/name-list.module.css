@@ -1,0 +1,151 @@
+.columns {
+  position: sticky;
+  z-index: 1;
+  top: 0;
+  display: flex;
+  align-items: center;
+  margin-top: 16px;
+  padding: 6px 0 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--surface-content);
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  line-height: 20px;
+}
+
+.oldHead {
+  flex: none;
+  /* The arrow and the space around it stand between the names. */
+  width: calc(var(--old-name, 196px) + 38px);
+}
+
+.all {
+  flex: none;
+  width: 76px;
+  margin-right: 12px;
+  border-radius: var(--radius-tag);
+  text-align: start;
+}
+
+.all:hover {
+  color: var(--text-primary);
+}
+
+.list {
+  margin: 8px -10px 0;
+}
+
+.list:focus-visible {
+  --at: 2px solid var(--accent);
+
+  outline: none;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  height: 52px;
+  padding: 0 10px;
+  gap: 12px;
+  border-radius: var(--radius-control);
+}
+
+.row:hover {
+  background: var(--surface-hover);
+}
+
+.row[data-current] {
+  outline: var(--at, none);
+  outline-offset: -2px;
+  background: var(--surface-selected);
+}
+
+.check {
+  display: grid;
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.check[data-on] {
+  color: var(--accent);
+}
+
+.oldName {
+  flex: none;
+  width: var(--old-name, 196px);
+  overflow: hidden;
+  color: var(--quiet, var(--text-tertiary));
+  font-size: var(--text-size-label);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.row[data-current] {
+  --quiet: var(--text-secondary);
+}
+
+.row[data-off] {
+  --new-name: var(--text-tertiary);
+}
+
+.arrow {
+  flex: none;
+  color: var(--text-tertiary);
+}
+
+.newName {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  min-width: 0;
+  color: var(--new-name, inherit);
+  font-variant-numeric: tabular-nums;
+  gap: 12px;
+}
+
+.problem {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-left: auto;
+  color: var(--danger);
+  font-size: var(--text-size-caption);
+  gap: 5px;
+}
+
+@media (max-height: 799px) {
+  .columns {
+    margin-top: 10px;
+  }
+
+  .row {
+    height: 46px;
+  }
+}
+
+@media (max-width: 1359px) {
+  .columns,
+  .list {
+    --old-name: 150px;
+  }
+}
+
+@media (max-width: 1099px) {
+  .columns,
+  .list {
+    --old-name: 110px;
+  }
+}
+
+/* Then the names need the space more than the pictures do. */
+@media (max-width: 799px) {
+  .row > :nth-child(3) {
+    display: none;
+  }
+
+  .all {
+    width: 20px;
+    overflow: visible;
+    white-space: nowrap;
+  }
+}
