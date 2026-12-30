@@ -144,6 +144,12 @@ pub enum ErrorCode {
     Network,
     /// The model that is chosen for AI is not installed or not set up.
     ModelMissing,
+    /// Another model was chosen since the user was asked. The interface asks again.
+    ModelChanged,
+    /// The model cannot see pictures or cannot hear.
+    ModelUnsupported,
+    /// The proposed changes were carried out already, or they are too old.
+    PlanExpired,
     /// Not enough memory to start the local model.
     OutOfMemory,
     /// The account at a network service has no credit left.

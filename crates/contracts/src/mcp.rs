@@ -35,8 +35,8 @@ pub struct McpClient {
     pub program: Option<String>,
     pub access: McpAccess,
     /// Folders it may use, with everything inside. Never those that the user excluded from the
-    /// search: choosing one of those fails with `excluded`. Empty when all of them were excluded
-    /// later.
+    /// search: choosing one of those fails with `excluded`, and one that is excluded later is
+    /// removed here for good.
     pub folders: Vec<String>,
     /// `null` until it is used for the first time.
     pub last_used_ms: Option<TimestampMs>,
@@ -58,7 +58,7 @@ pub struct McpStatus {
 pub struct UpdateMcpClient {
     pub id: String,
     pub access: McpAccess,
-    /// At least one.
+    /// At least one, unless `access` is `disabled`.
     pub folders: Vec<String>,
 }
 
@@ -98,7 +98,7 @@ pub enum McpDecision {
     /// Answers a request to connect.
     Connect {
         access: McpAccess,
-        /// At least one.
+        /// At least one, unless `access` is `disabled`.
         folders: Vec<String>,
     },
     /// Answers a request for changes.

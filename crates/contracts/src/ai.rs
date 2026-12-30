@@ -38,7 +38,7 @@ pub enum ReadPermission {
 pub enum ReadCategory {
     /// Names, dates, sizes, tags and other properties.
     Names,
-    /// Text inside of documents.
+    /// Text inside of documents, and what is said in recordings and videos.
     Contents,
     /// Reduced copies of pictures.
     Images,
@@ -71,9 +71,13 @@ pub enum LocalModel {
     Installed {
         bytes: f64,
     },
-    /// This version of the application needs another version of the model. `ai.installLocal`
-    /// replaces it; tasks fail with `modelMissing` until then.
+    /// This version of the application needs another version of the model, or of its program
+    /// alone. Nothing is downloaded until `ai.installLocal`, and tasks fail with `modelMissing`
+    /// until it has finished. Cancelling the download leads back to this state.
     Outdated {
+        /// What `ai.removeLocal` frees.
+        bytes: f64,
+        /// Only the parts that differ.
         download_bytes: f64,
     },
     /// The download ended early. What was downloaded is kept, unless it was damaged.
@@ -189,8 +193,8 @@ pub enum AiRequest {
     ExtractTables {
         item: ItemRef,
     },
-    /// Writes down what is said in a recording or video, and keeps it for `ai.transcript`.
-    /// Fails with `unsupported` when the model cannot listen.
+    /// Writes down what is said in a recording or video. A finished transcript is kept for
+    /// `ai.transcript` until the file changes or its folder is excluded.
     Transcribe {
         item: ItemRef,
     },
@@ -214,7 +218,7 @@ pub struct AskParams {
     /// when it is set to `deny`.
     pub allowed: Vec<ReadCategory>,
     /// The model as the user saw it: `CloudModel::base_url`, or `null` for the local model. Fails
-    /// with `changed` when another one was chosen since, so that nothing goes to a service that
+    /// with `modelChanged` when another one was chosen since, so that nothing goes to a service that
     /// the user did not see.
     pub service: Option<String>,
     /// Language of what the model writes for the user, as a BCP 47 tag.
@@ -314,7 +318,6 @@ pub enum AiCommand {
         target: Option<String>,
     },
     ExtractTables,
-    Transcribe,
     SuggestNames,
     FindSimilar,
 }
@@ -410,7 +413,7 @@ pub struct AiItem {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct StoredTranscript {
-    /// `null` when there is none, or when the file was changed since.
+    /// `null` when there is none for the file as it is now.
     pub transcript: Option<Transcript>,
 }
 
@@ -573,8 +576,9 @@ contract! {
         /// Starts the download or goes on with it.
         InstallLocalModel = "ai.installLocal" (Empty) -> Empty;
         PauseLocalInstall = "ai.pauseLocal" (Empty) -> Empty;
-        /// Deletes what was downloaded.
+        /// Deletes what was downloaded, but not an older version that is installed.
         CancelLocalInstall = "ai.cancelLocal" (Empty) -> Empty;
+        /// Deletes the model, its program and an unfinished download.
         RemoveLocalModel = "ai.removeLocal" (Empty) -> Empty;
         SetCloud = "ai.setCloud" (CloudSetup) -> AiStatus;
         /// Checks address and key without storing them and without using a model.
@@ -582,15 +586,15 @@ contract! {
         RemoveCloud = "ai.removeCloud" (Empty) -> AiStatus;
         /// Returns at once; results arrive as `ai.progress`. Fails with `unavailable` while AI is
         /// turned off, with `modelMissing` when the model is not set up, and with
-        /// `consentRequired`, `notAllowed`, `excluded` or `changed` as described at `AskParams`.
+        /// `consentRequired`, `notAllowed`, `excluded` or `modelChanged` as described at `AskParams`. Tasks that need a
+        /// model that sees pictures or hears end with `modelUnsupported` when it does not.
         Ask = "ai.ask" (AskParams) -> AiTask;
         /// The task then fails with `cancelled`. Its results stay valid. Closing the window
         /// cancels its tasks.
         CancelAsk = "ai.cancel" (AiTask) -> Empty;
         /// Plans exist until the application ends or many newer ones were made. This and
-        /// `ai.apply` fail with `notFound` afterwards.
+        /// `ai.apply` fail with `planExpired` afterwards, and also after the plan was applied.
         Arrange = "ai.arrangeNames" (ArrangeNames) -> ChangePlan;
-        /// Fails with `superseded` when the plan was applied before.
         Apply = "ai.apply" (ApplyPlan) -> Applied;
         /// Saves a finished translation or its tables as a new file beside the original, under a
         /// name that is free. Returns the `ops` task; its origin is the user, who asked for exactly
@@ -598,7 +602,8 @@ contract! {
         SaveResult = "ai.saveResult" (AiTask) -> TaskParams;
         /// Also works while AI is turned off.
         GetTranscript = "ai.transcript" (AiItem) -> StoredTranscript;
-        /// Saves the stored transcript as a text file, like `ai.saveResult`.
+        /// Saves the stored transcript as a text file, like `ai.saveResult`. Also works while AI
+        /// is turned off.
         SaveTranscript = "ai.saveTranscript" (AiItem) -> TaskParams;
     }
     events {

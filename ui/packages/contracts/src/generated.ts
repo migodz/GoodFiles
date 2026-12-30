@@ -14,7 +14,7 @@ export type AiCommand = { "kind": "find" } | { "kind": "rename" } | { "kind": "o
 /**
  * `null` when the description names no language.
  */
-target: string | null, } | { "kind": "extractTables" } | { "kind": "transcribe" } | { "kind": "suggestNames" } | { "kind": "findSimilar" };
+target: string | null, } | { "kind": "extractTables" } | { "kind": "suggestNames" } | { "kind": "findSimilar" };
 
 export type AiItem = { item: ItemRef, };
 
@@ -125,7 +125,7 @@ export type AskParams = { request: AiRequest,
 allowed: Array<ReadCategory>, 
 /**
  * The model as the user saw it: `CloudModel::base_url`, or `null` for the local model. Fails
- * with `changed` when another one was chosen since, so that nothing goes to a service that
+ * with `modelChanged` when another one was chosen since, so that nothing goes to a service that
  * the user did not see.
  */
 service: string | null, 
@@ -318,7 +318,7 @@ export type Empty = Record<symbol, never>;
  */
 export type EnvironmentChanged = { info: AppInfo, };
 
-export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "onlyInCloud" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network" | "modelMissing" | "outOfMemory" | "quotaExceeded" | "consentRequired" | "notAllowed" | "excluded";
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "onlyInCloud" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network" | "modelMissing" | "modelChanged" | "modelUnsupported" | "planExpired" | "outOfMemory" | "quotaExceeded" | "consentRequired" | "notAllowed" | "excluded";
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
@@ -731,7 +731,15 @@ cachedAtMs: number | null, };
  * The local model consists of its data and of the program that runs it. Both are downloaded
  * together, and all sizes include both.
  */
-export type LocalModel = { "state": "notInstalled", downloadBytes: number, } | { "state": "downloading", doneBytes: number, totalBytes: number, } | { "state": "paused", doneBytes: number, totalBytes: number, } | { "state": "verifying" } | { "state": "installed", bytes: number, } | { "state": "outdated", downloadBytes: number, } | { "state": "failed", error: ErrorInfo, doneBytes: number, totalBytes: number, };
+export type LocalModel = { "state": "notInstalled", downloadBytes: number, } | { "state": "downloading", doneBytes: number, totalBytes: number, } | { "state": "paused", doneBytes: number, totalBytes: number, } | { "state": "verifying" } | { "state": "installed", bytes: number, } | { "state": "outdated", 
+/**
+ * What `ai.removeLocal` frees.
+ */
+bytes: number, 
+/**
+ * Only the parts that differ.
+ */
+downloadBytes: number, } | { "state": "failed", error: ErrorInfo, doneBytes: number, totalBytes: number, };
 
 export type Location = { kind: LocationKind, 
 /**
@@ -802,8 +810,8 @@ name: string, kind: McpClientKind,
 program: string | null, access: McpAccess, 
 /**
  * Folders it may use, with everything inside. Never those that the user excluded from the
- * search: choosing one of those fails with `excluded`. Empty when all of them were excluded
- * later.
+ * search: choosing one of those fails with `excluded`, and one that is excluded later is
+ * removed here for good.
  */
 folders: Array<string>, 
 /**
@@ -822,7 +830,7 @@ export type McpClosing = "answered" | "expired" | "withdrawn";
 
 export type McpDecision = { "kind": "decline" } | { "kind": "connect", access: McpAccess, 
 /**
- * At least one.
+ * At least one, unless `access` is `disabled`.
  */
 folders: Array<string>, } | { "kind": "apply", 
 /**
@@ -1434,7 +1442,7 @@ export type StartOperation = { operation: Operation, origin: Origin, };
 
 export type StoredTranscript = { 
 /**
- * `null` when there is none, or when the file was changed since.
+ * `null` when there is none for the file as it is now.
  */
 transcript: Transcript | null, };
 
@@ -1510,7 +1518,7 @@ onConflict: Resolution | null, };
 
 export type UpdateMcpClient = { id: string, access: McpAccess, 
 /**
- * At least one.
+ * At least one, unless `access` is `disabled`.
  */
 folders: Array<string>, };
 
