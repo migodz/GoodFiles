@@ -2,6 +2,7 @@ use crate::{Attempt, Failure, Installation, PROGRAM, State, Trial};
 use std::fs;
 use std::path::PathBuf;
 
+mod bundle;
 mod manifest;
 mod package;
 
