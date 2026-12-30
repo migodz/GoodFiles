@@ -14,8 +14,11 @@ jobs:
         with:
           persist-credentials: false
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-      - run: cargo build --release --locked -p gf-ops --example speed
-      - run: Get-PSDrive -PSProvider FileSystem | Format-Table
-      - run: target\release\examples\speed.exe C:\speed 100000 10
-        env:
-          GOODFILES_DATA: C:\speed-data
+      - run: cargo build --release --locked -p gf-ops --example variants
+      - run: |
+          Get-MpComputerStatus | Format-List AMRunningMode,RealTimeProtectionEnabled,OnAccessProtectionEnabled
+          (Get-MpPreference).ExclusionPath
+          Get-Volume | Format-Table
+          Get-PhysicalDisk | Format-Table FriendlyName,MediaType,BusType,Size
+        continue-on-error: true
+      - run: target\release\examples\variants.exe C:\speed 20000
