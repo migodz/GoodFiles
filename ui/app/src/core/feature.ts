@@ -1,5 +1,7 @@
 // How a part of the interface plugs in. A feature is a folder `features/<id>/` whose
 // `index.ts` exports a `Feature`; nothing else has to be edited to add one.
+// The start reads every `index.ts` with all that it imports. Components that are not on screen
+// then belong in `later`, see later.tsx; what a command needs can come from `import()` as well.
 import type { Icon } from "@phosphor-icons/react";
 import type { ComponentType } from "react";
 import type { Place, PlaceKind } from "./navigation";

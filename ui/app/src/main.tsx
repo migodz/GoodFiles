@@ -8,6 +8,7 @@ import { listenForShortcuts } from "./core/commands";
 import { loadEnvironment } from "./core/environment";
 import { type Feature, features, installFeatures } from "./core/feature";
 import { hostTransport, inHost } from "./core/host";
+import { readAhead } from "./core/later";
 import { navigate } from "./core/navigation";
 import { startParams } from "./core/params";
 import { mark, markDrawn } from "./core/perf";
@@ -35,3 +36,4 @@ if (root && __MOCK__ && startParams.sheet) {
 } else if (root) createRoot(root).render(<App frame={Frame} />);
 markDrawn("ui:first-drawing", 0);
 await call("app.windowAction", { action: "ready" });
+readAhead();
