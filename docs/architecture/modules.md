@@ -116,7 +116,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.updateChannel` | `stable`、`preview` | J | L（12.17） |
   | `settings.startWith` | `lastTabs`、`home` | J | A、F，启动时恢复标签页与窗口（2.7） |
   | `settings.keepRecent` | `true`、`false` | J | B，关闭后不再记录，`library.recent` 返回空列表；其他模块只通过该命令读取（1.19、8.17） |
-  | `settings.matchPinyin` | `true`、`false` | J | B、D，全拼与首字母（10.2） |
+  | `settings.matchPinyin` | `true`、`false` | J | B、D，全拼与首字母（10.3） |
   | `settings.matchAllReadings` | `true`、`false` | J | B、D，多音字（10.4） |
   | `settings.fuzzySounds` | 列表，默认为 `["z/zh","c/ch","s/sh","en/eng","in/ing"]`，另可包含 `"n/l"`、`"an/ang"` | J | B、D，模糊音（10.4） |
   | `settings.searchContents` | `true`、`false` | J | D，文档内容索引（10.9） |
