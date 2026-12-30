@@ -506,6 +506,18 @@ fn errors_of_the_services_have_their_code() {
             TooLarge,
         ),
         (
+            "openai",
+            400,
+            json!({"error": {
+                "code": 400,
+                "message": "the request exceeds the available context size",
+                "type": "exceed_context_size_error",
+                "n_prompt_tokens": 9000,
+                "n_ctx": 8192,
+            }}),
+            TooLarge,
+        ),
+        (
             "gemini",
             400,
             json!({"error": {"code": 400, "status": "INVALID_ARGUMENT", "details": [{"reason": "API_KEY_INVALID"}]}}),

@@ -278,7 +278,9 @@ fn places(job: &Job) -> Result<Vec<PathBuf>> {
     let ask = |ctx: &Context| {
         let mut places = vec![];
         if let Ok(favorites) = ctx.call::<GetFavorites>(Empty {}) {
-            places.extend(favorites.paths);
+            let items = favorites.items.into_iter();
+            let folders = items.filter(|item| item.folder != Some(false));
+            places.extend(folders.map(|item| item.path));
         }
         if let Ok(locations) = ctx.call::<GetLocations>(Empty {}) {
             let known = locations.items.into_iter().filter(|location| {
