@@ -5,10 +5,8 @@ import { SlotContent } from "../../core/app";
 import { call, on } from "../../core/bridge";
 import { runCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { navigate, type Place, placeOf, useNavigation } from "../../core/navigation";
+import { folderName, navigate, type Place, placeOf, useNavigation } from "../../core/navigation";
 import css from "./title-bar.module.css";
-
-const folderName = (path: string) => path.split("\\").filter(Boolean).at(-1) ?? path;
 
 function useTitle(): (place: Place) => string {
   const { t } = useText();

@@ -36,6 +36,9 @@ const change = (id: number, edit: (tab: Tab) => Tab) =>
 
 export const placeOf = (tab: Tab): Place => tab.history[tab.at] ?? { kind: "home" };
 
+/** Last part of a path, or the drive. */
+export const folderName = (path: string): string => path.split("\\").filter(Boolean).at(-1) ?? path;
+
 const same = (a: Place, b: Place) => JSON.stringify(a) === JSON.stringify(b);
 
 export const navigate = {
