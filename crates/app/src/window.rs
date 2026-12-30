@@ -28,6 +28,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Ole::{OleInitialize, OleUninitialize};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi,
     SetProcessDpiAwarenessContext,
@@ -98,17 +99,7 @@ impl Windows {
             OleInitialize(None)?;
             GetModuleHandleW(None)?.into()
         };
-        let passed = Duration::from_secs_f64(perf::now_ms() / 1e3);
-        let first_wait = Wait::start(
-            PATIENCE.saturating_sub(passed),
-            true,
-            Reactions {
-                log: Box::new(log_wait),
-                // Ending in order could wait for WebView2, which may not answer. Nothing has
-                // been shown or changed, so nothing is lost.
-                give_up: Box::new(|| std::process::exit(0)),
-            },
-        );
+        let first_wait = await_start(perf::now_ms());
         for (name, procedure) in [
             (CLASS, window_procedure as WndProc),
             (DISPATCHER_CLASS, dispatcher_procedure),
@@ -364,9 +355,8 @@ impl Windows {
         let outbox = self.outbox.clone();
         let give_up = move || {
             outbox.push(Outgoing::Do(Box::new(move || {
-                if let Some(window) = windows().and_then(|all| all.get(WindowId(id))) {
-                    // SAFETY: a plain call on a window of this thread.
-                    let _ = unsafe { DestroyWindow(window.handle) };
+                if let Some(windows) = windows() {
+                    windows.give_up(WindowId(id));
                 }
             })));
         };
@@ -378,6 +368,15 @@ impl Windows {
                 give_up: Box::new(give_up),
             },
         )
+    }
+
+    /// Closes a window whose notice the person has closed, unless it has appeared before the
+    /// message loop came to this.
+    fn give_up(&self, id: WindowId) {
+        if let Some(window) = self.get(id).filter(|window| !window.ready.get()) {
+            // SAFETY: a plain call on a window of this thread.
+            let _ = unsafe { DestroyWindow(window.handle) };
+        }
     }
 
     pub fn run(&self) -> webview2_com::Result<()> {
@@ -397,6 +396,24 @@ impl Windows {
             .take()
             .map_or(Ok(()), |error| Err(error.into()))
     }
+}
+
+/// Begins to wait for the first window, `passed` milliseconds after the process has started.
+fn await_start(passed: f64) -> Wait {
+    let give_up = || {
+        // Ending in order could wait for WebView2, which may not answer. Nothing has been shown
+        // or changed, so nothing is lost.
+        // SAFETY: a plain call.
+        let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+    };
+    Wait::start(
+        PATIENCE.saturating_sub(Duration::from_secs_f64(passed / 1e3)),
+        true,
+        Reactions {
+            log: Box::new(log_wait),
+            give_up: Box::new(give_up),
+        },
+    )
 }
 
 /// Opens one more window. Call on the window thread.
@@ -472,6 +489,9 @@ pub fn act(window: NativeWindow, action: WindowAction) {
             WindowAction::Ready => {
                 window.ready.set(true);
                 windows.started.set(true);
+                if let Some(wait) = &*window.wait.borrow() {
+                    wait.settle();
+                }
                 let _ = ShowWindow(handle, SW_SHOWNORMAL);
                 let _ = SetForegroundWindow(handle);
                 window.wait.take();
@@ -887,11 +907,21 @@ pub fn show_error(owner: Option<HWND>, problem: Problem, error: &str) {
             "Folder contents can’t be shown in this window.\nClose the window, then open the folder again."
         }
     };
+    show_box(owner, &format!("{text}\n\n{error}"));
+}
+
+/// Returns when the person has closed the box.
+fn show_box(owner: Option<HWND>, text: &str) {
+    // When no window could be created, the start is still awaited; its notice would cover the
+    // box and say that the application is starting.
+    if let Some(windows) = windows() {
+        windows.first_wait.take();
+    }
     // SAFETY: the texts live until the call returns.
     unsafe {
         MessageBoxW(
             owner,
-            &HSTRING::from(format!("{text}\n\n{error}")),
+            &HSTRING::from(text),
             w!("GoodFiles"),
             MB_OK | MB_ICONERROR,
         );
@@ -901,8 +931,10 @@ pub fn show_error(owner: Option<HWND>, problem: Problem, error: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Instant;
     use windows::Win32::Foundation::E_FAIL;
     use windows::Win32::Graphics::Gdi::ClientToScreen;
+    use windows::Win32::System::Threading::GetCurrentThreadId;
 
     /// The windows of this thread, with `window` as the only one.
     fn windows_with(window: &Rc<Window>, started: bool) -> Rc<Windows> {
@@ -990,6 +1022,98 @@ mod tests {
                 assert_ne!(message.message, WM_QUIT);
             }
         }
+    }
+
+    /// Without WebView2 the start fails before there is a window that could end the wait.
+    #[test]
+    fn the_box_with_an_error_ends_the_wait_for_the_start() {
+        let window = Rc::new(window());
+        let windows = windows_with(&window, false);
+        let (wait, _reports) = notice::tests::wait(Duration::ZERO);
+        let notice = notice::tests::notice(&wait);
+        windows.first_wait.replace(Some(wait));
+        // SAFETY: a plain call.
+        let thread = unsafe { GetCurrentThreadId() };
+        let notice = notice.0 as usize;
+        let person = std::thread::spawn(move || {
+            let shown = notice::tests::until(|| message_box(thread));
+            let gone = || notice::tests::gone(HWND(notice as *mut c_void));
+            let result = std::panic::catch_unwind(gone);
+            // Always, because the other thread waits for this.
+            // SAFETY: a plain call.
+            unsafe { PostMessageW(Some(shown), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+            assert!(result.is_ok(), "the notice stays");
+        });
+        show_box(None, "a test");
+        person.join().unwrap();
+    }
+
+    /// The visible box of a thread.
+    fn message_box(thread: u32) -> Option<HWND> {
+        unsafe extern "system" fn find(window: HWND, found: LPARAM) -> BOOL {
+            let mut name = [0; 16];
+            // SAFETY: plain calls; `found` points at a value that outlives the enumeration.
+            unsafe {
+                let length = GetClassNameW(window, &mut name) as usize;
+                let is_box = String::from_utf16_lossy(&name[..length]) == "#32770"
+                    && IsWindowVisible(window).as_bool();
+                if is_box {
+                    *(found.0 as *mut HWND) = window;
+                }
+                BOOL::from(!is_box)
+            }
+        }
+        let mut found = HWND::default();
+        // SAFETY: `found` outlives the call.
+        let _ = unsafe { EnumThreadWindows(thread, Some(find), LPARAM(&raw mut found as isize)) };
+        (!found.is_invalid()).then_some(found)
+    }
+
+    /// Runs the test itself as the application that is closed while it starts.
+    #[test]
+    fn closing_the_notice_of_the_start_ends_the_application_at_once() {
+        const STARTING: &str = "GOODFILES_TEST_STARTING";
+        if std::env::var_os(STARTING).is_some() {
+            // Nearly all of the patience has passed. Meant as a start that never ends.
+            let wait = await_start(3_990.0);
+            let start = Instant::now();
+            let notice = notice::tests::notice(&wait);
+            assert!(start.elapsed() < PATIENCE);
+            // SAFETY: a plain call.
+            unsafe { PostMessageW(Some(notice), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+            std::thread::sleep(Duration::from_secs(30));
+            panic!("the application goes on");
+        }
+        let data = std::env::temp_dir().join(format!("goodfiles-start-{}", std::process::id()));
+        let test = "window::tests::closing_the_notice_of_the_start_ends_the_application_at_once";
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(STARTING, "1")
+            .env("GOODFILES_DATA", &data)
+            .output()
+            .unwrap();
+        let log = std::fs::read_to_string(data.join("error.log"));
+        let _ = std::fs::remove_dir_all(&data);
+        let output = String::from_utf8_lossy(&ended.stdout);
+        assert!(ended.status.success(), "{output}");
+        // The test runner itself did not come to its end.
+        assert!(!output.contains("test result"), "{output}");
+        assert!(log.unwrap().contains("it waits for WebView2"));
+    }
+
+    #[test]
+    fn closing_the_notice_of_a_later_window_closes_only_a_window_that_has_not_appeared() {
+        let first = Rc::new(window());
+        let windows = windows_with(&first, true);
+        // Another window goes on, or the message loop would end.
+        windows.open(None).unwrap();
+        first.ready.set(true);
+        windows.give_up(first.id);
+        assert!(exists(&first));
+
+        first.ready.set(false);
+        windows.give_up(first.id);
+        assert!(!exists(&first));
     }
 
     fn instance() -> HINSTANCE {

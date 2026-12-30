@@ -16,7 +16,8 @@ use windows::Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowA
 use windows::Win32::Graphics::Gdi::{
     COLOR_WINDOW, COLOR_WINDOWTEXT, CreateFontIndirectW, CreateSolidBrush, DT_CALCRECT,
     DT_NOPREFIX, DeleteObject, DrawTextW, FillRect, GetDC, GetSysColor, HBRUSH, HDC, HFONT,
-    ReleaseDC, SelectObject, SetBkColor, SetTextColor,
+    RDW_ALLCHILDREN, RDW_UPDATENOW, RedrawWindow, ReleaseDC, SelectObject, SetBkColor,
+    SetTextColor,
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::HiDpi::{
@@ -103,6 +104,12 @@ impl Wait {
         self.0.change(|state| state.step = step);
     }
 
+    /// The window appears now. The notice stays until the wait is dropped, so that the window
+    /// takes the foreground over from it, but closing it no longer gives up.
+    pub fn settle(&self) {
+        self.0.state().over = true;
+    }
+
     #[cfg(test)]
     pub fn notice(&self) -> Option<HWND> {
         let notice = self.0.state().notice?;
@@ -118,17 +125,17 @@ impl Drop for Wait {
 
 /// Shows the notice until the wait is over or the person closes it.
 fn notify(wait: &Arc<Shared>, starting: bool, reactions: Reactions) {
-    let step = wait.state().step;
-    (reactions.log)(step);
     // Without a notice the window still appears when it is ready.
     let Ok(notice) = Notice::new(starting) else {
+        let step = wait.state().step;
+        (reactions.log)(step);
         return;
     };
     let shown = Shown {
         wait: wait.clone(),
         colors: notice.colors,
         log: reactions.log,
-        logged: Cell::new(step),
+        logged: Cell::new(""),
         given_up: Cell::new(false),
     };
     let mut message = MSG::default();
@@ -144,7 +151,16 @@ fn notify(wait: &Arc<Shared>, starting: bool, reactions: Reactions) {
             state.notice = Some(notice.handle.0 as usize);
         }
         let _ = ShowWindow(notice.handle, SW_SHOW);
+        // Drawn before the log is written: that can take long on a busy disk.
+        let _ = RedrawWindow(
+            Some(notice.handle),
+            None,
+            None,
+            RDW_UPDATENOW | RDW_ALLCHILDREN,
+        );
         perf::mark("notice:shown");
+        // What has changed until now sent no message, because there was no notice yet.
+        SendMessageW(notice.handle, WM_CHANGED, None, None);
         while GetMessageW(&mut message, None, 0, 0).as_bool() {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
@@ -473,6 +489,26 @@ pub mod tests {
         gone(shown);
         // Ending is not giving up.
         assert_eq!(reports.recv_timeout(LONG), Err(Disconnected));
+    }
+
+    #[test]
+    fn closing_the_notice_of_a_window_that_appears_does_not_give_up() {
+        let (wait, reports) = wait(Duration::ZERO);
+        let shown = notice(&wait);
+        wait.settle();
+        // SAFETY: a plain call.
+        unsafe { PostMessageW(Some(shown), WM_CLOSE, WPARAM(0), LPARAM(0)) }.unwrap();
+        gone(shown);
+        assert!(reports.iter().all(|report| report != "given up"));
+    }
+
+    #[test]
+    fn a_step_that_is_reached_while_the_notice_is_created_is_reported() {
+        for _ in 0..20 {
+            let (wait, reports) = wait(Duration::ZERO);
+            wait.reaches("the page");
+            until(|| (reports.recv_timeout(LONG) == Ok("the page")).then_some(()));
+        }
     }
 
     #[test]
