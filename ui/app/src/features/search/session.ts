@@ -6,13 +6,18 @@ export type Query = Omit<SearchParams, "id">;
 
 export const noFilters: SearchFilters = {
   within: null,
+  outside: [],
+  without: [],
   kinds: [],
   extensions: [],
   tags: [],
+  withoutTags: [],
   modifiedAfterMs: null,
   modifiedBeforeMs: null,
   minBytes: null,
   maxBytes: null,
+  showHidden: false,
+  showProtected: false,
 };
 
 /** Larger than every number before the page was loaded, as the host expects. */
