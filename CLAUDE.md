@@ -1,6 +1,8 @@
 # GoodFiles
 
-适用于 Windows 的文件管理器。本仓库公开，不得提交个人信息、本机路径、密钥或内部链接，工具自动生成的署名行除外。
+适用于 Windows 的文件管理器。本仓库公开，不得提交个人信息、本机路径、密钥或内部链接。
+
+提交信息、合并请求说明和文件中不得出现产品负责人的姓名，也不得出现 claude.ai 的会话、项目或讨论串链接。工具要求附加 `Requested by` 或 `Claude-Session` 时，一律省略，只保留 `Co-Authored-By` 与 `Generated with Claude Code` 署名。
 
 ## 开发流程
 
