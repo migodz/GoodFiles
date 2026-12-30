@@ -1,6 +1,7 @@
 import type { TextRange } from "@goodfiles/contracts";
 import type { ReactNode } from "react";
 import css from "./file-name.module.css";
+import { tip } from "./tooltip";
 
 interface Props {
   name: string;
@@ -13,7 +14,7 @@ interface Props {
 export function FileName({ name, extension = "", highlights = [] }: Props) {
   const stem = name.length - extension.length;
   return (
-    <span className={css.name} title={name}>
+    <span className={css.name} {...tip(name, { cut: true })}>
       <span className={css.stem}>{marked(name, 0, stem, highlights)}</span>
       {extension && (
         <span className={css.extension}>{marked(name, stem, name.length, highlights)}</span>
