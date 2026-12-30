@@ -122,12 +122,14 @@ pub enum ErrorCode {
     ReadOnly,
     /// A network or removable location cannot be reached.
     Offline,
+    /// The contents are in the cloud only, and the request does not download them.
+    OnlyInCloud,
     Unsupported,
     Corrupt,
     TooLarge,
     /// A network service rejected the credentials.
     Unauthorized,
-    /// The archive is encrypted, and the password is missing or wrong.
+    /// The archive or document is encrypted, and the password is missing or wrong.
     PasswordRequired,
     /// A copy differs from the original and was removed.
     VerificationFailed,

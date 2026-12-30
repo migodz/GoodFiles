@@ -25,6 +25,7 @@ gf-runtime = { path = "crates/runtime" }
 gf-search = { path = "crates/search" }
 gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
+gf-worker = { path = "crates/worker" }
 
 # Archives, used by gf-ops only. lzma-rust2 and sevenz-rust2 stay at the versions that share one
 # LZMA implementation with zip. The encryption defaults of sevenz-rust2 0.29 are weak: whoever

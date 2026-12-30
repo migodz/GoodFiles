@@ -4,17 +4,20 @@ import {
   SelectionAll,
   SelectionSlash,
   SortAscending,
+  StopCircle,
 } from "@phosphor-icons/react";
 import { defineFeature } from "../../core/feature";
 import { FolderPage } from "./folder-page";
 import {
   clearSelection,
+  isReading,
   openParent,
   parentOf,
   refresh,
   selectAll,
   setup,
   sortBy,
+  stopReading,
   useFolder,
 } from "./store";
 
@@ -77,6 +80,14 @@ export default defineFeature({
       watch: [useFolder],
       enabled: () => useFolder.getState().selection.size > 0,
       run: clearSelection,
+    },
+    {
+      id: "folder.stop",
+      icon: StopCircle,
+      shortcuts: ["Esc"],
+      watch: [useFolder],
+      enabled: () => isReading(useFolder.getState()),
+      run: stopReading,
     },
   ],
 });

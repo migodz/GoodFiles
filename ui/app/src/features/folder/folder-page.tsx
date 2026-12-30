@@ -1,4 +1,5 @@
 import {
+  Banner,
   Button,
   EmptyState,
   FileGlyph,
@@ -19,6 +20,7 @@ import {
   FolderDashed,
   type Icon,
   LockKey,
+  StopCircle,
   WarningCircle,
   WifiSlash,
 } from "@phosphor-icons/react";
@@ -44,17 +46,23 @@ import { formatDate } from "./format-date";
 import { breadcrumbsOf } from "./path";
 import { PathBar } from "./path-bar";
 import {
+  chosePosition,
   clearSelection,
   closeFolder,
   descendingNext,
+  isReading,
   leaveFolder,
   openFolder,
   openRow,
   parentOf,
+  revealCurrent,
   type SelectHow,
   select,
   useFolder,
 } from "./store";
+
+/** Height in which the rows fade out above the banner. */
+const FADE = 16;
 
 const compactQuery = matchMedia(`(max-height: ${tokens.layout.compactHeight - 1}px)`);
 const watchCompact = (changed: () => void) => {
@@ -64,7 +72,8 @@ const watchCompact = (changed: () => void) => {
 
 export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }> }) {
   const { t, number } = useText();
-  const { path, opened, listing, loading, error, selection } = useFolder();
+  const folder = useFolder();
+  const { path, opened, listing, error, selection } = folder;
   const scroller = useRef<HTMLDivElement>(null);
 
   // Before the old rows leave the page, while the scroll position can still be read.
@@ -84,9 +93,11 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   const crumbs = root ? [{ ...root, label: rootName ?? root.label }, ...below] : [];
   const title = crumbs.at(-1)?.label ?? shown;
   const rows = listing?.rows ?? 0;
-  const reading = loading || listing?.complete === false;
+  const reading = isReading(folder);
+  /** An error stands below the rows, and not in their place. */
+  const partly = error !== null && rows > 0;
   return (
-    <div className={css.page}>
+    <div className={css.page} style={{ "--covered-bottom": partly ? `${FADE}px` : "0px" }}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is */}
       <div className={css.toolbar} onMouseDown={keepFocus}>
         <ToolButton icon={ArrowLeft} command="frame.back" label="frame.command.back" />
@@ -98,6 +109,7 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
       <ScrollArea
         scroller={scroller}
         className={css.scroller}
+        onReaderScroll={chosePosition}
         onMouseDown={(event) => {
           const target = event.target as Element;
           if (target.closest("[id^='folder-row']")) return;
@@ -111,18 +123,23 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
           <span className={`${css.count} ${reading ? css.reading : ""}`} role="status">
             {reading && <ProgressLine />}
             {reading && (rows > 0 ? t("folder.loading", { count: rows }) : t("folder.opening"))}
+            {reading && <StopButton />}
             {!reading &&
               rows > 0 &&
               (selection.size > 0
-                ? t("folder.selected", { count: rows, selected: number(selection.size) })
-                : t("folder.items", { count: rows }))}
+                ? t(error ? "folder.loadedSelected" : "folder.selected", {
+                    count: rows,
+                    selected: number(selection.size),
+                  })
+                : t(error ? "folder.loaded" : "folder.items", { count: rows }))}
           </span>
         </header>
         {rows > 0 && <Rows title={title} scroller={scroller} />}
         {reading && rows === 0 && <Placeholder />}
-        {error && <Problem code={error.code} osCode={error.osCode} path={shown} />}
+        {error && rows === 0 && <Problem code={error.code} osCode={error.osCode} path={shown} />}
         {listing?.complete && rows === 0 && !error && <Empty />}
       </ScrollArea>
+      {partly && <Interrupted code={error.code} osCode={error.osCode} />}
     </div>
   );
 }
@@ -151,15 +168,75 @@ function ToolButton(props: { icon: Icon; command: string; label: string }) {
   );
 }
 
-/**
- * Where the list was, its button takes over from it for people who use the keyboard. A list
- * that stays below an error has the keyboard again when the error goes.
- */
+/** The list has the keyboard again when a button that had it goes. */
+function useKeyboardAfterwards() {
+  useEffect(() => () => keepKeyboard(), []);
+}
+
+/** Where the list was, its button takes over from it for people who use the keyboard. */
 function useKeyboardOnButton() {
   useEffect(() => {
     if (usesKeyboard()) keepKeyboard();
-    return () => keepKeyboard();
   }, []);
+  useKeyboardAfterwards();
+}
+
+function StopButton() {
+  const { t } = useText();
+  useKeyboardAfterwards();
+  return (
+    <Button size="small" onClick={() => runCommand("folder.stop")}>
+      {t("folder.stop")}
+    </Button>
+  );
+}
+
+/**
+ * Says that rows are missing. Below the list and not above it: the rows stay under the pointer
+ * when it appears, and it can be seen from every position.
+ */
+function Interrupted({ code, osCode }: ProblemProps) {
+  const { t } = useText();
+  const box = useRef<HTMLDivElement>(null);
+  useKeyboardAfterwards();
+  // The row that the keyboard is at stays in view. Others stay where they are.
+  useLayoutEffect(() => {
+    const { keyboard, current } = useFolder.getState();
+    const row = document.getElementById(`folder-row-${current}`)?.getBoundingClientRect();
+    const own = box.current?.getBoundingClientRect();
+    if (!keyboard || !row || !own) return;
+    if (row.bottom > own.top - FADE && row.top < own.bottom) revealCurrent();
+  }, []);
+  const stopped = code === "cancelled";
+  const known = code in problems;
+  return (
+    // biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is
+    <div ref={box} className={css.interrupted} onMouseDown={keepFocus}>
+      <Banner
+        alert
+        tone={stopped ? "neutral" : "warning"}
+        icon={problems[code] ?? WarningCircle}
+        title={t(known ? `folder.${code}` : "folder.interrupted")}
+        actions={
+          <Button
+            variant="primary"
+            icon={ArrowClockwise}
+            onClick={() => runCommand("folder.refresh")}
+          >
+            {t(stopped ? "folder.readAgain" : "folder.retry")}
+          </Button>
+        }
+      >
+        {!known && (
+          <span className={css.reason}>
+            {t(`error.${code}`)}
+            <ErrorCodeNote osCode={osCode} />
+          </span>
+        )}
+        {t("folder.interruptedHint")}
+      </Banner>
+    </div>
+  );
 }
 
 function Empty() {
@@ -182,19 +259,25 @@ function Empty() {
 
 const problems: Record<string, Icon> = {
   accessDenied: LockKey,
+  cancelled: StopCircle,
   notFound: FolderDashed,
   offline: WifiSlash,
 };
 
-function Problem({
-  code,
-  osCode,
-  path,
-}: {
+interface ProblemProps {
   code: string;
   osCode?: number | undefined;
-  path: string;
-}) {
+}
+
+/** For those who look the error up. */
+function ErrorCodeNote({ osCode }: { osCode?: number | undefined }) {
+  const { t } = useText();
+  if (osCode === undefined) return null;
+  const code = `0x${osCode.toString(16).toUpperCase().padStart(8, "0")}`;
+  return <span>{t("folder.errorCode", { code })}</span>;
+}
+
+function Problem({ code, osCode, path }: ProblemProps & { path: string }) {
   const { t } = useText();
   useKeyboardOnButton();
   const known = code in problems;
@@ -208,7 +291,7 @@ function Problem({
       icon={ArrowClockwise}
       onClick={() => runCommand("folder.refresh")}
     >
-      {t("folder.retry")}
+      {t(code === "cancelled" ? "folder.readAgain" : "folder.retry")}
     </Button>,
     parentOf(path) !== null && (
       <Button
@@ -228,10 +311,7 @@ function Problem({
       icon={problems[code] ?? WarningCircle}
       title={t(known ? `folder.${code}` : "folder.failed")}
       actions={parentFirst ? actions.toReversed() : actions}
-      note={
-        osCode !== undefined &&
-        t("folder.errorCode", { code: `0x${osCode.toString(16).toUpperCase().padStart(8, "0")}` })
-      }
+      note={osCode !== undefined && <ErrorCodeNote osCode={osCode} />}
     >
       {t(known ? `folder.${code}Hint` : `error.${code}`)}
     </EmptyState>

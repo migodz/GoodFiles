@@ -172,7 +172,7 @@ test("many tabs leave the window buttons free", async ({ page }) => {
   await expect(page.locator("[role=tab][aria-selected=true]")).toBeInViewport({ ratio: 1 });
   await page.keyboard.press("Control+Tab");
   await expect(tabs(page).nth(0)).toBeInViewport({ ratio: 1 });
-  for (const icon of await page.locator("[role=tab] svg").all()) {
+  for (const icon of await page.locator("[role=tab] :is(svg, [data-glyph])").all()) {
     expect((await icon.boundingBox())?.width).toBeGreaterThanOrEqual(17);
   }
   await picture(page, "frame-many-tabs");
@@ -275,4 +275,64 @@ test("the list has the keyboard after the window grew under the floating sidebar
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(page.getByRole("grid")).toBeFocused();
+});
+
+test("the button that shows the sidebar hands the keyboard to the one that hides it", async ({
+  page,
+}) => {
+  await start(page, folder);
+  await page.keyboard.press("Control+b");
+  await expect(sidebar(page)).toBeHidden();
+  await toggle(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(sidebar(page).getByRole("button", { name: "显示或隐藏侧栏" })).toBeFocused();
+
+  // With the mouse, the keys go on working in the list.
+  await page.keyboard.press("Control+b");
+  await expect(sidebar(page)).toBeHidden();
+  await toggle(page).click();
+  await expect(sidebar(page)).toBeVisible();
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+/** Holds a key, as the keyboard repeats it. */
+async function hold(page: Page, key: string, times: number) {
+  for (let i = 0; i < times; i++) await page.keyboard.down(key);
+  await page.keyboard.up(key);
+}
+
+test("holding Enter shows the sidebar once", async ({ page }) => {
+  await start(page, folder);
+  await page.keyboard.press("Control+b");
+  await expect(sidebar(page)).toBeHidden();
+  await toggle(page).focus();
+  await hold(page, "Enter", 6);
+  await expect(sidebar(page)).toBeVisible();
+  // Long enough for the sidebar to be gone again.
+  await page.waitForTimeout(600);
+  await expect(sidebar(page)).toBeVisible();
+});
+
+test("holding Enter in the sidebar opens a place once", async ({ page }) => {
+  await start(page, folder);
+  const entry = sidebar(page).getByRole("button", { name: "Data (D:)" });
+  await entry.evaluate((button) => {
+    button.addEventListener("click", () => {
+      button.dataset.clicks = String(Number(button.dataset.clicks ?? 0) + 1);
+    });
+  });
+  await entry.focus();
+  await hold(page, "Enter", 6);
+  await expect(entry).toHaveAttribute("data-clicks", "1");
+});
+
+test("F6 leaves out a sidebar that is going", async ({ page }) => {
+  await start(page, folder);
+  await page.addStyleTag({ content: ":root { --motion-normal: 2s !important; }" });
+  await page.keyboard.press("Control+b");
+  await expect(page.locator("div[inert]:has(> nav)")).toBeVisible();
+  await page.keyboard.press("F6");
+  expect(await area(page)).toBe("tabs");
+  await page.keyboard.press("F6");
+  expect(await area(page)).toBe("page");
 });

@@ -82,6 +82,8 @@ const dialogOpen = () => document.querySelector("dialog:modal") !== null;
 export function listenForShortcuts(): void {
   const listen = (event: KeyboardEvent) => {
     if (event.defaultPrevented || event.isComposing) return;
+    // One press closes one thing.
+    if (event.repeat && event.key === "Escape") return;
     const pressed = shortcutOf(event);
     if (isTextField(event.target)) {
       if (EDITING.has(pressed) || !/^(Ctrl|Alt|F\d)/.test(pressed)) return;
