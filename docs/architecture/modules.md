@@ -104,7 +104,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.openFoldersIn` | `tab`、`window` | J | F，从其他应用打开文件夹时使用（2.13） |
   | `settings.verifyCopies` | `false`、`true` | J | 所有发起复制的模块，随操作请求传给 C（5.15） |
   | `settings.historyDays` | `30`，正整数；`0` 表示不自动清除 | J | B、C（12.11） |
-  | `settings.sendErrorReports` | `false`、`true` | J | F（12.18） |
+  | `settings.sendErrorReports` | `false`、`true` | J | F。发送错误报告为后续事项，本批不显示也不读取（12.18） |
   | `settings.protectedFolders` | `ask`、`never` | J | A、C，访问需要管理员权限的文件夹时使用（1.20） |
   | `settings.notifyTransfers` | `true`、`false` | J | F，仅在应用不处于前台时通知（5.20） |
   | `settings.autoUpdate` | `true`、`false` | J | L（12.17） |

@@ -97,6 +97,7 @@ Rust 使用 `gf_runtime::perf`，界面使用 `core/perf.ts`，两者汇总为�
 | --- | --- |
 | `app:main`、`app:modules` | 进入主函数；全部模块已注册 |
 | `window:created`、`window:shown` | 窗口已创建；窗口已显示 |
+| `notice:shown` | 启动较慢时，“正在启动”的提示已显示；正常启动时没有此项 |
 | `webview:environment`、`webview:controller` | WebView2 已就绪 |
 | `webview:frame` | 窗口线程发送一帧文件夹内容的耗时 |
 | `ui:script`、`ui:first-drawing` | 脚本开始执行；首次绘制完成 |
