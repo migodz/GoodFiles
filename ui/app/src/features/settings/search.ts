@@ -105,13 +105,7 @@ export async function searchSettings(
   const texts = candidates.map((candidate) => candidate.text);
   try {
     const { matches } = await call("search.matchTexts", { text, candidates: texts });
-    // Single letters here and there in a sentence are no match.
-    const parts = text.trim().split(/\s+/).length;
-    const wanted = matches.filter(
-      ({ candidate, highlights }) =>
-        candidates[candidate]?.rank !== Rank.Description || highlights.length <= parts,
-    );
-    return resultsOf(candidates, wanted);
+    return resultsOf(candidates, matches);
   } catch (error) {
     if (!(error instanceof HostError)) throw error;
     return resultsOf(candidates, plainMatches(text, texts));
