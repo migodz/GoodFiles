@@ -21,6 +21,7 @@ use gf_contracts::ops::{
 };
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, ItemRef, path_text};
 use gf_runtime::{Context, Result};
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 /// Prepares an operation. `resolve` finds the exact path of an item.
@@ -359,23 +360,32 @@ pub fn with_target(mut operation: Operation, new: String) -> Result<Operation> {
     Ok(operation)
 }
 
-/// Says for each item whether something else has its name in a folder.
+/// Says for each item whether something else has its name in a folder, or an item before it will.
 pub fn taken(items: &[PathBuf], folder: &Path, disk: &dyn Disk) -> Vec<bool> {
     let places: Vec<Option<PathBuf>> = items
         .iter()
         .map(|item| Some(folder.join(item.file_name()?)))
         .collect();
     let mut look = Look::new(disk, places.iter().flatten().map(PathBuf::as_path));
+    let mut names = HashSet::new();
     let mut is_taken = |(item, place): (&PathBuf, &Option<PathBuf>)| {
         let Some(place) = place else {
             return false;
         };
-        key(item.as_os_str()) != key(place.as_os_str()) && look.is_taken(place) && {
+        let is_first = names.insert(key(place.as_os_str()));
+        if key(item.as_os_str()) == key(place.as_os_str()) {
+            return false;
+        }
+        let is_there = look.is_taken(place) && {
             // The folder may be given by another path, such as that of a link.
             let id = |path: &Path| disk.facts(path).ok()?.id;
             let there = id(place);
-            there.is_none() || there != id(item) || !same_folder(disk, item, folder)
-        }
+            if there.is_some() && there == id(item) && same_folder(disk, item, folder) {
+                return false;
+            }
+            true
+        };
+        is_there || !is_first
     };
     items.iter().zip(&places).map(&mut is_taken).collect()
 }

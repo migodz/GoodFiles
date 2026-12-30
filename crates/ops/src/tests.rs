@@ -673,6 +673,125 @@ fn taken_names_are_found_without_starting() {
 }
 
 #[test]
+fn of_chosen_items_with_one_name_only_the_first_finds_it_free() {
+    let f = Fixture::new(&["a/x", "a/y", "b/x", "c/X", "d/", "e/y"]);
+    let taken = |items: &[&str], target: &str| {
+        let check = CheckTarget {
+            items: items.iter().map(|item| f.item(item)).collect(),
+            target: f.path(target),
+        };
+        f.call::<CheckTargetNames>(check).unwrap().taken
+    };
+    let all = ["a/x", "a/y", "b/x", "c/X"];
+    assert_eq!(taken(&all, "d"), [false, false, true, true]);
+    assert_eq!(taken(&all, "e"), [false, true, true, true]);
+    assert_eq!(taken(&all, "a"), [false, false, true, true]);
+    assert_eq!(taken(&["b/x", "a/x"], "a"), [true, false]);
+}
+
+#[test]
+fn what_was_left_alone_is_counted_in_the_journal() {
+    let mut f = Fixture::new(&["a/1", "a/2", "a/3", "b/1", "b/2"]);
+    let copy = Operation::Copy {
+        items: ["a/1", "a/2", "a/3", "a/4", "a/5"]
+            .map(|name| f.item(name))
+            .into(),
+        target: f.path("b"),
+        options: TransferOptions {
+            verify: false,
+            on_conflict: Some(Resolution::Skip),
+        },
+    };
+    let task = f.begin(copy, Origin::User);
+    let status = f.wait(task, OperationState::Partial);
+    assert_eq!((status.skipped_items, status.failed_items), (2, 2));
+    assert_eq!(f.journal(false)[0].skipped_items, 2);
+    for (failure, skipped) in status.failures.iter().zip([3, 4]) {
+        let failures = vec![failure.id];
+        f.call::<SkipFailed>(gf_contracts::ops::SkipFailures { task, failures })
+            .unwrap();
+        assert_eq!(f.journal(false)[0].skipped_items, skipped);
+    }
+    let status = f.wait(task, OperationState::Done);
+    assert_eq!(status.skipped_items, 4);
+    f.restart();
+    assert_eq!(f.journal(false)[0].skipped_items, 4);
+}
+
+#[test]
+fn what_only_reads_is_no_transfer() {
+    let f = Fixture::new(&["a/x", "b/x"]);
+    let compare = |left: &str| Operation::Compare {
+        left: f.path(left),
+        right: f.path("b"),
+        contents: true,
+        recursive: true,
+    };
+    let checksum = |item: &str| Operation::Checksum {
+        items: vec![f.item(item)],
+        algorithm: gf_contracts::ops::ChecksumAlgorithm::Sha256,
+    };
+    for operation in [compare("a"), checksum("a/x")] {
+        f.run(operation);
+    }
+    let task = f.begin(checksum("missing"), Origin::User);
+    f.wait(task, OperationState::Failed);
+    for part in [JournalPart::Transfers, JournalPart::All] {
+        let query = JournalQuery {
+            limit: 100,
+            part,
+            before: None,
+        };
+        assert!(f.call::<GetJournal>(query).unwrap().entries.is_empty());
+    }
+}
+
+#[test]
+fn nothing_is_tried_again_after_undoing() {
+    let f = Fixture::new(&["a", "b/"]);
+    let task = f.begin(
+        Operation::Move {
+            items: vec![f.item("a"), f.item("missing")],
+            target: f.path("b"),
+            options: TransferOptions::default(),
+        },
+        Origin::User,
+    );
+    let status = f.wait(task, OperationState::Partial);
+    assert!(status.can_undo && status.failed_items == 1);
+    // As if the failure had gone meanwhile, with and without more rights.
+    let gone = gf_contracts::ops::RetryFailures {
+        task,
+        failures: Some(vec![status.failures[0].id + 100]),
+    };
+    f.call::<RetryFailed>(gone.clone()).unwrap();
+    f.call::<RetryElevated>(gone).unwrap();
+    assert_eq!(f.wait(task, OperationState::Partial).failed_items, 1);
+
+    let refused = |undone: bool| {
+        let status = f.wait(task, OperationState::Partial);
+        assert_eq!((status.failed_items, status.failures.len()), (0, 0));
+        assert_eq!(status.can_undo, !undone);
+        for failures in [None, Some(vec![1])] {
+            let retry = gf_contracts::ops::RetryFailures { task, failures };
+            let error = f.call::<RetryFailed>(retry.clone()).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+            let error = f.call::<RetryElevated>(retry).unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidRequest);
+        }
+    };
+    f.undo(None);
+    assert_eq!(f.place.tree().keys().collect::<Vec<_>>(), ["a", "b/"]);
+    refused(true);
+    f.place.put(&["missing"]);
+    let redo = f.call::<Redo>(Empty {}).unwrap().task;
+    f.wait(redo, OperationState::Done);
+    refused(false);
+    let tree = f.place.tree();
+    assert!(tree.contains_key("missing") && tree.contains_key("b/a"));
+}
+
+#[test]
 fn transfers_are_listed_and_cleared_and_can_still_be_undone() {
     let mut f = Fixture::new(&["a/x", "b/", "c/", "one"]);
     let list = |f: &Fixture, part| {
@@ -849,7 +968,7 @@ fn items_of_the_recycle_bin_have_names_in_the_list_of_operations() {
     }
     let find = || {
         let query = RecycledQuery {
-            scope: RecycleScope::All,
+            scope: RecycleScope::All {},
             sort: RecycledSortKey::Name,
             descending: false,
             collation: gf_contracts::browse::ChineseCollation::Pinyin,

@@ -210,14 +210,16 @@ fn is_place(path: &Path) -> bool {
     })
 }
 
-/// Whether the recycle bin of that drive takes a file of this size, as far as its settings
-/// tell.
-pub fn accepts(path: &Path, size: u64) -> bool {
-    let Some(root) = root_of(path) else {
-        return false;
-    };
+/// The size of the largest file that the recycle bin for this path takes, as far as its settings
+/// tell. `None` where there is no bin, or where it is switched off.
+pub fn limit(path: &Path) -> Option<u64> {
+    let root = root_of(path)?;
+    if !drives::has_bin(&root) {
+        return None;
+    }
     let settings = drives::settings(&root);
-    settings.enabled && settings.capacity.is_none_or(|capacity| size <= capacity)
+    let limit = settings.capacity.or_else(|| drives::usual_capacity(&root));
+    limit.filter(|_| settings.enabled)
 }
 
 #[link(name = "shell32", kind = "raw-dylib")]

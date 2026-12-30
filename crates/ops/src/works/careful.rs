@@ -86,6 +86,10 @@ impl Disk for Careful<'_> {
         self.disk.rename(from, to)
     }
 
+    fn bin_limit(&self, path: &Path) -> Option<u64> {
+        self.disk.bin_limit(path)
+    }
+
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         let recycled = self.disk.recycle(path);
         match (recycled, self.kept()) {

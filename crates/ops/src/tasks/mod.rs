@@ -307,13 +307,10 @@ impl Tasks {
         Ok(())
     }
 
-    /// Fails when [`Tasks::retry`] would have nothing to do, to know it before the user is asked
+    /// Whether [`Tasks::retry`] would have something to do, to know it before the user is asked
     /// for more rights.
-    pub fn can_retry(&self, task: TaskId, chosen: Option<&[u32]>) -> Result<()> {
-        if self.get(task)?.lock().check_retry(chosen)? {
-            return Ok(());
-        }
-        Err(ErrorCode::InvalidRequest.into())
+    pub fn can_retry(&self, task: TaskId, chosen: Option<&[u32]>) -> Result<bool> {
+        self.get(task)?.lock().check_retry(chosen)
     }
 
     /// Gives failed items up. Those that are being tried again are passed over.
@@ -338,7 +335,10 @@ impl Tasks {
                 inner.attempt.set_state(state);
                 if let Step::Again(entry) = inner.next {
                     // The files are as they are, whatever the journal says.
-                    let _ = self.0.journal.amend(entry, End::of(state));
+                    let _ = self
+                        .0
+                        .journal
+                        .amend(entry, End::of(state), inner.all_skipped());
                 }
             }
         }
@@ -507,6 +507,11 @@ impl Inner {
         Ok(false)
     }
 
+    /// Items that were left alone by all attempts, and those that were given up.
+    fn all_skipped(&self) -> u32 {
+        self.skipped + self.given_up + self.attempt.skipped()
+    }
+
     fn replace_attempt(&mut self, next: Arc<Attempt>) {
         let before = std::mem::replace(&mut self.attempt, next);
         self.skipped += before.skipped();
@@ -624,7 +629,7 @@ impl Task {
             current: progress.current,
             open_conflicts: small(progress.open_conflicts as u64),
             conflicts: progress.conflicts,
-            skipped_items: inner.skipped + inner.given_up + inner.attempt.skipped(),
+            skipped_items: inner.all_skipped(),
             failed_items: small(inner.failures().count() as u64),
             failures: inner.failures().take(SHOWN).cloned().collect(),
             can_undo: inner.can_undo,

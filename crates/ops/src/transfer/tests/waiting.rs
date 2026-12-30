@@ -221,6 +221,34 @@ fn space_is_looked_for_before_anything_is_written() {
     assert_eq!(place.files("a").len(), 0);
 }
 
+/// Each drive is told only what is missing on itself.
+#[test]
+fn space_is_needed_only_for_what_goes_to_the_same_drive() {
+    let place = Place::new();
+    place.put("a/x", "12345");
+    place.put("a/f/y", "1234567");
+    place.put("a/z", "123");
+    for folder in ["b", "c"] {
+        fs::create_dir(place.at(folder)).unwrap();
+    }
+    let disk = Frail::new(place.drives());
+    disk.has_in(&place.at("b"), 6);
+    let entries = [("a/x", "b/x"), ("a/f", "c/f"), ("a/z", "b/z")];
+    let entries = entries.map(|(source, target)| place.entry(source, target));
+    let conflicts = asking();
+    let (outcome, _) = beside(&disk, COPY, entries.into(), &conflicts, |control, _| {
+        until(&|| control.is_paused());
+        let Some(PauseReason::DiskFull { missing_bytes, .. }) = control.paused() else {
+            panic!("{:?}", control.paused());
+        };
+        assert_eq!(missing_bytes, 2.0);
+        disk.has(None);
+        control.resume();
+    });
+    assert!(outcome.failures.is_empty());
+    assert_eq!(place.text("c/f/y"), "1234567");
+}
+
 #[test]
 fn a_drive_that_fills_up_loses_nothing() {
     for way in [COPY, MOVE] {
@@ -620,4 +648,190 @@ fn numbers_of_conflicts_are_never_used_again() {
         assert!(again.open(1)[0].id > first);
         decide(&again, "x", Resolution::Skip);
     });
+}
+
+/// Folders and files of two sizes that already exist.
+fn existing() -> (Place, Vec<Entry>) {
+    let place = Place::new();
+    for (path, text) in [
+        ("a/big", "new big"),
+        ("a/folder/x", "new x"),
+        ("a/small", "new small"),
+        ("b/big", "old big"),
+        ("b/folder/x", "old"),
+        ("b/small", "old"),
+    ] {
+        place.put(path, text);
+    }
+    let names = ["big", "folder", "small"];
+    let entry = |name| place.entry(&format!("a/{name}"), &format!("b/{name}"));
+    let entries = names.map(entry).into();
+    (place, entries)
+}
+
+#[test]
+fn a_conflict_says_whether_the_replaced_item_is_kept() {
+    for (limit, expected) in [
+        (Some(u64::MAX), [true, true, true]),
+        (Some(3), [false, true, true]),
+        (None, [false, false, false]),
+    ] {
+        let (place, entries) = existing();
+        let disk = match limit {
+            Some(limit) => place.disk().with_small_bin(limit),
+            None => place.disk().with_bin(None),
+        };
+        let conflicts = asking();
+        let (outcome, _) = beside(&disk, COPY, entries, &conflicts, |_, _| {
+            until(&|| conflicts.count() == 3);
+            let mut open = conflicts.open(9);
+            open.sort_by(|a, b| a.existing.path.cmp(&b.existing.path));
+            let kept: Vec<bool> = open.iter().map(|c| c.replaced_is_kept).collect();
+            assert_eq!(kept, expected);
+            replace_all(&conflicts, Resolution::Skip);
+        });
+        assert!(outcome.failures.is_empty());
+    }
+}
+
+/// How somebody decides that files are replaced.
+#[derive(Debug, Clone, Copy)]
+enum Decided {
+    Alone,
+    ForTheRest,
+    InAdvance,
+}
+
+fn replaces(place: &Place, disk: &dyn Disk, way: Way, decided: Decided) -> Outcome {
+    let conflicts = match decided {
+        Decided::InAdvance => Conflicts::new(Some(Resolution::Replace)),
+        _ => asking(),
+    };
+    let entries = vec![place.entry("a/x", "b/x")];
+    let decide = |_: &Control, _: &Notes| {
+        if matches!(decided, Decided::InAdvance) {
+            return;
+        }
+        until(&|| conflicts.count() == 1);
+        match decided {
+            Decided::Alone => decide(&conflicts, "x", Resolution::Replace),
+            _ => replace_all(&conflicts, Resolution::Replace),
+        }
+    };
+    let (mut outcome, _) = beside(disk, way, entries, &conflicts, decide);
+    // Another attempt knows what was promised.
+    for _ in 0..2 {
+        let left = outcome.failures.into_iter().map(|failure| failure.entry);
+        outcome = way
+            .run_again(disk, &conflicts.again(), left.collect(), vec![])
+            .0;
+    }
+    outcome
+}
+
+const DECIDED: [Decided; 3] = [Decided::Alone, Decided::ForTheRest, Decided::InAdvance];
+
+#[test]
+fn a_file_that_should_be_kept_is_not_replaced_when_the_bin_refuses_it() {
+    for way in [COPY, MOVE] {
+        for decided in DECIDED {
+            for drives in [false, true] {
+                let place = Place::new();
+                place.put("a/x", "new");
+                place.put("b/x", "old");
+                let disk = if drives { place.drives() } else { place.disk() };
+                disk.refuse_to_recycle(&place.at("b/x"));
+                let outcome = replaces(&place, &disk, way, decided);
+                let what = format!("{decided:?} {drives}");
+                assert_eq!(codes(&outcome), [ErrorCode::NoRecycleBin], "{what}");
+                assert_eq!(place.text("a/x"), "new", "{what}");
+                assert_eq!(place.text("b/x"), "old", "{what}");
+                no_temporary_files(&place);
+            }
+        }
+    }
+}
+
+#[test]
+fn what_the_user_was_told_holds_when_the_bin_gets_smaller() {
+    for alone in [true, false] {
+        let place = Place::new();
+        place.put("a/x", "new");
+        place.put("b/x", "old");
+        let conflicts = asking();
+        let disk = place.disk();
+        let entries = vec![place.entry("a/x", "b/x")];
+        let (outcome, _) = beside(&disk, COPY, entries, &conflicts, |_, _| {
+            until(&|| conflicts.count() == 1);
+            assert!(conflicts.open(1)[0].replaced_is_kept);
+            disk.shrink_bin(2);
+            if alone {
+                decide(&conflicts, "x", Resolution::Replace);
+            } else {
+                replace_all(&conflicts, Resolution::Replace);
+            }
+        });
+        assert_eq!(codes(&outcome), [ErrorCode::NoRecycleBin], "{alone}");
+        assert_eq!(place.text("b/x"), "old");
+        no_temporary_files(&place);
+        // Nor does another attempt forget it.
+        let left = outcome.failures.into_iter().map(|failure| failure.entry);
+        let again = conflicts.again();
+        let (outcome, _) = COPY.run_again(&disk, &again, left.collect(), vec![]);
+        assert_eq!(codes(&outcome), [ErrorCode::NoRecycleBin], "{alone}");
+        assert_eq!(place.text("b/x"), "old");
+    }
+}
+
+#[test]
+fn a_file_that_no_bin_can_take_is_replaced_for_good() {
+    for way in [COPY, MOVE] {
+        for decided in DECIDED {
+            for limit in [None, Some(2)] {
+                let place = Place::new();
+                place.put("a/x", "new");
+                place.put("b/x", "old");
+                let disk = match limit {
+                    Some(limit) => place.disk().with_small_bin(limit),
+                    None => place.disk().with_bin(None),
+                };
+                let outcome = replaces(&place, &disk, way, decided);
+                assert_eq!(codes(&outcome), [], "{decided:?} {limit:?}");
+                assert_eq!(place.text("b/x"), "new");
+                assert_eq!(place.has("a/x"), way.mode == Mode::Copy);
+                assert!(place.files("bin").is_empty());
+                no_temporary_files(&place);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_name_that_was_free_for_a_moment_is_asked_about_alone() {
+    for rest in [Resolution::Replace, Resolution::KeepBoth] {
+        let place = Place::new();
+        for name in ["one", "two"] {
+            place.put(&format!("a/{name}"), &format!("new {name}"));
+            place.put(&format!("b/{name}"), &format!("old {name}"));
+        }
+        let names = ["one", "two"];
+        let entries = names.map(|n| place.entry(&format!("a/{n}"), &format!("b/{n}")));
+        let conflicts = asking();
+        let disk = place.disk();
+        let (outcome, _) = beside(&disk, COPY, entries.into(), &conflicts, |_, _| {
+            until(&|| conflicts.count() == 2);
+            let last = conflicts.open(9).iter().map(|c| c.id).max().unwrap();
+            fs::remove_file(place.at("b/one")).unwrap();
+            until(&|| conflicts.count() == 1);
+            place.put("b/one", "somebody else's");
+            replace_all(&conflicts, rest);
+            until(&|| conflicts.count() == 1);
+            let open = conflicts.open(9);
+            assert!(open[0].id > last && open[0].existing.path.ends_with("one"));
+            assert_eq!(place.text("b/one"), "somebody else's");
+            decide(&conflicts, "one", Resolution::Replace);
+        });
+        assert!(outcome.failures.is_empty());
+        assert_eq!(place.text("b/one"), "new one");
+    }
 }

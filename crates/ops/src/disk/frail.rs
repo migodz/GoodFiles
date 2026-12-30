@@ -23,10 +23,19 @@ struct State {
     renaming: bool,
     /// Bytes for new files.
     free: Option<u64>,
+    /// Only the drive with this folder can fill up.
+    narrow: Option<PathBuf>,
     /// What the disk says is free until the first copy.
     claimed: Option<u64>,
     /// Another drive has the letter.
     swapped: bool,
+}
+
+impl State {
+    fn is_narrow(&self, path: &Path) -> bool {
+        let folder = self.narrow.as_ref();
+        folder.is_none_or(|folder| path.starts_with(folder))
+    }
 }
 
 impl<D: Disk> Frail<D> {
@@ -65,6 +74,12 @@ impl<D: Disk> Frail<D> {
 
     pub fn has(&self, free: Option<u64>) {
         self.lock().free = free;
+    }
+
+    /// Bytes for new files in one folder. There is always space elsewhere.
+    pub fn has_in(&self, folder: &Path, free: u64) {
+        let mut state = self.lock();
+        (state.narrow, state.free) = (Some(folder.to_owned()), Some(free));
     }
 
     pub fn claims_at_first(&self, free: u64) {
@@ -129,7 +144,9 @@ impl<D: Disk> Disk for Frail<D> {
         {
             let mut state = self.lock();
             state.claimed = None;
-            if let Some(free) = &mut state.free {
+            if state.is_narrow(to)
+                && let Some(free) = &mut state.free
+            {
                 *free = free
                     .checked_sub(size)
                     .ok_or_else(|| ErrorInfo::from_io(&ErrorKind::StorageFull.into()))?;
@@ -200,6 +217,10 @@ impl<D: Disk> Disk for Frail<D> {
         self.disk.remove_folder(path)
     }
 
+    fn bin_limit(&self, path: &Path) -> Option<u64> {
+        self.disk.bin_limit(path)
+    }
+
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         self.reach_for(path)?;
         self.disk.recycle(path)
@@ -209,9 +230,11 @@ impl<D: Disk> Disk for Frail<D> {
         self.disk.recycled(path, since)
     }
 
-    fn free(&self, _: &Path) -> Option<u64> {
+    fn free(&self, path: &Path) -> Option<u64> {
         let state = self.lock();
-        state.claimed.or(state.free)
+        state
+            .claimed
+            .or(state.free.filter(|_| state.is_narrow(path)))
     }
 
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {

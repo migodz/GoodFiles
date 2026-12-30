@@ -36,20 +36,31 @@ impl Drives for System {
 }
 
 fn roots() -> Vec<PathBuf> {
-    const REMOVABLE: u32 = 2;
-    const FIXED: u32 = 3;
     let _quiet = com::Quiet::new();
     let mut roots = volumes();
-    roots.retain(|root| {
-        // SAFETY: The path ends with a zero.
-        match unsafe { GetDriveTypeW(PCWSTR(slashed(root).as_ptr())) } {
-            FIXED => true,
-            // Memory sticks have none, unless another system or program created it.
-            REMOVABLE => root.join(super::BIN).is_dir(),
-            _ => false,
-        }
-    });
+    roots.retain(|root| has_bin(root));
     roots
+}
+
+/// Whether deleted items of a drive go to a recycle bin, unless that is switched off.
+pub fn has_bin(root: &Path) -> bool {
+    const REMOVABLE: u32 = 2;
+    const FIXED: u32 = 3;
+    // SAFETY: The path ends with a zero.
+    match unsafe { GetDriveTypeW(PCWSTR(slashed(root).as_ptr())) } {
+        FIXED => true,
+        // Memory sticks have none, unless another system or program created it.
+        REMOVABLE => root.join(super::BIN).is_dir(),
+        _ => false,
+    }
+}
+
+/// What Windows gives a bin for which nobody has chosen a capacity: a tenth of the first 40 GB of
+/// the drive, and a twentieth of the rest.
+pub fn usual_capacity(root: &Path) -> Option<u64> {
+    let size = size(root)?;
+    let first = size.min(40 << 30);
+    Some(first / 10 + (size - first) / 20)
 }
 
 /// The path of a drive in the form that ends with a slash.

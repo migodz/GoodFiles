@@ -43,6 +43,7 @@ CREATE TABLE operations (
     outcome INTEGER NOT NULL DEFAULT 0,
     items INTEGER NOT NULL DEFAULT 0,
     bytes INTEGER NOT NULL DEFAULT 0,
+    skipped INTEGER NOT NULL DEFAULT 0,
     verified INTEGER NOT NULL DEFAULT 0,
     -- For entries: whether they belong to the transfers, were removed from these, and ended
     -- without a change. Those are only kept for the transfers.

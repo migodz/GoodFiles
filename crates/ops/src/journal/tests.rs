@@ -111,6 +111,10 @@ impl Disk for Plain {
     fn set_attributes(&self, _: &Path, _: u32) -> io::Result<()> {
         unreachable!()
     }
+    fn bin_limit(&self, _: &Path) -> Option<u64> {
+        unreachable!()
+    }
+
     fn recycle(&self, _: &Path) -> Result<PathBuf> {
         unreachable!()
     }

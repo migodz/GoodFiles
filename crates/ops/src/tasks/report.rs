@@ -49,6 +49,8 @@ pub struct Attempt {
     /// It has begun to write something, and has told that something changed.
     changes: AtomicBool,
     told: AtomicBool,
+    /// It has begun to delete something for good.
+    erased: AtomicBool,
     now: Mutex<Now>,
 }
 
@@ -126,6 +128,7 @@ impl Attempt {
             halted: AtomicBool::new(false),
             changes: AtomicBool::new(false),
             told: AtomicBool::new(false),
+            erased: AtomicBool::new(false),
             now: Mutex::new(Now {
                 state: OperationState::Queued,
                 current: None,
@@ -158,6 +161,10 @@ impl Attempt {
     /// Whether something was created, moved or removed.
     pub fn has_told(&self) -> bool {
         self.told.load(Ordering::Relaxed)
+    }
+
+    pub fn has_erased(&self) -> bool {
+        self.erased.load(Ordering::Relaxed)
     }
 
     pub fn history(&self) -> Vec<SpeedPoint> {
@@ -330,6 +337,12 @@ impl<'a> Reporter<'a> {
             self.task.begins_to_change();
             self.changed();
         }
+    }
+
+    /// Something is about to be deleted for good.
+    pub fn erases(&self) {
+        self.attempt.erased.store(true, Ordering::Relaxed);
+        self.changes();
     }
 
     fn changed(&self) {

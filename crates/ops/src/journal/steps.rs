@@ -79,6 +79,10 @@ impl<D: Disk> Disk for Kind<D> {
     fn remove_folder(&self, path: &Path) -> io::Result<()> {
         self.disk.remove_folder(path)
     }
+    fn bin_limit(&self, path: &Path) -> Option<u64> {
+        self.disk.bin_limit(path)
+    }
+
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         self.disk.recycle(path)
     }

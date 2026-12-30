@@ -3,7 +3,7 @@
 use super::commit::Job;
 use super::commit::{Cleared, NotPlaced};
 use super::conflicts::Action;
-use super::{Entry, Item, Mode, NUMBERS, Opened, Phase, Root, Run, Transfer, lock};
+use super::{Entry, Item, Mode, NUMBERS, Opened, Phase, Root, Run, Share, Transfer, lock};
 
 use crate::disk::{Facts, FileId};
 use crate::effects::Stamp;
@@ -31,6 +31,10 @@ pub struct Walk<'a> {
     /// Pairs of folders between which renaming is impossible.
     crossing: HashSet<(PathBuf, PathBuf)>,
     lines: HashMap<PathBuf, Arc<Line>>,
+    /// What the recycle bins for the items in these folders take.
+    limits: HashMap<PathBuf, Option<u64>>,
+    /// Bytes that are still to be copied to each drive.
+    shares: HashMap<Option<u64>, Share>,
 }
 
 /// A folder and all folders above it.
@@ -67,6 +71,8 @@ impl<'a> Walk<'a> {
             roots: vec![],
             crossing: HashSet::new(),
             lines: HashMap::new(),
+            limits: HashMap::new(),
+            shares: HashMap::new(),
         }
     }
 
@@ -80,7 +86,7 @@ impl<'a> Walk<'a> {
             let facts = match with.disk.facts(&entry.source) {
                 Ok(facts) => facts,
                 Err(e) => {
-                    self.run.total(1, 0);
+                    with.watch.total(1, 0);
                     let error = failed(&e, &entry.source);
                     self.run.report(error, entry);
                     continue;
@@ -104,15 +110,17 @@ impl<'a> Walk<'a> {
             };
             let inside = facts.is_folder() && self.is_within(&entry.source, facts.id, &folder);
             let mut item = Item::new(entry, facts, !with.moving() || other_drive);
+            let volume = line.ids.first().map(|id| id.volume);
+            item.share = self.shares.entry(volume).or_default().clone();
             if inside {
                 // A folder cannot contain itself.
-                self.run.total(1, 0);
+                with.watch.total(1, 0);
                 self.run.fail_alone(item, ErrorCode::Unsupported.into());
                 continue;
             }
             let (items, bytes) = self.run.weigh(&item);
             item.weight = Some((items, bytes));
-            self.run.total(items, bytes);
+            self.run.total(&item, items, bytes);
             self.stack.push(item);
         }
     }
@@ -370,7 +378,7 @@ impl<'a> Walk<'a> {
             Ok(facts) => {
                 let more = item.set_facts(facts);
                 if more != 0 {
-                    self.run.total(0, more);
+                    self.run.total(&item, 0, more);
                 }
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -400,9 +408,13 @@ impl<'a> Walk<'a> {
             Err(mut item) => {
                 let folder = item.facts.is_folder();
                 let known = with.known(&item.source);
+                let limit = self.bin_limit(&item.target);
                 loop {
                     let both = self.run.free_name(&item.target, folder, &mut 2);
-                    match with.conflicts.ask(*item, existing, known.clone(), both) {
+                    match with
+                        .conflicts
+                        .ask(*item, (existing, limit), known.clone(), both)
+                    {
                         Ok(()) => break,
                         Err(back) => item = back,
                     }
@@ -420,6 +432,18 @@ impl<'a> Walk<'a> {
             }
         }
         Some((item, Some(action)))
+    }
+
+    /// See [`Disk::bin_limit`].
+    fn bin_limit(&mut self, path: &Path) -> Option<u64> {
+        let disk = self.run.with.disk;
+        let folder = path.parent().unwrap_or(path);
+        if let Some(limit) = self.limits.get(folder) {
+            return *limit;
+        }
+        let limit = disk.bin_limit(path);
+        self.limits.insert(folder.to_owned(), limit);
+        limit
     }
 
     /// `None` when an exact transfer finds another item than the one that was decided about.
@@ -475,7 +499,7 @@ impl<'a> Walk<'a> {
         item.weight = None;
         let (items, bytes) = self.run.weigh(item);
         item.weight = Some((items, bytes));
-        self.run.total(items - 1, bytes);
+        self.run.total(item, items - 1, bytes);
     }
 
     /// Creates the target of a folder that is copied.
@@ -607,7 +631,7 @@ impl<'a> Walk<'a> {
             }
         };
         if !item.by_copy {
-            run.total(children.len() as i64, 0);
+            with.watch.total(children.len() as i64, 0);
         }
         let taken: HashSet<Vec<u16>> = taken.iter().map(|(name, _)| key(name)).collect();
         self.folders
@@ -622,6 +646,7 @@ impl<'a> Walk<'a> {
                 Item {
                     probe: !taken.is_empty() && taken.contains(&key(&name)),
                     root: item.root.clone(),
+                    share: item.share.clone(),
                     ..Item::new(entry, facts, item.by_copy)
                 }
             }));
@@ -757,7 +782,7 @@ impl<'a> Walk<'a> {
             target: folder.target.clone(),
             decision: Some(Resolution::Merge.into()),
         };
-        self.run.total(1, 0);
+        self.run.with.watch.total(1, 0);
         self.run.report(error, entry);
     }
 }

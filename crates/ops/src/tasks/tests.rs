@@ -419,7 +419,9 @@ fn chosen_failures_are_tried_again_also_while_others_are() {
     f.tasks.skip(task, &[id(1)]).unwrap();
     assert_eq!(f.status(task).skipped_items, 0);
     assert!(f.tasks.retry(task, Some(&[]), None).is_err());
-    assert!(f.tasks.can_retry(task, Some(&[99])).is_err());
+    // One that is no longer there is passed over, also with more rights.
+    f.tasks.retry(task, Some(&[99]), None).unwrap();
+    assert!(!f.tasks.can_retry(task, Some(&[99])).unwrap());
     f.tasks.retry(task, Some(&[id(2)]), None).unwrap();
     assert_eq!(f.next(), None, "one after another");
     f.open();
@@ -431,6 +433,26 @@ fn chosen_failures_are_tried_again_also_while_others_are() {
     f.tasks.retry(task, Some(&[id(0)]), None).unwrap();
     f.wait(task, OperationState::Partial);
     assert_eq!(f.failed(task).len(), 1);
+}
+
+#[test]
+fn an_operation_has_no_entry_while_it_is_tried_again() {
+    let f = Fixture::new();
+    f.open();
+    let task = f.names(&["good", "a", "never"], &["a", "never"]);
+    f.wait(task, OperationState::Partial);
+    let entry = f.status(task).entry;
+    assert!(entry.is_some());
+    for _ in 0..3 {
+        f.began();
+    }
+    f.close();
+    f.tasks.retry(task, None, None).unwrap();
+    assert_eq!(f.began(), "a");
+    assert_eq!(f.status(task).entry, None);
+    f.open();
+    f.wait(task, OperationState::Partial);
+    assert_eq!(f.status(task).entry, entry);
 }
 
 #[test]
@@ -583,6 +605,37 @@ fn an_operation_without_space_goes_somewhere_else() {
     assert_eq!(entries.len(), 1);
     assert!(entries[0].items == 3 && entries[0].bytes > 0.0);
     assert_eq!(end.entry.as_ref(), Some(&entries[0].id));
+}
+
+#[test]
+fn an_archive_gets_the_next_free_name_at_another_place() {
+    let f = narrow(&["a/x", "a/y", "full/", "other/a.zip"]);
+    let compress = Operation::Compress {
+        items: vec![gf_contracts::ItemRef::Path { path: f.path("a") }],
+        archive: f.path("full/a.zip"),
+        level: gf_contracts::ops::CompressionLevel::Store,
+        password: None,
+    };
+    let mut plan = f.plan(compress, Origin::User).unwrap();
+    // The disk of the test cannot fill up while an archive is written.
+    let path = f.path("full");
+    plan.work = Box::new(Doing(move |tools: &Tools<'_>| {
+        let (path, missing_bytes) = (path.clone(), 1.0);
+        tools.control.halt(PauseReason::DiskFull {
+            path,
+            missing_bytes,
+        })?;
+        Ok(vec![])
+    }));
+    f.tasks.start(plan).unwrap();
+    assert!(!f.until_full().has_changes);
+    f.disk.has(None);
+    f.to("other/a.zip").unwrap();
+    let status = f.until(OperationState::Done);
+    assert_eq!((status.open_conflicts, status.skipped_items), (0, 0));
+    let before = std::fs::read_to_string(f.place.at("other/a.zip")).unwrap();
+    assert_eq!(before, "contents of other/a.zip");
+    assert!(f.place.at("other/a (2).zip").exists() && !f.place.at("full/a.zip").exists());
 }
 
 #[test]
@@ -811,4 +864,5 @@ fn deleting_for_good_counts_as_a_change_from_its_beginning() {
     }
     f.tasks.cancel(task).unwrap();
     f.wait(task, OperationState::Cancelled);
+    assert!(f.status(task).has_changes, "a part of it is gone");
 }

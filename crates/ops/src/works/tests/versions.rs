@@ -84,6 +84,20 @@ fn nothing_is_replaced_where_there_is_no_bin() {
 }
 
 #[test]
+fn an_earlier_state_that_is_gone_is_not_found() {
+    let place = Place::new();
+    let target = place.put("now", "present");
+    let version = place.at("version");
+    let mut work = RestoreVersion::new(version.clone(), target).unwrap();
+    let (result, _) = place.run_on(&place.disk(), &mut work, &replacing());
+    let errors = result.unwrap();
+    assert_eq!(codes(&errors), [ErrorCode::NotFound]);
+    assert_eq!(errors[0].path, Some(shown(&version)));
+    assert_eq!(place.text("now"), "present");
+    assert!(place.tree("bin").is_empty());
+}
+
+#[test]
 fn a_file_and_a_folder_do_not_replace_each_other() {
     for (version, target) in [("version/a", "now/item/sub"), ("version/sub", "now/item/a")] {
         let place = Place::new();
@@ -128,20 +142,18 @@ fn a_file_and_a_folder_do_not_replace_each_other() {
 fn a_file_that_does_not_fit_into_the_bin_stays_and_the_others_are_replaced() {
     let place = Place::new();
     prepare(&place);
-    let mut work = restore(&place).accepting(|path, size| {
-        assert!(size > 0);
-        !path.ends_with("x")
-    });
+    place.put("now/item/sub/x", "present x, which is long");
+    let mut work = restore(&place);
     for _ in 0..2 {
-        let (result, _) = place.run_on(&place.disk(), &mut work, &replacing());
+        let disk = place.disk().with_small_bin(9);
+        let (result, _) = place.run_on(&disk, &mut work, &replacing());
         let errors = result.unwrap();
         assert_eq!(codes(&errors), [ErrorCode::NoRecycleBin]);
         assert_eq!(errors[0].path, Some(shown(&place.at("now/item/sub/x"))));
-        assert_eq!(place.text("now/item/sub/x"), "present x");
+        assert_eq!(place.text("now/item/sub/x"), "present x, which is long");
         assert_eq!(place.text("now/item/a"), "old a");
         assert_eq!(place.text("now/item/gone/y"), "y");
     }
-    let mut work = work.accepting(|_, _| true);
     let (result, _) = place.run_on(&place.disk(), &mut work, &replacing());
     assert_eq!(result.unwrap(), []);
     is_back(&place);

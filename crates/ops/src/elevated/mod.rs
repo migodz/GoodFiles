@@ -513,6 +513,11 @@ impl Disk for Elevated {
         done_or_info(self.simple(&request)).map_err(|e| e.at(shown(path)))
     }
 
+    fn bin_limit(&self, path: &Path) -> Option<u64> {
+        // The settings of the user, for which no rights are needed.
+        crate::recycle::limit(path)
+    }
+
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         match self.simple(&Request::Recycle(there(path))) {
             Ok(Reply::Place(place)) => Ok(place),

@@ -133,6 +133,10 @@ pub trait Disk: Send + Sync {
     /// and leaves the item alone, where it would be deleted for good.
     fn recycle(&self, path: &Path) -> Result<PathBuf>;
 
+    /// The size of the largest file that the recycle bin of the drive takes to which this path
+    /// leads, as far as that is known beforehand. `None` where there is none.
+    fn bin_limit(&self, path: &Path) -> Option<u64>;
+
     /// Place in the recycle bin of the item that was recycled last from this path, unless that
     /// was before `since`, in the units of [`Facts::modified`]. For the case that nobody was
     /// left to hear the answer of [`Disk::recycle`]. Fails when the recycle bin cannot be read.
@@ -198,8 +202,11 @@ impl Facts {
     }
 
     /// The item is still the one that `before` tells about, and unchanged as far as
-    /// [`Facts::same_state`] can tell.
+    /// [`Facts::same_state`] can tell. About the contents of a folder that tells nothing.
     pub fn is_still(&self, before: &Self) -> bool {
+        if self.is_folder() {
+            return self.is_same_item(before);
+        }
         let other = |(now, before)| now != before;
         self.same_state(before) && !self.id.zip(before.id).is_some_and(other)
     }

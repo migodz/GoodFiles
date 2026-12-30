@@ -234,13 +234,14 @@ impl Journal {
                 let amount = db
                     .query_row(
                         "SELECT items + (SELECT count(*) FROM effects WHERE operation = ?1),
-                         bytes, verified FROM operations WHERE id = ?2",
+                         bytes, verified, skipped FROM operations WHERE id = ?2",
                         [operation.id, operation.entry],
                         |row| {
                             Ok(Amount {
                                 items: row.get(0)?,
                                 bytes: row.get::<_, i64>(1)?.cast_unsigned(),
                                 verified: row.get(2)?,
+                                skipped: row.get(3)?,
                             })
                         },
                     )

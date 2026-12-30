@@ -99,6 +99,8 @@ pub enum Step {
 pub struct Amount {
     pub items: u32,
     pub bytes: u64,
+    /// Items that were left alone, because of a decision or because they were given up.
+    pub skipped: u32,
     /// The copies were compared with the originals.
     pub verified: bool,
 }
@@ -215,7 +217,8 @@ impl Journal {
                     return self.insert(db, DO, None, &new, &disk);
                 }
                 let fits = found.is_some_and(|(undone, latest)| match number {
-                    AGAIN => true,
+                    // What was undone is not made again by halves.
+                    AGAIN => !undone || latest != UNDO,
                     _ => latest == number || undone == (number == REDO),
                 });
                 if !fits {
@@ -361,12 +364,13 @@ impl Journal {
         })
     }
 
-    /// Notes how an entry ends after some of its failures were given up.
-    pub fn amend(&self, entry: u64, end: End) -> Result<()> {
+    /// Notes how an entry ends, and how many items were left alone, after some of its failures
+    /// were given up.
+    pub fn amend(&self, entry: u64, end: End, skipped: u32) -> Result<()> {
         self.0.write(|db| {
             db.execute(
-                "UPDATE operations SET outcome = ?2 WHERE id = ?1",
-                [entry.cast_signed(), end as i64],
+                "UPDATE operations SET outcome = ?2, skipped = ?3 WHERE id = ?1",
+                params![entry.cast_signed(), end as i64, skipped],
             )
             .map_err(fail)
             .map(drop)
@@ -430,10 +434,11 @@ struct New<'a> {
     transfer: bool,
 }
 
-/// Everything except for new items, new names and attributes, which take no time.
+/// Everything except for new items, new names and attributes, which take no time, and for what
+/// only reads.
 fn is_transfer(kind: OperationKind) -> bool {
-    use OperationKind::{Create, Rename, SetAttributes};
-    !matches!(kind, Create | Rename | SetAttributes)
+    use OperationKind::{Checksum, Compare, Create, Rename, SetAttributes};
+    !matches!(kind, Create | Rename | SetAttributes | Checksum | Compare)
 }
 
 impl Inner {
@@ -605,7 +610,7 @@ fn close(db: &Connection, id: i64, entry: i64, end: End, amount: Amount) -> rusq
                      FROM operations p JOIN effects e ON e.operation = p.id
                      WHERE p.entry = o.id AND p.step IN ({DO}, {AGAIN})
                      AND +e.kind IN ({}, {}))),
-                 verified = ?6, empty = ?4 = 0 AND NOT {HAS_EFFECTS} WHERE o.id = ?1",
+                 verified = ?6, skipped = ?7, empty = ?4 = 0 AND NOT {HAS_EFFECTS} WHERE o.id = ?1",
                 store::CREATED,
                 store::MOVED
             ),
@@ -615,7 +620,8 @@ fn close(db: &Connection, id: i64, entry: i64, end: End, amount: Amount) -> rusq
                 end as i64,
                 amount.items,
                 amount.bytes.cast_signed(),
-                amount.verified
+                amount.verified,
+                amount.skipped
             ],
         )?;
     }

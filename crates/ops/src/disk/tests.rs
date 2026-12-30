@@ -153,6 +153,34 @@ fn a_copy_that_fails_leaves_nothing_and_names_the_right_side() {
 }
 
 #[test]
+fn a_folder_has_changed_when_another_one_has_its_name() {
+    let folder = |number: Option<u128>, created| Facts {
+        kind: ItemKind::Folder,
+        size: 0,
+        modified: 1,
+        created,
+        attributes: 0,
+        id: number.map(|file| FileId { volume: 1, file }),
+    };
+    let before = folder(Some(1), 5);
+    let filled = Facts {
+        modified: 9,
+        ..before
+    };
+    assert!(filled.is_still(&before));
+    assert!(!folder(Some(2), 5).is_still(&before));
+    // Where items have no numbers.
+    let before = folder(None, 5);
+    assert!(folder(None, 5).is_still(&before));
+    assert!(!folder(None, 6).is_still(&before));
+    let file = Facts {
+        kind: ItemKind::File,
+        ..before
+    };
+    assert!(!file.is_still(&before) && !before.is_still(&file));
+}
+
+#[test]
 fn a_copy_has_the_contents_the_date_and_the_attributes() {
     let place = Place::new();
     let a = place.put("a", "text");

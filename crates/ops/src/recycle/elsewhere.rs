@@ -28,8 +28,8 @@ pub fn user() -> Option<&'static str> {
     Some("user")
 }
 
-pub fn accepts(_path: &Path, _size: u64) -> bool {
-    true
+pub fn limit(_path: &Path) -> Option<u64> {
+    Some(u64::MAX)
 }
 
 pub fn refresh() {}

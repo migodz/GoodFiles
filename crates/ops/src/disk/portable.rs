@@ -193,6 +193,10 @@ impl Disk for Portable {
         fs::remove_dir(path)
     }
 
+    fn bin_limit(&self, _path: &Path) -> Option<u64> {
+        self.bin.as_ref().map(|_| u64::MAX)
+    }
+
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         let failed = |e: io::Error| crate::paths::failed(&e, path);
         let Some(bin) = &self.bin else {

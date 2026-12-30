@@ -289,9 +289,10 @@ impl Parts {
         builder.command::<RetryElevated>(move |context, params| {
             let ready = this.ready(context)?;
             let chosen = params.failures.as_deref();
-            ready.tasks.can_retry(params.task, chosen)?;
-            let elevated = Elevated::start(window(context))?;
-            ready.tasks.retry(params.task, chosen, Some(elevated))?;
+            if ready.tasks.can_retry(params.task, chosen)? {
+                let elevated = Elevated::start(window(context))?;
+                ready.tasks.retry(params.task, chosen, Some(elevated))?;
+            }
             Ok(Empty {})
         });
         let this = self.clone();

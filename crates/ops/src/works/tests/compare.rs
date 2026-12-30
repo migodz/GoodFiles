@@ -324,10 +324,11 @@ fn a_file_that_is_deleted_at_any_moment_does_not_come_back() {
 }
 
 #[test]
-fn a_file_that_the_recycle_bin_cannot_keep_is_not_replaced() {
+fn a_file_that_the_recycle_bin_refuses_unexpectedly_is_not_replaced() {
     let place = outdated();
     let mut work = place.to_the_right();
-    let disk = Faulty::new(place.disk(), 0, Fault::Call).with_bin(None);
+    let disk = Faulty::new(place.disk(), 0, Fault::Call);
+    disk.refuse_to_recycle(&place.at("r/a.txt"));
     for _ in 0..2 {
         let (errors, _) = place.sync(&disk, &mut work);
         assert_eq!(codes(&errors), [ErrorCode::NoRecycleBin]);
@@ -337,6 +338,24 @@ fn a_file_that_the_recycle_bin_cannot_keep_is_not_replaced() {
     // Where nothing is replaced, no recycle bin is needed.
     assert_eq!(place.text("r/new.txt"), "new");
     assert_eq!(place.text("r/folder/x.txt"), "x");
+}
+
+/// As for [`Resolution::Replace`].
+#[test]
+fn where_no_recycle_bin_can_take_a_file_synchronising_replaces_it_for_good() {
+    for limit in [None, Some(2)] {
+        let place = outdated();
+        let mut work = place.to_the_right();
+        let disk = Faulty::new(place.disk(), 0, Fault::Call);
+        let disk = match limit {
+            Some(limit) => disk.with_small_bin(limit),
+            None => disk.with_bin(None),
+        };
+        let (errors, _) = place.sync(&disk, &mut work);
+        assert_eq!(errors, [], "{limit:?}");
+        assert_eq!(place.text("r/a.txt"), place.text("l/a.txt"));
+        assert!(place.tree("bin").is_empty());
+    }
 }
 
 #[test]

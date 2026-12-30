@@ -107,3 +107,90 @@ fn another_attempt_knows_what_the_first_one_brought() {
     assert_eq!(place.text("b/x.txt"), "first");
     assert_eq!(place.text("b/x (2).txt"), "second");
 }
+
+/// Files and folders of one operation meet each other.
+#[test]
+fn what_is_decided_for_all_holds_also_among_the_sources() {
+    use Resolution::{KeepBoth, KeepNewer, Merge, Replace, Skip};
+    for mode in [Mode::Copy, Mode::Move] {
+        for (rest, files, texts) in [
+            (Skip, &["f/y", "x"][..], &["first", "first y"][..]),
+            (
+                KeepBoth,
+                &["f (2)/y", "f/y", "x", "x (2)"],
+                &["first", "first y", "second", "second y"],
+            ),
+            (
+                Replace,
+                &["f/y", "f/y (2)", "x", "x (2)"],
+                &["first", "first y", "second", "second y"],
+            ),
+            (
+                KeepNewer,
+                &["f/y", "f/y (2)", "x", "x (2)"],
+                &["first", "first y", "second", "second y"],
+            ),
+            // Files are asked about, and left out here.
+            (Merge, &["f/y", "x"], &["first", "first y"]),
+        ] {
+            let place = Place::new();
+            for (path, text, age) in [
+                ("a/one/x", "first", 3),
+                ("a/two/x", "second", 2),
+                ("a/one/f/y", "first y", 3),
+                ("a/two/f/y", "second y", 2),
+            ] {
+                place.put_old(path, text, age);
+            }
+            fs::create_dir(place.at("b")).unwrap();
+            let entry = |(source, target): (&str, &str)| place.entry(source, target);
+            let entries = [
+                ("a/one/x", "b/x"),
+                ("a/one/f", "b/f"),
+                ("a/two/x", "b/x"),
+                ("a/two/f", "b/f"),
+            ];
+            let conflicts = Conflicts::new(Some(rest));
+            let way = Way {
+                mode,
+                workers: 1,
+                ..COPY
+            };
+            let disk = place.disk();
+            let entries = entries.map(entry).into();
+            let (outcome, _) = std::thread::scope(|scope| {
+                let running = scope.spawn(|| way.run_again(&disk, &conflicts, entries, vec![]));
+                let mut asked = 0;
+                while !running.is_finished() {
+                    for open in conflicts.open(9) {
+                        asked += 1;
+                        let skip = ConflictDecision {
+                            conflict: open.id,
+                            resolution: Skip,
+                        };
+                        conflicts.decide(&[skip], None).unwrap();
+                    }
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                assert_eq!(asked, if rest == Merge { 2 } else { 0 }, "{rest:?}");
+                running.join().unwrap()
+            });
+            assert_eq!(codes(&outcome), [], "{rest:?}");
+            let there = place.files("b");
+            let shown = |path: &Path| {
+                let path = path.strip_prefix(place.at("b")).unwrap();
+                path.to_string_lossy().replace('\\', "/")
+            };
+            let mut names: Vec<_> = there.iter().map(|(path, _)| shown(path)).collect();
+            names.sort();
+            let names: Vec<&str> = names.iter().map(|name| &**name).collect();
+            let mut found: Vec<_> = there.iter().map(|(_, text)| &**text).collect();
+            found.sort();
+            assert_eq!((&*names, &*found), (files, texts), "{rest:?}");
+            assert!(place.files("bin").is_empty());
+            let left = place.files("a").len();
+            let gone = if mode == Mode::Move { texts.len() } else { 0 };
+            assert_eq!(left, 4 - gone, "{rest:?}");
+        }
+    }
+}

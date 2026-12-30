@@ -49,6 +49,8 @@ pub(super) struct Held {
     pub identical: Option<bool>,
     /// The name that the item gets when both are kept.
     pub both: PathBuf,
+    /// The size of the largest file that can be kept when it is replaced; `None` for nothing.
+    pub limit: Option<u64>,
 }
 
 /// What came of looking at the files of open conflicts again.
@@ -74,6 +76,8 @@ pub(super) struct Existing {
     pub facts: Facts,
     /// This operation brought it.
     pub own: bool,
+    /// The user was told that it is kept when it is replaced.
+    pub promised: bool,
 }
 
 impl Conflicts {
@@ -169,6 +173,7 @@ impl Conflicts {
                 about: Some(held.existing.facts),
                 incoming: Some(held.item.facts),
                 for_all: own.is_none(),
+                promised: held.keeps(),
             });
             if held.item.decision.is_some() {
                 held.item.alone = false;
@@ -196,10 +201,11 @@ impl Conflicts {
 
     /// Asks the user, who sees the source as `known`. `both` is the name that the item gets
     /// when both are kept. Gives the item back when that was promised to another one meanwhile.
+    /// `limit` as in [`Disk::bin_limit`].
     pub(super) fn ask(
         &self,
         item: Item,
-        existing: Facts,
+        (existing, limit): (Facts, Option<u64>),
         known: PathBuf,
         both: PathBuf,
     ) -> std::result::Result<(), Box<Item>> {
@@ -218,6 +224,7 @@ impl Conflicts {
                 let existing = Existing {
                     facts: existing,
                     own: state.has_brought(&item.target),
+                    promised: false,
                 };
                 let held = Held {
                     id: state.last,
@@ -226,6 +233,7 @@ impl Conflicts {
                     known,
                     existing,
                     both,
+                    limit,
                 };
                 state.promised.insert(hash_of(&held.both));
                 state.open.push(held);
@@ -308,6 +316,8 @@ impl Conflicts {
                 let mut item = state.open.remove(at).item;
                 state.promised.remove(&hash_of(&both));
                 item.gone = gone;
+                // Whatever has the name after this is another item than the one from before.
+                item.alone = true;
                 state.decided.push(item);
                 self.changed.notify_all();
                 result.changed = true;
@@ -325,7 +335,9 @@ impl Conflicts {
             let existing = changed(&target, &held.existing.facts);
             if incoming.is_some() || existing.is_some() {
                 if let Some(facts) = incoming {
-                    result.bytes += held.item.set_facts(facts);
+                    let more = held.item.set_facts(facts);
+                    held.item.share.fetch_add(more, Ordering::Relaxed);
+                    result.bytes += more;
                 }
                 held.existing.facts = existing.unwrap_or(held.existing.facts);
                 held.identical = compare(&held.item.facts, &held.existing.facts);
@@ -416,9 +428,10 @@ impl State {
         existing: &Facts,
     ) -> std::result::Result<(Item, Action), Box<Item>> {
         let own = self.has_brought(&item.target);
-        let existing = Existing {
+        let mut existing = Existing {
             facts: *existing,
             own,
+            promised: false,
         };
         // One of the two may be another item by now than the one that the user saw.
         let holds = |decision: &Decision| decision.holds(&item.facts, &existing.facts);
@@ -427,6 +440,7 @@ impl State {
             // What this operation brought itself is no change that the user has to see.
             item.alone |= !own;
         }
+        existing.promised = item.decision.is_some_and(|d| d.promised);
         let chosen = item.decision.filter(|d| !d.for_all).and_then(|decision| {
             if own && decision.about.is_none() {
                 spare(decision.resolution, &item.facts, &existing)
@@ -456,6 +470,7 @@ impl State {
             about: Some(existing.facts),
             incoming: Some(item.facts),
             for_all: true,
+            promised: existing.promised,
         });
         Ok((item, action))
     }
@@ -486,12 +501,19 @@ impl Held {
         action(resolution, chosen, &self.item.facts, &self.existing)
     }
 
+    /// Whether undo can bring the existing item back when it is replaced.
+    fn keeps(&self) -> bool {
+        let limit = self.limit;
+        limit.is_some_and(|limit| self.existing.facts.size <= limit)
+    }
+
     fn describe(&self) -> Conflict {
         Conflict {
             id: self.id,
             incoming: describe(&self.known, &self.item.facts),
             existing: describe(&self.item.target, &self.existing.facts),
             identical: self.identical,
+            replaced_is_kept: self.keeps(),
             keep_both_name: self.both.file_name().map(path_text).unwrap_or_default(),
         }
     }

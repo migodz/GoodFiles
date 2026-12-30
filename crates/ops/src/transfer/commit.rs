@@ -147,7 +147,7 @@ impl Run<'_> {
                     });
                 }
                 Err(error) => {
-                    with.control.forget(bytes);
+                    self.copied(&item, -bytes.cast_signed());
                     if !self.passes(&mut item, &error) {
                         self.fail(item, error);
                         return None;
@@ -180,6 +180,7 @@ impl Run<'_> {
             let _alone = large.then(|| lock(&self.large));
             with.disk.copy(&item.source, &temporary, &mut |more| {
                 *bytes += more;
+                self.copied(item, more.cast_signed());
                 with.control.moved(more)
             })?;
             Ok((expected, temporary))
@@ -228,7 +229,7 @@ impl Run<'_> {
                 Err(NotPlaced::OtherDrive) => bad.push((copied, ErrorCode::Internal.into())),
                 Err(NotPlaced::Taken) => {
                     self.remove_temporary(&copied.temporary);
-                    with.control.forget(copied.bytes);
+                    self.copied(&copied.item, -copied.bytes.cast_signed());
                     self.look_again(copied.item);
                 }
             }
@@ -324,7 +325,7 @@ impl Run<'_> {
         match removed {
             Err(error) if !moved => {
                 if !kept {
-                    with.control.forget(copied.bytes);
+                    self.copied(&copied.item, -copied.bytes.cast_signed());
                 }
                 self.fail(copied.item, error);
             }
@@ -405,7 +406,7 @@ impl Run<'_> {
 
     /// Gives a copy up, and makes another one when the reason passes.
     fn discard(&self, copied: Copied, error: ErrorInfo) {
-        self.with.control.forget(copied.bytes);
+        self.copied(&copied.item, -copied.bytes.cast_signed());
         self.remove_temporary(&copied.temporary);
         self.fail_or_repeat(copied.item, error);
         // It could not be deleted while the drive did not answer.
@@ -668,14 +669,20 @@ impl Run<'_> {
         facts.is_still(&existing.facts) && self.with.conflicts.has_brought(path) == existing.own
     }
 
-    /// Whether a file may be replaced for good where there is no recycle bin. Not when this
-    /// operation brought it, because its source may be gone. Prepared items can be prepared
-    /// again.
+    /// Whether a file may be replaced for good after the recycle bin has refused it. Only where
+    /// that was to be expected, and not when this operation brought it, because its source may be
+    /// gone. Prepared items can be prepared again.
     fn may_be_lost(&self, path: &Path, existing: &Existing) -> bool {
-        let facts = self.with.disk.facts(path);
-        self.with.exact.is_none()
-            && (!existing.own || self.with.mode == Mode::Place)
-            && facts.is_ok_and(|now| !now.is_folder() && self.is_still(path, &now, existing))
+        let disk = self.with.disk;
+        let again = existing.own && self.with.mode == Mode::Place;
+        let fits = |now: &Facts| {
+            let limit = disk.bin_limit(path);
+            existing.promised || !again && limit.is_some_and(|limit| now.size <= limit)
+        };
+        (!existing.own || again)
+            && disk.facts(path).is_ok_and(|now| {
+                !now.is_folder() && self.is_still(path, &now, existing) && !fits(&now)
+            })
     }
 
     /// Frees the name of a folder or file that a new folder replaces. Needs a [`Claim`].

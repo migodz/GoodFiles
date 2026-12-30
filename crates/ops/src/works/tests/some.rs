@@ -131,9 +131,10 @@ fn chosen_items_are_restored_and_others_stay_in_the_bin() {
     let mut work = Restore::of(places.into(), read);
     let closed = place.disk().closed(place.root.clone());
     let failed = fails(&place, &closed, &mut work);
-    assert_eq!(failed, ["0-1", "2", "3"]);
+    // The item that was deleted last comes first.
+    assert_eq!(failed, ["0-1", "3", "2"]);
     place.put("bin/0-1", "one");
-    assert_eq!(part(&place, &mut work, &[0, 2]), [""; 0]);
+    assert_eq!(part(&place, &mut work, &[0, 1]), [""; 0]);
     assert_eq!(place.tree("bin"), ["1-2"]);
     assert_eq!(
         (place.text("1"), place.text("3")),

@@ -29,7 +29,7 @@ impl Journal {
             &format!(
                 "SELECT o.id, o.at_ms, o.summary, o.items, o.undone,
                  o.undone = 0 AND o.passed = 0 AND {SETTLED} AND {HAS_EFFECTS},
-                 o.outcome, o.verified, o.bytes
+                 o.outcome, o.verified, o.bytes, o.skipped
                  FROM operations o WHERE o.step = 0 AND o.state != 0 AND o.id < ?1 AND {part}
                  ORDER BY o.id DESC LIMIT ?2"
             ),
@@ -44,6 +44,7 @@ impl Journal {
                     verified: row.get(7)?,
                     bytes: row.get::<_, i64>(8)? as f64,
                     items,
+                    skipped_items: row.get(9)?,
                     undone: row.get(4)?,
                     can_undo: row.get(5)?,
                 })

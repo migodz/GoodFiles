@@ -44,12 +44,12 @@ mod windows_only;
 
 pub use bins::Bins;
 #[cfg(not(windows))]
-pub use elsewhere::{System, accepts, forget, original, place, refresh, user};
+pub use elsewhere::{System, forget, limit, original, place, refresh, user};
 pub use records::{Record, delete, listed, read_listed};
 #[cfg(windows)]
 pub use {
     drives::System,
-    windows_only::{accepts, forget, latest, original, place, recycle, refresh, unrecycle, user},
+    windows_only::{forget, latest, limit, original, place, recycle, refresh, unrecycle, user},
 };
 
 /// Name of the folder in which each drive keeps its recycle bin.

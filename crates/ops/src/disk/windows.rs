@@ -301,6 +301,10 @@ impl Disk for WindowsDisk {
         self.remove(file, path, &facts).map_err(failed)
     }
 
+    fn bin_limit(&self, path: &Path) -> Option<u64> {
+        crate::recycle::limit(path)
+    }
+
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         crate::recycle::recycle(path)
     }

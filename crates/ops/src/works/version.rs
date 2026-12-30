@@ -5,7 +5,6 @@ use super::transfers::Transfers;
 use crate::disk::{Facts, ItemKind};
 use crate::names::key;
 use crate::paths::{failed, shown};
-use crate::recycle;
 use crate::transfer::{Entry, Mode, Phase};
 use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -20,8 +19,6 @@ pub struct RestoreVersion {
     /// Items that are still to be compared, each with its target.
     pairs: Vec<(PathBuf, PathBuf)>,
     copy: Transfers,
-    /// Whether the recycle bin takes a file of this size.
-    accepts: fn(&Path, u64) -> bool,
 }
 
 /// What to do about one item.
@@ -40,13 +37,7 @@ impl RestoreVersion {
         Ok(Self {
             pairs: vec![(version, target)],
             copy: Transfers::of(Mode::Copy, vec![], false),
-            accepts: recycle::accepts,
         })
-    }
-
-    #[cfg(test)]
-    pub(super) fn accepting(self, accepts: fn(&Path, u64) -> bool) -> Self {
-        Self { accepts, ..self }
     }
 
     fn prepare(&self, tools: &Tools<'_>, version: &Path, target: &Path) -> Result<Compared> {
@@ -88,7 +79,11 @@ impl RestoreVersion {
                 Some(there) if like_folder(&facts) != like_folder(there) => {
                     Some(ErrorCode::AlreadyExists)
                 }
-                Some(there) if !(self.accepts)(&target, there.size) => {
+                Some(there)
+                    if disk
+                        .bin_limit(&target)
+                        .is_none_or(|limit| there.size > limit) =>
+                {
                     Some(ErrorCode::NoRecycleBin)
                 }
                 _ => None,
@@ -170,7 +165,6 @@ impl Work for RestoreVersion {
         Some(Box::new(Self {
             pairs: take_chosen(&mut self.pairs, &pairs),
             copy: self.copy.take(&entries),
-            accepts: self.accepts,
         }))
     }
 }

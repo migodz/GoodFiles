@@ -10,7 +10,7 @@ use crate::paths::from_text;
 use crate::transfer::describe;
 use crate::trouble;
 use crate::work::Tools;
-use gf_contracts::ops::{ItemFailure, OperationState, PauseReason};
+use gf_contracts::ops::{ItemFailure, OperationState, OperationStep, PauseReason};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -297,6 +297,11 @@ impl Shared {
             return state;
         };
         self.close(task, attempt, running, step, state, elevated);
+        if let Step::Undo(entry) | Step::Redo(entry) = step
+            && matches!(state, OperationState::Done | OperationState::Partial)
+        {
+            self.taken_back(entry);
+        }
         if let (Some(code), Step::Undo(entry) | Step::Redo(entry)) = (whole, step)
             && matches!(code, ErrorCode::Changed | ErrorCode::NoRecycleBin)
             && task.passes
@@ -344,6 +349,7 @@ impl Shared {
                 items: inner.items,
                 bytes: inner.bytes,
                 verified: inner.verified,
+                skipped: inner.all_skipped(),
             }
         };
         let broken = elevated.filter(|elevated| elevated.is_broken());
@@ -384,6 +390,23 @@ impl Shared {
         inner.entry = inner.entry.filter(|_| is_there);
     }
 
+    /// An operation was undone, or made again. What it had failed to do is not tried any more.
+    fn taken_back(&self, entry: u64) {
+        let can_undo = self.journal.undoable_entry(&entry.to_string()).is_ok();
+        let tasks: Vec<_> = self.lock().tasks.values().cloned().collect();
+        for task in tasks {
+            let mut inner = task.lock();
+            let is_it = task.step == OperationStep::Do && inner.entry == Some(entry);
+            if !is_it || !is_end(inner.attempt.state()) {
+                continue;
+            }
+            inner.failed.clear();
+            inner.can_undo = can_undo;
+            drop(inner);
+            self.tell(&task);
+        }
+    }
+
     fn end(self: &Arc<Self>, task: &Arc<Task>, state: OperationState) {
         let stopping = self.lock().stopping;
         let mut inner = task.lock();
@@ -403,7 +426,11 @@ impl Shared {
         } else if inner.turns.is_empty() {
             let skipped = inner.skipped + inner.attempt.skipped();
             inner.has_changed |= task.recorded
-                && (inner.attempt.has_told() || inner.can_undo || inner.items > skipped);
+                && (inner.attempt.has_told()
+                    || inner.can_undo
+                    || inner.items > skipped
+                    // Nobody knows how much of an item is gone.
+                    || (inner.broken_off && inner.attempt.has_erased()));
             inner.has_changes = inner.has_changed;
             inner.request = None;
             inner.attempt.set_state(state);
@@ -525,7 +552,7 @@ impl Recorder for Noting<'_> {
     }
 
     fn erasing(&self) {
-        self.reporter.changes();
+        self.reporter.erases();
     }
 
     fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()> {

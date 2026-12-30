@@ -137,6 +137,8 @@ pub struct Decision {
     pub incoming: Option<Facts>,
     /// Follows from a decision for all others, and has the same limits.
     pub for_all: bool,
+    /// The user was told that a replaced item is kept, so it must not be lost.
+    pub promised: bool,
 }
 
 impl Decision {
@@ -159,6 +161,7 @@ impl From<Resolution> for Decision {
             about: None,
             incoming: None,
             for_all: false,
+            promised: false,
         }
     }
 }
@@ -225,7 +228,11 @@ struct Item {
     gone: bool,
     /// Items and bytes for which it stands, once they are counted.
     weight: Option<(i64, i64)>,
+    share: Share,
 }
+
+/// Bytes that are still to be copied to the drive of an item, as far as they are known.
+type Share = Arc<AtomicI64>;
 
 impl Item {
     /// Something that may meet another one under its name.
@@ -244,6 +251,7 @@ impl Item {
             both: None,
             gone: false,
             weight: None,
+            share: Share::default(),
         }
     }
 
@@ -291,9 +299,6 @@ struct Run<'a> {
     /// Hashes of the names whose items are being replaced.
     replacing: Mutex<HashSet<u64>>,
     replaced: Condvar,
-    /// Bytes to copy that are known so far, and the count of the operation when this began.
-    expected: AtomicI64,
-    before: u64,
     over: AtomicBool,
     /// Only finds out what the user decides. What fails then, or has nothing to do, gets its turn
     /// later, and counts then.
@@ -457,17 +462,24 @@ impl<'a> Run<'a> {
             large: Mutex::default(),
             replacing: Mutex::default(),
             replaced: Condvar::new(),
-            expected: AtomicI64::new(0),
-            before: with.control.bytes(),
             over: AtomicBool::new(false),
             only_asks: false,
         }
     }
 
     /// Adds to the work that is known, see [`Watch::total`].
-    fn total(&self, items: i64, bytes: i64) {
-        self.expected.fetch_add(bytes, Ordering::Relaxed);
+    fn total(&self, item: &Item, items: i64, bytes: i64) {
+        item.share.fetch_add(bytes, Ordering::Relaxed);
         self.with.watch.total(items, bytes);
+    }
+
+    /// Counts bytes of an item that were copied, or have to be copied again when `more` is
+    /// negative.
+    fn copied(&self, item: &Item, more: i64) {
+        item.share.fetch_sub(more, Ordering::Relaxed);
+        if more < 0 {
+            self.with.control.forget(more.unsigned_abs());
+        }
     }
 
     fn follow_conflicts(&self) {
@@ -476,7 +488,7 @@ impl<'a> Run<'a> {
             let free = |wanted: &Path, folder: bool| self.free_name(wanted, folder, &mut 2);
             let renewed = with.conflicts.renew(with.disk, free);
             if renewed.bytes != 0 {
-                self.total(0, renewed.bytes);
+                with.watch.total(0, renewed.bytes);
             }
             if renewed.changed {
                 with.watch.conflicts();
@@ -488,8 +500,7 @@ impl<'a> Run<'a> {
     /// has waited for that.
     fn passes(&self, item: &mut Item, error: &ErrorInfo) -> bool {
         let with = self.with;
-        let done = with.control.bytes().saturating_sub(self.before) as i64;
-        let left = self.expected.load(Ordering::Relaxed) - done;
+        let left = item.share.load(Ordering::Relaxed);
         let needed = left.max(bytes(&item.facts)).max(1).cast_unsigned();
         let folder = item.target.parent().unwrap_or(&item.target);
         let source = Some(&*item.source);
@@ -580,7 +591,7 @@ impl<'a> Run<'a> {
             return self.leave_out(item);
         }
         let (items, bytes) = self.weigh(&item);
-        self.total(1 - items, -bytes);
+        self.total(&item, 1 - items, -bytes);
         self.with.control.finished_item();
     }
 
@@ -592,7 +603,7 @@ impl<'a> Run<'a> {
             return self.leave_out(item);
         }
         let (items, bytes) = self.weigh(&item);
-        self.total(1 - items, -bytes);
+        self.total(&item, 1 - items, -bytes);
         self.fail_alone(item, error);
     }
 

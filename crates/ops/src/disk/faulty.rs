@@ -30,6 +30,8 @@ pub struct Faulty<D> {
     drives: Option<PathBuf>,
     /// Replaces the recycle bin of the system; `None` inside means that there is none.
     bin: Option<Option<PathBuf>>,
+    /// The size of the largest file that it takes.
+    limit: Mutex<Option<u64>>,
     /// The items have no numbers.
     unnumbered: bool,
     /// Flushes are only noted.
@@ -109,6 +111,7 @@ impl<D: Disk> Faulty<D> {
             disk,
             drives: None,
             bin: None,
+            limit: Mutex::default(),
             unnumbered: false,
             quick: false,
             kept: None,
@@ -138,6 +141,16 @@ impl<D: Disk> Faulty<D> {
     pub fn with_bin(mut self, folder: Option<PathBuf>) -> Self {
         self.bin = Some(folder);
         self
+    }
+
+    pub fn with_small_bin(self, limit: u64) -> Self {
+        self.shrink_bin(limit);
+        self
+    }
+
+    /// As when somebody changes the settings of the recycle bin.
+    pub fn shrink_bin(&self, limit: u64) {
+        *self.limit.lock().unwrap() = Some(limit);
     }
 
     /// Does not wait for the real drive, whose memory survives a crash that is only pretended.
@@ -183,7 +196,6 @@ impl<D: Disk> Faulty<D> {
         state.at != 0 && state.steps >= state.at
     }
 
-    #[cfg(not(windows))]
     pub fn refuse_to_recycle(&self, path: &Path) {
         *self.unrecyclable.lock().unwrap() = Some(path.to_owned());
     }
@@ -461,17 +473,30 @@ impl<D: Disk> Disk for Faulty<D> {
         self.disk.remove_folder_judged(path, &real)
     }
 
+    fn bin_limit(&self, path: &Path) -> Option<u64> {
+        let limit = match &self.bin {
+            Some(bin) => bin.as_ref().map(|_| u64::MAX),
+            None => self.disk.bin_limit(path),
+        };
+        let own = self.limit.lock().unwrap().unwrap_or(u64::MAX);
+        limit.map(|limit| limit.min(own))
+    }
+
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         self.step().map_err(|e| ErrorInfo::from_io(&e))?;
-        if self.unrecyclable.lock().unwrap().as_deref() == Some(path) {
-            return Err(ErrorCode::NoRecycleBin.into());
+        let refused = || ErrorInfo::new(ErrorCode::NoRecycleBin).at(crate::paths::shown(path));
+        let limit = *self.limit.lock().unwrap();
+        let is_too_big = |limit| self.facts(path).is_ok_and(|facts| facts.size > limit);
+        if self.unrecyclable.lock().unwrap().as_deref() == Some(path)
+            || limit.is_some_and(is_too_big)
+        {
+            return Err(refused());
         }
         let Some(bin) = &self.bin else {
             return self.disk.recycle(path);
         };
-        let shown = crate::paths::shown(path);
         let Some(bin) = bin else {
-            return Err(ErrorInfo::new(ErrorCode::NoRecycleBin).at(shown));
+            return Err(refused());
         };
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         let mut number = in_bin(bin, |_| true).map_or(0, |(last, _)| last + 1);
