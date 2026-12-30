@@ -97,10 +97,11 @@ Rust 使用 `gf_runtime::perf`，界面使用 `core/perf.ts`，两者汇总为�
 | --- | --- |
 | `app:main`、`app:modules` | 进入主函数；全部模块已注册 |
 | `window:created`、`window:shown` | 窗口已创建；窗口已显示 |
-| `notice:shown` | 启动较慢时，“正在启动”的提示已显示；正常启动时没有此项 |
+| `notice:shown` | 启动或打开新窗口超过 4 秒时，等待提示已显示；未超过时没有此项 |
 | `webview:environment`、`webview:controller` | WebView2 已就绪 |
 | `webview:frame` | 窗口线程发送一帧文件夹内容的耗时 |
 | `ui:script`、`ui:first-drawing` | 脚本开始执行；首次绘制完成 |
+| `app:ready` | 界面通知宿主已就绪 |
 | `folder:first-screen` | 自打开文件夹至首屏绘制完成 |
 | `browse:read`、`browse:sort` | 读取与排序的耗时 |
 | `command:<名称>` | 自宿主收到请求至得出结果的时间，包括排队 |
