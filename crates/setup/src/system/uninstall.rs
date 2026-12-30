@@ -3,8 +3,8 @@ use super::path::is_real_folder;
 use super::running::wait_until_gone;
 use super::win::patiently;
 use super::{
-    DataError, Original, Program, REMOVE_INTEGRATION, Registration, Shortcuts, UNINSTALLER,
-    UserData, end_helpers,
+    DataError, Entries, Original, Program, REMOVE_INTEGRATION, Registration, Shortcuts,
+    UNINSTALLER, UserData, end_helpers,
 };
 use gf_install::Installation;
 use std::fs;
@@ -21,6 +21,7 @@ pub struct Uninstall<'a> {
     pub installation: &'a Installation,
     pub registration: &'a Registration,
     pub shortcuts: &'a Shortcuts,
+    pub entries: &'a Entries,
     /// Settings and saved passwords as well, if the user wants that.
     pub data: Option<&'a UserData>,
     /// `None` when this program does not lie in the installation and was not started from it.
@@ -44,9 +45,9 @@ pub enum UninstallError {
 #[derive(Debug)]
 pub enum Integration {
     Removed,
-    /// The application is damaged or gone, so there was nothing to start.
+    /// The application is gone, so there was nothing to start. The same goes for its entries.
     Missing,
-    /// It could not start, took too long or failed. Its entries in Windows may remain.
+    /// It could not start, took too long or failed. [`Entries`] has removed what it left.
     Failed(io::Error),
 }
 
@@ -77,6 +78,12 @@ impl Uninstall<'_> {
         // Compares folders, which works only while they are there.
         let is_registered = self.registration.belongs_to(self.installation);
         let integration = self.remove_integration();
+        // Whatever it could not take back. What remains then leads nowhere, which is no reason
+        // to keep the application.
+        let _ = self.entries.remove(self.installation);
+        if is_registered {
+            let _ = self.entries.remove_jump_list();
+        }
         // Those that cannot be ended show as files that are in use.
         let _ = end_helpers(self.installation, Duration::from_secs(2));
         let mut left = self.shortcuts.remove(self.installation);

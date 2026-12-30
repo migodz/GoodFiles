@@ -249,6 +249,7 @@ fn uninstaller(mut args: Vec<OsString>) -> ExitCode {
         installation,
         registration: &Registration::under(&std::env::var("GF_KEY").unwrap()),
         shortcuts: &shortcuts(folder),
+        entries: &Entries::under(&format!(r"{}\user", std::env::var("GF_KEY").unwrap())),
         data: None,
         original: Some(&original),
         integration_time: Duration::from_secs(10),

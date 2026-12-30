@@ -3,9 +3,8 @@
 //! window knows. The steps themselves are in `gf_setup::system`.
 
 use crate::ui::work::{Choice, Installed, Problem, Progress, Start, Step, Task, Unsuitable, Work};
-use gf_install::{Bundle, Installation, PackageError, PublicKey, Release};
+use gf_install::{Bundle, Installation, PackageError, PublicKey, Release, version_of};
 use gf_setup::system::{self, *};
-use semver::{BuildMetadata, Version};
 use std::io::{self, ErrorKind};
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
@@ -113,9 +112,13 @@ impl Installer {
 
     fn start_uninstaller(&self) -> Start {
         let installation = lock(&self.installation);
-        let version = installation.state().ok().map(|state| state.current);
+        // The one that runs, also when an update waits for the next start.
+        let state = installation.state().ok();
+        let version = state.and_then(|state| version_of(&state.current));
         Start {
-            version: version.map(|name| plain_version(&name)).unwrap_or_default(),
+            version: version
+                .map(|version| version.to_string())
+                .unwrap_or_default(),
             folder: installation.root().to_owned(),
             running: is_running(&installation),
             task: Task::Uninstall,
@@ -172,7 +175,8 @@ impl Installer {
             go_on()
         })
         .map_err(|error| match error {
-            InstallError::Newer(installed) => Problem::Newer {
+            InstallError::Newer(installed)
+            | InstallError::Package(PackageError::Older(installed)) => Problem::Newer {
                 installed: installed.to_string(),
             },
             InstallError::Package(PackageError::Cancelled) => Problem::Canceled,
@@ -203,6 +207,7 @@ impl Installer {
             installation,
             registration: &Registration::default(),
             shortcuts: &Shortcuts::of_user().map_err(|error| other(&error))?,
+            entries: &Entries::default(),
             data: data.as_ref(),
             original: Some(original),
             integration_time: INTEGRATION,
@@ -360,18 +365,6 @@ fn other(error: &io::Error) -> Problem {
             Some(code) => format!("0x{code:08X}"),
             None => error.kind().to_string(),
         },
-    }
-}
-
-/// `1.2.0` for `1.2.0+2`, which a repair has installed.
-fn plain_version(name: &str) -> String {
-    match Version::parse(name) {
-        Ok(version) => Version {
-            build: BuildMetadata::EMPTY,
-            ..version
-        }
-        .to_string(),
-        Err(_) => name.to_owned(),
     }
 }
 

@@ -13,7 +13,7 @@
 //! around that are a script, a file that Windows removes when it starts, which takes an
 //! administrator, and tricks with alternate data streams, which virus scanners take for malware.
 
-use super::path::{is_link, same};
+use super::path::{is_link, real, same, same_name};
 use super::win::{new_temporary_folder, own, patiently, raw, wait};
 use super::{Program, UNINSTALLER};
 use gf_install::Installation;
@@ -46,6 +46,14 @@ const PATIENCE: Duration = Duration::from_secs(5);
 
 fn event_name(process: u32) -> HSTRING {
     HSTRING::from(format!(r"Local\{FOLDERS}{process}"))
+}
+
+/// The installation that this program removes, going by its name as `uninstall.exe`.
+pub fn installation_of(program: &Path) -> Option<Installation> {
+    // Whoever starts it may write the name in another way, as `UNINST~1.EXE`.
+    let program = real(program);
+    let is_uninstaller = same_name(program.file_name()?, UNINSTALLER.as_ref());
+    is_uninstaller.then(|| program.parent().map(Installation::at))?
 }
 
 /// For `uninstall.exe` in the installation: starts its copy with these arguments, and returns

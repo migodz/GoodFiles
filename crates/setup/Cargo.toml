@@ -21,6 +21,7 @@ serde_json.workspace = true
 semver.workspace = true
 windows = { workspace = true, features = [
   "Foundation_Numerics",
+  "UI_Notifications",
   "Wdk_System_SystemServices",
   "Win32_Foundation",
   "Win32_Globalization",

@@ -1,7 +1,7 @@
 //! The programs of an installation that run at the moment. Every one of them is identified by
 //! its path, never by its name alone.
 
-use super::path::{plain, real, same_name, within};
+use super::path::{real, same_name, within};
 use super::win::{own, raw, wait};
 use gf_install::{Installation, PROGRAM};
 use std::io;
@@ -36,6 +36,7 @@ const HELPERS: [&str; 2] = ["goodfiles-worker.exe", "goodfiles-mcp.exe"];
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Program {
     pub id: u32,
+    /// As [`real`] returns it, like everything that it is compared with.
     pub path: PathBuf,
     /// Windows gives the numbers of processes that have ended to new ones; the time tells
     /// them apart.
@@ -67,7 +68,8 @@ impl Program {
         let path = HSTRING::from_wide(&path[..length as usize]).to_os_string();
         let program = Self {
             id,
-            path: plain(path.as_ref()),
+            // Windows tells the path that it was started with, which may have short names.
+            path: real(path.as_ref()),
             started: (started.dwHighDateTime, started.dwLowDateTime),
         };
         Ok((program, process))

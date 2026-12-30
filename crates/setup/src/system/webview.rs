@@ -2,7 +2,7 @@
 //! <https://learn.microsoft.com/microsoft-edge/webview2/concepts/distribution>
 
 use super::download::{DownloadError, download};
-use super::registration::read_text;
+use super::registry::read_text;
 use super::trust::is_signed_by;
 use super::win::{new_temporary_folder, patiently};
 use std::fs::{self, OpenOptions};

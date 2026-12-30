@@ -1,5 +1,6 @@
 //! Compares paths the way Windows does. Every decision about what belongs to an installation
-//! ends here.
+//! ends here, and compares what [`real`] returns: the same folder may be written with short
+//! names, such as `C:\Users\NAME~1`, which is how Windows often names the temporary files.
 
 use std::ffi::OsStr;
 use std::fs;
@@ -23,7 +24,7 @@ pub fn real(path: &Path) -> PathBuf {
 }
 
 /// `C:\folder` instead of `\\?\C:\folder`.
-pub fn plain(path: &Path) -> PathBuf {
+fn plain(path: &Path) -> PathBuf {
     let mut parts = path.components();
     let Some(Component::Prefix(prefix)) = parts.next() else {
         return path.to_owned();

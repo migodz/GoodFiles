@@ -4,8 +4,8 @@
 use super::stand_ins::{Behaviour, FAILS, LOG, STAYS, WHAT, WORKS};
 use super::{Folder, Running, copy_self, is_wine, text, within_seconds};
 use gf_install::{
-    Bundle, Installation, LAUNCHER, Manifest, PROGRAM, PackedFile, Progress, PublicKey, Release,
-    Sha256, State, write_bundle,
+    ARCHITECTURE, Bundle, Installation, LAUNCHER, Manifest, PROGRAM, PackedFile, Progress,
+    PublicKey, Release, Sha256, State, write_bundle,
 };
 use gf_setup::system::*;
 use lzma_rust2::{XzOptions, XzWriter};
@@ -61,6 +61,7 @@ fn write_setup(path: &Path, version: &str, files: &[(&str, &Content)]) {
     let mut package = Vec::new();
     let mut manifest = Manifest {
         version: version.parse().unwrap(),
+        architecture: ARCHITECTURE.into(),
         notes: None,
         files: Vec::new(),
     };

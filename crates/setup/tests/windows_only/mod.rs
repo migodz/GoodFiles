@@ -1,3 +1,4 @@
+mod entries;
 mod install;
 mod stand_ins;
 
@@ -27,12 +28,13 @@ pub fn main() -> ExitCode {
     if let Some(code) = stand_ins::run() {
         return code;
     }
-    let tests: [(&str, Test); 28] = [
+    let tests: [(&str, Test); 32] = [
         ("an installation gets a folder of its own", own_folder),
         ("folders that cannot be used have a reason", problems),
         ("the entry in Windows comes, changes and goes", registration),
         ("only shortcuts to the installation are removed", shortcuts),
         ("a shortcut of the user is not replaced", taken_shortcut),
+        ("short names lead to the same folder", short_names),
         ("the application is asked to close", closes),
         ("the application can refuse to close", refuses),
         ("only helpers of the installation are ended", helpers),
@@ -49,6 +51,12 @@ pub fn main() -> ExitCode {
             "an application that hangs does not stop it",
             integration_hangs,
         ),
+        (
+            "the state before the application comes back",
+            entries::restored,
+        ),
+        ("entries without notes are removed", entries::without_notes),
+        ("entries of others stay", entries::of_others),
         ("the uninstaller removes itself", removes_itself),
         (
             "the uninstaller removes itself afterwards",
@@ -173,6 +181,7 @@ impl Folder {
             installation,
             registration: &self.registration(),
             shortcuts: &self.shortcuts,
+            entries: &Entries::under(&format!(r"{}\user", self.key)),
             data,
             original: None,
             integration_time: Duration::from_secs(3),
@@ -444,6 +453,58 @@ fn taken_shortcut(folder: &Folder) {
     let result = folder.shortcuts.create(Place::Desktop, &installation);
     assert!(matches!(result, Err(ShortcutError::Taken)));
     assert_eq!(fs::read(&file).unwrap(), b"of the user");
+}
+
+/// The names that Windows gives to folders for programs from before 1995, and with which it
+/// often tells the folder for temporary files.
+fn short_names(folder: &Folder) {
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use windows::Win32::Storage::FileSystem::GetShortPathNameW;
+    let short = |path: &Path| {
+        let mut text = [0; 512];
+        // SAFETY: The text and the buffer live until the call returns.
+        let length = unsafe { GetShortPathNameW(&HSTRING::from(path), Some(&mut text)) };
+        PathBuf::from(std::ffi::OsString::from_wide(&text[..length as usize]))
+    };
+    let long = folder.install("a folder with a long name", Behaviour::Closes);
+    let installation = Installation::at(short(long.root()));
+    if !installation
+        .root()
+        .as_os_str()
+        .encode_wide()
+        .any(|unit| unit == u16::from(b'~'))
+    {
+        // An administrator can turn them off.
+        println!("  skipped: this drive has no short names");
+        return;
+    }
+    assert_ne!(installation, long);
+    for (started, asked) in [(&installation, &long), (&long, &installation)] {
+        let application = Running::start(&started.program("1.1.0"));
+        let programs = running(asked).unwrap();
+        assert_eq!(programs.len(), 1, "{started:?}");
+        assert_eq!(programs[0].id, application.0.id());
+        assert!(programs[0].is_application());
+    }
+    assert!(folder.registration().belongs_to(&installation));
+    let shortcuts = &folder.shortcuts;
+    assert!(shortcuts.exists(Place::Desktop, &installation));
+    shortcuts.create(Place::Desktop, &installation).unwrap();
+    assert!(shortcuts.exists(Place::Desktop, &long));
+    // `UNINST~1.EXE`
+    let uninstaller = short(&long.root().join(UNINSTALLER));
+    assert_ne!(uninstaller.file_name().unwrap(), UNINSTALLER);
+    let found = installation_of(&uninstaller).unwrap();
+    assert!(folder.registration().belongs_to(&found));
+    assert_eq!(installation_of(&long.launcher()), None);
+
+    let start = &long.root().join("Uninstall.EXE");
+    assert!(installation_of(start).is_some());
+    let removal = folder.uninstall(&installation).unwrap();
+    assert!(removal.is_complete, "{removal:?}");
+    assert!(!long.root().exists());
+    assert!(folder.text("DisplayName").is_none());
+    assert!(!shortcuts.desktop.join("GoodFiles.lnk").exists());
 }
 
 fn closes(folder: &Folder) {

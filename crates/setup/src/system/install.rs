@@ -1,10 +1,10 @@
 use super::location::OWN_FILES;
-use super::path::is_real_folder;
+use super::path::{is_real_folder, same_name};
 use super::uninstall::is_version;
 use super::win::patiently;
 use super::{Place, Registration, ShortcutError, Shortcuts, UNINSTALLER};
 use gf_install::{Bundle, Installation, LAUNCHER, PackageError, Progress, Release, State};
-use semver::{BuildMetadata, Version};
+use semver::Version;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -32,13 +32,17 @@ pub struct Install<'a> {
 pub enum InstallError {
     /// This version is installed, and newer than the release.
     Newer(Version),
+    /// Never [`PackageError::Older`], which is the same.
     Package(PackageError),
     Failed(io::Error),
 }
 
 impl From<PackageError> for InstallError {
     fn from(error: PackageError) -> Self {
-        Self::Package(error)
+        match error {
+            PackageError::Older(installed) => Self::Newer(installed),
+            error => Self::Package(error),
+        }
     }
 }
 
@@ -53,17 +57,7 @@ pub fn installed_version(installation: &Installation) -> Option<Version> {
     if !super::is_installation(installation.root()) {
         return None;
     }
-    let state = installation.state().ok()?;
-    let next = state.next.filter(|next| installation.has(next));
-    std::iter::once(state.current)
-        .chain(next)
-        .filter_map(|name| Version::parse(&name).ok())
-        .map(|version| Version {
-            // Repairs count with it.
-            build: BuildMetadata::EMPTY,
-            ..version
-        })
-        .max()
+    installation.installed_version().ok()?
 }
 
 /// Bytes that a release takes on the disk.
@@ -181,7 +175,11 @@ impl Install<'_> {
             let _ = self.registration.remove();
         }
         for name in OWN_FILES {
-            if !before.files.contains(&OsString::from(name)) {
+            if !before
+                .files
+                .iter()
+                .any(|file| same_name(file, name.as_ref()))
+            {
                 let _ = patiently(PATIENCE, || fs::remove_file(root.join(name)));
             }
         }

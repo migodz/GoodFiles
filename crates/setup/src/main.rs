@@ -20,8 +20,7 @@ fn main() -> ExitCode {
 
 #[cfg(windows)]
 fn run(mut args: Vec<OsString>) -> u8 {
-    use gf_install::Installation;
-    use gf_setup::system::{Original, UNINSTALLER, run_copy};
+    use gf_setup::system::{Original, installation_of, run_copy};
     use installer::Installer;
     use std::sync::Arc;
     use ui::arguments::Arguments;
@@ -51,16 +50,13 @@ fn run(mut args: Vec<OsString>) -> u8 {
         };
     }
 
-    let installer = match (original, std::env::current_exe()) {
+    let program = std::env::current_exe().unwrap_or_default();
+    let installer = match (original, installation_of(&program)) {
         (Some(original), _) => Installer::uninstaller(original),
-        (None, Ok(program)) if program.ends_with(UNINSTALLER) => {
-            let folder = program.parent().unwrap_or(&program);
-            let installation = Installation::at(folder);
-            match run_copy(&installation, args) {
-                Ok(code) => return u8::try_from(code).unwrap_or(FAILURE),
-                Err(error) => Installer::stuck(installation, &error),
-            }
-        }
+        (None, Some(installation)) => match run_copy(&installation, args) {
+            Ok(code) => return u8::try_from(code).unwrap_or(FAILURE),
+            Err(error) => Installer::stuck(installation, &error),
+        },
         _ => Installer::setup(),
     };
     fn show(work: Arc<dyn Work>, arguments: &Arguments) -> u8 {
