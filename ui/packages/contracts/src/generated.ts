@@ -575,6 +575,12 @@ id: string, name: string, originalPath: string, kind: FileKind, size: number | n
 
 export type RecycledItems = { items: Array<RecycledItem>, };
 
+export type ReleaseParams = { 
+/**
+ * Addresses exactly as they were requested, including the size.
+ */
+urls: Array<string>, };
+
 export type RenameChange = { item: ItemRef, newName: string, };
 
 export type RenameProblems = { 
@@ -822,6 +828,7 @@ export interface Commands {
   "search.setLocations": { params: IndexLocations; result: Empty };
   "search.rebuild": { params: RebuildParams; result: Empty };
   "media.visuals": { params: ItemsParams; result: Visuals };
+  "media.release": { params: ReleaseParams; result: Empty };
   "media.preview": { params: ItemParams; result: Preview };
   "media.properties": { params: ItemParams; result: Properties };
   "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
