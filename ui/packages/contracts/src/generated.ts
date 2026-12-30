@@ -651,7 +651,9 @@ export type ItemState = "present" | "missing" | "offline";
  * The contents of a folder are not listed when all of it was copied, moved, restored or
  * deleted. They are when it was merged into a folder that was there, and when only a part of
  * it is done, for example after a failure or `ops.cancel`: then each item that has arrived or
- * is gone is listed, and the source folder is in `removed` once it is deleted.
+ * is gone is listed. Once the source folder is deleted, it is in `removed` after a merge.
+ * Otherwise it is in `moved`, to the folder that the operation made for it, and what is in
+ * that folder already stays as it is.
  */
 export type ItemsChanged = { task: TaskId, 
 /**
@@ -1096,6 +1098,19 @@ icon: string | null, };
 
 export type OpenWithApps = { apps: Array<OpenWithApp>, };
 
+/**
+ * Contents are deleted for good only in these cases, each of which the user has to have agreed to:
+ *
+ * - `DeletePermanently`, `Purge` and `EmptyRecycleBin`;
+ * - `ConflictDecision` with `replace` or `keepNewer`, for a conflict whose `replaced_is_kept` is
+ *   `false`;
+ * - `ResolveConflicts::replace_for_good` and `SyncChange::replace_for_good`.
+ *
+ * Nothing else does, in particular not `on_conflict`, undoing, redoing, or an attempt at failed
+ * items that goes beyond what was agreed to. What the recycle bin does not take stays where it is
+ * and fails with `noRecycleBin`. A move to another drive deletes a file only after its copy is
+ * complete and has the name at the target.
+ */
 export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, options: TransferOptions, } | { "kind": "move", items: Array<ItemRef>, target: string, options: TransferOptions, } | { "kind": "arrange", 
 /**
  * Folders to create first, each after the folder that contains it.
@@ -1163,13 +1178,7 @@ contents: boolean,
  * Also what is inside of folders that both sides have. Without it, those folders are
  * not looked into and never among the differences, whatever they contain.
  */
-recursive: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, 
-/**
- * With `false`, a file that the recycle bin does not take, as on network locations, is
- * not replaced, and the change fails with `noRecycleBin`. `true` deletes such files for
- * good, and may only be sent after the user has agreed to that.
- */
-replaceForGood: boolean, } | { "kind": "restore", 
+recursive: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, } | { "kind": "restore", 
 /**
  * `RecycledItem::id`.
  */
@@ -1523,7 +1532,8 @@ drive: string,
 enabled: boolean, items: number, bytes: number, 
 /**
  * Limit in the settings of Windows. `Recycle` fails with `noRecycleBin` for larger items.
- * `null` when Windows does not tell.
+ * The usual one of Windows when nobody has chosen one, and `null` when the size of the drive
+ * cannot be read, in which case nothing counts as kept.
  */
 capacity: number | null, };
 
@@ -1664,7 +1674,7 @@ rest: Resolution | null,
  * still asked about, unless `rest` leaves the existing item alone. Does not concern
  * `decisions`: whoever chooses there has seen the conflict.
  */
-replace_for_good: boolean, };
+replaceForGood: boolean, };
 
 export type ResolvedTheme = "light" | "dark";
 
@@ -2023,7 +2033,13 @@ difference: Difference,
 /**
  * The side that is changed.
  */
-to: Side, };
+to: Side, 
+/**
+ * The user has agreed to lose the file that this change replaces. With `false`, a file that
+ * the recycle bin does not take, see `Conflict::replaced_is_kept`, is not replaced, and the
+ * change fails with `noRecycleBin`.
+ */
+replaceForGood: boolean, };
 
 /**
  * What Windows or an installed application does with items, in its own window.

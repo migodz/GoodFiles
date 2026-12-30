@@ -286,7 +286,8 @@ contract! {
         GetTags = "library.tags" (Empty) -> TagList;
         /// Adds and changes tags, and puts them in this order. Tags that are not in the list
         /// stay, behind the others, so that a window that does not know of a new tag yet cannot
-        /// delete it.
+        /// delete it. In the same way, a tag whose identifier was deleted is not made again; only
+        /// `library.revertTags` brings it back.
         SetTags = "library.setTags" (TagList) -> TagChange;
         /// Its items lose the tag; the files stay.
         DeleteTag = "library.deleteTag" (TagParams) -> TagChange;
