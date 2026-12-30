@@ -3,7 +3,7 @@
 export type Accessibility = { reduceMotion: boolean, highContrast: boolean, };
 
 /**
- * Every value from -1 to 1; 0 leaves the picture unchanged.
+ * Every value from -1 to 1; 0 leaves the picture unchanged. A negative `denoise` counts as 0.
  */
 export type Adjustments = { exposure: number, contrast: number, highlights: number, shadows: number, whites: number, blacks: number, temperature: number, tint: number, vibrance: number, saturation: number, sharpen: number, denoise: number, };
 
@@ -34,7 +34,50 @@ export type ApplyImageEdit = { items: Array<ItemRef>, edit: ImageEdit, mode: Sav
  */
 export type ApplyPlan = { plan: string, changes: Array<ProposedChange>, };
 
-export type ArchiveEntry = { path: string, folder: boolean, size: number, modifiedMs: number | null, };
+export type ArchiveEntries = { 
+/**
+ * Folders first, then by name.
+ */
+entries: Array<ArchiveEntry>, 
+/**
+ * Number of entries of this folder.
+ */
+total: number, };
+
+export type ArchiveEntry = { 
+/**
+ * Inside the archive, with `/` between folders.
+ */
+path: string, 
+/**
+ * Number of files and folders inside; `null` for a file.
+ */
+items: number | null, 
+/**
+ * Once extracted, for a folder with everything inside.
+ */
+bytes: number, modifiedMs: number | null, };
+
+/**
+ * The contents of one folder inside an archive.
+ */
+export type ArchiveQuery = { item: ItemRef, 
+/**
+ * With `/` between folders; empty for the archive itself.
+ */
+folder: string, 
+/**
+ * Number of entries to pass over.
+ */
+offset: number, 
+/**
+ * At most 200 are returned.
+ */
+limit: number, 
+/**
+ * Only for names that are encrypted.
+ */
+password: Secret | null, request: number, };
 
 /**
  * Part of a page, relative to its width and height.
@@ -64,11 +107,15 @@ number: string | null,
 /**
  * `null` when it is not a task.
  */
-done: boolean | null, text: Array<Span>, } | { "type": "quote", text: Array<Span>, } | { "type": "code", text: string, language: string | null, } | { "type": "table", 
+done: boolean | null, text: Array<Span>, } | { "type": "quote", text: Array<Span>, } | { "type": "code", text: string, language: string | null, } | { "type": "tableRow", 
 /**
- * The first row is a heading.
+ * It begins a table.
  */
-header: boolean, rows: Array<Array<Array<Span>>>, } | { "type": "picture", visual: VisualInfo, description: string, } | { "type": "rule" } | { "type": "page", number: number, };
+first: boolean, header: boolean, 
+/**
+ * Cells, at most 50.
+ */
+cells: Array<Array<Span>>, } | { "type": "picture", visual: VisualInfo, description: string, } | { "type": "rule" } | { "type": "page", number: number, };
 
 /**
  * Applications that have at least one of the paths open.
@@ -137,8 +184,6 @@ quality: number,
  */
 keepMetadata: boolean, };
 
-export type CoverFile = { name: string, kind: FileKind, visual: VisualInfo, };
-
 export type Crop = { x: number, y: number, width: number, height: number, };
 
 export type DateRange = "future" | "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "thisYear" | "earlier" | "unknown";
@@ -176,6 +221,20 @@ export type DropTarget = {
  */
 effect: TransferEffect | null, };
 
+/**
+ * See [`ImageEdit::crop`].
+ */
+export type EditFrame = { width: number, height: number, };
+
+export type EditFrameParams = { 
+/**
+ * Size of the original.
+ */
+width: number, height: number, edit: ImageEdit, };
+
+/**
+ * Sent to the window that started the task.
+ */
 export type EditProgress = { task: TaskId, done: number, total: number, 
 /**
  * Pictures that could not be saved; their originals are unchanged. The first 100.
@@ -193,9 +252,30 @@ finished: boolean, };
 /**
  * Values suggested by the "automatic" button.
  */
-export type EditSuggestion = { adjust: Adjustments, straighten: number, crops: Array<Crop>, };
+export type EditSuggestion = { adjust: Adjustments, 
+/**
+ * 0 when nothing tells what is level.
+ */
+straighten: number, 
+/**
+ * Relative to the frame that this `straighten` gives, the best one first.
+ */
+crops: Array<Crop>, };
 
 export type EditTask = { task: TaskId, };
+
+/**
+ * A picture whose original is kept.
+ */
+export type EditedImage = { 
+/**
+ * The edit in the file.
+ */
+edit: ImageEdit, 
+/**
+ * Size of the original, as it is shown. `&edit={}` shows it.
+ */
+width: number, height: number, };
 
 /**
  * The empty parameter or result object.
@@ -288,7 +368,11 @@ export type FindParams = { item: ItemRef, request: number,
 /**
  * Letter case does not matter.
  */
-text: string, };
+text: string, 
+/**
+ * Number of matches to pass over.
+ */
+offset: number, };
 
 export type FolderCapabilities = { canWrite: boolean, hasRecycleBin: boolean, isNetwork: boolean, 
 /**
@@ -297,37 +381,6 @@ export type FolderCapabilities = { canWrite: boolean, hasRecycleBin: boolean, is
  * on a phone.
  */
 isVirtual?: boolean, };
-
-export type FolderCover = { 
-/**
- * The three files changed last that can be shown: pictures first, then documents, then
- * others. Fewer when the folder has fewer.
- */
-files: Array<CoverFile>, };
-
-/**
- * What lies on top in the picture of a folder.
- */
-export type FolderCovers = { 
-/**
- * Same order as the request.
- */
-items: Array<FolderCover>, };
-
-/**
- * Everything inside a folder, also below its folders.
- */
-export type FolderSize = { folders: number, files: number, bytes: number, 
-/**
- * Folders that could not be read.
- */
-skipped: number, };
-
-export type FolderSizeProgress = { request: number, 
-/**
- * Counted so far.
- */
-size: FolderSize, };
 
 /**
  * What a folder tile shows: how many items it has and which of them to draw.
@@ -359,6 +412,16 @@ export type GroupKey = "modified" | "kind" | "size" | "tag" | "initial";
  */
 export type GroupLabel = { "by": "modified", "value": DateRange } | { "by": "kind", "value": FileKind } | { "by": "size", "value": SizeRange } | { "by": "tag", "value": string | null } | { "by": "initial", "value": string };
 
+export type Heading = { title: string, 
+/**
+ * Depth, from 0.
+ */
+level: number, 
+/**
+ * Position of its block.
+ */
+block: number, };
+
 export type Highlights = { ranges: Array<Array<TextRange>>, };
 
 /**
@@ -366,25 +429,44 @@ export type Highlights = { ranges: Array<Array<TextRange>>, };
  */
 export type Histogram = { red: Array<number>, green: Array<number>, blue: Array<number>, };
 
-export type HistogramParams = { item: ItemRef, edit: ImageEdit | null, };
+export type HistogramParams = { item: ItemRef, edit: ImageEdit | null, request: number, };
 
+/**
+ * Everything that is done to a picture, in the order of the fields.
+ *
+ * It always starts from the original: the one that was kept when the picture was edited before,
+ * or else the file as it is. A new edit replaces the one before and does not add to it, so
+ * begin with [`EditedImage::edit`] to change one. When another program has changed the file
+ * since, the file is the new original.
+ */
 export type ImageEdit = { 
 /**
- * Clockwise quarter turns, 0 to 3.
+ * Clockwise quarter turns, 0 to 3, of the picture as it is shown.
  */
 quarterTurns: number, flipHorizontal: boolean, flipVertical: boolean, 
 /**
- * Degrees, -45 to 45.
+ * Degrees, -45 to 45, clockwise.
  */
 straighten: number, 
 /**
- * Perspective correction, -1 to 1.
+ * Perspective correction, -1 to 1. A positive value enlarges the left side.
  */
-perspectiveX: number, perspectiveY: number, 
+perspectiveX: number, 
 /**
- * Relative to the turned and straightened picture, 0 to 1.
+ * A positive value enlarges the top.
  */
-crop: Crop | null, outputWidth: number | null, outputHeight: number | null, adjust: Adjustments, };
+perspectiveY: number, 
+/**
+ * Relative to the frame, 0 to 1. The frame is what straightening and perspective leave
+ * without empty corners: the largest part around the center that has the proportions of
+ * the turned picture. Nothing is enlarged for it, so it has fewer pixels.
+ * `media.editFrame` tells how many.
+ */
+crop: Crop | null, 
+/**
+ * Pixels after cropping. With one of the two the proportions stay.
+ */
+outputWidth: number | null, outputHeight: number | null, adjust: Adjustments, };
 
 export type ImageFormat = "jpeg" | "png" | "tiff";
 
@@ -407,8 +489,6 @@ live: boolean, };
 export type Integration = { defaultFileManager: boolean, startWithWindows: boolean, };
 
 export type InvokeVerb = { menu: number, verb: number, };
-
-export type ItemParams = { item: ItemRef, };
 
 export type ItemRecord = { path: string, 
 /**
@@ -635,9 +715,13 @@ export type MatchTexts = { text: string, candidates: Array<string>, };
 
 export type Matches = { 
 /**
- * In reading order, at most 1,000.
+ * In reading order, at most 200.
  */
-items: Array<PageMatch>, truncated: boolean, };
+items: Array<PageMatch>, 
+/**
+ * In the whole document.
+ */
+total: number, };
 
 export type McpAccess = "readOnly" | "readAndOrganise";
 
@@ -834,7 +918,7 @@ export type PageParams = { item: ItemRef,
 /**
  * From 1.
  */
-page: number, };
+page: number, request: number, };
 
 /**
  * Text that lies on the picture of a page, so that it can be selected.
@@ -884,20 +968,23 @@ export type Preview = { "kind": "none" } | { "kind": "image", url: string, width
  */
 animated: boolean, 
 /**
- * The edit that was saved last, when the original is kept. `media.restoreOriginal`
- * brings it back.
+ * When it was edited here and the original is kept.
  */
-edited: ImageEdit | null, } | { "kind": "pages", url: string, 
+edited: EditedImage | null, } | { "kind": "pages", url: string, 
 /**
  * Width and height of every page in points, as it is shown.
  */
 sizes: Array<[number, number]>, outline: Array<OutlineItem>, } | { "kind": "document", contents: RichText, 
 /**
+ * Headings of the whole document, at most 1,000.
+ */
+outline: Array<Heading>, 
+/**
  * Picture of the first page, when the file contains one.
  */
 cover: VisualInfo | null, } | { "kind": "text", 
 /**
- * The first 2 MB.
+ * The first 1 MB.
  */
 text: string, 
 /**
@@ -913,11 +1000,11 @@ encoding: string,
  */
 lines: number | null, truncated: boolean, 
 /**
- * Markdown as it is meant to look.
+ * Markdown as it is meant to look; `media.richText` returns more.
  */
 formatted: RichText | null, } | { "kind": "sheets", sheets: Array<Sheet>, } | { "kind": "media", 
 /**
- * For a player, which asks for parts of the file.
+ * For a player, which asks for parts of the file. See above for `crossorigin`.
  */
 url: string, video: boolean, width: number, height: number, durationMs: number, 
 /**
@@ -925,17 +1012,21 @@ url: string, video: boolean, width: number, height: number, durationMs: number,
  */
 cover: VisualInfo | null, subtitles: Array<Subtitles>, } | { "kind": "archive", 
 /**
- * The first 10,000.
+ * Files and folders at every depth.
  */
-entries: Array<ArchiveEntry>, truncated: boolean, totalItems: number, 
+items: number, 
 /**
  * Once extracted.
  */
-totalBytes: number, 
+bytes: number, 
 /**
  * Extracting needs a password.
  */
-encrypted: boolean, } | { "kind": "font", 
+encrypted: boolean, 
+/**
+ * Even the names need the password.
+ */
+namesEncrypted: boolean, } | { "kind": "font", 
 /**
  * For `@font-face`.
  */
@@ -947,25 +1038,26 @@ style: string,
 /**
  * One for an ordinary font; the lowest and the highest of a variable one.
  */
-weights: Array<number>, } | { "kind": "folder", folders: number, files: number, };
+weights: Array<number>, };
 
 /**
- * A request that may take long and can be given up with `media.cancelPreview`.
+ * Reading may take long, for example on a slow network. `request` is chosen by the caller,
+ * here and in the other parameters that have it, unique among the requests of the window that
+ * have not been answered. `media.cancelPreview` gives one up.
  */
-export type PreviewParams = { item: ItemRef, 
-/**
- * Chosen by the caller, unique among the requests of the window that have not been
- * answered.
- */
-request: number, };
+export type PreviewParams = { item: ItemRef, request: number, };
 
 export type PreviewRequest = { request: number, };
 
-export type Properties = { items: Array<Property>, };
+export type Properties = { items: Array<Property>, 
+/**
+ * The file could not be read, which is not the same as one without properties.
+ */
+error: ErrorInfo | null, };
 
 export type PropertiesOfItems = { 
 /**
- * Same order as the request; without entries for a file that cannot be read.
+ * Same order as the request.
  */
 items: Array<Properties>, };
 
@@ -977,7 +1069,7 @@ items: Array<ItemRef>,
 /**
  * Only these, such as those of the visible columns. Empty means all.
  */
-keys: Array<PropertyKey>, };
+keys: Array<PropertyKey>, request: number, };
 
 /**
  * A labelled fact about a file, such as the exposure time or the number of pages.
@@ -987,7 +1079,7 @@ export type Property = { key: PropertyKey, value: PropertyValue, };
 /**
  * The interface owns the labels.
  */
-export type PropertyKey = "title" | "author" | "dimensions" | "resolution" | "colorSpace" | "dateTaken" | "cameraMaker" | "cameraModel" | "lens" | "aperture" | "exposureTime" | "iso" | "focalLength" | "latitude" | "longitude" | "duration" | "videoCodec" | "audioCodec" | "framesPerSecond" | "bitRate" | "sampleRate" | "channels" | "album" | "artist" | "track" | "year" | "genre" | "pages" | "slides" | "sheets" | "words";
+export type PropertyKey = "title" | "author" | "dimensions" | "resolution" | "colorSpace" | "dateTaken" | "cameraMaker" | "cameraModel" | "lens" | "aperture" | "exposureTime" | "iso" | "focalLength" | "latitude" | "longitude" | "duration" | "videoCodec" | "audioCodec" | "framesPerSecond" | "bitRate" | "sampleRate" | "channels" | "album" | "artist" | "track" | "year" | "genre" | "pages" | "slides" | "sheets" | "words" | "rating";
 
 export type PropertyValue = { "type": "text", "value": string } | { "type": "number", "value": number } | { "type": "bytes", "value": number } | { "type": "durationMs", "value": number } | { "type": "time", "value": number } | { "type": "dimensions", "value": { width: number, height: number, } };
 
@@ -1099,9 +1191,19 @@ export type ResolvedTheme = "light" | "dark";
  */
 export type RichText = { 
 /**
- * At most 3,000.
+ * At most 200, and not much more than 256 KB of text.
  */
-blocks: Array<Block>, truncated: boolean, };
+blocks: Array<Block>, 
+/**
+ * Position of the first block that follows, for `media.richText`. `null` at the end.
+ */
+next: number | null, };
+
+export type RichTextQuery = { item: ItemRef, 
+/**
+ * Position of the first block, from 0.
+ */
+from: number, request: number, };
 
 export type SaveMode = "replace" | "copy";
 
@@ -1192,14 +1294,11 @@ keys: Array<string>, };
  */
 export type SettingsMap = { values: Record<string, unknown>, };
 
+export type Sheet = { name: string, 
 /**
- * A sheet with its first 200 rows; `media.sheetRows` returns more.
+ * Up to the last ones with contents.
  */
-export type Sheet = { name: string, totalRows: number, 
-/**
- * At most 200 are read.
- */
-totalColumns: number, rows: Array<Array<SheetCell>>, };
+rows: number, columns: number, };
 
 export type SheetCell = { 
 /**
@@ -1211,21 +1310,16 @@ text: string,
  */
 number: number | null, };
 
+export type SheetCells = { rows: Array<Array<SheetCell>>, };
+
+/**
+ * Part of a sheet, at most 200 rows and 50 columns.
+ */
 export type SheetQuery = { item: ItemRef, 
 /**
- * Position in `Preview::Sheets`, from 0.
+ * Position in `Preview::Sheets`, from 0, like the next two.
  */
-sheet: number, 
-/**
- * Number of rows to pass over.
- */
-offset: number, 
-/**
- * At most 200 are returned.
- */
-limit: number, };
-
-export type SheetRows = { rows: Array<Array<SheetCell>>, };
+sheet: number, firstRow: number, firstColumn: number, rows: number, columns: number, request: number, };
 
 export type ShellItems = { items: Array<ItemRef>, };
 
@@ -1282,6 +1376,12 @@ name: string, language: string | null, cues: number,
  * WebVTT, for `<track>`.
  */
 url: string, };
+
+export type SuggestParams = { item: ItemRef, 
+/**
+ * Its turns and flips are kept, everything else is suggested anew.
+ */
+edit: ImageEdit, request: number, };
 
 export type SummaryPoint = { text: string, pages: string | null, };
 
@@ -1393,6 +1493,12 @@ export type Visuals = {
  */
 items: Array<VisualInfo>, };
 
+export type VisualsParams = { 
+/**
+ * At most 200.
+ */
+items: Array<ItemRef>, request: number, };
+
 export type Waveform = { 
 /**
  * Loudest value in equal parts of the duration, 0 to 1. 400 of them.
@@ -1457,26 +1563,27 @@ export interface Commands {
   "search.indexStatus": { params: Empty; result: IndexStatus };
   "search.setLocations": { params: IndexLocations; result: Empty };
   "search.rebuild": { params: RebuildParams; result: Empty };
-  "media.visuals": { params: ItemsParams; result: Visuals };
-  "media.folderCovers": { params: ItemsParams; result: FolderCovers };
+  "media.visuals": { params: VisualsParams; result: Visuals };
   "media.release": { params: ReleaseParams; result: Empty };
   "media.preview": { params: PreviewParams; result: Preview };
   "media.cancelPreview": { params: PreviewRequest; result: Empty };
-  "media.sheetRows": { params: SheetQuery; result: SheetRows };
+  "media.richText": { params: RichTextQuery; result: RichText };
+  "media.sheetCells": { params: SheetQuery; result: SheetCells };
+  "media.archiveEntries": { params: ArchiveQuery; result: ArchiveEntries };
   "media.pageText": { params: PageParams; result: PageText };
   "media.findInPages": { params: FindParams; result: Matches };
   "media.waveform": { params: PreviewParams; result: Waveform };
   "media.keyFrames": { params: PreviewParams; result: KeyFrames };
   "media.histogram": { params: HistogramParams; result: Histogram };
-  "media.folderSize": { params: PreviewParams; result: FolderSize };
   "media.extractText": { params: ExtractTextParams; result: ExtractedText };
   "media.cancelExtraction": { params: Extraction; result: Empty };
   "media.properties": { params: PropertiesParams; result: PropertiesOfItems };
   "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
   "media.convert": { params: ConvertImages; result: EditTask };
   "media.cancelEdit": { params: EditTask; result: Empty };
-  "media.suggestEdit": { params: ItemParams; result: EditSuggestion };
-  "media.restoreOriginal": { params: ItemsParams; result: Empty };
+  "media.suggestEdit": { params: SuggestParams; result: EditSuggestion };
+  "media.editFrame": { params: EditFrameParams; result: EditFrame };
+  "media.restoreOriginal": { params: ItemsParams; result: EditTask };
   "media.cacheInfo": { params: Empty; result: CacheInfo };
   "media.clearCache": { params: Empty; result: CacheInfo };
   "library.tags": { params: Empty; result: TagList };
@@ -1547,7 +1654,6 @@ export interface Events {
   "ops.differences": Differences;
   "search.indexStatusChanged": IndexStatus;
   "media.editProgress": EditProgress;
-  "media.folderSizeProgress": FolderSizeProgress;
   "library.changed": LibraryChanged;
   "shell.dragOver": DragOver;
   "shell.clipboardChanged": ClipboardFiles;

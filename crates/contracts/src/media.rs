@@ -6,14 +6,23 @@
 //! - `?w=<px>` asks for a picture that is at least this wide, in pixels of the screen. The answer
 //!   may be larger, and is no larger than the original.
 //! - Without `w`, the picture has its full size, and an animation moves.
-//! - `&edit=<ImageEdit as JSON, percent-encoded>` shows the picture with this edit. Saving uses the
-//!   same code, so that the result looks the same. `w` then counts before cropping, so that the
-//!   sharpness does not change with the frame.
+//! - `&edit=<ImageEdit as JSON, percent-encoded>` shows the picture with this edit, made from
+//!   the original if one is kept, see [`ImageEdit`]. Saving uses the same code, so that the
+//!   result looks the same. `w` then counts for the whole frame before cropping, so that the
+//!   sharpness does not change with the crop.
 //!
 //! A token belongs to the contents of a file: when the file changes, `media.visuals` and
-//! `media.preview` give out another one.
+//! `media.preview` give out another one. Clearing the cache does not end a token. An answer
+//! without a picture has the status 404 when the address is unknown or was released, 415 when
+//! the file cannot be shown, and 503 when its location does not answer.
+//!
+//! Every answer may be used by the page across origins (`Access-Control-Allow-Origin`). Fonts
+//! need nothing else; a `<video>` with subtitles needs `crossorigin="anonymous"`.
+//!
+//! No command and no address downloads a file whose contents are only in the cloud. The listing
+//! tells which files these are (`CLOUD_ONLY`).
 
-use crate::{Empty, ErrorInfo, FileKind, ItemRef, TaskId, TimestampMs, contract};
+use crate::{Empty, ErrorInfo, ItemRef, Secret, TaskId, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -23,11 +32,6 @@ pub const PICTURE_HOST: &str = "thumb.goodfiles.example";
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct ItemsParams {
     pub items: Vec<ItemRef>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct ItemParams {
-    pub item: ItemRef,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -54,12 +58,19 @@ pub struct Visuals {
     pub items: Vec<VisualInfo>,
 }
 
-/// A request that may take long and can be given up with `media.cancelPreview`.
+/// Reading may take long, for example on a slow network. `request` is chosen by the caller,
+/// here and in the other parameters that have it, unique among the requests of the window that
+/// have not been answered. `media.cancelPreview` gives one up.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PreviewParams {
     pub item: ItemRef,
-    /// Chosen by the caller, unique among the requests of the window that have not been
-    /// answered.
+    pub request: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct VisualsParams {
+    /// At most 200.
+    pub items: Vec<ItemRef>,
     pub request: u32,
 }
 
@@ -75,7 +86,8 @@ pub struct PreviewRequest {
     rename_all_fields = "camelCase"
 )]
 pub enum Preview {
-    /// Nothing to show but the icon and the properties.
+    /// Nothing to show but the icon and the properties. Also for folders, see
+    /// `browse.folderSummary` and `browse.measure`.
     None,
     Image {
         url: String,
@@ -83,9 +95,8 @@ pub enum Preview {
         height: u32,
         /// Moves when it is shown at full size.
         animated: bool,
-        /// The edit that was saved last, when the original is kept. `media.restoreOriginal`
-        /// brings it back.
-        edited: Option<ImageEdit>,
+        /// When it was edited here and the original is kept.
+        edited: Option<EditedImage>,
     },
     /// Pages are pictures: `<url>/<page>`, from 1, with `?w=<px>`.
     Pages {
@@ -97,11 +108,13 @@ pub enum Preview {
     /// A text document or a presentation, without its exact layout.
     Document {
         contents: RichText,
+        /// Headings of the whole document, at most 1,000.
+        outline: Vec<Heading>,
         /// Picture of the first page, when the file contains one.
         cover: Option<VisualInfo>,
     },
     Text {
-        /// The first 2 MB.
+        /// The first 1 MB.
         text: String,
         /// Name of the programming or data language, such as `json`.
         language: Option<String>,
@@ -110,14 +123,13 @@ pub enum Preview {
         /// Lines in the whole file; `null` when it is too long to count.
         lines: Option<u32>,
         truncated: bool,
-        /// Markdown as it is meant to look.
+        /// Markdown as it is meant to look; `media.richText` returns more.
         formatted: Option<RichText>,
     },
-    Sheets {
-        sheets: Vec<Sheet>,
-    },
+    /// `media.sheetCells` returns the contents.
+    Sheets { sheets: Vec<Sheet> },
     Media {
-        /// For a player, which asks for parts of the file.
+        /// For a player, which asks for parts of the file. See above for `crossorigin`.
         url: String,
         video: bool,
         width: u32,
@@ -127,15 +139,16 @@ pub enum Preview {
         cover: Option<VisualInfo>,
         subtitles: Vec<Subtitles>,
     },
+    /// `media.archiveEntries` returns the contents.
     Archive {
-        /// The first 10,000.
-        entries: Vec<ArchiveEntry>,
-        truncated: bool,
-        total_items: u32,
+        /// Files and folders at every depth.
+        items: u32,
         /// Once extracted.
-        total_bytes: f64,
+        bytes: f64,
         /// Extracting needs a password.
         encrypted: bool,
+        /// Even the names need the password.
+        names_encrypted: bool,
     },
     Font {
         /// For `@font-face`.
@@ -146,19 +159,32 @@ pub enum Preview {
         /// One for an ordinary font; the lowest and the highest of a variable one.
         weights: Vec<u16>,
     },
-    /// The folder itself. `media.folderSize` counts everything inside.
-    Folder {
-        folders: u32,
-        files: u32,
-    },
 }
 
 /// Text with its structure. The interface draws it with its own fonts and colors.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct RichText {
-    /// At most 3,000.
+    /// At most 200, and not much more than 256 KB of text.
     pub blocks: Vec<Block>,
-    pub truncated: bool,
+    /// Position of the first block that follows, for `media.richText`. `null` at the end.
+    pub next: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct RichTextQuery {
+    pub item: ItemRef,
+    /// Position of the first block, from 0.
+    pub from: u32,
+    pub request: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct Heading {
+    pub title: String,
+    /// Depth, from 0.
+    pub level: u8,
+    /// Position of its block.
+    pub block: u32,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, TS)]
@@ -192,10 +218,13 @@ pub enum Block {
         text: String,
         language: Option<String>,
     },
-    Table {
-        /// The first row is a heading.
+    /// A row of a table; the rows of one table follow each other.
+    TableRow {
+        /// It begins a table.
+        first: bool,
         header: bool,
-        rows: Vec<Vec<Vec<Span>>>,
+        /// Cells, at most 50.
+        cells: Vec<Vec<Span>>,
     },
     Picture {
         visual: VisualInfo,
@@ -230,15 +259,13 @@ pub struct OutlineItem {
     pub level: u8,
 }
 
-/// A sheet with its first 200 rows; `media.sheetRows` returns more.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct Sheet {
     pub name: String,
-    pub total_rows: u32,
-    /// At most 200 are read.
-    pub total_columns: u32,
-    pub rows: Vec<Vec<SheetCell>>,
+    /// Up to the last ones with contents.
+    pub rows: u32,
+    pub columns: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
@@ -249,20 +276,46 @@ pub struct SheetCell {
     pub number: Option<f64>,
 }
 
+/// Part of a sheet, at most 200 rows and 50 columns.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct SheetQuery {
     pub item: ItemRef,
-    /// Position in `Preview::Sheets`, from 0.
+    /// Position in `Preview::Sheets`, from 0, like the next two.
     pub sheet: u32,
-    /// Number of rows to pass over.
-    pub offset: u32,
-    /// At most 200 are returned.
-    pub limit: u32,
+    pub first_row: u32,
+    pub first_column: u32,
+    pub rows: u32,
+    pub columns: u32,
+    pub request: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct SheetRows {
+pub struct SheetCells {
     pub rows: Vec<Vec<SheetCell>>,
+}
+
+/// The contents of one folder inside an archive.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ArchiveQuery {
+    pub item: ItemRef,
+    /// With `/` between folders; empty for the archive itself.
+    pub folder: String,
+    /// Number of entries to pass over.
+    pub offset: u32,
+    /// At most 200 are returned.
+    pub limit: u32,
+    /// Only for names that are encrypted.
+    pub password: Option<Secret>,
+    pub request: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct ArchiveEntries {
+    /// Folders first, then by name.
+    pub entries: Vec<ArchiveEntry>,
+    /// Number of entries of this folder.
+    pub total: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -270,6 +323,7 @@ pub struct PageParams {
     pub item: ItemRef,
     /// From 1.
     pub page: u32,
+    pub request: u32,
 }
 
 /// Text that lies on the picture of a page, so that it can be selected.
@@ -302,13 +356,16 @@ pub struct FindParams {
     pub request: u32,
     /// Letter case does not matter.
     pub text: String,
+    /// Number of matches to pass over.
+    pub offset: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct Matches {
-    /// In reading order, at most 1,000.
+    /// In reading order, at most 200.
     pub items: Vec<PageMatch>,
-    pub truncated: bool,
+    /// In the whole document.
+    pub total: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -347,48 +404,11 @@ pub struct KeyFrame {
     pub url: String,
 }
 
-/// Everything inside a folder, also below its folders.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]
-pub struct FolderSize {
-    pub folders: u32,
-    pub files: u32,
-    pub bytes: f64,
-    /// Folders that could not be read.
-    pub skipped: u32,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
-pub struct FolderSizeProgress {
-    pub request: u32,
-    /// Counted so far.
-    pub size: FolderSize,
-}
-
-/// What lies on top in the picture of a folder.
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct FolderCovers {
-    /// Same order as the request.
-    pub items: Vec<FolderCover>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
-pub struct FolderCover {
-    /// The three files changed last that can be shown: pictures first, then documents, then
-    /// others. Fewer when the folder has fewer.
-    pub files: Vec<CoverFile>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-pub struct CoverFile {
-    pub name: String,
-    pub kind: FileKind,
-    pub visual: VisualInfo,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct HistogramParams {
     pub item: ItemRef,
     pub edit: Option<ImageEdit>,
+    pub request: u32,
 }
 
 /// Number of pixels for each of 256 values, relative to the highest number, 0 to 1.
@@ -402,9 +422,12 @@ pub struct Histogram {
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchiveEntry {
+    /// Inside the archive, with `/` between folders.
     pub path: String,
-    pub folder: bool,
-    pub size: f64,
+    /// Number of files and folders inside; `null` for a file.
+    pub items: Option<u32>,
+    /// Once extracted, for a folder with everything inside.
+    pub bytes: f64,
     pub modified_ms: Option<TimestampMs>,
 }
 
@@ -469,6 +492,7 @@ pub enum PropertyKey {
     /// Dots per inch.
     Resolution,
     ColorSpace,
+    /// A camera that does not tell its time zone is taken to be set to that of this computer.
     DateTaken,
     CameraMaker,
     CameraModel,
@@ -502,6 +526,8 @@ pub enum PropertyKey {
     Slides,
     Sheets,
     Words,
+    /// 1 to 5.
+    Rating,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -510,39 +536,53 @@ pub struct PropertiesParams {
     pub items: Vec<ItemRef>,
     /// Only these, such as those of the visible columns. Empty means all.
     pub keys: Vec<PropertyKey>,
+    pub request: u32,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 pub struct Properties {
     pub items: Vec<Property>,
+    /// The file could not be read, which is not the same as one without properties.
+    pub error: Option<ErrorInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct PropertiesOfItems {
-    /// Same order as the request; without entries for a file that cannot be read.
+    /// Same order as the request.
     pub items: Vec<Properties>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
+/// Everything that is done to a picture, in the order of the fields.
+///
+/// It always starts from the original: the one that was kept when the picture was edited before,
+/// or else the file as it is. A new edit replaces the one before and does not add to it, so
+/// begin with [`EditedImage::edit`] to change one. When another program has changed the file
+/// since, the file is the new original.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct ImageEdit {
-    /// Clockwise quarter turns, 0 to 3.
+    /// Clockwise quarter turns, 0 to 3, of the picture as it is shown.
     pub quarter_turns: u8,
     pub flip_horizontal: bool,
     pub flip_vertical: bool,
-    /// Degrees, -45 to 45.
+    /// Degrees, -45 to 45, clockwise.
     pub straighten: f32,
-    /// Perspective correction, -1 to 1.
+    /// Perspective correction, -1 to 1. A positive value enlarges the left side.
     pub perspective_x: f32,
+    /// A positive value enlarges the top.
     pub perspective_y: f32,
-    /// Relative to the turned and straightened picture, 0 to 1.
+    /// Relative to the frame, 0 to 1. The frame is what straightening and perspective leave
+    /// without empty corners: the largest part around the center that has the proportions of
+    /// the turned picture. Nothing is enlarged for it, so it has fewer pixels.
+    /// `media.editFrame` tells how many.
     pub crop: Option<Crop>,
+    /// Pixels after cropping. With one of the two the proportions stay.
     pub output_width: Option<u32>,
     pub output_height: Option<u32>,
     pub adjust: Adjustments,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
 pub struct Crop {
     pub x: f32,
     pub y: f32,
@@ -550,8 +590,33 @@ pub struct Crop {
     pub height: f32,
 }
 
-/// Every value from -1 to 1; 0 leaves the picture unchanged.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, TS)]
+/// A picture whose original is kept.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EditedImage {
+    /// The edit in the file.
+    pub edit: ImageEdit,
+    /// Size of the original, as it is shown. `&edit={}` shows it.
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct EditFrameParams {
+    /// Size of the original.
+    pub width: u32,
+    pub height: u32,
+    pub edit: ImageEdit,
+}
+
+/// See [`ImageEdit::crop`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, TS)]
+pub struct EditFrame {
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Every value from -1 to 1; 0 leaves the picture unchanged. A negative `denoise` counts as 0.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Adjustments {
     pub exposure: f32,
@@ -571,7 +636,8 @@ pub struct Adjustments {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub enum SaveMode {
-    /// Replaces the file and keeps the original for `media.restoreOriginal`.
+    /// Replaces the file and keeps the original for `media.restoreOriginal`, unless one is
+    /// kept already.
     Replace,
     Copy,
 }
@@ -608,6 +674,7 @@ pub struct EditTask {
     pub task: TaskId,
 }
 
+/// Sent to the window that started the task.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EditProgress {
     pub task: TaskId,
@@ -622,11 +689,21 @@ pub struct EditProgress {
     pub finished: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct SuggestParams {
+    pub item: ItemRef,
+    /// Its turns and flips are kept, everything else is suggested anew.
+    pub edit: ImageEdit,
+    pub request: u32,
+}
+
 /// Values suggested by the "automatic" button.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EditSuggestion {
     pub adjust: Adjustments,
+    /// 0 when nothing tells what is level.
     pub straighten: f32,
+    /// Relative to the frame that this `straighten` gives, the best one first.
     pub crops: Vec<Crop>,
 }
 
@@ -639,10 +716,9 @@ pub struct CacheInfo {
 
 contract! {
     commands {
-        /// Reads only the beginning of each file, for at most 200 items. Pictures whose size
-        /// cannot be read have width and height 0.
-        GetVisuals = "media.visuals" (ItemsParams) -> Visuals;
-        GetFolderCovers = "media.folderCovers" (ItemsParams) -> FolderCovers;
+        /// Reads only the beginning of each file. Pictures whose size cannot be read have width
+        /// and height 0. For files in the cloud there is no address and no size.
+        GetVisuals = "media.visuals" (VisualsParams) -> Visuals;
         /// Pictures that left the screen before they appeared. WebView2 does not tell the host
         /// that a page has given up a request, so the interface does. Decoding that has not
         /// begun is dropped and the request answered with 404; asking again starts anew.
@@ -651,17 +727,20 @@ contract! {
         /// `corrupt` or `passwordRequired` when nothing can be shown.
         GetPreview = "media.preview" (PreviewParams) -> Preview;
         /// The request then fails with `cancelled` within 200 ms. Has no effect on one that has
-        /// not arrived yet.
+        /// not arrived yet, so a caller that cancels right after asking repeats this until the
+        /// request is answered.
         CancelPreview = "media.cancelPreview" (PreviewRequest) -> Empty;
-        GetSheetRows = "media.sheetRows" (SheetQuery) -> SheetRows;
+        /// More of a document or of formatted Markdown.
+        GetRichText = "media.richText" (RichTextQuery) -> RichText;
+        GetSheetCells = "media.sheetCells" (SheetQuery) -> SheetCells;
+        /// Fails with `passwordRequired` when the names are encrypted and the password is
+        /// missing or wrong.
+        GetArchiveEntries = "media.archiveEntries" (ArchiveQuery) -> ArchiveEntries;
         GetPageText = "media.pageText" (PageParams) -> PageText;
         FindInPages = "media.findInPages" (FindParams) -> Matches;
         GetWaveform = "media.waveform" (PreviewParams) -> Waveform;
         GetKeyFrames = "media.keyFrames" (PreviewParams) -> KeyFrames;
         GetHistogram = "media.histogram" (HistogramParams) -> Histogram;
-        /// Counts everything inside a folder. Emits `media.folderSizeProgress` while it takes
-        /// longer than 300 ms.
-        GetFolderSize = "media.folderSize" (PreviewParams) -> FolderSize;
         /// For the content index of `search`, not for the interface: works in the background at
         /// low priority, two files at a time, while others wait.
         ///
@@ -676,20 +755,22 @@ contract! {
         /// right after asking repeats this until the extraction is answered.
         CancelExtraction = "media.cancelExtraction" (Extraction) -> Empty;
         GetProperties = "media.properties" (PropertiesParams) -> PropertiesOfItems;
-        /// Fails with `unsupported` for a format that cannot be written, such as RAW, unless a
-        /// copy is saved, which then is a JPEG.
+        /// Each picture succeeds or fails on its own. One in a format that cannot be written,
+        /// such as RAW, fails with `unsupported`, unless a copy is saved, which then is a JPEG.
         ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;
         /// Progress arrives as `media.editProgress`, as for `media.applyEdit`.
         Convert = "media.convert" (ConvertImages) -> EditTask;
         /// Keeps the pictures that are already saved.
         CancelEdit = "media.cancelEdit" (EditTask) -> Empty;
-        SuggestEdit = "media.suggestEdit" (ItemParams) -> EditSuggestion;
-        RestoreOriginal = "media.restoreOriginal" (ItemsParams) -> Empty;
+        SuggestEdit = "media.suggestEdit" (SuggestParams) -> EditSuggestion;
+        GetEditFrame = "media.editFrame" (EditFrameParams) -> EditFrame;
+        /// Progress arrives as `media.editProgress`. A picture without an original fails with
+        /// `notFound`, one that another program has changed since with `changed`.
+        RestoreOriginal = "media.restoreOriginal" (ItemsParams) -> EditTask;
         GetCacheInfo = "media.cacheInfo" (Empty) -> CacheInfo;
         ClearCache = "media.clearCache" (Empty) -> CacheInfo;
     }
     events {
         EditProgress = "media.editProgress";
-        FolderSizeProgress = "media.folderSizeProgress";
     }
 }
