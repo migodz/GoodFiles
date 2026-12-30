@@ -51,7 +51,6 @@ test("a key press that is slow every now and then is worse, one slow press is no
     compare({ "key to picture": mixed(200, 4.4, 4.4, 0) }, { "key to picture": after })[0]?.worse;
   expect(worse(mixed(200, 4.4, 60, 1 / 4))).toBe(true);
   expect(worse(mixed(200, 4.4, 60, 1 / 100))).toBe(false);
-  // With few samples the slowest tenth is a single one.
   expect(worse([4.4, 4.4, 4.4, 4.4, 60])).toBe(false);
 });
 
@@ -76,6 +75,15 @@ test("the same share of slow key presses is worse when they become slower", () =
     )[0]?.worse;
   expect(worse(15)).toBe(false);
   expect(worse(30)).toBe(true);
+});
+
+test("one stop of the computer changes nothing, whichever build it happens in", () => {
+  const worse = (before: number[], after: number[]) =>
+    compare({ "key to picture": before }, { "key to picture": after })[0]?.worse;
+  const usual = mixed(399, 3.4, 14, 0.05);
+  const slower = mixed(399, 3.4, 30, 0.05);
+  expect(worse([...usual, 3.4], [...usual, 500])).toBe(false);
+  expect(worse([...usual, 500], [...slower, 3.4])).toBe(true);
 });
 
 test("a measurement that is new has nothing to compare with", () => {

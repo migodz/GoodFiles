@@ -50,10 +50,12 @@ const FEW = 3;
 /**
  * Mean of the slowest tenth. The 95th percentile is no steady measure when about one sample in
  * twenty waits for the next frame, as key presses do: it is then sometimes a usual value and
- * sometimes a slow one, with the same build.
+ * sometimes a slow one, with the same build. The slowest sample of all is left out, because one
+ * stop of the computer would decide the mean, for or against the build that it happens in.
  */
 function slowest(values: readonly number[]): number {
-  const tail = values.toSorted((a, b) => b - a).slice(0, Math.ceil(values.length / 10));
+  const skip = values.length > 1 ? 1 : 0;
+  const tail = values.toSorted((a, b) => b - a).slice(skip, skip + Math.ceil(values.length / 10));
   return tail.reduce((sum, value) => sum + value, 0) / tail.length;
 }
 
@@ -68,10 +70,9 @@ function slowest(values: readonly number[]): number {
  *   after more than 1.5 times the other build's median interval.
  * - Rows are missing in more than three samples, and in more than twice as many as in the other
  *   build. None may be missing, but a computer that stops for a moment misses some as well.
- * - In any other measure, the mean of the slowest tenth is more than 50% and 2 ms slower, or 4
- *   percentage points more of the samples and half as many again are that much slower than the
- *   other build's median. At least three samples must be that slow, so that single outliers do
- *   not count.
+ * - In any other measure, the mean of the slowest tenth, not counting the slowest sample, is more
+ *   than 50% and 2 ms slower, or 4 percentage points more of the samples and half as many again
+ *   are that much slower than the other build's median. At least three samples must be that slow.
  * - It lacks a measure that the other build has: a broken timing point must not pass.
  */
 export function compare(before: Samples, after: Samples): Change[] {
