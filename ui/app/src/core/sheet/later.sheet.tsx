@@ -1,25 +1,54 @@
-// Not for screenshots: ui/app/e2e/later.spec.ts decides here when a part is there.
+// Not for screenshots: ui/app/e2e/later.spec.ts decides here when something is there.
 import { Button } from "@goodfiles/kit";
-import { useState } from "react";
-import { later } from "../later";
+import { create } from "zustand";
+import { runCommand } from "../commands";
+import { installFeatures } from "../feature";
+import { later, laterRun } from "../later";
 import { useNotice } from "../notice";
 
-/** Read when the test sends the event `part`, and broken when its detail is `false`. */
-const Part = later<{ name: string }>(async () => {
-  const event = await new Promise((resolve) => addEventListener("part", resolve, { once: true }));
+const useSheet = create(() => ({ shown: false, count: 0, ran: "" }));
+
+/** Ends when the test sends the event, with an error when its detail is `false`. */
+async function wait(name: string): Promise<void> {
+  dispatchEvent(new Event(`${name}:asked`));
+  const event = await new Promise((resolve) => addEventListener(name, resolve, { once: true }));
   if (!(event as CustomEvent<boolean>).detail) throw new Error("gone");
-  return ({ name }) => <p role="note">{name}</p>;
-});
+}
+
+const Part = later<{ name: string }>(
+  async () => {
+    await wait("part");
+    return ({ name }) => <p role="note">{name}</p>;
+  },
+  () => useSheet.setState({ shown: false }),
+);
+
+installFeatures([
+  {
+    id: "sheet",
+    commands: [
+      {
+        id: "sheet.run",
+        run: laterRun(async () => {
+          await wait("run");
+          return () => useSheet.setState(({ count, ran }) => ({ ran: `${ran}${count};` }));
+        }),
+      },
+    ],
+  },
+]);
 
 export default function LaterSheet() {
-  const [shown, setShown] = useState(false);
-  const [pressed, setPressed] = useState(0);
+  const { shown, count, ran } = useSheet();
   const problem = useNotice((state) => state.open);
   return (
     <>
-      <Button onClick={() => setShown(!shown)}>Show</Button>
-      <Button onClick={() => setPressed(pressed + 1)}>Press</Button>
-      <output>{pressed}</output>
+      <Button onClick={() => useSheet.setState({ shown: !shown })}>Show</Button>
+      <Button onClick={() => useSheet.setState({ count: count + 1 })}>Count</Button>
+      <Button onClick={() => runCommand("sheet.run")}>Run</Button>
+      <input aria-label="Field" />
+      <output aria-label="Count">{count}</output>
+      <output aria-label="Ran">{ran}</output>
       {shown && <Part name="Part" />}
       {problem && <p role="alert">Problem</p>}
     </>

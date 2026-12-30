@@ -1,6 +1,8 @@
+import type { Icon } from "@phosphor-icons/react";
 import { renderToString } from "react-dom/server";
 import { beforeEach, expect, test, vi } from "vitest";
-import { later, readAhead } from "./later";
+import { defineFeature, installFeatures } from "./feature";
+import { later, laterRun, readAhead } from "./later";
 
 const Hello = ({ name }: { name: string }) => <p>{name}</p>;
 
@@ -47,4 +49,38 @@ test("a part that cannot be read does not stop the others", async () => {
   const Part = later(async () => Hello);
   expect(await readAll()).toBe(2);
   expect(renderToString(<Part name="you" />)).toBe("<p>you</p>");
+});
+
+test("a part that is added after all were read is read as well", async () => {
+  const moments: (() => void)[] = [];
+  readAhead((then) => moments.push(then));
+  moments.shift()?.();
+  expect(moments).toHaveLength(0);
+  const load = vi.fn(async () => Hello);
+  later(load);
+  expect(moments).toHaveLength(1);
+  moments.shift()?.();
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+test("what was read ahead runs within the call, and its failure is passed on", async () => {
+  const run = vi.fn((fails: boolean) => {
+    if (fails) throw new Error("no");
+  });
+  const command = laterRun(async () => run);
+  await readAll();
+  const done = command(false);
+  expect(run).toHaveBeenCalledTimes(1);
+  await done;
+  await expect(command(true)).rejects.toThrow("no");
+});
+
+test("icons of commands are read ahead", async () => {
+  const command = { id: "test.go", run: () => undefined };
+  const Go = (() => null) as unknown as Icon;
+  installFeatures([
+    defineFeature({ id: "test", commands: [command], icons: async () => ({ "test.go": Go }) }),
+  ]);
+  await readAll();
+  expect(command).toMatchObject({ icon: Go });
 });
