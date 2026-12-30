@@ -39,8 +39,14 @@ test("a long passage is cut to what can be seen", () => {
     page: null,
     highlights: Array.from({ length: 700 }, (_, i) => ({ start: i * 3, end: i * 3 + 2 })),
   });
-  expect(all.map(({ text }) => text).join("")).toHaveLength(120);
-  expect(all.length).toBeLessThanOrEqual(80);
+  expect(all.map(({ text }) => text).join("")).toHaveLength(161);
+  expect(all.length).toBeLessThanOrEqual(110);
+});
+
+test("a character is not cut in half at the end either", () => {
+  const all = parts(`纸张${"a".repeat(157)}🍂🍂`, [0, 2]);
+  expect(all.at(-2)).toBe("a".repeat(157));
+  expect(all.at(-1)).toBe("…");
 });
 
 test("matches that are empty, repeated or beyond the end neither repeat nor lose text", () => {

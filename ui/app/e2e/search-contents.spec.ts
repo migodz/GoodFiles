@@ -110,6 +110,14 @@ test("the shortcut of the chosen command does the same as Enter", async ({ page 
   await expect(field(page)).toHaveValue("");
 });
 
+test("a word that is also in the name of the command is kept to look for", async ({ page }) => {
+  await start(page, { bar: "内容" });
+  await expect(options(page).first()).toContainText("搜索文件内容");
+  await page.keyboard.press("Control+Shift+F");
+  await expect(inside(page)).toBeFocused();
+  await expect(field(page)).toHaveValue("内容");
+});
+
 test("the preview shows the page of the passage", async ({ page }) => {
   await start(page, { bar: "纸张", contents: "" });
   await expect(options(page).first()).toContainText("第 4 页");
@@ -128,6 +136,7 @@ test("in the smallest window, the ways out stay above the keys", async ({ page }
 
 test("all marks of a passage are equally high", async ({ page }) => {
   await start(page, { bar: "纸张", contents: "" });
+  await expect(options(page)).toHaveCount(4);
   const heights = await options(page)
     .locator("mark")
     .evaluateAll((marks) => marks.map((mark) => Math.round(mark.getBoundingClientRect().height)));

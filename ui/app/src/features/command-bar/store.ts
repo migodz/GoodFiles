@@ -539,13 +539,20 @@ function openFile({ path, type }: FileItem): void {
   }
 }
 
+/** Whether the text stands for this command. A word that its name contains can be meant as such. */
+function isMeant({ key, title }: CommandItem): boolean {
+  const state = getState();
+  if (key !== state.current || isBehind(state)) return false;
+  const [name, text] = [title.toLowerCase(), state.text.trim().toLowerCase()];
+  return state.chosen || name === text || !name.includes(text);
+}
+
 /** The command in the list that has this shortcut. */
 export const itemWithShortcut = (pressed: string): CommandItem | undefined =>
   itemsOf(getState().groups).find((item): item is CommandItem => {
     if (item.kind !== "command") return false;
-    // Unless it is what was looked for, this one keeps the text, and is run from outside.
-    const meant = item.key === getState().current && !isBehind(getState());
-    if (item.id === "search.contents" && !meant) return false;
+    // Otherwise the text is what to look for: it is kept, and the command runs from outside.
+    if (item.id === "search.contents" && !isMeant(item)) return false;
     const command = findCommand(item.id);
     return command !== undefined && shortcutsOf(command).includes(pressed);
   });
