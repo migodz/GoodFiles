@@ -229,13 +229,59 @@ fn failed(error: &std::io::Error, file: &Path) -> ErrorInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gf_contracts::Event;
+    use gf_contracts::settings::{NOT_IN_FILES, SettingsFile, SettingsKeys};
+    use gf_runtime::{EventData, Runtime, Sink, WindowId, WindowTask};
     use serde_json::json;
+    use std::hash::BuildHasher;
 
+    /// Makes a new folder. Its name is not used again: numbers of processes are, and a test that
+    /// was ended leaves its folder behind.
     fn folder(name: &str) -> PathBuf {
-        let folder =
-            std::env::temp_dir().join(format!("gf-settings-{name}-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let random = std::hash::RandomState::new().hash_one(name);
+        let folder = std::env::temp_dir().join(format!("gf-settings-{name}-{random:016x}"));
+        std::fs::create_dir(&folder).unwrap();
         folder
+    }
+
+    /// Keeps what was announced, each with what the file had at that moment.
+    struct Announced {
+        file: PathBuf,
+        all: Mutex<Vec<(EventData, SettingsMap)>>,
+    }
+
+    impl Sink for Announced {
+        fn event(&self, _: Option<WindowId>, name: &'static str, data: EventData) {
+            assert_eq!(name, SettingsChanged::NAME);
+            let stored = read(&self.file).unwrap();
+            self.all.lock().unwrap().push((data, stored));
+        }
+        fn frame(&self, _: WindowId, _: Vec<u8>) {}
+        fn run(&self, _: WindowId, _: WindowTask) {}
+    }
+
+    fn start(file: &Path) -> (Runtime, Arc<Announced>) {
+        let announced = Arc::new(Announced {
+            file: file.to_owned(),
+            all: Mutex::default(),
+        });
+        let settings = Settings::new(file.to_owned());
+        let runtime = Builder::new().module(settings).build(announced.clone());
+        (runtime, announced)
+    }
+
+    fn file_param(path: &Path) -> SettingsFile {
+        SettingsFile {
+            path: path.to_str().unwrap().into(),
+        }
+    }
+
+    fn store(file: &Path, values: &serde_json::Value) {
+        std::fs::write(file, json!({ "values": values }).to_string()).unwrap();
+    }
+
+    fn stored(file: &Path) -> serde_json::Value {
+        json!(read(file).unwrap().values)
     }
 
     fn set(settings: &Settings, key: &str) -> Result<()> {
@@ -418,6 +464,102 @@ mod tests {
         assert!(settings.values().unwrap().values.is_empty());
         assert_eq!(std::fs::read(&file).unwrap(), b"{ not json");
         drop(writing);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_exported_file_has_no_permissions() {
+        let folder = folder("no-permissions");
+        let (file, backup) = (folder.join("settings.json"), folder.join("backup.json"));
+        let mut values = json!({ "settings.theme": "dark" });
+        for key in NOT_IN_FILES {
+            values[key] = json!(1);
+        }
+        store(&file, &values);
+
+        let (runtime, _) = start(&file);
+        let context = runtime.context();
+        context.call::<ExportSettings>(file_param(&backup)).unwrap();
+        assert_eq!(stored(&backup), json!({ "settings.theme": "dark" }));
+        assert_eq!(stored(&file), values);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_exported_file_never_replaces_the_settings() {
+        let folder = folder("own-file");
+        let file = folder.join("settings.json");
+        let values = json!({ "settings.historyDays": 365 });
+        store(&file, &values);
+
+        let (runtime, _) = start(&file);
+        std::fs::create_dir(folder.join("other")).unwrap();
+        let same = folder.join("other").join("..").join("settings.json");
+        let error = runtime.context().call::<ExportSettings>(file_param(&same));
+        assert_eq!(error.unwrap_err().code, ErrorCode::InvalidRequest);
+        assert_eq!(stored(&file), values);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn an_imported_file_brings_no_permissions_back() {
+        let folder = folder("old-permissions");
+        let (file, backup) = (folder.join("settings.json"), folder.join("backup.json"));
+        store(
+            &file,
+            &json!({ "ai.enabled": false, "settings.historyDays": 365, "settings.theme": "light" }),
+        );
+        let mut old = json!({ "settings.theme": "dark", "later.unknown": [1] });
+        for key in NOT_IN_FILES {
+            old[key] = json!(true);
+        }
+        store(&backup, &old);
+
+        let (runtime, announced) = start(&file);
+        let context = runtime.context();
+        let answer = context.call::<ImportSettings>(file_param(&backup)).unwrap();
+        let taken = json!({ "settings.theme": "dark", "later.unknown": [1] });
+        assert_eq!(json!(answer.values), taken);
+
+        let all = json!({
+            "ai.enabled": false,
+            "later.unknown": [1],
+            "settings.historyDays": 365,
+            "settings.theme": "dark",
+        });
+        let announced = std::mem::take(&mut *announced.all.lock().unwrap());
+        let [(event, stored_then)] = announced.as_slice() else {
+            panic!("announced {} times", announced.len());
+        };
+        assert_eq!(*event, json!({ "values": taken, "reset": [] }));
+        assert_eq!(json!(stored_then.values), all);
+        assert_eq!(stored(&file), all);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_reset_concerns_the_named_settings_and_without_names_all() {
+        let folder = folder("reset");
+        let file = folder.join("settings.json");
+        let theme = "settings.theme".to_owned();
+        store(
+            &file,
+            &json!({ "settings.historyDays": 365, "settings.theme": "dark" }),
+        );
+        let (runtime, announced) = start(&file);
+        let reset = |keys| {
+            runtime
+                .context()
+                .call::<ResetSettings>(SettingsKeys { keys })
+        };
+
+        reset(vec![theme]).unwrap();
+        assert_eq!(stored(&file), json!({ "settings.historyDays": 365 }));
+        reset(vec![]).unwrap();
+        assert_eq!(stored(&file), json!({}));
+        let announced = announced.all.lock().unwrap();
+        let reset = announced.iter().map(|(event, _)| &event["reset"]);
+        assert!(reset.eq([&json!(["settings.theme"]), &json!(["settings.historyDays"])]));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
