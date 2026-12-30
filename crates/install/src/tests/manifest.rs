@@ -158,6 +158,7 @@ fn only_plain_paths_are_accepted() {
         "é",
         "release.json",
         "RELEASE.JSON",
+        "confirmed",
         "Release.json/a",
         &long,
     ] {

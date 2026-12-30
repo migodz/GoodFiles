@@ -22,7 +22,7 @@ const STATE: &str = "state.json";
 const VERSIONS: &str = "versions";
 /// In the folder of a version that has worked after an update. Tells it from one that was only
 /// prepared when the state is lost.
-const CONFIRMED: &str = "confirmed";
+pub(crate) const CONFIRMED: &str = "confirmed";
 
 impl Installation {
     pub fn at(root: impl Into<PathBuf>) -> Self {

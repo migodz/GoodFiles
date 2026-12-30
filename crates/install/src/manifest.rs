@@ -1,6 +1,6 @@
 //! What a version consists of, signed by the publisher.
 
-use crate::installation::is_name;
+use crate::installation::{CONFIRMED, is_name};
 use crate::{PROGRAM, PackageError, hex};
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
@@ -135,7 +135,8 @@ impl Manifest {
 /// upper and lower case depend on the disk. Expects lower case.
 fn is_path(path: &str) -> bool {
     path.len() <= LONGEST_PATH
-        && path.split('/').next() != Some(RELEASE)
+        // Written here, not by the package.
+        && ![RELEASE, CONFIRMED].contains(&path.split('/').next().unwrap_or_default())
         && path.split('/').all(|name| {
             !name.is_empty()
                 && !name.ends_with('.')
