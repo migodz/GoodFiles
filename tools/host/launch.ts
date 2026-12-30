@@ -82,7 +82,17 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
   const context = browser.contexts()[0];
   const page = context?.pages()[0] ?? (await context?.waitForEvent("page"));
   if (!page) throw new Error("The application has no page");
-  await page.locator("#root > *").first().waitFor();
+  const messages: string[] = [];
+  page.on("console", (message) => messages.push(message.text()));
+  page.on("pageerror", (error) => messages.push(String(error)));
+  try {
+    await page.locator("#root > *").first().waitFor({ timeout: 20_000 });
+  } catch (cause) {
+    const shown = await page.content().catch(() => "");
+    app.kill();
+    const details = [page.url(), ...messages, shown.slice(0, 2000), errorLog(data)];
+    throw new Error(`The interface did not appear:\n${details.join("\n")}`, { cause });
+  }
   return {
     page,
     data,
