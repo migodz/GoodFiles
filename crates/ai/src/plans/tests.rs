@@ -143,6 +143,21 @@ fn labels(text: &str) -> Result<Value> {
     Ok(json!({ "label": if text.contains("<beginning ") { "会议纪要" } else { "风景" } }))
 }
 
+fn link(folder: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(folder, at).unwrap();
+    #[cfg(windows)]
+    assert!(
+        std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/j"])
+            .args([at, folder])
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
+}
+
 fn content_and_number() -> Vec<NameRule> {
     vec![NameRule::Content, NameRule::Number { digits: 2 }]
 }
@@ -698,18 +713,7 @@ fn moves_lead_only_to_open_folders() {
     world.exclude("private");
     world.sub("private/inner");
     world.sub("open");
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(&closed, world.folder.join("link")).unwrap();
-    #[cfg(windows)]
-    assert!(
-        std::process::Command::new("cmd")
-            .args(["/c", "mklink", "/j"])
-            .args([world.folder.join("link"), path_from_text(&closed)])
-            .output()
-            .unwrap()
-            .status
-            .success()
-    );
+    link(&path_from_text(&closed), &world.folder.join("link"));
     world.file("open-1.txt", "x");
     let plan = world.organise(&[]).unwrap();
     assert!(!world.seen().contains("private") && !world.seen().contains("link"));
@@ -849,4 +853,190 @@ fn only_the_latest_plans_are_kept() {
     let refused = world.apply(&first, first.changes.clone()).unwrap_err();
     assert_eq!(refused.code, ErrorCode::PlanExpired);
     assert_eq!(world.plans.all().len(), KEPT);
+}
+
+fn arrange(world: &World, plan: &ChangePlan, names: Vec<OwnName>) -> Result<ChangePlan> {
+    let params = ArrangeNames {
+        plan: plan.id.clone(),
+        rules: content_and_number(),
+        excluded: vec![],
+        names,
+    };
+    world.plans.arrange(world.ctx(), params)
+}
+
+/// Answers `count` times and then fails.
+fn fails_after(
+    count: usize,
+    reply: impl Fn(&str) -> Result<Value> + Send + Sync + 'static,
+) -> impl Fn(&str) -> Result<Value> + Send + Sync + 'static {
+    let asked = std::sync::atomic::AtomicUsize::new(0);
+    move |text| match asked.fetch_add(1, Ordering::SeqCst) < count {
+        true => reply(text),
+        false => Err(ErrorCode::Network.into()),
+    }
+}
+
+#[test]
+fn a_part_of_the_names_concerns_only_what_was_shown() {
+    let world = world(fails_after(45, |text| {
+        thread::sleep(Duration::from_millis(80));
+        labels(text)
+    }));
+    let mut items: Vec<_> = (0..60)
+        .map(|n| world.file(&format!("{n:02}.txt"), "x"))
+        .collect();
+    items.push(world.file("会议纪要_01.txt", "x"));
+    let failed = world.rename(&items, Some(content_and_number()));
+    assert_eq!(failed.unwrap_err().code, ErrorCode::Network);
+    let plan = world.last();
+    let count = plan.changes.len();
+    assert!((10..=45).contains(&count));
+    let ids = |plan: &ChangePlan| plan.changes.iter().map(|c| c.id).collect::<Vec<_>>();
+    let shown: Vec<u32> = (0..count as u32).collect();
+    assert_eq!(ids(&plan), shown);
+    // The others keep their names.
+    assert_eq!(names(&plan)[0], "会议纪要_02.txt");
+
+    let arranged = arrange(&world, &plan, vec![]).unwrap();
+    assert_eq!(ids(&arranged), shown);
+    assert_eq!(names(&arranged), names(&plan));
+    let own = |change, name: &str| {
+        vec![OwnName {
+            change,
+            name: name.into(),
+        }]
+    };
+    let taken = arrange(&world, &plan, own(0, "59.TXT")).unwrap();
+    let problem = taken.changes[0].problem.as_ref();
+    assert_eq!(problem.unwrap().code, ErrorCode::AlreadyExists);
+    let refused = arrange(&world, &plan, own(59, "x.txt")).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidRequest);
+
+    let mut hidden = plan.changes[0].clone();
+    hidden.id = 59;
+    hidden.path = world.path("59.txt");
+    let refused = world.apply(&plan, vec![hidden]).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::InvalidRequest);
+    assert!(world.started().is_empty());
+    let started = world.apply(&plan, plan.changes.clone()).unwrap();
+    assert!(matches!(started, Applied::Started { .. }));
+}
+
+#[test]
+fn a_part_of_the_moves_concerns_only_what_was_shown() {
+    let world = world(fails_after(1, sorter));
+    for number in 0..40 {
+        world.file(&format!("组-{number:02}.bin"), "x");
+    }
+    assert_eq!(world.organise(&[]).unwrap_err().code, ErrorCode::Network);
+    let plan = world.last();
+    // With the new folder.
+    assert_eq!(plan.changes.len(), 31);
+    let mut hidden = plan.changes[1].clone();
+    hidden.id = 39;
+    hidden.path = world.path("组-39.bin");
+    let refused = world.apply(&plan, vec![plan.changes[0].clone(), hidden]);
+    assert_eq!(refused.unwrap_err().code, ErrorCode::InvalidRequest);
+    assert!(world.apply(&plan, plan.changes.clone()).is_ok());
+}
+
+#[test]
+fn a_model_does_not_choose_the_extension() {
+    let world = world(|text| {
+        if text.contains("<files ") {
+            let labels = lines(text)
+                .into_iter()
+                .map(|line| json!({ "file": line["file"], "label": "invoice.exe" }));
+            return Ok(json!({ "labels": labels.collect::<Vec<_>>() }));
+        }
+        Ok(match text.contains("按内容命名") {
+            true => json!({ "label": "invoice.pdf" }),
+            false => json!({ "names": ["report.exe", "报告 v1.2", "x.pdf"] }),
+        })
+    });
+    let items = [
+        world.file("scan", "x"),
+        world.file("a.bin", "x"),
+        world.file("b.txt", "x"),
+    ];
+    let plan = world.rename(&items, Some(vec![NameRule::Content])).unwrap();
+    assert_eq!(names(&plan), ["invoice", "invoice.bin", "invoice.txt"]);
+    for (item, expected) in [
+        (&items[0], ["report", "报告 v1_2", "x"]),
+        (&items[1], ["report.bin", "报告 v1.2.bin", "x.bin"]),
+    ] {
+        world
+            .job(|job| world.plans.suggest_names(job, item))
+            .unwrap();
+        match world.seen.lock().unwrap().last() {
+            Some(AiUpdate::Names { names, .. }) => assert_eq!(*names, expected),
+            _ => panic!("no names"),
+        }
+    }
+    // The user does.
+    let mut change = world.last().changes;
+    change[0].change = ChangeKind::Rename {
+        new_name: "a.pdf".into(),
+    };
+    assert!(world.apply(&world.last(), change).is_ok());
+}
+
+#[test]
+fn a_model_that_sees_no_pictures_still_makes_plans() {
+    let mut world = world(|_| panic!("replaced"));
+    world.world = testing::World::failing(|asked| match asked.pictures {
+        0 if asked.text.contains("<existing-folders ") => sorter(&asked.text),
+        0 if asked.text.contains("<files ") => labels(&asked.text),
+        0 if asked.system.contains("one sentence") => Ok(json!({ "about": "x" })),
+        0 if asked.system.contains("different names") => Ok(json!({ "names": ["风景"] })),
+        0 => Ok(json!({ "label": "风景" })),
+        _ => Err(ErrorCode::ModelUnsupported.into()),
+    });
+    let items = ["a.jpg", "b.jpg", "c.jpg"].map(|name| world.world.file(name));
+    let plan = world.rename(&items, Some(content_and_number())).unwrap();
+    assert_eq!(plan.changes.len(), 3);
+    world.organise(&items).unwrap();
+    let suggested = world.job(|job| world.plans.suggest_names(job, &items[0]));
+    suggested.unwrap();
+    let asked = world.model.asked.lock().unwrap();
+    // Once in each task.
+    assert_eq!(asked.iter().filter(|asked| asked.pictures > 0).count(), 3);
+}
+
+#[test]
+fn a_file_counts_once_however_it_is_reached() {
+    let world = world(labels);
+    world.sub("folder");
+    let first = world.file("folder/a.txt", "x");
+    link(&world.folder.join("folder"), &world.folder.join("link"));
+    let second = item(&world.folder.join("link").join("a.txt"));
+    let plan = world.rename(&[first, second], Some(content_and_number()));
+    assert_eq!(plan.unwrap().changes.len(), 1);
+}
+
+#[test]
+fn a_folder_closed_after_the_plan_was_made_is_left_alone() {
+    let world = world(labels);
+    let items = [world.file("private/a.txt", "x"), world.file("b.txt", "x")];
+    let plan = world.rename(&items, Some(content_and_number())).unwrap();
+    world.exclude("private");
+    let refused = world.apply(&plan, plan.changes.clone()).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Excluded);
+    assert!(world.started().is_empty());
+}
+
+/// Windows gives a file that gets the name of another one its time of creation too.
+#[test]
+fn files_that_exchanged_their_names_are_others() {
+    let world = world(labels);
+    let items = [world.file("a.txt", "1"), world.file("b.txt", "2")];
+    let plan = world.rename(&items, Some(content_and_number())).unwrap();
+    let at = |name: &str| world.folder.join(name);
+    fs::rename(at("a.txt"), at("c")).unwrap();
+    fs::rename(at("b.txt"), at("a.txt")).unwrap();
+    fs::rename(at("c"), at("b.txt")).unwrap();
+    let applied = world.apply(&plan, plan.changes.clone()).unwrap();
+    assert!(matches!(applied, Applied::Missing { changes } if changes == [0, 1]));
+    assert!(world.started().is_empty());
 }

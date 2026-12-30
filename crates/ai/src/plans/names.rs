@@ -617,6 +617,86 @@ mod tests {
         assert_eq!(named[0].problem, None);
     }
 
+    #[test]
+    fn rules_neither_add_nor_hide_an_extension() {
+        let rules = [NameRule::Content, NameRule::Original];
+        for (name, label, expected) in [
+            ("invoice", "report.exe", "report_exe_invoice"),
+            (".profile", "a.b", "a_b__profile"),
+            ("a.pdf", "x.v2", "x.v2_a.pdf"),
+        ] {
+            let sources = [photo(name, label)];
+            let named = compose(
+                &sources,
+                &[Wish::Rules],
+                &rules,
+                Existing::default(),
+                Date::of,
+            );
+            assert_eq!(names(&named), [expected]);
+            assert_eq!(split(expected).1, split(name).1);
+        }
+        let rules = [NameRule::Original, NameRule::Number { digits: 1 }];
+        let sources = [source(".profile"), source("a")];
+        let wishes = [Wish::Rules, Wish::Own("a.txt")];
+        let named = compose(&sources, &wishes, &rules, Existing::default(), Date::of);
+        assert_eq!(names(&named), [".profile_1", "a.txt"]);
+    }
+
+    #[test]
+    fn a_name_that_stays_belongs_to_nobody_else() {
+        const TAKEN: Option<ErrorCode> = Some(ErrorCode::AlreadyExists);
+        const INVALID: Option<ErrorCode> = Some(ErrorCode::InvalidName);
+        let named = |names: &[&str], wishes: &[Wish], rules: &[NameRule]| {
+            let sources: Vec<_> = names.iter().map(|name| source(name)).collect();
+            let named = compose(&sources, wishes, rules, existing(names), Date::of);
+            named
+                .into_iter()
+                .map(|named| (named.name, named.problem))
+                .collect::<Vec<_>>()
+        };
+        let own = |wishes: &[&'static str]| wishes.iter().map(|w| Wish::Own(w)).collect::<Vec<_>>();
+        let problems = |names: &[&str], wishes: &[&'static str]| {
+            let named = named(names, &own(wishes), &[]);
+            named.into_iter().map(|(_, p)| p).collect::<Vec<_>>()
+        };
+        let all = ["a.txt", "b.txt", "c.txt"];
+        // The second one is not renamed.
+        assert_eq!(
+            problems(&all, &["b.txt", "b.txt", "x"]),
+            [TAKEN, None, None]
+        );
+        assert_eq!(
+            problems(&all, &["b.txt", "a:b", "x"]),
+            [TAKEN, INVALID, None]
+        );
+        let long: &'static str = "x".repeat(256).leak();
+        let too_long = Some(ErrorCode::PathTooLong);
+        assert_eq!(
+            problems(&all, &["b.txt", long, "x"]),
+            [TAKEN, too_long, None]
+        );
+        // The third one stays, so the second one does, and then the first one does.
+        assert_eq!(
+            problems(&all, &["b.txt", "c.txt", ""]),
+            [TAKEN, TAKEN, INVALID]
+        );
+        // A name that Windows does not accept is no problem when it stays.
+        assert_eq!(problems(&["a.", "b"], &["a.", "a."]), [None, TAKEN]);
+
+        let digit = [NameRule::Number { digits: 1 }];
+        let wishes = [Wish::Rules, Wish::Own("?")];
+        let numbered = named(&["a.txt", "1.txt"], &wishes, &digit);
+        assert_eq!(numbered, [("2.txt".into(), None), ("?".into(), INVALID)]);
+        // What the rules make is a problem for the one, whose name another would get.
+        let wishes = [Wish::Rules, Wish::Rules, Wish::Own("b.t?t")];
+        let numbered = named(&["1.t?t", "2.txt", "c.txt"], &wishes, &digit);
+        assert_eq!(numbered[0], ("1.t?t".into(), None));
+        let wishes = [Wish::Own("b.t?t"), Wish::Rules];
+        let numbered = named(&["c.txt", "b.t?t"], &wishes, &digit);
+        assert_eq!(numbered[0].1, INVALID);
+    }
+
     /// Small numbers that look random and are the same in every run.
     struct Dice(u64);
 
@@ -648,7 +728,7 @@ mod tests {
             " ",
             "b.",
         ];
-        let endings = ["", ".txt", ".TXT", ".jpg"];
+        let endings = ["", ".txt", ".TXT", ".jpg", ".b?d"];
         let mut dice = Dice(0x1234_5678_9ABC_DEF1);
         for round in 0..3_000 {
             let mut all: Vec<String> = vec![];
@@ -668,10 +748,13 @@ mod tests {
                     ..source(name)
                 })
                 .collect();
-            let own = ["mine.txt", "a_1.txt", "bad?"];
+            let long = "x".repeat(300);
+            let mut own = vec!["mine.txt", "MINE.txt", "a_1.txt", "bad?", "", &long];
+            own.extend(all.iter().map(String::as_str));
+            let few = dice.roll(5) + 2;
             let wishes: Vec<Wish> = sources
                 .iter()
-                .map(|_| match dice.roll(6) {
+                .map(|_| match dice.roll(few) {
                     0 => Wish::Keep,
                     1 => Wish::Own(dice.pick(&own)),
                     _ => Wish::Rules,
@@ -696,11 +779,16 @@ mod tests {
 
             let mut seen: HashSet<String> = all[sources.len()..].iter().map(|n| key(n)).collect();
             for ((source, named), wish) in sources.iter().zip(&named).zip(&wishes) {
+                let valid = check(&named.name).is_ok();
                 if named.problem.is_some() {
-                    assert!(!numbered || *wish != Wish::Rules, "{round}: {named:?}");
+                    let ruled = numbered && *wish == Wish::Rules;
+                    assert!(!ruled || !valid, "{round}: {named:?}");
+                    // It is not renamed.
+                    let stays = seen.insert(key(&source.name));
+                    assert!(stays, "{round}: {source:?} {named:?} {all:?}");
                     continue;
                 }
-                assert!(check(&named.name).is_ok(), "{round}: {named:?}");
+                assert!(valid || named.name == source.name, "{round}: {named:?}");
                 assert!(seen.insert(key(&named.name)), "{round}: {named:?} {all:?}");
                 if *wish == Wish::Rules {
                     assert_eq!(split(&named.name).1, split(&source.name).1);
