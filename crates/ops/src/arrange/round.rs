@@ -756,7 +756,7 @@ impl<'a, 't> Round<'a, 't> {
                         let _ = disk.set_attributes(path, *attributes);
                     }
                     if self.reversing {
-                        self.tools.watch.restored(path, path);
+                        self.tools.watch.restored(path, path, None);
                     } else {
                         self.tools.watch.created(path);
                     }

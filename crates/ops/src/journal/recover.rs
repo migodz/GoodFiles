@@ -8,6 +8,7 @@ use super::{
 use crate::disk::{Disk, Facts, since_1601};
 use crate::effects::{Effect, Stamp};
 use crate::names;
+use crate::room::aside;
 use crate::stamp::stamp_without;
 use gf_contracts::ErrorCode;
 use gf_runtime::Result;
@@ -141,6 +142,11 @@ impl Journal {
 
     /// Returns whether the operation is finished now.
     fn recover_one(&self, operation: &Unfinished, disk: &dyn Disk) -> Result<bool> {
+        if !self.put_back(operation.id, disk)? {
+            // What was announced about these items says nothing before they are there.
+            self.0.release(operation.id);
+            return Ok(false);
+        }
         let mut open: Vec<Open> = select(
             &self.0.lock(),
             &format!(
@@ -192,14 +198,29 @@ impl Journal {
         let mut complete = true;
         for open in &mut open {
             disk.follow(open);
-            let replaced = match &open.effect {
-                Effect::Created { path: to, .. } | Effect::Moved { to, .. } => {
-                    self.is_recycled(operation.id, to)?
-                }
-                _ => false,
+            let to = match &open.effect {
+                Effect::Created { path: to, .. } | Effect::Moved { to, .. } => Some(to.clone()),
+                _ => None,
             };
+            let had = |kind| {
+                let to = to.as_ref();
+                to.map_or(Ok(false), |to| self.has_left(operation.id, to, kind))
+            };
+            let (replaced, lost) = (had(store::RECYCLED)?, had(store::REPLACED)?);
             match disk.outcome(open, operation, replaced) {
-                Ok(effect) => {
+                Ok(mut effect) => {
+                    if let Some(to) = to.as_ref().filter(|_| lost) {
+                        let arrived = effect.take().is_some();
+                        self.0.write(|db| {
+                            // The file that was to be lost is still there.
+                            db.execute(
+                                "DELETE FROM effects WHERE operation = ?1 AND path = ?2
+                                 AND +kind = ?3 AND NOT ?4",
+                                params![operation.id, store::to_blob(to), store::REPLACED, arrived],
+                            )
+                            .map_err(fail)
+                        })?;
+                    }
                     disk.remember(open, effect.as_ref());
                     self.0.write(|db| {
                         let (entry, step) = (operation.entry, operation.step);
@@ -229,6 +250,8 @@ impl Journal {
                     .is_ok();
             }
         }
+        let there = |folder: &Path| disk.disk.facts(folder).is_ok();
+        let binless = complete && self.0.is_binless(operation.id, disk.disk, there);
         self.0.write(|db| {
             if complete {
                 let amount = db
@@ -246,7 +269,8 @@ impl Journal {
                         },
                     )
                     .map_err(fail)?;
-                close(db, operation.id, operation.entry, End::Interrupted, amount)
+                let ids = (operation.id, operation.entry);
+                close(db, ids, End::Interrupted, amount, binless)
                     .map(drop)
                     .map_err(fail)
             } else {
@@ -318,14 +342,39 @@ impl Journal {
         Ok(true)
     }
 
-    /// Whether the operation moved what was at `path` to the recycle bin.
-    fn is_recycled(&self, operation: i64, path: &Path) -> Result<bool> {
+    /// Brings items back to their places in the recycle bin. Returns whether all are there.
+    fn put_back(&self, operation: i64, disk: &dyn Disk) -> Result<bool> {
+        let places = select(
+            &self.0.lock(),
+            "SELECT place, volume FROM aside WHERE operation = ?1",
+            [operation],
+            |row| {
+                let place = store::from_blob(&row.get::<_, Vec<u8>>(0)?);
+                Ok((place, row.get::<_, Option<i64>>(1)?.map(i64::cast_unsigned)))
+            },
+        )?;
+        let mut disk = Reachable::new(disk);
+        let mut back = |(place, volume): &(PathBuf, Option<u64>)| -> Found<()> {
+            let waits = aside(place);
+            if disk.facts(&waits, *volume)?.is_some() {
+                disk.rename(&waits, place)?;
+            }
+            Ok(())
+        };
+        // Those on other drives, too.
+        let left = places.iter().filter(|place| back(place).is_err()).count();
+        Ok(left == 0)
+    }
+
+    /// Whether the operation has an effect of this kind about what was at `path`: that it went to
+    /// the recycle bin, or is lost.
+    fn has_left(&self, operation: i64, path: &Path, kind: i64) -> Result<bool> {
         self.0
             .lock()
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM effects WHERE operation = ?1 AND path = ?2
                  AND kind = ?3 AND settled = 1)",
-                params![operation, store::to_blob(path), store::RECYCLED],
+                params![operation, store::to_blob(path), kind],
                 |row| row.get(0),
             )
             .map_err(fail)
@@ -508,6 +557,8 @@ impl<'a> Reachable<'a> {
                 let done = found.is_some_and(|f| (f.attributes ^ after) & changed == 0);
                 Ok(effect().filter(|_| done))
             }
+            // Is settled when it is recorded.
+            Effect::Replaced { .. } => Ok(effect()),
             Effect::Recycled { path, .. } => {
                 let there = self.facts(path, volume)?;
                 let still = |facts: Facts| open.item.is_some_and(|item| item.is(&facts));

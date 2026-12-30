@@ -134,6 +134,9 @@ impl Work for Restore {
             names: Some(&self.names),
             ..Transfer::new(tools, Mode::Restore)
         };
+        // What these replace goes to the same bins.
+        let places = entries.iter().map(|entry| entry.source.clone());
+        tools.disk.hold(&places.collect::<Vec<_>>());
         let mut entries = asking.ask_first(entries)?;
         // A folder and what was deleted from it before: the folder goes first. Of those with the
         // same name, the one that was deleted last gets it.
@@ -168,12 +171,18 @@ impl Work for Restore {
             }
             let mut outcome = Transfer {
                 names: Some(&self.names),
+                deleted: Some(&self.deleted),
                 ..Transfer::new(tools, Mode::Restore)
             }
             .run(ready, std::mem::take(&mut self.folders));
             self.folders = std::mem::take(&mut outcome.folders);
-            // Does nothing for those that are still there.
-            self.names.keys().for_each(|place| recycle::forget(place));
+            // Those that are still there may be beside the bin.
+            let gone = |place: &&PathBuf| {
+                let there = tools.disk.facts(place);
+                there.is_err_and(|e| e.kind() == ErrorKind::NotFound)
+            };
+            let gone = self.names.keys().filter(gone);
+            gone.for_each(|place| recycle::forget(place));
             let (failures, left) = split(outcome);
             errors.extend(failures);
             self.entries.extend(left);

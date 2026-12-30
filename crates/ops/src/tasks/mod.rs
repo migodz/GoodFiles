@@ -12,6 +12,7 @@ use crate::control::{Control, Speed};
 use crate::disk::Disk;
 use crate::elevated::Elevated;
 use crate::journal::{End, Journal, Step};
+use crate::room::Contents;
 use crate::transfer::{Conflicts, Rest};
 use crate::trouble;
 use crate::work::Work;
@@ -55,6 +56,8 @@ pub struct Plan {
     /// What the user asked for, when it can be sent to another place. May contain a password,
     /// so it is only kept in memory, and only until something is written.
     pub request: Option<Operation>,
+    /// The folder that the user chose for the items, for the events.
+    pub destination: Option<String>,
 }
 
 /// What the operations tell.
@@ -96,6 +99,8 @@ pub struct Task {
     inner: Mutex<Inner>,
     /// Keeps the statuses in order.
     telling: Mutex<()>,
+    /// What all attempts have put into the recycle bins.
+    recycled: Contents,
 }
 
 struct Inner {
@@ -114,8 +119,9 @@ struct Inner {
     request: Option<Operation>,
     /// Takes the place of this attempt, which ends without having changed anything.
     instead: Option<Plan>,
-    /// When the latest attempt began to work, for the events once their contract has it.
+    /// When the latest attempt began to work.
     started_ms: TimestampMs,
+    destination: Option<String>,
     /// Its number in the journal.
     entry: Option<u64>,
     /// Items that were left alone by the attempts before this one, and those that were given up.
@@ -193,6 +199,7 @@ impl Tasks {
                 request: plan.request,
                 instead: None,
                 started_ms: 0,
+                destination: plan.destination,
                 entry: None,
                 skipped: 0,
                 given_up: 0,
@@ -205,6 +212,7 @@ impl Tasks {
                 can_undo: false,
             }),
             telling: Mutex::default(),
+            recycled: Contents::default(),
         });
         state.tasks.insert(id, task.clone());
         let ended = |task: &&Arc<Task>| is_end(task.lock().attempt.state());

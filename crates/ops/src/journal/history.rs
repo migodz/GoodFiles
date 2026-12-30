@@ -28,7 +28,7 @@ impl Journal {
             &self.0.lock(),
             &format!(
                 "SELECT o.id, o.at_ms, o.summary, o.items, o.undone,
-                 o.undone = 0 AND o.passed = 0 AND {SETTLED} AND {HAS_EFFECTS},
+                 o.undone = 0 AND o.passed = 0 AND o.binless = 0 AND {SETTLED} AND {HAS_EFFECTS},
                  o.outcome, o.verified, o.bytes, o.skipped
                  FROM operations o WHERE o.step = 0 AND o.state != 0 AND o.id < ?1 AND {part}
                  ORDER BY o.id DESC LIMIT ?2"
@@ -74,7 +74,9 @@ impl Journal {
             Effect::Recycled { path, .. } | Effect::FolderRemoved { path, .. } => {
                 change(Some(path), None)
             }
-            Effect::Attributes { path, .. } => change(Some(path), Some(path)),
+            Effect::Attributes { path, .. } | Effect::Replaced { path } => {
+                change(Some(path), Some(path))
+            }
         });
         Ok(JournalChanges {
             changes: changes.collect(),

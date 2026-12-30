@@ -155,6 +155,10 @@ pub trait Disk: Send + Sync {
         self.facts(path).ok()?.id.map(|id| id.volume)
     }
 
+    /// These items of the recycle bin will be taken out by this operation, so nothing that is put
+    /// there before may cost them, see [`crate::room`].
+    fn hold(&self, _places: &[PathBuf]) {}
+
     /// Moves an item from its place in the recycle bin to a name that does not exist yet.
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()>;
 }

@@ -368,7 +368,9 @@ impl State {
                 }
                 Effect::Recycled { path: before, bin }
             }
-            other @ (Effect::Created { .. } | Effect::Attributes { .. }) => other,
+            other @ (Effect::Created { .. }
+            | Effect::Attributes { .. }
+            | Effect::Replaced { .. }) => other,
         };
         results.push((id, Some(effect)));
     }
@@ -417,7 +419,8 @@ fn place(effect: &Effect) -> &Path {
         | Effect::Moved { to: path, .. }
         | Effect::Recycled { path, .. }
         | Effect::Attributes { path, .. }
-        | Effect::FolderRemoved { path, .. } => path,
+        | Effect::FolderRemoved { path, .. }
+        | Effect::Replaced { path } => path,
     }
 }
 
@@ -427,7 +430,8 @@ fn place_mut(effect: &mut Effect) -> &mut PathBuf {
         | Effect::Moved { to: path, .. }
         | Effect::Recycled { path, .. }
         | Effect::Attributes { path, .. }
-        | Effect::FolderRemoved { path, .. } => path,
+        | Effect::FolderRemoved { path, .. }
+        | Effect::Replaced { path } => path,
     }
 }
 

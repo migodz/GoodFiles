@@ -142,7 +142,7 @@ impl Work for RestoreVersion {
         if self.copy.left().is_empty() {
             return Ok(errors);
         }
-        let disk = Careful::losing_nothing(tools.disk);
+        let disk = Careful::losing_only(tools.disk, HashSet::new());
         let mut failures = self.copy.run(&Tools {
             disk: &disk,
             ..*tools

@@ -4,6 +4,7 @@ use super::store::{self, Stored};
 use super::{AGAIN, Amount, DO, End, Inner, Known, REDO, UNDO, close, fail};
 use crate::disk::{Disk, Facts, FileId};
 use crate::effects::{Effect, Recorder, Stamp};
+use crate::room::aside;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use rusqlite::{Connection, OptionalExtension, params};
@@ -31,13 +32,18 @@ impl Running {
     /// Ends the operation, whose entry shows `end` and `amount` from now on when this is no
     /// undo or redo. Returns whether the entry can be undone now.
     ///
-    /// Announced changes that were not settled leave the operation unfinished, as a crash
-    /// would, and the next [`Journal::recover`](super::Journal::recover) settles them.
+    /// Announced changes that were not settled, and items that are still beside the recycle bin,
+    /// leave the operation unfinished, as a crash would, and the next
+    /// [`Journal::recover`](super::Journal::recover) settles them.
     pub fn conclude(mut self, end: End, amount: Amount) -> Result<bool> {
+        // Its drives were there a moment ago.
+        let binless = matches!(self.step, DO | AGAIN)
+            && self.journal.is_binless(self.id, &*self.disk, |_| true);
         let done = self.journal.write(|db| {
             let open: bool = db
                 .query_row(
-                    "SELECT EXISTS (SELECT 1 FROM effects WHERE operation = ?1 AND settled = 0)",
+                    "SELECT EXISTS (SELECT 1 FROM effects WHERE operation = ?1 AND settled = 0)
+                     OR EXISTS (SELECT 1 FROM aside WHERE operation = ?1)",
                     [self.id],
                     |row| row.get(0),
                 )
@@ -45,7 +51,8 @@ impl Running {
             if open {
                 return Err(ErrorCode::Internal.into());
             }
-            let can_undo = close(db, self.id, self.entry, end, amount).map_err(fail)?;
+            let ids = (self.id, self.entry);
+            let can_undo = close(db, ids, end, amount, binless).map_err(fail)?;
             if self.step == DO {
                 // Nothing happened, so there is nothing to tell.
                 db.execute(
@@ -104,7 +111,11 @@ impl Running {
             volume: None,
             item: None,
         };
-        let waiting = through.map(|path| self.disk.facts(path));
+        let waiting = through.map(|path| {
+            let there = self.disk.facts(path);
+            // An item of the recycle bin may be beside it for now.
+            there.or_else(|e| self.disk.facts(&aside(path)).map_err(|_| e))
+        });
         row.item = match waiting {
             Some(Ok(facts)) => {
                 row.complete = true;
@@ -123,7 +134,7 @@ impl Running {
                     row.taken = taken;
                     there
                 }
-                Effect::Attributes { .. } => None,
+                Effect::Attributes { .. } | Effect::Replaced { .. } => None,
             },
         };
         let id = row.item.and_then(|facts| facts.id);
@@ -243,6 +254,29 @@ impl Recorder for Running {
         self.journal.write(|db| {
             keep(db, effect.cast_signed(), stamp).map_err(fail)?;
             self.has_changed(db)
+        })
+    }
+
+    fn set_aside(&self, places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+        self.journal.write(|db| {
+            let mut insert = db
+                .prepare_cached("INSERT OR IGNORE INTO aside VALUES (?1, ?2, ?3)")
+                .map_err(fail)?;
+            for (place, volume) in places {
+                let volume = volume.map(u64::cast_signed);
+                insert
+                    .execute(params![self.id, store::to_blob(place), volume])
+                    .map_err(fail)?;
+            }
+            Ok(())
+        })
+    }
+
+    fn nothing_aside(&self) -> Result<()> {
+        self.journal.write(|db| {
+            db.execute("DELETE FROM aside WHERE operation = ?1", [self.id])
+                .map_err(fail)
+                .map(drop)
         })
     }
 

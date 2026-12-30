@@ -52,6 +52,8 @@ pub fn plan(
     let mut heavy = false;
     let mut recorded = true;
     let mut verified = false;
+    // A new folder gets items.
+    let mut filled = false;
     // Of an item that does not exist yet.
     let mut sample_kind = None;
     // Items of the recycle bin, whose paths there say nothing to the user.
@@ -156,6 +158,7 @@ pub fn plan(
             let parent = place_of(&parent)?;
             let items = paths(&items)?;
             heavy = copy || !same_drive(disk, &items, &parent);
+            filled = !items.is_empty();
             sources = vec![parent.join(&name)];
             sample_kind = Some(FileKind::Folder);
             let work = CreateFolder::new(&parent, &name, items, copy)?;
@@ -266,17 +269,13 @@ pub fn plan(
             right,
             changes,
             verify,
-            replace_for_good,
         } => {
             kind = OperationKind::Synchronise;
             let (left, right) = (place_of(&left)?, place_of(&right)?);
             heavy = true;
             verified = verify;
             (sources, target) = (vec![left.clone()], Some(right.clone()));
-            Box::new(
-                Synchronise::new(left, right, changes, verify)?
-                    .replacing_for_good(replace_for_good),
-            )
+            Box::new(Synchronise::new(left, right, changes, verify)?)
         }
         Operation::Restore {
             items,
@@ -315,6 +314,15 @@ pub fn plan(
             Box::new(EmptyRecycleBin::new(&recycle::choose(&scope)?)?)
         }
     };
+    // What is made for the items of `CreateFolder` is the only source of that kind.
+    let chosen = match &kind {
+        OperationKind::Copy | OperationKind::Move | OperationKind::Extract => target.as_ref(),
+        OperationKind::Create if filled => sources.first(),
+        _ => None,
+    };
+    let destination = chosen
+        .filter(|_| origin == Origin::User)
+        .map(|folder| shown(folder));
     let source = common_folder(&sources);
     let chosen_items = sources.len() + recycled.len();
     let sample = recycled.into_iter().chain(sources).next();
@@ -347,6 +355,7 @@ pub fn plan(
         rest,
         passes: false,
         request,
+        destination,
     })
 }
 
@@ -425,13 +434,14 @@ pub fn reversal(step: Step, reversal: crate::journal::Reversal, passes: bool) ->
         summary: reversal.summary,
         sample: None,
         step,
-        work: Box::new(Reverse::new(reversal.effects)),
+        work: Box::new(Reverse::new(reversal.effects).redoing(matches!(step, Step::Redo(_)))),
         heavy: false,
         recorded: true,
         verified: false,
         rest: None,
         passes,
         request: None,
+        destination: None,
     }
 }
 

@@ -10,7 +10,7 @@ use crate::work::{Tools, Work, take_chosen};
 use gf_contracts::ops::{Difference, DifferenceKind, FileFacts, Resolution, Side, SyncChange};
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, path_from_text, path_text};
 use gf_runtime::Result;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{OsStr, OsString};
 use std::io::ErrorKind;
 use std::path::{Component, Path, PathBuf};
@@ -343,8 +343,6 @@ pub struct Synchronise {
     left: PathBuf,
     right: PathBuf,
     verify: bool,
-    /// The user agreed that files are lost which the recycle bin does not take.
-    for_good: bool,
     todo: Vec<Todo>,
 }
 
@@ -385,14 +383,9 @@ impl Synchronise {
         Ok(Self {
             todo: changes.collect::<Result<_>>()?,
             verify,
-            for_good: false,
             left,
             right,
         })
-    }
-
-    pub fn replacing_for_good(self, for_good: bool) -> Self {
-        Self { for_good, ..self }
     }
 
     /// The entry and the facts of its source. Fails unless both sides are as they were compared.
@@ -438,14 +431,14 @@ impl Synchronise {
     /// Fails for a file that would be lost although the user has not agreed. `limits` are those
     /// of the folders, see [`Disk::bin_limit`].
     fn keep(
-        &self,
         tools: &Tools<'_>,
+        change: &Change,
         (entry, facts): (Entry, Facts),
         limits: &mut HashMap<PathBuf, Option<u64>>,
     ) -> Result<(Entry, Facts)> {
         let replaced = entry.decision.and_then(|decision| decision.about);
-        if let Some(replaced) = replaced.filter(|replaced| !self.for_good && !replaced.is_folder())
-        {
+        let asked = !change.chosen.replace_for_good;
+        if let Some(replaced) = replaced.filter(|replaced| asked && !replaced.is_folder()) {
             let folder = entry.target.parent().unwrap_or(&entry.target);
             let limit = match limits.get(folder) {
                 Some(limit) => *limit,
@@ -514,6 +507,7 @@ impl Work for Synchronise {
         let mut confirmed = Confirmed::new();
         let mut running = HashMap::new();
         let mut limits = HashMap::new();
+        let mut given_up = HashSet::new();
         for todo in std::mem::take(&mut self.todo) {
             tools.control.check()?;
             let change = match todo {
@@ -524,9 +518,12 @@ impl Work for Synchronise {
                 }
             };
             let entry = self.entry(tools, &change);
-            match entry.and_then(|entry| self.keep(tools, entry, &mut limits)) {
+            match entry.and_then(|entry| Self::keep(tools, &change, entry, &mut limits)) {
                 Ok((entry, facts)) => {
                     confirmed.insert(entry.source.clone(), facts);
+                    if change.chosen.replace_for_good {
+                        given_up.insert(entry.target.clone());
+                    }
                     running.insert(entry.source.clone(), change);
                     entries.push(entry);
                 }
@@ -545,7 +542,7 @@ impl Work for Synchronise {
             }
         }
         // The recycle bin may have become smaller since.
-        let disk = Careful::losing_nothing(tools.disk);
+        let disk = Careful::losing_only(tools.disk, given_up);
         let careful = Tools {
             disk: &disk,
             ..*tools
@@ -553,7 +550,7 @@ impl Work for Synchronise {
         let outcome = Transfer {
             verify: self.verify,
             exact: Some(&confirmed),
-            ..Transfer::new(if self.for_good { tools } else { &careful }, Mode::Copy)
+            ..Transfer::new(&careful, Mode::Copy)
         }
         .run(entries, vec![]);
         let (failures, failed) = split(outcome);
@@ -584,7 +581,6 @@ impl Work for Synchronise {
             left: self.left.clone(),
             right: self.right.clone(),
             verify: self.verify,
-            for_good: self.for_good,
             todo: take_chosen(&mut self.todo, chosen),
         }))
     }

@@ -26,7 +26,7 @@ pub struct Recycled {
 pub struct Settings {
     /// Otherwise Windows deletes at once.
     pub enabled: bool,
-    /// Size of the largest item that fits, if Windows tells.
+    /// Size of the largest item that fits. `None` when nobody knows.
     pub capacity: Option<u64>,
 }
 
@@ -114,6 +114,25 @@ fn record_of(place: &Path) -> Option<PathBuf> {
     // The rest is made of random letters and the original extension.
     let name = place.file_name()?.to_str()?;
     Some(place.with_file_name(format!("$I{}", name.get(2..)?)))
+}
+
+/// The contents of the record that belongs to an item in the bin.
+pub fn record(place: &Path) -> Option<Vec<u8>> {
+    std::fs::read(record_of(place)?).ok()
+}
+
+/// Writes a record again if it is gone, for an item that is back in the bin.
+pub fn remember(place: &Path, record: Option<&[u8]>) {
+    if let Some((path, record)) = record_of(place).zip(record)
+        && let Ok(mut file) = std::fs::File::create_new(path)
+    {
+        let _ = std::io::Write::write_all(&mut file, record);
+    }
+}
+
+/// When an item in the bin was deleted, in units of 100 ns since 1601.
+pub fn deleted(place: &Path) -> Option<i64> {
+    Some(origin(&record(place)?)?.1)
 }
 
 #[cfg(test)]

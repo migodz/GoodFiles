@@ -578,6 +578,16 @@ impl Recorder for Records<'_> {
         self.recorder.kept(effect, stamp)
     }
 
+    fn set_aside(&self, places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+        self.check()?;
+        self.recorder.set_aside(places)
+    }
+
+    fn nothing_aside(&self) -> Result<()> {
+        self.check()?;
+        self.recorder.nothing_aside()
+    }
+
     fn refine(&self, effect: u64, parts: &[Effect]) -> Result<Vec<u64>> {
         self.check()?;
         self.recorder.refine(effect, parts)

@@ -312,7 +312,7 @@ impl Run<'_> {
         }
         let stamp = Stamp::of(Path::new(""), &copied.copy);
         if let Some(id) = placed.effect {
-            // A file that took the place of another one for good cannot be undone.
+            // Undoing leaves a file that took the place of another one for good, see `clear`.
             let effect = with.arrival(source, &placed.to, stamp, moved);
             let effect = (kept && !placed.lost).then_some(effect);
             settled.push((id, effect));
@@ -324,9 +324,8 @@ impl Run<'_> {
         );
         match removed {
             Err(error) if !moved => {
-                if !kept {
-                    self.copied(&copied.item, -copied.bytes.cast_signed());
-                }
+                // It counts among the failures now, also when its copy is still there.
+                self.copied(&copied.item, -copied.bytes.cast_signed());
                 self.fail(copied.item, error);
             }
             _ => with.control.finished_item(),
@@ -527,7 +526,8 @@ impl Run<'_> {
         mut effect: Option<u64>,
     ) -> std::result::Result<Placed, NotPlaced> {
         let disk = self.with.disk;
-        let mut lost = false;
+        // The effect that says so.
+        let mut lost = None;
         let mut cleared = None;
         let _claim = clear.is_some().then(|| self.claim(wanted));
         if let Some((source, judged)) = &place.judged
@@ -539,15 +539,9 @@ impl Run<'_> {
             return Err(NotPlaced::Taken);
         }
         if let Some((id, existing)) = clear {
-            match self.clear(id, wanted, &existing) {
-                Ok(done) => cleared = Some(done),
-                Err(NotPlaced::Failed(error))
-                    if error.code == ErrorCode::NoRecycleBin
-                        && !place.folder
-                        && self.may_be_lost(wanted, &existing) =>
-                {
-                    lost = true;
-                }
+            match self.clear(id, wanted, &existing, !place.folder) {
+                Ok(Some(done)) => cleared = Some(done),
+                Ok(None) => lost = Some(id),
                 Err(reason) => {
                     self.settle(effect.map(|id| (id, None)).into_iter().collect());
                     return Err(reason);
@@ -559,7 +553,7 @@ impl Run<'_> {
                 // Before it happens, so that nobody takes the item for somebody else's.
                 self.with.conflicts.brought(&place.to);
             }
-            let result = if lost {
+            let result = if lost.is_some() {
                 disk.replace(&place.from, &place.to)
             } else {
                 disk.rename(&place.from, &place.to)
@@ -569,11 +563,12 @@ impl Run<'_> {
                     to: place.to,
                     effect,
                     cleared,
-                    lost,
+                    lost: lost.is_some(),
                     own: clear.is_some_and(|(_, existing)| existing.own),
                 });
             };
-            self.settle(effect.map(|id| (id, None)).into_iter().collect());
+            let withdrawn = effect.into_iter().chain(lost.take());
+            self.settle(withdrawn.map(|id| (id, None)).collect());
             let error = match e.kind() {
                 ErrorKind::AlreadyExists
                     if place.action == Some(Action::KeepBoth) && *number < NUMBERS =>
@@ -632,33 +627,53 @@ impl Run<'_> {
     }
 
     /// Frees a name whose recycling was announced as `effect`, if it still belongs to the item
-    /// for which that was decided. Needs a [`Claim`].
+    /// for which that was decided. `None` when the file there is to be lost instead, which needs
+    /// `file`: only a file can take its place in one step. Needs a [`Claim`].
     fn clear(
         &self,
         effect: u64,
         path: &Path,
         existing: &Existing,
-    ) -> std::result::Result<Cleared, NotPlaced> {
+        file: bool,
+    ) -> std::result::Result<Option<Cleared>, NotPlaced> {
         let disk = self.with.disk;
         let exact = self.with.exact.is_some();
+        // What has to be known about the bin is looked up before the last look at the item.
+        let _ = disk.bin_limit(path);
         let reason = match disk.facts(path) {
             Ok(facts) if !self.is_still(path, &facts, existing) => NotPlaced::Taken,
             Ok(_) => match disk.recycle(path) {
                 Ok(bin) => {
-                    return Ok(Cleared {
+                    return Ok(Some(Cleared {
                         effect,
                         bin: Some(bin),
-                    });
+                    }));
+                }
+                Err(error)
+                    if error.code == ErrorCode::NoRecycleBin
+                        && file
+                        && self.may_be_lost(path, existing) =>
+                {
+                    // Before it happens. Otherwise undoing after a crash would take away the only
+                    // file that is left.
+                    let path = path.to_owned();
+                    let lost = [(effect, Some(Effect::Replaced { path }))];
+                    match self.with.recorder.settle(&lost) {
+                        Ok(()) => return Ok(None),
+                        Err(error) => NotPlaced::Failed(error),
+                    }
                 }
                 Err(error) if error.code == ErrorCode::NotFound && !exact => {
-                    return Ok(Cleared { effect, bin: None });
+                    return Ok(Some(Cleared { effect, bin: None }));
                 }
                 // Another case than the one that was confirmed, which shows at the next look.
                 Err(error) if error.code == ErrorCode::NotFound => NotPlaced::Taken,
                 Err(error) => NotPlaced::Failed(error),
             },
             Err(e) if e.kind() == ErrorKind::NotFound && exact => NotPlaced::Taken,
-            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Cleared { effect, bin: None }),
+            Err(e) if e.kind() == ErrorKind::NotFound => {
+                return Ok(Some(Cleared { effect, bin: None }));
+            }
             Err(e) => NotPlaced::Failed(failed(&e, path)),
         };
         self.settle(vec![(effect, None)]);
@@ -693,7 +708,9 @@ impl Run<'_> {
     ) -> std::result::Result<Cleared, NotPlaced> {
         let ids = self.announce(&[(recycled(path, PathBuf::new()), None)]);
         let ids = ids.map_err(NotPlaced::Failed)?;
-        self.clear(ids.first().copied().unwrap_or_default(), path, existing)
+        let id = ids.first().copied().unwrap_or_default();
+        let cleared = self.clear(id, path, existing, false)?;
+        cleared.ok_or_else(|| NotPlaced::Failed(ErrorCode::Internal.into()))
     }
 
     /// Undoes [`Run::clear`] when the name is not used after all.

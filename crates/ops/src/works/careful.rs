@@ -16,8 +16,10 @@ pub struct Careful<'a> {
     /// What leaves this folder is copied. An item that is renamed keeps its permissions; a copy
     /// gets those of the folder in which it appears.
     apart: Option<&'a Path>,
-    /// Items that could not be recycled, if nothing may be replaced for good.
+    /// Items that could not be recycled, if only some may be replaced for good.
     kept: Option<Mutex<HashSet<PathBuf>>>,
+    /// Those that may.
+    given_up: HashSet<PathBuf>,
     coming: Option<&'a dyn Coming>,
 }
 
@@ -42,6 +44,7 @@ impl<'a> Careful<'a> {
             disk,
             apart: Some(folder),
             kept: None,
+            given_up: HashSet::new(),
             coming: None,
         }
     }
@@ -52,16 +55,18 @@ impl<'a> Careful<'a> {
             disk,
             apart: None,
             kept: None,
+            given_up: HashSet::new(),
             coming: Some(coming),
         }
     }
 
-    /// An item that the recycle bin does not take is not replaced.
-    pub fn losing_nothing(disk: &'a dyn Disk) -> Self {
+    /// An item that the recycle bin does not take is not replaced, except for `given_up`.
+    pub fn losing_only(disk: &'a dyn Disk, given_up: HashSet<PathBuf>) -> Self {
         Self {
             disk,
             apart: None,
             kept: Some(Mutex::default()),
+            given_up,
             coming: None,
         }
     }
@@ -93,7 +98,9 @@ impl Disk for Careful<'_> {
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         let recycled = self.disk.recycle(path);
         match (recycled, self.kept()) {
-            (Err(error), Some(mut kept)) if error.code == ErrorCode::NoRecycleBin => {
+            (Err(error), Some(mut kept))
+                if error.code == ErrorCode::NoRecycleBin && !self.given_up.contains(path) =>
+            {
                 kept.insert(path.to_owned());
                 // Where there is no recycle bin, a file would be replaced without one.
                 Err(ErrorInfo {
@@ -170,6 +177,9 @@ impl Disk for Careful<'_> {
     }
     fn recycled(&self, path: &Path, since: i64) -> io::Result<Option<PathBuf>> {
         self.disk.recycled(path, since)
+    }
+    fn hold(&self, places: &[PathBuf]) {
+        self.disk.hold(places);
     }
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
         self.disk.unrecycle(recycled, to)

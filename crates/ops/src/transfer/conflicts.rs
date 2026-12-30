@@ -77,7 +77,8 @@ pub(super) struct Held {
     pub identical: Option<bool>,
     /// The name that the item gets when both are kept.
     pub both: PathBuf,
-    /// The size of the largest file that can be kept when it is replaced; `None` for nothing.
+    /// The size of the largest file that can be kept when it is replaced; `None` for nothing, and
+    /// when the existing item is a folder that is too big.
     pub limit: Option<u64>,
 }
 
@@ -253,7 +254,7 @@ impl Conflicts {
 
     /// Asks the user, who sees the source as `known`. `both` is the name that the item gets
     /// when both are kept. Gives the item back when that was promised to another one meanwhile.
-    /// `limit` as in [`Disk::bin_limit`].
+    /// `limit` as in [`Held::limit`].
     pub(super) fn ask(
         &self,
         item: Item,
@@ -616,6 +617,10 @@ fn action(
         Resolution::Skip => Action::Skip,
         Resolution::KeepBoth => Action::KeepBoth,
         Resolution::Replace if chosen => Action::Replace(*taken),
+        // Which of two folders is newer says nothing about what is in them.
+        Resolution::KeepNewer if chosen && (incoming.is_folder() || existing.is_folder()) => {
+            return None;
+        }
         _ if incoming.is_folder() && existing.is_folder() => Action::Merge,
         _ if !chosen && (folder(incoming) || folder(existing)) => return None,
         Resolution::Merge => return None,

@@ -11,7 +11,11 @@
 //! 3. recycled items come back;
 //! 4. attributes are set back.
 //!
-//! Nothing is deleted for good except folders that are empty.
+//! Nothing is deleted for good except folders that are empty. Recycled items leave the recycle bin
+//! before a new one goes there, see [`crate::room`]. Where one is gone, because it was replaced for
+//! good or somebody emptied the bin, the item that took its place stays: one of the two is always
+//! left. Doing again what was undone never replaces for good: what the bin does not take fails
+//! alone.
 //!
 //! What an item needs that could not be done keeps that item from being touched. It is tried
 //! again together with what failed.
@@ -24,6 +28,7 @@ use crate::arrange::{Arrange, Relocation};
 use crate::effects::{Effect, Stamp};
 use crate::names::{folders, key};
 use crate::paths::{failed, shown};
+use crate::recycle;
 use crate::stamp::{stamp_of, stamp_without};
 use crate::transfer::Phase;
 use crate::work::{Tools, Work};
@@ -52,6 +57,7 @@ pub struct Reverse {
     partial: Vec<u64>,
     /// Items that were counted in this attempt.
     finished: i64,
+    redoing: bool,
 }
 
 struct Created {
@@ -108,7 +114,13 @@ impl Reverse {
             arrivals: HashSet::new(),
             partial: vec![],
             finished: 0,
+            redoing: false,
         }
+    }
+
+    /// Does again what was undone.
+    pub fn redoing(self, redoing: bool) -> Self {
+        Self { redoing, ..self }
     }
 
     /// Sorts the effects by what has to be done.
@@ -155,6 +167,7 @@ impl Reverse {
                     before,
                     after,
                 }),
+                Effect::Replaced { .. } => {}
             }
         }
         // A folder that comes back itself need not be created.
@@ -232,8 +245,8 @@ impl Reverse {
         Ok(())
     }
 
-    /// Recycles some items. Fails with `noRecycleBin` as soon as one of them would be deleted
-    /// for good; those that went before are in `gone`.
+    /// Recycles some items. When undoing, fails with `noRecycleBin` as soon as one of them would
+    /// be deleted for good; those that went before are in `gone`.
     fn take_group(
         &mut self,
         tools: &Tools<'_>,
@@ -272,7 +285,7 @@ impl Reverse {
                 Ok(bin) => bin,
                 Err(error) => {
                     settled.push((id, None));
-                    if error.code == ErrorCode::NoRecycleBin {
+                    if error.code == ErrorCode::NoRecycleBin && !self.redoing {
                         self.created.push(item);
                         result = Err(error);
                     } else {
@@ -306,8 +319,9 @@ impl Reverse {
     /// Takes items out of the recycle bin again, because not all of them could go there.
     fn bring_back(&mut self, tools: &Tools<'_>, gone: Vec<Gone>) {
         for Gone { item, id, bin } in gone.into_iter().rev() {
+            let deleted = recycle::deleted(&bin);
             if tools.disk.unrecycle(&bin, &item.path).is_ok() {
-                tools.watch.restored(&item.path, &item.path);
+                tools.watch.restored(&item.path, &item.path, deleted);
                 // In this order, or a crash in between would hide that it is there.
                 let _ = tools
                     .recorder
@@ -349,6 +363,12 @@ impl Reverse {
             .partition(|m| taken.contains(&key(m.to.as_os_str())));
         self.held = held;
         self.arrange.add(go);
+        // They are not empty, and what is in them has its own error.
+        let mut full = HashSet::new();
+        for item in &self.held {
+            full.extend(folders(&key(item.from.as_os_str())).map(<[u16]>::to_vec));
+        }
+        self.arrange.keep(&full);
         let result = self.arrange.run(tools);
         // An empty folder may have come back, or be gone, without this operation.
         let mut done = vec![];
@@ -482,9 +502,10 @@ impl Reverse {
         for (((item, path), id), (effect, _)) in items.into_iter().zip(ids).zip(changes) {
             tools.watch.current(&path);
             self.finished(tools);
+            let deleted = recycle::deleted(&item.bin);
             match tools.disk.unrecycle(&item.bin, &path) {
                 Ok(()) => {
-                    tools.watch.restored(&item.path, &path);
+                    tools.watch.restored(&item.path, &path, deleted);
                     settled.push((id, Some(effect)));
                     if path != item.path {
                         elsewhere.push(item.id);
@@ -600,9 +621,19 @@ impl Work for Reverse {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         if !self.effects.is_empty() {
             tools.watch.phase(Phase::Preparing);
-            let merges = check::check(tools, &self.effects)?;
+            let stays = check::settled(tools, &self.effects)?;
+            let taken_back = |(id, _): &&(u64, Effect)| !stays.contains_key(id);
+            let effects: Vec<_> = self.effects.iter().filter(taken_back).cloned().collect();
+            let merges = check::check(tools, &effects)?;
+            let left_alone = check::leave(tools, &self.effects, &stays)?;
+            tools.watch.total(left_alone as i64, 0);
+            (0..left_alone).for_each(|_| tools.control.finished_item());
+            tools.control.skipped_items(left_alone);
+            self.effects = effects;
             check::split(tools, &mut self.effects, merges)?;
             self.sort();
+            let places = self.recycled.iter().map(|item| item.bin.clone());
+            tools.disk.hold(&places.collect::<Vec<_>>());
         }
         tools.watch.phase(Phase::Running);
         let items = self.created.len() + self.recycled.len() + self.attributes.len();

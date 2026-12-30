@@ -17,6 +17,88 @@ use std::path::{Path, PathBuf};
 /// Moves of folders whose old folders exist, with what takes their place, see [`parts`].
 pub type Merges = Vec<(u64, Vec<Effect>)>;
 
+/// Effects that are not taken back, by their numbers, and the paths that they leave alone. `None`
+/// for one that is only about what is gone.
+pub type Stays = HashMap<u64, Option<PathBuf>>;
+
+/// Finds the items that took the place of others which cannot come back: those were replaced for
+/// good, or have left the recycle bin since.
+pub fn settled(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Stays> {
+    let arrival = |effect: &Effect| match effect {
+        Effect::Created { path, .. } | Effect::Moved { to: path, .. } => Some(path.clone()),
+        _ => None,
+    };
+    let mut stays = Stays::new();
+    let mut lost = HashSet::new();
+    let mut replaced = HashMap::new();
+    let mut moves = HashMap::new();
+    for (id, effect) in effects {
+        match effect {
+            Effect::Moved { from, to, .. } => {
+                moves.insert(key(to.as_os_str()), &**from);
+            }
+            Effect::Replaced { path } => {
+                stays.insert(*id, Some(path.clone()));
+                lost.insert(key(path.as_os_str()));
+            }
+            Effect::Recycled { path, bin } => {
+                replaced.insert(key(path.as_os_str()), (*id, bin));
+            }
+            _ => {}
+        }
+    }
+    let has_gone = |bin: &Path| {
+        let there = tools.disk.facts(bin);
+        bin.as_os_str().is_empty() || there.is_err_and(|e| e.kind() == ErrorKind::NotFound)
+    };
+    if !replaced.is_empty() {
+        for path in effects.iter().filter_map(|(_, effect)| arrival(effect)) {
+            tools.control.check()?;
+            let at = key(path.as_os_str());
+            // The folder around it may have come with the same operation.
+            let before = || key(before(&moves, &path).as_os_str());
+            let found = replaced.get(&at).or_else(|| replaced.get(&before()));
+            if let Some((id, bin)) = found
+                && has_gone(bin)
+            {
+                stays.insert(*id, None);
+                lost.insert(at);
+            }
+        }
+    }
+    if lost.is_empty() {
+        return Ok(stays);
+    }
+    // What was replaced for good in a later attempt can have been brought by the first one.
+    let mut told: HashSet<Vec<u16>> = HashSet::new();
+    told.extend(stays.values().flatten().map(|path| key(path.as_os_str())));
+    for (id, effect) in effects {
+        if let Some(path) = arrival(effect) {
+            let at = key(path.as_os_str());
+            if lost.contains(&at) {
+                stays.insert(*id, told.insert(at).then_some(path));
+            }
+        }
+    }
+    Ok(stays)
+}
+
+/// Notes in the journal which items stay. Returns how many.
+pub fn leave(tools: &Tools<'_>, effects: &[(u64, Effect)], stays: &Stays) -> Result<u64> {
+    let mut count = 0;
+    for (id, effect) in effects {
+        let Some(path) = stays.get(id) else { continue };
+        count += u64::from(path.is_some());
+        if !matches!(effect, Effect::Replaced { .. }) {
+            let replaced = path
+                .iter()
+                .map(|path| Effect::Replaced { path: path.clone() });
+            tools.recorder.refine(*id, &replaced.collect::<Vec<_>>())?;
+        }
+    }
+    Ok(count)
+}
+
 struct Check<'a, 't> {
     tools: &'a Tools<'t>,
     look: Look<'a>,
@@ -51,6 +133,7 @@ pub fn check(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Merges> {
                 paths.push(&**path);
                 (None, None)
             }
+            Effect::Replaced { .. } => (None, None),
         };
         leaving.extend(new.map(|path| key(path.as_os_str())));
         returning.extend(old.map(|path| key(path.as_os_str())));
@@ -149,6 +232,7 @@ impl Check<'_, '_> {
                     return Err(changed(path));
                 }
             }
+            Effect::Replaced { .. } => {}
         }
         Ok(None)
     }
@@ -189,12 +273,7 @@ impl Check<'_, '_> {
     /// The old path of an item that was recycled from a folder to which it had come with this
     /// operation.
     fn origin(&self, path: &Path) -> PathBuf {
-        let own = key(path.as_os_str());
-        let folder = folders(&own)
-            .zip(path.ancestors().skip(1))
-            .find_map(|(key, folder)| Some((*self.moves.get(key)?, folder)));
-        let old = folder.and_then(|(old, folder)| Some(old.join(path.strip_prefix(folder).ok()?)));
-        old.unwrap_or_else(|| path.to_owned())
+        before(&self.moves, path)
     }
 
     /// Fails when the folder of an old path neither exists nor comes back.
@@ -268,6 +347,17 @@ impl Check<'_, '_> {
         }
         Ok(parts)
     }
+}
+
+/// The path that something had before a folder around it moved. `moves` are old paths by the keys
+/// of the new ones.
+fn before(moves: &HashMap<Vec<u16>, &Path>, path: &Path) -> PathBuf {
+    let own = key(path.as_os_str());
+    let folder = folders(&own)
+        .zip(path.ancestors().skip(1))
+        .find_map(|(key, folder)| Some((*moves.get(key)?, folder)));
+    let old = folder.and_then(|(old, folder)| Some(old.join(path.strip_prefix(folder).ok()?)));
+    old.unwrap_or_else(|| path.to_owned())
 }
 
 fn changed(path: &Path) -> ErrorInfo {

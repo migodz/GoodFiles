@@ -49,6 +49,8 @@ pub struct Transfer<'a> {
     /// Sources that nobody knows by their path, and what is below them, are shown with
     /// another one.
     pub names: Option<&'a Names>,
+    /// When the sources that come from the recycle bin were deleted, in units of 100 ns since 1601.
+    pub deleted: Option<&'a HashMap<PathBuf, i64>>,
     /// For entries that someone confirmed with exactly these facts of their sources. Each is
     /// carried out as decided or fails: with `changed` when a side is not as it was, which is
     /// looked at again right before a file is replaced, and with `noRecycleBin` where the
@@ -87,8 +89,9 @@ pub trait Watch: Send + Sync {
     fn conflicts(&self);
     /// An item is there; the contents of a new folder may still follow.
     fn created(&self, path: &Path);
-    /// An item is back that was deleted from `from`, or a folder that is created again.
-    fn restored(&self, _from: &Path, to: &Path) {
+    /// An item is back that was deleted from `from`, or a folder that is created again. `deleted`
+    /// says when, in units of 100 ns since 1601.
+    fn restored(&self, _from: &Path, to: &Path, _deleted: Option<i64>) {
         self.created(to);
     }
     /// What had this name is gone. The item that takes its place is told right after this.
@@ -327,6 +330,7 @@ impl<'a> Transfer<'a> {
             verify: false,
             workers: WORKERS,
             names: None,
+            deleted: None,
             exact: None,
         }
     }
@@ -347,6 +351,13 @@ impl<'a> Transfer<'a> {
         )
     }
 
+    /// `source` can also lie in a folder that was deleted.
+    fn deleted_at(&self, source: &Path) -> Option<i64> {
+        let deleted = self.deleted?;
+        let mut paths = source.ancestors();
+        paths.find_map(|path| deleted.get(path).copied())
+    }
+
     /// Whether the sources go away.
     fn moving(&self) -> bool {
         self.mode != Mode::Copy
@@ -357,7 +368,8 @@ impl<'a> Transfer<'a> {
         if gone && self.mode == Mode::Move {
             self.watch.moved(source, target);
         } else if self.mode == Mode::Restore {
-            self.watch.restored(&self.known(source), target);
+            self.watch
+                .restored(&self.known(source), target, self.deleted_at(source));
         } else {
             self.watch.created(target);
         }

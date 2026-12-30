@@ -36,6 +36,9 @@ pub enum Effect {
     /// An empty folder that was deleted, for example because its contents moved into another
     /// one. `path` is meant as it was before the operation, like `from` of a move.
     FolderRemoved { path: PathBuf, attributes: u32 },
+    /// What had this path was lost for good to the item that has it now, so that one stays when
+    /// the rest is undone. Nothing else is recorded about its arrival.
+    Replaced { path: PathBuf },
 }
 
 /// Recognises whether an item is still as the operation left it.
@@ -96,6 +99,18 @@ pub trait Recorder: Send + Sync {
     /// Says that only a part of a folder went back to its old place. `stamp` is that of what is
     /// still at the new one, so that the effect that moved it there can be undone again.
     fn kept(&self, _effect: u64, _stamp: Stamp) -> Result<()> {
+        Err(ErrorCode::Unsupported.into())
+    }
+
+    /// Says that these items will leave their places in the recycle bin for those that
+    /// [`crate::room::aside`] tells. Returns when that is stored durably. After a crash they go
+    /// back.
+    fn set_aside(&self, _places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+        Err(ErrorCode::Unsupported.into())
+    }
+
+    /// Says that none of them is at such a place any more.
+    fn nothing_aside(&self) -> Result<()> {
         Err(ErrorCode::Unsupported.into())
     }
 

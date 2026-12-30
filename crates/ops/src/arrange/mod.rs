@@ -50,6 +50,8 @@ pub struct Arrange {
     refused: Vec<ErrorInfo>,
     /// The plan was found to be possible.
     checked: bool,
+    /// Folders that something else still keeps from being deleted.
+    kept: Vec<PathBuf>,
     track: Track,
     /// What the transfer engine could not do in the last attempt.
     entries: Vec<Entry>,
@@ -105,6 +107,13 @@ impl Arrange {
         self.list.moves.append(&mut moves);
     }
 
+    /// Deletes no folder with one of these keys in the next attempt.
+    pub fn keep(&mut self, folders: &HashSet<Vec<u16>>) {
+        self.list.removals.append(&mut self.kept);
+        let is_kept = |path: &mut PathBuf| folders.contains(&key(path.as_os_str()));
+        self.kept = self.list.removals.extract_if(.., is_kept).collect();
+    }
+
     /// Refuses everything because of one item.
     pub fn refuse(&mut self, error: ErrorInfo) {
         self.refused.push(error);
@@ -121,7 +130,8 @@ impl Arrange {
         let moves = self.list.moves.iter().map(|relocation| &*relocation.from);
         let entries = self.entries.iter().map(|entry| &*entry.source);
         let opened = self.opened.iter().map(Opened::source);
-        let removals = self.list.removals.iter().map(PathBuf::as_path);
+        let removals = self.list.removals.iter().chain(&self.kept);
+        let removals = removals.map(PathBuf::as_path);
         moves.chain(entries).chain(opened).chain(removals)
     }
 }
@@ -192,6 +202,7 @@ impl Work for Arrange {
             reversing: self.reversing,
             refused: vec![],
             checked: self.checked,
+            kept: vec![],
             track: self.track.clone(),
             entries,
             opened: self.opened.iter().map(Opened::again).collect(),

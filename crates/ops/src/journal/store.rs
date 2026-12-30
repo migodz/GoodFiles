@@ -54,6 +54,8 @@ CREATE TABLE operations (
     undone INTEGER NOT NULL DEFAULT 0,
     passed INTEGER NOT NULL DEFAULT 0,
     latest INTEGER NOT NULL DEFAULT 0,
+    -- For entries: whether something new is where no recycle bin could take it.
+    binless INTEGER NOT NULL DEFAULT 0,
     -- Whether it took something back that has no effect of its own.
     changed INTEGER NOT NULL DEFAULT 0
 ) STRICT;
@@ -92,6 +94,13 @@ CREATE TABLE staging (
     folder BLOB NOT NULL,
     volume INTEGER,
     PRIMARY KEY (operation, folder)
+) STRICT, WITHOUT ROWID;
+-- Places in the recycle bin whose items are kept beside it, see `room`.
+CREATE TABLE aside (
+    operation INTEGER NOT NULL REFERENCES operations(id) ON DELETE CASCADE,
+    place BLOB NOT NULL,
+    volume INTEGER,
+    PRIMARY KEY (operation, place)
 ) STRICT, WITHOUT ROWID;
 ";
 
@@ -294,6 +303,7 @@ pub const MOVED: i64 = 1;
 pub const RECYCLED: i64 = 2;
 pub const ATTRIBUTES: i64 = 3;
 pub const FOLDER_REMOVED: i64 = 4;
+pub const REPLACED: i64 = 5;
 
 /// In the order in which [`effect`] reads them.
 pub const COLUMNS: &str = "e.kind, e.path, e.other, e.a, e.b, e.digest";
@@ -306,13 +316,14 @@ impl Stored {
             Effect::Recycled { path, bin } => (RECYCLED, path, Some(bin)),
             Effect::Attributes { path, .. } => (ATTRIBUTES, path, None),
             Effect::FolderRemoved { path, .. } => (FOLDER_REMOVED, path, None),
+            Effect::Replaced { path } => (REPLACED, path, None),
         };
         let (a, b, digest) = match effect {
             Effect::Created { stamp, .. } | Effect::Moved { stamp, .. } => {
                 let (items, bytes, digest) = self::stamp(*stamp);
                 (items, bytes, Some(digest))
             }
-            Effect::Recycled { .. } => (0, 0, None),
+            Effect::Recycled { .. } | Effect::Replaced { .. } => (0, 0, None),
             Effect::Attributes { before, after, .. } => ((*before).into(), (*after).into(), None),
             Effect::FolderRemoved { attributes, .. } => ((*attributes).into(), 0, None),
         };
@@ -373,6 +384,7 @@ pub fn effect(row: &Row<'_>, at: usize) -> rusqlite::Result<Effect> {
             path: path(1)?,
             attributes: u32::try_from(a).unwrap_or_default(),
         },
+        REPLACED => Effect::Replaced { path: path(1)? },
         _ => return Err(rusqlite::Error::IntegralValueOutOfRange(at, kind)),
     })
 }

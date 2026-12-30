@@ -17,7 +17,7 @@ mod store;
 mod tests;
 
 use crate::disk::{Disk, Facts, FileId};
-use crate::effects::Effect;
+use crate::effects::{Effect, Stamp};
 use crate::{names, paths};
 use gf_contracts::ops::{OperationKind, OperationState, OperationSummary, Origin};
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -351,6 +351,18 @@ impl Journal {
         reversal(&db, found.ok_or(ErrorCode::NotFound)?, false)
     }
 
+    /// Whether undoing an entry can succeed, as far as the journal knows.
+    pub fn can_undo(&self, entry: u64) -> bool {
+        let has_bin = || {
+            self.0.lock().query_row(
+                "SELECT binless = 0 FROM operations WHERE id = ?1",
+                [entry.cast_signed()],
+                |row| row.get(0),
+            )
+        };
+        self.undoable_entry(&entry.to_string()).is_ok() && has_bin().unwrap_or_default()
+    }
+
     /// Leaves an entry out of [`Journal::undoable`] and [`Journal::redoable`], after its files
     /// turned out to be changed.
     pub fn pass_over(&self, entry: u64) -> Result<()> {
@@ -442,6 +454,27 @@ fn is_transfer(kind: OperationKind) -> bool {
 }
 
 impl Inner {
+    /// Whether an operation made something where no recycle bin is, which undoing would have to put
+    /// there. Leaves out folders that are not `there`, on a drive that was removed.
+    fn is_binless(&self, operation: i64, disk: &dyn Disk, there: impl Fn(&Path) -> bool) -> bool {
+        let (_, _, empty) = store::stamp(Stamp::empty_folder());
+        let created = select(
+            &self.lock(),
+            "SELECT path FROM effects WHERE operation = ?1 AND +kind = ?2 AND digest != ?3",
+            params![operation, store::CREATED, empty],
+            |row| Ok(store::from_blob(&row.get::<_, Vec<u8>>(0)?)),
+        );
+        // What it made inside of its own folders is on the same drive.
+        let mut folders = HashSet::new();
+        created.unwrap_or_default().iter().any(|path| {
+            let folder = path.parent().unwrap_or(path);
+            !folder.ancestors().any(|above| folders.contains(above))
+                && folders.insert(folder.to_owned())
+                && there(folder)
+                && disk.bin_limit(path).is_none()
+        })
+    }
+
     fn lock(&self) -> MutexGuard<'_, Connection> {
         self.db.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -487,9 +520,10 @@ impl Drop for Inner {
 const SETTLED: &str =
     "NOT EXISTS (SELECT 1 FROM operations r WHERE r.entry = o.id AND r.state = 0)";
 
-/// Condition on an entry `o`: it did something that is not undone.
+/// Condition on an entry `o`: it did something that is not undone and can be. What was replaced for
+/// good cannot.
 const HAS_EFFECTS: &str = "EXISTS (SELECT 1 FROM operations p JOIN effects e ON e.operation = p.id
-    WHERE p.entry = o.id AND p.step != 1 AND e.reversed = 0)";
+    WHERE p.entry = o.id AND p.step != 1 AND e.reversed = 0 AND +e.kind != 5)";
 
 fn reversal(db: &Connection, entry: i64, undone: bool) -> Result<Reversal> {
     let summary = db
@@ -537,7 +571,8 @@ fn is_superseded(
     // Paths of the entry, and whether the change concerns what is below them, too.
     let mut own: HashMap<Vec<u16>, bool> = HashMap::new();
     let mut above = HashSet::new();
-    for (path, deep) in effects.iter().flat_map(|(_, effect)| touched(effect)) {
+    let moving = |(_, effect): &&(u64, Effect)| !matches!(effect, Effect::Replaced { .. });
+    for (path, deep) in (effects.iter().filter(moving)).flat_map(|(_, effect)| touched(effect)) {
         let key = names::key(path.as_os_str());
         for folder in names::folders(&key) {
             if !above.insert(folder.to_vec()) {
@@ -573,7 +608,9 @@ fn is_superseded(
 /// Paths that an effect changed, and whether that concerns everything below them.
 fn touched(effect: &Effect) -> impl Iterator<Item = (&PathBuf, bool)> {
     let (first, second, deep) = match effect {
-        Effect::Created { path, .. } | Effect::Recycled { path, .. } => (path, None, true),
+        Effect::Created { path, .. }
+        | Effect::Recycled { path, .. }
+        | Effect::Replaced { path } => (path, None, true),
         Effect::Moved { from, to, .. } => (from, Some(to), true),
         Effect::Attributes { path, .. } | Effect::FolderRemoved { path, .. } => (path, None, false),
     };
@@ -584,13 +621,21 @@ fn touched(effect: &Effect) -> impl Iterator<Item = (&PathBuf, bool)> {
 }
 
 /// Ends an operation and updates its entry. Returns whether the entry can be undone.
-fn close(db: &Connection, id: i64, entry: i64, end: End, amount: Amount) -> rusqlite::Result<bool> {
+/// `binless` as [`Inner::is_binless`] says.
+fn close(
+    db: &Connection,
+    (id, entry): (i64, i64),
+    end: End,
+    amount: Amount,
+    binless: bool,
+) -> rusqlite::Result<bool> {
     let step: i64 = db.query_row(
         "UPDATE operations SET state = ?2, owner = NULL WHERE id = ?1 RETURNING step",
         params![id, end as i64],
         |row| row.get(0),
     )?;
     db.execute("DELETE FROM staging WHERE operation = ?1", [id])?;
+    db.execute("DELETE FROM aside WHERE operation = ?1", [id])?;
     // An attempt that changed nothing leaves the entry where it was in the order of undoing.
     db.execute(
         &format!(
@@ -603,6 +648,10 @@ fn close(db: &Connection, id: i64, entry: i64, end: End, amount: Amount) -> rusq
     )?;
     if step == DO || step == AGAIN {
         // What was only renamed has a size, too.
+        db.execute(
+            "UPDATE operations SET binless = 1 WHERE id = ?1 AND ?2",
+            params![entry, binless],
+        )?;
         db.execute(
             &format!(
                 "UPDATE operations AS o SET at_ms = ?2, outcome = ?3, items = ?4,
@@ -626,7 +675,7 @@ fn close(db: &Connection, id: i64, entry: i64, end: End, amount: Amount) -> rusq
         )?;
     }
     db.query_row(
-        &format!("SELECT {HAS_EFFECTS} FROM operations o WHERE o.id = ?1"),
+        &format!("SELECT o.binless = 0 AND {HAS_EFFECTS} FROM operations o WHERE o.id = ?1"),
         [entry],
         |row| row.get(0),
     )

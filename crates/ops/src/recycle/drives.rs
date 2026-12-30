@@ -57,10 +57,11 @@ pub fn has_bin(root: &Path) -> bool {
 
 /// What Windows gives a bin for which nobody has chosen a capacity: a tenth of the first 40 GB of
 /// the drive, and a twentieth of the rest.
-pub fn usual_capacity(root: &Path) -> Option<u64> {
+fn usual_capacity(root: &Path) -> Option<u64> {
     let size = size(root)?;
     let first = size.min(40 << 30);
-    Some(first / 10 + (size - first) / 20)
+    // In whole megabytes, as it writes it into its settings.
+    Some((first / 10 + (size - first) / 20) >> 20 << 20)
 }
 
 /// The path of a drive in the form that ends with a slash.
@@ -157,7 +158,10 @@ pub fn settings(root: &Path) -> Settings {
     let megabytes = || Some(u64::from(chosen("MaxCapacity")?) << 20);
     Settings {
         enabled: !off(policy("NoRecycleFiles")) && !off(chosen("NukeOnDelete")),
-        capacity: policy("RecycleBinSize").and_then(share).or_else(megabytes),
+        capacity: match policy("RecycleBinSize") {
+            Some(percent) => share(percent),
+            None => megabytes().or_else(|| usual_capacity(root)),
+        },
     }
 }
 

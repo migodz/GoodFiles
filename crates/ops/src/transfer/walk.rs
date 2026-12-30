@@ -9,6 +9,7 @@ use crate::disk::{Facts, FileId};
 use crate::effects::Stamp;
 use crate::names::{SLASH, key};
 use crate::paths::{failed, shown};
+use crate::room;
 use crate::trouble;
 use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -410,7 +411,12 @@ impl<'a> Walk<'a> {
             Err(mut item) => {
                 let folder = item.facts.is_folder();
                 let known = with.known(&item.source);
-                let limit = self.bin_limit(&item.target);
+                let mut limit = self.bin_limit(&item.target);
+                if existing.is_folder() {
+                    let mut step = || with.control.check();
+                    let fits = room::fits(with.disk, &item.target, limit, &mut step);
+                    limit = limit.filter(|_| fits);
+                }
                 loop {
                     let both = self.run.free_name(&item.target, folder, &mut 2);
                     match with
@@ -586,7 +592,12 @@ impl<'a> Walk<'a> {
             return run.fail_or_repeat(item, error);
         };
         if cleared.as_ref().is_some_and(Cleared::is_done) {
-            with.watch.replaced(&wanted);
+            if with.moving() {
+                // The new folder is told when all of it is there.
+                with.watch.removed(&wanted);
+            } else {
+                with.watch.replaced(&wanted);
+            }
         }
         run.settle(cleared.map(|c| c.result(&wanted)).into_iter().collect());
         if root.is_some() {

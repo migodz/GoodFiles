@@ -2,16 +2,17 @@
 
 use super::{Out, Shared, Task};
 use crate::control::Control;
+use crate::disk::since_1970;
 use crate::names::folders;
 use crate::names::key;
 use crate::paths::shown;
 use crate::transfer::{Conflicts, Found, Phase, Watch};
-use gf_contracts::TaskId;
 use gf_contracts::ops::{
     ChecksumAlgorithm, Checksums, Conflict, Difference, Differences, FileChecksum, ItemsChanged,
-    OperationState, PathChange, PauseReason, SpeedPoint,
+    OperationState, PathChange, PauseReason, RestoredItem, SpeedPoint,
 };
-use std::collections::{HashSet, VecDeque};
+use gf_contracts::{TaskId, TimestampMs};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -258,6 +259,8 @@ pub struct Reporter<'a> {
     shared: &'a Arc<Shared>,
     task: &'a Arc<Task>,
     attempt: Arc<Attempt>,
+    started_ms: TimestampMs,
+    destination: Option<String>,
     group: Mutex<Group>,
     /// Keeps the groups in order.
     sending: Mutex<()>,
@@ -273,8 +276,9 @@ struct Group {
     /// Where something is after the changes so far, and where something was before them.
     now: HashSet<Vec<u16>>,
     before: HashSet<Vec<u16>>,
-    /// Like `created`, for items that were deleted before, with the paths from then.
-    restored: Vec<PathChange>,
+    restored: Vec<RestoredItem>,
+    /// What was replaced, by the key of its path, until its successor is told.
+    replaced: HashMap<Vec<u16>, String>,
     together: bool,
     algorithm: Option<ChecksumAlgorithm>,
     checksums: Vec<FileChecksum>,
@@ -283,10 +287,16 @@ struct Group {
 
 impl<'a> Reporter<'a> {
     pub fn new(shared: &'a Arc<Shared>, task: &'a Arc<Task>, attempt: Arc<Attempt>) -> Self {
+        let (started_ms, destination) = {
+            let inner = task.lock();
+            (inner.started_ms, inner.destination.clone())
+        };
         Self {
             shared,
             task,
             attempt,
+            started_ms,
+            destination,
             group: Mutex::default(),
             sending: Mutex::default(),
             closed: Mutex::new(false),
@@ -371,14 +381,21 @@ impl<'a> Reporter<'a> {
             return;
         }
         let mut ready = std::mem::take(&mut *group);
+        if all {
+            ready
+                .removed
+                .extend(ready.replaced.drain().map(|(_, path)| path));
+        } else {
+            group.replaced = std::mem::take(&mut ready.replaced);
+        }
         drop(group);
         let task = TaskId(self.task.id);
         if ready.len() > 0 {
-            // The contract does not tell them apart yet.
-            let restored = ready.restored.into_iter().map(|change| change.to);
-            ready.created.extend(restored);
             self.shared.send(Out::Items(ItemsChanged {
                 task,
+                started_ms: self.started_ms,
+                destination: self.destination.clone(),
+                restored: ready.restored,
                 created: ready.created,
                 moved: ready.moved,
                 removed: ready.removed,
@@ -407,6 +424,20 @@ impl<'a> Reporter<'a> {
 impl Group {
     fn len(&self) -> usize {
         self.created.len() + self.restored.len() + self.moved.len() + self.removed.len()
+    }
+
+    /// An item gets this path. What it replaces is told in the same group.
+    fn arrives(&mut self, at: Vec<u16>) {
+        if let Some(path) = self.replaced.remove(&at) {
+            self.removed.push(path);
+            self.before.insert(at.clone());
+        }
+        self.now.insert(at);
+    }
+
+    /// Whether what is replaced here was itself told in this group.
+    fn replaces_again(&self, at: &[u16]) -> bool {
+        self.replaced.contains_key(at) && (self.is_new(at) || self.before.contains(at))
     }
 
     /// Whether something came to this path, or to a folder around it, in this group.
@@ -452,43 +483,46 @@ impl Watch for Reporter<'_> {
         let at = key(path.as_os_str());
         self.add(
             |group| {
+                group.arrives(at.clone());
                 group.created.push(shown(path));
-                group.now.insert(at.clone());
             },
-            |_| false,
+            |group| group.replaces_again(&at),
         );
     }
 
-    fn restored(&self, from: &Path, to: &Path) {
+    fn restored(&self, from: &Path, to: &Path, deleted: Option<i64>) {
         let at = key(to.as_os_str());
         self.add(
             |group| {
-                group.restored.push(PathChange {
+                group.arrives(at.clone());
+                group.restored.push(RestoredItem {
                     from: shown(from),
                     to: shown(to),
+                    deleted_ms: deleted.map(since_1970),
                 });
-                group.now.insert(at);
             },
-            |_| false,
+            // What was there went before, and may be the very item that comes back now.
+            |group| group.replaces_again(&at) || group.before.contains(&at),
         );
     }
 
     fn replaced(&self, path: &Path) {
-        self.removed(path);
+        let at = key(path.as_os_str());
+        self.lock().replaced.insert(at, shown(path));
     }
 
     fn moved(&self, from: &Path, to: &Path) {
         let (before, now) = (key(from.as_os_str()), key(to.as_os_str()));
         self.add(
             |group| {
+                group.arrives(now.clone());
                 group.moved.push(PathChange {
                     from: shown(from),
                     to: shown(to),
                 });
-                group.now.insert(now);
                 group.before.insert(before.clone());
             },
-            |group| group.is_new(&before),
+            |group| group.is_new(&before) || group.replaces_again(&now),
         );
     }
 

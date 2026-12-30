@@ -31,7 +31,10 @@ impl Portable {
         let used = bin.as_ref().and_then(|bin| fs::read_dir(bin).ok());
         let number = |item: io::Result<fs::DirEntry>| {
             let name = item.ok()?.file_name();
-            name.to_str()?.split_once('-')?.0.parse::<u32>().ok()
+            let name = name.to_str()?;
+            // An item beside the bin keeps its number.
+            let name = name.strip_prefix("~gf-kept-").unwrap_or(name);
+            name.split_once('-')?.0.parse::<u32>().ok()
         };
         let last = used.and_then(|used| used.filter_map(number).max());
         let first = last.map_or(0, |last| last + 1);

@@ -7,6 +7,7 @@ use crate::effects::{Effect, Recorder, Stamp};
 use crate::elevated::{Elevated, Records};
 use crate::journal::{Amount, End, Running, Step};
 use crate::paths::from_text;
+use crate::room::Room;
 use crate::transfer::describe;
 use crate::trouble;
 use crate::work::Tools;
@@ -257,6 +258,7 @@ impl Shared {
             recorder: while_there.as_ref().map_or(recorder, |records| records),
             reporter,
         };
+        let room = Room::new(&*disk, &noting, &attempt.control, &task.recycled);
         let mut ended = Ended::default();
         for mut part in parts {
             if ended.cancelled || ended.whole.is_some() {
@@ -267,7 +269,7 @@ impl Shared {
                 continue;
             };
             let result = work.run(&Tools {
-                disk: &*disk,
+                disk: &room,
                 control: &attempt.control,
                 recorder: &noting,
                 watch: reporter,
@@ -286,6 +288,7 @@ impl Shared {
                 }
             }
         }
+        room.close();
         let new: usize = ended.failed.iter().map(|(_, errors)| errors.len()).sum();
         let new = if ended.whole.is_some() { 0 } else { new as u64 };
         let done = attempt.control.items().saturating_sub(new);
@@ -382,7 +385,7 @@ impl Shared {
         };
         let can_undo = finished.unwrap_or_else(|| {
             let _ = self.journal.recover();
-            self.journal.undoable_entry(&entry.to_string()).is_ok()
+            self.journal.can_undo(entry)
         });
         // Nothing is kept about quick changes that did not happen.
         let is_there = can_undo || self.journal.has(entry);
@@ -393,7 +396,7 @@ impl Shared {
 
     /// An operation was undone, or made again. What it had failed to do is not tried any more.
     fn taken_back(&self, entry: u64) {
-        let can_undo = self.journal.undoable_entry(&entry.to_string()).is_ok();
+        let can_undo = self.journal.can_undo(entry);
         let tasks: Vec<_> = self.lock().tasks.values().cloned().collect();
         for task in tasks {
             let mut inner = task.lock();
@@ -422,6 +425,7 @@ impl Shared {
             inner.sample = plan.sample;
             inner.verified = plan.verified;
             inner.request = plan.request;
+            inner.destination = plan.destination;
             inner.next = plan.step;
             inner.turns.push_back(Turn::first(plan.work));
         } else if inner.turns.is_empty() {
@@ -566,6 +570,14 @@ impl Recorder for Noting<'_> {
 
     fn kept(&self, effect: u64, stamp: Stamp) -> Result<()> {
         self.recorder.kept(effect, stamp)
+    }
+
+    fn set_aside(&self, places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+        self.recorder.set_aside(places)
+    }
+
+    fn nothing_aside(&self) -> Result<()> {
+        self.recorder.nothing_aside()
     }
 
     fn refine(&self, effect: u64, parts: &[Effect]) -> Result<Vec<u64>> {

@@ -22,6 +22,7 @@ mod paths;
 mod recycle;
 mod rename;
 mod reverse;
+mod room;
 mod shortcut;
 mod stamp;
 mod tasks;
