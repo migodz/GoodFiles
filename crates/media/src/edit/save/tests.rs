@@ -1,5 +1,7 @@
 //! Nothing here touches a file outside of a temporary folder.
 
+mod following;
+
 use super::*;
 use crate::edit::disk::{Step, fail_at, run_at};
 use crate::edit::isolated;
@@ -386,9 +388,9 @@ fn an_original_belongs_to_the_contents_and_not_to_the_name() {
     let (moved, copied) = (scratch.path("b.jpg"), scratch.path("c.jpg"));
     std::fs::rename(&path, &moved).unwrap();
     std::fs::copy(&moved, &copied).unwrap();
-    // Another file in the old place has nothing to do with it.
+    // Another file in the old place may be the same one, saved by another program.
     scratch.write("a.jpg", &photo("two"));
-    assert!(scratch.edited(&path).is_none());
+    assert_eq!(scratch.edited(&path).unwrap().edit, None);
     for path in [&moved, &copied] {
         assert_eq!(scratch.edit_of(path), Some(turned(1)));
         scratch.restore(path).unwrap();

@@ -11,6 +11,7 @@ use super::disk::{
 };
 use crate::pictures::Version;
 use gf_contracts::media::{EditedImage, ImageEdit};
+use gf_contracts::ops::ItemsChanged;
 use gf_contracts::{ErrorCode, ErrorInfo, path_from_text, path_text};
 use gf_runtime::CancelToken;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Row, params};
@@ -635,6 +636,10 @@ impl Originals {
             forget(database, id)
         });
     }
+
+    /// Follows what `ops` does to the files.
+    #[allow(dead_code)]
+    pub fn follow(&self, _changed: &ItemsChanged) {}
 
     /// Copies the database, so that a damaged one can be replaced. For when nothing else is
     /// to be done.
