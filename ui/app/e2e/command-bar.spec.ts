@@ -204,6 +204,8 @@ test("a search that failed can be tried again, also with the keyboard", async ({
   await start(page, { bar: "xmjh", state: "search-fails" });
   await expect(page.getByRole("heading", { name: "搜索未完成" })).toBeVisible();
   const retry = page.getByRole("button", { name: "重试" });
+  // The conditions come first.
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect(retry).toBeFocused();
   await page.keyboard.press("Enter");
@@ -272,11 +274,15 @@ test("Tab goes around the field and the buttons, and typing is never lost", asyn
   await page.keyboard.press("Escape");
   const clear = page.getByRole("button", { name: "清除搜索记录" });
   await expect(clear).toBeVisible();
-  for (const key of ["Tab", "Shift+Tab"]) {
-    await page.keyboard.press(key);
-    await expect(clear).toBeFocused();
+  const conditions = page.getByRole("button", { name: "全部位置" });
+  const stops = [field(page), conditions, clear, field(page)];
+  for (const stop of stops.slice(1)) {
     await page.keyboard.press("Tab");
-    await expect(field(page)).toBeFocused();
+    await expect(stop).toBeFocused();
+  }
+  for (const stop of stops.toReversed().slice(1)) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(stop).toBeFocused();
   }
 });
 

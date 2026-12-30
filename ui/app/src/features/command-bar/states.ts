@@ -24,6 +24,11 @@ export default [
     shows: { role: "dialog", message: "command-bar.emptyScopeAll" },
   },
   {
+    name: "command-bar-empty-folder",
+    query: { ...folder, bar: "htzx", within: "D:\\工作\\秋季画册项目" },
+    shows: { role: "dialog", message: "command-bar.action.searchAll" },
+  },
+  {
     name: "command-bar-failed",
     query: { ...folder, bar: "xmjh", state: "search-fails" },
     shows: { role: "dialog", message: "command-bar.failedTitle" },

@@ -25,6 +25,7 @@ const results = (id: SearchResults["id"], total: number): SearchResults => ({
   skipped: 0,
   ignored: [],
   error: null,
+  ignored: [],
 });
 
 interface Sent {

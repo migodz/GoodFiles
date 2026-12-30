@@ -13,20 +13,26 @@ import {
 import { useShallow } from "zustand/react/shallow";
 import { needsKey, shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
+import { locationAt, useLocations } from "../../core/locations";
+import { folderName } from "../../core/navigation";
+import { ConditionsRow } from "../search/conditions-row";
 import css from "./command-bar.module.css";
-import type { Item } from "./items";
+import type { ActionItem, Item } from "./items";
 import { loadPictures } from "./pictures";
 import { parentFolder } from "./place-text";
 import { Preview } from "./preview";
 import { Row } from "./row";
 import {
+  type Asked,
   clearHistory,
   closeCommandBar,
+  isBehind,
   itemsOf,
   itemWithShortcut,
   run,
   runCurrent,
   searchAgain,
+  setConditions,
   setText,
   step,
   useCommandBar,
@@ -86,7 +92,8 @@ export function CommandBar() {
       ref={dialog}
       className={css.dialog}
       aria-label={t("command-bar.label")}
-      onClose={closeCommandBar}
+      // It is told late: a command may have opened the bar again by now.
+      onClose={() => !dialog.current?.open && closeCommandBar()}
       onKeyDown={(event) => onKeyDown(event, input)}
       onMouseDown={onMouseDown}
       onClick={(event) => {
@@ -96,13 +103,22 @@ export function CommandBar() {
       }}
     >
       <Field input={input} />
+      <Conditions />
       <Content />
       <Footer />
     </dialog>
   );
 }
 
+function Conditions() {
+  const conditions = useCommandBar((bar) => bar.conditions);
+  return <ConditionsRow conditions={conditions} onChange={setConditions} />;
+}
+
 function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | null>): void {
+  // Whoever types means the field. It has the keyboard before the letter arrives.
+  const types = event.key.length === 1 && event.key !== " " && !event.ctrlKey && !event.metaKey;
+  if ((types && !event.altKey) || event.keyCode === 229) input.current?.focus();
   // These belong to the input method; the last one only ends its composition.
   if (event.nativeEvent.isComposing || event.keyCode === 229) return;
   const pressed = shortcutOf(event.nativeEvent);
@@ -135,7 +151,9 @@ function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | nul
 
 /** Around the field and the buttons. The list is no stop: the arrow keys choose in it. */
 function stepFocus(dialog: Element, by: 1 | -1): void {
-  const stops = [...dialog.querySelectorAll<HTMLElement>("input, button:not(:disabled)")];
+  const stops = [
+    ...dialog.querySelectorAll<HTMLElement>("input, button:not(:disabled, [tabindex='-1'])"),
+  ];
   const at = stops.indexOf(document.activeElement as HTMLElement);
   stops[(Math.max(at, 0) + by + stops.length) % stops.length]?.focus();
 }
@@ -180,7 +198,7 @@ function Content() {
   const { shown, nothing, total, more, failed, incomplete, searching } = useCommandBar(
     useShallow(({ shown, groups, total, more, failed, incomplete, searching }) => ({
       shown,
-      nothing: shown !== "" && groups.length === 0 && !more,
+      nothing: shown !== null && !more && (groups[0]?.id ?? "actions") === "actions",
       total,
       more,
       failed,
@@ -188,11 +206,16 @@ function Content() {
       searching,
     })),
   );
-  const settled = shown !== "" && !more && !searching;
-  const empty = failed ? <Failed /> : <Nothing text={shown} incomplete={incomplete} />;
+  const settled = shown !== null && !more && !searching;
   return (
     <>
-      {nothing ? empty : <Results />}
+      {!nothing || !shown ? (
+        <Results />
+      ) : failed ? (
+        <Failed />
+      ) : (
+        <Nothing asked={shown} incomplete={incomplete} />
+      )}
       <p className={css.announced} role="status">
         {searching && t("command-bar.searching")}
         {settled &&
@@ -293,7 +316,7 @@ function Results() {
                     id={optionId(index++)}
                     item={item}
                     current={item.key === current}
-                    detailed={shown !== ""}
+                    detailed={shown !== null}
                   />
                 ))}
               </div>
@@ -311,9 +334,14 @@ const REST_MS = Number.parseInt(tokens.delay.preview, 10);
 /** So much of a long search fits in the title. */
 const TITLE_LENGTH = 24;
 
-function Nothing({ text, incomplete }: { text: string; incomplete: boolean }) {
+function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
   const { t } = useText();
-  const letters = [...text.trim()];
+  const { groups, current } = useCommandBar(
+    useShallow(({ groups, current }) => ({ groups, current })),
+  );
+  const locations = useLocations(({ items }) => items);
+  const { within } = asked.conditions;
+  const letters = [...asked.text.trim()];
   const query =
     letters.length > TITLE_LENGTH
       ? `${letters.slice(0, TITLE_LENGTH).join("")}…`
@@ -323,10 +351,53 @@ function Nothing({ text, incomplete }: { text: string; incomplete: boolean }) {
       <span className={css.badge}>
         <MagnifyingGlass size={28} aria-hidden />
       </span>
-      <h2 className={css.nothingTitle}>{t("command-bar.emptyTitle", { query })}</h2>
+      <h2 className={css.nothingTitle}>
+        {query ? t("command-bar.emptyTitle", { query }) : t("command-bar.noneMeets")}
+      </h2>
       <p className={css.nothingScope}>
-        {t(incomplete ? "command-bar.indexing" : "command-bar.emptyScopeAll")}
+        {incomplete
+          ? t("command-bar.indexing")
+          : within === null
+            ? t("command-bar.emptyScopeAll")
+            : t("command-bar.emptyScope", {
+                folder: locationAt(within, locations)?.label ?? folderName(within),
+              })}
       </p>
+      <div id={LIST} role="listbox" aria-label={t("command-bar.actions")} className={css.actions}>
+        {itemsOf(groups).map(
+          (item, index) =>
+            item.kind === "action" && (
+              <Action
+                key={item.key}
+                id={optionId(index)}
+                item={item}
+                current={item.key === current}
+              />
+            ),
+        )}
+      </div>
+    </div>
+  );
+}
+
+function Action({ id, item, current }: { id: string; item: ActionItem; current: boolean }) {
+  const { t } = useText();
+  const { icon: Glyph, shortcut } = item;
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the field handles all keys
+    <div
+      id={id}
+      role="option"
+      aria-selected={current}
+      className={css.action}
+      onClick={() => run(item)}
+    >
+      <Glyph size={20} aria-hidden />
+      <span className={css.actionText}>
+        <strong>{t(`command-bar.action.${item.id}`)}</strong>
+        <span>{t(`command-bar.action.${item.id}Text`)}</span>
+      </span>
+      <Keys shortcut={shortcut} />
     </div>
   );
 }
@@ -368,12 +439,12 @@ function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label:
 function Footer() {
   const { t } = useText();
   const { shown, groups, current, typed, behind } = useCommandBar(
-    useShallow(({ shown, groups, current, text, searching }) => ({
-      shown,
-      groups,
-      current,
-      typed: text !== "",
-      behind: searching && text !== shown,
+    useShallow((bar) => ({
+      shown: bar.shown,
+      groups: bar.groups,
+      current: bar.current,
+      typed: bar.text !== "",
+      behind: bar.searching && isBehind(bar),
     })),
   );
   // While the list still belongs to an earlier text, Enter waits for the new one.
@@ -381,7 +452,7 @@ function Footer() {
   return (
     <footer className={css.footer}>
       <span className={css.count}>
-        {behind ? <Searching /> : shown === "" ? <Start /> : <Count />}
+        {behind ? <Searching /> : shown === null ? <Start /> : <Count />}
       </span>
       {/* From right to left, so that the first ones go when there is no room. */}
       <span className={css.hints}>

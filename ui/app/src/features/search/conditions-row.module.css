@@ -1,0 +1,45 @@
+.row {
+  display: flex;
+  flex: none;
+  height: 43px;
+  padding: 0 20px;
+  gap: 7px;
+  border-bottom: 1px solid var(--line);
+}
+
+.anchor {
+  display: contents;
+}
+
+/* All of them fit beside each other, also with long names in a narrow window. */
+.value {
+  overflow: hidden;
+  max-width: clamp(80px, 13vw, 220px);
+  text-overflow: ellipsis;
+}
+
+.days {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 10px;
+  gap: 12px 10px;
+}
+
+/* As quiet as the other icons in fields. */
+.days ::-webkit-calendar-picker-indicator {
+  opacity: 0.6;
+}
+
+.reversed {
+  grid-column: 1 / -1;
+  margin: 0;
+  color: var(--danger);
+  font-size: var(--text-size-caption);
+}
+
+.buttons {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 6px;
+}
