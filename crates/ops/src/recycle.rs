@@ -22,10 +22,12 @@ pub struct Recycled {
 }
 
 #[cfg(windows)]
-pub use windows_only::{empty, latest, list, place, purge, recycle, unrecycle};
+pub use windows_only::{
+    empty, forget, latest, list, original, place, purge, recycle, unrecycle,
+};
 
 #[cfg(not(windows))]
-pub use elsewhere::{empty, list, place, purge, recycle, unrecycle};
+pub use elsewhere::{empty, forget, list, original, place, purge, recycle, unrecycle};
 
 /// Contents of an `$I…` file: size, time of deletion and original path. `None` when it is
 /// damaged or of an unknown version.
@@ -95,6 +97,12 @@ mod elsewhere {
     pub fn place(_id: &str) -> Result<PathBuf> {
         absent()
     }
+
+    pub fn original(_place: &Path) -> Result<PathBuf> {
+        absent()
+    }
+
+    pub fn forget(_place: &Path) {}
 
     pub fn list() -> Vec<Recycled> {
         vec![]
@@ -244,10 +252,7 @@ mod windows_only {
             )
         }
         .map_err(|e| io::Error::from_raw_os_error(com::failed(&e).os_code.map_or(0, win32)))?;
-        // Windows ignores a record without its item, so a failure here changes nothing.
-        if let Some(record) = record_of(place) {
-            let _ = std::fs::remove_file(record);
-        }
+        forget(place);
         let shown = com::wide(&shown(to));
         let event = if folder { SHCNE_MKDIR } else { SHCNE_CREATE };
         // SAFETY: With `SHCNF_PATHW` the first value is a text that ends with a zero.
@@ -279,6 +284,26 @@ mod windows_only {
             Ok(path)
         } else {
             Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(id))
+        }
+    }
+
+    /// Where an item of the recycle bin came from.
+    pub fn original(place: &Path) -> Result<PathBuf> {
+        let record = record_of(place).ok_or(ErrorCode::InvalidRequest)?;
+        std::fs::symlink_metadata(place).map_err(|e| failed(&e, place))?;
+        let bytes = std::fs::read(&record).map_err(|e| failed(&e, place))?;
+        let (_, _, original) =
+            origin(&bytes).ok_or_else(|| ErrorInfo::new(ErrorCode::Corrupt).at(shown(place)))?;
+        exact(Path::new(&OsString::from_wide(&original)))
+    }
+
+    /// Deletes what the recycle bin knows about an item that is no longer in it. Windows
+    /// ignores a record without its item, so a failure changes nothing.
+    pub fn forget(place: &Path) {
+        let gone = std::fs::symlink_metadata(place)
+            .is_err_and(|error| error.kind() == io::ErrorKind::NotFound);
+        if let Some(record) = record_of(place).filter(|_| gone && is_place(place)) {
+            let _ = std::fs::remove_file(record);
         }
     }
 

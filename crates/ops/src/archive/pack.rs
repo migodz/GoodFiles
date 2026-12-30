@@ -144,8 +144,9 @@ impl Found {
         waiting.reverse();
         while let Some((path, parent, name)) = waiting.pop() {
             control.check()?;
-            // The new archive may be inside a folder that is being packed.
-            if path == output {
+            // The new archive may be inside a folder that is being packed, in a folder of its own.
+            let own = output.parent() == Some(&*path) && names::is_temporary(&name);
+            if path == output || own {
                 continue;
             }
             match self.add(&path, parent.as_deref(), &name) {

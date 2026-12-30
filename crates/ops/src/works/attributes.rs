@@ -1,0 +1,159 @@
+use super::{GROUP, count_one, expect, walk};
+use crate::effects::Effect;
+use crate::paths::failed;
+use crate::transfer::Phase;
+use crate::work::{Tools, Work};
+use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
+use std::path::{Path, PathBuf};
+
+const READ_ONLY: u32 = 0x1;
+const HIDDEN: u32 = 0x2;
+
+/// Sets or clears attributes. Read-only is for files alone: on a folder it protects nothing, and
+/// marks one that has a special icon or name.
+pub struct SetAttributes {
+    /// With everything inside, when the second value says so.
+    items: Vec<(PathBuf, bool)>,
+    read_only: Option<bool>,
+    hidden: Option<bool>,
+}
+
+struct Change {
+    path: PathBuf,
+    before: u32,
+    after: u32,
+}
+
+impl SetAttributes {
+    pub fn new(
+        items: Vec<PathBuf>,
+        read_only: Option<bool>,
+        hidden: Option<bool>,
+        recursive: bool,
+    ) -> Self {
+        // Those inside others would be changed twice.
+        let items = if recursive {
+            super::outermost(items)
+        } else {
+            items
+        };
+        Self {
+            items: items.into_iter().map(|item| (item, recursive)).collect(),
+            read_only,
+            hidden,
+        }
+    }
+
+    fn after(&self, before: u32, folder: bool) -> u32 {
+        let wanted = [
+            (READ_ONLY, self.read_only.filter(|_| !folder)),
+            (HIDDEN, self.hidden),
+        ];
+        wanted
+            .into_iter()
+            .fold(before, |attributes, (bit, wish)| match wish {
+                Some(true) => attributes | bit,
+                Some(false) => attributes & !bit,
+                None => attributes,
+            })
+    }
+
+    fn apply(
+        &mut self,
+        tools: &Tools<'_>,
+        changes: Vec<Change>,
+        errors: &mut Vec<ErrorInfo>,
+    ) -> Result<()> {
+        let effect = |change: &Change| Effect::Attributes {
+            path: change.path.clone(),
+            before: change.before,
+            after: change.after,
+        };
+        let announced: Vec<_> = changes.iter().map(|c| (effect(c), None)).collect();
+        let ids = tools.recorder.announce(&announced)?;
+        let mut settled = vec![];
+        for (change, id) in changes.into_iter().zip(ids) {
+            let result = tools.control.check().and_then(|()| {
+                tools.watch.current(&change.path);
+                let set = tools.disk.set_attributes(&change.path, change.after);
+                set.map_err(|e| failed(&e, &change.path))
+            });
+            settled.push((id, result.is_ok().then(|| effect(&change))));
+            match result {
+                Err(error) if error.code == ErrorCode::Cancelled => {}
+                Err(error) => {
+                    errors.push(error);
+                    self.items.push((change.path, false));
+                    tools.control.finished_item();
+                }
+                Ok(()) => tools.control.finished_item(),
+            }
+        }
+        let _ = tools.recorder.settle(&settled);
+        tools.control.check()
+    }
+}
+
+impl Work for SetAttributes {
+    fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
+        let Tools { disk, control, .. } = *tools;
+        let mut errors = vec![];
+        let mut found = vec![];
+        tools.watch.phase(Phase::Preparing);
+        for (item, deep) in std::mem::take(&mut self.items) {
+            match disk.facts(&item) {
+                Ok(facts) if deep => {
+                    expect(tools, &item, &facts, |_| 0)?;
+                    found.push((item, facts, true));
+                }
+                Ok(facts) => {
+                    tools.watch.total(1, 0);
+                    found.push((item, facts, false));
+                }
+                Err(e) => {
+                    count_one(tools);
+                    errors.push(failed(&e, &item));
+                    self.items.push((item, deep));
+                }
+            }
+        }
+        tools.watch.phase(Phase::Running);
+        let mut changes = vec![];
+        for (item, facts, deep) in found {
+            let mut problems = vec![];
+            let mut each = |path: &Path, facts: &crate::disk::Facts| {
+                let after = self.after(facts.attributes, facts.is_folder());
+                if after == facts.attributes {
+                    control.finished_item();
+                    return Ok(());
+                }
+                changes.push(Change {
+                    path: path.to_owned(),
+                    before: facts.attributes,
+                    after,
+                });
+                if changes.len() < GROUP {
+                    return Ok(());
+                }
+                self.apply(tools, std::mem::take(&mut changes), &mut problems)
+            };
+            let unread = if deep {
+                walk(tools, &item, &facts, &mut each)?
+            } else {
+                each(&item, &facts)?;
+                vec![]
+            };
+            errors.extend(problems);
+            for (folder, error) in unread {
+                errors.push(error);
+                self.items.push((folder, true));
+            }
+        }
+        if !changes.is_empty() {
+            self.apply(tools, changes, &mut errors)?;
+        }
+        control.check()?;
+        Ok(errors)
+    }
+}
