@@ -24,7 +24,7 @@
   {"id": "ai-rename", "title": "AI 批量重命名", "group": "ai", "size": [1440, 900], "board": "4-Rename", "titleEn": "AI batch rename"},
   {"id": "ai-organise", "title": "AI 整理", "group": "ai", "size": [1440, 900], "board": "4-Organise", "titleEn": "AI organize"},
   {"id": "context-menu", "title": "右键菜单", "group": "operations", "size": [1440, 900], "board": "5-Context", "titleEn": "Context menu"},
-  {"id": "menus", "title": "工具栏与标签页菜单", "group": "operations", "size": [1860, 620], "board": "5-Menus", "titleEn": "Toolbar and tab menus"},
+  {"id": "menus", "title": "工具栏与标签页菜单", "group": "operations", "size": [1888, 620], "board": "5-Menus", "titleEn": "Toolbar and tab menus"},
   {"id": "transfers", "title": "传输", "group": "operations", "size": [1440, 900], "board": "5-Transfer", "titleEn": "Transfers"},
   {"id": "conflict", "title": "同名文件处理", "group": "operations", "size": [1440, 900], "board": "5-Conflict", "titleEn": "Files with the same name"},
   {"id": "delete-confirm", "title": "永久删除", "group": "operations", "size": [1440, 900], "board": "5-Delete", "titleEn": "Permanent deletion"},
