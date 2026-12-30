@@ -1,0 +1,23 @@
+[package]
+name = "gf-worker-process"
+description = "goodfiles-worker: runs what must not harm the application"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "goodfiles-worker"
+path = "src/main.rs"
+
+[dependencies]
+gf-worker.workspace = true
+
+[dev-dependencies]
+gf-contracts.workspace = true
+gf-runtime.workspace = true
+
+[lints]
+workspace = true
