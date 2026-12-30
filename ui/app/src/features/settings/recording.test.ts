@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { pressedOf, problemOf } from "./recording";
+import { isUsable, pressedOf, problemOf } from "./recording";
 
 const event = (key: string, code: string, held: Partial<KeyboardEvent> = {}) =>
   ({ key, code, ...held }) as KeyboardEvent;
@@ -19,21 +19,36 @@ test.each(["Alt+Tab", "Alt+F4", "Ctrl+Alt+Delete", "Win+E", "Ctrl+Win+F"])(
   (shortcut) => expect(problemOf(shortcut)).toBe("system"),
 );
 
-test.each(["Ctrl+Dead", "Ctrl+CapsLock", "Ctrl+AudioVolumeUp", "Ctrl+Unidentified", "F25"])(
-  "%s is no key for a shortcut",
-  (shortcut) => expect(problemOf(shortcut)).toBe("invalid"),
-);
+test.each([
+  ["Dead", "BracketLeft"],
+  ["CapsLock", "CapsLock"],
+  ["AudioVolumeUp", "AudioVolumeUp"],
+  ["Unidentified", ""],
+])("%s is no key for a shortcut", (key, code) => {
+  expect(isUsable(event(key, code, { ctrlKey: true }), false)).toBe(false);
+});
+
+test("a shortcut for every application needs a key that the host can tell apart", () => {
+  const usable = (key: string, code: string) =>
+    [false, true].map((all) => isUsable(event(key, code), all));
+  expect(usable("k", "KeyK")).toEqual([true, true]);
+  expect(usable("PageDown", "PageDown")).toEqual([true, true]);
+  expect(usable("+", "NumpadAdd")).toEqual([true, false]);
+  expect(usable("ö", "Semicolon")).toEqual([true, false]);
+});
 
 test("a shortcut for every application takes nothing that others need", () => {
   const global = (shortcut: string) => problemOf(shortcut, { everywhere: true });
-  expect(["Ctrl+Alt+F", "Alt+Space", "Shift+F5", "Alt+F24"].map(global)).toEqual(
+  expect(["Ctrl+Alt+F", "Alt+Space", "Ctrl+Space", "Alt+F24"].map(global)).toEqual(
     Array(4).fill(null),
   );
-  expect(["F5", "Shift+G", "Space"].map(global)).toEqual(Array(3).fill("invalid"));
+  expect(["F5", "Shift+F5", "Shift+G", "Space"].map(global)).toEqual(Array(4).fill("invalid"));
   expect(["F12", "Ctrl+F12", "Alt+F4", "Ctrl+Alt+Shift+Tab"].map(global)).toEqual(
     Array(4).fill("system"),
   );
   expect(problemOf("Alt+Space")).toBe("system");
+  expect(global("Ctrl+C")).toBe("common");
+  expect(problemOf("Ctrl+C")).toBeNull();
 });
 
 test("keys that are held alone are the beginning of a shortcut", () => {

@@ -48,11 +48,21 @@ async function setGlobalShortcut(shortcut: string | null): Promise<Problem | nul
   return null;
 }
 
+const USUAL = "Ctrl+Alt+F";
+
+const messages: Record<Problem, string> = {
+  invalid: "settings.shortcuts.invalidGlobal",
+  system: "settings.shortcuts.conflictSystem",
+  common: "settings.shortcuts.conflictCommon",
+  taken: "settings.shortcuts.conflictInUse",
+};
+
 /** The shortcut that works in every application. The host keeps it. */
 export function GlobalShortcut({ name }: { name: string }) {
   const { t } = useText();
   const { shortcut, active, unavailable } = useGlobalShortcut();
   const [recording, setRecording] = useState(false);
+  const [storing, setStoring] = useState(false);
   const [problem, setProblem] = useState<Problem | null>(null);
   const row = useRef<HTMLSpanElement>(null);
   const back = useRef(false);
@@ -63,18 +73,10 @@ export function GlobalShortcut({ name }: { name: string }) {
     row.current?.querySelector("button")?.focus();
   }, [recording]);
 
-  const start = () => {
-    setProblem(null);
-    setRecording(true);
-  };
   const stop = (keepsKeyboard: boolean) => {
     back.current = keepsKeyboard;
+    setProblem(null);
     setRecording(false);
-  };
-  const messages = {
-    invalid: "settings.shortcuts.invalidGlobal",
-    system: "settings.shortcuts.conflictSystem",
-    taken: "settings.shortcuts.taken",
   };
   const note = recording
     ? t(problem ? messages[problem] : "settings.shortcuts.recordHint")
@@ -85,19 +87,24 @@ export function GlobalShortcut({ name }: { name: string }) {
     <SettingRow
       name={name}
       note={note}
-      warning={recording ? problem !== null : note !== undefined}
+      tone={
+        problem === "invalid" ? "danger" : problem || (!recording && note) ? "warning" : undefined
+      }
       disabled={Boolean(unavailable)}
     >
       <span ref={row} className={css.keys}>
         {recording ? (
           <Recorder
             everywhere
+            usual={shortcut === USUAL ? undefined : USUAL}
             label={t(`${name}.title`)}
             describedBy={`${name}.note`}
             onProblem={setProblem}
             onCancel={() => stop(document.activeElement !== document.body)}
             onRecord={async (next) => {
+              setStoring(true);
               const refused = await setGlobalShortcut(next);
+              setStoring(false);
               const here = row.current?.contains(document.activeElement) ?? false;
               if (!refused) stop(here);
               // Somebody has gone on, and no longer looks here.
@@ -116,13 +123,14 @@ export function GlobalShortcut({ name }: { name: string }) {
                 icon={PencilSimple}
                 size={15}
                 label={t("settings.shortcuts.edit")}
-                describedBy={`${name}.note`}
+                describedBy={unavailable ? undefined : `${name}.note`}
+                aria-busy={storing || undefined}
                 disabled={Boolean(unavailable)}
                 reason={unavailable ? t(unavailable) : undefined}
-                onClick={start}
+                onClick={() => setRecording(true)}
               />
             ) : (
-              <Button size="compact" onClick={start}>
+              <Button size="compact" busy={storing} onClick={() => setRecording(true)}>
                 {t("settings.shortcuts.reassign")}
               </Button>
             )}

@@ -133,6 +133,40 @@ test("a change that Windows refuses returns, and a notice says why", async ({ pa
   await expect(manager).not.toBeChecked();
 });
 
+test("running in the background is taken back as a whole", async ({ page }) => {
+  await start(page, "general", { state: "settings-full" });
+  const background = dialog(page).getByRole("switch", { name: "登录 Windows 后在后台运行" });
+  await background.click();
+  await expect(dialog(page).getByRole("alert")).toContainText("设置未能保存");
+  await expect(background).not.toHaveAttribute("aria-busy");
+  await expect(background).toBeChecked();
+  // Windows was asked to take its part back as well.
+  await dialog(page).getByRole("tab", { name: "预览" }).click();
+  await dialog(page).getByRole("tab", { name: "常规" }).click();
+  await expect(background).not.toHaveAttribute("aria-busy");
+  await expect(background).toBeChecked();
+});
+
+test("the example of a date moves on after midnight", async ({ page }) => {
+  await page.clock.install({ time: new Date(2026, 11, 30, 23, 59, 30) });
+  await start(page, "files");
+  const absolute = row(page, "files.dateFormat").getByRole("radio").last();
+  await expect(absolute).toHaveText("2026/12/29 11:08");
+  await page.clock.runFor(60_000);
+  await expect(absolute).toHaveText("2026/12/30 11:08");
+});
+
+test("a list is as wide as the design has it", async ({ page }) => {
+  await start(page, "preview");
+  // Not that on screen: the window is still growing.
+  const width = (element: HTMLElement | SVGElement) => (element as HTMLElement).offsetWidth;
+  const list = dialog(page).getByRole("combobox", { name: "网络位置中的文件" });
+  expect(await list.evaluate(width)).toBe(132);
+  await dialog(page).getByRole("tab", { name: "常规" }).click();
+  const first = dialog(page).getByRole("combobox", { name: "启动时显示" });
+  expect(await first.evaluate(width)).toBe(200);
+});
+
 test.describe("the global shortcut", () => {
   const field = (page: Page) =>
     dialog(page).getByRole("button", { name: "“全局搜索快捷键”的新快捷键" });
@@ -170,21 +204,27 @@ test.describe("the global shortcut", () => {
     await start(page, "general");
     await edit(page).click();
     const note = row(page, "general.globalShortcut").locator("[id$='.note']");
-    // Would go to the search field otherwise.
-    await page.keyboard.press("Control+f");
+    // Would open the command bar otherwise.
+    await page.keyboard.press("Control+k");
     await expect(field(page)).toBeHidden();
-    await expect(keys(page)).toHaveText("CtrlF");
+    await expect(keys(page)).toHaveText("CtrlK");
+    await expect(page.getByRole("dialog")).toHaveCount(1);
     await edit(page).click();
     await page.keyboard.press("g");
     await expect(note).toHaveText("全局快捷键须包含 Ctrl 或 Alt");
     await expect(field(page)).toBeFocused();
     await page.keyboard.press("Alt+F4");
     await expect(note).toHaveText("此快捷键由 Windows 保留，请使用其他组合。");
-    await page.keyboard.press("Control+CapsLock");
-    await expect(note).toHaveText("全局快捷键须包含 Ctrl 或 Alt");
+    await page.keyboard.press("Control+c");
+    await expect(note).toHaveText("此快捷键在其他应用中常用，请使用其他组合。");
     await page.keyboard.press("Shift+F9");
+    await expect(note).toHaveText("全局快捷键须包含 Ctrl 或 Alt");
+    // Does something of its own, and is no key for this.
+    await page.keyboard.press("Control+CapsLock");
+    await expect(field(page)).toHaveText("请按下新的快捷键");
+    await page.keyboard.press("Control+F9");
     await expect(field(page)).toBeHidden();
-    await expect(keys(page)).toHaveText("ShiftF9");
+    await expect(keys(page)).toHaveText("CtrlF9");
   });
 
   test("Esc keeps the shortcut, Backspace takes it away", async ({ page }) => {
@@ -207,12 +247,41 @@ test.describe("the global shortcut", () => {
     await edit(page).click();
     await page.keyboard.press("Control+Alt+g");
     await expect(row(page, "general.globalShortcut")).toContainText(
-      "此快捷键已被其他应用使用，请使用其他组合。",
+      "此快捷键已被其他应用占用，请使用其他组合。",
     );
     await expect(dialog(page).getByRole("alert")).toBeHidden();
     await expect(field(page)).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(keys(page)).toHaveText("CtrlAltF");
+  });
+
+  test("the usual one is one press away", async ({ page }) => {
+    await start(page, "general");
+    const usual = dialog(page).getByRole("button", { name: "恢复默认" });
+    await edit(page).click();
+    await expect(usual).toHaveCount(0);
+    await page.keyboard.press("Control+Alt+k");
+    await expect(field(page)).toBeHidden();
+    await edit(page).click();
+    await page.keyboard.press("Tab");
+    await expect(usual).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(keys(page)).toHaveText("CtrlAltK");
+    await edit(page).click();
+    await usual.click();
+    await expect(field(page)).toBeHidden();
+    await expect(keys(page)).toHaveText("CtrlAltF");
+    await expect(edit(page)).toBeFocused();
+  });
+
+  test("a key whose release got lost does not stop the recording", async ({ page }) => {
+    await start(page, "general");
+    await edit(page).click();
+    await field(page).dispatchEvent("keydown", { key: "j", code: "KeyJ", ctrlKey: true });
+    await expect(keys(page)).toHaveText("CtrlJ");
+    await page.keyboard.press("Control+Alt+k");
+    await expect(field(page)).toBeHidden();
+    await expect(keys(page)).toHaveText("CtrlAltK");
   });
 
   test("stays when the new one cannot be stored", async ({ page }) => {
@@ -269,12 +338,10 @@ test("what depends on another setting says so", async ({ page }) => {
   await start(page, "files");
   const files = dialog(page).getByRole("switch", { name: "受保护的系统文件" });
   await expect(files).toHaveAccessibleDescription(/需要先显示隐藏的项目。/);
-  // Scrolling takes a tooltip away, so it has to be over.
-  await files.evaluate(async (element) => {
-    element.scrollIntoView({ block: "center" });
-    for (let i = 0; i < 2; i++) await new Promise(requestAnimationFrame);
-  });
-  await files.focus();
+  // On the way it scrolls into view.
+  await dialog(page).getByRole("switch", { name: "隐藏的项目" }).focus();
+  await page.keyboard.press("Tab");
+  await expect(files).toBeFocused();
   await expect(page.getByText("需要先显示隐藏的项目。")).toBeVisible();
   await page.keyboard.press("Space");
   await expect(files).not.toBeChecked();

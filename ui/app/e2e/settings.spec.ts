@@ -350,7 +350,7 @@ test("every result leads to a setting", async ({ page }) => {
       await result.click();
       await expect(page.locator("[data-found]")).toHaveCount(1);
       // The title of a group leads to the first setting in it.
-      const focused = "[data-found] :focus, section:has(> h3[data-found]) :focus";
+      const focused = "[data-found] :focus, section:has(> [data-found]) :focus";
       await expect(dialog(page).locator(focused)).toHaveCount(1);
     }
   }

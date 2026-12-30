@@ -1,8 +1,9 @@
-import { Keys } from "@goodfiles/kit";
+import { Button, Keys } from "@goodfiles/kit";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { on } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import css from "./recorder.module.css";
-import { heldOf, type Problem, pressedOf, problemOf } from "./recording";
+import { heldOf, isUsable, type Problem, pressedOf, problemOf, startRecording } from "./recording";
 
 interface Props {
   /** Name of what the shortcut is for. */
@@ -19,20 +20,36 @@ interface Props {
   /** The combination cannot be used. */
   onProblem: (problem: Problem | null) => void;
   onCancel: () => void;
+  /** The one that it has by default, when it has another one now. */
+  usual?: string | undefined;
 }
 
 /** Stands in the place of the keys and waits for new ones. No command runs meanwhile. */
 export function Recorder(props: Props) {
-  const { label, describedBy, everywhere = false, onRecord, onProblem, onCancel } = props;
+  const { label, describedBy, everywhere = false, onRecord, onProblem, onCancel, usual } = props;
   const { t } = useText();
   const field = useRef<HTMLButtonElement>(null);
   const [shown, setShown] = useState("");
+  /** Codes of the keys that are down, without those that only change others. */
   const down = useRef(new Set<string>());
   const wanted = useRef<string | null>(null);
+  const cancel = useRef(onCancel);
+  cancel.current = onCancel;
   const [storing, setStoring] = useState(false);
-  useEffect(() => field.current?.focus(), []);
+  useEffect(() => {
+    field.current?.focus();
+    const stop = startRecording();
+    // The one that works everywhere goes past the page. Pressed again, it stays what it is.
+    const quit = on("shell.globalShortcutPressed", () => cancel.current());
+    return () => {
+      stop();
+      quit();
+    };
+  }, []);
 
   const store = async (shortcut: string | null) => {
+    // The button beside it may go.
+    field.current?.focus();
     setStoring(true);
     const problem = await onRecord(shortcut);
     setStoring(false);
@@ -49,10 +66,15 @@ export function Recorder(props: Props) {
     if (event.repeat || storing) return;
     if (alone && key === "Escape") return onCancel();
     if (alone && key === "Backspace") return void store(null);
-    down.current.add(code);
     const { shortcut, complete } = pressedOf(event.nativeEvent);
+    if (complete && !isUsable(event.nativeEvent, everywhere)) return;
+    if (complete) {
+      // The news that a key was let go can get lost. Then it does not count any more.
+      if (wanted.current !== shortcut) down.current.clear();
+      down.current.add(code);
+      wanted.current = shortcut;
+    }
     // A combination stays while its keys are let go one after the other.
-    if (complete) wanted.current = shortcut;
     if (complete || wanted.current === null) setShown(shortcut);
   };
   const onKeyUp = (event: KeyboardEvent) => {
@@ -71,22 +93,36 @@ export function Recorder(props: Props) {
     else void store(shortcut);
   };
   return (
-    <button
-      ref={field}
-      type="button"
-      className={css.recorder}
-      aria-label={t("settings.shortcuts.recordFor", { name: label })}
-      aria-describedby={describedBy}
-      aria-busy={storing || undefined}
-      onKeyDown={onKeyDown}
-      onKeyUp={onKeyUp}
-      onBlur={(event) => {
-        const row = event.currentTarget.parentElement;
-        // What stands beside it belongs to it, and the window itself may lose the keyboard.
-        if (!row?.contains(event.relatedTarget)) onCancel();
+    // biome-ignore lint/a11y/noStaticElementInteractions: only watches whether the keyboard leaves
+    <span
+      className={css.both}
+      onKeyDown={(event) => {
+        if (event.key !== "Escape") return;
+        event.preventDefault();
+        event.stopPropagation();
+        if (!storing) onCancel();
+      }}
+      onBlur={({ currentTarget, relatedTarget }) => {
+        if (!currentTarget.contains(relatedTarget)) onCancel();
       }}
     >
-      {shown ? <Keys shortcut={shown} /> : t("settings.shortcuts.record")}
-    </button>
+      <button
+        ref={field}
+        type="button"
+        className={css.recorder}
+        aria-label={t("settings.shortcuts.recordFor", { name: label })}
+        aria-describedby={describedBy}
+        aria-busy={storing || undefined}
+        onKeyDown={onKeyDown}
+        onKeyUp={onKeyUp}
+      >
+        {shown ? <Keys shortcut={shown} /> : t("settings.shortcuts.record")}
+      </button>
+      {usual && (
+        <Button aria-busy={storing || undefined} onClick={() => void store(usual)}>
+          {t("settings.shortcuts.restore")}
+        </Button>
+      )}
+    </span>
   );
 }

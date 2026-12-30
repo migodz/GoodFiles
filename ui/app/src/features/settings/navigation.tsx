@@ -3,6 +3,7 @@ import { MagnifyingGlass } from "@phosphor-icons/react";
 import { Fragment, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
 import { useEnvironment, useText } from "../../core/environment";
 import { showError } from "../../core/notice";
+import { useSettings } from "../../core/settings";
 import css from "./navigation.module.css";
 import { candidatesOf, type Found, searchSettings } from "./search";
 import {
@@ -107,6 +108,12 @@ function choose({ section, entry }: Found): void {
 function Sections() {
   const { t } = useText();
   const current = useSettingsWindow((state) => state.section);
+  // A page appears with the settings on it.
+  useSettings(() =>
+    sections()
+      .map(({ id }) => id)
+      .join(),
+  );
   const all = sections();
   const tabs = useRef<HTMLDivElement>(null);
   const onKeyDown = (event: KeyboardEvent) => {

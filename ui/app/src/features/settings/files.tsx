@@ -1,4 +1,5 @@
 import { ChartBarHorizontal, Columns, List, SquaresFour } from "@phosphor-icons/react";
+import { useEffect, useState } from "react";
 import { useText } from "../../core/environment";
 import { useSetting } from "../../core/settings";
 import { choices, storedAs } from "./entries";
@@ -9,7 +10,6 @@ import { StoredList, StoredSegments, StoredSwitch } from "./stored-settings";
 import { ViewPicture } from "./view-picture";
 
 export default function Files() {
-  const hidden = useSetting<boolean | undefined>("folder.showHidden");
   return (
     <div className={css.page}>
       <DefaultView />
@@ -26,10 +26,7 @@ export default function Files() {
           <StoredList name="settings.files.listColumns" />
           <StoredSwitch name="settings.files.extensions" />
           <StoredSwitch name="settings.files.hiddenItems" command="folder.toggleHidden" />
-          <StoredSwitch
-            name="settings.files.protectedItems"
-            unavailable={!hidden && "settings.unavailable.systemFiles"}
-          />
+          <ProtectedItems />
           <DateFormat />
         </SettingsGroup>
         <SettingsGroup title="settings.files.sectionSelection">
@@ -38,6 +35,16 @@ export default function Files() {
         </SettingsGroup>
       </SettingsPage>
     </div>
+  );
+}
+
+function ProtectedItems() {
+  const hidden = useSetting<boolean | undefined>(storedAs["settings.files.hiddenItems"]);
+  return (
+    <StoredSwitch
+      name="settings.files.protectedItems"
+      unavailable={!hidden && "settings.unavailable.systemFiles"}
+    />
   );
 }
 
@@ -69,11 +76,22 @@ function DefaultView() {
   );
 }
 
+/** A new one after midnight. */
+function useToday(): Date {
+  const [today, setToday] = useState(() => new Date());
+  useEffect(() => {
+    const next = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    const timer = setTimeout(() => setToday(new Date()), Math.max(+next - Date.now(), 0) + 1000);
+    return () => clearTimeout(timer);
+  }, [today]);
+  return today;
+}
+
 /** Both show the same time, so that the difference is plain. */
 function DateFormat() {
   const { t, locale } = useText();
   const name = "settings.files.dateFormat";
-  const now = new Date();
+  const now = useToday();
   const example = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1, 11, 8);
   const time = { hour: locale === "en" ? "numeric" : "2-digit", minute: "2-digit" } as const;
   const day = { year: "numeric", month: "2-digit", day: "2-digit" } as const;

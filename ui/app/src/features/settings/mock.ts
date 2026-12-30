@@ -54,6 +54,7 @@ export default {
   // Kept until the tab of the browser is closed, so that a reload works like a new start.
   "settings.set": ({ values }) => {
     failsWhenFull();
+    if (startParams.state === "settings-full") throw new HostError({ code: "diskFull" });
     sessionStorage.setItem(STORED, JSON.stringify({ ...stored(), ...values }));
     return {};
   },

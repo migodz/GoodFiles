@@ -1,4 +1,5 @@
 .picture {
+  container-type: inline-size;
   position: absolute;
   inset: 0;
   display: flex;
@@ -9,10 +10,16 @@
   background: var(--surface-content);
 }
 
+/* Smaller where the window is narrow. */
 .picture > * {
+  --fit: min(1, tan(atan2(100cqw + 16px, 143px)));
+
   display: flex;
   flex: none;
   width: 143px;
+  height: calc(100% / var(--fit));
+  scale: var(--fit);
+  transform-origin: top;
 }
 
 .line {

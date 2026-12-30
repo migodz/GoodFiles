@@ -13,7 +13,6 @@ import { Sample } from "./samples";
 import { StoredSegments, StoredSwitch } from "./stored-settings";
 
 export default function Preview() {
-  const media = useSetting<boolean | undefined>(storedAs["settings.preview.media"]);
   return (
     <SettingsPage row={49} gap={12}>
       <SettingsGroup>
@@ -30,10 +29,7 @@ export default function Preview() {
         ))}
       </SettingsGroup>
       <SettingsGroup title="settings.preview.sectionPlayback">
-        <StoredSegments
-          name="settings.preview.autoplay"
-          unavailable={media === false && "settings.unavailable.mediaPreview"}
-        />
+        <Autoplay />
         <NetworkLimit />
         <Cache />
       </SettingsGroup>
@@ -98,6 +94,16 @@ function TypeRow({ name }: { name: TypeName }) {
   );
 }
 
+function Autoplay() {
+  const media = useSetting<boolean | undefined>(storedAs["settings.preview.media"]);
+  return (
+    <StoredSegments
+      name="settings.preview.autoplay"
+      unavailable={media === false && "settings.unavailable.mediaPreview"}
+    />
+  );
+}
+
 const MB = 1024 * 1024;
 /** In MB. 0 is no limit. */
 const LIMITS = [10, 50, 100, 500, 1024, 0];
@@ -123,6 +129,7 @@ function Cache() {
   const [info, setInfo] = useState<CacheInfo | null>(null);
   const [unavailable, setUnavailable] = useState<string | false>(false);
   const [clearing, setClearing] = useState(false);
+  const [cleared, setCleared] = useState(false);
   useEffect(() => {
     let gone = false;
     call("media.cacheInfo").then(
@@ -143,10 +150,11 @@ function Cache() {
     try {
       const left = await call("media.clearCache");
       const size = bytes(Math.max((info?.bytes ?? 0) - left.bytes, 0));
+      setCleared(true);
       setInfo(left);
       showNotice({ kind: "success", text: `${name}.cleared`, values: { size } });
     } catch (error) {
-      showError(error);
+      showError(error, `${name}.failed`);
     }
     setClearing(false);
   };
@@ -159,13 +167,13 @@ function Cache() {
       height={59}
       disabled={Boolean(unavailable)}
       note={
-        <span className={own.bar}>
+        <span className={own.bar} data-clearing={cleared || undefined}>
           <span style={{ scale: `${info ? Math.min(info.bytes / info.limitBytes, 1) : 0} 1` }} />
         </span>
       }
     >
       <Button
-        aria-busy={clearing || (!info && !unavailable) || undefined}
+        busy={clearing || (!info && !unavailable)}
         disabled={Boolean(unavailable) || info?.bytes === 0}
         reason={t(unavailable || "settings.unavailable.cacheEmpty")}
         onClick={() => void clear()}

@@ -38,11 +38,13 @@ export function SettingsGroup({ title, description, children }: GroupProps) {
   const { t } = useText();
   if (!title) return <div className={`${css.group} ${css.bare}`}>{children}</div>;
   return (
-    <section className={css.group} aria-labelledby={title}>
-      <h3 id={title} className={css.heading}>
-        {t(title)}
-      </h3>
-      {description && <p className={css.description}>{t(description)}</p>}
+    <section className={css.group} aria-labelledby={`${title}.title`}>
+      <div id={title} className={css.head}>
+        <h3 id={`${title}.title`} className={css.heading}>
+          {t(title)}
+        </h3>
+        {description && <p className={css.description}>{t(description)}</p>}
+      </div>
       <div className={css.rows}>{children}</div>
     </section>
   );
@@ -61,7 +63,7 @@ interface RowProps {
   /** Takes the place of the explanation, for example to show a problem. */
   note?: ReactNode;
   /** The note says that something is wrong. */
-  warning?: boolean;
+  tone?: "warning" | "danger" | undefined;
   /** `id` of the control that a press on the text changes. */
   control?: string;
   /** Its control is not available. */
@@ -73,7 +75,7 @@ interface RowProps {
 
 /** One setting: what it is on the left, and what changes it on the right. */
 export function SettingRow(props: RowProps) {
-  const { name, values, beside, note, warning, control, disabled, height, children } = props;
+  const { name, values, beside, note, tone, control, disabled, height, children } = props;
   const { t, has } = useText();
   const description = note ?? (has(`${name}.description`) && t(`${name}.description`, values));
   const title = t(`${name}.title`, values);
@@ -102,7 +104,7 @@ export function SettingRow(props: RowProps) {
           <span
             id={`${name}.note`}
             className={css.description}
-            data-warning={warning || undefined}
+            data-tone={tone}
             onClick={control ? () => document.getElementById(control)?.click() : undefined}
           >
             {description}

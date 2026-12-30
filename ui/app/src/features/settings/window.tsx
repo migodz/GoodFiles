@@ -5,6 +5,7 @@ import {
   type RefObject,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
@@ -111,6 +112,8 @@ function Content({ section }: { section: string }) {
   const scroller = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const more = useMoreBelow(scroller, end);
+  // Not drawn again when the end comes into sight.
+  const page = useMemo(() => Section && <Section />, [Section]);
   return (
     <div
       id={PANEL}
@@ -120,7 +123,7 @@ function Content({ section }: { section: string }) {
       data-more={more || undefined}
     >
       <ScrollArea scroller={scroller} className={css.content}>
-        {Section && <Section />}
+        {page}
         <div ref={end} className={css.end} />
       </ScrollArea>
     </div>

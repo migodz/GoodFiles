@@ -21,9 +21,11 @@
   display: none;
 }
 
-.heading {
+.head {
   --found: -4px;
+}
 
+.heading {
   margin: 0;
   font-size: var(--text-size-heading);
   font-weight: 600;
@@ -80,11 +82,15 @@
   line-height: 19px;
 }
 
-.description[data-warning] {
+.description[data-tone="warning"] {
   color: var(--tag-amber);
 }
 
-.group > .description {
+.description[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.head > .description {
   display: block;
   line-height: 20px;
 }
@@ -100,6 +106,10 @@
   min-width: var(--select, 132px);
   max-width: 100%;
   font-size: var(--text-size-label);
+}
+
+.select > button {
+  width: auto;
 }
 
 /* The usual space to a control is smaller here. */

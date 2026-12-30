@@ -42,21 +42,17 @@ type ButtonProps = Native & {
   /** Receives the keyboard when it moves to the page. */
   "data-page-focus"?: boolean | undefined;
   children: ReactNode;
-} & (
-    | {
-        icon: Icon;
-        /** What it started is still going on. A ring takes the place of the icon after a while. */
-        busy?: boolean;
-      }
-    | { icon?: undefined; busy?: never }
-  );
+  icon?: Icon;
+  /** What it started is still going on. After a while, a ring takes the place of the icon or text. */
+  busy?: boolean;
+};
 
 export function Button(props: ButtonProps) {
   const { icon: Glyph, busy, variant = "secondary", size = "normal", children, ...more } = props;
   const { destructive, ...rest } = more;
   return (
     <button
-      {...pressable({ ...rest, "aria-busy": busy || rest["aria-busy"] })}
+      {...pressable({ ...rest, "aria-busy": busy || undefined })}
       data-destructive={destructive || undefined}
       className={`${css.button} ${css[variant]} ${css[size]} ${Glyph ? css.withIcon : ""}`}
     >
@@ -66,7 +62,14 @@ export function Button(props: ButtonProps) {
           {busy && <Spinner />}
         </span>
       )}
-      {children}
+      {!Glyph && busy ? (
+        <span className={css.glyph}>
+          <span className={css.covered}>{children}</span>
+          <Spinner />
+        </span>
+      ) : (
+        children
+      )}
     </button>
   );
 }

@@ -23,25 +23,37 @@ const NAMED = /^(Space|Enter|Tab|Esc|Backspace|Insert|Delete|Home|End|Page(Up|Do
 const ARROWS = /^(Up|Down|Left|Right)$/;
 const FUNCTION = /^F([1-9]|1\d|2[0-4])$/;
 
+/** Commands that people use all the time, in nearly every application. */
+const COMMON = /^Ctrl\+[ACFNOPSTVWXYZ]$/;
+
 /** `taken` is only known when it is tried. */
-export type Problem = "invalid" | "system" | "taken";
+export type Problem = "invalid" | "system" | "common" | "taken";
+
+const partsOf = (shortcut: string) => shortcut.split(/\+(?!$)/);
+
+/** Whether the pressed key can be in a shortcut at all. What cannot does nothing. */
+export function isUsable(event: KeyboardEvent, everywhere: boolean): boolean {
+  const key = partsOf(shortcutOf(event)).at(-1) ?? "";
+  // Windows tells the numbers beside the letters from those in the block at the side.
+  if (everywhere && event.code.startsWith("Numpad") && event.code !== "NumpadEnter") return false;
+  if ([...key].length === 1) return !everywhere || /^[!-~]$/.test(key);
+  return FUNCTION.test(key) || NAMED.test(key) || ARROWS.test(key);
+}
 
 /**
  * Why a combination cannot be used, or `null`. `everywhere` is for one that works in every
- * application: a function key alone would be lost to all others, and F12 is for debuggers.
+ * application and is lost to all others. F12 is for debuggers.
  */
 export function problemOf(shortcut: string, { everywhere = false } = {}): Problem | null {
-  const keys = shortcut.split(/\+(?!$)/);
+  const keys = partsOf(shortcut);
   const last = keys.at(-1) ?? "";
   // A window menu is opened rarely, and people like this one for a search.
   const free = everywhere && shortcut === "Alt+Space";
   if (keys.includes("Win") || (RESERVED.has(shortcut) && !free)) return "system";
-  const isFunction = FUNCTION.test(last);
-  const known = [...last].length === 1 || isFunction || NAMED.test(last) || ARROWS.test(last);
-  if (!known) return "invalid";
   if (everywhere && last === "F12") return "system";
-  if (keys.includes("Ctrl") || keys.includes("Alt")) return null;
-  return isFunction && (!everywhere || keys.includes("Shift")) ? null : "invalid";
+  if (everywhere && COMMON.test(shortcut)) return "common";
+  const allowed = keys.includes("Ctrl") || keys.includes("Alt");
+  return allowed || (!everywhere && FUNCTION.test(last)) ? null : "invalid";
 }
 
 /** The keys that only change others, in the order in which they are shown. */
@@ -62,3 +74,16 @@ export const pressedOf = (event: KeyboardEvent): { shortcut: string; complete: b
   MODIFIERS.includes(event.key)
     ? { shortcut: heldOf(event), complete: false }
     : { shortcut: shortcutOf(event), complete: true };
+
+let recorders = 0;
+
+/** Counts a field that waits for keys, until the returned function is called. */
+export function startRecording(): () => void {
+  recorders += 1;
+  return () => {
+    recorders -= 1;
+  };
+}
+
+/** While this is so, no command may run, whatever it was pressed with. */
+export const isRecording = (): boolean => recorders > 0;

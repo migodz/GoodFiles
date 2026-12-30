@@ -79,5 +79,22 @@
   height: 100%;
   background: var(--text-secondary);
   transform-origin: left;
+}
+
+/* Only when it changes, and not each time that the page opens. */
+.bar[data-clearing] > span {
   transition: scale var(--motion-normal) var(--motion-ease-out);
+}
+
+/* Backgrounds are gone there. */
+@media (forced-colors: active) {
+  .bar {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+
+  .bar > span {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
 }
