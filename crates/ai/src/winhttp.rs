@@ -4,7 +4,7 @@
 //! a handle must not be closed while a synchronous call uses it.
 
 use crate::address::Address;
-use crate::http::{Http, Method, Request, Response};
+use crate::http::{Http, Method, Request, Response, TIMED_OUT};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Result};
 use std::cell::UnsafeCell;
@@ -19,26 +19,34 @@ use windows::core::{HSTRING, PCWSTR};
 const TICK: Duration = Duration::from_millis(50);
 const BUFFER: usize = 16 << 10;
 
+const CANNOT_CONNECT: u32 = 0x8007_0000 | ERROR_WINHTTP_CANNOT_CONNECT;
+
 const TO_CONNECT: i32 = 15_000;
 const TO_SEND: i32 = 60_000;
 /// A model can think or load for minutes before it writes.
 const TO_ANSWER: i32 = 300_000;
 
 /// Opens nothing before the first request.
-#[derive(Default)]
 pub struct WinHttp {
+    to_answer: i32,
     /// For this computer, where no proxy may see the requests.
     direct: OnceLock<Arc<Handle>>,
     proxied: OnceLock<Arc<Handle>>,
 }
 
+impl Default for WinHttp {
+    fn default() -> Self {
+        Self {
+            to_answer: TO_ANSWER,
+            direct: OnceLock::new(),
+            proxied: OnceLock::new(),
+        }
+    }
+}
+
 impl WinHttp {
     fn session(&self, local: bool) -> Result<&Arc<Handle>> {
-        let (session, access) = if local {
-            (&self.direct, WINHTTP_ACCESS_TYPE_NO_PROXY)
-        } else {
-            (&self.proxied, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY)
-        };
+        let session = if local { &self.direct } else { &self.proxied };
         if let Some(session) = session.get() {
             return Ok(session);
         }
@@ -47,20 +55,28 @@ impl WinHttp {
         let new = Handle::new(unsafe {
             WinHttpOpen(
                 &agent,
-                access,
+                access(local),
                 PCWSTR::null(),
                 PCWSTR::null(),
                 WINHTTP_FLAG_ASYNC,
             )
         })?;
         // SAFETY: The handle is open.
-        unsafe { WinHttpSetTimeouts(new.0, TO_CONNECT, TO_CONNECT, TO_SEND, TO_ANSWER) }
+        unsafe { WinHttpSetTimeouts(new.0, TO_CONNECT, TO_CONNECT, TO_SEND, self.to_answer) }
             .map_err(failed)?;
         new.set(
             WINHTTP_OPTION_RECEIVE_RESPONSE_TIMEOUT,
-            TO_ANSWER.cast_unsigned(),
+            self.to_answer.cast_unsigned(),
         )?;
         Ok(session.get_or_init(|| Arc::new(new)))
+    }
+}
+
+fn access(local: bool) -> WINHTTP_ACCESS_TYPE {
+    if local {
+        WINHTTP_ACCESS_TYPE_NO_PROXY
+    } else {
+        WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
     }
 }
 
@@ -114,7 +130,14 @@ impl Http for WinHttp {
             )
         }
         .map_err(failed)?;
-        call.wait(cancel)?;
+        call.wait(cancel).map_err(|error| match error.os_code {
+            // The service does not know the request yet.
+            Some(TIMED_OUT) => ErrorInfo {
+                os_code: Some(CANNOT_CONNECT),
+                ..error
+            },
+            _ => error,
+        })?;
         // SAFETY: The request was sent.
         unsafe { WinHttpReceiveResponse(call.request.0, std::ptr::null_mut()) }.map_err(failed)?;
         call.wait(cancel)?;
@@ -375,8 +398,13 @@ impl Read for Body {
         if self.ready.is_empty() && !self.ended {
             // After a failure, a step may still run.
             self.ended = true;
-            self.fill()
-                .map_err(|error| io::Error::other(format!("{:?}", error.code)))?;
+            self.fill().map_err(|error| {
+                let kind = match error.os_code {
+                    Some(TIMED_OUT) => io::ErrorKind::TimedOut,
+                    _ => io::ErrorKind::Other,
+                };
+                io::Error::new(kind, format!("{:?}", error.code))
+            })?;
         }
         if self.ready.is_empty() {
             return Ok(0);
@@ -569,16 +597,45 @@ mod tests {
     }
 
     #[test]
+    fn a_late_answer_differs_from_a_failed_connection() {
+        assert_eq!(TIMED_OUT, 0x8007_0000 | ERROR_WINHTTP_TIMEOUT);
+        let impatient = || WinHttp {
+            to_answer: 500,
+            ..WinHttp::default()
+        };
+        let (url, _stop) = waiting("");
+        let error = impatient().send(&post(url), &CancelToken::new());
+        assert_eq!(error.err().unwrap().os_code, Some(TIMED_OUT));
+
+        let (url, _stop) = waiting("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc");
+        let response = impatient().send(&post(url), &CancelToken::new());
+        let mut body = response.unwrap().body;
+        let mut buffer = [0; 100];
+        assert_eq!(body.read(&mut buffer).unwrap(), 3);
+        let error = body.read(&mut buffer).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
+
+    #[test]
+    fn requests_to_this_computer_use_no_proxy() {
+        assert_eq!(access(true), WINHTTP_ACCESS_TYPE_NO_PROXY);
+        assert_eq!(access(false), WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY);
+        let (url, server) = serve(|stream| stream.write_all(b"HTTP/1.1 204 No\r\n\r\n").unwrap());
+        let http = WinHttp::default();
+        http.send(&post(url), &CancelToken::new()).unwrap();
+        server.join().unwrap();
+        assert!(http.direct.get().is_some());
+        assert!(http.proxied.get().is_none());
+    }
+
+    #[test]
     fn a_refused_connection_is_a_network_error() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}/", listener.local_addr().unwrap());
         drop(listener);
         let error = send(url).err().unwrap();
         assert_eq!(error.code, ErrorCode::Network);
-        assert_eq!(
-            error.os_code,
-            Some(0x8007_0000 | ERROR_WINHTTP_CANNOT_CONNECT)
-        );
+        assert_eq!(error.os_code, Some(CANNOT_CONNECT));
     }
 
     #[test]
