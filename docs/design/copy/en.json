@@ -1337,7 +1337,7 @@
   "error.transferVerifyFailedAction": "Copy again",
   "error.indexPaused": "Indexing is paused. Search results may be incomplete.",
   "error.indexPausedAction": "Resume indexing",
-  "error.indexFailed": "The index couldn’t be updated, so search results may be incomplete. Rebuild it.",
+  "error.indexFailed": "The index couldn’t be updated. Search results may be incomplete.",
   "error.indexFailedAction": "Rebuild index",
   "error.indexRebuilding": "Rebuilding the index, {percent} done. Search results may be out of date.",
   "error.modelNotInstalled": "The local model isn’t installed, so AI features aren’t available. The download needs {size}.",

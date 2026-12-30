@@ -406,7 +406,7 @@
 
 - 原型：[中文](../prototypes/preview-types.html)、[英文](../prototypes/en/preview-types.html)
 - 参考截图：[浅色](../screenshots/preview-types.webp)、[深色](../screenshots/preview-types-dark.webp)
-- 功能清单：9.1、9.2、9.9 至 9.17；负责模块：G，预览数据由 E 提供，解压由 C 执行，转写文本由 K 提供
+- 功能清单：9.1、9.2、9.9 至 9.17、11.13；负责模块：G，预览数据由 E 提供，解压由 C 执行，转写文本由 K 提供
 
 原型为 2512 × 900 的展示页，自左至右并列 6 个预览面板：Word 文档、Excel 工作簿、音频、视频、代码与结构化文本、压缩包。每个面板为 384 × 832，间距 28，页边距 34。底色与并列方式仅用于展示，应用中只显示一个面板，位置见[组件第 10 节](../components.md#10-预览面板)。
 
