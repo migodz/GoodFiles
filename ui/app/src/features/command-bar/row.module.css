@@ -1,0 +1,66 @@
+.row {
+  display: flex;
+  align-items: center;
+  height: 40px;
+  padding: 0 12px;
+  gap: 12px;
+  border-radius: var(--radius-image);
+}
+
+.row[data-detailed] {
+  height: 52px;
+}
+
+.row:hover {
+  background: var(--surface-hover);
+}
+
+.row[aria-selected="true"] {
+  background: var(--surface-selected);
+  /* What is quiet in other rows is a little clearer in this one. */
+  --text-tertiary: var(--text-secondary);
+}
+
+.icon {
+  display: flex;
+  flex: none;
+  /* Larger drawings stand out on all sides. */
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  color: var(--text-secondary);
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.detail {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.end {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.end > kbd {
+  display: flex;
+}
+
+@media (max-height: 799px) {
+  .row[data-detailed] {
+    height: 48px;
+  }
+}

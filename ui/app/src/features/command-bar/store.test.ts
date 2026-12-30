@@ -1,0 +1,233 @@
+import type { MatchMethod, SearchHit, SearchResults } from "@goodfiles/contracts";
+import { afterEach, expect, test, vi } from "vitest";
+
+vi.hoisted(() => {
+  vi.stubGlobal("addEventListener", () => undefined);
+  vi.stubGlobal("requestAnimationFrame", () => 0);
+  vi.stubGlobal("requestIdleCallback", () => 0);
+  vi.stubGlobal("document", { querySelector: () => null });
+});
+
+import { connect } from "../../core/bridge";
+import { installFeatures } from "../../core/feature";
+import { activeTab, placeOf } from "../../core/navigation";
+import {
+  closeCommandBar,
+  itemsOf,
+  openCommandBar,
+  runCurrent,
+  setText,
+  setup,
+  step,
+  useCommandBar,
+} from "./store";
+
+interface Request {
+  id: number;
+  method: string;
+  params: { id: SearchResults["id"]; text: string; items: { path: string }[] };
+}
+
+let asked: Request[] = [];
+let receive: (data: unknown) => void = () => undefined;
+connect({
+  send: (message) => asked.push(message as Request),
+  start: (to) => {
+    receive = to.message;
+  },
+});
+
+setup();
+
+const refresh = vi.fn();
+installFeatures([{ id: "folder", commands: [{ id: "folder.refresh", run: refresh }] }]);
+
+const get = useCommandBar.getState;
+const sent = (method: string) => asked.filter((request) => request.method === method);
+const settle = () => new Promise((resolve) => setTimeout(resolve));
+const names = () =>
+  itemsOf(get().groups).map((item) =>
+    item.kind === "file" ? item.name : item.kind === "history" ? item.text : item.title,
+  );
+
+const hit = (name: string, method: MatchMethod = "prefix"): SearchHit => ({
+  path: `D:\\${name}`,
+  name,
+  kind: name.includes(".") ? "text" : "folder",
+  size: 1,
+  modifiedMs: 1,
+  method,
+  highlights: [{ start: 0, end: 1 }],
+  excerpt: null,
+});
+
+const results = (request: Request, files: string[], more = false): SearchResults => ({
+  id: request.params.id,
+  hits: files.map((name) => hit(name)),
+  total: files.length,
+  elapsedMs: 1,
+  more,
+  incomplete: false,
+  reading: null,
+  skipped: 0,
+  error: null,
+});
+
+const last = (method: string): Request => {
+  const request = sent(method).at(-1);
+  if (!request) throw new Error(`${method} was not asked`);
+  return request;
+};
+
+async function answerFiles(files: string[], more = false, request = last("search.query")) {
+  receive({ id: request.id, result: results(request, files, more) });
+  await settle();
+}
+async function answerNames(matches: unknown[] = [], request = last("search.matchTexts")) {
+  receive({ id: request.id, result: { matches } });
+  await settle();
+}
+
+afterEach(() => {
+  closeCommandBar();
+  asked = [];
+  refresh.mockClear();
+});
+
+test("files and commands appear together", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["a.txt"]);
+  expect(names()).toEqual([]);
+  await answerNames([{ candidate: 0, method: "fuzzy", highlights: [] }]);
+  expect(names()).toEqual(["a.txt", "folder.command.refresh"]);
+  expect(get().total).toBe(2);
+});
+
+test("late results of an earlier text are not shown", async () => {
+  openCommandBar({ text: "a" });
+  const [files, matches] = [last("search.query"), last("search.matchTexts")];
+  setText("ab");
+  await answerFiles(["ab.txt"]);
+  await answerNames();
+  await answerFiles(["a.txt"], false, files);
+  await answerNames([], matches);
+  expect(names()).toEqual(["ab.txt"]);
+  expect(get().shown).toBe("ab");
+});
+
+test("the old results stay until the new ones are there", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["a.txt"]);
+  await answerNames();
+  setText("ab");
+  expect(names()).toEqual(["a.txt"]);
+});
+
+test("Enter waits for the results of what was typed", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["a.txt"]);
+  await answerNames();
+  setText("ab");
+  runCurrent();
+  expect(sent("shell.open")).toEqual([]);
+  await answerFiles(["ab.txt"]);
+  await answerNames();
+  expect(last("shell.open").params.items).toEqual([{ kind: "path", path: "D:\\ab.txt" }]);
+  expect(get().open).toBe(false);
+});
+
+test("an item that was chosen stays the current one while results arrive", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["a.txt", "ab.txt"], true);
+  await answerNames();
+  step(1);
+  const { params } = last("search.query");
+  const event = { ...results(last("search.query"), ["new.txt", "a.txt", "ab.txt"]), id: params.id };
+  receive({ event: "search.resultsChanged", data: event });
+  expect(get().current).toBe("file:D:\\ab.txt");
+  // Typing starts at the first one again.
+  setText("abc");
+  await answerFiles(["new.txt", "ab.txt"]);
+  await answerNames();
+  expect(get().current).toBe("file:D:\\new.txt");
+});
+
+test("the arrow keys go around the ends", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["1.txt", "2.txt", "3.txt"]);
+  await answerNames();
+  step(-1);
+  expect(get().current).toBe("file:D:\\3.txt");
+  step(1);
+  expect(get().current).toBe("file:D:\\1.txt");
+});
+
+test("nothing is searched while an input method is composing", () => {
+  openCommandBar();
+  setText("xiang'mu", true);
+  expect(sent("search.query")).toEqual([]);
+  expect(get().text).toBe("xiang'mu");
+  setText("项目");
+  expect(sent("search.query")).toHaveLength(1);
+});
+
+test("recent files that arrive while an input method is composing are shown", async () => {
+  openCommandBar();
+  setText("xiang", true);
+  receive({ event: "library.changed", data: { recent: true, searches: false } });
+  const items = [{ path: "D:\\a.txt", folder: false }];
+  receive({ id: last("library.recent").id, result: { items } });
+  await settle();
+  expect(names()).toEqual(["a.txt"]);
+});
+
+test("each time that it opens, the first item is the current one", async () => {
+  receive({ event: "library.changed", data: { recent: true, searches: false } });
+  const items = ["a", "b"].map((name) => ({ path: `D:\\${name}.txt`, folder: false }));
+  receive({ id: last("library.recent").id, result: { items } });
+  await settle();
+  openCommandBar();
+  step(1);
+  expect(get().current).toBe("file:D:\\b.txt");
+  closeCommandBar();
+  openCommandBar();
+  expect(get().current).toBe("file:D:\\a.txt");
+});
+
+test("a composition that leads to the same text starts nothing", async () => {
+  openCommandBar({ text: "a" });
+  setText("ab", true);
+  setText("a");
+  expect(sent("search.query")).toHaveLength(1);
+});
+
+test("a failure keeps what was found, and says so", async () => {
+  openCommandBar({ text: "r" });
+  receive({ id: last("search.query").id, error: { code: "internal" } });
+  await answerNames([{ candidate: 0, method: "prefix", highlights: [{ start: 0, end: 1 }] }]);
+  expect(get().failed).toBe(true);
+  expect(names()).toEqual(["folder.command.refresh"]);
+});
+
+test("a command runs after the bar has closed", async () => {
+  openCommandBar({ text: "r" });
+  await answerFiles([]);
+  await answerNames([{ candidate: 0, method: "prefix", highlights: [{ start: 0, end: 1 }] }]);
+  refresh.mockImplementation(() => expect(get().open).toBe(false));
+  runCurrent();
+  expect(refresh).toHaveBeenCalledOnce();
+});
+
+test("folders open here, and the location of a file is its folder", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["工作"]);
+  await answerNames();
+  runCurrent();
+  expect(placeOf(activeTab())).toEqual({ kind: "folder", path: "D:\\工作" });
+  openCommandBar({ text: "a" });
+  await answerFiles(["a.txt"]);
+  await answerNames();
+  runCurrent("location");
+  expect(placeOf(activeTab())).toEqual({ kind: "folder", path: "D:\\" });
+  expect(last("library.recordSearch").params.text).toBe("a");
+});

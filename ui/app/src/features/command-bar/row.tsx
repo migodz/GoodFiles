@@ -1,0 +1,111 @@
+import { FileGlyph, FileName, Keys } from "@goodfiles/kit";
+import { AppWindow, ClockCounterClockwise, type Icon } from "@phosphor-icons/react";
+import { memo, type ReactNode } from "react";
+import { useText } from "../../core/environment";
+import { useLocations } from "../../core/locations";
+import { type FileItem, type Item, stemLength } from "./items";
+import { Picture } from "./pictures";
+import { parentFolder, placeText, shortDate } from "./place-text";
+import css from "./row.module.css";
+import { run } from "./store";
+
+interface Props {
+  id: string;
+  item: Item;
+  current: boolean;
+  /** With a second line that says where it is from, as in results. */
+  detailed: boolean;
+}
+
+/** Choosing another item draws two rows again, not all of them. */
+export const Row = memo(function Row({ id, item, current, detailed }: Props) {
+  return (
+    // biome-ignore lint/a11y/useKeyWithClickEvents: the field handles all keys
+    <div
+      id={id}
+      role="option"
+      aria-selected={current}
+      className={css.row}
+      data-detailed={detailed || undefined}
+      onClick={() => run(item)}
+    >
+      <Parts item={item} current={current} detailed={detailed} />
+    </div>
+  );
+});
+
+function Parts({ item, current, detailed }: Omit<Props, "id">) {
+  if (item.kind === "file") return <FileParts item={item} detailed={detailed} />;
+  if (item.kind === "history") {
+    return <Line icon={ClockCounterClockwise} name={<FileName name={item.text} />} />;
+  }
+  return <NamedParts item={item} current={current} detailed={detailed} />;
+}
+
+function NamedParts(props: {
+  item: Exclude<Item, { kind: "file" | "history" }>;
+  current: boolean;
+  detailed: boolean;
+}) {
+  const { item, current, detailed } = props;
+  const { t } = useText();
+  const { title, icon, highlights } = item;
+  const shortcut = item.kind === "command" ? item.shortcut : undefined;
+  const from =
+    item.kind === "command" ? t(item.source) : (item.page ?? t("command-bar.group.settings"));
+  // Without a shortcut of its own, the key that runs it now is shown.
+  const keys = shortcut ?? (current && detailed ? "Enter" : undefined);
+  return (
+    <Line
+      icon={icon ?? AppWindow}
+      name={<FileName name={title} highlights={highlights} />}
+      detail={detailed && from}
+      end={keys && <Keys shortcut={keys} />}
+    />
+  );
+}
+
+function FileParts({ item, detailed }: { item: FileItem; detailed: boolean }) {
+  const text = useText();
+  const locations = useLocations((state) => state.items);
+  const { path, name, type, modifiedMs, highlights } = item;
+  const folder = parentFolder(path);
+  return (
+    <Line
+      glyph={
+        <Picture path={path} size={detailed ? 26 : 22}>
+          <FileGlyph kind={type} size={detailed ? 28 : 22} />
+        </Picture>
+      }
+      name={
+        <FileName
+          name={name}
+          extension={name.slice(stemLength(name, type))}
+          highlights={highlights}
+        />
+      }
+      detail={detailed && folder && placeText(folder, locations)}
+      end={modifiedMs !== null && shortDate(new Date(modifiedMs), text)}
+    />
+  );
+}
+
+function Line(props: {
+  icon?: Icon | undefined;
+  glyph?: ReactNode;
+  name: ReactNode;
+  detail?: ReactNode;
+  end?: ReactNode;
+}) {
+  const { icon: Glyph, glyph, name, detail, end } = props;
+  return (
+    <>
+      <span className={css.icon}>{Glyph ? <Glyph size={18} aria-hidden /> : glyph}</span>
+      <span className={css.text}>
+        {name}
+        {detail && <span className={css.detail}>{detail}</span>}
+      </span>
+      {end && <span className={css.end}>{end}</span>}
+    </>
+  );
+}
