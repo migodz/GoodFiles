@@ -4,11 +4,14 @@
 //! First every effect is compared with the disk. When something was changed since, nothing is
 //! done. The rest follows in an order in which every name is free when it is needed:
 //!
-//! 1. new items go to the recycle bin;
+//! 1. new items go to the recycle bin, and when one of them cannot, those before it come back
+//!    and nothing is undone;
 //! 2. moved items go back, new empty folders are deleted and deleted ones created again, all
 //!    of which the arranging of items does together;
 //! 3. recycled items come back;
 //! 4. attributes are set back.
+//!
+//! Nothing is deleted for good except folders that are empty.
 //!
 //! What an item needs that could not be done keeps that item from being touched. It is tried
 //! again together with what failed.
@@ -47,18 +50,23 @@ pub struct Reverse {
     arrivals: HashSet<Vec<u16>>,
     /// Effects of folders that went back only in part.
     partial: Vec<u64>,
-    changed: bool,
-    temporary: u32,
     /// Items that were counted in this attempt.
     finished: i64,
 }
 
 struct Created {
+    id: u64,
     path: PathBuf,
-    source: Option<PathBuf>,
     stamp: Stamp,
     /// Holds items that were moved into it, and that must leave first.
     holds: bool,
+}
+
+/// A new item that is in the recycle bin.
+struct Gone {
+    item: Created,
+    id: u64,
+    bin: PathBuf,
 }
 
 struct Moved {
@@ -98,8 +106,6 @@ impl Reverse {
             moved: vec![],
             arrivals: HashSet::new(),
             partial: vec![],
-            changed: false,
-            temporary: 0,
             finished: 0,
         }
     }
@@ -116,13 +122,9 @@ impl Reverse {
                     self.folders.push((id, path.clone(), false));
                     removals.push(path);
                 }
-                Effect::Created {
+                Effect::Created { path, stamp, .. } => self.created.push(Created {
+                    id,
                     path,
-                    source,
-                    stamp,
-                } => self.created.push(Created {
-                    path,
-                    source,
                     stamp,
                     holds: false,
                 }),
@@ -205,92 +207,113 @@ impl Reverse {
             self.created.extend::<Vec<_>>(stay);
             now = go;
         }
+        let mut gone = vec![];
         while !now.is_empty() {
             let rest = now.split_off(now.len().min(GROUP));
-            let result = self.take_group(tools, std::mem::replace(&mut now, rest), errors);
-            if let Err(error) = result {
-                self.created.append(&mut now);
+            let group = std::mem::replace(&mut now, rest);
+            let result = self.take_group(tools, group, &mut gone, errors);
+            let Err(error) = result else {
+                continue;
+            };
+            self.created.append(&mut now);
+            if error.code != ErrorCode::NoRecycleBin {
+                return Err(error);
+            }
+            if holds {
+                // The rest is undone already.
+                errors.push(error);
+            } else {
+                self.bring_back(tools, gone);
                 return Err(error);
             }
         }
         Ok(())
     }
 
+    /// Recycles some items. Fails with `noRecycleBin` as soon as one of them would be deleted
+    /// for good; those that went before are in `gone`.
     fn take_group(
         &mut self,
         tools: &Tools<'_>,
         group: Vec<Created>,
+        gone: &mut Vec<Gone>,
         errors: &mut Vec<ErrorInfo>,
     ) -> Result<()> {
-        // Compared again, because the first time can be long ago.
-        let mut good = vec![];
-        for item in group {
-            match self.is_unchanged(tools, &item.path, item.stamp) {
-                Ok(true) => good.push(item),
-                Ok(false) => {
-                    let error = ErrorInfo::new(ErrorCode::Changed).at(shown(&item.path));
-                    self.give_up(tools, item, error, errors);
-                }
-                Err(error) if error.code == ErrorCode::Cancelled => {
-                    self.created.extend(good);
-                    return Err(error);
-                }
-                Err(error) => self.give_up(tools, item, error, errors),
-            }
-        }
         let recycled = |path: &Path, bin| Effect::Recycled {
             path: path.to_owned(),
             bin,
         };
-        let changes: Vec<_> = good
+        let changes: Vec<_> = group
             .iter()
             .map(|item| (recycled(&item.path, PathBuf::new()), None))
             .collect();
         let ids = match announce(tools, &changes) {
             Ok(ids) => ids,
             Err(error) => {
-                self.created.extend(good);
+                self.created.extend(group);
                 return Err(error);
             }
         };
         let mut settled = vec![];
-        let mut without_bin = vec![];
-        for (item, id) in good.into_iter().zip(ids) {
+        let mut result = Ok(());
+        for (item, id) in group.into_iter().zip(ids) {
+            if result.is_ok() {
+                result = tools.control.check();
+            }
+            if result.is_err() {
+                self.created.push(item);
+                settled.push((id, None));
+                continue;
+            }
             tools.watch.current(&item.path);
-            // Cancelling ends this between two groups, each of which is short.
-            let effect = match tools.disk.recycle(&item.path) {
-                Ok(bin) => {
-                    self.changed = true;
-                    tools.watch.removed(&item.path);
-                    self.finished(tools);
-                    Some(recycled(&item.path, bin))
-                }
-                Err(error) if error.code == ErrorCode::NoRecycleBin => {
-                    without_bin.push((item, error));
-                    None
-                }
+            let bin = match tools.disk.recycle(&item.path) {
+                Ok(bin) => bin,
                 Err(error) => {
-                    self.give_up(tools, item, error, errors);
-                    None
+                    settled.push((id, None));
+                    if error.code == ErrorCode::NoRecycleBin {
+                        self.created.push(item);
+                        result = Err(error);
+                    } else {
+                        self.give_up(tools, item, error, errors);
+                    }
+                    continue;
                 }
             };
-            settled.push((id, effect));
+            // Looked at again, now that nobody writes to it any more: since the first time it
+            // can have been changed.
+            let found = stamp_of(tools.disk, &bin, &mut || Ok(()));
+            if found.is_ok_and(|found| found != item.stamp) {
+                let error = ErrorInfo::new(ErrorCode::Changed).at(shown(&item.path));
+                if tools.disk.unrecycle(&bin, &item.path).is_ok() {
+                    settled.push((id, None));
+                    self.give_up(tools, item, error, errors);
+                    continue;
+                }
+                // Something new has the name, so it stays in the recycle bin.
+                errors.push(error);
+            }
+            tools.watch.removed(&item.path);
+            self.finished(tools);
+            settled.push((id, Some(recycled(&item.path, bin.clone()))));
+            gone.push(Gone { item, id, bin });
         }
         let _ = tools.recorder.settle(&settled);
-        let mut refused = None;
-        for (item, error) in without_bin {
-            match self.delete_copy(tools, &item) {
-                Ok(true) => self.finished(tools),
-                Ok(false) if !self.changed => {
-                    // Nothing is undone at all rather than a part.
-                    refused.get_or_insert(error);
-                    self.created.push(item);
-                }
-                Ok(false) => self.give_up(tools, item, error, errors),
-                Err(error) => self.give_up(tools, item, error, errors),
+        result
+    }
+
+    /// Takes items out of the recycle bin again, because not all of them could go there.
+    fn bring_back(&mut self, tools: &Tools<'_>, gone: Vec<Gone>) {
+        for Gone { item, id, bin } in gone.into_iter().rev() {
+            if tools.disk.unrecycle(&bin, &item.path).is_ok() {
+                tools.watch.created(&item.path);
+                // In this order, or a crash in between would hide that it is there.
+                let _ = tools
+                    .recorder
+                    .kept(item.id, item.stamp)
+                    .and_then(|()| tools.recorder.settle(&[(id, None)]));
+                self.created.push(item);
             }
         }
-        refused.map_or(Ok(()), Err)
     }
 
     fn finished(&mut self, tools: &Tools<'_>) {
@@ -310,49 +333,6 @@ impl Reverse {
         self.created.push(item);
     }
 
-    fn is_unchanged(&self, tools: &Tools<'_>, path: &Path, stamp: Stamp) -> Result<bool> {
-        let found = stamp_of(tools.disk, path, &mut || tools.control.check())?;
-        Ok(found == stamp)
-    }
-
-    /// Where there is no recycle bin, a copy is deleted for good if the original is still
-    /// there. Returns false when it is not.
-    fn delete_copy(&mut self, tools: &Tools<'_>, item: &Created) -> Result<bool> {
-        let Some(source) = &item.source else {
-            return Ok(false);
-        };
-        match self.is_unchanged(tools, source, item.stamp) {
-            Ok(true) => {}
-            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
-            _ => return Ok(false),
-        }
-        // A folder goes at once, so that no part of it stays when the work ends in between.
-        let path = &item.path;
-        let folder = path.parent().unwrap_or(path);
-        let name = format!("{}gone{}.tmp", tools.recorder.prefix(), self.temporary);
-        self.temporary += 1;
-        let hidden = folder.join(name);
-        tools.recorder.staging(folder)?;
-        let effect = Effect::Recycled {
-            path: path.clone(),
-            bin: PathBuf::new(),
-        };
-        let ids = announce(tools, &[(effect.clone(), Some(hidden.clone()))])?;
-        let renamed = tools.disk.rename(path, &hidden);
-        let settled = [(ids[0], renamed.is_ok().then_some(effect))];
-        let kept = tools.recorder.settle(&settled);
-        renamed.map_err(|e| failed(&e, path))?;
-        self.changed = true;
-        kept?;
-        tools.watch.removed(path);
-        if let Err(error) = delete(tools, &hidden) {
-            // The rest gets its name back, so that it is not left over unseen.
-            let _ = tools.disk.rename(&hidden, path);
-            return Err(error.at(shown(path)));
-        }
-        Ok(true)
-    }
-
     fn go_back(&mut self, tools: &Tools<'_>, errors: &mut Vec<ErrorInfo>) -> Result<()> {
         // A new item that is still there keeps its name from the one that had it.
         let taken: HashSet<Vec<u16>> = self
@@ -366,8 +346,6 @@ impl Reverse {
             .into_iter()
             .partition(|m| taken.contains(&key(m.to.as_os_str())));
         self.held = held;
-        let go: Vec<Relocation> = go;
-        self.changed |= !go.is_empty();
         self.arrange.add(go);
         let result = self.arrange.run(tools);
         // An empty folder may have come back, or be gone, without this operation.
@@ -383,7 +361,6 @@ impl Reverse {
             !as_wanted
         });
         if !done.is_empty() {
-            self.changed = true;
             let _ = tools.recorder.reversed(&done);
         }
         self.note_parts(tools);
@@ -453,7 +430,9 @@ impl Reverse {
         let mut changes = vec![];
         let mut items = vec![];
         let mut elsewhere = vec![];
-        for item in group {
+        let mut group = group.into_iter();
+        let mut result = Ok(());
+        while let Some(item) = group.next() {
             let path = self.place_now(tools, &item.path);
             let there = tools.disk.facts(&path).ok();
             if there.is_some_and(|there| {
@@ -475,6 +454,12 @@ impl Reverse {
                     changes.push((effect, Some(item.bin.clone())));
                     items.push((item, path));
                 }
+                Err(error) if error.code == ErrorCode::Cancelled => {
+                    self.recycled.push(item);
+                    self.recycled.extend(group);
+                    result = Err(error);
+                    break;
+                }
                 Err(error) => {
                     self.finished(tools);
                     errors.push(error.at(shown(&item.path)));
@@ -487,6 +472,7 @@ impl Reverse {
             Err(error) => {
                 self.recycled
                     .extend(items.into_iter().map(|(item, _)| item));
+                let _ = tools.recorder.reversed(&elsewhere);
                 return Err(error);
             }
         };
@@ -496,7 +482,6 @@ impl Reverse {
             self.finished(tools);
             match tools.disk.unrecycle(&item.bin, &path) {
                 Ok(()) => {
-                    self.changed = true;
                     tools.watch.created(&path);
                     settled.push((id, Some(effect)));
                     if path != item.path {
@@ -514,7 +499,7 @@ impl Reverse {
         if !elsewhere.is_empty() {
             let _ = tools.recorder.reversed(&elsewhere);
         }
-        Ok(())
+        result
     }
 
     /// Where an item belongs whose folder went back to another place.
@@ -567,12 +552,9 @@ impl Reverse {
                     tools.disk.set_attributes(&item.path, attributes)
                 });
                 settled.push((id, result.is_ok().then(|| back(&item))));
-                match result {
-                    Ok(()) => self.changed = true,
-                    Err(e) => {
-                        errors.push(failed(&e, &item.path));
-                        self.attributes.push(item);
-                    }
+                if let Err(e) = result {
+                    errors.push(failed(&e, &item.path));
+                    self.attributes.push(item);
                 }
             }
             let _ = tools.recorder.settle(&settled);
@@ -617,21 +599,4 @@ fn announce(tools: &Tools<'_>, changes: &[(Effect, Option<PathBuf>)]) -> Result<
     } else {
         Err(ErrorCode::Internal.into())
     }
-}
-
-/// Deletes an item for good, with everything inside.
-fn delete(tools: &Tools<'_>, path: &Path) -> Result<()> {
-    let facts = tools.disk.facts(path).map_err(|e| failed(&e, path))?;
-    if !facts.is_folder() {
-        return tools.disk.remove_file(path, &facts);
-    }
-    for (name, facts) in tools.disk.list(path).map_err(|e| failed(&e, path))? {
-        let item = path.join(name);
-        if facts.is_folder() {
-            delete(tools, &item)?;
-        } else {
-            tools.disk.remove_file(&item, &facts)?;
-        }
-    }
-    tools.disk.remove_folder(path).map_err(|e| failed(&e, path))
 }

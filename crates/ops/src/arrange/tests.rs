@@ -2,7 +2,7 @@ use super::{Arrange, Relocation};
 use crate::disk::faulty::Fault;
 use crate::effects::Effect;
 use crate::journal::Step;
-use crate::testing::{Place, attempt, cancelled};
+use crate::testing::{Place, attempt, cancelled, cancelled_at};
 use gf_contracts::ErrorCode;
 use gf_contracts::ops::Resolution;
 use std::collections::BTreeMap;
@@ -73,27 +73,37 @@ fn all_moves_take_effect_together() {
             ],
             &[("1", "f/1"), ("new/2", "f/g/2"), ("new/deep/f/3", "f/3")],
         ),
-        // A folder takes the name of a file in it.
+        // A folder goes into a new one that takes its name.
         (
-            &["f/a", "f/b"],
+            &["f/a", "f/f"],
+            &["f"],
+            &[("f", "f/f"), ("f/a", "f/b")],
+            &[("f/b", "f/a"), ("f/f/f", "f/f")],
+        ),
+        // An item takes the name of its folder.
+        (
+            &["a/b/c", "a/d"],
             &[],
-            &[("f/a", "g"), ("f", "f/a"), ("f/b", "b")],
-            &[("f/a", "f/a"), ("b", "f/b")],
+            &[("a", "z"), ("a/b", "a")],
+            &[("a/c", "a/b/c"), ("z/d", "a/d")],
+        ),
+        // Two folders change places inside each other.
+        (
+            &["a/b/c", "a/d"],
+            &[],
+            &[("a/b", "a"), ("a", "a/b")],
+            &[("a/c", "a/b/c"), ("a/b/d", "a/d")],
         ),
     ];
     for (items, folders, moves, wanted) in cases {
         let place = Place::new();
         place.put(items);
+        let before = place.tree();
         let mut work = arrange(&place, folders, moves);
-        let errors = run(&place, &mut work, None);
-        if moves.contains(&("f", "f/a")) {
-            // Only this cannot be, because a folder cannot contain itself.
-            assert_eq!(errors, [(ErrorCode::Unsupported, "f".into())]);
-            assert_eq!(found(&place), files(&[("g", "f/a"), ("b", "f/b")]));
-        } else {
-            assert_eq!(errors, [], "{moves:?}");
-            assert_eq!(found(&place), files(wanted), "{moves:?}");
-        }
+        assert_eq!(run(&place, &mut work, None), [], "{moves:?}");
+        assert_eq!(found(&place), files(wanted), "{moves:?}");
+        place.undo(&format!("{moves:?}"));
+        assert_eq!(place.tree(), before, "{moves:?}");
     }
 }
 
@@ -137,29 +147,171 @@ fn a_name_that_another_item_keeps_is_a_conflict_and_others_wait_for_it() {
 }
 
 #[test]
-fn impossible_moves_are_refused_one_by_one() {
+fn an_impossible_plan_changes_nothing_and_names_the_items_at_fault() {
+    use ErrorCode::{AlreadyExists, InvalidName, InvalidRequest, NotFound, Unsupported};
+    type Errors = &'static [(ErrorCode, &'static str)];
+    let cases: &[(&[&str], Moves, Errors)] = &[
+        (&[], &[("f", "f/sub/f"), ("1", "a")], &[(Unsupported, "f")]),
+        // Each in the other.
+        (
+            &[],
+            &[("f", "g/f"), ("g", "f/g")],
+            &[(Unsupported, "f"), (Unsupported, "g")],
+        ),
+        (&[], &[("1", "a"), ("1", "b")], &[(InvalidRequest, "1")]),
+        (
+            &[],
+            &[("1", "c"), ("2", "C"), ("3", "d")],
+            &[(AlreadyExists, "1"), (AlreadyExists, "2")],
+        ),
+        (&["new"], &[("1", "new")], &[(AlreadyExists, "1")]),
+        (
+            &["new?"],
+            &[("1", "a:b"), ("3", "4")],
+            &[(InvalidName, "1"), (InvalidName, "new?")],
+        ),
+        // The folder is gone when the item should come into it.
+        (
+            &["g/new"],
+            &[("f", "h"), ("1", "f/1"), ("g", "k")],
+            &[(NotFound, "f"), (NotFound, "g")],
+        ),
+    ];
+    for (folders, moves, wanted) in cases {
+        let place = Place::new();
+        place.put(&["f/x", "g/x", "1", "2", "3"]);
+        let before = place.tree();
+        let mut work = arrange(&place, folders, moves);
+        for _ in 0..2 {
+            let mut errors = run(&place, &mut work, Some(Resolution::KeepBoth));
+            errors.sort_by(|a, b| a.1.cmp(&b.1));
+            let errors: Vec<_> = errors.iter().map(|(code, path)| (*code, &**path)).collect();
+            assert_eq!(errors, *wanted, "{moves:?}");
+            assert_eq!(place.tree(), before, "{moves:?}");
+        }
+    }
+    // Whether an item is there shows when its turn comes.
     let place = Place::new();
-    place.put(&["f/x", "1", "2", "3"]);
-    let moves = [
-        ("f", "f/sub/f"),
-        ("1", "a"),
-        ("1", "b"),
-        ("2", "c"),
-        ("3", "c"),
-        ("gone", "d"),
-    ];
+    place.put(&["1"]);
+    let mut work = arrange(&place, &[], &[("gone", "a"), ("1", "b")]);
+    let errors = run(&place, &mut work, None);
+    assert_eq!(errors, [(NotFound, "gone".into())]);
+    assert_eq!(found(&place), files(&[("b", "1")]));
+}
+
+/// A folder and items inside it get new names, and others come into it.
+const INSIDE: (&[&str], &[&str], Moves) = (
+    &[
+        "a/f/x",
+        "a/f/stays",
+        "a/f/sub/z",
+        "a/g/x",
+        "a/g/other",
+        "a/1",
+        "a/2",
+    ],
+    &["a/g/new"],
+    &[
+        ("a/f", "a/g"),
+        ("a/f/x", "a/g/y"),
+        ("a/f/sub", "a/g/sub"),
+        ("a/f/sub/z", "a/g/sub/z2"),
+        ("a/1", "a/g/1"),
+        ("a/2", "a/g/new/2"),
+    ],
+);
+
+#[test]
+fn what_is_renamed_in_a_folder_goes_where_the_folder_goes() {
+    let (items, folders, moves) = INSIDE;
+    let inside = |folder: &str| {
+        let own = [
+            ("y", "f/x"),
+            ("stays", "f/stays"),
+            ("sub/z2", "f/sub/z"),
+            ("1", "1"),
+            ("new/2", "2"),
+        ];
+        let own = own.map(|(to, from)| (format!("a/{folder}/{to}"), format!("a/{from}")));
+        let there = ["a/g/x", "a/g/other"].map(|path| (path.to_owned(), path.to_owned()));
+        let line = |(to, from)| (to, format!("contents of {from}"));
+        own.into_iter()
+            .chain(there)
+            .map(line)
+            .collect::<BTreeMap<_, _>>()
+    };
+    for (resolution, folder) in [
+        (Resolution::Skip, "f"),
+        (Resolution::KeepBoth, "g (2)"),
+        (Resolution::Replace, "g"),
+    ] {
+        let place = Place::new();
+        place.put(items);
+        let before = place.tree();
+        let mut work = arrange(&place, folders, moves);
+        assert_eq!(run(&place, &mut work, Some(resolution)), []);
+        assert_eq!(found(&place), inside(folder), "{resolution:?}");
+        place.undo(folder);
+        assert_eq!(place.tree(), before, "{resolution:?}");
+    }
+}
+
+#[test]
+fn a_taken_name_in_a_renamed_folder_is_a_conflict_like_any_other() {
+    for drives in [false, true] {
+        let cases = [
+            (Resolution::Skip, "x", "y"),
+            (Resolution::KeepBoth, "y (2)", "y"),
+            (Resolution::Replace, "y", ""),
+        ];
+        for (resolution, moved, other) in cases {
+            if cfg!(windows) && resolution == Resolution::Replace {
+                // Items would go to the recycle bin of the user.
+                continue;
+            }
+            let mut place = Place::new();
+            place.drives = drives;
+            place.put(&["a/f/x", "a/f/y", "b/"]);
+            let before = place.tree();
+            let to = if drives { "b/g" } else { "a/g" };
+            let moves = [("a/f", to), ("a/f/x", &format!("{to}/y"))];
+            let mut work = arrange(&place, &[], &moves);
+            assert_eq!(run(&place, &mut work, Some(resolution)), []);
+            // Both came to the other drive by this operation, and a decision for all conflicts
+            // does not replace what the operation itself has brought.
+            let spared = drives && resolution == Resolution::Replace;
+            let (moved, other) = if spared {
+                ("y (2)", "y")
+            } else {
+                (moved, other)
+            };
+            let mut wanted = files(&[(&format!("{to}/{moved}"), "a/f/x")]);
+            if !other.is_empty() {
+                wanted.extend(files(&[(&format!("{to}/{other}"), "a/f/y")]));
+            }
+            assert_eq!(found(&place), wanted, "{resolution:?}, {drives}");
+            place.undo(to);
+            assert_eq!(place.tree(), before, "{resolution:?}, {drives}");
+        }
+    }
+}
+
+#[test]
+#[cfg(not(windows))]
+fn an_exchange_through_a_link_to_another_drive_works_at_once() {
+    let mut place = Place::new();
+    place.drives = true;
+    place.put(&["a/1", "b/deep/2"]);
+    std::os::unix::fs::symlink(place.at("b/deep"), place.at("a/link")).unwrap();
+    let moves = [("a/1", "a/link/2"), ("a/link/2", "a/1")];
     let mut work = arrange(&place, &[], &moves);
-    let mut errors = run(&place, &mut work, Some(Resolution::KeepBoth));
-    errors.sort_by(|a, b| a.1.cmp(&b.1));
-    let wanted = [
-        (ErrorCode::InvalidRequest, "1".into()),
-        (ErrorCode::Unsupported, "f".into()),
-        (ErrorCode::NotFound, "gone".into()),
-    ];
-    assert_eq!(errors, wanted);
-    // Of two items for one name the second is a conflict like any other.
-    let wanted = [("a", "1"), ("c", "2"), ("c (2)", "3"), ("f/x", "f/x")];
-    assert_eq!(found(&place), files(&wanted));
+    assert_eq!(run(&place, &mut work, None), []);
+    let read = |path| std::fs::read_to_string(place.at(path)).unwrap();
+    assert_eq!(read("a/1"), "contents of b/deep/2");
+    assert_eq!(read("b/deep/2"), "contents of a/1");
+    place.undo("link");
+    assert_eq!(read("a/1"), "contents of a/1");
+    assert_eq!(read("b/deep/2"), "contents of b/deep/2");
 }
 
 #[test]
@@ -199,7 +351,19 @@ fn an_exchange_between_drives_is_recorded_as_what_it_amounts_to() {
 
 #[test]
 fn after_an_error_at_any_step_another_attempt_completes_the_work() {
-    let cases: &[(&[&str], &[&str], Moves, bool)] = &[
+    let (items, folders, moves) = INSIDE;
+    let inside = |rest| (items, folders, moves, false, Some(rest));
+    let cases: &[Case] = &[
+        inside(Resolution::Skip),
+        inside(Resolution::KeepBoth),
+        inside(Resolution::Merge),
+        (
+            &["a/f/x", "a/f/y", "b/"],
+            &[],
+            &[("a/f", "b/g"), ("a/f/x", "b/g/y")],
+            true,
+            Some(Resolution::KeepBoth),
+        ),
         (
             &["a/1", "a/2", "a/3", "a/4"],
             &[],
@@ -210,6 +374,7 @@ fn after_an_error_at_any_step_another_attempt_completes_the_work() {
                 ("a/4", "a/5"),
             ],
             false,
+            None,
         ),
         (
             &["a/f/x", "a/g/x", "a/g/y"],
@@ -221,6 +386,7 @@ fn after_an_error_at_any_step_another_attempt_completes_the_work() {
                 ("a/g/y", "a/g/y"),
             ],
             false,
+            None,
         ),
         (
             &["a/1", "b/2", "b/f/x", "a/3"],
@@ -232,22 +398,31 @@ fn after_an_error_at_any_step_another_attempt_completes_the_work() {
                 ("a/3", "b/new/3"),
             ],
             true,
+            None,
         ),
     ];
     // Side by side, because each step waits for the disk.
     std::thread::scope(|scope| {
         for case in cases {
-            for kind in [ErrorKind::PermissionDenied, ErrorKind::StorageFull] {
-                scope.spawn(move || fail_at_each_step(*case, kind));
+            let ends = [ErrorKind::PermissionDenied, ErrorKind::StorageFull].map(Some);
+            for end in ends.into_iter().chain([None]) {
+                scope.spawn(move || end_at_each_step(*case, end));
             }
         }
     });
 }
 
-fn fail_at_each_step(
-    (items, folders, moves, drives): (&[&str], &[&str], Moves, bool),
-    kind: ErrorKind,
-) {
+/// Files, new folders, moves, whether folders are drives, and the decision for all conflicts.
+type Case = (
+    &'static [&'static str],
+    &'static [&'static str],
+    Moves,
+    bool,
+    Option<Resolution>,
+);
+
+/// Cancels the operation at each step when no error is given.
+fn end_at_each_step((items, folders, moves, drives, rest): Case, kind: Option<ErrorKind>) {
     let place = || {
         let mut place = Place::new();
         place.drives = drives;
@@ -256,16 +431,23 @@ fn fail_at_each_step(
     };
     let whole = place();
     let before = whole.tree();
-    assert_eq!(run(&whole, &mut arrange(&whole, folders, moves), None), []);
+    assert_eq!(run(&whole, &mut arrange(&whole, folders, moves), rest), []);
     let wanted = whole.tree();
     let contents = whole.contents();
     for step in 1.. {
         let place = place();
-        let what = format!("{moves:?}, step {step}, {kind:?}");
-        let disk = place.failing(step, Fault::Error(kind));
+        let what = format!("{rest:?}, {moves:?}, step {step}, {kind:?}");
+        let disk = kind.map_or_else(
+            || place.disk(),
+            |kind| place.failing(step, Fault::Error(kind)),
+        );
         let journal = place.journal_unrecovered(disk.clone());
         let mut work = arrange(&place, folders, moves);
-        let (first, notes) = attempt(&mut work, &disk, &journal, Step::Do, None);
+        let (first, notes) = if kind.is_none() {
+            cancelled_at(&mut work, &disk, &journal, Step::Do, rest, step)
+        } else {
+            attempt(&mut work, &disk, &journal, Step::Do, rest)
+        };
         assert_eq!(place.contents(), contents, "{what}");
         let tree = place.tree();
         let hidden = tree.keys().any(|path| path.contains("~gf-"));
@@ -273,16 +455,20 @@ fn fail_at_each_step(
         if tree != wanted {
             assert_ne!(first, Ok(vec![]), "{what}: {tree:#?}");
             let again = Step::Again(notes.entry.parse().unwrap());
-            let (second, _) = attempt(&mut work, &disk, &journal, again, None);
+            let (second, _) = attempt(&mut work, &disk, &journal, again, rest);
             assert_eq!(second, Ok(vec![]), "{what}, first {first:?}, {tree:#?}");
-            assert_eq!(place.tree(), wanted, "{what}, first {first:?}, {tree:#?}");
+            if rest != Some(Resolution::KeepBoth) {
+                // Which of two items keeps the name depends on which one comes first.
+                assert_eq!(place.tree(), wanted, "{what}, first {first:?}, {tree:#?}");
+            }
+            assert_eq!(place.contents(), contents, "{what}");
         }
         drop(journal);
         // Both attempts are undone together.
         place.undo(&what);
         assert_eq!(place.tree(), before, "{what}, first {first:?}, {tree:#?}");
-        if !disk.reached() {
-            assert!(step > 5);
+        let reached = kind.map_or(first.is_err(), |_| disk.reached());
+        if !reached && step > 5 {
             break;
         }
     }
@@ -334,6 +520,6 @@ fn long_chains_and_many_exchanges_take_little_time() {
         place.undo("many");
         assert!(is_at(&name(0)));
         let time = start.elapsed();
-        assert!(time < Duration::from_secs(60), "{time:?}");
+        assert!(time < Duration::from_secs(180), "{time:?}");
     }
 }

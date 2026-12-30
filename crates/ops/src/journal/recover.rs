@@ -484,11 +484,6 @@ impl<'a> Reachable<'a> {
                 Ok(effect().filter(|_| done))
             }
             Effect::Recycled { path, .. } => {
-                if let Some(through) = self.waits(open)? {
-                    // It was about to be deleted for good.
-                    self.rename_near(through, path)?;
-                    return Ok(None);
-                }
                 let there = self.facts(path, volume)?;
                 let still = |facts: Facts| open.item.is_some_and(|item| item.is(&facts));
                 if !open.taken || there.is_some_and(still) {

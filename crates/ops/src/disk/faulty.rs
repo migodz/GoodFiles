@@ -40,6 +40,8 @@ pub struct Faulty<D> {
     poor: Option<PathBuf>,
     after_copy: Option<AfterCopy>,
     call: Option<Box<dyn Fn() + Send + Sync>>,
+    /// Pretends to be on a drive without a recycle bin.
+    unrecyclable: Mutex<Option<PathBuf>>,
     state: Mutex<State>,
 }
 
@@ -48,6 +50,8 @@ struct State {
     at: usize,
     fault: Fault,
     crashed: bool,
+    /// Happens right before the step with this number.
+    event: Option<(usize, Box<dyn FnOnce() + Send>)>,
     /// Written, but only in memory.
     unflushed: Vec<PathBuf>,
     /// New and former name.
@@ -80,11 +84,13 @@ impl<D: Disk> Faulty<D> {
             poor: None,
             after_copy: None,
             call: None,
+            unrecyclable: Mutex::default(),
             state: Mutex::new(State {
                 steps: 0,
                 at,
                 fault,
                 crashed: false,
+                event: None,
                 unflushed: vec![],
                 renamed: vec![],
             }),
@@ -139,6 +145,17 @@ impl<D: Disk> Faulty<D> {
         state.at != 0 && state.steps >= state.at
     }
 
+    #[cfg(not(windows))]
+    pub fn refuse_to_recycle(&self, path: &Path) {
+        *self.unrecyclable.lock().unwrap() = Some(path.to_owned());
+    }
+
+    /// Lets something happen right before a step, counted from now.
+    pub fn at_step(&self, step: usize, event: impl FnOnce() + Send + 'static) {
+        let mut state = self.state();
+        state.event = Some((state.steps + step, Box::new(event)));
+    }
+
     pub fn crashed(&self) -> bool {
         self.state().crashed
     }
@@ -150,6 +167,10 @@ impl<D: Disk> Faulty<D> {
     fn step(&self) -> io::Result<()> {
         let mut state = self.state();
         state.steps += 1;
+        let now = state.steps;
+        if let Some((_, event)) = state.event.take_if(|(at, _)| *at == now) {
+            event();
+        }
         if state.crashed {
             return Err(ErrorKind::BrokenPipe.into());
         }
@@ -185,6 +206,15 @@ impl<D: Disk> Faulty<D> {
     }
 
     fn same_drive(&self, a: &Path, b: &Path) -> io::Result<()> {
+        if self.drives.is_none() {
+            return Ok(());
+        }
+        // A folder above can be a link to another drive.
+        let real = |path: &Path| {
+            let folder = path.parent().and_then(|folder| folder.canonicalize().ok());
+            folder.map_or_else(|| path.to_owned(), |folder| folder.join("item"))
+        };
+        let (a, b) = (&*real(a), &*real(b));
         // The recycle bin is outside, and serves all.
         match (self.drive(a), self.drive(b)) {
             (Some(a), Some(b)) if a != b => Err(ErrorKind::CrossesDevices.into()),
@@ -344,6 +374,9 @@ impl<D: Disk> Disk for Faulty<D> {
 
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         self.step().map_err(|e| ErrorInfo::from_io(&e))?;
+        if self.unrecyclable.lock().unwrap().as_deref() == Some(path) {
+            return Err(ErrorCode::NoRecycleBin.into());
+        }
         let Some(bin) = &self.bin else {
             return self.disk.recycle(path);
         };

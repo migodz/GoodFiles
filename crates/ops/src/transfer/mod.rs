@@ -435,6 +435,21 @@ impl Opened {
         &self.source
     }
 
+    pub fn target(&self) -> &Path {
+        &self.target
+    }
+
+    /// Notes that the source, or a folder around it, got another name.
+    pub fn follow(&mut self, from: &Path, to: &Path) {
+        if let Ok(below) = self.source.strip_prefix(from)
+            && !below.as_os_str().is_empty()
+        {
+            self.source = to.join(below);
+        } else if self.source == from {
+            to.clone_into(&mut self.source);
+        }
+    }
+
     /// For another attempt. The effect of the first one is complete, so what happens to the
     /// folder now is recorded.
     fn again(&self) -> Self {

@@ -1,5 +1,6 @@
 //! Compares the effects of an operation with the disk before they are taken back.
 
+use crate::arrange::{Relocation, contradictions};
 use crate::disk::Facts;
 use crate::effects::{Effect, Stamp};
 use crate::look::Look;
@@ -23,6 +24,8 @@ struct Check<'a, 't> {
     leaving: HashSet<Vec<u16>>,
     /// Keys of what it took away, which comes back.
     returning: HashSet<Vec<u16>>,
+    /// Old paths of what moved, by the keys of the new ones.
+    moves: HashMap<Vec<u16>, &'a Path>,
     /// Folders in which something can come back.
     folders: HashMap<PathBuf, bool>,
 }
@@ -30,13 +33,17 @@ struct Check<'a, 't> {
 /// Fails with `changed` and the path when something is no longer as the operation left it, or
 /// when an item cannot come back.
 pub fn check(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Merges> {
+    let mut moves = HashMap::new();
     let mut leaving = HashSet::new();
     let mut returning = HashSet::new();
     let mut paths = vec![];
     for (_, effect) in effects {
         let (new, old) = match effect {
             Effect::Created { path, .. } => (Some(path), None),
-            Effect::Moved { from, to, .. } => (Some(to), Some(from)),
+            Effect::Moved { from, to, .. } => {
+                moves.insert(key(to.as_os_str()), &**from);
+                (Some(to), Some(from))
+            }
             Effect::Recycled { path, .. } | Effect::FolderRemoved { path, .. } => {
                 (None, Some(path))
             }
@@ -49,11 +56,15 @@ pub fn check(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Merges> {
         returning.extend(old.map(|path| key(path.as_os_str())));
         paths.extend(new.into_iter().chain(old).map(PathBuf::as_path));
     }
+    if let Some(error) = impossible(effects) {
+        return Err(error);
+    }
     let mut check = Check {
         tools,
         look: Look::new(tools.disk, paths.into_iter()),
         leaving,
         returning,
+        moves,
         folders: HashMap::new(),
     };
     let mut merges = vec![];
@@ -62,6 +73,31 @@ pub fn check(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Merges> {
         merges.extend(check.effect(effect)?.map(|parts| (*id, parts)));
     }
     Ok(merges)
+}
+
+/// Why the moves cannot be taken back together, as after a crash in the middle of an exchange
+/// between drives, for which there are two moves of one item. That is refused rather than
+/// guessed.
+fn impossible(effects: &[(u64, Effect)]) -> Option<ErrorInfo> {
+    let mut moves = vec![];
+    let mut folders = vec![];
+    for (_, effect) in effects {
+        match effect {
+            Effect::Moved { from, to, .. } => moves.push(Relocation {
+                from: to.clone(),
+                to: from.clone(),
+            }),
+            Effect::FolderRemoved { path, .. } => folders.push(&**path),
+            _ => {}
+        }
+    }
+    let back: HashSet<&Path> = moves.iter().map(|m| &*m.to).collect();
+    folders.retain(|folder| !back.contains(folder));
+    let error = contradictions(&folders, &moves).into_iter().next()?;
+    Some(ErrorInfo {
+        code: ErrorCode::Changed,
+        ..error
+    })
 }
 
 /// Exchanges effects for their parts, in the journal, too.
@@ -86,6 +122,7 @@ impl Check<'_, '_> {
                 }
             }
             Effect::Recycled { path, bin } => {
+                let path = &self.origin(path);
                 self.has_folder(path)?;
                 if bin.as_os_str().is_empty() || self.tools.disk.facts(bin).is_err() {
                     // Gone for good, or restored in another way.
@@ -147,6 +184,17 @@ impl Check<'_, '_> {
         let leaves = self.leaving.contains(&own)
             || folders(&own).any(|folder| self.leaving.contains(folder));
         leaves || !self.look.is_taken(path)
+    }
+
+    /// The old path of an item that was recycled from a folder to which it had come with this
+    /// operation.
+    fn origin(&self, path: &Path) -> PathBuf {
+        let own = key(path.as_os_str());
+        let folder = folders(&own)
+            .zip(path.ancestors().skip(1))
+            .find_map(|(key, folder)| Some((*self.moves.get(key)?, folder)));
+        let old = folder.and_then(|(old, folder)| Some(old.join(path.strip_prefix(folder).ok()?)));
+        old.unwrap_or_else(|| path.to_owned())
     }
 
     /// Fails when the folder of an old path neither exists nor comes back.

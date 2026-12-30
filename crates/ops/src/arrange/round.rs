@@ -1,13 +1,15 @@
 //! Carries out one plan.
 
 use super::plan::{Keys, Plan, Step};
-use super::{List, Relocation};
+use super::track::{Track, Tracking, join};
+use super::{Decisions, List, Relocation, unfinished};
 use crate::disk::{Disk, Facts};
 use crate::effects::{Effect, Recorder, Stamp};
 use crate::names::{self, key};
 use crate::paths::{failed, shown};
-use crate::transfer::{Entry, Found, Mode, Opened, Phase, Transfer, Watch};
+use crate::transfer::{Decision, Entry, Mode, Opened, Phase, Transfer};
 use crate::work::Tools;
+use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::collections::{HashMap, HashSet};
@@ -18,6 +20,8 @@ pub(super) struct Round<'a, 't> {
     tools: &'a Tools<'t>,
     list: &'a List,
     stuck: &'a HashSet<Vec<u16>>,
+    decisions: &'a Decisions,
+    track: &'a Track,
     verify: bool,
     plan: Plan,
     moves: Vec<Move>,
@@ -30,8 +34,14 @@ pub(super) struct Round<'a, 't> {
     waited: Vec<(u64, PathBuf)>,
     /// Events by the keys of what leaves, see `know_leaving`.
     leaving: HashMap<Vec<u16>, usize>,
+    /// Arrivals by the keys of the new paths, once an item is not where it was wanted.
+    arriving: HashMap<Vec<u16>, usize>,
+    /// Where these items are instead, by the event of their arrival.
+    places: HashMap<usize, Goal>,
     /// How many items have a hidden name now.
     hidden: usize,
+    /// Why nothing more can be recorded.
+    broken: Option<ErrorInfo>,
     done: Done,
 }
 
@@ -70,6 +80,14 @@ struct Move {
     waits: Option<PathBuf>,
 }
 
+/// Where an item belongs, once it is known where the folders around it are.
+#[derive(Clone)]
+struct Goal {
+    path: PathBuf,
+    /// A folder around it waits for a decision about its own name, still under the old one.
+    for_now: bool,
+}
+
 /// Why an item did not get to its place.
 enum Cause {
     /// Something else has the name, and keeps it.
@@ -84,6 +102,8 @@ impl<'a, 't> Round<'a, 't> {
         tools: &'a Tools<'t>,
         list: &'a List,
         stuck: &'a HashSet<Vec<u16>>,
+        decisions: &'a Decisions,
+        track: &'a Track,
         verify: bool,
     ) -> Self {
         let path_key = |path: &PathBuf| key(path.as_os_str());
@@ -135,6 +155,8 @@ impl<'a, 't> Round<'a, 't> {
             tools,
             list,
             stuck,
+            decisions,
+            track,
             verify,
             plan,
             moves,
@@ -143,7 +165,10 @@ impl<'a, 't> Round<'a, 't> {
             settled: vec![],
             waited: vec![],
             leaving: HashMap::new(),
+            arriving: HashMap::new(),
+            places: HashMap::new(),
             hidden: 0,
+            broken: None,
             done: Done::default(),
         };
         for (index, error) in errors {
@@ -159,6 +184,10 @@ impl<'a, 't> Round<'a, 't> {
         self.tools.watch.phase(Phase::Running);
         let mut result = Ok(());
         for step in steps {
+            if let Some(error) = self.broken.take() {
+                result = Err(error);
+                break;
+            }
             // An exchange of names is brought to its end.
             if self.hidden == 0 {
                 result = self.tools.control.check();
@@ -228,8 +257,13 @@ impl<'a, 't> Round<'a, 't> {
             .extend(self.folders.drain().map(|(_, effect)| (effect, None)));
         if !self.settled.is_empty() {
             // The disk is changed already. What is not settled now is after a restart.
-            let _ = self.tools.recorder.settle(&self.settled);
+            let recorder = Tracking {
+                tools: self.tools,
+                track: self.track,
+            };
+            let _ = recorder.settle(&self.settled);
         }
+        self.track.end_round();
         self.done
     }
 
@@ -305,7 +339,7 @@ impl<'a, 't> Round<'a, 't> {
     }
 
     fn move_item(&mut self, index: usize) {
-        let Relocation { from, to } = &self.list.moves[index];
+        let from = &self.list.moves[index].from;
         self.tools.watch.current(from);
         if self.moves[index].facts.is_none() {
             return;
@@ -313,32 +347,55 @@ impl<'a, 't> Round<'a, 't> {
         if let Some(cause) = self.blocked(index) {
             return self.fail(index, cause);
         }
-        if from == to {
-            return self.succeed(index);
+        let goal = self.goal(index);
+        if *from == goal.path {
+            self.settle(index, None);
+            return self.arrived(index, goal);
         }
         if self.moves[index].crossing {
+            if goal.for_now {
+                // Copying everything twice helps nobody.
+                return self.fail(index, Cause::Blocked(ErrorCode::AlreadyExists));
+            }
             if self.plan.is_last(index) {
                 // Together with the others that nobody waits for.
-                self.hand_over(index);
+                self.hand_over(from.clone(), goal.path);
                 return self.set(index, Event::Done);
             }
-            return self.transfer(index, from);
+            return self.transfer(index, from, &goal.path);
         }
-        match self.tools.disk.rename(from, to) {
+        if self.moves[index].effect.is_none()
+            && let Err(error) = self.announce_one(index, &goal.path)
+        {
+            return self.fail(index, Cause::Error(error));
+        }
+        match self.tools.disk.rename(from, &goal.path) {
             Ok(()) => {
-                self.settle(index, Some(to.clone()));
-                self.tools.watch.moved(from, to);
-                self.succeed(index);
+                self.tools.watch.moved(from, &goal.path);
+                self.keep(index, &goal);
+                self.arrived(index, goal);
             }
-            Err(e) if e.kind() == ErrorKind::CrossesDevices => {
+            Err(e) if e.kind() == ErrorKind::CrossesDevices && !goal.for_now => {
                 self.settle(index, None);
-                self.transfer(index, from);
+                self.transfer(index, from, &goal.path);
             }
-            Err(e) => {
-                let cause = self.cause(index, &e);
-                self.fail(index, cause);
-            }
+            Err(e) => match self.cause(from, from, &goal.path, &e) {
+                Cause::Taken => {
+                    self.settle(index, None);
+                    self.ask(index, from.clone(), goal.path);
+                }
+                cause => self.fail(index, cause),
+            },
         }
+    }
+
+    fn announce_one(&mut self, index: usize, to: &Path) -> Result<()> {
+        let ids = self
+            .tools
+            .recorder
+            .announce(&[(self.moved(index, to), None)])?;
+        self.moves[index].effect = ids.first().copied();
+        Ok(())
     }
 
     /// The item gets a name that nobody else wants.
@@ -361,7 +418,12 @@ impl<'a, 't> Round<'a, 't> {
         };
         match result {
             Ok(name) => {
-                self.hidden += usize::from(!self.moves[index].crossing);
+                if self.moves[index].crossing {
+                    self.track_at(index, &name);
+                    self.tools.watch.moved(from, &name);
+                } else {
+                    self.hidden += 1;
+                }
                 self.moves[index].waits = Some(name);
                 self.events[leave] = Event::Done;
             }
@@ -381,9 +443,7 @@ impl<'a, 't> Round<'a, 't> {
             if tools.disk.facts(&to).is_ok() {
                 continue;
             }
-            let effect = self.moved(index, &to);
-            let ids = tools.recorder.announce(&[(effect, None)])?;
-            self.moves[index].effect = ids.first().copied();
+            self.announce_one(index, &to)?;
             match tools.disk.rename(from, &to) {
                 Ok(()) => return Ok(to),
                 Err(e) => {
@@ -398,25 +458,41 @@ impl<'a, 't> Round<'a, 't> {
     }
 
     fn arrive(&mut self, index: usize) {
-        let Relocation { from, to } = &self.list.moves[index];
+        let from = &self.list.moves[index].from;
         let Some(waits) = self.moves[index].waits.clone() else {
             return;
         };
         if let Some(cause) = self.blocked(index) {
             return self.put_back(index, cause);
         }
+        let goal = self.goal(index);
         if self.moves[index].crossing {
-            return self.transfer(index, &waits);
+            if goal.for_now {
+                return self.put_back(index, Cause::Blocked(ErrorCode::AlreadyExists));
+            }
+            self.moves[index].waits = None;
+            return self.transfer(index, &waits, &goal.path);
         }
-        match self.tools.disk.rename(&waits, to) {
+        match self.tools.disk.rename(&waits, &goal.path) {
             Ok(()) => {
-                self.shown_again(index, to);
-                self.settle(index, Some(to.clone()));
-                self.tools.watch.moved(from, to);
-                self.succeed(index);
+                self.shown_again(index, &goal.path);
+                if *from == goal.path && self.home(from).as_ref() == Some(from) {
+                    // It never left, as far as anybody can tell.
+                    self.settle(index, None);
+                } else {
+                    self.tools.watch.moved(from, &goal.path);
+                    self.keep(index, &goal);
+                }
+                self.arrived(index, goal);
+            }
+            Err(e) if e.kind() == ErrorKind::CrossesDevices && !goal.for_now => {
+                // A folder above is a link to another drive. Copying can take long.
+                if let Some(now) = self.show(index, &waits, &goal.path) {
+                    self.transfer(index, &now, &goal.path);
+                }
             }
             Err(e) => {
-                let cause = self.cause(index, &e);
+                let cause = self.cause(from, &waits, &goal.path, &e);
                 self.put_back(index, cause);
             }
         }
@@ -424,11 +500,131 @@ impl<'a, 't> Round<'a, 't> {
 
     fn shown_again(&mut self, index: usize, path: &Path) {
         self.moves[index].waits = None;
-        if !self.moves[index].crossing {
-            self.hidden -= 1;
-            let id = self.moves[index].facts.and_then(|facts| facts.id);
-            let volume = id.map_or(0, |id| id.volume);
-            self.waited.push((volume, path.to_owned()));
+        self.hidden -= 1;
+        let id = self.moves[index].facts.and_then(|facts| facts.id);
+        let volume = id.map_or(0, |id| id.volume);
+        self.waited.push((volume, path.to_owned()));
+    }
+
+    /// The item is where it belongs, as far as the folders around it are.
+    fn arrived(&mut self, index: usize, goal: Goal) {
+        if self.moves[index]
+            .facts
+            .is_some_and(|facts| facts.is_folder())
+        {
+            self.track.came(&self.list.moves[index].from, &goal.path);
+        }
+        self.succeed(index);
+        if goal.path != self.list.moves[index].to {
+            self.place(self.plan.arrive(index), goal);
+        }
+    }
+
+    /// Notes that something, mostly a folder, is not where it was wanted. What was announced to
+    /// come into it is announced again, with the place that it really gets.
+    fn place(&mut self, event: usize, place: Goal) {
+        self.places.insert(event, place);
+        let mut changes = vec![];
+        let mut events = vec![];
+        let waiting: Vec<usize> = self.plan.after(event).collect();
+        for event in waiting {
+            if self.events[event] != Event::Open {
+                continue;
+            }
+            if let Some(index) = event.checked_sub(self.moves.len())
+                && index < self.moves.len()
+            {
+                let goal = self.goal(index).path;
+                let relocation = &self.list.moves[index];
+                if self.moves[index].effect.is_some()
+                    && goal != relocation.to
+                    && goal != relocation.from
+                {
+                    let through = self.moves[index].waits.clone();
+                    changes.push((self.moved(index, &goal), through));
+                    events.push((event, relocation.to.clone()));
+                }
+            } else if let Some((path, _)) = self
+                .list
+                .folders
+                .get(event.wrapping_sub(self.plan.create(0)))
+            {
+                changes.push((new_folder(&self.within(path).path), None));
+                events.push((event, path.clone()));
+            }
+        }
+        if changes.is_empty() {
+            return;
+        }
+        match self.tools.recorder.announce(&changes) {
+            Ok(ids) => {
+                for ((event, before), id) in events.into_iter().zip(ids) {
+                    let index = event - self.moves.len();
+                    let earlier = match self.moves.get_mut(index) {
+                        Some(item) => item.effect.replace(id),
+                        None => self.folders.insert(event, id),
+                    };
+                    if let Some(earlier) = earlier {
+                        self.track.instead(id, earlier, before);
+                    }
+                }
+            }
+            Err(error) => self.broken = Some(error),
+        }
+    }
+
+    /// Notes that an item arrived, for good or with a folder that goes somewhere else.
+    fn keep(&mut self, index: usize, goal: &Goal) {
+        if goal.for_now {
+            self.track_at(index, &goal.path);
+        } else {
+            self.settle(index, Some(goal.path.clone()));
+        }
+    }
+
+    /// The effect stays open until it is clear what becomes of the item.
+    fn track_at(&mut self, index: usize, now: &Path) {
+        let id = self.moves[index].effect.take();
+        let results = self.track.add(id, self.moved(index, now));
+        self.settled.extend(results);
+    }
+
+    /// Where an item belongs now.
+    fn goal(&mut self, index: usize) -> Goal {
+        let to = &self.list.moves[index].to;
+        self.within(to)
+    }
+
+    /// Translates a new path when a folder in it is not where it was wanted.
+    fn within(&mut self, to: &Path) -> Goal {
+        if !self.places.is_empty() {
+            if self.arriving.is_empty() {
+                let moves = self.list.moves.iter().map(|relocation| &relocation.to);
+                let moves = moves.zip((0..).map(|index| self.plan.arrive(index)));
+                let folders = self.list.folders.iter().map(|(path, _)| path);
+                let all = moves.chain(folders.zip((0..).map(|index| self.plan.create(index))));
+                self.arriving = all
+                    .map(|(path, event)| (key(path.as_os_str()), event))
+                    .collect();
+            }
+            let own = key(to.as_os_str());
+            let folders = names::folders(&own).zip(to.ancestors().skip(1));
+            let mut arriving =
+                folders.filter_map(|(key, path)| Some((*self.arriving.get(key)?, path)));
+            // The innermost one knows where the others are.
+            if let Some((event, folder)) = arriving.next()
+                && let Some(place) = self.places.get(&event)
+                && let Ok(below) = to.strip_prefix(folder)
+            {
+                return Goal {
+                    path: place.path.join(below),
+                    ..*place
+                };
+            }
+        }
+        Goal {
+            path: to.to_owned(),
+            for_now: false,
         }
     }
 
@@ -438,41 +634,23 @@ impl<'a, 't> Round<'a, 't> {
         let Some(waits) = self.moves[index].waits.clone() else {
             return;
         };
-        let disk = self.tools.disk;
-        let back = !self.folder_left(from);
-        if back && disk.rename(&waits, from).is_ok() {
-            self.shown_again(index, from);
-            self.settle(index, None);
+        let Some(now) = self.show(index, &waits, to) else {
+            return;
+        };
+        let goal = self.goal(index);
+        if now == goal.path && !matches!(cause, Cause::Blocked(_)) {
+            // The trouble was over in the meantime.
+            self.moves[index].effect = self.track.take(&now);
+            self.keep(index, &goal);
+            return self.arrived(index, goal);
+        }
+        if let Cause::Taken = cause {
+            return self.ask(index, now, goal.path);
+        }
+        if now == *from {
             return self.fail(index, cause);
         }
-        // Another item has the old name already. The next attempt starts from another one.
-        let now = if !self.moves[index].crossing {
-            let beside = waits.with_file_name(from.file_name().unwrap_or_default());
-            let Ok(name) = near(disk, &waits, to).or_else(|_| near(disk, &waits, &beside)) else {
-                // The disk does not answer. The recovery finds the item, because its effect
-                // stays unsettled.
-                self.hidden -= 1;
-                self.moves[index].waits = None;
-                self.moves[index].effect = None;
-                let error = ErrorInfo::new(ErrorCode::Internal).at(shown(&waits));
-                self.done.errors.push(error);
-                self.tools.control.finished_item();
-                return self.set(index, Event::Failed(ErrorCode::Internal));
-            };
-            self.shown_again(index, &name);
-            self.tools.watch.moved(from, &name);
-            self.settle(index, Some(name.clone()));
-            if name == *to {
-                // The trouble was over in the meantime.
-                return self.succeed(index);
-            }
-            name
-        } else {
-            self.moves[index].waits = None;
-            self.tools.watch.moved(from, &waits);
-            self.settle(index, Some(waits.clone()));
-            waits
-        };
+        // The next attempt starts from there.
         self.done.failed.moves.push(Relocation {
             from: now,
             to: to.clone(),
@@ -487,13 +665,77 @@ impl<'a, 't> Round<'a, 't> {
         self.set(index, Event::Failed(ErrorCode::AlreadyExists));
     }
 
-    /// Whether a folder above an old path moved or was deleted. What has its name now is not
-    /// where the item was.
-    fn folder_left(&mut self, from: &Path) -> bool {
+    /// Gives an item that waits a name that the user knows: its old one, in the folder in which
+    /// it was, wherever that is now, or one like it. Returns its path.
+    fn show(&mut self, index: usize, waits: &Path, to: &Path) -> Option<PathBuf> {
+        let from = &self.list.moves[index].from;
+        let disk = self.tools.disk;
+        let home = self.home(from);
+        let is_home = home.as_ref() == Some(from);
+        let back = home.filter(|home| disk.rename(waits, home).is_ok());
+        if self.moves[index].crossing {
+            // Has a proper name already.
+            self.moves[index].waits = None;
+            let Some(back) = back else {
+                return Some(waits.to_owned());
+            };
+            let id = self.track.take(waits);
+            self.moves[index].effect = id;
+            self.tools.watch.moved(waits, &back);
+            if is_home {
+                self.settle(index, None);
+            } else {
+                self.track_at(index, &back);
+            }
+            return Some(back);
+        }
+        let beside = waits.with_file_name(from.file_name().unwrap_or_default());
+        let now = back.or_else(|| {
+            let mut places = self.home(from).into_iter().chain([beside, to.to_owned()]);
+            places.find_map(|place| near(disk, waits, &place).ok())
+        });
+        let Some(now) = now else {
+            // The disk does not answer. The recovery finds the item, because its effect stays
+            // unsettled.
+            self.hidden -= 1;
+            self.moves[index].waits = None;
+            self.moves[index].effect = None;
+            let error = ErrorInfo::new(ErrorCode::Internal).at(shown(waits));
+            self.done.errors.push(error);
+            self.tools.control.finished_item();
+            self.set(index, Event::Failed(ErrorCode::Internal));
+            return None;
+        };
+        self.shown_again(index, &now);
+        if now == *from && is_home {
+            self.settle(index, None);
+        } else {
+            self.tools.watch.moved(from, &now);
+            self.track_at(index, &now);
+        }
+        Some(now)
+    }
+
+    /// Where an old path leads now. `None` when its folder waits itself, or was deleted.
+    fn home(&mut self, from: &Path) -> Option<PathBuf> {
         self.know_leaving();
         let own = key(from.as_os_str());
-        let mut events = names::folders(&own).filter_map(|folder| self.leaving.get(folder));
-        events.any(|event| self.events[*event] == Event::Done)
+        let folders = names::folders(&own).zip(from.ancestors().skip(1));
+        let mut left = folders.filter_map(|(key, path)| Some((*self.leaving.get(key)?, path)));
+        // The innermost folder that left.
+        let left = left.find(|(event, _)| self.events[*event] == Event::Done);
+        let Some((event, folder)) = left else {
+            return Some(from.to_owned());
+        };
+        let relocation = self.list.moves.get(event)?;
+        if self.events[self.plan.arrive(event)] != Event::Done {
+            return None;
+        }
+        let now = match self.places.get(&self.plan.arrive(event)) {
+            Some(place) => &place.path,
+            None => &relocation.to,
+        };
+        Some(now.join(from.strip_prefix(folder).ok()?))
     }
 
     /// Only few plans need these.
@@ -510,70 +752,128 @@ impl<'a, 't> Round<'a, 't> {
     }
 
     /// Has the transfer engine move one item that others wait for. `now` is where it is.
-    fn transfer(&mut self, index: usize, now: &Path) {
-        let Relocation { from, to } = &self.list.moves[index];
-        let renamed = Renamed {
+    fn transfer(&mut self, index: usize, now: &Path, to: &Path) {
+        let list = self.list;
+        let from = &list.moves[index].from;
+        self.track.begin(
+            HashMap::from([(now.to_owned(), to.to_owned())]),
+            HashSet::new(),
+        );
+        let recorder = Tracking {
             tools: self.tools,
-            now,
-            before: from,
+            track: self.track,
         };
         let tools = Tools {
-            recorder: &renamed,
-            watch: &renamed,
+            recorder: &recorder,
             ..*self.tools
         };
         tools.watch.total(-1, 0);
-        let entry = Entry {
+        let entry = |target: &Path, decision| Entry {
             source: now.to_owned(),
-            target: to.clone(),
-            decision: None,
+            target: target.to_owned(),
+            decision,
         };
-        let outcome = Transfer {
+        let transfer = Transfer {
             verify: self.verify,
             ..Transfer::new(&tools, Mode::Move)
+        };
+        let mut outcome = transfer.run(vec![entry(to, self.decision(now, to))], vec![]);
+        if now != from
+            && outcome.failures.is_empty()
+            && self.track.went(now).is_none()
+            && self.tools.control.check().is_ok()
+            && let Some(home) = self.home(from).filter(|home| home != from)
+        {
+            // The user wants it to stay, but its folder is on the other drive already.
+            outcome = transfer.run(
+                vec![entry(&home, Some(Resolution::KeepBoth.into()))],
+                vec![],
+            );
         }
-        .run(vec![entry], vec![]);
-        let mut place = now;
+        let mut place = now.to_owned();
         let left = match self.tools.disk.facts(now) {
             Ok(_) => true,
             Err(e) => e.kind() != ErrorKind::NotFound && !outcome.failures.is_empty(),
         };
-        if self.moves[index].waits.take().is_some() {
-            let back = left && !self.folder_left(from);
-            if back && self.tools.disk.rename(now, from).is_ok() {
-                place = from;
+        if left
+            && now != from
+            && let Some(home) = self.home(from)
+            && self.tools.disk.rename(now, &home).is_ok()
+        {
+            self.tools.watch.moved(now, &home);
+            self.moves[index].effect = self.track.take(now);
+            if home == *from {
                 self.settle(index, None);
             } else {
-                self.settle(index, left.then(|| now.to_owned()));
+                self.track_at(index, &home);
             }
+            place = home;
+        }
+        let cancelled = self.tools.control.check().is_err();
+        let failed = !outcome.failures.is_empty() || cancelled;
+        for folder in &mut outcome.folders {
+            folder.follow(now, &place);
+        }
+        if left && cancelled {
+            let mut entry = entry(to, self.decision(now, to));
+            entry.source.clone_from(&place);
+            let mut rest = unfinished(self.tools.disk, entry, &outcome.folders);
+            let failed = outcome.failures.iter().filter_map(|failure| {
+                let below = failure.entry.source.strip_prefix(now).ok()?;
+                Some(join(&place, below))
+            });
+            let failed: HashSet<PathBuf> = failed.collect();
+            rest.retain(|entry| !failed.contains(&entry.source));
+            self.done.failed_entries.extend(rest);
         }
         for mut failure in outcome.failures {
             if let Ok(below) = failure.entry.source.strip_prefix(now) {
-                failure.entry.source = join(place, below);
+                let source = join(&place, below);
+                if failure.error.path == Some(shown(&failure.entry.source)) {
+                    failure.error.path = Some(shown(&source));
+                }
+                failure.entry.source = source;
             }
             self.done.errors.push(failure.error);
             self.done.failed_entries.push(failure.entry);
         }
         self.done.opened.extend(outcome.folders);
-        self.set(
-            index,
-            if left {
-                Event::Failed(ErrorCode::AlreadyExists)
-            } else {
-                Event::Done
-            },
-        );
+        let goal = match self.track.went(now) {
+            Some(went) => went,
+            None if !left => to.to_owned(),
+            None => place,
+        };
+        let (leave, arrive) = (self.plan.leave(index), self.plan.arrive(index));
+        let stays = Event::Failed(ErrorCode::AlreadyExists);
+        self.events[leave] = if left { stays } else { Event::Done };
+        // What belongs into a folder that the user did not want to move stays in it, too.
+        let nowhere = left && failed && self.track.went(now).is_none();
+        self.events[arrive] = if nowhere { stays } else { Event::Done };
+        if !nowhere && goal != self.list.moves[index].to {
+            self.place(
+                arrive,
+                Goal {
+                    path: goal,
+                    for_now: false,
+                },
+            );
+        }
     }
 
     fn create(&mut self, index: usize) {
-        let (path, attributes) = &self.list.folders[index];
+        let (wanted, attributes) = &self.list.folders[index];
         let event = self.plan.create(index);
+        let goal = self.within(wanted);
+        let path = &goal.path;
         let disk = self.tools.disk;
         let effect = self.folders.remove(&event);
         let mut result = None;
         if let Some(code) = self.failed_before(event) {
             self.events[event] = Event::Failed(code);
-            self.done.blocked.folders.push((path.clone(), *attributes));
+            self.done
+                .blocked
+                .folders
+                .push((wanted.clone(), *attributes));
             let error = ErrorInfo::new(code).at(shown(path));
             self.done.blocked_errors.push(error);
         } else {
@@ -594,12 +894,21 @@ impl<'a, 't> Round<'a, 't> {
                     let error = failed(&e, path);
                     self.events[event] = Event::Failed(error.code);
                     self.done.errors.push(error);
-                    self.done.failed.folders.push((path.clone(), *attributes));
+                    self.done.failed.folders.push((wanted.clone(), *attributes));
                 }
             }
             self.tools.control.finished_item();
+            if path != wanted {
+                self.place(event, goal.clone());
+            }
         }
-        self.settled.extend(effect.map(|effect| (effect, result)));
+        match (effect, result) {
+            (Some(id), Some(effect)) if goal.for_now => {
+                self.settled.extend(self.track.add(Some(id), effect));
+            }
+            (Some(id), result) => self.settled.push((id, result)),
+            (None, _) => {}
+        }
     }
 
     fn remove(&mut self, index: usize) {
@@ -664,9 +973,9 @@ impl<'a, 't> Round<'a, 't> {
             .map(Cause::Blocked)
     }
 
-    fn cause(&self, index: usize, error: &io::Error) -> Cause {
-        let Relocation { from, to } = &self.list.moves[index];
-        if error.kind() == ErrorKind::NotFound && self.tools.disk.facts(from).is_ok() {
+    /// `now` is where the item is, under a name that says nothing to the user.
+    fn cause(&self, from: &Path, now: &Path, to: &Path, error: &io::Error) -> Cause {
+        if error.kind() == ErrorKind::NotFound && self.tools.disk.facts(now).is_ok() {
             // The folder that the item should come into is missing.
             Cause::Error(failed(error, to))
         } else if error.kind() != ErrorKind::AlreadyExists {
@@ -682,8 +991,7 @@ impl<'a, 't> Round<'a, 't> {
         let relocation = self.list.moves[index].clone();
         let code = match cause {
             Cause::Taken => {
-                self.hand_over(index);
-                ErrorCode::AlreadyExists
+                return self.ask(index, relocation.from, relocation.to);
             }
             Cause::Blocked(code) => {
                 let error = ErrorInfo::new(code).at(shown(&relocation.from));
@@ -713,15 +1021,45 @@ impl<'a, 't> Round<'a, 't> {
         self.events[arrive] = event;
     }
 
-    fn hand_over(&mut self, index: usize) {
-        let Relocation { from, to } = self.list.moves[index].clone();
+    fn hand_over(&mut self, now: PathBuf, to: PathBuf) {
         // Counted again over there.
         self.tools.watch.total(-1, 0);
         self.done.entries.push(Entry {
-            source: from,
+            decision: self.decision(&now, &to),
+            source: now,
             target: to,
-            decision: None,
         });
+    }
+
+    /// What the user decided in an earlier attempt.
+    fn decision(&self, now: &Path, to: &Path) -> Option<Decision> {
+        if self.decisions.is_empty() {
+            return None;
+        }
+        let names = (now.to_owned(), to.to_owned());
+        self.decisions.get(&names).copied()
+    }
+
+    /// The name is taken, so the item stays where it is until that is decided. What belongs
+    /// into a folder waits in there, and goes with it.
+    fn ask(&mut self, index: usize, now: PathBuf, to: PathBuf) {
+        let taken = Event::Failed(ErrorCode::AlreadyExists);
+        self.set(index, taken);
+        if self.moves[index]
+            .facts
+            .is_some_and(|facts| facts.is_folder())
+        {
+            let arrive = self.plan.arrive(index);
+            self.events[arrive] = Event::Done;
+            self.place(
+                arrive,
+                Goal {
+                    path: now.clone(),
+                    for_now: true,
+                },
+            );
+        }
+        self.hand_over(now, to);
     }
 
     /// Notes that the item went to `to`, or nowhere.
@@ -780,15 +1118,6 @@ fn near(disk: &dyn Disk, from: &Path, to: &Path) -> io::Result<PathBuf> {
     Err(ErrorKind::AlreadyExists.into())
 }
 
-/// `join` would add a separator after an item that has nothing below it.
-fn join(path: &Path, below: &Path) -> PathBuf {
-    if below.as_os_str().is_empty() {
-        path.to_owned()
-    } else {
-        path.join(below)
-    }
-}
-
 /// Finds out on which drive a folder is, or will be.
 struct Drives<'a> {
     disk: &'a dyn Disk,
@@ -815,90 +1144,5 @@ impl Drives<'_> {
         };
         self.known.insert(folder.to_owned(), drive);
         drive
-    }
-}
-
-/// Records what happens to an item as if it still had the name that it had before.
-struct Renamed<'a, 't> {
-    tools: &'a Tools<'t>,
-    now: &'a Path,
-    before: &'a Path,
-}
-
-impl Renamed<'_, '_> {
-    fn path(&self, path: &Path) -> PathBuf {
-        path.strip_prefix(self.now)
-            .map_or_else(|_| path.to_owned(), |below| join(self.before, below))
-    }
-}
-
-impl Recorder for Renamed<'_, '_> {
-    fn prefix(&self) -> &str {
-        self.tools.recorder.prefix()
-    }
-
-    fn staging(&self, folder: &Path) -> Result<()> {
-        self.tools.recorder.staging(folder)
-    }
-
-    /// After a crash the names count that the disk has, so these stay as they are.
-    fn announce(&self, changes: &[(Effect, Option<PathBuf>)]) -> Result<Vec<u64>> {
-        self.tools.recorder.announce(changes)
-    }
-
-    fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()> {
-        let mut results = results.to_vec();
-        for (_, effect) in &mut results {
-            if let Some(
-                Effect::Moved { from: path, .. }
-                | Effect::FolderRemoved { path, .. }
-                | Effect::Created {
-                    source: Some(path), ..
-                },
-            ) = effect
-            {
-                *path = self.path(path);
-            }
-        }
-        self.tools.recorder.settle(&results)
-    }
-
-    fn reversed(&self, effects: &[u64]) -> Result<()> {
-        self.tools.recorder.reversed(effects)
-    }
-
-    fn kept(&self, effect: u64, stamp: Stamp) -> Result<()> {
-        self.tools.recorder.kept(effect, stamp)
-    }
-
-    fn refine(&self, effect: u64, parts: &[Effect]) -> Result<Vec<u64>> {
-        self.tools.recorder.refine(effect, parts)
-    }
-}
-
-impl Watch for Renamed<'_, '_> {
-    fn total(&self, items: i64, bytes: i64) {
-        self.tools.watch.total(items, bytes);
-    }
-    fn current(&self, source: &Path) {
-        self.tools.watch.current(&self.path(source));
-    }
-    fn phase(&self, phase: Phase) {
-        self.tools.watch.phase(phase);
-    }
-    fn conflicts(&self) {
-        self.tools.watch.conflicts();
-    }
-    fn created(&self, path: &Path) {
-        self.tools.watch.created(path);
-    }
-    fn moved(&self, from: &Path, to: &Path) {
-        self.tools.watch.moved(&self.path(from), to);
-    }
-    fn removed(&self, path: &Path) {
-        self.tools.watch.removed(&self.path(path));
-    }
-    fn found(&self, found: Found) {
-        self.tools.watch.found(found);
     }
 }

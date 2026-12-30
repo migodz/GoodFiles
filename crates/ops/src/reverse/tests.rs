@@ -1,7 +1,7 @@
 use crate::arrange::{Arrange, Relocation};
 use crate::disk::faulty::Fault;
 use crate::journal::Step;
-use crate::testing::{Place, Transferring, attempt, reversal};
+use crate::testing::{Place, Transferring, attempt, cancelled_at, reversal};
 use crate::transfer::{Entry, Mode};
 use crate::work::Work;
 use gf_contracts::ops::Resolution;
@@ -87,6 +87,31 @@ const CASES: &[Case] = &[
         ..ARRANGE
     },
     Case {
+        name: "folder into a new one of its name",
+        files: &["a/f/x", "a/f/f"],
+        folders: &["a/f"],
+        moves: &[("a/f", "a/f/f"), ("a/f/x", "a/f/y")],
+        ..ARRANGE
+    },
+    Case {
+        name: "folder takes the place of the one around it",
+        files: &["a/f/g/x", "a/f/y"],
+        moves: &[("a/f", "a/old"), ("a/f/g", "a/f")],
+        ..ARRANGE
+    },
+    Case {
+        name: "folder with a taken name, and items inside",
+        files: &["a/f/x", "a/f/stays", "a/f/sub/z", "a/g/x", "a/1"],
+        folders: &["a/g/new"],
+        moves: &[
+            ("a/f", "a/g"),
+            ("a/f/x", "a/g/y"),
+            ("a/f/sub/z", "a/g/sub/z2"),
+            ("a/1", "a/g/new/1"),
+        ],
+        ..ARRANGE
+    },
+    Case {
         name: "to another drive, with others waiting",
         files: &["a/x", "b/x", "a/f/deep/y", "a/z"],
         moves: &[
@@ -153,11 +178,13 @@ fn cases() -> impl Iterator<Item = &'static Case> {
 
 /// All at once, because most of the time goes into waiting for the disk.
 fn for_each_case(test: impl Fn(&'static Case) + Sync) {
-    std::thread::scope(|scope| {
-        for case in cases() {
-            scope.spawn(|| test(case));
-        }
+    let count = std::thread::scope(|scope| {
+        let test = &test;
+        let start = |case| scope.spawn(move || test(case));
+        let threads: Vec<_> = cases().map(start).collect();
+        threads.len()
     });
+    assert!(count >= 9, "{count}");
 }
 
 impl Case {
@@ -227,9 +254,6 @@ fn turn(place: &Place, redo: bool, name: &str) -> bool {
 #[test]
 fn undoing_and_redoing_restore_everything() {
     for_each_case(|case| {
-        if !case.name.contains("others waiting") {
-            return;
-        }
         let place = case.place();
         let before = place.tree();
         case.carry_out(&place);
@@ -249,9 +273,6 @@ fn undoing_and_redoing_restore_everything() {
 #[test]
 fn a_crash_at_any_step_loses_nothing_and_undoing_can_go_on() {
     for_each_case(|case| {
-        if !case.name.contains("others waiting") {
-            return;
-        }
         // The crash comes while it is done, undone or done again.
         for stage in 0..3 {
             let mut step = 1;
@@ -333,9 +354,6 @@ fn a_crash_at_any_step_loses_nothing_and_undoing_can_go_on() {
 #[test]
 fn after_an_error_at_any_step_another_attempt_completes_the_undoing() {
     for_each_case(|case| {
-        if !case.name.contains("others waiting") {
-            return;
-        }
         for kind in [ErrorKind::PermissionDenied, ErrorKind::StorageFull] {
             let mut step = 1;
             loop {
@@ -461,64 +479,137 @@ fn what_stays_the_same_can_change_beside_it() {
 }
 
 #[test]
+fn cancelling_at_any_step_forgets_nothing() {
+    for_each_case(|case| {
+        for redo in [false, true] {
+            for step in 1.. {
+                let place = case.place();
+                case.carry_out(&place);
+                if redo {
+                    turn(&place, false, case.name);
+                }
+                let start = place.tree();
+                let contents = place.contents();
+                let what = format!("{}, redo {redo}, step {step}", case.name);
+                let disk = place.disk();
+                let journal = place.journal(disk.clone());
+                let next = if redo {
+                    journal.redoable()
+                } else {
+                    journal.undoable()
+                };
+                let (kind, mut work) = reversal(next.unwrap().unwrap(), redo);
+                let (first, _) = cancelled_at(&mut work, &disk, &journal, kind, None, step);
+                let told = place.tree();
+                assert_eq!(place.contents(), contents, "{what}: {told:#?}");
+                let hidden = told.keys().any(|path| path.contains("~gf-"));
+                assert!(!hidden, "{what}: {told:#?}");
+                if first.is_err() {
+                    assert_eq!(first.clone().unwrap_err().code, ErrorCode::Cancelled);
+                    let (second, _) = attempt(&mut work, &disk, &journal, kind, None);
+                    assert_eq!(second, Ok(vec![]), "{what}: {told:#?}");
+                }
+                drop(journal);
+                assert!(turn(&place, !redo, &what), "{what}: {told:#?}");
+                assert_eq!(place.tree(), start, "{what}: {told:#?}");
+                if first.is_ok() && step > 5 {
+                    break;
+                }
+            }
+        }
+    });
+}
+
+#[test]
 #[cfg(not(windows))]
-fn without_a_recycle_bin_a_copy_goes_only_while_its_original_is_there() {
+fn an_item_that_changes_in_the_last_moment_stays() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let case = CASES.iter().find(|case| case.name == "copy").unwrap();
+    for (path, item) in [("b/one", "b/one"), ("b/f/sub/y", "b/f")] {
+        let mut noticed = 0;
+        for step in 1.. {
+            let place = case.place();
+            case.carry_out(&place);
+            let disk = place.disk();
+            let journal = place.journal(disk.clone());
+            let (undo, mut work) = reversal(journal.undoable().unwrap().unwrap(), false);
+            let changed = Arc::new(AtomicBool::new(false));
+            let (file, done) = (place.at(path), changed.clone());
+            disk.at_step(step, move || {
+                let copy = fs::read_to_string(&file).unwrap_or_default();
+                if copy.starts_with("contents of a") {
+                    fs::write(file, "new text").unwrap();
+                    done.store(true, Ordering::Relaxed);
+                }
+            });
+            let (result, _) = attempt(&mut work, &disk, &journal, undo, None);
+            if !changed.load(Ordering::Relaxed) {
+                break;
+            }
+            let what = format!("{path}, step {step}, {result:?}");
+            assert_eq!(place.tree()[path], "new text", "{what}");
+            let error = result.map_or_else(|error| error, |errors| errors[0].clone());
+            assert_eq!(error.code, ErrorCode::Changed, "{what}");
+            let shown = crate::paths::shown(&place.at(item));
+            assert_eq!(error.path, Some(shown), "{what}");
+            noticed += 1;
+        }
+        assert!(noticed > 5, "{path}: {noticed}");
+    }
+}
+
+#[test]
+#[cfg(not(windows))]
+fn without_a_recycle_bin_nothing_is_undone() {
+    let case = CASES.iter().find(|case| case.name == "copy").unwrap();
     let case = Case {
-        files: &["a/f/x", "a/f/sub/y", "b/"],
-        moves: &[("a/f", "b/f")],
-        mode: Some(Mode::Copy),
         bin: false,
-        ..ARRANGE
+        files: &["a/f/x", "a/f/sub/y", "a/one", "b/"],
+        ..*case
     };
     let place = case.place();
-    let before = place.tree();
     case.carry_out(&place);
-    assert!(turn(&place, false, "deleted for good"));
-    assert_eq!(place.tree(), before);
-    // Nothing is left from which it could come back.
-    let disk = place.disk();
-    let journal = place.journal(disk.clone());
-    let (redo, mut work) = reversal(journal.redoable().unwrap().unwrap(), true);
-    let (result, _) = attempt(&mut work, &disk, &journal, redo, None);
-    assert_eq!(result.unwrap_err().code, ErrorCode::Changed);
-
-    let place = case.place();
-    case.carry_out(&place);
-    put(&place, "a/f/x");
     let after = place.tree();
-    let disk = place.disk();
-    let journal = place.journal(disk.clone());
-    let (undo, mut work) = reversal(journal.undoable().unwrap().unwrap(), false);
-    let (result, _) = attempt(&mut work, &disk, &journal, undo, None);
-    assert_eq!(result.unwrap_err().code, ErrorCode::NoRecycleBin);
-    assert_eq!(place.tree(), after);
-    assert!(journal.undoable().unwrap().is_some());
+    let refuse = |place: &Place| {
+        let error = try_turn(place, false).unwrap().unwrap_err();
+        assert_eq!(error.code, ErrorCode::NoRecycleBin);
+        assert_eq!(place.tree(), after);
+    };
+    refuse(&place);
+    refuse(&place);
 
-    // The copy goes as a whole or not at all, whenever the power fails.
-    let mut step = 1;
-    loop {
-        let place = case.place();
-        case.carry_out(&place);
-        let after = place.tree();
-        let disk = place.failing(step, Fault::Crash);
+    // Only the second item has no recycle bin. The first one comes back, whenever the power
+    // fails.
+    let undo = |place: &Place, disk: &std::sync::Arc<crate::disk::faulty::Faulty<_>>| {
         let journal = place.journal_unrecovered(disk.clone());
-        let (undo, mut work) = reversal(journal.undoable().unwrap().unwrap(), false);
-        let _ = attempt(&mut work, &disk, &journal, undo, None);
-        drop(journal);
-        let journal = place.journal(place.disk());
-        let whole = place.tree();
-        assert!(whole == after || whole == before, "{step}: {whole:#?}");
-        assert_eq!(
-            journal.undoable().unwrap().is_some(),
-            whole == after,
-            "{step}"
-        );
+        let next = journal.undoable().unwrap()?;
+        let (undo, mut work) = reversal(next, false);
+        Some(attempt(&mut work, disk, &journal, undo, None).0)
+    };
+    for step in 1.. {
+        let mut place = case.place();
+        place.bin = true;
+        case.carry_out(&place);
+        let disk = place.failing(step, Fault::Crash);
+        disk.refuse_to_recycle(&place.at("b/one"));
+        let result = undo(&place, &disk).unwrap();
         if !disk.reached() {
+            assert_eq!(result.unwrap_err().code, ErrorCode::NoRecycleBin);
+            assert_eq!(place.tree(), after);
+            assert!(step > 5);
+            // It can be undone once the item can be recycled.
+            assert!(turn(&place, false, "later"));
+            assert!(turn(&place, true, "later"));
+            assert_eq!(place.tree(), after);
             break;
         }
-        step += 1;
+        assert_eq!(place.contents().len(), 3, "{step}");
+        drop(place.journal(place.disk()));
+        turn(&place, false, "after a crash");
+        assert!(!place.tree().contains_key("b/one"), "{step}");
     }
-    assert!(step > 10);
 }
 
 #[test]
