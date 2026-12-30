@@ -1,5 +1,6 @@
 //! Asks a model over HTTP: what all protocols have in common.
 
+use super::aloud::Aloud;
 use super::failure::{self, Failure};
 use crate::http::{Http, Method, Request};
 use crate::model::{Answer, Model, Part, Prompt};
@@ -7,7 +8,7 @@ use crate::{schema, sse};
 use gf_contracts::ErrorCode;
 use gf_runtime::{CancelToken, Result};
 use serde_json::Value;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -51,6 +52,8 @@ pub enum End {
     Complete,
     Cut,
     Refused,
+    /// The service could not make the answer fit the schema.
+    Unfit,
     /// Something failed at the service.
     Lost,
 }
@@ -125,7 +128,7 @@ impl Model for Service {
             return self.find_way(prompt, None, cancel, written);
         };
         let mut note: Option<String> = None;
-        loop {
+        for last in [false, true] {
             let answer = self.find_way(prompt, note.as_deref(), cancel, &mut |_| {})?;
             if answer.cut {
                 return Ok(answer);
@@ -136,16 +139,18 @@ impl Model for Service {
                     written(&text);
                     return Ok(Answer { text, cut: false });
                 }
-                Err(problem) if note.is_none() => {
+                Err(_) if last => break,
+                Err(_) if answer.text.is_empty() => {}
+                Err(problem) => {
                     note = Some(format!(
                         "Your first answer could not be used. {problem} Answer again, with a \
                          complete and correct JSON object. The first answer was:\n{}",
                         answer.text
                     ));
                 }
-                Err(_) => return Err(ErrorCode::Internal.into()),
             }
         }
+        Err(ErrorCode::Internal.into())
     }
 }
 
@@ -241,9 +246,15 @@ impl Service {
                 written(text);
             });
             match answer {
+                Err(Failure::Passing(error, _)) if begun && !whole => {
+                    return Err(Failure::Final(error));
+                }
+                Err(Failure::Refused(code)) if begun && !whole => {
+                    return Err(Failure::Final(code.into()));
+                }
                 Err(Failure::Passing(error, wanted)) => {
                     let next = wanted.unwrap_or(pause);
-                    if attempt == ATTEMPTS || (begun && !whole) || next > LONGEST_PAUSE {
+                    if attempt == ATTEMPTS || next > LONGEST_PAUSE {
                         return Err(Failure::Final(error));
                     }
                     rest(next, cancel)?;
@@ -276,12 +287,19 @@ impl Service {
         let lost = || Failure::Passing(ErrorCode::Network.into(), None);
         // Not every service gets the limit, and not every one respects it.
         let most = longest as usize * 16;
+        let most_received = most + THINKING as usize * 16;
+        let mut received = 0;
+        let mut aloud = Aloud::default();
         let mut events = sse::Events::new(response.body);
         let mut text = String::new();
         loop {
             let event = events.read_event();
             cancel.check()?;
-            let event = event.map_err(|_| lost())?.ok_or_else(lost)?;
+            let event = event.map_err(|error| match error.kind() {
+                ErrorKind::TimedOut => Failure::Final(ErrorCode::Network.into()),
+                _ => lost(),
+            })?;
+            let event = event.ok_or_else(lost)?;
             let piece = if event == "[DONE]" {
                 Piece {
                     end: Some(End::Complete),
@@ -294,15 +312,26 @@ impl Service {
                 }
                 self.protocol.read(&event)
             };
-            if !piece.text.is_empty() {
-                text.push_str(&piece.text);
-                written(&piece.text);
+            received += piece.text.len();
+            let mut new = aloud.answer(&piece.text);
+            if piece.end.is_some() {
+                new += &std::mem::take(&mut aloud).rest();
+            }
+            if !new.is_empty() {
+                text.push_str(&new);
+                written(&new);
             }
             let cut = match piece.end {
                 Some(End::Refused) => return Err(Failure::Final(ErrorCode::Internal.into())),
                 Some(End::Lost) => return Err(lost()),
+                Some(End::Unfit) => {
+                    return Ok(Answer {
+                        text: String::new(),
+                        cut: false,
+                    });
+                }
                 Some(end) => end == End::Cut,
-                None if text.len() > most => true,
+                None if text.len() > most || received > most_received => true,
                 None => continue,
             };
             return Ok(Answer { text, cut });

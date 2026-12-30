@@ -3,6 +3,7 @@
 //! Addresses, models and fields are those of the documentation in December 2026. Users can
 //! enter other models, so every request that a service refuses is repeated in a simpler form.
 
+mod aloud;
 mod anthropic;
 mod chat;
 mod failure;
@@ -192,7 +193,11 @@ fn chat_model(provider: &Provider, setup: &CloudSetup) -> Result<ChatModel> {
             thinking("max_tokens"),
             JSON_ONLY,
         ),
-        "mistral" => (json!({}), thinking("max_tokens"), ANY_FORMAT),
+        "mistral" => (
+            mistral_effort(&setup.model),
+            thinking("max_tokens"),
+            ANY_FORMAT,
+        ),
         // Passes the schema on only to some of its models, and does not tell.
         "openrouter" => (json!({}), thinking("max_tokens"), JSON_ONLY),
         _ => (json!({}), None, ANY_FORMAT),
@@ -216,6 +221,17 @@ fn chat_model(provider: &Provider, setup: &CloudSetup) -> Result<ChatModel> {
         },
         parallel: if local { 1 } else { 4 },
     })
+}
+
+/// Its models know different efforts, and the largest one always thinks.
+fn mistral_effort(model: &str) -> Value {
+    if model.starts_with("mistral-large") {
+        json!({"reasoning_effort": "low"})
+    } else if model.starts_with("mistral-small") || model == "mistral-medium-3-5" {
+        json!({"reasoning_effort": "none"})
+    } else {
+        json!({})
+    }
 }
 
 /// Checks address and key of a checked setup, free of charge. Empty when the service does not
@@ -261,9 +277,16 @@ pub fn list_models(
         200 => read_models(&body),
         _ => match failed(status, &body) {
             Some(error) => return Err(error),
-            None => None,
+            None if matches!(status, 404 | 405 | 501) => None,
+            // Its documentation gives this status for a wrong key.
+            None if provider.id == "grok" => return Err(ErrorCode::Unauthorized.into()),
+            None => return Err(ErrorCode::Internal.into()),
         },
     };
+    let may_lack_list = matches!(provider.id, "qwen" | "qwenIntl" | "glm" | "glmIntl" | OTHER);
+    if models.is_none() && !may_lack_list {
+        return Err(ErrorCode::NotFound.into());
+    }
     // Some lists are missing, and some do not need the key. A request without a model reaches
     // the check of the key and goes no further.
     if models.is_none() || matches!(provider.id, "openrouter" | OTHER) {
