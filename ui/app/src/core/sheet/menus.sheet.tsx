@@ -385,7 +385,6 @@ function Buttons() {
         </SplitButton>
       </Line>
       <Line name={t.file}>
-        {/* biome-ignore lint/a11y/noStaticElementInteractions: stands for a row with a menu */}
         <div onPointerDown={() => setPresses(presses + 1)}>
           <Button
             icon={Folder}

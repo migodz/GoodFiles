@@ -235,11 +235,11 @@ test("the reason goes when the pointer takes over from the keyboard", async ({ p
 
 test("a tooltip goes together with what it belongs to", async ({ page }) => {
   const tooltip = page.locator("[class*=tooltip]");
-  // The last one of its line, so that no other one takes its place under the pointer.
-  const one = page.getByRole("button", { name: "最终确认版本" });
-  await one.hover();
+  await button(page, "复制").focus();
+  await page.keyboard.press("Tab");
   await expect(tooltip).toBeVisible();
-  await one.evaluate((element) => element.remove());
+  // Neither the pointer nor the keyboard says that it is gone.
+  await button(page, "从模板新建").evaluate((element) => element.remove());
   await expect(tooltip).toBeHidden();
 });
 
