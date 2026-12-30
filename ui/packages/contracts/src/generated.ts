@@ -176,12 +176,14 @@ id: number, incoming: FileFacts, existing: FileFacts,
  */
 identical: boolean | null, 
 /**
- * Whether undo can bring the existing item back after `replace`. `false` where there is no
- * recycle bin, as on network locations, where it is switched off, and when the item is too
- * big for it. The user has to be told before `replace` can be chosen, also for `rest`.
+ * Whether the recycle bin takes the existing item when `replace` or `keepNewer` replaces it,
+ * so that undo can bring it back. `false` where there is no bin, as on network locations,
+ * where it is switched off, and when the item is too big for it. The user has to be told
+ * before one of the two can be chosen. For a folder, `replace` cannot be offered then.
  *
  * When it is `true` and the bin refuses the item nevertheless, nothing is replaced, and the
- * incoming item fails with `noRecycleBin`.
+ * incoming item fails with `noRecycleBin`. Like everything in the bin, a replaced item can
+ * be removed later to make room.
  */
 replacedIsKept: boolean, 
 /**
@@ -655,7 +657,7 @@ state: OperationState,
  */
 verified: boolean, 
 /**
- * Number and size of what was finished.
+ * Number and size of what was finished, without `skipped_items`.
  */
 items: number, bytes: number, 
 /**
@@ -1075,7 +1077,13 @@ contents: boolean,
  * Also what is inside of folders that both sides have. Without it, those folders are
  * not looked into and never among the differences, whatever they contain.
  */
-recursive: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, } | { "kind": "restore", 
+recursive: boolean, } | { "kind": "synchronise", left: string, right: string, changes: Array<SyncChange>, verify: boolean, 
+/**
+ * With `false`, a file that the recycle bin does not take, as on network locations, is
+ * not replaced, and the change fails with `noRecycleBin`. `true` deletes such files for
+ * good, and may only be sent after the user has agreed to that.
+ */
+replaceForGood: boolean, } | { "kind": "restore", 
 /**
  * `RecycledItem::id`.
  */
@@ -1139,7 +1147,11 @@ skippedItems: number, failedItems: number,
 /**
  * The first 100 of them; `ops.failures` returns all.
  */
-failures: Array<ItemFailure>, canUndo: boolean, 
+failures: Array<ItemFailure>, 
+/**
+ * Something of it can be undone. Files that were deleted for good do not come back.
+ */
+canUndo: boolean, 
 /**
  * `JournalEntry::id` for `ops.undoEntry`. `null` while the operation runs, also while failed
  * items are tried again, and when it is not in the journal.
@@ -1530,16 +1542,24 @@ decisions: Array<ConflictDecision>,
  * Decides all other conflicts of the operation, also those still to come. A folder is
  * never replaced this way, only by a decision of its own:
  *
- * - two folders are united, unless this is `skip` or `keepBoth`;
+ * - two folders are united, unless this is `skip` or `keepBoth`, also when the operation
+ *   itself has brought one of them;
  * - a file and a folder with the same name are still asked about, unless this is `skip`
  *   or `keepBoth`.
  *
- * Nor does it replace what the operation itself has brought: when two of its items get the
+ * Nor does it replace what the operation itself has brought: when two of its files get the
  * same name, `replace` and `keepNewer` keep both. The others mean what they always do: the
  * second is skipped, gets another name, or is united with the first. It does not settle a
  * conflict that came back because a file was changed.
  */
-rest: Resolution | null, };
+rest: Resolution | null, 
+/**
+ * The user was told that files which the recycle bin does not take are gone for good, and
+ * `rest` may replace them. With `false`, conflicts whose `replaced_is_kept` is `false` are
+ * still asked about, unless `rest` leaves the existing item alone. Does not concern
+ * `decisions`: whoever chooses there has seen the conflict.
+ */
+replace_for_good: boolean, };
 
 export type ResolvedTheme = "light" | "dark";
 
@@ -1951,7 +1971,9 @@ export type TransferOptions = {
 verify: boolean, 
 /**
  * Decides conflicts in advance, within the limits of `ResolveConflicts::rest`. `null`
- * asks. Concerns the names in the first target only, see `ops.changeTarget`.
+ * asks. A file that `replace` or `keepNewer` would delete for good is always asked about,
+ * see `Conflict::replaced_is_kept`. Concerns the names in the first target only, see
+ * `ops.changeTarget`.
  */
 onConflict: Resolution | null, };
 
