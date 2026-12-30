@@ -14,8 +14,8 @@ import type { Component } from "./entries.ts";
 import { components, coveredContent, missingTexts } from "./entries.ts";
 import {
   collect,
-  main,
   type Metadata,
+  main,
   notices,
   type Package,
   type Sources,
@@ -243,9 +243,7 @@ test.each([
   const covered = (versions: string) =>
     ["binding", "widget"].map((name) => ({ name, versions, reason: "" }));
   const { problems } = collect(sources(crates, { packages, coveredContent: covered("6") }));
-  expect(problems).toEqual([
-    `binding 1.2.3: includes ${file}, whose licence is not registered`,
-  ]);
+  expect(problems).toEqual([`binding 1.2.3: includes ${file}, whose licence is not registered`]);
 });
 
 test("a licence explains only the files beside and below it", () => {
@@ -415,9 +413,7 @@ test("every program and library in the application folder has to be known", () =
   expect(check([runtime])).toEqual([]);
   // What is downloaded later has no place in the installer.
   expect(check([{ ...runtime, onDemand: true }])).toHaveLength(2);
-  expect(check([runtime], "out/ui")).toEqual([
-    `${join(root, "out/ui")}: contains no programs`,
-  ]);
+  expect(check([runtime], "out/ui")).toEqual([`${join(root, "out/ui")}: contains no programs`]);
   expect(() => check([runtime], "missing")).toThrow("ENOENT");
 });
 
@@ -434,7 +430,9 @@ test("a problem fails the command and nothing is written", () => {
   try {
     expect(start({}, ["--check"])).toBe(1);
     expect(start({}, ["--out", out])).toBe(1);
-    expect(stderr).toHaveBeenCalledWith(expect.stringContaining("crate 1.2.3: has no licence text"));
+    expect(stderr).toHaveBeenCalledWith(
+      expect.stringContaining("crate 1.2.3: has no licence text"),
+    );
     expect(existsSync(out)).toBe(false);
 
     const complete = { files: { LICENSE: mit("Copyright (c) 2020 Crate") } };
@@ -443,6 +441,8 @@ test("a problem fails the command and nothing is written", () => {
     expect(readdirSync(out).sort()).toEqual(["THIRD-PARTY-NOTICES.txt", "licenses.json"]);
     // The folder made above holds no program.
     expect(start(complete, ["--check", "--application", out])).toBe(1);
+    // A script passes this when its variable has no value.
+    expect(() => start(complete, ["--check", "--application", ""])).toThrow("ENOENT");
     expect(() => start(complete, [])).toThrow("--check");
   } finally {
     process.exitCode = undefined;

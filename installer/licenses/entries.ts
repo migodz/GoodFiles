@@ -13,6 +13,13 @@ export interface MissingText {
   source: string;
 }
 
+/** Fonts and libraries in a package that are under the licence of the package itself. */
+export interface CoveredContent {
+  name: string;
+  versions: string;
+  reason: string;
+}
+
 export interface Component {
   name: string;
   /** Read from a file where possible, so that it cannot fall behind. */
@@ -24,6 +31,8 @@ export interface Component {
   crate?: string;
   /** Versions of `crate`, or of the component itself when there is none. */
   versions?: string;
+  /** Names of its .dll and .exe files in the application folder, see `--application`. */
+  binaries?: string[];
   /** Not in the installer: GoodFiles downloads it when the user asks for a feature. */
   onDemand?: true;
 }
@@ -53,6 +62,12 @@ export const missingTexts: MissingText[] = [
       "https://github.com/wravery/webview2-rs/blob/edc2caf886175ccaebe86078c9cfe1ae2a187328/LICENSE",
   })),
 ];
+
+export const coveredContent: CoveredContent[] = ["inter", "noto-sans-sc"].map((name) => ({
+  name: `@fontsource-variable/${name}`,
+  versions: "6",
+  reason: "The package is the font, and its LICENSE is the OFL-1.1 text of the font.",
+}));
 
 export const components: Component[] = [
   {
@@ -121,6 +136,17 @@ export const components: Component[] = [
     license: "MIT",
     url: "https://github.com/ggml-org/llama.cpp/tree/b13368",
     files: [`${texts}/llama-cpp.txt`],
+    onDemand: true,
+  },
+  {
+    // libomp.dll in the same archives, which name its licence LICENSE-LLVM-OpenMP. The version is
+    // GGML_OPENMP_LLVM_VERSION in ggml/src/CMakeLists.txt at the tag of llama.cpp. Taken from
+    // https://github.com/llvm/llvm-project/blob/llvmorg-22.1.8/openmp/LICENSE.TXT
+    name: "LLVM OpenMP",
+    version: "22.1.8",
+    license: "Apache-2.0 WITH LLVM-exception",
+    url: "https://github.com/llvm/llvm-project/tree/llvmorg-22.1.8/openmp",
+    files: [`${texts}/llvm-openmp.txt`],
     onDemand: true,
   },
 ];

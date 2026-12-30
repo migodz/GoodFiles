@@ -3,12 +3,21 @@
 //   node installer/licenses/generate.ts --out <folder>   writes licenses.json, THIRD-PARTY-NOTICES.txt
 //   node installer/licenses/generate.ts --check          only checks that nothing is missing
 //
+// With --application <folder>, every program and library in the folder must be known too.
+//
 // Needs the packages of `pnpm install` and, on the first run, access to the crate registry.
 import { execSync } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve, sep } from "node:path";
 import { parseArgs } from "node:util";
-import { type Component, components, type MissingText, missingTexts } from "./entries.ts";
+import {
+  type Component,
+  type CoveredContent,
+  components,
+  coveredContent,
+  type MissingText,
+  missingTexts,
+} from "./entries.ts";
 
 /** The parts of `cargo metadata` used here. */
 export interface Metadata {
@@ -19,7 +28,7 @@ export interface Metadata {
     license: string | null;
     source: string | null;
     manifest_path: string;
-    targets: { kind: string[] }[];
+    targets: { name: string; kind: string[] }[];
   }[];
   resolve: {
     nodes: { id: string; deps: { pkg: string; dep_kinds: { kind: string | null }[] }[] }[];
@@ -51,7 +60,7 @@ export interface Licenses {
 }
 
 /** Programs of the workspace that stay with the developers. */
-const NOT_SHIPPED = ["gf-devtools"];
+const NOT_SHIPPED = ["gf-devtools", "gf-release"];
 
 /**
  * The crates linked into the programs. Build dependencies and procedural macros run in the
@@ -83,7 +92,9 @@ export function shippedPackages(found: Record<string, { paths: string[] }[]>): P
   for (const dir of Object.values(found).flatMap((list) => list.flatMap((item) => item.paths))) {
     const { name, version, license, main, types } = JSON.parse(read(join(dir, "package.json")));
     // The convention of packages that contain only type declarations.
-    if (main === "" && types) continue;
+    const hasContent = () =>
+      filesOf(dir).some((file) => /\.([cm]?js|css)$/i.test(file) || OTHER_CONTENT.test(file));
+    if (main === "" && types && !hasContent()) continue;
     const url = `https://www.npmjs.com/package/${name}/v/${version}`;
     packages.set(url, { name, version, license: license ?? null, url, dir });
   }
@@ -103,15 +114,22 @@ const SOURCE_CODE = /^\.(rs|[cm]?[jt]sx?|json|toml|html|css|py|sh|h)$/i;
 const OTHER_CONTENT = /\.(c|cc|cpp|cxx|s|asm|a|o|lib|obj|dll|wasm|ttf|otf|pfb|woff2?|icc)$/i;
 const NOT_COMPILED = new Set(["node_modules", "tests", "test", "benches", "examples", "fuzz"]);
 
-/** All files of a package, as paths inside it, in a fixed order. */
-function filesOf(dir: string) {
-  return readdirSync(dir, { recursive: true, withFileTypes: true })
+/** All files in a folder, as paths inside it, in a fixed order. */
+const allFiles = (dir: string) =>
+  readdirSync(dir, { recursive: true, withFileTypes: true })
     .filter((entry) => entry.isFile())
-    .map((entry) => relative(dir, join(entry.parentPath, entry.name)).split(sep))
-    .filter((path) => !path.slice(0, -1).some((folder) => NOT_COMPILED.has(folder)))
-    .map((path) => path.join("/"))
+    .map((entry) => relative(dir, join(entry.parentPath, entry.name)).replaceAll(sep, "/"))
     .sort();
-}
+
+/** The files of a package that can reach the application. */
+const filesOf = (dir: string) =>
+  allFiles(dir).filter(
+    (file) =>
+      !file
+        .split("/")
+        .slice(0, -1)
+        .some((folder) => NOT_COMPILED.has(folder)),
+  );
 
 /** In a folder LICENSES the files are named after the licences. */
 const isLicence = (file: string) =>
@@ -125,18 +143,36 @@ const PREFERRED: [string, RegExp][] = [
   ["MIT", /Permission is hereby granted, free of charge[\s\S]*THE SOFTWARE IS PROVIDED/],
   ["Apache-2.0", /Apache License\s+Version 2\.0[\s\S]*TERMS AND CONDITIONS/],
 ];
+/** Some packages contain only a line such as "MIT OR Apache-2.0", or a path. */
+const FULL_TEXT = 400;
 const HOLDER = /copyright\s+(\(c\)|©|\d{4})|^\s*\(c\)\s*\d{4}/im;
 
-/** Of a choice of licences one is enough, but not one that hides who holds the copyright. */
-function chosen(license: string, texts: string[]) {
-  if (!/ OR /.test(license) || / AND /.test(license)) return texts;
-  const options = PREFERRED.filter(([id]) => license.split(/[\s()]+/).includes(id))
-    .map(([, pattern]) => texts.find((text) => pattern.test(text)))
+const GENERIC_WORDS = new Set(["", "license", "licence", "licenses", "licences", "copying"]);
+const words = (text: string) => text.toLowerCase().split(/[^a-z0-9]+/);
+
+/**
+ * Of a choice of licences one is enough, but not one that hides who holds the copyright. Only
+ * the other options are left out: a file such as LICENSE-THIRD-PARTY is about something else.
+ */
+function chosen(license: string, files: { name: string; text: string }[]) {
+  const all = files.map(({ text }) => text);
+  if (!/ OR /.test(license) || / AND /.test(license)) return all;
+  const known = new Set(words(license));
+  const subject = (name: string) =>
+    words(name.replace(/\.(txt|md)$/i, "")).filter((word) => !GENERIC_WORDS.has(word));
+  const isOption = ({ name }: { name: string }) => subject(name).every((word) => known.has(word));
+  const options = files.filter(isOption).map(({ text }) => text);
+  const preferred = PREFERRED.filter(([id]) => license.split(/[\s()]+/).includes(id))
+    .map(([, pattern]) => options.find((text) => pattern.test(text)))
     .filter((text) => text !== undefined);
-  const named = options.find((text) => HOLDER.test(text));
-  if (named) return [named];
-  const [first] = options;
-  return first === undefined || texts.some((text) => HOLDER.test(text)) ? texts : [first];
+  const named = preferred.find((text) => HOLDER.test(text));
+  const choice = named ?? (options.some((text) => HOLDER.test(text)) ? undefined : preferred[0]);
+  if (choice === undefined) return all;
+  // A plain LICENSE may say more than the licence, unless it only points to the other files.
+  const others = files.filter(
+    (file) => !isOption(file) || (subject(file.name).length === 0 && file.text.length > FULL_TEXT),
+  );
+  return [choice, ...others.map(({ text }) => text)];
 }
 
 /** The licence texts in a package, or nothing when there is no full text. */
@@ -144,14 +180,28 @@ function textsOf({ dir }: Package, license: string, files: string[], hasEntry: b
   const texts = (list: string[]) => list.map((file) => read(join(dir, file)));
   const found = files.filter(isLicence);
   const own = found.filter(isOwn);
-  const licence = chosen(license, texts(own.filter((file) => !NOTICE_NAME.test(basename(file)))));
-  // Some packages contain only a line such as "MIT OR Apache-2.0", or a path.
-  if (!licence.some((text) => text.length > 400)) return [];
+  const licence = chosen(
+    license,
+    own
+      .filter((file) => !NOTICE_NAME.test(basename(file)))
+      .map((file) => ({ name: basename(file), text: read(join(dir, file)) })),
+  );
+  if (!licence.some((text) => text.length > FULL_TEXT)) return [];
   const notices = texts(own.filter((file) => NOTICE_NAME.test(basename(file))));
   // An entry decides which licence of the included code applies.
   const included = hasEntry ? [] : texts(found.filter((file) => !isOwn(file)));
   return [...licence, ...notices, ...included];
 }
+
+/** The first file of another origin that no licence beside or above it explains. */
+const unexplained = (files: string[]) => {
+  const folders = files
+    .filter((file) => isLicence(file) && !isOwn(file))
+    .map((file) => `${dirname(file)}/`);
+  return files.find(
+    (file) => OTHER_CONTENT.test(file) && !folders.some((folder) => file.startsWith(folder)),
+  );
+};
 
 const covers = (range: string, version: string) =>
   version === range || version.startsWith(`${range}.`);
@@ -163,6 +213,27 @@ export interface Sources {
   packages: Package[];
   missingTexts: MissingText[];
   components: Component[];
+  coveredContent: CoveredContent[];
+  /** The folder that becomes the installed version. */
+  application?: string | undefined;
+}
+
+/** Programs and libraries that nobody listed, such as the runtime of Visual C++. */
+function unknownBinaries(folder: string, metadata: Metadata, components: Component[]) {
+  const known = new Set(
+    [
+      ...shippedCrates(metadata)
+        .filter((item) => !item.source)
+        .flatMap((item) => item.targets.filter((target) => target.kind.includes("bin")))
+        .map((target) => `${target.name}.exe`),
+      ...components.filter((entry) => !entry.onDemand).flatMap((entry) => entry.binaries ?? []),
+    ].map((name) => name.toLowerCase()),
+  );
+  const binaries = allFiles(folder).filter((file) => /\.(dll|exe)$/i.test(file));
+  if (binaries.length === 0) return [`${folder}: contains no programs`];
+  return binaries
+    .filter((file) => !known.has(basename(file).toLowerCase()))
+    .map((file) => `${file}: is in the application folder, but not registered`);
 }
 
 /** Everything that ships, and what prevents a complete list. */
@@ -192,10 +263,12 @@ export function collect(sources: Sources): Licenses & { problems: string[] } {
     }
     const files = filesOf(item.dir);
     const hasEntry = sources.components.some((entry) => entry.crate === name);
-    const included = files.filter((file) => OTHER_CONTENT.test(file));
-    const explained = hasEntry || files.some((file) => isLicence(file) && !isOwn(file));
-    if (external.includes(item) && included.length > 0 && !explained) {
-      problems.push(`${label}: includes ${included[0]}, whose licence is not registered`);
+    const isCovered = sources.coveredContent.some(
+      (entry) => entry.name === name && covers(entry.versions, version),
+    );
+    const included = hasEntry || isCovered ? undefined : unexplained(files);
+    if (included) {
+      problems.push(`${label}: includes ${included}, whose licence is not registered`);
     }
     let texts = textsOf(item, license, files, hasEntry);
     if (texts.length === 0) {
@@ -233,6 +306,10 @@ export function collect(sources: Sources): Licenses & { problems: string[] } {
       const texts = entry.files.map((file) => read(path(file)));
       found.push({ name, version, license, url, texts, ...(onDemand && { onDemand }) });
     }
+  }
+
+  if (sources.application !== undefined) {
+    problems.push(...unknownBinaries(sources.application, sources.metadata, sources.components));
   }
 
   // By character codes: the order must not depend on the language of the computer.
@@ -278,24 +355,35 @@ export function notices({ texts, items }: Licenses) {
   ].join("\n");
 }
 
-function main() {
+const PLATFORMS = ["x86_64", "aarch64"]
+  .map((cpu) => `--filter-platform ${cpu}-pc-windows-msvc`)
+  .join(" ");
+const root = resolve(import.meta.dirname, "../..");
+const runJson = (command: string) =>
+  JSON.parse(execSync(command, { cwd: root, encoding: "utf8", maxBuffer: 2 ** 28 }));
+
+export function main(args: string[], run: (command: string) => unknown = runJson) {
   const { values: options } = parseArgs({
-    options: { check: { type: "boolean", default: false }, out: { type: "string" } },
+    args,
+    options: {
+      check: { type: "boolean", default: false },
+      out: { type: "string" },
+      application: { type: "string" },
+    },
   });
   if (options.check === (options.out !== undefined)) {
     throw new Error("Give either --out <folder> or --check.");
   }
-  const root = resolve(import.meta.dirname, "../..");
-  const run = (command: string) =>
-    JSON.parse(execSync(command, { cwd: root, encoding: "utf8", maxBuffer: 2 ** 28 }));
   const { problems, ...licenses } = collect({
     root,
-    metadata: run(
-      "cargo metadata --format-version 1 --locked --filter-platform x86_64-pc-windows-msvc",
+    metadata: run(`cargo metadata --format-version 1 --locked ${PLATFORMS}`) as Metadata,
+    packages: shippedPackages(
+      run("pnpm licenses list --prod --json") as Parameters<typeof shippedPackages>[0],
     ),
-    packages: shippedPackages(run("pnpm licenses list --prod --json")),
     missingTexts,
     components,
+    coveredContent,
+    application: options.application,
   });
   if (problems.length > 0) {
     process.stderr.write(`${problems.join("\n")}\nSee installer/licenses/entries.ts.\n`);
@@ -326,4 +414,4 @@ function main() {
   }
 }
 
-if (import.meta.main) main();
+if (import.meta.main) main(process.argv.slice(2));
