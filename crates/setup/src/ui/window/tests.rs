@@ -34,14 +34,19 @@ fn arguments(name: &str, language: &str) -> Arguments {
 /// Runs `test` with a visible window.
 fn with(work: Arc<dyn Work>, name: &str, language: &str, test: impl FnOnce(&Window)) {
     opened(work, name, language, |window| {
-        let (start, mut moved) = (Instant::now(), false);
-        while !window.is_complete() {
-            assert!(start.elapsed() < Duration::from_secs(20));
-            window.turn(&mut moved);
-        }
+        complete(window);
         window.state.borrow_mut().rest();
         test(window);
     });
+}
+
+/// Waits for the first page and its folder, which come in any order.
+fn complete(window: &Window) {
+    let (start, mut moved) = (Instant::now(), false);
+    while !window.is_complete() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        window.turn(&mut moved);
+    }
 }
 
 /// Runs `test` as soon as the window is visible, perhaps without its first page.
@@ -107,7 +112,7 @@ fn hold_shift(down: bool) {
 
 #[test]
 fn the_keyboard_reaches_and_presses_everything() {
-    with(simulated("install"), "install", "en", |window| {
+    with(Arc::new(Hasty::new("install")), "install", "en", |window| {
         let screen = || window.state.borrow().model.screen.clone();
         assert_eq!(window.focused(), Some(Action::Begin));
         assert!(!window.state.borrow().keyboard);
@@ -166,7 +171,8 @@ fn a_letter_with_alt_begins_and_enter_opens_at_the_end() {
 
 #[test]
 fn uninstalling_needs_its_own_button_and_cannot_be_closed() {
-    with(simulated("uninstall"), "uninstall", "en", |window| {
+    let work = Arc::new(Hasty::new("uninstall"));
+    with(work.clone(), "uninstall", "en", |window| {
         assert_eq!(window.focused(), Some(Action::Close));
         let data = window.control(Action::DeleteData).unwrap();
         window.set_focus(data);
@@ -176,6 +182,7 @@ fn uninstalling_needs_its_own_button_and_cannot_be_closed() {
         window.close();
         settle(window);
         assert!(window.state.borrow().model.is_busy());
+        work.1.store(true, Ordering::Relaxed);
         until(window, |screen| *screen == Screen::Done);
         assert_eq!(window.focused(), Some(Action::Close));
     });
@@ -308,6 +315,7 @@ fn the_window_does_not_wait_for_a_slow_disk() {
         drop(state);
         until(window, |screen| *screen == Screen::Ready);
         assert_eq!(window.focused(), Some(Action::Begin));
+        complete(window);
         finish_moving(window, |_, _| {});
         assert_eq!(window.state.borrow().folder.end(), 1.0);
     });
@@ -317,12 +325,14 @@ fn shown_tip(window: &Window) -> Option<Hint> {
     window.state.borrow().tip.as_ref().map(|(hint, ..)| *hint)
 }
 
-/// Waits as long as a person who rests the pointer.
-fn rest_there(window: &Window) {
-    let start = Instant::now();
-    while shown_tip(window).is_none() && start.elapsed() < Duration::from_secs(5) {
-        settle(window);
-        std::thread::sleep(Duration::from_millis(10));
+/// Waits as long as a person who rests the pointer. Windows tells at any time that the real
+/// pointer is elsewhere, which is not part of these tests.
+fn rest_at(window: &Window, hint: Hint) {
+    let (start, mut moved) = (Instant::now(), false);
+    while shown_tip(window).is_none() {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        window.point_at(Some(hint));
+        window.turn(&mut moved);
     }
 }
 
@@ -351,10 +361,8 @@ fn a_path_that_is_cut_off_explains_itself() {
         };
         point_at(point);
         assert_eq!(shown_tip(window), None);
-        // Wine tells at once that the real pointer is elsewhere; it is not part of this test.
-        window.point_at(Some(Hint::Path));
         assert_eq!(window.hint_at(point), Some(Hint::Path));
-        rest_there(window);
+        rest_at(window, Hint::Path);
         assert_eq!(shown_tip(window), Some(Hint::Path));
         point_at(LPARAM(0));
         assert_eq!(shown_tip(window), None);
@@ -366,11 +374,12 @@ fn a_path_that_is_cut_off_explains_itself() {
 
 #[test]
 fn a_window_that_cannot_be_closed_tells_why() {
-    with(simulated("uninstall"), "uninstall", "en", |window| {
+    let work = Arc::new(Hasty::new("uninstall"));
+    with(work.clone(), "uninstall", "en", |window| {
         window.act(Action::Begin);
-        window.point_at(Some(Hint::Close));
-        rest_there(window);
+        rest_at(window, Hint::Close);
         assert_eq!(shown_tip(window), Some(Hint::Close));
+        work.1.store(true, Ordering::Relaxed);
         until(window, |screen| *screen == Screen::Done);
         assert_eq!(shown_tip(window), None);
     });
@@ -409,12 +418,29 @@ fn a_measurement_runs_by_itself() {
     assert!(written["turns"]["intervalMs"]["count"].as_u64().unwrap() > 0);
 }
 
-/// Reports without a pause, as when copying many small files.
+/// Reports without a pause, as when copying many small files, until the test ends or cancels it.
+/// So the work takes as long as the test needs, however slow the computer is.
 struct Hasty(Simulation, AtomicBool);
+
+impl Hasty {
+    fn new(name: &str) -> Self {
+        Self(Simulation::named(name).unwrap(), AtomicBool::new(false))
+    }
+
+    fn report(&self, step: Step, progress: &Progress) -> std::result::Result<(), Problem> {
+        while !self.1.load(Ordering::Relaxed) {
+            if progress.canceled() {
+                return Err(Problem::Canceled);
+            }
+            progress.report(step, Some(0.5));
+        }
+        Ok(())
+    }
+}
 
 impl Work for Hasty {
     fn uninstalls(&self) -> bool {
-        false
+        self.0.uninstalls()
     }
 
     fn start(&self) -> std::result::Result<Start, Problem> {
@@ -426,14 +452,11 @@ impl Work for Hasty {
     }
 
     fn install(&self, _: &Choice, progress: &Progress) -> std::result::Result<(), Problem> {
-        while !self.1.load(Ordering::Relaxed) {
-            progress.report(Step::Files, Some(0.5));
-        }
-        Ok(())
+        self.report(Step::Files, progress)
     }
 
-    fn uninstall(&self, _: bool, _: &Progress) -> std::result::Result<(), Problem> {
-        Ok(())
+    fn uninstall(&self, _: bool, progress: &Progress) -> std::result::Result<(), Problem> {
+        self.report(Step::Remove, progress)
     }
 
     fn open(&self) -> std::io::Result<()> {
@@ -443,8 +466,7 @@ impl Work for Hasty {
 
 #[test]
 fn many_reports_do_not_stop_the_picture() {
-    let simulation = Simulation::named("install").unwrap();
-    let work = Arc::new(Hasty(simulation, AtomicBool::new(false)));
+    let work = Arc::new(Hasty::new("install"));
     with(work.clone(), "install", "en", |window| {
         window.act(Action::Begin);
         let start = Instant::now();
