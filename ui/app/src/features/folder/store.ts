@@ -47,6 +47,12 @@ export const useFolder = create<FolderState>(() => ({
     showHidden: false,
     collation: "pinyin",
     filter: "",
+    group: null,
+    showProtected: false,
+    kinds: [],
+    tags: [],
+    modifiedAfterMs: null,
+    modifiedBeforeMs: null,
   },
 }));
 

@@ -12,6 +12,7 @@
   "error.notAFolder": "This is a file, not a folder. Open the folder that contains it.",
   "error.notFound": "This item can’t be found. It may have been moved or deleted. Check the parent folder.",
   "error.offline": "This location is offline. Reconnect it and try again.",
+  "error.passwordRequired": "The archive is encrypted. Enter the correct password and try again.",
   "error.pathTooLong": "The path is too long. Shorten the name or choose another location.",
   "error.rateLimited": "There were too many requests. Try again later.",
   "error.readOnly": "This location is read-only. Remove the protection or choose another location.",
