@@ -1040,8 +1040,8 @@
   "settings.privacy.protected.description": "需要管理员权限，仅对当前操作有效。",
   "settings.privacy.protected.ask": "每次询问",
   "settings.privacy.protected.never": "不允许",
-  "settings.privacy.crashReports.title": "发送错误报告",
-  "settings.privacy.crashReports.description": "不包含文件名、路径和文件内容。",
+  "settings.privacy.crashReports.title": "错误报告",
+  "settings.privacy.crashReports.description": "仅保存在本机，不包含文件名、路径和文件内容。",
   "settings.about.version": "版本 {version}（64 位）",
   "settings.about.upToDate": "已是最新版本，上次检查：{time}",
   "settings.about.checkUpdates": "检查更新",
@@ -1058,7 +1058,7 @@
   "settings.about.channel.preview": "预览版",
   "settings.about.sectionSettings": "设置",
   "settings.about.backup.title": "备份与迁移",
-  "settings.about.backup.description": "包括外观、快捷键、标签和收藏，不包含文件。",
+  "settings.about.backup.description": "包括外观、快捷键、标签和收藏，不包括文件、AI 和 MCP 设置以及记录的保留期限。",
   "settings.about.backup.import": "导入…",
   "settings.about.backup.export": "导出…",
   "settings.about.restore.title": "恢复默认设置",
@@ -1938,5 +1938,7 @@
   "ai.searchReasonType": "类型为“{type}”",
   "ai.searchReasonSize": "大小为 {size}",
   "ai.searchReasonTagged": "标签为“{tag}”",
-  "ai.searchReasonNotTagged": "未标记“{tag}”"
+  "ai.searchReasonNotTagged": "未标记“{tag}”",
+  "settings.privacy.crashReports.open": "打开文件夹",
+  "settings.privacy.crashReports.empty": "没有错误报告"
 }
