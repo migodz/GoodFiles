@@ -161,7 +161,7 @@ export type Empty = Record<symbol, never>;
  */
 export type EnvironmentChanged = { info: AppInfo, };
 
-export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network";
+export type ErrorCode = "invalidRequest" | "unknownCommand" | "unavailable" | "cancelled" | "internal" | "notFound" | "notAFolder" | "accessDenied" | "alreadyExists" | "inUse" | "invalidName" | "pathTooLong" | "diskFull" | "readOnly" | "offline" | "onlyInCloud" | "unsupported" | "corrupt" | "tooLarge" | "unauthorized" | "passwordRequired" | "verificationFailed" | "noRecycleBin" | "changed" | "superseded" | "rateLimited" | "network";
 
 /**
  * Why a command failed. The interface turns the code into a localised message that states
@@ -178,6 +178,30 @@ path?: string,
 osCode?: number, };
 
 export type Excerpt = { text: string, highlights: Array<TextRange>, page: number | null, };
+
+export type ExtractTextParams = { item: ItemRef, 
+/**
+ * Chosen by the caller, unique among the extractions that have not been answered; see
+ * `media.cancelExtraction`.
+ */
+extraction: number, };
+
+/**
+ * All text of a document, for the content index. `Preview` holds what the interface shows.
+ */
+export type ExtractedText = { 
+/**
+ * In reading order, without empty ones. None at all when the document holds only
+ * pictures, such as a scan. In a sheet every row is a paragraph, in plain text every
+ * line. Those above 16 KB are divided, at white space where there is some.
+ */
+paragraphs: Array<Paragraph>, 
+/**
+ * The document has more than 16 MB of text or 200,000 paragraphs; the rest is left out.
+ */
+truncated: boolean, };
+
+export type Extraction = { extraction: number, };
 
 export type Failures = { items: Array<ErrorInfo>, };
 
@@ -706,6 +730,14 @@ export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "k
 
 export type OutlineItem = { title: string, page: number, level: number, };
 
+export type Paragraph = { text: string, 
+/**
+ * Page on which the paragraph begins, slide or sheet, from 1. `null` when the file does
+ * not tell: plain text has no pages, and a text document has them only when the program
+ * that saved it noted its page breaks. Never estimated.
+ */
+page: number | null, };
+
 export type PathChange = { from: string, to: string, };
 
 export type PathParams = { path: string, };
@@ -1222,6 +1254,8 @@ export interface Commands {
   "media.visuals": { params: ItemsParams; result: Visuals };
   "media.release": { params: ReleaseParams; result: Empty };
   "media.preview": { params: ItemParams; result: Preview };
+  "media.extractText": { params: ExtractTextParams; result: ExtractedText };
+  "media.cancelExtraction": { params: Extraction; result: Empty };
   "media.properties": { params: ItemParams; result: Properties };
   "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
   "media.cancelEdit": { params: EditTask; result: Empty };
