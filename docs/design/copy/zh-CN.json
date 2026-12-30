@@ -1934,7 +1934,7 @@
   "settings.ai.cloud.keyInvalid": "API 密钥无效或已过期。",
   "settings.ai.cloud.saveFailed": "配置未能保存。请重试。",
   "settings.unavailable.cloudIncomplete": "需要先填写接口地址、密钥和模型。",
-  "toast.aiPermissionReset": "文件内容和图片画面的读取权限已恢复为“每次询问”",
+  "toast.aiPermissionReset": "部分 AI 读取权限已恢复为“每次询问”",
   "common.showOptions": "显示选项",
   "settings.shortcuts.conflictInUse": "此快捷键已被其他应用占用，请使用其他组合。",
   "palette.placeholderBasic": "搜索文件、命令和设置",
@@ -1943,5 +1943,13 @@
   "search.inProgress": "正在搜索",
   "search.resultCountListed": "显示前 {listed} 项，共 {count} 项结果",
   "search.failedTitle": "搜索未完成",
-  "search.failedDescription": "暂时无法读取搜索结果，请重试。"
+  "search.failedDescription": "暂时无法读取搜索结果，请重试。",
+  "ai.searchConditionUntil": "{date}及以前",
+  "ai.searchConditionRange": "{from} 至 {to}",
+  "ai.searchConditionMinSize": "{size} 以上",
+  "ai.searchConditionMaxSize": "{size} 以下",
+  "ai.searchReasonType": "类型为“{type}”",
+  "ai.searchReasonSize": "大小为 {size}",
+  "ai.searchReasonTagged": "标签为“{tag}”",
+  "ai.searchReasonNotTagged": "未标记“{tag}”"
 }

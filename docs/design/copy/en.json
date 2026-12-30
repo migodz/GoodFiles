@@ -1934,7 +1934,7 @@
   "settings.ai.cloud.keyInvalid": "The API key is invalid or expired.",
   "settings.ai.cloud.saveFailed": "The settings couldn’t be saved. Try again.",
   "settings.unavailable.cloudIncomplete": "Enter the endpoint, key and model first.",
-  "toast.aiPermissionReset": "File and image content permissions were reset to “Ask”",
+  "toast.aiPermissionReset": "Some AI permissions were reset to “Ask”",
   "common.showOptions": "Show options",
   "settings.shortcuts.conflictInUse": "Another app uses this shortcut. Choose a different one.",
   "palette.placeholderBasic": "Search files, commands and settings",
@@ -1943,5 +1943,13 @@
   "search.inProgress": "Searching",
   "search.resultCountListed": "Showing {listed} of {count, plural, one {# result} other {# results}}",
   "search.failedTitle": "The search didn’t finish",
-  "search.failedDescription": "Search results aren’t available right now. Try again."
+  "search.failedDescription": "Search results aren’t available right now. Try again.",
+  "ai.searchConditionUntil": "Until {date}",
+  "ai.searchConditionRange": "{from} to {to}",
+  "ai.searchConditionMinSize": "{size} or larger",
+  "ai.searchConditionMaxSize": "{size} or smaller",
+  "ai.searchReasonType": "Type is “{type}”",
+  "ai.searchReasonSize": "Size is {size}",
+  "ai.searchReasonTagged": "Tagged “{tag}”",
+  "ai.searchReasonNotTagged": "Not tagged “{tag}”"
 }
