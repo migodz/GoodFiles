@@ -31,9 +31,8 @@ pub struct Tables {
 pub struct Tones {
     /// Of each syllable.
     forms: Vec<Vec<&'static str>>,
-    /// Which one a character has: syllable and number of the form, by the places of
-    /// [`Tables::place`].
-    pool: Vec<(u16, u8)>,
+    /// Which one of its syllable a character has, by the places of [`Tables::place`].
+    pool: Vec<u8>,
 }
 
 /// The lines of `pinyin.txt`: a syllable and its characters, each with whether this is not its
@@ -161,17 +160,13 @@ impl Tones {
         readings.sort_unstable();
         Self {
             forms,
-            pool: readings
-                .into_iter()
-                .map(|(.., n, form)| (n, form))
-                .collect(),
+            pool: readings.into_iter().map(|(.., form)| form).collect(),
         }
     }
 
     /// The reading at a place that [`Tables::place`] returned.
     pub fn reading(&self, place: usize) -> &'static str {
-        let (syllable, form) = self.pool[place];
-        self.forms[syllable as usize][form as usize]
+        self.forms[TABLES.pool[place] as usize][self.pool[place] as usize]
     }
 }
 

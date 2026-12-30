@@ -560,6 +560,9 @@ impl Query {
 
     /// How the Chinese characters that match by their sound were read, in the order of the name.
     /// Characters that were typed as they are, or with typing errors, are left out.
+    ///
+    /// Only for names on screen, not while searching: this looks for the match once more and
+    /// allocates. The first call also loads the tones, which takes about 0.7 ms.
     pub fn readings(&self, name: &Name) -> Vec<Reading> {
         let mut marks = Marks::new(name, true);
         self.mark(name, &mut marks);
