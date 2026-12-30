@@ -276,6 +276,73 @@ test("the keyboard goes back to the button that the mouse opened a list with", a
   await expect(button(page, "新建")).not.toBeFocused();
 });
 
+test("the mouse leaves no ring of the keyboard behind", async ({ page }) => {
+  const ringed = page.locator(":focus-visible");
+  const target = button(page, "新建");
+  // Nothing has had the keyboard yet, for which the browser would show the ring.
+  await target.click();
+  await item(page, "文本文档").click();
+  await expect(target).toBeFocused();
+  await expect(ringed).toHaveCount(0);
+  await target.click();
+  await page.mouse.click(700, 6);
+  await expect(menu(page, "新建")).toHaveCount(0);
+  await target.click();
+  await target.click();
+  await expect(target).toBeFocused();
+  await expect(ringed).toHaveCount(0);
+  // With keys it is there again.
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Escape");
+  await expect(ringed).toHaveAccessibleName("新建");
+});
+
+test("the menu of the right mouse button gives the keyboard back", async ({ page }) => {
+  await button(page, "新建").focus();
+  await button(page, "在此处单击右键").dispatchEvent("contextmenu", { clientX: 300, clientY: 200 });
+  await expect(menu(page, "文件")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(button(page, "新建")).toBeFocused();
+});
+
+test("a menu that opens under the resting pointer chooses nothing", async ({ page }) => {
+  // So narrow that the next menu covers the entry that it belongs to.
+  await page.setViewportSize({ width: 480, height: 700 });
+  await button(page, "在此处单击右键").click({ button: "right" });
+  const { x, y } = await centre(page, "打开方式");
+  const from = { x: x + 100, y };
+  await page.mouse.move(from.x, from.y, { steps: 3 });
+  await page.mouse.down();
+  await expect(menu(page, "打开方式")).toBeVisible();
+  const covering = await page.evaluate(
+    ({ x, y }) => document.elementFromPoint(x, y)?.closest("[role=menu]")?.ariaLabel,
+    from,
+  );
+  expect(covering).toBe("打开方式");
+  await page.mouse.up();
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(last(page)).toHaveText("");
+  await expect(menu(page, "打开方式")).toBeVisible();
+});
+
+test("a key opens a list again while it fades out", async ({ page }) => {
+  const select = page.getByRole("combobox", { name: "语言" });
+  await select.focus();
+  await page.keyboard.press("ArrowDown");
+  // In one go, so that the list is still there.
+  await page.evaluate(() => {
+    const press = (key: string) =>
+      document.activeElement?.dispatchEvent(
+        new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true }),
+      );
+    press("Escape");
+    press("ArrowDown");
+  });
+  await page.waitForTimeout(400);
+  await expect(page.getByRole("listbox", { name: "语言" })).toBeFocused();
+});
+
 test("both arrows open a list", async ({ page }) => {
   const list = page.getByRole("listbox", { name: "语言" });
   for (const key of ["ArrowUp", "Alt+ArrowDown"]) {
