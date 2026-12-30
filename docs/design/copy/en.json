@@ -1861,7 +1861,7 @@
   "menu.sidebar.properties": "Properties",
   "search.matchFuzzy": "Approximate match",
   "search.matchWordInitials": "Matched by word initials",
-  "search.ignoredConditions": "Conditions not recognized: {conditions}",
+  "search.ignoredConditions": "Conditions not applied: {conditions}",
   "search.stoppedEarly": "The search didn’t finish. Results may be incomplete.",
   "search.skippedFolders": "{count, plural, one {# folder} other {# folders}} couldn’t be read. Results may be incomplete.",
   "settings.about.download": "Download",
