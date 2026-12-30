@@ -274,6 +274,7 @@ impl Window {
             self.report_environment();
             windows().inspect(|windows| windows.release(self));
         }
+        self.recovered();
         if self.contents.background.get() {
             self.with_view(|view| {
                 view.set_resting(true);

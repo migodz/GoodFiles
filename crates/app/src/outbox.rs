@@ -13,8 +13,8 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 pub const WM_OUTBOX: u32 = WM_APP + 1;
 
 pub enum Outgoing {
-    /// JSON for one window, or for all of them.
-    Message(Option<WindowId>, String),
+    /// JSON for all windows.
+    Message(String),
     /// An event for one window, with its name.
     Event(WindowId, &'static str, String),
     Frame(WindowId, Vec<u8>),
@@ -116,7 +116,7 @@ impl Sink for Outbox {
         let message = json!({ "event": name, "data": data }).to_string();
         self.push(match to {
             Some(window) => Outgoing::Event(window, name, message),
-            None => Outgoing::Message(None, message),
+            None => Outgoing::Message(message),
         });
     }
 
@@ -153,7 +153,7 @@ mod tests {
         if message == WM_OUTBOX {
             let (outbox, seen) = TEST.with_borrow(|test| test.clone()).unwrap();
             match outbox.next() {
-                Some(Outgoing::Message(_, text)) => seen.borrow_mut().push(text),
+                Some(Outgoing::Message(text)) => seen.borrow_mut().push(text),
                 Some(Outgoing::Do(task)) => task(),
                 _ => {}
             }
@@ -179,7 +179,7 @@ mod tests {
         let outbox = Rc::new(Outbox::default());
         let seen = Seen::default();
         TEST.set(Some((outbox.clone(), seen.clone())));
-        let message = |text: &str| Outgoing::Message(None, text.into());
+        let message = |text: &str| Outgoing::Message(text.into());
         outbox.push(message("1"));
         outbox.push(Outgoing::Do(Box::new(pump)));
         outbox.push(message("2"));

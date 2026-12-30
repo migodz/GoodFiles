@@ -49,6 +49,11 @@ impl Arrivals {
         (!tabs.is_empty()).then(|| json!({ "tabs": tabs }))
     }
 
+    /// For a window that is stored as it is and comes back with the next start.
+    pub fn clear(&self) {
+        self.0.take();
+    }
+
     /// A page gets the session now.
     pub fn told(&self) {
         self.0.borrow_mut().iter_mut().for_each(|it| it.told = true);

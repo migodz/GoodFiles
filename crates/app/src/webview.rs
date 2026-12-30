@@ -6,12 +6,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoTaskMemPWSTR, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_FAIL, E_POINTER, HWND, RECT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -103,6 +104,8 @@ pub struct WebView {
     controller: ICoreWebView2Controller,
     core: ICoreWebView2,
     page_start_ms: Cell<f64>,
+    /// The interface has loaded since the view began, or began again.
+    loaded: Rc<Cell<bool>>,
     /// Requests that wait for a module's answer.
     loading: Rc<RefCell<HashMap<u32, Loading>>>,
 }
@@ -119,6 +122,29 @@ pub struct ResourceQuestion {
     pub range: Option<String>,
 }
 
+/// What can happen to the processes of WebView2 and does not repair itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Crash {
+    /// The process of the page has ended; the view shows nothing.
+    Page,
+    /// It does not react. Reported every few seconds for as long as that is so.
+    Stuck,
+    /// The browser process has ended, and all views with it.
+    Browser,
+}
+
+impl Crash {
+    /// `None` when WebView2 starts what has ended again by itself.
+    fn of(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> Option<Self> {
+        match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => Some(Self::Browser),
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => Some(Self::Page),
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => Some(Self::Stuck),
+            _ => None,
+        }
+    }
+}
+
 /// What a page tells its window.
 pub trait Listener: 'static {
     fn message(&self, json: String);
@@ -128,6 +154,8 @@ pub trait Listener: 'static {
     fn loaded(&self);
     /// The interface cannot be shown.
     fn failed(&self, error: Error);
+    /// A process behind the page has ended or does not react.
+    fn crashed(&self, crash: Crash);
     /// To be answered with [`WebView::answer`], also when there is no such resource.
     fn resource(&self, question: ResourceQuestion);
 }
@@ -152,6 +180,7 @@ impl WebView {
                         controller,
                         core,
                         page_start_ms: Cell::new(0.0),
+                        loaded: Rc::default(),
                         loading: Rc::default(),
                     })
                 }));
@@ -179,6 +208,9 @@ impl WebView {
 
         let allowed = pages.clone();
         let begins = listener.clone();
+        // The one that loads the interface. After a crash there may be others for error pages.
+        let current = Rc::new(Cell::new(0));
+        let started = current.clone();
         let navigation = NavigationStartingEventHandler::create(Box::new(move |_, event| {
             if let Some(event) = event {
                 let mut uri = PWSTR::null();
@@ -188,23 +220,32 @@ impl WebView {
                     // SAFETY: as above.
                     unsafe { event.SetCancel(true) }?;
                 } else {
+                    let mut number = 0;
+                    // SAFETY: as above; the number outlives the call.
+                    unsafe { event.NavigationId(&mut number) }?;
+                    started.set(number);
                     begins.loading();
                 }
             }
             Ok(())
         }));
-        let loaded = Cell::new(false);
+        let loaded = self.loaded.clone();
         let outcome = listener.clone();
         let completed = NavigationCompletedEventHandler::create(Box::new(move |_, event| {
             let Some(event) = event else { return Ok(()) };
             let mut success = BOOL::default();
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
-            // SAFETY: the event is live during its handler, and both values outlive the calls.
+            let mut number = 0;
+            // SAFETY: the event is live during its handler, and the values outlive the calls.
             unsafe {
                 event.IsSuccess(&mut success)?;
                 event.WebErrorStatus(&mut status)?;
+                event.NavigationId(&mut number)?;
             }
-            // Later failures are refused addresses; the interface stays as it is.
+            if number != current.get() {
+                return Ok(());
+            }
+            // Later failures leave the interface as it is.
             if success.as_bool() {
                 loaded.set(true);
                 outcome.loaded();
@@ -218,6 +259,17 @@ impl WebView {
             // Handled without a window: the interface never opens browser windows.
             // SAFETY: the event is live during its handler.
             event.map_or(Ok(()), |event| unsafe { event.SetHandled(true) })
+        }));
+        let watcher = listener.clone();
+        let crashed = ProcessFailedEventHandler::create(Box::new(move |_, event| {
+            let Some(event) = event else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            // SAFETY: the event is live during its handler; `kind` outlives the call.
+            unsafe { event.ProcessFailedKind(&mut kind) }?;
+            if let Some(crash) = Crash::of(kind) {
+                watcher.crashed(crash);
+            }
+            Ok(())
         }));
         let message = WebMessageReceivedEventHandler::create(Box::new(move |_, event| {
             if let Some(event) = event {
@@ -233,6 +285,7 @@ impl WebView {
             self.core.add_NavigationStarting(&navigation, &mut token)?;
             self.core.add_NavigationCompleted(&completed, &mut token)?;
             self.core.add_NewWindowRequested(&popup, &mut token)?;
+            self.core.add_ProcessFailed(&crashed, &mut token)?;
             self.core.add_WebMessageReceived(&message, &mut token)?;
             if let Pages::Folder(folder) = &**pages {
                 self.core
@@ -252,6 +305,15 @@ impl WebView {
         self.page_start_ms.set(perf::now_ms());
         // SAFETY: as above.
         unsafe { self.core.Navigate(&HSTRING::from(address)) }
+    }
+
+    /// Loads the page once more, also after its process has ended.
+    pub fn reload(&self) -> Result<()> {
+        self.loading.borrow_mut().clear();
+        self.loaded.set(false);
+        self.page_start_ms.set(perf::now_ms());
+        // SAFETY: COM call on a live object, on its thread.
+        unsafe { self.core.Reload() }
     }
 
     /// Process time at which the page load began; the page counts its own marks from there.
@@ -279,7 +341,9 @@ impl WebView {
         if !asked {
             return Ok(());
         }
-        let (loading, last) = (self.loading.clone(), Cell::new(0));
+        /// For all views, because an answer can arrive after the view was replaced.
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let loading = self.loading.clone();
         let requested = WebResourceRequestedEventHandler::create(Box::new(move |_, event| {
             let Some(event) = event else { return Ok(()) };
             let mut address = PWSTR::null();
@@ -293,8 +357,7 @@ impl WebView {
                 let _ = request.Headers()?.GetHeader(w!("Range"), &mut range);
                 event.GetDeferral()?
             };
-            let number = last.get() + 1;
-            last.set(number);
+            let number = LAST.fetch_add(1, Ordering::Relaxed);
             loading.borrow_mut().insert(number, (event, deferral));
             listener.resource(ResourceQuestion {
                 number,
@@ -523,6 +586,13 @@ mod tests {
         let server = Pages::Address("http://localhost:5173/?lang=en".into());
         assert!(server.allows("http://localhost:5173/"));
         assert!(!server.allows("http://localhost:51730/"));
+    }
+
+    #[test]
+    fn only_what_webview2_does_not_repair_is_a_crash() {
+        let of = |kind| Crash::of(COREWEBVIEW2_PROCESS_FAILED_KIND(kind));
+        let crashes: Vec<_> = (0..12).filter_map(of).collect();
+        assert_eq!(crashes, [Crash::Browser, Crash::Page, Crash::Stuck]);
     }
 
     #[test]

@@ -291,7 +291,7 @@ impl Windows {
     }
 
     /// Shows the window that is ready in the background.
-    fn wake(&self, window: &Window, locations: Vec<Location>) {
+    fn wake(&self, window: &Rc<Window>, locations: Vec<Location>) {
         if !locations.is_empty() && window.hears() == Hears::Never {
             self.instead_of(window, locations);
             return;
@@ -300,6 +300,7 @@ impl Windows {
         self.used(window);
         window.keep_in_view();
         window.with_view(|view| view.set_resting(false));
+        self.revive(window);
         if window.ready.get() {
             window.appear();
         } else {

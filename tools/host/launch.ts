@@ -18,6 +18,11 @@ export interface RunningApp {
    * draws the page as if it were on the screen, so it never counts as hidden.
    */
   detach(): Promise<Evaluate>;
+  /**
+   * Connects once more after a process of WebView2 has ended, and waits for the interface.
+   * `page` is the new page from then on. The connection of a page that has crashed stays dead.
+   */
+  reconnect(): Promise<Page>;
   /** Closes the window, ends the application and waits until its process is gone. */
   close(): Promise<void>;
 }
@@ -220,7 +225,7 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
   });
   if (app.pid !== undefined) options.onSpawn?.(app.pid);
   const ended = new Promise<void>((resolve) => app.once("exit", () => resolve()));
-  const browser = await connect(port, app, data);
+  let browser = await connect(port, app, data);
   const context = browser.contexts()[0];
   const page = context?.pages()[0] ?? (await context?.waitForEvent("page"));
   if (!context || !page) throw new Error("The application has no page");
@@ -238,6 +243,8 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
   if (app.pid === undefined) throw new Error("The application did not start");
   let detached = false;
   const closeWindow = async () => {
+    const { page } = running;
+    const context = page.context();
     // The application stays in the background with a new page. Versions that do not do so
     // end here and must not be started again.
     const others = context.pages().some((other) => other !== page);
@@ -253,7 +260,7 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
       await startAgain(options.exe, data, ["--quit"]);
     }
   };
-  return {
+  const running: RunningApp = {
     page,
     pid: app.pid,
     data,
@@ -262,6 +269,27 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
       // This ends the connection, not the application.
       await browser.close();
       return onlyPage(port);
+    },
+    async reconnect() {
+      const deadline = Date.now() + 30_000;
+      for (;;) {
+        const next = await connect(port, app, data);
+        try {
+          // Hidden and visible windows are the same here; a view that is gone has no page.
+          const found = next.contexts()[0]?.pages()[0];
+          if (!found) throw new Error("There is no page yet");
+          await found.getByRole("main").waitFor({ state: "attached", timeout: 3000 });
+          browser = next;
+          running.page = found;
+          return found;
+        } catch (cause) {
+          await next.close().catch(() => undefined);
+          if (Date.now() > deadline) {
+            throw new Error(`The interface did not come back: ${errorLog(data)}`, { cause });
+          }
+          await pause(100);
+        }
+      }
     },
     async close() {
       if (detached) await startAgain(options.exe, data, ["--quit"]);
@@ -277,4 +305,5 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
       if (!options.data) await removeFolder(data);
     },
   };
+  return running;
 }

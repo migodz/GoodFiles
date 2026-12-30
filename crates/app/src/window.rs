@@ -12,6 +12,7 @@ mod notice;
 mod opening;
 mod overlay;
 mod placement;
+mod recovery;
 mod tabs;
 
 pub use desktop::Front;
@@ -25,7 +26,7 @@ use crate::outbox::{Outbox, Outgoing, WM_OUTBOX};
 use crate::prefs::Prefs;
 use crate::state::{SavedWindow, Store};
 use crate::transfers::Transfers;
-use crate::webview::{self, Environment, Listener, Pages, ResourceQuestion, WebView};
+use crate::webview::{self, Crash, Environment, Listener, Pages, ResourceQuestion, WebView};
 use crate::{colors, environment};
 use gf_contracts::app::WindowAction;
 use gf_runtime::{NativeWindow, Runtime, WindowId, perf};
@@ -33,6 +34,7 @@ use gf_shell::Drops;
 use leaving::Reason;
 use notice::{Reactions, Wait};
 use opening::Opening;
+use recovery::{Actions, Browser, Recovery};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
@@ -193,6 +195,9 @@ pub struct Windows {
     runtime: OnceCell<Arc<Runtime>>,
     drops: OnceCell<Drops>,
     environment: RefCell<Option<Environment>>,
+    browser: Browser,
+    /// Counts the views.
+    views: Cell<u32>,
     open: RefCell<BTreeMap<u32, Rc<Window>>>,
     last: Cell<u32>,
     /// A window has appeared, so an error is no longer one of the start.
@@ -216,7 +221,8 @@ struct Window {
     id: WindowId,
     handle: HWND,
     contents: opening::Contents,
-    view: OnceCell<WebView>,
+    view: RefCell<Option<Rc<WebView>>>,
+    recovery: Recovery,
     /// The interface has drawn its first frame.
     ready: Cell<bool>,
     /// What comes next on the way to the first drawing.
@@ -297,6 +303,8 @@ impl Windows {
             runtime: OnceCell::new(),
             drops: OnceCell::new(),
             environment: RefCell::new(None),
+            browser: Browser::new(Actions::default()),
+            views: Cell::new(0),
             open: RefCell::new(BTreeMap::new()),
             last: Cell::new(0),
             started,
@@ -306,18 +314,7 @@ impl Windows {
             failed_unseen: Cell::new(false),
         });
         let _ = WINDOWS.with(|cell| cell.set(this.clone()));
-        webview::start_environment(|result| {
-            let Some(windows) = windows() else { return };
-            match result {
-                Ok(environment) => {
-                    *windows.environment.borrow_mut() = Some(environment);
-                    for window in windows.all() {
-                        windows.create_view(&window);
-                    }
-                }
-                Err(error) => windows.fail(error),
-            }
-        })?;
+        this.start_browser()?;
         Ok(this)
     }
 
@@ -336,7 +333,8 @@ impl Windows {
             id: WindowId(id),
             handle,
             contents: opening::Contents::new(opening),
-            view: OnceCell::new(),
+            view: RefCell::default(),
+            recovery: Recovery::default(),
             ready: Cell::new(false),
             step: Cell::new("WebView2"),
             wait: RefCell::new(None),
@@ -359,13 +357,24 @@ impl Windows {
 
     /// Does nothing until the environment exists; its arrival calls this again.
     fn create_view(&self, window: &Rc<Window>) {
-        let Some(environment) = self.environment.borrow().clone() else {
+        let environment = self.environment.borrow().clone();
+        let Some(environment) = environment else {
+            // After crashes there is none until somebody needs it.
+            if self.browser.number.get() > 0
+                && let Err(error) = self.start_browser()
+            {
+                self.window_failed(window.id, &error);
+            }
             return;
         };
         window.reaches("its view");
         let kept = window.clone();
+        let browser = self.browser.number.get();
         let created = WebView::create(&environment, window.handle, move |result| {
-            let Some(windows) = windows() else { return };
+            let current = |windows: &Rc<Self>| windows.browser.number.get() == browser;
+            let Some(windows) = windows().filter(current) else {
+                return;
+            };
             if let Err(error) = result.and_then(|view| windows.show_page(&kept, view)) {
                 windows.window_failed(kept.id, &error);
             }
@@ -379,16 +388,37 @@ impl Windows {
         window.reaches("the page");
         view.resize(window.client());
         let hosts = self.runtime.get().into_iter();
+        let number = self.views.get() + 1;
+        self.views.set(number);
         view.load(
             &self.pages,
             window.contents.address().as_deref(),
             dark(),
             hosts.flat_map(|runtime| runtime.resource_hosts()),
-            Page(window.id),
+            Page {
+                window: window.id,
+                view: number,
+            },
         )?;
-        let _ = window.view.set(view);
+        window.recovery.view.set(number);
+        if let Some(old) = window.view.replace(Some(Rc::new(view))) {
+            old.close();
+        }
         window.place_overlays();
         Ok(())
+    }
+
+    /// Hands an answer to the page that has asked. The next page counts its requests anew and
+    /// would take it for one of its own.
+    fn answer(&self, id: WindowId, page: u32, json: &str, starts: bool) {
+        let asked = |window: &Rc<Window>| window.recovery.page.get() == page;
+        if let Some(window) = self.get(id).filter(asked) {
+            window.with_view(|view| view.send(json));
+            // What waits for the answer to `app.start` comes right after it.
+            if starts {
+                self.started(&window);
+            }
+        }
     }
 
     /// Delivers one item from the worker threads.
@@ -397,12 +427,7 @@ impl Windows {
             return;
         };
         match item {
-            Outgoing::Message(Some(id), json) => {
-                if let Some(window) = self.get(id) {
-                    window.with_view(|view| view.send(&json));
-                }
-            }
-            Outgoing::Message(None, json) => {
+            Outgoing::Message(json) => {
                 for window in self.all() {
                     window.with_view(|view| view.send(&json));
                 }
@@ -416,15 +441,11 @@ impl Windows {
                 if let Some(window) = self.get(id) {
                     let sent = {
                         let _span = perf::span("webview:frame");
-                        window
-                            .view
-                            .get()
-                            .map_or(Ok(()), |view| view.send_frame(&bytes))
+                        let view = window.view.borrow().clone();
+                        view.map_or(Ok(()), |view| view.send_frame(&bytes))
                     };
-                    if let Err(error) = sent
-                        && !window.reported.replace(true)
-                    {
-                        show_error(Some(window.handle), Problem::Contents, &error.to_string());
+                    if let Err(error) = sent {
+                        self.contents_failed(&window, &error);
                     }
                 }
             }
@@ -491,6 +512,10 @@ impl Windows {
         if self.leaving.get() {
             return;
         }
+        if self.get(id).is_some_and(|it| it.recovery.active.get()) {
+            self.failed_again(id);
+            return;
+        }
         let hidden = |window: &Window| window.contents.background.get() && !window.ready.get();
         if self.get(id).is_some_and(|window| hidden(&window)) {
             let error = error.clone();
@@ -548,7 +573,9 @@ impl Windows {
         if let Some(window) = window {
             window.wait.take();
             Drops::refuse(window.handle.0 as NativeWindow);
-            window.with_view(WebView::close);
+            if let Some(view) = window.view.take() {
+                view.close();
+            }
             if let Some(runtime) = self.runtime.get() {
                 runtime.window_closed(window.id);
             }
@@ -617,46 +644,48 @@ impl Windows {
 /// Process time at which the page of a window began to load. Call on the window thread.
 pub fn page_start_ms(window: NativeWindow) -> f64 {
     let window = windows().and_then(|all| all.of_handle(window));
-    let view = window.as_ref().and_then(|window| window.view.get());
-    view.map_or(0.0, WebView::page_start_ms)
+    let view = window.and_then(|window| window.view.borrow().clone());
+    view.map_or(0.0, |view| view.page_start_ms())
 }
 
 /// Passes on what the page of a window reports.
-struct Page(WindowId);
+struct Page {
+    window: WindowId,
+    /// See `Recovery::view`.
+    view: u32,
+}
 
 impl Listener for Page {
     fn message(&self, json: String) {
         let Some(windows) = windows() else { return };
-        let (Some(runtime), id) = (windows.runtime.get(), self.0) else {
+        let (Some(runtime), Some(window)) = (windows.runtime.get(), windows.get(self.window))
+        else {
             return;
         };
+        window.recovery.stuck.take();
         let outbox = windows.outbox.clone();
+        let (id, page) = (window.id, window.recovery.page.get());
         let starts = opening::is_start(&json);
         runtime.receive(id, json, move |answer| {
-            outbox.push(Outgoing::Message(Some(id), answer));
-            // What waits for the answer to `app.start` comes right after it.
-            if starts {
-                outbox.push(Outgoing::Do(Box::new(move || {
-                    if let Some(windows) = self::windows()
-                        && let Some(window) = windows.get(id)
-                    {
-                        windows.started(&window);
-                    }
-                })));
-            }
+            outbox.push(Outgoing::Do(Box::new(move || {
+                if let Some(windows) = self::windows() {
+                    windows.answer(id, page, &answer, starts);
+                }
+            })));
         });
     }
 
     fn loading(&self) {
         // A page that loads again asks again what it starts with.
-        if let Some(window) = windows().and_then(|all| all.get(self.0)) {
+        if let Some(window) = windows().and_then(|all| all.get(self.window)) {
             window.contents.started.set(false);
+            window.recovery.page.set(window.recovery.page.get() + 1);
         }
     }
 
     fn loaded(&self) {
         let Some(windows) = windows() else { return };
-        let Some(window) = windows.get(self.0) else {
+        let Some(window) = windows.get(self.window) else {
             return;
         };
         window.reaches("the first drawing");
@@ -673,13 +702,17 @@ impl Listener for Page {
 
     fn failed(&self, error: windows::core::Error) {
         if let Some(windows) = windows() {
-            windows.window_failed(self.0, &error);
+            windows.window_failed(self.window, &error);
         }
+    }
+
+    fn crashed(&self, crash: Crash) {
+        self.has_crashed(crash);
     }
 
     fn resource(&self, question: ResourceQuestion) {
         let Some(windows) = windows() else { return };
-        let (Some(runtime), id) = (windows.runtime.get(), self.0) else {
+        let (Some(runtime), id) = (windows.runtime.get(), self.window) else {
             return;
         };
         let outbox = windows.outbox.clone();
@@ -736,8 +769,10 @@ pub fn act(window: NativeWindow, action: WindowAction) {
 
 impl Window {
     fn with_view(&self, use_view: impl FnOnce(&WebView)) {
-        if let Some(view) = self.view.get() {
-            use_view(view);
+        // The view may be replaced in the meantime.
+        let view = self.view.borrow().clone();
+        if let Some(view) = view {
+            use_view(&view);
         }
     }
 
@@ -1416,6 +1451,8 @@ mod tests {
             runtime: OnceCell::new(),
             drops: OnceCell::new(),
             environment: RefCell::new(None),
+            browser: Browser::new(recovery::tests::actions()),
+            views: Cell::new(0),
             open: RefCell::default(),
             last: Cell::new(0),
             started: Arc::new(AtomicBool::new(true)),
@@ -1593,7 +1630,8 @@ mod tests {
             id: WindowId(1),
             handle: create_window(instance(), 1).unwrap(),
             contents: opening::Contents::default(),
-            view: OnceCell::new(),
+            view: RefCell::default(),
+            recovery: Recovery::default(),
             ready: Cell::new(false),
             step: Cell::new("WebView2"),
             wait: RefCell::new(None),
@@ -1614,7 +1652,11 @@ mod tests {
             || !unsafe { GetPropW(window.handle, w!("OleDropTargetInterface")) }.is_invalid();
         assert!(!accepts());
         for _ in 0..2 {
-            Page(window.id).loaded();
+            let page = Page {
+                window: window.id,
+                view: 0,
+            };
+            page.loaded();
             assert!(accepts());
         }
         test.windows.close(&window);
