@@ -1858,8 +1858,10 @@
   "menu.sidebar.properties": "Properties",
   "search.matchFuzzy": "Approximate match",
   "search.matchWordInitials": "Matched by word initials",
+  "search.stoppedEarly": "The search didn’t finish. Results may be incomplete.",
   "search.skippedFolders": "{count, plural, one {# folder} other {# folders}} couldn’t be read. Results may be incomplete.",
   "settings.about.download": "Download",
+  "settings.index.status.buildingUnknown": "Building the index",
   "settings.about.waitingForTransfers": "GoodFiles will restart when all transfers finish.",
   "error.accessNotAllowed": "You don’t have permission to access “{name}”. Access to protected folders is turned off in Settings."
 }

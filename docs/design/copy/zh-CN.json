@@ -1858,8 +1858,10 @@
   "menu.sidebar.properties": "属性",
   "search.matchFuzzy": "近似匹配",
   "search.matchWordInitials": "单词首字母匹配",
+  "search.stoppedEarly": "搜索未完成，结果可能不完整。",
   "search.skippedFolders": "{count} 个文件夹无法读取，结果可能不完整。",
   "settings.about.download": "下载",
+  "settings.index.status.buildingUnknown": "正在建立索引",
   "settings.about.waitingForTransfers": "传输全部完成后重新启动。",
   "error.accessNotAllowed": "没有访问“{name}”的权限。设置中已禁止访问受保护的文件夹。"
 }

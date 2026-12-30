@@ -38,7 +38,7 @@
 ### 状态
 
 - 首个结果始终为当前结果，结果更新后重新定位到首项。使用 ↑ 或 ↓ 选择后，结果更新时保留当前项；该项已不在结果中时回到首项。
-- 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），页脚左侧显示 `search.searching`，结果陆续加入。搜索结束后，如有无法读取的文件夹，横幅改为警告样式，内容为“{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`），没有操作按钮。
+- 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），页脚左侧显示 `search.searching`，结果陆续加入。搜索结束后，如有无法读取的文件夹，横幅改为警告样式，内容为“{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`），没有操作按钮。搜索提前中止时，保留已有结果，横幅内容为“搜索未完成，结果可能不完整。”（`search.stoppedEarly`），操作为“重试”（`common.retry`）；两种情况同时出现时，只显示后者。
 - 索引正在更新时，列表顶部显示 `search.indexingNotice`；索引暂停、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。
 - 横幅宽 492，样式见[横幅](../components.md#22-选项卡横幅与设置行)，随列表滚动。
 - 结果更新的规则见[反馈与读取](../interaction.md#7-反馈与读取)。更新后以 `aria.live.searchResults` 播报数量。
@@ -97,7 +97,7 @@
 | “模糊音匹配”（`search.matchFuzzySound`） | `SimilarSound` | 设置中已启用的模糊音，或同音字 |
 | “单词首字母匹配”（`search.matchWordInitials`） | `WordInitials` | 英文单词的首字母，例如以“gfs”匹配“GoodFilesSetup” |
 | “近似匹配”（`search.matchFuzzy`） | `Fuzzy` | 输入有误、有遗漏，或分隔符号不同 |
-| “原文匹配”（`search.matchExact`） | `Exact`、`Prefix`、`Substring` | 与名称中的文字相同 |
+| “原文匹配”（`search.matchExact`） | `Exact`、`Prefix`、`Substring` | 与名称中的文字相同，不区分简体与繁体 |
 | “文件内容匹配”（`search.matchContent`） | `Content` | 匹配位于文件内容中 |
 
 - 属性依次为“位置”（`palette.detailLocation`）、“修改日期”（`palette.detailModified`，含时间）、“大小”（`palette.detailSize`）。文件夹以 `palette.detailContents` 代替大小，值为 `common.itemCountSize`。
