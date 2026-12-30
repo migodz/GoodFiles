@@ -53,6 +53,36 @@ impl Sink for NoWindow {
     fn run(&self, _: WindowId, _: WindowTask) {}
 }
 
+/// Wine runs these tests where Windows is not at hand. It lacks some parts of the shell.
+pub fn on_wine() -> bool {
+    Path::new("C:\\windows\\system32\\winecfg.exe").exists()
+}
+
+/// Whether a test that needs Windows itself goes on. Where it does not, it says so past the
+/// harness, which hides what successful tests print. The continuous integration always has it.
+pub fn windows_only(what: &str) -> bool {
+    if on_wine() {
+        use std::io::Write;
+        let test = std::thread::current();
+        let test = test.name().unwrap_or_default();
+        let _ = writeln!(
+            std::io::stderr(),
+            "NOT TESTED without Windows: {what} ({test})"
+        );
+    }
+    !on_wine()
+}
+
+/// A link to a folder, for which nobody needs special rights.
+pub fn junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([link, target])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);

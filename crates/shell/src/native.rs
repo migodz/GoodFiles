@@ -5,8 +5,9 @@ use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, Prefix};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING,
+    CreateFileW, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS,
+    FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ,
+    FILE_SHARE_WRITE, OPEN_EXISTING,
 };
 use windows::core::HSTRING;
 
@@ -90,6 +91,14 @@ pub fn whole_drive(path: &Path) -> Option<char> {
     let rest = path.components().skip(1);
     let inside = rest.filter(|part| !matches!(part, Component::RootDir));
     drive_letter(path).filter(|_| inside.count() == 0)
+}
+
+/// Reading such a file would download it first.
+pub fn only_online(attributes: u32) -> bool {
+    let online = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN;
+    attributes & online.0 != 0
 }
 
 #[cfg(test)]

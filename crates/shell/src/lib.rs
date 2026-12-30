@@ -23,6 +23,8 @@ mod images;
 #[cfg(windows)]
 mod items;
 #[cfg(windows)]
+mod measure;
+#[cfg(windows)]
 mod native;
 #[cfg(windows)]
 mod open;
@@ -60,6 +62,8 @@ use std::sync::Arc;
 pub struct Shell {
     #[cfg(windows)]
     asked: asked::Asked,
+    #[cfg(windows)]
+    measures: Arc<measure::Measures>,
 }
 
 impl Module for Shell {
@@ -75,6 +79,7 @@ impl Module for Shell {
             apps::register(builder);
             explorer::register(builder);
             facts::register(builder, &self.asked);
+            self.measures.register(builder);
             open::register(builder);
             pick::register(builder);
             properties::register(builder);
@@ -82,14 +87,20 @@ impl Module for Shell {
         }
     }
 
-    fn stop(&self) {
-        #[cfg(windows)]
-        images::wait_for_formats();
-    }
-
     #[cfg_attr(not(windows), expect(unused_variables))]
     fn window_closed(&self, window: WindowId) {
         #[cfg(windows)]
-        self.asked.stop(window);
+        {
+            self.asked.stop(window);
+            self.measures.window_closed(window);
+        }
+    }
+
+    fn stop(&self) {
+        #[cfg(windows)]
+        {
+            self.measures.stop();
+            images::wait_for_formats();
+        }
     }
 }
