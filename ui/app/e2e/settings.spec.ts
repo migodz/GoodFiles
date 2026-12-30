@@ -142,7 +142,7 @@ test("the language changes at once and keeps page, position and keyboard", async
 test("less motion follows the system until it is chosen here", async ({ page }) => {
   await start(page, { settings: "settings.appearance" });
   const motion = page.locator("html");
-  await expect(motion).toHaveAttribute("data-motion", "full");
+  await expect(motion).not.toHaveAttribute("data-motion");
   await page.emulateMedia({ reducedMotion: "reduce" });
   await expect(motion).toHaveAttribute("data-motion", "reduced");
   const choose = async (name: string) => {
@@ -150,7 +150,7 @@ test("less motion follows the system until it is chosen here", async ({ page }) 
     await page.getByRole("option", { name, exact: true }).click();
   };
   await choose("关闭");
-  await expect(motion).toHaveAttribute("data-motion", "full");
+  await expect(motion).not.toHaveAttribute("data-motion");
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await choose("开启");
   await expect(motion).toHaveAttribute("data-motion", "reduced");
@@ -221,10 +221,13 @@ test("a choice of a setting can be found as well", async ({ page }) => {
   await expect(page.getByRole("option")).toHaveText(["主题外观"]);
   await search(page).fill("english");
   await expect(page.getByRole("option")).toHaveText(["语言外观"]);
+  await search(page).fill("跟随系统");
+  await expect(page.getByRole("option")).toHaveText(["主题外观", "语言外观", "减少动态效果外观"]);
 });
 
 test("Enter waits for the results of what has been typed", async ({ page }) => {
   await start(page, { settings: "settings.appearance", state: "slow-search" });
+  await expect(tab(page)).toBeFocused();
   await page.keyboard.press("Control+f");
   await expect(search(page)).toBeFocused();
   await search(page).fill("动态");
@@ -235,8 +238,63 @@ test("Enter waits for the results of what has been typed", async ({ page }) => {
   await expect(page.locator("[data-found]")).toContainText("语言");
 });
 
+test("closing the settings gives up a search that is still running", async ({ page }) => {
+  await start(page, { settings: "settings.appearance", state: "slow-search" });
+  // The window is still fading out when the search answers.
+  await page.addStyleTag({ content: ":root { --motion-fast: 1s !important; }" });
+  await search(page).fill("动态");
+  await page.keyboard.press("Enter");
+  await dialog(page).getByRole("button", { name: "关闭设置" }).click();
+  // The search answers after 200 ms.
+  await page.waitForTimeout(300);
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+});
+
+test("Enter also waits when the same text is typed again", async ({ page }) => {
+  await start(page, { settings: "settings.appearance", state: "slow-search" });
+  await search(page).fill("动态");
+  await expect(page.getByRole("option")).toHaveCount(1);
+  await page.keyboard.press("Escape");
+  await search(page).fill("动态");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page).getByRole("combobox", { name: "减少动态效果" })).toBeFocused();
+});
+
+test("Ctrl+F follows the letters of the keyboard layout", async ({ page }) => {
+  await start(page, { settings: "settings.appearance" });
+  await expect(tab(page)).toBeFocused();
+  const press = (key: string, code: string) =>
+    tab(page).dispatchEvent("keydown", { key, code, ctrlKey: true, bubbles: true });
+  await press("u", "KeyF");
+  await expect(tab(page)).toBeFocused();
+  await press("f", "KeyY");
+  await expect(search(page)).toBeFocused();
+});
+
+test("a language that cannot be read says so and changes nothing", async ({ page }) => {
+  await start(page, { settings: "settings.appearance" });
+  await page.route(/\/en-[^/]*\.js$/, (route) => route.abort());
+  await dialog(page).getByRole("combobox", { name: "语言" }).click();
+  await page.getByRole("option", { name: "English" }).click();
+  await expect(dialog(page).getByRole("alert")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
+});
+
+test("a notice stays while the mouse is on it", async ({ page }) => {
+  await page.clock.install();
+  await start(page, { settings: "settings.appearance", state: "disk-full" });
+  await dialog(page).getByText("深色").click();
+  const notice = dialog(page).getByRole("alert");
+  await notice.hover();
+  await page.clock.runFor(20_000);
+  await expect(notice).toBeVisible();
+  await page.mouse.move(5, 5);
+  await page.clock.runFor(20_000);
+  await expect(notice).toBeHidden();
+});
+
 test("what has the keyboard is never under the faded end", async ({ page }) => {
-  await page.setViewportSize({ width: 800, height: 560 });
+  await page.setViewportSize({ width: 720, height: 480 });
   await start(page, { ...appearance, lang: "en" });
   await dialog(page).getByRole("button", { name: "Close settings" }).focus();
   for (let i = 0; i < 6; i++) {
@@ -247,6 +305,15 @@ test("what has the keyboard is never under the faded end", async ({ page }) => {
       return end > 1 ? element.getBoundingClientRect().bottom - focused : 56;
     });
     expect(room).toBeGreaterThanOrEqual(56);
+  }
+  // On the way back there is room for the outline above.
+  for (let i = 0; i < 4; i++) {
+    await page.keyboard.press("Shift+Tab");
+    const room = await view(page).evaluate((element) => {
+      const focused = document.activeElement?.getBoundingClientRect().top ?? 0;
+      return focused - element.getBoundingClientRect().top;
+    });
+    expect(room).toBeGreaterThanOrEqual(4);
   }
 });
 
