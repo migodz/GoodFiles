@@ -394,7 +394,7 @@ fn when_nothing_simpler_helps_the_first_reason_counts() {
     // The model cannot see.
     let http = Fake::with(std::iter::repeat_with(refused).take(6));
     let result = ask(&service("other", &http), &pictured());
-    assert_eq!(result.unwrap_err().code, ErrorCode::Unsupported);
+    assert_eq!(result.unwrap_err().code, ErrorCode::ModelUnsupported);
 }
 
 #[test]
