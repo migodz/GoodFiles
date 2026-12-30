@@ -48,7 +48,7 @@ pub struct WindowActionParams {
 #[derive(Debug, Clone, Default, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenWindowParams {
-    /// Folder shown in the first tab; the home page when absent.
+    /// Folder shown in the only tab; the home page when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub path: Option<String>,
@@ -68,7 +68,8 @@ pub struct EnvironmentChanged {
     pub info: AppInfo,
 }
 
-/// Another process asked for a folder to be shown (default file manager, second launch).
+/// Another process asked for a folder to be shown (default file manager, second launch). Sent
+/// to a window that is already open; a new one gets it from `app.start`.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenRequested {
@@ -86,6 +87,101 @@ pub enum UpdateStatus {
     Downloading { version: String, percent: u8 },
     Ready { version: String },
     Failed,
+}
+
+/// What a page shows when it loads: in a new window, and again after WebView2 had to restart.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct WindowStart {
+    /// The last `app.saveSession` of this window, or of the previous run. `null` opens the
+    /// start page.
+    #[ts(type = "unknown")]
+    pub session: Option<serde_json::Value>,
+    /// A folder to show in a tab of its own, on top of the session.
+    pub open: Option<OpenRequested>,
+    /// Later changes arrive as `app.windowStateChanged`.
+    pub state: WindowStateChanged,
+}
+
+/// Tabs and places as the interface describes them. The host stores this together with the
+/// position of the window and does not look inside.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct WindowSession {
+    #[ts(type = "unknown")]
+    pub session: serde_json::Value,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct OpenWindows {
+    /// The one used last comes first.
+    pub windows: Vec<OpenWindowInfo>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct OpenWindowInfo {
+    pub id: u32,
+    /// Title of its page.
+    pub title: String,
+    /// The window that asks.
+    pub current: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct MoveTab {
+    /// As in a session; the host does not look inside.
+    #[ts(type = "unknown")]
+    pub tab: serde_json::Value,
+    pub to: TabTarget,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum TabTarget {
+    /// The tab arrives in `app.start` as the session `{ "tabs": [tab] }`.
+    NewWindow,
+    Window {
+        id: u32,
+    },
+    /// Where a dragged tab was dropped: the GoodFiles window under the pointer, or else a new
+    /// window at that place.
+    Pointer,
+}
+
+/// A tab from another window. It arrives after the window has come to the front.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+pub struct TabReceived {
+    #[ts(type = "unknown")]
+    pub tab: serde_json::Value,
+    /// CSS pixels, when it was dropped with the pointer.
+    pub at: Option<Point>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Where the interface draws the button that maximises the window, in CSS pixels. Windows shows
+/// its layouts only over a real window, so the host lays an invisible one over the button. The
+/// button gets no pointer events after that: it is drawn from `app.maximizeButtonChanged`, and
+/// the host carries out the click. It stays reachable by keyboard.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, TS)]
+pub struct MaximizeButton {
+    pub x: f64,
+    pub y: f64,
+    /// 0 while the button is not shown or something covers it, such as a dialog.
+    pub width: f64,
+    pub height: f64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, TS)]
+pub struct MaximizeButtonState {
+    pub hovered: bool,
+    pub pressed: bool,
 }
 
 /// Timing marks recorded by the interface; see docs/architecture/performance.md.
@@ -110,6 +206,15 @@ contract! {
         GetInfo = "app.getInfo" (Empty) -> AppInfo;
         PerformWindowAction = "app.windowAction" (WindowActionParams) -> Empty;
         OpenWindow = "app.openWindow" (OpenWindowParams) -> Empty;
+        /// Asked once by every page that loads.
+        GetStart = "app.start" (Empty) -> WindowStart;
+        /// Call when tabs, places or views change. What arrives in quick succession is stored
+        /// once.
+        SaveSession = "app.saveSession" (WindowSession) -> Empty;
+        GetWindows = "app.windows" (Empty) -> OpenWindows;
+        /// Once this is answered, the tab belongs to the other window and is closed here.
+        MoveTabTo = "app.moveTab" (MoveTab) -> Empty;
+        SetMaximizeButton = "app.setMaximizeButton" (MaximizeButton) -> Empty;
         GetUpdateStatus = "app.updateStatus" (Empty) -> UpdateStatus;
         CheckForUpdate = "app.checkForUpdate" (Empty) -> UpdateStatus;
         InstallUpdate = "app.installUpdate" (Empty) -> Empty;
@@ -119,6 +224,8 @@ contract! {
         WindowStateChanged = "app.windowStateChanged";
         EnvironmentChanged = "app.environmentChanged";
         OpenRequested = "app.openRequested";
+        TabReceived = "app.tabReceived";
+        MaximizeButtonState = "app.maximizeButtonChanged";
         UpdateStatus = "app.updateStatusChanged";
     }
 }

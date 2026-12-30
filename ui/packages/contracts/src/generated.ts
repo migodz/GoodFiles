@@ -39,7 +39,8 @@ export type ArchiveEntry = { path: string, folder: boolean, size: number, modifi
 export type AssignTags = { paths: Array<string>, add: Array<string>, remove: Array<string>, };
 
 /**
- * Starts a system drag with the pointer that is pressed now. Answered when it ends.
+ * Starts a system drag with the pointer button that is pressed now. Answered when it ends.
+ * GoodFiles windows get `shell.dragOver` for it like for any other drag.
  */
 export type BeginDrag = { items: Array<ItemRef>, allowed: Array<TransferEffect>, };
 
@@ -74,11 +75,21 @@ export type Checksums = { task: TaskId, algorithm: ChecksumAlgorithm, items: Arr
 
 export type ChineseCollation = "pinyin" | "stroke";
 
+export type ClipboardContent = "image" | "text";
+
 export type ClipboardFiles = { 
 /**
  * Empty when the clipboard holds no files.
  */
-paths: Array<string>, effect: TransferEffect, };
+paths: Array<string>, 
+/**
+ * `move` after "cut"; those items are drawn faded.
+ */
+effect: TransferEffect, 
+/**
+ * Something that `createFromClipboard` can save as a file.
+ */
+content: ClipboardContent | null, };
 
 export type ClipboardText = { text: string, };
 
@@ -101,6 +112,19 @@ export type Crop = { x: number, y: number, width: number, height: number, };
 
 export type DateRange = "future" | "today" | "yesterday" | "thisWeek" | "lastWeek" | "thisMonth" | "lastMonth" | "thisYear" | "earlier" | "unknown";
 
+/**
+ * Each item is changed completely or not at all.
+ */
+export type DetailFailures = { failures: Array<ErrorInfo>, };
+
+export type DetailField = "title" | "subject" | "authors" | "keywords" | "comments" | "copyright" | "rating";
+
+export type DisconnectDrive = { path: string, 
+/**
+ * Also while files are open. Without it, the answer is then `inUse`.
+ */
+force: boolean, };
+
 export type DragEnded = { 
 /**
  * `null` when the drag was cancelled.
@@ -111,15 +135,46 @@ effect: TransferEffect | null, };
  * Files dragged over the window. Coordinates are CSS pixels; the interface answers with
  * `shell.setDropTarget`.
  */
-export type DragOver = { phase: DragPhase, x: number, y: number, paths: Array<string>, ctrl: boolean, shift: boolean, alt: boolean, };
+export type DragOver = { phase: DragPhase, x: number, y: number, 
+/**
+ * Sent with `enter` and `drop`, empty in between: there can be many.
+ */
+paths: Array<string>, 
+/**
+ * What the source permits.
+ */
+allowed: Array<TransferEffect>, 
+/**
+ * Content without a file, such as a mail attachment or a picture of a web page. With
+ * `drop`, `paths` are copies in a temporary folder, to be moved to the target.
+ */
+temporary: boolean, 
+/**
+ * Dragged with the right button: the interface asks what to do after the drop.
+ */
+rightButton: boolean, ctrl: boolean, shift: boolean, alt: boolean, };
 
 export type DragPhase = "enter" | "over" | "leave" | "drop";
+
+/**
+ * A drive is about to go, because of `shell.eject` or in Windows itself. Modules stop using it
+ * before their listener returns: they close files, watches and running reads.
+ */
+export type DriveRemoval = { 
+/**
+ * Root of the drive, such as `E:\`.
+ */
+path: string, phase: RemovalPhase, };
 
 export type DropTarget = { 
 /**
  * `null` refuses the drop.
  */
-effect: TransferEffect | null, };
+effect: TransferEffect | null, 
+/**
+ * Name of the target. Windows writes it beside the pointer, as in "Copy to Documents".
+ */
+name: string | null, };
 
 export type EditProgress = { task: TaskId, done: number, total: number, 
 /**
@@ -137,6 +192,16 @@ finished: boolean, };
 export type EditSuggestion = { adjust: Adjustments, straighten: number, crops: Array<Crop>, };
 
 export type EditTask = { task: TaskId, };
+
+/**
+ * Ejecting a device, or taking out a mounted image.
+ */
+export type EjectResult = { ejected: boolean, 
+/**
+ * What keeps the device in use. Can be empty although it was not ejected: Windows does
+ * not always know.
+ */
+blockers: Array<BlockingApp>, };
 
 /**
  * The empty parameter or result object.
@@ -178,6 +243,21 @@ export type FileChecksum = { path: string,
  */
 value: string, };
 
+/**
+ * Information inside a file that can be edited. Texts are empty when there is none.
+ */
+export type FileDetail = { "field": "title", "value": string } | { "field": "subject", "value": string } | { "field": "authors", "value": Array<string> } | { "field": "keywords", "value": Array<string> } | { "field": "comments", "value": string } | { "field": "copyright", "value": string } | { "field": "rating", "value": number };
+
+export type FileDetails = { 
+/**
+ * Only what can be edited in every item. Empty when nothing can.
+ */
+details: Array<FileDetail>, 
+/**
+ * Fields in which the items differ; `details` has the value of the first one.
+ */
+mixed: Array<DetailField>, };
+
 export type FileFacts = { path: string, kind: FileKind, 
 /**
  * `null` for folders.
@@ -213,6 +293,11 @@ export type GlobalShortcut = {
  * For example `Alt+Space`; `null` turns the shortcut off.
  */
 shortcut: string | null, };
+
+/**
+ * The global shortcut was pressed. The window has come to the front.
+ */
+export type GlobalShortcutPressed = Record<symbol, never>;
 
 export type GroupKey = "modified" | "kind" | "size" | "tag" | "initial";
 
@@ -398,6 +483,15 @@ export type LocationKind = "fixed" | "removable" | "network" | "optical" | "clou
 export type Locations = { items: Array<Location>, };
 
 /**
+ * The dialog of Windows. It also asks for the user name and the password.
+ */
+export type MapDrive = { 
+/**
+ * Shared folder to suggest, such as `\\server\share`.
+ */
+path: string | null, };
+
+/**
  * How the text matched, best first.
  */
 export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pinyinInitials" | "pinyinMixed" | "fuzzy" | "content";
@@ -406,6 +500,20 @@ export type MatchMethod = "exact" | "prefix" | "substring" | "pinyinFull" | "pin
  * Matches short lists that are not files: commands, settings, folders to move to.
  */
 export type MatchTexts = { text: string, candidates: Array<string>, };
+
+/**
+ * Where the interface draws the button that maximises the window, in CSS pixels. Windows shows
+ * its layouts only over a real window, so the host lays an invisible one over the button. The
+ * button gets no pointer events after that: it is drawn from `app.maximizeButtonChanged`, and
+ * the host carries out the click. It stays reachable by keyboard.
+ */
+export type MaximizeButton = { x: number, y: number, 
+/**
+ * 0 while the button is not shown or something covers it, such as a dialog.
+ */
+width: number, height: number, };
+
+export type MaximizeButtonState = { hovered: boolean, pressed: boolean, };
 
 export type McpAccess = "readOnly" | "readAndOrganise";
 
@@ -434,6 +542,61 @@ export type McpStatus = { enabled: boolean,
  */
 connectCommand: string, clients: Array<McpClient>, };
 
+/**
+ * A command that the person chose in the menu of Windows and that GoodFiles carries out
+ * itself, with its own progress and undo. Everything else has been done already.
+ */
+export type MenuCommand = "open" | "cut" | "copy" | "paste" | "pasteShortcut" | "createShortcut" | "delete" | "rename" | "properties";
+
+/**
+ * Asks for a context menu.
+ */
+export type MenuParams = { 
+/**
+ * The folder that is open.
+ */
+folder: string, 
+/**
+ * Items in it. Empty asks for the menu of the folder itself.
+ */
+items: Array<ItemRef>, };
+
+export type MoveTab = { 
+/**
+ * As in a session; the host does not look inside.
+ */
+tab: unknown, to: TabTarget, };
+
+/**
+ * A document type that an application has registered for "New".
+ */
+export type NewFileType = { 
+/**
+ * With the dot.
+ */
+extension: string, 
+/**
+ * Name of the type, in the language of Windows.
+ */
+label: string, 
+/**
+ * For `createFile`; `null` creates an empty file.
+ */
+template: string | null, };
+
+export type NewFileTypes = { types: Array<NewFileType>, };
+
+/**
+ * Text of a notification, written by the interface in its language.
+ */
+export type Notification = { 
+/**
+ * Comes back in `shell.notificationActivated`. A later one with the same id replaces it.
+ */
+id: string, title: string, body: string, };
+
+export type NotificationActivated = { id: string, };
+
 export type OpenItems = { items: Array<ItemRef>, 
 /**
  * Identifier from `shell.openWithApps`; the default application when absent.
@@ -443,7 +606,8 @@ app: string | null, elevated: boolean, };
 export type OpenListingParams = { path: string, view: ViewSpec, };
 
 /**
- * Another process asked for a folder to be shown (default file manager, second launch).
+ * Another process asked for a folder to be shown (default file manager, second launch). Sent
+ * to a window that is already open; a new one gets it from `app.start`.
  */
 export type OpenRequested = { path: string, 
 /**
@@ -451,11 +615,27 @@ export type OpenRequested = { path: string,
  */
 select: Array<string>, };
 
+export type OpenWindowInfo = { id: number, 
+/**
+ * Title of its page.
+ */
+title: string, 
+/**
+ * The window that asks.
+ */
+current: boolean, };
+
 export type OpenWindowParams = { 
 /**
- * Folder shown in the first tab; the home page when absent.
+ * Folder shown in the only tab; the home page when absent.
  */
 path?: string, };
+
+export type OpenWindows = { 
+/**
+ * The one used last comes first.
+ */
+windows: Array<OpenWindowInfo>, };
 
 export type OpenWithApp = { id: string, name: string, recommended: boolean, };
 
@@ -513,6 +693,12 @@ export type Origin = { "kind": "user" } | { "kind": "ai", plan: string, } | { "k
 
 export type OutlineItem = { title: string, page: number, level: number, };
 
+/**
+ * Tells the application that filled the clipboard what became of its files, and empties the
+ * clipboard after a move, so that the files cannot be pasted twice.
+ */
+export type PasteFinished = { effect: TransferEffect, };
+
 export type PathChange = { from: string, to: string, };
 
 export type PathParams = { path: string, };
@@ -532,11 +718,27 @@ atMs: number, durationMs?: number, };
 
 export type PerfMarks = { marks: Array<PerfMark>, };
 
+export type PerformAction = { action: SystemAction, items: Array<ItemRef>, };
+
+export type PermissionEntry = { 
+/**
+ * User or group. The identifier when Windows knows no name for it.
+ */
+name: string, allow: boolean, rights: Rights, inherited: boolean, };
+
+export type Permissions = { owner: string | null, entries: Array<PermissionEntry>, 
+/**
+ * The current user may change them, on `SystemPage::Security`.
+ */
+canChange: boolean, };
+
 export type PickKind = "file" | "folder" | "saveFile";
 
 export type PickParams = { kind: PickKind, suggestedName: string | null, extensions: Array<string>, };
 
 export type Picked = { path: string | null, };
+
+export type Point = { x: number, y: number, };
 
 export type Preview = { "kind": "none" } | { "kind": "image", url: string, width: number, height: number, histogram: Histogram | null, } | { "kind": "pages", url: string, count: number, outline: Array<OutlineItem>, } | { "kind": "text", text: string, language: string | null, truncated: boolean, } | { "kind": "sheet", sheets: Array<Sheet>, } | { "kind": "media", url: string, video: boolean, width: number, height: number, peaks: Array<number>, cover: string | null, } | { "kind": "archive", entries: Array<ArchiveEntry>, truncated: boolean, } | { "kind": "font", url: string, family: string, weights: Array<number>, } | { "kind": "folder", items: number, bytes: number, };
 
@@ -581,7 +783,11 @@ export type ReleaseParams = {
  */
 urls: Array<string>, };
 
+export type RemovalPhase = "requested" | "failed" | "removed";
+
 export type RenameChange = { item: ItemRef, newName: string, };
+
+export type RenameDrive = { path: string, label: string, };
 
 export type RenameProblems = { 
 /**
@@ -594,6 +800,11 @@ export type Resolution = "merge" | "replace" | "keepBoth" | "keepNewer" | "skip"
 export type ResolveConflicts = { task: TaskId, decisions: Array<ConflictDecision>, };
 
 export type ResolvedTheme = "light" | "dark";
+
+/**
+ * The levels of the Windows dialog.
+ */
+export type Rights = "fullControl" | "modify" | "readAndExecute" | "read" | "write" | "special";
 
 export type SaveMode = "replace" | "copy";
 
@@ -630,6 +841,12 @@ export type Secret = string;
 
 export type SetClipboard = { items: Array<ItemRef>, effect: TransferEffect, };
 
+export type SetFileDetails = { items: Array<ItemRef>, 
+/**
+ * Fields that are left out stay as they are.
+ */
+details: Array<FileDetail>, };
+
 export type SetFolderView = { path: string, view: unknown, };
 
 export type SetMcpEnabled = { enabled: boolean, };
@@ -639,6 +856,8 @@ export type SetNote = { path: string,
  * Empty removes the note.
  */
 note: string, };
+
+export type SetShortcut = { item: ItemRef, shortcut: Shortcut, };
 
 export type SetViewParams = { listing: ListingId, view: ViewSpec, };
 
@@ -660,6 +879,8 @@ export type SettingsMap = { values: Record<string, unknown>, };
 
 export type Sheet = { name: string, rows: Array<Array<string>>, truncated: boolean, };
 
+export type ShellItem = { item: ItemRef, };
+
 export type ShellItems = { items: Array<ItemRef>, };
 
 export type ShellMenu = { 
@@ -667,6 +888,10 @@ export type ShellMenu = {
  * Valid until the next `shell.menu`.
  */
 menu: number, verbs: Array<ShellVerb>, };
+
+export type ShellPath = { path: string, };
+
+export type ShellPaths = { paths: Array<string>, };
 
 /**
  * An entry added by other applications to the Windows context menu.
@@ -676,6 +901,26 @@ export type ShellVerb = { id: number, label: string,
  * PNG as a data URL.
  */
 icon: string | null, enabled: boolean, children: Array<ShellVerb>, };
+
+/**
+ * Contents of a `.lnk` file.
+ */
+export type Shortcut = { 
+/**
+ * Empty when it points at something that is not a file, such as a setting.
+ */
+target: string, arguments: string, startIn: string, comment: string, window: ShortcutWindow, };
+
+export type ShortcutWindow = "normal" | "minimized" | "maximized";
+
+/**
+ * Shows the complete menu of Windows.
+ */
+export type ShowSystemMenu = { folder: string, items: Array<ItemRef>, 
+/**
+ * CSS pixels.
+ */
+x: number, y: number, };
 
 /**
  * The ranges of File Explorer.
@@ -696,6 +941,30 @@ bytesPerSecond: number | null, };
 export type StartOperation = { operation: Operation, origin: Origin, };
 
 export type SummaryPoint = { text: string, pages: string | null, };
+
+/**
+ * What Windows or an installed application does with items, in its own window.
+ */
+export type SystemAction = "chooseApp" | "runAsAdministrator" | "runAsOtherUser" | "print" | "setAsWallpaper" | "installFont" | "pinToStart" | "pinToTaskbar" | "mount" | "burnImage" | "openTerminal" | "openTerminalAsAdministrator" | "formatDrive" | "checkDrive";
+
+export type SystemActions = { actions: Array<SystemAction>, };
+
+export type SystemMenuClosed = { command: MenuCommand | null, };
+
+export type SystemPage = "general" | "security";
+
+export type SystemProperties = { items: Array<ItemRef>, page: SystemPage, };
+
+/**
+ * A tab from another window. It arrives after the window has come to the front.
+ */
+export type TabReceived = { tab: unknown, 
+/**
+ * CSS pixels, when it was dropped with the pointer.
+ */
+at: Point | null, };
+
+export type TabTarget = { "kind": "newWindow" } | { "kind": "window", id: number, } | { "kind": "pointer" };
 
 export type Tag = { id: string, name: string, color: TagColor, };
 
@@ -732,6 +1001,25 @@ export type TextRange = { start: number, end: number, };
 export type TransferEffect = "copy" | "move" | "link";
 
 export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest" } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "failed" };
+
+/**
+ * An earlier state of a file or folder, kept by Windows.
+ */
+export type Version = { 
+/**
+ * Can be opened, and copied with `ops`, like any other path. It cannot be changed.
+ */
+path: string, takenMs: number, modifiedMs: number, 
+/**
+ * `null` for folders.
+ */
+size: number | null, };
+
+export type Versions = { 
+/**
+ * Newest first. States that are equal to a newer one are left out.
+ */
+versions: Array<Version>, };
 
 /**
  * Rows must meet every condition that is set.
@@ -781,12 +1069,41 @@ export type WindowAction = "minimize" | "toggleMaximize" | "toggleFullscreen" | 
 
 export type WindowActionParams = { action: WindowAction, };
 
+/**
+ * Tabs and places as the interface describes them. The host stores this together with the
+ * position of the window and does not look inside.
+ */
+export type WindowSession = { session: unknown, };
+
+/**
+ * What a page shows when it loads: in a new window, and again after WebView2 had to restart.
+ */
+export type WindowStart = { 
+/**
+ * The last `app.saveSession` of this window, or of the previous run. `null` opens the
+ * start page.
+ */
+session: unknown, 
+/**
+ * A folder to show in a tab of its own, on top of the session.
+ */
+open: OpenRequested | null, 
+/**
+ * Later changes arrive as `app.windowStateChanged`.
+ */
+state: WindowStateChanged, };
+
 export type WindowStateChanged = { maximized: boolean, fullscreen: boolean, focused: boolean, };
 
 export interface Commands {
   "app.getInfo": { params: Empty; result: AppInfo };
   "app.windowAction": { params: WindowActionParams; result: Empty };
   "app.openWindow": { params: OpenWindowParams; result: Empty };
+  "app.start": { params: Empty; result: WindowStart };
+  "app.saveSession": { params: WindowSession; result: Empty };
+  "app.windows": { params: Empty; result: OpenWindows };
+  "app.moveTab": { params: MoveTab; result: Empty };
+  "app.setMaximizeButton": { params: MaximizeButton; result: Empty };
   "app.updateStatus": { params: Empty; result: UpdateStatus };
   "app.checkForUpdate": { params: Empty; result: UpdateStatus };
   "app.installUpdate": { params: Empty; result: Empty };
@@ -852,19 +1169,36 @@ export interface Commands {
   "shell.open": { params: OpenItems; result: Empty };
   "shell.openWithApps": { params: ShellItems; result: OpenWithApps };
   "shell.showInExplorer": { params: ShellItems; result: Empty };
-  "shell.systemProperties": { params: ShellItems; result: Empty };
+  "shell.systemProperties": { params: SystemProperties; result: Empty };
+  "shell.systemActions": { params: ShellItems; result: SystemActions };
+  "shell.performAction": { params: PerformAction; result: Empty };
   "shell.setClipboard": { params: SetClipboard; result: Empty };
   "shell.setClipboardText": { params: ClipboardText; result: Empty };
   "shell.clipboard": { params: Empty; result: ClipboardFiles };
+  "shell.finishPaste": { params: PasteFinished; result: Empty };
   "shell.beginDrag": { params: BeginDrag; result: DragEnded };
   "shell.setDropTarget": { params: DropTarget; result: Empty };
-  "shell.menu": { params: ShellItems; result: ShellMenu };
+  "shell.menu": { params: MenuParams; result: ShellMenu };
   "shell.invokeVerb": { params: InvokeVerb; result: Empty };
+  "shell.showSystemMenu": { params: ShowSystemMenu; result: SystemMenuClosed };
   "shell.share": { params: ShellItems; result: Empty };
   "shell.integration": { params: Empty; result: Integration };
   "shell.setIntegration": { params: Integration; result: Integration };
   "shell.setGlobalShortcut": { params: GlobalShortcut; result: Empty };
   "shell.pick": { params: PickParams; result: Picked };
+  "shell.notify": { params: Notification; result: Empty };
+  "shell.mapDrive": { params: MapDrive; result: Picked };
+  "shell.disconnectDrive": { params: DisconnectDrive; result: Empty };
+  "shell.eject": { params: ShellPath; result: EjectResult };
+  "shell.renameDrive": { params: RenameDrive; result: Empty };
+  "shell.quickAccess": { params: Empty; result: ShellPaths };
+  "shell.newFileTypes": { params: Empty; result: NewFileTypes };
+  "shell.permissions": { params: ShellItem; result: Permissions };
+  "shell.versions": { params: ShellItem; result: Versions };
+  "shell.fileDetails": { params: ShellItems; result: FileDetails };
+  "shell.setFileDetails": { params: SetFileDetails; result: DetailFailures };
+  "shell.shortcut": { params: ShellItem; result: Shortcut };
+  "shell.setShortcut": { params: SetShortcut; result: Empty };
   "ai.status": { params: Empty; result: AiStatus };
   "ai.installLocal": { params: Empty; result: Empty };
   "ai.removeLocal": { params: Empty; result: Empty };
@@ -884,6 +1218,8 @@ export interface Events {
   "app.windowStateChanged": WindowStateChanged;
   "app.environmentChanged": EnvironmentChanged;
   "app.openRequested": OpenRequested;
+  "app.tabReceived": TabReceived;
+  "app.maximizeButtonChanged": MaximizeButtonState;
   "app.updateStatusChanged": UpdateStatus;
   "settings.changed": SettingsChanged;
   "browse.progress": ListingProgress;
@@ -897,6 +1233,9 @@ export interface Events {
   "library.changed": LibraryChanged;
   "shell.dragOver": DragOver;
   "shell.clipboardChanged": ClipboardFiles;
+  "shell.notificationActivated": NotificationActivated;
+  "shell.globalShortcutPressed": GlobalShortcutPressed;
+  "shell.driveRemoval": DriveRemoval;
   "ai.statusChanged": AiStatus;
   "ai.progress": AiProgress;
   "mcp.statusChanged": McpStatus;
