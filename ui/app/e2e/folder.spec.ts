@@ -728,7 +728,8 @@ test("the current row stays completely in view above the banner", async ({ page 
       const current = document.querySelector("[role=grid]")?.getAttribute("aria-activedescendant");
       const row = document.getElementById(current ?? "")?.getBoundingClientRect();
       const fade = document.querySelector("[class*=interrupted]");
-      if (!row || !fade) throw new Error("No row or no banner");
+      // A row that was jumped to is drawn with the next frame.
+      if (!row || !fade) return Number.POSITIVE_INFINITY;
       const height = Number.parseFloat(getComputedStyle(fade, "::before").height);
       return row.bottom - (fade.getBoundingClientRect().top - height);
     });
