@@ -425,7 +425,7 @@ test("switching tabs draws the rows of the other folder", async ({ page }) => {
 });
 
 test("holding Enter opens one folder only", async ({ page }) => {
-  await start(page);
+  await page.goto(open());
   await expect(page.getByRole("grid")).toBeFocused();
   await page.keyboard.press("ArrowDown");
   await page.keyboard.down("Enter");
