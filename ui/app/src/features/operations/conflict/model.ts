@@ -13,23 +13,54 @@ export function pairOf({ incoming, existing }: Conflict): Pair {
   return folders === 0 ? "files" : folders === 2 ? "folders" : "mixed";
 }
 
-/** In the order of their number keys. */
-const CHOICES: Record<Pair, readonly Resolution[]> = {
-  files: ["replace", "keepBoth", "skip", "keepNewer"],
-  folders: ["merge", "keepBoth", "skip"],
-  // A file never takes the place of a whole folder, nor the other way round.
-  mixed: ["keepBoth", "skip"],
+/** The key that chooses it, which is the same in every question. */
+export const KEYS: Record<Resolution, string> = {
+  replace: "1",
+  merge: "1",
+  keepBoth: "2",
+  skip: "3",
+  keepNewer: "4",
 };
 
-export const choicesOf = (conflict: Conflict): readonly Resolution[] => CHOICES[pairOf(conflict)];
+/** In the order of their number keys. */
+export function choicesOf(conflict: Conflict): readonly Resolution[] {
+  switch (pairOf(conflict)) {
+    case "files":
+      return ["replace", "keepBoth", "skip", "keepNewer"];
+    case "folders":
+      return ["merge", "keepBoth", "skip"];
+    default: {
+      // A whole folder never goes for good.
+      const isLost = conflict.existing.kind === "folder" && !conflict.replacedIsKept;
+      return isLost ? ["keepBoth", "skip"] : ["replace", "keepBoth", "skip"];
+    }
+  }
+}
 
 /** Loses nothing, whatever the reader does next. */
 export const firstChoice = (conflict: Conflict): Resolution =>
   pairOf(conflict) === "folders" ? "merge" : "keepBoth";
 
-/** Replacing it deletes the existing file for good, which the reader has to know beforehand. */
-export const isForGood = ({ replacedIsKept }: Conflict, resolution: Resolution): boolean =>
-  !replacedIsKept && (resolution === "replace" || resolution === "keepNewer");
+/** Deletes the existing file for good, which the reader has to know beforehand. */
+export function isForGood(conflict: Conflict, resolution: Resolution): boolean {
+  const { replacedIsKept, incoming, existing } = conflict;
+  if (replacedIsKept) return false;
+  if (resolution === "replace") return true;
+  return resolution === "keepNewer" && existing.modifiedMs < incoming.modifiedMs;
+}
+
+/** Whether the host asks about it nevertheless when another one was answered for all others. */
+export function needsOwnAnswer(
+  conflict: Conflict,
+  rest: Resolution,
+  replaceForGood: boolean,
+): boolean {
+  const pair = pairOf(conflict);
+  if (rest === "merge") return pair !== "folders";
+  if ((rest !== "replace" && rest !== "keepNewer") || pair === "folders") return false;
+  if (conflict.existing.kind === "folder" || pair === "mixed") return true;
+  return !replaceForGood && !conflict.replacedIsKept;
+}
 
 export interface Question {
   conflict: Conflict;

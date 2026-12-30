@@ -7,7 +7,7 @@ import type {
   TaskId,
 } from "@goodfiles/contracts";
 import { isEnded } from "../operations/progress";
-import type { Task } from "../operations/tasks";
+import { type Task, useTasks } from "../operations/tasks";
 
 /** What an operation is called here. Quick changes, such as a new name, are not listed. */
 export type Verb = "copy" | "move" | "compress" | "extract" | "delete" | "restore";
@@ -68,6 +68,10 @@ export interface Transfers {
   /** Has at least one problem. */
   open: Task[];
 }
+
+/** For the number in the sidebar. */
+export const useActiveTransfers = (): number =>
+  useTasks(({ tasks }) => transfersOf(tasks).active.length);
 
 export function transfersOf(tasks: ReadonlyMap<TaskId, Task>): Transfers {
   const listed = [...tasks.values()].filter(

@@ -55,6 +55,9 @@ const KINDS: Partial<Record<Operation["kind"], OperationKind>> = {
   emptyRecycleBin: "purge",
 };
 
+/** How long everything takes in the state `long`. */
+const LONG_MS = 5000;
+
 const FOREVER: ReadonlySet<OperationKind> = new Set(["deletePermanently", "purge"]);
 
 const countOf = (operation: Operation): number =>
@@ -80,10 +83,34 @@ function settle(host: MockHost, task: TaskId, ids: number[] | null) {
   return {};
 }
 
+/** The last conflict is only told once the others are answered, which takes its time. */
+const LATER = "conflicts-for-good-slow";
+
 /** How the operations go on that wait for decisions. */
 const goOn = new Map<TaskId, () => void>();
 
 const ended = { bytesPerSecond: 0, remainingMs: null, current: null };
+
+const STEP_MS = 250;
+
+/** Tells how far it is until it ends after `total` milliseconds. */
+function work(host: MockHost, task: TaskId, total: number): void {
+  let done = 0;
+  const timer = setInterval(() => {
+    done += STEP_MS;
+    const { state } = find(task);
+    if (isEnded(state) || done >= total) return clearInterval(timer);
+    if (state !== "running") return;
+    const totalBytes = 1024 ** 3;
+    const doneBytes = (totalBytes * done) / total;
+    update(host, task, {
+      totalBytes,
+      doneBytes,
+      bytesPerSecond: (totalBytes / total) * 1000,
+      remainingMs: total - done,
+    });
+  }, STEP_MS);
+}
 
 function begin(
   host: MockHost,
@@ -121,6 +148,7 @@ function begin(
       if (step === "do") records = [sampleRecord(`task-${task}`, operation), ...records];
     }
   };
+  if (startParams.state === "long" && delay > 1000) work(host, task, delay);
   const conflicts = kind === "copy" || kind === "move" ? sampleConflicts(startParams.state) : [];
   if (conflicts.length === 0) setTimeout(finish, delay);
   else {
@@ -130,7 +158,7 @@ function begin(
         state: "needsDecision",
         hasChanges: startParams.state === "conflicts-late",
         totalItems: conflicts.length,
-        conflicts,
+        conflicts: conflicts.slice(0, startParams.state === LATER ? -1 : undefined),
         openConflicts: conflicts.length,
       });
     if (startParams.state === "conflicts-slow") setTimeout(question, 800);
@@ -269,7 +297,9 @@ function start(operation: Operation, host: MockHost) {
       },
       ["slow-operations", "denied-paste", "rename-slow"].includes(startParams.state ?? "")
         ? 800
-        : archiveDelay(operation),
+        : startParams.state === "long"
+          ? LONG_MS
+          : archiveDelay(operation),
     )
   );
 }
@@ -297,6 +327,7 @@ export default {
     return {};
   },
   "shell.open": () => ({}),
+  "shell.notify": () => ({}),
   "shell.performAction": () => ({ drive: null }),
   /** Chooses what the state says after `system-`, a moment later. */
   "shell.showSystemMenu": async () => {
@@ -409,10 +440,11 @@ export default {
   },
   "ops.resolve": async ({ task, decisions, rest, replaceForGood }, host) => {
     // Reading the target again takes its time.
-    if (startParams.state === "conflicts-for-good-slow") {
+    if (startParams.state === LATER) {
       await new Promise((done) => setTimeout(done, 1000));
     }
-    const { conflicts: open, skippedItems } = find(task);
+    const { conflicts: told, openConflicts, skippedItems } = find(task);
+    const open = told.length < openConflicts ? sampleConflicts(startParams.state) : told;
     const isKept = rest !== "replace" && rest !== "keepNewer";
     const resolutions = open.map(({ id, replacedIsKept }) => {
       const own = decisions.find(({ conflict }) => conflict === id)?.resolution;

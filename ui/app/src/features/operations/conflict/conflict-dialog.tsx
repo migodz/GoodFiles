@@ -16,6 +16,7 @@ import {
   firstChoice,
   isForGood,
   isMove,
+  KEYS,
   pairOf,
   type Question,
   questionOf,
@@ -55,87 +56,115 @@ function Ask({ open, waiting, question, moves }: Props) {
   const { conflict, index, total } = question;
   const { incoming, existing } = conflict;
   const locations = useLocations((state) => state.items);
-  const [choice, setChoice] = useState<Resolution>(firstChoice(conflict));
+  const first = firstChoice(conflict);
+  const [choice, setChoice] = useState<Resolution>(first);
   const [rest, setRest] = useState(true);
+  // Deleting others for good is agreed to separately, and again each time.
+  const [restForGood, setRestForGood] = useState(false);
   const options = useRef<HTMLDivElement>(null);
-  // The same file with new facts keeps the choice, unless it would delete a file for good that
-  // was to be kept. Another one begins with the safe one.
-  const [{ path, kept }, setBefore] = useState({
-    path: incoming.path,
-    kept: conflict.replacedIsKept,
-  });
-  if (path !== incoming.path || kept !== conflict.replacedIsKept) {
-    setBefore({ path: incoming.path, kept: conflict.replacedIsKept });
-    if (path !== incoming.path || isForGood(conflict, choice)) setChoice(firstChoice(conflict));
+  const forGood = isForGood(conflict, choice);
+  const choices = choicesOf(conflict);
+  // The same files with new facts keep the choice, unless it is not offered any more or would
+  // now delete a file for good. Other files begin with the safe one.
+  const facts = JSON.stringify([incoming, existing, conflict.replacedIsKept]);
+  const [before, setBefore] = useState({ path: incoming.path, facts, resets: 0 });
+  if (before.facts !== facts) {
+    const isNext = before.path !== incoming.path;
+    const isUnsafe = forGood || !choices.includes(choice);
+    const resets = before.resets + (isUnsafe && !isNext ? 1 : 0);
+    setBefore({ path: incoming.path, facts, resets });
+    if (isNext || isUnsafe) setChoice(isNext ? first : "keepBoth");
+    if (isUnsafe && !isNext) setRest(false);
+    if (isNext || isUnsafe) setRestForGood(false);
   }
-  // biome-ignore lint/correctness/useExhaustiveDependencies: moves with the next item
+  // biome-ignore lint/correctness/useExhaustiveDependencies: at first, and with the next item
   useLayoutEffect(() => {
-    const inside = options.current?.contains(document.activeElement);
-    if (inside) options.current?.querySelector<HTMLElement>("input:checked")?.focus();
-  }, [path]);
+    const chosen = options.current?.querySelector<HTMLElement>("input:checked");
+    chosen?.closest("label")?.scrollIntoView({ block: "nearest" });
+    chosen?.focus({ preventScroll: true });
+  }, [before.path, before.resets]);
+
+  const choose = (chosen: Resolution) => {
+    setChoice(chosen);
+    if (!isForGood(conflict, chosen)) setRestForGood(false);
+  };
+  const submit = () => {
+    if (waiting) return;
+    const all = forGood ? restForGood : rest;
+    // The next question begins as this one was left.
+    if (others > 0) setRest(all);
+    void decide(conflict, choice, all && others > 0);
+  };
 
   const pair = pairOf(conflict);
   const others = total - index;
   const way = moves ? "Move" : "";
   const typeOf = ({ kind }: FileFacts) => (kind === "folder" ? "Folder" : "");
-  const details: Partial<Record<Resolution, string>> = {
-    replace: t(
-      isForGood(conflict, "replace")
-        ? "operations.conflict.replaceForGood"
-        : `operations.conflict.replaceDescription${way}`,
-    ),
-    keepBoth: t("operations.conflict.keepBothDescription", {
-      name: shortName(conflict.keepBothName),
-    }),
-    skip: t(`operations.conflict.skipDescription${typeOf(incoming)}${way}`),
-    keepNewer: t(
-      isForGood(conflict, "keepNewer")
-        ? "operations.conflict.keepNewerForGood"
-        : "operations.conflict.keepNewerDescription",
-    ),
-    merge: t("operations.conflict.mergeDescription"),
+  const labels: Partial<Record<Resolution, string>> = {
+    replace: `replace${typeOf(existing)}`,
+    ...(pair !== "files" && { keepBoth: "keepBothItems" }),
   };
-  const choices = choicesOf(conflict);
+  const details: Record<Resolution, string> = {
+    replace: isForGood(conflict, "replace")
+      ? "replaceForGood"
+      : typeOf(existing)
+        ? "replaceFolderDescription"
+        : `replaceDescription${typeOf(incoming)}${way}`,
+    keepBoth: `keepBothDescription${typeOf(incoming)}`,
+    skip: `skipDescription${typeOf(incoming)}${way}`,
+    keepNewer: isForGood(conflict, "keepNewer") ? "keepNewerForGood" : "keepNewerDescription",
+    merge: "mergeDescription",
+  };
   const name = incoming.path.slice(incoming.path.lastIndexOf("\\") + 1);
   const destination = pathSteps(parentPath(existing.path), locations).slice(-2).join(" / ");
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.ctrlKey || event.altKey || event.shiftKey || event.metaKey) return;
-    const chosen = choices[Number(event.key) - 1];
+    const chosen = choices.find((each) => KEYS[each] === event.key);
     if (!chosen) return;
     event.preventDefault();
-    setChoice(chosen);
+    choose(chosen);
     options.current?.querySelectorAll("input")[choices.indexOf(chosen)]?.focus();
   };
+  const title = t(`operations.conflict.${existing.kind === "folder" ? "folderTitle" : "title"}`);
+  const about = t(`operations.conflict.description${way}`, {
+    name: shortName(name),
+    destination,
+    index,
+    total,
+  });
   const newer = incoming.modifiedMs - existing.modifiedMs;
   return (
     <Dialog
       open={open}
-      title={t(
-        existing.kind === "folder"
-          ? "operations.conflict.folderTitle"
-          : "operations.conflict.title",
-      )}
-      description={
-        <span className={css.about} title={incoming.path}>
-          {t(`operations.conflict.description${way}`, {
-            name: shortName(name),
-            destination,
-            index,
-            total,
-          })}
-        </span>
+      title={`${title}\n${about}`}
+      header={
+        <header className={css.header}>
+          <h2>{title}</h2>
+          <p title={incoming.path}>{about}</p>
+        </header>
       }
       width={680}
       className={pair === "files" ? `${css.dialog} ${css.tall}` : css.dialog}
       {...(pair === "files" && { height: 756 })}
+      danger={forGood}
       onClose={leaveConflicts}
-      onSubmit={() => !waiting && void decide(conflict, choice, rest && others > 0)}
+      onSubmit={submit}
       onKeyDown={onKeyDown}
       note={
         others > 0 && (
-          <Checkbox checked={rest} onChange={setRest}>
-            {t("operations.conflict.applyToRest", { count: others })}
-          </Checkbox>
+          <div className={css.rest} data-for-good={forGood || undefined}>
+            <Checkbox
+              checked={forGood ? restForGood : rest}
+              onChange={forGood ? setRestForGood : setRest}
+            >
+              {forGood
+                ? t("operations.conflict.applyToRestForGood")
+                : t("operations.conflict.applyToRest", { count: others })}
+              {forGood && restForGood && (
+                <span className={css.warning}>{t("operations.conflict.restForGood")}</span>
+              )}
+            </Checkbox>
+          </div>
         )
       }
       footer={
@@ -143,7 +172,12 @@ function Ask({ open, waiting, question, moves }: Props) {
           <Button size="large" onClick={leaveConflicts}>
             {t("operations.cancel")}
           </Button>
-          <Button size="large" variant="primary" type="submit" disabled={waiting}>
+          <Button
+            size="large"
+            variant={forGood ? "danger" : "primary"}
+            type="submit"
+            disabled={waiting}
+          >
             {t("operations.continue")}
           </Button>
         </>
@@ -171,12 +205,15 @@ function Ask({ open, waiting, question, moves }: Props) {
           cards
           label={t("operations.conflict.title")}
           value={choice}
-          onChange={setChoice}
-          options={choices.map((value, i) => ({
+          onChange={choose}
+          options={choices.map((value) => ({
             value,
-            label: t(`operations.conflict.${value}`),
-            detail: details[value] ?? "",
-            hint: String(i + 1),
+            label: t(`operations.conflict.${labels[value] ?? value}`),
+            detail: t(`operations.conflict.${details[value]}`, {
+              name: shortName(conflict.keepBothName),
+            }),
+            danger: isForGood(conflict, value),
+            hint: KEYS[value],
           }))}
         />
       </div>

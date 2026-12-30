@@ -73,6 +73,8 @@ export interface Option<T extends string> {
   label: string;
   /** What the choice means, for `RadioGroup`. */
   detail?: string;
+  /** The detail warns of something that cannot be undone, for `RadioGroup`. */
+  danger?: boolean;
   icon?: Icon;
   /** Key that chooses it, at the end of a card of `RadioGroup`. */
   hint?: string;
@@ -110,7 +112,11 @@ export function RadioGroup<T extends string>(props: RadioGroupProps<T>) {
           <Mark icon={option.value === value ? RadioButton : Circle} on={option.value === value} />
           <span className={css.text}>
             {option.label}
-            {option.detail && <span className={css.detail}>{option.detail}</span>}
+            {option.detail && (
+              <span className={css.detail} data-danger={option.danger || undefined}>
+                {option.detail}
+              </span>
+            )}
           </span>
           {option.hint && (
             <span className={css.hint} aria-hidden>

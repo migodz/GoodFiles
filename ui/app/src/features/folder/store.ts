@@ -11,6 +11,7 @@ import { Listing } from "@goodfiles/contracts";
 import type { Reveal } from "@goodfiles/kit";
 import { create } from "zustand";
 import { call, HostError, on, onFrame } from "../../core/bridge";
+import { runCommand } from "../../core/commands";
 import { activeTab, navigate, type Place, placeOf } from "../../core/navigation";
 import { markDrawn } from "../../core/perf";
 import { breadcrumbsOf, childPath } from "./path";
@@ -417,11 +418,17 @@ export function clearSelection(): void {
   setState({ selection: Selection.none });
 }
 
-/** Opens the folder at a row. Files open once `shell.open` exists. */
+/** Opens the folder at a row, or a file in its app. Of several that are selected, all. */
 export function openRow(row: number): void {
-  const { listing, path, opened } = getState();
+  const { listing, path, opened, selection } = getState();
   const entry = listing?.entryAt(row);
-  if (path === null || entry?.kind !== "folder") return;
+  if (path === null || !entry) return;
+  const isSelected = selection.has(listing?.idAt(row) ?? -1);
+  if (entry.kind !== "folder" || (isSelected && selection.size > 1)) {
+    if (!isSelected) select(row);
+    runCommand("operations.open");
+    return;
+  }
   navigate.to({ kind: "folder", path: childPath(opened?.path ?? path, entry.name) });
 }
 

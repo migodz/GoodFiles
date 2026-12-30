@@ -36,6 +36,7 @@ export function ConfirmDialog(props: Props) {
       width={500}
       onClose={() => answer(false)}
       onSubmit={() => answer(!careful)}
+      danger={danger}
       onKeyDown={moveBetweenButtons}
       note={aside}
       footer={

@@ -137,7 +137,7 @@ test("one answer can stand for all other files", async ({ page }) => {
   await expect(page.getByRole("button", { name: "Review" })).toHaveCount(0);
 });
 
-const GONE = "Permanently deletes the existing file. You can’t undo this";
+const GONE = "The existing file will be permanently deleted and can’t be restored";
 const pasteScript = async (page: Page, state: string) => {
   await openFolder(page, state);
   await row(page, "拍摄脚本").click();
@@ -152,12 +152,81 @@ test("a file that would be gone for good is only replaced after that was said", 
   await pasteScript(page, "conflicts-for-good");
   await expect(dialog(page).getByText(GONE)).toBeVisible();
   await expect(option(page, "Keep both files")).toBeChecked();
+  const rest = dialog(page).getByRole("checkbox");
+  await expect(rest).toBeChecked();
   await page.keyboard.press("1");
-  await page.keyboard.press("Enter");
+  // All others are another decision.
+  await expect(rest).not.toBeChecked();
+  await expect(dialog(page).getByText("Do this for all other files, even in")).toBeVisible();
+  await dialog(page).evaluate((shown) =>
+    Promise.all(shown.getAnimations().map((each) => each.finished)),
+  );
+  const before = await dialog(page).boundingBox();
+  await rest.click();
+  await expect(dialog(page).getByText("are permanently deleted")).toBeVisible();
+  expect(await dialog(page).boundingBox()).toEqual(before);
+  await button(page, "Continue").click();
   await expect(dialog(page)).toHaveCount(0);
   expect(await sentTo(page, "ops.resolve")).toMatchObject([
     { rest: "replace", replaceForGood: true },
   ]);
+});
+
+test("Enter deletes a file for good only on the button itself", async ({ page }) => {
+  await pasteScript(page, "conflicts-for-good");
+  await page.keyboard.press("4");
+  await page.keyboard.press("Enter");
+  await dialog(page).getByRole("checkbox").focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  expect(await sentTo(page, "ops.resolve")).toEqual([]);
+  await button(page, "Continue").focus();
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toContainText("(2 of 3)");
+  // As it was left, which was not for all others.
+  await expect(option(page, "Keep both files")).toBeFocused();
+  await expect(dialog(page).getByRole("checkbox")).not.toBeChecked();
+});
+
+test("agreeing for all others is forgotten with another choice", async ({ page }) => {
+  await pasteScript(page, "conflicts-for-good");
+  const rest = dialog(page).getByRole("checkbox");
+  await page.keyboard.press("1");
+  await rest.click();
+  await page.keyboard.press("3");
+  await expect(rest).toBeChecked();
+  await expect(dialog(page).getByText("for the other 2 files")).toBeVisible();
+  await page.keyboard.press("1");
+  await expect(rest).not.toBeChecked();
+});
+
+test("each key stands for the same choice, whatever is offered", async ({ page }) => {
+  await pasteScript(page, "conflicts-mixed-for-good");
+  await expect(option(page, "Replace the existing folder")).toHaveCount(0);
+  await page.keyboard.press("1");
+  await page.keyboard.press("4");
+  await expect(option(page, "Keep both items")).toBeChecked();
+  await page.keyboard.press("3");
+  await expect(option(page, "Skip")).toBeFocused();
+  await page.keyboard.press("2");
+  await expect(option(page, "Keep both items")).toBeFocused();
+});
+
+test("a folder in the way can be replaced while the recycle bin takes it", async ({ page }) => {
+  await pasteScript(page, "conflicts-mixed");
+  await page.keyboard.press("1");
+  await expect(option(page, "Replace the existing folder")).toBeChecked();
+  await expect(dialog(page).getByText("will go to the Recycle Bin")).toBeVisible();
+});
+
+test("the choices are in sight and the buttons stay in the lowest window", async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await open(page, "page=transfers&state=conflict");
+  await expect(option(page, "Keep both files")).toBeFocused();
+  await expect(dialog(page).getByText("Name the new file")).toBeInViewport({ ratio: 1 });
+  await expect(button(page, "Continue")).toBeInViewport({ ratio: 1 });
+  await expect(dialog(page).getByRole("heading").first()).toBeInViewport({ ratio: 1 });
+  await expect(dialog(page).locator("canvas:visible, img:visible")).toHaveCount(0);
 });
 
 test("an answer for all others does not delete one for good unasked", async ({ page }) => {
@@ -188,7 +257,9 @@ test("a choice does not outlive a change that makes it final", async ({ page }) 
   await page.keyboard.press("1");
   await expect(option(page, "Replace the existing file")).toBeChecked();
   await expect(dialog(page).getByText(GONE)).toBeVisible();
+  await expect(option(page, "Keep both files")).toBeFocused();
   await expect(option(page, "Keep both files")).toBeChecked();
+  await expect(dialog(page).getByRole("checkbox")).not.toBeChecked();
   await expect(dialog(page)).toContainText("(1 of 3)");
 });
 

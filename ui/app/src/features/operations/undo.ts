@@ -2,6 +2,7 @@ import type { OperationStatus, TaskParams } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { type Notice, notify, showError } from "../../core/notice";
 import { moment } from "./attention";
+import { noticeId } from "./progress-notice";
 import { reversedText } from "./results";
 import { adopt, whenEnded } from "./tasks";
 
@@ -42,14 +43,15 @@ async function carryOut(start: () => Promise<TaskParams>, nothing: string): Prom
 }
 
 function tellReversed(status: OperationStatus): void {
+  const id = noticeId(status.task);
   const { state, step, failures, failedItems, doneItems } = status;
   const reason = failures[0]?.error;
-  if (state === "done") notify({ kind: "success", ...reversedText(status) });
+  if (state === "done") notify({ id, kind: "success", ...reversedText(status) });
   else if (!reason || state === "cancelled") return;
   else if (step === "undo" && state === "partial") {
     const values = { done: doneItems, failed: failedItems };
-    notify({ kind: "error", text: "operations.undoPartial", values });
+    notify({ id, kind: "error", text: "operations.undoPartial", values });
   } else if (step === "undo" && reason.code === "changed") {
-    notify({ kind: "error", text: "operations.undoFailed" });
+    notify({ id, kind: "error", text: "operations.undoFailed" });
   } else showError(new HostError(reason));
 }

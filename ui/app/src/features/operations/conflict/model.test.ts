@@ -2,7 +2,14 @@ import type { Conflict, FileKind } from "@goodfiles/contracts";
 import { expect, test } from "vitest";
 import { sampleStatus } from "../sample";
 import { clockTime } from "./clock-time";
-import { choicesOf, firstChoice, hasQuestions, questionOf } from "./model";
+import {
+  choicesOf,
+  firstChoice,
+  hasQuestions,
+  isForGood,
+  needsOwnAnswer,
+  questionOf,
+} from "./model";
 
 const conflict = (id: number, incoming: FileKind = "image", existing = incoming): Conflict => {
   const facts = { path: `D:\\a\\${id}`, size: 1, modifiedMs: 0 };
@@ -24,8 +31,35 @@ test("nothing is lost by the choice that is made at first", () => {
 
 test("two folders cannot replace each other, and a file cannot be united with a folder", () => {
   expect(choicesOf(conflict(1, "folder"))).toEqual(["merge", "keepBoth", "skip"]);
-  // A whole folder would be lost with one key.
-  expect(choicesOf(conflict(1, "folder", "text"))).toEqual(["keepBoth", "skip"]);
+  expect(choicesOf(conflict(1, "folder", "text"))).toEqual(["replace", "keepBoth", "skip"]);
+});
+
+test("a folder that the recycle bin does not take is never replaced", () => {
+  const lost = (...kinds: [FileKind, FileKind]) => ({
+    ...conflict(1, ...kinds),
+    replacedIsKept: false,
+  });
+  expect(choicesOf(lost("text", "folder"))).toEqual(["keepBoth", "skip"]);
+  expect(choicesOf(lost("folder", "text"))).toEqual(["replace", "keepBoth", "skip"]);
+});
+
+test("only an older file is lost to the newer one", () => {
+  const kept = { ...conflict(1), replacedIsKept: false };
+  const older = { ...kept, existing: { ...kept.existing, modifiedMs: -1 } };
+  expect(isForGood(kept, "keepNewer")).toBe(false);
+  expect(isForGood(older, "keepNewer")).toBe(true);
+  expect(isForGood(kept, "replace")).toBe(true);
+  expect(isForGood({ ...older, replacedIsKept: true }, "replace")).toBe(false);
+});
+
+test("the host asks again about what an answer for all others leaves open", () => {
+  const lost = { ...conflict(1), replacedIsKept: false };
+  expect(needsOwnAnswer(lost, "replace", false)).toBe(true);
+  expect(needsOwnAnswer(lost, "replace", true)).toBe(false);
+  expect(needsOwnAnswer(lost, "skip", false)).toBe(false);
+  expect(needsOwnAnswer(conflict(1, "text", "folder"), "replace", true)).toBe(true);
+  expect(needsOwnAnswer(conflict(1, "folder"), "replace", false)).toBe(false);
+  expect(needsOwnAnswer(conflict(1), "merge", false)).toBe(true);
 });
 
 test("the count goes on while the host still reports what was answered", () => {

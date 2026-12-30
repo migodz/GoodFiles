@@ -10,6 +10,7 @@ import { ask } from "./ask";
 import { hasGoneOn, type Moment, moment } from "./attention";
 import { ElevateDialog } from "./confirm-dialog";
 import { parentPath } from "./paths";
+import { noticeId } from "./progress-notice";
 import { doneText, type Ended, failureNotice } from "./results";
 import { openedFolder } from "./selected";
 import { startOperation, whenEnded } from "./tasks";
@@ -53,11 +54,12 @@ export function tell(
           isAll ? idsOf(status, denied) : denied.map(({ id }) => id),
         ),
     };
-    if (notice) notify({ ...notice, ...(mayElevate && denied.length > 0 && { action }) });
+    const id = noticeId(status.task);
+    if (notice) notify({ id, ...notice, ...(mayElevate && denied.length > 0 && { action }) });
     return;
   }
   const text = status.state === "done" ? doneText(operation, outcome) : null;
-  if (text) notify({ kind: "success", ...text, ...undoable(outcome) });
+  if (text) notify({ id: noticeId(status.task), kind: "success", ...text, ...undoable(outcome) });
 }
 
 /** `null` for all: only the first 100 are known here, so all are meant when there are more. */

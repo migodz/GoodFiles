@@ -1,19 +1,27 @@
-.dialog {
-  --dialog-top: 24px;
-  --dialog-gap: 4px;
-  --dialog-line: 20px;
+.header {
+  flex: none;
+  padding: 24px 28px 0;
 }
 
-.about {
-  display: block;
+.header h2 {
+  margin: 0;
+  font-size: var(--text-size-panel);
+  font-weight: 600;
+  line-height: 28px;
+}
+
+.header p {
   overflow: hidden;
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+  line-height: 20px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .sides {
   display: grid;
-  margin-top: 20px;
+  padding-top: 20px;
   gap: 20px;
   grid-template-columns: 1fr 1fr;
 }
@@ -87,6 +95,27 @@
   padding-bottom: 2px;
 }
 
+.rest {
+  color: var(--text-primary);
+  font-size: var(--text-size-body);
+}
+
+/* The warning appears below without moving anything. */
+.rest[data-for-good] {
+  height: 36px;
+  margin-top: -2px;
+}
+
+.rest label {
+  line-height: 20px;
+}
+
+.warning {
+  color: var(--danger);
+  font-size: var(--text-size-caption);
+  line-height: 16px;
+}
+
 /* All of it stays in sight in a window of 720. */
 @media (max-height: 799px) {
   .tall {
@@ -104,5 +133,16 @@
 
   .tall .options {
     margin-top: 12px;
+  }
+}
+
+/* The title and the buttons stay, and what is between them scrolls. */
+@media (max-height: 599px) {
+  .tall .picture {
+    display: none;
+  }
+
+  .tall .title {
+    margin-top: 0;
   }
 }

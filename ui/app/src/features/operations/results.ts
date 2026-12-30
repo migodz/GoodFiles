@@ -4,12 +4,16 @@ import type { MessageValues } from "@goodfiles/i18n";
 import { useEnvironment } from "../../core/environment";
 import { useLocations } from "../../core/locations";
 import type { Notice } from "../../core/notice";
+import { verbOf } from "../transfers/model";
 import { pathSteps } from "./paths";
 import { shortName } from "./short-name";
 
 export interface Text {
   text: string;
   values?: MessageValues;
+  /** Message key of the reason. */
+  detail?: string;
+  adds?: Notice["adds"] & object;
 }
 
 /** An operation that has ended. */
@@ -27,6 +31,30 @@ export const sentence = (key: string, values: MessageValues = {}): Text => ({
   values,
 });
 
+/** Several of them in a row are told as one. */
+const adding = (text: Text, many: string, place = ""): Text => ({
+  ...text,
+  adds: { to: `${many} ${place.toLowerCase()}`, many: `operations.${many}` },
+});
+
+function transferredText(
+  kind: "copy" | "move",
+  { operation: { sample, chosenItems }, doneItems, skippedItems }: OperationStatus,
+  target: string | null,
+): Text {
+  const count = chosenItems || doneItems;
+  const verb = kind === "move" ? "moved" : "copied";
+  const folder = folderName(target);
+  if (skippedItems > 0) return sentence(`done.${verb}Partly`, { count: skippedItems, folder });
+  return adding(
+    count === 1 && sample
+      ? sentence(`done.${verb}One`, { name: shortName(sample), folder })
+      : sentence(`done.${verb}`, { count, folder }),
+    `done.${verb}`,
+    target ?? "",
+  );
+}
+
 /** `null` for what is seen anyway, or told in another way. */
 export function doneText(operation: Operation, { status, created }: Ended): Text | null {
   const { sample, chosenItems, target } = status.operation;
@@ -38,14 +66,8 @@ export function doneText(operation: Operation, { status, created }: Ended): Text
   if (skipped > 0 && !status.hasChanges) return sentence("done.allSkipped", { count: skipped });
   switch (operation.kind) {
     case "move":
-    case "copy": {
-      const verb = operation.kind === "move" ? "moved" : "copied";
-      const folder = folderName(target ?? operation.target);
-      if (skipped > 0) return sentence(`done.${verb}Partly`, { count: skipped, folder });
-      return name
-        ? sentence(`done.${verb}One`, { name, folder })
-        : sentence(`done.${verb}`, { count, folder });
-    }
+    case "copy":
+      return transferredText(operation.kind, status, target ?? operation.target);
     case "rename": {
       const [only, ...more] = operation.changes;
       return only && more.length === 0
@@ -53,10 +75,13 @@ export function doneText(operation: Operation, { status, created }: Ended): Text
         : sentence("done.renamed", { count: status.doneItems || operation.changes.length });
     }
     case "recycle":
-      return name ? sentence("done.recycledOne", { name }) : sentence("done.recycled", { count });
+      return adding(
+        name ? sentence("done.recycledOne", { name }) : sentence("done.recycled", { count }),
+        "done.recycled",
+      );
     case "deletePermanently":
     case "purge":
-      return sentence("done.deleted", { count });
+      return adding(sentence("done.deleted", { count }), "done.deleted");
     case "emptyRecycleBin": {
       const size = useEnvironment.getState().translator.bytes(status.doneBytes);
       return sentence("done.emptied", { size });
@@ -65,7 +90,7 @@ export function doneText(operation: Operation, { status, created }: Ended): Text
     case "restoreAll":
     case "restoreVersion":
       if (skipped > 0) return sentence("done.restoredPartly", { count: skipped });
-      return sentence("done.restored", { count: count || 1 });
+      return adding(sentence("done.restored", { count: count || 1 }), "done.restored");
     case "createFolder":
       return sentence("done.folder", { name: shortName(operation.name) });
     case "createFile":
@@ -80,6 +105,32 @@ export function doneText(operation: Operation, { status, created }: Ended): Text
     default:
       return null;
   }
+}
+
+/** While it goes on. `null` for quick changes, such as a new name. */
+export function workingText({ operation, step, totalItems }: OperationStatus): Text | null {
+  const { kind, sample, chosenItems } = operation;
+  const verb = verbOf(kind, step);
+  if (!verb) return null;
+  return sample && chosenItems <= 1
+    ? sentence(`working.${verb}One`, { name: shortName(sample) })
+    : sentence(`working.${verb}`, { count: chosenItems || totalItems });
+}
+
+/** After files were transferred, for a reader who sees another app. */
+export function transferText(status: OperationStatus): Text | null {
+  const { kind, target, sample } = status.operation;
+  const verb = verbOf(kind, status.step);
+  if (!verb || verb === "delete" || verb === "restore") return null;
+  if (status.state !== "done")
+    return failureNotice(status, status.failures, status.failedItems, true);
+  const { skippedItems, hasChanges } = status;
+  if (skippedItems > 0 && !hasChanges) return sentence("done.allSkipped", { count: skippedItems });
+  if (status.step !== "do") return reversedText(status);
+  if (kind === "copy" || kind === "move") return transferredText(kind, status, target);
+  if (kind === "extract") return sentence("archive.extracted", { folder: folderName(target) });
+  if (kind !== "compress") return null;
+  return sentence("done.compressed", { name: shortName(nameOf(target ?? sample ?? "")) });
 }
 
 const SAID: ReadonlySet<OperationKind> = new Set<OperationKind>([

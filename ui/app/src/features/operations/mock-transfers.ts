@@ -121,7 +121,7 @@ export function sampleConflicts(state: string | null): Conflict[] {
         size: isFolder ? null : 10.6 * MB,
       },
       existing: {
-        kind: state === "conflicts-mixed" ? ("folder" as const) : own.kind,
+        kind: state.startsWith("conflicts-mixed") ? ("folder" as const) : own.kind,
         path: `${BACKUP}\\${name}`,
         modifiedMs: new Date(2026, 10, 3, 19, 40).getTime(),
         size: isFolder ? null : (same ? 10.6 : 9.8) * MB,

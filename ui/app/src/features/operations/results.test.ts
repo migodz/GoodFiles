@@ -22,17 +22,25 @@ const done = (
   change: Partial<OperationStatus> = {},
 ) => doneText(operation, { status: ended(about, change), created });
 
+/** Another move there is told together with it. */
+const adds = { to: "done.moved d:\\归档", many: "operations.done.moved" };
+
 test("a single item is named, several are counted", () => {
   const move: Operation = { kind: "move", items, target: "D:\\归档", options };
   expect(done(move, { sample: "a.txt", chosenItems: 1, target: "D:\\归档" })).toEqual({
     text: "operations.done.movedOne",
     values: { name: "a.txt", folder: "归档" },
+    adds,
   });
   // Not the files inside the folders that were chosen.
   const many = done(move, { sample: "a", chosenItems: 2, target: "D:\\归档" }, [], {
     doneItems: 40,
   });
-  expect(many).toEqual({ text: "operations.done.moved", values: { count: 2, folder: "归档" } });
+  expect(many).toEqual({
+    text: "operations.done.moved",
+    values: { count: 2, folder: "归档" },
+    adds,
+  });
 });
 
 test("what was skipped is not said to have arrived", () => {

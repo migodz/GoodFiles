@@ -174,6 +174,11 @@ export function openInTabs(): void {
   }
 }
 
+export async function openInWindow(): Promise<void> {
+  const [folder] = selectedEntries();
+  if (folder) await call("app.openWindow", { path: folder.path });
+}
+
 export async function share(): Promise<void> {
   await call("shell.share", { items: selectedRefs() });
 }

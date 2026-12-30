@@ -9,6 +9,7 @@ import { hasGoneOn, type Moment, moment } from "../attention";
 import { archiveName, hasSeveralAtTop, unpackedName } from "../new-names";
 import { parentPath } from "../paths";
 import { perform, selectCreated } from "../perform";
+import { noticeId } from "../progress-notice";
 import { selectedEntries, selectedItems, selectedRefs } from "../selected";
 import { shortName } from "../short-name";
 import { undoable } from "../undo";
@@ -120,7 +121,13 @@ function showExtracted({ created, done, isIncomplete }: Extracted, target: strin
   const values = { folder: nameOf(target) || target };
   // One press undoes everything or is not offered.
   const undo = done.length === 1 && undoable(first);
-  notify({ kind: "success", text: "operations.archive.extracted", values, ...undo });
+  notify({
+    id: noticeId(first.status.task),
+    kind: "success",
+    text: "operations.archive.extracted",
+    values,
+    ...undo,
+  });
 }
 
 export async function extractTo(): Promise<void> {

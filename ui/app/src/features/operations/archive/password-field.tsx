@@ -19,6 +19,7 @@ export function PasswordField(props: Props) {
   return (
     <TextField
       {...props}
+      data-initial-focus
       label={t("operations.archive.password")}
       type={shown ? "text" : "password"}
       // Neither kept nor offered by the browser component.

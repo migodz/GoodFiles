@@ -8,7 +8,7 @@ import { askNext, useAsked, waitForDialog } from "../ask";
 import { hasGoneOn, moment } from "../attention";
 import { shortName } from "../short-name";
 import { cancelTask, useTasks } from "../tasks";
-import { hasQuestions, isForGood, isMove } from "./model";
+import { hasQuestions, isForGood, isMove, needsOwnAnswer } from "./model";
 
 interface Conflicts {
   open: boolean;
@@ -140,15 +140,22 @@ export async function decide(
   const { id } = conflict;
   const questions = questionsOf(status);
   if (rest) quiet.set(task, { questions, sending: true });
-  const now = new Set(answered).add(id);
-  const goesOn = !rest && status !== undefined && hasQuestions(status, now);
+  const replaceForGood = rest && isForGood(conflict, resolution);
+  // The host still asks about some of the others, which come next.
+  const settled = (status?.conflicts ?? []).filter(
+    (each) => rest && !answered.has(each.id) && !needsOwnAnswer(each, resolution, replaceForGood),
+  );
+  const added = new Set([id, ...settled.map((each) => each.id)]);
+  const now = new Set([...answered, ...added]);
+  const isLeft = status?.conflicts.some((each) => !now.has(each.id));
+  const goesOn = rest ? isLeft === true : status !== undefined && hasQuestions(status, now);
   setState({ answered: now, open: goesOn });
   try {
     await call("ops.resolve", {
       task,
       decisions: [{ conflict: id, resolution }],
       rest: rest ? resolution : null,
-      replaceForGood: rest && isForGood(conflict, resolution),
+      replaceForGood,
     });
     if (rest) {
       quiet.set(task, { questions, sending: false });
@@ -161,7 +168,9 @@ export async function decide(
     quiet.delete(task);
     setState((state) => ({
       answered:
-        state.task === task ? new Set([...state.answered].filter((x) => x !== id)) : state.answered,
+        state.task === task
+          ? new Set([...state.answered].filter((x) => !added.has(x)))
+          : state.answered,
     }));
     showError(error);
     const left = statusOf(task);

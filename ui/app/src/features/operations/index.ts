@@ -29,6 +29,7 @@ import {
   newFromClipboard,
   open,
   openInTabs,
+  openInWindow,
   paste,
   pasteShortcut,
   setClipboard,
@@ -43,6 +44,7 @@ import { deletePermanently, recycle } from "./deletion";
 import { startRename } from "./naming/store";
 import { NewButton } from "./new-button";
 import { Overlay } from "./overlay";
+import { tellProgress } from "./progress-notice";
 import { canWrite, countSelected, openedFolder, selectedKinds, watch } from "./selected";
 import { canToggle, togglePanel, usePanel } from "./side-panel";
 import { systemCommands } from "./system";
@@ -70,6 +72,7 @@ export default defineFeature({
     followAttention();
     followTasks().catch(showError);
     watchConflicts();
+    tellProgress();
     // Without it, only the entries for pasting are missing.
     followClipboard().catch(() => undefined);
   },
@@ -105,6 +108,12 @@ export default defineFeature({
         shortcuts: ["Ctrl+Shift+Enter"],
         enabled: () => any() && selectedKinds().has("folder"),
         run: openInTabs,
+      },
+      {
+        id: "operations.openInNewWindow",
+        icon: AppWindow,
+        enabled: () => countSelected() === 1 && selectedKinds().has("folder"),
+        run: openInWindow,
       },
       {
         id: "operations.cut",

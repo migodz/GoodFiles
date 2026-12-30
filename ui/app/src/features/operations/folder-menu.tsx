@@ -106,6 +106,7 @@ function ItemsMenu({ at, onClose }: Props) {
   const entries: (MenuEntry | false)[] = [
     command("operations.open", { shortcut: "Enter" }),
     maybe("operations.openInNewTab"),
+    maybe("operations.openInNewWindow"),
     maybe("operations.runAsAdmin"),
     maybe("operations.runAsUser"),
     maybe("operations.mount"),
