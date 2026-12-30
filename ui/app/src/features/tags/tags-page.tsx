@@ -4,9 +4,10 @@ import { useEffect, useRef } from "react";
 import { useText } from "../../core/environment";
 import { useTags } from "../../core/tags";
 import { Page } from "../operations/page";
+import { openPanel } from "../operations/side-panel";
 import { Failed } from "./items/tag-page";
 import { askForNewTag } from "./new-tag-dialog";
-import { followUses, keepSelected, showPanel, useSelectedTag, useTagPage } from "./store";
+import { followUses, keepSelected, useSelectedTag } from "./store";
 import { TagList } from "./tag-list";
 import { TagPanel } from "./tag-panel";
 import css from "./tags-page.module.css";
@@ -15,7 +16,6 @@ import { useLoadedTags } from "./use-loaded-tags";
 export function TagsPage() {
   const { t } = useText();
   const { tags, loaded } = useTags();
-  const panel = useTagPage((state) => state.panel);
   const selected = useSelectedTag();
   const field = useRef<HTMLInputElement>(null);
   useEffect(followUses, []);
@@ -23,7 +23,7 @@ export function TagsPage() {
   // The first one stays selected when it moves.
   useEffect(() => keepSelected(selected?.id), [selected?.id]);
   const rename = () => {
-    showPanel(true);
+    openPanel();
     // The panel may only just appear, and a menu gives back the keyboard first.
     setTimeout(() => {
       field.current?.focus();
@@ -43,9 +43,7 @@ export function TagsPage() {
       summary={loaded && !nothing && t("tags.summary", { count: tags.length })}
       description={t("tags.description")}
       actions={nothing ? undefined : create}
-      aside={
-        panel && selected ? <TagPanel tag={selected} field={field} onRename={rename} /> : undefined
-      }
+      aside={selected ? <TagPanel tag={selected} field={field} onRename={rename} /> : undefined}
     >
       {tags.length > 0 && <TagList onRename={rename} />}
       {failed && <Failed code={failed} onRetry={load} />}

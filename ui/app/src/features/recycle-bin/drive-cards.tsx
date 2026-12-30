@@ -59,7 +59,7 @@ export function DriveCards({ bins, drive }: Props) {
         <span className={css.head}>
           <Trash size={18} aria-hidden />
           <span className={css.name}>{t("recycle-bin.allDrives")}</span>
-          <span className={css.items}>{t("recycle-bin.items", { count: all.items })}</span>
+          <span className={css.items}>{t("recycle-bin.itemsShort", { count: all.items })}</span>
         </span>
         <span className={css.used}>{t("recycle-bin.used", { size: bytes(all.bytes) })}</span>
       </button>
@@ -75,7 +75,7 @@ export function DriveCards({ bins, drive }: Props) {
             <span className={css.head}>
               <HardDrive size={18} aria-hidden />
               <span className={css.name}>{name}</span>
-              <span className={css.items}>{t("recycle-bin.items", { count: bin.items })}</span>
+              <span className={css.items}>{t("recycle-bin.itemsShort", { count: bin.items })}</span>
             </span>
             {bin.capacity !== null && (
               <span className={css.bar} data-full={nearlyFull(bin) || undefined}>

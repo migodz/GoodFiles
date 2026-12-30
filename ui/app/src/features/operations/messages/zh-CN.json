@@ -69,6 +69,7 @@
   "operations.command.share": "共享",
   "operations.command.showSystemMenu": "显示系统菜单",
   "operations.command.showTarget": "打开所在位置",
+  "operations.command.togglePanel": "显示或隐藏预览",
   "operations.command.undo": "撤销",
   "operations.confirmRecycle": "将 {count} 个项目移到回收站？",
   "operations.conflict.applyToRest": "对其余 {count} 项执行相同操作",

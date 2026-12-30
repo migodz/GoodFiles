@@ -151,6 +151,7 @@ function BatchRename({ session, close }: { session: SessionStore; close: () => v
           .map(({ label, path }) => ({ label, place: { kind: "folder", path } }))}
         here={here?.label ?? folder}
         scroller={scroller}
+        asideKind="rules"
         aside={<RulePanel session={session} actions={actions} page={page} />}
       >
         <NameList session={session} actions={actions} scroller={scroller} />

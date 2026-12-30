@@ -4,6 +4,8 @@
   /* Between the parts of a page. */
   --space-block: 20px;
   --space-top: 20px;
+  /* Width of the panel on the right. */
+  --aside: 384px;
 
   position: relative;
   display: flex;
@@ -51,6 +53,8 @@
 }
 
 .scroller {
+  /* What lies above its rows stays below the panel. */
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   padding: 0 var(--space-end) 40px var(--layout-padding);
@@ -58,18 +62,33 @@
   background: var(--surface-content);
 }
 
-.page[data-aside] {
-  --aside: 384px;
+/* Weak, so that a message in place of the content can fill what is left. */
+:where(.scroller) > * {
+  flex: none;
+}
 
+.page[data-aside] {
   /* The panel and its distance to the window. */
   --beside: calc(var(--aside) + 12px);
-  --space-end: 28px;
+}
+
+.page[data-aside="docked"] {
+  --space-end: 20px;
 
   padding-right: var(--beside);
 }
 
-.page[data-aside] .toolbar {
-  padding-right: 28px;
+.page[data-aside="docked"] .toolbar {
+  padding-right: var(--space-end);
+}
+
+.opener {
+  margin-left: auto;
+}
+
+/* The other way round than the button of the sidebar. */
+.opener svg {
+  transform: scaleX(-1);
 }
 
 /* Read by the rows, so that none stays hidden behind the headings. */
@@ -96,9 +115,68 @@
   box-shadow: var(--shadow-panel);
 }
 
-/* Weak, so that a message in place of the content can fill what is left. */
-:where(.scroller) > * {
-  flex: none;
+.aside[data-place="floating"] {
+  z-index: 2;
+  box-shadow: var(--shadow-overlay);
+}
+
+.aside[data-motion="in"] {
+  animation: panel-in var(--motion-normal) var(--motion-ease-out);
+}
+
+.aside[data-motion="out"] {
+  animation: panel-out var(--motion-fast) var(--motion-ease-in) forwards;
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+/* Another name, or the one that has ended would only change its direction. */
+@keyframes panel-out {
+  to {
+    opacity: 0;
+    transform: translateX(16px);
+  }
+}
+
+.footer[data-motion="in"] {
+  animation: appear var(--motion-normal) var(--motion-ease-out);
+}
+
+.footer[data-motion="in"] > * > * {
+  animation: rise var(--motion-normal) var(--motion-ease-out);
+}
+
+/* The rows go on below the panel, and fade out up to there. */
+.page[data-aside="floating"] .footer > * {
+  right: var(--beside);
+  padding-right: var(--space-end);
+}
+
+.footer[data-motion="out"] {
+  animation: disappear var(--motion-fast) var(--motion-ease-in) forwards;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes disappear {
+  to {
+    opacity: 0;
+  }
+}
+
+@keyframes rise {
+  from {
+    transform: translateY(8px);
+  }
 }
 
 .head {
@@ -171,33 +249,38 @@
   }
 }
 
+/* Below that, the panel of the rules has the width that the first step gives it. */
+.page[data-kind="rules"] {
+  --aside: 336px;
+}
+
 @media (min-width: 1100px) {
   .page {
     --space-end: 32px;
-  }
-}
-
-@media (min-width: 1360px) {
-  .page {
-    --space-end: 40px;
-  }
-}
-
-@media (min-width: 1700px) {
-  .page {
-    --space-end: 72px;
-  }
-}
-
-/* One less than the width from which the panel has its full size. */
-@media (max-width: 1359px) {
-  .page[data-aside] {
     --aside: 336px;
   }
 }
 
-@media (max-width: 899px) {
-  .page[data-aside] {
-    --aside: 288px;
+@media (min-width: 1360px) {
+  .page,
+  .page[data-kind="rules"] {
+    --space-end: 40px;
+    --aside: 384px;
+  }
+
+  .page[data-aside="docked"] {
+    --space-end: 28px;
+  }
+}
+
+@media (min-width: 1700px) {
+  .page,
+  .page[data-kind="rules"] {
+    --space-end: 72px;
+    --aside: 440px;
+  }
+
+  .page[data-aside="docked"] {
+    --space-end: 40px;
   }
 }

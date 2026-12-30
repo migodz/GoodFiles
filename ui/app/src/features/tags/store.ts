@@ -11,11 +11,9 @@ interface Page {
   uses: ReadonlyMap<string, TagUse>;
   /** Chosen on the page; what is gone counts as the first one. */
   selected: string | null;
-  /** The panel for changing the selected one. */
-  panel: boolean;
 }
 
-export const useTagPage = create<Page>(() => ({ uses: new Map(), selected: null, panel: true }));
+export const useTagPage = create<Page>(() => ({ uses: new Map(), selected: null }));
 
 const { getState, setState } = useTagPage;
 const tagsNow = () => useTags.getState().tags;
@@ -42,12 +40,10 @@ const unusedOf = (tag: string): TagUse => {
 export const useOf = (tag: string): TagUse =>
   useTagPage(({ uses }) => uses.get(tag) ?? unusedOf(tag));
 
-/** Also opens the panel again. */
-export const selectTag = (selected: string): void => setState({ selected, panel: true });
+export const selectTag = (selected: string): void => setState({ selected });
 export const keepSelected = (id: string | undefined): void => {
   if (id !== undefined) setState({ selected: id });
 };
-export const showPanel = (panel: boolean): void => setState({ panel });
 
 async function loadUses(): Promise<void> {
   const { tags } = await call("library.tagUses");

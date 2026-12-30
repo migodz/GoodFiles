@@ -19,10 +19,11 @@ import { now } from "../../core/params";
 import { useTags } from "../../core/tags";
 import { extensionStart } from "../operations/names";
 import { Paper, Picture } from "../operations/pictures";
+import { closePanel } from "../operations/side-panel";
 import { ColorPicker } from "./color-picker";
 import { askToMerge } from "./merge-dialog";
 import { LONGEST_TAG, tagProblem } from "./names";
-import { changeTag, deleteTag, showPanel, useOf } from "./store";
+import { changeTag, deleteTag, useOf } from "./store";
 import { useTagEntries } from "./tag-entries";
 import { picturedOf } from "./tag-list";
 import css from "./tag-panel.module.css";
@@ -45,11 +46,7 @@ export function TagPanel({ tag, field, onRename }: Props) {
   return (
     <section className={css.panel} aria-label={tag.name}>
       <div className={css.tools}>
-        <IconButton
-          icon={CaretDoubleRight}
-          label={t("tags.closePanel")}
-          onClick={() => showPanel(false)}
-        />
+        <IconButton icon={CaretDoubleRight} label={t("tags.closePanel")} onClick={closePanel} />
         <span className={css.space} />
         <IconButton
           icon={Trash}

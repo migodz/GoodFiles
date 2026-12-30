@@ -1,6 +1,7 @@
 import type { RecycledItem } from "@goodfiles/contracts";
 import { Button, IconButton, Keys, MenuButton, tip } from "@goodfiles/kit";
 import {
+  CaretDoubleRight,
   Database,
   DotsThree,
   File,
@@ -19,6 +20,7 @@ import { now } from "../../core/params";
 import { PathText } from "../operations/path-text";
 import { parentPath } from "../operations/paths";
 import { Paper, useDimensions } from "../operations/pictures";
+import { closePanel } from "../operations/side-panel";
 import { useTypeName } from "../operations/type-name";
 import css from "./panel.module.css";
 import { picturedOf, selectedOf, usageOf, useBin } from "./store";
@@ -35,6 +37,11 @@ export function Panel() {
   return (
     <section className={css.panel} aria-label={t("recycle-bin.details")}>
       <div className={css.tools}>
+        <IconButton
+          icon={CaretDoubleRight}
+          label={t("recycle-bin.closePanel")}
+          onClick={closePanel}
+        />
         <MenuButton
           label={t("operations.moreActions")}
           align="end"

@@ -7,8 +7,8 @@ const state = (name: string, message: string): ScreenState => ({
 });
 
 export default [
-  state("", "recycle-bin.originalFolderMissing"),
-  state("selection", "recycle-bin.totalSize"),
+  state("", "operations.yesterdayAt"),
+  state("selection", "recycle-bin.selectedShort"),
   state("empty", "recycle-bin.empty"),
   state("full", "recycle-bin.nearlyFull"),
   {

@@ -15,6 +15,7 @@ import {
   LinkSimple,
   Scissors,
   ShareNetwork,
+  SidebarSimple,
   Trash,
 } from "@phosphor-icons/react";
 import { useEnvironment } from "../../core/environment";
@@ -43,6 +44,7 @@ import { startRename } from "./naming/store";
 import { NewButton } from "./new-button";
 import { Overlay } from "./overlay";
 import { canWrite, countSelected, openedFolder, selectedKinds, watch } from "./selected";
+import { canToggle, togglePanel, usePanel } from "./side-panel";
 import { systemCommands } from "./system";
 import { followTasks } from "./tasks";
 import { reverse } from "./undo";
@@ -74,6 +76,14 @@ export default defineFeature({
   settings: { "operations.confirmRecycle": false },
   slots: { overlay: Overlay, toolbar: NewButton },
   commands: [
+    {
+      id: "operations.togglePanel",
+      icon: SidebarSimple,
+      shortcuts: ["Alt+P"],
+      watch: [usePanel],
+      enabled: canToggle,
+      run: togglePanel,
+    },
     {
       id: "operations.undo",
       icon: ArrowArcLeft,

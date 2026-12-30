@@ -15,6 +15,7 @@ import { navigate } from "../../core/navigation";
 import { useTags } from "../../core/tags";
 import { pathSteps } from "../operations/paths";
 import { Picture, type Pictured } from "../operations/pictures";
+import { openPanel } from "../operations/side-panel";
 import { changeTag, moveTag, selectTag, useOf, useSelectedTag } from "./store";
 import { useTagEntries } from "./tag-entries";
 import css from "./tag-list.module.css";
@@ -218,7 +219,10 @@ function Row({ tag, row, selected, cell, dragged, line, handle, onRename }: RowP
       data-dragged={dragged || undefined}
       data-line={line ?? undefined}
       data-current={(selected && cell === 0) || undefined}
-      onClick={() => selectTag(tag.id)}
+      onClick={(event) => {
+        selectTag(tag.id);
+        if (!(event.target as Element).closest("button, [data-handle]")) openPanel();
+      }}
       onDoubleClick={(event) => {
         if (!(event.target as Element).closest("button, [data-handle]")) open(tag);
       }}

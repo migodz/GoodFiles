@@ -69,6 +69,7 @@
   "operations.command.share": "Share",
   "operations.command.showSystemMenu": "Show system menu",
   "operations.command.showTarget": "Open file location",
+  "operations.command.togglePanel": "Show or hide preview",
   "operations.command.undo": "Undo",
   "operations.confirmRecycle": "Move {count, plural, one {# item} other {# items}} to the Recycle Bin?",
   "operations.conflict.applyToRest": "{count, plural, one {Do this for the other file} other {Do this for the other # files}}",
