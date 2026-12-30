@@ -27,6 +27,8 @@ mod native;
 #[cfg(windows)]
 mod open;
 #[cfg(windows)]
+mod permissions;
+#[cfg(windows)]
 mod pick;
 #[cfg(windows)]
 mod print;
@@ -52,6 +54,8 @@ mod testing;
 #[cfg(test)]
 #[cfg(windows)]
 mod tests;
+#[cfg(windows)]
+mod versions;
 
 use gf_runtime::{Builder, Module, WindowId};
 use std::sync::Arc;
@@ -76,20 +80,26 @@ impl Module for Shell {
             explorer::register(builder);
             facts::register(builder, &self.asked);
             open::register(builder);
+            permissions::register(builder, &self.asked);
             pick::register(builder);
             properties::register(builder);
             share::register(builder);
+            versions::register(builder, &self.asked);
         }
-    }
-
-    fn stop(&self) {
-        #[cfg(windows)]
-        images::wait_for_formats();
     }
 
     #[cfg_attr(not(windows), expect(unused_variables))]
     fn window_closed(&self, window: WindowId) {
         #[cfg(windows)]
-        self.asked.stop(window);
+        {
+            self.asked.stop(window);
+        }
+    }
+
+    fn stop(&self) {
+        #[cfg(windows)]
+        {
+            images::wait_for_formats();
+        }
     }
 }
