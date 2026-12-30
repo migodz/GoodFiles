@@ -1,0 +1,39 @@
+.tooltip {
+  position: fixed;
+  inset: auto;
+  width: max-content;
+  max-width: min(360px, calc(100vw - 16px));
+  margin: 0;
+  padding: 6px 11px;
+  border: 0;
+  border-radius: var(--radius-control);
+  background: var(--action);
+  color: var(--action-text);
+  font-size: var(--text-size-caption);
+  font-weight: 500;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+  pointer-events: none;
+  /* Only read by the script that shows it. */
+  transition: opacity var(--motion-fast) var(--motion-ease-out);
+}
+
+.tooltip:popover-open {
+  display: flex;
+  gap: 9px;
+}
+
+.keys {
+  flex: none;
+  opacity: 0.75;
+}
+
+.keys:empty {
+  display: none;
+}
+
+@media (forced-colors: active) {
+  .tooltip {
+    border: 1px solid CanvasText;
+  }
+}

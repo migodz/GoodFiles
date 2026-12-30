@@ -20,6 +20,13 @@
   box-shadow: inset 0 0 0 1px var(--ring);
 }
 
+.box[data-size="compact"] {
+  height: var(--size-control);
+  padding: 0 10px;
+  background: var(--surface-content);
+  font-size: var(--text-size-label);
+}
+
 /* Also after a press with the mouse. */
 .box:focus-within {
   box-shadow: inset 0 0 0 1.5px var(--accent);

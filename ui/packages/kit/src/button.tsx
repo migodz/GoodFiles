@@ -1,29 +1,27 @@
 import type { Icon } from "@phosphor-icons/react";
 import type { ButtonHTMLAttributes, KeyboardEvent, MouseEvent, ReactNode } from "react";
+import { type Described, describe } from "./available";
 import css from "./button.module.css";
 import { Spinner } from "./progress";
+import { tip } from "./tooltip";
 
 interface Native
-  extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className" | "disabled"> {
-  /** It does nothing, but can still be reached with the keyboard, to learn why. */
-  disabled?: boolean | undefined;
-  /** Why it is not available. */
-  reason?: string | undefined;
-}
+  extends Described,
+    Omit<ButtonHTMLAttributes<HTMLButtonElement>, "children" | "className" | "disabled"> {}
 
 /** A key that is still held from the page before does not press what appears under it. */
 export const ignoreHeldKey = (event: KeyboardEvent) => {
-  if (event.repeat && event.key === "Enter") event.preventDefault();
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
 };
 
-/** What every button does while it is not available. */
-function pressable({ disabled, reason, onClick, onKeyDown, ...rest }: Native) {
+/** What every button does while it is not available. The hint is for one without a text. */
+function pressable(props: Native, hint?: string, keys?: string) {
+  const { describedBy, disabled, reason, onClick, onKeyDown, ...rest } = props;
   return {
     ...rest,
     type: rest.type ?? "button",
-    "aria-disabled": disabled || undefined,
-    "aria-description": disabled ? reason : undefined,
-    title: (disabled && reason) || rest.title,
+    ...describe({ describedBy, disabled, reason }),
+    ...(hint && !(disabled && reason) ? tip(hint, { keys }) : null),
     onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
       ignoreHeldKey(event);
       onKeyDown?.(event);
@@ -37,8 +35,10 @@ function pressable({ disabled, reason, onClick, onKeyDown, ...rest }: Native) {
 type ButtonProps = Native & {
   /** One primary button per view. */
   variant?: "primary" | "secondary" | "ghost" | "danger";
-  /** Small ones stand within a line of text, large ones in dialogs. */
-  size?: "small" | "normal" | "large";
+  /** Small ones stand within a line of text, compact ones in panels, large ones in dialogs. */
+  size?: "small" | "compact" | "normal" | "large";
+  /** Red text, for a secondary or quiet one that deletes or clears something. */
+  destructive?: boolean;
   /** Receives the keyboard when it moves to the page. */
   "data-page-focus"?: boolean | undefined;
   children: ReactNode;
@@ -52,10 +52,12 @@ type ButtonProps = Native & {
   );
 
 export function Button(props: ButtonProps) {
-  const { icon: Glyph, busy, variant = "secondary", size = "normal", children, ...rest } = props;
+  const { icon: Glyph, busy, variant = "secondary", size = "normal", children, ...more } = props;
+  const { destructive, ...rest } = more;
   return (
     <button
       {...pressable({ ...rest, "aria-busy": busy || undefined })}
+      data-destructive={destructive || undefined}
       className={`${css.button} ${css[variant]} ${css[size]} ${Glyph ? css.withIcon : ""}`}
     >
       {Glyph && (
@@ -71,16 +73,19 @@ export function Button(props: ButtonProps) {
 
 type IconButtonProps = Native & {
   icon: Icon;
-  /** Read by screen readers and shown as the tooltip. */
+  /** Read by screen readers, and shown as the tooltip. */
   label: string;
+  /** Shown in the tooltip, for example `Ctrl+N`. */
+  shortcut?: string | undefined;
   size?: number;
   /** Something is in effect behind it, for example a filter. */
   marked?: boolean;
 };
 
-export function IconButton({ icon: Glyph, label, size = 17, marked, ...rest }: IconButtonProps) {
+export function IconButton(props: IconButtonProps) {
+  const { icon: Glyph, label, shortcut, size = 17, marked, ...rest } = props;
   return (
-    <button {...pressable({ title: label, ...rest })} className={css.icon} aria-label={label}>
+    <button {...pressable(rest, label, shortcut)} className={css.icon} aria-label={label}>
       <Glyph size={size} aria-hidden />
       {marked && <span className={css.dot} />}
     </button>

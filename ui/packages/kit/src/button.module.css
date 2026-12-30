@@ -34,6 +34,11 @@
   font-weight: 400;
 }
 
+.compact {
+  height: 30px;
+  font-size: var(--text-size-label);
+}
+
 .ghost {
   height: 28px;
   padding: 0 10px;
@@ -101,6 +106,8 @@
 .secondary:active,
 .ghost:active,
 .icon:active,
+.icon[aria-expanded="true"],
+.secondary[aria-expanded="true"],
 .icon[aria-pressed="true"] {
   background: var(--surface-selected);
   color: var(--text-primary);
@@ -112,8 +119,13 @@
 }
 
 .primary:active,
+.primary[aria-expanded="true"],
 .danger:active {
   opacity: 0.76;
+}
+
+.button[data-destructive] {
+  color: var(--danger);
 }
 
 .button[aria-disabled],
@@ -174,6 +186,13 @@
     background: Highlight;
     color: HighlightText;
     forced-color-adjust: none;
+  }
+
+  .button[aria-expanded="true"],
+  .icon[aria-expanded="true"] {
+    outline: 1px solid ButtonText;
+    outline-offset: 1px;
+    opacity: 1;
   }
 
   .icon[aria-pressed="true"] {

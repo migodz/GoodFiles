@@ -123,6 +123,22 @@ button.tag:focus-visible {
   color: var(--match-text);
 }
 
+.chip[aria-expanded="true"] {
+  background: var(--surface-selected);
+  color: var(--text-primary);
+}
+
+.chip[aria-disabled],
+.chip[aria-disabled]:hover {
+  opacity: 0.7;
+}
+
+.chip[aria-disabled]:not([aria-pressed="true"]),
+.chip[aria-disabled]:not([aria-pressed="true"]):hover {
+  background: none;
+  color: var(--text-tertiary);
+}
+
 @media (forced-colors: active) {
   .tag,
   .chip {
@@ -133,5 +149,11 @@ button.tag:focus-visible {
   .chip[aria-pressed="true"] {
     border-color: Highlight;
     outline: 1px solid Highlight;
+  }
+
+  .chip[aria-disabled] {
+    border-color: GrayText;
+    color: GrayText;
+    opacity: 1;
   }
 }
