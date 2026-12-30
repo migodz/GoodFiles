@@ -468,6 +468,12 @@ function Panels() {
                   <Checkbox checked onChange={() => {}}>
                     {t.folder}
                   </Checkbox>
+                  <Select
+                    label={t.type}
+                    options={languages}
+                    value={language}
+                    onChange={setLanguage}
+                  />
                   <Line>
                     <Button variant="ghost">{t.clear}</Button>
                     <Button variant="primary" onClick={close}>

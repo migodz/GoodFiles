@@ -455,6 +455,61 @@ test("a key opens a list again while it fades out", async ({ page }) => {
   await expect(page.getByRole("listbox", { name: "语言" })).toBeFocused();
 });
 
+test("the button of a panel closes it, also while a list is open in it", async ({ page }) => {
+  const panel = page.getByRole("dialog", { name: "筛选" });
+  await button(page, "筛选").click();
+  const list = panel.getByRole("combobox", { name: "类型" });
+  await list.click();
+  await expect(page.locator(":popover-open")).toHaveCount(2);
+  // The button of the list closes the list alone.
+  await list.click();
+  await expect(page.locator(":popover-open")).toHaveCount(1);
+  await list.click();
+  await expect(page.locator(":popover-open")).toHaveCount(2);
+  await button(page, "筛选").click();
+  await page.waitForTimeout(400);
+  await expect(page.locator(":popover-open")).toHaveCount(0);
+  await expect(button(page, "筛选")).toBeFocused();
+});
+
+test("the wheel closes without a ring", async ({ page }) => {
+  await button(page, "新建").focus();
+  await page.keyboard.press("Enter");
+  await page.mouse.move(700, 600);
+  await page.mouse.wheel(0, 40);
+  await expect(button(page, "新建")).toBeFocused();
+  await expect(page.locator(":focus-visible")).toHaveCount(0);
+});
+
+test("the keyboard keeps its place until the pointer is really moved", async ({ page }) => {
+  const target = button(page, "在此处单击右键");
+  const at = await target.boundingBox();
+  if (!at) throw new Error("No button");
+  // The menu opens in the middle of the button, right under the pointer.
+  const [x, y] = [at.x + at.width / 2 + 60, at.y + at.height / 2 + 60];
+  await page.mouse.move(x, y);
+  await target.focus();
+  await page.keyboard.press("ContextMenu");
+  await expect(menu(page, "文件")).toBeFocused();
+  for (const key of ["ArrowDown", "ArrowDown", "ArrowRight"]) await page.keyboard.press(key);
+  const first = item(page, "照片");
+  const outline = () => first.evaluate((element) => getComputedStyle(element).outlineStyle);
+  await expect(first).toHaveAttribute("data-active");
+  expect(await outline()).toBe("solid");
+  await page.mouse.move(x + 2, y);
+  await page.mouse.move(x + 1, y);
+  await expect(first).toHaveAttribute("data-active");
+  expect(await outline()).toBe("solid");
+  // Neither does a press choose what happens to be there.
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(last(page)).toHaveText("");
+  await expect(menu(page, "打开方式")).toBeVisible();
+  await page.mouse.move(x + 6, y);
+  await expect(menu(page, "文件").locator("[data-active]")).toHaveCount(1);
+  await expect(menu(page, "打开方式")).toHaveCount(0);
+});
+
 test("both arrows open a list", async ({ page }) => {
   const list = page.getByRole("listbox", { name: "语言" });
   for (const key of ["ArrowUp", "Alt+ArrowDown"]) {
