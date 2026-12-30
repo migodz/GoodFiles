@@ -133,7 +133,8 @@ pub enum ErrorCode {
     VerificationFailed,
     /// The location has no recycle bin, or the item does not fit into it.
     NoRecycleBin,
-    /// The file was changed after the operation that should be undone.
+    /// The file was changed since the user last saw it, or since the operation that should be
+    /// undone. It stays as it is.
     Changed,
     /// A later operation concerns the same files, so this one cannot be undone alone.
     Superseded,

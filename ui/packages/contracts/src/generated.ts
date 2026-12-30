@@ -179,6 +179,18 @@ osCode?: number, };
 
 export type Excerpt = { text: string, highlights: Array<TextRange>, page: number | null, };
 
+export type Failures = { items: Array<ErrorInfo>, };
+
+export type FailuresQuery = { task: TaskId, 
+/**
+ * Number of failures to pass over.
+ */
+offset: number, 
+/**
+ * At most 200 are returned.
+ */
+limit: number, };
+
 export type Favorites = { 
 /**
  * In display order.
@@ -326,6 +338,35 @@ export type ItemsParams = { items: Array<ItemRef>, };
 
 export type Journal = { entries: Array<JournalEntry>, };
 
+export type JournalChange = { 
+/**
+ * `null` when the operation created the item.
+ */
+before: string | null, 
+/**
+ * `null` when the operation removed the item.
+ */
+after: string | null, };
+
+/**
+ * What an entry of the journal did, item by item.
+ */
+export type JournalChanges = { changes: Array<JournalChange>, };
+
+export type JournalChangesQuery = { 
+/**
+ * `JournalEntry::id`.
+ */
+entry: string, 
+/**
+ * Number of changes to pass over.
+ */
+offset: number, 
+/**
+ * At most 200 are returned.
+ */
+limit: number, };
+
 export type JournalEntry = { id: string, atMs: number, operation: OperationSummary, items: number, undone: boolean, canUndo: boolean, };
 
 export type JournalEntryParams = { 
@@ -335,6 +376,10 @@ export type JournalEntryParams = {
 entry: string, };
 
 export type JournalQuery = { limit: number, 
+/**
+ * Only changes that AI and MCP clients made.
+ */
+automatedOnly: boolean, 
 /**
  * Return entries older than this one.
  */
@@ -478,7 +523,7 @@ export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string,
 /**
  * Folders to create first, each after the folder that contains it.
  */
-folders: Array<string>, moves: Array<Relocation>, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, 
+folders: Array<string>, moves: Array<Relocation>, options: TransferOptions, } | { "kind": "rename", changes: Array<RenameChange>, } | { "kind": "recycle", items: Array<ItemRef>, } | { "kind": "deletePermanently", items: Array<ItemRef>, } | { "kind": "createFolder", parent: string, name: string, 
 /**
  * Moved into the new folder.
  */
@@ -524,9 +569,10 @@ contents: boolean, } | { "kind": "synchronise", left: string, right: string, cha
  */
 items: Array<string>, } | { "kind": "purge", 
 /**
- * `RecycledItem::id`. Empty means everything.
+ * `RecycledItem::id`. An empty list is invalid, so that a mistake cannot delete
+ * everything.
  */
-items: Array<string>, };
+items: Array<string>, } | { "kind": "emptyRecycleBin" };
 
 export type OperationKind = "copy" | "move" | "arrange" | "rename" | "recycle" | "deletePermanently" | "create" | "compress" | "extract" | "restore" | "purge" | "setAttributes" | "checksum" | "compare" | "synchronise";
 
@@ -544,7 +590,7 @@ step: OperationStep, state: OperationState, doneItems: number, totalItems: numbe
  */
 conflicts: Array<Conflict>, failedItems: number, 
 /**
- * The first 100 of them.
+ * The first 100 of them; `ops.failures` returns all.
  */
 failures: Array<ErrorInfo>, canUndo: boolean, };
 
@@ -619,7 +665,12 @@ size: number | null, modifiedMs: number, createdMs: number,
 /**
  * `FILE_ATTRIBUTE_*` of Windows.
  */
-attributes: number, };
+attributes: number, 
+/**
+ * `IO_REPARSE_TAG_*` of Windows, which tells links from files in the cloud. 0 for
+ * ordinary items.
+ */
+reparseTag: number, };
 
 export type ProtectedFolder = { path: string, };
 
@@ -643,6 +694,11 @@ id: string, name: string, originalPath: string, kind: FileKind, size: number | n
 
 export type RecycledItems = { items: Array<RecycledItem>, 
 /**
+ * Where the next page begins, also when items are deleted or restored in the meantime.
+ * `null` at the end.
+ */
+next: string | null, 
+/**
  * Number and size of everything in the recycle bin.
  */
 totalItems: number, totalBytes: number, };
@@ -653,8 +709,8 @@ export type RecycledQuery = {
  */
 limit: number, 
 /**
- * `RecycledItem::id` of the last item received. `null` starts with the most recently
- * deleted one.
+ * `RecycledItems::next` of the previous answer. `null` starts with the most recently
+ * deleted item.
  */
 after: string | null, };
 
@@ -682,9 +738,12 @@ export type Resolution = "merge" | "replace" | "keepBoth" | "keepNewer" | "skip"
 
 export type ResolveConflicts = { task: TaskId, decisions: Array<ConflictDecision>, 
 /**
- * Decides all other conflicts of the operation, also those still to come. Two folders
- * are then united unless this is `skip` or `keepBoth`: a folder is only replaced as a
- * whole by a decision of its own.
+ * Decides all other conflicts of the operation, also those still to come. A folder is
+ * never replaced this way, only by a decision of its own:
+ *
+ * - two folders are united, unless this is `skip` or `keepBoth`;
+ * - a file and a folder with the same name are still asked about, unless this is `skip`
+ *   or `keepBoth`.
  */
 rest: Resolution | null, };
 
@@ -796,9 +855,9 @@ export type SummaryPoint = { text: string, pages: string | null, };
 
 export type SyncChange = { 
 /**
- * `Difference::path`. A folder stands for everything inside.
+ * As it was received. A folder stands for everything inside.
  */
-path: string, 
+difference: Difference, 
 /**
  * The side that is changed.
  */
@@ -840,12 +899,13 @@ export type TransferEffect = "copy" | "move" | "link";
 
 export type TransferOptions = { 
 /**
- * Reads every copied file again and compares it with the original. A file that differs is
- * removed and fails with `verificationFailed`.
+ * Reads every copied file again and compares it with the original, before it replaces
+ * anything. A copy that differs is removed and fails with `verificationFailed`.
  */
 verify: boolean, 
 /**
- * Decides every conflict. `null` asks.
+ * Decides conflicts in advance, within the limits of `ResolveConflicts::rest`. `null`
+ * asks.
  */
 onConflict: Resolution | null, };
 
@@ -926,6 +986,7 @@ export interface Commands {
   "ops.pause": { params: TaskParams; result: Empty };
   "ops.resume": { params: TaskParams; result: Empty };
   "ops.cancel": { params: TaskParams; result: Empty };
+  "ops.failures": { params: FailuresQuery; result: Failures };
   "ops.retryFailed": { params: TaskParams; result: Empty };
   "ops.retryElevated": { params: TaskParams; result: Empty };
   "ops.resolve": { params: ResolveConflicts; result: Empty };
@@ -940,6 +1001,7 @@ export interface Commands {
   "ops.recycled": { params: RecycledQuery; result: RecycledItems };
   "ops.readProtected": { params: ProtectedFolder; result: ProtectedEntries };
   "ops.journal": { params: JournalQuery; result: Journal };
+  "ops.journalChanges": { params: JournalChangesQuery; result: JournalChanges };
   "ops.clearJournal": { params: Empty; result: Empty };
   "search.query": { params: SearchParams; result: SearchResults };
   "search.matchTexts": { params: MatchTexts; result: TextMatches };
