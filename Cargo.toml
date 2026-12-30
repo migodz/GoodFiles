@@ -28,9 +28,9 @@ gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
 gf-worker = { path = "crates/worker" }
 
-# Archives, and the packed documents that gf-media reads. lzma-rust2 and sevenz-rust2 stay at the versions that share one
-# LZMA implementation with zip. The encryption defaults of sevenz-rust2 0.29 are weak: whoever
-# writes with it sets the rounds, salt and initialisation vectors.
+# Archives, and the packed documents that gf-media reads. lzma-rust2 and sevenz-rust2 stay at the
+# versions that share one LZMA implementation with zip. The encryption defaults of sevenz-rust2
+# 0.29 are weak: whoever writes with it sets the rounds, salt and initialisation vectors.
 bzip2 = "0.6"
 chardetng = "1"
 encoding_rs = "0.8"

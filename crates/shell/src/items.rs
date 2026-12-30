@@ -7,10 +7,13 @@ use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HWND, MAX_PATH};
-use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx};
+use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IDataObject};
 use windows::Win32::UI::Shell::Common::ITEMIDLIST;
-use windows::Win32::UI::Shell::{ILCombine, IShellFolder, SHBindToObject, SHParseDisplayName};
-use windows::core::HSTRING;
+use windows::Win32::UI::Shell::{
+    BHID_DataObject, ILCombine, IShellFolder, IShellItem, IShellItemArray, SHBindToObject,
+    SHCreateItemFromIDList, SHCreateShellItemArrayFromIDLists, SHParseDisplayName,
+};
+use windows::core::{HSTRING, PWSTR};
 
 /// Paths of the items, in their order. Fails with `notFound` when one is gone from its listing
 /// and with `invalidRequest` when there is none.
@@ -36,13 +39,34 @@ pub fn error_at(cause: &windows::core::Error, path: &Path) -> ErrorInfo {
 }
 
 /// Length for Windows. That of an `OsStr` is another one: three for a Chinese character.
-fn units(text: &OsStr) -> usize {
+pub fn units(text: &OsStr) -> usize {
     text.encode_wide().count()
 }
 
 /// Whether many functions of Windows cannot take the path as text.
 pub fn is_long(path: &Path) -> bool {
     units(path.as_os_str()) >= MAX_PATH as usize
+}
+
+pub fn shell_item(path: &Path) -> Result<IShellItem> {
+    let place = Place::of(path)?;
+    // SAFETY: the place lives until the call returns; it copies it.
+    unsafe { SHCreateItemFromIDList(place.0) }.map_err(|cause| error_at(&cause, path))
+}
+
+/// The items may come from several folders.
+pub fn shell_items(paths: &[PathBuf]) -> Result<IShellItemArray> {
+    let places = places(paths)?;
+    let pointers: Vec<_> = places.iter().map(|place| place.0.cast_const()).collect();
+    // SAFETY: the places live until the call returns; it copies them.
+    unsafe { SHCreateShellItemArrayFromIDLists(&pointers) }.map_err(|cause| error(&cause))
+}
+
+/// What the clipboard and a drag carry, with all formats that File Explorer offers.
+pub fn data_object(paths: &[PathBuf]) -> Result<IDataObject> {
+    let items = shell_items(paths)?;
+    // SAFETY: a plain call.
+    unsafe { items.BindToHandler(None, &BHID_DataObject) }.map_err(|cause| error(&cause))
 }
 
 /// Place of an item in the tree of the shell, owned.
@@ -145,6 +169,34 @@ pub fn each<T>(items: impl IntoIterator<Item = T>, act: impl FnMut(T) -> Result<
     worst.map_or(Ok(()), Err)
 }
 
+/// `text` up to its end mark.
+pub fn text(buffer: &[u16]) -> String {
+    let end = buffer.iter().position(|&unit| unit == 0);
+    String::from_utf16_lossy(&buffer[..end.unwrap_or(buffer.len())])
+}
+
+/// In lower case and without the dot; empty when there is none.
+pub fn extension(file: &Path) -> String {
+    let extension = file.extension().unwrap_or_default();
+    extension.to_string_lossy().to_lowercase()
+}
+
+/// Reads and frees a text that the shell allocated for the caller.
+///
+/// # Safety
+/// `text` must be null or such a text, and not be used after this.
+pub unsafe fn taken(text: PWSTR) -> String {
+    if text.is_null() {
+        return String::new();
+    }
+    // SAFETY: as the caller promises.
+    unsafe {
+        let read = String::from_utf16_lossy(text.as_wide());
+        CoTaskMemFree(Some(text.0.cast_const().cast()));
+        read
+    }
+}
+
 #[cfg(test)]
 pub mod tests {
     use super::*;
@@ -178,13 +230,19 @@ pub mod tests {
     }
 
     #[test]
-    fn items_of_several_folders_have_their_places() {
+    fn items_of_several_folders_become_one_array() {
         let folder = temp_dir().join(format!("gf-items-{}", std::process::id()));
         std::fs::create_dir_all(folder.join("资料")).unwrap();
         let paths = [folder.join("说明.txt"), folder.join("资料").join("b.txt")];
         for path in &paths {
             std::fs::write(path, "x").unwrap();
         }
+        let sent = paths.to_vec();
+        let count = sta::run(move || {
+            // SAFETY: a plain call.
+            Ok(unsafe { shell_items(&sent)?.GetCount() }.unwrap())
+        });
+        assert_eq!(count, Ok(2));
         let sent = paths.to_vec();
         // Of a folder that several items share, and of one that they do not.
         let read = sta::run(move || {
@@ -196,7 +254,7 @@ pub mod tests {
         });
         let (sent, read) = read.unwrap();
         assert_eq!(read, [&*sent[0], &*sent[0], &*sent[1]]);
-        let missing = sta::run(|| Place::of(Path::new("C:\\没有这个文件夹\\a")).map(drop));
+        let missing = sta::run(|| shell_item(Path::new("C:\\没有这个文件夹\\a")).map(drop));
         assert_eq!(missing.unwrap_err().code, ErrorCode::NotFound);
         for path in &paths {
             std::fs::remove_file(path).unwrap();
