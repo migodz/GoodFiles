@@ -183,17 +183,23 @@ fn without_a_condition_on_the_content_everything_fits_at_once() {
         filters: SearchFilters {
             kinds: vec![FileKind::Pdf],
             within: Some("C:\\elsewhere".into()),
+            without_tags: vec!["t1".into()],
             ..SearchFilters::default()
         },
-        without_tags: vec!["t1".into()],
+        without_tags: vec![],
         about: None,
     };
     let (_, updates) = world.run(&[NAMES], |job| {
-        find(job, "PDF", Some(&world.path("")), Some(given.clone()))
+        find(
+            job,
+            "PDF",
+            Some(&world.path("")),
+            Some(Box::new(given.clone())),
+        )
     });
     let (title, conditions) = told(&updates);
     assert_eq!(title, "PDF");
-    assert_eq!(conditions.without_tags, ["t1"]);
+    assert_eq!(conditions.filters.without_tags, ["t1"]);
     // The folder comes from the request alone.
     assert_eq!(conditions.filters.within, None);
     let AiUpdate::Found { items } = &updates[1] else {
@@ -554,4 +560,10 @@ fn the_model_decides_what_comes_first() {
         names(&found(&updates)),
         ["b 3.txt", "a b 1.txt", "a b 2.txt"]
     );
+}
+
+#[test]
+fn words_are_no_conditions() {
+    let words = ["ext:pdf", "-draft", "\"", "报告", "报告"].map(str::to_owned);
+    assert_eq!(usable_words(words.into()), ["ext pdf", "draft", "报告"]);
 }

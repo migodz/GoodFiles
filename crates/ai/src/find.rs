@@ -10,7 +10,7 @@ use crate::reading::{divide, room};
 use crate::searches::Session;
 use gf_contracts::ai::{AiUpdate, FindConditions, FoundItem, ReadCategory};
 use gf_contracts::browse::ChineseCollation;
-use gf_contracts::library::{FindTagged, GetTags, Tag, TagParams};
+use gf_contracts::library::{GetTags, Tag};
 use gf_contracts::path::{path_from_text, path_text};
 use gf_contracts::search::{
     QueryId, SearchFilters, SearchHit, SearchParams, SearchScope, SearchSort, TextRange,
@@ -59,17 +59,17 @@ pub fn find(
     job: &Job,
     description: &str,
     within: Option<&str>,
-    conditions: Option<FindConditions>,
+    conditions: Option<Box<FindConditions>>,
 ) -> Result<bool> {
     allowed(job, within)?;
     let (title, mut conditions, words) = match conditions {
         Some(conditions) if conditions.about.is_none() => {
-            (line(description, 40), conditions, vec![])
+            (line(description, 40), *conditions, vec![])
         }
         given => {
-            let understood = understand(job, description, given.as_ref())?;
+            let understood = understand(job, description, given.as_deref())?;
             let (title, conditions, words) = understood;
-            (title, given.unwrap_or(conditions), words)
+            (title, given.map_or(conditions, |given| *given), words)
         }
     };
     conditions.filters.within = None;
@@ -78,7 +78,7 @@ pub fn find(
         conditions: conditions.clone(),
     });
     conditions.filters.within = within.map(str::to_owned);
-    let mut candidates = Candidates::new(job, &conditions.without_tags)?;
+    let mut candidates = Candidates::new(job);
     candidates.search(&words, &conditions.filters, true)?;
     let hits = candidates.best()?;
     judge(job, hits, conditions.about.as_deref(), true)?;
@@ -97,7 +97,7 @@ pub fn similar(job: &Job, item: &ItemRef, within: Option<&str>) -> Result<bool> 
     job.allowed.retain(|category| *category != unused);
     let job = &job;
     let (about, words) = describe(job, &item)?;
-    let mut candidates = Candidates::new(job, &[])?;
+    let mut candidates = Candidates::new(job);
     candidates.leave_out(&item)?;
     let mut filters = SearchFilters {
         within: within.map(str::to_owned),
@@ -223,8 +223,11 @@ fn understand(
             modified_before_ms: day(answer.modified_before).map(|day| day.next().start()),
             min_bytes: bytes(answer.min_megabytes),
             max_bytes: bytes(answer.max_megabytes),
+            without_tags: known_tags(&answer.without_tags, &tags),
+            ..SearchFilters::default()
         },
-        without_tags: known_tags(&answer.without_tags, &tags),
+        // The filters say it.
+        without_tags: vec![],
         about: about.filter(|about| !about.is_empty()),
     };
     let title = Some(line(&answer.title, 40)).filter(|title| !title.is_empty());
@@ -265,7 +268,9 @@ fn known_tags(names: &[String], tags: &[Tag]) -> Vec<String> {
 fn usable_words(words: Vec<String>) -> Vec<String> {
     let mut usable: Vec<String> = vec![];
     for word in words {
-        let word = line(&word, 40);
+        // Not a condition for the search, such as `ext:pdf`.
+        let word = line(&word.replace([':', '"'], " "), 40);
+        let word = word.trim_start_matches(['-', ' ']).to_owned();
         if !word.is_empty() && !usable.contains(&word) && usable.len() < WORDS {
             usable.push(word);
         }
@@ -326,21 +331,15 @@ struct Candidates<'a> {
 }
 
 impl<'a> Candidates<'a> {
-    fn new(job: &'a Job<'a>, without_tags: &[String]) -> Result<Self> {
-        let mut left_out = HashSet::new();
-        for tag in without_tags {
-            let params = TagParams { tag: tag.clone() };
-            let tagged = job.wait(move |ctx| ctx.call::<FindTagged>(params), || {})?;
-            left_out.extend(tagged.items.iter().map(|item| item.path.to_lowercase()));
-        }
-        Ok(Self {
+    fn new(job: &'a Job<'a>) -> Self {
+        Self {
             job,
             session: job.searches.session(),
             end: Instant::now() + SEARCHING,
             found: vec![],
             places: HashMap::new(),
-            left_out,
-        })
+            left_out: HashSet::new(),
+        }
     }
 
     fn leave_out(&mut self, item: &Item) -> Result<()> {
@@ -369,6 +368,7 @@ impl<'a> Candidates<'a> {
             || !filters.kinds.is_empty()
             || !filters.extensions.is_empty()
             || !filters.tags.is_empty()
+            || !filters.without_tags.is_empty()
             || filters.modified_after_ms.is_some()
             || filters.modified_before_ms.is_some()
             || filters.min_bytes.is_some()
