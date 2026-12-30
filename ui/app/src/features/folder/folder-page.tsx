@@ -5,7 +5,6 @@ import {
   FileGlyph,
   FileName,
   FolderArt,
-  IconButton,
   ProgressBar,
   ScrollArea,
   VirtualRows,
@@ -14,8 +13,6 @@ import tokens from "@goodfiles/tokens/tokens.json";
 import {
   ArrowClockwise,
   ArrowDown,
-  ArrowLeft,
-  ArrowRight,
   ArrowUp,
   FolderDashed,
   type Icon,
@@ -36,7 +33,8 @@ import {
   useSyncExternalStore,
 } from "react";
 import { SlotContent } from "../../core/app";
-import { runCommand, useCommandEnabled } from "../../core/commands";
+import { CommandButton } from "../../core/command-items";
+import { runCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { keepFocus as keepKeyboard, usesKeyboard } from "../../core/focus";
 import { useLocationName } from "../../core/locations";
@@ -100,9 +98,9 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
     <div className={css.page} style={{ "--covered-bottom": partly ? `${FADE}px` : "0px" }}>
       {/* biome-ignore lint/a11y/noStaticElementInteractions: only keeps the focus where it is */}
       <div className={css.toolbar} onMouseDown={keepFocus}>
-        <ToolButton icon={ArrowLeft} command="frame.back" label="frame.command.back" />
-        <ToolButton icon={ArrowRight} command="frame.forward" label="frame.command.forward" />
-        <ToolButton icon={ArrowClockwise} command="folder.refresh" label="folder.command.refresh" />
+        <CommandButton command="frame.back" />
+        <CommandButton command="frame.forward" />
+        <CommandButton command="folder.refresh" />
         <PathBar crumbs={crumbs} />
         <SlotContent name="toolbar" />
       </div>
@@ -158,18 +156,6 @@ function keepFocus(event: MouseEvent) {
   if (!list || (!list.matches("[role='grid']") && document.activeElement !== list)) return;
   event.preventDefault();
   list.focus({ preventScroll: true });
-}
-
-function ToolButton(props: { icon: Icon; command: string; label: string }) {
-  const { t } = useText();
-  return (
-    <IconButton
-      icon={props.icon}
-      label={t(props.label)}
-      disabled={!useCommandEnabled(props.command)}
-      onClick={() => runCommand(props.command)}
-    />
-  );
 }
 
 /** The list has the keyboard again when a button that had it goes. */

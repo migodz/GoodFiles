@@ -1,6 +1,6 @@
 use super::*;
 use gf_contracts::browse::ChineseCollation;
-use gf_contracts::library::{ItemRecord, ItemRecords, Tag, TagColor, TagList};
+use gf_contracts::library::{ItemRecord, Tag, TagColor, TagList, TaggedItems};
 use gf_contracts::search::{
     EstimateParams, IndexLocation, IndexLocations, IndexPause, IndexState, IndexStatus,
     MatchMethod, RebuildParams, SearchFilters, SearchSort,
@@ -41,6 +41,7 @@ impl Module for Library {
                 id: "7".into(),
                 name: "重要".into(),
                 color: TagColor::Rose,
+                sidebar: true,
             };
             Ok(TagList { tags: vec![tag] })
         });
@@ -54,7 +55,7 @@ impl Module for Library {
             } else {
                 vec![]
             };
-            Ok(ItemRecords { items })
+            Ok(TaggedItems { items, view: None })
         });
     }
 }
