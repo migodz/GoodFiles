@@ -1,4 +1,11 @@
-import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import {
+  type RefObject,
+  type SyntheticEvent,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+} from "react";
 import { play } from "./motion";
 
 /** What something floats beside. A point is where the mouse was. */
@@ -95,7 +102,7 @@ export function keepInside(element: HTMLElement): () => void {
 /**
  * Shows an element with `popover="manual"` above everything else, gives it the keyboard, and
  * closes it with a press elsewhere. The returned function closes it: the keyboard goes back at
- * once, and `onClosed` follows when the element has faded out.
+ * once to the button that opened it, or to where it was before a menu at a point, and `onClosed` follows when the element has faded out.
  */
 export function useFloating(
   ref: RefObject<HTMLElement | null>,
@@ -117,14 +124,17 @@ export function useFloating(
     element.hidePopover();
     if (had && before instanceof HTMLElement) before.focus({ preventScroll: true });
     const fading = element.getAnimations().map((animation) => animation.finished);
-    void Promise.allSettled(fading).then(() => state.current.onClosed());
+    void Promise.allSettled(fading).then(() => {
+      // Whoever took it away may show another one by now, for example at the next right-click.
+      if (element.isConnected) state.current.onClosed();
+    });
   }, [ref]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: it stays where it opened
   useLayoutEffect(() => {
     const element = ref.current;
     if (!element) return;
-    state.current.before = document.activeElement;
+    state.current.before = anchor instanceof Element ? anchor : document.activeElement;
     state.current.closing = false;
     element.showPopover();
     const turned = placeAt(element, boxOf(anchor), placement);
@@ -157,3 +167,17 @@ export function useFloating(
 
   return close;
 }
+
+const stop = (event: SyntheticEvent) => event.stopPropagation();
+
+/** For what floats: a press in it is not one on the row or button that it belongs to. */
+export const keepPresses = {
+  onPointerDown: stop,
+  onPointerUp: stop,
+  onPointerMove: stop,
+  onMouseDown: stop,
+  onMouseUp: stop,
+  onClick: stop,
+  onDoubleClick: stop,
+  onContextMenu: stop,
+};

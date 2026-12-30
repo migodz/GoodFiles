@@ -21,7 +21,7 @@ function pressable(props: Native, hint?: string, keys?: string) {
     ...rest,
     type: rest.type ?? "button",
     ...describe({ describedBy, disabled, reason }),
-    ...(disabled && reason ? null : tip(hint, { keys })),
+    ...(hint && !(disabled && reason) ? tip(hint, { keys }) : null),
     onKeyDown: (event: KeyboardEvent<HTMLButtonElement>) => {
       ignoreHeldKey(event);
       onKeyDown?.(event);

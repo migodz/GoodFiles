@@ -114,6 +114,8 @@ test("the pointer can cross other entries on its way to the next menu", async ({
   const outer = await menu(page, "文件").boundingBox();
   const inner = await menu(page, "打开方式").boundingBox();
   expect(inner?.x).toBe((outer?.x ?? 0) + 272 - 4);
+  expect(inner?.width).toBe(236);
+  expect((await centre(page, "照片")).y).toBe((await centre(page, "打开方式")).y);
   const to = await centre(page, "记事本");
   await page.mouse.move(to.x, to.y, { steps: 12 });
   await expect(menu(page, "打开方式")).toBeVisible();
@@ -134,16 +136,235 @@ test("a menu that is being read shows its entries when they arrive", async ({ pa
   await expect(item(page, "正在读取")).toHaveCount(0);
 });
 
-test("digits choose the first tags", async ({ page }) => {
+test("the keyboard stays in a menu whose entries arrive late", async ({ page }) => {
+  await button(page, "在此处单击右键").click({ button: "right" });
+  await page.keyboard.type("qt");
+  await page.keyboard.press("ArrowRight");
+  await expect(item(page, "正在读取")).toHaveAttribute("data-active");
+  await expect(item(page, "照片")).toHaveAttribute("data-active");
+});
+
+test("a second right-click opens the menu at the new place", async ({ page }) => {
+  const target = button(page, "在此处单击右键");
+  await target.click({ button: "right", position: { x: 60, y: 10 } });
+  await expect(menu(page, "文件")).toBeVisible();
+  // The place is still free: the menu opens to the right of the pointer.
+  await target.click({ button: "right", position: { x: 8, y: 10 } });
+  await page.waitForTimeout(400);
+  await expect(menu(page, "文件")).toBeVisible();
+  await expect(menu(page, "文件")).toBeFocused();
+});
+
+test("right-clicks at the same place keep opening the menu", async ({ page }) => {
+  const target = button(page, "在此处单击右键");
+  for (let count = 0; count < 3; count += 1) {
+    // The corner of the menu is round, so the press is on the page.
+    await target.click({ button: "right", position: { x: 20, y: 12 }, force: true });
+    await page.waitForTimeout(300);
+    await expect(menu(page, "文件")).toBeVisible();
+    await expect(menu(page, "文件")).toBeFocused();
+  }
+});
+
+test("an entry that arrives under the resting pointer can be chosen", async ({ page }) => {
+  await button(page, "在此处单击右键").click({ button: "right" });
+  await item(page, "其他应用").click();
+  const { x, y } = await centre(page, "正在读取");
+  await page.mouse.move(x, y, { steps: 8 });
+  await expect(item(page, "照片")).toBeVisible();
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(last(page)).toHaveText("照片");
+});
+
+test("resting on a heading keeps the menu that it stands in", async ({ page }) => {
+  await button(page, "在此处单击右键").click({ button: "right" });
+  const from = await centre(page, "标签");
+  await page.mouse.move(from.x, from.y);
+  const next = menu(page, "标签");
+  const box = await next.boundingBox();
+  if (!box) throw new Error("No menu");
+  // Over the entry below on its way, then at once on the edge of the menu, which is no entry.
+  await page.mouse.move(from.x + 100, from.y + 22, { steps: 5 });
+  await page.mouse.move(box.x + 60, box.y + 2);
+  await page.waitForTimeout(400);
+  await expect(next).toBeVisible();
+});
+
+test("a ring shows where the keyboard is, but not where the pointer is", async ({ page }) => {
+  const ring = (name: string) =>
+    item(page, name).evaluate((element) => getComputedStyle(element).outlineStyle);
+  await button(page, "新建").focus();
+  await page.keyboard.press("Enter");
+  expect(await ring("文件夹")).toBe("solid");
+  const at = await centre(page, "文本文档");
+  await page.mouse.move(at.x, at.y, { steps: 3 });
+  expect(await ring("文本文档")).toBe("none");
+  await page.keyboard.press("ArrowDown");
+  expect(await ring("从模板新建")).toBe("solid");
+});
+
+test("an entry says why it is not available", async ({ page }) => {
+  const tooltip = page.locator("[class*=tooltip]");
+  await button(page, "新建").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("End");
+  await expect(item(page, "从剪贴板新建")).toHaveAccessibleDescription(
+    "此位置为只读，无法新建文件夹",
+  );
+  await expect(tooltip).toHaveText("此位置为只读，无法新建文件夹");
+  await expect(tooltip).toBeVisible();
+  // Beside the menu, so that its other entries stay free.
+  const [at, tip] = [await menu(page, "新建").boundingBox(), await tooltip.boundingBox()];
+  expect(tip?.x).toBe((at?.x ?? 0) + (at?.width ?? 0) + 6);
+  await page.keyboard.press("ArrowUp");
+  await expect(tooltip).toBeHidden();
+});
+
+test("the reason goes when the pointer takes over from the keyboard", async ({ page }) => {
+  const tooltip = page.locator("[class*=tooltip]");
+  await button(page, "新建").click();
+  const { x, y } = await centre(page, "文本文档");
+  await page.mouse.move(x, y);
+  await page.keyboard.press("End");
+  await expect(tooltip).toBeVisible();
+  await page.mouse.move(x + 6, y, { steps: 2 });
+  await expect(item(page, "文本文档")).toHaveAttribute("data-active");
+  await expect(tooltip).toBeHidden();
+});
+
+test("a tooltip goes together with what it belongs to", async ({ page }) => {
+  const tooltip = page.locator("[class*=tooltip]");
+  await button(page, "复制").focus();
+  await page.keyboard.press("Tab");
+  await expect(tooltip).toBeVisible();
+  // Neither the pointer nor the keyboard says that it is gone.
+  await button(page, "从模板新建").evaluate((element) => element.remove());
+  await expect(tooltip).toBeHidden();
+});
+
+test("a press in a menu is not one on what it belongs to", async ({ page }) => {
+  const presses = page.getByRole("status", { name: "按下次数" });
+  await button(page, "在此处单击右键").click({ button: "right" });
+  await expect(presses).toHaveText("1");
+  const at = await centre(page, "剪切");
+  await page.mouse.move(at.x, at.y, { steps: 3 });
+  await page.mouse.down();
+  await page.mouse.up();
+  await expect(last(page)).toHaveText("剪切");
+  await expect(presses).toHaveText("1");
+});
+
+test("a menu is asked for its later entries once", async ({ page }) => {
+  await button(page, "在此处单击右键").click({ button: "right" });
+  await item(page, "其他应用").click();
+  await page.keyboard.press("ArrowRight");
+  await item(page, "其他应用").click();
+  await expect(page.getByRole("status", { name: "读取次数" })).toHaveText("1");
+});
+
+test("the keyboard goes back to the button that the mouse opened a list with", async ({ page }) => {
+  await button(page, "新建").focus();
+  const select = page.getByRole("combobox", { name: "语言" });
+  await select.click();
+  await page.getByRole("option", { name: "简体中文" }).click();
+  await expect(select).toHaveText("简体中文");
+  await expect(select).toBeFocused();
+  await select.click();
+  await page.mouse.click(700, 6);
+  await expect(page.getByRole("listbox")).toHaveCount(0);
+  await expect(button(page, "新建")).not.toBeFocused();
+});
+
+test("both arrows open a list", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "语言" });
+  for (const key of ["ArrowUp", "Alt+ArrowDown"]) {
+    await page.getByRole("combobox", { name: "语言" }).focus();
+    await page.keyboard.press(key);
+    await expect(list).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(list).toHaveCount(0);
+  }
+});
+
+test("keys do not reach the page behind a menu or a panel", async ({ page }) => {
+  await page.evaluate(() => {
+    addEventListener("keydown", (event) => {
+      document.body.dataset.keys = `${document.body.dataset.keys ?? ""}${event.key} `;
+    });
+  });
+  await button(page, "显示").click();
+  for (const key of ["Delete", "Control+a", "F5", "x"]) await page.keyboard.press(key);
+  await page.keyboard.press("Escape");
+  await button(page, "筛选").click();
+  await page.keyboard.press("F5");
+  // A dialog that the panel was opened in would take it for its own otherwise.
+  await page.evaluate(() => {
+    document.addEventListener(
+      "keydown",
+      (event) =>
+        setTimeout(() => document.body.setAttribute("data-taken", String(event.defaultPrevented))),
+      { capture: true },
+    );
+  });
+  await page.keyboard.press("Escape");
+  await expect(page.locator("body")).toHaveAttribute("data-taken", "true");
+  await expect(page.locator("body")).not.toHaveAttribute("data-keys");
+});
+
+test("a menu closes when the window is left or changes its size", async ({ page }) => {
+  await button(page, "显示").click();
+  await page.evaluate(() => dispatchEvent(new Event("blur")));
+  await expect(menu(page, "显示")).toHaveCount(0);
+  await button(page, "显示").click();
+  await page.setViewportSize({ width: 1000, height: 700 });
+  await expect(menu(page, "显示")).toHaveCount(0);
+  await button(page, "显示").click();
+  await page.mouse.move(700, 600);
+  await page.mouse.wheel(0, 40);
+  await expect(menu(page, "显示")).toHaveCount(0);
+});
+
+test("a held key chooses nothing", async ({ page }) => {
+  await button(page, "新建").focus();
+  await page.keyboard.down("Enter");
+  await page.keyboard.down("Enter");
+  await page.waitForTimeout(200);
+  await expect(menu(page, "新建")).toBeVisible();
+  await expect(last(page)).toHaveText("");
+});
+
+test("a finger opens and closes a menu, however long it rests", async ({ browser, baseURL }) => {
+  const context = await browser.newContext({ hasTouch: true, ...(baseURL && { baseURL }) });
+  const page = await context.newPage();
+  await page.goto(sheet());
+  const target = await button(page, "新建").boundingBox();
+  if (!target) throw new Error("No button");
+  const touch = await context.newCDPSession(page);
+  const points = [{ x: target.x + 20, y: target.y + 12 }];
+  const tap = async (rest: number) => {
+    await touch.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: points });
+    await page.waitForTimeout(rest);
+    await touch.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await page.waitForTimeout(250);
+  };
+  await tap(40);
+  await expect(menu(page, "新建")).toBeVisible();
+  await tap(200);
+  await expect(menu(page, "新建")).toHaveCount(0);
+  await context.close();
+});
+
+test("digits choose the first tags, one after the other", async ({ page }) => {
   await button(page, "在此处单击右键").click({ button: "right" });
   await item(page, "标签").click();
-  const done = page.getByRole("menuitemradio", { name: "已完成" });
-  await expect(done).toContainText("2");
+  await expect(box(page, "已完成")).toContainText("2");
   await page.keyboard.press("2");
-  await expect(menu(page, "文件")).toHaveCount(0);
-  await button(page, "在此处单击右键").click({ button: "right" });
-  await item(page, "标签").click();
-  await expect(done).toBeChecked();
+  await expect(box(page, "已完成")).toBeChecked();
+  await expect(box(page, "紧急")).toBeChecked({ indeterminate: true });
+  await page.keyboard.press("1");
+  await expect(box(page, "重要")).not.toBeChecked();
+  await expect(menu(page, "标签")).toBeVisible();
 });
 
 test("a menu stays inside the window", async ({ page }) => {
@@ -164,8 +385,8 @@ test("a list opens at the chosen value and is as wide as its button", async ({ p
   const list = page.getByRole("listbox", { name: "语言" });
   await expect(list).toBeFocused();
   await expect(list.getByRole("option", { selected: true })).toHaveText("跟随系统");
-  const [button, box] = [await select.boundingBox(), await list.boundingBox()];
-  expect(box?.width).toBeGreaterThanOrEqual(button?.width ?? 0);
+  const [field, box] = [await select.boundingBox(), await list.boundingBox()];
+  expect(box?.width).toBeGreaterThanOrEqual(field?.width ?? 0);
   await page.keyboard.type("jt");
   await page.keyboard.press("Enter");
   await expect(select).toHaveText("简体中文");
@@ -194,6 +415,8 @@ test("a panel keeps Tab inside and gives the keyboard back", async ({ page }) =>
 test("both parts of a split button work on their own", async ({ page }) => {
   await button(page, "保存").first().click();
   await expect(last(page)).toHaveText("保存");
+  await button(page, "更多保存方式").hover();
+  await expect(page.locator("[class*=tooltip]")).toHaveText("更多保存方式");
   await button(page, "更多保存方式").click();
   await item(page, "保存副本").click();
   await expect(last(page)).toHaveText("保存副本");
@@ -212,6 +435,21 @@ test("tooltips wait, then follow the pointer at once", async ({ page }) => {
   await page.mouse.down();
   await expect(tooltip).toBeHidden();
   await page.mouse.up();
+  await button(page, "文件夹").hover();
+  await expect(tooltip).toBeVisible();
+  await page.evaluate(() => document.querySelector("main")?.dispatchEvent(new Event("scroll")));
+  await expect(tooltip).toBeHidden();
+});
+
+test("a name has a tooltip only where it is cut", async ({ page }) => {
+  await page.goto(`/?${new URLSearchParams({ lang: "zh-CN", page: "folder", path: "C:\\" })}`);
+  const tooltip = page.locator("[class*=tooltip]");
+  await page.getByText("归档", { exact: true }).hover();
+  await page.waitForTimeout(700);
+  await expect(tooltip).toBeHidden();
+  await page.getByText("《山与水》", { exact: false }).first().hover();
+  await expect(tooltip).toBeVisible();
+  await expect(tooltip).toContainText(".docx");
 });
 
 test("tooltips say why something is not available, also to the keyboard", async ({ page }) => {

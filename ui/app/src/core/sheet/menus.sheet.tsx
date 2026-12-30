@@ -68,6 +68,8 @@ const texts = {
     last: "上次操作",
     file: "文件",
     fileHint: "在此处单击右键",
+    presses: "按下次数",
+    reads: "读取次数",
     open: "打开",
     openWith: "打开方式",
     apps: ["照片", "画图", "记事本"],
@@ -137,6 +139,8 @@ const texts = {
     last: "Last action",
     file: "File",
     fileHint: "Right-click here",
+    presses: "Presses",
+    reads: "Times read",
     open: "Open",
     openWith: "Open with",
     apps: ["Photos", "Paint", "Notepad"],
@@ -191,6 +195,7 @@ function useMenus() {
   const [kinds, setKinds] = useState<readonly number[]>([1]);
   const [tags, setTags] = useState<readonly number[]>([0]);
   const [asked, setAsked] = useState(false);
+  const [reads, setReads] = useState(0);
   const toggle = (list: readonly number[], at: number) =>
     list.includes(at) ? list.filter((each) => each !== at) : [...list, at];
   const did = (label: string) => ({ label, onSelect: () => setLast(label) });
@@ -208,7 +213,14 @@ function useMenus() {
         { id: "report", ...did(t.report) },
       ],
     },
-    { id: "clipboard", icon: Copy, shortcut: "Ctrl+Shift+V", disabled: true, ...did(t.clipboard) },
+    {
+      id: "clipboard",
+      icon: Copy,
+      shortcut: "Ctrl+Shift+V",
+      disabled: true,
+      reason: t.reason,
+      ...did(t.clipboard),
+    },
   ];
   const one = (id: string, label: string, value: string, set: (id: string) => void) => ({
     id,
@@ -232,7 +244,7 @@ function useMenus() {
     ...t.kinds.map((label, at) => ({
       id: label,
       label,
-      box: true,
+      several: "box" as const,
       note: String(4 - at),
       checked: kinds.includes(at),
       onSelect: () => setKinds(toggle(kinds, at)),
@@ -260,7 +272,8 @@ function useMenus() {
         label,
         icon: <TagDot color={tagColors[at] ?? "gray"} />,
         digit: at + 1,
-        checked: tags.includes(at),
+        several: "tick" as const,
+        checked: at === 2 ? ("mixed" as const) : tags.includes(at),
         onSelect: () => setTags(toggle(tags, at)),
       })),
     },
@@ -269,7 +282,10 @@ function useMenus() {
       id: "others",
       label: t.otherApps,
       icon: List,
-      onOpen: () => setTimeout(setAsked, 400, true),
+      onOpen: () => {
+        setReads((count) => count + 1);
+        setTimeout(setAsked, 400, true);
+      },
       items: asked
         ? t.apps.map((label) => ({ id: label, ...did(label) }))
         : [{ id: "loading", label: t.loading, disabled: true }],
@@ -277,7 +293,7 @@ function useMenus() {
     "divider",
     { id: "remove", icon: Trash, shortcut: "Delete", danger: true, ...did(t.remove) },
   ];
-  return { create, sorting, showing, context, last, did };
+  return { create, sorting, showing, context, last, reads, did };
 }
 
 export default function Menus() {
@@ -313,7 +329,8 @@ function Closed() {
 
 function Buttons() {
   const t = useSample(texts);
-  const { create, sorting, showing, context, last, did } = useMenus();
+  const { create, sorting, showing, context, last, reads, did } = useMenus();
+  const [presses, setPresses] = useState(0);
   const [point, setPoint] = useState<{ x: number; y: number }>();
   return (
     <Section title={t.menus}>
@@ -328,7 +345,7 @@ function Buttons() {
         <MenuButton label={t.sort} entries={sorting}>
           {(trigger) => <IconButton icon={SortAscending} label={t.sort} {...trigger} />}
         </MenuButton>
-        <MenuButton label={t.show} entries={showing} align="end">
+        <MenuButton label={t.show} entries={showing}>
           {(trigger) => <Button {...trigger}>{t.show}</Button>}
         </MenuButton>
         <MenuButton label={t.disabled} entries={create}>
@@ -356,26 +373,41 @@ function Buttons() {
         >
           {t.save}
         </SplitButton>
+        <SplitButton
+          variant="primary"
+          menuLabel={t.more}
+          entries={[{ id: "copy", ...did(t.saveCopy) }]}
+        >
+          {t.save}
+        </SplitButton>
+        <SplitButton menuLabel={t.more} entries={[]} disabled reason={t.reason}>
+          {t.save}
+        </SplitButton>
       </Line>
       <Line name={t.file}>
-        <Button
-          icon={Folder}
-          onContextMenu={(event) => {
-            event.preventDefault();
-            setPoint({ x: event.clientX, y: event.clientY });
-          }}
-        >
-          {t.fileHint}
-        </Button>
-        {point && (
-          <Menu
-            key={`${point.x} ${point.y}`}
-            label={t.file}
-            entries={context}
-            anchor={point}
-            onClose={() => setPoint(undefined)}
-          />
-        )}
+        <div onPointerDown={() => setPresses(presses + 1)}>
+          <Button
+            icon={Folder}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setPoint({ x: event.clientX, y: event.clientY });
+            }}
+          >
+            {t.fileHint}
+          </Button>
+          {point && (
+            <Menu
+              label={t.file}
+              entries={context}
+              anchor={point}
+              onClose={() => setPoint(undefined)}
+            />
+          )}
+        </div>
+        <span>{t.presses}</span>
+        <output aria-label={t.presses}>{presses}</output>
+        <span>{t.reads}</span>
+        <output aria-label={t.reads}>{reads}</output>
       </Line>
       <Line name={t.last}>
         <output aria-label={t.last}>{last}</output>
@@ -396,6 +428,7 @@ function Panels() {
         <Select
           label={t.small}
           size="small"
+          width={132}
           options={languages}
           value={language}
           onChange={setLanguage}
@@ -405,6 +438,7 @@ function Panels() {
         <Select
           label={t.disabled}
           disabled
+          reason={t.reason}
           options={languages}
           value={language}
           onChange={setLanguage}

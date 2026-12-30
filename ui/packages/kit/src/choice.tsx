@@ -77,7 +77,7 @@ export interface Option<T extends string> {
   /** Key that chooses it, at the end of a card of `RadioGroup`. */
   hint?: string;
   disabled?: boolean;
-  /** Why it is not available, for `Segmented`. A detail says so itself. */
+  /** Why it is not available, for `Segmented` and `Select`. A detail says so itself. */
   reason?: string;
 }
 
