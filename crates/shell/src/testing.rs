@@ -95,6 +95,15 @@ impl Drop for Folder {
     }
 }
 
+/// The commands of this crate, and where windows accept drops.
+pub fn run(folder: &Folder) -> (Runtime, Events, crate::Drops) {
+    let events = Events::default();
+    let shell = Shell::at(folder.path());
+    let drops = shell.drops();
+    let runtime = Builder::new().module(shell).build(Arc::new(events.clone()));
+    (runtime, events, drops)
+}
+
 type Sent = Vec<(&'static str, EventData)>;
 
 /// What the interface would get, in its order.
@@ -137,10 +146,19 @@ impl Events {
         sent
     }
 
+    /// The events of one type.
+    pub fn of<E: Event>(&self) -> Vec<E> {
+        typed(&self.all())
+    }
+
     /// The first event of a type that `wanted` accepts, which may still have to come.
     pub fn next<E: Event>(&self, wanted: impl Fn(&E) -> bool) -> E {
         let sent = self.wait(|sent| typed(sent).iter().any(&wanted));
         typed(&sent).into_iter().find(wanted).unwrap()
+    }
+
+    pub fn forget(&self) {
+        self.0.0.lock().unwrap().clear();
     }
 
     /// Waits until `enough` holds, and fails after ten seconds.

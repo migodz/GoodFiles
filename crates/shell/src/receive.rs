@@ -4,36 +4,48 @@
 use crate::data::{self, Medium};
 use crate::incoming::{self, Incoming};
 use crate::language::Language;
+use crate::native::verbatim;
 use crate::sta::Apartment;
 use crate::{clipboard, items};
 use gf_contracts::shell::{Receive, ReceiveFiles, ReceiveFrom, Received, StopReceiving};
-use gf_contracts::{Empty, ErrorCode, ErrorInfo, path_text};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo, path_from_text, path_text};
 use gf_runtime::{Builder, CancelToken, Context, Result, WindowId};
 use std::collections::{HashMap, HashSet};
+use std::ffi::c_void;
 use std::fs::File;
 use std::io::Write;
+use std::marker::PhantomData;
+use std::mem::ManuallyDrop;
 use std::os::windows::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
-use windows::Win32::Foundation::{E_FAIL, GENERIC_WRITE};
+use windows::Win32::Foundation::{E_FAIL, GENERIC_WRITE, HANDLE, S_OK};
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_ContainerFormatPng, IWICImagingFactory, WICBitmapEncoderNoCache,
     WICDecodeMetadataCacheOnDemand,
 };
+use windows::Win32::Storage::FileSystem::{
+    COPY_FILE_FAIL_IF_EXISTS, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW,
+    LPPROGRESS_ROUTINE_CALLBACK_REASON, PROGRESS_CANCEL, PROGRESS_CONTINUE,
+};
+use windows::Win32::System::Com::Marshal::{
+    CoMarshalInterThreadInterfaceInStream, CoReleaseMarshalData,
+};
 use windows::Win32::System::Com::StructuredStorage::{
-    IStorage, STGFMT_DOCFILE, StgCreateStorageEx,
+    CoGetInterfaceAndReleaseStream, IStorage, STGFMT_DOCFILE, StgCreateStorageEx,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IDataObject, IStream, STGC_DEFAULT, STGM_CREATE,
     STGM_READWRITE, STGM_SHARE_EXCLUSIVE, STREAM_SEEK_SET, TYMED_HGLOBAL, TYMED_ISTORAGE,
     TYMED_ISTREAM,
 };
-use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5};
+use windows::Win32::System::Ole::{CF_DIB, CF_DIBV5, DROPEFFECT};
 use windows::Win32::UI::Shell::{
     CFSTR_FILECONTENTS, CFSTR_FILEDESCRIPTORW, CFSTR_UNTRUSTEDDRAGDROP, CFSTR_ZONEIDENTIFIER,
+    IDataObjectAsyncCapability,
 };
-use windows::core::{HSTRING, Interface};
+use windows::core::{HSTRING, IUnknown, Interface};
 
 /// Read at once. Stopping waits for one of these at most.
 const PIECE: usize = 256 * 1024;
@@ -155,6 +167,36 @@ impl Receiver {
         Ok(())
     }
 
+    /// Begins to fetch what is dropped. Call on the window thread, within the drop. A source
+    /// that cannot go on after the drop has to be waited for, see [`Fetch::must_wait`].
+    pub fn fetch_drop(
+        self: &Arc<Self>,
+        window: WindowId,
+        data: &IDataObject,
+        effect: DROPEFFECT,
+    ) -> windows::core::Result<Fetch> {
+        let passed = Passed::new(data)?;
+        let operation = Operation::begin(data, effect);
+        let must_wait = operation.is_none();
+        let job = self.fetch(move |use_it| {
+            // Ends in every case, also when something panics.
+            let mut operation = operation;
+            let result = passed
+                .take()
+                .map_err(|cause| items::error(&cause))
+                .and_then(|data| use_it(&data));
+            if let Some(operation) = &mut operation {
+                operation.succeeded = result.is_ok();
+            }
+            result
+        });
+        let before = self.jobs().dropped.insert(window, job.clone());
+        if let Some(before) = before {
+            before.stop();
+        }
+        Ok(Fetch { job, must_wait })
+    }
+
     /// Runs on a thread of its own, because the other application can take any time. `open`
     /// gives the data to its argument.
     fn fetch(
@@ -166,10 +208,12 @@ impl Receiver {
         std::thread::spawn(move || {
             // Also when this thread panics: a drop may be waiting.
             let done = Finish(&job);
-            let result = Apartment::enter().and_then(|_apartment| {
+            // `open` runs in every case: it may have to end what the drop began.
+            let use_it = |data: &IDataObject| {
                 let folder = this.temporary.next()?;
-                open(&|data| this.fetch_all(&job, data, &folder))
-            });
+                this.fetch_all(&job, data, &folder)
+            };
+            let result = Apartment::enter().and_then(|_apartment| open(&use_it));
             done.0.finish(result.err());
         });
         kept
@@ -181,6 +225,10 @@ impl Receiver {
             .ok()
             .and_then(|medium| Some(incoming::read(&medium.memory()?)))
             .unwrap_or_default();
+        let paths = data::paths(data).unwrap_or_default();
+        if entries.is_empty() && !paths.is_empty() {
+            return copy_all(job, &paths, folder);
+        }
         if entries.is_empty() {
             let made = if let Some(text) = data::text(data) {
                 save_text(&text, folder, self.language.choose("文本", "Text"))
@@ -228,6 +276,95 @@ impl Receiver {
         folders.retain(|folder| !incomplete.contains(folder));
         job.state().paths.extend(folders);
         error.map_or(Ok(()), Err)
+    }
+}
+
+/// An object of another application on its way to another thread. Calls from there go to that
+/// application directly and need nothing from the thread where the object came in.
+pub struct Passed<T>(IStream, PhantomData<T>);
+
+// SAFETY: the stream is memory that any thread may read, made for this purpose.
+unsafe impl<T> Send for Passed<T> {}
+
+impl<T: Interface> Passed<T> {
+    pub fn new(object: &T) -> windows::core::Result<Self> {
+        // SAFETY: a plain call.
+        let object =
+            unsafe { CoMarshalInterThreadInterfaceInStream(&T::IID, &object.cast::<IUnknown>()?) };
+        Ok(Self(object?, PhantomData))
+    }
+
+    /// Call on the other thread.
+    pub fn take(self) -> windows::core::Result<T> {
+        // SAFETY: a plain call on what `new` made. It releases the stream, so that must not
+        // happen here again.
+        unsafe { CoGetInterfaceAndReleaseStream(&ManuallyDrop::new(self).0) }
+    }
+}
+
+/// Not taken: the object must not be kept for ever.
+impl<T> Drop for Passed<T> {
+    fn drop(&mut self) {
+        // SAFETY: plain calls on what `new` made.
+        unsafe {
+            let _ = self.0.Seek(0, STREAM_SEEK_SET, None);
+            let _ = CoReleaseMarshalData(&self.0);
+        }
+    }
+}
+
+/// Makes the source go on after the drop, until this ends on the thread that uses the data.
+struct Operation {
+    source: Option<Passed<IDataObjectAsyncCapability>>,
+    effect: DROPEFFECT,
+    succeeded: bool,
+}
+
+impl Operation {
+    /// `None` when the source gives nothing out after the drop.
+    fn begin(data: &IDataObject, effect: DROPEFFECT) -> Option<Self> {
+        let source: IDataObjectAsyncCapability = data.cast().ok()?;
+        // SAFETY: a plain call.
+        let able = unsafe { source.GetAsyncMode() };
+        if !able.is_ok_and(|able| able.as_bool()) {
+            return None;
+        }
+        // First, because without this nobody could end the operation.
+        let passed = Passed::new(&source).ok()?;
+        // SAFETY: as above.
+        unsafe { source.StartOperation(None) }.ok()?;
+        Some(Self {
+            source: Some(passed),
+            effect,
+            succeeded: false,
+        })
+    }
+}
+
+impl Drop for Operation {
+    fn drop(&mut self) {
+        let source = self.source.take().and_then(|source| source.take().ok());
+        let Some(source) = source else { return };
+        let code = if self.succeeded { S_OK } else { E_FAIL };
+        // SAFETY: ends what `StartOperation` began.
+        let _ = unsafe { source.EndOperation(code, None, self.effect.0) };
+    }
+}
+
+/// What a drop has begun to fetch.
+pub struct Fetch {
+    job: Arc<Job>,
+    /// The source gives the data out only until the drop returns.
+    pub must_wait: bool,
+}
+
+impl Fetch {
+    pub fn finished(&self) -> bool {
+        self.job.state().finished
+    }
+
+    pub fn stop(&self) {
+        self.job.stop();
     }
 }
 
@@ -352,6 +489,90 @@ fn fetch_one(
         return Err(error);
     }
     Ok(path)
+}
+
+/// Files that have a path, but that the source deletes after the drop.
+fn copy_all(job: &Job, paths: &[String], folder: &Path) -> Result<()> {
+    let mut error = None;
+    for path in paths {
+        job.cancel.check()?;
+        let from = path_from_text(path);
+        let name = from.file_name().ok_or(ErrorCode::InvalidName)?;
+        let to = unused(folder.join(name));
+        match copy_item(job, &from, &to) {
+            // Shown only when it is complete.
+            Ok(()) => job.state().paths.push(to),
+            Err(cause) if matches!(cause.code, ErrorCode::Cancelled | ErrorCode::DiskFull) => {
+                return Err(cause);
+            }
+            Err(cause) => {
+                error.get_or_insert(cause);
+            }
+        }
+    }
+    error.map_or(Ok(()), Err)
+}
+
+/// Also what belongs to a file beside its contents, such as the mark of a download.
+fn copy_item(job: &Job, from: &Path, to: &Path) -> Result<()> {
+    let at = |error: std::io::Error| ErrorInfo::from_io(&error).at(path_text(from));
+    let kind = std::fs::symlink_metadata(from).map_err(at)?.file_type();
+    if kind.is_symlink() {
+        // Leads to somewhere else, which nobody has dragged.
+        return Err(ErrorInfo::new(ErrorCode::Unsupported).at(path_text(from)));
+    }
+    if kind.is_dir() {
+        std::fs::create_dir(to).map_err(at)?;
+        for entry in std::fs::read_dir(from).map_err(at)? {
+            let name = entry.map_err(at)?.file_name();
+            copy_item(job, &from.join(&name), &to.join(&name))?;
+        }
+        return Ok(());
+    }
+    let mut copying = Copying { job, done: 0 };
+    // SAFETY: the texts and `copying` live until the call returns, which calls `copied` on
+    // this thread in the meantime.
+    let result = unsafe {
+        CopyFileExW(
+            &verbatim(from),
+            &verbatim(to),
+            Some(copied),
+            Some((&raw mut copying).cast()),
+            None,
+            COPY_FILE_FAIL_IF_EXISTS,
+        )
+    };
+    job.cancel.check()?;
+    result.map_err(|cause| items::error(&cause).at(path_text(from)))
+}
+
+struct Copying<'a> {
+    job: &'a Job,
+    /// Of this file, as far as it is reported.
+    done: i64,
+}
+
+unsafe extern "system" fn copied(
+    _: i64,
+    done: i64,
+    _: i64,
+    _: i64,
+    _: u32,
+    _: LPPROGRESS_ROUTINE_CALLBACK_REASON,
+    _: HANDLE,
+    _: HANDLE,
+    copying: *const c_void,
+) -> COPYPROGRESSROUTINE_PROGRESS {
+    // SAFETY: `copy_item` passes its value, which nobody else uses in the meantime.
+    let copying = unsafe { &mut *copying.cast_mut().cast::<Copying>() };
+    copying.job.add((done - copying.done).max(0) as usize);
+    copying.done = done;
+    if copying.job.cancel.is_cancelled() {
+        // Windows deletes the part that is there.
+        PROGRESS_CANCEL
+    } else {
+        PROGRESS_CONTINUE
+    }
 }
 
 /// `name (2).txt` when `name.txt` was sent before.

@@ -17,6 +17,8 @@ mod details;
 #[cfg(windows)]
 mod device;
 #[cfg(windows)]
+mod drag;
+#[cfg(windows)]
 mod drives;
 #[cfg(windows)]
 mod eject;
@@ -93,6 +95,9 @@ mod volume_name;
 #[cfg(windows)]
 mod watch;
 
+#[cfg(windows)]
+pub use drag::Drops;
+
 use gf_runtime::{Builder, Context, Module, WindowId};
 use std::sync::Arc;
 
@@ -102,6 +107,8 @@ pub struct Shell {
     asked: asked::Asked,
     #[cfg(windows)]
     clipboard: Arc<clipboard::Clipboard>,
+    #[cfg(windows)]
+    drops: Drops,
     #[cfg(windows)]
     language: Arc<language::Language>,
     #[cfg(windows)]
@@ -130,12 +137,18 @@ impl Shell {
         Self {
             asked: asked::Asked::default(),
             clipboard: Arc::default(),
+            drops: Drops::new(receiver.clone(), language.clone()),
             language,
             receiver,
             removals: Arc::default(),
             replacer: replace::Replacer::new(data),
             watch: watch::Watch::default(),
         }
+    }
+
+    /// For the application, which says when a window can accept drops.
+    pub fn drops(&self) -> Drops {
+        self.drops.clone()
     }
 }
 
@@ -152,6 +165,7 @@ impl Module for Shell {
             apps::register(builder);
             clipboard::register(&self.clipboard, builder);
             details::register(builder, &self.asked, &self.replacer);
+            drag::register(&self.drops, builder);
             eject::register(builder, &self.removals);
             explorer::register(builder);
             facts::register(builder, &self.asked);
@@ -194,6 +208,7 @@ impl Module for Shell {
         #[cfg(windows)]
         {
             self.asked.stop(window);
+            self.drops.window_closed(window);
             self.receiver.window_closed(window);
         }
     }

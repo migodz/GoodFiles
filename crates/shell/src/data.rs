@@ -22,7 +22,7 @@ use windows::Win32::System::Memory::{
 };
 use windows::Win32::System::Ole::{
     CF_DIB, CF_DIBV5, CF_HDROP, CF_UNICODETEXT, DROPEFFECT, DROPEFFECT_COPY, DROPEFFECT_LINK,
-    DROPEFFECT_MOVE, ReleaseStgMedium,
+    DROPEFFECT_MOVE, DROPEFFECT_NONE, ReleaseStgMedium,
 };
 use windows::Win32::UI::Shell::{
     BHID_DataObject, CFSTR_FILEDESCRIPTORW, CFSTR_PREFERREDDROPEFFECT,
@@ -304,6 +304,31 @@ pub fn has_picture(data: &IDataObject) -> bool {
     has(data, format(PNG)) || has(data, CF_DIBV5.0) || has(data, CF_DIB.0)
 }
 
+pub fn effect_of(effect: TransferEffect) -> DROPEFFECT {
+    match effect {
+        TransferEffect::Copy => DROPEFFECT_COPY,
+        TransferEffect::Move => DROPEFFECT_MOVE,
+        TransferEffect::Link => DROPEFFECT_LINK,
+    }
+}
+
+pub fn effects_of(effects: &[TransferEffect]) -> DROPEFFECT {
+    effects
+        .iter()
+        .fold(DROPEFFECT_NONE, |all, &effect| all | effect_of(effect))
+}
+
+pub fn effects_in(effects: DROPEFFECT) -> Vec<TransferEffect> {
+    [
+        TransferEffect::Copy,
+        TransferEffect::Move,
+        TransferEffect::Link,
+    ]
+    .into_iter()
+    .filter(|&effect| effects.contains(effect_of(effect)))
+    .collect()
+}
+
 /// Places of items, found on one thread and used on another one: finding them reads the disk.
 pub struct Places(Vec<Place>);
 
@@ -536,6 +561,13 @@ pub mod tests {
         assert_eq!(of(2), TransferEffect::Move);
         assert_eq!(of(4), TransferEffect::Link);
         assert_eq!(of(0), TransferEffect::Copy);
+    }
+
+    #[test]
+    fn allowed_effects_survive_the_way_through_windows() {
+        let effects = [TransferEffect::Copy, TransferEffect::Link];
+        assert_eq!(effects_in(effects_of(&effects)), effects);
+        assert!(effects_in(DROPEFFECT(0x8000_0000)).is_empty());
     }
 
     #[test]

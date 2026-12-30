@@ -123,6 +123,21 @@ pub fn verbatim(path: &Path) -> HSTRING {
     HSTRING::from(text.as_os_str())
 }
 
+/// The usual form of a verbatim path, which the shell expects.
+pub fn plain(path: &Path) -> PathBuf {
+    let text: Vec<u16> = path.as_os_str().encode_wide().collect();
+    let has = |start: &str| text.starts_with(&start.encode_utf16().collect::<Vec<_>>());
+    if has(r"\\?\UNC\") {
+        let mut plain = OsString::from(r"\\");
+        plain.push(OsString::from_wide(&text[8..]));
+        plain.into()
+    } else if has(r"\\?\") && text.get(5) == Some(&u16::from(b':')) {
+        OsString::from_wide(&text[4..]).into()
+    } else {
+        path.to_owned()
+    }
+}
+
 /// Slashes mean nothing in the verbatim form.
 fn slashes(mut text: Vec<u16>) -> Vec<u16> {
     for unit in &mut text {
@@ -202,6 +217,21 @@ mod tests {
             (r"a\b", r"a\b"),
         ] {
             assert_eq!(verbatim(Path::new(path)).to_string(), expected);
+        }
+    }
+
+    #[test]
+    fn verbatim_paths_become_plain_ones() {
+        for (path, expected) in [
+            (r"\\?\D:\工作\a", r"D:\工作\a"),
+            (r"\\?\UNC\server\share\a", r"\\server\share\a"),
+            (r"D:\a", r"D:\a"),
+            (
+                r"\\?\Volume{12345678-0000-0000-0000-100000000000}\a",
+                r"\\?\Volume{12345678-0000-0000-0000-100000000000}\a",
+            ),
+        ] {
+            assert_eq!(plain(Path::new(path)), Path::new(expected));
         }
     }
 

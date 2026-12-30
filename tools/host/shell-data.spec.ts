@@ -107,6 +107,12 @@ test("a copied picture becomes a file until the application ends", async () => {
   app = await start();
 });
 
+test("a drag without a pressed button does not begin", async () => {
+  const items = [{ kind: "path" as const, path: file }];
+  const { effect } = await request(app.page, "shell.beginDrag", { items, allowed: ["copy"] });
+  expect(effect).toBeNull();
+});
+
 test("copied files can be pasted after the application has ended", async () => {
   const items = [{ kind: "path" as const, path: file }];
   await request(app.page, "shell.setClipboard", { items, effect: "copy" });
