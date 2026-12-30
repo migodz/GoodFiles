@@ -67,7 +67,18 @@ const report = (promise: Promise<unknown>): void => {
 };
 
 export function changeTag(id: string, change: Partial<Omit<Tag, "id">>): void {
-  report(changeTags((tags) => tags.map((tag) => (tag.id === id ? { ...tag, ...change } : tag))));
+  const { name } = change;
+  const isNamed = (tag: Tag) =>
+    name !== undefined && tag.id !== id && tagKey(tag.name) === tagKey(name);
+  const apply = (tags: readonly Tag[]) =>
+    // Another window can have used the name a moment ago.
+    tags.some(isNamed) ? tags : tags.map((tag) => (tag.id === id ? { ...tag, ...change } : tag));
+  report(
+    changeTags(apply).then(() => {
+      if (name === undefined || !tagsNow().some(isNamed)) return;
+      showNotice({ kind: "error", text: "tags.nameExists", values: { name } });
+    }),
+  );
 }
 
 /** Returns its new place, `null` when it stays where it is. */
@@ -101,7 +112,7 @@ export async function createTag(name: string, color: TagColor, sidebar: boolean)
   selectTag(await added);
 }
 
-export const undoable = (change: string | null): Pick<Notice, "action"> =>
+export const undoable = (change: string | null, onUndone?: () => void): Pick<Notice, "action"> =>
   change === null
     ? {}
     : {
@@ -109,6 +120,7 @@ export const undoable = (change: string | null): Pick<Notice, "action"> =>
           label: "tags.undo",
           run: async () => {
             await call("library.revertTags", { change });
+            onUndone?.();
           },
         },
       };
@@ -127,18 +139,26 @@ const merged = new Map<string, string>();
 /** The tag that has the items of a merged one, `null` when it was not merged. */
 export function mergedInto(id: string): string | null {
   const exists = (tag: string) => tagsNow().some((each) => each.id === tag);
+  // Merging back after an undo can lead round in a circle.
+  const passed = new Set<string>([id]);
   let target = merged.get(id);
-  while (target !== undefined && !exists(target)) target = merged.get(target);
+  while (target !== undefined && !exists(target)) {
+    if (passed.has(target)) return null;
+    passed.add(target);
+    target = merged.get(target);
+  }
   return target ?? null;
 }
 
 export async function mergeInto(from: Tag, into: Tag): Promise<void> {
   setState({ selected: into.id });
   merged.set(from.id, into.id);
+  merged.delete(into.id);
   const change = await mergeTags(from.id, into.id).catch((error: unknown) => {
     merged.delete(from.id);
     throw error;
   });
   const values = { name: from.name, target: into.name };
-  showNotice({ kind: "success", text: "tags.merged", values, ...undoable(change) });
+  const undo = undoable(change, () => merged.delete(from.id));
+  showNotice({ kind: "success", text: "tags.merged", values, ...undo });
 }

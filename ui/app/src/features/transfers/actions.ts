@@ -9,11 +9,20 @@ import { transfersOf } from "./model";
 export const pauseTask = (task: TaskId) => call("ops.pause", { task }).catch(unlessEnded(task));
 export const resumeTask = (task: TaskId) => call("ops.resume", { task }).catch(unlessEnded(task));
 
+const succeeds = (answer: Promise<unknown>): Promise<boolean> =>
+  answer.then(
+    () => true,
+    (error: unknown) => {
+      showError(error);
+      return false;
+    },
+  );
+
 /** `null` stands for all items that failed. */
 export const retry = (task: TaskId, failures: number[] | null) =>
-  call("ops.retryFailed", { task, failures }).catch(showError);
+  succeeds(call("ops.retryFailed", { task, failures }));
 export const skip = (task: TaskId, failures: number[]) =>
-  call("ops.skipFailed", { task, failures }).catch(showError);
+  succeeds(call("ops.skipFailed", { task, failures }));
 
 export async function elevate(task: TaskId, failures: number[] | null): Promise<void> {
   try {

@@ -4,6 +4,9 @@ import { connect } from "../../core/bridge";
 import { sampleStatus } from "./sample";
 import { followTasks, receiveStatus, startOperation, useTasks, whenEnded } from "./tasks";
 
+// Nothing has the keyboard.
+vi.stubGlobal("document", { activeElement: null });
+
 const status = (task: number, state: OperationState, doneBytes = 0) =>
   sampleStatus({ task, state, doneBytes, totalBytes: 100, bytesPerSecond: 10, remainingMs: 1000 });
 

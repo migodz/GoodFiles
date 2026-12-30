@@ -75,6 +75,8 @@ test("items of an earlier visit are found by their names in a large folder", () 
   expect([...listing.find(names)]).toEqual([77_777, 5]);
   expect(listing.find(new Set(["照片.jpg"]))).toHaveLength(0);
   expect(listing.find(listing.names(listing.ids()))).toHaveLength(count);
+  expect(listing.has("照片_77777.JPG")).toBe(true);
+  expect(listing.has("照片_100000.jpg")).toBe(false);
   expect(listing.kinds(Uint32Array.of(5, 77_777))).toEqual(new Set(["image"]));
   expect(listing.kinds(listing.ids()).size).toBe(1);
 });
@@ -94,4 +96,33 @@ test("the memory of replaced and closed entries is given back at once", () => {
   // The host may have sent more before it heard that the folder is closed.
   expect(listing.apply(entries(3, "c"))).toBe(false);
   expect(listing.entry(0)).toBeNull();
+});
+
+test("whether a name is taken does not depend on the letter case", () => {
+  const listing = new Listing(1);
+  const named = (names: string[]) =>
+    listing.apply(
+      decodeFrame(
+        encodeEntries(
+          1,
+          1,
+          0,
+          names.map((name) => ({ name, kind: "other" as const })),
+        ),
+      ),
+    );
+  const show = (order: number[]) =>
+    listing.apply(decodeFrame(encodeOrder(1, 1, 2, Uint32Array.from(order), true)));
+  named(["Readme.MD", "ÉTÉ"]);
+  show([1]);
+  expect(listing.has("été")).toBe(true);
+  expect(listing.has("ét")).toBe(false);
+  // Not among what is shown.
+  expect(listing.has("readme.md")).toBe(false);
+  show([0, 1]);
+  expect(listing.has("readme.md")).toBe(true);
+  // One letter that becomes two in lower case, before another name.
+  named(["İzmir", "Readme.MD"]);
+  expect(listing.has("README.md")).toBe(true);
+  expect(listing.has("İZMIR")).toBe(true);
 });

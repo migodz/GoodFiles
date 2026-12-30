@@ -21,7 +21,7 @@ import { PathText, useListDate } from "../operations/path-text";
 import { parentPath } from "../operations/paths";
 import { Picture } from "../operations/pictures";
 import css from "./bin-list.module.css";
-import { picturedOf, type SelectHow, select, sortBy, useBin } from "./store";
+import { openSelected, picturedOf, type SelectHow, select, sortBy, useBin } from "./store";
 
 const compact = matchMedia(`(max-height: ${tokens.layout.compactHeight - 1}px)`);
 const watchCompact = (changed: () => void) => {
@@ -83,6 +83,12 @@ export function BinList({ scroller }: { scroller: RefObject<HTMLDivElement | nul
       event.preventDefault();
       setKeyboard(true);
       return select(current, "toggle");
+    }
+    if (event.key === "Enter" && !event.ctrlKey && !event.shiftKey) {
+      event.preventDefault();
+      if (selection.size === 0) select(current, "only");
+      if (!event.repeat) openSelected();
+      return;
     }
     const page = Math.floor((scroller.current?.clientHeight ?? 0) / rowHeight) - 1;
     // The first arrow key selects the item that the keyboard is at.
@@ -168,6 +174,7 @@ export function BinList({ scroller }: { scroller: RefObject<HTMLDivElement | nul
           entries={tidyEntries([
             commandEntry("recycle-bin.restore", t),
             commandEntry("recycle-bin.restoreTo", t),
+            commandEntry("recycle-bin.properties", t),
             "divider",
             commandEntry("recycle-bin.deletePermanently", t, { danger: true }),
           ])}
@@ -217,6 +224,7 @@ const Row = memo(function Row({ row, item, selected, many, above, below, current
       onClick={(event) => {
         if (selected && howOf(event) === "only") select(row, "only");
       }}
+      onDoubleClick={(event) => howOf(event) === "only" && openSelected()}
     >
       <span role="gridcell" className={css.name}>
         <Picture of={picturedOf(item)} width={24} height={24} glyph={24} />

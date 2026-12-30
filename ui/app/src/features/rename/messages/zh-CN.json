@@ -16,6 +16,7 @@
   "rename.caseTarget": "范围",
   "rename.changeCase": "更改大小写",
   "rename.charCount": "字符数",
+  "rename.checkAgain": "重新检查",
   "rename.close": "关闭",
   "rename.command.apply": "应用批量重命名",
   "rename.command.close": "关闭批量重命名",
@@ -60,11 +61,13 @@
   "rename.rowProblem": "{from}，新名称：{to}。{problem}",
   "rename.rules": "命名规则",
   "rename.selectAll": "全选",
+  "rename.stopped": "已停止。已重命名 {count} 个项目，其余项目未更改。",
   "rename.text": "文字",
   "rename.title": "批量重命名",
   "rename.to.capitalize": "首字母大写",
   "rename.to.lower": "小写",
   "rename.to.upper": "大写",
+  "rename.unchecked": "无法检查新名称。请重新检查后再应用。",
   "rename.undoHint": "应用后可按 {shortcut} 撤销",
   "rename.unreadable": "名称包含无效字符，无法批量重命名此项目。"
 }

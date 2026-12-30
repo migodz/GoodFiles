@@ -24,6 +24,7 @@
   "properties.editRating": "Rating",
   "properties.editTitle": "Title",
   "properties.hidden": "Hidden",
+  "properties.inRecycleBin": "Restore the item to change this.",
   "properties.location": "Location",
   "properties.modified": "Modified",
   "properties.moment": "{date}, {time}",

@@ -280,6 +280,69 @@ test("what lacked the rights is tried again as administrator", async ({ page }) 
   expect(await sentTo(page, "ops.retryElevated")).toHaveLength(1);
 });
 
+test("what did not reach everything in a folder is saved again", async ({ page }) => {
+  await openFolder(page, "denied-partly");
+  await openOf(page, "版式设计");
+  await page.getByRole("switch", { name: "Read-only" }).click();
+  await page.getByRole("checkbox", { name: "Also apply to subfolders and files" }).click();
+  await button(page, "Save").click();
+  await expect(properties(page).getByRole("alert")).toBeVisible();
+  // The folder itself has it by now.
+  await expect(page.getByRole("switch", { name: "Read-only" })).toBeChecked();
+  await button(page, "Save").click();
+  await expect.poll(() => started(page)).toHaveLength(2);
+  await expect(properties(page).getByRole("alert")).toBeVisible();
+  await button(page, "Cancel").click();
+  await expect(question(page)).toBeVisible();
+});
+
+test("details of several files show how far they are, and can be stopped", async ({ page }) => {
+  await page.goto(
+    `/?lang=en&page=folder&path=${encodeURIComponent(FOLDER)}&rows=200&state=slow-details`,
+  );
+  await expect(page.getByRole("grid")).toBeVisible();
+  await row(page, "docx").first().click();
+  await page.keyboard.press("Shift+End");
+  await page.keyboard.press("Alt+Enter");
+  await page.getByRole("textbox", { name: "Title" }).fill("秋季");
+  await button(page, "Save").click();
+  await expect(properties(page).getByRole("progressbar")).toBeVisible();
+  await button(page, "Stop").click();
+  await expect(button(page, "Save")).toBeEnabled();
+  const sent = (await sentTo(page, "shell.setFileDetails")).length;
+  expect(sent).toBeLessThan(6);
+  await page.waitForTimeout(500);
+  expect(await sentTo(page, "shell.setFileDetails")).toHaveLength(sent);
+  // It is still there to be saved.
+  await expect(page.getByRole("textbox", { name: "Title" })).toHaveValue("秋季");
+  await button(page, "Save").click();
+  await expect
+    .poll(async () => (await sentTo(page, "shell.setFileDetails")).length)
+    .toBeGreaterThan(sent);
+});
+
+test("a version of a file in a library is restored where the file is", async ({ page }) => {
+  await page.goto(`/?lang=en&page=folder&path=${encodeURIComponent("::{library}")}`);
+  await versionsOf(page, "画册版式 V3");
+  await restoreFirst(page);
+  await expect.poll(() => started(page)).toHaveLength(1);
+  const [operation] = await started(page);
+  expect(operation).toMatchObject({ target: "C:\\Users\\Public\\画册版式 V3.pdf" });
+});
+
+test("a version can be restored as administrator, and declining is no error", async ({ page }) => {
+  await openFolder(page, "denied-version");
+  await versionsOf(page, "画册版式 V3");
+  await restoreFirst(page);
+  const rights = page.getByRole("dialog", { name: /administrator/i });
+  await rights.getByRole("button", { name: "Cancel" }).click();
+  await expect(rights).toHaveCount(0);
+  await expect(properties(page).getByRole("alert")).toHaveCount(0);
+  await restoreFirst(page);
+  await rights.getByRole("button", { name: "Continue" }).click();
+  await expect(properties(page).getByRole("status")).toContainText("Restored the version from");
+});
+
 test("checksums of another window are not taken for one's own", async ({ page }) => {
   await openFolder(page, "slow-operations");
   await openOf(page, "画册版式 V3");
@@ -290,6 +353,9 @@ test("checksums of another window are not taken for one's own", async ({ page })
     algorithm: "md5",
     items: [{ path: "D:\\other", value: "0".repeat(32) }],
   });
+  // Its own takes longer.
+  await page.waitForTimeout(200);
+  await expect(button(page, "Copy MD5")).toHaveCount(0);
   await page.getByRole("textbox", { name: "Paste a checksum to compare" }).fill("0".repeat(32));
   await expect(button(page, "Copy MD5")).toBeVisible();
   await expect(properties(page).getByRole("status")).toContainText("don’t match");

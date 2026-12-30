@@ -54,16 +54,17 @@ export async function loadOlder(): Promise<void> {
   const last = getState().entries.at(-1);
   if (!last || !getState().more || reading) return;
   reading = true;
-  const own = latest;
+  let isMissed = false;
   try {
     const { entries } = await call("ops.journal", { ...query, before: last.id });
     // Otherwise the end of the list is another one by now.
-    if (own === latest) {
+    if (getState().entries.at(-1)?.id === last.id) {
       setState({ entries: [...getState().entries, ...entries], more: entries.length === PART });
-    }
+    } else isMissed = true;
   } finally {
     reading = false;
   }
+  if (isMissed) await loadOlder();
 }
 
 /** Undoing is not affected. */

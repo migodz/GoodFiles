@@ -16,6 +16,7 @@
   "rename.caseTarget": "Apply to",
   "rename.changeCase": "Change case",
   "rename.charCount": "Characters",
+  "rename.checkAgain": "Check again",
   "rename.close": "Close",
   "rename.command.apply": "Apply batch rename",
   "rename.command.close": "Close batch rename",
@@ -60,11 +61,13 @@
   "rename.rowProblem": "{from}, new name: {to}. {problem}",
   "rename.rules": "Naming rules",
   "rename.selectAll": "All",
+  "rename.stopped": "Stopped. {count, plural, one {# item was} other {# items were}} renamed and the rest weren’t changed.",
   "rename.text": "Text",
   "rename.title": "Batch rename",
   "rename.to.capitalize": "Capitalized",
   "rename.to.lower": "Lowercase",
   "rename.to.upper": "Uppercase",
+  "rename.unchecked": "The new names couldn’t be checked. Check them again before applying.",
   "rename.undoHint": "You can undo this with {shortcut}",
   "rename.unreadable": "The name contains invalid characters, so this item can’t be renamed in a batch."
 }

@@ -54,7 +54,8 @@ export function TagPanel({ tag, field, onRename }: Props) {
         <IconButton
           icon={Trash}
           label={t("tags.delete")}
-          onClick={() => void deleteTag(tag).catch(showError)}
+          // The second press of a double click would delete the next one.
+          onClick={({ detail }) => detail < 2 && void deleteTag(tag).catch(showError)}
         />
         <MenuButton label={t("operations.moreActions")} align="end" entries={entries}>
           {(trigger) => (

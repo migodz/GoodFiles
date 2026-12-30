@@ -31,8 +31,11 @@ interface CommandBase {
   shortcuts?: readonly string[];
   /** Runs again and again while the shortcut is held down, as for moving. */
   repeats?: boolean;
-  /** `files` leaves the shortcut alone while the keyboard is outside the page. */
-  within?: "files";
+  /**
+   * Where the shortcut works. `files`: only in the page. `noText`: everywhere but in a text field,
+   * as for whatever changes files, because nobody expects that while typing. `files` includes it.
+   */
+  within?: "files" | "noText";
   /**
    * True lets the shortcut work now although a dialog is open. By default a dialog keeps all
    * keys from the page behind it.

@@ -16,6 +16,7 @@ import { runCommand } from "../../core/commands";
 import type { CommandSpec } from "../../core/feature";
 import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
+import { useFolder } from "../folder/store";
 import { paste, pasteShortcut } from "./actions";
 import { parentPath } from "./paths";
 import { selectWhenListed } from "./perform";
@@ -113,19 +114,24 @@ const CHOSEN: Record<MenuCommand, string> = {
   pasteShortcut: "operations.pasteShortcut",
   createShortcut: "operations.createShortcut",
   delete: "operations.recycle",
-  rename: "rename.open",
+  rename: "operations.rename",
   properties: "properties.open",
 };
 
 export async function showSystemMenu({ x, y }: { x: number; y: number }): Promise<void> {
   const folder = openedFolder()?.path ?? null;
   const items = selectedRefs();
-  const { command } = await call("shell.showSystemMenu", { items, folder, x, y });
   const [into] = single("folder") ? selectedEntries(1) : [];
+  const { listing, selection } = useFolder.getState();
+  const { command } = await call("shell.showSystemMenu", { items, folder, x, y });
+  // The choice is about what the menu was opened for, and that is not here any more.
+  if (!command || useFolder.getState().listing?.id !== listing?.id) return;
+  if (useFolder.getState().selection !== selection) useFolder.setState({ selection });
   // Into the folder that the menu was opened for.
   if (command === "paste" && into) await paste(into.path);
   else if (command === "pasteShortcut" && into) await pasteShortcut(into.path);
-  else if (command) runCommand(CHOSEN[command]);
+  else if (command === "rename" && items.length > 1) runCommand("rename.open");
+  else runCommand(CHOSEN[command]);
 }
 
 type FileCommand = Omit<Extract<CommandSpec, { watch: unknown }>, "watch">;

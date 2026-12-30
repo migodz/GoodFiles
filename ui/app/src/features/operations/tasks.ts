@@ -5,6 +5,7 @@ import { create } from "zustand";
 import { call, on } from "../../core/bridge";
 import { showError } from "../../core/notice";
 import { now } from "../../core/params";
+import { type Moment, moment } from "./attention";
 import { advance, isEnded, type Progress, withHistory } from "./progress";
 
 export interface Task {
@@ -19,14 +20,14 @@ interface Tasks {
   tasks: ReadonlyMap<TaskId, Task>;
   /** False until the host has told what was there before this window. */
   loaded: boolean;
-  /** Started from this window, so that it may ask about them right away. */
-  own: ReadonlySet<TaskId>;
+  /** Started from this window, and when. It may ask about them right away. */
+  own: ReadonlyMap<TaskId, Moment>;
 }
 
 export const useTasks = create<Tasks>(() => ({
   tasks: new Map(),
   loaded: false,
-  own: new Set(),
+  own: new Map(),
 }));
 
 /** Numbers that only move on are drawn at most four times a second. */
@@ -109,13 +110,13 @@ export const forgetEnded = (): void =>
     tasks: new Map([...tasks].filter(([, { status }]) => !isEnded(status.state))),
   }));
 
-export async function startOperation(operation: Operation): Promise<TaskId> {
+export async function startOperation(operation: Operation, since = moment()): Promise<TaskId> {
   const { task } = await call("ops.start", { operation, origin: { kind: "user" } });
-  return adopt(task);
+  return adopt(task, since);
 }
 
-export function adopt(task: TaskId): TaskId {
-  useTasks.setState(({ own }) => ({ own: new Set(own).add(task) }));
+export function adopt(task: TaskId, since: Moment): TaskId {
+  useTasks.setState(({ own }) => ({ own: new Map(own).set(task, since) }));
   return task;
 }
 

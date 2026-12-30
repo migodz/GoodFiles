@@ -1,5 +1,5 @@
 // What one page of new names knows: the items, the rules, and what is wrong with the names.
-import type { ErrorCode, FileKind, ItemRef } from "@goodfiles/contracts";
+import type { ErrorCode, FileKind, ItemRef, TaskId } from "@goodfiles/contracts";
 import { createStore, type StoreApi } from "zustand";
 import type { NameProblem } from "../operations/names";
 import {
@@ -48,6 +48,10 @@ export interface Session {
   /** Items that were left out because they are not there any more. */
   gone: number;
   applying: boolean;
+  /** The operation that applies them, once the host has taken it. */
+  task: TaskId | null;
+  /** The host could not be asked about the names. */
+  unchecked: boolean;
 }
 
 export type SessionStore = StoreApi<Session>;
@@ -77,6 +81,8 @@ export function createSession(items: readonly RenameItem[], specs?: readonly Rul
     changes: 0,
     gone: 0,
     applying: false,
+    task: null,
+    unchecked: false,
   }));
 }
 

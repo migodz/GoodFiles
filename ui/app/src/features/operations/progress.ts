@@ -11,6 +11,8 @@ const HOUR = 60 * MINUTE;
 
 /** An estimate that differs less from the time shown only corrects it. */
 const STEADY = 0.2;
+/** One that differs more counts after so many in a row, because a single one is often noise. */
+const LASTING = 3;
 /** A time that is longer by less than this is not worth a change. */
 const LONGER = 0.25;
 /** How long a coarse time stays after the estimate jumped. */
@@ -22,6 +24,8 @@ export interface Remaining {
   atMs: number;
   /** Until then the estimate is not reliable enough for an exact time. */
   coarseUntilMs: number;
+  /** How many estimates in a row have differed much. */
+  off: number;
   /** What is written. It does not go back and forth when the time is close to a limit. */
   shown: TimeLeft;
 }
@@ -52,20 +56,28 @@ function nextRemaining(
 ): Remaining | null {
   if (estimate === null) return null;
   if (!before) {
-    return { ms: estimate, atMs: nowMs, coarseUntilMs: 0, shown: timeLeft(estimate, false) };
+    return {
+      ms: estimate,
+      atMs: nowMs,
+      coarseUntilMs: 0,
+      off: 0,
+      shown: timeLeft(estimate, false),
+    };
   }
   if (nowMs - before.atMs < SECOND) return before;
   const expected = Math.max(before.ms - (nowMs - before.atMs), 0);
   const change = estimate - expected;
   // A few seconds more or less mean little near the end.
-  const small = Math.abs(change) <= Math.max(expected * STEADY, 2 * SECOND);
-  const ms = expected + change * (small ? 0.2 : 0.6);
+  const isNear = Math.abs(change) <= Math.max(expected * STEADY, 2 * SECOND);
+  const off = isNear ? 0 : before.off + 1;
+  const small = off < LASTING;
+  const ms = expected + change * (isNear ? 0.2 : small ? 0.05 : 0.6);
   const coarseUntilMs = small ? before.coarseUntilMs : nowMs + COARSE_MS;
   const next = timeLeft(ms, nowMs < coarseUntilMs);
   // A longer time only once it is clearly longer.
   const isLonger = msOf(next) > msOf(before.shown);
   const shown = isLonger && ms <= msOf(before.shown) * (1 + LONGER) ? before.shown : next;
-  return { ms, atMs: nowMs, coarseUntilMs, shown };
+  return { ms, atMs: nowMs, coarseUntilMs, off, shown };
 }
 
 const stepOf = (fraction: number) => Math.min(Math.floor(fraction * CURVE_STEPS), CURVE_STEPS - 1);

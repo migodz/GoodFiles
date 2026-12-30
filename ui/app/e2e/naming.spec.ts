@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { started } from "./host";
+import { sentTo, started } from "./host";
 
 const FOLDER = "D:\\工作\\秋季画册项目";
 const open = async (page: Page, state = "") => {
@@ -176,4 +176,56 @@ test("a name confirmed by leaving the folder is given to the item in that folder
   const change = operation?.changes[0];
   expect(change?.newName).toBe("清单.json");
   if (change?.item.kind === "path") expect(change.item.path).toBe(`${FOLDER}\\图片清单.json`);
+});
+
+test("shortcuts for files do nothing while a name is typed", async ({ page }) => {
+  await open(page);
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("Control+c");
+  await row(page, "图片清单").click();
+  await page.keyboard.press("F2");
+  await page.keyboard.type("清单");
+  for (const keys of [
+    "Control+d",
+    "Control+Shift+m",
+    "Control+Shift+d",
+    "Control+Insert",
+    "Control+Shift+c",
+    "Control+Shift+n",
+    "Control+Shift+v",
+    "Shift+Insert",
+    "Alt+Enter",
+    "F2",
+  ]) {
+    await page.keyboard.press(keys);
+  }
+  await page.waitForTimeout(200);
+  await expect(field(page)).toHaveValue("清单.json");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  expect(await started(page)).toEqual([]);
+  expect(await sentTo(page, "shell.setClipboard")).toHaveLength(1);
+  expect(await sentTo(page, "shell.setClipboardText")).toEqual([]);
+});
+
+test("a name that is being typed is kept when a new folder arrives", async ({ page }) => {
+  await open(page, "slow-operations");
+  await page.keyboard.press("Control+Shift+n");
+  await row(page, "图片清单").click();
+  await page.keyboard.press("F2");
+  await page.keyboard.type("清单");
+  await expect(row(page, "New folder")).toHaveCount(1);
+  await page.waitForTimeout(300);
+  await expect(field(page)).toHaveValue("清单.json");
+  await expect(field(page)).toBeFocused();
+});
+
+test("another name follows the one that is still on its way", async ({ page }) => {
+  await open(page, "slow-operations");
+  await row(page, "图片清单").click();
+  await page.keyboard.press("F2");
+  await page.keyboard.type("清单");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("F2");
+  await expect(field(page)).toHaveValue("清单.json");
 });

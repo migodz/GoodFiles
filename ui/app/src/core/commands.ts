@@ -76,6 +76,7 @@ const EDITING = new Set([
   "Ctrl+Y",
   "Ctrl+Z",
   "Ctrl+Shift+Z",
+  "Ctrl+Insert",
 ]);
 /** What presses a button, or changes a switch, a choice or a slider. */
 const PRESSING = /^(Shift\+)?(Enter|Space)$/;
@@ -99,6 +100,11 @@ export function needsKey(
 /** Mouse buttons on the side, by number. */
 const MOUSE: Record<number, string> = { 3: "frame.back", 4: "frame.forward" };
 
+const isText = (target: EventTarget | null): boolean =>
+  target instanceof Element &&
+  target.matches("input, textarea, [contenteditable]") &&
+  !target.matches("[type='checkbox'], [type='radio'], [type='range']");
+
 /** In the page itself, or nowhere in particular. The bars around it have their own keys. */
 const isInFiles = (target: EventTarget | null): boolean =>
   !(target instanceof Element) ||
@@ -119,6 +125,7 @@ export function listenForShortcuts(): void {
       if (behind && !command.overDialog?.()) continue;
       if (!shortcutsOf(command).includes(pressed)) continue;
       if (command.within === "files" && !isInFiles(event.target)) continue;
+      if (command.within && isText(event.target)) continue;
       // Held down, a key deletes, pastes or creates only once.
       const isHeld = event.repeat && !command.repeats;
       if (isHeld ? isEnabled(command) : runCommand(command.id)) {

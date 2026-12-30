@@ -1,4 +1,5 @@
 import type { FileKind, RenameChange } from "@goodfiles/contracts";
+import { HostError } from "../../core/bridge";
 import type { MockHandlers } from "../../core/mock";
 import { activeTab, placeOf, useNavigation } from "../../core/navigation";
 import { startParams } from "../../core/params";
@@ -49,6 +50,7 @@ const RULES: Record<string, readonly RuleSpec[] | undefined> = {
     { kind: "case", part: "extension", to: "lower" },
   ],
   "rename-slow": [{ kind: "text", text: "新", at: "start" }],
+  "rename-unchecked": [{ kind: "text", text: "新", at: "start" }],
   renameproblems: [
     { kind: "remove", at: "end", count: 1 },
     { kind: "replace", find: "微信", replacement: "微信:" },
@@ -74,6 +76,7 @@ if (rules) {
 /** Names in the folder that are not in the list. */
 const others = new Set(["IMG_402.jpg"]);
 
+let hasFailed = false;
 function problemsOf(changes: readonly RenameChange[]) {
   const names = changes.map(({ newName }) => newName.toLowerCase());
   const uses = new Map<string, number>();
@@ -86,5 +89,12 @@ function problemsOf(changes: readonly RenameChange[]) {
 for (const [name, , sample] of pictures) samplePictures.push([name.slice(0, 8), sample]);
 
 export default {
-  "ops.checkRename": ({ changes }) => ({ problems: problemsOf(changes) }),
+  /** Fails once in the state `rename-unchecked`. */
+  "ops.checkRename": ({ changes }) => {
+    if (startParams.state === "rename-unchecked" && !hasFailed) {
+      hasFailed = true;
+      throw new HostError({ code: "internal" });
+    }
+    return { problems: problemsOf(changes) };
+  },
 } satisfies MockHandlers;

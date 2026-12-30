@@ -1,5 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
-import { started } from "./host";
+import { sentTo, started } from "./host";
 
 const open = async (page: Page, state = "rename", rows = 0) => {
   const query = new URLSearchParams({
@@ -163,4 +163,47 @@ test("names are applied in the tab where they were made", async ({ page }) => {
   await page.keyboard.press("Control+Shift+Tab");
   await expect(page.getByRole("heading", { name: "样片", exact: true })).toBeVisible();
   await expect(page.getByRole("listbox")).toHaveCount(0);
+});
+
+for (const how of ["Escape", "取消"]) {
+  test(`names that are being applied can be stopped: ${how}`, async ({ page }) => {
+    await open(page, "rename-slow");
+    await page.keyboard.press("Control+Enter");
+    await expect.poll(() => started(page)).toHaveLength(1);
+    if (how === "Escape") await page.keyboard.press("Escape");
+    else await button(page, how).click();
+    await expect(page.getByText("已停止。已重命名 3 个项目，其余项目未更改。")).toBeVisible();
+    await expect(button(page, "撤销")).toBeVisible();
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+    expect(await sentTo(page, "ops.cancel")).toHaveLength(1);
+  });
+}
+
+test("names that could not be checked are checked again before they are applied", async ({
+  page,
+}) => {
+  await open(page, "rename-unchecked");
+  await expect(page.getByRole("alert")).toContainText("无法检查新名称");
+  await page.keyboard.press("Control+Enter");
+  await expect(apply(page)).toHaveText(/应用 10 项更改/);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(await started(page)).toEqual([]);
+  await apply(page).click();
+  await expect.poll(() => started(page)).toHaveLength(1);
+});
+
+test("items of a library are renamed where they are", async ({ page }) => {
+  await page.goto(`/?lang=zh-CN&page=folder&path=${encodeURIComponent("::{library}")}`);
+  await page.getByRole("row").filter({ hasText: "图片清单" }).click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("F2");
+  await card(page, "替换文字").getByRole("textbox").first().fill(".");
+  await card(page, "替换文字").getByRole("textbox").first().fill("单");
+  await expect(apply(page)).toHaveText(/应用 1 项更改/);
+  await page.keyboard.press("Control+Enter");
+  await expect.poll(() => started(page)).toHaveLength(1);
+  const [operation] = await started(page);
+  expect(operation).toMatchObject({
+    changes: [{ item: { kind: "path", path: "C:\\Users\\Public\\图片清单.json" } }],
+  });
 });

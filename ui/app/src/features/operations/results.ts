@@ -94,6 +94,10 @@ export function reversedText(status: OperationStatus): Text {
   const again = status.step === "redo";
   const way = again ? "redone" : "undone";
   // Taking back what was restored puts it into the recycle bin again.
+  if (kind === "restore" && sample && nameOf(target ?? "") === sample) {
+    // An earlier version in the place of the file.
+    return sentence(`${way}.other`);
+  }
   if (kind === "restore") return sentence(again ? "redone.restore" : "redone.recycle", { count });
   if (!SAID.has(kind)) return sentence(`${way}.other`);
   if (kind === "extract") {

@@ -1,15 +1,16 @@
 import { Button, EmptyState } from "@goodfiles/kit";
-import { ArrowClockwise, Plus, Tag as TagIcon, WarningCircle } from "@phosphor-icons/react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import { HostError } from "../../core/bridge";
+import { Plus, Tag as TagIcon } from "@phosphor-icons/react";
+import { useEffect, useRef } from "react";
 import { useText } from "../../core/environment";
-import { loadTags, useTags } from "../../core/tags";
+import { useTags } from "../../core/tags";
 import { Page } from "../operations/page";
+import { Failed } from "./items/tag-page";
 import { askForNewTag } from "./new-tag-dialog";
 import { followUses, keepSelected, showPanel, useSelectedTag, useTagPage } from "./store";
 import { TagList } from "./tag-list";
 import { TagPanel } from "./tag-panel";
 import css from "./tags-page.module.css";
+import { useLoadedTags } from "./use-loaded-tags";
 
 export function TagsPage() {
   const { t } = useText();
@@ -18,16 +19,7 @@ export function TagsPage() {
   const selected = useSelectedTag();
   const field = useRef<HTMLInputElement>(null);
   useEffect(followUses, []);
-  const [failed, setFailed] = useState<string | null>(null);
-  const load = useCallback(() => {
-    setFailed(null);
-    loadTags().catch((error: unknown) =>
-      setFailed(error instanceof HostError ? error.info.code : "internal"),
-    );
-  }, []);
-  useEffect(() => {
-    if (!useTags.getState().loaded) load();
-  }, [load]);
+  const { failed, load } = useLoadedTags();
   // The first one stays selected when it moves.
   useEffect(() => keepSelected(selected?.id), [selected?.id]);
   const rename = () => {
@@ -56,20 +48,7 @@ export function TagsPage() {
       }
     >
       {tags.length > 0 && <TagList onRename={rename} />}
-      {!loaded && failed && (
-        <div className={css.nothing}>
-          <EmptyState
-            alert
-            icon={WarningCircle}
-            title={t(`error.${failed}`)}
-            actions={
-              <Button variant="primary" icon={ArrowClockwise} onClick={load}>
-                {t("tags.retry")}
-              </Button>
-            }
-          />
-        </div>
-      )}
+      {failed && <Failed code={failed} onRetry={load} />}
       {nothing && (
         <div className={css.nothing}>
           <EmptyState icon={TagIcon} title={t("tags.emptyTitle")} actions={create}>

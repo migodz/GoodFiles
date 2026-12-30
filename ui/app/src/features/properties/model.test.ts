@@ -65,6 +65,11 @@ test("a pasted checksum is compared with the one of its algorithm alone", () => 
   const values = { md5: "d41d8cd98f00b204e9800998ecf8427e" };
   expect(compare(" D41D8CD9 8F00B204 E9800998 ECF8427E\n", values)).toBe(true);
   expect(compare("e41d8cd98f00b204e9800998ecf8427e", values)).toBe(false);
+  const value = values.md5;
+  expect(compare(`${value} *画册版式 V3.pdf`, values)).toBe(true);
+  expect(compare(`MD5: ${value}`, values)).toBe(true);
+  expect(compare(`MD5 (setup.exe) = ${value.toUpperCase()}`, values)).toBe(true);
+  expect(compare(`${"0".repeat(32)}  setup.exe`, values)).toBe(false);
   // Its value was never worked out.
   expect(compare("0".repeat(64), values)).toBeNull();
   // No algorithm has so few digits.

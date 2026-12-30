@@ -20,7 +20,7 @@ import { useNameReason } from "../operations/name-reason";
 import { extensionStart } from "../operations/names";
 import { Paper } from "../operations/pictures";
 import { shortName } from "../operations/short-name";
-import { useTasks } from "../operations/tasks";
+import { type Task, useTasks } from "../operations/tasks";
 import { useTypeName } from "../operations/type-name";
 import { clearChecksums } from "./checksums";
 import { ChecksumsTab } from "./checksums-tab";
@@ -50,15 +50,17 @@ export function PropertiesDialog() {
 
 const setError = (error: unknown) => {
   const reason = error instanceof HostError ? error : new HostError({ code: "internal" });
-  if (reason.info.code !== "cancelled") useProperties.setState({ error: reason });
+  if (reason.info.code !== "cancelled") useProperties.setState({ error: reason, elevate: null });
 };
 
 function Opened({ subject }: { subject: Subject }) {
   const { t } = useText();
-  const { open, tab, saving, task, error, elevate } = useProperties();
+  const { open, tab, saving, task, parts, error, elevate } = useProperties();
   const panel = useId();
   const several = subject.count > 1;
-  const fixed = subject.canWrite ? undefined : t("properties.placeIsReadOnly");
+  const fixed = subject.canWrite
+    ? undefined
+    : t(subject.inBin ? "properties.inRecycleBin" : "properties.placeIsReadOnly");
   useEffect(() => (open ? clearChecksums : undefined), [open]);
 
   const close = useCallback(async () => {
@@ -73,7 +75,7 @@ function Opened({ subject }: { subject: Subject }) {
   const tabs = [
     label("general", "General"),
     label("permissions", "Permissions"),
-    ...(several ? [] : [label("versions", "Versions")]),
+    ...(several || subject.inBin ? [] : [label("versions", "Versions")]),
     ...(several || subject.hasFolder ? [] : [label("checksums", "Checksums")]),
   ];
   return (
@@ -115,7 +117,13 @@ function Opened({ subject }: { subject: Subject }) {
           </div>
         )
       }
-      note={task !== null && <Saving task={task} />}
+      note={
+        task !== null ? (
+          <Saving task={task} />
+        ) : (
+          parts && <Stoppable fraction={parts.done / parts.total} />
+        )
+      }
       footer={
         <>
           <Button size="large" disabled={saving} onClick={() => void close()}>
@@ -139,8 +147,13 @@ function Opened({ subject }: { subject: Subject }) {
 
 /** Changing everything in a folder takes a while, and can be stopped. */
 function Saving({ task }: { task: TaskId }) {
+  return <Stoppable fraction={useTasks(({ tasks }) => fractionOf(tasks.get(task)))} />;
+}
+
+const fractionOf = (task: Task | undefined) => task?.progress.fraction ?? null;
+
+function Stoppable({ fraction }: { fraction: number | null }) {
   const { t } = useText();
-  const fraction = useTasks(({ tasks }) => tasks.get(task)?.progress.fraction ?? null);
   return (
     <div className={css.saving}>
       <ProgressBar value={fraction} label={t("properties.saving")} />

@@ -78,6 +78,28 @@ test("what is written does not go back and forth while the speed wavers", () => 
   }
 });
 
+test("a long time does not go up and down while the speed is noisy", () => {
+  // The same numbers every time, spread around 0 like a bell with a width of 1.
+  let seed = 7;
+  const random = () => {
+    seed = (seed * 16_807) % 2_147_483_647;
+    return seed / 2_147_483_647;
+  };
+  const noise = () => Math.sqrt(-2 * Math.log(random())) * Math.cos(2 * Math.PI * random());
+  let progress: Progress | undefined;
+  let last = Number.POSITIVE_INFINITY;
+  let rises = 0;
+  for (let second = 0; second < 4200; second++) {
+    const remainingMs = ((4200 - second) * 1000) / (1 + 0.1 * noise());
+    progress = advance(progress, status({ remainingMs }), second * 1000);
+    const { unit, count } = progress.remaining?.shown ?? { unit: "hours", count: 0 };
+    const written = count * { seconds: 1, minutes: 60, hours: 3600 }[unit];
+    if (written > last) rises++;
+    last = written;
+  }
+  expect(rises).toBeLessThanOrEqual(1);
+});
+
 test("the remaining time changes at most once a second", () => {
   const first = advance(undefined, status({ remainingMs: 60_000 }), 0);
   const soon = advance(first, status({ remainingMs: 90_000 }), 750);

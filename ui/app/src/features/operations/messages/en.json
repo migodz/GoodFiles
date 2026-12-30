@@ -255,6 +255,7 @@
   "operations.type.zip": "ZIP archive",
   "operations.undoFailed": "Can’t undo. The items were changed, moved or deleted.",
   "operations.undoPartial": "{done, plural, one {# item} other {# items}} undone. {failed, plural, one {# changed item was skipped.} other {# changed items were skipped.}}",
+  "operations.undoUnclear": "There are several identical changes. Press Ctrl Z to undo the latest one.",
   "operations.undone.compress": "Undid compress. “{name}” moved to the Recycle Bin.",
   "operations.undone.copy": "Undid copy. {count, plural, one {# copy} other {# copies}} moved to the Recycle Bin.",
   "operations.undone.create": "Undid creation of “{name}”",

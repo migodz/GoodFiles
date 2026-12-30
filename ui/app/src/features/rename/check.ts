@@ -1,11 +1,9 @@
 // Looks for names that are not allowed or taken, without holding up the interface.
 import type { RenameChange } from "@goodfiles/contracts";
 import { call } from "../../core/bridge";
+import { paced } from "../operations/pace";
 import { problemOf } from "./rules";
 import { type Mark, newNameOf, type Session, type SessionStore, sourceOf } from "./session";
-
-/** The interface can draw a frame after so much work. */
-const SLICE_MS = 5;
 
 export interface Checked {
   marks: ReadonlyMap<number, Mark>;
@@ -14,19 +12,17 @@ export interface Checked {
   changes: readonly RenameChange[];
 }
 
-const pause = () => new Promise((resolve) => setTimeout(resolve));
-
 /** `null` when `isCurrent` says that the names have changed meanwhile. */
 async function check(session: Session, isCurrent: () => boolean): Promise<Checked | null> {
   const marks = new Map<number, Mark>();
   const changes: RenameChange[] = [];
   const rows: number[] = [];
-  let started = performance.now();
+  const pace = paced();
   for (const [row, { name, item, path }] of session.items.entries()) {
-    if (performance.now() - started > SLICE_MS) {
-      await pause();
+    const paused = pace();
+    if (paused) {
+      await paused;
       if (!isCurrent()) return null;
-      started = performance.now();
     }
     if (!session.chosen[row]) continue;
     const next = newNameOf(session, row);
@@ -78,10 +74,13 @@ export function followNames(store: SessionStore, failed: (error: unknown) => voi
       const names = store.getState();
       if (done && sameNames(done.names, names)) return;
       const isCurrent = () => !stopped && sameNames(names, store.getState());
-      const result = await check(names, isCurrent);
+      const result = await check(names, isCurrent).catch((error: unknown) => {
+        if (!stopped) store.setState({ unchecked: true });
+        throw error;
+      });
       if (!result) continue;
       done = { names, result };
-      store.setState({ marks: result.marks, changes: result.changes.length });
+      store.setState({ marks: result.marks, changes: result.changes.length, unchecked: false });
     }
   };
   const start = (): Promise<void> => {

@@ -28,6 +28,8 @@ interface Sample {
 }
 
 const state = startParams.state ?? "";
+/** When the window opens, and when the page does. */
+let fails = 2;
 const ALBUM = "D:\\工作\\秋季画册项目";
 const MORE = "D:\\工作\\参考资料";
 const SAMPLES: Sample[] = [
@@ -251,7 +253,11 @@ if (state === "tags-new" || state === "tags-merge") {
 }
 
 export default {
-  "library.tags": () => ({ tags: [...library.tags] }),
+  /** Fails until the page asks a second time in the state `tags-failed`. */
+  "library.tags": () => {
+    if (state === "tags-failed" && fails-- > 0) throw new HostError({ code: "internal" });
+    return { tags: [...library.tags] };
+  },
   "library.tagUses": () => ({ tags: library.tags.map(({ id }) => useOf(id)) }),
   "library.setTags": ({ tags }, host) => {
     const others = library.tags.filter(({ id }) => !tags.some((tag) => tag.id === id));

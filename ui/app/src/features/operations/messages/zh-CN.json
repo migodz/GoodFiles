@@ -255,6 +255,7 @@
   "operations.type.zip": "ZIP 压缩文件",
   "operations.undoFailed": "无法撤销。相关项目已更改、移动或删除。",
   "operations.undoPartial": "已撤销 {done} 个项目，跳过 {failed} 个已更改的项目。",
+  "operations.undoUnclear": "有多项相同的操作，无法确定要撤销哪一项。按 Ctrl Z 可撤销最近一项。",
   "operations.undone.compress": "已撤销压缩，“{name}”已移到回收站",
   "operations.undone.copy": "已撤销复制，{count} 个副本已移到回收站",
   "operations.undone.create": "已撤销新建“{name}”",

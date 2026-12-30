@@ -31,12 +31,12 @@ const outcome = {
 test("only the record of the same operation is undone", () => {
   const other = entry("other", { operation: { ...about, source: "E:\\备份" }, atMs: 10_050 });
   const older = entry("older", { atMs: 1_000 });
-  expect(entryOf([other, entry("own"), older], outcome)?.id).toBe("own");
+  expect(entryOf([other, entry("own"), older], outcome)).toMatchObject({ id: "own" });
   // Undone in another way already: not the older one instead.
   expect(entryOf([entry("own", { undone: true, canUndo: false }), older], outcome)).toBeNull();
   expect(entryOf([other, older], outcome)).toBeNull();
 });
 
 test("nothing is undone when two records could be meant", () => {
-  expect(entryOf([entry("one"), entry("two", { atMs: 9_900 })], outcome)).toBeNull();
+  expect(entryOf([entry("one"), entry("two", { atMs: 9_900 })], outcome)).toBe("several");
 });

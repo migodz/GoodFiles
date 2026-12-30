@@ -141,16 +141,25 @@ if (state === "emptying") {
   });
 }
 
+let hasFailed = false;
+const binsNow = () =>
+  ["C:\\", "D:\\"]
+    .filter((_, i) => state !== "one" || i === 0)
+    .map((drive) => {
+      const own = items.filter((item) => driveOf(item) === drive);
+      const capacity = LIMITS[drive] ?? null;
+      return { drive, enabled: true, items: own.length, bytes: total(own), capacity };
+    });
+
 export default {
-  "ops.recycleBins": () => ({
-    bins: ["C:\\", "D:\\"]
-      .filter((_, i) => state !== "one" || i === 0)
-      .map((drive) => {
-        const own = items.filter((item) => driveOf(item) === drive);
-        const capacity = LIMITS[drive] ?? null;
-        return { drive, enabled: true, items: own.length, bytes: total(own), capacity };
-      }),
-  }),
+  /** Fails once in the state `bins-failed`. */
+  "ops.recycleBins": () => {
+    if (state === "bins-failed" && !hasFailed) {
+      hasFailed = true;
+      throw new HostError({ code: "internal" });
+    }
+    return { bins: binsNow() };
+  },
   "ops.recycled": async (query) => {
     // The drive D: answers late, or not at all. `failed` is for all of them.
     const isLast = query.scope.kind === "drive" && query.scope.drive === "D:\\";

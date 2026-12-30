@@ -1,5 +1,5 @@
 // Deleting: into the recycle bin where there is one, and otherwise only after a question.
-import type { ItemFailure, ItemRef, Operation } from "@goodfiles/contracts";
+import type { ItemFailure, ItemRef, Operation, OperationStatus } from "@goodfiles/contracts";
 import { useEnvironment } from "../../core/environment";
 import { locationOf, useLocations } from "../../core/locations";
 import { showNotice } from "../../core/notice";
@@ -71,8 +71,9 @@ export async function recycle(): Promise<void> {
   const folder = openedFolder();
   if (!folder) return;
   if (!folder.hasRecycleBin) return deletePermanently();
-  const items = selectedRefs().filter((item) => !leaving.has(keyOf(item)));
-  if (items.length === 0 || !(await mayRecycle(items))) return;
+  const refs = selectedRefs();
+  const items = refs.filter((item) => !leaving.has(keyOf(item)));
+  if (items.length === 0 || !(await mayRecycle(items, refs))) return;
   const keys = items.map(keyOf);
   for (const key of keys) leaving.add(key);
   try {
@@ -93,24 +94,33 @@ async function moveToBin(items: ItemRef[]): Promise<void> {
   const { status } = outcome;
   if (status.state === "cancelled") return;
   const isRefused = ({ error }: ItemFailure) => error.code === "noRecycleBin";
-  const refused = status.failures.filter(isRefused);
+  const all = await allFailures(status);
+  const refused = all.filter(isRefused);
   if (refused.length === 0) return tell(operation, outcome);
-  const others = status.failures.filter((failure) => !isRefused(failure));
+  const others = all.filter((failure) => !isRefused(failure));
   if (others.length > 0) tell(operation, outcome, others);
-  const all = (await allFailures(status)).filter(isRefused);
-  const deleted = await deleteRefused(all.flatMap(({ error }) => error.path ?? []));
+  const deleted = await deleteRefused(refused.flatMap(({ error }) => error.path ?? []));
   // They were deleted, or given up.
-  await forgetFailures(status, all);
-  if (deleted || others.length > 0 || status.doneItems === 0) return;
+  await forgetFailures(status, refused);
+  // The others can still be taken back. What went wrong is more important.
+  const hasFailed = others.length > 0 || (deleted !== null && deleted.state !== "done");
+  if (hasFailed || status.doneItems === 0) return;
   const values = { count: status.doneItems };
   showNotice({ kind: "success", text: "operations.done.recycled", values, ...undoable(outcome) });
 }
 
 /** Asks first when the settings say so. */
-async function mayRecycle(items: readonly ItemRef[]): Promise<boolean> {
+async function mayRecycle(items: readonly ItemRef[], refs: readonly ItemRef[]): Promise<boolean> {
   if (useSettings.getState()["operations.confirmRecycle"] !== true) return true;
-  const shown = selectedEntries(SHOWN).map((entry, i) => doomed(entry, items[i] as ItemRef));
-  const total = selectedKinds().has("folder") ? items : selectedBytes();
+  // Without those that are on their way already, although they are still selected.
+  const wanted = new Set(items);
+  const shown = selectedEntries(refs.length - items.length + SHOWN)
+    .map((entry, i) => ({ entry, item: refs[i] as ItemRef }))
+    .filter(({ item }) => wanted.has(item))
+    .slice(0, SHOWN)
+    .map(({ entry, item }) => doomed(entry, item));
+  const isAll = refs.length === items.length;
+  const total = isAll && !selectedKinds().has("folder") ? selectedBytes() : items;
   let again = true;
   const yes = await ask((asking) => (
     <RecycleDialog
@@ -127,9 +137,12 @@ async function mayRecycle(items: readonly ItemRef[]): Promise<boolean> {
   return yes;
 }
 
-/** The recycle bin did not take them, so they are only deleted after another question. */
-async function deleteRefused(paths: readonly string[]): Promise<boolean> {
-  if (paths.length === 0) return false;
+/**
+ * The recycle bin did not take them, so they are only deleted after another question. `null` when
+ * the answer is no.
+ */
+async function deleteRefused(paths: readonly string[]): Promise<OperationStatus | null> {
+  if (paths.length === 0) return null;
   const known = new Map(entriesNamed(paths).map((entry) => [entry.path, entry]));
   const items = paths.map((path): ItemRef => ({ kind: "path", path }));
   const shown = paths.slice(0, SHOWN).map((path, i): Doomed => {
@@ -150,6 +163,5 @@ async function deleteRefused(paths: readonly string[]): Promise<boolean> {
       total={items}
     />
   ));
-  if (yes) await perform({ kind: "deletePermanently", items });
-  return yes;
+  return yes ? (await perform({ kind: "deletePermanently", items })).status : null;
 }

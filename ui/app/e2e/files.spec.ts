@@ -53,6 +53,8 @@ test("a new folder gets a free name, is selected, and can be made again", async 
   await open(page);
   await page.keyboard.press("Control+Shift+n");
   await expect(selected(page)).toContainText("New folder");
+  // Its name is asked for, and this key would not be meant for files then.
+  await page.keyboard.press("Enter");
   await page.keyboard.press("Control+Shift+n");
   await expect(selected(page)).toContainText("New folder (2)");
   await page.getByRole("button", { name: "New", exact: true }).click();

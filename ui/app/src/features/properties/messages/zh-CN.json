@@ -24,6 +24,7 @@
   "properties.editRating": "评分",
   "properties.editTitle": "标题",
   "properties.hidden": "隐藏",
+  "properties.inRecycleBin": "还原后才能更改。",
   "properties.location": "位置",
   "properties.modified": "修改时间",
   "properties.moment": "{date} {time}",

@@ -6,6 +6,7 @@ import { activeTab, placeOf } from "../../core/navigation";
 import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
 import { nameProblem } from "../operations/names";
+import { drawn, FEW } from "../operations/pace";
 import { parentPath } from "../operations/paths";
 import { attempt, elevate, idsOf, type Outcome, selectCreated } from "../operations/perform";
 import {
@@ -13,6 +14,7 @@ import {
   isTaken,
   openedFolder,
   selectedEntries,
+  selectedItems,
   selectedKinds,
   selectedRefs,
 } from "../operations/selected";
@@ -36,6 +38,8 @@ export interface Subject {
   hasFolder: boolean;
   /** The place can be written to; the attribute of a file does not matter. */
   canWrite: boolean;
+  /** Lies in the recycle bin. */
+  inBin?: true;
 }
 
 interface Properties {
@@ -50,9 +54,13 @@ interface Properties {
   now: Values;
   /** Also applies the attributes to everything in the folders. */
   recursive: boolean;
+  /** Attributes that did not reach everything they were meant for, though the items have them. */
+  unfinished: Partial<Values>;
   saving: boolean;
   /** Operation that saves the attributes, which takes a while for a folder with its contents. */
   task: TaskId | null;
+  /** The same for the details of several files, which are saved in parts. */
+  parts: { done: number; total: number; stopped: boolean } | null;
   /** Why it could not be saved. */
   error: HostError | null;
   /** Tries again with administrator rights what failed for the lack of them. */
@@ -60,6 +68,15 @@ interface Properties {
 }
 
 const NOTHING = valuesOf("", null, []);
+const INITIAL = {
+  recursive: false,
+  unfinished: {},
+  saving: false,
+  task: null,
+  parts: null,
+  error: null,
+  elevate: null,
+};
 
 export const useProperties = create<Properties>(() => ({
   open: false,
@@ -69,17 +86,22 @@ export const useProperties = create<Properties>(() => ({
   facts: null,
   before: NOTHING,
   now: NOTHING,
-  recursive: false,
-  saving: false,
-  task: null,
-  error: null,
-  elevate: null,
+  ...INITIAL,
 }));
 
 const { getState, setState } = useProperties;
 
-export const isDirty = ({ before, now }: Pick<Properties, "before" | "now">): boolean =>
-  Object.keys(changesOf(before, now)).length > 0;
+type Edited = Pick<Properties, "before" | "now" | "unfinished">;
+
+/** What there is to save. */
+const toSave = ({ before, now, unfinished }: Edited): Partial<Values> => ({
+  ...Object.fromEntries(
+    Object.entries(unfinished).filter(([key, value]) => now[key as keyof Values] === value),
+  ),
+  ...changesOf(before, now),
+});
+
+export const isDirty = (state: Edited): boolean => Object.keys(toSave(state)).length > 0;
 
 const lastPart = (path: string) => path.split("\\").findLast(Boolean) ?? path;
 
@@ -95,25 +117,28 @@ const folderSubject = (path: string, canWrite: boolean): Subject => ({
   canWrite,
 });
 
-function subjectOf(): Subject | null {
+async function subjectOf(): Promise<Subject | null> {
   const folder = openedFolder();
   if (!folder) {
     // One that cannot be read still has properties, above all its permissions.
     const place = placeOf(activeTab());
     return place.kind === "folder" ? folderSubject(place.path, true) : null;
   }
-  const [first] = selectedEntries(1);
-  const { path, canWrite } = folder;
+  const { path, canWrite, isVirtual } = folder;
+  const about = { items: selectedRefs(), count: countSelected() };
+  const hasFolder = selectedKinds().has("folder");
+  // Without a path when the host knows of none.
+  const [listed] = selectedEntries(1);
+  const [first = listed && { ...listed, path: "" }] = await selectedItems(1);
   if (first) {
     return {
-      items: selectedRefs(),
-      count: countSelected(),
+      ...about,
       name: first.name,
       path: first.path,
       kind: first.kind,
       modifiedMs: first.modifiedMs ?? 0,
-      folder: path,
-      hasFolder: selectedKinds().has("folder"),
+      folder: isVirtual ? parentPath(first.path) : path,
+      hasFolder,
       canWrite,
     };
   }
@@ -121,12 +146,12 @@ function subjectOf(): Subject | null {
 }
 
 /** For what is selected, or else for the folder on screen. */
-export function openProperties(tab: Tab = "general"): void {
-  const subject = subjectOf();
-  if (subject) show(subject, tab);
+export async function openProperties(tab: Tab = "general"): Promise<void> {
+  const subject = await subjectOf();
+  if (subject) showProperties(subject, tab);
 }
 
-function show(subject: Subject, tab: Tab): void {
+export function showProperties(subject: Subject, tab: Tab = "general"): void {
   const before = valuesOf(subject.name, null, []);
   setState(({ session }) => ({
     open: true,
@@ -136,11 +161,7 @@ function show(subject: Subject, tab: Tab): void {
     facts: null,
     before,
     now: before,
-    recursive: false,
-    saving: false,
-    task: null,
-    error: null,
-    elevate: null,
+    ...INITIAL,
   }));
   void read(subject).catch(showError);
 }
@@ -155,6 +176,8 @@ async function read(subject: Subject): Promise<void> {
       const before = { ...state.before, ...found };
       return { before, now: { ...before, ...changed }, ...(facts && { facts }) };
     });
+  // Long messages would hold up the dialog.
+  if (items.length > FEW) await drawn();
   const details = call("shell.fileDetails", { items })
     // Many types have none, and the rest does not depend on them.
     .catch(() => ({ details: [], mixed: [] }))
@@ -194,9 +217,9 @@ export function problemOfName(name: string, { before, subject }: Properties) {
 
 export async function save(): Promise<void> {
   const state = getState();
-  const { subject, before, now, recursive, saving } = state;
+  const { subject, now, recursive, saving } = state;
   if (!subject || saving) return;
-  const changes = changesOf(before, now);
+  const changes = toSave(state);
   if (Object.keys(changes).length === 0) return closeProperties();
   if (problemOfName(now.name, state)) return;
   await whileSaving(async () => {
@@ -216,38 +239,43 @@ async function whileSaving(work: () => Promise<void>): Promise<void> {
     // Declined or stopped, so that it is still open to change or give up.
     setState({ error: reason.info.code === "cancelled" ? null : reason });
   } finally {
-    setState({ saving: false, task: null });
+    setState({ saving: false, task: null, parts: null });
   }
 }
 
 export function stopSaving(): void {
-  const { task } = getState();
+  const { task, parts } = getState();
   if (task !== null) void cancelTask(task);
+  if (parts) setState({ parts: { ...parts, stopped: true } });
 }
 
-/** The host takes at most so many at once. */
-const PART = 100;
+/** Few enough to stop soon, because each file is written. */
+const PART = 10;
 
 /** Before a new name: the items are known by the old one. */
 async function saveDetails(subject: Subject, changes: Partial<Values>): Promise<void> {
   const details = detailsOf(changes);
   if (details.length === 0) return;
-  for (let i = 0; i < subject.items.length; i += PART) {
-    const items = subject.items.slice(i, i + PART);
+  const total = subject.items.length;
+  for (let done = 0; done < total; done += PART) {
+    if (getState().parts?.stopped) throw new HostError({ code: "cancelled" });
+    if (total > 1) setState({ parts: { done, total, stopped: false } });
+    const items = subject.items.slice(done, done + PART);
     const { failures } = await call("shell.setFileDetails", { items, details });
     if (failures[0]) throw new HostError(failures[0]);
   }
   const saved = Object.fromEntries(details.map(({ field }) => [field, changes[field as "title"]]));
-  setState(({ before }) => ({ before: { ...before, ...saved } }));
+  setState(({ before }) => ({ before: { ...before, ...saved }, parts: null }));
   // They are part of the file.
   clearChecksums();
 }
 
 async function saveAttributes(
   subject: Subject,
-  { name, readOnly, hidden }: Partial<Values>,
+  changes: Partial<Values>,
   recursive: boolean,
 ): Promise<void> {
+  const { name, readOnly, hidden } = changes;
   const items = [...subject.items];
   const [item] = items;
   const attributes = readOnly !== undefined || hidden !== undefined;
@@ -262,17 +290,24 @@ async function saveAttributes(
         recursive: recursive && subject.hasFolder,
       }
     : { kind: "rename", changes: [{ item, newName: name ?? subject.name }] };
-  const outcome = await attempt(operation, (task) => setState({ task }));
-  await finish(subject, outcome, name !== undefined);
+  const outcome = await attempt(operation, { onStart: (task) => setState({ task }) });
+  await finish(subject, outcome, changes);
 }
 
-/** `created` are to be selected: it has a new name. */
-async function finish(subject: Subject, outcome: Outcome, isRenamed: boolean): Promise<void> {
+async function finish(subject: Subject, outcome: Outcome, changes: Partial<Values>): Promise<void> {
   const { status } = outcome;
   const [first] = status.failures;
   if (status.state === "cancelled" || first) {
-    // Some of it can have been changed all the same.
-    if (status.hasChanges) await read(subject).catch(() => undefined);
+    // Some of it can have been changed all the same, but not everything.
+    if (status.hasChanges) {
+      const { readOnly, hidden } = changes;
+      const unfinished = {
+        ...(readOnly !== undefined && { readOnly }),
+        ...(hidden !== undefined && { hidden }),
+      };
+      if (getState().subject === subject) setState({ unfinished });
+      await read(subject).catch(() => undefined);
+    }
     if (!first || status.state === "cancelled") throw new HostError({ code: "cancelled" });
     const denied = status.failures.filter(({ error }) => error.code === "accessDenied");
     const mayElevate = useSettings.getState()["settings.protectedFolders"] !== "never";
@@ -281,12 +316,13 @@ async function finish(subject: Subject, outcome: Outcome, isRenamed: boolean): P
         setState({ task: status.task });
         const next = await elevate(status, idsOf(status, denied));
         if (!next) throw new HostError({ code: "cancelled" });
-        await finish(subject, { ...outcome, status: next }, isRenamed);
+        await finish(subject, { ...outcome, status: next }, changes);
         if (getState().subject === subject) closeProperties();
       };
       setState({ elevate: () => whileSaving(again) });
     }
     throw new HostError(first.error);
   }
-  if (isRenamed) selectCreated(outcome);
+  // It has a new name.
+  if (changes.name !== undefined) selectCreated(outcome);
 }

@@ -1,6 +1,7 @@
 import type { ItemRef, Measured } from "@goodfiles/contracts";
 import { useEffect, useState } from "react";
 import { call, on } from "../../core/bridge";
+import { drawn, FEW } from "./pace";
 
 let last = 0;
 
@@ -22,19 +23,23 @@ export function useMeasured(items: ItemRef | readonly ItemRef[] | null): Sum | u
     const measure = ++last;
     let wanted = true;
     const all = "kind" in items ? [items] : [...items];
+    let asked = false;
     const stop = on("browse.measureProgress", (sum) => {
       if (wanted && sum.measure === measure) setFound({ sum, complete: false });
     });
-    call("browse.measure", { measure, items: all }).then(
-      (sum) => {
-        if (wanted) setFound({ sum, complete: true });
-        wanted = false;
-      },
-      () => undefined,
-    );
+    const ask = async () => {
+      // A long message would hold up the dialog that shows the result.
+      if (all.length > FEW) await drawn();
+      if (!wanted) return;
+      asked = true;
+      const sum = await call("browse.measure", { measure, items: all });
+      if (wanted) setFound({ sum, complete: true });
+      wanted = false;
+    };
+    ask().catch(() => undefined);
     return () => {
       stop();
-      if (wanted) call("browse.stopMeasure", { measure }).catch(() => undefined);
+      if (wanted && asked) call("browse.stopMeasure", { measure }).catch(() => undefined);
       wanted = false;
     };
   }, [items]);

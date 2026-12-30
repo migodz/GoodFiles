@@ -169,3 +169,114 @@ test("files with another password are not passed over in silence", async ({ page
   await expect(page.getByRole("alert")).toContainText("1");
   await expect(page.getByText("Extracted to")).toHaveCount(0);
 });
+
+test("what is pasted leaves the selection alone in a folder that was opened meanwhile", async ({
+  page,
+}) => {
+  await openFolder(page, "slow-operations");
+  await copyAndPaste(page);
+  await page.keyboard.press("Home");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("tab", { name: "版式设计" })).toBeVisible();
+  await page.waitForTimeout(1200);
+  await expect(selected(page)).toHaveCount(0);
+});
+
+test("the menu of Windows acts on what it was opened for", async ({ page }) => {
+  await openFolder(page, "system-delete");
+  await row(page, "图片清单").click();
+  await page.keyboard.press("Shift+F10");
+  await row(page, "拍摄脚本").click();
+  await expect(page.getByText("Moved “图片清单.json” to the Recycle Bin")).toBeVisible();
+  await expect(row(page, "拍摄脚本")).toHaveCount(1);
+});
+
+test("the menu of Windows does nothing in another folder", async ({ page }) => {
+  await openFolder(page, "system-delete");
+  await row(page, "图片清单").click();
+  await page.keyboard.press("Shift+F10");
+  await page.keyboard.press("Alt+ArrowUp");
+  await expect(page.getByRole("tab", { name: "工作", exact: true })).toBeVisible();
+  await page.waitForTimeout(1000);
+  expect(await started(page)).toEqual([]);
+});
+
+test("the menu of Windows renames one item in its place", async ({ page }) => {
+  await openFolder(page, "system-rename");
+  await row(page, "图片清单").click();
+  await page.keyboard.press("Shift+F10");
+  await expect(page.getByRole("textbox", { name: /^New name of .*图片清单.json/ })).toBeFocused();
+});
+
+for (const [state, told] of [
+  ["conflicts-slow", /already/],
+  ["denied-paste", /administrator/],
+] as const) {
+  test(`no question opens under the hands of someone who types: ${state}`, async ({ page }) => {
+    await openFolder(page, state);
+    await copyAndPaste(page);
+    await row(page, "拍摄脚本").click();
+    await page.keyboard.press("F2");
+    await page.keyboard.type("脚");
+    await expect(page.getByRole("alert")).toContainText(told, { timeout: 4000 });
+    await page.keyboard.type("本 2");
+    await expect(dialog(page)).toHaveCount(0);
+    await expect(page.getByRole("textbox", { name: /^New name of/ })).toHaveValue("脚本 2.md");
+  });
+}
+
+test("a question that was not asked is there to be answered later", async ({ page }) => {
+  await openFolder(page, "conflicts-slow");
+  await copyAndPaste(page);
+  await row(page, "拍摄脚本").click();
+  await page.getByRole("button", { name: "Review" }).click();
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  expect(await sentTo(page, "ops.cancel")).toEqual([]);
+});
+
+const cutAndPaste = async (page: Page, times = 1) => {
+  await row(page, "图片清单").click();
+  await page.keyboard.press("Control+x");
+  for (let i = 0; i < times; i++) await page.keyboard.press("Control+v");
+};
+
+test("what was cut is moved once, however often it is pasted meanwhile", async ({ page }) => {
+  await openFolder(page, "slow-operations");
+  // Pretends that the items come from elsewhere: here they lie in the folder above.
+  await cutAndPaste(page, 2);
+  await expect.poll(() => sentTo(page, "shell.finishPaste")).toHaveLength(1);
+  expect(await started(page)).toHaveLength(1);
+});
+
+test("the clipboard keeps what was cut when something was skipped", async ({ page }) => {
+  await openFolder(page, "conflicts");
+  await cutAndPaste(page);
+  await expect(dialog(page)).toContainText("(1 of 3)");
+  await page.keyboard.press("3");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(page.getByText(/^Moved/)).toBeVisible();
+  expect(await sentTo(page, "shell.finishPaste")).toEqual([]);
+});
+
+test("the clipboard keeps what was cut when the move fails", async ({ page }) => {
+  await openFolder(page, "denied-paste");
+  await cutAndPaste(page);
+  await expect(dialog(page)).toContainText("administrator", { timeout: 4000 });
+  await page.keyboard.press("Escape");
+  await expect(dialog(page)).toHaveCount(0);
+  expect(await sentTo(page, "shell.finishPaste")).toEqual([]);
+});
+
+test("a notice does not guess which of two equal changes it is about", async ({ page }) => {
+  await openFolder(page);
+  await copyAndPaste(page);
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+  await page.keyboard.press("Control+v");
+  await expect.poll(() => started(page)).toHaveLength(2);
+  await page.getByRole("button", { name: "Undo" }).click();
+  await expect(page.getByText("Press Ctrl Z to undo the latest one")).toBeVisible();
+  expect(await sentTo(page, "ops.undoEntry")).toEqual([]);
+});

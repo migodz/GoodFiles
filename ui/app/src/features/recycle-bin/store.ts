@@ -13,8 +13,10 @@ import type {
 import { create } from "zustand";
 import { call, HostError, on } from "../../core/bridge";
 import { showError, showNotice } from "../../core/notice";
+import { parentPath } from "../operations/paths";
 import { attempt, tell } from "../operations/perform";
 import type { Pictured } from "../operations/pictures";
+import { showProperties } from "../properties/store";
 
 /** The host returns at most so many at once. */
 const PART = 200;
@@ -22,6 +24,8 @@ const PART = 200;
 interface Bin {
   /** `null` until the host has answered. */
   bins: readonly RecycleBin[] | null;
+  /** Why the host could not tell. */
+  binsError: ErrorInfo | null;
   /** Root folder of a drive, `null` for all of them. */
   drive: string | null;
   sort: RecycledSortKey;
@@ -32,6 +36,8 @@ interface Bin {
   error: ErrorInfo | null;
   /** `RecycledItem::id` */
   selection: ReadonlySet<string>;
+  /** What is still to be read is selected as well. */
+  selectsAll: boolean;
   /** Everything on the chosen drives is being restored, and is not shown meanwhile. */
   restoring: boolean;
   /** Row that the keyboard is at, and the one where a range begins. */
@@ -41,6 +47,7 @@ interface Bin {
 
 export const useBin = create<Bin>(() => ({
   bins: null,
+  binsError: null,
   drive: null,
   sort: "deleted",
   descending: true,
@@ -48,6 +55,7 @@ export const useBin = create<Bin>(() => ({
   complete: false,
   error: null,
   selection: new Set(),
+  selectsAll: false,
   restoring: false,
   current: 0,
   anchor: 0,
@@ -105,8 +113,8 @@ async function load(keep: boolean): Promise<void> {
 }
 
 function show(items: readonly RecycledItem[], complete: boolean): void {
-  const { selection, current, anchor, items: before } = getState();
-  const kept = complete ? keptOf(selection, items) : selection;
+  const { selection, selectsAll, current, anchor, items: before } = getState();
+  const kept = selectsAll ? idsOf(items) : complete ? keptOf(selection, items) : selection;
   // The keyboard stays with its item, or at its place when the item is gone.
   const rowOf = (row: number) => {
     const id = before[row]?.id;
@@ -114,20 +122,42 @@ function show(items: readonly RecycledItem[], complete: boolean): void {
     return at < 0 ? Math.min(row, Math.max(items.length - 1, 0)) : at;
   };
   const rows = { current: rowOf(current), anchor: rowOf(anchor) };
-  setState({ items, complete, error: null, selection: kept, ...rows });
+  setState({
+    items,
+    complete,
+    error: null,
+    selection: kept,
+    selectsAll: selectsAll && !complete,
+    ...rows,
+  });
 }
+
+const idsOf = (items: readonly RecycledItem[]): ReadonlySet<string> =>
+  new Set(items.map(({ id }) => id));
 
 function keptOf(selection: ReadonlySet<string>, items: readonly RecycledItem[]) {
   if (selection.size === 0) return selection;
   return new Set(items.flatMap(({ id }) => (selection.has(id) ? [id] : [])));
 }
 
+let latestBins = 0;
+
 async function loadBins(): Promise<void> {
-  const { bins } = await call("ops.recycleBins");
+  const own = ++latestBins;
+  let bins: readonly RecycleBin[];
+  try {
+    ({ bins } = await call("ops.recycleBins"));
+  } catch (error) {
+    const info = error instanceof HostError ? error.info : { code: "internal" as const };
+    if (own === latestBins) setState({ binsError: info });
+    return;
+  }
+  // A later answer can be there already.
+  if (own !== latestBins) return;
   const { drive } = getState();
   // A drive can be removed while its bin is open.
   const gone = drive !== null && !bins.some((bin) => bin.drive === drive);
-  setState({ bins, ...(gone && { drive: null }) });
+  setState({ bins, binsError: null, ...(gone && { drive: null }) });
   if (gone) await load(false);
 }
 
@@ -140,14 +170,14 @@ export function followBin(): () => void {
     error: null,
     restoring: leavingDrives.size > 0,
     selection: new Set(),
+    selectsAll: false,
     current: 0,
     anchor: 0,
   });
-  const failed = (error: unknown) => showError(error);
-  loadBins().catch(failed);
+  void loadBins();
   void load(false);
   const stop = on("ops.recycleBinChanged", ({ drives }) => {
-    loadBins().catch(failed);
+    void loadBins();
     const { drive } = getState();
     if (drive === null || drives.includes(drive)) void load(true);
   });
@@ -158,23 +188,24 @@ export function followBin(): () => void {
 }
 
 export function reload(): void {
-  loadBins().catch((error) => showError(error));
+  void loadBins();
   void load(false);
 }
 
 export function chooseDrive(drive: string | null): void {
   if (drive === getState().drive) return;
-  // Never items of another drive, however long the answer takes.
+  // Never items of another drive, however long the answer takes, and never a part as if it were all.
   setState(({ items }) => ({
     drive,
-    items: items.filter((item) => isOn(drive, item)),
+    items: drive === null ? [] : items.filter((item) => isOn(drive, item)),
     complete: false,
     error: null,
     selection: new Set(),
+    selectsAll: false,
     current: 0,
     anchor: 0,
   }));
-  void load(true);
+  void load(drive !== null);
 }
 
 /** The same key again changes the direction. */
@@ -192,6 +223,7 @@ export function select(row: number, how: SelectHow): void {
   const at = Math.max(0, Math.min(row, items.length - 1));
   const id = items[at]?.id;
   if (id === undefined) return;
+  if (how !== "none") setState({ selectsAll: false });
   if (how === "none") {
     setState({ current: at });
     return;
@@ -208,12 +240,16 @@ export function select(row: number, how: SelectHow): void {
 }
 
 export const selectAll = (): void =>
-  setState(({ items }) => ({ selection: new Set(items.map(({ id }) => id)) }));
-export const clearSelection = (): void => setState({ selection: new Set() });
+  setState(({ items, complete }) => ({ selection: idsOf(items), selectsAll: !complete }));
+export const clearSelection = (): void => setState({ selection: new Set(), selectsAll: false });
 
 /** In the order of the list. */
 export const selectedOf = ({ items, selection }: Pick<Bin, "items" | "selection">) =>
-  selection.size === 0 ? [] : items.filter(({ id }) => selection.has(id));
+  selection.size === 0
+    ? []
+    : selection.size === items.length
+      ? items
+      : items.filter(({ id }) => selection.has(id));
 
 /** To where they were, or into `target`. */
 export async function restore(ids: readonly string[], target: string | null = null): Promise<void> {
@@ -229,7 +265,7 @@ export async function restore(ids: readonly string[], target: string | null = nu
   } finally {
     for (const id of ids) leaving.delete(id);
     // Shows again what is still there.
-    await Promise.all([load(true), loadBins()]).catch(showError);
+    await Promise.all([load(true), loadBins()]);
   }
 }
 
@@ -237,7 +273,13 @@ function hideLeaving(): void {
   const { items, current } = getState();
   const rest = items.filter((item) => !isLeaving(item));
   const row = Math.min(current, Math.max(rest.length - 1, 0));
-  setState({ items: rest, selection: new Set(), current: row, anchor: row });
+  setState({
+    items: rest,
+    selection: new Set(),
+    selectsAll: false,
+    current: row,
+    anchor: row,
+  });
 }
 
 export async function restoreSelected(): Promise<void> {
@@ -250,7 +292,8 @@ export async function restoreTo(): Promise<void> {
 
 /** Everything on the chosen drives, also what has not been read yet. */
 export async function restoreAll(): Promise<void> {
-  const { drive } = getState();
+  const { drive, restoring } = getState();
+  if (restoring) return;
   leavingDrives.add(drive);
   setState({ restoring: true });
   hideLeaving();
@@ -261,7 +304,7 @@ export async function restoreAll(): Promise<void> {
     showError(error);
   } finally {
     leavingDrives.delete(drive);
-    await Promise.all([load(true), loadBins()]).catch(showError);
+    await Promise.all([load(true), loadBins()]);
     setState({ restoring: leavingDrives.size > 0 });
   }
 }
@@ -318,6 +361,25 @@ export function usageOf({ bins, drive }: Pick<Bin, "bins" | "drive">): Usage {
 /** Windows then begins to delete the oldest items by itself. */
 export const nearlyFull = ({ bytes, capacity }: RecycleBin): boolean =>
   capacity !== null && capacity > 0 && bytes > capacity * 0.9;
+
+/** The dialog shows where they were. They can only be changed once they are restored. */
+export function openSelected(): void {
+  const items = selectedOf(getState());
+  const [first] = items;
+  if (!first) return;
+  showProperties({
+    items: items.map(({ id }) => ({ kind: "path", path: id })),
+    count: items.length,
+    name: first.name,
+    path: first.originalPath,
+    kind: first.kind,
+    modifiedMs: 0,
+    folder: parentPath(first.originalPath),
+    hasFolder: items.some(({ kind }) => kind === "folder"),
+    canWrite: false,
+    inBin: true,
+  });
+}
 
 /** What was deleted lies in the bin under its `id`, which is a path. */
 export const picturedOf = ({ id, kind, deletedMs }: RecycledItem): Pictured => ({

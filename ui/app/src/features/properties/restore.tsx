@@ -5,9 +5,10 @@ import { create } from "zustand";
 import { HostError } from "../../core/bridge";
 import { useEnvironment } from "../../core/environment";
 import { showError } from "../../core/notice";
+import { useSettings } from "../../core/settings";
 import { ask } from "../operations/ask";
 import { ConfirmDialog } from "../operations/confirm-dialog";
-import { attempt, tell } from "../operations/perform";
+import { attempt, elevate, type Outcome, tell } from "../operations/perform";
 import { shortName } from "../operations/short-name";
 import { clearChecksums } from "./checksums";
 import { readAgain, type Subject, useProperties } from "./store";
@@ -33,7 +34,7 @@ const track = (path: string, task: TaskId | null | undefined) =>
 /** `time` says which version it is. */
 export async function restore(subject: Subject, { path }: Version, time: string): Promise<void> {
   const { t } = useEnvironment.getState().translator;
-  if (getState().tasks.has(subject.path)) return;
+  if (subject.path === "" || getState().tasks.has(subject.path)) return;
   const yes = await ask((asking) => (
     <ConfirmDialog
       asking={asking}
@@ -44,25 +45,52 @@ export async function restore(subject: Subject, { path }: Version, time: string)
   ));
   if (!yes || getState().tasks.has(subject.path)) return;
   const operation: Operation = { kind: "restoreVersion", version: path, target: subject.path };
+  await carryOut(subject, path, operation, () =>
+    attempt(operation, { onStart: (task) => track(subject.path, task) }),
+  );
+}
+
+/** `run` resolves to `null` when the reader has given it up. */
+async function carryOut(
+  subject: Subject,
+  version: string,
+  operation: Operation,
+  run: () => Promise<Outcome | null>,
+): Promise<void> {
   const isShown = () => {
     const { open, subject: shown } = useProperties.getState();
     return open && shown === subject;
   };
+  const mayElevate = useSettings.getState()["settings.protectedFolders"] !== "never";
   track(subject.path, null);
   setState({ done: null });
+  if (isShown()) useProperties.setState({ error: null, elevate: null });
   try {
-    const outcome = await attempt(operation, (task) => track(subject.path, task));
-    const [failure] = outcome.status.failures;
+    const outcome = await run();
+    if (!outcome || (isShown() && outcome.status.state === "cancelled")) return;
+    const { status } = outcome;
+    const [failure] = status.failures;
     if (!isShown()) tell(operation, outcome);
-    else if (failure) useProperties.setState({ error: new HostError(failure.error) });
-    else if (outcome.status.state === "done") {
+    else if (failure) {
+      const again = async () => {
+        track(subject.path, status.task);
+        const next = await elevate(status, null);
+        return next && { ...outcome, status: next };
+      };
+      const isDenied = mayElevate && failure.error.code === "accessDenied";
+      useProperties.setState({
+        error: new HostError(failure.error),
+        elevate: isDenied ? () => carryOut(subject, version, operation, again) : null,
+      });
+    } else if (status.state === "done") {
       clearChecksums();
-      setState({ done: { subject, version: path } });
+      setState({ done: { subject, version } });
       await readAgain();
     }
   } catch (error) {
-    if (isShown() && error instanceof HostError) useProperties.setState({ error });
-    else showError(error);
+    if (isShown() && error instanceof HostError) {
+      useProperties.setState({ error, elevate: null });
+    } else showError(error);
   } finally {
     track(subject.path, undefined);
   }

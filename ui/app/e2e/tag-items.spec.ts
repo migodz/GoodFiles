@@ -111,3 +111,10 @@ test("only what can be seen of 10,000 items is drawn", async ({ page }) => {
   await page.keyboard.press("PageDown");
   await expect(selected(page)).toBeInViewport({ ratio: 1 });
 });
+
+test("a tag page says when the tags cannot be read, and tries again", async ({ page }) => {
+  await page.goto("/?page=tag&tag=review&lang=en&state=tags-failed");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await page.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "待审核" })).toBeVisible();
+});

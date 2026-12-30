@@ -158,3 +158,47 @@ test("an item that was not restored comes back, is named, and can go elsewhere",
   await expect(row(page, "字体备份.zip")).toHaveCount(0);
   expect((await started(page))[1]).toMatchObject({ kind: "restore", target: expect.any(String) });
 });
+
+test("Enter shows the properties, in which nothing can be changed", async ({ page }) => {
+  await open(page);
+  await page.keyboard.press("Enter");
+  const properties = page.getByRole("dialog", { name: /^Properties/ });
+  await expect(properties).toContainText("画册版式 V1.pdf");
+  await expect(properties.getByRole("tab")).toHaveText(["General", "Permissions", "Checksums"]);
+  const hidden = properties.getByRole("switch", { name: "Hidden" });
+  await hidden.click({ force: true });
+  await expect(hidden).not.toBeChecked();
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Alt+Enter");
+  await expect(properties).toContainText("Properties of 2 items");
+});
+
+test("while everything is being restored, the bin cannot be emptied", async ({ page }) => {
+  await open(page, "slow-operations");
+  await page.getByRole("button", { name: "Restore all" }).click();
+  await expect(page.getByRole("status").filter({ hasText: "Restoring all items" })).toBeVisible();
+  for (const name of ["Restore all", "Empty Recycle Bin…"]) {
+    await expect(page.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true");
+  }
+  await expect(page.getByText("The Recycle Bin is empty")).toBeVisible();
+  expect(await started(page)).toHaveLength(1);
+});
+
+test("totals that could not be read can be asked for again", async ({ page }) => {
+  await open(page, "bins-failed");
+  await expect(page.getByRole("alert")).toContainText("Can’t read the Recycle Bin");
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByText("23 items, 4.6 GB", { exact: true })).toBeVisible();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("many selected items are told at once, and their sum a moment later", async ({ page }) => {
+  await open(page, "none", "&rows=5000");
+  await expect(page.getByRole("grid")).toHaveAttribute("aria-rowcount", "5000");
+  await page.keyboard.press("Control+a");
+  await expect(panel(page).getByRole("heading")).toHaveText("5,000 items selected");
+  await expect(panel(page)).toContainText("Total size");
+  await expect(panel(page)).toContainText(/[TG]B/);
+});

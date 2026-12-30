@@ -18,7 +18,7 @@ interface Props {
 
 export function RulePanel({ session, actions, page }: Props) {
   const { t } = useText();
-  const { rules, open, changes, marks, gone, applying } = useStore(session);
+  const { rules, open, changes, marks, gone, applying, unchecked } = useStore(session);
   const list = useRef<HTMLDivElement>(null);
   const area = useRef<HTMLDivElement>(null);
   const [moved, setMoved] = useState("");
@@ -132,6 +132,11 @@ export function RulePanel({ session, actions, page }: Props) {
           </MenuButton>
         </KeyGroup>
       </div>
+      {unchecked && (
+        <p className={css.gone} role="alert">
+          {t("rename.unchecked")}
+        </p>
+      )}
       {gone > 0 && (
         <p className={css.gone} role="alert">
           {t("rename.gone", { count: gone })}
@@ -141,12 +146,12 @@ export function RulePanel({ session, actions, page }: Props) {
         <Button
           variant="primary"
           size="large"
-          disabled={changes === 0 || marks.size > 0}
+          disabled={!unchecked && (changes === 0 || marks.size > 0)}
           reason={t(blocked)}
           aria-busy={applying || undefined}
           onClick={page.apply}
         >
-          {t("rename.apply", { count: changes })}
+          {unchecked ? t("rename.checkAgain") : t("rename.apply", { count: changes })}
           <span className={css.keys}>Ctrl Enter</span>
         </Button>
         <Button size="large" onClick={page.close}>

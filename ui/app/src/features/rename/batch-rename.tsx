@@ -9,6 +9,7 @@ import { showError, showNotice } from "../../core/notice";
 import { Page } from "../operations/page";
 import { parentPath, stepsTo } from "../operations/paths";
 import { allFailures, attempt, type Outcome, selectWhenListed, tell } from "../operations/perform";
+import { cancelTask } from "../operations/tasks";
 import { undoable } from "../operations/undo";
 import { followNames, type NameCheck } from "./check";
 import { NameList } from "./name-list";
@@ -35,31 +36,54 @@ export function openBatchRename(items: readonly RenameItem[], rules?: readonly R
 }
 
 async function apply(session: SessionStore, check: NameCheck, close: () => void): Promise<void> {
-  if (session.getState().applying) return;
+  const { applying, unchecked } = session.getState();
+  if (applying) return;
   session.setState({ applying: true });
   try {
     const checked = await check.again();
-    if (!checked) return;
+    // Nobody has seen yet what is wrong with them.
+    if (!checked || unchecked) return;
     // Then people look at the names once more.
     if (checked.gone.size > 0) return actionsOf(session).leaveOut(checked.gone);
     if (checked.marks.size > 0 || checked.changes.length === 0) return;
     const operation: Operation = { kind: "rename", changes: [...checked.changes] };
-    const outcome = await attempt(operation);
+    const outcome = await attempt(operation, { onStart: (task) => session.setState({ task }) });
+    const { state, hasChanges } = outcome.status;
+    // The rights were not given. The rules stay for another try.
+    if (state === "cancelled" && !hasChanges && !stopped.has(session)) return;
     close();
     await showRenamed(operation, outcome);
   } catch (error) {
     showError(error);
   } finally {
-    session.setState({ applying: false });
+    session.setState({ applying: false, task: null });
+  }
+}
+
+/** Closed while the names were being applied. */
+const stopped = new WeakSet<SessionStore>();
+
+/** Stops the names that are being applied. The page then closes as soon as that has ended. */
+function leave(session: SessionStore, close: () => void): void {
+  const { applying, task } = session.getState();
+  if (!applying) close();
+  else if (task !== null) {
+    stopped.add(session);
+    void cancelTask(task);
   }
 }
 
 /** Back in the folder. What was not renamed is selected, or else what was. */
 async function showRenamed(operation: Operation, outcome: Outcome): Promise<void> {
-  const { state, doneItems, failedItems } = outcome.status;
+  const { state, doneItems, failedItems, hasChanges } = outcome.status;
   const failures = await allFailures(outcome.status);
   const left = failures.flatMap(({ error }) => error.path ?? []);
   selectWhenListed(left.length > 0 ? left : outcome.created);
+  if (state === "cancelled" && hasChanges) {
+    const values = { count: doneItems };
+    showNotice({ kind: "info", text: "rename.stopped", values, ...undoable(outcome) });
+    return;
+  }
   if (state !== "partial" || doneItems === 0) {
     tell(operation, outcome);
     return;
@@ -77,11 +101,14 @@ function BatchRename({ session, close }: { session: SessionStore; close: () => v
   const check = useRef<NameCheck>(null);
 
   const page = useMemo(
-    () => ({ apply: () => void (check.current && apply(session, check.current, close)), close }),
+    () => ({
+      apply: () => void (check.current && apply(session, check.current, close)),
+      close: () => leave(session, close),
+    }),
     [session, close],
   );
   useEffect(() => {
-    const following = followNames(session, showError);
+    const following = followNames(session, () => undefined);
     check.current = following;
     useShown.setState({ page });
     return () => {
@@ -103,7 +130,7 @@ function BatchRename({ session, close }: { session: SessionStore; close: () => v
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing)
           return;
         event.preventDefault();
-        close();
+        page.close();
       }}
     >
       <Page

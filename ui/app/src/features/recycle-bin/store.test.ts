@@ -15,8 +15,8 @@ import {
   useBin,
 } from "./store";
 
-// No menu and no dialog is open.
-vi.stubGlobal("document", { querySelectorAll: () => [] });
+// Nothing has the keyboard.
+vi.stubGlobal("document", { activeElement: null });
 
 const item = (number: number): RecycledItem => ({
   id: `${number < 300 ? "C" : "D"}:\\$R${number}`,

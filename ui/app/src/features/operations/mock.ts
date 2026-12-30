@@ -2,6 +2,7 @@ import type {
   ClipboardFiles,
   ErrorInfo,
   ItemsChanged,
+  MenuCommand,
   Operation,
   OperationKind,
   OperationStatus,
@@ -127,20 +128,23 @@ function begin(
   if (conflicts.length === 0) setTimeout(finish, delay);
   else {
     goOn.set(task, finish);
-    update(host, task, {
-      state: "needsDecision",
-      hasChanges: startParams.state === "conflicts-late",
-      totalItems: conflicts.length,
-      conflicts,
-      openConflicts: conflicts.length,
-    });
+    const question = () =>
+      update(host, task, {
+        state: "needsDecision",
+        hasChanges: startParams.state === "conflicts-late",
+        totalItems: conflicts.length,
+        conflicts,
+        openConflicts: conflicts.length,
+      });
+    if (startParams.state === "conflicts-slow") setTimeout(question, 800);
+    else question();
   }
   return { task };
 }
 
 /**
  * Nothing can be deleted without administrator rights in the state `denied`, and the recycle bin
- * takes nothing in `too-large`. In `denied-changes`, names and attributes cannot be changed.
+ * takes nothing in `too-large`, and only one item less than all in `too-large-partly`. In `denied-changes`, names and attributes cannot be changed.
  */
 function refuse(host: MockHost, operation: Operation) {
   const { state } = startParams;
@@ -151,6 +155,25 @@ function refuse(host: MockHost, operation: Operation) {
     tasks.set(task, sampleStatus({ task, hasChanges: false }));
     const failures = [{ id: 1, error: { code: "notFound" } as const }];
     setTimeout(() => update(host, task, { state: "failed", failures, failedItems: 1 }), 60);
+    return { task };
+  }
+  if (state === "too-large-partly" && operation.kind === "recycle" && operation.items.length > 1) {
+    const task = ++lastTask;
+    const about = {
+      ...sampleStatus().operation,
+      ...summaryOf(operation),
+      kind: "recycle" as const,
+    };
+    const path = `D:\\工作\\秋季画册项目\\${REFUSED[0]}`;
+    tasks.set(task, sampleStatus({ task, operation: about, hasChanges: false }));
+    update(host, task, {
+      state: "partial",
+      hasChanges: true,
+      canUndo: true,
+      doneItems: operation.items.length - 1,
+      failures: [{ id: 1, error: { code: "noRecycleBin", path } }],
+      failedItems: 1,
+    });
     return { task };
   }
   if (isChange ? state !== "denied-changes" : code === null || operation.kind !== "recycle") {
@@ -196,13 +219,22 @@ function start(operation: Operation, host: MockHost) {
       (task) => {
         isSecondTry = operation.kind === "extract" && operation.password !== null;
         if (startParams.state === "denied-partly" && operation.kind === "setAttributes") {
+          // The folder itself has them.
+          for (const effect of effects) effect(operation, host, task);
           return { code: "accessDenied", path: "D:\\工作\\合同.docx" };
         }
-        if (startParams.state === "denied-paste" && operation.kind === "copy") {
+        if (
+          startParams.state === "denied-paste" &&
+          "target" in operation &&
+          "options" in operation
+        ) {
           return { code: "accessDenied", path: operation.target };
         }
         const failure = archiveFailure(operation);
         if (failure) return failure;
+        if (operation.kind === "restoreVersion" && startParams.state === "denied-version") {
+          return { code: "accessDenied", path: operation.target };
+        }
         if (operation.kind === "restoreVersion" && startParams.state === "no-bin") {
           return { code: "noRecycleBin" };
         }
@@ -261,7 +293,12 @@ export default {
   },
   "shell.open": () => ({}),
   "shell.performAction": () => ({ drive: null }),
-  "shell.showSystemMenu": () => ({ command: null }),
+  /** Chooses what the state says after `system-`, a moment later. */
+  "shell.showSystemMenu": async () => {
+    const [, command = null] = /^system-(.*)/.exec(startParams.state ?? "") ?? [];
+    if (command) await new Promise((resolve) => setTimeout(resolve, 600));
+    return { command: command as MenuCommand | null };
+  },
   "shell.shortcut": () => ({
     target: "D:\\工作\\秋季画册项目\\印刷素材.zip",
     arguments: "",
@@ -355,7 +392,10 @@ export default {
     return {};
   },
   "ops.cancel": ({ task }, host) => {
-    update(host, task, { state: "cancelled", ...ended });
+    // Some of them have their new names by then.
+    const some = startParams.state === "rename-slow";
+    const done = some && { doneItems: 3, hasChanges: true, canUndo: true };
+    update(host, task, { state: "cancelled", ...ended, ...done });
     return {};
   },
   "ops.resolve": ({ task, decisions, rest }, host) => {

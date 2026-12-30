@@ -5,11 +5,20 @@ import { useEnvironment } from "../../core/environment";
 import { navigate } from "../../core/navigation";
 import { showNotice } from "../../core/notice";
 import { useSettings } from "../../core/settings";
+import { moment } from "./attention";
+import { hasLeftBehind } from "./conflict/store";
 import { startRename } from "./naming/store";
 import { freeName } from "./new-names";
 import { parentPath } from "./paths";
 import { attempt, type Outcome, perform, selectCreated, tell } from "./perform";
-import { isTaken, openedFolder, selectedEntries, selectedPaths, selectedRefs } from "./selected";
+import {
+  isTaken,
+  openedFolder,
+  selectedEntries,
+  selectedItems,
+  selectedPaths,
+  selectedRefs,
+} from "./selected";
 
 /** Asks about names that are taken. */
 const options = () => ({
@@ -26,42 +35,59 @@ const pathRef = (path: string): ItemRef => ({ kind: "path", path });
 const samePath = (a: string, b: string) =>
   a.replace(/\\+$/, "").toLowerCase() === b.replace(/\\+$/, "").toLowerCase();
 
+/** `ClipboardFiles::version` of what was cut and is being moved. */
+let moving: number | null = null;
+
 /** Into the folder on screen, or into one that is selected in it. */
 export async function paste(into?: string): Promise<void> {
   const target = into ?? openedFolder()?.path;
   if (!target) return;
+  const since = moment();
   // Not what was reported last: another app can have changed it a moment ago.
   const { paths, effect, version } = await call("shell.clipboard");
   if (paths.length === 0) return;
   const pasted = async (outcome: Outcome) => {
     selectCreated(outcome);
     // Empties the clipboard after "cut", unless something was left behind.
-    if (outcome.status.state === "done") await call("shell.finishPaste", { version, effect });
+    const { state, task } = outcome.status;
+    if (state === "done" && !hasLeftBehind(task))
+      await call("shell.finishPaste", { version, effect });
   };
   if (effect === "move") {
     // They are there already.
     if (paths.every((path) => samePath(parentPath(path), target))) return;
+    // They are on their way, and cannot be moved twice.
+    if (moving === version) return;
+    moving = version;
     const items = paths.map(pathRef);
-    await pasted(await perform({ kind: "move", items, target, options: options() }));
+    try {
+      await pasted(await perform({ kind: "move", items, target, options: options() }, since));
+    } finally {
+      moving = null;
+    }
   } else {
     const items = paths.map(pathRef);
-    await pasted(await perform({ kind: "copy", items, target, options: options() }));
+    await pasted(await perform({ kind: "copy", items, target, options: options() }, since));
   }
 }
 
 export async function pasteShortcut(into?: string): Promise<void> {
   const target = into ?? openedFolder()?.path;
+  const since = moment();
   const { paths } = await call("shell.clipboard");
   if (!target || paths.length === 0) return;
   const items = paths.map(pathRef);
-  selectCreated(await perform({ kind: "createShortcut", items, target }));
+  selectCreated(await perform({ kind: "createShortcut", items, target }, since));
 }
 
 /** Beside each of them. */
 export async function createShortcut(): Promise<void> {
-  const target = openedFolder()?.path;
-  if (!target) return;
-  selectCreated(await perform({ kind: "createShortcut", items: selectedRefs(), target }));
+  const since = moment();
+  const items = selectedRefs();
+  const [first] = await selectedItems(1);
+  if (!first) return;
+  const target = parentPath(first.path);
+  selectCreated(await perform({ kind: "createShortcut", items, target }, since));
 }
 
 export async function transferTo(kind: "copy" | "move"): Promise<void> {
@@ -90,18 +116,19 @@ async function create(
   isFolder: boolean,
   operation: (name: string) => Operation,
 ): Promise<void> {
+  const since = moment();
   const refused = new Set<string>();
   const taken = (each: string) => refused.has(each) || isTaken(each);
   let free = freeName(name, isFolder, taken);
-  let outcome: Outcome = await attempt(operation(free));
+  let outcome: Outcome = await attempt(operation(free), { since });
   for (let tries = 0; tries < 50 && isRefused(outcome); tries++) {
     refused.add(free);
     free = freeName(name, isFolder, taken);
-    outcome = await attempt(operation(free));
+    outcome = await attempt(operation(free), { since });
   }
   tell(operation(free), outcome);
   // Its name is the next thing to say.
-  selectCreated({ ...outcome, onSelected: ([id]) => startRename(id) });
+  selectCreated(outcome, ([id]) => startRename(id));
 }
 
 const isRefused = ({ status }: Outcome) => status.failures[0]?.error.code === "alreadyExists";

@@ -5,6 +5,7 @@ import { activeTab, placeOf, useNavigation } from "../../core/navigation";
 import { childPath } from "../folder/path";
 import type { Selection } from "../folder/selection";
 import { useFolder } from "../folder/store";
+import { paced } from "./pace";
 
 /** Stores that everything below reads, for the `watch` of a command. */
 export const watch = [useFolder, useNavigation] as const;
@@ -58,12 +59,35 @@ export function selectedEntries(most = Number.POSITIVE_INFINITY): SelectedEntry[
     .map((entry) => ({ ...entry, path: childPath(opened.path, entry.name) }));
 }
 
-/** Where they are on the disk, in the order of the list. Those without a path are left out. */
-export async function selectedPaths(): Promise<string[]> {
-  if (!openedFolder()?.isVirtual) return selectedEntries().map(({ path }) => path);
-  const { paths } = await call("browse.itemPaths", { items: selectedRefs() });
-  return paths.filter((path) => path !== "");
+export interface SelectedItem extends SelectedEntry {
+  item: ItemRef;
 }
+
+/** With their places on the disk, in the order of the list. Those without a path are left out. */
+export async function selectedItems(
+  most = Number.POSITIVE_INFINITY,
+): Promise<readonly SelectedItem[]> {
+  const isVirtual = openedFolder()?.isVirtual === true;
+  const { listing, opened } = useFolder.getState();
+  if (!listing || !opened) return [];
+  const chosen: SelectedItem[] = [];
+  const pace = paced();
+  // A copy, because the order of the list can change meanwhile.
+  for (const [i, id] of selectedIds().slice(0, most).entries()) {
+    if (i % 100 === 99) await pace();
+    const entry = listing.entry(id);
+    const item: ItemRef = { kind: "entry", listing: opened.listing, entry: id };
+    if (entry) chosen.push({ ...entry, path: childPath(opened.path, entry.name), item });
+  }
+  if (!isVirtual || chosen.length === 0) return chosen;
+  const { paths } = await call("browse.itemPaths", { items: chosen.map(({ item }) => item) });
+  return chosen
+    .map((each, i) => ({ ...each, path: paths[i] ?? "" }))
+    .filter(({ path }) => path !== "");
+}
+
+export const selectedPaths = async (): Promise<string[]> =>
+  (await selectedItems()).map(({ path }) => path);
 
 /** Of the files alone, without what is in folders. */
 export function selectedBytes(): number {
@@ -97,13 +121,9 @@ export function selectedKinds(): ReadonlySet<FileKind> {
 
 const NO_KINDS: ReadonlySet<FileKind> = new Set();
 
-/** Whether something in the folder on screen has this name. Windows ignores the letter case. */
-export function isTaken(name: string): boolean {
-  const { listing } = useFolder.getState();
-  if (!listing) return false;
-  // As it is written first, which is quick.
-  if (listing.find(new Set([name])).length > 0) return true;
-  const wanted = name.toLowerCase();
-  for (const each of listing.names(listing.ids())) if (each.toLowerCase() === wanted) return true;
-  return false;
-}
+/**
+ * Whether something in the folder on screen has this name. Windows ignores the letter case. What
+ * a library shows lies in several folders, so that only the host knows it there.
+ */
+export const isTaken = (name: string): boolean =>
+  !openedFolder()?.isVirtual && useFolder.getState().listing?.has(name) === true;

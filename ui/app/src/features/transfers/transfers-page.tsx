@@ -1,4 +1,4 @@
-import { Button, EmptyState } from "@goodfiles/kit";
+import { Banner, Button, EmptyState } from "@goodfiles/kit";
 import { ArrowClockwise, ArrowsLeftRight, WarningCircle } from "@phosphor-icons/react";
 import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useText } from "../../core/environment";
@@ -106,6 +106,21 @@ export function TransfersPage() {
           {open.map((task) => (
             <Problems key={task.status.task} task={task} />
           ))}
+          {history.error && (
+            <Banner
+              alert
+              inside
+              icon={WarningCircle}
+              title={t("transfers.recordsFailed")}
+              actions={
+                <Button icon={ArrowClockwise} onClick={() => void loadHistory()}>
+                  {t("transfers.readAgain")}
+                </Button>
+              }
+            >
+              {t(`error.${history.error.code}`)}
+            </Banner>
+          )}
           {history.entries.length > 0 && <Records />}
         </div>
       )}

@@ -68,11 +68,10 @@ export function NameField() {
   useLayoutEffect(() => hidden.replaceSync(rule), [rule]);
 
   // Its item is gone, or the folder was left: what was typed is confirmed, as by a click elsewhere.
-  const reasonOf = useNameReason();
   const isGone = naming !== null && !shown.includes(naming);
   useLayoutEffect(() => {
-    if (isGone) leaveNaming(reasonOf);
-  }, [isGone, reasonOf]);
+    if (isGone) leaveNaming();
+  }, [isGone]);
 
   if (!layout) return null;
   return createPortal(
@@ -137,16 +136,16 @@ function Field({ naming }: { naming: Naming }) {
         value={name}
         onChange={(event) => typeName(event.target.value)}
         // Another window in front does not end it.
-        onBlur={() => document.activeElement !== input.current && leaveNaming(reasonOf)}
+        onBlur={() => document.activeElement !== input.current && leaveNaming()}
         onDoubleClick={(event) => event.stopPropagation()}
         onKeyDown={(event) => {
-          if (event.nativeEvent.isComposing) return;
+          if (event.nativeEvent.isComposing || event.ctrlKey || event.altKey) return;
           if (event.key === "Enter") {
             if (confirmNaming()) done();
           } else if (event.key === "Escape") {
             giveUpNaming();
             done();
-          } else if (event.key === "Tab" && !event.ctrlKey && !event.altKey) {
+          } else if (event.key === "Tab") {
             nameNext(event.shiftKey ? -1 : 1);
             if (!useNaming.getState().naming) done();
           } else return;

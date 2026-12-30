@@ -128,6 +128,14 @@ export function shared(items: readonly (readonly Account[])[]): Account[] {
 /** What someone has pasted, without the spaces and signs that programs put around it. */
 const clean = (text: string) => text.replace(/[\s:-]/g, "").toLowerCase();
 
+/** Also in a line such as `SHA256: 9f86… *setup.exe`, which programs write for a file. */
+function checksumIn(text: string): string {
+  const cleaned = clean(text);
+  if (LENGTHS[cleaned.length] && /^[0-9a-f]+$/.test(cleaned)) return cleaned;
+  const words = text.toLowerCase().match(/(?<![0-9a-z])[0-9a-f]{32,}(?![0-9a-z])/g) ?? [];
+  return words.find(({ length }) => LENGTHS[length]) ?? cleaned;
+}
+
 /** Digits of each checksum, by which a pasted one is told apart. */
 const LENGTHS: Record<number, ChecksumAlgorithm> = {
   32: "md5",
@@ -144,7 +152,7 @@ export function compare(
   text: string,
   values: Partial<Record<ChecksumAlgorithm, string>>,
 ): boolean | null {
-  const wanted = clean(text);
+  const wanted = checksumIn(text);
   if (wanted === "" || Object.keys(values).length === 0) return null;
   const algorithm = LENGTHS[wanted.length];
   if (!algorithm) return false;

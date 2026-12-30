@@ -111,7 +111,10 @@ export default {
       : [],
     mixed: [],
   }),
-  "shell.setFileDetails": () => ({ failures: [] }),
+  "shell.setFileDetails": async () => {
+    if (state === "slow-details") await new Promise((resolve) => setTimeout(resolve, 200));
+    return { failures: [] };
+  },
   "shell.permissions": () => {
     if (state === "properties-denied") throw new HostError({ code: "accessDenied" });
     return {

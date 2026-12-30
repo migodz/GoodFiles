@@ -259,6 +259,26 @@ export class Listing {
     return found.size > 0 ? this.ids().filter((id) => found.has(id)) : new Uint32Array();
   }
 
+  /** Whether an item that is shown has this name, whatever the letter case. */
+  has(name: string): boolean {
+    const wanted = name.toLowerCase();
+    for (const chunk of this.#chunks) {
+      const { first, count, nameOffset } = chunk;
+      const text = lowerOf(chunk);
+      let start = 0;
+      for (let i = 0; i < count; i++) {
+        const end = nameOffset[i + 1] ?? start;
+        const isSame =
+          text === null
+            ? textOf(chunk).slice(start, end).toLowerCase() === wanted
+            : end - start === wanted.length && text.startsWith(wanted, start);
+        if (isSame && this.#chunkOf(first + i) === chunk && this.rowOf(first + i) >= 0) return true;
+        start = end;
+      }
+    }
+    return false;
+  }
+
   /** Later chunks replace earlier ones, so search from the end. */
   #chunkOf(id: number): EntriesFrame | undefined {
     for (let i = this.#chunks.length - 1; i >= 0; i--) {
@@ -288,6 +308,20 @@ function textOf(chunk: EntriesFrame): string {
     texts.set(chunk, text);
   }
   return text;
+}
+
+const lowers = new WeakMap<EntriesFrame, string | null>();
+
+/** The same in lower case, `null` when that has moved the names to other places. */
+function lowerOf(chunk: EntriesFrame): string | null {
+  let lower = lowers.get(chunk);
+  if (lower === undefined) {
+    const text = textOf(chunk);
+    lower = text.toLowerCase();
+    if (lower.length !== text.length) lower = null;
+    lowers.set(chunk, lower);
+  }
+  return lower;
 }
 
 function read(chunk: EntriesFrame, i: number, id: number): Entry {

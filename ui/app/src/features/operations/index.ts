@@ -35,6 +35,7 @@ import {
   transferTo,
 } from "./actions";
 import { compress, compressAs, extractHere, extractTo } from "./archive/actions";
+import { followAttention } from "./attention";
 import { followClipboard, useClipboard } from "./clipboard";
 import { watchConflicts } from "./conflict/store";
 import { deletePermanently, recycle } from "./deletion";
@@ -59,11 +60,12 @@ const textIsSelected = () => getSelection()?.isCollapsed === false;
 
 /** For the folder on screen and what is selected in it. */
 const files = (commands: Omit<Extract<CommandSpec, { watch: unknown }>, "watch">[]) =>
-  commands.map((command): CommandSpec => ({ ...command, watch }));
+  commands.map((command): CommandSpec => ({ within: "noText", ...command, watch }));
 
 export default defineFeature({
   id: "operations",
   setup: () => {
+    followAttention();
     followTasks().catch(showError);
     watchConflicts();
     // Without it, only the entries for pasting are missing.
@@ -214,6 +216,7 @@ export default defineFeature({
     ]),
     {
       id: "operations.paste",
+      within: "noText",
       shortcuts: ["Ctrl+V", "Shift+Insert"],
       watch: [...watch, useClipboard],
       enabled: () => canWrite() && useClipboard.getState().paths.length > 0,

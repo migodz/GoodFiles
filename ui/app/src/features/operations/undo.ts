@@ -1,6 +1,7 @@
 import type { JournalEntry, OperationStatus, TaskParams } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
 import { type Notice, showError, showNotice } from "../../core/notice";
+import { moment } from "./attention";
 import type { Outcome } from "./perform";
 import { reversedText } from "./results";
 import { adopt, whenEnded } from "./tasks";
@@ -32,6 +33,7 @@ export const undoable = (
                 before: null,
               });
               const entry = entryOf(journal.entries, outcome);
+              if (entry === "several") return null;
               if (!entry) throw new HostError({ code: "notFound" });
               return call("ops.undoEntry", { entry: entry.id });
             }, "operations.nothingToUndo"),
@@ -41,12 +43,12 @@ export const undoable = (
 
 /**
  * The record of an operation, by everything that is known about it: another window can have done
- * something similar. `null` when more than one could be meant, so that nothing else is undone.
+ * something similar. `several` when more than one could be meant, so that nothing else is undone.
  */
 export function entryOf(
   entries: readonly JournalEntry[],
   { status, startedMs, endedMs }: Pick<Outcome, "status" | "startedMs" | "endedMs">,
-): JournalEntry | null {
+): JournalEntry | "several" | null {
   const own = status.operation;
   const [entry, ...more] = entries.filter(
     ({ operation, atMs }) =>
@@ -59,14 +61,19 @@ export function entryOf(
       operation.sample === own.sample &&
       operation.chosenItems === own.chosenItems,
   );
-  return entry && more.length === 0 && entry.canUndo && !entry.undone ? entry : null;
+  if (more.length > 0) return "several";
+  return entry?.canUndo && !entry.undone ? entry : null;
 }
 
-async function carryOut(start: () => Promise<TaskParams>, nothing: string): Promise<void> {
+/** `start` resolves to `null` when it cannot tell what is to be undone. */
+async function carryOut(start: () => Promise<TaskParams | null>, nothing: string): Promise<void> {
+  const since = moment();
   let task: number;
   try {
-    ({ task } = await start());
-    adopt(task);
+    const started = await start();
+    if (!started) return showNotice({ kind: "info", text: "operations.undoUnclear" });
+    task = started.task;
+    adopt(task, since);
   } catch (error) {
     if (!(error instanceof HostError) || error.info.code !== "notFound") throw error;
     showNotice({ kind: "info", text: nothing });

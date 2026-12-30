@@ -158,7 +158,7 @@ async function unlock(archive: Archive, how: How): Promise<Outcome | null> {
 function start(operation: Operation): Promise<{ task: number; outcome: Promise<Outcome> }> {
   return new Promise((resolve, reject) => {
     // Later than this function returns, so that the outcome exists by then.
-    const outcome = attempt(operation, (task) => resolve({ task, outcome }));
+    const outcome = attempt(operation, { onStart: (task) => resolve({ task, outcome }) });
     outcome.catch(reject);
   });
 }

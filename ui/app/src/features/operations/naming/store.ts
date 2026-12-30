@@ -1,19 +1,21 @@
 // Gives an item of the list on screen another name, in the place of its name.
 import type { ItemRef, Operation } from "@goodfiles/contracts";
 import { create } from "zustand";
+import { call, HostError } from "../../../core/bridge";
 import { showError, showNotice } from "../../../core/notice";
 import { childPath } from "../../folder/path";
 import { revealCurrent, select, useFolder } from "../../folder/store";
+import { nameReason } from "../name-reason";
 import type { NameProblem } from "../names";
 import { nameProblem } from "../names";
 import { attempt, selectCreated, tell } from "../perform";
-import { canWrite, isTaken, openedFolder } from "../selected";
+import { canWrite, isTaken, type OpenFolder, openedFolder } from "../selected";
 
 export interface Naming {
   /** Of the list. */
   listing: number;
-  /** Path of the folder. It can be left before the name is confirmed. */
-  folder: string;
+  /** Its path, for when the folder is left before the name is confirmed. */
+  path: Promise<string | undefined>;
   /** Number of the item in it. */
   entry: number;
   isFolder: boolean;
@@ -40,31 +42,50 @@ const PATIENCE_MS = 2000;
 export type NamingProblem = NameProblem | "taken";
 
 /** Why the name cannot be used; `null` also for the one it has. */
-export function problemOf({ name, before }: Naming): NamingProblem | null {
+export function problemOf({ listing, name, before }: Naming): NamingProblem | null {
   if (name === before) return null;
   const problem = nameProblem(name);
   if (problem) return problem;
+  // After another folder has opened, only the host can tell what is in the one before.
+  if (useFolder.getState().listing?.id !== listing) return null;
   const isOther = name.toLowerCase() !== before.toLowerCase();
   return isOther && isTaken(name) ? "taken" : null;
 }
 
 /** For the item with this number, or for the only one that is selected. */
 export function startRename(entry?: number): void {
+  const { naming, waiting } = getState();
   const { listing, selection } = useFolder.getState();
-  const folder = openedFolder()?.path;
-  if (!listing || folder === undefined || !canWrite()) return;
+  const folder = openedFolder();
+  if (!listing || !folder || !canWrite()) return;
   const [only] = selection.in(listing.ids());
   const id = entry ?? only;
   const found = id === undefined ? null : listing.entry(id);
   if (id === undefined || !found) return;
-  if (order?.listing !== listing.id || !getState().naming) {
+  if (naming?.listing === listing.id && naming.entry === id) return;
+  // What is being typed for another one is not lost.
+  leaveNaming();
+  if (order?.listing !== listing.id || !naming) {
     order = { listing: listing.id, ids: listing.ids().slice() };
   }
   select(listing.rowOf(id));
   revealCurrent();
-  const { name, kind } = found;
+  const { kind } = found;
+  // The list can still have the name before.
+  const name = waiting.get(id)?.name ?? found.name;
   const isFolder = kind === "folder";
-  setState({ naming: { listing: listing.id, folder, entry: id, isFolder, before: name, name } });
+  const path = pathOf({ kind: "entry", listing: listing.id, entry: id }, folder, name);
+  setState({ naming: { listing: listing.id, path, entry: id, isFolder, before: name, name } });
+}
+
+async function pathOf(
+  item: ItemRef,
+  folder: OpenFolder,
+  name: string,
+): Promise<string | undefined> {
+  if (!folder.isVirtual) return childPath(folder.path, name);
+  const answer = await call("browse.itemPaths", { items: [item] }).catch(() => null);
+  return answer?.paths[0] || undefined;
 }
 
 export const typeName = (name: string): void =>
@@ -84,14 +105,14 @@ export function confirmNaming(): boolean {
 }
 
 /** The keyboard went elsewhere, which confirms the name as well. One that is wrong is told. */
-export function leaveNaming(textOf: (problem: NamingProblem, name: string) => string): void {
+export function leaveNaming(): void {
   const { naming } = getState();
   if (!naming || confirmNaming()) return;
   const problem = problemOf(naming);
   giveUpNaming();
   if (problem) {
-    const detail = textOf(problem, naming.name);
-    showNotice({ kind: "error", text: "operations.notRenamed", values: { reason: detail } });
+    const reason = nameReason(problem, naming.name);
+    showNotice({ kind: "error", text: "operations.notRenamed", values: { reason } });
   }
 }
 
@@ -114,17 +135,18 @@ export function nameNext(by: number): void {
 }
 
 /** By its path when the list that it was in is closed. */
-function refOf({ listing, folder, entry, before }: Naming): ItemRef {
-  return useFolder.getState().opened?.listing === listing
-    ? { kind: "entry", listing, entry }
-    : { kind: "path", path: childPath(folder, before) };
+async function refOf({ listing, path, entry }: Naming): Promise<ItemRef> {
+  if (useFolder.getState().opened?.listing === listing) return { kind: "entry", listing, entry };
+  const known = await path;
+  if (known === undefined) throw new HostError({ code: "notFound" });
+  return { kind: "path", path: known };
 }
 
 async function rename(naming: Naming): Promise<void> {
   const { entry, name } = naming;
   const operation: Operation = {
     kind: "rename",
-    changes: [{ item: refOf(naming), newName: name }],
+    changes: [{ item: await refOf(naming), newName: name }],
   };
   // Not when a click on another item has confirmed the name.
   const isSelected = useFolder.getState().selection.has(entry);

@@ -8,7 +8,7 @@ import {
   Tag as TagIcon,
   WarningCircle,
 } from "@phosphor-icons/react";
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { commandEntry } from "../../../core/command-items";
 import { useText } from "../../../core/environment";
 import { activeTab, navigate } from "../../../core/navigation";
@@ -17,6 +17,7 @@ import { ActionBar } from "../../operations/action-bar";
 import { KeyGroup } from "../../operations/key-group";
 import { Page } from "../../operations/page";
 import { mergedInto } from "../store";
+import { useLoadedTags } from "../use-loaded-tags";
 import { ItemGrid } from "./item-grid";
 import { DEFAULT_VIEW, type Sort } from "./layout";
 import { changeView, followItems, reload, useTagItems } from "./store";
@@ -37,12 +38,27 @@ export function TagPage({ place }: { place: { tag: string } }) {
     else if (activeTab().at > 0) navigate.go(-1);
     else navigate.replace({ kind: "tags" });
   }, [tagsLoaded, tag, place.tag]);
-  if (!tag) return null;
+  // Not with every step of the keyboard: there can be very many.
+  const { away, folders } = useMemo(
+    () => ({
+      away: items.filter(({ state }) => state === "offline").length,
+      folders: new Set(items.map(({ folder }) => folder.toLowerCase())).size,
+    }),
+    [items],
+  );
+  const { failed, load } = useLoadedTags();
+  if (!tag) {
+    return (
+      failed && (
+        <Page title={t("tags.tags")}>
+          <Failed code={failed} onRetry={load} />
+        </Page>
+      )
+    );
+  }
 
   const ready = loaded && shown === tag.id;
   const nothing = ready && items.length === 0;
-  const away = items.filter(({ state }) => state === "offline").length;
-  const folders = new Set(items.map(({ folder }) => folder.toLowerCase())).size;
   const [first] = selection;
   const manage = (
     <Button onClick={() => navigate.to({ kind: "tags" })}>{t("tags.command.manage")}</Button>
@@ -84,21 +100,26 @@ export function TagPage({ place }: { place: { tag: string } }) {
           <EmptyState icon={TagIcon} title={t("tags.noItems")} actions={manage} />
         </div>
       )}
-      {error && !ready && (
-        <div className={css.nothing}>
-          <EmptyState
-            alert
-            icon={WarningCircle}
-            title={t(`error.${error.info.code}`)}
-            actions={
-              <Button variant="primary" icon={ArrowClockwise} onClick={reload}>
-                {t("tags.retry")}
-              </Button>
-            }
-          />
-        </div>
-      )}
+      {error && !ready && <Failed code={error.info.code} onRetry={reload} />}
     </Page>
+  );
+}
+
+export function Failed({ code, onRetry }: { code: string; onRetry: () => void }) {
+  const { t } = useText();
+  return (
+    <div className={css.nothing}>
+      <EmptyState
+        alert
+        icon={WarningCircle}
+        title={t(`error.${code}`)}
+        actions={
+          <Button variant="primary" icon={ArrowClockwise} onClick={onRetry}>
+            {t("tags.retry")}
+          </Button>
+        }
+      />
+    </div>
   );
 }
 

@@ -231,3 +231,11 @@ test("the notice about a deletion waits for the keyboard", async ({ page }) => {
   await page.clock.runFor(20_000);
   await expect(undo).toBeFocused();
 });
+
+test("a double click on the button deletes one tag", async ({ page }) => {
+  await open(page);
+  await page.getByRole("region").getByRole("button", { name: "Delete tag" }).dblclick();
+  await expect(names(page)).toHaveText(ORDER.slice(1));
+  await page.waitForTimeout(200);
+  await expect(names(page)).toHaveText(ORDER.slice(1));
+});

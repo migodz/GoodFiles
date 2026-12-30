@@ -140,8 +140,10 @@ function Failures({ status, others }: { status: OperationStatus; others: Readonl
   const { task, failedItems, failures } = status;
   /** Those after the ones that the status contains. */
   const [more, setMore] = useState<readonly ItemFailure[]>([]);
+  /** The status forgets its own, but not those that were read afterwards. */
+  const [left, setLeft] = useState<ReadonlySet<number>>(new Set());
   const known = new Set(failures.map(({ id }) => id));
-  const read = [...failures, ...more.filter(({ id }) => !known.has(id))];
+  const read = [...failures, ...more.filter(({ id }) => !known.has(id) && !left.has(id))];
   const items = read.filter(({ id }) => !others.has(id));
   const rest = failedItems - read.length;
   const retryAll = async () => {
@@ -160,7 +162,12 @@ function Failures({ status, others }: { status: OperationStatus; others: Readonl
     <>
       <ul className={css.failures}>
         {items.map((failure) => (
-          <Failure key={failure.id} task={task} failure={failure} />
+          <Failure
+            key={failure.id}
+            task={task}
+            failure={failure}
+            onDealt={() => setLeft((ids) => new Set(ids).add(failure.id))}
+          />
         ))}
       </ul>
       {(items.length > 1 || rest > 0) && (
@@ -179,7 +186,13 @@ function Failures({ status, others }: { status: OperationStatus; others: Readonl
   );
 }
 
-function Failure({ task, failure }: { task: number; failure: ItemFailure }) {
+interface FailureProps {
+  task: number;
+  failure: ItemFailure;
+  onDealt: () => void;
+}
+
+function Failure({ task, failure, onDealt }: FailureProps) {
   const { t } = useText();
   const [app, setApp] = useState<string | null>(null);
   const { path, code } = failure.error;
@@ -208,13 +221,13 @@ function Failure({ task, failure }: { task: number; failure: ItemFailure }) {
         icon={ArrowClockwise}
         size={16}
         label={t("transfers.retryName", { name })}
-        onClick={() => void retry(task, [failure.id])}
+        onClick={() => void retry(task, [failure.id]).then((done) => done && onDealt())}
       />
       <IconButton
         icon={X}
         size={15}
         label={t("transfers.skipName", { name })}
-        onClick={() => void skip(task, [failure.id])}
+        onClick={() => void skip(task, [failure.id]).then((done) => done && onDealt())}
       />
     </li>
   );

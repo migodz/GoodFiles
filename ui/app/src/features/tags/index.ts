@@ -22,6 +22,7 @@ const forItems = (
   commands: Omit<Extract<CommandSpec, { watch: unknown }>, "watch" | "enabled">[],
 ) =>
   commands.map((command) => ({
+    within: "noText" as const,
     ...command,
     watch: [useTagItems, useNavigation],
     enabled: () => countTagged() > 0,

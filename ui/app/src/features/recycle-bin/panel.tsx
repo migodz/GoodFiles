@@ -11,7 +11,7 @@ import {
   Trash,
   WarningCircle,
 } from "@phosphor-icons/react";
-import type { ReactNode } from "react";
+import { type ReactNode, useMemo } from "react";
 import { commandEntry, commandTitle, tidyEntries } from "../../core/command-items";
 import { runCommand, useCommandEnabled } from "../../core/commands";
 import { useText } from "../../core/environment";
@@ -22,12 +22,14 @@ import { Paper, useDimensions } from "../operations/pictures";
 import { useTypeName } from "../operations/type-name";
 import css from "./panel.module.css";
 import { picturedOf, selectedOf, usageOf, useBin } from "./store";
+import { useSummary } from "./summary";
 
 /** Beside the list, about what is selected. */
 export function Panel() {
   const { t, bytes, number } = useText();
   const bin = useBin();
-  const items = selectedOf(bin);
+  const { items: all, selection } = bin;
+  const items = useMemo(() => selectedOf({ items: all, selection }), [all, selection]);
   const [first] = items;
   const usage = usageOf(bin);
   return (
@@ -37,6 +39,7 @@ export function Panel() {
           label={t("operations.moreActions")}
           align="end"
           entries={tidyEntries([
+            commandEntry("recycle-bin.properties", t),
             commandEntry("recycle-bin.selectAll", t),
             commandEntry("recycle-bin.clearSelection", t),
             "divider",
@@ -199,46 +202,43 @@ function One({ item }: { item: RecycledItem }) {
 function Many({ items }: { items: readonly RecycledItem[] }) {
   const { t, bytes, day } = useText();
   const typeName = useTypeName();
-  const folders = new Set(items.map(({ originalPath }) => parentPath(originalPath).toLowerCase()));
-  const times = items.map(({ deletedMs }) => deletedMs);
-  // Not with `Math.min(...times)`: there can be too many for the arguments of one call.
-  const from = day(new Date(times.reduce((a, b) => Math.min(a, b))), true);
-  const to = day(new Date(times.reduce((a, b) => Math.max(a, b))), true);
-  const taken = items.filter(({ nameTaken }) => nameTaken);
-  const missing = items.filter(({ originalFolderExists }) => !originalFolderExists);
-  const size = items.reduce((sum, item) => sum + (item.size ?? 0), 0);
+  const about = useSummary(items);
+  const [from, to] = about
+    ? [about.from, about.to].map((ms) => day(new Date(ms), true))
+    : [undefined, undefined];
   return (
     <>
       <div className={css.about}>
         <h2 className={css.title}>{t("recycle-bin.selected", { count: items.length })}</h2>
         <dl className={css.facts}>
           <Fact icon={Database} label={t("recycle-bin.totalSize")}>
-            {bytes(size)}
+            {about && bytes(about.size)}
           </Fact>
           <Fact icon={File} label={t("recycle-bin.kind")}>
-            {typeName.all(items)}
+            {about && typeName.all(about.types)}
           </Fact>
           <Fact icon={FolderSimple} label={t("recycle-bin.originalPath")}>
-            {folders.size === 1 ? (
+            {about?.folders === 1 ? (
               <PathText path={parentPath(items[0]?.originalPath ?? "")} short />
             ) : (
-              t("recycle-bin.folders", { count: folders.size })
+              about && t("recycle-bin.folders", { count: about.folders })
             )}
           </Fact>
           <Fact icon={Trash} label={t("recycle-bin.deleted")}>
-            {from === to ? from : t("recycle-bin.range", { from, to })}
+            {from && to && (from === to ? from : t("recycle-bin.range", { from, to }))}
           </Fact>
         </dl>
-        {taken.length > 0 ? (
+        {about && about.taken > 0 ? (
           <Note icon={WarningCircle}>
-            {taken.length === 1
-              ? t("recycle-bin.nameTakenNamed", { name: taken[0]?.name ?? "" })
-              : t("recycle-bin.nameTakenCount", { count: taken.length })}
+            {about.taken === 1
+              ? t("recycle-bin.nameTakenNamed", { name: about.takenName })
+              : t("recycle-bin.nameTakenCount", { count: about.taken })}
           </Note>
         ) : (
-          missing.length > 0 && (
+          about &&
+          about.missing > 0 && (
             <Note icon={Info}>
-              {t("recycle-bin.originalFolderMissingCount", { count: missing.length })}
+              {t("recycle-bin.originalFolderMissingCount", { count: about.missing })}
             </Note>
           )
         )}

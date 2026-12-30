@@ -173,3 +173,17 @@ test("the keyboard stays in the dialog", async ({ page }) => {
     await expect(next).toBeFocused();
   }
 });
+
+test("what went to the recycle bin can be taken back when the rest was refused", async ({
+  page,
+}) => {
+  await openFolder(page, "too-large-partly");
+  await row(page, "画册版式 V3").click();
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Shift+ArrowDown");
+  await page.keyboard.press("Delete");
+  await expect(dialog(page)).toContainText("Permanently delete “画册版式 V3.pdf”?");
+  await button(page, "Delete permanently").click();
+  await expect(page.getByText("Moved 2 items to the Recycle Bin")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Undo" })).toBeVisible();
+});

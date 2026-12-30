@@ -14,6 +14,7 @@ export default defineFeature({
     {
       id: "properties.open",
       icon: Info,
+      within: "noText",
       shortcuts: ["Alt+Enter"],
       watch,
       enabled: inFolder,

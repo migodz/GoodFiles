@@ -5,6 +5,7 @@ import { call } from "../../../core/bridge";
 import { activeTab, placeOf } from "../../../core/navigation";
 import { showError, showNotice } from "../../../core/notice";
 import { askNext, useAsked, waitForDialog } from "../ask";
+import { hasGoneOn } from "../attention";
 import { shortName } from "../short-name";
 import { cancelTask, useTasks } from "../tasks";
 import { hasQuestions, isMove } from "./model";
@@ -38,6 +39,7 @@ const quiet = new Map<TaskId, OperationStatus | "sending" | undefined>();
 const statusOf = (task: TaskId) => useTasks.getState().tasks.get(task)?.status;
 
 function show(task: TaskId, before: boolean): void {
+  seen.add(task);
   setState((state) => ({
     open: true,
     task,
@@ -50,7 +52,10 @@ function show(task: TaskId, before: boolean): void {
 /** For what waits in the list of transfers. */
 export const reviewConflicts = (task: TaskId): void => show(task, false);
 
-/** Opens for operations of this window that have not begun to write. */
+/**
+ * Opens for operations of this window that have not begun to write, while the reader waits for
+ * them. A key that was meant for something else would be an answer otherwise.
+ */
 export function watchConflicts(): void {
   const look = () => {
     const { open, task: shown, answered } = getState();
@@ -61,9 +66,10 @@ export function watchConflicts(): void {
       return;
     }
     if (useAsked.getState().asking.open) return;
-    for (const task of own) {
+    for (const [task, since] of own) {
       const status = tasks.get(task)?.status;
-      if (status?.state !== "needsDecision" || status.hasChanges) continue;
+      if (status?.state !== "needsDecision" || status.hasChanges || told.has(task)) continue;
+      if (hasGoneOn(since)) continue;
       const silent = quiet.get(task);
       if (silent === "sending" || silent === status) continue;
       if (!hasQuestions(status, task === shown ? answered : new Set())) continue;
@@ -84,17 +90,19 @@ export function watchConflicts(): void {
 
 /** Of this window, and told already. */
 const told = new Set<TaskId>();
+/** The dialog was open for them. */
+const seen = new Set<TaskId>();
 
-/** Names that were found taken only after something had been written. The rest is done first. */
+/** Names that were found taken when something had been written, or the reader had gone on. */
 function tellLate(): void {
   const { tasks, own } = useTasks.getState();
-  for (const task of own) {
+  for (const [task, since] of own) {
     const status = tasks.get(task)?.status;
-    if (status?.state !== "needsDecision" || !status.hasChanges) {
+    if (status?.state !== "needsDecision") {
       told.delete(task);
       continue;
     }
-    if (told.has(task)) continue;
+    if (told.has(task) || (!status.hasChanges && (seen.has(task) || !hasGoneOn(since)))) continue;
     told.add(task);
     const isReviewed = getState().open && getState().task === task;
     if (isReviewed || placeOf(activeTab()).kind === "transfers") continue;
@@ -109,6 +117,10 @@ function tellLate(): void {
   }
 }
 
+/** Something was not carried out by choice, which the state of an operation does not tell. */
+const leftBehind = new Set<TaskId>();
+export const hasLeftBehind = (task: TaskId): boolean => leftBehind.has(task);
+
 /** With `rest`, all others get the same answer. */
 export async function decide(
   { id }: Conflict,
@@ -118,6 +130,7 @@ export async function decide(
   const { task, answered, before } = getState();
   if (task === null) return;
   const status = statusOf(task);
+  if (resolution === "skip" || resolution === "keepNewer") leftBehind.add(task);
   if (rest) quiet.set(task, "sending");
   const now = new Set(answered).add(id);
   const goesOn = !rest && status !== undefined && hasQuestions(status, now);

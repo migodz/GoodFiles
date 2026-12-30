@@ -5,9 +5,11 @@ import { activeTab, navigate, placeOf } from "../../../core/navigation";
 import { showNotice } from "../../../core/notice";
 import { childPath } from "../../folder/path";
 import { ask } from "../ask";
+import { type Moment, moment } from "../attention";
 import { archiveName, hasSeveralAtTop, unpackedName } from "../new-names";
+import { parentPath } from "../paths";
 import { perform, selectCreated } from "../perform";
-import { openedFolder, selectedEntries, selectedRefs } from "../selected";
+import { selectedEntries, selectedItems, selectedRefs } from "../selected";
 import { undoable } from "../undo";
 import { CompressDialog, type Wanted } from "./compress-dialog";
 import { type Destination, ExtractDialog } from "./extract-dialog";
@@ -15,28 +17,31 @@ import { type Archive, type Extracted, extract } from "./unlock";
 
 const nameOf = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 
-/** What is selected, and what an archive of it is called. */
-function chosen() {
-  const folder = openedFolder()?.path;
-  if (!folder) return null;
+/** What is selected, where that is, and what an archive of it is called. */
+async function chosen() {
+  const items = selectedRefs();
   const named = selectedEntries(2).map(({ name, kind }) => ({ name, isFolder: kind === "folder" }));
   const only = named.length === 1 ? named[0]?.name : undefined;
-  return { folder, only, items: selectedRefs(), name: archiveName(named, folder) };
+  const [first] = await selectedItems(1);
+  if (!first) return null;
+  const folder = parentPath(first.path);
+  return { folder, only, items, name: archiveName(named, folder) };
 }
 
-const pack = async (items: ItemRef[], wanted: Wanted): Promise<void> =>
-  selectCreated(await perform({ kind: "compress", items, ...wanted }));
+const pack = async (items: ItemRef[], wanted: Wanted, since?: Moment): Promise<void> =>
+  selectCreated(await perform({ kind: "compress", items, ...wanted }, since));
 
 /** Into a ZIP file beside what is selected, without a question. */
 export async function compress(): Promise<void> {
-  const what = chosen();
+  const since = moment();
+  const what = await chosen();
   if (!what) return;
   const archive = childPath(what.folder, `${what.name}.zip`);
-  await pack(what.items, { archive, level: "normal", password: null });
+  await pack(what.items, { archive, level: "normal", password: null }, since);
 }
 
 export async function compressAs(): Promise<void> {
-  const what = chosen();
+  const what = await chosen();
   if (!what) return;
   let wanted: Wanted | null = null;
   const confirm = (answer: Wanted) => {
@@ -48,28 +53,29 @@ export async function compressAs(): Promise<void> {
   if (yes && wanted) await pack(what.items, wanted);
 }
 
-function selectedArchives(): Archive[] {
-  const refs = selectedRefs();
-  return selectedEntries().flatMap(({ name, path }, i) => {
-    const item = refs[i];
-    return item ? [{ item, name, path }] : [];
-  });
-}
+const selectedArchives = async (): Promise<Archive[]> =>
+  (await selectedItems()).map(({ item, name, path }) => ({ item, name, path }));
 
 /** Each archive for itself: into a new folder, when it would leave several items lying about. */
 export async function extractHere(): Promise<void> {
-  const target = openedFolder()?.path;
+  const archives = await selectedArchives();
+  // Those in a library can lie in several folders.
+  const targets = [...new Set(archives.map(({ path }) => parentPath(path)))];
+  const [target] = targets;
   if (!target) return;
-  const archives = selectedArchives();
   const several = await Promise.all(archives.map(leavesSeveral));
   const all: Extracted = { created: [], done: [], isIncomplete: false };
-  for (const ownFolder of [true, false]) {
-    const those = archives.filter((_, i) => several[i] === ownFolder);
-    if (those.length === 0) continue;
-    const part = await extract(those, { target, ownFolder, onConflict: "keepBoth" });
-    all.created.push(...part.created);
-    all.done.push(...part.done);
-    all.isIncomplete ||= part.isIncomplete;
+  for (const here of targets) {
+    for (const ownFolder of [true, false]) {
+      const those = archives.filter(
+        ({ path }, i) => several[i] === ownFolder && parentPath(path) === here,
+      );
+      if (those.length === 0) continue;
+      const part = await extract(those, { target: here, ownFolder, onConflict: "keepBoth" });
+      all.created.push(...part.created);
+      all.done.push(...part.done);
+      all.isIncomplete ||= part.isIncomplete;
+    }
   }
   const [folder] = all.created;
   showExtracted(all, archives.length === 1 && several[0] && folder ? folder : target);
@@ -93,9 +99,9 @@ function showExtracted({ created, done, isIncomplete }: Extracted, target: strin
 }
 
 export async function extractTo(): Promise<void> {
-  const folder = openedFolder()?.path;
-  const [archive] = selectedArchives();
-  if (!folder || !archive) return;
+  const [archive] = await selectedArchives();
+  if (!archive) return;
+  const folder = parentPath(archive.path);
   const place = placeOf(activeTab());
   let destination = null as Destination | null;
   const target = childPath(folder, unpackedName(archive.name));

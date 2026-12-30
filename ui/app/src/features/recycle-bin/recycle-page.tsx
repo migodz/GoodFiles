@@ -15,7 +15,8 @@ import { followBin, nearlyFull, reload, sortBy, usageOf, useBin } from "./store"
 
 export function RecyclePage() {
   const { t, bytes } = useText();
-  const { bins, drive, items, complete, error, selection, restoring } = useBin();
+  const { bins, binsError, drive, items, complete, selection, restoring, ...bin } = useBin();
+  const error = bin.error ?? binsError;
   const scroller = useRef<HTMLDivElement>(null);
   useEffect(followBin, []);
 
@@ -44,6 +45,7 @@ export function RecyclePage() {
               "recycle-bin.deletePermanently",
             ]}
             more={[
+              commandEntry("recycle-bin.properties", t),
               commandEntry("recycle-bin.selectAll", t),
               commandEntry("recycle-bin.clearSelection", t),
             ]}
@@ -80,7 +82,8 @@ export function RecyclePage() {
           </Banner>
         </div>
       )}
-      {!complete && items.length === 0 && <Loading />}
+      {!complete && items.length === 0 && <Loading text={t("recycle-bin.loading")} />}
+      {complete && restoring && items.length === 0 && <Loading text={t("recycle-bin.restoring")} />}
       {items.length > 0 && <BinList scroller={scroller} />}
       {nothing && !error && (
         <div className={css.nothing}>
@@ -108,14 +111,11 @@ export function RecyclePage() {
 }
 
 /** Only seen when it takes a while. */
-function Loading() {
-  const { t } = useText();
-  return (
-    <p role="status" className={css.loading}>
-      {t("recycle-bin.loading")}
-    </p>
-  );
-}
+const Loading = ({ text }: { text: string }) => (
+  <p role="status" className={css.loading}>
+    {text}
+  </p>
+);
 
 const SORTS: { sort: RecycledSortKey; label: string }[] = [
   { sort: "name", label: "recycle-bin.name" },

@@ -6,7 +6,8 @@ import { now } from "../../core/params";
 import { useSettings } from "../../core/settings";
 import { Selection } from "../folder/selection";
 import { useFolder } from "../folder/store";
-import { ask, useAsked } from "./ask";
+import { ask } from "./ask";
+import { hasGoneOn, type Moment, moment } from "./attention";
 import { ElevateDialog } from "./confirm-dialog";
 import { parentPath } from "./paths";
 import { doneText, type Ended, failureNotice } from "./results";
@@ -17,15 +18,16 @@ import { undoable } from "./undo";
 export interface Outcome extends Ended {
   startedMs: number;
   endedMs: number;
-  /** What was selected when it began. */
+  /** What was selected when it began, and in which list. */
   selection: Selection;
-  /** What was open when it began, such as the menu that it was started from. */
-  layers: readonly Element[];
+  listing: number | undefined;
+  /** When it was started, as far as the reader is concerned. */
+  since: Moment;
 }
 
 /** Says what came of it, and offers to undo it. */
-export async function perform(operation: Operation): Promise<Outcome> {
-  const outcome = await attempt(operation);
+export async function perform(operation: Operation, since = moment()): Promise<Outcome> {
+  const outcome = await attempt(operation, { since });
   tell(operation, outcome);
   return outcome;
 }
@@ -37,14 +39,21 @@ export function tell(
   failures: readonly ItemFailure[] = outcome.status.failures,
 ): void {
   const { status } = outcome;
-  const failed = failures.length < status.failures.length ? failures.length : status.failedItems;
+  // Of its own failures, the status has only the first ones.
+  const isAll = failures === status.failures;
+  const failed = isAll ? status.failedItems : failures.length;
   if (failures.length > 0) {
     const mayElevate = useSettings.getState()["settings.protectedFolders"] !== "never";
     const notice = failureNotice(status, failures, failed, mayElevate);
     const denied = failures.filter(({ error }) => error.code === "accessDenied");
     const action = {
       label: "operations.retryElevated",
-      run: () => retryElevated(operation, outcome, denied),
+      run: () =>
+        retryElevated(
+          operation,
+          outcome,
+          isAll ? idsOf(status, denied) : denied.map(({ id }) => id),
+        ),
     };
     if (notice) showNotice({ ...notice, ...(mayElevate && denied.length > 0 && { action }) });
     return;
@@ -62,10 +71,10 @@ export const idsOf = ({ failures, failedItems }: OperationStatus, some: readonly
 async function retryElevated(
   operation: Operation,
   outcome: Outcome,
-  denied: readonly ItemFailure[],
+  failures: number[] | null,
 ): Promise<void> {
   const { status } = outcome;
-  const next = await elevate(status, idsOf(status, denied));
+  const next = await elevate(status, failures);
   if (next) tell(operation, { ...outcome, status: next, endedMs: now().getTime() });
 }
 
@@ -88,23 +97,23 @@ export async function elevate(
 /** Leaves it to the caller to deal with what failed. Asks for administrator rights if needed. */
 export async function attempt(
   operation: Operation,
-  onStart?: (task: TaskId) => void,
+  { onStart, since = moment() }: { onStart?: (task: TaskId) => void; since?: Moment } = {},
 ): Promise<Outcome> {
   // They can arrive before the number of the task is known.
   const arrived = new Map<number, string[]>();
   const startedMs = now().getTime();
-  const { selection } = useFolder.getState();
-  const layers = openLayers();
+  const { selection, listing } = useFolder.getState();
   const stop = on("ops.itemsChanged", ({ task, created, moved }) => {
     const paths = [...created, ...moved.map(({ to }) => to)];
     arrived.set(task, [...(arrived.get(task) ?? []), ...paths]);
   });
   try {
-    const task = await startOperation(operation);
+    const task = await startOperation(operation, since);
     onStart?.(task);
-    const status = await withRights(operation, await whenEnded(task), startedMs, layers);
+    const status = await withRights(operation, await whenEnded(task), startedMs, since);
     const created = arrived.get(task) ?? [];
-    return { status, created, startedMs, endedMs: now().getTime(), selection, layers };
+    const endedMs = now().getTime();
+    return { status, created, startedMs, endedMs, selection, listing: listing?.id, since };
   } finally {
     stop();
   }
@@ -128,19 +137,15 @@ function nameOfDenied(operation: Operation, { failures }: OperationStatus): stri
 
 /** Whoever has waited longer may be busy with something else, so a notice tells it instead. */
 const ATTENTION_MS = 2000;
-const openLayers = () => [...document.querySelectorAll("[role='menu'], dialog:modal")];
-/** With something else than the menu or the dialog in which it began. */
-const isBusy = (layers: readonly Element[] = []) =>
-  useAsked.getState().asking.open || openLayers().some((layer) => !layers.includes(layer));
 
 async function withRights(
   operation: Operation,
   status: OperationStatus,
   startedMs: number,
-  layers: readonly Element[],
+  since: Moment,
 ): Promise<OperationStatus> {
   const mayAsk = useSettings.getState()["settings.protectedFolders"] !== "never";
-  if (!mayAsk || !isDenied(status) || isBusy(layers)) return status;
+  if (!mayAsk || !isDenied(status) || hasGoneOn(since)) return status;
   if (now().getTime() - startedMs > ATTENTION_MS) return status;
   const name = nameOfDenied(operation, status);
   if (await ask((asking) => <ElevateDialog asking={asking} name={name} />)) {
@@ -182,17 +187,21 @@ export async function forgetFailures(
 /** New items appear in the list a moment later than they are made. */
 const PATIENCE_MS = 5000;
 
+/** What it began with, as far as it decides whether something else may be selected now. */
+type Began = Pick<Outcome, "selection" | "listing" | "since">;
+
+const beginning = (): Began => {
+  const { selection, listing } = useFolder.getState();
+  return { selection, listing: listing?.id, since: moment() };
+};
+
 /** Selects them as soon as the list has them, unless the reader has gone on to something else. */
-export const selectCreated = ({
-  created,
-  selection,
-  layers,
-  onSelected,
-}: Pick<Outcome, "created" | "selection" | "layers"> & {
-  onSelected?: (ids: Uint32Array) => void;
-}): void => {
+export const selectCreated = (
+  outcome: Pick<Outcome, "created"> & Began,
+  onSelected?: (ids: Uint32Array) => void,
+): void => {
   const folder = openedFolder();
-  if (folder) selectIn(folder.path, created, selection, layers, onSelected);
+  if (folder) selectIn(folder.path, outcome.created, outcome, onSelected);
 };
 
 /** The same in the folder that is about to open. */
@@ -200,12 +209,14 @@ export function selectWhenListed(paths: readonly string[]): void {
   const [first] = paths;
   if (!first) return;
   const wanted = norm(parentPath(first));
+  const { since } = beginning();
   const isOpen = () => {
     const folder = openedFolder();
     return folder !== null && norm(folder.path) === wanted;
   };
+  const begin = () => selectIn(wanted, paths, { ...beginning(), since });
   if (isOpen()) {
-    selectIn(wanted, paths, useFolder.getState().selection);
+    begin();
     return;
   }
   const stop = useFolder.subscribe(() => {
@@ -213,7 +224,7 @@ export function selectWhenListed(paths: readonly string[]): void {
     // First, because selecting changes the store again.
     stop();
     clearTimeout(timer);
-    selectIn(wanted, paths, useFolder.getState().selection);
+    begin();
   });
   const timer = setTimeout(stop, PATIENCE_MS);
 }
@@ -225,13 +236,12 @@ const isSame = (before: Selection, after: Selection, ids: Uint32Array): boolean 
   before === after ||
   (after.in(ids).every((id) => before.has(id)) && after.size === before.in(ids).length);
 
-/** Not once something else than `before` is selected, or a menu is open for what is selected. */
+/** Not in another list, and not once something else is selected or the reader has gone on. */
 function selectIn(
   folder: string,
   created: readonly string[],
-  before: Selection,
-  layers: readonly Element[] = [],
-  onSelected: ((ids: Uint32Array) => void) | undefined = undefined,
+  began: Began,
+  onSelected?: (ids: Uint32Array) => void,
 ): void {
   const here = norm(folder);
   const names = new Set(
@@ -240,11 +250,10 @@ function selectIn(
       .map((path) => path.slice(path.lastIndexOf("\\") + 1)),
   );
   if (names.size === 0) return;
-  const { opened } = useFolder.getState();
   const look = (): boolean => {
-    const { listing, ...shown } = useFolder.getState();
-    if (!listing || shown.opened !== opened) return true;
-    if (isBusy(layers) || !isSame(before, shown.selection, listing.ids())) return true;
+    const { listing, selection } = useFolder.getState();
+    if (!listing || listing.id !== began.listing || hasGoneOn(began.since)) return true;
+    if (!isSame(began.selection, selection, listing.ids())) return true;
     const ids = listing.find(names);
     if (ids.length < names.size) return false;
     const current = listing.rowOf(ids[0] ?? 0);
