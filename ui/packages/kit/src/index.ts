@@ -1,9 +1,15 @@
 export { Banner } from "./banner";
 export { Button, IconButton, ignoreHeldKey } from "./button";
+export { Checkbox, type Option, RadioGroup } from "./choice";
 export { EmptyState, FolderArt } from "./empty-state";
 export { FileName } from "./file-name";
 export { FileGlyph, GlyphSprite } from "./glyph";
 export { Keys } from "./keys";
-export { ProgressLine } from "./progress-line";
+export { CapacityBar, ProgressBar, Spinner } from "./progress";
 export { ScrollArea } from "./scroll-area";
+export { Segmented } from "./segmented";
+export { Slider } from "./slider";
+export { Switch } from "./switch";
+export { Chip, TagDot, TagLabel } from "./tag";
+export { TextField } from "./text-field";
 export { type Reveal, VirtualRows } from "./virtual-rows";
