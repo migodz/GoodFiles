@@ -81,15 +81,17 @@ impl Uninstall<'_> {
         // Whatever it could not take back. What remains then leads nowhere, which is no reason
         // to keep the application.
         let _ = self.entries.remove(self.installation);
-        if is_registered {
-            let _ = self.entries.remove_jump_list();
-        }
+        let jump_list = is_registered.then(|| self.entries.remove_jump_list());
         // Those that cannot be ended show as files that are in use.
         let _ = end_helpers(self.installation, Duration::from_secs(2));
         let mut left = self.shortcuts.remove(self.installation);
         let shortcuts = left.len();
         left.extend(remove_files(self.installation));
         let data = self.data.map(UserData::remove);
+
+        if let Some(jump_list) = jump_list {
+            let _ = jump_list.forget();
+        }
 
         let mut is_complete = left.len() == shortcuts;
         if is_complete {

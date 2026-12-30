@@ -12,6 +12,7 @@ use gf_install::Installation;
 use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use windows::UI::Notifications::ToastNotificationManager;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, CoCreateInstance};
 use windows::Win32::System::Registry::HKEY_CURRENT_USER;
@@ -84,12 +85,16 @@ impl Entries {
     }
 
     /// The menu of the icon on the taskbar, with the names of folders. It belongs to all copies.
-    pub(super) fn remove_jump_list(&self) -> io::Result<()> {
-        let list = match self.below.is_empty() {
-            true => delete_jump_list(),
-            false => Ok(()),
-        };
-        list.and(delete_value(&self.key(JUMP_LISTS), APP_ID))
+    /// Goes on with [`JumpList::forget`].
+    pub(super) fn remove_jump_list(&self) -> JumpList {
+        let key = self.key(JUMP_LISTS);
+        let noted = Raw::read(&key, APP_ID);
+        let changes = self.below.is_empty() && delete_jump_list().is_ok();
+        JumpList {
+            key,
+            noted,
+            until: Instant::now() + Duration::from_secs(if changes { 2 } else { 0 }),
+        }
     }
 
     fn key(&self, key: &str) -> String {
@@ -172,6 +177,24 @@ impl Entries {
         // The class last: it tells whose they are when this has to be done again.
         delete_tree(&format!(r"{classes}\AppUserModelId\{APP_ID}"))?;
         delete_tree(&activator)
+    }
+}
+
+/// One that was removed. The Explorer notes that a moment later, under the name of the
+/// application, even when there was no list.
+pub(super) struct JumpList {
+    key: String,
+    noted: Option<Raw>,
+    until: Instant,
+}
+
+impl JumpList {
+    /// Waits for the note and removes it.
+    pub(super) fn forget(self) -> io::Result<()> {
+        while Raw::read(&self.key, APP_ID) == self.noted && Instant::now() < self.until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        delete_value(&self.key, APP_ID)
     }
 }
 
