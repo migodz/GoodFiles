@@ -1,14 +1,15 @@
 //! Copying groups of files, and giving items their final names.
 
-use super::conflicts::Action;
+use super::conflicts::{Action, Existing, hash};
 use super::{Item, Mode, NUMBERS, Run, lock};
 use crate::disk::{Facts, ItemKind};
 use crate::effects::{Effect, Stamp};
-use crate::paths::failed;
+use crate::names::key;
+use crate::paths::{failed, shown};
 use crate::stamp::stamp_of;
-use gf_contracts::ops::Resolution;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
+use std::fs::File;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering;
@@ -25,6 +26,8 @@ struct Copied {
     item: Item,
     action: Option<Action>,
     temporary: PathBuf,
+    /// Set as long as the copy is open.
+    file: Option<File>,
     /// The source as it was before.
     expected: Facts,
     copy: Facts,
@@ -32,8 +35,10 @@ struct Copied {
 }
 
 /// An item that is about to get its name.
-struct Place {
+struct Place<'a> {
     from: PathBuf,
+    /// Set when the item is open.
+    file: Option<&'a File>,
     to: PathBuf,
     action: Option<Action>,
     folder: bool,
@@ -50,6 +55,21 @@ struct Placed {
     cleared: Option<Cleared>,
     /// The replaced file could not be kept.
     lost: bool,
+    /// This operation had brought the replaced item, too.
+    own: bool,
+}
+
+/// Nobody else replaces the item with this name until this is dropped.
+pub(super) struct Claim<'a, 'b> {
+    run: &'a Run<'b>,
+    name: u64,
+}
+
+impl Drop for Claim<'_, '_> {
+    fn drop(&mut self) {
+        lock(&self.run.replacing).remove(&self.name);
+        self.run.replaced.notify_all();
+    }
 }
 
 /// A name that was freed by moving its item to the recycle bin.
@@ -59,7 +79,7 @@ pub(super) struct Cleared {
     bin: Option<PathBuf>,
 }
 
-enum NotPlaced {
+pub(super) enum NotPlaced {
     Taken,
     OtherDrive,
     Failed(ErrorInfo),
@@ -70,6 +90,8 @@ const FILES: usize = 64;
 const BYTES: u64 = 64 << 20;
 const TIME: Duration = Duration::from_millis(500);
 const LARGE: u64 = 8 << 20;
+/// Larger files gain nothing from staying open.
+const SMALL: u64 = 1 << 20;
 
 /// Tells the queue about finished work, also when a thread panics.
 struct Taken<'a, 'b>(&'a Run<'b>, usize);
@@ -125,17 +147,25 @@ impl Run<'_> {
             let temporary = self.temporary_name(folder);
             let large = item.facts.kind == ItemKind::File && item.facts.size >= LARGE;
             let _alone = large.then(|| lock(&self.large));
-            with.disk.copy(&item.source, &temporary, &mut |more| {
+            let mut step = |more| {
                 bytes += more;
                 with.control.moved(more)
-            })?;
-            Ok((expected, temporary))
+            };
+            let mut file = None;
+            if item.facts.kind == ItemKind::File && item.facts.size <= SMALL {
+                file = with.disk.copy_open(&item.source, &temporary, &mut step)?;
+            }
+            if file.is_none() {
+                with.disk.copy(&item.source, &temporary, &mut step)?;
+            }
+            Ok((expected, temporary, file))
         })();
         match result {
-            Ok((expected, temporary)) => Some(Copied {
+            Ok((expected, temporary, file)) => Some(Copied {
                 item,
                 action,
                 temporary,
+                file,
                 expected,
                 copy: expected,
                 bytes,
@@ -155,7 +185,11 @@ impl Run<'_> {
 
     fn commit(&self, group: Vec<Copied>) {
         let with = self.with;
-        let written = self.flush(group.iter().map(|copied| &*copied.temporary).collect());
+        let written = self.flush_all(
+            (group.iter())
+                .map(|copied| (copied.file.as_ref(), &*copied.temporary))
+                .collect(),
+        );
         let mut good = vec![];
         for (mut copied, written) in group.into_iter().zip(written) {
             match written.and_then(|()| self.check(&copied)) {
@@ -171,6 +205,7 @@ impl Run<'_> {
             let stamp = Stamp::of(Path::new(""), &copied.copy);
             Place {
                 from: copied.temporary.clone(),
+                file: copied.file.as_ref(),
                 to: copied.item.target.clone(),
                 action: copied.action,
                 folder: false,
@@ -180,12 +215,13 @@ impl Run<'_> {
         });
         let placed = self.place(places.collect());
         let mut arrived = vec![];
-        for (copied, placed) in good.into_iter().zip(placed) {
+        for (mut copied, placed) in good.into_iter().zip(placed) {
             match placed {
                 Ok(placed) => arrived.push((copied, placed)),
                 Err(NotPlaced::Failed(error)) => self.discard(copied, error),
                 Err(NotPlaced::OtherDrive) => self.discard(copied, ErrorCode::Internal.into()),
                 Err(NotPlaced::Taken) => {
+                    copied.file = None;
                     self.remove_temporary(&copied.temporary);
                     with.control.forget(copied.bytes);
                     self.look_again(copied.item);
@@ -194,17 +230,21 @@ impl Run<'_> {
         }
         // The new names must be as durable as the deletion of the sources, which can be on
         // another drive.
-        let durable = if with.moving() {
-            self.flush(arrived.iter().map(|(_, placed)| &*placed.to).collect())
-        } else {
+        let needed = |placed: &Placed| {
             // Without the new name there would be neither the old file nor the new one.
-            let replaced = arrived.iter().map(|(_, placed)| placed);
-            let replaced = replaced.filter(|placed| placed.cleared.is_some());
-            self.flush(replaced.map(|placed| &*placed.to).collect());
+            with.moving() || placed.cleared.is_some()
+        };
+        let named = arrived.iter().filter(|(_, placed)| needed(placed));
+        let named = named.map(|(copied, placed)| (copied.file.as_ref(), &*placed.to));
+        let flushed = self.flush_all(named.collect());
+        let durable = if with.moving() {
+            flushed
+        } else {
             arrived.iter().map(|_| Ok(())).collect()
         };
         let mut settled = vec![];
-        for ((copied, placed), durable) in arrived.into_iter().zip(durable) {
+        for ((mut copied, placed), durable) in arrived.into_iter().zip(durable) {
+            copied.file = None;
             let removed = durable.and_then(|()| {
                 if with.moving() {
                     with.disk.remove_file(&copied.item.source, &copied.expected)
@@ -258,7 +298,7 @@ impl Run<'_> {
                 if !kept {
                     with.control.forget(copied.bytes);
                 }
-                self.fail(copied.item.decided(copied.action), error);
+                self.fail(copied.item, error);
             }
             _ => with.control.finished_item(),
         }
@@ -274,6 +314,9 @@ impl Run<'_> {
         {
             return false;
         }
+        if !placed.own {
+            self.with.conflicts.withdrew(&placed.to);
+        }
         if let Some(cleared) = &mut placed.cleared {
             cleared.put_back(self, &copied.item.target);
         }
@@ -284,10 +327,11 @@ impl Run<'_> {
     fn check(&self, copied: &Copied) -> Result<Facts> {
         let with = self.with;
         let temporary = &copied.temporary;
-        let facts = with
-            .disk
-            .facts(temporary)
-            .map_err(|e| failed(&e, temporary))?;
+        let facts = match &copied.file {
+            Some(file) => with.disk.facts_open(file, temporary),
+            None => with.disk.facts(temporary),
+        };
+        let facts = facts.map_err(|e| failed(&e, temporary))?;
         let file = facts.kind == ItemKind::File;
         // Without comparing, a source is still not deleted for a copy of another size.
         let mut same = !file || !with.moving() || facts.size == copied.expected.size;
@@ -296,27 +340,64 @@ impl Run<'_> {
             let source = &copied.item.source;
             same = with.disk.same_contents(source, temporary, &mut step)?;
         }
-        if same {
-            Ok(facts)
+        if !same {
+            return Err(ErrorCode::VerificationFailed.into());
+        }
+        if file && with.moving() {
+            self.keeps_all(&copied.item.source, temporary)?;
+        }
+        Ok(facts)
+    }
+
+    /// Fails when the source has data that the drive of the copy cannot store, and that would be
+    /// lost with the source.
+    pub(super) fn keeps_all(&self, source: &Path, copy: &Path) -> Result<()> {
+        let kept = self.with.disk.keeps_all(source, copy);
+        if kept.map_err(|e| failed(&e, source))? {
+            Ok(())
         } else {
-            Err(ErrorCode::VerificationFailed.into())
+            Err(ErrorInfo::new(ErrorCode::Unsupported).at(shown(copy)))
         }
     }
 
     /// Flushes all at once, and one by one when that fails to find out which file is at fault.
-    fn flush(&self, files: Vec<&Path>) -> Vec<Result<()>> {
-        let disk = self.with.disk;
-        if files.is_empty() || disk.flush(&files).is_ok() {
-            return files.iter().map(|_| Ok(())).collect();
-        }
-        let flush = |file: &&Path| disk.flush(&[file]).map_err(|e| failed(&e, file));
-        files.iter().map(flush).collect()
+    pub(super) fn flush(&self, files: Vec<&Path>) -> Vec<Result<()>> {
+        self.flush_all(files.into_iter().map(|path| (None, path)).collect())
     }
 
-    fn discard(&self, copied: Copied, error: ErrorInfo) {
+    /// The same for files of which some are open.
+    fn flush_all(&self, files: Vec<(Option<&File>, &Path)>) -> Vec<Result<()>> {
+        let disk = self.with.disk;
+        let flush = |files: &[(Option<&File>, &Path)]| {
+            let mut open = vec![];
+            let mut closed = vec![];
+            for (file, path) in files {
+                match file {
+                    Some(file) => open.push((*file, *path)),
+                    None => closed.push(*path),
+                }
+            }
+            if !closed.is_empty() {
+                disk.flush(&closed)?;
+            }
+            if open.is_empty() {
+                Ok(())
+            } else {
+                disk.flush_open(&open)
+            }
+        };
+        if flush(&files).is_ok() {
+            return files.iter().map(|_| Ok(())).collect();
+        }
+        let alone = |file: &(_, &Path)| flush(&[*file]).map_err(|e| failed(&e, file.1));
+        files.iter().map(alone).collect()
+    }
+
+    fn discard(&self, mut copied: Copied, error: ErrorInfo) {
+        copied.file = None;
         self.remove_temporary(&copied.temporary);
         self.with.control.forget(copied.bytes);
-        self.fail(copied.item.decided(copied.action), error);
+        self.fail(copied.item, error);
     }
 
     fn remove_temporary(&self, path: &Path) {
@@ -343,6 +424,7 @@ impl Run<'_> {
             .zip(&stamps)
             .map(|((item, action), stamp)| Place {
                 from: item.source.clone(),
+                file: None,
                 to: item.target.clone(),
                 action: *action,
                 folder: item.facts.is_folder(),
@@ -352,7 +434,7 @@ impl Run<'_> {
         let placed = self.place(places.collect());
         let mut crossing = vec![];
         let mut settled = vec![];
-        for (((item, action), stamp), placed) in items.into_iter().zip(stamps).zip(placed) {
+        for (((item, _), stamp), placed) in items.into_iter().zip(stamps).zip(placed) {
             match placed {
                 Ok(placed) => {
                     with.arrived(&item.source, &placed.to, true);
@@ -365,7 +447,7 @@ impl Run<'_> {
                 }
                 Err(NotPlaced::Taken) => self.look_again(item),
                 Err(NotPlaced::OtherDrive) => crossing.push(item),
-                Err(NotPlaced::Failed(error)) => self.fail(item.decided(action), error),
+                Err(NotPlaced::Failed(error)) => self.fail(item, error),
             }
         }
         self.settle(settled);
@@ -374,7 +456,7 @@ impl Run<'_> {
 
     /// Announces the new names together, then gives them one by one. The caller settles what
     /// was placed.
-    fn place(&self, mut places: Vec<Place>) -> Vec<std::result::Result<Placed, NotPlaced>> {
+    fn place(&self, mut places: Vec<Place<'_>>) -> Vec<std::result::Result<Placed, NotPlaced>> {
         let mut effects = vec![];
         let mut numbers = vec![2; places.len()];
         let wanted: Vec<PathBuf> = places.iter().map(|place| place.to.clone()).collect();
@@ -383,7 +465,7 @@ impl Run<'_> {
                 Some(Action::KeepBoth) => {
                     place.to = self.free_name(&place.to, place.folder, number);
                 }
-                Some(Action::Replace) => {
+                Some(Action::Replace(_)) => {
                     effects.push((recycled(&place.to, PathBuf::new()), None));
                 }
                 _ => {}
@@ -399,10 +481,9 @@ impl Run<'_> {
         };
         let mut results = vec![];
         for ((place, mut number), wanted) in places.into_iter().zip(numbers).zip(wanted) {
-            let clear = if place.action == Some(Action::Replace) {
-                ids.next()
-            } else {
-                None
+            let clear = match place.action {
+                Some(Action::Replace(existing)) => ids.next().map(|id| (id, existing)),
+                _ => None,
             };
             let arrive = place.record.as_ref().and_then(|_| ids.next());
             results.push(self.place_one(place, &wanted, &mut number, clear, arrive));
@@ -412,34 +493,41 @@ impl Run<'_> {
 
     fn place_one(
         &self,
-        mut place: Place,
+        mut place: Place<'_>,
         wanted: &Path,
         number: &mut u32,
-        clear: Option<u64>,
+        clear: Option<(u64, Existing)>,
         mut effect: Option<u64>,
     ) -> std::result::Result<Placed, NotPlaced> {
         let disk = self.with.disk;
         let mut lost = false;
         let mut cleared = None;
-        if let Some(id) = clear {
-            match self.clear(id, wanted) {
+        let _claim = clear.is_some().then(|| self.claim(wanted));
+        if let Some((id, existing)) = clear {
+            match self.clear(id, wanted, &existing) {
                 Ok(done) => cleared = Some(done),
-                Err(error) => {
-                    let plain = |facts: Facts| !facts.is_folder() && !place.folder;
-                    if error.code != ErrorCode::NoRecycleBin || !disk.facts(wanted).is_ok_and(plain)
-                    {
-                        self.settle(effect.map(|id| (id, None)).into_iter().collect());
-                        return Err(NotPlaced::Failed(error));
-                    }
+                Err(NotPlaced::Failed(error))
+                    if error.code == ErrorCode::NoRecycleBin
+                        && !place.folder
+                        && self.may_be_lost(wanted, &existing) =>
+                {
                     lost = true;
+                }
+                Err(reason) => {
+                    self.settle(effect.map(|id| (id, None)).into_iter().collect());
+                    return Err(reason);
                 }
             }
         }
         loop {
-            let result = if lost {
-                disk.replace(&place.from, &place.to)
-            } else {
-                disk.rename(&place.from, &place.to)
+            if place.record.is_some() {
+                // Before it happens, so that nobody takes the item for somebody else's.
+                self.with.conflicts.brought(&place.to);
+            }
+            let result = match place.file {
+                _ if lost => disk.replace(&place.from, &place.to),
+                Some(file) => disk.rename_open(file, &place.from, &place.to),
+                None => disk.rename(&place.from, &place.to),
             };
             let Err(e) = result else {
                 return Ok(Placed {
@@ -447,6 +535,7 @@ impl Run<'_> {
                     effect,
                     cleared,
                     lost,
+                    own: clear.is_some_and(|(_, existing)| existing.own),
                 });
             };
             self.settle(effect.map(|id| (id, None)).into_iter().collect());
@@ -468,12 +557,17 @@ impl Run<'_> {
                 ErrorKind::CrossesDevices => NotPlaced::OtherDrive,
                 _ => NotPlaced::Failed(failed(&e, &place.to)),
             };
+            // When the name is taken, that may be by another item of this operation.
+            let taken = matches!(error, NotPlaced::Taken);
+            if !taken && clear.is_some_and(|(_, existing)| !existing.own) {
+                self.with.conflicts.withdrew(wanted);
+            }
             self.restore(cleared, wanted);
             return Err(error);
         }
     }
 
-    fn arrival(&self, place: &Place) -> Option<(Effect, Option<PathBuf>)> {
+    fn arrival(&self, place: &Place<'_>) -> Option<(Effect, Option<PathBuf>)> {
         let (source, stamp) = place.record.as_ref()?;
         let effect = self.with.arrival(source, &place.to, *stamp, true);
         Some((effect, place.prepared.then(|| place.from.clone())))
@@ -491,25 +585,69 @@ impl Run<'_> {
         }
     }
 
-    /// Frees a name whose recycling was announced as `effect`.
-    fn clear(&self, effect: u64, path: &Path) -> Result<Cleared> {
-        match self.with.disk.recycle(path) {
-            Ok(bin) => Ok(Cleared {
-                effect,
-                bin: Some(bin),
-            }),
-            Err(error) if error.code == ErrorCode::NotFound => Ok(Cleared { effect, bin: None }),
-            Err(error) => {
-                self.settle(vec![(effect, None)]);
-                Err(error)
-            }
-        }
+    /// Waits while another thread replaces the item with this name.
+    pub(super) fn claim(&self, path: &Path) -> Claim<'_, '_> {
+        let name = hash(&key(path.as_os_str()));
+        let mut names = self
+            .replaced
+            .wait_while(lock(&self.replacing), |names| names.contains(&name))
+            .unwrap_or_else(|e| e.into_inner());
+        names.insert(name);
+        Claim { run: self, name }
     }
 
-    /// Frees the name of a folder or file that a new folder replaces.
-    pub(super) fn clear_for_folder(&self, path: &Path) -> Result<Cleared> {
-        let ids = self.announce(&[(recycled(path, PathBuf::new()), None)])?;
-        self.clear(ids.first().copied().unwrap_or_default(), path)
+    /// Frees a name whose recycling was announced as `effect`, if it still belongs to the item
+    /// for which that was decided. Needs a [`Claim`].
+    fn clear(
+        &self,
+        effect: u64,
+        path: &Path,
+        existing: &Existing,
+    ) -> std::result::Result<Cleared, NotPlaced> {
+        let disk = self.with.disk;
+        let reason = match disk.facts(path) {
+            Ok(facts) if !self.is_still(path, &facts, existing) => NotPlaced::Taken,
+            Ok(_) => match disk.recycle(path) {
+                Ok(bin) => {
+                    return Ok(Cleared {
+                        effect,
+                        bin: Some(bin),
+                    });
+                }
+                Err(error) if error.code == ErrorCode::NotFound => {
+                    return Ok(Cleared { effect, bin: None });
+                }
+                Err(error) => NotPlaced::Failed(error),
+            },
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Cleared { effect, bin: None }),
+            Err(e) => NotPlaced::Failed(failed(&e, path)),
+        };
+        self.settle(vec![(effect, None)]);
+        Err(reason)
+    }
+
+    fn is_still(&self, path: &Path, facts: &Facts, existing: &Existing) -> bool {
+        facts.is_still(&existing.facts) && self.with.conflicts.has_brought(path) == existing.own
+    }
+
+    /// Whether a file may be replaced for good where there is no recycle bin. Not when this
+    /// operation brought it, because its source may be gone. Prepared items can be prepared
+    /// again.
+    fn may_be_lost(&self, path: &Path, existing: &Existing) -> bool {
+        let facts = self.with.disk.facts(path);
+        (!existing.own || self.with.mode == Mode::Place)
+            && facts.is_ok_and(|now| !now.is_folder() && self.is_still(path, &now, existing))
+    }
+
+    /// Frees the name of a folder or file that a new folder replaces. Needs a [`Claim`].
+    pub(super) fn clear_for_folder(
+        &self,
+        path: &Path,
+        existing: &Existing,
+    ) -> std::result::Result<Cleared, NotPlaced> {
+        let ids = self.announce(&[(recycled(path, PathBuf::new()), None)]);
+        let ids = ids.map_err(NotPlaced::Failed)?;
+        self.clear(ids.first().copied().unwrap_or_default(), path, existing)
     }
 
     /// Undoes [`Run::clear`] when the name is not used after all.
@@ -533,18 +671,6 @@ impl Cleared {
     /// The final effect.
     pub(super) fn result(self, path: &Path) -> (u64, Option<Effect>) {
         (self.effect, self.bin.map(|bin| recycled(path, bin)))
-    }
-}
-
-impl Item {
-    /// Keeps what was decided about the name for another attempt.
-    fn decided(mut self, action: Option<Action>) -> Self {
-        self.decision = self.decision.or(match action {
-            Some(Action::Replace) => Some(Resolution::Replace),
-            Some(Action::KeepBoth) => Some(Resolution::KeepBoth),
-            _ => None,
-        });
-        self
     }
 }
 

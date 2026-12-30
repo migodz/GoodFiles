@@ -15,6 +15,7 @@ pub mod windows;
 
 use gf_runtime::Result;
 use std::ffi::OsString;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,40 @@ pub trait Disk: Send + Sync {
 
     /// Returns when the contents of these files would survive a power failure.
     fn flush(&self, files: &[&Path]) -> io::Result<()>;
+
+    /// Like [`Disk::copy`], but leaves the copy open, which saves opening it again for each of
+    /// the next three steps. `None`, and nothing happened, for everything but small files
+    /// without peculiarities. Others may use the copy in any way while it is open, but it can
+    /// only be deleted when it is closed.
+    fn copy_open(
+        &self,
+        _from: &Path,
+        _to: &Path,
+        _step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Option<File>> {
+        Ok(None)
+    }
+
+    /// Like [`Disk::facts`] for a file from [`Disk::copy_open`], which has the name `path`.
+    fn facts_open(&self, _file: &File, path: &Path) -> io::Result<Facts> {
+        self.facts(path)
+    }
+
+    /// Like [`Disk::flush`] for files from [`Disk::copy_open`], with their names.
+    fn flush_open(&self, files: &[(&File, &Path)]) -> io::Result<()> {
+        self.flush(&files.iter().map(|(_, path)| *path).collect::<Vec<_>>())
+    }
+
+    /// Like [`Disk::rename`] for a file from [`Disk::copy_open`].
+    fn rename_open(&self, _file: &File, from: &Path, to: &Path) -> io::Result<()> {
+        self.rename(from, to)
+    }
+
+    /// Whether the drive of a copy could store all that a file or folder has, except for the note
+    /// about its origin that browsers leave. The rest of the copy is complete in any case.
+    fn keeps_all(&self, _original: &Path, _copy: &Path) -> io::Result<bool> {
+        Ok(true)
+    }
 
     /// Compares two files to the end, as they are on the disk and not in memory where the
     /// system allows that. `step` as in [`Disk::copy`], with the bytes of one file. Links are

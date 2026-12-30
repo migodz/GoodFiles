@@ -1,15 +1,18 @@
 //! The thread that walks through the sources, renames items and creates folders.
 
 use super::commit::Job;
-use super::conflicts::{self, Action};
+use super::commit::NotPlaced;
+use super::conflicts::Action;
 use super::{Entry, Item, NUMBERS, Opened, Phase, Root, Run, Transfer, lock};
 use crate::disk::FileId;
 use crate::effects::Stamp;
-use crate::names::key;
+use crate::names::{SLASH, key};
 use crate::paths::failed;
-use gf_contracts::ErrorCode;
 use gf_contracts::ops::Resolution;
+use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_runtime::Result;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -25,7 +28,28 @@ pub struct Walk<'a> {
     roots: Vec<Arc<Root>>,
     /// Pairs of folders between which renaming is impossible.
     crossing: HashSet<(PathBuf, PathBuf)>,
-    lines: HashMap<PathBuf, Vec<FileId>>,
+    lines: HashMap<PathBuf, Arc<Line>>,
+}
+
+/// A folder and all folders above it.
+struct Line {
+    /// The innermost first.
+    ids: Vec<FileId>,
+    /// Every one of them has an identity.
+    complete: bool,
+    /// Key of the real path of the folder.
+    path: Vec<u16>,
+}
+
+impl Line {
+    fn path_of(&self, name: &OsStr) -> Vec<u16> {
+        let mut path = self.path.clone();
+        if path.last() != Some(&SLASH) {
+            path.push(SLASH);
+        }
+        path.extend(key(name));
+        path
+    }
 }
 
 /// Renames that are recorded together.
@@ -60,12 +84,13 @@ impl<'a> Walk<'a> {
                     continue;
                 }
             };
-            let line = self.line(entry.target.parent().unwrap_or(&entry.target));
-            let other_drive = match (line.first(), facts.id) {
+            let folder = entry.target.parent().unwrap_or(&entry.target).to_owned();
+            let line = self.line(&folder);
+            let other_drive = match (line.ids.first(), facts.id) {
                 (Some(target), Some(source)) => target.volume != source.volume,
                 _ => false,
             };
-            let inside = facts.is_folder() && facts.id.is_some_and(|id| line.contains(&id));
+            let inside = facts.is_folder() && self.is_within(&entry.source, facts.id, &folder);
             let item = Item {
                 source: entry.source,
                 target: entry.target,
@@ -88,15 +113,46 @@ impl<'a> Walk<'a> {
         }
     }
 
-    /// Identities of a folder and all folders above it, the innermost first.
-    fn line(&mut self, folder: &Path) -> Vec<FileId> {
+    /// Whether a folder is `outer` or somewhere inside it.
+    fn is_within(&mut self, outer: &Path, id: Option<FileId>, folder: &Path) -> bool {
+        let line = self.line(folder);
+        if let Some(id) = id
+            && (line.complete || line.ids.contains(&id))
+        {
+            return line.ids.contains(&id);
+        }
+        // Drives that do not number their items leave only the path.
+        let outer = self.path_of(outer);
+        let rest = line.path.strip_prefix(outer.as_slice());
+        rest.is_some_and(|rest| rest.is_empty() || outer.last() == Some(&SLASH) || rest[0] == SLASH)
+    }
+
+    /// Whether two paths are one place, however they lead there.
+    fn is_same_place(&mut self, a: &Path, b: &Path) -> bool {
+        a == b || self.path_of(a) == self.path_of(b)
+    }
+
+    /// Key of the real path of an item, which is not followed itself.
+    fn path_of(&mut self, item: &Path) -> Vec<u16> {
+        match (item.parent(), item.file_name()) {
+            (Some(folder), Some(name)) => self.line(folder).path_of(name),
+            _ => self.line(item).path.clone(),
+        }
+    }
+
+    fn line(&mut self, folder: &Path) -> Arc<Line> {
         if let Some(line) = self.lines.get(folder) {
             return line.clone();
         }
         // The folder may have been opened through a link, whose identity is of no use here.
         let real = std::fs::canonicalize(folder).unwrap_or_else(|_| folder.to_owned());
         let id = |path| self.run.with.disk.facts(path).ok()?.id;
-        let line: Vec<FileId> = real.ancestors().filter_map(id).collect();
+        let ids: Vec<_> = real.ancestors().map(id).collect();
+        let line = Arc::new(Line {
+            complete: ids.iter().all(Option::is_some),
+            ids: ids.into_iter().flatten().collect(),
+            path: key(real.as_os_str()),
+        });
         self.lines.insert(folder.to_owned(), line.clone());
         line
     }
@@ -186,28 +242,28 @@ impl<'a> Walk<'a> {
             if item.facts.id.is_none() {
                 item.facts.id = with.disk.facts(&item.source).ok().and_then(|f| f.id);
             }
-            if item.facts.id.is_some() && item.facts.id == existing.id {
+            let differ = |(a, b)| a != b;
+            // Two names of one file, which share its number, are still two places.
+            let same = !item.facts.id.zip(existing.id).is_some_and(differ)
+                && self.is_same_place(&item.source, &item.target);
+            if same {
                 if !with.moving() {
                     action = Some(Action::KeepBoth);
                 } else if !changes_only_case(&item) {
                     return self.run.skip(item);
                 }
             } else {
-                let decided = |resolution: Option<Resolution>, chosen| {
-                    conflicts::action(resolution?, chosen, &item.facts, &existing)
-                };
-                action =
-                    decided(item.decision, true).or_else(|| decided(with.conflicts.rest(), false));
-                if action.is_none() {
-                    let known = with.known(&item.source);
-                    with.conflicts.hold(item, existing, known);
+                let known = with.known(&item.source);
+                let Some((judged, decided)) = with.conflicts.judge(item, existing, known) else {
                     with.watch.conflicts();
                     return;
-                }
+                };
+                item = judged;
+                action = Some(decided);
             }
-            if action == Some(Action::Replace) && existing.is_folder() {
-                let line = self.line(item.source.parent().unwrap_or(&item.source));
-                if existing.id.is_some_and(|id| line.contains(&id)) {
+            if matches!(action, Some(Action::Replace(_))) && existing.is_folder() {
+                let folder = item.source.parent().unwrap_or(&item.source).to_owned();
+                if self.is_within(&item.target, existing.id, &folder) {
                     // The folder contains the item that would replace it.
                     return self.run.fail(item, ErrorCode::Unsupported.into());
                 }
@@ -256,10 +312,13 @@ impl<'a> Walk<'a> {
         let run = self.run;
         let with = run.with;
         let mut cleared = None;
-        if action == Some(Action::Replace) {
-            match run.clear_for_folder(&item.target) {
+        let mut claim = None;
+        if let Some(Action::Replace(existing)) = action {
+            claim = Some(run.claim(&item.target));
+            match run.clear_for_folder(&item.target, &existing) {
                 Ok(done) => cleared = Some(done),
-                Err(error) => return run.fail(item, error),
+                Err(NotPlaced::Failed(error)) => return run.fail(item, error),
+                Err(_) => return run.look_again(item),
             }
         }
         let wanted = item.target.clone();
@@ -289,12 +348,28 @@ impl<'a> Walk<'a> {
                     }
                 }
             }
-            let Err(e) = with.disk.create_folder(&item.target, Some(&item.source)) else {
+            let created = with.disk.create_folder(&item.target, Some(&item.source));
+            let kept = created.map(|()| {
+                if with.moving() {
+                    run.keeps_all(&item.source, &item.target)
+                } else {
+                    Ok(())
+                }
+            });
+            if matches!(kept, Ok(Ok(()))) {
                 break root;
-            };
+            }
             if let Some(root) = root {
                 run.settle(vec![(root.effect, None)]);
             }
+            let e = match kept {
+                Ok(lost) => {
+                    let _ = with.disk.remove_folder(&item.target);
+                    run.restore(cleared, &wanted);
+                    return run.fail(item, lost.err().unwrap_or(ErrorCode::Internal.into()));
+                }
+                Err(e) => e,
+            };
             if e.kind() == ErrorKind::AlreadyExists {
                 if action == Some(Action::KeepBoth) && number < NUMBERS {
                     item.target = run.free_name(&wanted, true, &mut number);
@@ -308,6 +383,10 @@ impl<'a> Walk<'a> {
             return run.fail(item, error);
         };
         run.settle(cleared.map(|c| c.result(&wanted)).into_iter().collect());
+        if root.is_some() {
+            with.conflicts.brought(&item.target);
+        }
+        drop(claim);
         if let Some(root) = &root {
             item.root = Some(root.clone());
             self.roots.push(root.clone());
@@ -334,9 +413,9 @@ impl<'a> Walk<'a> {
             Ok(contents) => contents,
             Err(error) => {
                 if !merge {
-                    self.folders.push(Opened::new(&item, root, true));
+                    self.folders.push(Opened::new(&item, root, true, true));
                 }
-                item.decision = Some(Resolution::Merge);
+                item.decision = Some(Resolution::Merge.into());
                 return run.fail(item, error);
             }
         };
@@ -344,7 +423,8 @@ impl<'a> Walk<'a> {
             with.watch.total(children.len() as i64, 0);
         }
         let taken: HashSet<Vec<u16>> = taken.iter().map(|(name, _)| key(name)).collect();
-        self.folders.push(Opened::new(&item, root, !merge));
+        self.folders
+            .push(Opened::new(&item, root, !merge, children.is_empty()));
         self.stack
             .extend(children.into_iter().rev().map(|(name, facts)| Item {
                 source: item.source.join(&name),
@@ -393,6 +473,15 @@ impl<'a> Walk<'a> {
     fn remove_sources(&self) -> Vec<Opened> {
         let run = self.run;
         let with = run.with;
+        // Folders with contents are as durable as these already.
+        let empty = self.folders.iter().filter(|folder| folder.empty);
+        for folders in empty.collect::<Vec<_>>().chunks(RENAMES) {
+            let targets = folders.iter().map(|folder| &*folder.target).collect();
+            let flushed = run.flush(targets).into_iter().collect::<Result<Vec<()>>>();
+            if let Err(error) = flushed {
+                return self.keep_sources(&error);
+            }
+        }
         let recorded = |folder: &&Opened| folder.recorded;
         let effects: Vec<_> = self
             .folders
@@ -401,8 +490,11 @@ impl<'a> Walk<'a> {
             .filter(recorded)
             .map(|folder| (folder.removal(), None))
             .collect();
-        // Without a record the folders stay, empty.
-        let mut ids = run.announce(&effects).unwrap_or_default().into_iter();
+        let mut ids = match run.announce(&effects) {
+            Ok(ids) => ids.into_iter(),
+            // Without a record the folders stay, empty.
+            Err(error) => return self.keep_sources(&error),
+        };
         let mut settled = vec![];
         let mut left = vec![];
         for folder in self.folders.iter().rev() {
@@ -428,12 +520,7 @@ impl<'a> Walk<'a> {
                     left.push(folder.again());
                     // Something was skipped, failed or is new.
                     if e.kind() != ErrorKind::DirectoryNotEmpty {
-                        let entry = Entry {
-                            source: folder.source.clone(),
-                            target: folder.target.clone(),
-                            decision: Some(Resolution::Merge),
-                        };
-                        run.report(failed(&e, &folder.source), entry);
+                        self.report(folder, failed(&e, &folder.source));
                     }
                 }
             }
@@ -441,6 +528,32 @@ impl<'a> Walk<'a> {
         run.settle(settled);
         left.reverse();
         left
+    }
+
+    /// Reports that the source folders are still there, once for each that is not inside
+    /// another one.
+    fn keep_sources(&self, error: &ErrorInfo) -> Vec<Opened> {
+        if error.code != ErrorCode::Cancelled {
+            let all: HashSet<&Path> = self.folders.iter().map(Opened::source).collect();
+            let inside = |folder: &Opened| {
+                let mut above = folder.source.ancestors().skip(1);
+                above.any(|above| all.contains(above))
+            };
+            for folder in self.folders.iter().filter(|folder| !inside(folder)) {
+                self.report(folder, error.clone());
+            }
+        }
+        self.folders.iter().map(Opened::again).collect()
+    }
+
+    fn report(&self, folder: &Opened, error: ErrorInfo) {
+        let entry = Entry {
+            source: folder.source.clone(),
+            target: folder.target.clone(),
+            decision: Some(Resolution::Merge.into()),
+        };
+        self.run.with.watch.total(1, 0);
+        self.run.report(error, entry);
     }
 }
 

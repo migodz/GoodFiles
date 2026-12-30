@@ -2,7 +2,7 @@ use super::{Transfers, count_one};
 use crate::disk::{Facts, ItemKind};
 use crate::names::key;
 use crate::paths::{failed, shown};
-use crate::transfer::{Entry, Found, Mode, Phase, TOLERANCE, describe};
+use crate::transfer::{Decision, Entry, Found, Mode, Phase, TOLERANCE, describe};
 use crate::work::{Tools, Work};
 use gf_contracts::ops::{Difference, DifferenceKind, FileFacts, Resolution, Side, SyncChange};
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, path_from_text, path_text};
@@ -279,12 +279,12 @@ impl Synchronise {
         if !is_as(&now, from) {
             return Err(changed(&source));
         }
-        match (to, tools.disk.facts(&target)) {
-            (None, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => {}
+        let about = match (to, tools.disk.facts(&target)) {
+            (None, Err(e)) if e.kind() == std::io::ErrorKind::NotFound => None,
             (_, Err(e)) => return Err(failed(&e, &target)),
-            (Some(to), Ok(now)) if is_as(&now, to) => {}
+            (Some(to), Ok(now)) if is_as(&now, to) => Some(now),
             (_, Ok(_)) => return Err(changed(&target)),
-        }
+        };
         let other = |to: &FileFacts| (to.kind == FileKind::Folder) != now.is_folder();
         if to.as_ref().is_some_and(other) {
             return Err(ErrorInfo::new(ErrorCode::AlreadyExists).at(shown(&target)));
@@ -292,7 +292,11 @@ impl Synchronise {
         Ok(Entry {
             source,
             target,
-            decision: to.as_ref().map(|_| Resolution::Replace),
+            // Holds only for what was compared.
+            decision: about.map(|about| Decision {
+                resolution: Resolution::Replace,
+                about: Some(about),
+            }),
         })
     }
 }

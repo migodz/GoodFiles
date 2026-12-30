@@ -151,7 +151,7 @@ impl Tasks {
             recorded: plan.recorded,
             passes: plan.passes,
             inner: Mutex::new(Inner {
-                attempt: self.0.attempt(plan.rest),
+                attempt: self.0.attempt(Conflicts::new(plan.rest)),
                 work: Some(plan.work),
                 next: plan.step,
                 elevated: None,
@@ -221,8 +221,8 @@ impl Tasks {
         {
             let mut inner = task.lock();
             check_retry(&inner)?;
-            let rest = inner.attempt.conflicts.rest();
-            inner.attempt = self.0.attempt(rest);
+            let conflicts = inner.attempt.conflicts.again();
+            inner.attempt = self.0.attempt(conflicts);
             inner.elevated = elevated.map(Arc::new);
             inner.begun = false;
         }
@@ -320,9 +320,9 @@ impl State {
 }
 
 impl Shared {
-    fn attempt(&self, rest: Option<Resolution>) -> Arc<Attempt> {
+    fn attempt(&self, conflicts: Conflicts) -> Arc<Attempt> {
         let control = Control::new(self.speed.clone());
-        Arc::new(Attempt::new(control, Conflicts::new(rest)))
+        Arc::new(Attempt::new(control, conflicts))
     }
 
     fn send(&self, out: Out) {

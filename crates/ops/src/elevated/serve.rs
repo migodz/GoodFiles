@@ -121,6 +121,9 @@ impl Serve<'_> {
             Request::Flush(files) => {
                 plain(disk.flush(&files.iter().map(|file| &**file).collect::<Vec<_>>()))
             }
+            Request::KeepsAll(original, copy) => {
+                of_io(disk.keeps_all(original, copy).map(Reply::Same))
+            }
             Request::SameContents(a, b) => {
                 of_info(disk.same_contents(a, b, &mut step).map(Reply::Same))
             }

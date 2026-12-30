@@ -36,6 +36,7 @@ pub enum Request {
     CreateFolder(PathBuf, Option<PathBuf>),
     Copy(PathBuf, PathBuf),
     Flush(Vec<PathBuf>),
+    KeepsAll(PathBuf, PathBuf),
     SameContents(PathBuf, PathBuf),
     Rename(PathBuf, PathBuf),
     Replace(PathBuf, PathBuf),
@@ -139,6 +140,7 @@ impl Request {
             Self::Recycle(path) => out.paths(14, &[path]),
             Self::Unrecycle(place, to) => out.paths(15, &[place, to]),
             Self::Read(path) => out.paths(16, &[path]),
+            Self::KeepsAll(original, copy) => out.paths(17, &[original, copy]),
         }
         send(to, &out.0)
     }
@@ -167,6 +169,7 @@ impl Request {
             14 => Self::Recycle(input.path()?),
             15 => Self::Unrecycle(input.path()?, input.path()?),
             16 => Self::Read(input.path()?),
+            17 => Self::KeepsAll(input.path()?, input.path()?),
             _ => return Err(ErrorKind::InvalidData.into()),
         };
         input.end(request)
@@ -187,6 +190,7 @@ impl Request {
             | Self::Read(path) => vec![path],
             Self::CreateFolder(a, Some(b))
             | Self::Copy(a, b)
+            | Self::KeepsAll(a, b)
             | Self::SameContents(a, b)
             | Self::Rename(a, b)
             | Self::Replace(a, b)

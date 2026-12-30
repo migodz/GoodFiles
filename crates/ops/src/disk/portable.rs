@@ -8,6 +8,7 @@ use std::fs::{self, File, FileTimes, Metadata, OpenOptions, Permissions};
 use std::io::{self, ErrorKind, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, SystemTime};
 
@@ -102,6 +103,20 @@ impl Disk for Portable {
         })
     }
 
+    fn copy_open(
+        &self,
+        from: &Path,
+        to: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Option<File>> {
+        let failed = |e: io::Error| crate::paths::failed(&e, from);
+        if !fs::symlink_metadata(from).map_err(failed)?.is_file() {
+            return Ok(None);
+        }
+        self.copy(from, to, step)?;
+        File::open(to).map(Some).map_err(failed)
+    }
+
     fn flush(&self, files: &[&Path]) -> io::Result<()> {
         for file in files {
             if !fs::symlink_metadata(file)?.is_symlink() {
@@ -138,7 +153,10 @@ impl Disk for Portable {
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        // Another program could take the name in between; only Windows needs to be exact.
+        // Another program could take the name in between; only Windows needs to be exact. But no
+        // other thread of a test does.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
         if fs::symlink_metadata(to).is_ok() {
             return Err(ErrorKind::AlreadyExists.into());
         }

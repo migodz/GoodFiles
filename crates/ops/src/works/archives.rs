@@ -1,8 +1,9 @@
 use super::{Staging, expect, size, split};
 use crate::archive::{self, Format};
+use crate::disk::Facts;
 use crate::names;
 use crate::paths::{failed, shown};
-use crate::transfer::{Entry, Names, Phase, Watch};
+use crate::transfer::{Decision, Entry, Names, Phase, Watch};
 use crate::work::{Tools, Work};
 use gf_contracts::ops::{CompressionLevel, Resolution};
 use gf_contracts::{ErrorCode, ErrorInfo, Secret};
@@ -37,7 +38,7 @@ struct Missing {
     /// Path in the archive.
     entry: String,
     target: PathBuf,
-    decision: Option<Resolution>,
+    decision: Option<Decision>,
 }
 
 impl Extract {
@@ -316,7 +317,7 @@ pub struct Compress {
     level: CompressionLevel,
     password: Option<Secret>,
     /// Where the archive of an earlier attempt is, from which items are missing.
-    placed: Option<PathBuf>,
+    placed: Option<(PathBuf, Option<Facts>)>,
 }
 
 impl Compress {
@@ -379,8 +380,14 @@ impl Compress {
         let names = Names::from([(output.clone(), self.archive.clone())]);
         let entry = Entry {
             source: output,
-            target: self.placed.as_ref().unwrap_or(&self.archive).clone(),
-            decision: self.placed.as_ref().map(|_| Resolution::Replace),
+            target: (self.placed.as_ref())
+                .map_or(&self.archive, |(path, _)| path)
+                .clone(),
+            // Only the incomplete archive of the last attempt.
+            decision: self.placed.as_ref().map(|(_, facts)| Decision {
+                resolution: Resolution::Replace,
+                about: *facts,
+            }),
         };
         let arrival = Arrival {
             watch: tools.watch,
@@ -394,8 +401,9 @@ impl Compress {
         tools.control.check()?;
         errors.extend(failures);
         let arrived = arrival.path.into_inner().unwrap_or_else(|e| e.into_inner());
-        if arrived.is_some() {
-            self.placed = arrived;
+        if let Some(path) = arrived {
+            let facts = tools.disk.facts(&path).ok();
+            self.placed = Some((path, facts));
         }
         Ok(errors)
     }

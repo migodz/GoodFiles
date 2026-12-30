@@ -5,7 +5,7 @@ use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::collections::HashSet;
 use std::ffi::OsString;
-use std::fs;
+use std::fs::{self, File};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
@@ -18,12 +18,26 @@ pub enum Fault {
     Crash,
     /// Only this step fails, for a copy after it has begun.
     Error(ErrorKind),
+    /// The step works, and [`Faulty::calling`] is called before it.
+    Call,
 }
+
+type AfterCopy = Box<dyn Fn(&Path, &Path) + Send + Sync>;
 
 pub struct Faulty<D> {
     disk: D,
     /// The folders directly inside pretend to be drives.
     drives: Option<PathBuf>,
+    /// Replaces the recycle bin of the system; `None` inside means that there is none.
+    bin: Option<Option<PathBuf>>,
+    /// The items have no numbers.
+    unnumbered: bool,
+    /// Files in here cannot be deleted.
+    kept: Option<PathBuf>,
+    /// Alternate data, which every item with "noted" in its path has, cannot be stored in here.
+    poor: Option<PathBuf>,
+    after_copy: Option<AfterCopy>,
+    call: Option<Box<dyn Fn() + Send + Sync>>,
     state: Mutex<State>,
 }
 
@@ -57,6 +71,12 @@ impl<D: Disk> Faulty<D> {
         Self {
             disk,
             drives: None,
+            bin: None,
+            unnumbered: false,
+            kept: None,
+            poor: None,
+            after_copy: None,
+            call: None,
             state: Mutex::new(State {
                 steps: 0,
                 at,
@@ -70,6 +90,37 @@ impl<D: Disk> Faulty<D> {
 
     pub fn with_drives(mut self, below: &Path) -> Self {
         self.drives = Some(below.to_owned());
+        self
+    }
+
+    pub fn with_bin(mut self, folder: Option<PathBuf>) -> Self {
+        self.bin = Some(folder);
+        self
+    }
+
+    pub fn unnumbered(mut self) -> Self {
+        self.unnumbered = true;
+        self
+    }
+
+    pub fn keeping(mut self, folder: PathBuf) -> Self {
+        self.kept = Some(folder);
+        self
+    }
+
+    pub fn poor(mut self, folder: PathBuf) -> Self {
+        self.poor = Some(folder);
+        self
+    }
+
+    /// Calls this with the original and the copy after each file that was copied.
+    pub fn after_copy(mut self, call: impl Fn(&Path, &Path) + Send + Sync + 'static) -> Self {
+        self.after_copy = Some(Box::new(call));
+        self
+    }
+
+    pub fn calling(mut self, call: impl Fn() + Send + Sync + 'static) -> Self {
+        self.call = Some(Box::new(call));
         self
     }
 
@@ -97,6 +148,11 @@ impl<D: Disk> Faulty<D> {
             return Ok(());
         }
         match state.fault {
+            Fault::Call => {
+                drop(state);
+                self.call.iter().for_each(|call| call());
+                Ok(())
+            }
             Fault::Error(kind) => Err(kind.into()),
             Fault::Crash => {
                 state.crashed = true;
@@ -127,6 +183,63 @@ impl<D: Disk> Faulty<D> {
         }
     }
 
+    /// What the pretended drives make of the facts.
+    fn in_drive(&self, path: &Path, mut facts: Facts) -> io::Result<Facts> {
+        if self.drives.is_some() {
+            // The recycle bin serves all drives, so nobody knows on which its items are.
+            let drive = self.drive(path);
+            facts.id = facts.id.zip(drive).map(|(id, drive)| FileId {
+                volume: drive.as_os_str().as_encoded_bytes()[0].into(),
+                ..id
+            });
+        }
+        if self.unnumbered {
+            facts.id = None;
+        }
+        Ok(facts)
+    }
+
+    fn flushed<'a>(&self, files: impl Iterator<Item = &'a Path>) {
+        let mut state = self.state();
+        let files: HashSet<&Path> = files.collect();
+        state.unflushed.retain(|file| !files.contains(&**file));
+        state.renamed.retain(|(new, _)| !files.contains(&**new));
+    }
+
+    /// `copy` returns whether it did something.
+    fn copy_with(
+        &self,
+        from: &Path,
+        to: &Path,
+        copy: &mut dyn FnMut() -> Result<bool>,
+    ) -> Result<()> {
+        if let Err(e) = self.step() {
+            let error = ErrorInfo::from_io(&e);
+            if !self.crashed() {
+                self.disk.copy(from, to, &mut |_| Err(error.clone()))?;
+                // Too small to be interrupted.
+                fs::remove_file(to).map_err(|e| ErrorInfo::from_io(&e))?;
+            } else if fs::symlink_metadata(from).is_ok_and(|from| from.is_file()) {
+                // Nothing is there when the name was taken.
+                if let Ok(mut half) = File::create_new(to) {
+                    let _ = half.write_all(b"half");
+                }
+            }
+            return Err(error);
+        }
+        if !copy()? {
+            return Ok(());
+        }
+        if let Some(call) = &self.after_copy {
+            call(from, to);
+        }
+        // A link has no contents.
+        if fs::symlink_metadata(to).is_ok_and(|copy| copy.is_file()) {
+            self.state().unflushed.push(to.to_owned());
+        }
+        Ok(())
+    }
+
     fn renamed(&self, from: &Path, to: &Path) {
         let mut state = self.state();
         state.moved(from, to);
@@ -141,16 +254,7 @@ impl<D: Disk> Faulty<D> {
 impl<D: Disk> Disk for Faulty<D> {
     fn facts(&self, path: &Path) -> io::Result<Facts> {
         self.step()?;
-        let mut facts = self.disk.facts(path)?;
-        if self.drives.is_some() {
-            // The recycle bin serves all drives, so nobody knows on which its items are.
-            let drive = self.drive(path);
-            facts.id = facts.id.zip(drive).map(|(id, drive)| FileId {
-                volume: drive.as_os_str().as_encoded_bytes()[0].into(),
-                ..id
-            });
-        }
-        Ok(facts)
+        self.in_drive(path, self.disk.facts(path)?)
     }
 
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
@@ -163,37 +267,62 @@ impl<D: Disk> Disk for Faulty<D> {
         self.disk.create_folder(path, like)
     }
 
-    fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
-        if let Err(e) = self.step() {
-            let error = ErrorInfo::from_io(&e);
-            if !self.crashed() {
-                self.disk.copy(from, to, &mut |_| Err(error.clone()))?;
-                // Too small to be interrupted.
-                fs::remove_file(to).map_err(|e| ErrorInfo::from_io(&e))?;
-            } else if fs::symlink_metadata(from).is_ok_and(|from| from.is_file()) {
-                // Nothing is there when the name was taken.
-                if let Ok(mut half) = fs::File::create_new(to) {
-                    let _ = half.write_all(b"half");
-                }
-            }
-            return Err(error);
-        }
-        self.disk.copy(from, to, step)?;
-        // A link has no contents.
-        if fs::symlink_metadata(to).is_ok_and(|copy| copy.is_file()) {
-            self.state().unflushed.push(to.to_owned());
-        }
+    fn copy_open(
+        &self,
+        from: &Path,
+        to: &Path,
+        step: &mut dyn FnMut(u64) -> Result<()>,
+    ) -> Result<Option<File>> {
+        // Fails in the same way as the other one, so that is asked first.
+        let mut opened = None;
+        self.copy_with(from, to, &mut || {
+            opened = self.disk.copy_open(from, to, step)?;
+            Ok(opened.is_some())
+        })?;
+        Ok(opened)
+    }
+
+    fn facts_open(&self, file: &File, path: &Path) -> io::Result<Facts> {
+        self.step()?;
+        self.in_drive(path, self.disk.facts_open(file, path)?)
+    }
+
+    fn flush_open(&self, files: &[(&File, &Path)]) -> io::Result<()> {
+        self.step()?;
+        self.disk.flush_open(files)?;
+        self.flushed(files.iter().map(|(_, path)| *path));
         Ok(())
+    }
+
+    fn rename_open(&self, file: &File, from: &Path, to: &Path) -> io::Result<()> {
+        self.step()?;
+        self.same_drive(from, to)?;
+        self.disk.rename_open(file, from, to)?;
+        self.renamed(from, to);
+        Ok(())
+    }
+
+    fn copy(&self, from: &Path, to: &Path, step: &mut dyn FnMut(u64) -> Result<()>) -> Result<()> {
+        self.copy_with(from, to, &mut || {
+            self.disk.copy(from, to, step)?;
+            Ok(true)
+        })
     }
 
     fn flush(&self, files: &[&Path]) -> io::Result<()> {
         self.step()?;
         self.disk.flush(files)?;
-        let mut state = self.state();
-        let files: HashSet<&Path> = files.iter().copied().collect();
-        state.unflushed.retain(|file| !files.contains(&**file));
-        state.renamed.retain(|(new, _)| !files.contains(&**new));
+        self.flushed(files.iter().copied());
         Ok(())
+    }
+
+    fn keeps_all(&self, original: &Path, copy: &Path) -> io::Result<bool> {
+        self.step()?;
+        let poor = self.poor.as_ref();
+        if poor.is_some_and(|poor| copy.starts_with(poor)) {
+            return Ok(!original.to_string_lossy().contains("noted"));
+        }
+        self.disk.keeps_all(original, copy)
     }
 
     fn same_contents(
@@ -236,6 +365,12 @@ impl<D: Disk> Disk for Faulty<D> {
     }
 
     fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
+        let kept = self.kept.as_ref();
+        if kept.is_some_and(|kept| path.starts_with(kept)) {
+            self.step().map_err(|e| ErrorInfo::from_io(&e))?;
+            let refused = ErrorInfo::new(ErrorCode::AccessDenied);
+            return Err(refused.at(crate::paths::shown(path)));
+        }
         // Checked here, because the disk does not know the drives that `facts` made up.
         let found = self.facts(path).map_err(|e| ErrorInfo::from_io(&e))?;
         if !found.is_still(expected) {
@@ -256,16 +391,32 @@ impl<D: Disk> Disk for Faulty<D> {
 
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         self.step().map_err(|e| ErrorInfo::from_io(&e))?;
-        self.disk.recycle(path)
+        let Some(bin) = &self.bin else {
+            return self.disk.recycle(path);
+        };
+        let shown = crate::paths::shown(path);
+        let Some(bin) = bin else {
+            return Err(ErrorInfo::new(ErrorCode::NoRecycleBin).at(shown));
+        };
+        let number = self.state().steps;
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let place = bin.join(format!("{number}-{name}"));
+        let moved = self.disk.rename(path, &place);
+        moved.map_err(|e| crate::paths::failed(&e, path))?;
+        Ok(place)
     }
 
     fn recycled(&self, path: &Path, since: i64) -> io::Result<Option<PathBuf>> {
         self.step()?;
+        assert!(self.bin.is_none(), "nobody asks for this here");
         self.disk.recycled(path, since)
     }
 
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
         self.step()?;
+        if self.bin.is_some() {
+            return self.disk.rename(recycled, to);
+        }
         self.disk.unrecycle(recycled, to)
     }
 }

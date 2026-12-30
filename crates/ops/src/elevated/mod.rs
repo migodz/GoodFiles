@@ -343,6 +343,13 @@ impl Disk for Elevated {
         done(self.simple(&Request::Flush(files))?)
     }
 
+    fn keeps_all(&self, original: &Path, copy: &Path) -> io::Result<bool> {
+        match self.simple(&Request::KeepsAll(there(original), there(copy)))? {
+            Reply::Same(all) => Ok(all),
+            reply => done(reply).and(Err(odd())),
+        }
+    }
+
     fn same_contents(
         &self,
         a: &Path,

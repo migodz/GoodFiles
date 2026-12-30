@@ -301,6 +301,7 @@ fn requests_arrive_as_they_were_sent() {
         Request::Copy(path("/a"), path("/b")),
         Request::Flush(vec![]),
         Request::Flush(vec![path("/a"), path("/b"), path("/c")]),
+        Request::KeepsAll(path("/a"), path("/b")),
         Request::SameContents(path("/a"), path("/b")),
         Request::Rename(path("/a"), path("/b")),
         Request::Replace(path("/a"), path("/b")),

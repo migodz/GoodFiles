@@ -12,7 +12,6 @@ mod commit;
 mod conflicts;
 mod queue;
 #[cfg(test)]
-#[cfg(not(windows))]
 mod tests;
 mod walk;
 
@@ -31,7 +30,7 @@ use queue::Queue;
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use walk::Walk;
 
 pub struct Transfer<'a> {
@@ -107,7 +106,26 @@ pub struct Entry {
     pub source: PathBuf,
     pub target: PathBuf,
     /// What to do when the name is taken; the conflict rules apply when it is `None`.
-    pub decision: Option<Resolution>,
+    pub decision: Option<Decision>,
+}
+
+/// A decision about one name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Decision {
+    pub resolution: Resolution,
+    /// The item that has the name. When it is another one by then, the decision does not
+    /// count. `None` means whatever has the name, except for items of this operation, which are
+    /// not replaced.
+    pub about: Option<Facts>,
+}
+
+impl From<Resolution> for Decision {
+    fn from(resolution: Resolution) -> Self {
+        Self {
+            resolution,
+            about: None,
+        }
+    }
 }
 
 pub struct Failure {
@@ -131,6 +149,8 @@ pub struct Opened {
     facts: Facts,
     /// The target takes over the dates of the source.
     created: bool,
+    /// Copied to another drive, with nothing inside whose arrival would be waited for.
+    empty: bool,
     /// Deleting the source is an effect of its own.
     recorded: bool,
     /// Set for a new folder that is itself the effect.
@@ -151,7 +171,7 @@ struct Item {
     source: PathBuf,
     target: PathBuf,
     facts: Facts,
-    decision: Option<Resolution>,
+    decision: Option<Decision>,
     /// The name may be taken.
     probe: bool,
     /// By copying instead of renaming.
@@ -172,6 +192,9 @@ struct Run<'a> {
     staged: Mutex<HashSet<PathBuf>>,
     /// Large files are copied one at a time, which hard disks need and others do not mind.
     large: Mutex<()>,
+    /// Hashes of the names whose items are being replaced.
+    replacing: Mutex<HashSet<u64>>,
+    replaced: Condvar,
 }
 
 /// Threads that copy files. More bring little even on fast drives.
@@ -259,6 +282,8 @@ impl<'a> Transfer<'a> {
             temporary: AtomicU32::new(0),
             staged: Mutex::default(),
             large: Mutex::default(),
+            replacing: Mutex::default(),
+            replaced: Condvar::new(),
         };
         let folders = std::thread::scope(|scope| {
             // Lets the threads end, also when this one panics.
@@ -394,12 +419,13 @@ impl Root {
 }
 
 impl Opened {
-    fn new(item: &Item, root: Option<Arc<Root>>, created: bool) -> Self {
+    fn new(item: &Item, root: Option<Arc<Root>>, created: bool, empty: bool) -> Self {
         Self {
             source: item.source.clone(),
             target: item.target.clone(),
             facts: item.facts,
             created,
+            empty: empty && item.by_copy,
             recorded: item.root.is_none(),
             root,
         }
@@ -417,6 +443,7 @@ impl Opened {
             target: self.target.clone(),
             facts: self.facts,
             created: self.created,
+            empty: self.empty,
             recorded: true,
             root: None,
         }

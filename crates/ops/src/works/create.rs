@@ -291,7 +291,7 @@ fn numbered(source: PathBuf, target: PathBuf) -> Entry {
     Entry {
         source,
         target,
-        decision: Some(Resolution::KeepBoth),
+        decision: Some(Resolution::KeepBoth.into()),
     }
 }
 
