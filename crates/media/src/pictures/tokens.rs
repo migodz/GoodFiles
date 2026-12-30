@@ -233,6 +233,7 @@ mod tests {
         width: 40,
         height: 30,
         duration_ms: 0,
+        approximate: false,
     };
 
     #[test]

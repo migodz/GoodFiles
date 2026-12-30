@@ -287,12 +287,20 @@ fn with_source<T>(
 }
 
 fn measure(path: &Path, alive: &dyn Fn()) -> Result<(Facts, Option<Encoded>), ErrorInfo> {
-    with_file(path, alive, |file| {
+    let measured = with_file(path, alive, |file| {
         if !file.is_picture() {
             return file.cover();
         }
         Ok((file.facts()?, None))
-    })
+    });
+    match measured {
+        Err(error) if error.code == ErrorCode::OnlyInCloud => {
+            // Without one, the file stays unknown: Windows may have one later.
+            let shown = platform::thumbnail(path, COVER).map_err(|_| error)?;
+            Ok((shown.facts, shown.picture))
+        }
+        measured => measured,
+    }
 }
 
 impl Opened<'_> {
@@ -316,6 +324,7 @@ impl Opened<'_> {
             width,
             height,
             duration_ms: 0,
+            approximate: false,
         })
     }
 

@@ -38,8 +38,8 @@ use windows::Win32::System::Com::{
 };
 use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::UI::Shell::{
-    IShellItem2, IShellItemImageFactory, SHCreateItemFromParsingName, SHCreateMemStream,
-    SIIGBF_THUMBNAILONLY,
+    IShellItem2, IShellItemImageFactory, SHCreateItemFromParsingName, SHCreateMemStream, SIIGBF,
+    SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY,
 };
 use windows::core::{GUID, HSTRING, Interface, PWSTR, Result, w};
 
@@ -526,10 +526,24 @@ fn contents(stream: &IStream) -> Result<Vec<u8>> {
 /// Waiting here is not reported as a sign of life: a handler that hangs ends with the process.
 /// The file was opened before, so the location answers.
 pub fn cover(path: &Path, step: u32) -> std::result::Result<Shown, ErrorInfo> {
+    in_apartment(path, step, take_cover)
+}
+
+/// The picture that the Shell has already, for a file whose contents are in the cloud. Asks for
+/// nothing that would need them, not even for the length of a video.
+pub fn thumbnail(path: &Path, step: u32) -> std::result::Result<Shown, ErrorInfo> {
+    in_apartment(path, step, take_thumbnail)
+}
+
+fn in_apartment(
+    path: &Path,
+    step: u32,
+    take: fn(&Path, u32) -> Result<Shown>,
+) -> std::result::Result<Shown, ErrorInfo> {
     let path = path.to_owned();
     let work = move || {
         let _apartment = Apartment::enter()?;
-        take_cover(&path, step)
+        take(&path, step)
     };
     let thread = std::thread::Builder::new().name("cover".into()).spawn(work);
     let thread = thread.map_err(|error| ErrorInfo::from_io(&error))?;
@@ -570,12 +584,36 @@ impl Drop for Bitmap {
     }
 }
 
+fn item_of(path: &Path) -> Result<IShellItem2> {
+    // SAFETY: The path is a text with an end; the objects count their references.
+    unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None) }
+}
+
+fn take_thumbnail(path: &Path, step: u32) -> Result<Shown> {
+    let item = item_of(path)?;
+    let flags = SIIGBF_THUMBNAILONLY | SIIGBF_INCACHEONLY;
+    // Each size is kept on its own. These are the ones that Explorer asks for.
+    let mut found = [step, 256, 96].into_iter();
+    let pixels = found.find_map(|step| picture_of(&item, step, flags).ok());
+    let pixels = pixels.ok_or(E_FAIL)?;
+    let facts = Facts {
+        state: State::Thumbnail,
+        width: pixels.width,
+        height: pixels.height,
+        duration_ms: 0,
+        approximate: true,
+    };
+    let picture = Imaging::new()?.encode(&pixels, false)?;
+    Ok(Shown {
+        facts,
+        picture: Some(picture),
+    })
+}
+
 fn take_cover(path: &Path, step: u32) -> Result<Shown> {
     let extension = path.extension().and_then(|text| text.to_str());
     let video = FileKind::of_extension(extension.unwrap_or("")) == FileKind::Video;
-    // SAFETY: The path is a text with an end; the objects count their references.
-    let item: IShellItem2 =
-        unsafe { SHCreateItemFromParsingName(&HSTRING::from(path.as_os_str()), None)? };
+    let item = item_of(path)?;
     // SAFETY: The keys are constants.
     let number = |key| unsafe { item.GetUInt32(key) }.unwrap_or(0);
     // SAFETY: As above.
@@ -585,7 +623,7 @@ fn take_cover(path: &Path, step: u32) -> Result<Shown> {
         duration_ms: u32::try_from(duration / 10_000).unwrap_or(0),
         ..Facts::without_picture(State::Nothing)
     };
-    let Ok(pixels) = picture_of(&item, step) else {
+    let Ok(pixels) = picture_of(&item, step, SIIGBF_THUMBNAILONLY) else {
         return Ok(Shown {
             facts,
             picture: None,
@@ -593,12 +631,14 @@ fn take_cover(path: &Path, step: u32) -> Result<Shown> {
     };
     facts.state = State::Picture;
     (facts.width, facts.height) = (pixels.width, pixels.height);
+    facts.approximate = true;
     if video {
         let (width, height) = (
             number(&PKEY_Video_FrameWidth),
             number(&PKEY_Video_FrameHeight),
         );
         if width > 0 && height > 0 {
+            facts.approximate = false;
             let on_its_side = matches!(number(&PKEY_Video_Orientation), 90 | 270);
             (facts.width, facts.height) = if on_its_side {
                 (height, width)
@@ -614,12 +654,12 @@ fn take_cover(path: &Path, step: u32) -> Result<Shown> {
     })
 }
 
-fn picture_of(item: &IShellItem2, step: u32) -> Result<Pixels> {
+fn picture_of(item: &IShellItem2, step: u32, flags: SIIGBF) -> Result<Pixels> {
     let side = i32::try_from(step).unwrap_or(i32::MAX);
     let size = SIZE { cx: side, cy: side };
     let images: IShellItemImageFactory = item.cast()?;
     // SAFETY: The bitmap that is returned belongs to the caller.
-    let bitmap = Bitmap(unsafe { images.GetImage(size, SIIGBF_THUMBNAILONLY)? });
+    let bitmap = Bitmap(unsafe { images.GetImage(size, flags)? });
     let imaging = Imaging::new()?;
     // SAFETY: The bitmap lives through the call, which makes a copy.
     let source: IWICBitmapSource = unsafe {

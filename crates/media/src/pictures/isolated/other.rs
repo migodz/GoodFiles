@@ -5,6 +5,7 @@ use super::headers::Header;
 use super::pixels::Pixels;
 use super::{Encoded, Encoding, Shown};
 use crate::pictures::contents::Format;
+use crate::pictures::facts::{Facts, State};
 use flate2::Compression;
 use flate2::write::ZlibEncoder;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -14,6 +15,26 @@ use std::path::Path;
 pub fn size(contents: &[u8]) -> Result<Header, ErrorInfo> {
     behave(contents);
     Err(ErrorCode::Corrupt.into())
+}
+
+/// A file beside it stands for the thumbnail that Windows has.
+pub fn thumbnail(path: &Path, _: u32) -> Result<Shown, ErrorInfo> {
+    let mut beside = path.as_os_str().to_owned();
+    beside.push(".thumbnail");
+    let bytes = std::fs::read(beside).map_err(|error| ErrorInfo::from_io(&error))?;
+    let format = Format::of(&bytes).ok_or(ErrorCode::Unsupported)?;
+    let header = super::headers::read(format, &mut std::io::Cursor::new(&bytes));
+    let (width, height) = header.ok_or(ErrorCode::Corrupt)?.shown();
+    Ok(Shown {
+        facts: Facts {
+            state: State::Thumbnail,
+            width,
+            height,
+            duration_ms: 0,
+            approximate: true,
+        },
+        picture: Some(decode(&bytes, header, None, 0)?),
+    })
 }
 
 pub fn cover(_: &Path, _: u32) -> Result<Shown, ErrorInfo> {

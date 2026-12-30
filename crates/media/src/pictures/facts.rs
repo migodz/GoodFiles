@@ -17,15 +17,19 @@ pub enum State {
     Nothing,
     /// Decoding fails, crashes or hangs.
     Damaged,
+    /// The contents are elsewhere, such as in the cloud, but a small picture is at hand. Says
+    /// nothing about the file once its contents are here.
+    Thumbnail,
 }
 
 impl State {
-    const ALL: [Self; 5] = [
+    const ALL: [Self; 6] = [
         Self::Unknown,
         Self::Picture,
         Self::Itself,
         Self::Nothing,
         Self::Damaged,
+        Self::Thumbnail,
     ];
 
     pub fn number(self) -> i64 {
@@ -50,7 +54,10 @@ impl State {
     }
 
     pub fn can_be_shown(self) -> bool {
-        matches!(self, Self::Unknown | Self::Picture | Self::Itself)
+        matches!(
+            self,
+            Self::Unknown | Self::Picture | Self::Itself | Self::Thumbnail
+        )
     }
 }
 
@@ -62,6 +69,9 @@ pub struct Facts {
     pub height: u32,
     /// 0 when it has none.
     pub duration_ms: u32,
+    /// Width and height are those of a small picture that Windows made of the file, so only
+    /// the proportions count.
+    pub approximate: bool,
 }
 
 impl Facts {
@@ -71,6 +81,7 @@ impl Facts {
             width: 0,
             height: 0,
             duration_ms: 0,
+            approximate: false,
         }
     }
 
@@ -86,7 +97,8 @@ impl Facts {
                 duration_ms: self.duration_ms,
                 ..Self::without_picture(State::Damaged)
             },
-            State::Picture | State::Itself => self,
+            State::Thumbnail if !has_size => Self::without_picture(State::Unknown),
+            State::Picture | State::Itself | State::Thumbnail => self,
             state => Self {
                 duration_ms: self.duration_ms,
                 ..Self::without_picture(state)

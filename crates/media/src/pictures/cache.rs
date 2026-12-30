@@ -15,7 +15,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// Another number means that an older or newer version of the application made the tables.
-const TABLES: i32 = 1;
+const TABLES: i32 = 2;
 const DEFAULT_LIMIT: u64 = 1 << 30;
 /// Pictures that wait to be written. Further ones are not stored.
 const MOST_QUEUED: usize = 64 << 20;
@@ -135,7 +135,7 @@ impl Cache {
         let today = today();
         let found = self.read(|database| {
             let mut find = database.prepare_cached(
-                "SELECT state, width, height, duration, day FROM facts
+                "SELECT state, width, height, duration, approximate, day FROM facts
                  WHERE path = ?1 AND size = ?2 AND modified = ?3",
             )?;
             let mut facts = Vec::with_capacity(files.len());
@@ -143,7 +143,7 @@ impl Cache {
                 let found = find.query_row(
                     params![key, version.size.cast_signed(), version.modified],
                     |row| {
-                        let day: i64 = row.get(4)?;
+                        let day: i64 = row.get(5)?;
                         Ok(facts_of(row)?.filter(|facts| {
                             facts.state != State::Nothing || today - day < DAYS_WITHOUT_PICTURE
                         }))
@@ -167,26 +167,62 @@ impl Cache {
                      ORDER BY step LIMIT 1",
                 )?;
                 let (size, modified) = (version.size.cast_signed(), version.modified);
-                find.query_row(
-                    params![key, size, modified, step, step.saturating_mul(4)],
-                    |row| {
-                        let encoding = match row.get(2)? {
-                            0 => Encoding::Jpeg,
-                            _ => Encoding::Png,
-                        };
-                        let bytes = row.get(3)?;
-                        Ok((row.get(0)?, row.get(1)?, Stored { encoding, bytes }))
-                    },
-                )
-                .optional()
+                let steps = params![key, size, modified, step, step.saturating_mul(4)];
+                find.query_row(steps, picture_of).optional()
             })
             .flatten()?;
-        // Once a day is enough to know what was not used for long.
-        let day: i64 = day;
+        self.used(id, day);
+        Some(stored)
+    }
+
+    /// The largest picture there is, for a file whose contents are not at hand.
+    pub fn largest(&self, key: &Key, version: Version) -> Option<Stored> {
+        let (id, day, stored) = self
+            .read(|database| {
+                let mut find = database.prepare_cached(
+                    "SELECT id, day, encoding, bytes FROM pictures
+                     WHERE path = ?1 AND size = ?2 AND modified = ?3
+                     ORDER BY step DESC LIMIT 1",
+                )?;
+                let file = params![key, version.size.cast_signed(), version.modified];
+                find.query_row(file, picture_of).optional()
+            })
+            .flatten()?;
+        self.used(id, day);
+        Some(stored)
+    }
+
+    pub fn has_picture(&self, key: &Key, version: Version) -> bool {
+        let found = self.read(|database| {
+            let mut find = database.prepare_cached(
+                "SELECT 1 FROM pictures WHERE path = ?1 AND size = ?2 AND modified = ?3",
+            )?;
+            find.exists(params![key, version.size.cast_signed(), version.modified])
+        });
+        found.unwrap_or(false)
+    }
+
+    /// As it was when it was seen last, for a file that cannot be asked.
+    pub fn version(&self, key: &Key) -> Option<Version> {
+        let found = self.read(|database| {
+            let mut find =
+                database.prepare_cached("SELECT size, modified FROM facts WHERE path = ?1")?;
+            let version = |row: &Row| {
+                Ok(Version {
+                    size: row.get::<_, i64>(0)?.cast_unsigned(),
+                    modified: row.get(1)?,
+                })
+            };
+            find.query_row(params![key], version).optional()
+        });
+        found.flatten()
+    }
+
+    /// Once a day is enough to know what was not used for long.
+    fn used(&self, id: i64, day: i64) {
         if day != today() {
             self.send(Job::Used(id));
         }
-        Some(stored)
     }
 
     pub fn keep_facts(&self, key: Key, version: Version, facts: Facts) {
@@ -295,7 +331,18 @@ fn facts_of(row: &Row) -> rusqlite::Result<Option<Facts>> {
         width: row.get(1)?,
         height: row.get(2)?,
         duration_ms: row.get(3)?,
+        approximate: row.get(4)?,
     }))
+}
+
+/// Number, day of the last use and contents.
+fn picture_of(row: &Row) -> rusqlite::Result<(i64, i64, Stored)> {
+    let encoding = match row.get(2)? {
+        0 => Encoding::Jpeg,
+        _ => Encoding::Png,
+    };
+    let bytes = row.get(3)?;
+    Ok((row.get(0)?, row.get(1)?, Stored { encoding, bytes }))
 }
 
 fn is_damage(error: &rusqlite::Error) -> bool {
@@ -355,6 +402,7 @@ fn writer(file: &Path) -> rusqlite::Result<Connection> {
                  width INTEGER NOT NULL,
                  height INTEGER NOT NULL,
                  duration INTEGER NOT NULL,
+                 approximate INTEGER NOT NULL,
                  day INTEGER NOT NULL
              );
              CREATE TABLE pictures (
@@ -527,8 +575,8 @@ impl Writer {
                     outdated.execute(params![key, size, modified])?;
                     let mut add = transaction.prepare_cached(
                         "INSERT OR REPLACE INTO facts
-                         (path, size, modified, state, width, height, duration, day)
-                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                         (path, size, modified, state, width, height, duration, approximate, day)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     )?;
                     add.execute(params![
                         key,
@@ -538,6 +586,7 @@ impl Writer {
                         facts.width,
                         facts.height,
                         facts.duration_ms,
+                        facts.approximate,
                         today,
                     ])?;
                 }
@@ -641,6 +690,7 @@ mod tests {
         width: 40,
         height: 30,
         duration_ms: 12,
+        approximate: true,
     };
     const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -712,6 +762,29 @@ mod tests {
         cache.settle(PATIENCE);
         assert!(found(VERSION, 256).is_none());
         assert_eq!(cache.facts(&files), [None, None, Some(FACTS)]);
+    }
+
+    #[test]
+    fn a_file_that_is_not_at_hand_has_its_largest_picture() {
+        let folder = Folder::new("largest");
+        let cache = Cache::open(folder.file());
+        cache.keep_facts(key(1), VERSION, FACTS);
+        for (step, length) in [(256, 10), (1024, 30), (512, 20)] {
+            cache.keep_picture(key(1), VERSION, step, picture(length));
+        }
+        cache.keep_facts(key(2), VERSION, FACTS);
+        cache.settle(PATIENCE);
+        assert_eq!(cache.version(&key(1)), Some(VERSION));
+        assert_eq!(
+            cache.largest(&key(1), VERSION),
+            Some((*picture(30)).clone())
+        );
+        assert!(cache.has_picture(&key(1), VERSION));
+        let changed = Version { size: 6, ..VERSION };
+        assert!(cache.largest(&key(1), changed).is_none());
+        assert!(!cache.has_picture(&key(1), changed));
+        assert!(!cache.has_picture(&key(2), VERSION));
+        assert_eq!(cache.version(&key(3)), None);
     }
 
     #[test]

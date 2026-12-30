@@ -10,6 +10,9 @@
 //! - It is answered from the cache, with the file itself, or by decoding. This process
 //!   passes bytes on and looks at the first few to tell formats apart, but never parses them.
 //! - Only `isolated` reads the contents. It runs in the separate process.
+//! - Nothing downloads a file. One whose contents are in the cloud shows what is in the cache or
+//!   the thumbnail that Windows has; one on a location that is not connected, what is in the
+//!   cache.
 
 mod cache;
 pub mod contents;
@@ -24,14 +27,14 @@ mod tokens;
 pub mod turns;
 
 use crate::Media;
-use cache::Cache;
+use cache::{Cache, key_of_part};
 pub use cache::{Key, Stored, key_of};
 pub use facts::{Facts, State, Version};
 use gf_contracts::media::{
     CacheInfo, ClearCache, GetCacheInfo, GetVisuals, PICTURE_HOST, Release, VisualInfo, Visuals,
 };
 use gf_contracts::settings::{GetSettings, SettingsChanged};
-use gf_contracts::{Empty, ErrorCode, FileKind, ItemRef};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo, FileKind, ItemRef};
 use gf_runtime::{Builder, CancelToken, Context, Result};
 use gf_worker::{Answer, Failure, FilePath, Profile, Services, Workers};
 use isolated::{Measure, Measured};
@@ -116,10 +119,41 @@ impl Address {
     }
 }
 
+/// Where the contents of a file are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Place {
+    Here,
+    /// Only in the cloud; reading would download them.
+    Cloud,
+    /// On a location that is not connected.
+    Away,
+}
+
 /// A file that may have a picture, as it is now.
 struct Item {
     path: PathBuf,
-    version: Version,
+    /// `None` when its location cannot say.
+    version: Option<Version>,
+    place: Place,
+}
+
+/// Under which a thumbnail is kept that is no picture of the contents. Once they are here, it
+/// must not stand for them.
+fn thumbnail_key(path: &Path) -> Key {
+    key_of_part(path, "thumbnail", 0)
+}
+
+/// Whether a file cannot be reached, which is not the same as one that is gone: a drive that was
+/// unplugged has no files either.
+fn is_away(path: &Path, error: &std::io::Error) -> bool {
+    match ErrorInfo::from_io(error).code {
+        ErrorCode::Offline => true,
+        ErrorCode::NotFound => {
+            let root = path.ancestors().last().filter(|root| root.has_root());
+            root.is_some_and(|root| std::fs::metadata(root).is_err())
+        }
+        _ => false,
+    }
 }
 
 pub fn register_isolated(services: &mut Services) {
@@ -240,7 +274,11 @@ impl Pictures {
         let token = match (self.tokens.known(path, version), facts) {
             // Decoding has told more, or nothing is asked about the picture.
             (Some((token, known)), facts)
-                if facts.is_none() || !matches!(known.state, State::Unknown | State::Nothing) =>
+                if facts.is_none()
+                    || !matches!(
+                        known.state,
+                        State::Unknown | State::Nothing | State::Thumbnail
+                    ) =>
             {
                 token
             }
@@ -268,47 +306,67 @@ impl Pictures {
     ) -> Result<Vec<VisualInfo>> {
         let items = look_at(paths, cancel)?;
         let mut visuals: Vec<_> = items.iter().map(|_| nothing()).collect();
+        // Files of which this process knows nothing yet. Those that are not here are asked for
+        // every time: what is at hand of them may be gone.
         let mut unknown = Vec::new();
-        for (place, item) in items.iter().enumerate() {
+        let mut distant = Vec::new();
+        for (at, item) in items.iter().enumerate() {
             let Some(item) = item else { continue };
-            match self.tokens.known(&item.path, item.version) {
-                Some((token, facts)) if facts.state != State::Unknown => {
-                    visuals[place] = visual(Some(token), facts);
+            let Some(version) = item.version.filter(|_| item.place == Place::Here) else {
+                distant.push((at, item));
+                continue;
+            };
+            match self.tokens.known(&item.path, version) {
+                Some((token, facts))
+                    if !matches!(facts.state, State::Unknown | State::Thumbnail) =>
+                {
+                    visuals[at] = visual(Some(token), facts);
                 }
-                _ => unknown.push((place, item, key_of(&item.path))),
+                _ => unknown.push((at, item, version)),
             }
         }
-        if unknown.is_empty() {
+        if unknown.is_empty() && distant.is_empty() {
             return Ok(visuals);
         }
         let cache = self.cache(context);
+        let mut show = |at: usize, item: &Item, version, facts: Facts| {
+            let token = self.tokens.give(&item.path, version, facts);
+            visuals[at] = visual(token, facts);
+        };
         let keys: Vec<_> = unknown
             .iter()
-            .map(|&(_, i, key)| (key, i.version))
+            .map(|(_, item, version)| (key_of(&item.path), *version))
             .collect();
-        let mut facts = cache.facts(&keys);
-        let missing: Vec<_> = (0..unknown.len()).filter(|&i| facts[i].is_none()).collect();
-        let files: Vec<_> = missing.iter().map(|&i| unknown[i].1).collect();
-        for (&i, (found, cover)) in
-            missing
-                .iter()
-                .zip(self.measure(context.arrived_ms(), &files, cancel))
-        {
-            let (_, item, key) = unknown[i];
-            // The one that hangs may only have been unlucky, so the disk does not learn it.
-            if let Some(found) = found {
-                cache.keep_facts(key, item.version, found);
+        let mut missing = Vec::new();
+        for ((at, item, version), facts) in unknown.into_iter().zip(cache.facts(&keys)) {
+            match facts {
+                Some(facts) => show(at, item, version, facts),
+                None => missing.push((at, item, version)),
             }
-            if let (Some(found), Some(cover)) = (found, cover) {
-                let step = isolated::COVER.min(found.longer_side());
-                cache.keep_picture(key, item.version, step, Arc::new(cover));
-            }
-            facts[i] = Some(found.unwrap_or(Facts::without_picture(State::Damaged)));
         }
-        for ((place, item, _), facts) in unknown.into_iter().zip(facts) {
+        for (at, item) in distant {
+            match at_hand(cache, item) {
+                Some((version, facts)) => show(at, item, version, facts),
+                // Windows may have a thumbnail.
+                None => missing.extend(
+                    item.version
+                        .filter(|_| item.place == Place::Cloud)
+                        .map(|version| (at, item, version)),
+                ),
+            }
+        }
+        let files: Vec<_> = missing.iter().map(|(_, item, _)| &*item.path).collect();
+        let measured = self.measure(context.arrived_ms(), &files, cancel);
+        for ((at, item, version), (facts, cover)) in missing.into_iter().zip(measured) {
+            // The one that hangs may only have been unlucky, so the disk does not learn it.
             if let Some(facts) = facts {
-                let token = self.tokens.give(&item.path, item.version, facts);
-                visuals[place] = visual(token, facts);
+                keep(cache, &item.path, version, facts, cover.map(Arc::new));
+            }
+            let facts = facts.unwrap_or(Facts::without_picture(State::Damaged));
+            // A failure would say nothing about contents that are not here.
+            let has_picture = !matches!(facts.state, State::Unknown | State::Damaged);
+            if item.place == Place::Here || has_picture {
+                show(at, item, version, facts);
             }
         }
         // What was read is known when the interface asks again.
@@ -321,7 +379,7 @@ impl Pictures {
     fn measure(
         &self,
         arrived: f64,
-        files: &[&Item],
+        files: &[&Path],
         cancel: &CancelToken,
     ) -> Vec<(Option<Facts>, Option<Stored>)> {
         let batches: Vec<_> = files.chunks(BATCH).collect();
@@ -334,11 +392,10 @@ impl Pictures {
     fn measure_batch(
         &self,
         arrived: f64,
-        files: &[&Item],
+        files: &[&Path],
         cancel: &CancelToken,
     ) -> Vec<(Option<Facts>, Option<Stored>)> {
-        let path = |item: &&Item| FilePath::from(item.path.as_path());
-        let paths: Vec<_> = files.iter().map(path).collect();
+        let paths: Vec<_> = files.iter().map(|&path| FilePath::from(path)).collect();
         let measure = |paths: &[FilePath]| {
             let turn = self.turns.take(arrived, &|| cancel.is_cancelled());
             let _turn = turn.ok_or(Failure::Cancelled)?;
@@ -362,6 +419,37 @@ impl Pictures {
         };
         paths.iter().map(alone).collect()
     }
+}
+
+/// Remembers what was measured, together with the picture that came along.
+fn keep(cache: &Cache, path: &Path, version: Version, facts: Facts, cover: Option<Arc<Stored>>) {
+    let key = match facts.state {
+        State::Thumbnail => thumbnail_key(path),
+        _ => key_of(path),
+    };
+    cache.keep_facts(key, version, facts);
+    if let Some(cover) = cover {
+        // A larger one than what Windows makes of a small document does not exist.
+        let step = match facts.approximate {
+            true => isolated::COVER,
+            false => isolated::COVER.min(facts.longer_side()),
+        };
+        cache.keep_picture(key, version, step, cover);
+    }
+}
+
+/// Version and size of a file whose contents are not here, if there is a picture in the cache.
+fn at_hand(cache: &Cache, item: &Item) -> Option<(Version, Facts)> {
+    // The size from the contents themselves comes first.
+    [key_of(&item.path), thumbnail_key(&item.path)]
+        .iter()
+        .find_map(|key| {
+            let version = item.version.or_else(|| cache.version(key))?;
+            let facts = cache.facts(&[(*key, version)]).pop().flatten()?;
+            let is_shown = facts.state.can_be_shown() && cache.has_picture(key, version);
+            let state = State::Thumbnail;
+            is_shown.then_some((version, Facts { state, ..facts }))
+        })
 }
 
 /// What a failed call says about its only file. `None` when the process hung: the file may be
@@ -417,7 +505,7 @@ fn visual(token: Option<String>, facts: Facts) -> VisualInfo {
         width: facts.width,
         height: facts.height,
         duration_ms: (facts.duration_ms > 0).then(|| facts.duration_ms.into()),
-        approximate: false,
+        approximate: facts.approximate,
     }
 }
 
@@ -477,11 +565,22 @@ fn look_at_one(path: &Path) -> Option<Item> {
     if !may_have_picture(kind_of(path)) || !may_read(path) {
         return None;
     }
-    let metadata = std::fs::metadata(path).ok()?;
-    // Reading a file whose contents are in the cloud would download it.
-    (metadata.is_file() && !crate::source::only_in_cloud(&metadata)).then(|| Item {
+    let (version, place) = match std::fs::metadata(path) {
+        Ok(metadata) if !metadata.is_file() => return None,
+        Ok(metadata) => {
+            let place = match crate::source::only_in_cloud(&metadata) {
+                true => Place::Cloud,
+                false => Place::Here,
+            };
+            (Some(Version::of(&metadata)), place)
+        }
+        Err(error) if is_away(path, &error) => (None, Place::Away),
+        Err(_) => return None,
+    };
+    Some(Item {
         path: path.to_owned(),
-        version: Version::of(&metadata),
+        version,
+        place,
     })
 }
 
@@ -544,6 +643,7 @@ mod tests {
             width: 4,
             height: 3,
             duration_ms: 0,
+            approximate: false,
         };
         let encoding = Encoding::Jpeg;
         let measured = |length| Measured {
@@ -562,5 +662,75 @@ mod tests {
         // Without a size there is nothing to lay out.
         let empty = Facts { width: 0, ..facts };
         assert_eq!(empty.checked().state, State::Damaged);
+    }
+
+    #[test]
+    fn what_is_in_the_cache_is_at_hand_while_the_file_is_not() {
+        let folder = std::env::temp_dir().join(format!("gf-at-hand-{}", std::process::id()));
+        let cache = Cache::open(folder.join("pictures.db"));
+        let version = Version {
+            size: 5,
+            modified: 7,
+        };
+        let facts = |state, width, approximate| Facts {
+            state,
+            width,
+            height: 300,
+            duration_ms: 0,
+            approximate,
+        };
+        let cover = |byte| {
+            Some(Arc::new(Stored {
+                encoding: isolated::Encoding::Jpeg,
+                bytes: vec![byte],
+            }))
+        };
+        let [both, small, size_only] = ["both.jpg", "small.jpg", "size.jpg"].map(Path::new);
+        let own = facts(State::Picture, 4000, false);
+        let thumbnail = facts(State::Thumbnail, 256, true);
+        keep(&cache, both, version, own, cover(1));
+        keep(&cache, both, version, thumbnail, cover(2));
+        keep(&cache, small, version, thumbnail, cover(2));
+        keep(&cache, size_only, version, own, None);
+        cache.settle(Duration::from_secs(20));
+        let known = |path: &Path, version| {
+            let place = Place::Away;
+            let path = path.to_owned();
+            at_hand(
+                &cache,
+                &Item {
+                    path,
+                    version,
+                    place,
+                },
+            )
+        };
+        let as_thumbnail = facts(State::Thumbnail, 4000, false);
+        // The version from the cache counts when the location cannot tell.
+        for asked in [None, Some(version)] {
+            assert_eq!(known(both, asked), Some((version, as_thumbnail)));
+            assert_eq!(known(small, asked), Some((version, thumbnail)));
+            assert_eq!(known(size_only, asked), None);
+        }
+        let changed = Version { size: 6, ..version };
+        assert_eq!(known(both, Some(changed)), None);
+        // The contents, once they are here, are not taken for the thumbnail.
+        assert_eq!(cache.facts(&[(key_of(small), version)]), [None]);
+        cache.close(Duration::from_secs(20));
+        let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_not_away() {
+        let away = |path: &str, kind| is_away(Path::new(path), &std::io::Error::from(kind));
+        let missing = std::io::ErrorKind::NotFound;
+        let here = std::env::temp_dir().join("gf-missing.jpg");
+        assert!(!is_away(&here, &missing.into()));
+        assert!(!away("missing.jpg", missing));
+        assert!(away("missing.jpg", std::io::ErrorKind::NetworkDown));
+        assert!(!away("missing.jpg", std::io::ErrorKind::PermissionDenied));
+        // A drive that hardly any computer has.
+        #[cfg(windows)]
+        assert!(away("B:\\folder\\a.jpg", missing));
     }
 }

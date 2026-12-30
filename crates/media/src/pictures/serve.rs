@@ -6,7 +6,7 @@ use super::facts::{Facts, State, Version};
 use super::isolated::{Decode, DecodeParams, Encoding, Size};
 use super::tokens::Known;
 use super::turns::Turns;
-use super::{LARGEST, Pictures, after, may_read};
+use super::{LARGEST, Pictures, after, is_away, keep, may_read, thumbnail_key};
 use crate::playback::media_type;
 use crate::preview::host::Previews;
 use crate::preview::{PictureIn, ReadPicture};
@@ -16,6 +16,7 @@ use gf_runtime::{CancelToken, Context, Resource, ResourceRequest};
 use gf_worker::{Failure, FilePath};
 use std::fs::{File, Metadata};
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::Path;
 use std::sync::Arc;
 
 /// Longer sides of the pictures that are kept, so that different layouts and zoom levels use
@@ -45,19 +46,24 @@ pub enum Missing {
     NoAnswer,
     /// Cannot be decoded, but WebView2 shows the file itself.
     Itself,
+    /// The contents would have to be downloaded.
+    InCloud,
+    /// On a location that is not connected.
+    Away,
 }
 
 impl Missing {
     pub fn status(self) -> u16 {
         match self {
             Self::Gone => 404,
-            Self::NotShown | Self::Itself => 415,
-            Self::NoAnswer => 503,
+            Self::NotShown | Self::Itself | Self::InCloud => 415,
+            Self::NoAnswer | Self::Away => 503,
         }
     }
 
-    fn after(error: &io::Error) -> Self {
+    fn after(path: &Path, error: &io::Error) -> Self {
         match ErrorInfo::from_io(error).code {
+            _ if is_away(path, error) => Self::Away,
             ErrorCode::NotFound => Self::Gone,
             _ => Self::NoAnswer,
         }
@@ -137,7 +143,8 @@ impl Wanted {
     }
 }
 
-/// Longer side of the picture that is at least this wide, but not larger than the original.
+/// Longer side of the picture that is at least this wide, but not larger than the original if its
+/// size is known.
 pub fn step_for(width: u32, facts: Facts) -> u32 {
     let longer = facts.longer_side();
     let needed = if longer == 0 {
@@ -149,7 +156,11 @@ pub fn step_for(width: u32, facts: Facts) -> u32 {
     };
     let step = STEPS.into_iter().find(|&step| u64::from(step) >= needed);
     let step = step.unwrap_or(LARGEST);
-    if longer == 0 { step } else { step.min(longer) }
+    if longer == 0 || facts.approximate {
+        step
+    } else {
+        step.min(longer)
+    }
 }
 
 /// At least so wide.
@@ -257,12 +268,52 @@ impl Pictures {
         if !file.facts.state.can_be_shown() {
             return Err(Missing::NotShown);
         }
-        match wanted.width {
+        let answer = match wanted.width {
             Some(width) if file.facts.state != State::Itself => {
                 self.small(context, file, step_for(width, file.facts), gone)
             }
             _ => self.large(context, file, range, gone),
+        };
+        match answer {
+            Err(missing @ (Missing::InCloud | Missing::Away)) => {
+                let answer = self.without_contents(context, file, missing);
+                answer.ok_or(missing)
+            }
+            answer => answer,
         }
+    }
+
+    /// The largest picture that is at hand of a file that cannot be read, or only by downloading
+    /// it.
+    fn without_contents(
+        &self,
+        context: &Context,
+        file: &Known,
+        missing: Missing,
+    ) -> Option<Resource> {
+        let cache = self.cache(context);
+        let keys = [key_of(&file.path), thumbnail_key(&file.path)];
+        let kept = || keys.iter().find_map(|key| cache.largest(key, file.version));
+        let ask_windows = || {
+            let files = [file.path.as_path()];
+            let measured = self.measure(context.arrived_ms(), &files, &CancelToken::new());
+            let (facts, cover) = measured.into_iter().next()?;
+            let (facts, cover) = (facts?, Arc::new(cover?));
+            keep(cache, &file.path, file.version, facts, Some(cover.clone()));
+            Some((*cover).clone())
+        };
+        let found = kept().or_else(|| match missing {
+            Missing::InCloud => ask_windows(),
+            _ => None,
+        });
+        let mut answer = picture(found?);
+        // The same address has a better one as soon as the file can be read.
+        for (name, value) in &mut answer.headers {
+            if *name == "Cache-Control" {
+                *value = "no-store".into();
+            }
+        }
+        Some(answer)
     }
 
     fn page(
@@ -410,6 +461,7 @@ impl Pictures {
         drop(opened);
         let step = match file.facts.longer_side() {
             0 => LARGEST,
+            _ if file.facts.approximate => USUAL_PAGE,
             longer => longer.min(LARGEST),
         };
         self.small(context, file, step, gone)
@@ -499,7 +551,7 @@ fn compare(now: &Metadata, file: &Known) -> Result<(), Missing> {
     if Version::of(now) != file.version {
         Err(Missing::Gone)
     } else if only_in_cloud(now) {
-        Err(Missing::NotShown)
+        Err(Missing::InCloud)
     } else {
         Ok(())
     }
@@ -507,7 +559,10 @@ fn compare(now: &Metadata, file: &Known) -> Result<(), Missing> {
 
 pub fn check(file: &Known) -> Result<(), Missing> {
     let now = std::fs::metadata(&file.path);
-    compare(&now.map_err(|error| Missing::after(&error))?, file)
+    compare(
+        &now.map_err(|error| Missing::after(&file.path, &error))?,
+        file,
+    )
 }
 
 fn can_show_itself(file: &Known) -> bool {
@@ -524,15 +579,18 @@ pub struct Opened {
 
 impl Opened {
     pub fn new(known: &Known) -> Result<Self, Missing> {
+        // Some locations bring the contents as soon as a file is opened.
+        check(known)?;
+        let failed = |error| Missing::after(&known.path, &error);
         let mut head = Vec::with_capacity(HEAD);
         let open = || {
             let file = File::open(&known.path)?;
             Ok((file.metadata()?, file))
         };
-        let (metadata, mut file) = open().map_err(|error| Missing::after(&error))?;
+        let (metadata, mut file) = open().map_err(failed)?;
         compare(&metadata, known)?;
         let read = file.by_ref().take(HEAD as u64).read_to_end(&mut head);
-        read.map_err(|error| Missing::after(&error))?;
+        read.map_err(failed)?;
         Ok(Self {
             file,
             length: metadata.len(),
@@ -590,7 +648,7 @@ impl Opened {
             }
             Ok(())
         };
-        read().map_err(|error| Missing::after(&error))?;
+        read().map_err(|_| Missing::NoAnswer)?;
         if body.len() as u64 == length {
             Ok(body)
         } else {
@@ -630,6 +688,7 @@ mod tests {
             width,
             height,
             duration_ms: 0,
+            approximate: false,
         };
         for (wanted, width, height, step) in [
             (200, 4000, 3000, 256),
@@ -648,6 +707,13 @@ mod tests {
         ] {
             assert_eq!(step_for(wanted, facts(width, height)), step, "{wanted}");
         }
+        // The size of a thumbnail says nothing about what there is.
+        let thumbnail = Facts {
+            approximate: true,
+            ..facts(362, 512)
+        };
+        assert_eq!(step_for(100, thumbnail), 256);
+        assert_eq!(step_for(1000, thumbnail), 2048);
     }
 
     #[test]

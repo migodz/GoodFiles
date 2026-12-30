@@ -230,6 +230,115 @@ fn a_known_picture_needs_no_process() {
     assert!(unknown.iter().all(|one| one.width == 0));
 }
 
+/// Contents that must not be read, see `source::only_in_cloud`.
+#[cfg(unix)]
+mod in_the_cloud {
+    use super::*;
+    use std::fs::{Permissions, set_permissions};
+    use std::os::unix::fs::PermissionsExt;
+
+    fn put(path: &Path, is_away: bool) -> std::io::Result<()> {
+        let mode = if is_away { 0o1000 } else { 0o644 };
+        set_permissions(path, Permissions::from_mode(mode))
+    }
+
+    /// Stands for the thumbnail that Windows has.
+    fn beside(folder: &Scratch, name: &str) -> std::io::Result<PathBuf> {
+        let to = format!("{name}.thumbnail");
+        folder.copy("turned.jpg", &to, 0)
+    }
+
+    #[test]
+    fn a_thumbnail_that_windows_has_is_shown() {
+        let folder = Scratch::new("cloud");
+        let runtime = folder.runtime();
+        let names = ["photo.jpg", "movie.mp4", "none.jpg", "drawing.svg"];
+        let paths = names.map(|name| folder.copy("large.jpg", name, 0).unwrap());
+        for path in &paths {
+            put(path, true).unwrap();
+        }
+        for name in [names[0], names[1], names[3]] {
+            beside(&folder, name).unwrap();
+        }
+        let found = visuals(&runtime, &paths);
+        for one in [&found[0], &found[1], &found[3]] {
+            assert_eq!((one.width, one.height), (200, 300));
+            assert!(one.approximate);
+        }
+        assert_eq!((&found[2].url, found[2].width), (&None, 0));
+        let thumbnail = std::fs::read(sample("turned.jpg")).unwrap();
+        let address = found[0].url.clone().unwrap();
+        for query in ["", "?w=100", "?w=5000"] {
+            let answer = load(&runtime, &format!("{address}{query}"), None);
+            assert_eq!((answer.status, &answer.body), (200, &thumbnail), "{query}");
+        }
+        // Nothing but the picture: the file itself stays where it is.
+        assert_eq!(load(&runtime, &format!("{address}/file"), None).status, 415);
+
+        // As soon as it is here, it is shown as it is, and the browser has not kept the other.
+        let larger = format!("{address}?w=5000");
+        let kept = load(&runtime, &larger, None);
+        assert_eq!(header(&kept, "Cache-Control"), Some("no-store"));
+        put(&paths[0], false).unwrap();
+        let own = std::fs::read(sample("large.jpg")).unwrap();
+        assert_eq!(load(&runtime, &larger, None).body, own);
+        let here = visuals(&runtime, &paths[..1]).swap_remove(0);
+        assert_eq!((here.width, here.height), (2400, 1600));
+        assert!(!here.approximate);
+    }
+
+    #[test]
+    fn a_picture_that_was_seen_before_stays() {
+        let folder = Scratch::new("freed");
+        let runtime = folder.runtime();
+        let seen = folder.copy("large.jpg", "seen.jpg", 0).unwrap();
+        let unseen = folder.copy("large.jpg", "unseen.jpg", 0).unwrap();
+        let paths = [seen, unseen];
+        let found = visuals(&runtime, &paths);
+        let address = found[0].url.clone().unwrap();
+        let before = load(&runtime, &format!("{address}?w=300"), None);
+        assert_eq!(before.status, 200);
+        runtime.context().call::<GetCacheInfo>(Empty {}).unwrap();
+        runtime.stop();
+        drop(runtime);
+
+        // The user frees the space of both. The size that was read is still right.
+        for path in &paths {
+            put(path, true).unwrap();
+        }
+        let runtime = folder.runtime();
+        let found = visuals(&runtime, &paths);
+        assert_eq!((found[0].width, found[0].height), (2400, 1600));
+        assert!(!found[0].approximate);
+        assert_eq!((&found[1].url, found[1].width), (&None, 0));
+        let address = found[0].url.clone().unwrap();
+        for query in ["?w=300", "?w=2400", ""] {
+            let answer = load(&runtime, &format!("{address}{query}"), None);
+            assert_eq!(
+                (answer.status, &answer.body),
+                (200, &before.body),
+                "{query}"
+            );
+        }
+    }
+
+    #[test]
+    fn no_command_reads_the_contents() {
+        let folder = Scratch::new("unread");
+        let runtime = folder.runtime();
+        let path = folder.copy("large.jpg", "a.jpg", 0).unwrap();
+        let address = url(&runtime, &path);
+        put(&path, true).unwrap();
+        // Given out before, with nothing at hand.
+        for query in ["", "?w=100", "/file"] {
+            let answer = load(&runtime, &format!("{address}{query}"), None);
+            assert_eq!(answer.status, 415, "{query}");
+        }
+        let error = preview(&runtime, &path).err().map(|error| error.code);
+        assert_eq!(error, Some(ErrorCode::OnlyInCloud));
+    }
+}
+
 #[test]
 fn the_file_itself_is_answered_with_its_type_and_in_parts() {
     let folder = Scratch::new("ranges");
