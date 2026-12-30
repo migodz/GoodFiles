@@ -1,0 +1,276 @@
+.dialog {
+  top: 92px;
+  flex-direction: column;
+  width: min(920px, 100vw - 160px);
+  max-width: none;
+  height: min(640px, 100vh - 180px);
+  max-height: none;
+  margin: 0 auto;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: var(--radius-dialog);
+  background: var(--surface-raised);
+  box-shadow: var(--shadow-overlay);
+  color: inherit;
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    display var(--motion-fast) allow-discrete,
+    overlay var(--motion-fast) allow-discrete;
+}
+
+.dialog[open] {
+  display: flex;
+  opacity: 1;
+  transition:
+    opacity var(--motion-normal) var(--motion-ease-out),
+    transform var(--motion-normal) var(--motion-ease-out);
+}
+
+/* The first picture can be read already. */
+@starting-style {
+  .dialog[open] {
+    opacity: 0.6;
+    transform: scale(0.985);
+  }
+}
+
+.dialog::backdrop {
+  background: var(--scrim);
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-in),
+    display var(--motion-fast) allow-discrete,
+    overlay var(--motion-fast) allow-discrete;
+}
+
+.dialog[open]::backdrop {
+  opacity: 1;
+  transition: opacity var(--motion-normal) var(--motion-ease-out);
+}
+
+@starting-style {
+  .dialog[open]::backdrop {
+    opacity: 0;
+  }
+}
+
+.field {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 60px;
+  padding: 0 14px 0 20px;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  caret-color: var(--accent);
+  font-size: var(--text-size-search);
+  font-weight: 500;
+  text-overflow: ellipsis;
+}
+
+/* The caret and the dialog around it show where the keyboard is. */
+.input:focus-visible {
+  outline: none;
+}
+
+.input::placeholder {
+  color: var(--text-tertiary);
+  font-weight: 400;
+  opacity: 1;
+}
+
+.columns {
+  display: grid;
+  flex: 1;
+  grid-template-columns: 512px minmax(0, 1fr);
+  min-height: 0;
+}
+
+.columns > :first-child {
+  display: flex;
+  flex-direction: column;
+}
+
+.scroller {
+  /* Without a background of its own, scrolling misses frames. */
+  background: var(--surface-raised);
+}
+
+.list {
+  position: relative;
+  padding: 0 10px 10px;
+}
+
+/* Within a list it is smaller than on a page. */
+.banner {
+  padding-top: 10px;
+}
+
+.banner > div {
+  padding: 12px 12px 12px 14px;
+  gap: 12px;
+  border-radius: var(--radius-preview);
+}
+
+.banner strong {
+  font-weight: 500;
+}
+
+.heading {
+  height: 38px;
+  margin: 0;
+  padding: 12px 12px 6px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-weight: 500;
+  line-height: 20px;
+}
+
+.clear {
+  position: absolute;
+  top: 8px;
+  right: 14px;
+  height: 28px;
+  padding: 0 8px;
+  border-radius: var(--radius-icon-button);
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.clear:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.nothing {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  align-items: center;
+  min-height: 0;
+  padding: 52px 20px 0;
+  text-align: center;
+}
+
+.badge {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 64px;
+  height: 64px;
+  border-radius: 20px;
+  background: var(--surface-selected);
+  color: var(--text-secondary);
+}
+
+.nothingTitle {
+  margin: 18px 0 0;
+  font-size: var(--text-size-search);
+  font-weight: 600;
+  line-height: 26px;
+  overflow-wrap: anywhere;
+}
+
+.nothingScope {
+  margin: 4px 0 0;
+  color: var(--text-secondary);
+}
+
+.again {
+  margin-top: 20px;
+}
+
+.footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 47px;
+  padding: 0 16px;
+  gap: 18px;
+  border-top: 1px solid var(--line);
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.count {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 7px;
+  font-variant-numeric: tabular-nums;
+}
+
+/* What does not fit wraps to a line below, which is cut off. */
+.hints {
+  display: flex;
+  flex: 1;
+  flex-flow: row-reverse wrap;
+  min-width: 0;
+  height: 22px;
+  /* Room for the outlines of the keys. */
+  margin-right: -1px;
+  padding: 1px;
+  overflow: hidden;
+  gap: 18px;
+}
+
+.hint {
+  display: flex;
+  flex: none;
+  gap: 7px;
+  white-space: nowrap;
+}
+
+.announced {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 1079px), (max-height: 799px) {
+  .columns {
+    grid-template-columns: 460px minmax(0, 1fr);
+  }
+}
+
+@media (max-height: 799px) {
+  .dialog {
+    top: 56px;
+    height: min(640px, 100vh - 110px);
+  }
+}
+
+/* As in command-bar.tsx, which leaves out the preview. */
+@media (max-width: 939px) {
+  .columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+/* The common rule for elements does not reach the backdrop. */
+@media (prefers-reduced-motion: reduce) {
+  .dialog::backdrop,
+  .dialog[open]::backdrop {
+    transition-duration: 0s;
+  }
+}
+
+/* Shadows are gone there. */
+@media (forced-colors: active) {
+  .dialog {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
