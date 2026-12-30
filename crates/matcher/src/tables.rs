@@ -9,6 +9,9 @@ const WIDTHS: std::ops::RangeInclusive<u32> = 0xFF00..=0xFFFF;
 
 pub static TABLES: LazyLock<Tables> = LazyLock::new(Tables::load);
 
+/// Only needed to explain a match, never to find one.
+pub static TONES: LazyLock<Tones> = LazyLock::new(Tones::load);
+
 pub struct Tables {
     pub syllables: Vec<Syllable>,
     /// Numbers of syllables, character by character, the usual reading first.
@@ -24,6 +27,29 @@ pub struct Tables {
     bases: Vec<u16>,
 }
 
+/// The readings with their tones.
+pub struct Tones {
+    /// Of each syllable.
+    forms: Vec<Vec<&'static str>>,
+    /// Which one of its syllable a character has, by the places of [`Tables::place`].
+    pool: Vec<u8>,
+}
+
+/// The lines of `pinyin.txt`: a syllable and its characters, each with whether this is not its
+/// usual reading.
+fn syllables() -> impl Iterator<Item = (&'static str, impl Iterator<Item = (u32, bool)>)> {
+    let lines = include_str!("../data/pinyin.txt").lines();
+    lines.filter_map(|line| {
+        let (syllable, characters) = line.split_once(' ')?;
+        let mut other = false;
+        let characters = characters.chars().filter_map(move |c| {
+            other |= c == ' ';
+            (c != ' ').then_some((u32::from(c), other))
+        });
+        Some((syllable, characters))
+    })
+}
+
 pub struct Syllable {
     /// Ways to type it, `v` for `ü`. The usual one comes first.
     pub spellings: Vec<Vec<u8>>,
@@ -31,23 +57,12 @@ pub struct Syllable {
 
 impl Tables {
     fn load() -> Self {
-        let mut syllables = vec![];
+        let mut all = vec![];
         // Code, whether this is not the usual reading, syllable.
         let mut readings: Vec<(u32, bool, u16)> = vec![];
-        for line in include_str!("../data/pinyin.txt").lines() {
-            let Some((syllable, characters)) = line.split_once(' ') else {
-                continue;
-            };
-            let number = syllables.len() as u16;
-            let mut other = false;
-            for c in characters.chars() {
-                if c == ' ' {
-                    other = true;
-                } else {
-                    readings.push((u32::from(c), other, number));
-                }
-            }
-            syllables.push(Syllable::new(syllable));
+        for (number, (syllable, characters)) in (0..).zip(syllables()) {
+            readings.extend(characters.map(|(code, other)| (code, other, number)));
+            all.push(Syllable::new(syllable));
         }
         readings.sort_unstable();
 
@@ -90,7 +105,7 @@ impl Tables {
         }
         Self {
             bases,
-            syllables,
+            syllables: all,
             pool: readings.into_iter().map(|(.., number)| number).collect(),
             starts,
             others,
@@ -111,6 +126,12 @@ impl Tables {
             })
     }
 
+    /// Where a reading stands among those of all characters. `readings` are those that
+    /// [`Tables::readings`] returned, so the character need not be known.
+    pub fn place(&self, readings: &[u16], index: usize) -> Option<usize> {
+        self.pool.element_offset(readings.get(index)?)
+    }
+
     /// Without accent, in the usual width.
     pub fn base(&self, code: u32) -> u32 {
         base_index(code).map_or(code, |index| u32::from(self.bases[index]))
@@ -118,6 +139,34 @@ impl Tables {
 
     pub fn simplified(&self, code: u32) -> u32 {
         dense(code).map_or(code, |index| u32::from(self.simplified[index]))
+    }
+}
+
+impl Tones {
+    fn load() -> Self {
+        let mut forms = vec![];
+        // In the order of the tables, with the number of the form at the end.
+        let mut readings: Vec<(u32, bool, u16, u8)> = vec![];
+        let lines = include_str!("../data/tones.txt").lines();
+        for (number, ((_, characters), line)) in (0..).zip(syllables().zip(lines)) {
+            let mut fields: Vec<&str> = line.split(' ').collect();
+            let digits = fields.pop().unwrap_or_default().bytes();
+            let characters = characters.zip(digits);
+            readings.extend(
+                characters.map(|((code, other), digit)| (code, other, number, digit - b'0')),
+            );
+            forms.push(fields);
+        }
+        readings.sort_unstable();
+        Self {
+            forms,
+            pool: readings.into_iter().map(|(.., form)| form).collect(),
+        }
+    }
+
+    /// The reading at a place that [`Tables::place`] returned.
+    pub fn reading(&self, place: usize) -> &'static str {
+        self.forms[TABLES.pool[place] as usize][self.pool[place] as usize]
     }
 }
 
@@ -182,6 +231,106 @@ mod tests {
         assert_eq!(read('𬭎'), ["hong"]);
         for c in ['a', 'あ', '。', '\u{33FF}', '\u{A000}', '\u{2A700}'] {
             assert!(read(c).is_empty(), "{c}");
+        }
+    }
+
+    #[test]
+    fn every_reading_has_its_tone() {
+        assert_eq!(TONES.pool.len(), TABLES.pool.len());
+        for (place, &number) in TABLES.pool.iter().enumerate() {
+            let toned = TONES.reading(place);
+            let mut letters = vec![];
+            let mut marks = 0;
+            for c in toned.chars() {
+                let (letter, tones) = match c {
+                    'a'..='z' => (c, 0),
+                    'ü' => ('v', 0),
+                    'ǖ' | 'ǘ' | 'ǚ' | 'ǜ' => ('v', 1),
+                    'ê' => ('e', 0),
+                    'ế' | 'ề' => ('e', 1),
+                    '\u{304}' | '\u{30C}' | '\u{300}' => (' ', 1),
+                    _ => (char::from_u32(TABLES.base(u32::from(c))).unwrap(), 1),
+                };
+                letters.extend((letter != ' ').then_some(letter as u8));
+                marks += tones;
+            }
+            let usual = &TABLES.syllables[number as usize].spellings[0];
+            assert_eq!(&letters, usual, "{toned}");
+            // `瓲`, a unit of measurement, is read as two syllables.
+            assert!(marks <= 1 || usual == b"tunwa", "{toned}");
+        }
+    }
+
+    #[test]
+    fn tones_are_the_usual_ones() {
+        let read = |c: char| -> Vec<&str> {
+            let readings = TABLES.readings(u32::from(c));
+            let places = (0..readings.len()).filter_map(|i| TABLES.place(readings, i));
+            places.map(|place| TONES.reading(place)).collect()
+        };
+        assert_eq!(read('重'), ["zhòng", "chóng"]);
+        assert_eq!(read('好'), ["hǎo"]);
+        assert_eq!(read('的')[0], "de");
+        assert_eq!(read('绿'), ["lǜ", "lù"]);
+        assert_eq!(read('略'), ["lüè"]);
+        assert_eq!(read('〇'), ["líng"]);
+        assert_eq!(read('𬭎'), ["hóng"]);
+        // From the simplified form.
+        assert_eq!(read('鉆')[0], "zuān");
+        assert_eq!(read('縝')[0], "zhěn");
+        assert_eq!(read('乾'), ["qián", "gān"]);
+        // Its own, where the simplified form stands for several characters.
+        assert_eq!(read('髮'), ["fà"]);
+        assert_eq!(read('籲')[1], "yù");
+        // Neutral only where there is no other tone, or as a particle.
+        assert_eq!(read('子'), ["zǐ"]);
+        assert_eq!(read('的'), ["de", "dì"]);
+        assert_eq!(read('吗'), ["ma"]);
+    }
+
+    #[test]
+    fn tone_marks_are_on_the_right_vowel() {
+        const MARKED: [(char, &str); 7] = [
+            ('a', "āáǎà"),
+            ('e', "ēéěè"),
+            ('i', "īíǐì"),
+            ('o', "ōóǒò"),
+            ('u', "ūúǔù"),
+            ('ü', "ǖǘǚǜ"),
+            ('ê', "ếề"),
+        ];
+        // `瓲` is read as two syllables.
+        let forms = TONES
+            .forms
+            .iter()
+            .flatten()
+            .filter(|&&form| form != "túnwǎ");
+        for form in forms {
+            let mut marked = None;
+            let mut plain = String::new();
+            for c in form.chars() {
+                match MARKED.iter().find(|(_, all)| all.contains(c)) {
+                    Some(&(letter, _)) => {
+                        marked = Some(plain.chars().count());
+                        plain.push(letter);
+                    }
+                    // `ê̄` and `ê̌` are two characters each.
+                    None if ('\u{300}'..='\u{36F}').contains(&c) => {
+                        marked = Some(plain.chars().count() - 1);
+                    }
+                    None => plain.push(c),
+                }
+            }
+            let letters: Vec<char> = plain.chars().collect();
+            let right = letters
+                .iter()
+                .position(|c| "aeê".contains(*c))
+                .or_else(|| letters.windows(2).position(|pair| pair == ['o', 'u']))
+                .or_else(|| letters.iter().rposition(|c| "iouü".contains(*c)));
+            // Without a vowel, as in `ńg`, or without a tone there is nothing to compare.
+            if let (Some(marked), Some(right)) = (marked, right) {
+                assert_eq!(marked, right, "{form}");
+            }
         }
     }
 
