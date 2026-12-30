@@ -5,8 +5,10 @@
 //! function for it. An exchange that has begun is noted as well, so that a crash leaves
 //! nothing behind that the next start does not put in order.
 
-use super::disk::{Beside, Contents, Identity, Step, flush_folder, identity, put_back};
-use super::disk::{failed, random_name, reach};
+use super::disk::{
+    Beside, Contents, Identity, Step, Target, behind_links, failed, identity, put_back,
+    random_name, reach, rename_durably,
+};
 use crate::pictures::Version;
 use gf_contracts::media::{EditedImage, ImageEdit};
 use gf_contracts::{ErrorCode, ErrorInfo, path_from_text, path_text};
@@ -165,11 +167,15 @@ struct State {
 /// same.
 pub fn place_of(path: &Path) -> String {
     let path = path_text(path);
-    if cfg!(windows) {
-        path.to_lowercase()
-    } else {
-        path
+    if !cfg!(windows) {
+        return path;
     }
+    // The target of a link comes in the long form.
+    let path = match path.strip_prefix(r"\\?\UNC\") {
+        Some(rest) => format!(r"\\{rest}"),
+        None => path.strip_prefix(r"\\?\").unwrap_or(&path).to_owned(),
+    };
+    path.to_lowercase()
 }
 
 fn error_of(error: &rusqlite::Error) -> ErrorInfo {
@@ -375,8 +381,12 @@ impl Originals {
         if !self.exist() {
             return Ok(None);
         }
-        let metadata = std::fs::metadata(path).map_err(|error| failed(&error))?;
-        let version = Version::of(&metadata);
+        let look = || {
+            let path = behind_links(path)?;
+            Ok((Version::of(&std::fs::metadata(&path)?), path))
+        };
+        let (version, path) = look().map_err(|error| failed(&error))?;
+        let path = path.as_path();
         let changes = self.changes.load(Ordering::Relaxed);
         {
             let mut remembered = self.remembered();
@@ -389,7 +399,7 @@ impl Originals {
         let kept = match self.may_know(path, version.size)? {
             false => None,
             true => {
-                let mut file = super::disk::Target::for_preview(path)?;
+                let mut file = Target::for_preview(path)?;
                 let contents = file.contents(cancel)?;
                 file.check_unchanged()?;
                 self.find(&file.path, file.identity, &contents)?
@@ -448,7 +458,7 @@ impl Originals {
         })?;
         for kept in all.into_iter().flatten() {
             // The new copy is thrown away for this one, so it has to be what it should be.
-            let mut file = match super::disk::Target::for_reading(&kept.file) {
+            let mut file = match Target::for_reading(&kept.file) {
                 Ok(file) => file,
                 Err(_) => continue,
             };
@@ -499,8 +509,7 @@ impl Originals {
         let name = name.and_then(|name| name.strip_prefix(PART));
         let name = name.ok_or(ErrorCode::Internal)?;
         let original = self.folder.join(name);
-        std::fs::rename(&part.path, &original).map_err(|error| failed(&error))?;
-        flush_folder(&original);
+        rename_durably(&part.path, &original).map_err(|error| failed(&error))?;
         match note(Some(part), name) {
             Ok((pending, file)) => Ok(Begun {
                 pending,
@@ -613,7 +622,7 @@ impl Originals {
         }
         let has_changed = || {
             let after = after?;
-            let mut file = super::disk::Target::for_preview(path).ok()?;
+            let mut file = Target::for_preview(path).ok()?;
             let changed = file.version.size == after.length
                 && file.contents(&CancelToken::new()).ok()? == *after;
             changed.then_some((file.path.clone(), file.identity, after))

@@ -425,7 +425,9 @@ fn time(nanoseconds: i64) -> SystemTime {
     time.unwrap_or(UNIX_EPOCH)
 }
 
-/// Makes the name of a new file durable, where the system offers it.
-pub fn flush_folder(path: &Path) {
-    platform::flush_folder(path);
+/// When this returns, the new name is on the disk. Never replaces a file.
+pub fn rename_durably(from: &Path, to: &Path) -> io::Result<()> {
+    platform::rename_without_replacing(from, to)?;
+    platform::flush_folder(to);
+    Ok(())
 }

@@ -78,7 +78,7 @@ impl Module for Media {
 
     fn stop(&self) {
         // First, because it may be in the middle of exchanging a file.
-        self.edits.stop(Duration::from_millis(500));
+        self.edits.stop(Duration::from_millis(200));
         self.pictures.stop();
     }
 }

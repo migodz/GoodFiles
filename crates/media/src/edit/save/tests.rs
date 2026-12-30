@@ -700,6 +700,7 @@ fn a_lost_original_does_not_count() {
     broken[1000] ^= 1;
     std::fs::write(&kept, &broken).unwrap();
     assert_eq!(code(scratch.restore(&path)), ErrorCode::Corrupt);
+    assert_eq!(code(scratch.turn(&path)), ErrorCode::Corrupt);
     assert_eq!(code(scratch.undo(&saved)), ErrorCode::Corrupt);
     assert_eq!(std::fs::read(&path).unwrap(), before);
     // It is not taken for the original of another file with the same contents either.
@@ -833,8 +834,12 @@ fn a_link_stays_a_link_and_rights_stay() {
     assert_ne!(std::fs::read(&target).unwrap(), photo("one"));
     let mode = std::fs::metadata(&target).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o640);
-    // Both names lead to the same original.
+    // Both names lead to the same original, also after another program changed the file.
     assert_eq!(scratch.edit_of(&target), Some(turned(1)));
+    let contents = std::fs::read(&target).unwrap();
+    std::fs::write(&target, photo("two")).unwrap();
+    assert_eq!(scratch.edited(&link).unwrap().edit, None);
+    std::fs::write(&target, contents).unwrap();
     scratch.undo(&saved).unwrap();
     assert_eq!(std::fs::read(&target).unwrap(), photo("one"));
     // A copy goes to where the user sees the file.

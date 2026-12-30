@@ -162,6 +162,7 @@ impl<P: Painter> Saver<P> {
             if edit == ImageEdit::default() {
                 return self.put_original(path, file, contents, kept, cancel);
             }
+            check_sound(kept, cancel)?;
             let make = self.make(&kept.file, (kept.width, kept.height), edit.clone());
             let new = make(format, QUALITY, true, cancel)?;
             let spare = self.spare(&mut file, contents, cancel)?;
@@ -377,7 +378,10 @@ impl<P: Painter> Saver<P> {
         let kept = self.original_of(file, cancel)?;
         let kept = kept.filter(|(kept, _)| kept.edit.is_some());
         Ok(match kept {
-            Some((kept, _)) => (kept.file.clone(), Some(kept)),
+            Some((kept, _)) => {
+                check_sound(&kept, cancel)?;
+                (kept.file.clone(), Some(kept))
+            }
             None => (file.path.clone(), None),
         })
     }
@@ -479,6 +483,16 @@ impl<P: Painter> Saver<P> {
             self.originals.end_copy(begun);
         }
         placed
+    }
+}
+
+/// Fails with `corrupt` for an original that the disk has damaged. A picture made of it must
+/// not take the place of a good one.
+fn check_sound(kept: &Kept, cancel: &CancelToken) -> Result<(), ErrorInfo> {
+    let contents = Target::for_reading(&kept.file)?.contents(cancel)?;
+    match contents == kept.contents {
+        true => Ok(()),
+        false => Err(ErrorCode::Corrupt.into()),
     }
 }
 

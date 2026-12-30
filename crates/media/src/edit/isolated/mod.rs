@@ -20,7 +20,7 @@ mod tests;
 use super::engine::{self, Pixels};
 use super::metadata::{self, Metadata, holds_one_picture, write_tiff};
 use crate::pictures::contents::Format;
-use crate::pictures::isolated::with_file;
+use crate::pictures::isolated::{Opened, with_file};
 use bases::Bases;
 use gf_contracts::media::{EditSuggestion, Histogram, ImageEdit, ImageFormat};
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -186,23 +186,31 @@ pub fn look(path: &Path, alive: &dyn Fn()) -> Result<Looked, ErrorInfo> {
             return Err(ErrorCode::Unsupported.into());
         }
         let (width, height) = file.size()?.shown();
-        let format = match file.format {
-            Some(Format::Jpeg) => Some(ImageFormat::Jpeg),
-            Some(Format::Png) => Some(ImageFormat::Png),
-            Some(Format::Tiff) if !file.is_raw() => Some(ImageFormat::Tiff),
-            _ => None,
-        };
-        let replaceable = match (format, file.format) {
-            (Some(_), Some(format)) => holds_one_picture(format, &file.whole()?),
-            _ => false,
-        };
         Ok(Looked {
             width,
             height,
-            format,
-            replaceable,
+            format: format_of(file),
+            replaceable: replaceable(file)?,
         })
     })
+}
+
+/// `None` when files of this format cannot be written.
+fn format_of(file: &Opened) -> Option<ImageFormat> {
+    match file.format? {
+        Format::Jpeg => Some(ImageFormat::Jpeg),
+        Format::Png => Some(ImageFormat::Png),
+        Format::Tiff if !file.is_raw() => Some(ImageFormat::Tiff),
+        _ => None,
+    }
+}
+
+/// See `Preview::Image`. Also for the previews, so that both say the same.
+pub fn replaceable(file: &mut Opened) -> Result<bool, ErrorInfo> {
+    match (format_of(file), file.format) {
+        (Some(_), Some(format)) => Ok(holds_one_picture(format, &file.whole()?)),
+        _ => Ok(false),
+    }
 }
 
 /// The picture of a file whose longer side has at most `step` pixels.

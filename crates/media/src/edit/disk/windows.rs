@@ -169,7 +169,8 @@ pub fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
     rename(&from, &to, MOVE_FILE_FLAGS(0))
 }
 
-/// Windows writes names to the disk by itself, in the order in which they changed.
+/// The log of the file system keeps the order in which names change, and the next flush of any
+/// file writes it to the disk. Renaming is done with `MOVEFILE_WRITE_THROUGH` besides.
 pub fn flush_folder(_: &Path) {}
 
 pub fn fill_with_random(bytes: &mut [u8]) -> io::Result<()> {

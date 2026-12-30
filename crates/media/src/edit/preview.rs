@@ -17,9 +17,11 @@ use std::sync::mpsc::{RecvTimeoutError, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-/// Sizes of the reduced pictures, so that the angle of straightening, on which the size
-/// depends, does not need another one for every degree.
-const STEP: u32 = 256;
+/// Sizes of the reduced pictures, so that a slightly wider window can use the same one.
+const STEP: u32 = 64;
+/// With straightening or perspective, on which the size depends, so that not every degree
+/// needs another one.
+const WIDE_STEP: u32 = 256;
 const LARGEST: u32 = 8192;
 /// Enough to count colors and to find the horizon.
 const OVERVIEW: u32 = 1024;
@@ -226,7 +228,9 @@ fn step_for((width, height): (u32, u32), wanted: Option<u32>, edit: &ImageEdit) 
     };
     let needed = u64::from(wanted) * u64::from(longer.max(1));
     let needed = needed.div_ceil(frame.into()).min(LARGEST.into()) as u32;
-    needed.next_multiple_of(STEP).min(limit)
+    let warps = edit.straighten != 0.0 || edit.perspective_x != 0.0 || edit.perspective_y != 0.0;
+    let step = if warps { WIDE_STEP } else { STEP };
+    needed.next_multiple_of(step).min(limit)
 }
 
 #[cfg(test)]
@@ -238,8 +242,8 @@ mod tests {
     fn the_frame_is_as_wide_as_the_screen_whatever_is_cropped() {
         let step = |edit: ImageEdit, wanted| step_for((6000, 4000), wanted, &edit);
         let plain = ImageEdit::default();
-        assert_eq!(step(plain.clone(), Some(1600)), 1792);
-        assert_eq!(step(plain.clone(), Some(100)), 256);
+        assert_eq!(step(plain.clone(), Some(1600)), 1600);
+        assert_eq!(step(plain.clone(), Some(1601)), 1664);
         assert_eq!(step(plain.clone(), Some(u32::MAX)), 6000);
         assert_eq!(step(plain.clone(), None), 6000);
         let cropped = ImageEdit {
@@ -251,13 +255,13 @@ mod tests {
             }),
             ..plain.clone()
         };
-        assert_eq!(step(cropped, Some(1600)), 1792);
+        assert_eq!(step(cropped, Some(1600)), 1600);
         // Lying on its side, the picture is as wide as it was high.
         let turned = ImageEdit {
             quarter_turns: 1,
             ..plain.clone()
         };
-        assert_eq!(step(turned, Some(1600)), 2560);
+        assert_eq!(step(turned, Some(1600)), 2432);
         let straight = ImageEdit {
             straighten: 10.0,
             ..plain.clone()

@@ -289,10 +289,12 @@ fn wrong_addresses_are_not_answered() {
         "https://thumb.goodfiles.example/0-0".to_owned(),
         format!("{address}0"),
         format!("{address}/1"),
-        format!("{address}?w=none"),
-        format!("{address}?edit=%7B%7D"),
     ] {
         assert_eq!(load(&runtime, &wrong, None).status, 404, "{wrong}");
+    }
+    for unclear in ["?w=none", "?w=0", "?page=1", "?edit=1"] {
+        let answer = load(&runtime, &format!("{address}{unclear}"), None);
+        assert_eq!(answer.status, 400, "{unclear}");
     }
 }
 
