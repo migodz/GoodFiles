@@ -1,0 +1,36 @@
+.sheet {
+  display: flex;
+  height: 100%;
+  flex-flow: column wrap;
+  align-content: flex-start;
+  overflow: auto;
+  padding: 44px;
+  background: var(--surface-content);
+  gap: 48px 64px;
+}
+
+.section {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.heading {
+  margin: 0 0 6px;
+  font-size: var(--text-size-label);
+  font-weight: 600;
+}
+
+.line {
+  display: flex;
+  min-height: 36px;
+  align-items: center;
+  gap: 14px;
+}
+
+.name {
+  width: 88px;
+  flex: none;
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+}
