@@ -265,7 +265,10 @@ test("every result leads to a setting", async ({ page }) => {
   for (const letter of ["e", "a"]) {
     await search(page).fill(letter);
     await expect(page.getByRole("option").first()).toBeVisible();
-    for (const result of await page.getByRole("option").all()) {
+    // A page as a whole is not marked, see above.
+    const results = page.getByRole("option").filter({ hasNotText: "AppearanceSettings" });
+    expect(await results.count()).toBeGreaterThan(2);
+    for (const result of await results.all()) {
       await result.click();
       await expect(page.locator("[data-found]")).toHaveCount(1);
       await expect(dialog(page).locator("[data-found] :focus")).toHaveCount(1);
@@ -355,6 +358,10 @@ for (const look of ["light", "dark"] as const) {
     await picture(page, `settings-search-${look}`);
     await page.keyboard.press("Enter");
     await picture(page, `settings-found-${look}`);
+    await search(page).fill("主题");
+    await expect(page.getByRole("option")).toHaveText(["主题外观"]);
+    await page.keyboard.press("Enter");
+    await picture(page, `settings-found-theme-${look}`);
     await search(page).fill("打印机");
     await expect(dialog(page).getByText("没有与")).toBeVisible();
     await picture(page, `settings-search-empty-${look}`);

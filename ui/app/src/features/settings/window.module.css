@@ -19,7 +19,7 @@
   color: inherit;
   opacity: 0;
   transition:
-    opacity var(--motion-fast) var(--motion-ease-out),
+    opacity var(--motion-fast) var(--motion-ease-in),
     display var(--motion-fast) allow-discrete,
     overlay var(--motion-fast) allow-discrete;
 }
@@ -41,14 +41,14 @@
   background: var(--scrim);
   opacity: 0;
   transition:
-    opacity var(--motion-fast) var(--motion-ease-out),
+    opacity var(--motion-fast) var(--motion-ease-in),
     display var(--motion-fast) allow-discrete,
     overlay var(--motion-fast) allow-discrete;
 }
 
 .window[open]::backdrop {
   opacity: 1;
-  transition-duration: var(--motion-normal);
+  transition: opacity var(--motion-normal) var(--motion-ease-out);
 }
 
 @starting-style {
@@ -99,7 +99,7 @@
 .content::after {
   position: absolute;
   inset: auto 16px 0 0;
-  height: 56px;
+  height: var(--fade);
   background: linear-gradient(to bottom, transparent, var(--surface-raised));
   content: "";
   opacity: 0;
@@ -112,10 +112,15 @@
 }
 
 .content {
+  /* What the keyboard reaches stops above the faded end. */
+  --fade: 56px;
+
   padding: 8px 36px 20px;
+  scroll-padding-bottom: calc(var(--fade) + 4px);
 }
 
-/* The setting that was looked for. The mark reaches beyond the text on both sides. */
+/* The setting that was looked for. The mark reaches beyond the text on both sides, and above
+   and below by `--found` where there is no space within. */
 .content [data-found] {
   position: relative;
   isolation: isolate;
@@ -124,7 +129,7 @@
 .content [data-found]::before {
   position: absolute;
   z-index: -1;
-  inset: 0 -14px;
+  inset: var(--found, 0) -14px;
   border-radius: var(--radius-preview);
   background: var(--accent-soft);
   content: "";
@@ -144,5 +149,10 @@
 
   .content::after {
     display: none;
+  }
+
+  .content [data-found]::before {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
   }
 }

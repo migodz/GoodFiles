@@ -10,8 +10,8 @@ import {
 } from "react";
 import { useText } from "../../core/environment";
 import { NoticeBar } from "../../core/notice-bar";
-import { Navigation, PANEL } from "./navigation";
-import { closeSettings, sectionTitle, useSettingsWindow } from "./store";
+import { Navigation } from "./navigation";
+import { closeSettings, PANEL, sectionTitle, setQuery, useSettingsWindow } from "./store";
 import css from "./window.module.css";
 
 export function SettingsWindow() {
@@ -44,10 +44,22 @@ export function SettingsWindow() {
   useTarget();
 
   const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
-    if (event.defaultPrevented) return;
-    // One press closes one thing.
-    if (event.key === "Escape" && event.repeat) event.preventDefault();
-    else keepTabInside(event);
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    const search = event.currentTarget.querySelector("[data-search]");
+    const input = search?.querySelector("input");
+    if (event.key === "Escape") {
+      const { query } = useSettingsWindow.getState();
+      // One press closes one thing, and the search goes before the window.
+      if (event.repeat || query) event.preventDefault();
+      if (event.repeat || !query) return;
+      setQuery("");
+      // The button that clears the search goes with the text.
+      if (search?.contains(document.activeElement)) input?.focus();
+    } else if (event.ctrlKey && !event.altKey && !event.shiftKey && event.code === "KeyF") {
+      event.preventDefault();
+      input?.focus();
+      input?.select();
+    } else keepTabInside(event);
   };
   const outside = (event: { target: unknown; currentTarget: unknown }) =>
     event.target === event.currentTarget;
@@ -136,15 +148,31 @@ function useMoreBelow(
 function useTarget(): void {
   const target = useSettingsWindow((state) => state.target);
   useLayoutEffect(() => {
-    const element = target && document.getElementById(target.id);
-    if (!element) return;
-    element.scrollIntoView({ block: "center" });
-    firstField(element)?.focus({ preventScroll: true });
-    element.dataset.found = "";
+    const panel = document.getElementById(PANEL);
+    if (!target || !panel) return;
+    let element: HTMLElement | null = null;
+    const show = () => {
+      element = document.getElementById(target.id);
+      if (!element) return;
+      waiting.disconnect();
+      if (element === panel) panel.querySelector("[data-scroll-area]")?.scrollTo(0, 0);
+      else {
+        element.scrollIntoView({ block: "center" });
+        element.dataset.found = "";
+      }
+      // The title of a group leads to the first of its settings.
+      const field = firstField(element) ?? firstField(element.closest("section") ?? panel);
+      field?.focus({ preventScroll: true });
+    };
+    // A page may have to ask for something before it can draw its rows.
+    const waiting = new MutationObserver(show);
+    waiting.observe(panel, { childList: true, subtree: true });
+    show();
     const stop = new AbortController();
     const leave = () => {
-      delete element.dataset.found;
+      waiting.disconnect();
       stop.abort();
+      delete element?.dataset.found;
     };
     const options = { capture: true, passive: true, signal: stop.signal };
     addEventListener("pointerdown", leave, options);

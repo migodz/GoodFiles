@@ -1,3 +1,7 @@
+.section {
+  --found: -8px;
+}
+
 .heading {
   margin: 10px 0 0;
   font-size: var(--text-size-heading);
@@ -71,7 +75,12 @@
   forced-color-adjust: none;
 }
 
-.picture[data-half] {
+/* The lighter half ends below the darker one, so that it does not shine out at the corners. */
+.picture[data-half="light"] {
+  clip-path: polygon(0 0, 60% 0, 44% 100%, 0 100%);
+}
+
+.picture[data-half="dark"] {
   clip-path: polygon(58% 0, 100% 0, 100% 100%, 42% 100%);
 }
 
@@ -161,7 +170,8 @@
     outline-offset: 2px;
   }
 
-  .input:focus-visible + .frame {
-    outline-color: CanvasText;
+  .input:focus-visible ~ .name {
+    outline: 2px solid CanvasText;
+    outline-offset: 2px;
   }
 }

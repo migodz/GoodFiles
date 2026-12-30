@@ -17,7 +17,7 @@ export interface Found {
   section: string;
   entry: string | null;
   label: string;
-  /** Matched parts of `label`. Empty when only the explanation matches. */
+  /** Matched parts of `label`. Empty when only the explanation or a choice matches. */
   highlights: readonly TextRange[];
 }
 
@@ -26,7 +26,7 @@ interface Texts {
   has: (key: string) => boolean;
 }
 
-/** Titles of the pages, and names and explanations of the settings on them. */
+/** Titles of the pages; names, explanations and choices of the settings on them. */
 export function candidatesOf(sections: readonly SettingsSection[], { t, has }: Texts): Candidate[] {
   return sections.flatMap(({ id: section, entries = [] }) => {
     const title = t(sectionTitle(section));
@@ -34,10 +34,15 @@ export function candidatesOf(sections: readonly SettingsSection[], { t, has }: T
       { section, entry: null, label: title, text: title },
       ...entries
         .filter(({ shown }) => shown?.() !== false)
-        .flatMap(({ id, label: name, description }) => {
+        .flatMap(({ id, label: name, description, choices = [] }) => {
           const label = t(name);
-          const texts = description && has(description) ? [label, t(description)] : [label];
-          return texts.map((text) => ({ section, entry: id, label, text }));
+          const more = [description, ...choices].filter((key) => key !== undefined && has(key));
+          return [label, ...more.map((key) => t(String(key)))].map((text) => ({
+            section,
+            entry: id,
+            label,
+            text,
+          }));
         }),
     ];
   });

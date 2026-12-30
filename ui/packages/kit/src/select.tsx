@@ -1,22 +1,22 @@
 import { CaretUpDown } from "@phosphor-icons/react";
+import { type Described, describe } from "./available";
 import type { Option } from "./choice";
 import { Menu } from "./menu";
 import { Opener } from "./opener";
 import css from "./select.module.css";
 
-interface Props<T extends string> {
+interface Props<T extends string> extends Described {
   label: string;
   options: readonly Option<T>[];
   value: T;
   onChange: (value: T) => void;
-  disabled?: boolean;
   /** The lower one stands in a row of settings. */
   size?: "small" | "normal";
 }
 
 /** One of many choices. Up to four are better shown side by side, see `Segmented`. */
 export function Select<T extends string>(props: Props<T>) {
-  const { label, options, value, onChange, disabled, size = "normal" } = props;
+  const { label, options, value, onChange, size = "normal" } = props;
   const chosen = options.find((option) => option.value === value);
   return (
     <Opener
@@ -47,7 +47,7 @@ export function Select<T extends string>(props: Props<T>) {
           className={css.select}
           data-size={size}
           aria-label={label}
-          aria-disabled={disabled || undefined}
+          {...describe(props)}
           {...trigger}
         >
           <span className={css.value}>{chosen?.label}</span>

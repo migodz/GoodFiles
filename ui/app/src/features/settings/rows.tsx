@@ -130,15 +130,20 @@ interface SettingProps {
   name: string;
   /** Key of the stored value, for example `settings.verifyCopies`. */
   setting: string;
+  /** Message that says why it is not available. */
+  unavailable?: string | false;
 }
 
 /** A switch for a stored setting. */
-export function SwitchSetting({
-  setting,
-  ...row
-}: SettingProps & Pick<SwitchRowProps, "name" | "unavailable">) {
+export function SwitchSetting({ setting, ...row }: SettingProps) {
   const checked = useSetting<boolean>(setting);
   return <SwitchRow {...row} checked={checked} onChange={(on) => void setSetting(setting, on)} />;
+}
+
+/** Options with the messages `<name>.<value>`. */
+export function useChoices<T extends string>(name: string, values: readonly T[]): Option<T>[] {
+  const { t } = useText();
+  return values.map((value) => ({ value, label: t(`${name}.${value}`) }));
 }
 
 interface ChoiceProps<T extends string> extends SettingProps {
@@ -146,16 +151,20 @@ interface ChoiceProps<T extends string> extends SettingProps {
 }
 
 /** A list to choose from, for a stored setting. */
-export function SelectSetting<T extends string>({ name, setting, options }: ChoiceProps<T>) {
+export function SelectSetting<T extends string>(props: ChoiceProps<T>) {
+  const { name, setting, options, unavailable } = props;
   const { t } = useText();
   return (
-    <SettingRow name={name}>
+    <SettingRow name={name} disabled={Boolean(unavailable)}>
       <div className={css.select}>
         <Select
           label={t(`${name}.title`)}
           options={options}
           value={useSetting<T>(setting)}
           onChange={(value) => void setSetting(setting, value)}
+          disabled={Boolean(unavailable)}
+          reason={unavailable ? t(unavailable) : undefined}
+          {...useNote(name)}
         />
       </div>
     </SettingRow>
@@ -163,13 +172,18 @@ export function SelectSetting<T extends string>({ name, setting, options }: Choi
 }
 
 /** Two to four choices side by side, for a stored setting. */
-export function SegmentedSetting<T extends string>({ name, setting, options }: ChoiceProps<T>) {
+export function SegmentedSetting<T extends string>(props: ChoiceProps<T>) {
+  const { name, setting, options, unavailable } = props;
   const { t } = useText();
   return (
-    <SettingRow name={name}>
+    <SettingRow name={name} disabled={Boolean(unavailable)}>
       <Segmented
         label={t(`${name}.title`)}
-        options={options}
+        options={
+          unavailable
+            ? options.map((option) => ({ ...option, disabled: true, reason: t(unavailable) }))
+            : options
+        }
         value={useSetting<T>(setting)}
         onChange={(value) => void setSetting(setting, value)}
         {...useNote(name)}

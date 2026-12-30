@@ -1,16 +1,15 @@
 import { IconButton } from "@goodfiles/kit";
 import { Info, WarningCircle, X } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useText } from "./environment";
-import { closeNotice, useNotice } from "./notice";
+import { closeNotice, holdNotice, useNotice } from "./notice";
 import css from "./notice-bar.module.css";
 
 const VISIBLE_MS = 6000;
 
 export function NoticeBar() {
   const { t } = useText();
-  const { notice, open } = useNotice();
-  const [held, setHeld] = useState(false);
+  const { notice, open, held } = useNotice();
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: a new notice starts the time again
   useEffect(() => {
@@ -26,8 +25,8 @@ export function NoticeBar() {
       className={css.bar}
       data-open={open || undefined}
       data-kind={notice?.kind}
-      onPointerEnter={() => setHeld(true)}
-      onPointerLeave={() => setHeld(false)}
+      onPointerEnter={() => holdNotice(true)}
+      onPointerLeave={() => holdNotice(false)}
     >
       {notice && (
         <>

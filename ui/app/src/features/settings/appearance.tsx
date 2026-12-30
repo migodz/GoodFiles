@@ -1,49 +1,45 @@
-import { locales } from "@goodfiles/i18n";
 import { Slider } from "@goodfiles/kit";
 import { useText } from "../../core/environment";
 import { setSetting, useSetting } from "../../core/settings";
 import css from "./appearance.module.css";
-import { elsewhere } from "./entries";
-import { SegmentedSetting, SelectSetting, SettingRow, SettingsPage } from "./rows";
+import { choices, elsewhere } from "./entries";
+import { SegmentedSetting, SelectSetting, SettingRow, SettingsPage, useChoices } from "./rows";
 import { ThemePicker } from "./theme-picker";
 
 export default function Appearance() {
-  const { t } = useText();
-  const choices = <T extends string>(name: string, values: readonly T[]) =>
-    values.map((value) => ({ value, label: t(`${name}.${value}`) }));
-  const language = "settings.appearance.language";
-  const reduceMotion = "settings.appearance.reduceMotion";
   return (
     <div className={css.page}>
       <ThemePicker />
       <SettingsPage row={61} gap={0}>
-        <SelectSetting
-          name={language}
-          setting="settings.language"
-          options={choices(language, ["system", ...locales])}
-        />
-        <Shared
-          name="settings.appearance.density"
-          values={["comfortable", "standard", "compact"]}
-        />
+        <Language />
+        <Shared name="settings.appearance.density" />
         <TextSize />
-        <Shared name="settings.appearance.folderIcons" values={["contents", "plain"]} />
-        <SelectSetting
-          name={reduceMotion}
-          setting="settings.reduceMotion"
-          options={choices(reduceMotion, ["system", "on", "off"])}
-        />
+        <Shared name="settings.appearance.folderIcons" />
+        <ReduceMotion />
       </SettingsPage>
     </div>
   );
 }
 
+function Language() {
+  const name = "settings.appearance.language";
+  const options = useChoices(name, choices[name]);
+  return <SelectSetting name={name} setting="settings.language" options={options} />;
+}
+
+function ReduceMotion() {
+  const name = "settings.appearance.reduceMotion";
+  const options = useChoices(name, ["system", "on", "off"]);
+  return <SelectSetting name={name} setting="settings.reduceMotion" options={options} />;
+}
+
+type SharedName = Exclude<keyof typeof elsewhere, "settings.appearance.textSize">;
+
 /** A setting that another feature declares. It is not shown while that feature is missing. */
-function Shared({ name, values }: { name: keyof typeof elsewhere; values: readonly string[] }) {
-  const { t } = useText();
+function Shared({ name }: { name: SharedName }) {
   const setting = elsewhere[name];
+  const options = useChoices<string>(name, choices[name]);
   if (useSetting(setting) === undefined) return null;
-  const options = values.map((value) => ({ value, label: t(`${name}.${value}`) }));
   return <SegmentedSetting name={name} setting={setting} options={options} />;
 }
 

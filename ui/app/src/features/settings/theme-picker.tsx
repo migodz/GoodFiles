@@ -1,18 +1,19 @@
 import tokens from "@goodfiles/tokens/tokens.json";
 import { useText } from "../../core/environment";
 import { setSetting, useSetting } from "../../core/settings";
+import { choices } from "./entries";
 import lake from "./lake.jpg";
 import css from "./theme-picker.module.css";
 
 const NAME = "settings.appearance.theme";
-const themes = ["light", "dark", "system"] as const;
+const themes = choices[NAME];
 type Theme = (typeof themes)[number];
 
 export function ThemePicker() {
   const { t } = useText();
   const theme = useSetting<Theme>("settings.theme");
   return (
-    <section id={NAME} aria-labelledby={`${NAME}.title`}>
+    <section id={NAME} className={css.section} aria-labelledby={`${NAME}.title`}>
       <h3 id={`${NAME}.title`} className={css.heading}>
         {t(`${NAME}.title`)}
       </h3>
@@ -27,8 +28,14 @@ export function ThemePicker() {
               onChange={() => void setSetting("settings.theme", value)}
             />
             <span className={css.frame}>
-              <Picture theme={value === "system" ? "light" : value} />
-              {value === "system" && <Picture theme="dark" half />}
+              {value === "system" ? (
+                <>
+                  <Picture theme="light" half />
+                  <Picture theme="dark" half />
+                </>
+              ) : (
+                <Picture theme={value} />
+              )}
             </span>
             <span className={css.name}>{t(`${NAME}.${value}`)}</span>
           </label>
@@ -59,12 +66,7 @@ const FILES = [46, 34, 52, 28];
 /** The window in small, in the colours of that theme. */
 function Picture({ theme, half }: { theme: "light" | "dark"; half?: boolean }) {
   return (
-    <span
-      className={css.picture}
-      data-half={half || undefined}
-      style={paint(theme)}
-      aria-hidden="true"
-    >
+    <span className={css.picture} data-half={half && theme} style={paint(theme)} aria-hidden="true">
       <span className={css.sidebar}>
         {PLACES.map((width, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: the lines never change

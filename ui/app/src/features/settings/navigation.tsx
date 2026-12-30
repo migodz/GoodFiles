@@ -5,44 +5,54 @@ import { useEnvironment, useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import css from "./navigation.module.css";
 import { candidatesOf, type Found, searchSettings } from "./search";
-import { openSettings, sections, sectionTitle, showSection, useSettingsWindow } from "./store";
-
-/** `id` of the page beside the navigation. */
-export const PANEL = "settings-panel";
+import {
+  openSettings,
+  PANEL,
+  sections,
+  sectionTitle,
+  setQuery,
+  showSection,
+  useSettingsWindow,
+} from "./store";
 
 export function Navigation() {
   const text = useText();
   const { t } = text;
   const version = useEnvironment((state) => state.info?.version);
-  const [query, setQuery] = useState("");
+  const query = useSettingsWindow((state) => state.query);
   const [found, setFound] = useState<readonly Found[] | null>(null);
   const [active, setActive] = useState(0);
+  /** Enter was pressed before the results were there. */
+  const chosen = useRef(false);
   const list = useId();
   const scroller = useRef<HTMLDivElement>(null);
 
+  const wanted = query.trim();
+  const [answered, setAnswered] = useState("");
   useEffect(() => {
-    const wanted = query.trim();
+    chosen.current = false;
     if (!wanted) return setFound(null);
     let stale = false;
     searchSettings(wanted, candidatesOf(sections(), text)).then((results) => {
       if (stale) return;
       setFound(results);
+      setAnswered(wanted);
       setActive(0);
+      if (chosen.current && results[0]) choose(results[0]);
+      chosen.current = false;
     }, showError);
     return () => {
       stale = true;
     };
-  }, [query, text]);
+  }, [wanted, text]);
 
-  const choose = (result: Found | undefined) => {
-    if (result) openSettings(result.section, result.entry ?? PANEL).catch(showError);
+  const submit = () => {
+    const result = found?.[active];
+    if (answered !== wanted) chosen.current = wanted !== "";
+    else if (result) choose(result);
   };
   const onKeyDown = (event: KeyboardEvent) => {
     if (event.nativeEvent.isComposing) return;
-    if (event.key === "Escape" && query) {
-      event.preventDefault();
-      if (!event.repeat) setQuery("");
-    }
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!by || !found?.length) return;
     event.preventDefault();
@@ -51,7 +61,7 @@ export function Navigation() {
   return (
     <div className={css.navigation}>
       <h1 className={css.title}>{t("settings.title")}</h1>
-      <div className={css.search}>
+      <div className={css.search} data-search>
         <TextField
           label={t("settings.searchPlaceholder")}
           hideLabel
@@ -62,7 +72,7 @@ export function Navigation() {
           value={query}
           onChange={setQuery}
           onKeyDown={onKeyDown}
-          onSubmit={() => choose(found?.[active])}
+          onSubmit={submit}
           role="combobox"
           aria-autocomplete="list"
           aria-expanded={found !== null && found.length > 0}
@@ -71,7 +81,7 @@ export function Navigation() {
         />
       </div>
       <p className={css.empty} role="status">
-        {found?.length === 0 && t("settings.searchEmpty", { query: query.trim() })}
+        {found?.length === 0 && t("settings.searchEmpty", { query: answered })}
       </p>
       <ScrollArea scroller={scroller} className={css.scroll}>
         {found ? (
@@ -83,6 +93,10 @@ export function Navigation() {
       <p className={css.version}>{version && t("settings.versionFooter", { version })}</p>
     </div>
   );
+}
+
+function choose({ section, entry }: Found): void {
+  openSettings(section, entry ?? PANEL).catch(showError);
 }
 
 function Sections() {
@@ -172,7 +186,9 @@ function Results({ id, found, active, onChoose }: ResultsProps) {
           onClick={() => onChoose(result)}
         >
           <span className={css.label}>{marked(result)}</span>
-          <span className={css.where}>{t(sectionTitle(result.section))}</span>
+          <span className={css.where}>
+            {t(result.entry ? sectionTitle(result.section) : "settings.title")}
+          </span>
         </div>
       ))}
     </div>

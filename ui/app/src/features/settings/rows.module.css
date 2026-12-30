@@ -12,6 +12,8 @@
 }
 
 .heading {
+  --found: -4px;
+
   margin: 0;
   font-size: var(--text-size-heading);
   font-weight: 600;

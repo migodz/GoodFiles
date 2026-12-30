@@ -132,3 +132,12 @@
     height: 29px;
   }
 }
+
+/* The colours there keep the transparency from above, which nobody could read. */
+@media (forced-colors: active) {
+  .result mark {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}
