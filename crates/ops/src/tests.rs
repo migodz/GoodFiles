@@ -663,6 +663,37 @@ fn transfers_are_listed_and_cleared_and_can_still_be_undone() {
 }
 
 #[test]
+fn nothing_is_left_to_read_after_clearing_the_records() {
+    let f = Fixture::new(&["a/x", "b/", "b/a/x", "one"]);
+    f.run(f.rename("one", "two"));
+    let waits = f.begin(f.copy("a", "b", None), Origin::User);
+    f.wait(waits, OperationState::NeedsDecision);
+    f.call::<ClearJournal>(Empty {}).unwrap();
+    assert!(f.journal(false).is_empty());
+    let left = f.call::<ListOperations>(Empty {}).unwrap().items;
+    let left: Vec<_> = left.iter().map(|status| status.task).collect();
+    assert_eq!(left, [waits], "only what is not over");
+}
+
+/// The application can run in the background for weeks.
+#[test]
+fn old_records_are_forgotten_while_the_application_runs() {
+    let f = Fixture::new(&["one"]);
+    f.run(f.rename("one", "two"));
+    f.run(f.rename("two", "three"));
+    let db = rusqlite::Connection::open(f.place.beside("data").join("operations.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    let older = "UPDATE operations SET at_ms = at_ms - 31 * 86400000 WHERE id = 1";
+    assert_eq!(db.execute(older, []).unwrap(), 1);
+    let start = Instant::now();
+    while f.journal(false).len() > 1 {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(f.journal(false).len(), 1);
+}
+
+#[test]
 fn what_makes_no_sense_for_a_task_is_refused() {
     let f = Fixture::new(&["a", "b/"]);
     let task = f.begin(f.copy("a", "b", None), Origin::User);
