@@ -339,8 +339,11 @@ fn copy_file(
     let result = match (progress.stopped.take(), copied.map_err(error)) {
         (Some(stopped), _) => Err(stopped),
         (None, Err(error)) => {
-            if is(&error, ERROR_FILE_EXISTS) || is(&error, ERROR_ALREADY_EXISTS) {
-                return Err(failed(&error, to));
+            // Windows calls it denied when a folder has the name.
+            let folder = || error.kind() == ErrorKind::PermissionDenied && to.is_dir();
+            if is(&error, ERROR_FILE_EXISTS) || is(&error, ERROR_ALREADY_EXISTS) || folder() {
+                let taken = ErrorInfo::new(ErrorCode::AlreadyExists);
+                return Err(taken.at(crate::paths::shown(to)));
             }
             // Windows does not say on which side it failed. Most causes, such as a file in use,
             // are on the side of the original; space and protection belong to the copy.
@@ -1267,7 +1270,7 @@ mod tests {
                 r"source\inner" => (vec![], vec![]),
                 _ => {
                     let zone = (":Zone.Identifier:$DATA".into(), 8);
-                    let all = vec![zone, ("::$DATA".into(), 8)];
+                    let all = vec![("::$DATA".into(), 8), zone];
                     (all.clone(), all)
                 }
             };

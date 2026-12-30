@@ -220,7 +220,12 @@ fn a_drive_that_stores_everything_keeps_everything() {
     let place = Place::new();
     let (original, copy) = (place.put("a", "text"), place.at("b"));
     #[cfg(windows)]
-    fs::write(place.at("a:note"), "a note").unwrap();
+    {
+        // Not with `join`, which would take the letter for a drive.
+        let mut note = original.clone().into_os_string();
+        note.push(":note");
+        fs::write(note, "a note").unwrap();
+    }
     place.disk.copy(&original, &copy, &mut go).unwrap();
     assert!(place.disk.keeps_all(&original, &copy).unwrap());
 }

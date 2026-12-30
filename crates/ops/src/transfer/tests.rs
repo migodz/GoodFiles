@@ -108,7 +108,9 @@ impl Place {
     }
 
     fn failing(&self, at: usize, fault: Fault) -> Faulty<Real> {
-        Faulty::new(real(), at, fault).with_bin(Some(self.at("bin")))
+        Faulty::new(real(), at, fault)
+            .with_bin(Some(self.at("bin")))
+            .quick()
     }
 
     /// The folders `a` and `b` are drives.
@@ -755,7 +757,7 @@ impl Case {
 
     fn disk(&self, place: &Place, at: usize, fault: Fault) -> Faulty<Real> {
         let bin = self.bin.then(|| place.at("bin"));
-        let disk = Faulty::new(real(), at, fault).with_bin(bin);
+        let disk = Faulty::new(real(), at, fault).with_bin(bin).quick();
         if self.drives {
             disk.with_drives(&place.0)
         } else {

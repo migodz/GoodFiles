@@ -32,6 +32,8 @@ pub struct Faulty<D> {
     bin: Option<Option<PathBuf>>,
     /// The items have no numbers.
     unnumbered: bool,
+    /// Flushes are only noted.
+    quick: bool,
     /// Files in here cannot be deleted.
     kept: Option<PathBuf>,
     /// Alternate data, which every item with "noted" in its path has, cannot be stored in here.
@@ -73,6 +75,7 @@ impl<D: Disk> Faulty<D> {
             drives: None,
             bin: None,
             unnumbered: false,
+            quick: false,
             kept: None,
             poor: None,
             after_copy: None,
@@ -95,6 +98,12 @@ impl<D: Disk> Faulty<D> {
 
     pub fn with_bin(mut self, folder: Option<PathBuf>) -> Self {
         self.bin = Some(folder);
+        self
+    }
+
+    /// Does not wait for the real drive, whose memory survives a crash that is only pretended.
+    pub fn quick(mut self) -> Self {
+        self.quick = true;
         self
     }
 
@@ -250,7 +259,9 @@ impl<D: Disk> Disk for Faulty<D> {
 
     fn flush(&self, files: &[&Path]) -> io::Result<()> {
         self.step()?;
-        self.disk.flush(files)?;
+        if !self.quick {
+            self.disk.flush(files)?;
+        }
         let mut state = self.state();
         let files: HashSet<&Path> = files.iter().copied().collect();
         state.unflushed.retain(|file| !files.contains(&**file));
