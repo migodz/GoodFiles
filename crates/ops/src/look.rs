@@ -50,7 +50,7 @@ impl<'a> Look<'a> {
             return self.disk.facts(path);
         };
         if folder.contents.is_none() && folder.wanted >= MANY && !folder.unreadable {
-            match self.disk.list(above) {
+            match self.disk.list_followed(above) {
                 Ok(list) => {
                     let items = list.into_iter().map(|(name, facts)| (key(&name), facts));
                     folder.contents = Some(items.collect());

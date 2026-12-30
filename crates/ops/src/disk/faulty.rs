@@ -156,6 +156,11 @@ impl<D: Disk> Faulty<D> {
         state.event = Some((state.steps + step, Box::new(event)));
     }
 
+    /// Whether the event of [`Faulty::at_step`] took place.
+    pub fn happened(&self) -> bool {
+        self.state().event.is_none()
+    }
+
     pub fn crashed(&self) -> bool {
         self.state().crashed
     }
@@ -222,6 +227,31 @@ impl<D: Disk> Faulty<D> {
         }
     }
 
+    /// Facts of the disk as this one tells them.
+    fn seen(&self, path: &Path, mut facts: Facts) -> Facts {
+        if self.drives.is_some() {
+            // The recycle bin serves all drives, so nobody knows on which its items are.
+            let drive = self.drive(path);
+            facts.id = facts.id.zip(drive).map(|(id, drive)| FileId {
+                volume: drive.as_os_str().as_encoded_bytes()[0].into(),
+                ..id
+            });
+        }
+        if self.unnumbered {
+            facts.id = None;
+        }
+        facts
+    }
+
+    /// The facts that the disk itself has of an item, if it is the one that was judged.
+    fn real(&self, path: &Path, judged: &Facts) -> Result<Facts> {
+        self.step().map_err(|e| ErrorInfo::from_io(&e))?;
+        let real = self.disk.facts(path);
+        let real = real.map_err(|e| crate::paths::failed(&e, path))?;
+        self.seen(path, real).must_be(judged, path)?;
+        Ok(real)
+    }
+
     fn renamed(&self, from: &Path, to: &Path) {
         let mut state = self.state();
         state.moved(from, to);
@@ -236,24 +266,27 @@ impl<D: Disk> Faulty<D> {
 impl<D: Disk> Disk for Faulty<D> {
     fn facts(&self, path: &Path) -> io::Result<Facts> {
         self.step()?;
-        let mut facts = self.disk.facts(path)?;
-        if self.drives.is_some() {
-            // The recycle bin serves all drives, so nobody knows on which its items are.
-            let drive = self.drive(path);
-            facts.id = facts.id.zip(drive).map(|(id, drive)| FileId {
-                volume: drive.as_os_str().as_encoded_bytes()[0].into(),
-                ..id
-            });
-        }
-        if self.unnumbered {
-            facts.id = None;
-        }
-        Ok(facts)
+        Ok(self.seen(path, self.disk.facts(path)?))
     }
 
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
         self.step()?;
         self.disk.list(folder)
+    }
+
+    fn list_followed(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        self.step()?;
+        self.disk.list_followed(folder)
+    }
+
+    fn list_judged(&self, folder: &Path, judged: &Facts) -> Result<Vec<(OsString, Facts)>> {
+        let real = self.real(folder, judged)?;
+        let found = self.disk.list_judged(folder, &real)?.into_iter();
+        let seen = |(name, facts)| {
+            let facts = self.seen(&folder.join(&name), facts);
+            (name, facts)
+        };
+        Ok(found.map(seen).collect())
     }
 
     fn create_folder(&self, path: &Path, like: Option<&Path>) -> io::Result<()> {
@@ -347,6 +380,11 @@ impl<D: Disk> Disk for Faulty<D> {
         self.disk.set_attributes(path, attributes)
     }
 
+    fn set_attributes_judged(&self, path: &Path, judged: &Facts, attributes: u32) -> Result<()> {
+        let real = self.real(path, judged)?;
+        self.disk.set_attributes_judged(path, &real, attributes)
+    }
+
     fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
         let kept = self.kept.as_ref();
         if kept.is_some_and(|kept| path.starts_with(kept)) {
@@ -372,6 +410,11 @@ impl<D: Disk> Disk for Faulty<D> {
         self.disk.remove_folder(path)
     }
 
+    fn remove_folder_judged(&self, path: &Path, judged: &Facts) -> Result<()> {
+        let real = self.real(path, judged)?;
+        self.disk.remove_folder_judged(path, &real)
+    }
+
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
         self.step().map_err(|e| ErrorInfo::from_io(&e))?;
         if self.unrecyclable.lock().unwrap().as_deref() == Some(path) {
@@ -384,18 +427,29 @@ impl<D: Disk> Disk for Faulty<D> {
         let Some(bin) = bin else {
             return Err(ErrorInfo::new(ErrorCode::NoRecycleBin).at(shown));
         };
-        let number = self.state().steps;
         let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let place = bin.join(format!("{number}-{name}"));
-        let moved = self.disk.rename(path, &place);
-        moved.map_err(|e| crate::paths::failed(&e, path))?;
-        Ok(place)
+        let mut number = in_bin(bin, |_| true).map_or(0, |(last, _)| last + 1);
+        let moved = loop {
+            let place = bin.join(format!("{number}-{name}"));
+            match self.disk.rename(path, &place) {
+                // Taken by another thread meanwhile.
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => number += 1,
+                result => break result.map(|()| place),
+            }
+        };
+        moved.map_err(|e| crate::paths::failed(&e, path))
     }
 
     fn recycled(&self, path: &Path, since: i64) -> io::Result<Option<PathBuf>> {
         self.step()?;
-        assert!(self.bin.is_none(), "nobody asks for this here");
-        self.disk.recycled(path, since)
+        let Some(bin) = &self.bin else {
+            return self.disk.recycled(path, since);
+        };
+        let wanted = path.file_name().unwrap_or_default().to_string_lossy();
+        let found = bin
+            .as_ref()
+            .and_then(|bin| in_bin(bin, |name| name == wanted));
+        Ok(found.map(|(_, place)| place))
     }
 
     fn unrecycle(&self, recycled: &Path, to: &Path) -> io::Result<()> {
@@ -405,4 +459,14 @@ impl<D: Disk> Disk for Faulty<D> {
         }
         self.disk.unrecycle(recycled, to)
     }
+}
+
+/// The last item in the folder that serves as recycle bin whose name was a certain one.
+fn in_bin(bin: &Path, wanted: impl Fn(&str) -> bool) -> Option<(u32, PathBuf)> {
+    let number = |item: io::Result<fs::DirEntry>| {
+        let path = item.ok()?.path();
+        let (number, name) = path.file_name()?.to_str()?.split_once('-')?;
+        wanted(name).then_some((number.parse().ok()?, path.clone()))
+    };
+    fs::read_dir(bin).ok()?.filter_map(number).max()
 }

@@ -7,7 +7,6 @@ use crate::transfer::Phase;
 use crate::work::{Tools, Work};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
-use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 /// Moves items to the recycle bin.
@@ -126,38 +125,23 @@ impl Work for DeletePermanently {
 /// A folder whose contents are being deleted.
 struct Open {
     path: PathBuf,
-    folders: Vec<PathBuf>,
+    facts: Facts,
+    folders: Vec<(PathBuf, Facts)>,
     /// What was deleted in it. Only matters when the folder itself stays.
     gone: Vec<PathBuf>,
     stays: bool,
 }
 
+/// Never leaves the item: whatever takes the place of a folder or file meanwhile is another
+/// item, and stays.
 fn delete(
     tools: &Tools<'_>,
     item: &Path,
     facts: &Facts,
     errors: &mut Vec<ErrorInfo>,
 ) -> Result<()> {
-    let Tools { disk, control, .. } = *tools;
-    let file = |path: &Path, facts: &Facts| -> Result<()> {
-        control.check()?;
-        tools.watch.current(path);
-        let deleted = match disk.remove_file(path, facts) {
-            // A folder can list an old size and date of a file.
-            Err(error) if error.code == ErrorCode::Changed => {
-                let now = disk.facts(path).map_err(|e| failed(&e, path))?;
-                disk.remove_file(path, &now)
-            }
-            result => result,
-        };
-        control.finished_item();
-        match deleted {
-            Err(error) if error.code == ErrorCode::NotFound => Ok(()),
-            result => result,
-        }
-    };
     if !facts.is_folder() {
-        return match file(item, facts) {
+        return match delete_file(tools, item, facts) {
             Err(error) if error.code != ErrorCode::Cancelled => {
                 errors.push(error);
                 Ok(())
@@ -165,45 +149,81 @@ fn delete(
             result => result,
         };
     }
-    // Not recursive, because folders can be nested thousands deep.
-    let mut open: Vec<Open> = vec![];
-    let mut next = Some(item.to_owned());
+    let mut open = vec![];
+    let result = delete_folder(tools, item, facts, &mut open, errors);
+    // Not empty when the work was cancelled.
+    let gone = open.iter().flat_map(|folder| &folder.gone);
+    gone.for_each(|path| tools.watch.removed(path));
+    result
+}
+
+fn delete_file(tools: &Tools<'_>, path: &Path, facts: &Facts) -> Result<()> {
+    let Tools { disk, control, .. } = *tools;
+    control.check()?;
+    tools.watch.current(path);
+    let deleted = match disk.remove_file(path, facts) {
+        // A folder can list an old size and date of a file.
+        Err(error) if error.code == ErrorCode::Changed => {
+            let now = disk.facts(path).map_err(|e| failed(&e, path));
+            now.and_then(|now| {
+                now.must_be(facts, path)?;
+                disk.remove_file(path, &now)
+            })
+        }
+        result => result,
+    };
+    control.finished_item();
+    match deleted {
+        Err(error) if error.code == ErrorCode::NotFound => Ok(()),
+        result => result,
+    }
+}
+
+/// `open` has the folders that are not complete when the work is cancelled. They lie in each
+/// other, sometimes thousands deep, so this does not call itself.
+fn delete_folder(
+    tools: &Tools<'_>,
+    item: &Path,
+    facts: &Facts,
+    open: &mut Vec<Open>,
+    errors: &mut Vec<ErrorInfo>,
+) -> Result<()> {
+    let Tools { disk, control, .. } = *tools;
+    let mut next = Some((item.to_owned(), *facts));
     loop {
-        if let Some(path) = next.take() {
+        if let Some((path, facts)) = next.take() {
             control.check()?;
-            let mut folder = Open {
+            let listed = disk.list_judged(&path, &facts);
+            open.push(Open {
                 path,
+                facts,
                 folders: vec![],
                 gone: vec![],
                 stays: false,
+            });
+            let Some(folder) = open.last_mut() else {
+                return Ok(());
             };
-            match disk.list(&folder.path) {
-                Ok(entries) => {
-                    for (name, facts) in entries {
-                        let path = folder.path.join(name);
-                        if facts.is_folder() {
-                            folder.folders.push(path);
-                            continue;
-                        }
-                        match file(&path, &facts) {
-                            Ok(()) => folder.gone.push(path),
-                            Err(error) if error.code == ErrorCode::Cancelled => {
-                                folder.gone.iter().for_each(|p| tools.watch.removed(p));
-                                return Err(error);
-                            }
-                            Err(error) => {
-                                errors.push(error);
-                                folder.stays = true;
-                            }
-                        }
+            let entries = listed.unwrap_or_else(|error| {
+                errors.push(error);
+                folder.stays = true;
+                vec![]
+            });
+            for (name, facts) in entries {
+                let path = folder.path.join(name);
+                if facts.is_folder() {
+                    folder.folders.push((path, facts));
+                    continue;
+                }
+                match delete_file(tools, &path, &facts) {
+                    Ok(()) => folder.gone.push(path),
+                    Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+                    Err(error) => {
+                        errors.push(error);
+                        folder.stays = true;
                     }
                 }
-                Err(e) => {
-                    errors.push(failed(&e, &folder.path));
-                    folder.stays = true;
-                }
             }
-            open.push(folder);
         }
         let Some(folder) = open.last_mut() else {
             return Ok(());
@@ -217,9 +237,9 @@ fn delete(
         };
         let mut stays = folder.stays;
         if !stays {
-            match disk.remove_folder(&folder.path) {
-                Err(e) if e.kind() != ErrorKind::NotFound => {
-                    errors.push(failed(&e, &folder.path));
+            match disk.remove_folder_judged(&folder.path, &folder.facts) {
+                Err(error) if error.code != ErrorCode::NotFound => {
+                    errors.push(error);
                     stays = true;
                 }
                 _ => {}
@@ -240,7 +260,9 @@ fn delete(
 
 /// Deletes items of the recycle bin for good.
 pub struct Purge {
-    places: Vec<PathBuf>,
+    /// Those that are left, each with the path by which the user knows it as soon as that was
+    /// read.
+    items: Vec<(PathBuf, Option<PathBuf>)>,
 }
 
 impl Purge {
@@ -248,68 +270,76 @@ impl Purge {
         if ids.is_empty() {
             return Err(ErrorCode::InvalidRequest.into());
         }
-        let places = ids.iter().map(|id| recycle::place(id));
+        let item = |id: &String| Ok((recycle::place(id)?, None));
         Ok(Self {
-            places: places.collect::<Result<_>>()?,
+            items: ids.iter().map(item).collect::<Result<_>>()?,
         })
     }
 }
 
 impl Work for Purge {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
-        let places = std::mem::take(&mut self.places);
-        let (errors, left) = purge(tools, places)?;
-        self.places = left;
+        tools.watch.total(self.items.len() as i64, 0);
+        tools.watch.phase(Phase::Running);
+        let mut errors = vec![];
+        for (place, known) in std::mem::take(&mut self.items) {
+            tools.control.check()?;
+            let known = known
+                .or_else(|| recycle::original(&place).ok())
+                .unwrap_or_else(|| place.clone());
+            tools.watch.current(&known);
+            match recycle::delete(tools.disk, &place, &mut || tools.control.check()) {
+                Ok(()) => {}
+                Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+                Err(error) => {
+                    // Its place in the recycle bin says nothing to the user.
+                    errors.push(ErrorInfo {
+                        path: Some(shown(&known)),
+                        ..error
+                    });
+                    self.items.push((place, Some(known)));
+                }
+            }
+            tools.control.finished_item();
+        }
         Ok(errors)
     }
 }
 
-fn purge(tools: &Tools<'_>, places: Vec<PathBuf>) -> Result<(Vec<ErrorInfo>, Vec<PathBuf>)> {
-    tools.watch.total(places.len() as i64, 0);
-    tools.watch.phase(Phase::Running);
-    let mut errors = vec![];
-    let mut left = vec![];
-    for place in places {
-        tools.control.check()?;
-        // Its place in the recycle bin says nothing to the user.
-        let known = recycle::original(&place).unwrap_or_else(|_| place.clone());
-        tools.watch.current(&known);
-        match recycle::purge(&place, &mut || tools.control.check()) {
-            Ok(()) => {}
-            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
-            Err(error) => {
-                errors.push(ErrorInfo {
-                    path: Some(shown(&known)),
-                    ..error
-                });
-                left.push(place);
-            }
-        }
-        tools.control.finished_item();
-    }
-    Ok((errors, left))
+/// Deletes everything for good that is in the recycle bins of some drives when it begins.
+///
+/// Windows could do that in one step, but it would also delete what somebody else recycles
+/// meanwhile, and could not be stopped. What is in the folders of the bin without being one of
+/// its items stays: nobody has seen it in the list.
+pub struct EmptyRecycleBin {
+    roots: Vec<PathBuf>,
+    /// Since the first attempt.
+    items: Option<Purge>,
 }
 
-/// Deletes everything in the recycle bin for good.
-pub struct EmptyRecycleBin;
+impl EmptyRecycleBin {
+    pub fn new(roots: Vec<PathBuf>) -> Self {
+        Self { roots, items: None }
+    }
+}
 
 impl Work for EmptyRecycleBin {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
-        // Windows does it in one step that shows no progress and cannot be cancelled, so it only
-        // gets the rest: items of unknown kinds, and the icon on the desktop.
-        let items = recycle::list(&|| tools.control.check())?;
-        let (mut errors, left) = purge(tools, items.into_iter().map(|i| i.place).collect())?;
-        match recycle::empty() {
-            Ok(()) => {
-                let mut left = left.iter();
-                errors.retain(|_| {
-                    let place = left.next();
-                    place.is_none_or(|place| tools.disk.facts(place).is_ok())
-                });
+        let items = match &mut self.items {
+            Some(items) => items,
+            empty => {
+                tools.watch.phase(Phase::Preparing);
+                let found = recycle::list(&self.roots, &|| tools.control.check())?;
+                let items = found
+                    .into_iter()
+                    .map(|item| (item.place, Some(item.original)));
+                empty.insert(Purge {
+                    items: items.collect(),
+                })
             }
-            Err(error) if errors.is_empty() => errors.push(error),
-            Err(_) => {}
-        }
-        Ok(errors)
+        };
+        let result = items.run(tools);
+        recycle::refresh();
+        result
     }
 }

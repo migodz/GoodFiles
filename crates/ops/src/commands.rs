@@ -4,21 +4,20 @@ use crate::arrange::{Arrange, Relocation};
 use crate::disk::Disk;
 use crate::journal::Step;
 use crate::paths::{exact, from_text, shown};
-use crate::recycle::Recycled;
+use crate::recycle;
 use crate::rename;
 use crate::reverse::Reverse;
 use crate::tasks::Plan;
 use crate::work::Work;
 use crate::works::{
     Checksum, Compare, Compress, CreateFile, CreateFolder, CreateFromClipboard, CreateShortcut,
-    DeletePermanently, EmptyRecycleBin, Extract, Purge, Recycle, Restore, SetAttributes,
-    Synchronise, Transfers,
+    DeletePermanently, EmptyRecycleBin, Extract, Purge, Recycle, Restore, RestoreVersion,
+    SetAttributes, Synchronise, Transfers,
 };
 use gf_contracts::ops::{
-    Operation, OperationKind, OperationSummary, Origin, RecycleScope, RecycledItem, RecycledItems,
-    RenameChange,
+    Operation, OperationKind, OperationSummary, Origin, RenameChange, Resolution,
 };
-use gf_contracts::{ErrorCode, FileKind, ItemRef, path_text};
+use gf_contracts::{ErrorCode, ErrorInfo, ItemRef, path_text};
 use gf_runtime::{Context, Result};
 use std::path::{Path, PathBuf};
 
@@ -113,12 +112,12 @@ pub fn plan(
         }
         Operation::Recycle { items } => {
             kind = OperationKind::Recycle;
-            sources = some(&items)?;
+            sources = outside(some(&items)?)?;
             Box::new(Recycle::new(sources.clone()))
         }
         Operation::DeletePermanently { items } => {
             kind = OperationKind::DeletePermanently;
-            sources = some(&items)?;
+            sources = outside(some(&items)?)?;
             Box::new(DeletePermanently::new(sources.clone())?)
         }
         Operation::CreateFolder {
@@ -127,15 +126,12 @@ pub fn plan(
             items,
             copy,
         } => {
-            if copy {
-                return Err(ErrorCode::Unsupported.into());
-            }
             kind = OperationKind::Create;
-            let parent = from_text(&parent)?;
-            let items = paths(&items)?;
-            heavy = !same_drive(disk, &items, &parent);
+            let parent = place_of(&parent)?;
+            let items = outside(paths(&items)?)?;
+            heavy = copy || !same_drive(disk, &items, &parent);
             sources = vec![parent.join(&name)];
-            let work = CreateFolder::new(&parent, &name, items)?;
+            let work = CreateFolder::new(&parent, &name, items, copy)?;
             target = Some(parent);
             Box::new(work)
         }
@@ -145,7 +141,7 @@ pub fn plan(
             template,
         } => {
             kind = OperationKind::Create;
-            let parent = from_text(&parent)?;
+            let parent = place_of(&parent)?;
             let template = template.as_deref().map(from_text).transpose()?;
             sources = vec![parent.join(&name)];
             let work = CreateFile::new(&parent, &name, template)?;
@@ -154,7 +150,7 @@ pub fn plan(
         }
         Operation::CreateFromClipboard { parent, name } => {
             kind = OperationKind::Create;
-            let parent = from_text(&parent)?;
+            let parent = place_of(&parent)?;
             let work = CreateFromClipboard::new(&parent, name)?;
             target = Some(parent);
             Box::new(work)
@@ -164,8 +160,8 @@ pub fn plan(
             target: folder,
         } => {
             kind = OperationKind::Create;
-            sources = some(&items)?;
-            let folder = from_text(&folder)?;
+            sources = outside(some(&items)?)?;
+            let folder = place_of(&folder)?;
             let work = CreateShortcut::new(sources.clone(), &folder);
             target = Some(folder);
             Box::new(work)
@@ -207,17 +203,10 @@ pub fn plan(
             hidden,
             recursive,
         } => {
-            if new_name.is_some() {
-                return Err(ErrorCode::Unsupported.into());
-            }
             kind = OperationKind::SetAttributes;
-            sources = some(&items)?;
-            Box::new(SetAttributes::new(
-                sources.clone(),
-                read_only,
-                hidden,
-                recursive,
-            ))
+            sources = outside(some(&items)?)?;
+            let work = SetAttributes::new(sources.clone(), read_only, hidden, recursive);
+            Box::new(work.renaming(new_name)?)
         }
         Operation::Checksum { items, algorithm } => {
             kind = OperationKind::Checksum;
@@ -252,32 +241,39 @@ pub fn plan(
             (sources, target) = (vec![left.clone()], Some(right.clone()));
             Box::new(Synchronise::new(left, right, changes, verify)?)
         }
-        Operation::RestoreAll { .. } | Operation::RestoreVersion { .. } => {
-            return Err(ErrorCode::Unsupported.into());
-        }
         Operation::Restore {
             items,
             target: folder,
         } => {
-            if folder.is_some() {
-                return Err(ErrorCode::Unsupported.into());
-            }
             kind = OperationKind::Restore;
             if items.is_empty() {
                 return Err(ErrorCode::InvalidRequest.into());
             }
-            Box::new(Restore::new(&items)?)
+            target = folder.as_deref().map(place_of).transpose()?;
+            Box::new(Restore::new(&items, target.clone())?)
+        }
+        Operation::RestoreAll { scope } => {
+            kind = OperationKind::Restore;
+            Box::new(Restore::all(recycle::choose(&scope)?))
+        }
+        Operation::RestoreVersion {
+            version,
+            target: item,
+        } => {
+            kind = OperationKind::Restore;
+            let (version, item) = (from_text(&version)?, place_of(&item)?);
+            (rest, heavy) = (Some(Resolution::Replace), true);
+            sources = vec![item.clone()];
+            target = item.parent().map(Path::to_owned);
+            Box::new(RestoreVersion::new(version, item)?)
         }
         Operation::Purge { items } => {
             kind = OperationKind::Purge;
             Box::new(Purge::new(&items)?)
         }
         Operation::EmptyRecycleBin { scope } => {
-            if scope != RecycleScope::All {
-                return Err(ErrorCode::Unsupported.into());
-            }
             kind = OperationKind::Purge;
-            Box::new(EmptyRecycleBin)
+            Box::new(EmptyRecycleBin::new(recycle::choose(&scope)?))
         }
     };
     Ok(Plan {
@@ -299,6 +295,20 @@ pub fn plan(
         rest,
         passes: false,
     })
+}
+
+/// Refuses items of the recycle bin, see [`recycle::is_inside`].
+fn outside(paths: Vec<PathBuf>) -> Result<Vec<PathBuf>> {
+    match paths.iter().find(|path| recycle::is_inside(path)) {
+        Some(path) => Err(ErrorInfo::new(ErrorCode::InvalidRequest).at(shown(path))),
+        None => Ok(paths),
+    }
+}
+
+/// The path of a place for new items, which is not in the recycle bin.
+fn place_of(text: &str) -> Result<PathBuf> {
+    let mut paths = outside(vec![from_text(text)?])?;
+    paths.pop().ok_or_else(|| ErrorCode::Internal.into())
 }
 
 /// Undoes or repeats a change.
@@ -347,55 +357,4 @@ fn common_folder<'a>(items: impl IntoIterator<Item = &'a PathBuf>) -> Option<Pat
     folders
         .all(|folder| folder == Some(first))
         .then(|| first.to_owned())
-}
-
-/// Largest page of the recycle bin.
-const PAGE: usize = 200;
-
-/// `all` begins with the item that was deleted last.
-pub fn recycled(all: &[Recycled], limit: usize, after: Option<&str>) -> Result<RecycledItems> {
-    // The place follows the time, because items of one moment have the same.
-    let start = match after {
-        None => 0,
-        Some(after) => {
-            let (time, place) = after.split_once(' ').ok_or(ErrorCode::InvalidRequest)?;
-            let time: i64 = time.parse().map_err(|_| ErrorCode::InvalidRequest)?;
-            let place = from_text(place)?;
-            all.partition_point(|item| (item.deleted, &item.place) >= (time, &place))
-        }
-    };
-    let page = &all[start..all.len().min(start + limit.min(PAGE))];
-    let more = start + page.len() < all.len();
-    let next = page
-        .last()
-        .filter(|_| more)
-        .map(|item| format!("{} {}", item.deleted, shown(&item.place)));
-    Ok(RecycledItems {
-        items: page.iter().map(describe).collect(),
-        next,
-        total_items: u32::try_from(all.len()).unwrap_or(u32::MAX),
-        kinds: vec![],
-        total_bytes: all.iter().map(|item| item.size as f64).sum(),
-    })
-}
-
-fn describe(item: &Recycled) -> RecycledItem {
-    let extension = item.original.extension().and_then(|e| e.to_str());
-    RecycledItem {
-        id: shown(&item.place),
-        name: item
-            .original
-            .file_name()
-            .map_or_else(|| shown(&item.original), path_text),
-        original_path: shown(&item.original),
-        kind: if item.folder {
-            FileKind::Folder
-        } else {
-            extension.map_or(FileKind::Other, FileKind::of_extension)
-        },
-        size: Some(item.size as f64),
-        deleted_ms: crate::disk::since_1970(item.deleted),
-        original_folder_exists: false,
-        name_taken: false,
-    }
 }

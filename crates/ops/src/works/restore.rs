@@ -10,8 +10,12 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-/// Puts items of the recycle bin back where they were.
+/// Puts items of the recycle bin back where they were, or into a folder.
 pub struct Restore {
+    /// Drives whose bins are emptied by this.
+    roots: Vec<PathBuf>,
+    /// Folder for all items.
+    target: Option<PathBuf>,
     places: Vec<PathBuf>,
     entries: Vec<Entry>,
     /// Folders in the recycle bin whose contents went to an existing folder.
@@ -22,13 +26,28 @@ pub struct Restore {
 }
 
 impl Restore {
-    pub fn new(ids: &[String]) -> Result<Self> {
+    pub fn new(ids: &[String], target: Option<PathBuf>) -> Result<Self> {
         let places = ids.iter().map(|id| recycle::place(id));
-        Ok(Self::of(places.collect::<Result<_>>()?, recycle::original))
+        let restore = Self::of(places.collect::<Result<_>>()?, recycle::original);
+        Ok(restore.into_folder(target))
+    }
+
+    pub(super) fn into_folder(self, target: Option<PathBuf>) -> Self {
+        Self { target, ..self }
+    }
+
+    /// Everything that is in the bins of these drives when the work begins.
+    pub fn all(roots: Vec<PathBuf>) -> Self {
+        Self {
+            roots,
+            ..Self::of(vec![], recycle::original)
+        }
     }
 
     pub(super) fn of(places: Vec<PathBuf>, original: fn(&Path) -> Result<PathBuf>) -> Self {
         Self {
+            roots: vec![],
+            target: None,
             places,
             entries: vec![],
             folders: vec![],
@@ -37,44 +56,59 @@ impl Restore {
         }
     }
 
-    /// Creates folders that are gone in the meantime.
-    fn prepare(tools: &Tools<'_>, folder: &Path, known: &mut HashSet<PathBuf>) -> Result<()> {
-        let mut missing = vec![];
-        for folder in folder.ancestors() {
-            if known.contains(folder) {
-                break;
-            }
-            match tools.disk.facts(folder) {
-                Ok(_) => break,
-                Err(e) if e.kind() == ErrorKind::NotFound && folder.parent().is_some() => {
-                    missing.push(folder);
-                }
-                Err(e) => return Err(failed(&e, folder)),
-            }
+    /// What becomes of an item that was at `original`.
+    fn entry(&mut self, place: PathBuf, original: PathBuf) -> Entry {
+        let folder = self.target.as_ref();
+        let moved = folder.and_then(|folder| Some(folder.join(original.file_name()?)));
+        self.names.insert(place.clone(), original.clone());
+        Entry {
+            source: place,
+            target: moved.unwrap_or(original),
+            decision: None,
         }
-        for folder in missing.into_iter().rev() {
-            create_folder(tools, folder)?;
-        }
-        known.insert(folder.to_owned());
-        Ok(())
     }
+}
+
+/// Creates a folder with those above it that are missing. `known` are there.
+pub(super) fn prepare(
+    tools: &Tools<'_>,
+    folder: &Path,
+    known: &mut HashSet<PathBuf>,
+) -> Result<()> {
+    let mut missing = vec![];
+    for folder in folder.ancestors() {
+        if known.contains(folder) {
+            break;
+        }
+        match tools.disk.facts(folder) {
+            Ok(_) => break,
+            Err(e) if e.kind() == ErrorKind::NotFound && folder.parent().is_some() => {
+                missing.push(folder);
+            }
+            Err(e) => return Err(failed(&e, folder)),
+        }
+    }
+    for folder in missing.into_iter().rev() {
+        create_folder(tools, folder)?;
+    }
+    known.insert(folder.to_owned());
+    Ok(())
 }
 
 impl Work for Restore {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
         let mut errors = vec![];
         let mut entries = std::mem::take(&mut self.entries);
+        if !self.roots.is_empty() {
+            for item in recycle::list(&self.roots, &|| tools.control.check())? {
+                entries.push(self.entry(item.place, item.original));
+            }
+            self.roots.clear();
+        }
         for place in std::mem::take(&mut self.places) {
             tools.control.check()?;
             match (self.original)(&place) {
-                Ok(target) => {
-                    self.names.insert(place.clone(), target.clone());
-                    entries.push(Entry {
-                        source: place,
-                        target,
-                        decision: None,
-                    });
-                }
+                Ok(original) => entries.push(self.entry(place, original)),
                 Err(error) => {
                     count_one(tools);
                     errors.push(error);
@@ -95,7 +129,7 @@ impl Work for Restore {
             let mut ready = vec![];
             for entry in entries {
                 let folder = entry.target.parent().unwrap_or(&entry.target);
-                match Self::prepare(tools, folder, &mut known) {
+                match prepare(tools, folder, &mut known) {
                     Ok(()) => ready.push(entry),
                     Err(error) => {
                         tools.control.check()?;

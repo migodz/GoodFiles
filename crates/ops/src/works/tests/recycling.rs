@@ -1,7 +1,8 @@
 //! What needs a recycle bin, attributes of the test disk, or a fault at a certain step.
 
 use super::*;
-use crate::disk::portable::{Portable, READ_ONLY};
+
+const READ_ONLY: u32 = 1;
 
 #[test]
 fn recycling_records_every_place_and_reports_what_stays() {
@@ -23,7 +24,7 @@ fn recycling_records_every_place_and_reports_what_stays() {
     assert_eq!(outermost(items.into()), [place.at("a"), place.at("b")]);
 
     let file = place.put("file", "x");
-    let disk = Portable::new(None);
+    let disk = place.disk().with_bin(None);
     let mut work = Recycle::new(vec![file]);
     let (result, _) = place.run_on(&disk, &mut work, &Conflicts::new(None));
     assert_eq!(codes(&result.unwrap()), [ErrorCode::NoRecycleBin]);
@@ -32,13 +33,6 @@ fn recycling_records_every_place_and_reports_what_stays() {
 
 #[test]
 fn restoring_creates_missing_folders_and_asks_about_taken_names() {
-    /// `bin/0-a%b` came from `a/b`.
-    fn original(path: &Path) -> Result<PathBuf> {
-        let root = path.parent().and_then(Path::parent).unwrap();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        let path = name.split_once('-').unwrap().1.split('%');
-        Ok(path.fold(root.to_owned(), |path, part| path.join(part)))
-    }
     let place = Place::new();
     place.put("bin/0-gone%deep%x.txt", "x");
     place.put("bin/1-folder%inner.txt", "inner");
@@ -75,6 +69,13 @@ fn restoring_creates_missing_folders_and_asks_about_taken_names() {
     assert!(place.tree("bin").is_empty());
     let shown = lock(&notes.current);
     assert!(shown.iter().all(|path| !path.starts_with(place.at("bin"))));
+    // The new folders go with what is in them when this is undone.
+    let created = |path: &str| {
+        let path = place.at(path);
+        let is = |effect: &Effect| matches!(effect, Effect::Created { path: p, .. } if *p == path);
+        place.effects().iter().any(is)
+    };
+    assert!(created("gone") && created("gone/deep") && !created("bin"));
 }
 
 #[test]
@@ -83,12 +84,7 @@ fn attributes_change_where_they_differ_and_are_recorded() {
     for n in 0..(GROUP + 10) {
         place.put(&format!("a/{}/{n}", n % 7), "x");
     }
-    let read_only = |path: &str| {
-        fs::metadata(place.at(path))
-            .unwrap()
-            .permissions()
-            .readonly()
-    };
+    let read_only = |path: &str| is_read_only(&place.at(path));
     let set = |on| SetAttributes::new(vec![place.at("a")], Some(on), None, true);
     assert_eq!(place.run(&mut set(true)).0, []);
     assert_eq!(place.effects().len(), GROUP + 10);
@@ -98,10 +94,10 @@ fn attributes_change_where_they_differ_and_are_recorded() {
     assert!(matches!(
         place.effects()[..],
         [Effect::Attributes {
-            before: 0,
-            after: READ_ONLY,
+            before,
+            after,
             ..
-        }]
+        }] if after == before | READ_ONLY && after != before
     ));
     assert_eq!(place.run(&mut set(false)).0, []);
     assert!(!read_only("a/3/3") && !read_only("a/new"));

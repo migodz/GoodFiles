@@ -16,28 +16,32 @@ use std::os::windows::io::AsRawHandle;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 use windows::Win32::Foundation::{
-    ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_EXISTS, ERROR_HANDLE_EOF,
-    ERROR_INVALID_FUNCTION, ERROR_INVALID_PARAMETER, ERROR_NOT_SUPPORTED, ERROR_PRIVILEGE_NOT_HELD,
-    ERROR_SHARING_VIOLATION, GENERIC_WRITE, HANDLE, NTSTATUS, WIN32_ERROR,
+    ERROR_ALREADY_EXISTS, ERROR_CALL_NOT_IMPLEMENTED, ERROR_FILE_EXISTS, ERROR_FILE_NOT_FOUND,
+    ERROR_HANDLE_EOF, ERROR_INVALID_FUNCTION, ERROR_INVALID_LEVEL, ERROR_INVALID_PARAMETER,
+    ERROR_NO_MORE_FILES, ERROR_NOT_SUPPORTED, ERROR_PRIVILEGE_NOT_HELD, ERROR_SHARING_VIOLATION,
+    GENERIC_WRITE, HANDLE, NTSTATUS, WIN32_ERROR,
 };
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, COPY_FILE_COPY_SYMLINK, COPY_FILE_FAIL_IF_EXISTS,
     COPY_FILE_NO_BUFFERING, COPYPROGRESSROUTINE_PROGRESS, CopyFileExW, CreateDirectoryExW, DELETE,
-    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
+    FILE_ATTRIBUTE_ARCHIVE, FILE_ATTRIBUTE_DIRECTORY, FILE_ATTRIBUTE_HIDDEN, FILE_ATTRIBUTE_NORMAL,
     FILE_ATTRIBUTE_NOT_CONTENT_INDEXED, FILE_ATTRIBUTE_OFFLINE, FILE_ATTRIBUTE_PINNED,
-    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_SYSTEM, FILE_ATTRIBUTE_TAG_INFO,
-    FILE_ATTRIBUTE_TEMPORARY, FILE_ATTRIBUTE_UNPINNED, FILE_BASIC_INFO,
+    FILE_ATTRIBUTE_READONLY, FILE_ATTRIBUTE_REPARSE_POINT, FILE_ATTRIBUTE_SYSTEM,
+    FILE_ATTRIBUTE_TAG_INFO, FILE_ATTRIBUTE_TEMPORARY, FILE_ATTRIBUTE_UNPINNED, FILE_BASIC_INFO,
     FILE_DISPOSITION_FLAG_DELETE, FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE,
     FILE_DISPOSITION_FLAG_POSIX_SEMANTICS, FILE_DISPOSITION_INFO, FILE_DISPOSITION_INFO_EX,
     FILE_DISPOSITION_INFO_EX_FLAGS, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_NO_BUFFERING,
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_READ_ATTRIBUTES,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_FULL_DIR_INFO, FILE_ID_BOTH_DIR_INFO, FILE_ID_EXTD_DIR_INFO,
+    FILE_ID_INFO, FILE_INFO_BY_HANDLE_CLASS, FILE_LIST_DIRECTORY, FILE_READ_ATTRIBUTES,
     FILE_REMOTE_PROTOCOL_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_WRITE_ATTRIBUTES,
-    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx, FileIdInfo,
-    FileRemoteProtocolInfo, FindClose, FindFirstStreamW, FindNextStreamW, FindStreamInfoStandard,
-    FlushFileBuffers, GetFileInformationByHandle, GetFileInformationByHandleEx,
-    GetVolumeInformationByHandleW, LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS,
-    MOVEFILE_REPLACE_EXISTING, MoveFileExW, PROGRESS_CANCEL, PROGRESS_CONTINUE,
-    SetFileInformationByHandle, WIN32_FIND_STREAM_DATA,
+    FileAttributeTagInfo, FileBasicInfo, FileDispositionInfo, FileDispositionInfoEx,
+    FileFullDirectoryInfo, FileFullDirectoryRestartInfo, FileIdBothDirectoryInfo,
+    FileIdBothDirectoryRestartInfo, FileIdExtdDirectoryInfo, FileIdExtdDirectoryRestartInfo,
+    FileIdInfo, FileRemoteProtocolInfo, FindClose, FindFirstStreamW, FindNextStreamW,
+    FindStreamInfoStandard, FlushFileBuffers, GetFileInformationByHandle,
+    GetFileInformationByHandleEx, GetVolumeInformationByHandleW,
+    LPPROGRESS_ROUTINE_CALLBACK_REASON, MOVE_FILE_FLAGS, MOVEFILE_REPLACE_EXISTING, MoveFileExW,
+    PROGRESS_CANCEL, PROGRESS_CONTINUE, SetFileInformationByHandle, WIN32_FIND_STREAM_DATA,
 };
 use windows::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows::Win32::System::Ioctl::{FSCTL_GET_REPARSE_POINT, FSCTL_SET_REPARSE_POINT};
@@ -79,13 +83,22 @@ impl Disk for WindowsDisk {
     }
 
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
-        std::fs::read_dir(folder)?
-            .map(|entry| {
-                let entry = entry?;
-                // Comes with the name, without another call.
-                Ok((entry.file_name(), facts(&entry.metadata()?, None)))
-            })
-            .collect()
+        entries(&open_folder(folder)?, false)
+    }
+
+    fn list_followed(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
+        let file = OpenOptions::new()
+            .access_mode(FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+            .open(folder)?;
+        entries(&file, false)
+    }
+
+    fn list_judged(&self, folder: &Path, judged: &Facts) -> Result<Vec<(OsString, Facts)>> {
+        let file = open_folder(folder).map_err(|e| super::unlisted(&e, folder))?;
+        let failed = |e: io::Error| failed(&e, folder);
+        facts_of(&file).map_err(failed)?.must_be(judged, folder)?;
+        entries(&file, true).map_err(failed)
     }
 
     fn create_folder(&self, path: &Path, like: Option<&Path>) -> io::Result<()> {
@@ -241,6 +254,14 @@ impl Disk for WindowsDisk {
         set_basic(&file, 0, attributes)
     }
 
+    fn set_attributes_judged(&self, path: &Path, judged: &Facts, attributes: u32) -> Result<()> {
+        let failed = |e: io::Error| failed(&e, path);
+        let access = FILE_WRITE_ATTRIBUTES.0 | FILE_READ_ATTRIBUTES.0;
+        let file = open(path, access).map_err(failed)?;
+        facts_of(&file).map_err(failed)?.must_be(judged, path)?;
+        set_basic(&file, 0, attributes).map_err(failed)
+    }
+
     fn remove_file(&self, path: &Path, expected: &Facts) -> Result<()> {
         let error = |e: io::Error| failed(&e, path);
         // While this is open nobody can write, so nothing changes after the comparison.
@@ -262,6 +283,17 @@ impl Disk for WindowsDisk {
             return Err(ErrorKind::NotADirectory.into());
         }
         self.remove(file, path, &facts)
+    }
+
+    fn remove_folder_judged(&self, path: &Path, judged: &Facts) -> Result<()> {
+        let failed = |e: io::Error| failed(&e, path);
+        let file = open(path, DELETE.0 | FILE_READ_ATTRIBUTES.0).map_err(failed)?;
+        let facts = facts_of(&file).map_err(failed)?;
+        facts.must_be(judged, path)?;
+        if !facts.is_folder() {
+            return Err(failed(ErrorKind::NotADirectory.into()));
+        }
+        self.remove(file, path, &facts).map_err(failed)
     }
 
     fn recycle(&self, path: &Path) -> Result<PathBuf> {
@@ -562,6 +594,188 @@ fn streams(path: &Path) -> io::Result<Vec<OsString>> {
     }
 }
 
+/// Opens a folder for [`entries`], and no link that has its name.
+fn open_folder(path: &Path) -> io::Result<File> {
+    /// The server or the system leads on from there; the user sees an ordinary folder.
+    const DFS: [u32; 2] = [0x8000_000A, 0x8000_0012];
+    let access = FILE_LIST_DIRECTORY.0 | FILE_READ_ATTRIBUTES.0;
+    let file = open(path, access)?;
+    let own = facts_of(&file)?;
+    if !own.is_folder() {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    if own.attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0 {
+        return Ok(file);
+    }
+    // A sync service fills its folders when they are opened in the ordinary way.
+    let tag = tag_of(&file)?;
+    let file = OpenOptions::new()
+        .access_mode(access)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS.0)
+        .open(path)?;
+    if !DFS.contains(&tag) && !facts_of(&file)?.is_same_item(&own) {
+        return Err(ErrorKind::NotADirectory.into());
+    }
+    Ok(file)
+}
+
+/// Everything in an open folder. The names come with the facts, without another call for each.
+fn entries(folder: &File, numbered: bool) -> io::Result<Vec<(OsString, Facts)>> {
+    // The numbers of the items as `number_of` gets them; only as wide as the drive has them.
+    let volume = numbered
+        .then(|| volume_of(handle(folder)))
+        .flatten()
+        .filter(|(_, volume)| volume.numbers)
+        .map(|(number, _)| number);
+    let mut buffer = vec![0_u64; ENTRIES / 8];
+    let first = [
+        (FileIdExtdDirectoryRestartInfo, FileIdExtdDirectoryInfo),
+        (FileIdBothDirectoryRestartInfo, FileIdBothDirectoryInfo),
+        (FileFullDirectoryRestartInfo, FileFullDirectoryInfo),
+    ];
+    // Without numbers the one that every drive knows is as good.
+    let kinds = if volume.is_some() {
+        &first[..]
+    } else {
+        &first[1..]
+    };
+    for (number, (restart, next)) in kinds.iter().enumerate() {
+        let mut found = vec![];
+        let mut class = *restart;
+        loop {
+            // SAFETY: the buffer is passed with its length.
+            let read = unsafe {
+                let to = buffer.as_mut_ptr().cast();
+                GetFileInformationByHandleEx(handle(folder), class, to, ENTRIES as u32)
+            };
+            match read.map_err(error) {
+                Ok(()) => {}
+                Err(e) if is(&e, ERROR_NO_MORE_FILES) => return Ok(found),
+                // The root of an empty drive does not even have itself.
+                Err(e) if is(&e, ERROR_FILE_NOT_FOUND) && class == *restart => return Ok(found),
+                Err(e)
+                    if class == *restart
+                        && number + 1 < kinds.len()
+                        && (is_unknown(&e) || is(&e, ERROR_INVALID_LEVEL)) =>
+                {
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
+            class = *next;
+            // SAFETY: Windows filled the buffer with structures of the kind that was asked for.
+            unsafe {
+                let start = buffer.as_ptr().cast::<u8>();
+                if *next == FileIdExtdDirectoryInfo {
+                    read_entries::<FILE_ID_EXTD_DIR_INFO>(start, volume, &mut found);
+                } else if *next == FileIdBothDirectoryInfo {
+                    read_entries::<FILE_ID_BOTH_DIR_INFO>(start, volume, &mut found);
+                } else {
+                    read_entries::<FILE_FULL_DIR_INFO>(start, volume, &mut found);
+                }
+            }
+        }
+    }
+    Err(ErrorKind::Unsupported.into())
+}
+
+/// Bytes that are asked for at once. Servers accept no more.
+const ENTRIES: usize = 64 << 10;
+
+/// The kinds of structures that tell about an item in a folder.
+trait Entry {
+    const NAME: usize;
+    /// Offset of the next one, attributes, bytes of the name, and the tag of a link.
+    fn head(&self) -> (u32, u32, u32, u32);
+    /// Dates of creation and of the last change, and the size.
+    fn state(&self) -> (i64, i64, i64);
+    fn number(&self) -> u128;
+}
+
+macro_rules! entry {
+    ($kind:ident, $tag:ident, $number:expr) => {
+        impl Entry for $kind {
+            const NAME: usize = std::mem::offset_of!($kind, FileName);
+            fn head(&self) -> (u32, u32, u32, u32) {
+                let next = self.NextEntryOffset;
+                (next, self.FileAttributes, self.FileNameLength, self.$tag)
+            }
+            fn state(&self) -> (i64, i64, i64) {
+                (self.CreationTime, self.LastWriteTime, self.EndOfFile)
+            }
+            fn number(&self) -> u128 {
+                let number: fn(&Self) -> u128 = $number;
+                number(self)
+            }
+        }
+    };
+}
+
+entry!(FILE_ID_EXTD_DIR_INFO, ReparsePointTag, |entry| {
+    u128::from_le_bytes(entry.FileId.Identifier)
+});
+// Of a link, the size of the extended attributes is its tag.
+entry!(FILE_ID_BOTH_DIR_INFO, EaSize, |entry| {
+    entry.FileId.cast_unsigned().into()
+});
+entry!(FILE_FULL_DIR_INFO, EaSize, |_| 0);
+
+/// # Safety
+///
+/// `at` leads to a list of such structures as Windows writes it.
+unsafe fn read_entries<T: Entry>(
+    mut at: *const u8,
+    volume: Option<u64>,
+    found: &mut Vec<(OsString, Facts)>,
+) {
+    /// Such a tag says that the item stands for another name, as `std` tells links.
+    const LINK: u32 = 0x2000_0000;
+    loop {
+        // SAFETY: each structure is aligned, and is followed by its name.
+        let (entry, name) = unsafe {
+            let entry = &*at.cast::<T>();
+            let length = entry.head().2 as usize / 2;
+            let name = at.add(T::NAME).cast::<u16>();
+            (entry, std::slice::from_raw_parts(name, length))
+        };
+        let (next, attributes, _, tag) = entry.head();
+        let (created, modified, size) = entry.state();
+        if name != [DOT] && name != [DOT, DOT] {
+            let folder = attributes & FILE_ATTRIBUTE_DIRECTORY.0 != 0;
+            let link = attributes & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 && tag & LINK != 0;
+            let kind = match (link, folder) {
+                (true, folder) => ItemKind::Link { folder },
+                (false, true) => ItemKind::Folder,
+                (false, false) => ItemKind::File,
+            };
+            let number = |volume| FileId {
+                volume,
+                file: entry.number(),
+            };
+            let facts = Facts {
+                kind,
+                size: if kind == ItemKind::File {
+                    size.cast_unsigned()
+                } else {
+                    0
+                },
+                modified,
+                created,
+                attributes,
+                id: volume.map(number).filter(|id| id.file != 0),
+            };
+            found.push((OsString::from_wide(name), facts));
+        }
+        if next == 0 {
+            return;
+        }
+        // SAFETY: the next structure is that far away.
+        at = unsafe { at.add(next as usize) };
+    }
+}
+
+const DOT: u16 = b'.' as u16;
+
 /// Opens the item itself, also a folder or link, while others may use it in any way.
 fn open(path: &Path, access: u32) -> io::Result<File> {
     options(access).open(path)
@@ -832,7 +1046,7 @@ impl Block {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::paths::exact;
     use std::fs;
@@ -1372,7 +1586,7 @@ mod tests {
     }
 
     /// Owner and rights in the text form of Windows.
-    fn permissions(path: &Path) -> String {
+    pub fn permissions(path: &Path) -> String {
         use windows::Win32::Foundation::{HLOCAL, LocalFree};
         use windows::Win32::Security::Authorization::{
             ConvertSecurityDescriptorToStringSecurityDescriptorW, GetNamedSecurityInfoW,

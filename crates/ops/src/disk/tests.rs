@@ -398,3 +398,87 @@ fn an_error_while_copying_comes_after_the_beginning() {
         fs::remove_file(place.at("copy")).unwrap();
     }
 }
+
+#[test]
+fn a_list_has_every_item_as_its_facts_tell_it() {
+    let place = Place::new();
+    let folder = place.folder("folder");
+    // More than the system hands over at once.
+    for number in 0..700 {
+        let name = format!("{number} {}", "名".repeat(number % 80));
+        fs::write(folder.join(name), "x".repeat(number % 7)).unwrap();
+    }
+    place.folder("folder/inner");
+    place.put("folder/read only", "x");
+    let locked = place.at("folder/read only");
+    place.disk.set_attributes(&locked, READ_ONLY).unwrap();
+    let judged = place.disk.facts(&folder).unwrap();
+    let plain = place.disk.list(&folder).unwrap();
+    let numbered = place.disk.list_judged(&folder, &judged).unwrap();
+    assert_eq!((plain.len(), numbered.len()), (702, 702));
+    for ((name, plain), (other, numbered)) in plain.iter().zip(&numbered) {
+        let facts = place.disk.facts(&folder.join(name)).unwrap();
+        assert_eq!((name, facts), (other, *numbered));
+        assert_eq!(Facts { id: None, ..facts }, *plain);
+    }
+    assert_eq!(place.disk.list(&place.folder("empty")).unwrap(), []);
+    let missing = place.disk.list(&place.at("gone")).unwrap_err();
+    assert_eq!(missing.kind(), ErrorKind::NotFound);
+    assert!(place.disk.list(&locked).is_err());
+    place.disk.set_attributes(&locked, 0).unwrap();
+}
+
+#[test]
+fn a_folder_is_only_listed_through_a_link_when_that_is_wanted() {
+    let place = Place::new();
+    place.folder("folder");
+    place.put("folder/a", "a");
+    place.put("file", "");
+    let Some([_, link, _]) = place.links() else {
+        return;
+    };
+    let error = place.disk.list(&link).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::NotADirectory);
+    let found = place.disk.list_followed(&link).unwrap();
+    assert_eq!(found, place.disk.list(&place.at("folder")).unwrap());
+    let judged = place.disk.facts(&place.at("folder")).unwrap();
+    let error = place.disk.list_judged(&link, &judged).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Changed);
+}
+
+#[test]
+fn what_took_the_name_of_a_judged_item_stays_as_it_is() {
+    let place = Place::new();
+    for name in ["a", "b"] {
+        place.folder(name);
+    }
+    let judged = place.disk.facts(&place.at("a")).unwrap();
+    // The contents may change.
+    place.put("a/x", "x");
+    assert_eq!(
+        place
+            .disk
+            .list_judged(&place.at("a"), &judged)
+            .unwrap()
+            .len(),
+        1
+    );
+    fs::remove_file(place.at("a/x")).unwrap();
+    fs::rename(place.at("a"), place.at("c")).unwrap();
+    fs::rename(place.at("b"), place.at("a")).unwrap();
+    let a = place.at("a");
+    let code = |error: ErrorInfo| error.code;
+    let disk = &place.disk;
+    let changed = ErrorCode::Changed;
+    assert_eq!(disk.list_judged(&a, &judged).map_err(code), Err(changed));
+    let set = disk.set_attributes_judged(&a, &judged, READ_ONLY);
+    assert_eq!(set.map_err(code), Err(changed));
+    let removed = disk.remove_folder_judged(&a, &judged);
+    assert_eq!(removed.map_err(code), Err(changed));
+    assert_eq!(place.names(), ["a", "c"]);
+    // By its new name it is the same.
+    let c = place.at("c");
+    disk.set_attributes_judged(&c, &judged, 0).unwrap();
+    disk.remove_folder_judged(&c, &judged).unwrap();
+    assert_eq!(place.names(), ["a"]);
+}
