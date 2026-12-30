@@ -235,17 +235,6 @@ const report = (host: MockHost): void =>
     more: false,
   });
 
-/** What the names in the samples are read like, for finding them by typing. */
-const INITIALS: Record<string, string> = {
-  待审核: "dsh",
-  已定稿: "ydg",
-  印刷: "ys",
-  重要: "zy",
-  参考: "ck",
-  已归档: "ygd",
-  待补拍: "dbp",
-};
-
 if (state === "tags-new" || state === "tags-merge") {
   const stop = useTags.subscribe(({ tags, loaded }) => {
     const [tag] = tags;
@@ -310,11 +299,4 @@ export default {
     report(host);
     return {};
   },
-  "search.matchTexts": ({ text, candidates }) => ({
-    matches: candidates.flatMap((name, candidate) => {
-      const typed = text.toLowerCase();
-      const fits = name.toLowerCase().startsWith(typed) || INITIALS[name]?.startsWith(typed);
-      return fits ? [{ candidate, method: "exact" as const, highlights: [] }] : [];
-    }),
-  }),
 } satisfies MockHandlers;

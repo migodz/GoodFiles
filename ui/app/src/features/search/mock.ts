@@ -2,6 +2,8 @@ import type { FileKind, ItemRef, SearchHit, SearchResults } from "@goodfiles/con
 import { HostError } from "../../core/bridge";
 import type { MockHandlers } from "../../core/mock";
 import { now, startParams } from "../../core/params";
+import { archivePreview } from "../operations/mock-archives";
+import { nameOf as nameOfItem, sampleVisual } from "../operations/mock-pictures";
 import { sampleMatch } from "./sample-match";
 
 const pictures = import.meta.glob<string>(
@@ -98,10 +100,10 @@ let history = ["no-history", "nothing-yet"].includes(startParams.state ?? "")
   ? []
   : ["画册版式", "报价 2026", "扫描件"];
 const RECENT = [
-  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false },
-  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false },
-  { path: "D:\\工作\\秋季画册项目\\样片", folder: true },
-];
+  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false, kind: "document" },
+  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false, kind: "spreadsheet" },
+  { path: "D:\\工作\\秋季画册项目\\样片", folder: true, kind: "folder" },
+] as const;
 let failures = startParams.state === "search-fails" ? 1 : 0;
 
 /**
@@ -145,11 +147,11 @@ export default {
     history = [];
     return {};
   },
-  "library.recent": ({ limit }) => ({
-    items: (startParams.state === "nothing-yet" ? [] : RECENT)
-      .slice(0, limit)
-      .map((item) => ({ ...item, openedMs: now().getTime() })),
-  }),
+  "library.recent": ({ limit }) => {
+    const all = startParams.state === "nothing-yet" ? [] : RECENT;
+    const items = all.slice(0, limit).map((item) => ({ ...item, openedMs: now().getTime() }));
+    return { items, total: all.length };
+  },
   "library.recordOpened": () => ({}),
   "shell.open": ({ items: [item] }) => {
     if (item?.kind === "path" && item.path.startsWith("\\\\")) {
@@ -159,7 +161,9 @@ export default {
   },
   "media.visuals": ({ items }) => ({
     items: items.map((item) => {
-      const { picture } = fileAt(item) ?? {};
+      const found = fileAt(item);
+      if (!found) return sampleVisual(item);
+      const { picture } = found;
       const url = picture ? pictureNamed(picture) : null;
       return { url, width: 600, height: 400, durationMs: null };
     }),
@@ -168,7 +172,7 @@ export default {
   "media.preview": async ({ item }) => {
     if (startParams.state === "preview-slow") await pause(600);
     const found = fileAt(item);
-    if (!found) return { kind: "none" };
+    if (!found) return nameOfItem(item).endsWith(".zip") ? archivePreview() : { kind: "none" };
     if (found.kind === "folder") return { kind: "folder", items: 24, bytes: 380 * MB };
     if (found.kind === "document") return { kind: "pages", url: page(), count: 6, outline: [] };
     const url = found.picture && pictureNamed(found.picture);

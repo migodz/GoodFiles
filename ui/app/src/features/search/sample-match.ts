@@ -2,15 +2,15 @@
 // characters that are in it, and answers in the order of the sample.
 import type { MatchMethod, TextRange } from "@goodfiles/contracts";
 
-const SOUNDS = `an按 ban版 bao报 bi闭笔 biao标 bing并 bu部布 cai材采 ce侧册测 cha查 chan产 cheng称成
-chu出 da大打 dan单 dao到 dian点 du读 duan端 fang方访 feng风封 ge个格 gu谷 guan关管 gui归 guo国
-hai海 he合和 hou后 hu互 hua画划花 huan换 huo活或 ji计激级集辑记 jia夹架 jian件建间剪 jiang江 jiao交
-jie介节 jin进金 kai开 lan栏览 lei类 li历理 liao料 lin林 lu录率 man满 mei媒美 men门 mian面 ming名命
+const SOUNDS = `an按 ban版 bao报 bi闭笔 biao标 bing并 bu部布补 cai材采 can参 ce侧册测 cha查 chan产 cheng称成
+chu出 da大打 dai待 dan单 dang档 dao到 dian点 du读 ding定 duan端 fang方访 feng风封 gao稿 ge个格 gu谷 guan关管 gui归 guo国
+hai海 he合和核 hou后 hu互 hua画划花 huan换 huo活或 ji计激级集辑记 jia夹架 jian件建间剪 jiang江 jiao交
+jie介节 jin进金 kai开 kao考 lan栏览 lei类 li历理 liao料 lin林 lu录率 man满 mei媒美 men门 mian面 ming名命
 mo模 mu目 nei内 pai排拍 pan盘 pian片 ping屏 qi期企 qian签前 qie切 qing清 qiu秋 qu取区 quan全 ri日
-sao扫 se色 shan山 shang上 she设摄 shi示式事试 shou收 shu书 shua刷 shui水 su素 suo搜索 ta塔 ti题 ting停
+sao扫 se色 shan山 shang上 she设摄 shen审 shi示式事试 shou收 shu书 shua刷 shui水 su素 suo搜索 ta塔 ti题 ting停
 tong同 tu图 tui退 wan湾 wang网 wei尾 wen文 wu物 xi西 xia下厦 xian显限 xiang项享像 xiao小 xin新 xiu修
-xu序续 xuan选 yan研 yang样 yao要 ye页业 yi一移 yin隐引音印 ying映影 yong用 yu域与预 yuan源 yuan源 zai在
-zan暂 zhai摘 zhan展 zhe折 zhi止纸 zhong中 zhuan转 zhuang装 zi资 ze择 cang藏 ling令 qiu球 guo果`;
+xu序续 xuan选 yan研 yang样 yao要 ye页业 yi一移已 yin隐引音印 ying映影 yong用 yu域与预 yuan源 yuan源 zai在
+zan暂 zhai摘 zhan展 zhe折 zhi止纸 zhong中重 zhuan转 zhuang装 zi资 ze择 cang藏 ling令 qiu球 guo果`;
 
 const soundOf = new Map(
   SOUNDS.split(/\s+/).flatMap((group) => {
