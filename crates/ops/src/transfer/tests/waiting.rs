@@ -221,32 +221,38 @@ fn space_is_looked_for_before_anything_is_written() {
     assert_eq!(place.files("a").len(), 0);
 }
 
-/// Each drive is told only what is missing on itself.
+/// Each drive is told only what is missing on itself, before the first copy and later.
 #[test]
 fn space_is_needed_only_for_what_goes_to_the_same_drive() {
-    let place = Place::new();
-    place.put("a/x", "12345");
-    place.put("a/f/y", "1234567");
-    place.put("a/z", "123");
-    for folder in ["b", "c"] {
-        fs::create_dir(place.at(folder)).unwrap();
+    for (claimed, free, missing) in [(None, 6, 2.0), (Some(1000), 0, 8.0)] {
+        let place = Place::new();
+        place.put("a/x", "12345");
+        place.put("a/f/y", "1234567");
+        place.put("a/z", "123");
+        for folder in ["b", "c"] {
+            fs::create_dir(place.at(folder)).unwrap();
+        }
+        let disk = Frail::new(place.drives());
+        disk.has_in(&place.at("b"), free);
+        if let Some(claimed) = claimed {
+            disk.claims_at_first(claimed);
+        }
+        let entries = [("a/x", "b/x"), ("a/f", "c/f"), ("a/z", "b/z")];
+        let entries = entries.map(|(source, target)| place.entry(source, target));
+        let conflicts = asking();
+        let way = Way { workers: 1, ..COPY };
+        let (outcome, _) = beside(&disk, way, entries.into(), &conflicts, |control, _| {
+            until(&|| control.is_paused());
+            let Some(PauseReason::DiskFull { missing_bytes, .. }) = control.paused() else {
+                panic!("{:?}", control.paused());
+            };
+            assert_eq!(missing_bytes, missing);
+            disk.has(None);
+            control.resume();
+        });
+        assert!(outcome.failures.is_empty());
+        assert_eq!(place.text("c/f/y"), "1234567");
     }
-    let disk = Frail::new(place.drives());
-    disk.has_in(&place.at("b"), 6);
-    let entries = [("a/x", "b/x"), ("a/f", "c/f"), ("a/z", "b/z")];
-    let entries = entries.map(|(source, target)| place.entry(source, target));
-    let conflicts = asking();
-    let (outcome, _) = beside(&disk, COPY, entries.into(), &conflicts, |control, _| {
-        until(&|| control.is_paused());
-        let Some(PauseReason::DiskFull { missing_bytes, .. }) = control.paused() else {
-            panic!("{:?}", control.paused());
-        };
-        assert_eq!(missing_bytes, 2.0);
-        disk.has(None);
-        control.resume();
-    });
-    assert!(outcome.failures.is_empty());
-    assert_eq!(place.text("c/f/y"), "1234567");
 }
 
 #[test]
