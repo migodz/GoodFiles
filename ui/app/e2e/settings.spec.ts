@@ -226,7 +226,7 @@ test("a choice of a setting can be found as well", async ({ page }) => {
 });
 
 test("Enter waits for the results of what has been typed", async ({ page }) => {
-  await start(page, { settings: "settings.appearance", state: "slow-search" });
+  await start(page, { settings: "settings.appearance", state: "match-slow" });
   await expect(tab(page)).toBeFocused();
   await page.keyboard.press("Control+f");
   await expect(search(page)).toBeFocused();
@@ -239,7 +239,7 @@ test("Enter waits for the results of what has been typed", async ({ page }) => {
 });
 
 test("closing the settings gives up a search that is still running", async ({ page }) => {
-  await start(page, { settings: "settings.appearance", state: "slow-search" });
+  await start(page, { settings: "settings.appearance", state: "match-slow" });
   // The window is still fading out when the search answers.
   await page.addStyleTag({ content: ":root { --motion-fast: 1s !important; }" });
   await search(page).fill("动态");
@@ -251,7 +251,7 @@ test("closing the settings gives up a search that is still running", async ({ pa
 });
 
 test("Enter also waits when the same text is typed again", async ({ page }) => {
-  await start(page, { settings: "settings.appearance", state: "slow-search" });
+  await start(page, { settings: "settings.appearance", state: "match-slow" });
   await search(page).fill("动态");
   await expect(page.getByRole("option")).toHaveCount(1);
   await page.keyboard.press("Escape");
