@@ -151,7 +151,7 @@ function WindowControls() {
   const [maximized, setMaximized] = useState(false);
   useEffect(() => on("app.windowStateChanged", (state) => setMaximized(state.maximized)), []);
   const controls = [
-    { action: "minimize", label: t("frame.minimize"), shape: <path d="M1 6h10" /> },
+    { action: "minimize", label: t("frame.minimize"), shape: <path d="M1.5 6.5h9" /> },
     {
       action: "toggleMaximize",
       label: t(maximized ? "frame.restore" : "frame.maximize"),

@@ -471,8 +471,7 @@ impl Window {
 
     fn apply_theme(&self) {
         let dark = BOOL::from(environment::prefers_dark());
-        // No line around the window: its shadow is enough.
-        let no_border = 0xFFFF_FFFEu32;
+        let border = colors::border(dark.as_bool());
         // SAFETY: both values live until the calls return and have the expected sizes.
         unsafe {
             let _ = DwmSetWindowAttribute(
@@ -484,7 +483,7 @@ impl Window {
             let _ = DwmSetWindowAttribute(
                 self.handle,
                 DWMWA_BORDER_COLOR,
-                (&raw const no_border).cast(),
+                (&raw const border).cast(),
                 size_of::<u32>() as u32,
             );
             let _ = InvalidateRect(Some(self.handle), None, true);

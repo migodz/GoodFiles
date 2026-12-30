@@ -21,6 +21,11 @@
     overlay var(--motion-normal) allow-discrete;
 }
 
+/* Above a dark page, a darker panel would look like a hole. */
+:global([data-theme="dark"]) .dialog {
+  background: var(--surface-raised);
+}
+
 .dialog[open] {
   opacity: 1;
   transform: none;
@@ -39,4 +44,5 @@
 
 .dialog > nav {
   height: 100%;
+  background: none;
 }

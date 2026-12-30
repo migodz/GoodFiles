@@ -36,6 +36,7 @@ import {
 import { SlotContent } from "../../core/app";
 import { runCommand, useCommandEnabled } from "../../core/commands";
 import { useText } from "../../core/environment";
+import { useLocationName } from "../../core/locations";
 import type { Place } from "../../core/navigation";
 import css from "./folder-page.module.css";
 import { formatDate } from "./format-date";
@@ -74,10 +75,12 @@ export function FolderPage({ place }: { place: Extract<Place, { kind: "folder" }
   // Together with the effect above, so that the page of another tab opens its folder after this.
   useLayoutEffect(() => closeFolder, []);
 
-  // The previous folder stays complete until the next one can be drawn. Title and path share
-  // these names, so a drive's own name is put in here for both.
+  // The previous folder stays complete until the next one can be drawn.
   const shown = opened?.path ?? path ?? place.path;
-  const crumbs = opened?.breadcrumbs ?? breadcrumbsOf(shown);
+  const [root, ...below] = opened?.breadcrumbs ?? breadcrumbsOf(shown);
+  // Title and path show a drive by its own name, as the sidebar does.
+  const rootName = useLocationName(root?.path ?? "");
+  const crumbs = root ? [{ ...root, label: rootName ?? root.label }, ...below] : [];
   const title = crumbs.at(-1)?.label ?? shown;
   const rows = listing?.rows ?? 0;
   const reading = loading || listing?.complete === false;

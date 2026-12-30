@@ -63,7 +63,7 @@ test("the keyboard opens folders and returns to the same item", async ({ page })
   await page.keyboard.press("Backspace");
   await expect(selected(page)).toContainText("归档");
   await page.keyboard.press("Alt+ArrowUp");
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("D:");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Data (D:)");
 });
 
 test("several files can be selected with the mouse and the keyboard", async ({ page }) => {
@@ -158,8 +158,8 @@ test("another folder starts at the top, and going back restores the position", a
   await page.locator("#folder-row-0").waitFor();
   const top = () => scrollerOf(page).evaluate((view) => view.scrollTop);
   await scrollerOf(page).evaluate((view) => view.scrollTo({ top: 6000 }));
-  await page.getByRole("button", { name: "Data (D:)" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("D:");
+  await page.getByRole("button", { name: "Data (D:) 412 GB" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Data (D:)");
   expect(await top()).toBe(0);
   await page.keyboard.press("Alt+ArrowLeft");
   await expect(page.getByRole("heading", { level: 1 })).toHaveText("工作");
@@ -219,8 +219,8 @@ test("going back restores all selected items and the current one", async ({ page
   await row(page, "封面设计").click();
   await row(page, "图片清单").click({ modifiers: ["Control"] });
   const current = await page.getByRole("grid").getAttribute("aria-activedescendant");
-  await page.getByRole("button", { name: "Data (D:)" }).click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("D:");
+  await page.getByRole("button", { name: "Data (D:) 412 GB" }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Data (D:)");
   await expect(selected(page)).toHaveCount(0);
   await page.keyboard.press("Alt+ArrowLeft");
   await expect(selected(page)).toHaveCount(2);
@@ -341,7 +341,7 @@ test("a folder that is gone offers its parent first", async ({ page }) => {
   const actions = page.getByRole("alert").getByRole("button");
   await expect(actions).toHaveText(["打开上级文件夹", "重试"]);
   await actions.first().click();
-  await expect(page.getByRole("heading", { level: 1 })).toHaveText("D:");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText("Data (D:)");
 });
 
 test("dragging the scroll bar always shows rows", async ({ page }) => {
@@ -416,7 +416,7 @@ test("switching tabs draws the rows of the other folder", async ({ page }) => {
   await page.locator("#folder-row-0").waitFor();
   await page.keyboard.press("Control+t");
   await expect(page.getByRole("tab")).toHaveCount(2);
-  await page.getByRole("button", { name: "Data (D:)" }).click();
+  await page.getByRole("button", { name: "Data (D:) 412 GB" }).click();
   await expect(page.getByRole("heading", { level: 1 })).not.toHaveText("工作");
   await expect(page.locator("#folder-row-0")).toBeVisible();
   await page.keyboard.press("Control+Tab");
