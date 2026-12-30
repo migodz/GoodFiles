@@ -85,13 +85,38 @@ async function withRights(operation: Operation, status: OperationStatus): Promis
 const PATIENCE_MS = 5000;
 
 /** Selects them as soon as the list has them, unless the reader has gone on to something else. */
-export function selectCreated({ created }: Outcome): void {
+export const selectCreated = ({ created }: Outcome): void => {
   const folder = openedFolder();
-  if (!folder) return;
-  const here = folder.path.replace(/\\+$/, "").toLowerCase();
+  if (folder) selectIn(folder.path, created);
+};
+
+/** The same in the folder that is about to open. */
+export function selectWhenListed(paths: readonly string[]): void {
+  const [first] = paths;
+  if (!first) return;
+  const wanted = norm(parentPath(first));
+  const look = (): boolean => {
+    const folder = openedFolder();
+    if (!folder || norm(folder.path) !== wanted) return false;
+    selectIn(folder.path, paths);
+    return true;
+  };
+  if (look()) return;
+  const stop = useFolder.subscribe(() => {
+    if (!look()) return;
+    stop();
+    clearTimeout(timer);
+  });
+  const timer = setTimeout(stop, PATIENCE_MS);
+}
+
+const norm = (path: string) => path.replace(/\\+$/, "").toLowerCase();
+
+function selectIn(folder: string, created: readonly string[]): void {
+  const here = norm(folder);
   const names = new Set(
     created
-      .filter((path) => parentPath(path).replace(/\\+$/, "").toLowerCase() === here)
+      .filter((path) => norm(parentPath(path)) === here)
       .map((path) => path.slice(path.lastIndexOf("\\") + 1)),
   );
   if (names.size === 0) return;

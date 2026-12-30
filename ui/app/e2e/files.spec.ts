@@ -122,3 +122,14 @@ test("an archive offers to be unpacked, and an empty place what belongs to the f
   await expect(item(page, "Refresh")).toBeVisible();
   await expect(item(page, "Delete")).toHaveCount(0);
 });
+
+test("types of installed apps can be made, the well-known ones first", async ({ page }) => {
+  await open(page);
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await expect(item(page, "Word document")).toBeVisible();
+  const names = await page.getByRole("menuitem").allInnerTexts();
+  const order = ["Markdown document", "Word document", "Excel workbook", "PowerPoint presentation"];
+  expect(names.slice(2, 6)).toEqual(order);
+  await item(page, "Word document").click();
+  await expect(selected(page)).toContainText("New Word document.docx");
+});

@@ -14,7 +14,6 @@ import {
   LinkSimple,
   Scissors,
   ShareNetwork,
-  ShieldCheck,
   Trash,
 } from "@phosphor-icons/react";
 import { useEnvironment } from "../../core/environment";
@@ -23,6 +22,7 @@ import { showError } from "../../core/notice";
 import {
   compress,
   copyPath,
+  createShortcut,
   extractHere,
   newFile,
   newFolder,
@@ -41,6 +41,7 @@ import { deletePermanently, recycle } from "./deletion";
 import { NewButton } from "./new-button";
 import { Overlay } from "./overlay";
 import { canWrite, countSelected, openedFolder, selectedKinds, watch } from "./selected";
+import { systemCommands } from "./system";
 import { followTasks } from "./tasks";
 import { reverse } from "./undo";
 
@@ -81,6 +82,7 @@ export default defineFeature({
       shortcuts: ["Ctrl+Y", "Ctrl+Shift+Z"],
       run: () => reverse("ops.redo"),
     },
+    ...files(systemCommands),
     ...files([
       { id: "operations.open", icon: ArrowSquareOut, enabled: any, run: () => open() },
       {
@@ -89,12 +91,6 @@ export default defineFeature({
         shortcuts: ["Ctrl+Shift+Enter"],
         enabled: () => any() && selectedKinds().has("folder"),
         run: openInTabs,
-      },
-      {
-        id: "operations.runAsAdmin",
-        icon: ShieldCheck,
-        enabled: () => countSelected() === 1 && only("application"),
-        run: () => open(true),
       },
       {
         id: "operations.cut",
@@ -163,6 +159,11 @@ export default defineFeature({
         shortcuts: ["Shift+Delete"],
         enabled: anyToChange,
         run: deletePermanently,
+      },
+      {
+        id: "operations.createShortcut",
+        enabled: anyToChange,
+        run: createShortcut,
       },
       {
         id: "operations.newFolder",

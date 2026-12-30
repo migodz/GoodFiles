@@ -26,16 +26,21 @@ export async function paste(into?: string): Promise<void> {
   const target = into ?? openedFolder()?.path;
   if (!target) return;
   // Not what was reported last: another app can have changed it a moment ago.
-  const { paths, effect } = await call("shell.clipboard");
+  const { paths, effect, version } = await call("shell.clipboard");
   if (paths.length === 0) return;
+  const pasted = async (outcome: Outcome) => {
+    selectCreated(outcome);
+    // Empties the clipboard after "cut", unless something was left behind.
+    if (outcome.status.state === "done") await call("shell.finishPaste", { version, effect });
+  };
   if (effect === "move") {
     // They are there already.
     if (paths.every((path) => samePath(parentPath(path), target))) return;
     const items = paths.map(pathRef);
-    selectCreated(await perform({ kind: "move", items, target, options: ASK }));
+    await pasted(await perform({ kind: "move", items, target, options: ASK }));
   } else {
     const items = paths.map(pathRef);
-    selectCreated(await perform({ kind: "copy", items, target, options: ASK }));
+    await pasted(await perform({ kind: "copy", items, target, options: ASK }));
   }
 }
 
@@ -45,6 +50,13 @@ export async function pasteShortcut(): Promise<void> {
   if (!target || paths.length === 0) return;
   const items = paths.map(pathRef);
   selectCreated(await perform({ kind: "createShortcut", items, target }));
+}
+
+/** Beside each of them. */
+export async function createShortcut(): Promise<void> {
+  const target = openedFolder()?.path;
+  if (!target) return;
+  selectCreated(await perform({ kind: "createShortcut", items: selectedRefs(), target }));
 }
 
 export async function transferTo(kind: "copy" | "move"): Promise<void> {
@@ -107,10 +119,10 @@ export async function newFolder(withSelected = false): Promise<void> {
   }));
 }
 
-export async function newFile(name: string): Promise<void> {
+export async function newFile(name: string, template: string | null = null): Promise<void> {
   const parent = openedFolder()?.path;
   if (!parent) return;
-  await create(name, false, (free) => ({ kind: "createFile", parent, name: free, template: null }));
+  await create(name, false, (free) => ({ kind: "createFile", parent, name: free, template }));
 }
 
 export async function newFromClipboard(): Promise<void> {
@@ -119,11 +131,11 @@ export async function newFromClipboard(): Promise<void> {
   selectCreated(await perform({ kind: "createFromClipboard", parent, name: null }));
 }
 
-export async function open(elevated = false): Promise<void> {
+export async function open(): Promise<void> {
   const entries = selectedEntries();
   const folders = entries.filter(({ kind }) => kind === "folder");
   const files = selectedRefs().filter((_, i) => entries[i]?.kind !== "folder");
-  if (files.length > 0) await call("shell.open", { items: files, app: null, elevated });
+  if (files.length > 0) await call("shell.open", { items: files, app: null });
   const [first] = folders;
   if (first && entries.length === 1) navigate.to({ kind: "folder", path: first.path });
   else openInTabs();

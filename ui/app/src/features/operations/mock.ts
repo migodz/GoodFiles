@@ -32,7 +32,7 @@ let records = sampleRecords(startParams.state);
 let lastTask = 100;
 openSampleMenu(startParams.state);
 if (startParams.state?.startsWith("conflict") && tasks.has(3)) reviewConflicts(3);
-let clipboard: ClipboardFiles = { paths: [], effect: "copy" };
+let clipboard: ClipboardFiles = { paths: [], effect: "copy", version: 0, content: null };
 let limit: number | null = null;
 
 const KINDS: Partial<Record<Operation["kind"], OperationKind>> = {
@@ -128,12 +128,42 @@ export default {
   "shell.clipboard": () => clipboard,
   "shell.setClipboard": ({ items, effect }, host) => {
     // Entries of the sample folder have no path here; the names do not matter for the menu.
-    clipboard = { paths: items.map((_, i) => `D:\\工作\\项目 ${i + 1}.txt`), effect };
+    clipboard = {
+      paths: items.map((_, i) => `D:\\工作\\项目 ${i + 1}.txt`),
+      effect,
+      version: clipboard.version + 1,
+      content: null,
+    };
     host.emit("shell.clipboardChanged", clipboard);
     return {};
   },
   "shell.setClipboardText": () => ({}),
+  "shell.finishPaste": ({ effect }, host) => {
+    if (effect === "move") {
+      clipboard = { ...clipboard, paths: [], version: clipboard.version + 1 };
+      host.emit("shell.clipboardChanged", clipboard);
+    }
+    return {};
+  },
   "shell.open": () => ({}),
+  "shell.performAction": () => ({ drive: null }),
+  "shell.showSystemMenu": () => ({ command: null }),
+  "shell.shortcut": () => ({
+    target: "D:\\工作\\秋季画册项目\\印刷素材.zip",
+    arguments: "",
+    startIn: "",
+    comment: "",
+    window: "normal",
+  }),
+  "shell.newFileTypes": () => ({
+    types: [
+      { extension: ".accdb", label: "Microsoft Access 数据库", icon: null, template: null },
+      { extension: ".docx", label: "Microsoft Word 文档", icon: null, template: null },
+      { extension: ".pptx", label: "Microsoft PowerPoint 演示文稿", icon: null, template: null },
+      { extension: ".txt", label: "文本文档", icon: null, template: null },
+      { extension: ".xlsx", label: "Microsoft Excel 工作表", icon: null, template: null },
+    ],
+  }),
   "shell.share": () => ({}),
   "shell.invokeVerb": () => ({}),
   "shell.pick": () => ({ path: "D:\\工作\\归档" }),
@@ -143,7 +173,9 @@ export default {
       apps: ["Adobe Acrobat", "Microsoft Edge", "Google Chrome"].map((name, i) => ({
         id: name,
         name,
+        default: i === 0,
         recommended: i === 0,
+        icon: null,
       })),
     };
   },

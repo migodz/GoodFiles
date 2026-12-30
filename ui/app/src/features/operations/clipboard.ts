@@ -3,7 +3,12 @@ import type { ClipboardFiles } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
 
-export const useClipboard = create<ClipboardFiles>(() => ({ paths: [], effect: "copy" }));
+export const useClipboard = create<ClipboardFiles>(() => ({
+  paths: [],
+  effect: "copy",
+  version: 0,
+  content: null,
+}));
 
 export async function followClipboard(): Promise<void> {
   let changed = false;

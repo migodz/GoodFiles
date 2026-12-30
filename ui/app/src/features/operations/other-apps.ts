@@ -3,8 +3,10 @@ import type { ItemRef, OpenWithApp, ShellMenu, ShellVerb } from "@goodfiles/cont
 import { type MenuEntry, Spinner } from "@goodfiles/kit";
 import { createElement, useEffect, useState } from "react";
 import { call } from "../../core/bridge";
+import { tidyEntries } from "../../core/command-items";
 import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
+import { openedFolder } from "./selected";
 
 /** Read once the menu is on screen, which never waits for it. */
 export function useOtherApps(selected: () => ItemRef[], withApps: boolean) {
@@ -19,7 +21,7 @@ export function useOtherApps(selected: () => ItemRef[], withApps: boolean) {
     const timer = setTimeout(() => {
       const items = selected();
       const none = { menu: 0, verbs: [] };
-      void call("shell.menu", { items })
+      void call("shell.menu", { items, folder: openedFolder()?.path ?? null })
         .catch(() => none)
         .then((found) => !closed && setMenu(found));
       if (!withApps) return;
@@ -43,23 +45,42 @@ export function useOtherApps(selected: () => ItemRef[], withApps: boolean) {
   ];
   const nothing: MenuEntry[] = [{ id: "nothing", label: t("operations.noApps"), disabled: true }];
   const filled = (entries: MenuEntry[]) => (entries.length > 0 ? entries : nothing);
-  const openIn = (app: string) =>
-    call("shell.open", { items: selected(), app, elevated: false }).catch(showError);
+  const openIn = (app: string) => call("shell.open", { items: selected(), app }).catch(showError);
+  const chooseApp = () =>
+    call("shell.performAction", { action: "chooseApp", items: selected() }).catch(showError);
+  const other: MenuEntry = {
+    id: "other",
+    label: t("operations.openWithOther"),
+    icon: createElement("span"),
+    onSelect: () => void chooseApp(),
+  };
   return {
     verbs: menu ? filled(menu.verbs.map((verb) => entryOf(menu.menu, verb))) : loading,
-    apps: apps
-      ? filled(apps.map(({ id, name }) => ({ id, label: name, onSelect: () => void openIn(id) })))
-      : loading,
+    apps: tidyEntries([
+      ...(apps
+        ? apps.map(({ id, name, icon }) => ({
+            id,
+            label: name,
+            icon: pictureOf(icon),
+            onSelect: () => void openIn(id),
+          }))
+        : loading),
+      "divider",
+      other,
+    ]),
   };
 }
+
+const pictureOf = (icon: string | null) =>
+  icon
+    ? createElement("img", { src: icon, width: 16, height: 16, alt: "" })
+    : createElement("span");
 
 function entryOf(menu: number, { id, label, icon, enabled, children }: ShellVerb): MenuEntry {
   return {
     id: String(id),
     label,
-    icon: icon
-      ? createElement("img", { src: icon, width: 16, height: 16, alt: "" })
-      : createElement("span"),
+    icon: pictureOf(icon),
     disabled: !enabled,
     items: children.length > 0 ? children.map((child) => entryOf(menu, child)) : undefined,
     onSelect: () => void call("shell.invokeVerb", { menu, verb: id }).catch(showError),

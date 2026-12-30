@@ -5,11 +5,13 @@ import { useEffect, useState } from "react";
 import { commandEntry, tidyEntries } from "../../core/command-items";
 import { findCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { select, useFolder } from "../folder/store";
+import { showError } from "../../core/notice";
+import { select } from "../folder/store";
 import { paste } from "./actions";
 import { useClipboard } from "./clipboard";
 import { useNewEntries } from "./new-button";
 import { useOtherApps } from "./other-apps";
+import { type OpenedAt, placeOfCurrent, ROW_LIST } from "./place";
 import {
   countSelected,
   openedFolder,
@@ -17,16 +19,19 @@ import {
   selectedKinds,
   selectedRefs,
 } from "./selected";
+import { showSystemMenu } from "./system";
 
-interface Opened {
-  x: number;
-  y: number;
-  byKey: boolean;
+/** What the menu is for, unless it is selected already together with others. */
+function selectUnder(target: Element): void {
+  const row = target.closest("[id^='folder-row-']");
+  if (row && row.getAttribute("aria-selected") !== "true") {
+    select(Number(row.id.slice("folder-row-".length)));
+  }
 }
 
 /** Opens above the list of the folder page. */
 export function FolderMenu() {
-  const [at, setAt] = useState<Opened | null>(null);
+  const [at, setAt] = useState<OpenedAt | null>(null);
   useEffect(() => {
     const onContextMenu = (event: MouseEvent) => {
       const target = event.target as Element;
@@ -34,13 +39,14 @@ export function FolderMenu() {
       if (!openedFolder() || event.defaultPrevented) return;
       if (!page || target.closest("input, textarea") || !document.querySelector(ROW_LIST)) return;
       event.preventDefault();
+      if (event.button === 2 && event.shiftKey) {
+        selectUnder(target);
+        void showSystemMenu({ x: event.clientX, y: event.clientY }).catch(showError);
+        return;
+      }
       // From the keyboard, the event has no place of its own.
       if (event.button !== 2) return setAt(placeOfCurrent());
-      const row = target.closest<HTMLElement>("[id^='folder-row-']");
-      if (row) {
-        const index = Number(row.id.slice("folder-row-".length));
-        if (row.getAttribute("aria-selected") !== "true") select(index);
-      }
+      selectUnder(target);
       setAt({ x: event.clientX, y: event.clientY, byKey: false });
     };
     addEventListener("contextmenu", onContextMenu);
@@ -52,17 +58,7 @@ export function FolderMenu() {
   return <Opened key={`${at.x},${at.y}`} at={at} onClose={close} />;
 }
 
-const ROW_LIST = "[role='grid'][data-page-focus]";
-
-function placeOfCurrent(): Opened {
-  const { current, selection } = useFolder.getState();
-  const row = document.getElementById(`folder-row-${current}`)?.getBoundingClientRect();
-  const list = document.querySelector(ROW_LIST)?.getBoundingClientRect();
-  if (selection.size > 0 && row) return { x: row.left + 10, y: row.bottom, byKey: true };
-  return { x: (list?.left ?? 0) + 10, y: Math.max(list?.top ?? 0, 0) + 40, byKey: true };
-}
-
-function Opened({ at, onClose }: { at: Opened; onClose: () => void }) {
+function Opened({ at, onClose }: { at: OpenedAt; onClose: () => void }) {
   return countSelected() > 0 ? (
     <ItemsMenu at={at} onClose={onClose} />
   ) : (
@@ -71,7 +67,7 @@ function Opened({ at, onClose }: { at: Opened; onClose: () => void }) {
 }
 
 interface Props {
-  at: Opened;
+  at: OpenedAt;
   onClose: () => void;
 }
 
@@ -100,12 +96,16 @@ function ItemsMenu({ at, onClose }: Props) {
     command("operations.open", { shortcut: "Enter" }),
     maybe("operations.openInNewTab"),
     maybe("operations.runAsAdmin"),
+    maybe("operations.runAsUser"),
+    maybe("operations.mount"),
+    maybe("operations.installFont"),
     !hasFolder && {
       id: "openWith",
       label: t("operations.openWith"),
       icon: AppWindow,
       items: apps,
     },
+    maybe("operations.showTarget"),
     "divider",
     command("operations.cut"),
     command("operations.copy"),
@@ -120,9 +120,17 @@ function ItemsMenu({ at, onClose }: Props) {
     "divider",
     archives ? maybe("operations.extractHere") : maybe("operations.compress"),
     maybe("operations.share"),
+    maybe("operations.pinToStart"),
+    maybe("operations.pinToTaskbar"),
+    maybe("operations.setAsWallpaper", { icon: BLANK }),
+    maybe("operations.print", { icon: BLANK }),
     "divider",
     command("operations.copyPath"),
+    folder !== null && maybe("operations.openInTerminal", { icon: BLANK }),
     { id: "otherApps", label: t("operations.otherApps"), icon: PuzzlePiece, items: verbs },
+    command("operations.showSystemMenu", {
+      onSelect: () => void showSystemMenu(at).catch(showError),
+    }),
     "divider",
     command("operations.recycle", { label: t("operations.delete"), danger: true }),
   ];
@@ -157,7 +165,12 @@ function SpaceMenu({ at, onClose }: Props) {
     blank("folder.selectAll"),
     blank("folder.refresh"),
     "divider",
+    blank("operations.openInTerminal"),
     blank("operations.copyPath"),
+    {
+      ...commandEntry("operations.showSystemMenu", t),
+      onSelect: () => void showSystemMenu(at).catch(showError),
+    },
   ];
   return (
     <Menu
