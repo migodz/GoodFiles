@@ -116,6 +116,17 @@ test("same names are asked about before a copy begins, with the safe choice firs
   await expect(page.getByRole("grid")).toBeFocused();
 });
 
+test("every choice is in sight in a low window", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await open(page, "page=transfers&state=conflict");
+  await expect(option(page, "Keep both files")).toBeFocused();
+  // The measures of the design for this size.
+  await expect.poll(() => dialog(page).boundingBox()).toMatchObject({ x: 300, y: 33, height: 654 });
+  await expect(dialog(page).getByText("Replace if the existing file is older")).toBeInViewport({
+    ratio: 1,
+  });
+});
+
 test("one answer can stand for all other files", async ({ page }) => {
   await open(page, "page=transfers&state=conflict");
   await expect(dialog(page)).toContainText("(1 of 3)");

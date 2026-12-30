@@ -92,8 +92,10 @@
   .tall {
     --card-height: 46px;
     --card-gap: 6px;
+  }
 
-    height: 654px;
+  .tall > dialog {
+    max-height: min(654px, 100vh - 32px);
   }
 
   .tall .picture {

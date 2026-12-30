@@ -126,7 +126,7 @@ function Ask({ open, waiting, question, moves }: Props) {
         </span>
       }
       width={680}
-      className={css.dialog}
+      className={pair === "files" ? `${css.dialog} ${css.tall}` : css.dialog}
       {...(pair === "files" && { height: 756 })}
       onClose={leaveConflicts}
       onSubmit={() => !waiting && void decide(conflict, choice, rest && others > 0)}

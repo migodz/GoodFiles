@@ -90,7 +90,7 @@
   "operations.conflict.keepBothDescription": "Name the new file “{name}”",
   "operations.conflict.keepNewer": "Use the newer file",
   "operations.conflict.keepNewerDescription": "Replace if the existing file is older, otherwise skip",
-  "operations.conflict.keepNewerForGood": "If the existing file is older, permanently delete and replace it. You can’t undo this. Otherwise skip",
+  "operations.conflict.keepNewerForGood": "Permanently delete the existing file if it’s older, otherwise skip",
   "operations.conflict.merge": "Merge folders",
   "operations.conflict.mergeDescription": "Asks about each file with the same name",
   "operations.conflict.modified": "Modified",
