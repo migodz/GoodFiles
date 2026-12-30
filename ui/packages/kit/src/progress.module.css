@@ -1,0 +1,101 @@
+.bar {
+  position: relative;
+  display: block;
+  width: 100%;
+  min-width: 0;
+  height: 4px;
+  overflow: hidden;
+  border-radius: 2px;
+  background: var(--surface-track);
+}
+
+.fill {
+  position: absolute;
+  inset: 0;
+  border-radius: 2px;
+  background: var(--accent);
+  transform-origin: left;
+  transition: scale var(--motion-normal) linear;
+}
+
+.bar[data-state="paused"] .fill {
+  background: var(--text-tertiary);
+}
+
+.bar[data-state="failed"] .fill {
+  background: var(--danger);
+}
+
+.bar[data-unknown] .fill {
+  width: 30%;
+  animation: run var(--motion-pulse) ease-in-out infinite;
+}
+
+@keyframes run {
+  from {
+    transform: translateX(-100%);
+  }
+
+  to {
+    transform: translateX(334%);
+  }
+}
+
+.capacity {
+  height: 5px;
+}
+
+.capacity:not([data-state]) .fill {
+  background: var(--text-primary);
+}
+
+.spinner {
+  position: relative;
+  display: block;
+  flex: none;
+}
+
+.ring {
+  position: absolute;
+  inset: 0;
+  border: 1.5px solid;
+  /* Three quarters of a circle. A transparent side would be drawn in high contrast. */
+  mask: conic-gradient(#000 75%, transparent 0);
+  border-radius: 50%;
+  animation: turn 800ms linear infinite;
+}
+
+.still {
+  display: none;
+}
+
+@keyframes turn {
+  to {
+    transform: rotate(1turn);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar[data-unknown] .fill {
+    width: 40%;
+  }
+
+  .ring {
+    display: none;
+  }
+
+  .still {
+    display: block;
+  }
+}
+
+@media (forced-colors: active) {
+  .bar {
+    border: 1px solid CanvasText;
+  }
+
+  .fill {
+    background: Highlight;
+    forced-color-adjust: none;
+  }
+}

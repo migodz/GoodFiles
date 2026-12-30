@@ -9,7 +9,7 @@ const OPENCC =
 
 // Dictionaries of modern Mandarin. The large historical ones are left out on purpose: their
 // readings are never typed and would only add wrong matches.
-const DICTIONARIES = ["kMandarin_8105", "kTGHZ2013", "kXHC1983", "kHanyuPinlu", "kMandarin"];
+const DICTIONARIES = ["kMandarin_8105", "kMandarin", "kTGHZ2013", "kXHC1983", "kHanyuPinlu"];
 
 async function lines(url) {
   const answer = await fetch(url);
@@ -33,6 +33,8 @@ const common = (code) => (code >= 0x3400 && code <= 0x9fff) || code === 0x3007;
 // `〇`, as in `二〇二六年`, is missing in this version of the data.
 const syllables = new Map([["ling", new Set([0x3007])]]);
 const kept = new Set();
+/** The usual syllable of each character: the first one in the first dictionary that has it. */
+const usual = new Map([[0x3007, "ling"]]);
 for (const [rank, name] of DICTIONARIES.entries()) {
   for (const line of await lines(`${PINYIN}${name}.txt`)) {
     const [code, readings] = line.split(":");
@@ -45,24 +47,22 @@ for (const [rank, name] of DICTIONARIES.entries()) {
       if (!/^[a-z]{1,6}$/.test(syllable)) throw new Error(`${line}: ${syllable}`);
       if (!syllables.has(syllable)) syllables.set(syllable, new Set());
       syllables.get(syllable).add(number);
+      if (!usual.has(number)) usual.set(number, syllable);
     }
   }
 }
 
-const ascending = (a, b) => (a < b ? -1 : 1);
-const pinyin = [...syllables]
-  .sort(([a], [b]) => ascending(a, b))
-  .map(([syllable, codes]) => {
-    const characters = [...codes].sort((a, b) => a - b).map((code) => String.fromCodePoint(code));
-    return `${syllable} ${characters.join("")}\n`;
-  });
-writeFileSync(new URL("pinyin.txt", import.meta.url), pinyin.join(""));
+// A reading from the time when these were rare characters of their own. Nobody types it, and
+// `gongan` would find `工厂`.
+for (const c of "广厂") syllables.get("an").delete(c.codePointAt(0));
 
 // Two forms of one character in everyday use, which the list below keeps apart.
-const simplified = new Map([
+const EVERYDAY = [
   ["著", "着"],
   ["帐", "账"],
-]);
+  ["甚", "什"],
+];
+const simplified = new Map(EVERYDAY);
 for (const line of await lines(OPENCC)) {
   const [from, to] = line.split("\t");
   if (!common(from.codePointAt(0))) continue;
@@ -75,6 +75,32 @@ writeFileSync(
   new URL("simplified.txt", import.meta.url),
   pairs.map((pair) => `${pair.join("")}\n`).join(""),
 );
+// Both forms count as one character, so what is said of one holds for the other: `鉆石` is read
+// like `钻石`.
+for (const codes of syllables.values()) {
+  for (const [from, to] of pairs) {
+    if (codes.has(to.codePointAt(0))) codes.add(from.codePointAt(0));
+  }
+}
+
+// `縝` is mostly read `zhen`, like `缜`. Characters of the standard list are used in simplified
+// text as well and keep their own reading, such as `乾` in `乾隆`.
+for (const [from, to] of pairs) {
+  const reading = usual.get(to.codePointAt(0));
+  if (reading && !kept.has(from.codePointAt(0))) usual.set(from.codePointAt(0), reading);
+}
+
+const ascending = (a, b) => (a < b ? -1 : 1);
+const pinyin = [...syllables]
+  .sort(([a], [b]) => ascending(a, b))
+  .map(([syllable, codes]) => {
+    const sorted = [...codes].sort((a, b) => a - b);
+    const [first, others] = [true, false].map((first) =>
+      sorted.filter((code) => (usual.get(code) === syllable) === first),
+    );
+    return `${syllable} ${String.fromCodePoint(...first)} ${String.fromCodePoint(...others)}\n`;
+  });
+writeFileSync(new URL("pinyin.txt", import.meta.url), pinyin.join(""));
 
 // Lower case letters with an accent, and characters of half or full width. The Unicode data is
 // part of the JavaScript engine.
@@ -85,7 +111,7 @@ const RANGES = [
   [0xff61, 0xff9f],
   [0xffe0, 0xffe6],
 ];
-const accents = new Map([..."dđ dð oø lł hħ tŧ iı".split(" ")].map(([base, c]) => [c, base]));
+const accents = new Map([..."dđ dð oø lł hħ tŧ iı σς".split(" ")].map(([base, c]) => [c, base]));
 for (const [first, last] of RANGES) {
   for (let code = first; code <= last; code++) {
     const c = String.fromCodePoint(code);
