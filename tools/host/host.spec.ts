@@ -1,11 +1,12 @@
 // Runs the real application on Windows: host, WebView2 and file system together.
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test } from "@playwright/test";
-import { appPath, launch, type RunningApp } from "./launch";
+import { appPath, launch, newDataFolder, type RunningApp, request } from "./launch";
 
 const OUT = "test-results/host";
+const data = newDataFolder();
 let folder: string;
 let app: RunningApp;
 
@@ -19,12 +20,17 @@ test.beforeAll(async () => {
   for (let i = 0; i < 300; i++) {
     writeFileSync(join(folder, `照片_${String(i).padStart(4, "0")}.jpg`), "");
   }
-  app = await launch({ exe: appPath(), folder });
+  app = await launch({ exe: appPath(), folder, data });
 });
 
 test.afterAll(async () => {
-  await app?.close();
-  rmSync(folder, { recursive: true, force: true });
+  try {
+    await app?.close();
+  } finally {
+    for (const path of [folder, data]) {
+      rmSync(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
+    }
+  }
 });
 
 test("a folder given on the command line is shown and can be scrolled", async () => {
@@ -59,8 +65,19 @@ test("refresh shows new files, and a folder that is gone says why", async () => 
   await expect(grid).toHaveAttribute("aria-rowcount", "305");
 });
 
-test("settings are stored", async () => {
+test("settings are stored and survive a restart", async () => {
+  const values = { "test.value": "中文" };
+  await request(app.page, "settings.set", { values });
+  expect(JSON.parse(readFileSync(join(data, "settings.json"), "utf8"))).toEqual({ values });
+  await app.close();
+  app = await launch({ exe: appPath(), folder, data });
+  expect(await request(app.page, "settings.get", {})).toEqual({ values });
+});
+
+test("refreshing a folder that was deleted says why", async () => {
   const { page } = app;
-  await page.keyboard.press("Control+b");
-  await expect.poll(() => existsSync(join(app.data, "settings.json"))).toBe(true);
+  await expect(page.getByRole("grid")).toBeVisible();
+  rmSync(folder, { recursive: true });
+  await page.keyboard.press("F5");
+  await expect(page.getByRole("alert")).toBeVisible();
 });

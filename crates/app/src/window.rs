@@ -207,6 +207,11 @@ impl Windows {
                     windows.answer(id, message);
                 }
             },
+            |error| {
+                if let Some(windows) = windows() {
+                    windows.fail(error);
+                }
+            },
         )?;
         let _ = window.view.set(view);
         Ok(())

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub folder: Option<PathBuf>,
-    /// Loads the interface from here instead of the installed files, for development.
+    /// Loads the interface from here instead of the installed files. Development builds only:
+    /// the page can use every command.
     pub page: Option<String>,
 }
 
@@ -19,7 +20,8 @@ impl Args {
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
             if arg == "--page" {
-                parsed.page = args.next().and_then(|page| page.into_string().ok());
+                let page = args.next().and_then(|page| page.into_string().ok());
+                parsed.page = page.filter(|_| cfg!(debug_assertions));
             } else {
                 parsed.folder = Some(arg.into());
             }

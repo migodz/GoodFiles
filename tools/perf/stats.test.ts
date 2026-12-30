@@ -20,3 +20,8 @@ test("a slower build is found, noise and small differences are not", () => {
 test("a measurement that is new has nothing to compare with", () => {
   expect(compare({}, { start: [1] })).toEqual([]);
 });
+
+test("a measurement that is gone counts as worse", () => {
+  expect(compare({ start: [1] }, {})[0]?.worse).toBe(true);
+  expect(compare({ start: [1] }, { start: [] })[0]?.worse).toBe(true);
+});

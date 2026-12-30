@@ -42,24 +42,29 @@ const add = (samples: Samples, name: string, ...values: (number | undefined)[]) 
 async function round(exe: string, files: string, data: string, samples: Samples) {
   const log = join(data, "perf.json");
   const app = await launch({ exe, data, folder: files, env: { GOODFILES_PERF_LOG: log } });
-  const { page } = app;
-  await page.locator("#folder-row-0").waitFor();
-  for (const [row, count] of [
-    [0, "1,000"],
-    [1, "100,000"],
-  ] as const) {
-    await page.locator(`#folder-row-${row}`).dblclick();
-    await page.locator("#folder-row-20").waitFor({ timeout: 20_000 });
-    if (count === "100,000") {
-      add(samples, "key to picture", ...(await keys(page)));
-      add(samples, "scroll: frame interval", ...(await scroll(page)));
+  try {
+    const { page } = app;
+    const rows = (count: number) => page.locator(`[role=grid][aria-rowcount="${count}"]`);
+    await rows(2).waitFor();
+    for (const [name, count] of [
+      ["files-1k", 1000],
+      ["files-100k", 100_000],
+    ] as const) {
+      await page.getByRole("row").getByText(name, { exact: true }).dblclick();
+      await rows(count).locator("#folder-row-20").waitFor({ timeout: 20_000 });
+      if (count === 100_000) {
+        add(samples, "key to picture", ...(await keys(page)));
+        add(samples, "scroll: frame interval", ...(await scroll(page)));
+      }
+      await page.keyboard.press("Alt+ArrowLeft");
+      await rows(2).waitFor();
     }
-    await page.keyboard.press("Alt+ArrowLeft");
-    await page.locator("#folder-row-1").waitFor();
-    await page.locator("#folder-row-2").waitFor({ state: "detached" });
+    // The interface sends its marks once a second.
+    await page.waitForTimeout(1200);
+  } catch (error) {
+    await app.close().catch(() => undefined);
+    throw error;
   }
-  // The interface sends its marks once a second.
-  await page.waitForTimeout(1200);
   await app.close();
 
   const marks: Mark[] = JSON.parse(readFileSync(log, "utf8"));

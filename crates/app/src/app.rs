@@ -36,7 +36,7 @@ fn modules(outbox: &Arc<Outbox>) -> Builder {
         .module(App {
             outbox: outbox.clone(),
         })
-        .module(gf_settings::Settings::open(
+        .module(gf_settings::Settings::new(
             data_folder().join("settings.json"),
         ))
         .module(gf_library::Library::default())
