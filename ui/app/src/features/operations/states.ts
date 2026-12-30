@@ -16,12 +16,12 @@ export default [
   {
     name: "naming",
     query: { page: "folder", path, state: "naming" },
-    shows: { role: "textbox", message: "operations.newNameOf" },
+    shows: { role: "textbox" },
   },
   {
     name: "naming-problem",
     query: { page: "folder", path, state: "naming-problem" },
-    shows: { role: "textbox", message: "operations.newNameOf" },
+    shows: { role: "textbox", message: "operations.name.taken" },
   },
   {
     name: "conflict",

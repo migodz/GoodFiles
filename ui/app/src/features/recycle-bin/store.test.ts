@@ -15,6 +15,9 @@ import {
   useBin,
 } from "./store";
 
+// No menu and no dialog is open.
+vi.stubGlobal("document", { querySelectorAll: () => [] });
+
 const item = (number: number): RecycledItem => ({
   id: `${number < 300 ? "C" : "D"}:\\$R${number}`,
   name: `${number}.txt`,
