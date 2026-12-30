@@ -1,5 +1,8 @@
 //! The pipe between the application, which creates it, and the helper.
 
+#[cfg(test)]
+mod tests;
+
 use super::process::{Peer, error, handle, own_program};
 use super::trust;
 use crate::com::wide;
