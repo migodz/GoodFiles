@@ -1,0 +1,46 @@
+.area {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+.scroller {
+  height: 100%;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.bar {
+  position: absolute;
+  inset: 4px 2px 4px auto;
+  width: 14px;
+}
+
+.thumb {
+  height: 36px;
+}
+
+.thumb::after {
+  position: absolute;
+  inset: 0 4px;
+  border-radius: 4px;
+  background: var(--text-tertiary);
+  content: "";
+  opacity: 0.35;
+  transition:
+    inset var(--motion-fast) var(--motion-ease-out),
+    opacity var(--motion-fast) var(--motion-ease-out);
+}
+
+.bar:hover .thumb::after,
+.bar:active .thumb::after {
+  inset: 0 3px;
+  opacity: 0.6;
+}
+
+@media (forced-colors: active) {
+  .thumb::after {
+    background: ButtonText;
+    opacity: 1;
+  }
+}

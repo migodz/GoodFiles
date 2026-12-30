@@ -1,9 +1,14 @@
 .name {
+  display: flex;
   min-width: 0;
-  overflow: hidden;
   font-weight: 500;
-  text-overflow: ellipsis;
   white-space: pre;
+}
+
+/* The extension stays readable however long the name is. */
+.stem {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .extension {
