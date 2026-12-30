@@ -10,7 +10,8 @@ use gf_access::Folders;
 use gf_contracts::ai::{AiUpdate, ReadCategory};
 use gf_contracts::browse::{GetLocations, Locations};
 use gf_contracts::library::{
-    Favorites, GetFavorites, GetFrequent, GetTags, RecentItem, RecentItems, Tag, TagColor, TagList,
+    Favorite, Favorites, GetFavorites, GetFrequent, GetTags, RecentItem, RecentItems, Tag,
+    TagColor, TagList,
 };
 use gf_contracts::media::{
     CancelExtraction, ExtractText, ExtractedText, GetPicture, GetPreview, GetProperties, Paragraph,
@@ -331,6 +332,7 @@ impl Files {
                 id: id.into(),
                 name: name.into(),
                 color: TagColor::Blue,
+                sidebar: true,
             };
             let tags = vec![tag("t1", "已归档"), tag("t2", "Important")];
             Ok(TagList { tags })
@@ -338,17 +340,24 @@ impl Files {
         let files = self.clone();
         builder.command::<GetFavorites>(move |_, _| {
             let paths = files.favorites.lock().unwrap().clone();
-            Ok(Favorites { paths })
+            let items = paths.into_iter().map(|path| Favorite {
+                path,
+                folder: Some(true),
+            });
+            let items = items.collect();
+            Ok(Favorites { items })
         });
         builder.command::<GetFrequent>(move |_, _| {
             let frequent = self.frequent.lock().unwrap();
             let items = frequent.iter().map(|path| RecentItem {
                 path: path.clone(),
                 folder: true,
+                kind: FileKind::Folder,
                 opened_ms: 0,
             });
-            let items = items.collect();
-            Ok(RecentItems { items })
+            let items: Vec<_> = items.collect();
+            let total = items.len() as u32;
+            Ok(RecentItems { items, total })
         });
         builder.command::<GetLocations>(|_, _| Ok(Locations { items: vec![] }));
     }
