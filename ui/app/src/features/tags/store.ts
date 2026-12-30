@@ -114,7 +114,6 @@ export const undoable = (change: string | null, onUndone?: () => void): Pick<Not
     : {
         action: {
           text: "tags.undo",
-          shortcut: "Ctrl+Z",
           run: async () => {
             await call("library.revertTags", { change });
             onUndone?.();

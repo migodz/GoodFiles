@@ -184,12 +184,13 @@ identical: boolean | null,
 /**
  * Whether the recycle bin takes the existing item when `replace` or `keepNewer` replaces it,
  * so that undo can bring it back. `false` where there is no bin, as on network locations,
- * where it is switched off, and when the item is too big for it. The user has to be told
- * before one of the two can be chosen. For a folder, `replace` cannot be offered then.
+ * where it is switched off, where its limit is not known, and when the item is too big for
+ * it. The user has to be told before one of the two can be chosen. For a folder, neither can
+ * be offered then.
  *
- * When it is `true` and the bin refuses the item nevertheless, nothing is replaced, and the
- * incoming item fails with `noRecycleBin`. Like everything in the bin, a replaced item can
- * be removed later to make room.
+ * When it is `true` and the bin refuses the item nevertheless, also because of what the
+ * operation has put there before, nothing is replaced, and the incoming item fails with
+ * `noRecycleBin`.
  */
 replacedIsKept: boolean, 
 /**
@@ -1102,14 +1103,27 @@ export type OpenWithApps = { apps: Array<OpenWithApp>, };
  * Contents are deleted for good only in these cases, each of which the user has to have agreed to:
  *
  * - `DeletePermanently`, `Purge` and `EmptyRecycleBin`;
- * - `ConflictDecision` with `replace` or `keepNewer`, for a conflict whose `replaced_is_kept` is
+ * - `ConflictDecision` with `replace` or `keepNewer`, for a file whose `replaced_is_kept` is
  *   `false`;
- * - `ResolveConflicts::replace_for_good` and `SyncChange::replace_for_good`.
+ * - `ResolveConflicts::replace_for_good` and `SyncChange::replace_for_good`, for files that the
+ *   recycle bin does not take.
  *
  * Nothing else does, in particular not `on_conflict`, undoing, redoing, or an attempt at failed
  * items that goes beyond what was agreed to. What the recycle bin does not take stays where it is
- * and fails with `noRecycleBin`. A move to another drive deletes a file only after its copy is
- * complete and has the name at the target.
+ * and fails with `noRecycleBin`.
+ *
+ * The recycle bin itself has a limit. When something new goes there, Windows removes the oldest
+ * items for good to make room, and nobody is asked. That is why "kept" and "can be undone" hold
+ * only as long as the item is in the bin. An operation never causes it for what it is about:
+ *
+ * - Items that one operation recycles, or replaces, count together. Those with which the limit
+ *   would be exceeded count as too big, so that an operation never pushes out what it has put
+ *   there itself.
+ * - Restoring and undoing take an item out of the bin before they put anything in.
+ *
+ * Every item that is replaced stays until the new one is complete. A move to another drive
+ * deletes a file only after its copy is complete and has the name at the target, and only while
+ * the file is as it was when it was copied.
  */
 export type Operation = { "kind": "copy", items: Array<ItemRef>, target: string, options: TransferOptions, } | { "kind": "move", items: Array<ItemRef>, target: string, options: TransferOptions, } | { "kind": "arrange", 
 /**
@@ -1244,7 +1258,9 @@ skippedItems: number, failedItems: number,
  */
 failures: Array<ItemFailure>, 
 /**
- * Something of it can be undone. Files that were deleted for good do not come back.
+ * Something of it can be undone. Files that were deleted for good do not come back. `false`
+ * when undoing would have to recycle new items where there is no bin, as after a copy to a
+ * network location.
  */
 canUndo: boolean, 
 /**
@@ -2035,9 +2051,9 @@ difference: Difference,
  */
 to: Side, 
 /**
- * The user has agreed to lose the file that this change replaces. With `false`, a file that
- * the recycle bin does not take, see `Conflict::replaced_is_kept`, is not replaced, and the
- * change fails with `noRecycleBin`.
+ * The user has agreed to lose the file that this change replaces if the recycle bin does not
+ * take it, see `Conflict::replaced_is_kept`. With `false`, such a file is not replaced, and
+ * the change fails with `noRecycleBin`. A file that the bin takes goes there in any case.
  */
 replaceForGood: boolean, };
 
