@@ -130,12 +130,8 @@
     forced-color-adjust: none;
   }
 
-  .item[data-active] :is(.icon, .note, .tick, .caret) {
-    color: inherit;
-  }
-
-  .tick,
-  .icon[data-on] {
+  .item :is(.icon, .note, .tick, .caret),
+  .item[data-box] .icon:not([data-on]) {
     color: inherit;
   }
 

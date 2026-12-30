@@ -11,7 +11,7 @@ interface Native
 
 /** A key that is still held from the page before does not press what appears under it. */
 export const ignoreHeldKey = (event: KeyboardEvent) => {
-  if (event.repeat && event.key === "Enter") event.preventDefault();
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
 };
 
 /** What every button does while it is not available. The hint is for one without a text. */

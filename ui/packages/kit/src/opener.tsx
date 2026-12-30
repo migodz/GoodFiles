@@ -8,6 +8,7 @@ import {
   useState,
 } from "react";
 import { ignoreHeldKey } from "./button";
+import { closeAt, hasClosed } from "./floating";
 
 /** Goes on the button that opens something. */
 export interface Trigger {
@@ -40,7 +41,7 @@ interface Props {
  */
 export function Opener({ kind, children, content }: Props) {
   const [opened, setOpened] = useState<(Opened & { key: number }) | null>(null);
-  const wasOpen = useRef(false);
+  const closed = useRef(false);
   const open = (event: { currentTarget: HTMLElement }, byKey: boolean) => {
     if (event.currentTarget.ariaDisabled === "true") return;
     // What still fades out does not become the new one.
@@ -50,10 +51,11 @@ export function Opener({ kind, children, content }: Props) {
   const trigger: Trigger = {
     "aria-haspopup": kind,
     "aria-expanded": opened !== null,
-    // With a second press, what is open closes itself.
+    // With a second press, what is open has closed itself by now.
     onPointerDown: (event) => {
-      wasOpen.current = opened !== null;
-      if (event.button === 0 && event.pointerType === "mouse" && !opened) open(event, false);
+      closed.current = hasClosed(event.nativeEvent, event.currentTarget);
+      if (event.button === 0 && event.pointerType === "mouse" && !closed.current)
+        open(event, false);
     },
     // The keyboard goes to what opens, and afterwards back to where it was before.
     onMouseDown: (event) => event.preventDefault(),
@@ -69,9 +71,9 @@ export function Opener({ kind, children, content }: Props) {
     // From the keyboard, a finger or a screen reader.
     onClick: (event) => {
       const { pointerType } = event.nativeEvent as globalThis.PointerEvent;
-      const byKey = pointerType === "";
-      // It may have been closed while the finger was still down.
-      if (byKey || (pointerType !== "mouse" && !opened && !wasOpen.current)) open(event, byKey);
+      if (pointerType === "mouse") return;
+      if (pointerType !== "") return closed.current ? undefined : open(event, false);
+      if (!closeAt(event.currentTarget)) open(event, true);
     },
   };
   return (

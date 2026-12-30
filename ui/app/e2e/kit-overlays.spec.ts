@@ -325,8 +325,6 @@ test("a key opens the menu of the right mouse button, and the ring stays", async
   await page.mouse.click(700, 6);
   await target.focus();
   await page.keyboard.press("ContextMenu");
-  // Headless browsers do not turn the key into the event.
-  await target.dispatchEvent("contextmenu", { clientX: 300, clientY: 200 });
   await expect(menu(page, "文件")).toBeFocused();
   await page.evaluate(() => dispatchEvent(new Event("resize")));
   await expect(target).toBeFocused();

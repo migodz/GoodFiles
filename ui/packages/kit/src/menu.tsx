@@ -24,6 +24,7 @@ import { type Anchor, keepPresses, placeAt, useFloating } from "./floating";
 import floating from "./floating.module.css";
 import { startsWith } from "./initials";
 import { keysText } from "./keys";
+import { hasMoved, lastInput } from "./last-input";
 import css from "./menu.module.css";
 import { showTip } from "./tooltip";
 
@@ -81,7 +82,7 @@ export interface MenuProps {
   align?: "start" | "end";
   /** For what is in it already: the keyboard starts at the first entry, or at the chosen one. */
   start?: "first" | "chosen" | undefined;
-  /** Whether a key opened it. Then a ring shows where the keyboard is. */
+  /** Whether a key opened it. Then a ring shows where the keyboard is. Else the last input says so. */
   byKey?: boolean;
   /** A list to choose a value from, instead of actions. */
   list?: boolean;
@@ -106,7 +107,7 @@ export function Menu(props: MenuProps) {
 
 function OpenMenu(props: MenuProps) {
   const { label, entries, anchor, align = "start", start, list = false, onClose } = props;
-  const [byKey, setByKey] = useState(props.byKey === true);
+  const [byKey, setByKey] = useState(props.byKey ?? lastInput.byKey);
   const root = useRef<HTMLDivElement>(null);
   const base = useId();
   const point = !(anchor instanceof Element);
@@ -115,7 +116,6 @@ function OpenMenu(props: MenuProps) {
     anchor,
     point ? { side: "point" } : { side: "below", align, gap: 6 },
     onClose,
-    byKey,
   );
   const [levels, setLevels] = useState<readonly Level[]>(() => {
     const actions = entries.filter(isAction);
@@ -124,6 +124,11 @@ function OpenMenu(props: MenuProps) {
   });
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const pointer = useRef<{ x: number; y: number; over: string | null }>({ x: 0, y: 0, over: null });
+  /**
+   * Where the pointer was when the last menu opened, and how deep that is. It can cover the
+   * pointer, which then has to be moved before it marks or chooses something in it.
+   */
+  const rest = useRef({ depth: 0, x: lastInput.x, y: lastInput.y });
   const typed = useRef({ text: "", at: 0 });
   useEffect(() => () => clearTimeout(timer.current), []);
 
@@ -156,8 +161,7 @@ function OpenMenu(props: MenuProps) {
   };
   const openItems = (depth: number, action: MenuAction, byKey: boolean) => {
     if (open[depth + 1]?.id !== action.id) action.onOpen?.();
-    // It can cover the pointer, which chooses in it only once it has moved there.
-    pointer.current.over = null;
+    rest.current = { depth: depth + 1, x: lastInput.x, y: lastInput.y };
     setLevels([
       ...open.slice(0, depth),
       { id: open[depth]?.id ?? "", active: action.id, entered: true },
@@ -170,6 +174,14 @@ function OpenMenu(props: MenuProps) {
     if (action.items) return openItems(depth, action, byKey);
     if (!action.several) close();
     action.onSelect?.();
+  };
+
+  const isMeant = (event: PointerEvent, depth: number): boolean => {
+    const { clientX: x, clientY: y } = event;
+    if (depth >= rest.current.depth && !hasMoved(rest.current, { x, y })) return false;
+    // From now on it is, also back at the same place.
+    if (depth >= rest.current.depth) rest.current.depth = Number.POSITIVE_INFINITY;
+    return true;
   };
 
   /** Whether the pointer is on its way to the menu that is open beside this one. */
@@ -318,14 +330,15 @@ function OpenMenu(props: MenuProps) {
             aria-expanded={action.items && open[depth + 1]?.id === action.id}
             aria-keyshortcuts={action.shortcut?.replace("Ctrl", "Control")}
             onPointerMove={(event) =>
-              event.pointerType === "mouse" && onPointerMove(event, depth, action)
+              event.pointerType === "mouse" &&
+              isMeant(event, depth) &&
+              onPointerMove(event, depth, action)
             }
-            // The press may have begun on the button that opened the menu, so that the pointer
-            // has to have moved in it. What it came to can be another entry by now.
+            // The press may have begun on the button that opened the menu.
             onPointerUp={(event) =>
               event.pointerType === "mouse" &&
               event.button === 0 &&
-              pointer.current.over !== null &&
+              isMeant(event, depth) &&
               choose(depth, action, false)
             }
             // From a finger or a screen reader.
@@ -444,7 +457,9 @@ function Content({ action }: { action: MenuAction }) {
           {shortcut ? keysText(shortcut) : note}
         </span>
       )}
-      {checked === true && !box && <Check className={css.tick} size={16} aria-hidden />}
+      {checked === true && !box && (
+        <Check className={css.tick} size={16} weight="bold" aria-hidden />
+      )}
       {checked === "mixed" && !box && <Minus className={css.tick} size={16} aria-hidden />}
       {items && <CaretRight className={css.caret} size={12} aria-hidden />}
     </>

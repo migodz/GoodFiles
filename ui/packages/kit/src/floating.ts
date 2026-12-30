@@ -6,6 +6,7 @@ import {
   useLayoutEffect,
   useRef,
 } from "react";
+import { lastInput } from "./last-input";
 import { play } from "./motion";
 
 /** What something floats beside. A point is where the mouse was. */
@@ -89,13 +90,29 @@ export function placeAt(element: HTMLElement, box: Box, placement: Placement): b
   return turned;
 }
 
-const INPUTS = ["keydown", "pointerdown", "pointerup"];
+/** Closes each one that is open, by what it floats beside. */
+const openAt = new Map<Anchor, () => void>();
+/** The presses that closed one, by what it floated beside. */
+const closedWith = new WeakMap<Event, Anchor>();
+
+/** Closes what is open beside a button. Returns whether there was something. */
+export function closeAt(anchor: Anchor): boolean {
+  const close = openAt.get(anchor);
+  close?.();
+  return close !== undefined;
+}
+
+/** Whether this press on a button has closed what was open beside it. */
+export const hasClosed = (press: Event, anchor: Anchor): boolean =>
+  closedWith.get(press) === anchor;
+
+const WRITTEN = "input:is([type='text'], [type='search'], :not([type])), textarea";
 
 /** The browser would show the ring of the keyboard also after the mouse was used. */
-function giveBack(element: HTMLElement, byKey: boolean): void {
+function giveBack(element: HTMLElement): void {
   // A text field always shows that it has the keyboard.
-  const shown = byKey || element.matches("input, textarea");
-  element.focus({ preventScroll: true, ...(!shown && { focusVisible: false }) });
+  const ring = lastInput.byKey || element.matches(WRITTEN);
+  element.focus({ preventScroll: true, ...(!ring && { focusVisible: false }) });
 }
 
 /**
@@ -109,9 +126,8 @@ export function useFloating(
   anchor: Anchor,
   placement: Placement,
   onClosed: () => void,
-  byKey = false,
 ): () => void {
-  const state = useRef({ before: null as Element | null, closing: false, byKey, onClosed });
+  const state = useRef({ before: null as Element | null, closing: false, onClosed });
   useEffect(() => {
     state.current.onClosed = onClosed;
   }, [onClosed]);
@@ -120,16 +136,17 @@ export function useFloating(
     const element = ref.current;
     if (!element || state.current.closing) return;
     state.current.closing = true;
+    if (openAt.get(anchor) === close) openAt.delete(anchor);
     const { before } = state.current;
     const had = element.contains(document.activeElement);
     element.hidePopover();
-    if (had && before instanceof HTMLElement) giveBack(before, state.current.byKey);
+    if (had && before instanceof HTMLElement) giveBack(before);
     const fading = element.getAnimations().map((animation) => animation.finished);
     void Promise.allSettled(fading).then(() => {
       // Whoever took it away may show another one by now, for example at the next right-click.
       if (element.isConnected) state.current.onClosed();
     });
-  }, [ref]);
+  }, [ref, anchor]);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: it stays where it opened
   useLayoutEffect(() => {
@@ -137,26 +154,25 @@ export function useFloating(
     if (!element) return;
     state.current.before = anchor instanceof Element ? anchor : document.activeElement;
     state.current.closing = false;
+    openAt.set(anchor, close);
     element.showPopover();
     const turned = placeAt(element, boxOf(anchor), placement);
     const from = placement.side === "point" ? 1 : 0.6;
     play(element, { opacity: from, translate: `0 ${turned ? 4 : -4}px` });
     element.focus({ preventScroll: true });
 
-    const pressed = (event: Event) => {
-      state.current.byKey = event.type === "keydown";
-    };
     const elsewhere = (event: Event) => {
-      if (!element.contains(event.target as Node)) close();
+      if (state.current.closing || element.contains(event.target as Node)) return;
+      closedWith.set(event, anchor);
+      close();
     };
     const options = { capture: true, passive: true };
-    for (const type of INPUTS) addEventListener(type, pressed, options);
     addEventListener("pointerdown", elsewhere, options);
     addEventListener("wheel", elsewhere, options);
     addEventListener("resize", close);
     addEventListener("blur", close);
     return () => {
-      for (const type of INPUTS) removeEventListener(type, pressed, options);
+      if (openAt.get(anchor) === close) openAt.delete(anchor);
       removeEventListener("pointerdown", elsewhere, options);
       removeEventListener("wheel", elsewhere, options);
       removeEventListener("resize", close);
