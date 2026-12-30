@@ -12,12 +12,14 @@ mod notice;
 mod opening;
 mod overlay;
 mod placement;
+mod tabs;
 
 pub use desktop::Front;
 pub use frame::set_maximize_button;
 pub use leaving::transfers_finished;
 pub use lifetime::{open_another, set_prefs};
 pub use opening::{answer_start, save_session};
+pub use tabs::{list as open_windows, move_tab};
 
 use crate::outbox::{Outbox, Outgoing, WM_OUTBOX};
 use crate::prefs::Prefs;
@@ -76,6 +78,18 @@ thread_local! {
 fn windows() -> Option<Rc<Windows>> {
     // Also asked by windows that are destroyed while the thread ends.
     WINDOWS.try_with(|cell| cell.get().cloned()).ok().flatten()
+}
+
+/// Whether windows are dark: as the settings say, or else as in Windows.
+fn dark() -> bool {
+    let chosen = windows().and_then(|windows| windows.prefs().dark);
+    chosen.unwrap_or_else(environment::prefers_dark)
+}
+
+/// Whether what the application says itself is in Chinese.
+fn chinese() -> bool {
+    let chosen = windows().and_then(|windows| windows.prefs().chinese);
+    chosen.unwrap_or_else(|| environment::info().locale.starts_with("zh"))
 }
 
 /// How long the first window may still take, `passed` milliseconds after the process has started.
@@ -368,7 +382,7 @@ impl Windows {
         view.load(
             &self.pages,
             window.contents.address().as_deref(),
-            environment::prefers_dark(),
+            dark(),
             hosts.flat_map(|runtime| runtime.resource_hosts()),
             Page(window.id),
         )?;
@@ -538,6 +552,7 @@ impl Windows {
             if let Some(runtime) = self.runtime.get() {
                 runtime.window_closed(window.id);
             }
+            self.return_tabs(&window);
         }
         self.end_when_empty();
     }
@@ -774,8 +789,10 @@ impl Window {
     }
 
     fn apply_theme(&self) {
-        let dark = BOOL::from(environment::prefers_dark());
-        let border = colors::border(dark.as_bool());
+        let dark = dark();
+        let border = colors::border(dark);
+        self.with_view(|view| drop(view.set_background(dark)));
+        let dark = BOOL::from(dark);
         // SAFETY: both values live until the calls return and have the expected sizes.
         unsafe {
             let _ = DwmSetWindowAttribute(
@@ -918,7 +935,7 @@ unsafe extern "system" fn window_procedure(
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
                 let context = BeginPaint(handle, &mut paint);
-                let [r, g, b] = colors::background(environment::prefers_dark());
+                let [r, g, b] = colors::background(dark());
                 let brush = CreateSolidBrush(COLORREF(u32::from_le_bytes([r, g, b, 0])));
                 FillRect(context, &paint.rcPaint, brush);
                 let _ = DeleteObject(brush.into());
@@ -1077,9 +1094,8 @@ pub fn show_error(owner: Option<HWND>, problem: Problem, error: &str) {
     // An error stays; what a window waits for does not replace it.
     *failed() = true;
     write_error_log(error);
-    let chinese = environment::info().locale.starts_with("zh");
     let missing = webview::runtime_version().is_none();
-    let text = match (problem, missing, chinese) {
+    let text = match (problem, missing, chinese()) {
         (Problem::Start, true, true) => {
             "未安装 Microsoft Edge WebView2 运行时，无法显示界面。\n请从 Microsoft 网站安装后，重新启动 GoodFiles。"
         }
@@ -1130,7 +1146,9 @@ fn show_box(owner: Option<HWND>, text: &str) {
 mod tests {
     use super::*;
     use crate::args::Location;
-    use gf_contracts::app::{EnvironmentChanged, OpenRequested, WindowStart, WindowStateChanged};
+    use gf_contracts::app::{
+        EnvironmentChanged, OpenRequested, TabReceived, WindowStart, WindowStateChanged,
+    };
     use gf_runtime::{Builder, Module};
     use serde_json::Value;
     use std::path::PathBuf;
@@ -1440,6 +1458,11 @@ mod tests {
             let heard = self.clone();
             builder.on::<OpenRequested>(move |_, open| {
                 note(&heard, format!("open {}", open.path));
+            });
+            let heard = self.clone();
+            builder.on::<TabReceived>(move |_, it| {
+                let at = it.at.map(|at| (at.x, at.y));
+                note(&heard, format!("tab {} {at:?}", it.tab));
             });
             let heard = self.clone();
             builder.on::<WindowStateChanged>(move |_, _| note(&heard, "state".into()));

@@ -2,8 +2,7 @@
 //! that: Windows, the installer, or an update.
 
 use super::lifetime::destroy;
-use super::{Windows, windows};
-use crate::environment;
+use super::{Windows, chinese, windows};
 use crate::outbox::Outgoing;
 use std::time::Duration;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -76,8 +75,7 @@ impl Windows {
         if has(l, ENDSESSION_CRITICAL) || !self.transfers.unfinished() {
             return true;
         }
-        let chinese = environment::info().locale.starts_with("zh");
-        let text = HSTRING::from(block_reason(chinese));
+        let text = HSTRING::from(block_reason(chinese()));
         // SAFETY: a plain call on a live window; the text lives until it returns.
         let _ = unsafe { ShutdownBlockReasonCreate(window, &text) };
         self.blocking.set(true);

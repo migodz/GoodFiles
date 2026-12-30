@@ -109,8 +109,12 @@ impl Windows {
     }
 
     fn set_prefs(&self, prefs: Prefs) {
+        let before = self.prefs();
         self.prefs.set(Some(prefs));
         let windows = self.all();
+        if prefs.dark != before.dark {
+            windows.iter().for_each(|window| window.apply_theme());
+        }
         let hidden = windows.iter().all(|it| it.contents.background.get());
         if !prefs.background && hidden && !windows.is_empty() {
             self.quit(Reason::Unneeded);
@@ -119,7 +123,7 @@ impl Windows {
         }
     }
 
-    fn prefs(&self) -> Prefs {
+    pub(super) fn prefs(&self) -> Prefs {
         self.prefs.get().unwrap_or_default()
     }
 
@@ -410,8 +414,10 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window;
     use crate::window::tests::{TestWindows, exists, folder, visible};
     use serde_json::{Value, json};
+    use windows::Win32::Graphics::Gdi::{GetUpdateRect, ValidateRect};
 
     fn sessions(test: &TestWindows) -> Vec<Option<Value>> {
         test.stored().into_iter().map(|w| w.session).collect()
@@ -435,6 +441,8 @@ mod tests {
         start_home: false,
         background: true,
         folders_in_windows: true,
+        dark: None,
+        chinese: None,
     };
 
     /// Closes the only window and answers the one that takes over in the background.
@@ -702,6 +710,39 @@ mod tests {
         assert!(prepared.wait.borrow().is_some());
         test.ready(&prepared);
         assert!(prepared.wait.borrow().is_none());
+    }
+
+    #[test]
+    fn all_windows_follow_a_change_of_theme_or_language() {
+        let test = TestWindows::new("theme", Prefs::default());
+        let windows = [test.open(None), test.open(None)];
+        // SAFETY: a plain call on a live window.
+        let clean = |window: &Window| unsafe { ValidateRect(Some(window.handle), None) }.unwrap();
+        // SAFETY: as above.
+        let repaints =
+            |window: &Window| unsafe { GetUpdateRect(window.handle, None, false) }.as_bool();
+        for dark in [true, false] {
+            windows.iter().for_each(|window| clean(window));
+            assert!(!windows.iter().any(|window| repaints(window)));
+            test.windows.set_prefs(Prefs {
+                dark: Some(dark),
+                chinese: Some(dark),
+                ..Prefs::default()
+            });
+            assert_eq!((window::dark(), window::chinese()), (dark, dark));
+            assert!(windows.iter().all(|window| repaints(window)));
+        }
+        // Windows tells every window about its own settings.
+        for window in &windows {
+            // SAFETY: a plain call on a live window.
+            unsafe { SendMessageW(window.handle, WM_SETTINGCHANGE, None, None) };
+        }
+        test.settle_until(|| {
+            let heard = test.heard();
+            let environments = heard.iter().filter(|event| *event == "environment");
+            // One more each when the page was ready.
+            environments.count() == 4
+        });
     }
 
     #[test]

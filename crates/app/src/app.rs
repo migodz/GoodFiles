@@ -10,8 +10,8 @@ use crate::transfers::Transfers;
 use crate::webview::Pages;
 use crate::window::{self, Front, Kept, Start, Windows};
 use gf_contracts::app::{
-    CheckForUpdate, GetInfo, GetStart, GetUpdateStatus, OpenWindow, PerformWindowAction,
-    RecordPerf, SaveSession, SetMaximizeButton, UpdateStatus, WindowAction,
+    CheckForUpdate, GetInfo, GetStart, GetUpdateStatus, GetWindows, MoveTabTo, OpenWindow,
+    PerformWindowAction, RecordPerf, SaveSession, SetMaximizeButton, UpdateStatus, WindowAction,
 };
 use gf_contracts::ops::OperationStatus;
 use gf_contracts::settings::SettingsChanged;
@@ -28,6 +28,10 @@ use windows::core::HSTRING;
 /// Time for all modules together to finish what they write. A disk or another application that
 /// does not answer must not keep the process alive: the next start waits for its end.
 const STOP_LIMIT: Duration = Duration::from_secs(5);
+
+/// Time to store a tab that moves, before its old window removes it. A disk that does not answer
+/// must not keep it there.
+const SAVE_LIMIT: Duration = Duration::from_secs(1);
 
 pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     if std::env::var_os(PERF_LOG).is_some() {
@@ -200,6 +204,20 @@ impl Module for App {
             outbox.push(Outgoing::Do(Box::new(|| window::open_another(params.path))));
             Ok(Empty {})
         });
+
+        builder.command::<GetWindows>(|context, _| context.on_window_thread(window::open_windows));
+
+        // In order, so that several tabs arrive in the one they had.
+        builder.ordered::<MoveTabTo>(
+            "app.moveTab",
+            |_| 0,
+            |context, params| {
+                let store =
+                    context.on_window_thread(|window| window::move_tab(window, params))??;
+                store.finish(SAVE_LIMIT);
+                Ok(Empty {})
+            },
+        );
 
         let (outbox, transfers) = (self.outbox.clone(), self.transfers.clone());
         builder.on::<OperationStatus>(move |_, status| {

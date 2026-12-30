@@ -333,19 +333,10 @@ impl WebView {
     }
 
     fn configure(&self, dark: bool) -> Result<()> {
-        let [r, g, b] = colors::background(dark);
-        let background = COREWEBVIEW2_COLOR {
-            A: 255,
-            R: r,
-            G: g,
-            B: b,
-        };
+        self.set_background(dark)?;
         let tools = cfg!(debug_assertions) || std::env::var_os("GOODFILES_DEVTOOLS").is_some();
         // SAFETY: COM calls on live objects, on their thread.
         unsafe {
-            self.controller
-                .cast::<ICoreWebView2Controller2>()?
-                .SetDefaultBackgroundColor(background)?;
             // The window itself accepts drops, see `gf_shell::Drops`. The windows of WebView2
             // belong to another process, lie above it and would be asked first.
             self.controller
@@ -375,6 +366,30 @@ impl WebView {
                 .SetIsNonClientRegionSupportEnabled(true)?;
         }
         Ok(())
+    }
+
+    /// The colour until the page has drawn something.
+    pub fn set_background(&self, dark: bool) -> Result<()> {
+        let [r, g, b] = colors::background(dark);
+        let background = COREWEBVIEW2_COLOR {
+            A: 255,
+            R: r,
+            G: g,
+            B: b,
+        };
+        let controller = self.controller.cast::<ICoreWebView2Controller2>()?;
+        // SAFETY: COM call on a live object, on its thread.
+        unsafe { controller.SetDefaultBackgroundColor(background) }
+    }
+
+    /// Title of the page, empty before it has one.
+    pub fn title(&self) -> String {
+        let mut title = PWSTR::null();
+        // SAFETY: COM call on a live object, on its thread; `title` is ours to free.
+        match unsafe { self.core.DocumentTitle(&mut title) } {
+            Ok(()) => take_pwstr(title),
+            Err(_) => String::new(),
+        }
     }
 
     pub fn resize(&self, bounds: RECT) {

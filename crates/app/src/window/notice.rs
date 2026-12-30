@@ -2,7 +2,7 @@
 //! because the interface is what has not appeared yet. It has a thread of its own: the first
 //! start of WebView2 keeps the window thread busy for seconds.
 
-use super::{icon, monitor_of};
+use super::{chinese, dark, icon, monitor_of};
 use crate::{colors, environment};
 use gf_runtime::perf;
 use std::cell::Cell;
@@ -237,8 +237,7 @@ fn text(chinese: bool, starting: bool) -> &'static str {
 impl Notice {
     /// Not visible yet; on the monitor where the pointer is.
     fn new(starting: bool) -> Result<Self> {
-        let info = environment::info();
-        let text = text(info.locale.starts_with("zh"), starting);
+        let text = text(chinese(), starting);
         // SAFETY: plain calls; everything they point at lives until they return.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -293,12 +292,12 @@ impl Notice {
                 None,
             )?;
             icon::apply(handle);
-            let dark = environment::prefers_dark();
+            let dark = dark();
             let notice = Self {
                 owner,
                 handle,
                 font,
-                colors: Colors::now(dark, info.accessibility.high_contrast),
+                colors: Colors::now(dark, environment::info().accessibility.high_contrast),
             };
             let title = BOOL::from(dark);
             let _ = DwmSetWindowAttribute(

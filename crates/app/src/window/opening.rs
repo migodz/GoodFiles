@@ -1,6 +1,7 @@
 //! How a window begins: what its page starts with, and when it appears.
 
 use super::location::{resolve, resolve_soon};
+use super::tabs::Arrivals;
 use super::{Window, Windows, windows};
 use crate::args::Location;
 use crate::environment;
@@ -61,6 +62,7 @@ pub struct Contents {
     /// The page that is loaded has the answer, so it knows what events are about.
     pub started: Cell<bool>,
     waiting: RefCell<Vec<Waiting>>,
+    pub arrivals: Arrivals,
     /// Counts up; the largest number is the window that was used last.
     pub used: Cell<u32>,
 }
@@ -148,12 +150,17 @@ fn show_in(context: &Context, open: OpenRequested) {
     });
 }
 
-fn start(window: NativeWindow, prefs: Prefs, open: Option<OpenRequested>) -> Option<WindowStart> {
+pub(super) fn start(
+    window: NativeWindow,
+    prefs: Prefs,
+    open: Option<OpenRequested>,
+) -> Option<WindowStart> {
     let (_, window) = of(window)?;
     let contents = &window.contents;
     if contents.previous_run.take() && prefs.start_home {
-        contents.session.take();
+        contents.session.replace(contents.arrivals.session());
     }
+    contents.arrivals.told();
     Some(WindowStart {
         session: contents.session.borrow().clone(),
         open,
@@ -164,6 +171,7 @@ fn start(window: NativeWindow, prefs: Prefs, open: Option<OpenRequested>) -> Opt
 /// Keeps what the tabs of a window show. Call on the window thread.
 pub fn save_session(window: NativeWindow, session: Value) {
     if let Some((windows, window)) = of(window) {
+        let session = window.contents.arrivals.stored(session);
         window.contents.session.replace(Some(session));
         windows.expect_save();
     }
@@ -233,6 +241,7 @@ impl Windows {
         window.report_state();
         window.report_environment();
         self.release(window);
+        self.tell_tabs(window);
     }
 }
 
