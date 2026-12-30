@@ -54,6 +54,7 @@ pub struct Open {
     pub reading: Mutex<Reading>,
     /// Cancelled when the listing is closed; a reading ends then.
     pub closed: CancelToken,
+    pub refreshes: Requests,
     pub views: Views,
     asking: Mutex<Asking>,
     /// Held while frames are sent, so that they leave in the order of their revisions.
@@ -65,6 +66,32 @@ struct Watch {
     folder: Option<Identity>,
     /// Ends the reports when it is dropped.
     _reports: Box<dyn Send>,
+}
+
+/// Who wants the whole folder read.
+#[derive(Clone, Copy)]
+enum Reason<'a> {
+    /// `browse.open`. This is called when there are rows, perhaps not all of them.
+    Opening(&'a dyn Fn()),
+    Refresh,
+    /// Something has happened, or could have.
+    Following,
+}
+
+/// Whether the whole folder is read.
+#[derive(Default)]
+enum Phase {
+    /// When there is a reason.
+    #[default]
+    Rest,
+    /// Now, until this is cancelled. What a cancelled reading finds is not shown any more,
+    /// however late the disk answers.
+    Reading(CancelToken),
+    /// Not until a refresh that arrives after this time: the user has ended a reading.
+    Stopped(f64),
+    /// Not until a refresh: the user is not logged in, and every attempt can bring the account
+    /// closer to being locked.
+    Refused,
 }
 
 /// About the readings so far.
@@ -91,14 +118,15 @@ pub struct Shown {
     tags: Tags,
     /// See [`parts`].
     parts: Vec<Range<u32>>,
+    /// All items were read.
+    complete: bool,
     /// When the rows were last known to be current.
     current_ms: TimestampMs,
     /// They are not stored yet as they are now.
     unsaved: bool,
-    /// The user is not logged in. The folder is not read again until a refresh: every attempt
-    /// can bring the account closer to being locked.
-    refused: bool,
-    /// What the window was told: that there is no connection, and why the rows are not current.
+    phase: Phase,
+    /// What the window was told: that there is no connection, and why rows are missing or not
+    /// current.
     disconnected: bool,
     error: Option<ErrorCode>,
 }
@@ -114,11 +142,33 @@ impl Shown {
     }
 }
 
-/// About the requests for another view, which run one after another.
+/// Counts requests of one kind, which run one after another.
 #[derive(Default)]
-pub struct Views {
+pub struct Requests {
     pub arrived: AtomicU32,
     begun: AtomicU32,
+}
+
+impl Requests {
+    pub fn arrive(&self) {
+        self.arrived.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn begin(&self) {
+        self.begun.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Whether one has arrived that has not begun.
+    fn are_waiting(&self) -> bool {
+        // Other modules do not announce their requests, so more can have begun.
+        self.arrived.load(Ordering::Relaxed) > self.begun.load(Ordering::Relaxed)
+    }
+}
+
+/// About the requests for another view.
+#[derive(Default)]
+pub struct Views {
+    pub requests: Requests,
     /// Ends the sorting that runs, also when the listing is closed.
     pub sorting: Mutex<CancelToken>,
 }
@@ -166,6 +216,7 @@ impl Open {
             watch: Mutex::default(),
             reading: Mutex::default(),
             closed: CancelToken::new(),
+            refreshes: Requests::default(),
             views: Views::default(),
             asking: Mutex::default(),
             shown: Mutex::new(Shown {
@@ -174,9 +225,10 @@ impl Open {
                 folder: Folder::default(),
                 tags: Tags::default(),
                 parts: vec![],
+                complete: false,
                 current_ms: 0,
                 unsaved: false,
-                refused: false,
+                phase: Phase::Rest,
                 disconnected: false,
                 error: None,
             }),
@@ -191,16 +243,23 @@ impl Open {
         self.place() == Place::Network
     }
 
-    /// Shows the folder for the first time. When it cannot be reached or does not answer, its
-    /// stored contents are shown, and the answer is when they were read; the folder itself
-    /// follows as soon as it is there. Ends when the listing is closed, although the disk may
-    /// hold up a thread for longer.
+    /// Shows the folder for the first time. A large one is not read to its end by then. When it
+    /// cannot be reached or does not answer, its stored contents are shown, and the answer is
+    /// when they were read; the folder itself follows as soon as it is there. Ends when the
+    /// listing is closed, although the disk may hold up a thread for longer.
     pub fn start(self: &Arc<Self>, context: &Context) -> Result<Option<TimestampMs>> {
         const LOOK: Duration = Duration::from_millis(20);
         let (send, answer) = mpsc::channel();
         let (open, asked) = (self.clone(), context.clone());
         self.services.background.run(move || {
-            let _ = send.send(open.refresh(&asked));
+            let rows = || {
+                let _ = send.send(Ok(()));
+            };
+            let read = {
+                let mut reading = lock(&open.reading);
+                open.read_now(&asked, &mut reading, Reason::Opening(&rows))
+            };
+            let _ = send.send(read);
         });
         let patience = Instant::now() + self.services.check / 5;
         let mut stored = false;
@@ -273,6 +332,7 @@ impl Open {
         shown.tags.forget_entries();
         shown.current_ms = stored.read_at;
         shown.disconnected = true;
+        shown.complete = true;
         self.send(context, &mut shown, &entries);
         Some(stored.read_at)
     }
@@ -284,7 +344,7 @@ impl Open {
         };
         let stored = {
             let mut shown = lock(&self.shown);
-            if !std::mem::take(&mut shown.unsaved) {
+            if !std::mem::take(&mut shown.unsaved) || !shown.complete {
                 return;
             }
             cache::encode(&self.path, shown.current_ms, self.place(), &shown.folder)
@@ -306,6 +366,25 @@ impl Open {
         Some(self.path.join(lock(&self.shown).folder.name(entry)?))
     }
 
+    /// Ends the reading that runs, and those that wait. Rows that were sent stay. The window
+    /// learns that at once, also when the disk does not answer.
+    pub fn stop(&self, context: &Context) {
+        let mut shown = lock(&self.shown);
+        if let Phase::Reading(reading) = &shown.phase {
+            reading.cancel();
+        } else if !self.refreshes.are_waiting() {
+            return;
+        }
+        shown.phase = Phase::Stopped(context.arrived_ms());
+        self.tell_stopped(context, &mut shown);
+    }
+
+    fn tell_stopped(&self, context: &Context, shown: &mut Shown) {
+        shown.error = Some(ErrorCode::Cancelled);
+        let error = Some(ErrorCode::Cancelled.into());
+        self.progress(context, shown.folder.len(), error);
+    }
+
     /// Ends all work for the listing, and lets go of the folder.
     pub fn close(self: &Arc<Self>) {
         self.closed.cancel();
@@ -315,6 +394,9 @@ impl Open {
         // A drive that does not answer can hold this up, and the thread of the window does not
         // wait for that.
         self.services.background.run(move || {
+            if let Phase::Reading(reading) = &lock(&open.shown).phase {
+                reading.cancel();
+            }
             open.unwatch();
             open.store();
         });
@@ -331,15 +413,51 @@ impl Open {
         if let Some((began_ms, result)) = &reading.last
             && *began_ms > context.arrived_ms()
         {
+            self.refreshes.begin();
             return result.clone();
         }
+        self.read_now(context, &mut reading, Reason::Refresh)
+    }
+
+    fn read_now(&self, context: &Context, reading: &mut Reading, reason: Reason) -> Result<()> {
         let began_ms = perf::now_ms();
-        let result = self.read(context, &mut reading, &self.take_changes(), true);
+        let cancel = self.begin(context, reason)?;
+        let result = self.read(context, reading, &self.take_changes(), &cancel, reason);
         reading.last = Some((began_ms, result.clone()));
-        if let Some(again) = self.next(&reading) {
+        if let Some(again) = self.next(reading) {
             self.listener.schedule.after(self.id, again);
         }
         result
+    }
+
+    /// Fails when the folder is not to be read. The window knows about that.
+    fn begin(&self, context: &Context, reason: Reason) -> Result<CancelToken> {
+        let mut shown = lock(&self.shown);
+        let refresh = matches!(reason, Reason::Refresh);
+        if refresh {
+            // Together with the new phase, so that `stop` finds one or the other.
+            self.refreshes.begin();
+        }
+        let wanted = match shown.phase {
+            Phase::Rest | Phase::Reading(_) => true,
+            Phase::Stopped(at) => refresh && context.arrived_ms() > at,
+            Phase::Refused => refresh,
+        };
+        // Whoever closes the listing after this finds the phase.
+        if !wanted || self.closed.is_cancelled() {
+            return Err(ErrorCode::Cancelled.into());
+        }
+        let cancel = CancelToken::new();
+        shown.phase = Phase::Reading(cancel.clone());
+        Ok(cancel)
+    }
+
+    /// Fails when the reading was ended, by `stop` or with the listing.
+    fn finish(&self, shown: &mut Shown, cancel: &CancelToken) -> Result<()> {
+        self.closed.check()?;
+        cancel.check()?;
+        shown.phase = Phase::Rest;
+        Ok(())
     }
 
     /// An operation of this application has finished with these items; `None` stands for the
@@ -389,26 +507,34 @@ impl Open {
             }
             std::mem::take(&mut *changes)
         };
-        if lock(&self.shown).refused {
+        let gone = self.is_gone();
+        if gone || changes.lost {
+            self.unwatch();
+        }
+        let whole = gone || changes.lost || changes.all || reading.failures > 0;
+        let (stopped, refused) = {
+            let phase = &lock(&self.shown).phase;
+            let stopped = matches!(phase, Phase::Stopped(_));
+            (stopped, matches!(phase, Phase::Refused))
+        };
+        if refused {
             return Some(Next {
                 pause: PAUSE,
                 again: None,
             });
         }
-        let gone = self.is_gone();
-        if gone {
-            self.unwatch();
+        if stopped && (whole || !self.is_watched()) {
+            self.only_open(context, &mut reading);
         }
-        let whole = gone || changes.lost || changes.all || reading.failures > 0;
-        let result = if whole || self.must_check(&reading) {
-            self.read(context, &mut reading, &changes, false)
+        let result = if !stopped && (whole || self.must_check(&reading)) {
+            self.read_again(context, &mut reading, &changes)
         } else {
             self.look(context, &mut reading, &changes)
         };
         if self.closed.is_cancelled() {
             return None;
         }
-        if result.is_ok() {
+        if result.is_ok() && !stopped {
             lock(&self.shown).current_ms = now_ms();
         }
         if self.store_after(&reading) == Some(Duration::ZERO) {
@@ -422,6 +548,28 @@ impl Open {
         })
     }
 
+    /// What the user did not want to wait for is not read without being asked for, but the user
+    /// learns when the folder or its drive is gone.
+    fn only_open(&self, context: &Context, reading: &mut Reading) {
+        let ended = CancelToken::new();
+        ended.cancel();
+        let opened = read::folder(&self.path, &ended, &mut |_| ());
+        let error = opened.err().map(|e| self.explain(&e));
+        if error.is_some() {
+            self.unwatch();
+        } else {
+            self.watch();
+        }
+        let mut shown = lock(&self.shown);
+        if let Some(error) = error {
+            self.failed(context, reading, &mut shown, &error, false);
+        } else if std::mem::take(&mut reading.failures) > 0 {
+            // It is there again, and still not read to its end.
+            self.tell_connected(context, &mut shown);
+            self.tell_stopped(context, &mut shown);
+        }
+    }
+
     /// `answered` when the window learns about the error in another way.
     fn failed(
         &self,
@@ -433,7 +581,7 @@ impl Open {
     ) {
         reading.failures += 1;
         if error.code == ErrorCode::Unauthorized {
-            shown.refused = true;
+            shown.phase = Phase::Refused;
         }
         self.tell(context, shown, error, answered);
     }
@@ -452,7 +600,7 @@ impl Open {
                     cached_at_ms: Some(shown.current_ms),
                 });
             }
-            if offline {
+            if offline && shown.complete {
                 // That says it all.
                 return;
             }
@@ -462,18 +610,32 @@ impl Open {
         }
     }
 
-    fn tell_current(&self, context: &Context, shown: &mut Shown) {
-        shown.refused = false;
+    /// `reported` when the window was told that a reading runs.
+    fn tell_current(&self, context: &Context, shown: &mut Shown, reported: bool) {
         shown.current_ms = now_ms();
+        self.tell_connected(context, shown);
+        if shown.error.take().is_some() || reported {
+            self.progress(context, shown.folder.len(), None);
+        }
+    }
+
+    fn tell_connected(&self, context: &Context, shown: &mut Shown) {
         if std::mem::take(&mut shown.disconnected) {
             context.emit_to_window(ListingSource {
                 listing: self.id,
                 cached_at_ms: None,
             });
         }
-        if shown.error.take().is_some() {
-            self.progress(context, shown.folder.len(), None);
-        }
+    }
+
+    fn progress_so_far(&self, context: &Context, loaded: usize) {
+        context.emit_to_window(ListingProgress {
+            listing: self.id,
+            loaded: loaded as u32,
+            total: None,
+            complete: false,
+            error: None,
+        });
     }
 
     fn progress(&self, context: &Context, loaded: usize, error: Option<ErrorInfo>) {
@@ -500,7 +662,7 @@ impl Open {
 
     /// Time until the folder is looked at although nothing was reported.
     fn next(&self, reading: &Reading) -> Option<Duration> {
-        if lock(&self.shown).refused {
+        if matches!(lock(&self.shown).phase, Phase::Refused) {
             return None;
         }
         let check = self.services.check;
@@ -553,15 +715,25 @@ impl Open {
         std::mem::take(&mut *lock(&self.listener.changes))
     }
 
+    fn read_again(
+        &self,
+        context: &Context,
+        reading: &mut Reading,
+        changes: &Changes,
+    ) -> Result<()> {
+        let cancel = self.begin(context, Reason::Following)?;
+        self.read(context, reading, changes, &cancel, Reason::Following)
+    }
+
     /// Reads the whole folder. `changes` were reported until now, so that this reading sees
-    /// them; they only tell which items were renamed. With `answer` the interface waits for the
-    /// order even when nothing has changed.
+    /// them; they only tell which items were renamed.
     fn read(
         &self,
         context: &Context,
         reading: &mut Reading,
         changes: &Changes,
-        answer: bool,
+        cancel: &CancelToken,
+        reason: Reason,
     ) -> Result<()> {
         if changes.lost {
             self.unwatch();
@@ -574,22 +746,33 @@ impl Open {
         }
         // Before reading, so that nothing is missed in between.
         self.watch();
-        let began = Instant::now();
         let modified = (!self.is_watched()).then(|| self.modified()).flatten();
         // More can happen at what counts as the same time. Then the next check reads again.
         let modified = modified.filter(|&time| !is_now(time));
+        let mut batches = Batches::new(self, context, cancel, reason);
         let found = {
             let _span = perf::span("browse:read");
-            source.read(&self.path, &self.closed)
+            source.read(&self.path, cancel, &mut |found| batches.next(found))
         };
-        self.closed.check()?;
+        let Batches {
+            began, sent, told, ..
+        } = batches;
         let found = found.map_err(|e| {
             // What is watched is not what the path stands for any more.
             self.unwatch();
             let error = self.explain(&e);
-            self.failed(context, reading, &mut lock(&self.shown), &error, answer);
+            let mut shown = lock(&self.shown);
+            if let Err(ended) = self.finish(&mut shown, cancel) {
+                return ended;
+            }
+            let answered = matches!(reason, Reason::Refresh);
+            self.failed(context, reading, &mut shown, &error, answered);
             error
         })?;
+        // The interface waits for the order then, even when nothing has changed.
+        let answer = !matches!(reason, Reason::Following);
+        let mut shown = self.with_tags(context, None, answer && !sent);
+        self.finish(&mut shown, cancel)?;
         *reading = Reading {
             last: reading.last.take(),
             failures: 0,
@@ -598,11 +781,29 @@ impl Open {
             modified,
             stored: reading.stored,
         };
-        let mut shown = self.with_tags(context, None, answer);
-        self.show(context, &mut shown, found, changes, answer, true);
-        self.tell_current(context, &mut shown);
+        if sent {
+            self.append(context, &mut shown, found, true);
+        } else {
+            self.show(context, &mut shown, found, changes, answer, true);
+        }
+        self.tell_current(context, &mut shown, told.is_some());
         drop(shown);
         self.closed.check()
+    }
+
+    /// Shows items that a first reading has found, below or between those it found before.
+    fn append(&self, context: &Context, shown: &mut Shown, found: Folder, complete: bool) {
+        let before = shown.folder.entries().end;
+        shown.folder.append(found);
+        if complete {
+            shown.folder.shrink();
+        }
+        let new = before..shown.folder.entries().end;
+        let new: Vec<u32> = new.map(|entry| entry as u32).collect();
+        shown.tags.look_up_again(&shown.folder, &new);
+        shown.complete = complete;
+        shown.unsaved = complete && self.place() != Place::Local;
+        self.send(context, shown, &new);
     }
 
     /// Looks only at the items that something was reported about.
@@ -631,7 +832,7 @@ impl Open {
                 Ok(())
             }
             // The other way tells what is wrong.
-            _ => self.read(context, reading, changes, false),
+            _ => self.read_again(context, reading, changes),
         }
     }
 
@@ -656,7 +857,9 @@ impl Open {
         } else {
             shown.tags.look_up_again(&shown.folder, &updated.entries);
         }
-        if !answer && !updated.removed && updated.entries.is_empty() {
+        // Also when nothing was missing after a reading that broke off.
+        let completed = whole && !std::mem::replace(&mut shown.complete, true);
+        if !answer && !completed && !updated.removed && updated.entries.is_empty() {
             return;
         }
         shown.unsaved = self.place() != Place::Local;
@@ -673,7 +876,7 @@ impl Open {
                 self.id,
                 shown.revision,
                 part.start,
-                true,
+                shown.complete,
                 &shown.folder.rows(part),
             ));
         }
@@ -683,14 +886,14 @@ impl Open {
 
     /// A request for another view has arrived. It makes what the ones before it do useless.
     pub fn expect_view(&self) {
-        self.views.arrived.fetch_add(1, Ordering::Relaxed);
+        self.views.requests.arrive();
         lock(&self.views.sorting).cancel();
     }
 
     /// Fails with `cancelled` when the next request has already arrived.
     pub fn set_view(self: &Arc<Self>, context: &Context, view: ViewSpec) -> Result<()> {
-        self.views.begun.fetch_add(1, Ordering::Relaxed);
-        if self.is_overtaken() {
+        self.views.requests.begin();
+        if self.views.requests.are_waiting() {
             return Err(ErrorCode::Cancelled.into());
         }
         let mut shown = self.with_tags(context, Some(&view), false);
@@ -700,11 +903,6 @@ impl Open {
         drop(shown);
         self.follow_tags(context);
         sent
-    }
-
-    fn is_overtaken(&self) -> bool {
-        // Other modules do not announce their requests, so more can have begun.
-        self.views.arrived.load(Ordering::Relaxed) > self.views.begun.load(Ordering::Relaxed)
     }
 
     /// Tags were changed.
@@ -822,7 +1020,7 @@ impl Open {
         *lock(&self.views.sorting) = cancel.clone();
         // The token that was cancelled may have been the one before.
         self.closed.check()?;
-        if self.is_overtaken() {
+        if self.views.requests.are_waiting() {
             return Err(ErrorCode::Cancelled.into());
         }
         let Shown {
@@ -848,7 +1046,7 @@ impl Open {
             self.id,
             shown.revision,
             shown.folder.len() as u32,
-            true,
+            shown.complete,
             &order.rows,
         ));
         Ok(())
@@ -858,6 +1056,90 @@ impl Open {
 fn now_ms() -> TimestampMs {
     let since = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     since.map_or(0, |time| time.as_millis() as TimestampMs)
+}
+
+/// Shows the first items while others are still read, and how far that is.
+struct Batches<'a> {
+    open: &'a Open,
+    context: &'a Context,
+    cancel: &'a CancelToken,
+    reason: Reason<'a>,
+    began: Instant,
+    /// Time from the beginning until the next rows are sent.
+    next: Duration,
+    sent: bool,
+    count: usize,
+    taken: usize,
+    /// When the window was last told about the progress.
+    told: Option<Instant>,
+}
+
+impl<'a> Batches<'a> {
+    /// Most folders are read to their end before this.
+    const FIRST: Duration = Duration::from_millis(30);
+    /// The shortest time between two batches.
+    const MORE: Duration = Duration::from_millis(200);
+    /// Work that takes longer shows its progress, as often as this.
+    const PROGRESS: Duration = Duration::from_millis(300);
+
+    fn new(
+        open: &'a Open,
+        context: &'a Context,
+        cancel: &'a CancelToken,
+        reason: Reason<'a>,
+    ) -> Self {
+        Self {
+            open,
+            context,
+            cancel,
+            reason,
+            began: Instant::now(),
+            next: Self::FIRST,
+            sent: false,
+            count: 0,
+            taken: 0,
+            told: None,
+        }
+    }
+
+    fn next(&mut self, found: &mut Folder) {
+        let time = self.began.elapsed();
+        self.count = self.taken + found.len();
+        if time >= self.next {
+            if self.send(found) {
+                self.taken = self.count;
+                // Sorting takes longer the more there is, and must not take most of the time.
+                let after = self.began.elapsed();
+                self.next = after + Self::MORE.max(after / 8).max((after - time) * 4);
+            } else {
+                self.next = Duration::MAX;
+            }
+        }
+        if self.told.map_or(time, |told| told.elapsed()) >= Self::PROGRESS {
+            let _shown = lock(&self.open.shown);
+            if !self.cancel.is_cancelled() {
+                self.told = Some(Instant::now());
+                self.open.progress_so_far(self.context, self.count);
+            }
+        }
+    }
+
+    /// Only for rows that nobody has seen. Others, also stored ones that were shown while the
+    /// disk did not answer, change all at once when everything is read.
+    fn send(&mut self, found: &mut Folder) -> bool {
+        let mut shown = self.open.with_tags(self.context, None, false);
+        if self.cancel.is_cancelled() || !(self.sent || shown.folder.is_new()) {
+            return false;
+        }
+        let found = std::mem::take(found);
+        self.open.append(self.context, &mut shown, found, false);
+        if !std::mem::replace(&mut self.sent, true)
+            && let Reason::Opening(rows) = self.reason
+        {
+            rows();
+        }
+        true
+    }
 }
 
 /// Whether the time of a file can still be the present one. Some file systems store it in steps of

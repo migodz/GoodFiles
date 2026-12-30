@@ -18,7 +18,8 @@ use gf_contracts::browse::{
 use gf_contracts::library::{
     GetFolderRecords, GetTags, ItemRecord, ItemRecords, LibraryChanged, Tag, TagColor, TagList,
 };
-use gf_contracts::{ErrorInfo, FileKind, ListingId, path_text};
+use gf_contracts::ops::ItemsChanged;
+use gf_contracts::{ErrorInfo, FileKind, ListingId, TaskId, path_text};
 use gf_runtime::{Builder, Context, EventData, Module, Sink, WindowId, WindowTask, perf};
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::path::{Path, PathBuf};
@@ -318,13 +319,47 @@ impl Measured<'_> {
         self.times.add("a tag changes", last - start);
         Ok(())
     }
+
+    /// From a new or deleted file to the new order.
+    fn changes(&mut self, rounds: usize) -> Result<()> {
+        let new = self.folder.join("new file");
+        for round in 0..rounds * 2 {
+            // Changes that follow at once wait for each other.
+            std::thread::sleep(Duration::from_millis(500));
+            let before = self.window.orders().count;
+            let start = perf::now_ms();
+            let mut changed = ItemsChanged {
+                task: TaskId(0),
+                started_ms: 0,
+                destination: None,
+                created: vec![],
+                moved: vec![],
+                restored: vec![],
+                removed: vec![],
+            };
+            if round % 2 == 0 {
+                std::fs::File::create_new(&new)?;
+                changed.created.push(path_text(&new));
+            } else {
+                std::fs::remove_file(&new)?;
+                changed.removed.push(path_text(&new));
+            }
+            // As after an operation in the application, for systems that report nothing.
+            self.context.emit(changed);
+            let last = self.window.wait(|orders| orders.count > before)?.last_ms;
+            self.times.add("one file changes", last - start);
+            self.times.add_marks("one file");
+        }
+        Ok(())
+    }
 }
 
 fn failed(error: ErrorInfo) -> String {
     format!("{error:?}")
 }
 
-fn measure(folder: &Path, rounds: usize) -> Result<()> {
+/// `temporary` when files may be added to the folder.
+fn measure(folder: &Path, rounds: usize, temporary: bool) -> Result<()> {
     let names = std::fs::read_dir(folder)?.map(|item| Ok(path_text(item?.path())));
     let names = names.collect::<std::io::Result<Vec<_>>>()?;
     let items = names.len();
@@ -359,6 +394,9 @@ fn measure(folder: &Path, rounds: usize) -> Result<()> {
         refreshed.map_err(failed)?;
         measured.times.add("refresh", perf::now_ms() - start);
         measured.times.add_marks("refresh");
+    }
+    if temporary {
+        measured.changes(rounds.min(20))?;
     }
     let kept = USED.load(Ordering::Relaxed) - before;
     measured.close(listing)?;
@@ -440,13 +478,13 @@ fn main() -> Result<()> {
     }
     perf::keep();
     if let Some(folder) = folder {
-        return measure(&folder, rounds);
+        return measure(&folder, rounds, false);
     }
     if sizes.is_empty() {
         sizes = vec![1_000, 10_000, 100_000];
     }
     for size in sizes {
-        measure(&Temporary::new(size)?.0, rounds)?;
+        measure(&Temporary::new(size)?.0, rounds, true)?;
     }
     Ok(())
 }

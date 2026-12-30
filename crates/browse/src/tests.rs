@@ -432,7 +432,12 @@ fn closing_a_listing_ends_its_reading() {
     assert_eq!(frames.0.lock().unwrap().len(), sent);
     assert!(lock(&open.views.sorting).is_cancelled());
     // The items that remain are not read.
-    assert_eq!(read::folder(&folder, &open.closed).unwrap().len(), 0);
+    assert_eq!(
+        read::folder(&folder, &open.closed, &mut |_| ())
+            .unwrap()
+            .len(),
+        0
+    );
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -793,7 +798,7 @@ fn a_view_that_is_overtaken_is_not_sorted() {
         let _busy = lock(&open.shown);
         let answers = ["t", "tx", "b"].map(|filter| test.request_view(filter));
         let limit = Instant::now() + Duration::from_secs(10);
-        while open.views.arrived.load(Ordering::Relaxed) < 3 {
+        while open.views.requests.arrived.load(Ordering::Relaxed) < 3 {
             assert!(Instant::now() < limit);
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -1091,6 +1096,8 @@ struct Network {
     letters: AtomicBool,
     /// While it is locked, folders with `silent` in their names do not answer.
     silent: Mutex<()>,
+    /// Happens once, while a folder is read.
+    meanwhile: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 struct Watching(Arc<AtomicU32>);
@@ -1124,6 +1131,19 @@ impl Source for Reports {
 
     fn is_connected(&self, _: &Path) -> bool {
         !self.2.gone.load(Ordering::Relaxed)
+    }
+
+    fn read(
+        &self,
+        folder: &Path,
+        cancel: &gf_runtime::CancelToken,
+        meanwhile: &mut dyn FnMut(&mut Folder),
+    ) -> std::io::Result<Folder> {
+        let found = read::folder(folder, cancel, meanwhile)?;
+        if let Some(event) = lock(&self.2.meanwhile).take() {
+            event();
+        }
+        Ok(found)
     }
 }
 
@@ -1955,7 +1975,21 @@ fn random_changes(seed: u64) {
             shown_view = some_view(&mut changing.random);
             set_view(&context, live.listing, shown_view.clone());
         }
-        if changing.secret || changing.random.below(6) == 0 {
+        let stopped = changing.random.below(8) == 0;
+        if stopped {
+            let (context, listing) = (context.clone(), live.listing);
+            let params = ListingParams { listing };
+            *lock(&live.reports.2.meanwhile) = Some(Box::new({
+                let context = context.clone();
+                move || drop(context.call::<StopListing>(params))
+            }));
+            let ended = context.call::<RefreshListing>(ListingParams { listing });
+            assert_eq!(ended.unwrap_err().code, ErrorCode::Cancelled);
+            // Single changes still show, and the rest with the next refresh.
+            changing.change();
+            open.follow(&context);
+        }
+        if changing.secret || stopped || changing.random.below(6) == 0 {
             live.refresh();
         } else {
             open.follow(&context);
@@ -1972,7 +2006,7 @@ fn random_changes(seed: u64) {
         if shown_view.filter.is_empty() {
             assert_eq!(rows.len(), changing.items.len());
         }
-        if changing.secret {
+        if changing.secret || stopped {
             // Only the names tell which item is which then.
             known.clear();
         }
@@ -2177,10 +2211,15 @@ impl Source for Failing {
     fn watch(&self, _: &Path, _: watch::Listener) -> std::io::Result<Box<dyn Send>> {
         Err(std::io::ErrorKind::Unsupported.into())
     }
-    fn read(&self, folder: &Path, cancel: &gf_runtime::CancelToken) -> std::io::Result<Folder> {
+    fn read(
+        &self,
+        folder: &Path,
+        cancel: &gf_runtime::CancelToken,
+        meanwhile: &mut dyn FnMut(&mut Folder),
+    ) -> std::io::Result<Folder> {
         self.readings.fetch_add(1, Ordering::Relaxed);
         match self.error.load(Ordering::Relaxed) {
-            0 => read::folder(folder, cancel),
+            0 => read::folder(folder, cancel, meanwhile),
             error => Err(std::io::Error::from_raw_os_error(error as i32)),
         }
     }
@@ -2367,6 +2406,378 @@ fn a_folder_that_does_not_answer_holds_up_nothing_else() {
     live.wait("an answer", |live| live.sources() == [None]);
     fs::remove_dir_all(other).unwrap();
     live.end();
+}
+
+/// A disk that needs its time: 2,000 files, 50 of them every 10 milliseconds. The second half
+/// follows when the test allows it, however long that takes.
+#[derive(Default)]
+struct Slow {
+    released: AtomicBool,
+    /// It does not notice that a reading is cancelled while it waits.
+    deaf: AtomicBool,
+    /// Time in milliseconds until the first files.
+    late: AtomicU32,
+    /// The first one is not there any more.
+    changed: AtomicBool,
+    network: AtomicBool,
+    gone: AtomicBool,
+    /// After this many files, when it is not 0. The ones before have been taken over then.
+    breaks_off: AtomicU32,
+    readings: AtomicU32,
+}
+
+impl Source for Slow {
+    fn watch(&self, _: &Path, _: watch::Listener) -> std::io::Result<Box<dyn Send>> {
+        Ok(Box::new(()))
+    }
+
+    fn read(
+        &self,
+        _: &Path,
+        cancel: &gf_runtime::CancelToken,
+        meanwhile: &mut dyn FnMut(&mut Folder),
+    ) -> std::io::Result<Folder> {
+        let first = self.readings.fetch_add(1, Ordering::Relaxed) == 0;
+        let is = |state: &AtomicBool| state.load(Ordering::Relaxed);
+        if is(&self.gone) {
+            return Err(std::io::ErrorKind::NetworkUnreachable.into());
+        }
+        std::thread::sleep(Duration::from_millis(
+            self.late.load(Ordering::Relaxed).into(),
+        ));
+        let mut found = Folder::default();
+        for i in u32::from(is(&self.changed))..2000 {
+            while i == 1000 && !is(&self.released) && (is(&self.deaf) || !cancel.is_cancelled()) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if cancel.is_cancelled() {
+                break;
+            }
+            // Not in the order in which they are shown.
+            let name = units(&format!("{:04}", (i * 7) % 2000));
+            found.push(&read::row(&name, false), u64::from(i) + 1);
+            if i % 50 == 49 {
+                meanwhile(&mut found);
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            if i + 1 == self.breaks_off.load(Ordering::Relaxed) {
+                while first && found.len() > 0 {
+                    std::thread::sleep(Duration::from_millis(10));
+                    meanwhile(&mut found);
+                }
+                return Err(if is(&self.network) {
+                    self.gone.store(true, Ordering::Relaxed);
+                    std::io::ErrorKind::NetworkUnreachable.into()
+                } else {
+                    std::io::ErrorKind::PermissionDenied.into()
+                });
+            }
+        }
+        Ok(found)
+    }
+
+    fn place(&self, _: &Path) -> place::Place {
+        if self.network.load(Ordering::Relaxed) {
+            place::Place::Network
+        } else {
+            place::Place::Local
+        }
+    }
+
+    fn is_connected(&self, _: &Path) -> bool {
+        !self.gone.load(Ordering::Relaxed)
+    }
+}
+
+/// Whether the last order says that the listing is complete.
+fn is_complete(live: &Live) -> bool {
+    let received = lock(&live.window.0);
+    let last = received.frames.iter().rfind(|frame| word(frame, 1) == 2);
+    word(last.unwrap(), 7) == 1
+}
+
+#[test]
+fn the_first_rows_of_a_large_folder_do_not_wait_for_the_others() {
+    let slow = Arc::new(Slow::default());
+    let live = Live::new("batches", &[], Some(slow.clone()), LONG);
+    assert!(!is_complete(&live));
+    let first = live.rows();
+    assert!((1..=1000).contains(&first.len()), "{}", first.len());
+    // One of the first files has the tag, and the last one.
+    *lock(&live.library.names) = vec!["0007", "1993"];
+    let context = live.runtime.context().for_window(WindowId(1));
+    set_view(&context, live.listing, blue());
+    assert_eq!(live.names(), ["0007"]);
+    slow.released.store(true, Ordering::Relaxed);
+    live.wait("all rows", is_complete);
+    assert_eq!(live.names(), ["0007", "1993"]);
+    set_view(&context, live.listing, view(""));
+    let all = live.rows();
+    let names: Vec<String> = (0..2000).map(|i| format!("{i:04}")).collect();
+    assert_eq!(live.names(), names);
+    // Numbers of the first rows are the same, and nothing was sent twice.
+    assert!(first.iter().all(|row| all.contains(row)));
+    let received = lock(&live.window.0);
+    let entries = received.frames.iter().filter(|frame| word(frame, 1) == 1);
+    assert_eq!(entries.map(|frame| word(frame, 5)).sum::<u32>(), 2000);
+    assert!(received.frames.is_sorted_by_key(|frame| word(frame, 3)));
+    // It took longer than 300 ms, so there was a progress and an end of it.
+    assert!(received.progress.len() >= 2 && received.progress.iter().all(Option::is_none));
+    drop(received);
+    live.end();
+}
+
+/// Ends the reading, and returns how long that took.
+fn stop(live: &Live) -> Duration {
+    let context = live.runtime.context().for_window(WindowId(1));
+    let began = std::time::Instant::now();
+    let listing = live.listing;
+    context
+        .call::<StopListing>(ListingParams { listing })
+        .unwrap();
+    let stopped = [Some("cancelled".into())];
+    live.wait("the end", |live| live.progress().ends_with(&stopped));
+    began.elapsed()
+}
+
+#[test]
+fn a_folder_that_is_gone_is_noticed_also_after_stopping() {
+    let slow = Arc::new(Slow::default());
+    let check = Duration::from_millis(200);
+    let live = Live::new("stopped-gone", &[], Some(slow.clone()), check);
+    stop(&live);
+    let elsewhere = live.folder.with_extension("moved");
+    move_folder(&live.folder, &elsewhere);
+    let missing = [Some("notFound".into())];
+    live.wait("an error", |live| live.progress().ends_with(&missing));
+    assert!(!live.rows().is_empty() && !is_complete(&live));
+    assert_eq!(slow.readings.load(Ordering::Relaxed), 1);
+    fs::remove_dir_all(elsewhere).unwrap();
+    live.end();
+}
+
+/// Sends requests as the interface does, without waiting for the answers.
+fn request(live: &Live, methods: &[&str]) -> std::sync::mpsc::Receiver<String> {
+    let (send, answers) = std::sync::mpsc::channel();
+    for method in methods {
+        let listing = live.listing.0;
+        let message = format!(r#"{{"id":1,"method":"{method}","params":{{"listing":{listing}}}}}"#);
+        let send = send.clone();
+        live.runtime
+            .receive(WindowId(1), message, move |answer| drop(send.send(answer)));
+    }
+    answers
+}
+
+#[test]
+fn every_reading_that_the_user_ends_is_reported() {
+    let slow = Arc::new(Slow::default());
+    let live = Live::new("stopped-again", &[], Some(slow.clone()), LONG);
+    stop(&live);
+    let (rows, stopped) = (live.rows(), Some("cancelled".to_owned()));
+    let count = || {
+        live.progress()
+            .iter()
+            .filter(|error| **error == stopped)
+            .count()
+    };
+    for i in 0..20 {
+        // At once, or when it is under way.
+        let answers = request(&live, &["browse.refresh"]);
+        std::thread::sleep(Duration::from_millis(i % 5 * 5));
+        let stopping = request(&live, &["browse.stop"]);
+        assert!(answers.recv_timeout(LONG).unwrap().contains("cancelled"));
+        assert!(stopping.recv_timeout(LONG).unwrap().contains("result"));
+        assert_eq!(count(), i as usize + 2);
+        assert_eq!(live.progress().last(), Some(&stopped));
+    }
+    // Nothing is left to be ended.
+    stop(&live);
+    assert_eq!((count(), live.rows()), (21, rows));
+    slow.released.store(true, Ordering::Relaxed);
+    live.refresh();
+    assert!(is_complete(&live) && live.progress().last() == Some(&None));
+    // The rows of a whole reading stay as well.
+    slow.released.store(false, Ordering::Relaxed);
+    let readings = slow.readings.load(Ordering::Relaxed);
+    let answers = request(&live, &["browse.refresh"]);
+    let begun = |_: &Live| slow.readings.load(Ordering::Relaxed) > readings;
+    live.wait("a reading", begun);
+    stop(&live);
+    assert!(answers.recv_timeout(LONG).unwrap().contains("cancelled"));
+    assert_eq!((live.rows().len(), count()), (2000, 22));
+    live.end();
+}
+
+#[test]
+fn a_reading_ends_for_the_user_although_the_disk_does_not_answer() {
+    let mut times = vec![];
+    for i in 0..3 {
+        let slow = Arc::new(Slow::default());
+        slow.deaf.store(true, Ordering::Relaxed);
+        let live = Live::new(&format!("deaf-{i}"), &[], Some(slow.clone()), LONG);
+        // Until it waits for the disk.
+        std::thread::sleep(Duration::from_millis(400));
+        times.push(stop(&live));
+        let (rows, sent) = (live.rows(), lock(&live.window.0).frames.len());
+        // The next reading waits for the first one, and can be ended all the same.
+        let _answers = request(&live, &["browse.refresh"]);
+        std::thread::sleep(Duration::from_millis(50));
+        let reports = live.progress().len();
+        times.push(stop(&live));
+        assert_eq!(live.progress().len(), reports + 1);
+        // What comes late is not shown.
+        slow.released.store(true, Ordering::Relaxed);
+        std::thread::sleep(Duration::from_millis(400));
+        assert_eq!(lock(&live.window.0).frames.len(), sent);
+        assert_eq!((live.rows(), live.progress().len()), (rows, reports + 1));
+        assert_eq!(slow.readings.load(Ordering::Relaxed), 1);
+        live.refresh();
+        assert!(is_complete(&live) && live.rows().len() == 2000);
+        live.end();
+    }
+    // A runner that others use as well can be slow now and then.
+    times.sort();
+    assert!(times[3] < Duration::from_millis(200), "{times:?}");
+}
+
+#[test]
+fn a_connection_that_breaks_during_the_first_reading_is_told() {
+    let slow = Arc::new(Slow::default());
+    slow.released.store(true, Ordering::Relaxed);
+    slow.network.store(true, Ordering::Relaxed);
+    slow.breaks_off.store(1500, Ordering::Relaxed);
+    let check = Duration::from_millis(500);
+    let live = Live::new("broken-network", &[], Some(slow.clone()), check);
+    let offline = [Some("offline".into())];
+    live.wait("an error", |live| live.progress().ends_with(&offline));
+    assert_eq!((live.rows().len(), live.sources().len()), (1500, 1));
+    assert!(!is_complete(&live));
+    slow.breaks_off.store(0, Ordering::Relaxed);
+    slow.gone.store(false, Ordering::Relaxed);
+    live.wait("the rest", is_complete);
+    live.wait("the end", |live| live.progress().ends_with(&[None]));
+    assert_eq!(
+        (live.rows().len(), live.sources().last()),
+        (2000, Some(&None))
+    );
+    live.end();
+}
+
+#[test]
+fn rows_that_come_after_the_stored_ones_take_their_place() {
+    let slow = Arc::new(Slow::default());
+    slow.released.store(true, Ordering::Relaxed);
+    slow.network.store(true, Ordering::Relaxed);
+    let check = Duration::from_millis(500);
+    let mut live = Live::new("late", &[], Some(slow.clone()), check);
+    live.wait("stored rows", |live| live.stored() == 1);
+    slow.late.store(500, Ordering::Relaxed);
+    slow.changed.store(true, Ordering::Relaxed);
+    assert!(live.open_again(view("")).unwrap().cached_at_ms.is_some());
+    let before = live.rows();
+    assert_eq!(before.len(), 2000);
+    live.wait("the folder", |live| live.sources() == [None]);
+    // The same rows but for the one that is gone, and none of them twice.
+    assert_eq!(live.rows(), before[1..]);
+    assert_eq!(live.received().0.len(), 1999);
+    live.end();
+}
+
+#[test]
+fn a_network_that_is_gone_after_stopping_is_told_until_it_is_back() {
+    let live = Live::network("stopped-network", &["a"]);
+    let context = live.runtime.context().for_window(WindowId(1));
+    let (listing, reports) = (live.listing, live.reports.clone());
+    *lock(&reports.2.meanwhile) = Some(Box::new(move || {
+        context
+            .call::<StopListing>(ListingParams { listing })
+            .unwrap();
+    }));
+    let answer = request(&live, &["browse.refresh"]);
+    assert!(answer.recv_timeout(LONG).unwrap().contains("cancelled"));
+    let stopped = Some("cancelled".to_owned());
+    assert_eq!(live.progress(), std::slice::from_ref(&stopped));
+    fs::write(live.folder.join("b"), "").unwrap();
+    live.disconnect();
+    live.wait("the loss", |live| live.sources().len() == 1);
+    live.connect();
+    live.wait("the connection", |live| live.sources().len() == 2);
+    assert_eq!(live.sources()[1], None);
+    assert_eq!(
+        (live.progress().last(), live.names().len()),
+        (Some(&stopped), 1)
+    );
+    live.refresh();
+    assert_eq!(
+        (live.names().len(), live.progress().last()),
+        (2, Some(&None))
+    );
+    live.end();
+}
+
+#[test]
+fn stopping_keeps_the_rows_until_a_refresh() {
+    let mut times = vec![];
+    for i in 0..2 {
+        let slow = Arc::new(Slow::default());
+        let live = Live::new(&format!("stopped-{i}"), &[], Some(slow), LONG);
+        times.push(stop(&live));
+        live.end();
+    }
+    let slow = Arc::new(Slow::default());
+    let live = Live::new("stopped", &[], Some(slow.clone()), LONG);
+    let context = live.runtime.context().for_window(WindowId(1));
+    let params = ListingParams {
+        listing: live.listing,
+    };
+    times.push(stop(&live));
+    // A runner that others use as well can be slow now and then.
+    times.sort();
+    assert!(times[1] < Duration::from_millis(200), "{times:?}");
+    let count = live.rows().len();
+    assert!((1..=1000).contains(&count) && !is_complete(&live));
+
+    // A change of the view keeps it so, and nothing is read without being asked for.
+    let view = view("1");
+    context
+        .call::<SetView>(gf_contracts::browse::SetViewParams {
+            listing: live.listing,
+            view,
+        })
+        .unwrap();
+    let open = live.browse.get(live.listing).unwrap();
+    assert!(!is_complete(&live) && open.follow(&context).is_some());
+    assert_eq!(slow.readings.load(Ordering::Relaxed), 1);
+
+    slow.released.store(true, Ordering::Relaxed);
+    context.call::<RefreshListing>(params).unwrap();
+    assert!(is_complete(&live));
+    // Every name with a 1 in it.
+    assert_eq!(live.rows().len(), 1000 + 271);
+    live.end();
+}
+
+#[test]
+fn a_reading_that_breaks_off_keeps_the_rows_and_is_tried_again() {
+    // Also when no item was missing.
+    for after in [1500, 2000] {
+        let slow = Arc::new(Slow::default());
+        slow.released.store(true, Ordering::Relaxed);
+        slow.breaks_off.store(after, Ordering::Relaxed);
+        let check = Duration::from_millis(500);
+        let live = Live::new(&format!("broken-{after}"), &[], Some(slow.clone()), check);
+        let error = [Some("accessDenied".into())];
+        live.wait("an error", |live| live.progress().ends_with(&error));
+        assert_eq!(
+            (live.rows().len(), is_complete(&live)),
+            (after as usize, false)
+        );
+        slow.breaks_off.store(0, Ordering::Relaxed);
+        live.wait("the rest", is_complete);
+        assert_eq!(live.received().0.len(), 2000);
+        live.end();
+    }
 }
 
 /// With the reports of Windows.

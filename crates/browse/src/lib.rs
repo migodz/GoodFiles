@@ -194,17 +194,27 @@ impl Module for Browse {
         );
 
         let this = self.clone();
+        let browse = self.clone();
         // Apart from the views: sorting does not wait for a slow drive.
         builder.ordered::<RefreshListing>(
             "browse.refresh",
-            |params| params.listing.0,
+            move |params| {
+                if let Ok(open) = browse.get(params.listing) {
+                    open.refreshes.arrive();
+                }
+                params.listing.0
+            },
             move |context, params| {
                 this.get(params.listing)?.refresh(context)?;
                 Ok(Empty {})
             },
         );
 
-        builder.command::<StopListing>(|_, _| Ok(Empty {}));
+        let this = self.clone();
+        builder.command::<StopListing>(move |context, params| {
+            this.get(params.listing)?.stop(context);
+            Ok(Empty {})
+        });
 
         let this = self.clone();
         builder.command::<CloseListing>(move |_, params| {

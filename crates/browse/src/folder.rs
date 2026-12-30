@@ -99,6 +99,17 @@ impl Folder {
         entry as u32
     }
 
+    /// Adds the items of another part of the same folder.
+    pub fn append(&mut self, part: Self) {
+        if self.is_new() {
+            *self = part;
+        } else {
+            for entry in part.entries() {
+                self.push(&part.row(entry), part.file[entry]);
+            }
+        }
+    }
+
     fn set_name(&mut self, entry: usize, row: &EntryRow<'_>) {
         self.unused += usize::from(self.names[entry].len);
         self.names[entry] = Name {

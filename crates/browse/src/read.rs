@@ -16,11 +16,23 @@ use std::path::Path;
 type Found<'a> = dyn FnMut(&EntryRow<'_>, u64) + 'a;
 
 /// Ends early, with what was read so far, when `cancel` is cancelled. Fails when the list
-/// itself cannot be read to its end.
-pub fn folder(path: &Path, cancel: &CancelToken) -> Result<Folder> {
+/// itself cannot be read to its end. `meanwhile` gets the items every now and then and can
+/// take them away; the others are returned.
+pub fn folder(
+    path: &Path,
+    cancel: &CancelToken,
+    meanwhile: &mut dyn FnMut(&mut Folder),
+) -> Result<Folder> {
+    /// Items between two calls, a fraction of a millisecond.
+    const SOME: usize = 256;
     let mut found = Folder::default();
+    let mut count = 0_usize;
     each(path, cancel, &mut |row, file| {
         found.push(row, file);
+        count += 1;
+        if count.is_multiple_of(SOME) {
+            meanwhile(&mut found);
+        }
     })?;
     found.shrink();
     Ok(found)
@@ -583,7 +595,7 @@ mod tests {
         let names: HashSet<Vec<u16>> = names.into();
         let cancel = CancelToken::new();
         let some = items(&path, &names, &cancel).unwrap();
-        let all = folder(&path, &cancel).unwrap();
+        let all = folder(&path, &cancel, &mut |_| ()).unwrap();
         std::fs::remove_dir_all(&path).unwrap();
         // Both ways of reading say the same.
         assert_eq!((some.len(), all.len()), (2, 2));
@@ -684,7 +696,7 @@ mod tests {
         let all = FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM;
         // SAFETY: the path ends with a zero.
         unsafe { SetFileAttributesW(&marked, all) }.unwrap();
-        let read = folder(&path, &CancelToken::new()).unwrap();
+        let read = folder(&path, &CancelToken::new(), &mut |_| ()).unwrap();
         // Before the checks, so that a failure leaves nothing that is hard to delete.
         // SAFETY: as above.
         unsafe { SetFileAttributesW(&marked, FILE_ATTRIBUTE_NORMAL) }.unwrap();
@@ -751,9 +763,9 @@ mod tests {
         std::fs::create_dir_all(path.join("target")).unwrap();
         std::fs::write(path.join("target").join("inside.txt"), "").unwrap();
         make_junction(&path.join("junction"), &path.join("target"));
-        let read = folder(&path, &CancelToken::new()).unwrap();
+        let read = folder(&path, &CancelToken::new(), &mut |_| ()).unwrap();
         // It leads to the target, so the test has made a real one.
-        let behind = folder(&path.join("junction"), &CancelToken::new()).unwrap();
+        let behind = folder(&path.join("junction"), &CancelToken::new(), &mut |_| ()).unwrap();
         std::fs::remove_dir(path.join("junction")).unwrap();
         std::fs::remove_dir_all(&path).unwrap();
         assert_eq!(found(&behind, "inside.txt"), (FileKind::Text, 0));
@@ -777,12 +789,12 @@ mod tests {
         }
         let by_system = std::fs::read_dir(&path).unwrap();
         let mut expected: Vec<_> = by_system.map(|item| item.unwrap().file_name()).collect();
-        let read = folder(&path, &CancelToken::new());
+        let read = folder(&path, &CancelToken::new(), &mut |_| ());
         let mut other = Folder::default();
         let slow = windows_impl::one_by_one(&path, &CancelToken::new(), &mut |row, file| {
             other.push(row, file);
         });
-        let file = folder(&path.join("文件 1.txt"), &CancelToken::new());
+        let file = folder(&path.join("文件 1.txt"), &CancelToken::new(), &mut |_| ());
         std::fs::remove_dir_all(&root).unwrap();
         let read = read.unwrap();
         slow.unwrap();
@@ -801,7 +813,7 @@ mod tests {
         let path = new_folder("odd");
         let odd = crate::folder::os_string(&[0x61, 0xD83D]);
         std::fs::write(path.join(&odd), "").unwrap();
-        let read = folder(&path, &CancelToken::new());
+        let read = folder(&path, &CancelToken::new(), &mut |_| ());
         std::fs::remove_dir_all(&path).unwrap();
         let read = read.unwrap();
         assert_eq!((read.entries(), read.name(0)), (0..1, Some(odd)));
@@ -842,7 +854,7 @@ mod tests {
         drop(deleting);
         let cancel = CancelToken::new();
         let names = [vec![0x61]].into();
-        let whole = folder(&path, &cancel).is_err();
+        let whole = folder(&path, &cancel, &mut |_| ()).is_err();
         let one = items(&path, &names, &cancel).is_err();
         let identity = identity(&path).is_none();
         drop(others);

@@ -21,8 +21,14 @@ pub trait Source: Send + Sync {
     /// Reports go on until the returned value is dropped.
     fn watch(&self, folder: &Path, listener: Listener) -> Result<Box<dyn Send>>;
 
-    fn read(&self, folder: &Path, cancel: &CancelToken) -> Result<Folder> {
-        read::folder(folder, cancel)
+    /// See [`read::folder`].
+    fn read(
+        &self,
+        folder: &Path,
+        cancel: &CancelToken,
+        meanwhile: &mut dyn FnMut(&mut Folder),
+    ) -> Result<Folder> {
+        read::folder(folder, cancel, meanwhile)
     }
 
     fn place(&self, folder: &Path) -> Place {
