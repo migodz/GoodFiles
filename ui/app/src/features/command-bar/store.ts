@@ -125,7 +125,7 @@ const recentItem = ({ path, folder }: RecentItem): FileItem => ({
 const GO_TO = ["settings.open", "settings.shortcuts"];
 
 /** Shown when there is nothing else yet, so that the first look says what the bar is for. */
-const FIRST = ["frame.newTab", "folder.refresh", "frame.toggleSidebar"];
+const FIRST = ["frame.newTab", "frame.toggleSidebar"];
 
 function startGroups(): Group[] {
   const candidates = readCandidates();
@@ -242,7 +242,7 @@ function forget(): void {
   request++;
   asked = "";
   waiting = null;
-  clearTimeout(patience);
+  answered();
   names.cancel();
 }
 
@@ -289,7 +289,13 @@ let request = 0;
 let asked = "";
 /** How the first result is opened as soon as it is known: Enter came before the results. */
 let waiting: How | null = null;
+/** Runs from the first search that has no answer yet, also while typing goes on. */
 let patience: ReturnType<typeof setTimeout> | undefined;
+
+function answered(): void {
+  clearTimeout(patience);
+  patience = undefined;
+}
 
 /** Files and commands appear together: the order of the kinds depends on both. */
 async function search(text: string): Promise<void> {
@@ -297,8 +303,7 @@ async function search(text: string): Promise<void> {
   const since = performance.now();
   asked = text;
   waiting = null;
-  clearTimeout(patience);
-  patience = setTimeout(() => setState({ searching: true }), PATIENCE_MS);
+  patience ??= setTimeout(() => setState({ searching: true }), PATIENCE_MS);
   // Each time anew: what can be done changes while a folder is being read behind the bar.
   const candidates = readCandidates();
   let files: SearchResults | null = null;
@@ -308,7 +313,7 @@ async function search(text: string): Promise<void> {
     if (mine !== request) return;
     const found = foundIn(candidates, matches ?? []);
     const more = files?.more ?? false;
-    if (!more) clearTimeout(patience);
+    if (!more) answered();
     setState({
       shown: text,
       total: (files?.total ?? 0) + found.length,

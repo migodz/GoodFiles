@@ -11,6 +11,7 @@ vi.hoisted(() => {
 import { connect } from "../../core/bridge";
 import { installFeatures } from "../../core/feature";
 import { activeTab, placeOf } from "../../core/navigation";
+import { pictureAsked, pictureSettled } from "./pictures";
 import {
   closeCommandBar,
   itemsOf,
@@ -296,4 +297,26 @@ test("a search that takes long says so until all results are there", async () =>
   expect(get().searching).toBe(true);
   receive({ event: "search.resultsChanged", data: results(last("search.query"), ["a.txt"]) });
   expect(get().searching).toBe(false);
+});
+
+test("typing on does not put off saying that a search takes long", () => {
+  vi.useFakeTimers();
+  try {
+    openCommandBar({ text: "a" });
+    vi.advanceTimersByTime(200);
+    setText("ab");
+    vi.advanceTimersByTime(100);
+    expect(get().searching).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("closing releases the pictures that are still being loaded", () => {
+  openCommandBar();
+  pictureAsked("https://thumb/1");
+  pictureAsked("https://thumb/2");
+  pictureSettled("https://thumb/1");
+  closeCommandBar();
+  expect(last("media.release").params).toEqual({ urls: ["https://thumb/2"] });
 });

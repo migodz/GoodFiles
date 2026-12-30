@@ -77,17 +77,15 @@
 }
 
 .title {
-  /* Two lines tell long names apart. */
-  display: -webkit-box;
   flex: none;
+  /* Two lines. `Title` shortens what does not fit. */
+  max-height: 52px;
   margin: 0;
   overflow: hidden;
   font-size: var(--text-size-search);
   font-weight: 600;
   line-height: 26px;
   overflow-wrap: anywhere;
-  -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
 }
 
 .lead {

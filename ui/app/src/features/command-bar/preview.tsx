@@ -2,7 +2,7 @@
 import type { FileKind, Preview as Media } from "@goodfiles/contracts";
 import { FileGlyph, FolderArt } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
@@ -34,7 +34,7 @@ function About({ item }: { item: Exclude<Item, FileItem> }) {
         : null;
   return (
     <div className={css.about}>
-      <h2 className={css.title}>{item.kind === "history" ? item.text : item.title}</h2>
+      <Title name={item.kind === "history" ? item.text : item.title} />
       {lead && <p className={css.lead}>{lead}</p>}
     </div>
   );
@@ -115,8 +115,28 @@ function useMedia(item: FileItem, open: boolean): { shown: Shown | null; late: b
   return { shown, late };
 }
 
-/** Letters that fit into the two lines of the title. */
-const TITLE_ROOM = 66;
+/** Over two lines. A name that needs more loses its middle, not its end. */
+function Title({ name }: { name: string }) {
+  const title = useRef<HTMLHeadingElement>(null);
+  useLayoutEffect(() => {
+    const element = title.current;
+    if (!element) return;
+    // Before it is drawn, and again when the window becomes wider or narrower.
+    const observer = new ResizeObserver(() => {
+      element.textContent = name;
+      for (let room = 80; room > 20 && element.scrollHeight > element.clientHeight; room -= 6) {
+        element.textContent = shortName(name, room);
+      }
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [name]);
+  return (
+    <h2 ref={title} className={css.title} title={name}>
+      {name}
+    </h2>
+  );
+}
 
 function FilePreview({ item, open }: { item: FileItem; open: boolean }) {
   const text = useText();
@@ -125,23 +145,17 @@ function FilePreview({ item, open }: { item: FileItem; open: boolean }) {
   const { path, name, type, size, modifiedMs } = item;
   const { shown, late } = useMedia(item, open);
   const media = shown?.path === path ? shown.media : null;
+  // A folder is drawn at once, and in the same place, so that it can also fade like the others.
+  const drawn = type === "folder" ? { type, media: NONE, address: null } : shown;
   const state = type === "folder" || media ? "ready" : late ? "waiting" : "old";
   const folder = parentFolder(path);
   return (
     <>
       <div className={css.well} data-preview={state}>
-        {type === "folder" ? (
-          <Folder />
-        ) : state === "waiting" ? (
-          <span className={css.waiting} />
-        ) : (
-          shown && <Drawing {...shown} />
-        )}
+        {state === "waiting" ? <span className={css.waiting} /> : drawn && <Drawing {...drawn} />}
       </div>
       <div className={css.about}>
-        <h2 className={css.title} title={name}>
-          {shortName(name, TITLE_ROOM)}
-        </h2>
+        <Title name={name} />
         <dl className={css.details}>
           {folder && (
             <Detail name={t("command-bar.location")} title={folder}>
@@ -175,14 +189,14 @@ function Detail(props: { name: string; title?: string; children: ReactNode }) {
   );
 }
 
-const Folder = () => (
-  <span className={css.folder}>
-    <FolderArt />
-  </span>
-);
-
-function Drawing({ type, media, address }: Shown) {
-  if (type === "folder") return <Folder />;
+function Drawing({ type, media, address }: Omit<Shown, "path">) {
+  if (type === "folder") {
+    return (
+      <span className={css.folder}>
+        <FolderArt />
+      </span>
+    );
+  }
   if (!address) return <FileGlyph kind={type} size={96} />;
   return (
     <img

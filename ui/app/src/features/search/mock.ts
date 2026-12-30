@@ -43,6 +43,12 @@ const files: readonly SampleFile[] = [
   file("D:\\工作\\参考资料\\纸样清单.xlsx", "spreadsheet", 52 * KB, "2026-11-26T17:31"),
   file("D:\\工作\\会议\\展映资料", "folder", null, "2026-10-14T09:00"),
   file("\\\\nas\\studio\\刷新率测试.mp4", "video", 220 * MB, "2026-12-29T20:15"),
+  file(
+    "D:\\工作\\参考资料\\WQMXPaperSamples_ArtPaperAndTexturedPaper_ColorProofingReference_2026-10_ClientReviewRound3_FinalApproved_v12.pdf",
+    "pdf",
+    3 * MB,
+    "2026-10-02T08:00",
+  ),
   ...Array.from({ length: 60 }, (_, i) =>
     file(`D:\\图片\\2026\\山谷 ${i + 1}.jpg`, "image", 6 * MB, "2026-10-20T08:00", "lake"),
   ),

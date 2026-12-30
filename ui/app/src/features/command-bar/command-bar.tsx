@@ -16,6 +16,7 @@ import { useText } from "../../core/environment";
 import css from "./command-bar.module.css";
 import type { Item } from "./items";
 import { loadPictures } from "./pictures";
+import { parentFolder } from "./place-text";
 import { Preview } from "./preview";
 import { Row } from "./row";
 import {
@@ -176,26 +177,29 @@ function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
 function Content() {
   const { t } = useText();
   // Typing alone draws nothing here, only what it finds.
-  const { shown, nothing, total, more, failed, incomplete } = useCommandBar(
-    useShallow(({ shown, groups, total, more, failed, incomplete }) => ({
+  const { shown, nothing, total, more, failed, incomplete, searching } = useCommandBar(
+    useShallow(({ shown, groups, total, more, failed, incomplete, searching }) => ({
       shown,
       nothing: shown !== "" && groups.length === 0 && !more,
       total,
       more,
       failed,
       incomplete,
+      searching,
     })),
   );
+  const settled = shown !== "" && !more && !searching;
   const empty = failed ? <Failed /> : <Nothing text={shown} incomplete={incomplete} />;
   return (
     <>
       {nothing ? empty : <Results />}
       <p className={css.announced} role="status">
-        {shown !== "" &&
-          !more &&
-          (nothing && failed
-            ? t("command-bar.failedTitle")
-            : t("command-bar.found", { count: total }))}
+        {searching && t("command-bar.searching")}
+        {settled &&
+          t(nothing && failed ? "command-bar.failedTitle" : "command-bar.found", { count: total })}
+      </p>
+      <p className={css.announced} role="status">
+        {settled && incomplete && t("command-bar.indexing")}
       </p>
     </>
   );
@@ -232,6 +236,7 @@ function Results() {
   useLayoutEffect(() => {
     const view = scroller.current;
     if (!view || !open) return;
+    const leaving = new AbortController();
     let timer: ReturnType<typeof setTimeout>;
     const load = () => {
       const { top, bottom, height } = view.getBoundingClientRect();
@@ -239,7 +244,7 @@ function Results() {
         const row = document.getElementById(optionId(index))?.getBoundingClientRect();
         return row && row.bottom > top - height / 2 && row.top < bottom + height / 2;
       });
-      void loadPictures(near);
+      void loadPictures(near, leaving.signal);
     };
     const wait = () => {
       clearTimeout(timer);
@@ -248,6 +253,7 @@ function Results() {
     wait();
     view.addEventListener("scroll", wait, { passive: true });
     return () => {
+      leaving.abort();
       clearTimeout(timer);
       view.removeEventListener("scroll", wait);
     };
@@ -353,25 +359,30 @@ function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label:
   }
   return [
     ["↑+↓", "select"],
-    ["Ctrl+Enter", "location"],
+    // A drive is in no folder.
+    ...(parentFolder(item.path) ? [["Ctrl+Enter", "location"] as [string, string]] : []),
     ["Enter", "open"],
   ];
 }
 
 function Footer() {
   const { t } = useText();
-  const { shown, groups, current, typed } = useCommandBar(
-    useShallow(({ shown, groups, current, text }) => ({
+  const { shown, groups, current, typed, behind } = useCommandBar(
+    useShallow(({ shown, groups, current, text, searching }) => ({
       shown,
       groups,
       current,
       typed: text !== "",
+      behind: searching && text !== shown,
     })),
   );
-  const item = itemsOf(groups).find(({ key }) => key === current);
+  // While the list still belongs to an earlier text, Enter waits for the new one.
+  const item = behind ? undefined : itemsOf(groups).find(({ key }) => key === current);
   return (
     <footer className={css.footer}>
-      <span className={css.count}>{shown === "" ? <Start /> : <Count />}</span>
+      <span className={css.count}>
+        {behind ? <Searching /> : shown === "" ? <Start /> : <Count />}
+      </span>
       {/* From right to left, so that the first ones go when there is no room. */}
       <span className={css.hints}>
         {hintsFor(item, typed)
@@ -387,13 +398,22 @@ function Footer() {
   );
 }
 
-function Start() {
+function Searching() {
   const { t } = useText();
-  const searching = useCommandBar((bar) => bar.searching);
   return (
     <>
-      {searching ? <Spinner /> : <Info size={15} aria-hidden />}
-      {t(searching ? "command-bar.searching" : "command-bar.hint")}
+      <Spinner />
+      {t("command-bar.searching")}
+    </>
+  );
+}
+
+function Start() {
+  const { t } = useText();
+  return (
+    <>
+      <Info size={15} aria-hidden />
+      {t("command-bar.hint")}
     </>
   );
 }

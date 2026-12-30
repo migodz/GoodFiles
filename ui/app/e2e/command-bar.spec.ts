@@ -298,10 +298,14 @@ test("a key that is held does one thing", async ({ page }) => {
   await page.keyboard.down("Escape");
   await expect(field(page)).toHaveValue("");
   await page.keyboard.down("Escape");
-  await expect(dialog(page)).toBeVisible();
+  // While it closes, it could still be seen.
+  await expect(page.locator("dialog:modal")).toHaveCount(1);
 });
 
 /** What the preview shows in each picture while `keys` are pressed. */
+const DRAWN = { opacity: /^\w+ (\S+)/, tag: /(\w+)$/ };
+const partOf = (state: string, part: keyof typeof DRAWN) => DRAWN[part].exec(state)?.[1];
+
 async function previewWhile(page: Page, key: string, ms: number) {
   const seen = page.evaluate(
     (ms) =>
@@ -312,7 +316,7 @@ async function previewWhile(page: Page, key: string, ms: number) {
           const well = document.querySelector<HTMLElement>("[data-preview]");
           const drawn = well?.firstElementChild;
           const opacity = drawn ? Number(getComputedStyle(drawn).opacity).toFixed(1) : "none";
-          const now = `${well?.dataset.preview} ${opacity}`;
+          const now = `${well?.dataset.preview} ${opacity} ${drawn?.tagName ?? "none"}`;
           if (seen.at(-1) !== now) seen.push(now);
           if (performance.now() < end) requestAnimationFrame(look);
           else resolve(seen);
@@ -333,7 +337,7 @@ test("the preview before stays until the next one is ready", async ({ page }) =>
     await expect(preview).toHaveAttribute("data-preview", "ready");
     const seen = await previewWhile(page, "ArrowDown", 250);
     expect(seen.filter((state) => state.endsWith("none"))).toEqual([]);
-    expect(seen.at(-1)).toBe("ready 1.0");
+    expect(seen.at(-1)).toMatch(/^ready 1.0/);
   }
 });
 
@@ -350,6 +354,30 @@ test("a preview that takes long makes room for a placeholder", async ({ page }) 
   expect(seen.filter((state) => state.startsWith("waiting"))).toEqual([]);
 });
 
+test("a preview that comes too late is not shown", async ({ page }) => {
+  await start(page, { bar: "xmjh", state: "preview-slow" });
+  await expect(page.locator("[data-preview]")).toHaveAttribute("data-preview", "ready");
+  await page.keyboard.press("ArrowDown");
+  // Long enough to have asked for it.
+  await page.waitForTimeout(200);
+  const seen = await previewWhile(page, "ArrowUp", 1000);
+  // The page is still there. The other one would be an icon.
+  expect(new Set(seen.map((state) => partOf(state, "tag")))).toEqual(new Set(["IMG"]));
+  expect(seen.at(-1)).toMatch(/^ready 1.0 IMG/);
+});
+
+test("a folder makes way without fading when the next one is ready", async ({ page }) => {
+  await start(page, { bar: "zy" });
+  await page.getByRole("option", { name: "展映资料" }).first().waitFor();
+  while (!(await current(page).textContent())?.includes("展映资料")) {
+    await page.keyboard.press("ArrowDown");
+  }
+  await page.waitForTimeout(200);
+  const seen = await previewWhile(page, "ArrowUp", 250);
+  expect(new Set(seen.map((state) => partOf(state, "opacity")))).toEqual(new Set(["1.0"]));
+  expect(seen.map((state) => state.split(" ")[0])).toContain("old");
+});
+
 test("a folder is drawn at once", async ({ page }) => {
   await start(page, { bar: "zyzl", state: "preview-slow" });
   await expect(current(page)).toContainText("展映资料");
@@ -358,10 +386,15 @@ test("a folder is drawn at once", async ({ page }) => {
 
 test("a slow search says that it goes on", async ({ page }) => {
   await start(page, { state: "search-slow" });
+  const footer = dialog(page).locator("footer");
   await page.keyboard.press("Control+k");
   await page.keyboard.type("xmjh");
-  await expect(dialog(page).getByText("正在搜索")).toBeVisible();
-  await expect(dialog(page).getByText("8 项结果", { exact: true })).toBeVisible();
+  await expect(footer.getByText("正在搜索")).toBeVisible();
+  await expect(footer.getByText("8 项结果", { exact: true })).toBeVisible();
+  // The number belongs to the text before.
+  await page.keyboard.type("q");
+  await expect(footer.getByText("正在搜索", { exact: true })).toBeVisible();
+  await expect(footer.getByText("正在搜索，已找到")).toHaveCount(0);
 });
 
 test("the footer says when not all results are listed", async ({ page }) => {
@@ -372,12 +405,25 @@ test("the footer says when not all results are listed", async ({ page }) => {
 test("at first use the bar shows some commands", async ({ page }) => {
   await start(page, { state: "nothing-yet" });
   await page.keyboard.press("Control+k");
-  await expect(group(page, "命令").getByRole("option")).toHaveCount(3);
+  await expect(group(page, "命令").getByRole("option")).toHaveCount(2);
   await expect(current(page)).toContainText("新建标签页");
 });
 
 test("while the index is not complete, nothing found is not certain", async ({ page }) => {
   await start(page, { bar: "htzx", state: "not-indexed" });
-  await expect(page.getByText("索引正在更新，结果可能不完整。")).toBeVisible();
+  await expect(page.getByText("索引正在更新，结果可能不完整。").first()).toBeVisible();
   await expect(page.getByText("搜索范围为全部位置。")).toHaveCount(0);
+});
+
+test("a long name keeps its end in the title", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 800 });
+  await start(page, { bar: "WQMX" });
+  const title = dialog(page).getByRole("heading", { level: 2 }).last();
+  await expect(title).toHaveText(/^WQMXPaper.*….*v12\.pdf$/);
+  const hidden = () => title.evaluate((shown) => shown.scrollHeight - shown.clientHeight);
+  expect(await hidden()).toBe(0);
+  const short = await title.textContent();
+  await page.setViewportSize({ width: 1300, height: 800 });
+  await expect(title).not.toHaveText(short ?? "");
+  expect(await hidden()).toBe(0);
 });

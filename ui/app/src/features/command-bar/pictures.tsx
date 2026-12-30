@@ -22,7 +22,8 @@ export function releasePictures(addresses: readonly string[] = [...pending]): vo
   if (urls.length > 0) call("media.release", { urls }).catch(() => undefined);
 }
 
-export async function loadPictures(items: readonly Item[]): Promise<void> {
+/** `left`: by then the list is another one, or the bar is closed. */
+export async function loadPictures(items: readonly Item[], left: AbortSignal): Promise<void> {
   const known = usePictures.getState();
   const paths = items.flatMap((item) =>
     item.kind === "file" && item.type === "image" && !(item.path in known) ? [item.path] : [],
@@ -32,7 +33,7 @@ export async function loadPictures(items: readonly Item[]): Promise<void> {
   const found = await call("media.visuals", {
     items: paths.map((path) => ({ kind: "path", path })),
   }).catch(() => null);
-  if (!found) return;
+  if (!found || left.aborted) return;
   usePictures.setState(
     Object.fromEntries(paths.map((path, index) => [path, found.items[index] ?? null])),
   );
