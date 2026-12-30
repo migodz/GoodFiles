@@ -170,7 +170,7 @@
 
 ### 状态与操作
 
-- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，不使用整行底色，只改变文字颜色：操作提示为 `text-tertiary`，组合无效和按键不能使用为 `danger`，其余错误说明为 `tag-amber`。说明为单行时，行高不变；窗口较窄、说明可能换行时，进入录制状态即按最长的说明确定控件位置与行高，录制期间不再改变。按 Backspace 清除后停用全局搜索快捷键。
+- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，不使用整行底色，只改变文字颜色：操作提示为 `text-tertiary`，组合无效和按键不能使用为 `danger`，其余错误说明为 `tag-amber`。说明为单行时，行高不变。按 Backspace 清除后停用全局搜索快捷键。
 - 已保存的快捷键因被其他应用占用而未生效时（`GlobalShortcutState.active` 为 `false`），该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。录制的快捷键已被其他应用占用时，保留原有的快捷键，说明为 `settings.shortcuts.conflictInUse`，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。
 
 ## 外观 `settings-appearance`
@@ -556,7 +556,7 @@
 | 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
 | 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态。全局搜索快捷键改为“全局快捷键须包含 Ctrl 或 Alt”（`settings.shortcuts.invalidGlobal`） |
-| 按键不能使用，只用于全局搜索快捷键 | 名称下方改为“此按键不能用于全局快捷键，请使用其他按键。”（`settings.shortcuts.invalidKey`），12 / 20，`danger`，保持录制状态。适用于数字小键盘、Caps Lock 和带变音符号的字母等 |
+| 按键不能使用，只用于全局搜索快捷键 | 名称下方改为“此按键不能用于全局快捷键，请使用其他按键。”（`settings.shortcuts.invalidKey`），12 / 20，`danger`，保持录制状态。适用于数字小键盘、Caps Lock 和带变音符号的字母等，同时符合“组合无效”时显示此项 |
 | 在其他应用中常用，只用于全局搜索快捷键 | 底色为 `tag-amber-soft`，其他样式与“由 Windows 保留”相同，说明为“此快捷键在其他应用中常用，请使用其他组合。”（`settings.shortcuts.conflictCommon`），保持录制状态 |
 | 没有结果 | 分组区域顶部显示“没有匹配的快捷键”（`settings.shortcuts.empty`），`text-tertiary` |
 
@@ -565,8 +565,8 @@
 - **查找：** 输入文字时按名称匹配，支持拼音。按下含 Ctrl、Alt、Win 的组合键或功能键时，查找框显示对应键帽，列表只保留使用该组合的命令，该组合不执行原有操作。Tab 和 Esc 保持原有作用。没有匹配项的分组不显示。
 - **录制：** 点击修改按钮、“重新设置”，或在按钮上按 Enter 开始。同一时间只录制一项。按下时实时显示键帽，松开全部按键后确定。没有重复或保留时立即保存，焦点回到修改按钮。
 - 只接受含 Ctrl 或 Alt 的组合键，以及功能键。Enter、Delete、空格键、方向键等单独按键只用于预设的命令，例如“打开”和“删除”，不能录制为快捷键，按下时按“组合无效”处理。
-- 全局搜索快捷键须含 Ctrl 或 Alt，不接受单独的功能键和 Shift 加功能键，以免其他应用无法使用这些键；也不接受 Ctrl 加 A、C、F、N、O、P、S、T、V、W、X、Y、Z，这些组合在多数应用中有固定作用。
-- 录制时，Esc 取消，Backspace 清除该命令的全部快捷键并显示“未设置”，Tab 将焦点移至“恢复默认”。新的组合只替换首个快捷键，其他组合保留。录制期间不执行任何命令。点击其他位置视为取消。录制框的无障碍名称为““{name}”的新快捷键”（`settings.shortcuts.recordFor`）。
+- 全局搜索快捷键须含 Ctrl 或 Alt，不接受单独的功能键和 Shift 加功能键，以免其他应用无法使用这些键；也不接受 Ctrl 加 A、C、F、N、O、P、S、T、V、W、X、Y、Z，这些组合在多数应用中有固定作用。含 F12 的组合按“由 Windows 保留”处理。
+- 录制时，Esc 取消，Backspace 清除该命令的全部快捷键并显示“未设置”，Tab 将焦点移至“恢复默认”。新的组合只替换首个快捷键，其他组合保留。录制期间不执行任何命令。窗口较窄、说明可能换行时，进入录制状态即按最长的说明确定控件位置与行高，录制期间不再改变。点击其他位置视为取消。录制框的无障碍名称为““{name}”的新快捷键”（`settings.shortcuts.recordFor`）。
 - **恢复单项默认值：** 录制时点击“恢复默认”，该命令恢复全部预设的组合，包括不能录制的单独按键，不显示确认对话框。预设的组合已用于其他命令时，按“与其他命令重复”处理。
 - 与其他命令重复时，只在两者作用范围重叠时提示。选择“保存”后，只从原命令中移除重复的组合，其余组合保留；原命令没有其他组合时显示“未设置”。
 - 任何修改均使方案变为“自定义方案”。切换到其他方案时，自定义内容保留，可再次选用。
@@ -725,7 +725,7 @@
 | 状态 | 图标 | 文字 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “已是最新版本，上次检查：{time}”（`settings.about.upToDate`） | “检查更新”（`settings.about.checkUpdates`） |
-| 检查中 | 14 px 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，处理中 |
+| 检查中 | 14 px 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，不可用，文字保留，不另外显示进度环 |
 | 有可用更新 | `info`，`text-secondary` | “有可用更新：{version}”（`settings.about.available`） | “下载”（`settings.about.download`）。“自动更新”开启时直接进入“下载中”，不显示此状态 |
 | 下载中 | 14 px 进度环 | “正在下载更新，已完成 {percent}”（`settings.about.downloading`） | 不显示 |
 | 已下载 | `check-circle`（fill），`success` | “更新已下载，重新启动 GoodFiles 后安装。”（`settings.about.ready`） | “重新启动”（`settings.about.restart`） |
