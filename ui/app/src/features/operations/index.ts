@@ -1,12 +1,71 @@
-import { ArrowArcLeft, ArrowArcRight } from "@phosphor-icons/react";
-import { defineFeature } from "../../core/feature";
+import type { FileKind } from "@goodfiles/contracts";
+import {
+  AppWindow,
+  ArrowArcLeft,
+  ArrowArcRight,
+  ArrowSquareOut,
+  ClipboardText,
+  Copy,
+  CopySimple,
+  FileText,
+  FileZip,
+  FolderPlus,
+  FolderSimple,
+  LinkSimple,
+  Scissors,
+  ShareNetwork,
+  ShieldCheck,
+  Trash,
+} from "@phosphor-icons/react";
+import { useEnvironment } from "../../core/environment";
+import { type CommandSpec, defineFeature } from "../../core/feature";
 import { showError } from "../../core/notice";
+import {
+  compress,
+  copyPath,
+  extractHere,
+  newFile,
+  newFolder,
+  newFromClipboard,
+  open,
+  openInTabs,
+  paste,
+  pasteShortcut,
+  recycle,
+  setClipboard,
+  share,
+  transferTo,
+} from "./actions";
+import { followClipboard, useClipboard } from "./clipboard";
+import { FolderMenu } from "./folder-menu";
+import { NewButton } from "./new-button";
+import { canWrite, countSelected, openedFolder, selectedKinds, watch } from "./selected";
 import { followTasks } from "./tasks";
 import { reverse } from "./undo";
 
+const any = () => countSelected() > 0;
+const anyToChange = () => any() && canWrite();
+/** Whether everything that is selected is of these kinds. */
+const only = (...kinds: FileKind[]) => {
+  const found = selectedKinds();
+  return found.size > 0 && [...found].every((kind) => kinds.includes(kind));
+};
+const t = (key: string) => useEnvironment.getState().translator.t(key);
+/** Ctrl C is then for the text. */
+const textIsSelected = () => getSelection()?.isCollapsed === false;
+
+/** For the folder on screen and what is selected in it. */
+const files = (commands: Omit<Extract<CommandSpec, { watch: unknown }>, "watch">[]) =>
+  commands.map((command): CommandSpec => ({ ...command, watch }));
+
 export default defineFeature({
   id: "operations",
-  setup: () => void followTasks().catch(showError),
+  setup: () => {
+    followTasks().catch(showError);
+    // Without it, only the entries for pasting are missing.
+    followClipboard().catch(() => undefined);
+  },
+  slots: { overlay: FolderMenu, toolbar: NewButton },
   commands: [
     {
       id: "operations.undo",
@@ -19,6 +78,123 @@ export default defineFeature({
       icon: ArrowArcRight,
       shortcuts: ["Ctrl+Y", "Ctrl+Shift+Z"],
       run: () => reverse("ops.redo"),
+    },
+    ...files([
+      { id: "operations.open", icon: ArrowSquareOut, enabled: any, run: () => open() },
+      {
+        id: "operations.openInNewTab",
+        icon: AppWindow,
+        shortcuts: ["Ctrl+Shift+Enter"],
+        enabled: () => any() && selectedKinds().has("folder"),
+        run: openInTabs,
+      },
+      {
+        id: "operations.runAsAdmin",
+        icon: ShieldCheck,
+        enabled: () => countSelected() === 1 && only("application"),
+        run: () => open(true),
+      },
+      {
+        id: "operations.cut",
+        icon: Scissors,
+        shortcuts: ["Ctrl+X"],
+        enabled: () => anyToChange() && !textIsSelected(),
+        run: () => setClipboard("move"),
+      },
+      {
+        id: "operations.copy",
+        icon: Copy,
+        shortcuts: ["Ctrl+C", "Ctrl+Insert"],
+        enabled: () => any() && !textIsSelected(),
+        run: () => setClipboard("copy"),
+      },
+      {
+        id: "operations.moveTo",
+        icon: FolderSimple,
+        shortcuts: ["Ctrl+Shift+M"],
+        enabled: anyToChange,
+        run: () => transferTo("move"),
+      },
+      {
+        id: "operations.copyTo",
+        icon: CopySimple,
+        shortcuts: ["Ctrl+Shift+D"],
+        enabled: any,
+        run: () => transferTo("copy"),
+      },
+      {
+        id: "operations.newFolderWithSelection",
+        icon: FolderPlus,
+        enabled: anyToChange,
+        run: () => newFolder(true),
+      },
+      { id: "operations.compress", icon: FileZip, enabled: anyToChange, run: compress },
+      {
+        id: "operations.extractHere",
+        icon: FileZip,
+        enabled: () => anyToChange() && only("archive"),
+        run: extractHere,
+      },
+      {
+        id: "operations.share",
+        icon: ShareNetwork,
+        enabled: () => any() && !selectedKinds().has("folder"),
+        run: share,
+      },
+      {
+        id: "operations.copyPath",
+        icon: LinkSimple,
+        shortcuts: ["Ctrl+Shift+C"],
+        enabled: () => openedFolder() !== null,
+        run: copyPath,
+      },
+      {
+        id: "operations.recycle",
+        icon: Trash,
+        shortcuts: ["Delete", "Ctrl+D"],
+        // Without a bin it would delete for good, which has to be confirmed first.
+        enabled: () => anyToChange() && openedFolder()?.hasRecycleBin === true,
+        run: recycle,
+      },
+      {
+        id: "operations.newFolder",
+        icon: FolderPlus,
+        shortcuts: ["Ctrl+Shift+N"],
+        enabled: canWrite,
+        run: () => newFolder(),
+      },
+      {
+        id: "operations.newText",
+        icon: FileText,
+        enabled: canWrite,
+        run: () => newFile(`${t("operations.newTextName")}.txt`),
+      },
+      {
+        id: "operations.newMarkdown",
+        icon: FileText,
+        enabled: canWrite,
+        run: () => newFile(`${t("operations.newMarkdownName")}.md`),
+      },
+      {
+        id: "operations.newFromClipboard",
+        icon: ClipboardText,
+        shortcuts: ["Ctrl+Shift+V"],
+        enabled: canWrite,
+        run: newFromClipboard,
+      },
+    ]),
+    {
+      id: "operations.paste",
+      shortcuts: ["Ctrl+V", "Shift+Insert"],
+      watch: [...watch, useClipboard],
+      enabled: () => canWrite() && useClipboard.getState().paths.length > 0,
+      run: () => paste(),
+    },
+    {
+      id: "operations.pasteShortcut",
+      watch: [...watch, useClipboard],
+      enabled: () => canWrite() && useClipboard.getState().paths.length > 0,
+      run: pasteShortcut,
     },
   ],
 });

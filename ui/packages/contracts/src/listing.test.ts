@@ -75,6 +75,8 @@ test("items of an earlier visit are found by their names in a large folder", () 
   expect([...listing.find(names)]).toEqual([77_777, 5]);
   expect(listing.find(new Set(["照片.jpg"]))).toHaveLength(0);
   expect(listing.find(listing.names(listing.ids()))).toHaveLength(count);
+  expect(listing.kinds(Uint32Array.of(5, 77_777))).toEqual(new Set(["image"]));
+  expect(listing.kinds(listing.ids()).size).toBe(1);
 });
 
 test("the memory of replaced and closed entries is given back at once", () => {

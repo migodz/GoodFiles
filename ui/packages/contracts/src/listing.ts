@@ -221,6 +221,16 @@ export class Listing {
     return names;
   }
 
+  /** The kinds among many entries, without reading the entries one by one. */
+  kinds(ids: Uint32Array): Set<FileKind> {
+    const kinds = new Set<FileKind>();
+    for (const id of ids) {
+      const chunk = this.#chunkOf(id);
+      if (chunk) kinds.add(KINDS[chunk.kind[id - chunk.first] ?? 1] ?? "other");
+    }
+    return kinds;
+  }
+
   /** Entry numbers of the items that are shown and have one of these names. */
   find(names: ReadonlySet<string>): Uint32Array {
     const found = new Set<number>();

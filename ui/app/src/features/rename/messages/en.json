@@ -19,6 +19,7 @@
   "rename.close": "Close",
   "rename.command.apply": "Apply batch rename",
   "rename.command.close": "Close batch rename",
+  "rename.command.open": "Batch rename…",
   "rename.currentName": "Current name",
   "rename.dateModified.end": "Date modified, at the end of the name",
   "rename.dateModified.start": "Date modified, at the start of the name",

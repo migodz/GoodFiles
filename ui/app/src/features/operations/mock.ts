@@ -1,4 +1,5 @@
 import type {
+  ClipboardFiles,
   ErrorInfo,
   ItemsChanged,
   Operation,
@@ -9,6 +10,7 @@ import type {
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
+import { changeFiles, openSampleMenu } from "./mock-files";
 import { sampleVisual } from "./mock-pictures";
 import { sampleRecords, sampleTransfers, speedsBefore } from "./mock-transfers";
 import { isEnded } from "./progress";
@@ -19,7 +21,7 @@ export type Effect = (
   operation: Operation,
   host: MockHost,
 ) => Partial<Omit<ItemsChanged, "task">> | undefined;
-export const effects: Effect[] = [];
+export const effects: Effect[] = [changeFiles];
 
 const tasks = new Map<TaskId, OperationStatus>();
 if (startParams.place?.kind === "transfers") {
@@ -27,6 +29,8 @@ if (startParams.place?.kind === "transfers") {
 }
 let records = sampleRecords(startParams.state);
 let lastTask = 100;
+openSampleMenu(startParams.state);
+let clipboard: ClipboardFiles = { paths: [], effect: "copy" };
 let limit: number | null = null;
 
 const KINDS: Partial<Record<Operation["kind"], OperationKind>> = {
@@ -83,8 +87,44 @@ function begin(
   return { task };
 }
 
-/** Fails to undo in the state `undo-fails`; there is nothing to undo at first. */
+/** Fails to undo in the state `undo-fails`, and other apps answer late in `slow-apps`; there is nothing to undo at first. */
 export default {
+  "shell.clipboard": () => clipboard,
+  "shell.setClipboard": ({ items, effect }, host) => {
+    // Entries of the sample folder have no path here; the names do not matter for the menu.
+    clipboard = { paths: items.map((_, i) => `D:\\工作\\项目 ${i + 1}.txt`), effect };
+    host.emit("shell.clipboardChanged", clipboard);
+    return {};
+  },
+  "shell.setClipboardText": () => ({}),
+  "shell.open": () => ({}),
+  "shell.share": () => ({}),
+  "shell.invokeVerb": () => ({}),
+  "shell.pick": () => ({ path: "D:\\工作\\归档" }),
+  "shell.openWithApps": async () => {
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    return {
+      apps: ["Adobe Acrobat", "Microsoft Edge", "Google Chrome"].map((name, i) => ({
+        id: name,
+        name,
+        recommended: i === 0,
+      })),
+    };
+  },
+  "shell.menu": async () => {
+    await new Promise((resolve) =>
+      setTimeout(resolve, startParams.state === "slow-apps" ? 1500 : 500),
+    );
+    const verb = { icon: null, enabled: true, children: [] };
+    return {
+      menu: 1,
+      verbs: [
+        { ...verb, id: 1, label: "使用 7-Zip 打开" },
+        { ...verb, id: 2, label: "上传到网盘" },
+        { ...verb, id: 3, label: "扫描病毒", enabled: false },
+      ],
+    };
+  },
   "media.visuals": ({ items }) => ({ items: items.map(sampleVisual) }),
   "media.release": () => ({}),
   "ops.list": () => ({ items: [...tasks.values()] }),

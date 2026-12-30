@@ -1,4 +1,4 @@
-import type { ErrorCode, FileKind, ViewSpec } from "@goodfiles/contracts";
+import type { ErrorCode, FileKind, ItemRef, ViewSpec } from "@goodfiles/contracts";
 import { encodeEntries, encodeOrder, type SampleEntry } from "@goodfiles/contracts/testing";
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
@@ -109,6 +109,23 @@ function send(host: MockHost, listing: number, withEntries: boolean): void {
   host.frame(encodeOrder(listing, revision, all.length, sorted(open), complete));
   if (code) setTimeout(() => interrupt(host, listing, code), PART_MS);
 }
+
+/** Name of an item that an operation is about, when it is in an open folder. */
+export function takeOut(item: ItemRef): string | null {
+  if (item.kind !== "entry") return null;
+  const open = listings.get(item.listing);
+  const { name } = open?.entries[item.entry] ?? {};
+  if (open) open.entries[item.entry] = null;
+  return name ?? null;
+}
+
+export const putIn = (entry: SampleEntry): void => {
+  for (const open of listings.values()) open.entries.push(entry);
+};
+
+export const showChanges = (host: MockHost): void => {
+  for (const listing of listings.keys()) send(host, listing, true);
+};
 
 /** What ends the reading, by state. */
 const INTERRUPTED: Record<string, ErrorCode> = {

@@ -19,6 +19,7 @@
   "rename.close": "关闭",
   "rename.command.apply": "应用批量重命名",
   "rename.command.close": "关闭批量重命名",
+  "rename.command.open": "批量重命名…",
   "rename.currentName": "原名称",
   "rename.dateModified.end": "修改日期，位于名称末尾",
   "rename.dateModified.start": "修改日期，位于名称开头",
