@@ -127,6 +127,8 @@ const samples = { "tags-empty": 0, "tags-single": 1 }[state] ?? SAMPLES.length;
 interface Library {
   tags: readonly Tag[];
   uses: ReadonlyMap<string, TagUse>;
+  /** Tags by path. */
+  items: ReadonlyMap<string, readonly string[]>;
 }
 
 let library: Library = {
@@ -142,7 +144,12 @@ let library: Library = {
       { tag: id, items, folders, mainFolders, latest: latest.map(itemOf) },
     ]),
   ),
+  items: new Map(),
 };
+
+/** The sample folder is shown at any path, so its file is known by the name. */
+const tagsOf = (path: string): readonly string[] =>
+  library.items.get(path) ?? (path.endsWith("画册版式 V3.pdf") ? ["review"] : []);
 
 const useOf = (tag: string): TagUse => library.uses.get(tag) ?? nothingUsed(tag);
 
@@ -204,9 +211,24 @@ export default {
       latest: latest.slice(0, 3),
     };
     return change(host, {
+      ...library,
       tags: library.tags.filter(({ id }) => id !== from),
       uses: new Map(library.uses).set(into, use),
     });
+  },
+  "library.records": ({ paths }) => ({
+    items: paths.flatMap((path) => {
+      const tags = [...tagsOf(path)];
+      return tags.length > 0 ? [{ path, tags, note: null, view: null }] : [];
+    }),
+  }),
+  "library.assignTags": ({ paths, add, remove }, host) => {
+    const items = new Map(library.items);
+    for (const path of paths) {
+      const kept = tagsOf(path).filter((id) => !remove.includes(id));
+      items.set(path, [...new Set([...kept, ...add])]);
+    }
+    return change(host, { ...library, items });
   },
   "library.revertTags": ({ change: id }, host) => {
     const old = before.get(id);

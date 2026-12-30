@@ -1,12 +1,13 @@
 // The menu of the right mouse button for files and for the folder itself.
 import { Menu, type MenuAction, type MenuEntry } from "@goodfiles/kit";
-import { AppWindow, PuzzlePiece } from "@phosphor-icons/react";
-import { useEffect, useState } from "react";
+import { AppWindow, PuzzlePiece, Tag } from "@phosphor-icons/react";
+import { useEffect, useRef, useState } from "react";
 import { commandEntry, tidyEntries } from "../../core/command-items";
 import { findCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { select } from "../folder/store";
+import { TagPicker } from "../tags/tag-picker";
 import { paste } from "./actions";
 import { useClipboard } from "./clipboard";
 import { useNewEntries } from "./new-button";
@@ -82,6 +83,8 @@ function ItemsMenu({ at, onClose }: Props) {
     kinds: selectedKinds(),
     first: selectedEntries(1)[0],
   }));
+  // There can be 100,000 of them, so they are only collected for what needs them.
+  const paths = useRef<readonly string[]>(undefined);
   const hasFolder = kinds.has("folder");
   const { verbs, apps } = useOtherApps(selectedRefs, !hasFolder);
   const files = useClipboard((state) => state.paths.length);
@@ -118,6 +121,15 @@ function ItemsMenu({ at, onClose }: Props) {
     command("operations.copyTo"),
     count > 1 && maybe("operations.newFolderWithSelection"),
     "divider",
+    {
+      id: "tags",
+      label: t("tags.tags"),
+      icon: Tag,
+      panel: (panel) => {
+        paths.current ??= selectedEntries().map(({ path }) => path);
+        return <TagPicker paths={paths.current} {...panel} />;
+      },
+    },
     archives ? maybe("operations.extractHere") : maybe("operations.compress"),
     maybe("operations.share"),
     maybe("operations.pinToStart"),

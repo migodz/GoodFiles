@@ -79,16 +79,22 @@ export function moveTag(id: string, to: number): number | null {
   return tags.findIndex((tag) => tag.id === id);
 }
 
-export async function createTag(name: string, color: TagColor, sidebar: boolean): Promise<string> {
+/** At the end of the list. Resolves to its identifier. */
+export async function addTag(name: string, color: TagColor, sidebar: boolean): Promise<string> {
   const id = crypto.randomUUID();
-  const own = { id, name: name.trim(), color, sidebar };
-  const sent = setTags([...tagsNow(), own]);
-  selectTag(id);
-  await sent;
+  await setTags([...tagsNow(), { id, name: name.trim(), color, sidebar }]);
   return id;
 }
 
-const undoable = (change: string | null): Pick<Notice, "action"> =>
+/** The same, and selects it on the page. */
+export async function createTag(name: string, color: TagColor, sidebar: boolean): Promise<void> {
+  const added = addTag(name, color, sidebar);
+  const id = tagsNow().at(-1)?.id;
+  if (id) selectTag(id);
+  await added;
+}
+
+export const undoable = (change: string | null): Pick<Notice, "action"> =>
   change === null
     ? {}
     : {

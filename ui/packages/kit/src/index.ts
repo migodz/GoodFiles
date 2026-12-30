@@ -6,7 +6,7 @@ export { FileName } from "./file-name";
 export type { Anchor } from "./floating";
 export { FileGlyph, GlyphSprite } from "./glyph";
 export { Keys } from "./keys";
-export { Menu, type MenuAction, type MenuEntry, type MenuProps } from "./menu";
+export { Menu, type MenuAction, type MenuEntry, type MenuPanelProps, type MenuProps } from "./menu";
 export { MenuButton, SplitButton } from "./menu-button";
 export { Opener, type Trigger } from "./opener";
 export { Popover } from "./popover";

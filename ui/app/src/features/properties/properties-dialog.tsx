@@ -1,9 +1,9 @@
-import type { Tag } from "@goodfiles/contracts";
 import { Banner, Button, FileName, IconButton, TagLabel, TextField } from "@goodfiles/kit";
 import { PencilSimple, WarningCircle, X } from "@phosphor-icons/react";
 import { useCallback, useEffect, useId, useState } from "react";
 import { call, HostError } from "../../core/bridge";
 import { useText } from "../../core/environment";
+import { useTags } from "../../core/tags";
 import { ask } from "../operations/ask";
 import { ConfirmDialog, shortName } from "../operations/confirm-dialog";
 import { Dialog } from "../operations/dialog";
@@ -233,14 +233,12 @@ function Name({ subject, fixed }: Omit<HeaderProps, "onClose">) {
 }
 
 function Tags({ path }: { path: string }) {
-  const [tags, setTags] = useState<readonly Tag[]>([]);
+  const all = useTags((state) => state.tags);
+  const [own, setOwn] = useState<readonly string[]>([]);
   useEffect(() => {
     let wanted = true;
-    Promise.all([call("library.records", { paths: [path] }), call("library.tags")]).then(
-      ([{ items }, all]) => {
-        const own = new Set(items[0]?.tags);
-        if (wanted) setTags(all.tags.filter(({ id }) => own.has(id)));
-      },
+    call("library.records", { paths: [path] }).then(
+      ({ items }) => wanted && setOwn(items[0]?.tags ?? []),
       // They are an addition here, and have a page of their own.
       () => undefined,
     );
@@ -248,6 +246,7 @@ function Tags({ path }: { path: string }) {
       wanted = false;
     };
   }, [path]);
+  const tags = all.filter(({ id }) => own.includes(id));
   return tags.slice(0, 3).map(({ id, name, color }) => (
     <TagLabel key={id} color={color}>
       {name}

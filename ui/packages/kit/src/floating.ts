@@ -82,6 +82,16 @@ export function placeAt(element: HTMLElement, box: Box, placement: Placement): b
   return turned;
 }
 
+/** Moves it up when its content grows beyond the window. Returns how to stop that. */
+export function keepInside(element: HTMLElement): () => void {
+  const observer = new ResizeObserver(() => {
+    const over = element.offsetTop + element.offsetHeight - (innerHeight - EDGE);
+    if (over > 0) element.style.top = `${Math.max(EDGE, element.offsetTop - over)}px`;
+  });
+  observer.observe(element);
+  return () => observer.disconnect();
+}
+
 /**
  * Shows an element with `popover="manual"` above everything else, gives it the keyboard, and
  * closes it with a press elsewhere. The returned function closes it: the keyboard goes back at
@@ -118,6 +128,11 @@ export function useFloating(
     state.current.closing = false;
     element.showPopover();
     const turned = placeAt(element, boxOf(anchor), placement);
+    if (turned && placement.side !== "right") {
+      // It stays beside the anchor when its content gets smaller.
+      element.style.bottom = `${innerHeight - element.offsetTop - element.offsetHeight}px`;
+      element.style.top = "auto";
+    }
     const from = placement.side === "point" ? 1 : 0.6;
     play(element, { opacity: from, translate: `0 ${turned ? 4 : -4}px` });
     element.focus({ preventScroll: true });
@@ -130,7 +145,9 @@ export function useFloating(
     addEventListener("wheel", elsewhere, options);
     addEventListener("resize", close);
     addEventListener("blur", close);
+    const release = keepInside(element);
     return () => {
+      release();
       removeEventListener("pointerdown", elsewhere, options);
       removeEventListener("wheel", elsewhere, options);
       removeEventListener("resize", close);

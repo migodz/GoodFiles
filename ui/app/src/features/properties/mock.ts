@@ -144,9 +144,4 @@ export default {
       ],
     };
   },
-  "library.records": ({ paths }) => ({
-    items: paths
-      .filter((path) => path.endsWith("画册版式 V3.pdf"))
-      .map((path) => ({ path, tags: ["review"], note: null, view: null })),
-  }),
 } satisfies MockHandlers;
