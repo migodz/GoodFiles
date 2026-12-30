@@ -951,6 +951,39 @@ fn a_declined_application_does_not_ask_again() {
 }
 
 #[test]
+fn copies_of_a_program_leave_places_for_others() {
+    let world = World::new("copies", quick());
+    let arguments = json!({ "query": "x" });
+    let ask = |copy: usize, name: usize| {
+        let program = format!("/copy{copy}/evil.exe");
+        let mut client = world.connect_from(&format!("n{name}"), &program);
+        let before = world.approvals().len();
+        client.start("search_files", arguments.clone());
+        let mut refused = false;
+        until("an answer", || {
+            refused = matches!(client.messages.try_recv(), Ok(FromApp::Failed { .. }));
+            (refused || world.approvals().len() > before).then_some(())
+        });
+        (client, !refused)
+    };
+    let mut clients = vec![];
+    for (copy, places) in [(0, 3), (1, 3), (2, 1), (3, 1)] {
+        let asked: Vec<_> = (0..4).map(|name| ask(copy, name)).collect();
+        assert_eq!(asked.iter().filter(|(_, asked)| *asked).count(), places);
+        clients.extend(asked);
+    }
+    let mut good = world.connect("Good");
+    good.start("search_files", arguments.clone());
+    until("the good one", || {
+        let approvals = world.approvals();
+        approvals
+            .iter()
+            .any(|a| a.client.name == "Good")
+            .then_some(())
+    });
+}
+
+#[test]
 fn a_declined_program_does_not_silence_one_with_the_same_name() {
     let world = World::new("impostor", quick());
     let arguments = json!({ "query": "x" });
@@ -963,9 +996,18 @@ fn a_declined_program_does_not_silence_one_with_the_same_name() {
     let mut again = world.connect_from("Tester", "/evil/Tester.exe");
     assert!(again.call("search_files", arguments.clone()).is_err());
     let mut real = world.connect("Tester");
-    real.start("search_files", arguments);
-    let program = world.approval().client.program;
+    let call = real.start("search_files", arguments.clone());
+    let approval = world.approval();
+    let program = approval.client.program;
     assert_eq!(program.as_deref(), Some("/apps/Tester.exe"));
+    // Nor does it get what the user gives to that one.
+    let (access, folders) = (McpAccess::ReadOnly, vec![world.path("open")]);
+    world
+        .answer(&approval.id, McpDecision::Connect { access, folders })
+        .unwrap();
+    assert!(real.finish(call).is_ok());
+    let refusal = again.call("search_files", arguments).unwrap_err();
+    assert!(refusal.contains("declined"), "{refusal}");
 }
 
 #[test]
@@ -1239,7 +1281,7 @@ fn an_allowed_folder_on_a_drive_mounted_in_a_folder_is_open() {
         let stored = world.status().clients[0].folders.clone();
         assert_eq!(stored, [world.path("open/mnt/work")]);
         let read = client.read(&world.text("open/mnt/work/a.txt"));
-        assert_eq!(read.unwrap()["text"], "mounted");
+        assert_eq!(read.unwrap()["text"], "mounted\n");
         assert!(client.read(&world.text("open/a.txt")).is_err());
     }));
     diskpart(

@@ -114,7 +114,12 @@ impl Service {
     pub fn is_declined(&self, connection: u64) -> bool {
         lock(&self.links)
             .get(&connection)
-            .is_none_or(|link| link.declined)
+            .is_some_and(|link| link.declined)
+    }
+
+    /// Nobody waits for the answer to a request of a connection that has ended.
+    pub fn is_connected(&self, connection: u64) -> bool {
+        lock(&self.links).contains_key(&connection)
     }
 
     /// Ends connections that did not say what they want.

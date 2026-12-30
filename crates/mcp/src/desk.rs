@@ -40,6 +40,8 @@ const PENDING_CONNECT: usize = 10;
 /// Applications that run in the same program, such as `node.exe`, are told apart by the names
 /// they give. A program can make up names, so all of them together have a limit as well.
 const PENDING_CONNECT_PER_PROGRAM: usize = 3;
+/// The last places are for programs that have none yet.
+const PENDING_CONNECT_SHARED: usize = 7;
 /// What a request to connect that led to nothing counts, and how much of that is too much for
 /// one application and for all in its program. Applications that give up early did nothing
 /// wrong, but may not go on for ever.
@@ -1043,6 +1045,10 @@ impl State {
         news: &mut Vec<News>,
         limits: &Limits,
     ) -> Admitted {
+        // A program that only calls itself like an application with access has none.
+        if self.is_declined(who, caller.connection) {
+            return Admitted::No(DECLINED.into());
+        }
         match self.clients.find(&who.id) {
             Ok(Some(client)) => {
                 let last = client.last_used_ms;
@@ -1075,7 +1081,11 @@ impl State {
             request.waiting.push(caller.waiter());
             return Admitted::Ask(request.approval.id.clone());
         }
-        if let Some(message) = self.silenced(who, caller.connection) {
+        let service = self.service.as_ref();
+        if service.is_some_and(|service| !service.is_connected(caller.connection)) {
+            return Admitted::No(CLOSED.into());
+        }
+        if let Some(message) = self.silenced(who) {
             return Admitted::No(message.into());
         }
         let open = || self.requests.iter().filter(|request| request.connects());
@@ -1089,7 +1099,10 @@ impl State {
         }
         let own =
             |request: &&Request| is_same_program(&request.approval.client.program, &who.program);
-        if open().filter(own).count() >= PENDING_CONNECT_PER_PROGRAM {
+        let places = open().filter(own).count();
+        if places >= PENDING_CONNECT_PER_PROGRAM
+            || (places > 0 && open().count() >= PENDING_CONNECT_SHARED)
+        {
             return Admitted::No(BUSY_PROGRAM.into());
         }
         let approval = McpApproval {
@@ -1103,20 +1116,26 @@ impl State {
         Admitted::Ask(id)
     }
 
-    /// Why the user is not asked about this application now.
-    fn silenced(&mut self, who: &Who, connection: u64) -> Option<&'static str> {
+    /// Whether the user said no to this program or on this connection.
+    fn is_declined(&mut self, who: &Who, connection: u64) -> bool {
         self.strikes.retain(|strike| strike.until > Instant::now());
+        let mut strikes = self.strikes.iter();
+        let declined = strikes.any(|strike| {
+            strike.declined
+                && strike.who == who.id
+                && is_same_program(&strike.program, &who.program)
+        });
+        let service = self.service.as_ref();
+        declined || service.is_some_and(|service| service.is_declined(connection))
+    }
+
+    /// Why the user is not asked about this application now.
+    fn silenced(&self, who: &Who) -> Option<&'static str> {
         let of_program = || {
             let strikes = self.strikes.iter();
             strikes.filter(|strike| is_same_program(&strike.program, &who.program))
         };
         let own = || of_program().filter(|strike| strike.who == who.id);
-        let service = self.service.as_ref();
-        if own().any(|strike| strike.declined)
-            || service.is_some_and(|service| service.is_declined(connection))
-        {
-            return Some(DECLINED);
-        }
         if own().map(|strike| strike.weight).sum::<u32>() >= TOO_MUCH {
             return Some(TIRED);
         }

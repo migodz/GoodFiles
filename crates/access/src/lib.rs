@@ -134,10 +134,12 @@ pub fn changed_by_windows(name: &str) -> bool {
     let device = ["CON", "PRN", "AUX", "NUL", "CONIN$", "CONOUT$"]
         .iter()
         .any(|device| stem.eq_ignore_ascii_case(device))
-        || (stem.chars().count() == 4
-            && stem.get(..3).is_some_and(|start| {
-                start.eq_ignore_ascii_case("COM") || start.eq_ignore_ascii_case("LPT")
-            }));
+        || stem.split_at_checked(3).is_some_and(|(start, port)| {
+            // Windows takes the raised digits for ports as well.
+            let ports = "0123456789¹²³";
+            let is_port = port.chars().count() == 1 && ports.contains(port);
+            is_port && (start.eq_ignore_ascii_case("COM") || start.eq_ignore_ascii_case("LPT"))
+        });
     device || name.ends_with(['.', ' '])
 }
 
@@ -275,7 +277,18 @@ mod tests {
         for name in ["a.", "a ", "nul", "NUL.txt", "com1", "LPT³.log", "aux .c"] {
             assert!(changed_by_windows(name), "{name}");
         }
-        for name in ["a", ".a", "null", "company", "com10", "console.txt"] {
+        for name in [
+            "a",
+            ".a",
+            "null",
+            "company",
+            "com10",
+            "console.txt",
+            "comp.txt",
+            "Come",
+            "com³a",
+            "音乐",
+        ] {
             assert!(!changed_by_windows(name), "{name}");
         }
     }
