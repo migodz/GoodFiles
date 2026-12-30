@@ -1,5 +1,5 @@
 use super::*;
-use gf_contracts::browse::{ChineseCollation, GetLocations, SortKey};
+use gf_contracts::browse::{ChineseCollation, GetLocations, ListingParams, SortKey};
 use gf_runtime::{Sink, WindowTask};
 use std::fs;
 
@@ -112,4 +112,145 @@ fn a_missing_folder_is_reported_with_its_path() {
     assert_eq!(error.code, ErrorCode::NotFound);
     assert_eq!(error.path.as_deref(), path.to_str());
     assert!(runtime.context().call::<GetLocations>(Empty {}).is_ok());
+}
+
+/// Opens a new folder with these files in window 1.
+fn open(name: &str, files: &[&str]) -> (PathBuf, Arc<Frames>, gf_runtime::Runtime, ListingId) {
+    let folder = std::env::temp_dir().join(format!("gf-browse-{name}-{}", std::process::id()));
+    fs::create_dir_all(&folder).unwrap();
+    for file in files {
+        fs::write(folder.join(file), "").unwrap();
+    }
+    let frames = Arc::new(Frames::default());
+    let runtime = Builder::new()
+        .module(Browse::default())
+        .build(frames.clone());
+    let opened = runtime
+        .context()
+        .for_window(WindowId(1))
+        .call::<OpenListing>(gf_contracts::browse::OpenListingParams {
+            path: folder.to_string_lossy().into_owned(),
+            view: view(""),
+        })
+        .unwrap();
+    (folder, frames, runtime, opened.listing)
+}
+
+fn word(frame: &[u8], at: usize) -> u32 {
+    u32::from_le_bytes(frame[at * 4..][..4].try_into().unwrap())
+}
+
+#[test]
+fn a_refresh_keeps_the_numbers_of_entries() {
+    let (folder, frames, runtime, listing) = open("numbers", &["a", "b", "c"]);
+    let context = runtime.context().for_window(WindowId(1));
+    let name = |entry| {
+        let item = gf_contracts::ItemRef::Entry { listing, entry };
+        let path = context.path_of(&item).ok()?;
+        Some(path.file_name()?.to_string_lossy().into_owned())
+    };
+    let before: Vec<_> = (0..3).map(name).collect();
+    let b = before
+        .iter()
+        .position(|n| n.as_deref() == Some("b"))
+        .unwrap();
+
+    fs::remove_file(folder.join("b")).unwrap();
+    fs::write(folder.join("aa"), "").unwrap();
+    context
+        .call::<RefreshListing>(ListingParams { listing })
+        .unwrap();
+
+    for entry in (0..3).filter(|&entry| entry != b) {
+        assert_eq!(name(entry as u32), before[entry]);
+    }
+    assert_eq!(name(b as u32), None);
+    assert_eq!(name(3).as_deref(), Some("aa"));
+    let frames = frames.0.lock().unwrap();
+    let [.., entries, last] = &frames[..] else {
+        panic!("two frames for every reading")
+    };
+    // Kind, first and count: every number from 0, also the one that is gone.
+    assert_eq!([1, 4, 5].map(|at| word(entries, at)), [1, 0, 4]);
+    assert_eq!(order(last).len(), 3);
+    assert!(!order(last).contains(&(b as u32)));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn frames_leave_in_order_and_the_last_view_stays() {
+    let files: Vec<String> = (0..200).map(|i| format!("{i:03}")).collect();
+    let (folder, frames, runtime, listing) = open(
+        "order",
+        &files.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let context = runtime.context().for_window(WindowId(1));
+    std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                for _ in 0..20 {
+                    context
+                        .call::<RefreshListing>(ListingParams { listing })
+                        .unwrap();
+                }
+            });
+        }
+        let mut descending = view("");
+        descending.descending = true;
+        context
+            .call::<SetView>(gf_contracts::browse::SetViewParams {
+                listing,
+                view: descending,
+            })
+            .unwrap();
+    });
+    let frames = frames.0.lock().unwrap();
+    assert!(frames.is_sorted_by_key(|frame| word(frame, 3)));
+    let first = gf_contracts::ItemRef::Entry {
+        listing,
+        entry: order(frames.last().unwrap())[0],
+    };
+    assert!(context.path_of(&first).unwrap().ends_with("199"));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_listing_closed_while_it_is_read_stays_closed() {
+    let files: Vec<String> = (0..500).map(|i| i.to_string()).collect();
+    let (folder, _, runtime, listing) = open(
+        "closed",
+        &files.iter().map(String::as_str).collect::<Vec<_>>(),
+    );
+    let context = runtime.context().for_window(WindowId(1));
+    std::thread::scope(|scope| {
+        let refresh = scope.spawn(|| {
+            while context
+                .call::<RefreshListing>(ListingParams { listing })
+                .is_ok()
+            {}
+        });
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        context
+            .call::<CloseListing>(ListingParams { listing })
+            .unwrap();
+        refresh.join().unwrap();
+    });
+    let item = gf_contracts::ItemRef::Entry { listing, entry: 0 };
+    assert!(context.path_of(&item).is_err());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_folder_is_a_folder() {
+    let (folder, frames, runtime, listing) = open("links", &["a.txt"]);
+    fs::create_dir(folder.join("z")).unwrap();
+    std::os::unix::fs::symlink(folder.join("z"), folder.join("z.link")).unwrap();
+    let context = runtime.context().for_window(WindowId(1));
+    context
+        .call::<RefreshListing>(ListingParams { listing })
+        .unwrap();
+    // Folders come first, and the file was entry 0.
+    assert_eq!(order(frames.0.lock().unwrap().last().unwrap())[2], 0);
+    fs::remove_dir_all(folder).unwrap();
 }

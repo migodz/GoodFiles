@@ -2,16 +2,21 @@ use gf_contracts::FileKind;
 use gf_contracts::browse::{SortKey, ViewSpec};
 use gf_contracts::listing::{EntryRow, attributes};
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Contents of one folder, in the order the file system gave them.
+/// Contents of one folder. The number of an entry is its position; it stays with the name
+/// when the folder is read again, so items that are gone keep their place.
+#[derive(Default)]
 pub struct Folder {
     entries: Vec<Entry>,
 }
 
 struct Entry {
+    /// The item was gone when the folder was last read.
+    gone: bool,
     name: OsString,
     wide: Vec<u16>,
     /// Name in lower case, for sorting and filtering.
@@ -26,19 +31,51 @@ struct Entry {
 
 impl Folder {
     pub fn read(path: &Path) -> std::io::Result<Self> {
-        let entries = std::fs::read_dir(path)?
-            // An entry that disappears while it is read is left out.
-            .filter_map(|entry| Entry::new(&entry.ok()?))
-            .collect();
+        Self::collect(std::fs::read_dir(path)?, Entry::new)
+    }
+
+    /// Fails when the list itself cannot be read to its end. An item that disappears while it
+    /// is read is left out.
+    fn collect<T>(
+        items: impl Iterator<Item = std::io::Result<T>>,
+        entry: impl Fn(&T) -> Option<Entry>,
+    ) -> std::io::Result<Self> {
+        let mut entries = vec![];
+        for item in items {
+            entries.extend(entry(&item?));
+        }
         Ok(Self { entries })
     }
 
+    /// Takes over what a new reading found. Known names keep their numbers.
+    pub fn update(&mut self, found: Self) {
+        for entry in &mut self.entries {
+            entry.gone = true;
+        }
+        let known: HashMap<OsString, usize> = self
+            .entries
+            .iter()
+            .enumerate()
+            .map(|(number, entry)| (entry.name.clone(), number))
+            .collect();
+        for entry in found.entries {
+            match known.get(&entry.name) {
+                Some(&number) => self.entries[number] = entry,
+                None => self.entries.push(entry),
+            }
+        }
+    }
+
+    /// Number of items in the folder.
     pub fn len(&self) -> usize {
-        self.entries.len()
+        self.entries.iter().filter(|entry| !entry.gone).count()
     }
 
     pub fn name(&self, entry: u32) -> Option<&OsStr> {
-        self.entries.get(entry as usize).map(|e| e.name.as_os_str())
+        self.entries
+            .get(entry as usize)
+            .filter(|entry| !entry.gone)
+            .map(|entry| entry.name.as_os_str())
     }
 
     pub fn rows(&self) -> Vec<EntryRow<'_>> {
@@ -51,7 +88,8 @@ impl Folder {
         let mut order: Vec<u32> = (0..self.entries.len() as u32)
             .filter(|&i| {
                 let entry = &self.entries[i as usize];
-                (view.show_hidden || entry.attributes & attributes::HIDDEN == 0)
+                !entry.gone
+                    && (view.show_hidden || entry.attributes & attributes::HIDDEN == 0)
                     && entry.sort_name.contains(&filter)
             })
             .collect();
@@ -82,17 +120,24 @@ impl Entry {
         let metadata = entry.metadata().ok()?;
         let name = entry.file_name();
         let text = name.to_string_lossy();
-        let extension = if metadata.is_dir() {
+        let folder = is_folder(entry, &metadata);
+        let extension = if folder {
             None
         } else {
             Path::new(&*text).extension().and_then(OsStr::to_str)
         };
+        let link = if metadata.is_symlink() {
+            attributes::LINK
+        } else {
+            0
+        };
         Some(Self {
+            gone: false,
             wide: wide(&name),
             sort_name: text.to_lowercase(),
             // The dot belongs to the extension.
             extension_len: extension.map_or(0, |e| e.encode_utf16().count() as u16 + 1),
-            kind: if metadata.is_dir() {
+            kind: if folder {
                 FileKind::Folder
             } else {
                 extension.map_or(FileKind::Other, FileKind::of_extension)
@@ -100,7 +145,7 @@ impl Entry {
             size: metadata.is_file().then_some(metadata.len()),
             modified_ms: metadata.modified().ok().and_then(milliseconds),
             created_ms: metadata.created().ok().and_then(milliseconds),
-            attributes: attributes_of(&metadata, &text),
+            attributes: attributes_of(&metadata, &text) | link,
             name: name.clone(),
         })
     }
@@ -147,14 +192,26 @@ fn wide(name: &OsStr) -> Vec<u16> {
     name.to_string_lossy().encode_utf16().collect()
 }
 
+/// Links and junctions to folders are folders too.
+#[cfg(windows)]
+fn is_folder(_entry: &std::fs::DirEntry, metadata: &std::fs::Metadata) -> bool {
+    const DIRECTORY: u32 = 0x10;
+    std::os::windows::fs::MetadataExt::file_attributes(metadata) & DIRECTORY != 0
+}
+
+#[cfg(not(windows))]
+fn is_folder(entry: &std::fs::DirEntry, metadata: &std::fs::Metadata) -> bool {
+    metadata.is_dir()
+        || (metadata.is_symlink() && std::fs::metadata(entry.path()).is_ok_and(|m| m.is_dir()))
+}
+
 #[cfg(windows)]
 fn attributes_of(metadata: &std::fs::Metadata, _name: &str) -> u32 {
     // Windows numbers of the attributes, beside ours.
-    const MAP: [(u32, u32); 7] = [
+    const MAP: [(u32, u32); 6] = [
         (0x1, attributes::READ_ONLY),
         (0x2, attributes::HIDDEN),
         (0x4, attributes::SYSTEM),
-        (0x400, attributes::LINK),
         (0x800, attributes::COMPRESSED),
         (0x4000, attributes::ENCRYPTED),
         (0x40_0000, attributes::CLOUD_ONLY),
@@ -178,4 +235,18 @@ fn attributes_of(metadata: &std::fs::Metadata, name: &str) -> u32 {
         0
     };
     read_only | hidden
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reading_that_breaks_off_is_an_error_and_a_vanished_item_is_left_out() {
+        let item = |_: &u8| None;
+        let vanished = Folder::collect([Ok(1), Ok(2)].into_iter(), item);
+        assert_eq!(vanished.unwrap().len(), 0);
+        let broken = [Ok(1), Err(std::io::ErrorKind::NetworkDown.into())];
+        assert!(Folder::collect(broken.into_iter(), item).is_err());
+    }
 }

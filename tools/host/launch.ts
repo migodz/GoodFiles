@@ -65,6 +65,30 @@ async function connect(port: number, app: ChildProcess, data: string): Promise<B
   }
 }
 
+/** Sends a command from the page, past the interface, and waits for the answer. */
+export const request = (page: Page, method: string, params: object): Promise<unknown> =>
+  page.evaluate(
+    ([name, values]) => {
+      interface WebView extends EventTarget {
+        postMessage(message: unknown): void;
+      }
+      const { webview } = (globalThis as unknown as { chrome: { webview: WebView } }).chrome;
+      return new Promise((resolve, reject) => {
+        const listen = (event: Event) => {
+          const { data } = event as MessageEvent;
+          // The interface numbers its requests from 1.
+          if (data.id !== 0) return;
+          webview.removeEventListener("message", listen);
+          if (data.error) reject(new Error(data.error.code));
+          else resolve(data.result);
+        };
+        webview.addEventListener("message", listen);
+        webview.postMessage({ id: 0, method: name, params: values });
+      });
+    },
+    [method, params] as const,
+  );
+
 export async function launch(options: LaunchOptions): Promise<RunningApp> {
   const port = await freePort();
   const data = options.data ?? newDataFolder();
@@ -97,22 +121,15 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
     page,
     data,
     async close() {
-      await page
-        .evaluate(() => {
-          const { chrome } = globalThis as unknown as {
-            chrome: { webview: { postMessage(message: unknown): void } };
-          };
-          chrome.webview.postMessage({
-            id: 0,
-            method: "app.windowAction",
-            params: { action: "close" },
-          });
-        })
-        .catch(() => undefined);
+      // The page can be gone before the answer arrives.
+      await request(page, "app.windowAction", { action: "close" }).catch(() => undefined);
       const closed = await Promise.race([ended.then(() => true), pause(5000).then(() => false)]);
       if (!closed) {
         app.kill();
         throw new Error("The application did not close within 5 seconds");
+      }
+      if (app.exitCode !== 0) {
+        throw new Error(`The application ended with ${app.exitCode}: ${errorLog(data)}`);
       }
       if (!options.data) {
         rmSync(data, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });

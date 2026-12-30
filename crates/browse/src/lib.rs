@@ -21,63 +21,76 @@ use std::sync::{Arc, Mutex, MutexGuard};
 #[derive(Default)]
 pub struct Browse {
     last: AtomicU32,
-    open: Mutex<HashMap<ListingId, Open>>,
+    /// Never held while the disk is read.
+    open: Mutex<HashMap<ListingId, Arc<Open>>>,
 }
 
 struct Open {
+    id: ListingId,
     window: WindowId,
     path: PathBuf,
+    /// Held during a reading of the folder, so that an older one cannot replace a newer one.
+    reading: Mutex<()>,
+    /// Held while frames are sent, so that they leave in the order of their revisions.
+    shown: Mutex<Shown>,
+}
+
+struct Shown {
     view: ViewSpec,
     revision: u32,
-    folder: Arc<Folder>,
+    folder: Folder,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Browse {
-    fn lock(&self) -> MutexGuard<'_, HashMap<ListingId, Open>> {
-        self.open.lock().unwrap_or_else(|e| e.into_inner())
+    fn get(&self, id: ListingId) -> Result<Arc<Open>> {
+        let open = lock(&self.open).get(&id).cloned();
+        open.ok_or_else(|| ErrorCode::NotFound.into())
     }
+}
 
+impl Open {
     /// Reads the folder again and sends all its rows.
-    fn load(&self, context: &Context, id: ListingId, path: &Path, view: ViewSpec) -> Result<()> {
-        let folder = {
+    fn read(&self, context: &Context) -> Result<()> {
+        let _reading = lock(&self.reading);
+        let found = {
             let _span = perf::span("browse:read");
-            Arc::new(Folder::read(path).map_err(|e| ErrorInfo::from_io(&e).at(path_text(path)))?)
+            Folder::read(&self.path)
+                .map_err(|e| ErrorInfo::from_io(&e).at(path_text(&self.path)))?
         };
-        let revision = {
-            let mut open = self.lock();
-            let entry = open.entry(id).or_insert_with(|| Open {
-                window: context.window(),
-                path: path.to_owned(),
-                view: view.clone(),
-                revision: 0,
-                folder: folder.clone(),
-            });
-            entry.revision += 1;
-            entry.folder = folder.clone();
-            entry.revision
-        };
-        let rows = folder.rows();
-        context.send_frame(listing::encode_entries(id, revision, 0, true, &rows));
-        self.send_order(context, id, revision, &folder, &view);
+        let mut shown = lock(&self.shown);
+        shown.folder.update(found);
+        shown.revision += 1;
+        context.send_frame(listing::encode_entries(
+            self.id,
+            shown.revision,
+            0,
+            true,
+            &shown.folder.rows(),
+        ));
+        self.send_order(context, &shown);
         Ok(())
     }
 
-    fn send_order(
-        &self,
-        context: &Context,
-        id: ListingId,
-        revision: u32,
-        folder: &Folder,
-        view: &ViewSpec,
-    ) {
+    fn set_view(&self, context: &Context, view: ViewSpec) {
+        let mut shown = lock(&self.shown);
+        shown.view = view;
+        shown.revision += 1;
+        self.send_order(context, &shown);
+    }
+
+    fn send_order(&self, context: &Context, shown: &Shown) {
         let order = {
             let _span = perf::span("browse:sort");
-            folder.order(view)
+            shown.folder.order(&shown.view)
         };
         context.send_frame(listing::encode_order(
-            id,
-            revision,
-            folder.len() as u32,
+            self.id,
+            shown.revision,
+            shown.folder.len() as u32,
             true,
             &order,
         ));
@@ -86,9 +99,9 @@ impl Browse {
 
 impl Listings for Browse {
     fn path_of(&self, listing: ListingId, entry: u32) -> Option<PathBuf> {
-        let open = self.lock();
-        let open = open.get(&listing)?;
-        Some(open.path.join(open.folder.name(entry)?))
+        let open = self.get(listing).ok()?;
+        let shown = lock(&open.shown);
+        Some(open.path.join(shown.folder.name(entry)?))
     }
 }
 
@@ -105,7 +118,22 @@ impl Module for Browse {
             let path = std::path::absolute(&params.path)
                 .map_err(|e| ErrorInfo::from_io(&e).at(&params.path))?;
             let id = ListingId(this.last.fetch_add(1, Ordering::Relaxed) + 1);
-            this.load(context, id, &path, params.view)?;
+            let open = Arc::new(Open {
+                id,
+                window: context.window(),
+                path: path.clone(),
+                reading: Mutex::default(),
+                shown: Mutex::new(Shown {
+                    view: params.view,
+                    revision: 0,
+                    folder: Folder::default(),
+                }),
+            });
+            // Known from the start, so that closing the window meanwhile also ends this one.
+            lock(&this.open).insert(id, open.clone());
+            open.read(context).inspect_err(|_| {
+                lock(&this.open).remove(&id);
+            })?;
             Ok(ListingOpened {
                 listing: id,
                 path: path_text(&path),
@@ -121,25 +149,13 @@ impl Module for Browse {
 
         let this = self.clone();
         builder.command::<SetView>(move |context, params| {
-            let (revision, folder) = {
-                let mut open = this.lock();
-                let open = open.get_mut(&params.listing).ok_or(ErrorCode::NotFound)?;
-                open.revision += 1;
-                open.view = params.view.clone();
-                (open.revision, open.folder.clone())
-            };
-            this.send_order(context, params.listing, revision, &folder, &params.view);
+            this.get(params.listing)?.set_view(context, params.view);
             Ok(Empty {})
         });
 
         let this = self.clone();
         builder.command::<RefreshListing>(move |context, params| {
-            let (path, view) = {
-                let open = this.lock();
-                let open = open.get(&params.listing).ok_or(ErrorCode::NotFound)?;
-                (open.path.clone(), open.view.clone())
-            };
-            this.load(context, params.listing, &path, view)?;
+            this.get(params.listing)?.read(context)?;
             Ok(Empty {})
         });
 
@@ -147,7 +163,7 @@ impl Module for Browse {
 
         let this = self.clone();
         builder.command::<CloseListing>(move |_, params| {
-            this.lock().remove(&params.listing);
+            lock(&this.open).remove(&params.listing);
             Ok(Empty {})
         });
 
@@ -155,7 +171,7 @@ impl Module for Browse {
     }
 
     fn window_closed(&self, window: WindowId) {
-        self.lock().retain(|_, open| open.window != window);
+        lock(&self.open).retain(|_, open| open.window != window);
     }
 }
 

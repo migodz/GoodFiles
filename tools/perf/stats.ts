@@ -35,10 +35,11 @@ export interface Change {
 /**
  * Compares two builds measured in turns on one computer. A build is worse when its median is
  * more than 15% and 2 ms slower, and most of its samples are slower than the other's median,
- * so that single outliers on a busy computer do not count.
+ * so that single outliers on a busy computer do not count. It is also worse when it lacks a
+ * measure that the other has: a broken timing point must not pass.
  */
 export function compare(before: Samples, after: Samples): Change[] {
-  return Object.keys(after)
+  return Object.keys(before)
     .filter((name) => (before[name]?.length ?? 0) > 0)
     .map((name) => {
       const old = percentile(before[name] ?? [], 0.5);
@@ -49,7 +50,7 @@ export function compare(before: Samples, after: Samples): Change[] {
         name,
         before: old,
         after: now,
-        worse: now > old * 1.15 && now - old > 2 && slower >= 0.8,
+        worse: values.length === 0 || (now > old * 1.15 && now - old > 2 && slower >= 0.8),
       };
     });
 }

@@ -2,17 +2,19 @@
 
 use crate::colors;
 use gf_runtime::{data_folder, perf};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoTaskMemPWSTR, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
-    CreateCoreWebView2EnvironmentCompletedHandler, NavigationStartingEventHandler,
-    NewWindowRequestedEventHandler, WebMessageReceivedEventHandler, take_pwstr,
+    CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
+    take_pwstr,
 };
-use windows::Win32::Foundation::{E_POINTER, HWND, RECT};
-use windows::core::{HSTRING, Interface, PCWSTR, PWSTR, Result, w};
+use windows::Win32::Foundation::{E_FAIL, E_POINTER, HWND, RECT};
+use windows::core::{BOOL, Error, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 /// Reserved name (RFC 6761): it never resolves, so nothing outside can answer for it.
 const HOST: &str = "app.goodfiles.example";
@@ -134,13 +136,15 @@ impl WebView {
         unsafe { environment.CreateCoreWebView2Controller(window, &handler) }
     }
 
-    /// Applies settings, connects `receive` and loads the interface.
+    /// Applies settings, connects `receive` and loads the interface. `failed` runs when it
+    /// cannot be loaded; nothing would show the window then.
     pub fn load(
         &self,
         pages: &Rc<Pages>,
         folder: Option<&Path>,
         dark: bool,
         receive: impl Fn(String) + 'static,
+        failed: impl Fn(Error) + 'static,
     ) -> Result<()> {
         self.configure(dark)?;
         let mut token = 0;
@@ -155,6 +159,25 @@ impl WebView {
                     // SAFETY: as above.
                     unsafe { event.SetCancel(true) }?;
                 }
+            }
+            Ok(())
+        }));
+        let loaded = Cell::new(false);
+        let completed = NavigationCompletedEventHandler::create(Box::new(move |_, event| {
+            let Some(event) = event else { return Ok(()) };
+            let mut success = BOOL::default();
+            let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
+            // SAFETY: the event is live during its handler, and both values outlive the calls.
+            unsafe {
+                event.IsSuccess(&mut success)?;
+                event.WebErrorStatus(&mut status)?;
+            }
+            // Later failures are refused addresses; the interface stays as it is.
+            if success.as_bool() {
+                loaded.set(true);
+            } else if !loaded.get() {
+                let text = format!("The interface cannot be loaded (status {}).", status.0);
+                failed(Error::new(E_FAIL, text));
             }
             Ok(())
         }));
@@ -175,6 +198,7 @@ impl WebView {
         // SAFETY: COM calls on live objects, on their thread.
         unsafe {
             self.core.add_NavigationStarting(&navigation, &mut token)?;
+            self.core.add_NavigationCompleted(&completed, &mut token)?;
             self.core.add_NewWindowRequested(&popup, &mut token)?;
             self.core.add_WebMessageReceived(&message, &mut token)?;
             if let Pages::Folder(folder) = &**pages {
