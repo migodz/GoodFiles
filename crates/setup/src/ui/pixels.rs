@@ -202,13 +202,18 @@ pub struct Studio {
     imaging: IWICImagingFactory,
 }
 
+pub fn direct2d() -> Result<ID2D1Factory> {
+    // SAFETY: a plain call.
+    unsafe { D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None) }
+}
+
 impl Studio {
     /// The thread must have initialised COM.
     pub fn new() -> Result<Self> {
         // SAFETY: plain calls.
         unsafe {
             Ok(Self {
-                direct2d: D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?,
+                direct2d: direct2d()?,
                 imaging: CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?,
             })
         }
@@ -290,7 +295,7 @@ impl Studio {
     }
 
     /// Writes an opaque picture as a PNG file.
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "simulate"))]
     pub fn save(&self, pixels: &Pixels, path: &std::path::Path) -> Result<()> {
         use windows::Win32::Foundation::GENERIC_WRITE;
         use windows::core::HSTRING;

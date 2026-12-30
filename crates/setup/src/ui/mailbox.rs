@@ -1,6 +1,7 @@
 //! How other threads tell the window something. They never touch the window itself.
 
-use super::work::{Problem, Step};
+use super::folder::Layers;
+use super::work::{Problem, Start, Step};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -14,6 +15,9 @@ pub const WM_NEWS: u32 = WM_APP + 1;
 #[derive(Default)]
 pub struct Inbox {
     pub progress: Option<(Step, Option<f32>)>,
+    /// What this program would do.
+    pub started: Option<std::result::Result<Start, Problem>>,
+    pub layers: Option<Layers>,
     pub result: Option<std::result::Result<(), Problem>>,
     /// Where the application goes after the person has chosen a folder.
     pub folder: Option<PathBuf>,

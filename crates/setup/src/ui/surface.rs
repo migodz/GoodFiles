@@ -1,9 +1,9 @@
 //! The picture of the window. Every control of Windows on it copies its part from here.
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "simulate"))]
 use super::pixels::Pixels;
-use super::pixels::{Studio, properties};
-#[cfg(debug_assertions)]
+use super::pixels::properties;
+#[cfg(any(debug_assertions, feature = "simulate"))]
 use std::ffi::c_void;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct2D::Common::D2D1_ALPHA_MODE_IGNORE;
@@ -15,7 +15,7 @@ pub struct Surface {
     context: HDC,
     bitmap: HBITMAP,
     before: HGDIOBJ,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "simulate"))]
     bits: *mut c_void,
     target: ID2D1DCRenderTarget,
     pub width: i32,
@@ -23,7 +23,7 @@ pub struct Surface {
 }
 
 impl Surface {
-    pub fn new(studio: &Studio, width: i32, height: i32) -> Result<Self> {
+    pub fn new(direct2d: &ID2D1Factory, width: i32, height: i32) -> Result<Self> {
         // SAFETY: plain calls; every argument lives until its call returns, and `drop` frees
         // what is created here.
         unsafe {
@@ -50,9 +50,7 @@ impl Surface {
                 }
             };
             let before = SelectObject(context, bitmap.into());
-            let target = studio
-                .direct2d
-                .CreateDCRenderTarget(&properties(D2D1_ALPHA_MODE_IGNORE));
+            let target = direct2d.CreateDCRenderTarget(&properties(D2D1_ALPHA_MODE_IGNORE));
             let target = match target {
                 Ok(target) => target,
                 Err(error) => {
@@ -64,7 +62,7 @@ impl Surface {
                 context,
                 bitmap,
                 before,
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, feature = "simulate"))]
                 bits,
                 target,
                 width,
@@ -111,7 +109,7 @@ impl Surface {
         }
     }
 
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "simulate"))]
     pub fn pixels(&self) -> Pixels {
         let length = (self.width * self.height * 4) as usize;
         // SAFETY: Windows allocated this many bytes for the bitmap, which `self` keeps.

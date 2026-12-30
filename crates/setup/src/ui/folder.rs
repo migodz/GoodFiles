@@ -7,6 +7,7 @@ use super::pixels::{Pixels, Studio};
 use super::theme::{Color, Shadow, Theme, rgb};
 use windows::Win32::Graphics::Direct2D::*;
 use windows::Win32::Graphics::Imaging::IWICBitmapSource;
+use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::core::{Interface, Result};
 
 pub const WIDTH: f32 = 176.0;
@@ -79,10 +80,18 @@ const PHOTOS: [&[u8]; 2] = [
     include_bytes!("../../assets/images/dawn.jpg"),
 ];
 
-pub struct Folder {
+/// What the parts of the folder are made with.
+pub struct Painter {
     studio: Studio,
     photos: [IWICBitmapSource; 2],
+}
+
+/// The folder as it is now.
+#[derive(Default)]
+pub struct Folder {
     layers: Option<Layers>,
+    /// What somebody is painting.
+    wanted: Option<(f32, Theme)>,
     /// The last picture, because the folder rarely changes while the rest does.
     drawn: Option<(Places, Pixels)>,
 }
@@ -90,7 +99,7 @@ pub struct Folder {
 /// The parts of the folder, each on a picture of the whole. They are drawn once, larger than
 /// needed, so that their edges are smooth in every direction. A movement only lays them over
 /// each other by whole pixels.
-struct Layers {
+pub struct Layers {
     scale: f32,
     theme: Theme,
     back: Pixels,
@@ -110,30 +119,44 @@ struct Front {
 type Places = [(i32, f32); 3];
 
 impl Folder {
-    pub fn new(studio: Studio) -> Result<Self> {
-        Ok(Self {
-            photos: [studio.decode(PHOTOS[0])?, studio.decode(PHOTOS[1])?],
-            studio,
-            layers: None,
-            drawn: None,
-        })
+    pub fn is_ready(&self) -> bool {
+        self.layers.is_some()
     }
 
-    /// Draws the folder with its upper left corner at `x`, `y`.
-    pub fn draw(
-        &mut self,
-        canvas: &Canvas,
-        x: f32,
-        y: f32,
-        theme: &Theme,
-        pose: FolderPose,
-    ) -> Result<()> {
-        let scale = canvas.scale;
-        let known = |layers: &Layers| layers.scale == scale && layers.theme == *theme;
-        if !self.layers.as_ref().is_some_and(known) {
-            self.layers = Some(self.layers(scale, theme)?);
+    /// Whether [`Layers`] for this have to be painted, which takes too long for the thread of
+    /// the window. Says so only once.
+    pub fn needs(&mut self, scale: f32, theme: &Theme) -> bool {
+        let wanted = Some((scale, *theme));
+        let known = self
+            .layers
+            .as_ref()
+            .map(|layers| (layers.scale, layers.theme));
+        if self.wanted.or(known) == wanted {
+            return false;
+        }
+        self.wanted = wanted;
+        true
+    }
+
+    pub fn receive(&mut self, layers: Layers) {
+        // Others may be on their way when the scaling or the theme changes twice.
+        if self
+            .wanted
+            .is_none_or(|wanted| wanted == (layers.scale, layers.theme))
+        {
+            self.wanted = None;
+            self.layers = Some(layers);
             self.drawn = None;
         }
+    }
+
+    /// Draws the folder with its upper left corner at `x`, `y`. Until its layers for a new
+    /// scaling are there, it stretches those that it has.
+    pub fn draw(&mut self, canvas: &Canvas, x: f32, y: f32, pose: FolderPose) -> Result<()> {
+        let Some(layers) = &self.layers else {
+            return Ok(());
+        };
+        let scale = layers.scale;
         let places = pose.sheets.map(|inside| {
             let up = pose.lift + (1.0 - inside) * DROP;
             // Opaque well before it is in the folder.
@@ -144,7 +167,6 @@ impl Folder {
             .drawn
             .as_ref()
             .is_none_or(|(drawn, _)| *drawn != places)
-            && let Some(layers) = &self.layers
         {
             self.drawn = Some((places, layers.picture(places)));
         }
@@ -163,15 +185,42 @@ impl Folder {
                     &bitmap,
                     Some(&place.raw()),
                     canvas.alpha,
-                    D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR,
+                    if scale == canvas.scale {
+                        D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR
+                    } else {
+                        D2D1_BITMAP_INTERPOLATION_MODE_LINEAR
+                    },
                     None,
                 );
             }
         }
         Ok(())
     }
+}
 
-    fn layers(&self, scale: f32, theme: &Theme) -> Result<Layers> {
+impl Layers {
+    /// On a thread that does nothing else.
+    pub fn paint(scale: f32, theme: &Theme) -> Result<Self> {
+        // SAFETY: plain calls, on a thread that ends afterwards.
+        unsafe { CoInitializeEx(None, COINIT_MULTITHREADED).ok()? };
+        let painted = Painter::new().and_then(|painter| painter.layers(scale, theme));
+        // SAFETY: nothing of COM is left on this thread.
+        unsafe { CoUninitialize() };
+        painted
+    }
+}
+
+impl Painter {
+    /// The thread must have initialised COM.
+    pub fn new() -> Result<Self> {
+        let studio = Studio::new()?;
+        Ok(Self {
+            photos: [studio.decode(PHOTOS[0])?, studio.decode(PHOTOS[1])?],
+            studio,
+        })
+    }
+
+    pub fn layers(&self, scale: f32, theme: &Theme) -> Result<Layers> {
         let colors = &theme.colors;
         let size = |length: f32| (length * scale).ceil() as u32;
         let (width, height) = (size(WIDTH + MARGIN * 2.0), size(HEIGHT + ABOVE + MARGIN));

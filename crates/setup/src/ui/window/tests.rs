@@ -33,6 +33,19 @@ fn arguments(name: &str, language: &str) -> Arguments {
 
 /// Runs `test` with a visible window.
 fn with(work: Arc<dyn Work>, name: &str, language: &str, test: impl FnOnce(&Window)) {
+    opened(work, name, language, |window| {
+        let (start, mut moved) = (Instant::now(), false);
+        while !window.is_complete() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            window.turn(&mut moved);
+        }
+        window.state.borrow_mut().rest();
+        test(window);
+    });
+}
+
+/// Runs `test` as soon as the window is visible, perhaps without its first page.
+fn opened(work: Arc<dyn Work>, name: &str, language: &str, test: impl FnOnce(&Window)) {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     unsafe { OleInitialize(None).unwrap() };
     let window = Window::open(work, &arguments(name, language)).unwrap();
@@ -171,8 +184,10 @@ fn uninstalling_needs_its_own_button_and_cannot_be_closed() {
 #[test]
 fn the_controls_tell_what_the_picture_shows() {
     for language in ["zh-CN", "en"] {
-        for name in NAMES {
-            with(simulated(name), name, language, |window| {
+        with(simulated("install"), "install", language, |window| {
+            for name in NAMES {
+                let model = super::super::render::model(name, language).unwrap();
+                window.change(|shown| *shown = model);
                 let state = window.state.borrow();
                 let places = state.layout.controls(&state.view);
                 for part in PARTS {
@@ -190,14 +205,14 @@ fn the_controls_tell_what_the_picture_shows() {
                     }
                     let mut text = [0; 200];
                     let length = unsafe { GetWindowTextW(control, &mut text) };
-                    assert_eq!(length > 0, shown, "{name} {action:?}");
+                    assert!(length > 0 || !shown, "{name} {action:?}");
                 }
                 let title = unsafe { GetDlgItem(Some(window.handle), 1) }.unwrap();
                 let mut text = [0; 200];
                 let length = unsafe { GetWindowTextW(title, &mut text) } as usize;
                 assert_eq!(String::from_utf16_lossy(&text[..length]), state.view.title);
-            });
-        }
+            }
+        });
     }
 }
 
@@ -228,10 +243,180 @@ fn nothing_is_drawn_while_nothing_moves() {
     });
 }
 
+/// Draws until nothing moves, and gives every moment to `check`.
+fn finish_moving(window: &Window, check: impl Fn(&State, f64)) {
+    let (start, mut moved) = (Instant::now(), false);
+    while window.moves() {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        window.turn(&mut moved);
+        check(&window.state.borrow(), window.now());
+    }
+}
+
+#[test]
+fn one_page_fades_into_the_next() {
+    with(simulated("install"), "install", "en", |window| {
+        let top = window.state.borrow().layout.folder.y;
+        window.act(Action::Begin);
+        let page = |state: &State, now| {
+            let before = state.leaving(now).map_or(0.0, |(_, moment)| moment.entered);
+            before + state.moment(now, None).entered
+        };
+        // The page before is still there when the next one begins.
+        let state = window.state.borrow();
+        assert!(page(&state, state.turned) >= 0.99);
+        assert!(state.moment(state.turned, None).entered < 0.01);
+        for time in 0..260 {
+            let now = state.turned + f64::from(time);
+            assert!(page(&state, now) > 0.6, "{time} ms: {}", page(&state, now));
+        }
+        drop(state);
+        until(window, |screen| *screen == Screen::Done);
+        finish_moving(window, |_, _| {});
+        // The folder and the title keep their place from beginning to end.
+        let state = window.state.borrow();
+        assert!((state.layout.folder.y - top).abs() < 40.0);
+        assert_eq!(state.top.end(), state.layout.folder.y);
+    });
+}
+
+#[test]
+fn the_bar_is_full_before_the_work_is_done() {
+    with(simulated("install"), "install", "en", |window| {
+        window.act(Action::Begin);
+        let mut last = 0.0;
+        let (start, mut moved) = (Instant::now(), false);
+        while window.state.borrow().model.is_busy() {
+            assert!(start.elapsed() < Duration::from_secs(20));
+            last = window.state.borrow().progress.at(window.now());
+            window.turn(&mut moved);
+        }
+        assert!(last > 0.9, "{last}");
+        assert_eq!(window.state.borrow().model.screen, Screen::Done);
+    });
+}
+
+#[test]
+fn the_window_does_not_wait_for_a_slow_disk() {
+    let mut simulation = Simulation::named("install").unwrap();
+    simulation.delay = Duration::from_millis(600);
+    opened(Arc::new(simulation), "install", "en", |window| {
+        assert!(window.now() < 600.0, "{}", window.now());
+        let state = window.state.borrow();
+        assert_eq!(state.model.screen, Screen::Loading);
+        assert_eq!(state.drawn, 1);
+        drop(state);
+        until(window, |screen| *screen == Screen::Ready);
+        assert_eq!(window.focused(), Some(Action::Begin));
+        finish_moving(window, |_, _| {});
+        assert_eq!(window.state.borrow().folder.end(), 1.0);
+    });
+}
+
+fn shown_tip(window: &Window) -> Option<Hint> {
+    window.state.borrow().tip.as_ref().map(|(hint, ..)| *hint)
+}
+
+/// Waits as long as a person who rests the pointer.
+fn rest_there(window: &Window) {
+    let start = Instant::now();
+    while shown_tip(window).is_none() && start.elapsed() < Duration::from_secs(5) {
+        settle(window);
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_path_that_is_cut_off_explains_itself() {
+    let name = "install-long-path";
+    with(simulated(name), name, "en", |window| {
+        let point = {
+            let state = window.state.borrow();
+            let (path, text) = state.layout.shortened.as_ref().unwrap();
+            assert!(text.ends_with("GoodFiles"), "{text}");
+            let (x, y) = ((path.x + 5.0) * state.scale, (path.y + 5.0) * state.scale);
+            LPARAM((y as isize) << 16 | x as isize)
+        };
+        // With the keyboard at once, and not any more at the next button.
+        press(window, VK_TAB);
+        assert_eq!(shown_tip(window), None);
+        press(window, VK_TAB);
+        assert_eq!(window.focused(), Some(Action::ChangeFolder));
+        assert_eq!(shown_tip(window), Some(Hint::Path));
+        press(window, VK_TAB);
+        assert_eq!(shown_tip(window), None);
+        // With the pointer after a moment.
+        let point_at = |point| unsafe {
+            SendMessageW(window.handle, WM_MOUSEMOVE, None, Some(point));
+        };
+        point_at(point);
+        assert_eq!(shown_tip(window), None);
+        // Wine tells at once that the real pointer is elsewhere; it is not part of this test.
+        window.point_at(Some(Hint::Path));
+        assert_eq!(window.hint_at(point), Some(Hint::Path));
+        rest_there(window);
+        assert_eq!(shown_tip(window), Some(Hint::Path));
+        point_at(LPARAM(0));
+        assert_eq!(shown_tip(window), None);
+    });
+    with(simulated("update"), "update", "en", |window| {
+        assert!(window.state.borrow().layout.shortened.is_none());
+    });
+}
+
+#[test]
+fn a_window_that_cannot_be_closed_tells_why() {
+    with(simulated("uninstall"), "uninstall", "en", |window| {
+        window.act(Action::Begin);
+        window.point_at(Some(Hint::Close));
+        rest_there(window);
+        assert_eq!(shown_tip(window), Some(Hint::Close));
+        until(window, |screen| *screen == Screen::Done);
+        assert_eq!(shown_tip(window), None);
+    });
+}
+
+#[test]
+fn a_double_click_presses_one_button_and_other_clicks_all_count() {
+    with(simulated("uninstall"), "uninstall", "en", |window| {
+        let place = |x| POINT { x, y: 300 };
+        assert!(!window.is_second_click(place(300)));
+        // The same page: a second click counts.
+        assert!(!window.is_second_click(place(300)));
+        window.act(Action::Begin);
+        assert!(window.is_second_click(place(300)));
+        assert!(!window.is_second_click(place(400)));
+        assert!(!window.is_second_click(place(400)));
+    });
+}
+
+#[test]
+fn a_measurement_runs_by_itself() {
+    let file = std::env::temp_dir().join(format!("gf-measure-{}.json", std::process::id()));
+    let mut line = arguments("install", "en");
+    line.test.measure = Some(file.clone());
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    unsafe { OleInitialize(None).unwrap() };
+    let window = Window::open(simulated("install"), &line).unwrap();
+    window.show();
+    window.run();
+    WINDOW.with(|cell| cell.take());
+    let written = std::fs::read_to_string(&file).unwrap();
+    std::fs::remove_file(&file).unwrap();
+    let written: serde_json::Value = serde_json::from_str(&written).unwrap();
+    assert!(written["startToFirstFrameMs"].as_f64().unwrap() > 0.0);
+    assert!(written["startToFirstPageMs"].as_f64().unwrap() > 0.0);
+    assert!(written["turns"]["intervalMs"]["count"].as_u64().unwrap() > 0);
+}
+
 /// Reports without a pause, as when copying many small files.
 struct Hasty(Simulation, AtomicBool);
 
 impl Work for Hasty {
+    fn uninstalls(&self) -> bool {
+        false
+    }
+
     fn start(&self) -> std::result::Result<Start, Problem> {
         self.0.start()
     }

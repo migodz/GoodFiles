@@ -67,6 +67,10 @@ impl Moving {
         self.from + (self.to - self.from) * part as f32
     }
 
+    pub fn end(&self) -> f32 {
+        self.to
+    }
+
     pub fn moves(&self, now: f64) -> bool {
         now < self.start + self.duration
     }

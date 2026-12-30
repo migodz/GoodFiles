@@ -1,5 +1,6 @@
-//! Where everything on the window goes, at 100% scaling. The folder, the title and the buttons
-//! have the same place on every page, so that only what is between them changes.
+//! Where everything on the window goes, at 100% scaling. A page is one group: the folder, the
+//! title, the text, what belongs to it, and the buttons right below. Most pages begin at the
+//! same height, and only those with more on them begin higher.
 
 use super::canvas::Rect;
 use super::folder;
@@ -22,14 +23,28 @@ const BUTTON_WIDTH: f32 = 88.0;
 const BUTTON_GAP: f32 = 10.0;
 const BAR_WIDTH: f32 = 280.0;
 
-/// The fixed places, from the top.
-const FOLDER: f32 = 80.0;
-const HEADLINE: f32 = 218.0;
-const CONTENT: f32 = 304.0;
-const BUTTONS: f32 = 410.0;
-const LICENSE: f32 = 457.0;
+/// Where the folder is, unless the page would be too low then. Working and what comes after it
+/// have room below, so nothing moves between them.
+const FOLDER: f32 = 112.0;
+/// How much lower than its middle a page may be. The title bar is nearly empty, so the page
+/// looks higher than it is.
+const LOWER: f32 = 9.0;
+
+const HEADLINE_GAP: f32 = 18.0;
+const TEXT_GAP: f32 = 4.0;
+/// To what belongs to the text.
+const CONTENT_GAP: f32 = 18.0;
+const NOTICE_GAP: f32 = 12.0;
+const BUTTONS_GAP: f32 = 22.0;
+/// When nothing is between the text and the buttons.
+const TEXT_BUTTONS_GAP: f32 = 28.0;
+const FOOTER_GAP: f32 = 11.0;
+const FOOTER: f32 = 24.0;
 const ROW: f32 = 44.0;
 pub const BOX: f32 = 20.0;
+pub const SWITCH: (f32, f32) = (36.0, 22.0);
+/// A longer path loses its middle.
+const PATH_LINES: u32 = 3;
 
 const TITLE: Style = Style::new(text::WELCOME, 38.0, 700);
 const LEAD: Style = Style::new(text::BODY, 22.0, 400);
@@ -42,7 +57,8 @@ const PATH: Style = Style {
     foreign: true,
     ..NOTE
 };
-const PERCENT: Style = Style {
+const TIP: Style = Style::new(text::CAPTION, 20.0, 500);
+pub const PERCENT: Style = Style {
     tabular: true,
     ..NOTE
 };
@@ -61,7 +77,20 @@ pub struct Layout {
     pub middle: Block,
     /// In the order of `View::buttons`.
     pub buttons: Vec<Rect>,
-    pub license: Option<Rect>,
+    pub footer: Option<Footer>,
+    /// The path that the page shows without its middle, and where.
+    pub shortened: Option<(Rect, String)>,
+}
+
+pub struct Footer {
+    pub note: Option<Placed>,
+    pub link: Rect,
+}
+
+/// The full text of what is cut off, or why a control does nothing now.
+pub struct Tip {
+    pub rect: Rect,
+    pub text: Placed,
 }
 
 pub struct Notice {
@@ -72,6 +101,10 @@ pub struct Notice {
 
 pub enum Block {
     None,
+    Path {
+        card: Rect,
+        text: Placed,
+    },
     Install {
         card: Rect,
         title: Placed,
@@ -82,7 +115,7 @@ pub enum Block {
         /// All of the row reacts.
         shortcut: Rect,
         shortcut_name: Placed,
-        shortcut_box: Rect,
+        shortcut_switch: Rect,
     },
     Uninstall {
         card: Rect,
@@ -92,14 +125,37 @@ pub enum Block {
     },
     Progress {
         bar: Rect,
-        percent: Option<Placed>,
+        /// Where the number goes, which follows the bar.
+        percent: Rect,
     },
 }
 
 impl Layout {
     pub fn new(view: &View, fonts: &Fonts) -> Result<Self> {
+        let mut layout = Self::from(0.0, view, fonts)?;
+        let end = |layout: &Self| {
+            let last = [
+                layout.footer.as_ref().map(|footer| footer.link),
+                layout.buttons.first().copied(),
+                layout.middle.rect(),
+                Some(layout.text.rect),
+            ];
+            last.into_iter()
+                .flatten()
+                .next()
+                .unwrap_or_default()
+                .bottom()
+        };
+        let middle = TITLE_BAR + (HEIGHT - TITLE_BAR - end(&layout)) / 2.0;
+        layout = Self::from(FOLDER.min(middle + LOWER).round(), view, fonts)?;
+        Ok(layout)
+    }
+
+    /// With the folder at `top`.
+    fn from(top: f32, view: &View, fonts: &Fonts) -> Result<Self> {
         let at =
             |y: f32, width: f32, height: f32| Rect::new((WIDTH - width) / 2.0, y, width, height);
+        let picture = at(top, folder::WIDTH, folder::HEIGHT);
         let title = fonts.text(
             &view.title,
             TITLE,
@@ -107,15 +163,22 @@ impl Layout {
             Align::Center,
         )?;
         let title = Placed {
-            rect: at(HEADLINE, WIDTH - MARGIN * 2.0, title.height),
+            rect: at(
+                picture.bottom() + HEADLINE_GAP,
+                WIDTH - MARGIN * 2.0,
+                title.height,
+            ),
             text: title,
         };
         let text = fonts.paragraph(&view.text, LEAD, COLUMN)?;
         let text = Placed {
-            rect: centred(at(title.rect.bottom() + 4.0, COLUMN, text.height), &text),
+            rect: centred(
+                at(title.rect.bottom() + TEXT_GAP, COLUMN, text.height),
+                &text,
+            ),
             text,
         };
-        let content = CONTENT.max(text.rect.bottom() + 16.0);
+        let mut content = text.rect.bottom() + CONTENT_GAP;
         let notice = match &view.notice {
             None => None,
             Some(notice) => {
@@ -128,6 +191,7 @@ impl Layout {
                     Align::Left,
                 )?;
                 let rect = at(content, COLUMN, text.height + padding * 2.0);
+                content = rect.bottom() + NOTICE_GAP;
                 Some(Notice {
                     rect,
                     icon: Rect::new(rect.x + padding, rect.y + padding, icon, icon),
@@ -138,8 +202,29 @@ impl Layout {
                 })
             }
         };
+        let mut shortened = None;
         let middle = match &view.middle {
             Middle::None => Block::None,
+            Middle::Path(path) => {
+                let room = COLUMN - PADDING * 2.0;
+                let lay = |text: &str| fonts.text(text, PATH, Some(room), Align::Center);
+                let short = shorten(path, |text| {
+                    lay(text).is_ok_and(|text| text.lines <= PATH_LINES && text.width <= room)
+                });
+                let text = lay(&short)?;
+                let padding = 12.0;
+                let card = at(content, COLUMN, text.height + padding * 2.0);
+                if short != *path {
+                    shortened = Some((card, path.clone()));
+                }
+                Block::Path {
+                    card,
+                    text: Placed {
+                        rect: Rect::new(card.x + PADDING, card.y + padding, room, text.height),
+                        text,
+                    },
+                }
+            }
             Middle::Install {
                 title,
                 folder,
@@ -167,15 +252,20 @@ impl Layout {
                         .text(text, PATH, None, Align::Left)
                         .is_ok_and(|text| text.width <= room)
                 });
-                let folder = fonts.text(&short, PATH, None, Align::Left)?;
+                let path = fonts.text(&short, PATH, None, Align::Left)?;
+                let path = Placed {
+                    rect: in_row(card, button.x - 12.0 - path.width, &path),
+                    text: path,
+                };
+                if short != *folder {
+                    let row = Rect::new(path.rect.x, card.y, path.rect.w, ROW);
+                    shortened = Some((row, folder.clone()));
+                }
                 let name = fonts.text(&shortcut.text, NAME, None, Align::Left)?;
                 let row = Rect::new(card.x, card.y + ROW, card.w, ROW);
                 Block::Install {
                     card,
-                    folder: Placed {
-                        rect: in_row(card, button.x - 12.0 - folder.width, &folder),
-                        text: folder,
-                    },
+                    folder: path,
                     title: Placed {
                         rect: in_row(card, inner, &title),
                         text: title,
@@ -186,11 +276,11 @@ impl Layout {
                         rect: in_row(row, inner, &name),
                         text: name,
                     },
-                    shortcut_box: Rect::new(
-                        row.right() - PADDING + 1.0 - BOX,
-                        row.y + (ROW - BOX) / 2.0,
-                        BOX,
-                        BOX,
+                    shortcut_switch: Rect::new(
+                        row.right() - PADDING - SWITCH.0,
+                        row.y + (ROW - SWITCH.1) / 2.0,
+                        SWITCH.0,
+                        SWITCH.1,
                     ),
                     shortcut: row,
                 }
@@ -216,21 +306,19 @@ impl Layout {
                     },
                 }
             }
-            Middle::Progress { done, .. } => {
-                let bar = at(content + 28.0, BAR_WIDTH, 4.0);
+            Middle::Progress { .. } => {
+                let bar = at(content + 8.0, BAR_WIDTH, 4.0);
                 // The place stays when the number is not known, so that nothing jumps.
-                let place = at(bar.bottom() + 10.0, BAR_WIDTH, PERCENT.line);
-                let percent = match done {
-                    None => None,
-                    Some(done) => {
-                        let text = format!("{}%", (done * 100.0).floor());
-                        let text = fonts.text(&text, PERCENT, Some(place.w), Align::Center)?;
-                        Some(Placed { text, rect: place })
-                    }
-                };
+                let percent = at(bar.bottom() + 8.0, BAR_WIDTH, PERCENT.line);
                 Block::Progress { bar, percent }
             }
         };
+        let above = middle
+            .rect()
+            .or(notice.as_ref().map(|notice| notice.rect))
+            .map_or(text.rect.bottom() + TEXT_BUTTONS_GAP, |block| {
+                block.bottom() + BUTTONS_GAP
+            });
         let mut widths = Vec::new();
         for button in &view.buttons {
             // The marked letter may appear later; the button does not change its width.
@@ -240,28 +328,53 @@ impl Layout {
         let mut buttons = Vec::new();
         if !widths.is_empty() {
             let gaps = BUTTON_GAP * (widths.len() - 1) as f32;
-            let row = at(BUTTONS, widths.iter().sum::<f32>() + gaps, size::BUTTON);
+            let row = at(above, widths.iter().sum::<f32>() + gaps, size::BUTTON);
             let mut x = row.x;
             for width in widths {
                 buttons.push(Rect::new(x, row.y, width, row.h));
                 x += width + BUTTON_GAP;
             }
         }
-        let license = match &view.license {
+        let footer = match &view.footer {
             None => None,
-            Some(license) => {
-                let text = fonts.text(&license.text, CAPTION, None, Align::Left)?;
-                Some(at(LICENSE, text.width + 16.0, 24.0))
+            Some(footer) => {
+                let y = above + size::BUTTON + FOOTER_GAP;
+                // The marked letter may appear later, as in a button.
+                let link = fonts.text(&footer.link.with_key, CAPTION, None, Align::Left)?;
+                let link = link.width + 16.0;
+                Some(match &footer.note {
+                    None => Footer {
+                        note: None,
+                        link: at(y, link, FOOTER),
+                    },
+                    Some(note) => {
+                        let note = fonts.text(note, CAPTION, None, Align::Left)?;
+                        let all = at(y, note.width + 4.0 + link, FOOTER);
+                        Footer {
+                            link: Rect::new(all.right() - link, y, link, FOOTER),
+                            note: Some(Placed {
+                                rect: Rect::new(
+                                    all.x,
+                                    y + (FOOTER - note.height) / 2.0,
+                                    note.width,
+                                    note.height,
+                                ),
+                                text: note,
+                            }),
+                        }
+                    }
+                })
             }
         };
         Ok(Self {
-            folder: at(FOLDER, folder::WIDTH, folder::HEIGHT),
+            folder: picture,
             title,
             text,
             notice,
             middle,
             buttons,
-            license,
+            footer,
+            shortened,
         })
     }
 
@@ -276,12 +389,71 @@ impl Layout {
                 controls.push((Action::DesktopShortcut, *shortcut));
             }
             Block::Uninstall { card, .. } => controls.push((Action::DeleteData, *card)),
-            Block::None | Block::Progress { .. } => {}
+            Block::None | Block::Path { .. } | Block::Progress { .. } => {}
         }
         let actions = view.buttons.iter().map(|button| button.action);
         controls.extend(actions.zip(self.buttons.iter().copied()));
-        controls.extend(self.license.map(|license| (Action::License, license)));
+        let footers = view.footer.iter().zip(&self.footer);
+        controls.extend(footers.map(|(footer, place)| (footer.action, place.link)));
         controls
+    }
+}
+
+impl Block {
+    fn rect(&self) -> Option<Rect> {
+        match self {
+            Self::None => None,
+            Self::Path { card, .. } | Self::Install { card, .. } | Self::Uninstall { card, .. } => {
+                Some(*card)
+            }
+            Self::Progress { percent, .. } => Some(*percent),
+        }
+    }
+}
+
+impl Tip {
+    /// Above `anchor`, or below it where there is no room.
+    pub fn new(anchor: Rect, text: &str, is_path: bool, fonts: &Fonts) -> Result<Self> {
+        const EDGE: f32 = 8.0;
+        const GAP: f32 = 6.0;
+        const PADDING: (f32, f32) = (10.0, 6.0);
+        let style = Style {
+            foreign: is_path,
+            ..TIP
+        };
+        let most = WIDTH - (EDGE + PADDING.0) * 2.0;
+        let mut lines = fonts.text(text, style, None, Align::Left)?;
+        if lines.width > most {
+            lines = fonts.text(text, style, Some(most), Align::Left)?;
+        }
+        let (width, height) = (
+            lines.width.ceil() + PADDING.0 * 2.0,
+            lines.height + PADDING.1 * 2.0,
+        );
+        let x = anchor.center().0 - width / 2.0;
+        let above = anchor.y - GAP - height;
+        let rect = Rect::new(
+            x.clamp(EDGE, (WIDTH - EDGE - width).max(EDGE)),
+            if above >= EDGE {
+                above
+            } else {
+                anchor.bottom() + GAP
+            },
+            width,
+            height,
+        );
+        Ok(Self {
+            text: Placed {
+                rect: Rect::new(
+                    rect.x + PADDING.0,
+                    rect.y + PADDING.1,
+                    lines.width,
+                    lines.height,
+                ),
+                text: lines,
+            },
+            rect,
+        })
     }
 }
 
@@ -321,6 +493,11 @@ mod tests {
     use super::super::work::Problem;
     use super::*;
 
+    fn taken_by(placed: &Placed) -> Rect {
+        let (rect, text) = (placed.rect, &placed.text);
+        Rect::new(rect.x, rect.y, text.width, text.height)
+    }
+
     /// Everything of the layout at 100%; other scalings only enlarge the picture.
     fn check(name: &str, model: &Model, fonts: &Fonts) {
         let view = model.view();
@@ -333,10 +510,7 @@ mod tests {
                 && inner.bottom() <= outer.bottom() + 0.5;
             assert!(fits, "{name}: {what} {inner:?} {outer:?}");
         };
-        let taken = |placed: &Placed| {
-            let (rect, text) = (placed.rect, &placed.text);
-            Rect::new(rect.x, rect.y, text.width, text.height)
-        };
+        let taken = taken_by;
         assert!(layout.title.text.lines == 1, "{name}");
         for placed in [&layout.title, &layout.text] {
             assert!(placed.text.width <= placed.rect.w + 0.5, "{name}");
@@ -358,7 +532,7 @@ mod tests {
                     folder,
                     change,
                     shortcut_name,
-                    shortcut_box,
+                    shortcut_switch,
                     ..
                 },
                 Middle::Install {
@@ -373,7 +547,7 @@ mod tests {
                 assert!(taken(folder).right() + 8.0 <= change.x, "{name}");
                 assert!(width(label, SMALL_NAME) + 8.0 <= change.w, "{name}");
                 let name_end = shortcut_name.rect.x + width(shortcut, NAME);
-                assert!(name_end + 8.0 <= shortcut_box.x, "{name}");
+                assert!(name_end + 8.0 <= shortcut_switch.x, "{name}");
             }
             (
                 Block::Uninstall {
@@ -389,18 +563,39 @@ mod tests {
                 inside(taken(text), *card, "explanation");
                 assert!(taken(title).bottom() <= text.rect.y + 0.5, "{name}");
             }
+            (Block::Path { card, text }, _) => {
+                inside(*card, page, "card");
+                inside(taken(text), *card, "path");
+            }
             _ => {}
         }
-        let end = layout.license.map_or(HEIGHT - 16.0, |license| license.y);
-        let above = match &layout.middle {
-            Block::None => layout
-                .notice
-                .as_ref()
-                .map_or(layout.text.rect, |at| at.rect),
-            Block::Install { card, .. } | Block::Uninstall { card, .. } => *card,
-            Block::Progress { bar, .. } => *bar,
+        let end = match &layout.footer {
+            Some(footer) => {
+                inside(footer.link, page, "footer");
+                footer.link.y
+            }
+            None => HEIGHT - 16.0,
         };
-        assert!(above.bottom() + 12.0 <= BUTTONS, "{name}: {above:?}");
+        // The buttons belong to what is above them, and nothing lies over anything else.
+        let text = Some(layout.text.rect);
+        let notice = layout.notice.as_ref().map(|notice| notice.rect);
+        let blocks = [
+            text,
+            notice,
+            layout.middle.rect(),
+            layout.buttons.first().copied(),
+        ];
+        let blocks: Vec<_> = blocks.into_iter().flatten().collect();
+        for pair in blocks.windows(2) {
+            let gap = pair[1].y - pair[0].bottom();
+            assert!((12.0..=40.0).contains(&gap), "{name}: {gap}");
+        }
+        // About as much room above the page as below it.
+        let last = layout.footer.as_ref().map(|footer| footer.link);
+        let last = last.or(blocks.last().copied()).unwrap();
+        let (above, below) = (layout.folder.y - TITLE_BAR, HEIGHT - last.bottom());
+        assert!(above >= 24.0 && below >= 16.0, "{name}: {above} {below}");
+        assert!((above - below).abs() <= 60.0, "{name}: {above} {below}");
         for (button, rect) in view.buttons.iter().zip(&layout.buttons) {
             inside(*rect, page, "button");
             assert!(width(&button.label, NAME) + 16.0 <= rect.w, "{name}");
@@ -427,7 +622,7 @@ mod tests {
                     folder: format!("C:\\{long}\\{long}\\{long}").into(),
                 },
                 Problem::InUse {
-                    program: Some(long),
+                    program: Some(long.clone()),
                 },
             ] {
                 failed.screen = Screen::Failed(problem);
@@ -437,6 +632,45 @@ mod tests {
                 code: "0x80070005".to_owned(),
             };
             check("not opened", &failed, &fonts);
+
+            // The state of the installation is damaged while the application runs.
+            let mut both = model("install", language).unwrap();
+            both.start.as_mut().unwrap().running = true;
+            check("install-running", &both, &fonts);
+
+            // Nothing moves from the work to its end.
+            let top = |name| {
+                let view = model(name, language).unwrap().view();
+                Layout::new(&view, &fonts).unwrap().folder.y
+            };
+            for name in [
+                "installed",
+                "webview",
+                "canceling",
+                "updated",
+                "disk-full",
+                "update",
+            ] {
+                assert_eq!(top(name), top("files"), "{name}");
+            }
+
+            // What is cut off can be read in full.
+            let view = model("install-long-path", language).unwrap().view();
+            let layout = Layout::new(&view, &fonts).unwrap();
+            let (anchor, path) = layout.shortened.unwrap();
+            let Middle::Install { folder, .. } = &view.middle else {
+                panic!();
+            };
+            assert_eq!(path, *folder);
+            for text in [path.clone(), path.repeat(4)] {
+                let tip = Tip::new(anchor, &text, true, &fonts).unwrap();
+                let window = Rect::new(0.0, 0.0, WIDTH, HEIGHT);
+                for (inner, outer) in [(taken_by(&tip.text), tip.rect), (tip.rect, window)] {
+                    assert!(inner.x >= outer.x && inner.right() <= outer.right() + 0.5);
+                    assert!(inner.y >= outer.y && inner.bottom() <= outer.bottom() + 0.5);
+                }
+                assert!(tip.rect.bottom() <= anchor.y);
+            }
         }
     }
 }

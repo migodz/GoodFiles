@@ -61,6 +61,8 @@ colors! {
     paper: "paper" = rgb(0xFFFFFF), rgb(0xF3F1ED);
     paper_text: "paper-text" = rgb(0x2A2825), rgb(0x2A2825);
     paper_line: "paper-line" = rgb(0xDDD9D3), rgb(0xD3CFC8);
+    /// Of a switch.
+    thumb: "slider-thumb" = rgb(0xFFFFFF), rgb(0xEEECE8);
     close_hover: "close-hover" = rgb(0xC2414B), rgb(0xC2414B);
     close_text: "close-text" = rgb(0xFFFFFF), rgb(0xFFFFFF);
 }
@@ -187,6 +189,7 @@ pub fn high_contrast(system: SystemColors) -> Theme {
             paper: window,
             paper_text: text,
             paper_line: text,
+            thumb: button_text,
             close_hover: highlight,
             close_text: highlight_text,
         },

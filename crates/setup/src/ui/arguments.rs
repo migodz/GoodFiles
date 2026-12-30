@@ -14,12 +14,12 @@ pub struct Arguments {
     pub delete_data: bool,
     /// Instead of the language of Windows.
     pub language: Option<String>,
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "simulate"))]
     pub test: Test,
 }
 
 /// Shows the window without installing anything.
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "simulate"))]
 #[derive(Debug, Default, PartialEq)]
 pub struct Test {
     /// Name of a state in simulate.rs.
@@ -27,6 +27,8 @@ pub struct Test {
     /// `light`, `dark` or `contrast`.
     pub theme: Option<String>,
     pub scale: Option<f32>,
+    /// Lets the simulation run by itself, and writes how long everything took into this file.
+    pub measure: Option<PathBuf>,
     /// Writes pictures into this folder, of every state or the one of `simulate`, in every
     /// language, theme and scale that is not given.
     pub render: Option<PathBuf>,
@@ -45,13 +47,15 @@ impl Arguments {
                 "--no-desktop-shortcut" => this.no_desktop_shortcut = true,
                 "--delete-data" => this.delete_data = true,
                 "--language" => this.language = Some(value()?.into_string().ok()?),
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, feature = "simulate"))]
                 "--simulate" => this.test.simulate = Some(value()?.into_string().ok()?),
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, feature = "simulate"))]
                 "--theme" => this.test.theme = Some(value()?.into_string().ok()?),
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, feature = "simulate"))]
                 "--scale" => this.test.scale = Some(value()?.to_str()?.parse().ok()?),
-                #[cfg(debug_assertions)]
+                #[cfg(any(debug_assertions, feature = "simulate"))]
+                "--measure" => this.test.measure = Some(value()?.into()),
+                #[cfg(any(debug_assertions, feature = "simulate"))]
                 "--render" => this.test.render = Some(value()?.into()),
                 _ => return None,
             }

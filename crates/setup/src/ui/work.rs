@@ -7,7 +7,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub trait Work: Send + Sync {
-    /// What this program would do on this computer. The window appears with the answer.
+    /// Whether this program removes the application. Known at once, for the title of the window.
+    fn uninstalls(&self) -> bool;
+
+    /// What this program would do on this computer. The window appears before the answer when
+    /// that takes long.
     fn start(&self) -> Result<Start, Problem>;
 
     /// Where the application goes when the person has chosen this folder. Only for a first

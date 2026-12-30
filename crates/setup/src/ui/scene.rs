@@ -3,7 +3,8 @@
 use super::canvas::{Canvas, Icon, Rect};
 use super::folder::Folder;
 use super::layout::{
-    BRAND, Block, CAPTION, Layout, NAME, NOTE, Placed, SMALL_NAME, TITLE_BAR, WIDTH, is_filled,
+    BRAND, Block, CAPTION, Layout, NAME, NOTE, PERCENT, Placed, SMALL_NAME, TITLE_BAR, Tip, WIDTH,
+    is_filled,
 };
 use super::messages::Label;
 use super::model::{Action, Badge, Button, FolderPose, Look, Middle, View};
@@ -24,11 +25,19 @@ pub enum Spot {
 pub struct Moment {
     /// 0 when the page has just changed, 1 when it is there.
     pub entered: f32,
+    /// Where the folder is on its way to its place on the page, which goes with it.
+    pub top: f32,
+    /// How visible the folder is, which may come after the window.
+    pub folder: f32,
+    /// How much lower than its place the page is beside that.
+    pub rise: f32,
     pub pose: FolderPose,
     pub progress: f32,
     /// Position of the moving part, from 0 to 1, when the progress is not known. `None`
     /// without animations.
     pub pulse: Option<f32>,
+    /// From 0 to 1: off and on.
+    pub switch: f32,
     /// How visible the hover state is.
     pub hover: Vec<(Spot, f32)>,
     pub pressed: Option<Spot>,
@@ -37,14 +46,27 @@ pub struct Moment {
     /// After Alt was pressed.
     pub keys: bool,
     pub can_close: bool,
+    pub tip: f32,
+}
+
+/// How far a switch is on.
+pub fn switch_of(view: &View) -> f32 {
+    match view.middle {
+        Middle::Install { shortcut_on, .. } => f32::from(u8::from(shortcut_on)),
+        _ => 0.0,
+    }
 }
 
 impl Moment {
     /// The view at rest.
-    #[cfg(debug_assertions)]
-    pub fn of(view: &View) -> Self {
+    pub fn of(view: &View, layout: &Layout) -> Self {
         Self {
             entered: 1.0,
+            top: layout.folder.y,
+            folder: 1.0,
+            rise: 0.0,
+            switch: switch_of(view),
+            tip: 0.0,
             pose: view.folder,
             progress: match view.middle {
                 Middle::Progress { done, .. } => done.unwrap_or(0.0),
@@ -81,8 +103,16 @@ pub struct Scene<'a> {
     pub moment: &'a Moment,
 }
 
+/// What is there besides the page itself.
+#[derive(Default)]
+pub struct Around<'a> {
+    /// The page before, while it fades out.
+    pub leaving: Option<&'a Scene<'a>>,
+    pub tip: Option<&'a Tip>,
+}
+
 impl Scene<'_> {
-    pub fn draw(&self, mut canvas: Canvas, folder: &mut Folder) -> Result<()> {
+    pub fn draw(&self, mut canvas: Canvas, folder: &mut Folder, around: &Around) -> Result<()> {
         let (colors, moment) = (&self.theme.colors, self.moment);
         // SAFETY: the colour lives until the call returns.
         unsafe {
@@ -91,12 +121,41 @@ impl Scene<'_> {
                 .Clear(Some(&super::canvas::raw(colors.content, 1.0)))
         };
         self.title_bar(&canvas)?;
-        let place = self.layout.folder;
-        folder.draw(&canvas, place.x, place.y, self.theme, moment.pose)?;
-        canvas.alpha = moment.entered;
-        if let Some(badge) = self.view.badge {
-            self.badge(&canvas, badge)?;
+        let x = self.layout.folder.x;
+        canvas.alpha = moment.folder;
+        folder.draw(&canvas, x, moment.top, moment.pose)?;
+        // Both pages move with the folder, so their titles are in the same place all the time.
+        if let Some(leaving) = around.leaving {
+            leaving.page(&mut canvas)?;
         }
+        self.page(&mut canvas)?;
+        canvas.placed((0.0, 0.0), Rect::default(), 0.0);
+        if let Some(tip) = around.tip {
+            canvas.alpha = moment.tip;
+            canvas.fill(tip.rect, radius::CONTROL, colors.action)?;
+            let (x, y) = (tip.text.rect.x, tip.text.rect.y);
+            canvas.text(&tip.text.text, x, y, colors.action_text)?;
+        }
+        if self.theme.high_contrast {
+            // Contrast themes remove the shadow of windows.
+            let window = Rect::new(0.0, 0.0, WIDTH, super::layout::HEIGHT);
+            canvas.alpha = 1.0;
+            canvas.outline(window, 0.0, 1.0, colors.text)?;
+        }
+        Ok(())
+    }
+
+    /// Everything below the title bar except the folder.
+    fn page(&self, canvas: &mut Canvas) -> Result<()> {
+        let (colors, moment) = (&self.theme.colors, self.moment);
+        let moved = moment.top - self.layout.folder.y;
+        canvas.alpha = moment.entered;
+        canvas.placed((0.0, moved), Rect::default(), 0.0);
+        let canvas = &*canvas;
+        if let Some(badge) = self.view.badge {
+            self.badge(canvas, badge)?;
+        }
+        canvas.placed((0.0, moved + moment.rise), Rect::default(), 0.0);
         let write =
             |placed: &Placed, color| canvas.text(&placed.text, placed.rect.x, placed.rect.y, color);
         write(&self.layout.title, colors.text)?;
@@ -104,7 +163,7 @@ impl Scene<'_> {
         if let Some(notice) = &self.layout.notice {
             canvas.fill(notice.rect, radius::PREVIEW, colors.warning_soft)?;
             if self.theme.high_contrast {
-                self.card_line(&canvas, notice.rect, radius::PREVIEW)?;
+                self.card_line(canvas, notice.rect, radius::PREVIEW)?;
             }
             let icon = notice.icon;
             canvas.ring(
@@ -116,29 +175,40 @@ impl Scene<'_> {
             canvas.icon(Icon::Warning, (icon.x, icon.y), icon.w, colors.warning)?;
             write(&notice.text, colors.warning)?;
         }
-        self.middle(&canvas)?;
+        self.middle(canvas)?;
         for (button, rect) in self.view.buttons.iter().zip(&self.layout.buttons) {
-            self.button(&canvas, button, *rect)?;
+            self.button(canvas, button, *rect)?;
         }
-        if let (Some(label), Some(rect)) = (&self.view.license, self.layout.license) {
+        if let (Some(footer), Some(place)) = (&self.view.footer, &self.layout.footer) {
+            if let Some(note) = &place.note {
+                write(note, colors.text_tertiary)?;
+            }
             let color = mix(
                 colors.text_tertiary,
                 colors.text,
-                moment.hover(Spot::Control(Action::License)),
+                moment.hover(Spot::Control(footer.action)),
             );
-            let text = self.fonts.text(&label.text, CAPTION, None, Align::Left)?;
-            text.underline_all()?;
-            let (x, y) = rect.center();
+            let (shown, underline) = self.shown(&footer.link);
+            let text = self.fonts.text(shown, CAPTION, None, Align::Left)?;
+            match underline {
+                Some(at) => text.underline(at)?,
+                // Leads out of the window, as links do.
+                None if footer.action == Action::License => text.underline_all()?,
+                None => {}
+            }
+            let (x, y) = place.link.center();
             canvas.text(&text, x - text.width / 2.0, y - text.height / 2.0, color)?;
-            self.focus(&canvas, Action::License, rect, radius::TAG, 0.0)?;
-        }
-        if self.theme.high_contrast {
-            // Contrast themes remove the shadow of windows.
-            let window = Rect::new(0.0, 0.0, WIDTH, super::layout::HEIGHT);
-            canvas.alpha = 1.0;
-            canvas.outline(window, 0.0, 1.0, colors.text)?;
+            self.focus(canvas, footer.action, place.link, radius::TAG, 0.0)?;
         }
         Ok(())
+    }
+
+    /// The text of a control, and the letter to underline.
+    fn shown<'l>(&self, label: &'l Label) -> (&'l str, Option<usize>) {
+        match self.moment.keys {
+            true => (&label.with_key, label.underline),
+            false => (&label.text, None),
+        }
     }
 
     fn title_bar(&self, canvas: &Canvas) -> Result<()> {
@@ -192,6 +262,7 @@ impl Scene<'_> {
         let center = (folder.right() - 5.0, folder.bottom() - 5.0);
         let (icon, color) = match badge {
             Badge::Done => (Icon::Check, colors.success),
+            Badge::Wait => (Icon::Warning, colors.warning),
             Badge::Failed => (Icon::Warning, colors.danger),
         };
         canvas.circle(center, 17.0, colors.content)?;
@@ -215,13 +286,12 @@ impl Scene<'_> {
                     change,
                     line,
                     shortcut_name,
-                    shortcut_box,
+                    shortcut_switch,
                     ..
                 },
                 Middle::Install {
                     change: change_label,
                     shortcut,
-                    shortcut_on,
                     ..
                 },
             ) => {
@@ -250,7 +320,7 @@ impl Scene<'_> {
                 let line = Rect::new(line.x, line.y, line.w, canvas.hair(1.0));
                 canvas.fill(line, 0.0, colors.line)?;
                 self.named(canvas, shortcut, shortcut_name)?;
-                self.tick(canvas, Action::DesktopShortcut, *shortcut_box, *shortcut_on)
+                self.switch(canvas, Action::DesktopShortcut, *shortcut_switch)
             }
             (
                 Block::Uninstall {
@@ -267,12 +337,22 @@ impl Scene<'_> {
                 write(text, colors.text_tertiary)?;
                 self.tick(canvas, Action::DeleteData, *tick, *on)
             }
+            (Block::Path { card, text }, _) => {
+                canvas.fill(*card, radius::MENU, colors.well)?;
+                self.card_line(canvas, *card, radius::MENU)?;
+                write(text, colors.text)
+            }
             (Block::Progress { bar, percent }, Middle::Progress { done, .. }) => {
                 self.bar(canvas, *bar, done.is_some())?;
-                match percent {
-                    Some(percent) => write(percent, colors.text_tertiary),
-                    None => Ok(()),
+                if done.is_none() {
+                    return Ok(());
                 }
+                // The number says what the bar shows. A little more, because sums of small
+                // numbers may stay just below.
+                let text = format!("{}%", (self.moment.progress * 100.0 + 0.01).floor());
+                let width = Some(percent.w);
+                let text = self.fonts.text(&text, PERCENT, width, Align::Center)?;
+                canvas.text(&text, percent.x, percent.y, colors.text_tertiary)
             }
             _ => Ok(()),
         }
@@ -323,7 +403,12 @@ impl Scene<'_> {
                 Look::Danger => (colors.danger, colors.danger_text),
                 _ => (colors.action, colors.action_text),
             };
-            let strength = if pressed { 0.76 } else { 1.0 - 0.14 * hover };
+            let strength = match button.look {
+                // Any lighter, and its text would be hard to read.
+                Look::Danger if pressed => 0.86,
+                _ if pressed => 0.76,
+                _ => 1.0 - 0.14 * hover,
+            };
             // Over the page itself, so the text on it stays as clear as it was.
             canvas.fill(rect, radius::CONTROL, mix(colors.content, back, strength))?;
             text
@@ -363,13 +448,9 @@ impl Scene<'_> {
         style: Style,
         color: Color,
     ) -> Result<()> {
-        let shown = if self.moment.keys {
-            &label.with_key
-        } else {
-            &label.text
-        };
+        let (shown, underline) = self.shown(label);
         let text = self.fonts.text(shown, style, None, Align::Left)?;
-        if let (true, Some(at)) = (self.moment.keys, label.underline) {
+        if let Some(at) = underline {
             text.underline(at)?;
         }
         let (x, y) = rect.center();
@@ -391,6 +472,34 @@ impl Scene<'_> {
             }
             _ => canvas.text(&placed.text, x, y, color),
         }
+    }
+
+    fn switch(&self, canvas: &Canvas, action: Action, rect: Rect) -> Result<()> {
+        let (colors, on) = (&self.theme.colors, self.moment.switch);
+        let contrast = self.theme.high_contrast;
+        let radius = rect.h / 2.0;
+        canvas.fill(rect, radius, mix(colors.track, colors.accent, on))?;
+        if contrast {
+            canvas.outline(rect, radius, 1.0, colors.text)?;
+        }
+        let place = canvas.snap(rect);
+        let center = (
+            place.x + radius + (place.w - 2.0 * radius) * on,
+            place.y + radius,
+        );
+        let thumb = match contrast {
+            true => mix(colors.thumb, colors.action_text, on),
+            false => {
+                let shadow = Color {
+                    a: 0.2,
+                    ..super::theme::rgb(0)
+                };
+                canvas.circle((center.0, center.1 + 0.75), 8.4, shadow)?;
+                colors.thumb
+            }
+        };
+        canvas.circle(center, 8.0, thumb)?;
+        self.focus(canvas, action, rect, radius, 2.0)
     }
 
     fn tick(&self, canvas: &Canvas, action: Action, rect: Rect, on: bool) -> Result<()> {

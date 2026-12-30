@@ -3,12 +3,12 @@
 use super::arguments::Arguments;
 use super::canvas::Canvas;
 use super::environment;
-use super::folder::Folder;
-use super::layout::{HEIGHT, Layout, WIDTH};
+use super::folder::{Folder, Painter};
+use super::layout::{HEIGHT, Layout, Tip, WIDTH};
 use super::messages::{Language, Messages};
 use super::model::Model;
 use super::pixels::{Pixels, Studio, detail};
-use super::scene::{Moment, Scene};
+use super::scene::{Around, Moment, Scene, close_button};
 use super::simulate::{NAMES, Simulation};
 use super::surface::Surface;
 use super::text::Fonts;
@@ -30,7 +30,8 @@ pub fn run(arguments: &Arguments) -> Result<()> {
     let path = test.render.clone().unwrap_or_default();
     std::fs::create_dir_all(&path)?;
     let studio = Studio::new()?;
-    let mut folder = Folder::new(studio.clone())?;
+    let painter = Painter::new()?;
+    let mut folder = Folder::default();
     let chosen = |given: &Option<String>, all: &[&str]| match given {
         Some(given) => vec![given.clone()],
         None => all.iter().map(|&name| name.to_owned()).collect(),
@@ -39,9 +40,12 @@ pub fn run(arguments: &Arguments) -> Result<()> {
         let fonts = Fonts::new(Language::named(&language))?;
         for theme in chosen(&test.theme, &THEMES) {
             let colors = named_theme(&theme).ok_or(E_INVALIDARG)?;
-            for name in chosen(&test.simulate, NAMES) {
-                let model = model(&name, &language).ok_or(E_INVALIDARG)?;
-                for scale in test.scale.map_or(SCALES.to_vec(), |scale| vec![scale]) {
+            for scale in test.scale.map_or(SCALES.to_vec(), |scale| vec![scale]) {
+                if folder.needs(scale, &colors) {
+                    folder.receive(painter.layers(scale, &colors)?);
+                }
+                for name in chosen(&test.simulate, NAMES) {
+                    let model = model(&name, &language).ok_or(E_INVALIDARG)?;
                     let pixels = picture(
                         &studio,
                         &fonts,
@@ -49,6 +53,7 @@ pub fn run(arguments: &Arguments) -> Result<()> {
                         &colors,
                         &model,
                         name.ends_with("-focus"),
+                        name.ends_with("-tip"),
                         scale,
                     )?;
                     let percent = (scale * 100.0).round();
@@ -74,12 +79,14 @@ pub fn named_theme(name: &str) -> Option<Theme> {
 pub fn model(name: &str, language: &str) -> Option<Model> {
     let simulation = Simulation::named(name)?;
     let messages = Messages::new(Language::named(language));
-    let mut model = Model::new(messages, simulation.start());
+    let mut model = Model::new(messages);
+    model.started(simulation.start(), None);
     simulation.advance(name, &mut model);
     Some(model)
 }
 
 /// What the window shows at rest. With `keyboard`, as after its first keys.
+#[expect(clippy::too_many_arguments, reason = "called from one place")]
 fn picture(
     studio: &Studio,
     fonts: &Fonts,
@@ -87,20 +94,31 @@ fn picture(
     theme: &Theme,
     model: &Model,
     keyboard: bool,
+    tip: bool,
     scale: f32,
 ) -> Result<Pixels> {
     let view = model.view();
     let layout = Layout::new(&view, fonts)?;
-    let mut moment = Moment::of(&view);
+    let mut moment = Moment::of(&view, &layout);
+    moment.can_close = !(model.is_busy() && model.uninstalls());
     if keyboard {
         moment.focus = view.first_focus();
         moment.keys = true;
     }
+    let tip = match (tip, &layout.shortened) {
+        (true, Some((anchor, path))) => Some(Tip::new(*anchor, path, true, fonts)?),
+        (true, None) if !moment.can_close => {
+            let text = model.messages.text("tooltip.closeLater");
+            Some(Tip::new(close_button(), text, false, fonts)?)
+        }
+        _ => None,
+    };
+    moment.tip = 1.0;
     // Direct2D of Wine draws edges without smoothing them. A larger picture made smaller looks
     // as on Windows.
     let detail = if is_wine() { detail(scale) } else { 1 };
     let size = |length: f32| ((length * scale).round() as u32 * detail) as i32;
-    let surface = Surface::new(studio, size(WIDTH), size(HEIGHT))?;
+    let surface = Surface::new(&studio.direct2d, size(WIDTH), size(HEIGHT))?;
     surface.draw(scale * detail as f32, |target| {
         let scene = Scene {
             view: &view,
@@ -109,7 +127,15 @@ fn picture(
             theme,
             moment: &moment,
         };
-        scene.draw(Canvas::larger(target, scale, detail as f32)?, folder)
+        let around = Around {
+            leaving: None,
+            tip: tip.as_ref(),
+        };
+        scene.draw(
+            Canvas::larger(target, scale, detail as f32)?,
+            folder,
+            &around,
+        )
     })?;
     let pixels = surface.pixels();
     Ok(if detail > 1 {

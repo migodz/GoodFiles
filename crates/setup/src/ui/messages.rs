@@ -238,7 +238,12 @@ mod tests {
         assert!((0x20..0x7f).all(|code| inter.contains(&code)));
         for language in [Language::Chinese, Language::English] {
             for text in Messages::new(language).texts.values() {
-                for character in text.as_str().unwrap().chars() {
+                for character in text
+                    .as_str()
+                    .unwrap()
+                    .chars()
+                    .filter(|one| !one.is_control())
+                {
                     let code = character as u32;
                     assert!(
                         inter.contains(&code) || noto.contains(&code),
@@ -277,7 +282,7 @@ mod tests {
         let messages = Messages::new(Language::Chinese);
         assert_eq!(
             messages.format("repair.text", &[("version", "1.0.0")]),
-            "已安装 1.0.0。修复将重新安装程序文件，设置与数据不受影响。"
+            "已安装版本 1.0.0。修复将重新安装程序文件，设置与数据不受影响。"
         );
         assert_eq!(
             messages.format("failed.windowsText", &[("required", "Windows 10")]),

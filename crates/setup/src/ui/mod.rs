@@ -12,13 +12,15 @@ pub mod silent;
 mod theme;
 pub mod work;
 
-#[cfg(debug_assertions)]
+#[cfg(any(debug_assertions, feature = "simulate"))]
 pub mod simulate;
 
 mod animation;
 
 #[cfg(windows)]
 mod canvas;
+#[cfg(windows)]
+mod clipboard;
 #[cfg(windows)]
 mod controls;
 #[cfg(windows)]
@@ -31,9 +33,11 @@ mod icon;
 mod layout;
 #[cfg(windows)]
 mod mailbox;
+#[cfg(all(windows, any(debug_assertions, feature = "simulate")))]
+mod measure;
 #[cfg(windows)]
 mod pixels;
-#[cfg(all(windows, debug_assertions))]
+#[cfg(all(windows, any(debug_assertions, feature = "simulate")))]
 pub mod render;
 #[cfg(windows)]
 mod scene;

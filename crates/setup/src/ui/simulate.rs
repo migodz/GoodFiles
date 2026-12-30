@@ -17,12 +17,15 @@ pub struct Simulation {
     pub result: Result<(), Problem>,
     /// Time for each of a hundred steps.
     pub pace: Duration,
+    /// Time until it is known what is installed.
+    pub delay: Duration,
 }
 
 pub const NAMES: &[&str] = &[
     "install",
     "install-long-path",
     "install-focus",
+    "install-tip",
     "update",
     "update-running",
     "repair",
@@ -43,11 +46,14 @@ pub const NAMES: &[&str] = &[
     "in-use",
     "busy",
     "install-error",
+    "not-opened",
+    "install-running",
     "uninstall",
     "uninstall-data",
     "uninstall-running",
     "uninstall-focus",
     "uninstalling",
+    "uninstalling-tip",
     "uninstalled",
     "uninstalled-all",
     "uninstall-error",
@@ -83,7 +89,10 @@ impl Simulation {
         };
         let start = Start {
             version: "1.0.0".to_owned(),
-            running: matches!(name, "update-running" | "uninstall-running"),
+            running: matches!(
+                name,
+                "install-running" | "update-running" | "uninstall-running"
+            ),
             folder: folder.clone(),
             task,
         };
@@ -121,6 +130,7 @@ impl Simulation {
             webview: matches!(name, "webview" | "no-webview"),
             result: problem.map_or(Ok(()), Err),
             pace: Duration::from_millis(40),
+            delay: Duration::ZERO,
         })
     }
 
@@ -135,18 +145,23 @@ impl Simulation {
             "files" => model.screen = working(Step::Files, Some(0.62), false),
             "webview" => model.screen = working(Step::WebView, None, false),
             "canceling" => model.screen = working(Step::Files, Some(0.38), true),
-            "uninstalling" => model.screen = working(Step::Remove, Some(0.4), false),
+            "uninstalling" | "uninstalling-tip" => {
+                model.screen = working(Step::Remove, Some(0.4), false)
+            }
             "installed" | "updated" | "repaired" | "uninstalled" => model.screen = Screen::Done,
+            "not-opened" => model.not_opened("0x800704C7".to_owned()),
             "uninstall-data" => model.delete_data = true,
             "uninstalled-all" => {
                 model.delete_data = true;
                 model.screen = Screen::Done;
             }
-            _ => {
+            _ if model.start.is_some() => {
                 if let Err(problem) = &self.result {
-                    model.screen = Screen::Failed(problem.clone());
+                    model.begin();
+                    model.finish(Err(problem.clone()));
                 }
             }
+            _ => {}
         }
     }
 
@@ -164,7 +179,18 @@ impl Simulation {
 }
 
 impl Work for Simulation {
+    fn uninstalls(&self) -> bool {
+        matches!(
+            self.start,
+            Ok(Start {
+                task: Task::Uninstall,
+                ..
+            })
+        )
+    }
+
     fn start(&self) -> Result<Start, Problem> {
+        sleep(self.delay);
         self.start.clone()
     }
 

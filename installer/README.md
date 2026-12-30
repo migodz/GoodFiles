@@ -149,7 +149,7 @@ goodfiles-release bundle --setup goodfiles-setup.exe --release release.json --pa
 
 `bundle` 核对程序内置的公钥、发布信息的签名以及包中是否有启动程序，并从结果中完整安装一次，任何一项不符即失败。
 
-`GOODFILES_PUBLIC_KEY` 在编译时写入程序，为 64 位小写十六进制数；更换密钥期间可以提供多个，以逗号分隔。未提供时可以编译，但安装时提示“无法验证安装包”并以代码 12 退出。只有调试版本在运行时读取同名的环境变量，供测试使用临时密钥。
+`GOODFILES_PUBLIC_KEY` 在编译时写入程序，为 64 位小写十六进制数；更换密钥期间可以提供多个，以逗号分隔。未提供时可以编译，但安装时提示“无法验证安装程序”并以代码 12 退出。只有调试版本在运行时读取同名的环境变量，供测试使用临时密钥。
 
 ### 启动程序的位置
 
@@ -178,6 +178,17 @@ goodfiles-release bundle --setup goodfiles-setup.exe --release release.json --pa
 ### 卸载
 
 `uninstall.exe` 将自身复制到临时文件夹，由副本完成卸载，因此可以删除安装文件夹中的全部内容。依次关闭应用、运行 `goodfiles.exe --remove-integration` 以撤销应用写入系统的设置、删除快捷方式与注册表项，最后删除文件。安装文件夹中不属于应用的文件保留。
+
+应用写入系统的设置都在 `HKEY_CURRENT_USER` 中，由应用自行还原。应用无法运行（例如文件损坏）时，由卸载程序清理，因此无论应用是否成功，卸载程序都检查一次以下各项（`crates/setup/src/system/entries.rs`）：
+
+| 设置 | 位置 |
+| --- | --- |
+| 登录时运行 | `…\CurrentVersion\Run` 与 `…\Explorer\StartupApproved\Run` 的 `GoodFiles` 值 |
+| 默认文件管理器 | `Software\Classes` 中 `Directory`、`Drive` 与“新建窗口”的命令。有备份时（`Software\GoodFiles\DefaultFileManager`）还原为原来的值 |
+| 通知 | `Software\Classes\AppUserModelId\GoodFiles.GoodFiles`、通知的启动命令，以及通知中心中的通知 |
+| 跳转列表 | GoodFiles 的任务与最近使用的项目 |
+
+只有仍指向本安装位置的值才会更改或删除，其他程序或其他安装写入的值保持不变。应用增加新的系统设置时，须同时更新此处。
 
 用户数据默认保留，仅在用户选择后删除。设置了 `GOODFILES_DATA` 时，该位置的数据始终保留。
 
@@ -215,6 +226,26 @@ goodfiles-release bundle --setup goodfiles-setup.exe --release release.json --pa
 
 - `cargo test -p gf-setup` 在临时文件夹与专用的注册表项中验证每个步骤，不影响已安装的应用。
 - 以真实程序完成安装、更新、恢复与卸载的测试会改动系统，只在 `CI=true` 或 `GOODFILES_TEST_INSTALL=1` 时运行，不得在实机上运行。已经安装 GoodFiles 时，测试拒绝运行。
-- `goodfiles-setup --render <文件夹>`（仅限调试版本）输出每个状态在两种语言、两种主题与四种缩放比例下的截图。`--simulate <状态>` 显示窗口，但不进行安装。
+- 以下参数仅限调试版本，或以 `--features simulate` 构建的版本。发布的程序不包含这一功能，遇到这些参数时以代码 2 退出。
+
+| 参数 | 用途 |
+| --- | --- |
+| `--render <文件夹>` | 输出每个状态在两种语言、两种主题与四种缩放比例下的截图。以 `--language`、`--theme`、`--scale` 与 `--simulate` 只输出其中一部分 |
+| `--simulate <状态>` | 显示窗口，但不进行安装 |
+| `--measure <文件>` | 与 `--simulate` 同时使用。自动开始，完成后关闭窗口，并将时间写入 JSON 文件 |
+
+测量须使用优化后的版本：
+
+```shell
+cargo build --release --features simulate -p gf-setup
+goodfiles-setup --simulate install --measure times.json
+```
+
+`startToFirstFrameMs` 与 `startToFirstPageMs` 为从进程启动到窗口出现、到首个页面完整显示的时间，`turns` 与 `progress` 为换页和进度变化期间的帧间隔（`intervalMs`）与绘制时间（`drawingMs`）。Wine 中的结果不能作为依据。
+
+### 窗口
+
+- 窗口出现之前，界面线程不读写文件，也不解码图片。检查安装状态与绘制文件夹图形各使用一个线程。窗口最多等待 50 毫秒，仍未完成时先显示窗口，内容随后淡入。
+- 系统设置为减少动画时，所有内容直接显示。
 
 更改 `crates/setup/messages` 后，运行 `crates/setup/assets/fonts/subset.py` 重新生成字体；更改标志后，运行 `installer/icon/make.py` 重新生成图标。

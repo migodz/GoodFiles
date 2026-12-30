@@ -42,6 +42,10 @@ mod tests {
     }
 
     impl Work for Recorder {
+        fn uninstalls(&self) -> bool {
+            unreachable!()
+        }
+
         fn start(&self) -> Result<Start, Problem> {
             self.start.clone()
         }

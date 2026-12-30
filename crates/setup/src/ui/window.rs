@@ -1,6 +1,6 @@
 //! The window: connects the model, the picture, the controls and the work with Windows.
 //!
-//! Everything runs on one thread, except the work. State is borrowed only for short whiles and
+//! Everything runs on one thread, except the work and what reads files or paints the folder. State is borrowed only for short whiles and
 //! never during a call that can send a message, because Windows may answer it by calling this
 //! module again.
 
@@ -8,25 +8,29 @@ use super::arguments::Arguments;
 use super::canvas::Canvas;
 use super::controls::{Control, PARTS, Part, is_check_box};
 use super::environment;
-use super::folder::Folder;
-use super::layout::{HEIGHT, Layout, TITLE_BAR, WIDTH};
+use super::folder::{Folder, Layers};
+use super::layout::{HEIGHT, Layout, TITLE_BAR, Tip, WIDTH};
 use super::mailbox::{Mailbox, WM_NEWS};
 use super::messages::{Language, Messages};
-use super::model::{Action, Look, Model, Screen};
-use super::pixels::Studio;
-use super::scene::{Scene, Spot, close_button, minimize_button};
-use super::state::State;
+use super::model::{Action, Model, Screen};
+use super::pixels::direct2d;
+use super::scene::{Around, Scene, Spot, close_button, minimize_button};
+use super::state::{Hint, State};
 use super::surface::Surface;
 use super::text::Fonts;
 use super::theme::Theme;
 use super::work::{Choice, Problem, Progress, Work};
-use gf_setup::system::choose_folder;
+use gf_setup::system::{build, choose_folder};
 use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{
+    HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_TIMEOUT, WPARAM,
+};
+use windows::Win32::Graphics::Direct2D::ID2D1Factory;
 use windows::Win32::Graphics::Dwm::{
     DWMWA_BORDER_COLOR, DWMWA_CLOAK, DWMWA_USE_IMMERSIVE_DARK_MODE, DWMWINDOWATTRIBUTE, DwmFlush,
     DwmSetWindowAttribute,
@@ -48,6 +52,7 @@ use windows::Win32::UI::Accessibility::{
 };
 use windows::Win32::UI::Controls::{
     ICC_PROGRESS_CLASS, ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, InitCommonControlsEx,
+    WM_MOUSELEAVE,
 };
 use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, GetDpiForWindow, GetSystemMetricsForDpi,
@@ -70,6 +75,19 @@ const WM_ACT: u32 = WM_APP;
 /// dragged.
 const FRAME_TIMER: usize = 1;
 const FRAME: Duration = Duration::from_millis(8);
+
+#[cfg(any(debug_assertions, feature = "simulate"))]
+type Advance = Box<dyn Fn(&mut Model)>;
+
+/// The pointer has stayed where something explains itself.
+const TIP_TIMER: usize = 2;
+#[cfg(any(debug_assertions, feature = "simulate"))]
+const MEASURE_TIMER: usize = 3;
+const TIP_DELAY: u32 = 500;
+
+/// How long the window waits for its first page before it appears without it. Mostly the page
+/// is there by then, and nothing has to change on the open window.
+const GRACE: Duration = Duration::from_millis(50);
 
 /// Leaves a little of the desktop around a window that hardly fits.
 const ROOM: f32 = 0.96;
@@ -106,7 +124,7 @@ pub fn run(work: Arc<dyn Work>, arguments: &Arguments) -> Result<u8> {
 
 pub struct Window {
     handle: HWND,
-    studio: Studio,
+    direct2d: ID2D1Factory,
     fonts: Fonts,
     folder: RefCell<Folder>,
     work: Arc<dyn Work>,
@@ -120,12 +138,23 @@ pub struct Window {
     stale: Cell<bool>,
     /// The control that has the focus while the window is active.
     focus: Cell<HWND>,
+    /// The work has ended, and the bar still has to arrive at its end.
+    ending: RefCell<Option<std::result::Result<(), Problem>>>,
+    /// When and where the person has clicked last.
+    clicked: Cell<(f64, POINT)>,
+    /// What the command line says about the installation.
+    folder_wanted: Option<PathBuf>,
     /// A dialog is open, or the application is starting.
     waiting: Cell<bool>,
     born: Instant,
     /// Set for tests and pictures, otherwise as Windows says.
     fixed_theme: Option<Theme>,
     fixed_scale: Option<f32>,
+    /// Brings the model to the state that a simulation is about.
+    #[cfg(any(debug_assertions, feature = "simulate"))]
+    advance: Option<Advance>,
+    #[cfg(any(debug_assertions, feature = "simulate"))]
+    measure: RefCell<Option<super::measure::Measure>>,
 }
 
 impl Window {
@@ -135,19 +164,10 @@ impl Window {
             Some(name) => Language::named(name),
             None => environment::language(),
         };
-        let mut model = Model::new(Messages::new(language), work.start());
-        if let Some(folder) = &arguments.folder {
-            model.set_folder(folder.clone());
-        }
+        let mut model = Model::new(Messages::new(language));
         model.desktop_shortcut = !arguments.no_desktop_shortcut;
         model.delete_data = arguments.delete_data;
-        #[cfg(debug_assertions)]
-        if let Some(name) = &arguments.test.simulate
-            && let Some(simulation) = super::simulate::Simulation::named(name)
-        {
-            simulation.advance(name, &mut model);
-        }
-        #[cfg(debug_assertions)]
+        #[cfg(any(debug_assertions, feature = "simulate"))]
         let (fixed_theme, fixed_scale) = (
             arguments
                 .test
@@ -156,27 +176,45 @@ impl Window {
                 .and_then(super::render::named_theme),
             arguments.test.scale,
         );
-        #[cfg(not(debug_assertions))]
+        #[cfg(not(any(debug_assertions, feature = "simulate")))]
         let (fixed_theme, fixed_scale) = (None, None);
 
-        let studio = Studio::new()?;
-        let fonts = Fonts::new(language)?;
-        let view = model.view();
-        let layout = Layout::new(&view, &fonts)?;
-        let title = model.messages.text(if model.uninstalls() {
+        let title = model.messages.text(if work.uninstalls() {
             "window.uninstall"
         } else {
             "window.install"
         });
         let (instance, handle) = create(title)?;
-        let state = State::new(model, view, layout, fixed_theme);
+        let mailbox = Mailbox::new(handle);
+        // Both go on while this thread prepares the rest.
+        {
+            let (work, mailbox) = (work.clone(), mailbox.clone());
+            std::thread::spawn(move || {
+                let start = catch_unwind(AssertUnwindSafe(|| work.start()));
+                let start = start.unwrap_or_else(|_| Err(unexpected()));
+                mailbox.put(|inbox| inbox.started = Some(start));
+            });
+        }
+        let theme = fixed_theme.unwrap_or_else(environment::theme);
+        let mut folder = Folder::default();
+        paint(
+            &mut folder,
+            &mailbox,
+            scale_of(handle, None, fixed_scale).0,
+            theme,
+        );
+
+        let fonts = Fonts::new(language)?;
+        let view = model.view();
+        let layout = Layout::new(&view, &fonts)?;
+        let state = State::new(model, view, layout, Some(theme));
         let window = Rc::new(Self {
             handle,
-            folder: RefCell::new(Folder::new(studio.clone())?),
-            studio,
+            folder: RefCell::new(folder),
+            direct2d: direct2d()?,
             fonts,
             work,
-            mailbox: Mailbox::new(handle),
+            mailbox,
             controls: RefCell::default(),
             // SAFETY: a plain call.
             announcer: unsafe { CoCreateInstance(&CAccPropServices, None, CLSCTX_INPROC_SERVER) }
@@ -185,10 +223,26 @@ impl Window {
             surface: RefCell::new(None),
             stale: Cell::new(true),
             focus: Cell::new(handle),
+            ending: RefCell::new(None),
+            clicked: Cell::new((f64::NEG_INFINITY, POINT::default())),
+            folder_wanted: arguments.folder.clone(),
             waiting: Cell::new(false),
             born: Instant::now(),
             fixed_theme,
             fixed_scale,
+            #[cfg(any(debug_assertions, feature = "simulate"))]
+            advance: arguments.test.simulate.clone().and_then(|name| {
+                let simulation = super::simulate::Simulation::named(&name)?;
+                Some(Box::new(move |model: &mut Model| simulation.advance(&name, model)) as _)
+            }),
+            #[cfg(any(debug_assertions, feature = "simulate"))]
+            measure: RefCell::new(
+                arguments
+                    .test
+                    .measure
+                    .clone()
+                    .map(super::measure::Measure::new),
+            ),
         });
         WINDOW.with(|cell| cell.replace(Some(window.clone())));
         let controls = (0..PARTS.len())
@@ -205,6 +259,7 @@ impl Window {
     }
 
     fn show(&self) {
+        self.wait_for_page();
         // SAFETY: plain calls on the window of this thread.
         unsafe {
             // It appears together with its picture, not empty.
@@ -213,6 +268,71 @@ impl Window {
             self.draw_now();
             self.attribute(DWMWA_CLOAK, &BOOL(0));
             let _ = SetForegroundWindow(self.handle);
+        }
+        self.measured();
+    }
+
+    /// Both what is on the first page and its folder are there.
+    fn is_complete(&self) -> bool {
+        let is_known = self.state.borrow().model.screen != Screen::Loading;
+        is_known && self.folder.borrow().is_ready()
+    }
+
+    /// See [`GRACE`].
+    fn wait_for_page(&self) {
+        let since = Instant::now();
+        while !self.is_complete() {
+            let left = GRACE.saturating_sub(since.elapsed()).as_millis() as u32;
+            let mut message = MSG::default();
+            // SAFETY: plain calls; `message` lives until its call returns.
+            unsafe {
+                if left == 0
+                    || MsgWaitForMultipleObjects(None, false, left, QS_POSTMESSAGE) == WAIT_TIMEOUT
+                {
+                    break;
+                }
+                let window = Some(self.handle);
+                while PeekMessageW(&mut message, window, WM_NEWS, WM_NEWS, PM_REMOVE).as_bool() {}
+            }
+            self.news();
+        }
+        // Whatever is there is not on its way.
+        self.state.borrow_mut().rest();
+    }
+
+    /// For `--measure`: the window has a new picture on the screen.
+    fn measured(&self) {
+        #[cfg(any(debug_assertions, feature = "simulate"))]
+        if let Some(measure) = &mut *self.measure.borrow_mut() {
+            measure.shown(self.is_complete());
+            // SAFETY: a plain call on the window of this thread.
+            unsafe { SetTimer(Some(self.handle), MEASURE_TIMER, 50, None) };
+        }
+    }
+
+    /// For `--measure`: begins the work, and ends when the last page has been there for a while.
+    #[cfg(any(debug_assertions, feature = "simulate"))]
+    fn go_on(&self) {
+        const REST: f64 = 700.0;
+        let (rests, screen, scale) = {
+            let state = self.state.borrow();
+            let rests = !state.moves(self.now()) && self.now() - state.turned.max(0.0) > REST;
+            (rests, state.model.screen.clone(), state.scale)
+        };
+        if self.measure.borrow().is_none() || !rests {
+            return;
+        }
+        match screen {
+            Screen::Ready if self.is_complete() => self.act(Action::Begin),
+            Screen::Loading | Screen::Ready | Screen::Working { .. } => {}
+            Screen::Done | Screen::Failed(_) | Screen::NotOpened { .. } => {
+                if let Some(measure) = self.measure.take()
+                    && let Err(error) = measure.write(self.handle, scale)
+                {
+                    eprintln!("{error}");
+                }
+                self.close();
+            }
         }
     }
 
@@ -239,11 +359,16 @@ impl Window {
                 }
             }
         }
+        self.arrive();
         let moves = self.moves();
         if moves || *moved {
             // Once more after the last movement, for the picture at rest.
             self.frame();
         } else if start.elapsed() <= FRAME {
+            #[cfg(any(debug_assertions, feature = "simulate"))]
+            if let Some(measure) = &mut *self.measure.borrow_mut() {
+                measure.pause();
+            }
             // SAFETY: a plain call. Nothing happens until the next message.
             let _ = unsafe { WaitMessage() };
         }
@@ -255,10 +380,18 @@ impl Window {
     fn frame(&self) {
         let start = Instant::now();
         self.draw_now();
+        #[cfg(any(debug_assertions, feature = "simulate"))]
+        let drawn = self.now();
         // SAFETY: a plain call.
         let waited = unsafe { DwmFlush() };
         if waited.is_err() || start.elapsed() < FRAME / 2 {
             std::thread::sleep(FRAME);
+        }
+        #[cfg(any(debug_assertions, feature = "simulate"))]
+        if let Some(measure) = &mut *self.measure.borrow_mut() {
+            let start = (start - self.born).as_secs_f64() * 1000.0;
+            measure.picture(self.state.borrow().turned, start, drawn, self.now());
+            measure.shown(self.is_complete());
         }
     }
 
@@ -277,7 +410,9 @@ impl Window {
         match &self.state.borrow().model.screen {
             Screen::Done | Screen::NotOpened { .. } => 0,
             Screen::Failed(problem) => problem.exit_code(),
-            Screen::Ready | Screen::Working { .. } => Problem::Canceled.exit_code(),
+            Screen::Loading | Screen::Ready | Screen::Working { .. } => {
+                Problem::Canceled.exit_code()
+            }
         }
     }
 
@@ -351,18 +486,30 @@ impl Window {
         let mut surface = self.surface.borrow_mut();
         let surface = match &mut *surface {
             Some(surface) if (surface.width, surface.height) == (width, height) => surface,
-            surface => surface.insert(Surface::new(&self.studio, width, height)?),
+            surface => surface.insert(Surface::new(&self.direct2d, width, height)?),
         };
         surface.draw(state.scale, |target| {
-            let scene = Scene {
-                view: &state.view,
-                layout: &state.layout,
+            let scene = |view, layout, moment| Scene {
+                view,
+                layout,
                 fonts: &self.fonts,
                 theme: &state.theme,
-                moment: &state.moment(now, focus),
+                moment,
             };
-            let canvas = Canvas::new(target, state.scale)?;
-            scene.draw(canvas, &mut self.folder.borrow_mut())
+            let leaving = state.leaving(now);
+            let leaving = leaving
+                .as_ref()
+                .map(|(page, moment)| scene(&page.view, &page.layout, moment));
+            let around = Around {
+                leaving: leaving.as_ref(),
+                tip: state.tip.as_ref().map(|(_, tip, _)| tip),
+            };
+            let moment = state.moment(now, focus);
+            scene(&state.view, &state.layout, &moment).draw(
+                Canvas::new(target, state.scale)?,
+                &mut self.folder.borrow_mut(),
+                &around,
+            )
         })
     }
 
@@ -494,14 +641,11 @@ impl Window {
         let repeated = message.lParam.0 as u32 & FIRST != 0;
         let key = message.wParam.0 as u16;
         match message.message {
-            WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_NCLBUTTONDOWN => {
+            WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_RBUTTONDOWN | WM_NCLBUTTONDOWN => {
                 self.use_keyboard(false, false);
-                // The second half of a double click on the last page must not press the button
-                // that took the place of the first one.
-                // SAFETY: a plain call.
-                let double = f64::from(unsafe { GetDoubleClickTime() });
-                message.message == WM_LBUTTONDOWN
-                    && self.now() - self.state.borrow().turned < double
+                self.point_at(None);
+                matches!(message.message, WM_LBUTTONDOWN | WM_LBUTTONDBLCLK)
+                    && self.is_second_click(message.pt)
             }
             WM_SYSKEYDOWN if key == VK_MENU.0 => {
                 self.use_keyboard(true, true);
@@ -542,6 +686,82 @@ impl Window {
         }
     }
 
+    /// The second half of a double click on the last page must not press the button that took
+    /// the place of the first one. Any other click counts at once.
+    fn is_second_click(&self, at: POINT) -> bool {
+        let now = self.now();
+        let (before, place) = self.clicked.replace((now, at));
+        // SAFETY: plain calls.
+        let (time, width, height) = unsafe {
+            (
+                f64::from(GetDoubleClickTime()),
+                GetSystemMetrics(SM_CXDOUBLECLK),
+                GetSystemMetrics(SM_CYDOUBLECLK),
+            )
+        };
+        let near = (at.x - place.x).abs() <= width / 2 && (at.y - place.y).abs() <= height / 2;
+        near && now - before < time && self.state.borrow().turned >= before
+    }
+
+    /// The pointer is where something explains itself, or not any more.
+    fn point_at(&self, hint: Option<Hint>) {
+        let mut state = self.state.borrow_mut();
+        if state.pointed == hint && (hint.is_some() || state.tip.is_none()) {
+            return;
+        }
+        state.pointed = hint;
+        let shown = state.tip.take().is_some();
+        drop(state);
+        // SAFETY: plain calls on the window of this thread.
+        unsafe {
+            match hint {
+                Some(_) => {
+                    SetTimer(Some(self.handle), TIP_TIMER, TIP_DELAY, None);
+                }
+                None => {
+                    let _ = KillTimer(Some(self.handle), TIP_TIMER);
+                }
+            }
+        }
+        if shown {
+            self.redraw();
+        }
+    }
+
+    fn explain(&self, hint: Option<Hint>) {
+        let now = self.now();
+        let mut state = self.state.borrow_mut();
+        let tip = match hint {
+            Some(Hint::Path) => state
+                .layout
+                .shortened
+                .as_ref()
+                .map(|(anchor, path)| Tip::new(*anchor, path, true, &self.fonts)),
+            Some(Hint::Close) => {
+                let text = state.model.messages.text("tooltip.closeLater");
+                Some(Tip::new(close_button(), text, false, &self.fonts))
+            }
+            None => None,
+        };
+        let tip = tip.and_then(Result::ok);
+        if tip.is_none() && state.tip.is_none() {
+            return;
+        }
+        state.explain(hint.zip(tip), now);
+        drop(state);
+        self.redraw();
+    }
+
+    /// Which explanation belongs to a point of the client area.
+    fn hint_at(&self, point: LPARAM) -> Option<Hint> {
+        let state = self.state.borrow();
+        let x = f32::from(point.0 as i16) / state.scale;
+        let y = f32::from((point.0 >> 16) as i16) / state.scale;
+        let (path, _) = state.layout.shortened.as_ref()?;
+        let over = (path.x..path.right()).contains(&x) && (path.y..path.bottom()).contains(&y);
+        over.then_some(Hint::Path)
+    }
+
     fn use_keyboard(&self, used: bool, keys: bool) {
         let mut state = self.state.borrow_mut();
         let keys = state.keys || keys;
@@ -563,6 +783,9 @@ impl Window {
                 self.set_focus(next);
             }
         }
+        // The path itself cannot have the focus; the button beside it changes it.
+        let path = self.focused() == Some(Action::ChangeFolder);
+        self.explain(path.then_some(Hint::Path));
     }
 
     /// Presses the button with the focus, otherwise the main one.
@@ -572,8 +795,7 @@ impl Window {
             _ => {
                 let state = self.state.borrow();
                 let main = state.view.main_button();
-                // What cannot be undone needs its own button.
-                main.filter(|button| button.look != Look::Danger)
+                main.filter(|_| !state.view.is_careful())
                     .map(|button| button.action)
             }
         };
@@ -627,20 +849,21 @@ impl Window {
                     mailbox.put(|inbox| inbox.opened = Some(opened));
                 });
             }
-            Action::License => {
-                std::thread::spawn(|| {
-                    // SAFETY: plain calls on a thread of its own, since starting a browser may
-                    // take a while.
-                    unsafe {
-                        if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
-                            return;
-                        }
-                        let page = HSTRING::from(LICENSE);
-                        ShellExecuteW(None, w!("open"), &page, None, None, SW_SHOWNORMAL);
-                        CoUninitialize();
-                    }
-                });
+            Action::OpenFolder => {
+                let folder = match &self.state.borrow().model.screen {
+                    Screen::Failed(Problem::Data { folder }) => HSTRING::from(folder.as_path()),
+                    _ => return,
+                };
+                open(folder);
             }
+            Action::CopyDetails => {
+                let windows = build().map_or_else(|_| String::new(), |build| build.to_string());
+                let details = self.state.borrow().model.details(&windows);
+                if details.is_some_and(|text| super::clipboard::copy(self.handle, &text).is_ok()) {
+                    self.change(|model| model.copied = true);
+                }
+            }
+            Action::License => open(HSTRING::from(LICENSE)),
         }
     }
 
@@ -671,11 +894,7 @@ impl Window {
                     work.install(&choice, &progress)
                 }
             }));
-            let result = result.unwrap_or_else(|_| {
-                Err(Problem::Other {
-                    code: UNEXPECTED.to_owned(),
-                })
-            });
+            let result = result.unwrap_or_else(|_| Err(unexpected()));
             mailbox.put(|inbox| inbox.result = Some(result));
         });
     }
@@ -688,23 +907,67 @@ impl Window {
         self.change(Model::cancel);
     }
 
+    /// Goes on to the page that tells how the work has ended.
+    fn arrive(&self) {
+        let result = {
+            let mut ending = self.ending.borrow_mut();
+            let is_ok = matches!(*ending, Some(Ok(())));
+            // A hidden window does not move.
+            if is_ok && self.moves() && self.state.borrow().progress.moves(self.now()) {
+                return;
+            }
+            ending.take()
+        };
+        let Some(result) = result else {
+            return;
+        };
+        let closing = {
+            let mut state = self.state.borrow_mut();
+            state.running = None;
+            std::mem::take(&mut state.closing)
+        };
+        let canceled = result == Err(Problem::Canceled);
+        self.change(|model| model.finish(result));
+        if closing && canceled {
+            self.close();
+        }
+    }
+
     /// Reads what other threads have told.
     fn news(&self) {
         let news = self.mailbox.take();
+        if let Some(layers) = news.layers {
+            self.folder.borrow_mut().receive(layers);
+            self.redraw();
+        }
+        if let Some(start) = news.started {
+            let folder = self.folder_wanted.as_deref();
+            self.change(|model| {
+                model.started(start, folder);
+                #[cfg(any(debug_assertions, feature = "simulate"))]
+                if let Some(advance) = &self.advance {
+                    advance(model);
+                }
+            });
+        }
+        if self.is_complete() {
+            let now = self.now();
+            self.state.borrow_mut().show_folder(now);
+        }
         if let Some((step, done)) = news.progress {
             self.change(|model| model.report(step, done));
         }
         if let Some(result) = news.result {
-            let closing = {
-                let mut state = self.state.borrow_mut();
-                state.running = None;
-                std::mem::take(&mut state.closing)
-            };
-            let canceled = result == Err(Problem::Canceled);
-            self.change(|model| model.finish(result));
-            if closing && canceled {
-                self.close();
+            if result.is_ok() {
+                // The bar arrives at its end before the page goes.
+                self.change(|model| {
+                    if let Some(step) = model.step() {
+                        model.report(step, Some(1.0));
+                    }
+                });
             }
+            self.ending.replace(Some(result));
+            self.arrive();
         }
         if let Some(folder) = news.folder
             && !self.state.borrow().model.is_busy()
@@ -717,7 +980,7 @@ impl Window {
                 Ok(()) => self.close(),
                 Err(error) => {
                     let code = format!("0x{:08X}", error.raw_os_error().unwrap_or_default());
-                    self.change(|model| model.screen = Screen::NotOpened { code });
+                    self.change(|model| model.not_opened(code));
                 }
             }
         }
@@ -744,6 +1007,8 @@ impl Window {
             let mut state = self.state.borrow_mut();
             state.theme = theme;
             state.still = environment::reduces_motion();
+            let folder = &mut self.folder.borrow_mut();
+            paint(folder, &self.mailbox, state.scale, theme);
         }
         const DEFAULT_BORDER: u32 = 0xFFFF_FFFF;
         let border: u32 = match (theme.high_contrast, theme.dark) {
@@ -772,29 +1037,17 @@ impl Window {
 
     /// Sizes the window for its monitor: where Windows has `moved` it, or in the middle.
     fn place(&self, moved: Option<RECT>) {
-        // SAFETY: plain calls on the window of this thread; every structure lives until its
-        // call returns.
+        let (scale, area) = scale_of(self.handle, moved.as_ref(), self.fixed_scale);
+        {
+            let mut state = self.state.borrow_mut();
+            state.scale = scale;
+            let folder = &mut self.folder.borrow_mut();
+            paint(folder, &self.mailbox, scale, state.theme);
+        }
+        let (width, height) = pixels(scale);
+        // SAFETY: plain calls on the window of this thread.
         unsafe {
-            let dpi = GetDpiForWindow(self.handle).max(96);
-            let mut monitor = MONITORINFO {
-                cbSize: size_of::<MONITORINFO>() as u32,
-                ..Default::default()
-            };
-            let on = match &moved {
-                Some(moved) => MonitorFromRect(moved, MONITOR_DEFAULTTONEAREST),
-                None => MonitorFromWindow(self.handle, MONITOR_DEFAULTTONEAREST),
-            };
-            let area = GetMonitorInfoW(on, &mut monitor)
-                .as_bool()
-                .then_some(monitor.rcWork)
-                .filter(|area| area.right > area.left && area.bottom > area.top);
-            let mut scale = self.fixed_scale.unwrap_or(dpi as f32 / 96.0);
-            if let Some(area) = area {
-                scale = fitting(scale, area.right - area.left, area.bottom - area.top);
-            }
-            self.state.borrow_mut().scale = scale;
-            let (width, height) = pixels(scale);
-            let (side, bottom) = frame(dpi);
+            let (side, bottom) = frame(GetDpiForWindow(self.handle).max(96));
             let (width, height) = (width + 2 * side, height + bottom);
             let (x, y, still) = match (moved, area) {
                 (Some(moved), _) => (moved.left, moved.top, SET_WINDOW_POS_FLAGS(0)),
@@ -879,7 +1132,7 @@ impl Window {
                 DONE
             }
             WM_NCHITTEST => Some(LRESULT(self.hit(l) as isize)),
-            WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_MOUSEMOVE => {
+            WM_NCMOUSEMOVE | WM_NCMOUSELEAVE | WM_MOUSEMOVE | WM_MOUSELEAVE => {
                 let spot = match message {
                     WM_NCMOUSEMOVE => title_button(w),
                     _ => None,
@@ -887,16 +1140,25 @@ impl Window {
                 for button in [Spot::Minimize, Spot::Close] {
                     self.hover(button, spot == Some(button));
                 }
-                if spot.is_some() {
+                let later = spot == Some(Spot::Close) && !self.state.borrow().can_close();
+                self.point_at(match message {
+                    WM_MOUSEMOVE => self.hint_at(l),
+                    _ => later.then_some(Hint::Close),
+                });
+                if spot.is_some() || message == WM_MOUSEMOVE {
                     let mut track = TRACKMOUSEEVENT {
                         cbSize: size_of::<TRACKMOUSEEVENT>() as u32,
-                        dwFlags: TME_LEAVE | TME_NONCLIENT,
+                        dwFlags: match message {
+                            WM_MOUSEMOVE => TME_LEAVE,
+                            _ => TME_LEAVE | TME_NONCLIENT,
+                        },
                         hwndTrack: self.handle,
                         dwHoverTime: 0,
                     };
                     // SAFETY: `track` lives until the call returns.
                     let _ = unsafe { TrackMouseEvent(&mut track) };
-                } else {
+                }
+                if spot.is_none() {
                     self.press_title(None);
                 }
                 None
@@ -964,7 +1226,20 @@ impl Window {
                 let _ = unsafe { KillTimer(Some(self.handle), FRAME_TIMER) };
                 None
             }
+            WM_TIMER if w.0 == TIP_TIMER => {
+                // SAFETY: a plain call on the window of this thread.
+                let _ = unsafe { KillTimer(Some(self.handle), TIP_TIMER) };
+                let pointed = self.state.borrow().pointed;
+                self.explain(pointed);
+                DONE
+            }
+            #[cfg(any(debug_assertions, feature = "simulate"))]
+            WM_TIMER if w.0 == MEASURE_TIMER => {
+                self.go_on();
+                DONE
+            }
             WM_TIMER if w.0 == FRAME_TIMER => {
+                self.arrive();
                 if self.moves() {
                     self.draw_now();
                 }
@@ -990,6 +1265,41 @@ impl Window {
     }
 }
 
+/// Opens a page or a folder on a thread of its own, since starting another program may take a
+/// while.
+fn open(what: HSTRING) {
+    std::thread::spawn(move || {
+        // SAFETY: plain calls; the text lives until they return.
+        unsafe {
+            if CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_err() {
+                return;
+            }
+            ShellExecuteW(None, w!("open"), &what, None, None, SW_SHOWNORMAL);
+            CoUninitialize();
+        }
+    });
+}
+
+fn unexpected() -> Problem {
+    Problem::Other {
+        code: UNEXPECTED.to_owned(),
+    }
+}
+
+/// Has the folder painted for this scaling and theme, unless that has happened already.
+fn paint(folder: &mut Folder, mailbox: &Mailbox, scale: f32, theme: Theme) {
+    if !folder.needs(scale, &theme) {
+        return;
+    }
+    let mailbox = mailbox.clone();
+    std::thread::spawn(move || {
+        // Without the picture the window still works.
+        if let Ok(layers) = Layers::paint(scale, &theme) {
+            mailbox.put(|inbox| inbox.layers = Some(layers));
+        }
+    });
+}
+
 fn is_announced(part: Part) -> bool {
     matches!(part, Part::Title | Part::Text)
 }
@@ -1000,6 +1310,33 @@ fn title_button(hit: WPARAM) -> Option<Spot> {
         HTCLOSE => Some(Spot::Close),
         _ => None,
     }
+}
+
+/// The scaling for the window on its monitor, or on the one where Windows has `moved` it, and
+/// the part of that monitor that windows can use.
+fn scale_of(window: HWND, moved: Option<&RECT>, fixed: Option<f32>) -> (f32, Option<RECT>) {
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: plain calls; every structure lives until its call returns.
+    let (dpi, area) = unsafe {
+        let on = match moved {
+            Some(moved) => MonitorFromRect(moved, MONITOR_DEFAULTTONEAREST),
+            None => MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+        };
+        let found = GetMonitorInfoW(on, &mut monitor).as_bool();
+        (
+            GetDpiForWindow(window).max(96),
+            found.then_some(monitor.rcWork),
+        )
+    };
+    let area = area.filter(|area| area.right > area.left && area.bottom > area.top);
+    let scale = fixed.unwrap_or(dpi as f32 / 96.0);
+    let scale = area.map_or(scale, |area| {
+        fitting(scale, area.right - area.left, area.bottom - area.top)
+    });
+    (scale, area)
 }
 
 /// The largest scaling up to `scale` with which the window is on the screen in full.

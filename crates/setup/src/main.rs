@@ -32,7 +32,7 @@ fn run(mut args: Vec<OsString>) -> u8 {
     let Some(arguments) = Arguments::parse(args.iter().cloned()) else {
         return WRONG_ARGUMENTS;
     };
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "simulate"))]
     if arguments.test.render.is_some() {
         return match ui::render::run(&arguments) {
             Ok(()) => 0,
@@ -42,7 +42,7 @@ fn run(mut args: Vec<OsString>) -> u8 {
             }
         };
     }
-    #[cfg(debug_assertions)]
+    #[cfg(any(debug_assertions, feature = "simulate"))]
     if let Some(name) = &arguments.test.simulate {
         return match ui::simulate::Simulation::named(name) {
             Some(simulation) => show(Arc::new(simulation), &arguments),

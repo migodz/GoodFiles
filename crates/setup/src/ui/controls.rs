@@ -25,10 +25,12 @@ pub enum Part {
     /// What deleting the data means.
     DataText,
     Progress,
+    /// The code of a failure.
+    Note,
 }
 
 /// In the order in which Tab and screen readers go through them.
-pub const PARTS: [Part; 14] = [
+pub const PARTS: [Part; 17] = [
     Part::Title,
     Part::Text,
     Part::Notice,
@@ -39,9 +41,12 @@ pub const PARTS: [Part; 14] = [
     Part::DataText,
     Part::Progress,
     Part::Control(Action::Cancel),
+    Part::Control(Action::OpenFolder),
     Part::Control(Action::Close),
     Part::Control(Action::Begin),
     Part::Control(Action::Open),
+    Part::Note,
+    Part::Control(Action::CopyDetails),
     Part::Control(Action::License),
 ];
 
@@ -77,9 +82,12 @@ impl Control {
             }
             Part::Control(_) => (WC_BUTTONW, BS_PUSHBUTTON | WS_TABSTOP.0 as i32),
             Part::Progress => (PROGRESS_CLASSW, 0),
-            Part::Title | Part::Text | Part::Notice | Part::Folder | Part::DataText => {
-                (WC_STATICW, SS_NOPREFIX)
-            }
+            Part::Title
+            | Part::Text
+            | Part::Notice
+            | Part::Folder
+            | Part::DataText
+            | Part::Note => (WC_STATICW, SS_NOPREFIX),
         };
         // SAFETY: plain calls; the classes belong to Windows. The number of a control travels
         // in place of a menu.

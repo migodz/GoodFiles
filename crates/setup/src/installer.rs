@@ -27,29 +27,18 @@ pub struct Installer {
 }
 
 enum Role {
-    /// With a package behind the program.
-    Setup(Mutex<Bundle>),
+    /// With a package behind the program, once it was looked for.
+    Setup(Mutex<Option<Bundle>>),
     /// The copy of `uninstall.exe` that does its work.
     Uninstaller(Original),
-    /// An installation that cannot begin.
-    Broken(Problem),
     /// An `uninstall.exe` that could not make its copy.
     Stuck(Problem),
 }
 
 impl Installer {
     pub fn setup() -> Self {
-        let bundle = std::env::current_exe().and_then(|program| Bundle::open(&program));
         Self {
-            role: match bundle {
-                Ok(Some(bundle)) => Role::Setup(Mutex::new(bundle)),
-                // Also when only the beginning was downloaded.
-                Ok(None) => Role::Broken(Problem::Damaged),
-                Err(error) if error.kind() == ErrorKind::InvalidData => {
-                    Role::Broken(Problem::Damaged)
-                }
-                Err(error) => Role::Broken(other(&error)),
-            },
+            role: Role::Setup(Mutex::default()),
             installation: Mutex::new(Installation::at(PathBuf::new())),
         }
     }
@@ -235,11 +224,14 @@ impl Installer {
 }
 
 impl Work for Installer {
+    fn uninstalls(&self) -> bool {
+        !matches!(self.role, Role::Setup(_))
+    }
+
     fn start(&self) -> Result<Start, Problem> {
         match &self.role {
-            Role::Setup(bundle) => self.start_setup(&mut lock(bundle)),
+            Role::Setup(bundle) => self.start_setup(lock(bundle).insert(open_bundle()?)),
             Role::Uninstaller(_) | Role::Stuck(_) => Ok(self.start_uninstaller()),
-            Role::Broken(problem) => Err(problem.clone()),
         }
     }
 
@@ -249,7 +241,10 @@ impl Work for Installer {
 
     fn install(&self, choice: &Choice, progress: &Progress) -> Result<(), Problem> {
         match &self.role {
-            Role::Setup(bundle) => self.install(&mut lock(bundle), choice, progress),
+            Role::Setup(bundle) => match &mut *lock(bundle) {
+                Some(bundle) => self.install(bundle, choice, progress),
+                None => Err(Problem::Damaged),
+            },
             _ => Err(Problem::Damaged),
         }
     }
@@ -269,6 +264,17 @@ impl Work for Installer {
             .current_dir(installation.root())
             .spawn()
             .map(drop)
+    }
+}
+
+/// The package behind this program.
+fn open_bundle() -> Result<Bundle, Problem> {
+    match std::env::current_exe().and_then(|program| Bundle::open(&program)) {
+        Ok(Some(bundle)) => Ok(bundle),
+        // Also when only the beginning was downloaded.
+        Ok(None) => Err(Problem::Damaged),
+        Err(error) if error.kind() == ErrorKind::InvalidData => Err(Problem::Damaged),
+        Err(error) => Err(other(&error)),
     }
 }
 
