@@ -4,6 +4,11 @@ import type { Icon } from "@phosphor-icons/react";
 import type { ComponentType } from "react";
 import type { Place, PlaceKind } from "./navigation";
 
+/** Anything that tells when it changed, such as a zustand store. */
+export interface Watched {
+  subscribe(changed: () => void): () => void;
+}
+
 export interface CommandSpec {
   /** `<feature>.<name>`. Its title is the message `<feature>.command.<name>`. */
   id: string;
@@ -12,6 +17,8 @@ export interface CommandSpec {
   shortcuts?: readonly string[];
   /** False hides the command and lets its shortcut pass through. */
   enabled?: () => boolean;
+  /** Stores that `enabled` reads, so that buttons and menus follow. */
+  watch?: readonly Watched[];
   run: () => void | Promise<void>;
 }
 
@@ -36,6 +43,36 @@ export interface FolderView {
   component: ComponentType;
 }
 
+/** One page of the settings. Any feature can add its own. */
+export interface SettingsSection {
+  /** `<feature>.<name>`; the title is the message `<feature>.settings.<name>`. */
+  id: string;
+  icon: Icon;
+  order: number;
+  component: ComponentType;
+  /** What the settings search finds on this page. */
+  entries?: readonly SettingsEntry[];
+}
+
+export interface SettingsEntry {
+  /** `id` of the element to scroll to. */
+  id: string;
+  /** Message with the name of the setting. */
+  label: string;
+  /** Message with its explanation, searched as well. */
+  description?: string;
+}
+
+/** A state of the interface that is photographed for review; see `states.ts` of a feature. */
+export interface ScreenState {
+  /** `<feature>` or `<feature>-<state>`, used as the file name. */
+  name: string;
+  /** Address parameters, see params.ts. */
+  query: Readonly<Record<string, string>>;
+  /** What must be on screen before the picture is taken: a role, a message or both. */
+  shows: { role?: string; message?: string };
+}
+
 export interface Feature {
   id: string;
   commands?: readonly CommandSpec[];
@@ -44,6 +81,7 @@ export interface Feature {
   folderViews?: readonly FolderView[];
   /** Default values of the feature's settings. Keys are `<feature>.<name>`. */
   settings?: Readonly<Record<string, unknown>>;
+  settingsSections?: readonly SettingsSection[];
   /** Runs once, before the first drawing. */
   setup?: () => void;
 }
@@ -59,3 +97,9 @@ export function installFeatures(found: readonly Feature[]): void {
 }
 
 export const features = (): readonly Feature[] => installed;
+
+/** The page for a kind of place, when a feature provides one. */
+export const pageOf = (kind: PlaceKind) =>
+  features()
+    .map((feature) => feature.pages?.[kind])
+    .find(Boolean) as ComponentType<{ place: Place }> | undefined;

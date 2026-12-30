@@ -4,6 +4,8 @@
   "frame.command.closeTab": "Close tab",
   "frame.command.forward": "Forward",
   "frame.command.newTab": "New tab",
+  "frame.command.nextTab": "Next tab",
+  "frame.command.previousTab": "Previous tab",
   "frame.command.toggleSidebar": "Show or hide sidebar",
   "frame.content": "Content",
   "frame.home": "Home",
@@ -11,10 +13,13 @@
   "frame.maximize": "Maximize",
   "frame.minimize": "Minimize",
   "frame.navigation": "Navigation",
+  "frame.noLocations": "No locations were found. Connect a drive and try again.",
+  "frame.noPage": "This version doesn’t include this page.",
   "frame.recent": "Recent",
   "frame.recycleBin": "Recycle Bin",
   "frame.restore": "Restore down",
   "frame.settings": "Settings",
+  "frame.sidebar": "Sidebar",
   "frame.tabs": "Tabs",
   "frame.transfers": "Transfers"
 }

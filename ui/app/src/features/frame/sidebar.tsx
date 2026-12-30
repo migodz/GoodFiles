@@ -1,40 +1,19 @@
-import type { Location } from "@goodfiles/contracts";
 import { IconButton, Keys } from "@goodfiles/kit";
-import {
-  ArrowsLeftRight,
-  Clock,
-  GearSix,
-  HardDrive,
-  HardDrives,
-  House,
-  type Icon,
-  SidebarSimple,
-  Trash,
-} from "@phosphor-icons/react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type Icon, SidebarSimple } from "@phosphor-icons/react";
 import { SlotContent } from "../../core/app";
-import { call, on } from "../../core/bridge";
-import { runCommand } from "../../core/commands";
+import { findCommand, runCommand, shortcutsOf } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { navigate, type Place, placeOf, useActiveTab } from "../../core/navigation";
+import { pageOf } from "../../core/feature";
+import { navigate, type Place, type PlaceKind, placeOf, useActiveTab } from "../../core/navigation";
+import { closeFloating } from "./floating-sidebar";
+import { useLocations } from "./locations";
 import { Logo } from "./logo";
+import { locationIcon, placeIcons } from "./place";
 import css from "./sidebar.module.css";
-
-function useLocations(): readonly Location[] {
-  const [items, setItems] = useState<readonly Location[]>([]);
-  useEffect(() => {
-    call("browse.locations").then(
-      (result) => setItems(result.items),
-      () => setItems([]),
-    );
-    return on("browse.locationsChanged", (result) => setItems(result.items));
-  }, []);
-  return items;
-}
 
 export function Sidebar() {
   const { t, bytes } = useText();
-  const locations = useLocations();
+  const { items } = useLocations();
   return (
     <nav className={css.sidebar} aria-label={t("frame.navigation")}>
       <div className={css.head}>
@@ -48,25 +27,42 @@ export function Sidebar() {
         />
       </div>
       <SlotContent name="sidebar" />
-      <Entry icon={House} place={{ kind: "home" }} label={t("frame.home")} />
-      <Entry icon={Clock} place={{ kind: "recent" }} label={t("frame.recent")} />
-      <Entry icon={ArrowsLeftRight} place={{ kind: "transfers" }} label={t("frame.transfers")} />
-      <h2 className={css.heading}>{t("frame.locations")}</h2>
-      {locations.map((item) => (
+      <PageEntry kind="home" />
+      <PageEntry kind="recent" />
+      <PageEntry kind="transfers" />
+      {items.length > 0 && <h2 className={css.heading}>{t("frame.locations")}</h2>}
+      {items.map((item) => (
         <Entry
           key={item.path}
-          icon={item.kind === "network" ? HardDrives : HardDrive}
+          icon={locationIcon(item)}
           place={{ kind: "folder", path: item.path }}
           label={item.label}
           detail={item.freeBytes === null ? null : bytes(item.freeBytes)}
         />
       ))}
       <div className={css.gap} />
-      <Entry icon={Trash} place={{ kind: "recycleBin" }} label={t("frame.recycleBin")} />
-      <Entry icon={GearSix} place={{ kind: "settings" }} label={t("frame.settings")}>
-        <Keys shortcut="Ctrl+," />
-      </Entry>
+      <PageEntry kind="recycleBin" />
+      <PageEntry kind="settings" command="settings.open" />
     </nav>
+  );
+}
+
+/** Shown only when a feature provides the page, with the shortcut of the command if any. */
+function PageEntry(props: {
+  kind: Exclude<PlaceKind, "folder" | "tag" | "search">;
+  command?: string;
+}) {
+  const { t } = useText();
+  const { kind } = props;
+  if (!pageOf(kind)) return null;
+  const command = props.command ? findCommand(props.command) : undefined;
+  return (
+    <Entry
+      icon={placeIcons[kind]}
+      place={{ kind }}
+      label={t(`frame.${kind}`)}
+      shortcut={command && shortcutsOf(command)[0]}
+    />
   );
 }
 
@@ -75,10 +71,10 @@ interface EntryProps {
   place: Place;
   label: string;
   detail?: string | null;
-  children?: ReactNode;
+  shortcut?: string | undefined;
 }
 
-function Entry({ icon: Glyph, place, label, detail, children }: EntryProps) {
+function Entry({ icon: Glyph, place, label, detail, shortcut }: EntryProps) {
   const active = placeOf(useActiveTab());
   const current = JSON.stringify(active) === JSON.stringify(place);
   return (
@@ -86,12 +82,15 @@ function Entry({ icon: Glyph, place, label, detail, children }: EntryProps) {
       type="button"
       className={css.entry}
       aria-current={current ? "page" : undefined}
-      onClick={() => navigate.to(place)}
+      onClick={() => {
+        navigate.to(place);
+        closeFloating();
+      }}
     >
       <Glyph size={18} aria-hidden />
       <span className={css.label}>{label}</span>
       {detail && <span className={css.detail}>{detail}</span>}
-      {children}
+      {shortcut && <Keys shortcut={shortcut} />}
     </button>
   );
 }

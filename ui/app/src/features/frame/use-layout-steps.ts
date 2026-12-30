@@ -9,6 +9,9 @@ function subscribe(changed: () => void) {
   return () => removeEventListener("resize", changed);
 }
 
+/** Whether the sidebar floats above the page instead of standing beside it. */
+export const isFloating = (): boolean => current()?.floating ?? false;
+
 /** Widths for the current window size, from the design's responsive rules. */
 export function useLayoutSteps() {
   const step = useSyncExternalStore(subscribe, current);

@@ -1,5 +1,7 @@
 // Every action has one entry here: shortcuts, menus and the command bar all start from it.
+import { useCallback, useSyncExternalStore } from "react";
 import { type CommandSpec, features } from "./feature";
+import { showError } from "./notice";
 import { useSettings } from "./settings";
 
 export const commands = (): readonly CommandSpec[] => features().flatMap((f) => f.commands ?? []);
@@ -12,10 +14,31 @@ export function shortcutsOf(command: CommandSpec): readonly string[] {
   return custom?.[command.id] ?? command.shortcuts ?? [];
 }
 
+export const findCommand = (id: string): CommandSpec | undefined =>
+  commands().find((item) => item.id === id);
+
+const isEnabled = (command: CommandSpec | undefined): command is CommandSpec =>
+  command !== undefined && command.enabled?.() !== false;
+
+/** Whether the command can run now. Follows the stores that the command names in `watch`. */
+export function useCommandEnabled(id: string): boolean {
+  const subscribe = useCallback(
+    (changed: () => void) => {
+      const stops = findCommand(id)?.watch?.map((store) => store.subscribe(changed)) ?? [];
+      return () => {
+        for (const stop of stops) stop();
+      };
+    },
+    [id],
+  );
+  return useSyncExternalStore(subscribe, () => isEnabled(findCommand(id)));
+}
+
+/** Returns false when the command does not apply now. A failure is shown to the user. */
 export function runCommand(id: string): boolean {
-  const command = commands().find((item) => item.id === id);
-  if (!command || command.enabled?.() === false) return false;
-  void command.run();
+  const command = findCommand(id);
+  if (!isEnabled(command)) return false;
+  (async () => command.run())().catch(showError);
   return true;
 }
 
@@ -30,9 +53,10 @@ const KEY_NAMES: Record<string, string> = {
 
 /** Name of the pressed combination, in the order `Ctrl+Alt+Shift+Win+key`. */
 export function shortcutOf(event: KeyboardEvent): string {
-  // The physical key keeps Ctrl+1 and Ctrl+/ working while an input method is active.
+  // Letters follow the keyboard layout. While an input method or another script is active,
+  // the key has no Latin letter and its position decides. Digits need Shift on some layouts.
   const digit = /^Digit(\d)$/.exec(event.code)?.[1];
-  const letter = /^Key([A-Z])$/.exec(event.code)?.[1];
+  const letter = /^[a-z]$/i.exec(event.key)?.[0] ?? /^Key([A-Z])$/.exec(event.code)?.[1];
   const key = digit ?? letter ?? KEY_NAMES[event.key] ?? event.key;
   const held = [
     event.ctrlKey && "Ctrl",
