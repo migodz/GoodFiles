@@ -13,6 +13,8 @@ mod contents;
 mod facts;
 mod isolated;
 mod released;
+#[cfg(test)]
+mod scrolling;
 mod serve;
 mod tokens;
 mod turns;
@@ -208,7 +210,11 @@ impl Pictures {
         let mut facts = cache.facts(&keys);
         let missing: Vec<_> = (0..unknown.len()).filter(|&i| facts[i].is_none()).collect();
         let files: Vec<_> = missing.iter().map(|&i| unknown[i].1).collect();
-        for (&i, (found, cover)) in missing.iter().zip(self.measure(&files, cancel)) {
+        for (&i, (found, cover)) in
+            missing
+                .iter()
+                .zip(self.measure(context.arrived_ms(), &files, cancel))
+        {
             let (_, item, key) = unknown[i];
             // The one that hangs may only have been unlucky, so the disk does not learn it.
             if let Some(found) = found {
@@ -235,25 +241,27 @@ impl Pictures {
     /// which it hangs.
     fn measure(
         &self,
+        arrived: f64,
         files: &[&Item],
         cancel: &CancelToken,
     ) -> Vec<(Option<Facts>, Option<Stored>)> {
         let batches: Vec<_> = files.chunks(BATCH).collect();
         let done = in_parallel(&batches, MOST_PROCESSES, |batch| {
-            self.measure_batch(batch, cancel)
+            self.measure_batch(arrived, batch, cancel)
         });
         done.into_iter().flatten().collect()
     }
 
     fn measure_batch(
         &self,
+        arrived: f64,
         files: &[&Item],
         cancel: &CancelToken,
     ) -> Vec<(Option<Facts>, Option<Stored>)> {
         let path = |item: &&Item| FilePath::from(item.path.as_path());
         let paths: Vec<_> = files.iter().map(path).collect();
         let measure = |paths: &[FilePath]| {
-            let turn = self.turns.take(&|| cancel.is_cancelled());
+            let turn = self.turns.take(arrived, &|| cancel.is_cancelled());
             let _turn = turn.ok_or(Failure::Cancelled)?;
             let answer = self.workers.call::<Measure>(&paths.to_vec(), cancel)?;
             // Another number of files than was asked for is an answer that makes no sense.

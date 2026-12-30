@@ -210,7 +210,7 @@ impl Pictures {
     ) -> Option<Decoded> {
         let key = key_of(&file.path);
         self.decoding.share((key, step), gone, &|| {
-            let turn = self.turns.take(gone)?;
+            let turn = self.turns.take(context.arrived_ms(), gone)?;
             if let Err(missing) = check(file) {
                 return Some(Err(missing));
             }

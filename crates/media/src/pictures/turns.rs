@@ -17,12 +17,20 @@ pub struct Turns {
 struct Queue {
     free: usize,
     next: u64,
-    /// The latest is at the end.
-    waiting: Vec<u64>,
+    /// When each request arrived, and its number.
+    waiting: Vec<(f64, u64)>,
 }
 
 /// Permission to use one process until it is dropped.
 pub struct Turn<'a>(&'a Turns);
+
+impl Queue {
+    /// Several may have arrived at the same time.
+    fn latest(&self) -> Option<u64> {
+        let later = |a: &&(f64, u64), b: &&(f64, u64)| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1));
+        self.waiting.iter().max_by(later).map(|&(_, number)| number)
+    }
+}
 
 impl Turns {
     pub fn new(at_once: usize) -> Self {
@@ -40,16 +48,17 @@ impl Turns {
         self.queue.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// `None` when `gone` says before the turn has come that nobody wants the result.
-    pub fn take(&self, gone: &dyn Fn() -> bool) -> Option<Turn<'_>> {
+    /// `arrived` is the time of the request, see `Context::arrived_ms`. `None` when `gone` says
+    /// before the turn has come that nobody wants the result.
+    pub fn take(&self, arrived: f64, gone: &dyn Fn() -> bool) -> Option<Turn<'_>> {
         let mut queue = self.lock();
         let number = queue.next;
         queue.next += 1;
-        queue.waiting.push(number);
+        queue.waiting.push((arrived, number));
         loop {
             let leaves = gone();
-            if leaves || queue.free > 0 && queue.waiting.last() == Some(&number) {
-                queue.waiting.retain(|&other| other != number);
+            if leaves || queue.free > 0 && queue.latest() == Some(number) {
+                queue.waiting.retain(|&(_, other)| other != number);
                 queue.free -= usize::from(!leaves);
                 // Another one may be the latest now.
                 self.changed.notify_all();
@@ -186,18 +195,19 @@ mod tests {
         let turns = Turns::new(1);
         let order = Mutex::new(vec![]);
         let left = AtomicBool::new(false);
-        let first = turns.take(&|| false).unwrap();
+        let first = turns.take(0.0, &|| false).unwrap();
         thread::scope(|scope| {
-            for number in 0..5 {
+            // In another order than they arrived.
+            for (waiting, number) in [2, 0, 4, 3, 1].into_iter().enumerate() {
                 let (turns, order, left) = (&turns, &order, &left);
                 scope.spawn(move || {
                     let gone = || number == 3 && left.load(Ordering::Relaxed);
-                    match turns.take(&gone) {
+                    match turns.take(f64::from(number), &gone) {
                         Some(_turn) => order.lock().unwrap().push(number),
                         None => order.lock().unwrap().push(100 + number),
                     }
                 });
-                until(|| turns.lock().waiting.len() == number + 1);
+                until(|| turns.lock().waiting.len() == waiting + 1);
             }
             left.store(true, Ordering::Relaxed);
             turns.look();
