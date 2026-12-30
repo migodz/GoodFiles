@@ -25,6 +25,7 @@ flowchart LR
   F --> L["L 安装、更新与发布"]
   D -->|"匹配接口"| B
   E -->|"隔离进程接口"| F
+  E -->|"文字提取"| D
   B -->|"SQLite 依赖"| C
   J -->|"设置页面框架"| K
 ```
@@ -36,11 +37,21 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | 先行合入的部分 | 负责方 | 依赖它的功能 |
 | --- | --- | --- |
 | 匹配接口（`crates/matcher`） | D | B 的文件夹筛选 |
-| 隔离进程接口：启动、管道、调用、超时、重启 | E | F 的第三方右键菜单，E 自身的预览与解码 |
+| 隔离进程接口：启动、管道、调用、超时、重启 | E | F 的第三方右键菜单，E 自身的预览、解码与文字提取 |
+| 文字提取（在隔离进程中从 PDF、Office 等文档取得文字、段落与页码） | E | D 的文档内容索引；D 负责调度、分词与索引，不在主进程中解析文档 |
 | SQLite 依赖，版本写入根目录 `Cargo.toml` | B | B 的标签与备注、C 的操作记录、D 的索引；C 与 D 只引用，不另选版本 |
 | 基础组件、选择状态的接口 | A | 全部第二批界面 |
 | 文件夹视图的承载框架（`Feature.folderViews`） | A | G 的图库 |
 | 设置页面框架（`Feature.settingsSections`） | J | K 及其他功能的设置分区 |
+
+契约中尚缺以下接口。各模块开始开发时先提出契约合并请求，由 M 合入，其他模块据此编写示例数据：
+
+| 模块 | 需要补充的契约（[功能清单](features.md)编号） |
+| --- | --- |
+| B | 同步状态：始终保留、正在同步、同步错误（3.18）；共享标记（3.19） |
+| C | 以管理员权限浏览受保护的文件夹（1.20）；比较两个窗格（2.10） |
+| D | 未编入索引的位置的搜索进度（10.17） |
+| F | 映射和断开网络驱动器（1.15）、弹出设备（1.16）、标签页移到其他窗口（2.5）、系统登记的新建文档类型（5.10）、传输完成通知（5.20）、权限与历史版本（8.7、8.8）、编辑文件属性（8.10）、装载映像等系统操作（8.12） |
 
 第二批在所依赖的部分合入后即可开始，无需等待第一批全部完成。图片请求的拦截与登记由工程骨架提供，E 直接使用，见[技术架构](README.md#3-数据流)。
 
@@ -53,7 +64,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | C 文件操作 | `crates/ops` |
 | D 索引与搜索 | `crates/{matcher,search}` |
 | E 媒体 | `crates/{media,worker}` |
-| F 窗口与系统集成 | `crates/{app,shell}`、`tools/host/{launch,host.spec}.ts` |
+| F 窗口与系统集成 | `crates/{app,shell}`、`tools/host/{launch,windows,host.spec}.ts`（`tools/perf` 也使用前两个文件，修改时须确认性能测量仍可运行） |
 | G 图片与预览界面 | `features/{gallery,viewer,preview,image-edit}` |
 | H 指令栏与搜索界面 | `features/{command-bar,search}` |
 | I 文件操作界面 | `features/{operations,transfers,properties,tags,recycle-bin}` |
@@ -64,8 +75,8 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 **M 集成与质量**负责所有共享文件，其他模块不直接修改：
 
-- 依赖清单与锁文件：根目录 `Cargo.toml` 的依赖表、`Cargo.lock`、`package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`deny.toml`、`rust-toolchain.toml`
-- 持续集成与检查配置：`.github/workflows/ci.yml`、`biome.json`、`clippy.toml`、`tsconfig.base.json`、`playwright*.config.ts`、`vitest.config.ts`、`ui/app/vite.config.ts`、`ui/app/tsconfig.json`
+- 依赖清单与锁文件：根目录 `Cargo.toml` 的依赖表、`Cargo.lock`、`package.json`、`ui/app/package.json`、已有的 `ui/packages/*/package.json`、`pnpm-lock.yaml`、`pnpm-workspace.yaml`、`deny.toml`、`rust-toolchain.toml`
+- 持续集成与检查配置：`.github/workflows/ci.yml`、`biome.json`、`clippy.toml`、`tsconfig.base.json`、`playwright*.config.ts`、`vitest.config.ts`、`tools/tsconfig.json`、`tools/licenses.ts`、`ui/app/vite.config.ts`、`ui/app/tsconfig.json`
 - 截图测试：`ui/app/e2e/{screenshots.spec,states}.ts`
 - 契约与公共运行框架：`crates/{contracts,runtime,devtools}`、`ui/packages/contracts`
 - 测量与文档：`tools/perf`、`docs/architecture`
@@ -84,6 +95,16 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - **设置页面：** 各功能在 `Feature.settingsSections` 中登记自己的分区，J 只负责设置页面的框架和自身的分区。例如 K 登记 AI 与 MCP 分区，无需修改 J 的目录。
 - **文件夹视图：** A 提供承载框架，各视图通过 `Feature.folderViews` 登记，从 A 的文件夹状态（`features/folder/store.ts`）读取当前文件夹、行与选择，不自行打开文件夹。
 - **图片查看、对比与编辑：** 以浮层打开，不进入标签页历史。需要独立历史记录的页面须增加 `Place` 类型，由 A 合入。
+- **跨模块的设置项：** 键名以声明该项的功能命名，只能由声明方更改名称、取值和默认值。界面与宿主共同使用的设置项如下，新增时在此登记：
+
+  | 键名 | 取值，首项为默认值 | 声明与写入 | 读取 |
+  | --- | --- | --- | --- |
+  | `settings.theme` | `system`、`light`、`dark` | J | A；F 用于窗口边框和首次绘制前的背景 |
+  | `settings.language` | `system`、`zh-CN`、`en` | J | A；F 用于系统对话框与通知 |
+  | `settings.reduceMotion` | `system`、`on`、`off` | J | A |
+  | `settings.runInBackground` | `false`、`true` | J | F |
+
+  值为 `system` 时，以 `app.getInfo` 与 `app.environmentChanged` 提供的 Windows 设置为准。
 - **契约中尚未包含的命令：** 由负责模块提出单独的契约合并请求，由 M 合入。
 
 `docs/process` 与 `.claude/agents` 由规范讨论串负责，`docs/design` 由设计讨论串负责。
@@ -114,6 +135,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - 选择状态在排序、筛选和刷新后仍指向原来的文件。
 - 首次打开以图片为主的文件夹时使用图库；用户手动选择视图后不再自动更改。选择结果由 B 保存。
 - 1,000,000 项的文件夹可以滚动到末尾（超过浏览器的元素高度上限）。
+- 截断的长文件名与扩展名之间间距一致；高对比度模式下，选中标签页的描边包含关闭按钮。
 - 宽度 1700、1360、1100 px 和高度 800 px 处的布局变化与设计标准一致。
 
 ### B 目录、设置与资料
@@ -167,7 +189,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 ### E 媒体
 
-**交付：** 隔离进程 `goodfiles-worker.exe` 及其管理；缩略图与磁盘缓存；图片、RAW、视频、音频、PDF、文档、表格、代码、字体、压缩包和文件夹的预览数据；属性读取；图片裁剪、旋转与调整，保留原图；5,000 张图片的测试数据集。
+**交付：** 隔离进程 `goodfiles-worker.exe` 及其管理；供内容索引使用的文字提取；缩略图与磁盘缓存；图片、RAW、视频、音频、PDF、文档、表格、代码、字体、压缩包和文件夹的预览数据；属性读取；图片裁剪、旋转与调整，保留原图；5,000 张图片的测试数据集。
 
 **先行合入：** 隔离进程的接口，包括启动、管道、调用、超时和重启，供 F 加载第三方右键菜单。此合并请求不含解码功能，应最先提交。
 
@@ -186,6 +208,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 **验收：**
 - 最大化、全屏、贴靠、多显示器不同缩放、任务栏自动隐藏、睡眠恢复和显卡重置后，窗口显示与操作正常。
+- 窗口最大化时，关闭按钮的点击区域延伸至屏幕右上角；四角圆角一致，深色界面的顶角没有浅色像素。
 - 与文件资源管理器、浏览器和常用聊天应用之间双向拖放与复制粘贴，移动与复制的结果和提示一致。拖出文件由宿主发起，须使用实体鼠标验证。
 - 第三方右键菜单在 E 提供的隔离进程中加载，任何扩展都不会使应用停止响应；自有菜单立即显示，扩展项异步加载，不移动已有的菜单项。
 - 弹出设备时先结束应用自身对该设备的占用；仍无法弹出时说明占用的应用。

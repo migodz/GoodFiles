@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -26,24 +27,45 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
       - name: No links to private sessions
+        shell: bash
         env:
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
-          BODY: ${{ github.event.pull_request.body }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          links='claude\.ai/code/(session|project)'
-          lines="$links|^Claude-Session:|^_?Requested by"
+          links='claude\.ai/(code/)?(session|project|chat|share|artifact)'
+          lines="$links|^Claude-Session:|^[^[:alnum:]]*Requested by"
           failed=0
-          if git grep -nIE "$links"; then
+          # Prints what it finds. Anything but "found" and "not found" ends the check.
+          found() {
+            local status=0
+            grep -nE "$1" "$2" || status=$?
+            if [ "$status" -gt 1 ]; then exit "$status"; fi
+            return "$status"
+          }
+          status=0
+          git grep -nIE "$links" || status=$?
+          if [ "$status" -gt 1 ]; then exit "$status"; fi
+          if [ "$status" -eq 0 ]; then
             echo "::error::A file links to a private session."; failed=1
           fi
-          if git log --format='%h %s%n%b' "$BASE..$HEAD" | grep -E "$lines"; then
+          # A new or rewritten branch has nothing to start from; everything is read then.
+          range="$BASE..$HEAD"
+          if ! git merge-base "$BASE" "$HEAD" >/dev/null 2>&1; then range="$HEAD"; fi
+          git log --format='%h %s%n%b' "$range" > "$RUNNER_TEMP/commits"
+          if found "$lines" "$RUNNER_TEMP/commits"; then
             echo "::error::A commit message names a private session."; failed=1
           fi
-          if printf '%s\n' "$BODY" | tr -d '\r' | grep -E "$lines"; then
-            echo "::error::The description of the pull request names a private session."; failed=1
+          if [ -n "$NUMBER" ]; then
+            # As it is now, so that running the check again is enough after an edit.
+            gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER" --jq '.title, .body' |
+              tr -d '\r' > "$RUNNER_TEMP/description"
+            if found "$lines" "$RUNNER_TEMP/description"; then
+              echo "::error::The description of the pull request names a private session."; failed=1
+            fi
           fi
-          exit $failed
+          exit "$failed"
 
   interface:
     name: Interface
@@ -118,7 +140,7 @@ jobs:
           cache: pnpm
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: pnpm install --frozen-lockfile
-      - run: cargo build --release --locked -p gf-app
+      - run: cargo build --release --locked --workspace --bins
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: interface-build
@@ -139,7 +161,7 @@ jobs:
             cd ../base
             pnpm install --frozen-lockfile
             pnpm build
-            CARGO_TARGET_DIR=target cargo build --release --locked -p gf-app
+            CARGO_TARGET_DIR=target cargo build --release --locked --workspace --bins
             cp -r ui/app/dist target/release/ui
             echo "BASE_EXE=$(cygpath -w "$PWD/target/release/goodfiles.exe")" >> "$GITHUB_ENV"
           fi
@@ -162,6 +184,6 @@ jobs:
         with:
           name: goodfiles-windows
           path: |
-            target/release/goodfiles.exe
+            target/release/goodfiles*.exe
             target/release/ui/
           retention-days: 7
