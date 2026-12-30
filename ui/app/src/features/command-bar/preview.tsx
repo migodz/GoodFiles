@@ -11,6 +11,7 @@ import type { ActionItem, FileItem, Item } from "./items";
 import { pictureAsked, pictureSettled, releasePictures } from "./pictures";
 import { fullDate, parentFolder, placeText, shortName } from "./place-text";
 import css from "./preview.module.css";
+import { useCommandBar } from "./store";
 
 /** `open`: closed, the bar loads nothing any more. */
 export function Preview({ item, open }: { item: Item | undefined; open: boolean }) {
@@ -27,9 +28,10 @@ export function Preview({ item, open }: { item: Item | undefined; open: boolean 
 
 function About({ item }: { item: Exclude<Item, FileItem | ActionItem> }) {
   const { t } = useText();
+  const contents = useCommandBar((bar) => bar.contents);
   const lead =
     item.kind === "history"
-      ? t("command-bar.searchThis")
+      ? !contents && t("command-bar.searchThis")
       : item.kind === "setting"
         ? item.page
         : null;
@@ -60,11 +62,12 @@ const NONE: Media = { kind: "none" };
 const PAGE_WIDTH = 268;
 const PICTURE_WIDTH = 367;
 
-function addressOf(media: Media): string | null {
+function addressOf(media: Media, page: number): string | null {
   const pixels = (width: number) => Math.ceil(width * devicePixelRatio);
   if (media.kind === "image")
     return `${media.url}?w=${pixels(Math.min(PICTURE_WIDTH, media.width))}`;
-  return media.kind === "pages" ? `${media.url}/1?w=${pixels(PAGE_WIDTH)}` : null;
+  if (media.kind !== "pages") return null;
+  return `${media.url}/${Math.min(page, media.count)}?w=${pixels(PAGE_WIDTH)}`;
 }
 
 async function measure(item: ItemRef, left: AbortSignal): Promise<Shown["contents"]> {
@@ -77,7 +80,7 @@ async function measure(item: ItemRef, left: AbortSignal): Promise<Shown["content
 }
 
 /** `null` once nobody waits for it any more. */
-async function load({ path, type }: FileItem, left: AbortSignal): Promise<Shown | null> {
+async function load({ path, type, excerpt }: FileItem, left: AbortSignal): Promise<Shown | null> {
   const item: ItemRef = { kind: "path", path };
   if (type === "folder") {
     const contents = await measure(item, left);
@@ -92,7 +95,8 @@ async function load({ path, type }: FileItem, left: AbortSignal): Promise<Shown 
     () => NONE,
   );
   if (left.aborted) return null;
-  const address = addressOf(media);
+  // The page that the passage is on.
+  const address = addressOf(media, excerpt?.page ?? 1);
   if (!address) return { path, type, media, address };
   const picture = new Image();
   pictureAsked(address);
@@ -115,6 +119,7 @@ function useMedia(item: FileItem, open: boolean): { shown: Shown | null; late: b
   const [shown, setShown] = useState<Shown | null>(null);
   const [late, setLate] = useState(false);
   const { path, type } = item;
+  const page = item.excerpt?.page;
   // biome-ignore lint/correctness/useExhaustiveDependencies: the other properties change nothing
   useEffect(() => {
     if (!open) return;
@@ -135,7 +140,7 @@ function useMedia(item: FileItem, open: boolean): { shown: Shown | null; late: b
       clearTimeout(patience);
       setLate(false);
     };
-  }, [path, type, open]);
+  }, [path, type, page, open]);
   return { shown, late };
 }
 

@@ -1,4 +1,4 @@
-import { MagnifyingGlass } from "@phosphor-icons/react";
+import { FileMagnifyingGlass, MagnifyingGlass } from "@phosphor-icons/react";
 import { defineFeature } from "../../core/feature";
 import { activeTab, placeOf, useNavigation } from "../../core/navigation";
 import { openCommandBar, useCommandBar } from "../command-bar/store";
@@ -22,6 +22,13 @@ export default defineFeature({
       // Pressed again, it marks the text, ready to be replaced. The floating sidebar gives way.
       overDialog: () => useCommandBar.getState().open || useFloating.getState().open,
       run: () => openCommandBar(),
+    },
+    {
+      id: "search.contents",
+      icon: FileMagnifyingGlass,
+      shortcuts: ["Ctrl+Shift+F"],
+      overDialog: () => useCommandBar.getState().open || useFloating.getState().open,
+      run: () => openCommandBar({ contents: true }),
     },
     {
       id: "search.here",

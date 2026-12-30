@@ -35,6 +35,8 @@ export const startParams = {
   bar: params.get("bar"),
   /** The folder that it searches, instead of all locations. */
   within: params.get("within"),
+  /** It looks inside files. */
+  contents: params.has("contents"),
   /** Shows a sheet of components instead of the window, see core/sheet. */
   sheet: params.get("sheet"),
 };

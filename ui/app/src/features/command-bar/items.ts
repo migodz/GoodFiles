@@ -1,5 +1,12 @@
 // What the list shows, and in which order.
-import type { FileKind, MatchMethod, SearchHit, TextMatch, TextRange } from "@goodfiles/contracts";
+import type {
+  Excerpt,
+  FileKind,
+  MatchMethod,
+  SearchHit,
+  TextMatch,
+  TextRange,
+} from "@goodfiles/contracts";
 import type { Icon } from "@phosphor-icons/react";
 
 interface Base {
@@ -40,6 +47,8 @@ export interface FileItem extends Base {
   /** `null` when nothing was searched for. */
   method: MatchMethod | null;
   highlights: readonly TextRange[];
+  /** The passage that was found, when the contents were searched. */
+  excerpt: Excerpt | null;
 }
 
 export interface HistoryItem extends Base {
@@ -50,7 +59,7 @@ export interface HistoryItem extends Base {
 /** Another way to search, when nothing was found. */
 export interface ActionItem extends Base {
   kind: "action";
-  id: "searchAll";
+  id: "searchAll" | "searchContents";
   icon: Icon;
   shortcut: string;
 }
@@ -62,6 +71,7 @@ export type GroupId =
   | "pinyin"
   | "fuzzy"
   | "files"
+  | "contents"
   | "commands"
   | "settings"
   | "history"
@@ -181,11 +191,12 @@ export const fileItem = (hit: SearchHit): FileItem => ({
   modifiedMs: hit.modifiedMs,
   method: hit.method,
   highlights: hit.highlights,
+  excerpt: hit.excerpt,
 });
 
 /** In the order in which they came. */
-export const filesOnly = (hits: readonly SearchHit[]): Group[] =>
-  hits.length > 0 ? [{ id: "files", items: hits.map(fileItem) }] : [];
+export const filesOnly = (id: "files" | "contents", hits: readonly SearchHit[]): Group[] =>
+  hits.length > 0 ? [{ id, items: hits.map(fileItem) }] : [];
 
 /**
  * Puts the best match of all kinds at the top. Its kind comes first, then the others. Files are

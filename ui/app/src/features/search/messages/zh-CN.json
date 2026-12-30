@@ -1,4 +1,5 @@
 {
+  "search.command.contents": "搜索文件内容",
   "search.command.here": "在当前文件夹中搜索",
   "search.command.open": "搜索文件和命令",
   "search.conditionIs": "{name}：{value}",

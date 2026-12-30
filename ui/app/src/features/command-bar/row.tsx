@@ -1,9 +1,11 @@
+import type { Excerpt } from "@goodfiles/contracts";
 import { FileGlyph, FileName, Keys } from "@goodfiles/kit";
 import { ClockCounterClockwise, type Icon, Lightning } from "@phosphor-icons/react";
 import { memo, type ReactNode } from "react";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
 import { type FileItem, type Item, stemLength } from "./items";
+import { passageParts } from "./passage";
 import { Picture } from "./pictures";
 import { parentFolder, placeText, shortDate } from "./place-text";
 import css from "./row.module.css";
@@ -70,7 +72,7 @@ function NamedParts(props: {
 function FileParts({ item, detailed }: { item: FileItem; detailed: boolean }) {
   const text = useText();
   const locations = useLocations((state) => state.items);
-  const { path, name, type, modifiedMs, highlights } = item;
+  const { path, name, type, modifiedMs, highlights, excerpt } = item;
   const folder = parentFolder(path);
   return (
     <Line
@@ -86,10 +88,24 @@ function FileParts({ item, detailed }: { item: FileItem; detailed: boolean }) {
           highlights={highlights}
         />
       }
-      detail={detailed && folder && placeText(folder, locations)}
-      place={folder ?? undefined}
-      end={modifiedMs !== null && shortDate(new Date(modifiedMs), text)}
+      detail={
+        excerpt ? <Passage excerpt={excerpt} /> : detailed && folder && placeText(folder, locations)
+      }
+      place={excerpt ? excerpt.text : (folder ?? undefined)}
+      end={
+        excerpt && excerpt.page !== null
+          ? text.t("command-bar.page", { page: excerpt.page })
+          : modifiedMs !== null && shortDate(new Date(modifiedMs), text)
+      }
     />
+  );
+}
+
+/** One line of the passage, with the first match in sight. */
+function Passage({ excerpt }: { excerpt: Excerpt }) {
+  return passageParts(excerpt).map(({ text, matched }, index) =>
+    // biome-ignore lint/suspicious/noArrayIndexKey: they have no other name
+    matched ? <mark key={index}>{text}</mark> : text,
   );
 }
 

@@ -29,6 +29,16 @@ export default [
     shows: { role: "dialog", message: "command-bar.action.searchAll" },
   },
   {
+    name: "command-bar-contents",
+    query: { ...folder, bar: "纸张", contents: "" },
+    shows: { role: "dialog", message: "command-bar.group.contents" },
+  },
+  {
+    name: "command-bar-contents-start",
+    query: { ...folder, bar: "", contents: "" },
+    shows: { role: "dialog", message: "command-bar.group.history" },
+  },
+  {
     name: "command-bar-failed",
     query: { ...folder, bar: "xmjh", state: "search-fails" },
     shows: { role: "dialog", message: "command-bar.failedTitle" },

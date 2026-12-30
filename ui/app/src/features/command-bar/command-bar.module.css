@@ -65,6 +65,20 @@
   gap: 12px;
 }
 
+.mode {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 32px;
+  margin-right: -2px;
+  padding: 0 11px;
+  gap: 7px;
+  border-radius: var(--radius-control);
+  background: var(--action);
+  color: var(--action-text);
+  font-weight: 500;
+}
+
 .input {
   flex: 1;
   min-width: 0;

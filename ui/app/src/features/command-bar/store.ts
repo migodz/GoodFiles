@@ -2,7 +2,7 @@
 import type { RecentItem, SearchResults, TextMatch } from "@goodfiles/contracts";
 import type { Translator } from "@goodfiles/i18n";
 import tokens from "@goodfiles/tokens/tokens.json";
-import { GlobeHemisphereEast } from "@phosphor-icons/react";
+import { FileMagnifyingGlass, GlobeHemisphereEast } from "@phosphor-icons/react";
 import { flushSync } from "react-dom";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
@@ -44,6 +44,8 @@ import { parentFolder } from "./place-text";
 export interface Asked {
   text: string;
   conditions: Conditions;
+  /** Looks inside files, and for nothing else. */
+  contents: boolean;
 }
 
 interface CommandBar extends Asked {
@@ -76,6 +78,7 @@ export const useCommandBar = create<CommandBar>(() => ({
   calls: 0,
   text: "",
   conditions: noConditions,
+  contents: false,
   shown: null,
   groups: [],
   total: 0,
@@ -96,16 +99,19 @@ const HISTORY = 5;
 const RECENT = 3;
 
 /** Type, date and tags are enough to look for something. A folder alone is not. */
-const isSearch = ({ text, conditions }: Asked): boolean =>
+const isSearch = ({ text, conditions }: Omit<Asked, "contents">): boolean =>
   text.trim() !== "" || onlyFiles(conditions);
 
 /** Whether the list still belongs to something else than what is asked for now. */
-export const isBehind = ({ shown, text, conditions }: CommandBar): boolean =>
-  isSearch({ text, conditions }) && (shown?.text !== text || shown.conditions !== conditions);
+export const isBehind = ({ shown, ...now }: CommandBar): boolean =>
+  isSearch(now) &&
+  (shown?.text !== now.text ||
+    shown.conditions !== now.conditions ||
+    shown.contents !== now.contents);
 
 const PATIENCE_MS = Number.parseInt(tokens.delay.progress, 10);
 
-const names = new SearchSession(1);
+const files = new SearchSession(1);
 
 export const itemsOf = (groups: readonly Group[]): Item[] => groups.flatMap(({ items }) => items);
 
@@ -134,8 +140,8 @@ export function setup(): void {
   // The window is more urgent.
   requestIdleCallback(() => void loadStart({ searches: true, recent: true }), { timeout: 2000 });
   // The dialog has to be in the page first.
-  const { bar, within } = startParams;
-  if (bar !== null) requestAnimationFrame(() => openCommandBar({ text: bar, within }));
+  const { bar, within, contents } = startParams;
+  if (bar !== null) requestAnimationFrame(() => openCommandBar({ text: bar, within, contents }));
 }
 
 const recentItem = ({ path, kind }: RecentItem): FileItem => ({
@@ -148,6 +154,7 @@ const recentItem = ({ path, kind }: RecentItem): FileItem => ({
   modifiedMs: null,
   method: null,
   highlights: [],
+  excerpt: null,
 });
 
 /** Commands that lead somewhere, shown before anything is typed. */
@@ -171,6 +178,8 @@ function startGroups(): Group[] {
     { id: "recent", items: recent.map(recentItem) },
     { id: "goTo", items: named(GO_TO) },
   ];
+  const { contents } = getState();
+  if (contents) return groups.filter(({ id, items }) => id !== "goTo" && items.length > 0);
   if (history.length + recent.length === 0) groups.unshift({ id: "commands", items: named(FIRST) });
   return groups.filter(({ items }) => items.length > 0);
 }
@@ -238,10 +247,18 @@ interface Opening {
   text?: string;
   /** The folder to search. */
   within?: string | null;
+  /** Looks inside files. */
+  contents?: boolean;
 }
 
-export function openCommandBar({ text = "", within = null }: Opening = {}): void {
+export function openCommandBar(opening: Opening = {}): void {
+  const { text = "", within = null, contents = false } = opening;
   if (getState().open) {
+    if (contents && !getState().contents) {
+      // For what is in the field already.
+      setContents(true);
+      return;
+    }
     if (text) setText(text);
     if (within !== null) setConditions({ within });
     setState(({ calls }) => ({ calls: calls + 1 }));
@@ -257,7 +274,8 @@ export function openCommandBar({ text = "", within = null }: Opening = {}): void
   // Settings that are still being read would open above the bar.
   closeSettings();
   const conditions = { ...noConditions, within };
-  setState(({ calls }) => ({ open: true, calls: calls + 1, text, conditions, chosen: false }));
+  const asked = { text, conditions, contents };
+  setState(({ calls }) => ({ open: true, calls: calls + 1, ...asked, chosen: false }));
   if (text) {
     setState({ shown: null, groups: [], total: 0, current: null, ...DONE });
     void search();
@@ -280,7 +298,7 @@ function forget(): void {
   asked = null;
   waiting = null;
   answered();
-  names.cancel();
+  files.cancel();
 }
 
 function showStart(): void {
@@ -312,6 +330,13 @@ export function setConditions(change: Partial<Conditions>): void {
   update();
 }
 
+export function setContents(contents: boolean): void {
+  if (!getState().open) return;
+  setState({ contents, chosen: false });
+  if (isSearch(getState())) void search();
+  else showStart();
+}
+
 /** Shows what belongs to the text and the conditions now. */
 function update(): void {
   if (isSearch(getState())) void search();
@@ -323,9 +348,9 @@ function update(): void {
 
 export const searchAgain = (): void => void search();
 
-const queryFor = ({ text, conditions }: Asked): Query => ({
+const queryFor = ({ text, conditions, contents }: Asked): Query => ({
   text,
-  scope: "names",
+  scope: contents ? "contents" : "names",
   filters: filtersOf(conditions),
   sort: "relevance",
   descending: false,
@@ -356,47 +381,65 @@ const SEARCH_ALL: ActionItem = {
   shortcut: "Ctrl+Enter",
 };
 
+const SEARCH_CONTENTS: ActionItem = {
+  kind: "action",
+  key: "action:searchContents",
+  id: "searchContents",
+  icon: FileMagnifyingGlass,
+  shortcut: "Ctrl+Shift+F",
+};
+
 /** What else can be done when nothing was found. */
-const actionsFor = ({ conditions }: Asked): Group[] =>
-  conditions.within === null ? [] : [{ id: "actions", items: [SEARCH_ALL] }];
+function actionsFor({ text, conditions, contents }: Asked): Group[] {
+  const items = [
+    ...(conditions.within === null ? [] : [SEARCH_ALL]),
+    ...(contents || text.trim() === "" ? [] : [SEARCH_CONTENTS]),
+  ];
+  return items.length > 0 ? [{ id: "actions", items }] : [];
+}
 
 /** Files and commands appear together: the order of the kinds depends on both. */
 async function search(): Promise<void> {
-  const { text, conditions } = getState();
+  const { text, conditions, contents } = getState();
+  const now: Asked = { text, conditions, contents };
   const mine = ++request;
   const since = performance.now();
   asked = text;
   waiting = null;
   patience ??= setTimeout(() => setState({ searching: true }), PATIENCE_MS);
   // Each time anew: what can be done changes while a folder is being read behind the bar.
-  const candidates = onlyFiles(conditions) ? [] : readCandidates();
-  let files: SearchResults | null = null;
+  const candidates = contents || onlyFiles(conditions) ? [] : readCandidates();
+  let found: SearchResults | null = null;
   let matches: readonly TextMatch[] | null = null;
   let failed = false;
   const show = () => {
     if (mine !== request) return;
-    const found = foundIn(candidates, matches ?? []);
-    if (found.some(({ item }) => item.kind === "setting")) prepareSettings();
-    const more = files?.more ?? false;
-    const stopped = failed || (files?.error ?? null) !== null;
-    const hits = files?.hits ?? [];
+    const others = foundIn(candidates, matches ?? []);
+    if (others.some(({ item }) => item.kind === "setting")) prepareSettings();
+    const more = found?.more ?? false;
+    const stopped = failed || (found?.error ?? null) !== null;
+    const hits = found?.hits ?? [];
     // Without a text nothing matches better than the rest.
-    const groups = text.trim() === "" ? filesOnly(hits) : groupResults(hits, found);
+    const groups = contents
+      ? filesOnly("contents", hits)
+      : text.trim() === ""
+        ? filesOnly("files", hits)
+        : groupResults(hits, others);
     const nothing = groups.length === 0 && !more && !stopped;
     if (!more) answered();
     setState({
-      shown: { text, conditions },
-      total: (files?.total ?? 0) + found.length,
+      shown: now,
+      total: (found?.total ?? 0) + others.length,
       more,
       ...(!more && { searching: false }),
-      incomplete: files?.incomplete ?? false,
+      incomplete: found?.incomplete ?? false,
       failed: stopped,
-      ...withCurrent(nothing ? actionsFor({ text, conditions }) : groups),
+      ...withCurrent(nothing ? actionsFor(now) : groups),
     });
   };
   const [answer, texts] = await Promise.allSettled([
-    names.run(queryFor({ text, conditions }), (later) => {
-      files = later;
+    files.run(queryFor(now), (later) => {
+      found = later;
       if (matches) show();
     }),
     candidates.length > 0
@@ -404,7 +447,7 @@ async function search(): Promise<void> {
       : { matches: [] },
   ]);
   if (mine !== request) return;
-  if (answer.status === "fulfilled") files ??= answer.value;
+  if (answer.status === "fulfilled") found ??= answer.value;
   matches = texts.status === "fulfilled" ? texts.value.matches : [];
   failed = answer.status === "rejected" || texts.status === "rejected";
   show();
@@ -439,7 +482,7 @@ export function runCurrent(how: How = "open"): void {
   const item = currentItem();
   if (item) run(item, how);
   // Nothing was found there, so there is no place to open.
-  else if (how === "location" && state.groups[0]?.id === "actions") run(SEARCH_ALL);
+  else if (how === "location" && itemsOf(state.groups).includes(SEARCH_ALL)) run(SEARCH_ALL);
 }
 
 const record = (text: string) => call("library.recordSearch", { text }).catch(() => undefined);
@@ -451,8 +494,10 @@ function leave(): void {
 }
 
 export function run(item: Item, how: How = "open"): void {
-  if (item.kind === "action") setConditions({ within: null });
-  else if (item.kind === "history") {
+  if (item.kind === "action") {
+    if (item.id === "searchAll") setConditions({ within: null });
+    else setContents(true);
+  } else if (item.kind === "history") {
     if (how === "open") setText(item.text);
   } else if (item.kind === "file") {
     const folder = parentFolder(item.path);
@@ -469,6 +514,10 @@ export function run(item: Item, how: How = "open"): void {
   } else if (item.kind === "setting") {
     leave();
     openSettings(item.section, item.entry ?? undefined).catch(showError);
+  } else if (item.id === "search.contents") {
+    // The text was its name, and not what to look for.
+    setText("");
+    setContents(true);
   } else {
     leave();
     runCommand(item.id);
@@ -487,7 +536,9 @@ function openFile({ path, type }: FileItem): void {
 /** The command in the list that has this shortcut. */
 export const itemWithShortcut = (pressed: string): CommandItem | undefined =>
   itemsOf(getState().groups).find((item): item is CommandItem => {
-    const command = item.kind === "command" ? findCommand(item.id) : undefined;
+    // This one keeps the text, and is run from outside.
+    const other = item.kind === "command" && item.id !== "search.contents";
+    const command = other ? findCommand(item.id) : undefined;
     return command !== undefined && shortcutsOf(command).includes(pressed);
   });
 

@@ -42,6 +42,20 @@ const TAGGED: Record<string, readonly string[]> = {
   "纸样清单.xlsx": ["print"],
 };
 
+/** What is written in files: the page, and a passage. */
+const PASSAGES: Record<string, readonly [page: number | null, text: string]> = {
+  "项目计划书.docx": [
+    4,
+    "印刷用纸：内页选用 150 克艺术纸，封面选用 300 克特种纸，纸张样品于 10 月确认。",
+  ],
+  "新媒介画册.pdf": [12, "不同纸张对色彩的还原程度存在差异，打样时应使用与正式印刷相同的纸张。"],
+  "纸样清单.xlsx": [null, "纸张名称、克重、供应商、报价日期"],
+  "XMJH-2026-014.pdf": [
+    2,
+    "乙方应在合同签订后的 10 个工作日内提供全部纸张样品，并保证批量供货的纸张与样品一致。",
+  ],
+};
+
 const file = (
   path: string,
   kind: FileKind,
@@ -116,6 +130,22 @@ function find(text: string, filters: SearchFilters): SearchHit[] {
   });
 }
 
+function findInside(text: string, filters: SearchFilters): SearchHit[] {
+  const wanted = text.trim().toLowerCase();
+  return files.flatMap((each) => {
+    const { path, kind, size, modified } = each;
+    const [page, passage] = PASSAGES[nameOf(path)] ?? [];
+    if (!passage?.toLowerCase().includes(wanted) || !meets(each, filters)) return [];
+    const highlights = [
+      ...passage.matchAll(new RegExp(wanted.replace(/[^\p{L}\p{N}]/gu, "\\$&"), "gi")),
+    ].map(({ index }) => ({ start: index, end: index + wanted.length }));
+    const common = { path, name: nameOf(path), kind, size, highlights: [] };
+    const modifiedMs = new Date(modified).getTime();
+    const excerpt = { text: passage, highlights, page: page ?? null };
+    return [{ ...common, modifiedMs, method: "content", excerpt }];
+  });
+}
+
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** Text that stands on the first page of a sample document. */
@@ -159,10 +189,10 @@ let failures = startParams.state === "search-fails" ? 1 : 0;
  * `match-slow` (commands and settings are found after 200 ms).
  */
 export default {
-  "search.query": async ({ id, text, filters, offset, limit }) => {
+  "search.query": async ({ id, text, scope, filters, offset, limit }) => {
     if (failures-- > 0) throw new HostError({ code: "internal" });
     if (startParams.state === "search-slow") await pause(1000);
-    const hits = find(text, filters);
+    const hits = scope === "contents" ? findInside(text, filters) : find(text, filters);
     const results: SearchResults = {
       id,
       hits: hits.slice(offset, offset + limit),

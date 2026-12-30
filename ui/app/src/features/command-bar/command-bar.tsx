@@ -1,6 +1,6 @@
 import { Banner, Button, Keys, ScrollArea, Spinner } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
-import { Info, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
+import { FileMagnifyingGlass, Info, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -36,6 +36,7 @@ import {
   runCurrent,
   searchAgain,
   setConditions,
+  setContents,
   setText,
   step,
   useCommandBar,
@@ -164,6 +165,12 @@ function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | nul
     stepFocus(event.currentTarget, pressed === "Tab" ? 1 : -1);
     return;
   }
+  // The mark before the text goes like a letter.
+  if (pressed === "Backspace" && input.current?.value === "") {
+    if (!event.repeat) setContents(false);
+    event.preventDefault();
+    return;
+  }
   if (target !== input.current && needsKey(target, pressed)) return;
   // One press runs or closes one thing.
   const once = (action: () => void) => {
@@ -201,6 +208,7 @@ function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
   const text = useCommandBar((bar) => bar.text);
   const groups = useCommandBar((bar) => bar.groups);
   const current = useCommandBar((bar) => bar.current);
+  const contents = useCommandBar((bar) => bar.contents);
   const at = itemsOf(groups).findIndex(({ key }) => key === current);
   // While the window starts, `useCommandBar` begins to listen only a while after drawing. A key
   // that comes before would be lost, as React puts back the text that it has drawn.
@@ -209,19 +217,25 @@ function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
   return (
     <div className={css.field}>
       <MagnifyingGlass size={20} aria-hidden />
+      {contents && (
+        <span className={css.mode} aria-hidden>
+          <FileMagnifyingGlass size={16} />
+          {t("command-bar.action.searchContents")}
+        </span>
+      )}
       <input
         ref={input}
         className={css.input}
         type="text"
         role="combobox"
-        aria-label={t("command-bar.label")}
+        aria-label={t(contents ? "command-bar.action.searchContents" : "command-bar.label")}
         aria-autocomplete="list"
         aria-expanded={groups.length > 0}
         aria-controls={LIST}
         aria-activedescendant={at < 0 ? undefined : optionId(at)}
         autoComplete="off"
         spellCheck={false}
-        placeholder={t("command-bar.placeholder")}
+        placeholder={t(contents ? "command-bar.placeholderContents" : "command-bar.placeholder")}
         value={text}
         // While an input method is composing, the letters are not yet what is meant.
         onChange={({ target, nativeEvent }) =>
@@ -538,10 +552,11 @@ function Searching() {
 
 function Start() {
   const { t } = useText();
+  const contents = useCommandBar((bar) => bar.contents);
   return (
     <>
       <Info size={15} aria-hidden />
-      {t("command-bar.hint")}
+      {t(contents ? "command-bar.action.searchContentsText" : "command-bar.hint")}
     </>
   );
 }

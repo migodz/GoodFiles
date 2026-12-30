@@ -1,4 +1,10 @@
-import type { MatchMethod, SearchFilters, SearchHit, SearchResults } from "@goodfiles/contracts";
+import type {
+  MatchMethod,
+  SearchFilters,
+  SearchHit,
+  SearchResults,
+  SearchScope,
+} from "@goodfiles/contracts";
 import { GearSix } from "@phosphor-icons/react";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -23,6 +29,7 @@ import {
   run,
   runCurrent,
   setConditions,
+  setContents,
   setText,
   setup,
   step,
@@ -37,6 +44,7 @@ interface Request {
     text: string;
     items: { path: string }[];
     filters: SearchFilters;
+    scope: SearchScope;
   };
 }
 
@@ -401,7 +409,7 @@ test("nothing found in a folder offers all locations, and Enter alone does not r
   openCommandBar({ text: "a", within: "D:\\" });
   await answerFiles([]);
   await answerNames();
-  expect(names()).toEqual(["searchAll"]);
+  expect(names()).toEqual(["searchAll", "searchContents"]);
   expect(get().current).toBeNull();
   runCurrent();
   expect(get().conditions.within).toBe("D:\\");
@@ -410,7 +418,7 @@ test("nothing found in a folder offers all locations, and Enter alone does not r
   expect(last("search.query").params).toMatchObject({ text: "a", filters: { within: null } });
   await answerFiles([]);
   await answerNames();
-  expect(names()).toEqual([]);
+  expect(names()).toEqual(["searchContents"]);
 });
 
 test("the arrow keys choose an action from either end", async () => {
@@ -418,6 +426,8 @@ test("the arrow keys choose an action from either end", async () => {
   await answerFiles([]);
   await answerNames();
   step(-1);
+  expect(get().current).toBe("action:searchContents");
+  step(1);
   expect(get().current).toBe("action:searchAll");
   runCurrent();
   expect(get().conditions.within).toBeNull();
@@ -449,4 +459,39 @@ test("settings that are still being read do not open above the bar", async () =>
   run({ ...item, icon: GearSix, title: "", page: null, highlights: [] });
   await settle();
   expect(useSettingsWindow.getState().open).toBe(true);
+});
+
+test("inside files, neither names nor commands are searched", async () => {
+  openCommandBar({ text: "a", contents: true });
+  expect(last("search.query").params.scope).toBe("contents");
+  expect(sent("search.matchTexts")).toEqual([]);
+  await answerFiles(["a.txt"]);
+  expect(get().groups.map(({ id }) => id)).toEqual(["contents"]);
+  setContents(false);
+  expect(last("search.query").params.scope).toBe("names");
+  expect(sent("search.matchTexts")).toHaveLength(1);
+});
+
+test("the open bar looks inside files for the same text, with the same conditions", () => {
+  openCommandBar({ text: "a", within: "D:\\" });
+  openCommandBar({ contents: true });
+  const { text, scope, filters } = last("search.query").params;
+  expect([text, scope, filters.within]).toEqual(["a", "contents", "D:\\"]);
+});
+
+test("Enter waits for the results from inside files", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["name.txt"]);
+  await answerNames();
+  setContents(true);
+  runCurrent();
+  expect(sent("shell.open")).toEqual([]);
+  await answerFiles(["inside.txt"]);
+  expect(last("shell.open").params.items[0]?.path).toBe("D:\\inside.txt");
+});
+
+test("nothing found inside files offers no other way", async () => {
+  openCommandBar({ text: "a", contents: true });
+  await answerFiles([]);
+  expect(names()).toEqual([]);
 });
