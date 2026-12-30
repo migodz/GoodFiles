@@ -116,6 +116,7 @@ pub enum Preview {
     Program,
     Image {
         url: String,
+        /// Neither is 0.
         width: u32,
         height: u32,
         /// Moves when it is shown at full size.
@@ -531,7 +532,8 @@ pub struct ExtractedText {
     /// pictures, such as a scan. In a sheet every row is a paragraph, in plain text every
     /// line. Those above 16 KB are divided, at white space where there is some.
     pub paragraphs: Vec<Paragraph>,
-    /// The document has more than 16 MB of text or 200,000 paragraphs; the rest is left out.
+    /// Not the whole text: the document has more than 16 MB of text or 200,000 paragraphs, is
+    /// damaged further on, or takes longer than 120 seconds.
     pub truncated: bool,
 }
 
@@ -820,7 +822,7 @@ pub struct EditTask {
     pub task: TaskId,
 }
 
-/// Sent to the window that started the task.
+/// Sent to the window that started the task, a few times a second at most, and once at the end.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct EditProgress {
     pub task: TaskId,
