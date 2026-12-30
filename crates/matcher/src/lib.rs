@@ -21,19 +21,25 @@
 //! When only few names match, [`Query::find_loosely`] finds more: with sounds that people do not
 //! tell apart, other characters of the same sound, typing errors, or with something left out.
 //! All of these rank below every name that [`Query::find`] finds.
+//!
+//! [`Query::highlight`] says which parts of a name match, and [`Query::readings`] how its Chinese
+//! characters were read where they match by their sound.
 
 mod gaps;
 mod name;
 mod options;
 mod pattern;
+mod readings;
 mod tables;
 mod typos;
 
 pub use name::{Fingerprint, Name};
 pub use options::Options;
+pub use readings::Reading;
 
 use gf_contracts::search::{MatchMethod, TextRange};
 use pattern::{APOSTROPHE, Pattern, SPACE, Start, Typing, U_UMLAUT};
+use readings::Marks;
 use std::sync::OnceLock;
 use typos::Typos;
 
@@ -301,15 +307,15 @@ fn best(pattern: &Pattern, name: &Name) -> Option<Score> {
 }
 
 /// Marks the cells that a pattern covers. False if it is not found.
-fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) -> bool {
+fn mark(pattern: &Pattern, name: &Name, marks: &mut Marks) -> bool {
     let found = best(pattern, name);
     match found.map(|score| score.tier) {
         Some(Tier::WordInitials) => {
-            pattern.find_initials(name, |at| marked[at] = true);
+            pattern.find_initials(name, |at| marks.cells[at] = true);
         }
         Some(tier) => {
             let (typing, start) = tier.place();
-            pattern.mark(name, typing, start, marked);
+            pattern.mark(name, typing, start, marks);
         }
         None => {}
     }
@@ -406,18 +412,18 @@ impl Similar {
     }
 
     /// False if it is not found.
-    fn mark(&self, pattern: &Pattern, name: &Name, marked: &mut [bool]) -> bool {
+    fn mark(&self, pattern: &Pattern, name: &Name, marks: &mut Marks) -> bool {
         let Some((_, similarity)) = self.find(pattern, name) else {
             return false;
         };
         match (similarity, &self.separated, &self.typos) {
             (Similarity::Separators, Some(separated), _) => {
-                mark(separated, name, marked);
+                mark(separated, name, marks);
             }
-            (Similarity::Typos, _, Some(typos)) => typos.mark(name, marked),
-            (Similarity::Gaps, ..) => gaps::mark(pattern, name, marked),
+            (Similarity::Typos, _, Some(typos)) => typos.mark(name, &mut marks.cells),
+            (Similarity::Gaps, ..) => gaps::mark(pattern, name, marks),
             _ => {
-                mark(&self.sounds, name, marked);
+                mark(&self.sounds, name, marks);
             }
         }
         true
@@ -532,10 +538,15 @@ impl Query {
     /// The parts of a name that match, also loosely; none when it does not. The rows on the
     /// screen need this, not every result.
     pub fn highlight(&self, name: &Name) -> Vec<TextRange> {
-        let mut marked = vec![false; name.cells.len()];
-        self.mark(name, &mut marked);
+        let mut marks = Marks::new(name, false);
+        self.mark(name, &mut marks);
         let mut ranges: Vec<TextRange> = vec![];
-        for (cell, _) in name.cells.iter().zip(marked).filter(|(_, marked)| *marked) {
+        for (cell, _) in name
+            .cells
+            .iter()
+            .zip(marks.cells)
+            .filter(|(_, marked)| *marked)
+        {
             match ranges.last_mut() {
                 Some(last) if last.end == cell.start => last.end = cell.end,
                 _ => ranges.push(TextRange {
@@ -547,21 +558,29 @@ impl Query {
         ranges
     }
 
-    fn mark(&self, name: &Name, marked: &mut [bool]) -> Option<()> {
+    /// How the Chinese characters that match by their sound were read, in the order of the name.
+    /// Characters that were typed as they are, or with typing errors, are left out.
+    pub fn readings(&self, name: &Name) -> Vec<Reading> {
+        let mut marks = Marks::new(name, true);
+        self.mark(name, &mut marks);
+        marks.readings(name)
+    }
+
+    fn mark(&self, name: &Name, marks: &mut Marks) -> Option<()> {
         let phrase = self.phrase.as_ref()?;
         if self.find(name).is_some() {
-            if !mark(phrase, name, marked) {
+            if !mark(phrase, name, marks) {
                 for word in &self.words {
-                    mark(word, name, marked);
+                    mark(word, name, marks);
                 }
             }
             return Some(());
         }
         let loose = self.loose()?;
-        if !loose.phrase.mark(phrase, name, marked) && self.find_loosely(name).is_some() {
+        if !loose.phrase.mark(phrase, name, marks) && self.find_loosely(name).is_some() {
             for (word, similar) in self.words.iter().zip(&loose.words) {
-                if !mark(word, name, marked) {
-                    similar.mark(word, name, marked);
+                if !mark(word, name, marks) {
+                    similar.mark(word, name, marks);
                 }
             }
         }

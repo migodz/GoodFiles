@@ -1,4 +1,5 @@
-// Writes pinyin.txt, simplified.txt and accents.txt from published data. Run: node generate.mjs
+// Writes pinyin.txt, tones.txt, simplified.txt and accents.txt from published data.
+// Run: node generate.mjs
 // Behind a proxy: NODE_USE_ENV_PROXY=1 node generate.mjs
 
 import { writeFileSync } from "node:fs";
@@ -35,6 +36,8 @@ const syllables = new Map([["ling", new Set([0x3007])]]);
 const kept = new Set();
 /** The usual syllable of each character: the first one in the first dictionary that has it. */
 const usual = new Map([[0x3007, "ling"]]);
+/** With tone, by syllable and character: again the first one in the first dictionary. */
+const toned = new Map([["ling", new Map([[0x3007, "líng"]])]]);
 for (const [rank, name] of DICTIONARIES.entries()) {
   for (const line of await lines(`${PINYIN}${name}.txt`)) {
     const [code, readings] = line.split(":");
@@ -48,6 +51,9 @@ for (const [rank, name] of DICTIONARIES.entries()) {
       if (!syllables.has(syllable)) syllables.set(syllable, new Set());
       syllables.get(syllable).add(number);
       if (!usual.has(number)) usual.set(number, syllable);
+      if (!toned.has(syllable)) toned.set(syllable, new Map());
+      const tones = toned.get(syllable);
+      if (!tones.has(number)) tones.set(number, reading.normalize("NFC"));
     }
   }
 }
@@ -89,18 +95,33 @@ for (const [from, to] of pairs) {
   const reading = usual.get(to.codePointAt(0));
   if (reading && !kept.has(from.codePointAt(0))) usual.set(from.codePointAt(0), reading);
 }
+// The same for the tones.
+for (const tones of toned.values()) {
+  for (const [from, to] of pairs) {
+    const [code, reading] = [from.codePointAt(0), tones.get(to.codePointAt(0))];
+    if (reading && !(kept.has(code) && tones.has(code))) tones.set(code, reading);
+  }
+}
 
 const ascending = (a, b) => (a < b ? -1 : 1);
-const pinyin = [...syllables]
-  .sort(([a], [b]) => ascending(a, b))
-  .map(([syllable, codes]) => {
-    const sorted = [...codes].sort((a, b) => a - b);
-    const [first, others] = [true, false].map((first) =>
-      sorted.filter((code) => (usual.get(code) === syllable) === first),
-    );
-    return `${syllable} ${String.fromCodePoint(...first)} ${String.fromCodePoint(...others)}\n`;
-  });
+const pinyin = [];
+const tones = [];
+for (const [syllable, codes] of [...syllables].sort(([a], [b]) => ascending(a, b))) {
+  const sorted = [...codes].sort((a, b) => a - b);
+  const [first, others] = [true, false].map((first) =>
+    sorted.filter((code) => (usual.get(code) === syllable) === first),
+  );
+  pinyin.push(
+    `${syllable} ${String.fromCodePoint(...first)} ${String.fromCodePoint(...others)}\n`,
+  );
+  // The forms with tone, then for each character of the line above the number of its form.
+  const readings = [...first, ...others].map((code) => toned.get(syllable).get(code));
+  const forms = [...new Set(readings)].sort(ascending);
+  if (forms.length > 10 || forms.includes(undefined)) throw new Error(`${syllable}: ${forms}`);
+  tones.push(`${forms.join(" ")} ${readings.map((reading) => forms.indexOf(reading)).join("")}\n`);
+}
 writeFileSync(new URL("pinyin.txt", import.meta.url), pinyin.join(""));
+writeFileSync(new URL("tones.txt", import.meta.url), tones.join(""));
 
 // Lower case letters with an accent, and characters of half or full width. The Unicode data is
 // part of the JavaScript engine.
