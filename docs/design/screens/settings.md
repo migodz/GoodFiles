@@ -115,6 +115,7 @@
 | “受保护的系统文件” | “隐藏的项目”已关闭 | “需要先显示隐藏的项目。”（`settings.unavailable.systemFiles`） |
 | “多音字”“模糊音” | “全拼与首字母”已关闭 | “需要先开启拼音搜索。”（`settings.unavailable.pinyin`） |
 | “选中音频或视频时” | “音频和视频”的预览已关闭 | “需要先开启预览。”（`settings.unavailable.mediaPreview`） |
+| 索引位置的开关 | 该位置包含在另一个已启用的位置中 | “此文件夹随“{location}”编入索引。”（`settings.unavailable.indexedWithin`） |
 | “清除缓存” | 缓存用量为 0 | “没有可清除的缓存。”（`settings.unavailable.cacheEmpty`） |
 | “键盘快捷键”页的“恢复默认” | 当前为默认方案，且没有自定义内容 | “快捷键均为默认设置。”（`settings.unavailable.shortcutsDefault`） |
 | “自动更新”“更新渠道”“检查更新” | 更新由组织的管理员管理 | “更新由系统管理员管理。”（`settings.unavailable.managedUpdates`） |
@@ -306,6 +307,7 @@
 - 状态、项目数、更新时间与占用空间来自 `search.indexStatus`，由 `search.indexStatusChanged` 更新。摘要为“{count} 个项目，{time}更新，占用 {size}”（`settings.index.summary`），项目数为已启用位置的合计，时间取最近一次更新。
 - 更新方式：可监视更改的位置显示“实时更新”（`settings.index.realtime`），其他位置显示“每 {count} 分钟检查一次更改”（`settings.index.interval`）。
 - 名称过长时在末尾截断。已停用的位置不显示项目数。
+- 位置包含在另一个已启用的位置中时（`IndexedLocation.partOf` 不为空），更新方式改为“包含在“{location}”中”（`settings.index.partOf`），不显示项目数，开关显示为开且不可用。合计项目数与平均进度时，不计入该位置。外层位置停用后，恢复该位置原来的开关状态。
 
 ### 状态
 
@@ -313,11 +315,12 @@
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “索引已是最新”（`settings.index.status.upToDate`） | “重建索引”（`settings.index.rebuild`） |
 | 建立中 | 进度环，`text-secondary` | “正在建立索引，已完成 {percent}”（`settings.index.status.building`）。百分比为本次建立索引的各位置 `progress` 的平均值，已完成的位置按 100% 计算，向下取整；任一未完成的位置没有进度时，显示“正在建立索引”（`settings.index.status.buildingUnknown`） | “暂停索引”（`settings.index.pause`） |
+| 重建中 | 进度环，`text-secondary` | “正在重建索引，已完成 {percent}”（`settings.index.status.rebuilding`）。百分比的算法同上，没有进度时显示“正在重建索引”（`settings.index.status.rebuildingUnknown`） | “暂停索引” |
 | 更新中 | 进度环，`text-secondary` | “正在更新索引”（`settings.index.status.updating`） | “暂停索引” |
 | 已暂停 | `pause`（fill），16 px，`text-secondary` | “索引已暂停”（`settings.index.status.paused`） | “继续索引”（`settings.index.resume`） |
 | 失败 | `warning-circle`，20 px，`danger` | “索引未能更新”（`settings.index.status.failed`） | “重建索引” |
 
-各种状态的图标均在 24 px 宽的区域内居中，标题与摘要位置不变。更新时间不足 300 ms 的更新不改变状态显示。未连接的网络位置，图标改为 `cloud-slash`，更新方式改为“未连接”（`nav.notConnected`），使用 `text-tertiary`，开关仍可更改。
+各种状态的图标均在 24 px 宽的区域内居中，标题与摘要位置不变。各位置的状态不同时，按以下顺序显示首个符合的状态：已暂停、失败、重建中、建立中、更新中、最新。更新时间不足 300 ms 的更新不改变状态显示。未连接的网络位置，图标改为 `cloud-slash`，更新方式改为“未连接”（`nav.notConnected`），使用 `text-tertiary`，开关仍可更改。
 
 ### 操作
 

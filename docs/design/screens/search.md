@@ -29,7 +29,7 @@
 
 - **范围与条件行：** 有所选项目，并且输入为空、首个结果为命令或正在选择移动、复制的目标时，显示所选项目；其他情况显示筛选条件。
 - **所选项目：** 高 28，`surface-selected` 底，无描边，依次为 18 px 文件图标和完整文件名（13 / 20 / 500 `text-primary`）。选中多项时显示 `common.itemCount`。文字最宽 240，超出时在中间截断。
-- **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过搜索语法输入。
+- **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过[搜索语法](#搜索语法)输入。
 - **范围：** 选项依次为“全部位置”（`search.scopeAll`，默认）、当前文件夹（显示文件夹名称，没有当前文件夹时不显示）、侧栏中的各个磁盘与网络位置、“选择文件夹…”（`search.scopeChoose`）。选择文件夹时，范围包括其子文件夹。
 - **在文件夹中搜索：** 执行“在“秋季画册项目”中搜索”（`toolbar.searchHere`，`magnifying-glass`）时打开指令栏，范围为该文件夹。该命令在文件夹的右键菜单中位于“在双窗格中打开”（`menu.context.openInSplitView`）之后，在空白处的右键菜单中位于“粘贴快捷方式”（`menu.context.pasteShortcut`）之后。
 - 启用类型、修改日期或标签条件后，只显示文件和文件夹，不显示命令与设置。
@@ -39,7 +39,8 @@
 
 - 首个结果始终为当前结果，结果更新后重新定位到首项。使用 ↑ 或 ↓ 选择后，结果更新时保留当前项；该项已不在结果中时回到首项。
 - 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），页脚左侧显示 `search.searching`，结果陆续加入。搜索结束后，如有无法读取的文件夹，横幅改为警告样式，内容为“{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`），没有操作按钮。搜索提前中止时，保留已有结果，横幅内容为“搜索未完成，结果可能不完整。”（`search.stoppedEarly`），操作为“重试”（`common.retry`）；两种情况同时出现时，只显示后者。
-- 索引正在更新时，列表顶部显示 `search.indexingNotice`；索引暂停、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。
+- 索引正在更新时，列表顶部显示 `search.indexingNotice`；索引暂停、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。重建期间使用原有索引，可以继续搜索。
+- 输入中有未识别的条件时，页脚左侧在结果数量之后间隔 12 显示“未识别的条件：{conditions}”（`search.ignoredConditions`），12 px `text-secondary`，多个条件按[列表](../copy.md#4-日期数字与大小)的格式连接。为避免输入过程中闪烁，停止输入 500 ms 后显示，条件有效后立即移除。超出可用宽度时在末尾截断，工具提示显示全部内容。这些条件不影响结果。[结果标签页](#结果标签页)中显示在摘要行的结果数量之后。
 - 横幅宽 492，样式见[横幅](../components.md#22-选项卡横幅与设置行)，随列表滚动。
 - 结果更新的规则见[反馈与读取](../interaction.md#7-反馈与读取)。更新后以 `aria.live.searchResults` 播报数量。
 
@@ -60,6 +61,31 @@
 - 页脚宽度不足时，自左侧起依次隐藏按键说明，始终保留 Enter 一组。
 - 窗口宽度大于 1440 时，指令栏尺寸不变。
 - 英文界面的框架尺寸不变，条件与页脚按键随文字增宽。
+
+## 搜索语法
+
+- 功能清单：10.11；负责模块：D
+
+以下写法用于指令栏的全部搜索和结果标签页。条件名称与取值可使用中文或英文，不区分大小写，冒号可使用全角或半角。
+
+| 写法 | 含义 | 示例 |
+|---|---|---|
+| 空格 | 同时包含各个词 | `画册 版式` |
+| `""` | 与引号中的文字完全一致，不使用拼音和近似匹配 | `"秋季画册"` |
+| `*`、`?` | 任意多个字符、任意一个字符 | `IMG_*.jpg` |
+| `OR`、`\|` | 包含其中任意一项 | `版式 OR 封面` |
+| `NOT`、`-`、`!` | 不包含该词或条件 | `画册 -草稿` |
+| `()` | 组合条件 | `(版式 OR 封面) 2026` |
+| `\` | 限定所在的文件夹 | `项目\预算` |
+| `扩展名:`、`ext:` | 扩展名，多个取值以逗号分隔 | `ext:pdf,docx` |
+| `类型:`、`kind:` | 文件类型 | `类型:图片` |
+| `大小:`、`size:` | 大小，可使用 `>`、`<`、`>=`、`<=` 和 `..` | `大小:>10MB` |
+| `日期:`、`date:` | 修改日期，可使用具体日期、比较符号和“今天”“上周”“最近7天”等相对日期 | `日期:上周` |
+| `位置:`、`in:` | 所在文件夹及其子文件夹 | `位置:D:\工作` |
+| `标签:`、`tag:` | 标签 | `标签:待审核` |
+
+- 通过语法输入的条件与“范围与条件”中的选项同时生效，不改变选项的显示。
+- 命令与设置只按文字匹配。输入中含有条件时，不显示命令与设置。
 
 ## 拼音搜索 `search-pinyin`
 
