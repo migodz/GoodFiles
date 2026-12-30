@@ -117,7 +117,6 @@ function Shown(props: DialogProps & { onGone: () => void }) {
     } else keepTabInside(event);
   };
   return (
-    // biome-ignore lint/a11y/noNoninteractiveElementInteractions: the keys of the whole dialog
     <dialog
       ref={element}
       className={css.dialog}
