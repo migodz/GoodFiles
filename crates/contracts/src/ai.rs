@@ -135,7 +135,8 @@ pub struct CloudSetup {
     pub base_url: String,
     pub model: String,
     /// `null` keeps the stored key. That is possible only for the provider and server that it
-    /// was entered for; otherwise the request fails with `unauthorized`.
+    /// was entered for; otherwise the request fails with `unauthorized`. An empty text is for a
+    /// service that needs none.
     pub api_key: Option<Secret>,
 }
 
@@ -404,6 +405,8 @@ pub struct Transcript {
     /// Where the model ran that wrote it.
     pub place: ModelPlace,
     pub segments: Vec<SpokenText>,
+    /// Where it ends when the recording was too long to write all of it down.
+    pub until_ms: Option<f64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
