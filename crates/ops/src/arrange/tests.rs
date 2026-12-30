@@ -234,48 +234,56 @@ fn after_an_error_at_any_step_another_attempt_completes_the_work() {
             true,
         ),
     ];
-    for (items, folders, moves, drives) in cases {
-        let place = || {
-            let mut place = Place::new();
-            place.drives = *drives;
-            place.put(items);
-            place
-        };
-        let whole = place();
-        let before = whole.tree();
-        assert_eq!(run(&whole, &mut arrange(&whole, folders, moves), None), []);
-        let wanted = whole.tree();
-        let contents = whole.contents();
-        for kind in [ErrorKind::PermissionDenied, ErrorKind::StorageFull] {
-            let mut step = 1;
-            loop {
-                let place = place();
-                let what = format!("{moves:?}, step {step}, {kind:?}");
-                let disk = place.failing(step, Fault::Error(kind));
-                let journal = place.journal_unrecovered(disk.clone());
-                let mut work = arrange(&place, folders, moves);
-                let (first, notes) = attempt(&mut work, &disk, &journal, Step::Do, None);
-                assert_eq!(place.contents(), contents, "{what}");
-                let tree = place.tree();
-                let hidden = tree.keys().any(|path| path.contains("~gf-"));
-                assert!(!hidden, "{what}: {tree:#?}");
-                if tree != wanted {
-                    assert_ne!(first, Ok(vec![]), "{what}: {tree:#?}");
-                    let again = Step::Again(notes.entry.parse().unwrap());
-                    let (second, _) = attempt(&mut work, &disk, &journal, again, None);
-                    assert_eq!(second, Ok(vec![]), "{what}, first {first:?}, {tree:#?}");
-                    assert_eq!(place.tree(), wanted, "{what}, first {first:?}, {tree:#?}");
-                }
-                drop(journal);
-                // Both attempts are undone together.
-                place.undo(&what);
-                assert_eq!(place.tree(), before, "{what}, first {first:?}, {tree:#?}");
-                if !disk.reached() {
-                    break;
-                }
-                step += 1;
+    // Side by side, because each step waits for the disk.
+    std::thread::scope(|scope| {
+        for case in cases {
+            for kind in [ErrorKind::PermissionDenied, ErrorKind::StorageFull] {
+                scope.spawn(move || fail_at_each_step(*case, kind));
             }
+        }
+    });
+}
+
+fn fail_at_each_step(
+    (items, folders, moves, drives): (&[&str], &[&str], Moves, bool),
+    kind: ErrorKind,
+) {
+    let place = || {
+        let mut place = Place::new();
+        place.drives = drives;
+        place.put(items);
+        place
+    };
+    let whole = place();
+    let before = whole.tree();
+    assert_eq!(run(&whole, &mut arrange(&whole, folders, moves), None), []);
+    let wanted = whole.tree();
+    let contents = whole.contents();
+    for step in 1.. {
+        let place = place();
+        let what = format!("{moves:?}, step {step}, {kind:?}");
+        let disk = place.failing(step, Fault::Error(kind));
+        let journal = place.journal_unrecovered(disk.clone());
+        let mut work = arrange(&place, folders, moves);
+        let (first, notes) = attempt(&mut work, &disk, &journal, Step::Do, None);
+        assert_eq!(place.contents(), contents, "{what}");
+        let tree = place.tree();
+        let hidden = tree.keys().any(|path| path.contains("~gf-"));
+        assert!(!hidden, "{what}: {tree:#?}");
+        if tree != wanted {
+            assert_ne!(first, Ok(vec![]), "{what}: {tree:#?}");
+            let again = Step::Again(notes.entry.parse().unwrap());
+            let (second, _) = attempt(&mut work, &disk, &journal, again, None);
+            assert_eq!(second, Ok(vec![]), "{what}, first {first:?}, {tree:#?}");
+            assert_eq!(place.tree(), wanted, "{what}, first {first:?}, {tree:#?}");
+        }
+        drop(journal);
+        // Both attempts are undone together.
+        place.undo(&what);
+        assert_eq!(place.tree(), before, "{what}, first {first:?}, {tree:#?}");
+        if !disk.reached() {
             assert!(step > 5);
+            break;
         }
     }
 }
