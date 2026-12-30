@@ -9,6 +9,8 @@ mod asked;
 #[cfg(windows)]
 mod drives;
 #[cfg(windows)]
+mod encrypted;
+#[cfg(windows)]
 mod execute;
 #[cfg(windows)]
 mod explorer;
@@ -39,7 +41,11 @@ mod properties;
 #[cfg(windows)]
 mod registry;
 #[cfg(windows)]
+mod replace;
+#[cfg(windows)]
 mod share;
+#[cfg(windows)]
+mod shortcut;
 #[cfg(windows)]
 mod sta;
 #[cfg(windows)]
@@ -57,13 +63,15 @@ mod tests;
 #[cfg(windows)]
 mod versions;
 
-use gf_runtime::{Builder, Module, WindowId};
+use gf_runtime::{Builder, Context, Module, WindowId};
 use std::sync::Arc;
 
 #[derive(Default)]
 pub struct Shell {
     #[cfg(windows)]
     asked: asked::Asked,
+    #[cfg(windows)]
+    replacer: replace::Replacer,
 }
 
 impl Module for Shell {
@@ -84,7 +92,17 @@ impl Module for Shell {
             pick::register(builder);
             properties::register(builder);
             share::register(builder);
+            shortcut::register(builder, &self.replacer);
             versions::register(builder, &self.asked);
+        }
+    }
+
+    fn start(&self, _: &Context) {
+        #[cfg(windows)]
+        {
+            let replacer = self.replacer.clone();
+            // It reads the disk.
+            std::thread::spawn(move || replacer.recover());
         }
     }
 
