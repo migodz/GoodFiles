@@ -672,7 +672,7 @@
 | 状态 | 标题 | 说明 |
 |---|---|---|
 | 未使用云端模型 | “GoodFiles 仅在本机处理和保存数据”（`settings.privacy.status.title`） | 有已连接的应用时为 `settings.privacy.status.description`，没有时为 `settings.privacy.status.descriptionNone` |
-| 已启用 AI 且选用云端模型 | “使用云端模型时，部分文件内容会发送至 {provider}”（`settings.privacy.status.cloudTitle`），图标改为 24 px `cloud`，`text-secondary` | 同上 |
+| 已启用 AI、选用云端模型并已完成配置 | “使用云端模型时，部分文件内容会发送至 {provider}”（`settings.privacy.status.cloudTitle`），图标改为 24 px `cloud`，`text-secondary` | 同上 |
 
 - 应用数量不包括权限为“停用”的应用。MCP 服务关闭时按没有应用处理。
 - 路径显示完整的系统路径，过长时按[路径规则](../copy.md#6-长度与截断)折叠中间部分。项目数包含子文件夹，读取完成前不显示。文件夹不存在时图标与路径使用 `text-tertiary`，仍可移除。
@@ -743,7 +743,7 @@
 ### 操作
 
 - “重新启动”执行 `app.installUpdate`。有未结束的传输时，包括只有已暂停、需要处理或等待重新连接的任务，先显示确认对话框（`dialog.restartWhileTransferring.title`、`dialog.restartWhileTransferring.description`、`dialog.restartWhileTransferring.confirm`），确认后按钮改为“取消”（`common.cancel`），状态行显示 `settings.about.waitingForTransfers`，全部传输结束后重新启动。点击“取消”后不再重新启动，恢复“重新启动”按钮。上述任务未结束时继续等待，不自动跳过或取消。选择对话框中的“取消”时不更改。重新启动后恢复窗口与标签页。
-- “导出…”打开系统的保存窗口，内容包括全部设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用和操作记录。
+- “导出…”打开系统的保存窗口，内容包括全部设置项、快捷键、标签和收藏，完成后通知 `toast.settingsExported`。“导入…”打开系统的文件选择窗口，文件中包含的设置覆盖现有设置，其余保持不变，完成后通知 `toast.settingsImported`。文件无效时不更改任何设置，显示 `error.settingsImportFailed`。导出内容不包含 API 密钥、已连接的应用、操作记录，以及 `ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`、`settings.historyDays`。文件中含有这 5 项时，导入时忽略，当前的取值不变，以免恢复对其他服务的读取权限，或清除较早的记录。该限制由 `settings.export` 和 `settings.import` 执行，不得先写入再更正。
 - “恢复默认…”打开确认对话框（`dialog.restoreDefaults.title`、`dialog.restoreDefaults.description`、`dialog.restoreDefaults.confirm`），完成后通知 `toast.settingsRestored`。处理方式如下：
 
 | 内容 | 处理 |
@@ -751,7 +751,7 @@
 | 各页的设置项、快捷键方案与自定义内容 | 恢复默认值，“操作记录”的保留期限除外 |
 | 全局搜索快捷键 | 恢复为 Ctrl Alt F，已停用时重新启用。已被其他应用占用时，保留原有的组合，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts) |
 | 登录 Windows 后在后台运行 | 恢复为开。`settings.reset` 不包含 `Integration.start_with_windows`，须另以 `shell.setIntegration` 写入，默认文件管理器的状态不变 |
-| AI 功能与 MCP 服务 | 关闭，即恢复 `ai.enabled` 与 `mcp.enabled` 的默认值。API 密钥、已下载的模型、已连接的应用及其权限保留，重新启用后可继续使用 |
+| AI 功能与 MCP 服务 | 关闭，即恢复 `ai.enabled` 与 `mcp.enabled` 的默认值。所选模型和三类读取权限（`ai.model`、`ai.readNames`、`ai.readContents`、`ai.readImages`）同时恢复默认值。API 密钥、已下载的模型、已连接的应用及其权限保留，重新启用后可继续使用 |
 | 标签、收藏、排除的文件夹、索引位置、各类记录及其保留期限、默认文件管理器 | 保持不变。执行 `settings.reset` 时须列出要恢复的设置项，且不包含 `settings.historyDays`。不得以空列表重置全部设置，否则较早的记录会被清除 |
 
 - “反馈问题”不自动附加诊断信息，由用户在反馈页面中选择。

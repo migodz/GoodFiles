@@ -46,10 +46,12 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 “文件内容”包括音频和视频中的语音。“描述其他操作…”以最终执行的命令为准；判断命令时只使用描述以及项目的数量和类型，不显示对话框。处理对象为所选项目时，只涉及与其类型有关的类别：图片涉及“图片画面”，其他文件涉及“文件内容”。
 
+- 执行命令时先检查所选模型。模型尚未安装或配置、正在下载或需要更新时，按[状态](#状态)显示相应的内容，不询问读取权限。
 - **允许：** 直接执行，不显示对话框。
 - **每次询问：** 执行前显示[对话框](../components.md#14-对话框)，只涉及该命令使用且设为“每次询问”的类别。标题按类别为 `ai.permissionTitleNames`、`ai.permissionTitle` 或 `ai.permissionTitleImages`；涉及两类及以上时为 `ai.permissionTitleMixed`，正文首行以 `ai.permissionScope` 列出类别名称，顺序与上表相同，以 `format.listMiddle`、`format.listEnd` 连接。正文末行为 `ai.permissionLocal`，使用云端模型时为 `ai.permissionCloud`。`{provider}` 为 `CloudModel.provider_name`；接口地址的服务器与该服务商的建议地址（`CloudProvider.base_url`）不同时，改为接口地址中的服务器名称，确保说明的是实际接收数据的服务。其他位置的 `{provider}` 采用相同的规则。
 - 使用 AI 查找、查找相似文件，以及整理尚未打开的文件夹时，执行前不能确定读取的数量，标题改用不含数量的 `ai.permissionTitleNamesAny`、`ai.permissionTitleAny`、`ai.permissionTitleImagesAny` 或 `ai.permissionTitleMixedAny`。前两个命令的正文在末行之前增加 `ai.permissionSearchScope`。
-- 对话框的按钮为 `ai.permissionDeny`、`ai.permissionAllowAlways`、`ai.permissionAllowOnce`，焦点初始位于 `ai.permissionAllowOnce`。选择“始终允许”时，在 `ai.ask` 接受请求后，将所列类别的设置改为“允许”。选择“不允许”时，返回原页面，不读取任何内容，设置不变。
+- 对话框的按钮为 `ai.permissionDeny`、`ai.permissionAllowAlways`、`ai.permissionAllowOnce`，焦点初始位于 `ai.permissionAllowOnce`。选择“始终允许”时，在 `ai.ask` 接受请求后，将所列类别的设置改为“允许”。选择“不允许”或按 Esc 时，返回原页面，不读取任何内容，设置不变。
+- “仅本次允许”在当前页面关闭前有效。处理对象、所涉及的类别和接收数据的服务均未改变时，重新生成、更改搜索条件或目标语言等后续请求不再询问；其中任何一项改变后，重新询问。
 - 用户执行命令后所选模型发生变化时，`ai.ask` 返回 `modelChanged`，不读取任何内容。此时更新界面中的模型名称，并按新的模型显示对话框，列出该命令使用的全部类别，包括已设为“允许”的类别，由用户重新选择。任何情况下均不自动以新的模型重新执行。“描述其他操作…”在判断命令期间发生变化时，不显示对话框，停止并保留输入，由用户再次按 Enter；自动查找的相似图片改为显示 `ai.findSimilar` 按钮。
 - 接收数据的服务改变后，原有的允许不再适用。由本地模型改为云端模型，或在选用云端模型时更改服务商、接口地址中的服务器或移除配置，设为“允许”的“文件内容”和“图片画面”恢复为“每次询问”，并显示一般通知 `toast.aiPermissionReset`；没有设置因此改变时不显示。改用云端模型时，以同一次 `settings.set` 写入模型与权限；更改或移除云端配置时，先写入权限，再执行 `ai.setCloud` 或 `ai.removeCloud`，写入失败时不继续；后者成功后显示通知，失败时权限保持为“每次询问”。选用云端模型而尚未配置时，保存新的配置按更改服务商处理。
 - **不允许：** 必需的类别设为“不允许”时，命令显示但不可用，工具提示为 `ai.deniedNames`、`ai.deniedContents` 或 `ai.deniedImages`，并附操作 `ai.openSettings`。键盘定位到该项时同样显示工具提示，按 Enter 打开 AI 设置。“文件名和属性”设为“不允许”时，全部 AI 命令不可用。
@@ -162,10 +164,19 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 - 标签页名称为查询内容的简短概括，由模型生成，未返回时使用查询内容，在末尾截断。
 - 图中的条件为：“修改日期”（`search.filterModified`，`calendar-blank`）与 `ai.searchConditionSince`；“标签”（`search.filterTags`，`tag`）与 `ai.searchConditionNotTagged`；“内容”（`column.contents`，`text-aa`）与 `ai.searchConditionAbout`。
+- 描述中包含的条件全部显示，依次为类型、修改日期、大小、标签、内容，各种条件的内容如下：
+
+  | 类别名与图标 | 内容 |
+  |---|---|
+  | “类型”（`filter.type`，`file`） | 类型的名称（`filter.typeImages` 等）；条件为扩展名时，显示扩展名，例如“.pdf”。多项按[列表](../copy.md#3-消息与参数)的格式连接 |
+  | “修改日期”（`search.filterModified`，`calendar-blank`） | 只有开始日期时为 `ai.searchConditionSince`，只有结束日期时为 `ai.searchConditionUntil`，两者均有时为 `ai.searchConditionRange` |
+  | “大小”（`column.size`，`hash`） | 只有下限时为 `ai.searchConditionMinSize`，只有上限时为 `ai.searchConditionMaxSize`，两者均有时为 `ai.searchConditionRange` |
+  | “标签”（`search.filterTags`，`tag`） | 包含的标签显示标签名称，不包含的标签为 `ai.searchConditionNotTagged`，分为两个条件 |
+  | “内容”（`column.contents`，`text-aa`） | `ai.searchConditionAbout` |
 - 结果数量与范围为 `ai.searchResultScope`；没有网络位置时为 `ai.searchResultScopeLocal`。
 - 结果默认按相关程度排列，不分组。匹配说明由模型生成，使用界面语言。
 - 预览面板的属性依次为标签（`preview.tags`）、类型（`preview.typeWithSheets` 等）、修改日期（`preview.modified`）、位置（`preview.location`），不显示大小、备注、目录和工作表。
-- “匹配依据”（`ai.searchReason`）位于 1 px `line` 之后，标题 13 / 20 `text-tertiary`。每个条件对应一行，13 / 22，间距 8，行首为 15 px `check`，粗体，`success`，间距 9。日期条件为 `ai.searchReasonModified`，标签条件为 `ai.searchReasonTag`，内容条件由模型生成。
+- “匹配依据”（`ai.searchReason`）位于 1 px `line` 之后，标题 13 / 20 `text-tertiary`。每个条件对应一行，13 / 22，间距 8，行首为 15 px `check`，粗体，`success`，间距 9。依据为该项目的实际取值：类型为 `ai.searchReasonType`，修改日期为 `ai.searchReasonModified`，大小为 `ai.searchReasonSize`；标签同时有包含和不包含的条件时合并为一行（`ai.searchReasonTag`），只有其中一种时为 `ai.searchReasonTagged` 或 `ai.searchReasonNotTagged`；内容条件由模型生成。
 
 ### 状态
 
@@ -178,7 +189,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 ### 操作
 
 - 焦点初始位于结果列表。Tab 的顺序为条件、摘要行、结果列表、预览面板，各为一个停留位置。条件与摘要行内使用左右方向键移动；条件上按 Enter 更改，按 Delete 移除。
-- 点击条件显示对应的选项菜单，内容条件显示输入框。选项与[指令栏的筛选条件](search.md#指令栏的共同规则)相同。添加条件时先选择类型（`filter.type`）、修改日期、标签或内容。移除按钮的工具提示为 `tooltip.removeCondition`。
+- 点击条件显示对应的选项菜单，内容条件显示输入框。选项与[指令栏的筛选条件](search.md#指令栏的共同规则)相同。大小和扩展名的条件只能移除，点击时不显示菜单。添加条件时先选择类型（`filter.type`）、修改日期、标签或内容。移除按钮的工具提示为 `tooltip.removeCondition`。
 - 更改、添加或移除条件后立即重新搜索，标题不变。
 - 排序按钮打开菜单，“排序依据”（`sort.by`）为“相关程度”（`search.sortRelevance`，默认）、“名称”（`column.name`）、“修改日期”（`column.modified`）、“类型”（`column.type`）、“大小”（`column.size`），其后为“升序”（`sort.ascending`）和“降序”（`sort.descending`）。选择“相关程度”时，升序与降序不可用。样式与默认方向见[排序和分组](operations.md#排序和分组)。排序只作用于当前标签页，更改条件后保持不变，不随智能文件夹保存。
 - 结果支持文件区域的全部选择、打开、预览与右键菜单操作，见[选择与打开](../interaction.md#1-选择与打开)。

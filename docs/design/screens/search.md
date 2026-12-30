@@ -39,7 +39,7 @@
 
 - 首个结果始终为当前结果，结果更新后重新定位到首项。使用 ↑ 或 ↓ 选择后，结果更新时保留当前项；该项已不在结果中时回到首项。
 - 搜索未编入索引的位置时，列表顶部显示横幅，内容为 `search.notIndexedNotice`，操作为“编入索引”（`search.addToIndex`），结果陆续加入，页脚左侧按下述规则显示进度。搜索结束后，如有无法读取的文件夹，横幅改为警告样式，内容为“{count} 个文件夹无法读取，结果可能不完整。”（`search.skippedFolders`），没有操作按钮。搜索提前中止时，保留已有结果，横幅内容为“搜索未完成，结果可能不完整。”（`search.stoppedEarly`），操作为“重试”（`common.retry`）。
-- 索引正在更新时，列表顶部显示 `search.indexingNotice`，没有操作按钮；索引暂停（`IndexStatus.paused` 为真）、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。重建期间使用原有索引，可以继续搜索。
+- 索引状态只考虑搜索范围内已启用的位置，各位置的状态不同时，按[搜索与索引](settings.md#搜索与索引-settings-index)规定的顺序采用首个符合的状态。索引建立中（包括尚未开始）和更新中时，列表顶部显示 `search.indexingNotice`，没有操作按钮；索引暂停（`IndexStatus.paused` 为真）、更新失败和重建期间分别显示 `error.indexPaused`、`error.indexFailed`、`error.indexRebuilding`，操作为 `error.indexPausedAction`、`error.indexFailedAction`。重建期间没有进度时，改为 `error.indexRebuildingUnknown`，百分比的算法见[搜索与索引](settings.md#搜索与索引-settings-index)。重建期间使用原有索引，可以继续搜索。
 - 每次只显示一个横幅。多种情况同时存在时，依次优先显示搜索提前中止、文件夹无法读取、位置未编入索引、索引状态。
 - 输入中有未识别的条件时，页脚左侧在结果数量之后间隔 12 显示“未识别的条件：{conditions}”（`search.ignoredConditions`），12 px `text-secondary`，多个条件按[列表](../copy.md#3-消息与参数)的格式连接。为避免输入过程中闪烁，停止输入 500 ms 后显示，条件有效后立即移除。超出可用宽度时在末尾截断，工具提示显示全部内容。这些条件不影响结果。[结果标签页](#结果标签页)中显示在摘要行的结果数量之后。
 - 横幅宽 492，样式见[横幅](../components.md#22-选项卡横幅与设置行)，随列表滚动。搜索完成且没有匹配项时不显示横幅，改用[无搜索结果](#无搜索结果-search-empty)中的说明。
