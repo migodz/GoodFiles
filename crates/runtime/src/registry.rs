@@ -617,6 +617,26 @@ mod tests {
     }
 
     #[test]
+    fn a_request_that_cannot_be_read_is_answered_too() {
+        let (runtime, seen, _) = runtime();
+        // Half of a character outside the basic plane, as cut text can contain it. JSON writes
+        // it down, but no text of Rust can hold it.
+        let cut = r#"{"id":7,"method":"app.openWindow","params":{"path":"D:\\\ud83d"}}"#;
+        let deep = format!(
+            r#"{{"params":{}{},"method":"app.openWindow","id":7}}"#,
+            "[".repeat(500),
+            "]".repeat(500)
+        );
+        for message in [cut, &deep] {
+            let answer: Value = serde_json::from_str(&ask(&runtime, message).unwrap()).unwrap();
+            assert_eq!(answer["id"], 7);
+            assert_eq!(answer["error"]["code"], "invalidRequest");
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        assert!(ask(&runtime, r#"{"id":7,"method":"app.openWindow""#).is_none());
+    }
+
+    #[test]
     fn modules_call_each_other_through_the_context() {
         let (runtime, seen, _) = runtime();
         let context = runtime.context();
