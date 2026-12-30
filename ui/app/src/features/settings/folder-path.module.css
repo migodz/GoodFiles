@@ -1,0 +1,15 @@
+.path {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Measured, and read out for the control beside it. */
+.whole {
+  position: absolute;
+  visibility: hidden;
+}

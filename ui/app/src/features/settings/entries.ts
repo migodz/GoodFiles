@@ -1,6 +1,7 @@
 import { locales } from "@goodfiles/i18n";
 import type { SettingsEntry } from "../../core/feature";
 import { useSettings } from "../../core/settings";
+import { appsSection } from "./store";
 
 /**
  * What the search finds, for rows made with `SettingRow` and the like: their names, such as
@@ -47,6 +48,11 @@ export const storedAs = {
   "settings.files.checkboxes": "folder.checkboxes",
   "settings.files.singleClick": "folder.singleClick",
 
+  "settings.index.pinyin": "settings.matchPinyin",
+  "settings.index.polyphones": "settings.matchAllReadings",
+  "settings.index.fuzzySounds": "settings.fuzzySounds",
+  "settings.index.contents": "settings.searchContents",
+
   "settings.preview.showPanel": "preview.open",
   "settings.preview.space": "preview.quickSize",
   "settings.preview.openImages": "preview.openImages",
@@ -58,6 +64,11 @@ export const storedAs = {
   "settings.preview.fonts": "preview.fonts",
   "settings.preview.autoplay": "preview.autoplay",
   "settings.preview.networkLimit": "preview.networkLimit",
+
+  "settings.privacy.recentFiles": "settings.keepRecent",
+  "settings.privacy.searchHistory": "settings.keepSearchHistory",
+  "settings.privacy.activity": "settings.historyDays",
+  "settings.privacy.protected": "settings.protectedFolders",
 } as const;
 export type StoredName = keyof typeof storedAs;
 
@@ -73,9 +84,11 @@ export const choices = {
   "settings.files.defaultView": ["list", "gallery", "columns", "timeline"],
   "settings.files.chineseSort": ["pinyin", "strokes"],
   "settings.files.listColumns": ["tags", "modified", "size", "type", "created"],
+  "settings.index.fuzzySounds": ["z/zh", "c/ch", "s/sh", "n/l", "an/ang", "en/eng", "in/ing"],
   "settings.preview.space": ["centered", "fullScreen"],
   "settings.preview.openImages": ["viewer", "defaultApp"],
   "settings.preview.autoplay": ["off", "muted", "on"],
+  "settings.privacy.protected": ["ask", "never"],
 } as const;
 
 /** Not "on" and "off", which would find every switch. */
@@ -83,12 +96,16 @@ const findable: Record<string, readonly string[]> = {
   ...choices,
   "settings.appearance.reduceMotion": ["system"],
   "settings.preview.networkLimit": ["none"],
+  "settings.privacy.activity": ["keepForever"],
 };
 
 /** Title of a group and its settings. Without a title for rows that stand alone. */
 interface Group {
   title?: string;
   rows: readonly string[];
+  /** For a group whose rows are not settings, but folders for example. */
+  description?: string;
+  choices?: readonly string[];
 }
 
 /** Entries of a page. What needs another feature is left out while that feature is missing. */
@@ -97,9 +114,9 @@ function pageEntries(groups: readonly Group[]): readonly SettingsEntry[] {
     const key = (storedAs as Record<string, string>)[id];
     return !key || hasSetting(key);
   };
-  return groups.flatMap(({ title, rows }) => [
+  return groups.flatMap(({ title, rows, ...more }) => [
     // The settings are found by the title of their group.
-    ...(title && !rows.length ? [{ id: title, label: title }] : []),
+    ...(title && !rows.length ? [{ id: title, label: title, ...more }] : []),
     ...settingsEntries(rows).map((entry) => ({
       ...entry,
       ...(title && { group: title }),
@@ -173,6 +190,61 @@ export const filesEntries = pageEntries([
     rows: ["settings.files.checkboxes", "settings.files.singleClick"],
   },
 ]);
+
+/** `id` of the card at the top of the page. It is found by what its button does. */
+export const INDEX_CARD = "index-status";
+
+export const indexEntries: readonly SettingsEntry[] = [
+  {
+    id: INDEX_CARD,
+    label: "settings.index.rebuild",
+    choices: ["settings.index.pause", "settings.index.resume"],
+  },
+  ...pageEntries([
+    {
+      title: "settings.index.sectionLocations",
+      rows: [],
+      choices: ["settings.index.addLocation"],
+    },
+    {
+      title: "settings.index.sectionPinyin",
+      rows: [
+        "settings.index.pinyin",
+        "settings.index.polyphones",
+        "settings.index.fuzzySounds",
+        "settings.index.contents",
+      ],
+    },
+  ]),
+];
+
+export const PRIVACY_CARD = "privacy-status";
+
+export const privacyEntries: readonly SettingsEntry[] = [
+  {
+    id: PRIVACY_CARD,
+    label: "settings.privacy.status.manage",
+    shown: () => appsSection() !== undefined,
+  },
+  ...pageEntries([
+    {
+      title: "settings.privacy.excluded.title",
+      rows: [],
+      description: "settings.privacy.excluded.description",
+      choices: ["settings.privacy.excluded.add"],
+    },
+    {
+      title: "settings.privacy.sectionHistory",
+      rows: [
+        "settings.privacy.recentFiles",
+        "settings.privacy.searchHistory",
+        "settings.privacy.activity",
+        "settings.privacy.clear",
+      ],
+    },
+    { title: "settings.privacy.sectionPermissions", rows: ["settings.privacy.protected"] },
+  ]),
+];
 
 /** What a file is previewed as, each with its own switch. */
 export const previewTypes = [
