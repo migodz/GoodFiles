@@ -1934,5 +1934,6 @@
   "settings.ai.cloud.keyInvalid": "API 密钥无效或已过期。",
   "settings.ai.cloud.saveFailed": "配置未能保存。请重试。",
   "settings.unavailable.cloudIncomplete": "需要先填写接口地址、密钥和模型。",
-  "toast.aiPermissionReset": "AI 读取权限已恢复为“每次询问”"
+  "toast.aiPermissionReset": "文件内容和图片画面的读取权限已恢复为“每次询问”",
+  "common.showOptions": "显示选项"
 }

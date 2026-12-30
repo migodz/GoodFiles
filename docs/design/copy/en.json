@@ -706,7 +706,7 @@
   "dialog.deleteModel.description": "This frees up {size}. You’ll need to download it again to use it.",
   "dialog.deleteModel.confirm": "Delete model",
   "dialog.removeCloud.title": "Remove the cloud model setup?",
-  "dialog.removeCloud.description": "The saved key is deleted too. You’ll need to set it up again to use it.",
+  "dialog.removeCloud.description": "This also deletes the saved key. You can set up a model again later.",
   "dialog.removeCloud.confirm": "Remove setup",
   "properties.title": "Properties",
   "properties.multiTitle": "Properties of {count, plural, one {# item} other {# items}}",
@@ -1934,5 +1934,6 @@
   "settings.ai.cloud.keyInvalid": "The API key is invalid or expired.",
   "settings.ai.cloud.saveFailed": "The settings couldn’t be saved. Try again.",
   "settings.unavailable.cloudIncomplete": "Enter the endpoint, key and model first.",
-  "toast.aiPermissionReset": "AI read permissions were reset to “Ask”"
+  "toast.aiPermissionReset": "File and image content permissions were reset to “Ask”",
+  "common.showOptions": "Show options"
 }

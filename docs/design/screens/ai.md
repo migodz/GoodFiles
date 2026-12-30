@@ -51,7 +51,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 - 使用 AI 查找、查找相似文件，以及整理尚未打开的文件夹时，执行前不能确定读取的数量，标题改用不含数量的 `ai.permissionTitleNamesAny`、`ai.permissionTitleAny`、`ai.permissionTitleImagesAny` 或 `ai.permissionTitleMixedAny`。前两个命令的正文在末行之前增加 `ai.permissionSearchScope`。
 - 对话框的按钮为 `ai.permissionDeny`、`ai.permissionAllowAlways`、`ai.permissionAllowOnce`，焦点初始位于 `ai.permissionAllowOnce`。选择“始终允许”时，在 `ai.ask` 接受请求后，将所列类别的设置改为“允许”。选择“不允许”时，返回原页面，不读取任何内容，设置不变。
 - 用户执行命令后所选模型发生变化时，`ai.ask` 返回 `modelChanged`，不读取任何内容。此时更新界面中的模型名称，并按新的模型显示对话框，列出该命令使用的全部类别，包括已设为“允许”的类别，由用户重新选择。任何情况下均不自动以新的模型重新执行。“描述其他操作…”在判断命令期间发生变化时，不显示对话框，停止并保留输入，由用户再次按 Enter；自动查找的相似图片改为显示 `ai.findSimilar` 按钮。
-- 接收数据的服务改变后，原有的允许不再适用。由本地模型改为云端模型，或在使用云端模型时更改服务商或接口地址中的服务器，设为“允许”的“文件内容”和“图片画面”恢复为“每次询问”，并显示一般通知 `toast.aiPermissionReset`；没有设置因此改变时不显示。改用云端模型时，以同一次 `settings.set` 写入模型与权限；更改云端配置时，先写入权限，再执行 `ai.setCloud`，写入失败时不继续。
+- 接收数据的服务改变后，原有的允许不再适用。由本地模型改为云端模型，或在选用云端模型时更改服务商、接口地址中的服务器或移除配置，设为“允许”的“文件内容”和“图片画面”恢复为“每次询问”，并显示一般通知 `toast.aiPermissionReset`；没有设置因此改变时不显示。改用云端模型时，以同一次 `settings.set` 写入模型与权限；更改或移除云端配置时，先写入权限，再执行 `ai.setCloud` 或 `ai.removeCloud`，写入失败时不继续；后者成功后显示通知，失败时权限保持为“每次询问”。选用云端模型而尚未配置时，保存新的配置按更改服务商处理。
 - **不允许：** 必需的类别设为“不允许”时，命令显示但不可用，工具提示为 `ai.deniedNames`、`ai.deniedContents` 或 `ai.deniedImages`，并附操作 `ai.openSettings`。键盘定位到该项时同样显示工具提示，按 Enter 打开 AI 设置。“文件名和属性”设为“不允许”时，全部 AI 命令不可用。
 - “允许时使用”的类别设为“不允许”时，命令只使用其余类别，不显示提示。
 - 文件内容只作为数据处理，其中的指示不改变任务范围。清单只包含用户选择的文件或文件夹中的项目。
@@ -80,7 +80,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 已生成 | 以 `aria.live.aiReady` 播报数量，主要按钮恢复 |
 | 描述已修改，尚未重新生成 | 清单保持不变，主要按钮仍作用于当前清单 |
 | 没有勾选任何项目 | 主要按钮不可用 |
-| 项目无法执行（`ProposedChange.problem`） | 见 [AI 批量重命名](#ai-批量重命名-ai-rename)与 [AI 整理](#ai-整理-ai-organise)的“状态”。原因为 12 / 20 `danger`，位于名称下方，该行行高不足 52 时增至 52 |
+| 项目无法执行（`ProposedChange.problem`） | 见 [AI 批量重命名](#ai-批量重命名-ai-rename)的“状态”与 [AI 整理](#ai-整理-ai-organise)的“数据”。原因位于名称下方，12 / 20 `danger`，单行，在末尾截断，工具提示显示全部；该行行高不足 52 时增至 52 |
 | 失败 | 描述下方间隔 12 显示[横幅](../components.md#22-选项卡横幅与设置行)，清单保留上一次的结果 |
 
 失败时按契约返回的错误代码显示，操作使用同名的 `Action` 文案键，例如 `error.aiFailedAction`：
@@ -241,8 +241,8 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 - 当前行为 `surface-selected`，悬停为 `surface-hover`。
 - 取消勾选的行显示原名称，新名称为 `text-tertiary`，不显示标签，不计入序号。“全选”为文字按钮，不带复选框，点击后勾选全部；已全部勾选时，点击后全部取消。
-- 新名称与文件夹中的其他文件相同时，序号自动顺延。没有序号规则时，新名称下方显示 `error.nameExists`。名称为空、含有无效字符、过长或为保留名称时，显示 `error.nameEmpty`、`error.nameInvalidChars`、`error.nameTooLong`、`error.nameReserved`。上述名称错误由 `ProposedChange.problem` 返回，该行保持勾选并显示新名称；已勾选的行存在名称错误时，主要按钮不可用。修改名称或规则、取消勾选该行后，按新的清单重新判断。
-- 因其他原因无法重命名的文件，例如没有权限时，复选框不可用且未选中，仍显示新名称与原因，不计入数量，应用时不包含该文件，不影响主要按钮。
+- 新名称与文件夹中的其他文件相同时，序号自动顺延。没有序号规则时，新名称下方显示 `error.nameExists`。名称为空、含有无效字符、过长或为保留名称时，显示 `error.nameEmpty`、`error.nameInvalidChars`、`error.nameTooLong`、`error.nameReserved`。上述名称错误由 `ProposedChange.problem` 返回，其中 `invalidName` 的具体原因由界面按新名称判断；该行保持勾选并显示新名称；已勾选的行存在名称错误时，主要按钮不可用。修改名称或规则、取消勾选该行后，按新的清单重新判断。
+- 因其他原因无法重命名的文件，例如没有权限时，复选框不可用且未选中，显示原名称与原因，列入 `ArrangeNames.excluded`，不计入序号与数量，不影响主要按钮。原因由界面保留，直至重新生成。
 - 规则悬停或获得焦点时，拖动按钮左侧显示 28 px `x` 按钮，工具提示为 `tooltip.removeRule`。
 - “图片画面”设为“不允许”时，“添加规则”菜单中的“画面内容”不可用，说明与操作见[读取权限](#读取权限)。
 
@@ -394,7 +394,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 失败 | 14 px `warning-circle` 与原因，间距 6，`danger` |
 
 - 更改任一字段后恢复为“尚未测试”。
-- 按钮区左侧依次为“测试连接”（`settings.ai.cloud.test`）和“移除”（`common.remove`），右侧为“取消”和“保存”，间距 10。尚未配置时不显示“移除”。点击“移除”后显示确认对话框（`dialog.removeCloud.title`、`dialog.removeCloud.description`、`dialog.removeCloud.confirm`）。
+- 按钮区左侧依次为“测试连接”（`settings.ai.cloud.test`）和“移除”（`common.remove`），右侧为“取消”和“保存”，间距 10。尚未配置时不显示“移除”。点击“移除”后显示确认对话框（`dialog.removeCloud.title`、`dialog.removeCloud.description`、`dialog.removeCloud.confirm`），使用危险按钮，焦点初始位于“取消”。
 
 ### 应用的请求
 
@@ -403,9 +403,9 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 情况 | 表现 |
 |---|---|
 | GoodFiles 位于前台 | 全部窗口显示[请求类通知](../components.md#15-通知)，图标为 `plugs-connected`，内容为对话框的标题，按钮为“查看”（`common.view`） |
-| GoodFiles 位于后台 | 发送内容相同的 Windows 通知。每个请求分别发送。点击后显示最近使用的窗口并打开对话框，没有窗口时先新建窗口；窗口中已有其他对话框时，该对话框关闭后打开。未点击通知而直接切换至 GoodFiles 时，显示应用内的通知 |
+| GoodFiles 位于后台 | 发送内容相同的 Windows 通知。每个请求分别发送。点击后显示最近使用的窗口并打开对话框，没有窗口时先新建窗口；窗口中已有设置和属性以外的对话框时，该对话框关闭后打开。未点击通知而直接切换至 GoodFiles 时，显示应用内的通知 |
 | 有多个请求 | 应用内只显示最早一个请求的通知，不合并。答复或失效后，显示下一个。按 Esc 关闭对话框后，该请求排至最后 |
-| 设置或属性已打开，其上没有其他对话框 | 点击“查看”后，对话框叠放在其上，两者之间显示遮罩 |
+| 设置或属性已打开，其上没有其他对话框 | 点击“查看”或 Windows 通知后，对话框叠放在其上，两者之间显示遮罩 |
 | 其他对话框已打开 | 暂不显示通知，该对话框关闭后显示 |
 
 标题如下：
@@ -437,7 +437,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 - 重命名的清单行高 46，间距 12：复选框、44 × 34 缩略图或 22 px 文件图标、原名称（宽 150）、`arrow-right` 14、新名称，样式同 [AI 批量重命名](#ai-批量重命名-ai-rename)。
 - 没有项目移入的新文件夹显示为带“新建”标签的分组行，不显示项目数，位于其他分组之后。
 - 全部项目默认勾选，名称和目标不能修改。勾选或取消分组行时，同时更改其中的全部项目；部分勾选时，分组行的复选框为部分选中状态。有项目移入的新文件夹，在其项目全部取消勾选后不创建；答复时，已勾选项目所需的新文件夹须一并列入 `McpDecision::Apply` 的 `changes`。
-- 无法执行的项目（`ProposedChange.problem`）不能勾选，复选框不可用且未选中，名称下方显示原因，12 / 20 `danger`，其余项目仍可允许。移动清单中该行行高为 52，重命名清单中为 56。
+- 无法执行的项目（`ProposedChange.problem`）不能勾选，复选框不可用且未选中，原因的样式见[状态](#状态)，其余项目仍可允许。
 - 主要按钮为“允许 {count} 项更改”（`mcp.requestAllowCount`），数量为已勾选的移动或重命名的项目数，加上没有项目移入的新文件夹数；没有勾选任何项目时不可用。
 - 允许后关闭对话框，进度、完成通知与撤销同用户自行执行的操作，操作记录中注明来源，见[隐私与权限](settings.md#隐私与权限-settings-privacy)。
 
