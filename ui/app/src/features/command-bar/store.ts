@@ -404,7 +404,7 @@ export function run(item: Item, how: How = "open"): void {
 function openFile({ path, type }: FileItem): void {
   if (type === "folder") navigate.to({ kind: "folder", path });
   else {
-    call("shell.open", { items: [{ kind: "path", path }], app: null, elevated: false })
+    call("shell.open", { items: [{ kind: "path", path }], app: null })
       .then(() => call("library.recordOpened", { paths: [path] }).catch(() => undefined))
       .catch(showError);
   }
