@@ -23,7 +23,7 @@ import { SearchNotice, useNoticeText } from "../search/notice";
 import css from "./command-bar.module.css";
 import type { ActionItem, Item } from "./items";
 import { loadPictures } from "./pictures";
-import { parentFolder } from "./place-text";
+import { beginningOf, parentFolder } from "./place-text";
 import { Preview } from "./preview";
 import { Row } from "./row";
 import {
@@ -278,13 +278,12 @@ function Content({ input }: { input: RefObject<HTMLInputElement | null> }) {
   const spoken = useNoticeText(
     notice?.kind === "rebuilding" ? { ...notice, progress: null } : notice,
   );
-  // The button that had the keyboard can be gone with its notice.
-  // biome-ignore lint/correctness/useExhaustiveDependencies: each notice counts
+  // Each time, as the button that had the keyboard can be gone with its notice or the whole list.
   useLayoutEffect(() => {
     if (useCommandBar.getState().open && document.activeElement === document.body) {
       input.current?.focus();
     }
-  }, [notice]);
+  });
   const settled = shown !== null && !more && !searching;
   return (
     <>
@@ -361,6 +360,15 @@ function Results() {
     };
   }, [items, open]);
 
+  // The rows move with it, without a transition.
+  const kind = notice?.kind;
+  const moved = useRef({ kind, at: Number.NEGATIVE_INFINITY });
+  useLayoutEffect(() => {
+    if (kind !== moved.current.kind) moved.current = { kind, at: performance.now() };
+  }, [kind]);
+  /** The press may have been meant for the row that was there before. */
+  const missed = useRef(false);
+
   // Counted, not named by their item: the next results are drawn into the same rows.
   let index = 0;
   return (
@@ -377,7 +385,18 @@ function Results() {
               {t("command-bar.clearHistory")}
             </button>
           )}
-          <div id={LIST} role="listbox" aria-label={t("command-bar.results")}>
+          <div
+            id={LIST}
+            role="listbox"
+            aria-label={t("command-bar.results")}
+            onPointerDownCapture={() => {
+              missed.current = performance.now() - moved.current.at < MOVED_MS;
+            }}
+            onClickCapture={(event) => {
+              if (missed.current) event.stopPropagation();
+              missed.current = false;
+            }}
+          >
             {groups.map(({ id, items: rows }) => (
               <div key={id} role="group" aria-labelledby={`command-bar-group-${id}`}>
                 <h2 id={`command-bar-group-${id}`} className={css.heading}>
@@ -403,6 +422,9 @@ function Results() {
   );
 }
 
+/** So long the mouse chooses nothing. */
+const MOVED_MS = 500;
+
 const REST_MS = Number.parseInt(tokens.delay.preview, 10);
 
 /** So much of a long search fits in the title. */
@@ -416,11 +438,7 @@ function Nothing({ asked, said }: { asked: Asked; said: string | null }) {
   );
   const locations = useLocations(({ items }) => items);
   const { within } = asked.conditions;
-  const letters = [...asked.text.trim()];
-  const query =
-    letters.length > TITLE_LENGTH
-      ? `${letters.slice(0, TITLE_LENGTH).join("")}…`
-      : letters.join("");
+  const query = beginningOf(asked.text.trim(), TITLE_LENGTH);
   const scroller = useRef<HTMLDivElement>(null);
   const items = itemsOf(groups);
   const at = items.findIndex(({ key }) => key === current);
@@ -558,23 +576,23 @@ function Footer() {
   );
   // While the list still belongs to an earlier text, Enter waits for the new one.
   const item = behind ? undefined : itemsOf(groups).find(({ key }) => key === current);
+  const hints = focused ? conditionHints(opened, set) : hintsFor(item, { typed, stopped });
+  const [last, ...others] = hints.toReversed();
+  const hint = ([keys, label]: [string, string]) => (
+    <span key={label} className={css.hint}>
+      <Keys shortcut={keys} />
+      <span>{t(`command-bar.key.${label}`)}</span>
+    </span>
+  );
   return (
     <footer className={css.footer}>
       <span className={css.count}>
         {behind ? <Searching /> : shown === null ? <Start /> : <Count />}
         <Ignored />
       </span>
-      {/* From right to left, so that the first ones go when there is no room. */}
-      <span className={css.hints}>
-        {(focused ? conditionHints(opened, set) : hintsFor(item, { typed, stopped }))
-          .toReversed()
-          .map(([keys, label]) => (
-            <span key={label} className={css.hint}>
-              <Keys shortcut={keys} />
-              <span>{t(`command-bar.key.${label}`)}</span>
-            </span>
-          ))}
-      </span>
+      {/* The first ones go when there is no room, the last one never does. */}
+      <span className={css.hints}>{others.map(hint)}</span>
+      {last && hint(last)}
     </footer>
   );
 }
@@ -615,7 +633,7 @@ function Searching() {
   return (
     <>
       <Spinner />
-      {t("command-bar.searching")}
+      <span>{t("command-bar.searching")}</span>
     </>
   );
 }
@@ -626,7 +644,7 @@ function Start() {
   return (
     <>
       <Info size={15} aria-hidden />
-      {t(contents ? "command-bar.action.searchContentsText" : "command-bar.hint")}
+      <span>{t(contents ? "command-bar.action.searchContentsText" : "command-bar.hint")}</span>
     </>
   );
 }

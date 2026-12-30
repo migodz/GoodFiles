@@ -152,44 +152,101 @@ test("what is ready before the others still counts in the progress", () => {
   expect(indexNotice(useIndex.getState(), null)).toEqual({ kind: "rebuilding", progress: 0.5 });
 });
 
-/** How often it is said that the index is rebuilt after these states of C:. */
-function rebuilt(states: IndexedLocation[][], more = {}): number {
-  tell([at("C:\\", "failed"), at("D:\\", "failed")]);
+const [c, d] = ["C:\\", "D:\\"];
+type States = [c: IndexState, d: IndexState];
+
+/** How often it is said that the index is rebuilt, when the locations have these states. */
+function rebuilt(paths: string[], [before, ...states]: States[], more = {}): number {
+  const both = ([one, other]: States) => [at(c, one), at(d, other)];
+  tell(both(before as States));
   let count = 0;
   const stop = useNotice.subscribe(() => {
     count += 1;
   });
-  askRebuild(["C:\\"]);
+  askRebuild(paths);
   void rebuild();
-  for (const locations of states) tell(locations, more);
+  for (const each of states) tell(both(each), more);
   stop();
   return count;
 }
 
 test("it is said once when what was meant is rebuilt, however fast", () => {
-  const d = at("D:\\", "failed");
-  const ready = [at("C:\\", "ready"), d];
-  expect(rebuilt([[at("C:\\", "failed"), d], [at("C:\\", "rebuilding"), d], ready])).toBe(1);
-  expect(rebuilt([[at("C:\\", "building"), d], ready, ready])).toBe(1);
-  expect(rebuilt([ready])).toBe(1);
-  // The one before is not waited for any more.
-  expect(rebuilt([[at("C:\\", "rebuilding"), d]])).toBe(0);
-  expect(rebuilt([[at("C:\\", "rebuilding"), d], ready])).toBe(1);
+  const from: States = ["failed", "failed"];
+  const ready: States = ["ready", "failed"];
+  expect(rebuilt([c], [from, from, ["rebuilding", "failed"], ready])).toBe(1);
+  expect(rebuilt([c], [from, ["building", "failed"], ready, ready])).toBe(1);
+  expect(rebuilt([c], [from, ready])).toBe(1);
 });
 
-test("nothing is said when the rebuilding fails or does not go on", () => {
-  const [began, d] = [at("C:\\", "rebuilding"), at("D:\\", "ready")];
-  for (const state of ["failed", "offline", "paused"] as const) {
-    expect(
-      rebuilt([
-        [began, d],
-        [at("C:\\", state), d],
-        [at("C:\\", state), d],
-      ]),
-    ).toBe(0);
+test("several locations can begin and end one after the other", () => {
+  const states: States[] = [
+    ["failed", "failed"],
+    ["rebuilding", "failed"],
+    ["ready", "failed"],
+    ["ready", "rebuilding"],
+  ];
+  expect(rebuilt([c, d], states)).toBe(0);
+  expect(rebuilt([c, d], [...states, ["ready", "ready"]])).toBe(1);
+  expect(rebuilt([], [...states, ["ready", "ready"]])).toBe(1);
+});
+
+test("what is not connected does not count when everything is rebuilt", () => {
+  const states: States[] = [
+    ["ready", "offline"],
+    ["rebuilding", "offline"],
+    ["ready", "offline"],
+  ];
+  expect(rebuilt([], states)).toBe(1);
+});
+
+test("rebuilding can be paused before it is done", () => {
+  const states: States[] = [
+    ["failed", "ready"],
+    ["rebuilding", "ready"],
+    ["paused", "ready"],
+  ];
+  expect(rebuilt([c], states, { paused: true })).toBe(0);
+  expect(rebuilt([c], [...states, ["rebuilding", "ready"], ["ready", "ready"]])).toBe(1);
+});
+
+test("nothing is said when the rebuilding fails, or the location is gone", () => {
+  for (const end of ["failed", "offline"] as const) {
+    const states: States[] = [
+      ["failed", "ready"],
+      ["rebuilding", "ready"],
+      [end, "ready"],
+    ];
+    expect(rebuilt([c], [...states, ["ready", "ready"]])).toBe(0);
   }
-  expect(rebuilt([[began, d], [d]])).toBe(0);
-  expect(rebuilt([[at("C:\\", "ready"), d]], { paused: true })).toBe(0);
+  expect(
+    rebuilt(
+      [c],
+      [
+        ["failed", "ready"],
+        ["rebuilding", "ready"],
+      ],
+    ),
+  ).toBe(0);
+  const said = vi.fn();
+  const stop = useNotice.subscribe(said);
+  tell([at(d, "ready")]);
+  tell([at(c, "ready"), at(d, "ready")]);
+  stop();
+  expect(said).not.toHaveBeenCalled();
+});
+
+test("rebuilding again is said once", () => {
+  tell([at(c, "failed")]);
+  const said = vi.fn();
+  const stop = useNotice.subscribe(said);
+  for (let i = 0; i < 2; i++) {
+    askRebuild([c]);
+    void rebuild();
+  }
+  tell([at(c, "rebuilding")]);
+  tell([at(c, "ready")]);
+  stop();
+  expect(said).toHaveBeenCalledTimes(1);
 });
 
 test("adding a folder keeps all other locations and what is left out", async () => {

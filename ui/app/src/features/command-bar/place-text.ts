@@ -30,6 +30,12 @@ export function placeText(folder: string, locations: readonly Location[]): strin
   return short.join(" / ");
 }
 
+/** So many letters of it, and a sign that there are more. */
+export function beginningOf(text: string, most: number): string {
+  const letters = [...text];
+  return letters.length > most ? `${letters.slice(0, most).join("")}…` : text;
+}
+
 /**
  * A name that is too long for its place, without its middle: the end tells versions apart and
  * shows the type. `room` counts letters; Chinese characters take twice as much.

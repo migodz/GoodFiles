@@ -28,7 +28,7 @@
   "command-bar.group.recent": "最近打开",
   "command-bar.group.settings": "设置",
   "command-bar.hint": "输入内容即可同时搜索文件、命令和设置",
-  "command-bar.ignored": "未识别的条件：{conditions}",
+  "command-bar.ignored": "未生效的条件：{conditions}",
   "command-bar.itemsSize": "{count} 个项目，{size}",
   "command-bar.key.change": "更改",
   "command-bar.key.clear": "清除",

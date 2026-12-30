@@ -91,7 +91,7 @@ test("without the index, nothing found still says where was searched", async ({ 
 
 test("conditions that are not understood are named once typing has stopped", async ({ page }) => {
   await start(page, { bar: "xmjh" });
-  const said = bar(page).locator("footer").getByText("未识别的条件：日期:近期、大小:较大");
+  const said = bar(page).locator("footer").getByText("未生效的条件：日期:近期、大小:较大");
   await expect(options(page)).toHaveCount(8);
   await page.clock.install();
   await page.clock.pauseAt(Date.now() + 60_000);
@@ -113,13 +113,24 @@ test("what was said about conditions does not come back while a search is slow",
   page,
 }) => {
   await start(page, { bar: "xmjh 日期:近期", state: "search-slow" });
-  const said = bar(page).locator("footer").getByText("未识别的条件：日期:近期");
+  const said = bar(page).locator("footer").getByText("未生效的条件：日期:近期");
   await expect(said).toBeVisible();
   await page.keyboard.press("Control+a");
   await page.keyboard.type("xmjh");
   await page.waitForTimeout(750);
-  await expect(bar(page).locator("footer").getByText("正在搜索").first()).toBeVisible();
-  await expect(said).toHaveCount(0);
+  // At once, as it goes with the next results anyway.
+  expect(await bar(page).locator("footer").getByText("正在搜索").count()).toBeGreaterThan(0);
+  expect(await said.count()).toBe(0);
+});
+
+test("one condition is named in full in the smallest window", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 560 });
+  await start(page, { bar: "xmjh date:soon size:large", lang: "en" });
+  const footer = page.locator("footer");
+  const said = footer.getByText("Conditions not applied: date:soon and size:large");
+  await expect(said).toBeVisible();
+  expect(await said.evaluate((text) => text.scrollWidth <= text.clientWidth)).toBe(true);
+  await expect(footer.getByText("Open", { exact: true })).toBeInViewport({ ratio: 1 });
 });
 
 for (const size of [
@@ -132,7 +143,7 @@ for (const size of [
       bar: "xmjh 日期:近期 大小:较大 color:verylongvaluethatdoesnotfit 标签:没有这个标签",
     });
     const footer = bar(page).locator("footer");
-    await expect(footer.getByText("未识别的条件")).toBeVisible();
+    await expect(footer.getByText("未生效的条件")).toBeVisible();
     const count = await footer.getByText("8 项结果", { exact: true }).boundingBox();
     expect(count?.height).toBeLessThan(24);
     await expect(footer.getByText("打开", { exact: true })).toBeInViewport();
@@ -146,6 +157,30 @@ test("the field gets the keyboard when a notice goes with its button", async ({ 
   await expect(page.getByRole("button", { name: "编入索引" })).toBeFocused();
   await expect(bar(page).locator("strong", { hasText: "无法读取" })).toBeVisible();
   await expect(field(page)).toBeFocused();
+});
+
+test("the field gets the keyboard when nothing is found after all", async ({ page }) => {
+  await start(page, { bar: "htzx", within: "\\\\nas\\studio" });
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "编入索引" })).toBeFocused();
+  await expect(bar(page).getByText("搜索范围为“Studio NAS”及其子文件夹。")).toBeVisible();
+  await expect(field(page)).toBeFocused();
+});
+
+test("a press just after a notice has moved the rows chooses nothing", async ({ page }) => {
+  await start(page, { bar: "xmjh", state: "index-paused" });
+  await expect(options(page)).toHaveCount(8);
+  await page.clock.install();
+  await page.clock.pauseAt(Date.now() + 60_000);
+  await page.getByRole("button", { name: "继续索引" }).click();
+  await expect(bar(page).locator("strong", { hasText: "索引已暂停" })).toHaveCount(0);
+  await page.clock.runFor(400);
+  await options(page).nth(1).click();
+  await expect(bar(page)).toBeVisible();
+  await page.clock.runFor(200);
+  await options(page).nth(1).click();
+  await expect(bar(page)).toBeHidden();
 });
 
 test("a search that failed is tried again with Enter", async ({ page }) => {

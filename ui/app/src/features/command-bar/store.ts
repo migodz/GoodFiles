@@ -2,7 +2,7 @@
 import type { RecentItem, SearchResults, TextMatch } from "@goodfiles/contracts";
 import type { Translator } from "@goodfiles/i18n";
 import tokens from "@goodfiles/tokens/tokens.json";
-import { FileMagnifyingGlass, GlobeHemisphereEast, WarningCircle } from "@phosphor-icons/react";
+import { FileMagnifyingGlass, GlobeHemisphereEast } from "@phosphor-icons/react";
 import { flushSync } from "react-dom";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
@@ -24,6 +24,7 @@ import {
   remedyOf,
   useIndex,
 } from "../search/index-status";
+import { NOTICE_ICONS } from "../search/notice";
 import { type Query, SearchSession } from "../search/session";
 import { followTags } from "../search/tags";
 import { candidatesOf } from "../settings/search";
@@ -453,7 +454,7 @@ function actionsFor({ text, conditions, contents }: Asked, notice: Notice | null
             kind: "action",
             key: `action:${remedy}`,
             id: remedy,
-            icon: WarningCircle,
+            icon: NOTICE_ICONS[notice.kind],
             shortcut: undefined,
           } as const,
         ]
@@ -552,13 +553,13 @@ async function search(): Promise<void> {
       failed: stopped,
       ...withResults({ failed: stopped, incomplete, skipped, more }, now, groups),
     });
-    // It can have become ready before the results came.
-    searchIfReady();
   };
   const [answer, texts] = await Promise.allSettled([
     files.run(queryFor(now), (later) => {
       found = later;
-      if (matches) show();
+      if (!matches || mine !== request) return;
+      show();
+      searchIfReady();
     }),
     candidates.length > 0
       ? call("search.matchTexts", { text, candidates: candidates.map((item) => item.text) })
@@ -574,6 +575,8 @@ async function search(): Promise<void> {
   waiting = null;
   // With a part missing, the first result can be something else than what is meant.
   if (how && !getState().failed) runCurrent(how);
+  // It can have become ready before the results came.
+  if (mine === request) searchIfReady();
 }
 
 /** Moves the current item, around the ends. */

@@ -21,7 +21,7 @@
   "search.modified.to": "End date",
   "search.modified.today": "Today",
   "search.modified.until": "Until {day}",
-  "search.notice.failed": "The index couldn’t be updated, so search results may be incomplete. Rebuild it.",
+  "search.notice.failed": "The index couldn’t be updated. Search results may be incomplete.",
   "search.notice.notIndexed": "“{folder}” isn’t indexed, so searching takes longer.",
   "search.notice.paused": "Indexing is paused. Search results may be incomplete.",
   "search.notice.rebuilding": "Rebuilding the index, {percent} done. Search results may be out of date.",

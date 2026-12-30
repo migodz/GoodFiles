@@ -28,7 +28,7 @@
   "command-bar.group.recent": "Recently opened",
   "command-bar.group.settings": "Settings",
   "command-bar.hint": "Type to search files, commands and settings",
-  "command-bar.ignored": "Conditions not recognized: {conditions}",
+  "command-bar.ignored": "Conditions not applied: {conditions}",
   "command-bar.itemsSize": "{count, plural, one {# item} other {# items}}, {size}",
   "command-bar.key.change": "Change",
   "command-bar.key.clear": "Clear",

@@ -37,6 +37,8 @@ const locationsOf = ({ locations }: IndexStatus): IndexedLocation[] =>
   locations.filter(({ enabled, partOf }) => enabled && partOf === null);
 
 const UNFINISHED: ReadonlySet<IndexState> = new Set(["notIndexed", "building", "rebuilding"]);
+/** Neither ready nor given up. */
+const GOES_ON: ReadonlySet<IndexState> = new Set(["updating", "paused"]);
 const isBusy = ({ state }: IndexedLocation) => UNFINISHED.has(state) || state === "updating";
 
 /** The locations that a search in this folder looks at. */
@@ -92,9 +94,8 @@ const PATIENCE_MS = 300;
 /** Locations that have only just begun, with the state that they are shown with until then. */
 const held = new Map<string, { state: IndexState; timer: ReturnType<typeof setTimeout> }>();
 
-function show(): void {
-  const { latest, batch } = useIndex.getState();
-  if (!latest) return;
+function show(latest: IndexStatus): void {
+  const { batch } = useIndex.getState();
   const locations = latest.locations.map((location) => {
     const before = held.get(location.path);
     return before ? { ...location, state: before.state } : location;
@@ -102,7 +103,7 @@ function show(): void {
   const status = { ...latest, locations };
   const working = locationsOf(status).filter(({ state }) => UNFINISHED.has(state));
   const together = working.length > 0 ? [...batch, ...working.map(({ path }) => path)] : [];
-  useIndex.setState({ status, batch: new Set(together) });
+  useIndex.setState({ latest, status, batch: new Set(together) });
 }
 
 function receive(latest: IndexStatus): void {
@@ -116,13 +117,12 @@ function receive(latest: IndexStatus): void {
     } else if (before && !isBusy(before) && !held.has(path)) {
       const timer = setTimeout(() => {
         held.delete(path);
-        show();
+        show(useIndex.getState().latest ?? latest);
       }, PATIENCE_MS);
       held.set(path, { state: before.state, timer });
     }
   }
-  useIndex.setState({ latest });
-  show();
+  show(latest);
 }
 
 let followed = false;
@@ -172,22 +172,31 @@ export const askRebuild = (paths: readonly string[] = []): void =>
 
 let stopWaiting: () => void = () => undefined;
 
-/** Says when these locations are rebuilt. Not when that has failed, or does not go on. */
+/** Says when these locations are rebuilt, which can go on after a pause. Not when it has failed. */
 function waitForRebuilt(paths: readonly string[]): () => void {
-  const targets = (status: IndexStatus | null) =>
-    status ? locationsOf(status).filter(({ path }) => !paths.length || paths.includes(path)) : [];
-  const statesNow = () => targets(useIndex.getState().latest).map(({ state }) => state);
-  const before = statesNow().join();
-  let began = false;
+  const statesIn = (status: IndexStatus | null) =>
+    new Map(status ? locationsOf(status).map(({ path, state }) => [path, state]) : []);
+  const before = statesIn(useIndex.getState().latest);
+  const targets = [...before.keys()].filter((path) =>
+    // What is not connected is not rebuilt with the rest.
+    paths.length > 0 ? paths.includes(path) : before.get(path) !== "offline",
+  );
+  // Each begins in its own time.
+  const began = new Set<string>();
   const stop = useIndex.subscribe(({ latest }, { latest: last }) => {
     if (latest === last) return;
-    const states = statesNow();
-    if (states.join() !== before) began = true;
-    const paused = latest?.paused === true;
-    if (!paused && (!began || targets(latest).some(isBusy))) return;
+    const states = statesIn(latest);
+    const left = targets.filter((path) => states.has(path));
+    for (const path of left) if (states.get(path) !== before.get(path)) began.add(path);
+    const isOver = (path: string) => {
+      const state = states.get(path);
+      return began.has(path) && state && !UNFINISHED.has(state) && !GOES_ON.has(state);
+    };
+    if (!left.every(isOver)) return;
     stop();
-    const ready = states.length > 0 && states.every((state) => state === "ready");
-    if (ready && !paused) showNotice({ kind: "info", text: "search.rebuilt" });
+    if (left.length > 0 && left.every((path) => states.get(path) === "ready")) {
+      showNotice({ kind: "info", text: "search.rebuilt" });
+    }
   });
   return stop;
 }

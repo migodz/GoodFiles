@@ -622,6 +622,16 @@ test("the search goes on when the index was ready before its results came", asyn
   expect(sent("search.query")).toHaveLength(2);
 });
 
+test("Enter before the results opens the first one, also when the search goes on", async () => {
+  indexIs("building");
+  openCommandBar({ text: "a" });
+  runCurrent();
+  indexIs("ready");
+  await answerIncomplete();
+  expect(useCommandBar.getState().open).toBe(false);
+  expect(sent("shell.open")).toHaveLength(1);
+});
+
 test("while something else is typed, the search before is not repeated", async () => {
   indexIs("building");
   openCommandBar({ text: "a" });

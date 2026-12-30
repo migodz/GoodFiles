@@ -1,0 +1,8 @@
+/* Signs of all sizes take the same room. */
+.sign {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+}

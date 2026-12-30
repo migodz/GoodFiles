@@ -21,7 +21,7 @@
   "search.modified.to": "结束日期",
   "search.modified.today": "今天",
   "search.modified.until": "截至 {day}",
-  "search.notice.failed": "索引未能更新，搜索结果可能不完整。请重建索引。",
+  "search.notice.failed": "索引未能更新，搜索结果可能不完整。",
   "search.notice.notIndexed": "“{folder}”未编入索引，搜索所需时间会增加。",
   "search.notice.paused": "索引已暂停，搜索结果可能不完整。",
   "search.notice.rebuilding": "正在重建索引，已完成 {percent}。搜索结果可能不是最新。",

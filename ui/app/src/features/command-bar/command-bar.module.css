@@ -129,13 +129,8 @@
 
 .banner > div > div {
   padding: 12px 12px 12px 14px;
-  gap: 14px;
+  gap: 12px;
   border-radius: var(--radius-preview);
-}
-
-.banner svg {
-  width: 20px;
-  height: 20px;
 }
 
 .banner strong {
@@ -303,8 +298,9 @@
 
 .count {
   display: flex;
-  flex: none;
+  flex: 0 1 auto;
   align-items: center;
+  min-width: 0;
   gap: 7px;
   font-variant-numeric: tabular-nums;
 }
@@ -314,40 +310,37 @@
   white-space: nowrap;
 }
 
+/* Also there without a text, for screen readers to notice when it gets one. */
 .count > .ignored {
   flex: 0 1 auto;
-  margin-left: 5px;
   overflow: hidden;
   color: var(--text-secondary);
   text-overflow: ellipsis;
 }
 
-.count > .ignored:empty {
-  display: none;
+.count > .ignored:not(:first-child) {
+  margin-left: 5px;
 }
 
-/* What does not fit wraps to a line below, which is cut off. */
+/* From right to left. What does not fit wraps to a line below, which is cut off. */
 .hints {
   display: flex;
-  flex: 1;
+  flex: 1 1 0;
   flex-flow: row-reverse wrap;
   min-width: 0;
   height: 22px;
+  /* The space before the last one is in `::before`. */
+  margin-right: -18px;
   /* Room for the outlines of the keys. */
-  margin-right: -1px;
-  padding: 1px;
+  padding: 1px 0 1px 1px;
   overflow: hidden;
   gap: 18px;
 }
 
-/* What was not understood gets the room that the keys leave. */
-.count:has(> .ignored:not(:empty)) {
-  flex: 1 1 0;
-  min-width: 40%;
-}
-
-.count:has(> .ignored:not(:empty)) + .hints {
-  flex: 0 1 auto;
+/* Something fills the first line, so that even a single one can wrap out of sight. */
+.hints::before {
+  content: "";
+  height: 100%;
 }
 
 .hint {
