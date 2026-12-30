@@ -175,7 +175,13 @@ fn entries_of_an_extension_arrive(place: &Place) {
     let verbs = &menu.verbs;
     let run = find(verbs, "运行测试...");
     assert!(run.enabled && run.children.is_empty());
-    find(verbs, "自绘的条目");
+    for label in ["运行测试...", "自绘的条目"] {
+        let icon = find(verbs, label).icon.as_deref().unwrap();
+        assert!(
+            icon.starts_with("data:image/png;base64,"),
+            "{label}: {icon}"
+        );
+    }
     let group = find(verbs, "测试 & 分组");
     let children: Vec<_> = group
         .children

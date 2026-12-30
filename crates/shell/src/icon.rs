@@ -76,6 +76,25 @@ fn found(location: &str, index: i32) -> Option<String> {
     Some(address(&png.ok()?))
 }
 
+/// A picture of blue, green, red and opacity for each pixel, from the top. Needs an apartment.
+pub fn of_pixels(width: u32, height: u32, pixels: &[u8]) -> Option<String> {
+    let encode = || {
+        let factory = factory()?;
+        // SAFETY: a plain call, which checks the size of the buffer and copies it.
+        let picture = unsafe {
+            factory.CreateBitmapFromMemory(
+                width,
+                height,
+                &GUID_WICPixelFormat32bppBGRA,
+                width * 4,
+                pixels,
+            )
+        }?;
+        small(&factory, &picture.cast()?)
+    };
+    Some(address(&encode().ok()?))
+}
+
 /// The icon of a type of file. Needs an apartment.
 pub fn of_type(extension: &str) -> Option<String> {
     let mut info = SHFILEINFOW::default();
@@ -121,18 +140,25 @@ fn smaller(file: &Path) -> Result<Vec<u8>> {
             GENERIC_READ,
             WICDecodeMetadataCacheOnDemand,
         )?;
-        let picture = decoder.GetFrame(0)?;
+        small(&factory, &decoder.GetFrame(0)?.cast()?)
+    }
+}
+
+/// Encodes a picture no larger than it is drawn.
+fn small(factory: &IWICImagingFactory, picture: &IWICBitmapSource) -> Result<Vec<u8>> {
+    // SAFETY: plain calls on live objects of this thread.
+    unsafe {
         let (mut width, mut height) = (0, 0);
         picture.GetSize(&mut width, &mut height)?;
         let longest = width.max(height);
         if longest <= SIZE {
-            return encoded(&factory, &picture.cast()?);
+            return encoded(factory, picture);
         }
         let scaler = factory.CreateBitmapScaler()?;
         let side = |side: u32| (side * SIZE / longest).max(1);
         let (width, height) = (side(width), side(height));
-        scaler.Initialize(&picture, width, height, WICBitmapInterpolationModeFant)?;
-        encoded(&factory, &scaler.cast()?)
+        scaler.Initialize(picture, width, height, WICBitmapInterpolationModeFant)?;
+        encoded(factory, &scaler.cast()?)
     }
 }
 

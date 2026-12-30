@@ -5,6 +5,7 @@ mod calls;
 mod entries;
 mod open;
 mod own;
+mod picture;
 
 use crate::items;
 use calls::{Opening, ReadMenu, Subject};

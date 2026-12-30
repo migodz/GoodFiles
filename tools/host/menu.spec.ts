@@ -64,6 +64,7 @@ test("entries of other applications arrive without those of Windows", async () =
     const labels = JSON.stringify(verbs.map(({ label, children }) => [label, children.length]));
     const verb = all.find(({ label }) => label === "Host test");
     expect(verb, labels).toMatchObject({ enabled: true, children: [] });
+    expect(verb?.icon, labels).toMatch(/^data:image\/png;base64,/);
     for (const own of ["Open with", "Send to", "Give access to", "Cut", "Copy as path"]) {
       expect(verbs.map(({ label }) => label)).not.toContain(own);
     }

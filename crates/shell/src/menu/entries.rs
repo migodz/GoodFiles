@@ -2,6 +2,7 @@
 
 use super::open::{FIRST, LAST, Open, message};
 use super::own::{Own, is_own};
+use super::picture;
 use crate::items;
 use gf_contracts::shell::ShellVerb;
 use std::collections::HashSet;
@@ -9,7 +10,8 @@ use windows::Win32::Foundation::{LPARAM, WPARAM};
 use windows::Win32::UI::Shell::{GCS_HELPTEXTW, GCS_VERBA, GCS_VERBW, IContextMenu};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetMenuItemCount, GetMenuItemInfoW, HMENU, MENUITEMINFOW, MFS_DISABLED, MFT_SEPARATOR,
-    MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING, MIIM_SUBMENU, WM_INITMENUPOPUP,
+    MIIM_BITMAP, MIIM_CHECKMARKS, MIIM_DATA, MIIM_FTYPE, MIIM_ID, MIIM_STATE, MIIM_STRING,
+    MIIM_SUBMENU, WM_INITMENUPOPUP,
 };
 use windows::core::{PSTR, PWSTR};
 
@@ -76,6 +78,7 @@ impl Reader<'_> {
         if depth == 0 && group && self.of_windows(&label) {
             return None;
         }
+        let icon = picture::of(verbs, menu, &item);
         let (id, children) = if group {
             if depth == DEPTH {
                 return None;
@@ -100,7 +103,7 @@ impl Reader<'_> {
         Some(ShellVerb {
             id,
             label,
-            icon: None,
+            icon,
             enabled: (item.fState.0 & MFS_DISABLED.0) == 0,
             children,
         })
@@ -117,7 +120,14 @@ impl Reader<'_> {
 fn item(menu: HMENU, position: u32, text: &mut [u16]) -> Option<MENUITEMINFOW> {
     let mut item = MENUITEMINFOW {
         cbSize: size_of::<MENUITEMINFOW>() as u32,
-        fMask: MIIM_FTYPE | MIIM_ID | MIIM_STATE | MIIM_STRING | MIIM_SUBMENU,
+        fMask: MIIM_BITMAP
+            | MIIM_CHECKMARKS
+            | MIIM_DATA
+            | MIIM_FTYPE
+            | MIIM_ID
+            | MIIM_STATE
+            | MIIM_STRING
+            | MIIM_SUBMENU,
         dwTypeData: PWSTR(text.as_mut_ptr()),
         cch: text.len() as u32,
         ..Default::default()
