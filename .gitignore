@@ -1,0 +1,26 @@
+# Dependencies and build output
+node_modules/
+target/
+dist/
+*.tsbuildinfo
+
+# Local environment and secrets
+.env
+.env.*
+!.env.example
+*.pfx
+*.p12
+
+# Logs, coverage and test output
+*.log
+coverage/
+test-results/
+playwright-report/
+
+# Editors and operating systems
+.vscode/*
+!.vscode/extensions.json
+.idea/
+Thumbs.db
+desktop.ini
+.DS_Store
