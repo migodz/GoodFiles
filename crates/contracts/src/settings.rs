@@ -34,10 +34,11 @@ pub struct SettingsChanged {
 }
 
 /// Settings that are never in an exported file and are ignored in one that is imported: what the
-/// user allowed AI and other applications to do, and how long history is kept. An old file must
-/// not bring back a permission that has ended since, because contents would then be sent to a
-/// service without a question; nor may it shorten the history, which deletes records.
-pub const NOT_IN_FILES: [&str; 7] = [
+/// user allowed AI and other applications to do, whether error reports are sent, and how long
+/// history is kept. An old file must not bring back a permission that has ended since, because
+/// contents or reports would then be sent without a question; nor may it delete reports or
+/// records, as turning reports off and shortening the history do.
+pub const NOT_IN_FILES: [&str; 8] = [
     "ai.enabled",
     "ai.model",
     "ai.readNames",
@@ -45,6 +46,7 @@ pub const NOT_IN_FILES: [&str; 7] = [
     "ai.readImages",
     "mcp.enabled",
     "settings.historyDays",
+    "settings.sendErrorReports",
 ];
 
 contract! {
