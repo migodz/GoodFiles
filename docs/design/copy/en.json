@@ -1887,7 +1887,7 @@
   "settings.privacy.crashReports.empty": "No crash reports",
   "conflict.replaceForGood": "The existing file will be permanently deleted and can’t be restored",
   "conflict.useNewerForGood": "Permanently delete and replace the existing file if it’s older, otherwise skip",
-  "conflict.restForGood": "Existing files that can’t go to the Recycle Bin will be permanently deleted",
+  "conflict.restForGood": "Existing files that can’t go to the Recycle Bin are permanently deleted",
   "conflict.replaceFolder": "Replace the existing folder",
   "conflict.replaceFolderDescription": "The folder and everything in it will go to the Recycle Bin",
   "split.syncReplaceForGood": "Also replace {count, plural, one {# older file} other {# older files}}",
@@ -1901,7 +1901,7 @@
   "search.contentsPlaceholder": "Enter the text to find",
   "search.contentsHistoryDescription": "Search file contents for this text.",
   "aria.searchActions": "Available actions",
-  "conflict.applyToRestForGood": "Do this for all remaining files, including any in folders or found later",
+  "conflict.applyToRestForGood": "Do this for all other files, even in folders or found later",
   "conflict.incomingFolder": "Folder to copy",
   "conflict.incomingFolderMove": "Folder to move",
   "conflict.existingFolder": "Existing folder",
@@ -1911,5 +1911,10 @@
   "conflict.keepBothFolderDescription": "Name the new folder “{name}”",
   "conflict.skipFolderDescription": "Don’t copy this folder",
   "conflict.skipFolderDescriptionMove": "Don’t move this folder",
-  "split.tooNarrow": "The window is too narrow for split view"
+  "split.tooNarrow": "The window is too narrow for split view.",
+  "settings.searchMatch": "{page} · {match}",
+  "settings.shortcuts.invalidGlobal": "Global shortcuts must include Ctrl or Alt",
+  "settings.shortcuts.conflictCommon": "Other apps often use this shortcut. Choose a different one.",
+  "settings.shortcuts.recordFor": "New shortcut for “{name}”",
+  "settings.preview.cache.failed": "Couldn’t clear the cache"
 }

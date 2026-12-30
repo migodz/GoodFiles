@@ -92,11 +92,11 @@
 
 ### 搜索设置
 
-- 范围为全部页面的标题、分组标题、设置项名称与说明，包括其他功能登记的分区。匹配规则与[搜索](../interaction.md#2-直接输入以筛选)一致，支持拼音。
-- 输入后，导航项替换为结果列表，内容区保持不变。结果每项高 52，首行为设置项名称，次行为所在页面，匹配文字使用 `match` 与 `match-text`，按匹配程度排列。没有结果时，在搜索框下方 12 处显示“没有与“{query}”匹配的设置”（`settings.searchEmpty`），`text-tertiary`。
+- 范围为全部页面的标题、分组标题、设置项名称、说明与选项名称，包括其他功能登记的分区。在设置中按 Ctrl F 时，焦点移至搜索框，并选中已有的文字；焦点位于快捷键的查找框或正在录制快捷键时除外。匹配规则与[搜索](../interaction.md#2-直接输入以筛选)一致，支持拼音。
+- 输入后，导航项替换为结果列表，内容区保持不变。结果每项高 52，首行为设置项名称，次行为所在页面，匹配文字使用 `match` 与 `match-text`，按匹配程度排列。设置项名称中没有匹配的文字时，次行在所在页面之后显示匹配的分组标题、说明或选项名称，例如输入“深色”时为“外观 · 深色”（`settings.searchMatch`），超出宽度时截断，并保证匹配的文字可见。没有结果时，在搜索框下方 12 处显示“没有与“{query}”匹配的设置”（`settings.searchEmpty`），`text-tertiary`。
 - ↑ 和 ↓ 移动当前结果，Enter 或单击打开所在页面，滚动到该设置项，并将焦点移至其控件。该行底色显示 `accent-soft`，左右各延伸 14，圆角 `radius-preview`，下一次点击或按键后消失。
 - 有输入时，搜索框右侧显示 14 px `x`（`tooltip.clearText`）。清除输入后恢复导航项。
-- 在指令栏中选择设置项时，打开设置并以相同方式定位。
+- 指令栏中设置结果的次行相同。选择设置项时，打开设置并以相同方式定位。
 
 ### 操作
 
@@ -155,7 +155,7 @@
 | “设为默认文件管理器”（`settings.general.defaultManager.title`） | 开关 | 开、关 | 关 | 立即。启用后 Win E 打开 GoodFiles，关闭后还原 Windows 原有设置 | 无 | `shell.setIntegration` |
 | “启动时显示”（`settings.general.startup.title`） | 下拉列表 | “上次打开的标签页”（`settings.general.startup.lastTabs`）、“主页”（`settings.general.startup.home`） | 上次打开的标签页 | 下次启动 | 无 | `settings.startWith` |
 | “登录 Windows 后在后台运行”（`settings.general.background.title`） | 开关 | 开、关 | 开 | 立即。关闭后，最后一个窗口关闭时退出应用。两项存储值均为开时，开关显示为开；更改时同时写入两项。首次使用完成时，按默认值写入两项 | 无 | `settings.runInBackground`，以及 `Integration.start_with_windows`（由 `shell.setIntegration` 写入） |
-| “全局搜索快捷键”（`settings.general.globalShortcut.title`） | 键帽与修改按钮 | 含 Ctrl 或 Alt 的组合键、功能键，或“未设置”（`settings.shortcuts.notSet`） | Ctrl Alt F | 立即 | 应用未运行时无效 | `shell.setGlobalShortcut` |
+| “全局搜索快捷键”（`settings.general.globalShortcut.title`） | 键帽与修改按钮 | 含 Ctrl 或 Alt 的组合键，或“未设置”（`settings.shortcuts.notSet`） | Ctrl Alt F | 立即 | 应用未运行时无效 | `shell.setGlobalShortcut` |
 | “从其他应用打开文件夹”（`settings.general.openFrom.title`） | 下拉列表 | “在新标签页中打开”（`settings.general.openFrom.newTab`）、“在新窗口中打开”（`settings.general.openFrom.newWindow`） | 在新标签页中打开 | 立即，用于之后打开的文件夹 | 没有已打开的窗口时，始终新建窗口 | `settings.openFoldersIn` |
 | “关闭最后一个标签页时”（`settings.general.lastTab.title`） | 下拉列表 | “关闭窗口”（`settings.general.lastTab.closeWindow`）、“打开主页”（`settings.general.lastTab.openHome`） | 关闭窗口 | 立即 | 无 | — |
 | “移到回收站前确认”（`settings.general.confirmRecycle.title`） | 开关 | 开、关 | 关 | 立即 | 不影响永久删除，永久删除始终确认 | — |
@@ -168,7 +168,7 @@
 
 ### 状态与操作
 
-- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。按 Backspace 清除后停用全局搜索快捷键。
+- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，只改变文字颜色：组合无效为 `danger`，其余为 `tag-amber`；不使用整行底色，行高不变。按 Backspace 清除后停用全局搜索快捷键。
 - 已保存的快捷键因被其他应用占用而未生效时（`GlobalShortcutState.active` 为 `false`），该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。录制的快捷键已被其他应用占用时，保留原有的快捷键，说明为 `settings.shortcuts.conflictInUse`，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。
 
 ## 外观 `settings-appearance`
@@ -380,7 +380,7 @@
 
 ### 状态与操作
 
-- “清除缓存”不需要确认，执行期间按钮为“处理中”，完成后用量更新为 0，并通知“缓存已清除，释放 {size} 空间”（`toast.cacheCleared`）。可见的缩略图随后重新生成。
+- “清除缓存”不需要确认，执行期间按钮为“处理中”，完成后用量更新为 0，并通知“缓存已清除，释放 {size} 空间”（`toast.cacheCleared`）；失败时保留用量，并通知“缓存未能清除”（`settings.preview.cache.failed`）。可见的缩略图随后重新生成。
 - 设置打开期间按 Alt P 不生效。
 
 ### 窗口尺寸与语言
@@ -553,7 +553,8 @@
 | 已被其他应用占用，只用于全局搜索快捷键 | 录制后 `shell.setGlobalShortcut` 返回 `alreadyExists`。底色同上，说明为 `settings.shortcuts.conflictInUse`，保留原有的组合，保持录制状态 |
 | 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
-| 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态 |
+| 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态。全局搜索快捷键改为“全局快捷键须包含 Ctrl 或 Alt”（`settings.shortcuts.invalidGlobal`） |
+| 在其他应用中常用，只用于全局搜索快捷键 | 底色同上，说明为“此快捷键在其他应用中常用，请使用其他组合。”（`settings.shortcuts.conflictCommon`），保持录制状态 |
 | 没有结果 | 分组区域顶部显示“没有匹配的快捷键”（`settings.shortcuts.empty`），`text-tertiary` |
 
 ### 操作
@@ -561,7 +562,8 @@
 - **查找：** 输入文字时按名称匹配，支持拼音。按下含 Ctrl、Alt、Win 的组合键或功能键时，查找框显示对应键帽，列表只保留使用该组合的命令，该组合不执行原有操作。Tab 和 Esc 保持原有作用。没有匹配项的分组不显示。
 - **录制：** 点击修改按钮、“重新设置”，或在按钮上按 Enter 开始。同一时间只录制一项。按下时实时显示键帽，松开全部按键后确定。没有重复或保留时立即保存，焦点回到修改按钮。
 - 只接受含 Ctrl 或 Alt 的组合键，以及功能键。Enter、Delete、空格键、方向键等单独按键只用于预设的命令，例如“打开”和“删除”，不能录制为快捷键，按下时按“组合无效”处理。
-- 录制时，Esc 取消，Backspace 清除该命令的全部快捷键并显示“未设置”，Tab 将焦点移至“恢复默认”。新的组合只替换首个快捷键，其他组合保留。录制期间不执行任何命令。点击其他位置视为取消。
+- 全局搜索快捷键须含 Ctrl 或 Alt，不接受单独的功能键和 Shift 加功能键，以免其他应用无法使用这些键；也不接受 Ctrl 加 A、C、F、N、O、P、S、T、V、W、X、Y、Z，这些组合在多数应用中有固定作用。
+- 录制时，Esc 取消，Backspace 清除该命令的全部快捷键并显示“未设置”，Tab 将焦点移至“恢复默认”。新的组合只替换首个快捷键，其他组合保留。录制期间不执行任何命令。点击其他位置视为取消。录制框的无障碍名称为““{name}”的新快捷键”（`settings.shortcuts.recordFor`）。
 - **恢复单项默认值：** 录制时点击“恢复默认”，该命令恢复全部预设的组合，包括不能录制的单独按键，不显示确认对话框。预设的组合已用于其他命令时，按“与其他命令重复”处理。
 - 与其他命令重复时，只在两者作用范围重叠时提示。选择“保存”后，只从原命令中移除重复的组合，其余组合保留；原命令没有其他组合时显示“未设置”。
 - 任何修改均使方案变为“自定义方案”。切换到其他方案时，自定义内容保留，可再次选用。

@@ -1911,5 +1911,10 @@
   "conflict.keepBothFolderDescription": "新文件夹命名为“{name}”",
   "conflict.skipFolderDescription": "不复制此文件夹",
   "conflict.skipFolderDescriptionMove": "不移动此文件夹",
-  "split.tooNarrow": "窗口宽度不足，不能使用双窗格"
+  "split.tooNarrow": "窗口宽度不足，不能使用双窗格。",
+  "settings.searchMatch": "{page} · {match}",
+  "settings.shortcuts.invalidGlobal": "全局快捷键须包含 Ctrl 或 Alt",
+  "settings.shortcuts.conflictCommon": "此快捷键在其他应用中常用，请使用其他组合。",
+  "settings.shortcuts.recordFor": "“{name}”的新快捷键",
+  "settings.preview.cache.failed": "缓存未能清除"
 }
