@@ -12,6 +12,7 @@ const EXPLORER: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}\shell\open
 const ACTIVATOR: &str = r"CLSID\{7ed1c0f5-2b0d-4b43-9a5e-6d3f1c6b8e42}";
 const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const APPROVED: &str = r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run";
+const JUMP_LISTS: &str = r"Software\Microsoft\Windows\CurrentVersion\Search\JumplistData";
 
 fn reg(args: &[&str]) -> String {
     let done = Command::new("reg").args(args).output().unwrap();
@@ -124,6 +125,7 @@ fn uninstall(folder: &Folder, installation: &Installation) {
 fn others(keys: &Keys) {
     keys.write(RUN, "Other", "REG_SZ", "other.exe");
     keys.write(APPROVED, "Other", "REG_BINARY", "03");
+    keys.write(JUMP_LISTS, "Other", "REG_QWORD", "1");
     keys.write(
         &format!(r"{CLASSES}\Directory\shell\cmd"),
         "",
@@ -147,6 +149,8 @@ pub fn restored(folder: &Folder) {
     let before = keys.all();
     let installation = folder.install("one", Behaviour::Closes);
     keys.everything(&installation, true);
+    // Windows writes this one.
+    keys.write(JUMP_LISTS, APP_ID, "REG_QWORD", "1");
     assert_ne!(keys.all(), before);
     uninstall(folder, &installation);
     assert_eq!(keys.all(), before);

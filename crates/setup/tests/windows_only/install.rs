@@ -170,7 +170,8 @@ fn everything(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 pub fn first(folder: &Folder) {
     let installation = Installation::at(folder.path.join(r"a\b"));
     assert_eq!(installed_version(&installation), None);
-    Small::new(folder, "1.0.0").install(folder, &installation);
+    let mut setup = Small::new(folder, "1.0.0");
+    setup.install(folder, &installation);
     let root = installation.root();
     assert_eq!(
         installation.stored().unwrap().unwrap(),
@@ -195,6 +196,25 @@ pub fn first(folder: &Folder) {
     let removal = folder.uninstall(&installation).unwrap();
     assert!(removal.is_complete);
     assert!(!root.exists() && folder.text("DisplayName").is_none());
+
+    // The folder around it goes as well, but not while it has something of the user, nor when
+    // it was there before.
+    let around = folder.path.join("a");
+    assert!(!around.exists());
+    setup.install(folder, &installation);
+    fs::write(around.join("mine"), "").unwrap();
+    folder.uninstall(&installation).unwrap();
+    assert_eq!(names(&around), ["mine"]);
+    fs::remove_file(around.join("mine")).unwrap();
+    setup.install(folder, &installation);
+    folder.uninstall(&installation).unwrap();
+    assert!(around.exists());
+    fs::remove_dir(&around).unwrap();
+    setup.install(folder, &installation);
+    // A repair does not forget that.
+    setup.install(folder, &installation);
+    folder.uninstall(&installation).unwrap();
+    assert!(!around.exists());
 }
 
 pub fn canceled(folder: &Folder) {
