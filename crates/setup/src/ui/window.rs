@@ -196,10 +196,7 @@ impl Window {
             .collect::<Result<Vec<_>>>()?;
         window.announce(&controls);
         *window.controls.borrow_mut() = controls;
-        if let Err(error) = super::icon::set(handle, &window.studio) {
-            // The window works without its picture on the taskbar.
-            debug_assert!(false, "{error}");
-        }
+        super::icon::set(handle, instance);
         window.apply_theme();
         window.place(None);
         window.show_controls();
