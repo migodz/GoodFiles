@@ -54,6 +54,8 @@ mod network;
 #[cfg(windows)]
 mod new_types;
 #[cfg(windows)]
+mod notify;
+#[cfg(windows)]
 mod open;
 #[cfg(windows)]
 mod permissions;
@@ -108,6 +110,11 @@ use desktop::NoDesktop;
 use gf_runtime::{Builder, Context, Module, WindowId};
 use std::sync::Arc;
 
+/// Identity of the application in Windows, for its notifications and its button in the taskbar.
+/// The process sets it with `SetCurrentProcessExplicitAppUserModelID` before its first window,
+/// and shortcuts of an installer carry the same one.
+pub const APP_ID: &str = "GoodFiles.GoodFiles";
+
 pub struct Shell {
     #[cfg(windows)]
     asked: asked::Asked,
@@ -122,6 +129,8 @@ pub struct Shell {
     #[cfg(windows)]
     language: Arc<language::Language>,
     #[cfg(windows)]
+    notifier: Arc<notify::Notifier>,
+    #[cfg(windows)]
     receiver: Arc<receive::Receiver>,
     #[cfg(windows)]
     removals: Arc<removal::Removals>,
@@ -134,7 +143,7 @@ pub struct Shell {
     real: bool,
 }
 
-/// Without windows: the global shortcut does nothing when it is used.
+/// Without windows: the global shortcut and notifications do nothing when they are used.
 impl Default for Shell {
     fn default() -> Self {
         Self::with(Arc::new(NoDesktop))
@@ -163,10 +172,11 @@ impl Shell {
             asked: asked::Asked::default(),
             clipboard: Arc::default(),
             drops: Drops::new(receiver.clone(), language.clone()),
-            hotkey: Arc::new(hotkey::Hotkey::new(file, desktop)),
-            real: places.real,
-            integration: Arc::new(integration::Integrated::new(places)),
+            hotkey: Arc::new(hotkey::Hotkey::new(file, desktop.clone())),
+            integration: Arc::new(integration::Integrated::new(places.clone())),
             language,
+            real: places.real,
+            notifier: Arc::new(notify::Notifier::new(places, desktop)),
             receiver,
             removals: Arc::default(),
             replacer,
@@ -181,12 +191,15 @@ impl Shell {
     }
 }
 
-/// Puts Windows back to the state before GoodFiles: the default file manager and the start with
-/// Windows. For the uninstaller, while no copy runs. What
+/// Puts Windows back to the state before GoodFiles: the default file manager, the start with
+/// Windows and notifications. For the uninstaller, while no copy runs. What
 /// other applications have changed since then stays.
 #[cfg(windows)]
 pub fn undo_integration() -> gf_runtime::Result<()> {
-    integration::Integrated::new(desktop::Places::real()).undo()
+    let places = desktop::Places::real();
+    let integration = integration::Integrated::new(places.clone()).undo();
+    let notifications = notify::remove(&places);
+    integration.and(notifications)
 }
 
 impl Module for Shell {
@@ -211,6 +224,7 @@ impl Module for Shell {
             language::register(&self.language, builder);
             network::register(builder, &self.removals);
             new_types::register(builder);
+            self.notifier.register(builder);
             open::register(builder);
             permissions::register(builder, &self.asked);
             pick::register(builder);
@@ -239,6 +253,7 @@ impl Module for Shell {
                 replacer.recover();
             });
             self.watch.start(context.downgrade(), self.removals.clone());
+            self.notifier.start(context);
             if self.real {
                 self.hotkey.start(context);
             }
@@ -260,6 +275,7 @@ impl Module for Shell {
         {
             self.clipboard.stop();
             self.hotkey.stop();
+            self.notifier.stop();
             self.watch.stop();
             self.receiver.stop();
             self.removals.stop();
