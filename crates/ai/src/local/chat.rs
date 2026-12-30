@@ -1,6 +1,7 @@
 //! The local model as any other model.
 
 use super::catalog::NAME;
+use super::server::Damaged;
 use super::{Endpoint, Installer, Lease, Server};
 use crate::cloud::{ChatModel, Format};
 use crate::http::Http;
@@ -53,7 +54,7 @@ impl Model for LocalChat {
                 return answer;
             };
             cancel.check()?;
-            match self.server.fault() {
+            match lease.fault() {
                 // From now on the program does without the graphics card.
                 Some(fault) if fault.graphics && !begun => {}
                 Some(fault) => return Err(fault.reason),
@@ -66,10 +67,13 @@ impl Model for LocalChat {
 impl LocalChat {
     fn open(&self, cancel: &CancelToken) -> Result<Lease> {
         let files = self.installer.files().ok_or(ErrorCode::ModelMissing)?;
-        self.server.open(&files, cancel).inspect_err(|error| {
-            if error.code == ErrorCode::VerificationFailed {
-                self.installer.discard_program();
+        self.server.open(&files, cancel).map_err(|failure| {
+            match failure.damaged {
+                Some(Damaged::Program) => self.installer.discard_program(),
+                Some(Damaged::Model) => self.installer.discard_model(),
+                None => {}
             }
+            failure.reason
         })
     }
 }

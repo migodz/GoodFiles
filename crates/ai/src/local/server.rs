@@ -4,21 +4,23 @@
 //! time. It receives the key in its environment, because every program can read command lines.
 
 use super::ModelFiles;
-use super::{hex, program, system};
+use super::{failure, hex, program, system};
 use crate::http::{Http, Method, Request};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Result};
+use std::ffi::OsString;
 use std::io::{self, ErrorKind, Read};
 use std::net::{Ipv4Addr, TcpListener};
-use std::path::Path;
 use std::process::{Child, Command, Stdio};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::thread;
 use std::time::{Duration, Instant};
 
 /// Tokens for the prompt and the answer together.
 pub const CONTEXT: usize = 8_192;
 
+/// How long the process waits for the next request.
+const IDLE: Duration = Duration::from_mins(5);
 /// Longest time from the start of the process until the model answers, from a slow disk.
 const START_LIMIT: Duration = Duration::from_secs(120);
 const LOOK: Duration = Duration::from_millis(50);
@@ -57,6 +59,10 @@ struct State {
     stops: u64,
     /// The graphics card did not work, so it is not tried again until the application ends.
     without_graphics: bool,
+    /// Attempts to start that came to an end, and how the last one failed. Those who waited for
+    /// it are told the same.
+    attempts: u64,
+    failure: Option<Failure>,
 }
 
 struct Active {
@@ -67,6 +73,7 @@ struct Active {
     graphics: bool,
     /// `State::count` at its start.
     number: u64,
+    fault: Arc<OnceLock<Fault>>,
 }
 
 /// Keeps the process running for as long as it is held.
@@ -74,11 +81,18 @@ pub struct Lease {
     endpoint: Endpoint,
     shared: Arc<Shared>,
     number: u64,
+    fault: Arc<OnceLock<Fault>>,
 }
 
 impl Lease {
     pub fn endpoint(&self) -> &Endpoint {
         &self.endpoint
+    }
+
+    /// Why the process ended by itself, if it did.
+    pub fn fault(&self) -> Option<Fault> {
+        self.shared.notice_end();
+        self.fault.get().cloned()
     }
 }
 
@@ -110,6 +124,8 @@ trait Launch: Send + Sync {
 /// Dropping it ends the process.
 trait Process: Send {
     fn ended(&mut self) -> Option<End>;
+    /// It is the one that answers on this port of this computer.
+    fn answers(&self, port: u16) -> bool;
 }
 
 struct End {
@@ -119,15 +135,59 @@ struct End {
 }
 
 /// The process ended by itself.
+#[derive(Clone)]
 pub struct Fault {
     pub reason: ErrorInfo,
     /// It used the graphics card.
     pub graphics: bool,
 }
 
+/// The process could not be started.
+#[derive(Debug, Clone)]
+pub struct Failure {
+    pub reason: ErrorInfo,
+    /// What has to be installed anew.
+    pub damaged: Option<Damaged>,
+}
+
+type Started<T> = std::result::Result<T, Failure>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Damaged {
+    Program,
+    Model,
+}
+
+impl<T: Into<ErrorInfo>> From<T> for Failure {
+    fn from(reason: T) -> Self {
+        Self {
+            reason: reason.into(),
+            damaged: None,
+        }
+    }
+}
+
 impl Shared {
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Forgets the process if it ended by itself. Those who used it can still learn why.
+    fn notice_end(&self) {
+        let mut state = self.lock();
+        let Some(active) = state.active.as_mut() else {
+            return;
+        };
+        let Some(end) = active.process.ended() else {
+            return;
+        };
+        let graphics = active.graphics;
+        let reason = end.reason();
+        let _ = active.fault.set(Fault { reason, graphics });
+        state.active = None;
+        state.without_graphics |= graphics;
+        drop(state);
+        self.changed.notify_all();
     }
 
     fn end_when_idle(&self, number: u64, idle: Duration) {
@@ -151,11 +211,11 @@ impl Shared {
 }
 
 impl Server {
-    /// The process ends after nobody needed it for `idle`.
-    pub fn new(http: Arc<dyn Http>, idle: Duration) -> Self {
-        Self::with(http, Box::new(Program("llama-server.exe")), idle)
+    pub fn new(http: Arc<dyn Http>) -> Self {
+        Self::with(http, Box::new(Program("llama-server.exe")), IDLE)
     }
 
+    /// The process ends after nobody needed it for `idle`.
     fn with(http: Arc<dyn Http>, launch: Box<dyn Launch>, idle: Duration) -> Self {
         Self {
             shared: Arc::default(),
@@ -168,13 +228,17 @@ impl Server {
 
     /// Starts the process unless it runs, and waits until the model is loaded.
     ///
-    /// Fails with `verificationFailed` when the program is not the one that was installed, with
-    /// `accessDenied` when Windows or a virus scanner blocks it, with `unavailable` when Windows
+    /// Fails with `verificationFailed` when the program is not the one that was installed or
+    /// cannot read the model, with `accessDenied` when Windows or a virus scanner blocks it, with `unavailable` when Windows
     /// lacks a library that it needs, and with `outOfMemory`.
-    pub fn open(&self, files: &ModelFiles, cancel: &CancelToken) -> Result<Lease> {
+    pub fn open(&self, files: &ModelFiles, cancel: &CancelToken) -> Started<Lease> {
         if !files.model.is_file() || !files.vision.is_file() {
             return Err(ErrorCode::ModelMissing.into());
         }
+        let (stops, attempts) = {
+            let state = self.shared.lock();
+            (state.stops, state.attempts)
+        };
         let _starting = loop {
             cancel.check()?;
             if let Some(lease) = self.join() {
@@ -189,17 +253,43 @@ impl Server {
         if let Some(lease) = self.join() {
             return Ok(lease);
         }
-        let (stops, without_graphics) = {
+        {
             let state = self.shared.lock();
-            (state.stops, state.without_graphics)
-        };
+            if state.stops != stops {
+                return Err(ErrorCode::Cancelled.into());
+            }
+            if state.attempts != attempts
+                && let Some(failure) = &state.failure
+            {
+                return Err(failure.clone());
+            }
+        }
+        let result = self.attempt(files, stops, cancel);
+        let mut state = self.shared.lock();
+        state.attempts += 1;
+        // Who cancelled it did so for one request only.
+        let failure = result.as_ref().err();
+        state.failure = failure
+            .filter(|failure| failure.reason.code != ErrorCode::Cancelled)
+            .cloned();
+        drop(state);
+        result
+    }
+
+    fn attempt(&self, files: &ModelFiles, stops: u64, cancel: &CancelToken) -> Started<Lease> {
         // Cannot be changed until the process has loaded them.
-        let _held = program::check(&files.program, files.contents, cancel)?;
-        if without_graphics {
+        let _held = program::check(&files.program, files.contents, cancel).map_err(|reason| {
+            let changed = reason.code == ErrorCode::VerificationFailed;
+            let damaged = changed.then_some(Damaged::Program);
+            Failure { reason, damaged }
+        })?;
+        if self.shared.lock().without_graphics {
             return self.start(files, false, stops, cancel);
         }
         match self.start(files, true, stops, cancel) {
-            Err(error) if matches!(error.code, ErrorCode::Internal | ErrorCode::OutOfMemory) => {
+            Err(Failure { reason, .. })
+                if matches!(reason.code, ErrorCode::Internal | ErrorCode::OutOfMemory) =>
+            {
                 let lease = self.start(files, false, stops, cancel)?;
                 self.shared.lock().without_graphics = true;
                 Ok(lease)
@@ -218,22 +308,8 @@ impl Server {
         self.shared.changed.notify_all();
     }
 
-    /// Why the process ended by itself, told once.
-    pub fn fault(&self) -> Option<Fault> {
-        let mut state = self.shared.lock();
-        let active = state.active.as_mut()?;
-        let end = active.process.ended()?;
-        let graphics = active.graphics;
-        state.active = None;
-        state.without_graphics |= graphics;
-        drop(state);
-        self.shared.changed.notify_all();
-        let reason = end.reason();
-        Some(Fault { reason, graphics })
-    }
-
     fn join(&self) -> Option<Lease> {
-        self.fault();
+        self.shared.notice_end();
         let mut state = self.shared.lock();
         let active = state.active.as_mut()?;
         active.leases += 1;
@@ -241,6 +317,7 @@ impl Server {
             endpoint: active.endpoint.clone(),
             shared: self.shared.clone(),
             number: active.number,
+            fault: active.fault.clone(),
         })
     }
 
@@ -250,7 +327,7 @@ impl Server {
         graphics: bool,
         stops: u64,
         cancel: &CancelToken,
-    ) -> Result<Lease> {
+    ) -> Started<Lease> {
         let port = free_port().map_err(|error| ErrorInfo::from_io(&error))?;
         let key = new_key()?;
         let start = Start {
@@ -262,7 +339,7 @@ impl Server {
         let mut process = self
             .launch
             .launch(&start)
-            .map_err(|error| not_started(&error, &files.program))?;
+            .map_err(|error| failure(&error).at(files.program.to_string_lossy()))?;
         self.wait(process.as_mut(), port, stops, cancel)?;
 
         let endpoint = Endpoint {
@@ -275,6 +352,7 @@ impl Server {
         }
         state.count += 1;
         let number = state.count;
+        let fault = Arc::<OnceLock<_>>::default();
         state.active = Some(Active {
             process,
             endpoint: endpoint.clone(),
@@ -282,12 +360,14 @@ impl Server {
             used: Instant::now(),
             graphics,
             number,
+            fault: fault.clone(),
         });
         drop(state);
         let lease = Lease {
             endpoint,
             shared: self.shared.clone(),
             number,
+            fault,
         };
         let (shared, idle) = (self.shared.clone(), self.idle);
         let thread = thread::Builder::new()
@@ -295,7 +375,7 @@ impl Server {
             .spawn(move || shared.end_when_idle(number, idle));
         if let Err(error) = thread {
             self.stop();
-            return Err(ErrorInfo::from_io(&error));
+            return Err(ErrorInfo::from_io(&error).into());
         }
         Ok(lease)
     }
@@ -307,7 +387,7 @@ impl Server {
         port: u16,
         stops: u64,
         cancel: &CancelToken,
-    ) -> Result<()> {
+    ) -> Started<()> {
         let health = Request {
             method: Method::Get,
             url: format!("http://127.0.0.1:{port}/health"),
@@ -320,18 +400,22 @@ impl Server {
             if self.shared.lock().stops != stops {
                 return Err(ErrorCode::Cancelled.into());
             }
-            let healthy = match self.http.send(&health, cancel) {
-                Ok(answer) => answer.status == 200,
-                Err(error)
-                    if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Unavailable) =>
-                {
-                    return Err(error);
-                }
-                Err(_) => false,
-            };
-            // Looked at last: when the process is gone, somebody else answered on its port.
+            // Another program that took the port first must not receive anything.
+            let healthy = process.answers(port)
+                && match self.http.send(&health, cancel) {
+                    Ok(answer) => answer.status == 200,
+                    Err(error)
+                        if matches!(error.code, ErrorCode::Cancelled | ErrorCode::Unavailable) =>
+                    {
+                        return Err(error.into());
+                    }
+                    Err(_) => false,
+                };
             if let Some(end) = process.ended() {
-                return Err(end.reason());
+                let reason = end.reason();
+                let unreadable = reason.code == ErrorCode::VerificationFailed;
+                let damaged = unreadable.then_some(Damaged::Model);
+                return Err(Failure { reason, damaged });
             }
             if healthy {
                 return Ok(());
@@ -348,7 +432,7 @@ impl Drop for Server {
     }
 }
 
-/// Another program can take the port before the process does. The process then ends at once.
+/// Another program can take the port before the process does, see [`Process::answers`].
 fn free_port() -> io::Result<u16> {
     Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?
         .local_addr()?
@@ -382,7 +466,7 @@ impl End {
 
     fn logged(&self) -> ErrorCode {
         let log = self.log.to_lowercase();
-        let signs = [
+        let memory = [
             "out of memory",
             "outofhostmemory",
             "outofdevicememory",
@@ -390,38 +474,41 @@ impl End {
             "unable to allocate",
             "bad allocation",
         ];
-        if signs.iter().any(|sign| log.contains(sign)) {
+        // "failed to load model" follows whatever the reason was, so it tells nothing.
+        let damage = [
+            "invalid magic characters",
+            "failed to read magic",
+            "failed to read header",
+            "failed to read key-value pairs",
+            "failed to read tensor",
+            "corrupted model",
+            "corrupted or incomplete",
+            "unknown model architecture",
+        ];
+        let tells = |signs: &[&str]| signs.iter().any(|sign| log.contains(sign));
+        if tells(&memory) {
             ErrorCode::OutOfMemory
+        } else if tells(&damage) {
+            ErrorCode::VerificationFailed
         } else {
             ErrorCode::Internal
         }
     }
 }
 
-fn not_started(error: &io::Error, program: &Path) -> ErrorInfo {
-    let code = match error.raw_os_error().filter(|_| cfg!(windows)) {
-        // Virus found; blocked by a rule of the administrator, or by Smart App Control, which
-        // tells its reasons apart.
-        Some(225 | 226 | 1260 | 4550..=4559 | 4580..=4582) => ErrorCode::AccessDenied,
-        Some(8 | 14 | 1455) => ErrorCode::OutOfMemory,
-        _ => ErrorInfo::from_io(error).code,
-    };
-    ErrorInfo {
-        code,
-        ..ErrorInfo::from_io(error).at(program.to_string_lossy())
-    }
-}
-
 /// Starts the program of this name.
 struct Program(&'static str);
 
-impl Launch for Program {
-    fn launch(&self, start: &Start) -> io::Result<Box<dyn Process>> {
+impl Program {
+    /// `inherited` are the names in the environment of the application.
+    fn command(&self, start: &Start, inherited: impl Iterator<Item = OsString>) -> Command {
         let folder = &start.files.program;
         let mut command = Command::new(folder.join(self.0));
         // Settings of the user's own llama.cpp must not reach this one.
-        for (name, _) in std::env::vars_os() {
-            if name.to_string_lossy().starts_with("LLAMA_") {
+        for name in inherited {
+            // Windows does not tell upper from lower case.
+            let upper = name.to_string_lossy().to_uppercase();
+            if upper.starts_with("LLAMA_") || upper.starts_with("GGML_") {
                 command.env_remove(name);
             }
         }
@@ -454,6 +541,27 @@ impl Launch for Program {
             // The interface goes first when the model needs the whole processor.
             command.creation_flags(CREATE_NO_WINDOW.0 | BELOW_NORMAL_PRIORITY_CLASS.0);
         }
+        command
+    }
+}
+
+impl Launch for Program {
+    fn launch(&self, start: &Start) -> io::Result<Box<dyn Process>> {
+        let names = std::env::vars_os().map(|(name, _)| name);
+        Ok(Box::new(Running::spawn(self.command(start, names))?))
+    }
+}
+
+struct Running {
+    child: Ended,
+    #[cfg(windows)]
+    _job: system::Job,
+    log: Arc<Mutex<Vec<u8>>>,
+    reader: Option<thread::JoinHandle<()>>,
+}
+
+impl Running {
+    fn spawn(mut command: Command) -> io::Result<Self> {
         let mut child = Ended(system::quietly(|| command.spawn())?);
         #[cfg(windows)]
         let job = system::Job::around(&child.0)?;
@@ -471,22 +579,14 @@ impl Launch for Program {
                 }
             }
         })?;
-        Ok(Box::new(Running {
+        Ok(Self {
             child,
             #[cfg(windows)]
             _job: job,
             log,
             reader: Some(reader),
-        }))
+        })
     }
-}
-
-struct Running {
-    child: Ended,
-    #[cfg(windows)]
-    _job: system::Job,
-    log: Arc<Mutex<Vec<u8>>>,
-    reader: Option<thread::JoinHandle<()>>,
 }
 
 impl Process for Running {
@@ -504,6 +604,10 @@ impl Process for Running {
             code,
             log: String::from_utf8_lossy(&log).into_owned(),
         })
+    }
+
+    fn answers(&self, port: u16) -> bool {
+        system::listens(self.child.0.id(), port)
     }
 }
 

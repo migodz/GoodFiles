@@ -13,9 +13,9 @@ pub use install::Installer;
 pub use server::{Endpoint, Lease, Server};
 
 use catalog::ProgramFile;
-use gf_contracts::ErrorInfo;
+use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Result};
-use std::io::Read;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use system::Sha256;
 
@@ -32,7 +32,7 @@ pub struct ModelFiles {
 
 /// SHA-256 of all that comes from `from`, in lower case.
 fn digest(mut from: impl Read, cancel: &CancelToken) -> Result<String> {
-    let failed = |error| ErrorInfo::from_io(&error);
+    let failed = |error| failure(&error);
     let mut hash = Sha256::new().map_err(failed)?;
     let mut buffer = vec![0; 1 << 20];
     loop {
@@ -43,6 +43,19 @@ fn digest(mut from: impl Read, cancel: &CancelToken) -> Result<String> {
         }
     }
     Ok(hex(&hash.finish().map_err(failed)?))
+}
+
+/// Of a file or program, with the codes for what a virus scanner or Windows itself blocks.
+fn failure(error: &io::Error) -> ErrorInfo {
+    let known = ErrorInfo::from_io(error);
+    let code = match error.raw_os_error().filter(|_| cfg!(windows)) {
+        // Virus found; blocked by a rule of the administrator, or by Smart App Control, which
+        // tells its reasons apart.
+        Some(225 | 226 | 1260 | 4550..=4559 | 4580..=4582) => ErrorCode::AccessDenied,
+        Some(8 | 14 | 1455) => ErrorCode::OutOfMemory,
+        _ => known.code,
+    };
+    ErrorInfo { code, ..known }
 }
 
 fn hex(bytes: &[u8]) -> String {

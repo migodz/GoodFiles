@@ -10,13 +10,18 @@ mod of_windows {
     use crate::local::catalog::Mirror;
     use std::fs::File;
     use std::io;
+    use std::net::Ipv4Addr;
     use std::os::windows::ffi::OsStrExt;
     use std::os::windows::fs::OpenOptionsExt;
     use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
     use std::path::Path;
     use std::process::Child;
-    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Foundation::{ERROR_INSUFFICIENT_BUFFER, HANDLE};
     use windows::Win32::Globalization::GetUserDefaultGeoName;
+    use windows::Win32::NetworkManagement::IpHelper::{
+        GetExtendedTcpTable, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+    };
+    use windows::Win32::Networking::WinSock::AF_INET;
     use windows::Win32::Security::Cryptography::{
         BCRYPT_HASH_HANDLE, BCRYPT_SHA256_ALG_HANDLE, BCRYPT_USE_SYSTEM_PREFERRED_RNG,
         BCryptCreateHash, BCryptDestroyHash, BCryptFinishHash, BCryptGenRandom, BCryptHashData,
@@ -120,6 +125,45 @@ mod of_windows {
         }
     }
 
+    /// Whether this process, and no other, waits for connections on this port of 127.0.0.1.
+    pub fn listens(process: u32, port: u16) -> bool {
+        let mut table: Vec<u32> = Vec::new();
+        // The table can grow between two calls.
+        for _ in 0..5 {
+            let mut size = size_of_val(table.as_slice()) as u32;
+            // SAFETY: The table has `size` bytes and is aligned for its rows of `u32`.
+            let result = unsafe {
+                GetExtendedTcpTable(
+                    Some(table.as_mut_ptr().cast()),
+                    &mut size,
+                    false,
+                    u32::from(AF_INET.0),
+                    TCP_TABLE_OWNER_PID_LISTENER,
+                    0,
+                )
+            };
+            if result == ERROR_INSUFFICIENT_BUFFER.0 {
+                table = vec![0; (size as usize).div_ceil(4) + 64];
+                continue;
+            }
+            if result != 0 {
+                return false;
+            }
+            const ROW: usize = size_of::<MIB_TCPROW_OWNER_PID>() / 4;
+            let Some((&count, rows)) = table.split_first() else {
+                return false;
+            };
+            let home = u32::from_ne_bytes(Ipv4Addr::LOCALHOST.octets());
+            let mut owners = (rows.as_chunks::<ROW>().0.iter().take(count as usize))
+                // The port is in network order.
+                .filter(|[_, address, at, ..]| *address == home && u16::from_be(*at as u16) == port)
+                .map(|[.., owner]| *owner)
+                .peekable();
+            return owners.peek().is_some() && owners.all(|owner| owner == process);
+        }
+        false
+    }
+
     /// Its processes end when it is dropped, and also when the application crashes, because
     /// Windows closes the handle then.
     pub struct Job {
@@ -165,6 +209,10 @@ mod elsewhere {
 
     pub fn quietly<T>(start: impl FnOnce() -> T) -> T {
         start()
+    }
+
+    pub fn listens(_process: u32, _port: u16) -> bool {
+        true
     }
 
     pub fn nearest() -> Mirror {
@@ -266,6 +314,18 @@ mod elsewhere {
 #[cfg(test)]
 mod tests {
     use super::Sha256;
+
+    #[cfg(windows)]
+    #[test]
+    fn knows_who_listens_on_a_port() {
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let own = std::process::id();
+        assert!(super::listens(own, port));
+        assert!(!super::listens(own + 1, port));
+        drop(listener);
+        assert!(!super::listens(own, port));
+    }
 
     fn digest(parts: &[&[u8]]) -> String {
         let mut hash = Sha256::new().unwrap();
