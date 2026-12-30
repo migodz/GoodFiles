@@ -297,6 +297,101 @@ test("the mouse leaves no ring of the keyboard behind", async ({ page }) => {
   await expect(ringed).toHaveAccessibleName("新建");
 });
 
+test("the last input decides about the ring, whatever opened it", async ({ page }) => {
+  const ringed = page.locator(":focus-visible");
+  const create = button(page, "新建");
+  // The mouse, then a key.
+  await create.click();
+  await page.keyboard.press("Escape");
+  await expect(ringed).toHaveAccessibleName("新建");
+  // A key, then the mouse, also when it is only let go.
+  await page.keyboard.press("Enter");
+  await item(page, "文本文档").click();
+  await expect(create).toBeFocused();
+  await expect(ringed).toHaveCount(0);
+  // A key, then neither.
+  for (const name of ["新建", "筛选"]) {
+    await button(page, name).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.locator(":popover-open")).toHaveCount(1);
+    await page.evaluate(() => dispatchEvent(new Event("resize")));
+    await expect(button(page, name)).toBeFocused();
+    await expect(ringed).toHaveAccessibleName(name);
+  }
+});
+
+test("a key opens the menu of the right mouse button, and the ring stays", async ({ page }) => {
+  const target = button(page, "在此处单击右键");
+  await page.mouse.click(700, 6);
+  await target.focus();
+  await page.keyboard.press("ContextMenu");
+  // Headless browsers do not turn the key into the event.
+  await target.dispatchEvent("contextmenu", { clientX: 300, clientY: 200 });
+  await expect(menu(page, "文件")).toBeFocused();
+  await page.evaluate(() => dispatchEvent(new Event("resize")));
+  await expect(target).toBeFocused();
+  await expect(page.locator(":focus-visible")).toHaveAccessibleName("在此处单击右键");
+});
+
+test("a text field shows that it has the keyboard again", async ({ page }) => {
+  const field = page.getByRole("textbox", { name: "搜索设置" });
+  await field.click();
+  // Not a real press, which would take the keyboard from the field first.
+  await button(page, "在此处单击右键").dispatchEvent("contextmenu", { clientX: 300, clientY: 200 });
+  await item(page, "剪切").click();
+  await expect(field).toBeFocused();
+  await expect(page.locator(":focus-visible")).toHaveAccessibleName("搜索设置");
+});
+
+test("a click soon after the menu was closed opens it again", async ({ page }) => {
+  for (const name of ["新建", "筛选"]) {
+    const at = await button(page, name).boundingBox();
+    if (!at) throw new Error("No button");
+    await button(page, name).click();
+    await expect(page.locator(":popover-open")).toHaveCount(1);
+    await page.mouse.move(at.x + 8, at.y + 8);
+    // The second click closes it, the third one comes while it fades out.
+    await page.mouse.click(at.x + 8, at.y + 8);
+    await page.mouse.click(at.x + 8, at.y + 8);
+    await page.waitForTimeout(400);
+    await expect(page.locator(":popover-open")).toHaveCount(1);
+    await page.keyboard.press("Escape");
+    await expect(page.locator(":popover-open")).toHaveCount(0);
+  }
+});
+
+test("a screen reader closes what its button has opened", async ({ page }) => {
+  const press = () => button(page, "筛选").evaluate((element) => (element as HTMLElement).click());
+  const panel = page.getByRole("dialog", { name: "筛选" });
+  await press();
+  await expect(panel).toBeVisible();
+  await press();
+  await expect(panel).toHaveCount(0);
+});
+
+test("a space bar that is held chooses once", async ({ page }) => {
+  await button(page, "新建").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.down("Space");
+  await page.keyboard.down("Space");
+  await page.waitForTimeout(250);
+  await page.keyboard.down("Space");
+  await page.keyboard.up("Space");
+  await page.waitForTimeout(250);
+  await expect(last(page)).toHaveText("文件夹");
+  await expect(menu(page, "新建")).toHaveCount(0);
+});
+
+test("a box that is off can be seen with high contrast", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await button(page, "显示").click();
+  await box(page, "文档").hover();
+  const colors = await box(page, "文档").evaluate((element) =>
+    [element, element.querySelector("svg") as Element].map((each) => getComputedStyle(each).color),
+  );
+  expect(colors[1]).toBe(colors[0]);
+});
+
 test("the menu of the right mouse button gives the keyboard back", async ({ page }) => {
   await button(page, "新建").focus();
   await button(page, "在此处单击右键").dispatchEvent("contextmenu", { clientX: 300, clientY: 200 });
@@ -319,10 +414,29 @@ test("a menu that opens under the resting pointer chooses nothing", async ({ pag
     from,
   );
   expect(covering).toBe("打开方式");
+  // Nobody holds it quite still.
+  const click = async (by: number) => {
+    await page.mouse.move(from.x + by, from.y);
+    await page.mouse.down();
+    await page.mouse.up();
+  };
+  await page.mouse.move(from.x + 1, from.y);
   await page.mouse.up();
+  await click(2);
+  await click(1);
+  await expect(last(page)).toHaveText("");
+  await expect(menu(page, "打开方式")).toBeVisible();
+  await click(12);
+  await expect(last(page)).toHaveText("照片");
+});
+
+test("an entry opens its menu again after Esc, without the pointer moving", async ({ page }) => {
+  await button(page, "在此处单击右键").click({ button: "right" });
+  await item(page, "打开方式").click();
+  await page.keyboard.press("Escape");
+  await expect(menu(page, "打开方式")).toHaveCount(0);
   await page.mouse.down();
   await page.mouse.up();
-  await expect(last(page)).toHaveText("");
   await expect(menu(page, "打开方式")).toBeVisible();
 });
 
