@@ -1,0 +1,930 @@
+# query<TAB>name<TAB>method<TAB>name with the matched characters in [ ]
+# "none": must not match. "-": no highlight, or several are equally right.
+
+# Literal: whole name, with and without extension
+项目计划	项目计划.docx	exact	[项目计划].docx
+项目计划.docx	项目计划.docx	exact	[项目计划.docx]
+readme	README.md	exact	[README].md
+README.MD	readme.md	exact	[readme.md]
+合同	合同	exact	[合同]
+photo	Photo.jpg	exact	[Photo].jpg
+IMG_2031	IMG_2031.HEIC	exact	[IMG_2031].HEIC
+2024年度总结	2024年度总结.pptx	exact	[2024年度总结].pptx
+会议纪要(终稿)	会议纪要(终稿).docx	exact	[会议纪要(终稿)].docx
+backup.tar	backup.tar.gz	exact	[backup.tar].gz
+C++ 入门	C++ 入门.pdf	exact	[C++ 入门].pdf
+
+# Literal: start of the name
+项目	项目计划.docx	prefix	[项目]计划.docx
+项	项目计划.docx	prefix	[项]目计划.docx
+会议纪要2024	会议纪要20240315.docx	prefix	[会议纪要2024]0315.docx
+report	Report_2024_Q3.xlsx	prefix	[Report]_2024_Q3.xlsx
+img_20	IMG_20240501_183012.jpg	prefix	[IMG_20]240501_183012.jpg
+2024-05	2024-05-12 团队合影.jpg	prefix	[2024-05]-12 团队合影.jpg
+发票_京东	发票_京东_2024年11月.pdf	prefix	[发票_京东]_2024年11月.pdf
+good	GoodFilesSetup.exe	prefix	[Good]FilesSetup.exe
+v2	v2界面设计稿.fig	prefix	[v2]界面设计稿.fig
+周报(第	周报(第12周).docx	prefix	[周报(第]12周).docx
+win	Windows安装说明.txt	prefix	[Win]dows安装说明.txt
+node_mod	node_modules	prefix	[node_mod]ules
+Q3预	Q3预算表.xlsx	prefix	[Q3预]算表.xlsx
+3月	3月报销单.xlsx	prefix	[3月]报销单.xlsx
+a	app.config.ts	prefix	[a]pp.config.ts
+
+# Literal: elsewhere in the name
+计划	项目计划.docx	substring	项目[计划].docx
+报告	2024项目季度报告终稿.pdf	substring	2024项目季度[报告]终稿.pdf
+目计	项目计划.docx	substring	项[目计]划.docx
+2024	周报2024.docx	substring	周报[2024].docx
+report	annual-report-final.pdf	substring	annual-[report]-final.pdf
+Setup	GoodFilesSetup.exe	substring	GoodFiles[Setup].exe
+eport	report.docx	substring	r[eport].docx
+zy	lazy.js	substring	la[zy].js
+版式	画册版式.pdf	substring	画册[版式].pdf
+终稿	论文(第三版)_终稿.docx	substring	论文(第三版)_[终稿].docx
+0501	IMG_20240501_183012.jpg	substring	IMG_2024[0501]_183012.jpg
+v1.2	安装包v1.2.0.zip	substring	安装包[v1.2].0.zip
+sv	产品图标.svg	substring	产品图标.[sv]g
+京东	发票_京东_2024年11月.pdf	substring	发票_[京东]_2024年11月.pdf
+（二）	实验报告（二）.docx	substring	实验报告[（二）].docx
+note	mynotes.txt	substring	my[note]s.txt
+界面设计	v2界面设计稿.fig	substring	v2[界面设计]稿.fig
+q3	销售额Q3.xlsx	substring	销售额[Q3].xlsx
+划	项目计划.docx	substring	项目计[划].docx
+rt报告	support报告.docx	substring	suppo[rt报告].docx
+
+# Extension
+docx	项目计划.docx	substring	项目计划.[docx]
+.pdf	画册版式.pdf	substring	画册版式[.pdf]
+xlsx	2024年预算.xlsx	substring	2024年预算.[xlsx]
+.psd	海报_主视觉.PSD	substring	海报_主视觉[.PSD]
+mp4	婚礼录像.mp4	substring	婚礼录像.[mp4]
+jp	海边日落.jpg	substring	海边日落.[jp]g
+划.do	项目计划.docx	substring	项目计[划.do]cx
+.tar.gz	backup-2024.tar.gz	substring	backup-2024[.tar.gz]
+计划.docx	项目计划.docx	substring	项目[计划.docx]
+册.pd	画册.pdf	substring	画[册.pd]f
+heic	IMG_0042.HEIC	substring	IMG_0042.[HEIC]
+
+# A space matches a space, a separator or nothing
+my file	my_file_v2.txt	prefix	-
+annual report	annual-report-2023.pdf	prefix	-
+final version	thesis_final_version2.docx	substring	-
+good files	GoodFilesSetup.exe	prefix	[GoodFiles]Setup.exe
+项目 计划	项目计划书.docx	prefix	[项目计划]书.docx
+季度 报告	2024季度报告终稿.pdf	substring	2024[季度报告]终稿.pdf
+meeting notes	Meeting Notes 0312.md	prefix	[Meeting Notes] 0312.md
+node js	node.js入门教程.pdf	prefix	-
+read me	readme_first.txt	prefix	[readme]_first.txt
+画册 v3	设计稿_画册_V3_定稿.pdf	substring	-
+
+# Full pinyin
+xiangmu	项目计划.docx	pinyinFull	[项目]计划.docx
+xiangmujihua	项目计划.docx	pinyinFull	[项目计划].docx
+huace	画册.pdf	pinyinFull	[画册].pdf
+baogao	项目季度报告.docx	pinyinFull	项目季度[报告].docx
+fapiao	发票_京东_2024年11月.pdf	pinyinFull	[发票]_京东_2024年11月.pdf
+hetong	租房合同.pdf	pinyinFull	租房[合同].pdf
+jianli	简历_前端工程师.docx	pinyinFull	[简历]_前端工程师.docx
+zhaopian	旅行照片	pinyinFull	旅行[照片]
+biyelunwen	毕业论文.docx	pinyinFull	[毕业论文].docx
+yusuan	2024年预算.xlsx	pinyinFull	2024年[预算].xlsx
+huiyijiyao	会议纪要0315.docx	pinyinFull	[会议纪要]0315.docx
+gongzizhengming	工资证明.pdf	pinyinFull	[工资证明].pdf
+shenfenzheng	身份证正反面.jpg	pinyinFull	[身份证]正反面.jpg
+hunliluxiang	婚礼录像.mp4	pinyinFull	[婚礼录像].mp4
+fangan	方案_v2.pptx	pinyinFull	[方案]_v2.pptx
+xian	西安旅游攻略.docx	pinyinFull	[西安]旅游攻略.docx
+shuangpin	双拼方案对照表.png	pinyinFull	[双拼]方案对照表.png
+xuexibiji	高数学习笔记.md	pinyinFull	高数[学习笔记].md
+baoxiaodan	3月报销单.xlsx	pinyinFull	3月[报销单].xlsx
+qingjiatiao	请假条.docx	pinyinFull	[请假条].docx
+tongxunlu	员工通讯录.xlsx	pinyinFull	员工[通讯录].xlsx
+jietu	截图20240501.png	pinyinFull	[截图]20240501.png
+beifen	手机备份	pinyinFull	手机[备份]
+zhuomian	桌面整理	pinyinFull	[桌面]整理
+anzhuangbao	安装包v1.2.0.zip	pinyinFull	[安装包]v1.2.0.zip
+biaoqingbao	表情包	pinyinFull	[表情包]
+geci	歌词.lrc	pinyinFull	[歌词].lrc
+erweima	公众号二维码.png	pinyinFull	公众号[二维码].png
+aoyun	2024奥运赛程.xlsx	pinyinFull	2024[奥运]赛程.xlsx
+ouzhou	欧洲自由行.docx	pinyinFull	[欧洲]自由行.docx
+hua	画册.pdf	pinyinFull	[画]册.pdf
+xiang mu	项目计划.docx	pinyinFull	[项目]计划.docx
+hui yi ji yao	会议纪要.docx	pinyinFull	[会议纪要].docx
+HETONG	合同_张三.docx	pinyinFull	[合同]_张三.docx
+JiHua	项目计划.docx	pinyinFull	项目[计划].docx
+fenxi	行业分析.pptx	pinyinFull	行业[分析].pptx
+liulanqi	浏览器书签.html	pinyinFull	[浏览器]书签.html
+zhongguo	中国地图.png	pinyinFull	[中国]地图.png
+zhuangxiu	装修预算.xlsx	pinyinFull	[装修]预算.xlsx
+yingyezhizhao	营业执照副本.jpg	pinyinFull	[营业执照]副本.jpg
+nanjing	南京照片	pinyinFull	[南京]照片
+
+# Full pinyin, incomplete last syllable
+xiangm	项目计划.docx	pinyinFull	[项目]计划.docx
+xiangmuj	项目计划.docx	pinyinFull	[项目计]划.docx
+xiangmujihu	项目计划.docx	pinyinFull	[项目计划].docx
+baoga	季度报告.docx	pinyinFull	季度[报告].docx
+huac	画册版式.pdf	pinyinFull	[画册]版式.pdf
+fapia	发票汇总.xlsx	pinyinFull	[发票]汇总.xlsx
+heto	合同模板.docx	pinyinFull	[合同]模板.docx
+xia	项目计划.docx	pinyinFull	[项]目计划.docx
+jianl	简历.pdf	pinyinFull	[简历].pdf
+zhaopi	毕业照片	pinyinFull	毕业[照片]
+shenfenz	身份证复印件.pdf	pinyinFull	[身份证]复印件.pdf
+shenfenzhe	身份证扫描件.pdf	pinyinFull	[身份证]扫描件.pdf
+huiyij	会议纪要.docx	pinyinFull	[会议纪]要.docx
+gongzizh	工资证明.pdf	pinyinFull	[工资证]明.pdf
+xiang m	项目计划.docx	pinyinFull	[项目]计划.docx
+biyelunw	毕业论文_初稿.docx	pinyinFull	[毕业论文]_初稿.docx
+zhuo	桌面壁纸.jpg	pinyinFull	[桌]面壁纸.jpg
+zhuom	桌面壁纸.jpg	pinyinFull	[桌面]壁纸.jpg
+jie	截图工具.exe	pinyinFull	[截]图工具.exe
+yusu	装修预算.xlsx	pinyinFull	装修[预算].xlsx
+shuju	数据库备份.sql	pinyinFull	[数据]库备份.sql
+shujuk	数据库备份.sql	pinyinFull	[数据库]备份.sql
+chengji	学生成绩单.xlsx	pinyinFull	学生[成绩]单.xlsx
+chengj	学生成绩单.xlsx	pinyinFull	学生[成绩]单.xlsx
+kaoqinb	7月考勤表.xls	pinyinFull	7月[考勤表].xls
+wen	文档模板.dotx	pinyinFull	[文]档模板.dotx
+zhangh	账号密码.txt	pinyinFull	[账号]密码.txt
+
+# Initials
+xm	项目计划.docx	pinyinInitials	[项目]计划.docx
+xmjh	项目计划.docx	pinyinInitials	[项目计划].docx
+hc	画册版式.pdf	pinyinInitials	[画册]版式.pdf
+hcbs	画册版式.pdf	pinyinInitials	[画册版式].pdf
+hyjy	会议纪要.docx	pinyinInitials	[会议纪要].docx
+fp	发票_京东.pdf	pinyinInitials	[发票]_京东.pdf
+ht	租房合同.pdf	pinyinInitials	租房[合同].pdf
+jl	简历_前端工程师.docx	pinyinInitials	[简历]_前端工程师.docx
+bylw	毕业论文.docx	pinyinInitials	[毕业论文].docx
+z	中文说明书.pdf	pinyinInitials	[中]文说明书.pdf
+zh	中文说明书.pdf	pinyinInitials	[中]文说明书.pdf
+zp	旅行照片	pinyinInitials	旅行[照片]
+zhp	旅行照片	pinyinInitials	旅行[照片]
+sfz	身份证正反面.jpg	pinyinInitials	[身份证]正反面.jpg
+shfzh	身份证正反面.jpg	pinyinInitials	[身份证]正反面.jpg
+shfz	身份证复印件.pdf	pinyinInitials	[身份证]复印件.pdf
+sfzh	身份证扫描件.pdf	pinyinInitials	[身份证]扫描件.pdf
+czsc	操作手册.pdf	pinyinInitials	[操作手册].pdf
+czshc	操作手册.pdf	pinyinInitials	[操作手册].pdf
+zhl	质量检测报告.pdf	pinyinInitials	[质量]检测报告.pdf
+cp	产品说明书.pdf	pinyinInitials	[产品]说明书.pdf
+chp	产品说明书.pdf	pinyinInitials	[产品]说明书.pdf
+sjk	数据库备份.sql	pinyinInitials	[数据库]备份.sql
+shjk	数据库备份.sql	pinyinInitials	[数据库]备份.sql
+yyzz	营业执照.jpg	pinyinInitials	[营业执照].jpg
+yyzhzh	营业执照.jpg	pinyinInitials	[营业执照].jpg
+zzjg	组织架构图.vsdx	pinyinInitials	[组织架构]图.vsdx
+gzzm	工资证明.pdf	pinyinInitials	[工资证明].pdf
+gzzhm	工资证明.pdf	pinyinInitials	[工资证明].pdf
+azb	安装包.zip	pinyinInitials	[安装包].zip
+azhb	安装包.zip	pinyinInitials	[安装包].zip
+xmjdbg	项目季度报告.docx	pinyinInitials	[项目季度报告].docx
+XMJH	项目计划书.docx	pinyinInitials	[项目计划]书.docx
+xm jh	项目计划.docx	pinyinInitials	[项目计划].docx
+ndzj	2024年度总结.pptx	pinyinInitials	2024[年度总结].pptx
+qjt	请假条.docx	pinyinInitials	[请假条].docx
+ewm	公众号二维码.png	pinyinInitials	公众号[二维码].png
+h	画册.pdf	pinyinInitials	[画]册.pdf
+sh	手机备份	pinyinInitials	[手]机备份
+ch	出租合同.pdf	pinyinInitials	[出]租合同.pdf
+jzs	建筑设计图.dwg	pinyinInitials	[建筑设]计图.dwg
+jzsh	建筑设计图.dwg	pinyinInitials	[建筑设]计图.dwg
+dzfp	电子发票2024.pdf	pinyinInitials	[电子发票]2024.pdf
+bxd	3月报销单.xlsx	pinyinInitials	3月[报销单].xlsx
+kqb	7月考勤表.xls	pinyinInitials	7月[考勤表].xls
+gsgz	公司规章制度.docx	pinyinInitials	[公司规章]制度.docx
+zhzh	制作流程.docx	none	-
+szh	深圳办公室.jpg	pinyinInitials	[深圳]办公室.jpg
+
+# Mixed
+xiangmjh	项目计划.docx	pinyinMixed	[项目计划].docx
+xmjihua	项目计划.docx	pinyinMixed	[项目计划].docx
+项mu	项目计划.docx	pinyinMixed	[项目]计划.docx
+项m	项目计划.docx	pinyinMixed	[项目]计划.docx
+画cebs	画册版式.pdf	pinyinMixed	[画册版式].pdf
+huacbs	画册版式.pdf	pinyinMixed	[画册版式].pdf
+hceb	画册版式.pdf	pinyinMixed	[画册版]式.pdf
+hyijy	会议纪要.docx	pinyinMixed	[会议纪要].docx
+huiyjy	会议纪要.docx	pinyinMixed	[会议纪要].docx
+会议jy	会议纪要.docx	pinyinMixed	[会议纪要].docx
+hy纪要	会议纪要.docx	pinyinMixed	[会议纪要].docx
+sfenz	身份证正反面.jpg	pinyinMixed	[身份证]正反面.jpg
+shenfz	身份证正反面.jpg	pinyinMixed	[身份证]正反面.jpg
+bylunwen	毕业论文.docx	pinyinMixed	[毕业论文].docx
+毕业lw	毕业论文.docx	pinyinMixed	[毕业论文].docx
+fapiaohz	发票汇总.xlsx	pinyinMixed	[发票汇总].xlsx
+xmji	项目计划.docx	pinyinMixed	[项目计]划.docx
+xmjih	项目计划.docx	pinyinMixed	[项目计划].docx
+项目计hua	项目计划.docx	pinyinMixed	[项目计划].docx
+季dubg	项目季度报告.docx	pinyinMixed	项目[季度报告].docx
+gongzizm	工资证明.pdf	pinyinMixed	[工资证明].pdf
+gzzming	工资证明.pdf	pinyinMixed	[工资证明].pdf
+shujkbf	数据库备份.sql	pinyinMixed	[数据库备份].sql
+数jk	数据库备份.sql	pinyinMixed	[数据库]备份.sql
+anzbao	安装包.zip	pinyinMixed	[安装包].zip
+yyzhizhao	营业执照.jpg	pinyinMixed	[营业执照].jpg
+czshouce	操作手册.pdf	pinyinMixed	[操作手册].pdf
+czuosc	操作手册.pdf	pinyinMixed	[操作手册].pdf
+租fht	租房合同.pdf	pinyinMixed	[租房合同].pdf
+租fang合同	租房合同.pdf	pinyinMixed	[租房合同].pdf
+xm计划	项目计划.docx	pinyinMixed	[项目计划].docx
+xiang目	项目计划.docx	pinyinMixed	[项目]计划.docx
+xmbao告	项目报告.docx	pinyinMixed	[项目报告].docx
+nianduzj	2024年度总结.pptx	pinyinMixed	2024[年度总结].pptx
+
+# ü is typed v
+lvse	绿色食品认证.pdf	pinyinFull	[绿色]食品认证.pdf
+lvs	律师函.docx	pinyinFull	[律师]函.docx
+lv	旅行照片	pinyinFull	[旅]行照片
+nver	女儿照片	pinyinFull	[女儿]照片
+nvzhuang	女装_春季新款	pinyinFull	[女装]_春季新款
+xiaolv	工作效率手册.pdf	pinyinFull	工作[效率]手册.pdf
+celve	营销策略.pptx	pinyinFull	营销[策略].pptx
+celue	营销策略.pptx	pinyinFull	营销[策略].pptx
+lvxingzj	旅行足迹.kml	pinyinMixed	[旅行足迹].kml
+zhanlve	公司战略规划.docx	pinyinFull	公司[战略]规划.docx
+zhanlue	公司战略规划.docx	pinyinFull	公司[战略]规划.docx
+lvyou	旅游攻略.docx	pinyinFull	[旅游]攻略.docx
+nvxingjiankang	女性健康讲座.pptx	pinyinFull	[女性健康]讲座.pptx
+guolv	数据过滤脚本.py	pinyinFull	数据[过滤]脚本.py
+lvli	个人履历表.docx	pinyinFull	个人[履历]表.docx
+jilv	劳动纪律.docx	pinyinFull	劳动[纪律].docx
+falv	法律意见书.pdf	pinyinFull	[法律]意见书.pdf
+yinlve	歌词音律.txt	none	-
+houlv	头发颜色.txt	none	-
+qinlve	反侵略历史.docx	pinyinFull	反[侵略]历史.docx
+shenglve	省略号用法.txt	pinyinFull	[省略]号用法.txt
+
+# The beginning of a longer syllable counts as the incomplete last syllable
+shu	双十一海报.psd	pinyinFull	[双]十一海报.psd
+jia	简历.pdf	pinyinFull	[简]历.pdf
+gua	广告素材.ai	pinyinFull	[广]告素材.ai
+kuaij	快捷方式.lnk	pinyinFull	[快捷]方式.lnk
+
+# Polyphonic characters
+chongqing	重庆火锅探店.mp4	pinyinFull	[重庆]火锅探店.mp4
+cq	重庆火锅探店.mp4	pinyinInitials	[重庆]火锅探店.mp4
+zhongyao	重要文件.zip	pinyinFull	[重要]文件.zip
+chongfu	重复文件清单.txt	pinyinFull	[重复]文件清单.txt
+yinhang	银行流水.pdf	pinyinFull	[银行]流水.pdf
+yhls	银行流水.pdf	pinyinInitials	[银行流水].pdf
+hangye	行业分析报告.pdf	pinyinFull	[行业]分析报告.pdf
+zixingche	自行车保养.docx	pinyinFull	[自行车]保养.docx
+xingchengdan	机票行程单.pdf	pinyinFull	机票[行程单].pdf
+yinyue	音乐	pinyinFull	[音乐]
+yy	音乐收藏夹	pinyinInitials	[音乐]收藏夹
+yueqi	乐器清单.xlsx	pinyinFull	[乐器]清单.xlsx
+kuaile	生日快乐.mp3	pinyinFull	生日[快乐].mp3
+changcheng	长城照片.jpg	pinyinFull	[长城]照片.jpg
+xiaozhang	校长讲话稿.docx	pinyinFull	[校长]讲话稿.docx
+jiaodui	论文校对稿.docx	pinyinFull	论文[校对]稿.docx
+tiaozheng	价格调整通知.pdf	pinyinFull	价格[调整]通知.pdf
+diaocha	问卷调查结果.xlsx	pinyinFull	问卷[调查]结果.xlsx
+chaoyang	北京朝阳区地图.png	pinyinFull	北京[朝阳]区地图.png
+zhaoqi	朝气蓬勃.jpg	pinyinFull	[朝气]蓬勃.jpg
+chaoxian	朝鲜战争史.epub	pinyinFull	[朝鲜]战争史.epub
+cenci	参差不齐.txt	pinyinFull	[参差]不齐.txt
+canjia	参加人员名单.xlsx	pinyinFull	[参加]人员名单.xlsx
+renshen	人参种植技术.pdf	pinyinFull	[人参]种植技术.pdf
+chanyu	匈奴单于世系表.docx	pinyinFull	匈奴[单于]世系表.docx
+danjia	商品单价表.xlsx	pinyinFull	商品[单价]表.xlsx
+shantianfang	单田芳评书全集	pinyinFull	[单田芳]评书全集
+duhui	大都会博物馆.jpg	pinyinFull	大[都会]博物馆.jpg
+douyou	人人都有责任.docx	pinyinFull	人人[都有]责任.docx
+huankuan	房贷还款计划.xlsx	pinyinFull	房贷[还款]计划.xlsx
+haiyou	还有谁没交.txt	pinyinFull	[还有]谁没交.txt
+kuaiji	初级会计实务.pdf	pinyinFull	初级[会计]实务.pdf
+kjsw	初级会计实务.pdf	pinyinInitials	初级[会计实务].pdf
+huiyi	会议记录.docx	pinyinFull	[会议]记录.docx
+juese	角色设定.docx	pinyinFull	[角色]设定.docx
+jiaodu	拍摄角度参考.jpg	pinyinFull	拍摄[角度]参考.jpg
+xieshu	浑身解数.txt	pinyinFull	浑身[解数].txt
+jiejue	问题解决方案.docx	pinyinFull	问题[解决]方案.docx
+muyang	小时候的模样.jpg	pinyinFull	小时候的[模样].jpg
+moxing	3D模型.stl	pinyinFull	3D[模型].stl
+moban	简历模板.docx	pinyinFull	简历[模板].docx
+sushe	宿舍卫生值日表.xlsx	pinyinFull	[宿舍]卫生值日表.xlsx
+xingxiu	二十八星宿图.png	pinyinFull	二十八[星宿]图.png
+xiamen	厦门三日游.docx	pinyinFull	[厦门]三日游.docx
+dasha	国贸大厦平面图.dwg	pinyinFull	国贸[大厦]平面图.dwg
+shengfen	省份代码表.csv	pinyinFull	[省份]代码表.csv
+fanxing	自我反省.txt	pinyinFull	自我[反省].txt
+shengda	盛大开业海报.psd	pinyinFull	[盛大]开业海报.psd
+chengfan	盛饭勺设计图.dwg	pinyinFull	[盛饭]勺设计图.dwg
+shenme	今晚吃什么.txt	pinyinFull	今晚吃[什么].txt
+shijin	什锦炒饭做法.docx	pinyinFull	[什锦]炒饭做法.docx
+shuailing	率领团队.pptx	pinyinFull	[率领]团队.pptx
+huilv	2024年汇率.xlsx	pinyinFull	2024年[汇率].xlsx
+zidan	子弹笔记模板.pdf	pinyinFull	[子弹]笔记模板.pdf
+tanqin	女儿弹琴.mp4	pinyinFull	女儿[弹琴].mp4
+zhuanji	乔布斯传记.epub	pinyinFull	乔布斯[传记].epub
+chuanzhen	传真件扫描.tif	pinyinFull	[传真]件扫描.tif
+chailv	差旅报销单.xlsx	pinyinFull	[差旅]报销单.xlsx
+clbx	差旅报销单.xlsx	pinyinInitials	[差旅报销]单.xlsx
+chuchai	出差申请表.docx	pinyinFull	[出差]申请表.docx
+chaju	贫富差距数据.csv	pinyinFull	贫富[差距]数据.csv
+chuli	图片处理工具.exe	pinyinFull	图片[处理]工具.exe
+xizang	西藏自驾路线.kml	pinyinFull	[西藏]自驾路线.kml
+shoucang	收藏网页	pinyinFull	[收藏]网页
+zengguofan	曾国藩家书.epub	pinyinFull	[曾国藩]家书.epub
+cengjing	曾经的你.mp3	pinyinFull	[曾经]的你.mp3
+gongying	供应商名录.xlsx	pinyinFull	[供应]商名录.xlsx
+geikehu	给客户的报价.pdf	pinyinFull	[给客户]的报价.pdf
+jiyu	给予说明.docx	pinyinFull	[给予]说明.docx
+mianqiang	勉强及格.jpg	pinyinFull	[勉强]及格.jpg
+juejiang	倔强.mp3	pinyinFull	[倔强].mp3
+yiqie	一切顺利.txt	pinyinFull	[一切]顺利.txt
+saiche	塞车路段.png	pinyinFull	[塞车]路段.png
+duse	血管堵塞科普.pptx	pinyinFull	血管[堵塞]科普.pptx
+biansai	边塞诗选.pdf	pinyinFull	[边塞]诗选.pdf
+shaonian	少年宫课程表.pdf	pinyinFull	[少年]宫课程表.pdf
+sheqi	舍弃的草稿	pinyinFull	[舍弃]的草稿
+shiyou	石油价格走势.xlsx	pinyinFull	[石油]价格走势.xlsx
+xiangsi	相似图片	pinyinFull	[相似]图片
+difang	提防诈骗.pdf	pinyinFull	[提防]诈骗.pdf
+tiqu	字幕提取工具.exe	pinyinFull	字幕[提取]工具.exe
+xitong	系统备份.gho	pinyinFull	[系统]备份.gho
+jixiedai	教孩子系鞋带.mp4	pinyinFull	教孩子[系鞋带].mp4
+xueya	血压记录.xlsx	pinyinFull	[血压]记录.xlsx
+liuxie	流血急救手册.pdf	pinyinFull	[流血]急救手册.pdf
+yali	压力测试报告.docx	pinyinFull	[压力]测试报告.docx
+yingyong	应用截图.png	pinyinFull	[应用]截图.png
+zhaoji	别着急.mp3	pinyinFull	别[着急].mp3
+zhuolu	飞机着陆.mp4	pinyinFull	飞机[着陆].mp4
+zhongzhi	水稻种植记录.csv	pinyinFull	水稻[种植]记录.csv
+zhuanzhang	转账凭证.jpg	pinyinFull	[转账]凭证.jpg
+ditu	中国地图.png	pinyinFull	中国[地图].png
+dedao	得到听书笔记.md	pinyinFull	[得到]听书笔记.md
+daifu	大夫开的药方.jpg	pinyinFull	[大夫]开的药方.jpg
+dique	的确良面料.jpg	pinyinFull	[的确]良面料.jpg
+mudi	实验目的.docx	pinyinFull	实验[目的].docx
+shuijiao	睡觉打卡.xlsx	pinyinFull	[睡觉]打卡.xlsx
+juede	我觉得还行.gif	pinyinFull	我[觉得]还行.gif
+kongtiao	空调说明书.pdf	pinyinFull	[空调]说明书.pdf
+celiang	测量数据.csv	pinyinFull	[测量]数据.csv
+luodi	项目落地计划.docx	pinyinFull	项目[落地]计划.docx
+laozhen	落枕按摩.mp4	pinyinFull	[落枕]按摩.mp4
+chenmo	沉没成本.pptx	pinyinFull	[沉没]成本.pptx
+meiyou	没有标题.txt	pinyinFull	[没有]标题.txt
+kunnan	困难补助申请.docx	pinyinFull	[困难]补助申请.docx
+ningbo	宁波港口.jpg	pinyinFull	[宁波]港口.jpg
+tupian	图片素材	pinyinFull	[图片]素材
+dianpu	店铺装修.psd	pinyinFull	[店铺]装修.psd
+jishu	奇数页打印.pdf	pinyinFull	[奇数]页打印.pdf
+qiji	生命的奇迹.mkv	pinyinFull	生命的[奇迹].mkv
+gequ	歌曲列表.m3u	pinyinFull	[歌曲]列表.m3u
+quxian	增长曲线.png	pinyinFull	增长[曲线].png
+renwu	任务清单.xlsx	pinyinFull	[任务]清单.xlsx
+sanwen	朱自清散文集.epub	pinyinFull	朱自清[散文]集.epub
+sangzang	丧葬费用.xlsx	pinyinFull	[丧葬]费用.xlsx
+shanzi	扇子图案.ai	pinyinFull	[扇子]图案.ai
+shanghai	上海租房合同.pdf	pinyinFull	[上海]租房合同.pdf
+shuxue	高一数学试卷.pdf	pinyinFull	高一[数学]试卷.pdf
+outu	呕吐处理流程.pdf	pinyinFull	[呕吐]处理流程.pdf
+yinwei	因为爱情.mp3	pinyinFull	[因为]爱情.mp3
+haixian	海鲜采购单.xlsx	pinyinFull	[海鲜]采购单.xlsx
+xiangce	家庭相册	pinyinFull	家庭[相册]
+gaoxing	高兴的一天.txt	pinyinFull	[高兴]的一天.txt
+xingqu	兴趣班报名表.docx	pinyinFull	[兴趣]班报名表.docx
+xuanzhuan	旋转动画.gif	pinyinFull	[旋转]动画.gif
+yaoqiu	招标要求.docx	pinyinFull	招标[要求].docx
+shouyu	学位授予名单.xlsx	pinyinFull	学位[授予]名单.xlsx
+yunche	晕车药购买记录.jpg	pinyinFull	[晕车]药购买记录.jpg
+xiazai	下载	pinyinFull	[下载]
+jizai	史书记载.txt	pinyinFull	史书[记载].txt
+xuanze	选择题答案.docx	pinyinFull	[选择]题答案.docx
+zhaicai	奶奶择菜.jpg	pinyinFull	奶奶[择菜].jpg
+zhengzha	挣扎.mp3	pinyinFull	[挣扎].mp3
+baoza	伤口包扎.mp4	pinyinFull	伤口[包扎].mp4
+zhanyong	磁盘占用分析.exe	pinyinFull	磁盘[占用]分析.exe
+zhekou	会员折扣表.xlsx	pinyinFull	会员[折扣]表.xlsx
+sheben	折本生意.txt	pinyinFull	[折本]生意.txt
+zhengyue	正月十五.jpg	pinyinFull	[正月]十五.jpg
+zhiyou	只有一次.mp3	pinyinFull	[只有]一次.mp3
+pianyi	便宜机票汇总.xlsx	pinyinFull	[便宜]机票汇总.xlsx
+fangbian	方便面评测.docx	pinyinFull	[方便]面评测.docx
+jumapao	象棋车马炮.jpg	pinyinFull	象棋[车马炮].jpg
+chezhan	高铁车站照片.jpg	pinyinFull	高铁[车站]照片.jpg
+duichen	轴对称图形.pptx	pinyinFull	轴[对称]图形.pptx
+daoche	倒车影像.mp4	pinyinFull	[倒车]影像.mp4
+gengxin	驱动更新.exe	pinyinFull	驱动[更新].exe
+aihao	爱好统计.xlsx	pinyinFull	[爱好]统计.xlsx
+huomian	和面机说明书.pdf	pinyinFull	[和面]机说明书.pdf
+jiaqi	假期安排.ics	pinyinFull	[假期]安排.ics
+jiangjia	降价通知.docx	pinyinFull	[降价]通知.docx
+touxiang	日本投降史料.pdf	pinyinFull	日本[投降]史料.pdf
+leiji	累计销售额.xlsx	pinyinFull	[累计]销售额.xlsx
+liaojie	了解量子力学.epub	pinyinFull	[了解]量子力学.epub
+louxian	包子露馅.jpg	pinyinFull	包子[露馅].jpg
+baolu	接口暴露风险.docx	pinyinFull	接口[暴露]风险.docx
+lunyu	论语译注.pdf	pinyinFull	[论语]译注.pdf
+manyuan	埋怨.txt	pinyinFull	[埋怨].txt
+maidian	前端埋点方案.md	pinyinFull	前端[埋点]方案.md
+shaizi	色子游戏.apk	pinyinFull	[色子]游戏.apk
+youshui	游说技巧.docx	pinyinFull	[游说]技巧.docx
+suoyue	锁钥配置.txt	pinyinFull	[锁钥]配置.txt
+yaoshi	车钥匙照片.jpg	pinyinFull	车[钥匙]照片.jpg
+zhagang	轧钢工艺.pdf	pinyinFull	[轧钢]工艺.pdf
+baobing	薄饼菜谱.docx	pinyinFull	[薄饼]菜谱.docx
+bohe	薄荷茶.jpg	pinyinFull	[薄荷]茶.jpg
+xuejian	成本削减方案.pptx	pinyinFull	成本[削减]方案.pptx
+bolin	柏林电影节.jpg	pinyinFull	[柏林]电影节.jpg
+mimi	秘密花园.epub	pinyinFull	[秘密]花园.epub
+bilu	秘鲁旅行.jpg	pinyinFull	[秘鲁]旅行.jpg
+bengbu	蚌埠南站.jpg	pinyinFull	[蚌埠]南站.jpg
+ycct	应酬餐厅推荐.docx	pinyinInitials	[应酬餐厅]推荐.docx
+yht	银行贴现.xlsx	pinyinInitials	[银行贴]现.xlsx
+hyfx	行业分析.pptx	pinyinInitials	[行业分析].pptx
+czb	参照表.xlsx	pinyinInitials	[参照表].xlsx
+cszh	参数转换.xlsx	pinyinInitials	-
+zhdg	重点工作.docx	pinyinInitials	[重点工]作.docx
+diaoqushuju	调取数据.sql	pinyinFull	[调取数据].sql
+jiangwen	降温提醒.png	pinyinFull	[降温]提醒.png
+zangqingse	藏青色西装.jpg	pinyinFull	[藏青色]西装.jpg
+
+# Chinese with Latin, digits, versions, dates and brackets
+huacev3	画册V3.pdf	pinyinFull	[画册V3].pdf
+hcv3	画册V3.pdf	pinyinInitials	[画册V3].pdf
+hv3	画V3.psd	pinyinInitials	[画V3].psd
+xm2024	项目2024_总结.docx	pinyinInitials	[项目2024]_总结.docx
+xiangmu2024	项目2024_总结.docx	pinyinFull	[项目2024]_总结.docx
+2024nianduzongjie	2024年度总结.pptx	pinyinFull	[2024年度总结].pptx
+2024ndzj	2024年度总结.pptx	pinyinInitials	[2024年度总结].pptx
+3yuebaoxiao	3月报销单.xlsx	pinyinFull	[3月报销]单.xlsx
+3ybx	3月报销单.xlsx	pinyinInitials	[3月报销]单.xlsx
+3月bx	3月报销单.xlsx	pinyinMixed	[3月报销]单.xlsx
+windowsanzhuang	Windows安装说明.txt	pinyinFull	[Windows安装]说明.txt
+winanzhuang	win安装教程.docx	pinyinFull	[win安装]教程.docx
+appsheji	手机App设计稿.sketch	pinyinFull	手机[App设计]稿.sketch
+appsj	手机App设计稿.sketch	pinyinInitials	手机[App设计]稿.sketch
+uisheji	UI设计规范.pdf	pinyinFull	[UI设计]规范.pdf
+uigf	UI规范.pdf	pinyinInitials	[UI规范].pdf
+pptmoban	PPT模板合集	pinyinFull	[PPT模板]合集
+excelhanshu	Excel函数大全.xlsx	pinyinFull	[Excel函数]大全.xlsx
+kaoqinbiao7	考勤表7月.xls	pinyinFull	[考勤表7]月.xls
+zhoubao12	周报12.docx	pinyinFull	[周报12].docx
+di12zhou	周报(第12周).docx	pinyinFull	周报([第12周]).docx
+d12z	周报(第12周).docx	pinyinInitials	周报([第12周]).docx
+zhouba	周报(第12周).docx	pinyinFull	[周报](第12周).docx
+zhonggao	论文(第三版)_终稿.docx	pinyinFull	论文(第三版)_[终稿].docx
+disanban	论文(第三版)_终稿.docx	pinyinFull	论文([第三版])_终稿.docx
+jingdong	发票_京东_2024年11月.pdf	pinyinFull	发票_[京东]_2024年11月.pdf
+2024n11y	发票_京东_2024年11月.pdf	pinyinInitials	发票_京东_[2024年11月].pdf
+hetong fuben	合同_副本.docx	pinyinFull	-
+ht fb	合同-副本.docx	pinyinInitials	-
+q3baobiao	Q3报表.xlsx	pinyinFull	[Q3报表].xlsx
+q3bb	Q3报表.xlsx	pinyinInitials	[Q3报表].xlsx
+q3 bb	Q3_报表.xlsx	pinyinInitials	-
+v2jiemian	v2界面设计稿.fig	pinyinFull	[v2界面]设计稿.fig
+pythonrumen	Python入门.pdf	pinyinFull	[Python入门].pdf
+wordmoban	Word模板合集	pinyinFull	[Word模板]合集
+k8sbushu	K8s部署文档.md	pinyinFull	[K8s部署]文档.md
+tuandui	2024-05-12 团队合影.jpg	pinyinFull	2024-05-12 [团队]合影.jpg
+tdhy	2024-05-12 团队合影.jpg	pinyinInitials	2024-05-12 [团队合影].jpg
+xiezhen	【写真】海边.jpg	pinyinFull	【[写真]】海边.jpg
+cehua	(已审)策划案.docx	pinyinFull	(已审)[策划]案.docx
+baojia	张总-报价单-0612.xlsx	pinyinFull	张总-[报价]单-0612.xlsx
+bjd	张总-报价单-0612.xlsx	pinyinInitials	张总-[报价单]-0612.xlsx
+E文	E文阅读.pdf	prefix	[E文]阅读.pdf
+bai	100百度网盘.exe	pinyinFull	100[百]度网盘.exe
+tprz	T恤.txt	none	-
+wlkc	5G网络课程.mp4	pinyinInitials	5G[网络课程].mp4
+h5yemian	H5页面.html	pinyinFull	[H5页面].html
+xingongneng	新增_新功能列表.md	pinyinFull	新增_[新功能]列表.md
+2banben	2版本说明.txt	pinyinFull	[2版本]说明.txt
+
+# Traditional and simplified characters
+资料	資料.docx	exact	[資料].docx
+資料	资料备份	prefix	[资料]备份
+項目計劃	项目计划.docx	exact	[项目计划].docx
+项目	項目報告.docx	prefix	[項目]報告.docx
+报告	項目報告.docx	substring	項目[報告].docx
+xiangmu	項目報告.docx	pinyinFull	[項目]報告.docx
+xmbg	項目報告.docx	pinyinInitials	[項目報告].docx
+fapiao	發票掃描.pdf	pinyinFull	[發票]掃描.pdf
+發票	2024发票汇总.xlsx	substring	2024[发票]汇总.xlsx
+ziliao	資料夾	pinyinFull	[資料]夾
+zlj	資料夾	pinyinInitials	[資料夾]
+圖片	图片素材	prefix	[图片]素材
+图片	圖片素材	prefix	[圖片]素材
+yinhang	臺灣銀行對帳單.pdf	pinyinFull	臺灣[銀行]對帳單.pdf
+台湾	臺灣行程.docx	prefix	[臺灣]行程.docx
+聖誕	圣诞贺卡.psd	prefix	[圣诞]贺卡.psd
+huiyi	會議紀錄.docx	pinyinFull	[會議]紀錄.docx
+hyjl	會議紀錄.docx	pinyinInitials	[會議紀錄].docx
+會議jy	会议纪要.docx	pinyinMixed	[会议纪要].docx
+照片备份	照片備份.zip	exact	[照片備份].zip
+zhaopianbf	照片備份.zip	pinyinMixed	[照片備份].zip
+乐谱	樂譜_小星星.pdf	prefix	[樂譜]_小星星.pdf
+yuepu	樂譜_小星星.pdf	pinyinFull	[樂譜]_小星星.pdf
+國慶	2024国庆照片	substring	2024[国庆]照片
+guoqing	2024國慶照片	pinyinFull	2024[國慶]照片
+xuexi	學習筆記.md	pinyinFull	[學習]筆記.md
+電腦桌面	电脑桌面截图.png	prefix	[电脑桌面]截图.png
+音樂	音乐	exact	[音乐]
+
+# Full and half width
+ａｂｃ	abc公司报价.pdf	prefix	[abc]公司报价.pdf
+abc	ＡＢＣ公司报价.pdf	prefix	[ＡＢＣ]公司报价.pdf
+２０２４	周报2024.docx	substring	周报[2024].docx
+2024	周报２０２４.docx	substring	周报[２０２４].docx
+ｘｍｊｈ	项目计划.docx	pinyinInitials	[项目计划].docx
+xiangmu１	项目1.docx	pinyinFull	[项目1].docx
+(终稿)	合同（终稿）.docx	substring	合同[（终稿）].docx
+（终稿）	合同(终稿).docx	substring	合同[(终稿)].docx
+ＰＤＦ	画册.pdf	substring	画册.[pdf]
+
+# Accents
+cafe	Café Menu.pdf	prefix	[Café] Menu.pdf
+café	cafe_menu.pdf	prefix	[cafe]_menu.pdf
+resume	Résumé_2024.docx	prefix	[Résumé]_2024.docx
+uber	Über uns.docx	prefix	[Über] uns.docx
+munchen	Reise München 2023.jpg	substring	Reise [München] 2023.jpg
+senor	Señor Garcia.vcf	prefix	[Señor] Garcia.vcf
+beyonce	Beyoncé - Halo.mp3	prefix	[Beyoncé] - Halo.mp3
+naive	a_naïve_approach.pdf	substring	a_[naïve]_approach.pdf
+
+# Several words, any order
+jihua xiangmu	项目计划.docx	pinyinFull	[项目计划].docx
+jh xm	项目计划.docx	pinyinInitials	[项目计划].docx
+baogao 2024	2024项目季度报告.pdf	pinyinFull	[2024]项目季度[报告].pdf
+2024 报告	2024年终报告.docx	substring	[2024]年终[报告].docx
+my report	my_annual_report.docx	substring	[my]_annual_[report].docx
+report annual	annual_sales_report.xlsx	substring	[annual]_sales_[report].xlsx
+draft meeting	meeting_report_draft.docx	substring	[meeting]_report_[draft].docx
+xm bg	项目季度报告.docx	pinyinInitials	[项目]季度[报告].docx
+xiangmu bg	项目季度报告.docx	pinyinInitials	[项目]季度[报告].docx
+xiangmu baogao	项目季度报告.docx	pinyinFull	[项目]季度[报告].docx
+项目 报告	项目季度报告.docx	substring	[项目]季度[报告].docx
+计划 项目	项目计划.docx	substring	[项目计划].docx
+fapiao jingdong	发票_已报销_京东.pdf	pinyinFull	[发票]_已报销_[京东].pdf
+jd fp	发票_已报销_京东.pdf	pinyinInitials	[发票]_已报销_[京东].pdf
+hetong pdf	租房合同_已签字.pdf	pinyinFull	租房[合同]_已签字.[pdf]
+ht pdf	租房合同_已签字.pdf	pinyinInitials	租房[合同]_已签字.[pdf]
+画册 yinshua	画册V3_印刷.pdf	pinyinFull	[画册]V3_[印刷].pdf
+beijing lvyou	旅游攻略_北京.docx	pinyinFull	[旅游]攻略_[北京].docx
+photo 2023	2023_summer_photos.zip	substring	[2023]_summer_[photo]s.zip
+xm 2024 zongjie	项目2024_张三_总结.docx	pinyinInitials	[项目2024]_张三_[总结].docx
+jpg 0501	IMG_20240501_183012.jpg	substring	IMG_2024[0501]_183012.[jpg]
+合同 zhangsan	合同终稿_张三.docx	pinyinFull	[合同]终稿_[张三].docx
+xiangmjh 2024	2024项目计划.docx	pinyinMixed	[2024项目计划].docx
+重庆 huoguo	重庆老火锅店.jpg	pinyinFull	[重庆]老[火锅]店.jpg
+baogao xiangmu 2023	2023_项目结题报告.docx	pinyinFull	[2023]_[项目]结题[报告].docx
+setup good	GoodFilesSetup.exe	substring	[Good]Files[Setup].exe
+
+# Apostrophe: syllable border
+xi'an	西安旅游攻略.docx	pinyinFull	[西安]旅游攻略.docx
+fang'an	装修方案.pptx	pinyinFull	装修[方案].pptx
+dang'an	员工档案.xlsx	pinyinFull	员工[档案].xlsx
+tian'anmen	天安门升旗.mp4	pinyinFull	[天安门]升旗.mp4
+ming'e	招生名额分配.xlsx	pinyinFull	招生[名额]分配.xlsx
+ji'e	饥饿游戏.mkv	pinyinFull	[饥饿]游戏.mkv
+pi'ao	老皮袄.jpg	pinyinFull	老[皮袄].jpg
+hai'ou	海鸥照片.jpg	pinyinFull	[海鸥]照片.jpg
+nv'er	女儿成长记录	pinyinFull	[女儿]成长记录
+xiang'mu	项目计划.docx	pinyinFull	[项目]计划.docx
+da'an	期末考试答案.pdf	pinyinFull	期末考试[答案].pdf
+lian'ai	恋爱日记.txt	pinyinFull	[恋爱]日记.txt
+yan'an	延安红色之旅.pptx	pinyinFull	[延安]红色之旅.pptx
+
+# Typing errors in Latin words
+reprot	report.docx	fuzzy	-
+reprot	annual_report.docx	fuzzy	-
+word	world.png	fuzzy	-
+raport	report_q3.xlsx	fuzzy	-
+reeport	report.pdf	fuzzy	-
+reort	report2024.docx	fuzzy	-
+invocie	invoice_0423.pdf	fuzzy	-
+invioce	Invoice-Amazon.pdf	fuzzy	-
+invoce	invoice.xlsx	fuzzy	-
+invoicce	invoice.docx	fuzzy	-
+shcedule	schedule.xlsx	fuzzy	-
+schedle	Schedule_2025.ics	fuzzy	-
+calender	calendar.ics	fuzzy	-
+budegt	budget.xlsx	fuzzy	-
+bugdet	budget_final.xlsx	fuzzy	-
+pasport	passport.jpg	fuzzy	-
+passsport	passport_scan.pdf	fuzzy	-
+recipt	receipt_starbucks.jpg	fuzzy	-
+reciept	receipt.pdf	fuzzy	-
+screnshot	Screenshot 2024-05-01.png	fuzzy	-
+screeenshot	Screenshot_12.png	fuzzy	-
+picutre	picture.png	fuzzy	-
+presntation	presentation.pptx	fuzzy	-
+presentaton	final_presentation.pptx	fuzzy	-
+instal	install.sh	prefix	[instal]l.sh
+isntall	install.sh	fuzzy	-
+insatll	install.log	fuzzy	-
+downlods	Downloads	fuzzy	-
+dowloads	Downloads	fuzzy	-
+contarct	contract_signed.pdf	fuzzy	-
+contrct	contract.pdf	fuzzy	-
+contrakt	contract.docx	fuzzy	-
+rusume	resume.docx	fuzzy	-
+resmue	my-resume.pdf	fuzzy	-
+dcoument	document.docx	fuzzy	-
+bakcup	backup.zip	fuzzy	-
+bacup	backup_2024.zip	fuzzy	-
+certifcate	certificate.pdf	fuzzy	-
+cetrificate	certificate_ielts.pdf	fuzzy	-
+dictoinary	dictionary.txt	fuzzy	-
+certfiacte	certificate.pdf	fuzzy	-
+docmuentaton	documentation.md	fuzzy	-
+wallapper	wallpaper.jpg	fuzzy	-
+packge	package.json	fuzzy	-
+cnofig	config.yaml	fuzzy	-
+setings	settings.json	fuzzy	-
+thseis	thesis_final.docx	fuzzy	-
+tset	test.js	fuzzy	-
+phtoo	photo.png	fuzzy	-
+pohto	photo.png	fuzzy	-
+
+# Typing errors in full pinyin
+xiagnmu	项目计划.docx	fuzzy	-
+xinagmu	项目报告.docx	fuzzy	-
+xingmu	项目.docx	fuzzy	-
+xiamgmu	项目预算.xlsx	fuzzy	-
+xiangnmu	项目.docx	fuzzy	-
+zhonguo	中国地图.png	fuzzy	-
+zhongugo	中国.png	fuzzy	-
+zhognguo	中国历史.pdf	fuzzy	-
+xianmu	项目预算.xlsx	fuzzy	-
+heotng	合同.docx	fuzzy	-
+hetomg	合同.docx	fuzzy	-
+cangcheng	长城.jpg	fuzzy	-
+baogso	报告_终稿.docx	fuzzy	-
+baoago	报告.docx	fuzzy	-
+fapaio	发票.pdf	fuzzy	-
+faipao	发票汇总.xlsx	fuzzy	-
+jinali	简历.docx	fuzzy	-
+jiamli	简历.pdf	fuzzy	-
+zhoapian	照片	fuzzy	-
+zhaopain	照片备份.zip	fuzzy	-
+xiangmujhua	项目计划.docx	pinyinMixed	[项目计划].docx
+xiangmujiuha	项目计划.docx	fuzzy	-
+chenji	学生成绩单.xlsx	fuzzy	-
+xiagnmujuhua	项目计划.docx	fuzzy	-
+huiyijyao	会议纪要.docx	pinyinMixed	[会议纪要].docx
+hiuyi	会议纪要.docx	fuzzy	-
+huiyyi	会议记录.docx	fuzzy	-
+shenfengzheng	身份证.jpg	fuzzy	-
+shnefenzheng	身份证正反面.jpg	fuzzy	-
+gongsiguzhang	公司规章制度.docx	fuzzy	-
+biyelnuwen	毕业论文.docx	fuzzy	-
+biylunwen	毕业论文_初稿.docx	pinyinMixed	[毕业论文]_初稿.docx
+yinhnag	银行流水.pdf	fuzzy	-
+yihnang	银行对账单.pdf	fuzzy	-
+shangahi	上海租房合同.pdf	fuzzy	-
+chnogqing	重庆火锅.jpg	fuzzy	-
+kuiaji	会计实务.pdf	fuzzy	-
+anzhunagbao	安装包.zip	fuzzy	-
+anzhaungbao	安装包v2.zip	fuzzy	-
+yinuye	音乐	fuzzy	-
+jeitu	截图_0501.png	fuzzy	-
+jieetu	截图.png	fuzzy	-
+wenjanjia	文件夹说明.txt	fuzzy	-
+wnejian	文件清单.xlsx	fuzzy	-
+gognzuo	工作计划.docx	fuzzy	-
+gongzhuo	工作总结.docx	fuzzy	-
+shujvku	数据库备份.sql	fuzzy	-
+shuujku	数据库.sql	fuzzy	-
+fnagan	方案.pptx	fuzzy	-
+
+# Same sound, other characters
+画侧	画册版式.pdf	fuzzy	[画册]版式.pdf
+向目	项目计划.docx	fuzzy	[项目]计划.docx
+香木	项目.docx	fuzzy	[项目].docx
+和同	租房合同.pdf	fuzzy	租房[合同].pdf
+暴告	年度报告.docx	fuzzy	年度[报告].docx
+发漂	发票.pdf	fuzzy	[发票].pdf
+见立	简历.docx	fuzzy	[简历].docx
+会仪纪要	会议纪要.docx	fuzzy	[会议纪要].docx
+必业论文	毕业论文.docx	fuzzy	[毕业论文].docx
+报消单	3月报销单.xlsx	fuzzy	3月[报销单].xlsx
+帐号	账号密码.txt	fuzzy	[账号]密码.txt
+帐单	信用卡账单.pdf	fuzzy	信用卡[账单].pdf
+登陆	登录页面.html	fuzzy	[登录]页面.html
+其他	其它资料	fuzzy	[其它]资料
+做业	数学作业.docx	fuzzy	数学[作业].docx
+重新	崇信租赁合同.pdf	fuzzy	[崇信]租赁合同.pdf
+音月	音乐	fuzzy	[音乐]
+策化案	活动策划案.docx	fuzzy	活动[策划案].docx
+截屠	截图2024.png	fuzzy	[截图]2024.png
+身分证	身份证.jpg	fuzzy	[身份证].jpg
+录象	婚礼录像.mp4	fuzzy	婚礼[录像].mp4
+計化	项目计划.docx	fuzzy	项目[计划].docx
+项目几划	项目计划.docx	fuzzy	[项目计划].docx
+
+# Gaps: skipped characters, every piece starts at a hanzi or a word start
+xmbg	项目季度报告.docx	fuzzy	[项目]季度[报告].docx
+xmjh	项目_计划.docx	pinyinInitials	[项目]_[计划].docx
+xiangmubaogao	项目季度报告.docx	fuzzy	[项目]季度[报告].docx
+xiangmubg	项目季度报告.docx	fuzzy	[项目]季度[报告].docx
+hcys	画册_印刷.pdf	pinyinInitials	[画册]_[印刷].pdf
+huaceyinshua	画册V3_印刷.pdf	fuzzy	[画册]V3_[印刷].pdf
+项报	项目季度报告.docx	fuzzy	[项]目季度[报]告.docx
+项目报告	项目季度报告.docx	fuzzy	[项目]季度[报告].docx
+画册印刷	画册_最终版_印刷.pdf	fuzzy	[画册]_最终版_[印刷].pdf
+2024报告	2024项目季度报告.pdf	fuzzy	[2024]项目季度[报告].pdf
+2024bg	2024项目季度报告.pdf	fuzzy	[2024]项目季度[报告].pdf
+合同张三	合同-张三.docx	fuzzy	[合同]-[张三].docx
+hetongzhangsan	合同终稿-张三.docx	fuzzy	[合同]终稿-[张三].docx
+htzs	合同终稿-张三.docx	fuzzy	-
+fpjd	发票_京东_2024年11月.pdf	pinyinInitials	[发票]_[京东]_2024年11月.pdf
+fapiao11	发票_京东_2024年11月.pdf	fuzzy	-
+xmpdf	项目计划.pdf	fuzzy	[项目]计划.[pdf]
+hetongdocx	租房合同终稿.docx	fuzzy	租房[合同]终稿.[docx]
+xmv2	项目计划v2.docx	fuzzy	[项目]计划[v2].docx
+xiangmuv2	项目报告_v2.docx	fuzzy	[项目]报告_[v2].docx
+bjdxzl	北京大学_学习资料	fuzzy	-
+cqhg	重庆老火锅店.jpg	fuzzy	[重庆]老[火锅]店.jpg
+yhmx	银行流水明细.xlsx	fuzzy	[银行]流水[明细].xlsx
+zhls	招商银行流水.pdf	fuzzy	-
+pyrm	Python入门.pdf	fuzzy	[Py]thon[入门].pdf
+szht	深圳租房合同.pdf	fuzzy	-
+shanghaizfht	上海市租房合同.pdf	fuzzy	[上海]市[租房合同].pdf
+nzj	2024年度总结.pptx	fuzzy	2024[年]度[总结].pptx
+lxzp	旅行_云南_照片	fuzzy	[旅行]_云南_[照片]
+lvxingzhaopian	旅行_云南_照片	fuzzy	[旅行]_云南_[照片]
+sjbf	数据库备份.sql	fuzzy	[数据]库[备份].sql
+shujubeifen	数据库备份.sql	fuzzy	[数据]库[备份].sql
+wdbj	文献阅读笔记.md	fuzzy	[文]献阅[读笔记].md
+qmsj	期末数学试卷.pdf	fuzzy	-
+项目2024	项目总结_2024.docx	fuzzy	[项目]总结_[2024].docx
+周报12	周报(第12周).docx	fuzzy	[周报](第[12]周).docx
+zb12	周报(第12周).docx	fuzzy	[周报](第[12]周).docx
+imgsunset	img_0042_sunset.jpg	fuzzy	[img]_0042_[sunset].jpg
+
+# Word initials and joined words
+mrd	meeting_report_draft.docx	fuzzy	[m]eeting_[r]eport_[d]raft.docx
+mrdraft	meeting_report_draft.docx	fuzzy	[m]eeting_[r]eport_[draft].docx
+gfs	GoodFilesSetup.exe	fuzzy	[G]ood[F]iles[S]etup.exe
+goodsetup	GoodFilesSetup.exe	fuzzy	[Good]Files[Setup].exe
+gfsetup	GoodFilesSetup.exe	fuzzy	[G]ood[F]iles[Setup].exe
+fsr	financial-statement-review.xlsx	fuzzy	[f]inancial-[s]tatement-[r]eview.xlsx
+meetdraft	meeting_report_draft.docx	fuzzy	[meet]ing_report_[draft].docx
+projectplan	project_plan.docx	fuzzy	[project]_[plan].docx
+annreport	annual_sales_report.xlsx	fuzzy	[ann]ual_sales_[report].xlsx
+mn	Meeting Notes.md	fuzzy	[M]eeting [N]otes.md
+vsc	VisualStudioCode.exe	fuzzy	[V]isual[S]tudio[C]ode.exe
+vscode	VisualStudioCode.exe	fuzzy	[V]isual[S]tudio[Code].exe
+npk	new_product_kickoff.pptx	fuzzy	[n]ew_[p]roduct_[k]ickoff.pptx
+tdl	to-do-list.txt	fuzzy	[t]o-[d]o-[l]ist.txt
+finalthesis	final_v3_thesis.docx	fuzzy	[final]_v3_[thesis].docx
+ucs	UserControllerService.java	fuzzy	[U]ser[C]ontroller[S]ervice.java
+khgl	客户信息管理系统.docx	fuzzy	[客户]信息[管理]系统.docx
+htgtm	how to go to market.pdf	fuzzy	[h]ow [t]o [g]o [t]o [m]arket.pdf
+dsf	Design System Foundations.fig	fuzzy	[D]esign [S]ystem [F]oundations.fig
+bdrp	Birthday Dinner Restaurant Plan.docx	fuzzy	[B]irthday [D]inner [R]estaurant [P]lan.docx
+
+# No match: wrong order, crossed syllable borders
+cehua	画册版式.pdf	none	-
+xi'an	先锋.txt	none	-
+xi'an	现金流量表.xlsx	none	-
+xi'an	显示器清单.xlsx	none	-
+fang'an	反感日记.txt	none	-
+ming'e	民歌精选.mp3	none	-
+ji'e	借条.docx	none	-
+dang'an	单杠训练.mp4	none	-
+pi'ao	机票.pdf	none	-
+da'an	单词表.xlsx	none	-
+muxiang	项目计划.docx	none	-
+gaobao	季度报告.docx	none	-
+jihuaxiangmu	项目计划.docx	none	-
+jhxm	项目计划.docx	none	-
+bghz	汇总报告.docx	none	-
+piaofa	发票.pdf	none	-
+tonghe	合同.docx	none	-
+册画	画册.pdf	none	-
+告报	项目报告.docx	none	-
+liuyinhang	银行流水.pdf	none	-
+iangmu	项目.docx	none	-
+angmu	项目.docx	none	-
+uace	画册.pdf	none	-
+aobiao	报表.xlsx	none	-
+ongguo	中国地图.png	none	-
+gmu	项目.docx	none	-
+nmu	项目计划.docx	none	-
+hongguo	中国地图.png	none	-
+engji	成绩单.xlsx	none	-
+
+# No match: initials with an error
+xnjh	项目计划.docx	none	-
+xmkh	项目计划.docx	none	-
+xmhj	项目计划.docx	none	-
+cmjh	项目计划.docx	none	-
+hvbs	画册版式.pdf	none	-
+hybg	会议纪要.docx	none	-
+sgz	身份证.jpg	none	-
+bylq	毕业论文.docx	none	-
+fq	发票.pdf	none	-
+zjp	照片.zip	none	-
+yzzz	营业执照.jpg	none	-
+gzzn	工资证明.pdf	none	-
+xmjhs	项目计划.docx	none	-
+xjmh	项目计划.docx	none	-
+xmm	项目.docx	none	-
+
+# No match: wrong readings and syllables that do not fit
+yinxing	音乐.mp3	none	-
+changcheng	城墙.jpg	none	-
+zongguo	重点.docx	none	-
+xi'an	新安县地图.png	none	-
+xian	新安江水库.jpg	none	-
+yinyue	影院排片表.xlsx	none	-
+jinhang	银行流水.pdf	none	-
+xiangmubao	项目计划.docx	none	-
+xiangmujihuabiao	项目计划.docx	none	-
+xiangmuzongjie	项目计划.docx	none	-
+baogaoshu	报告.docx	none	-
+hetongshu	合同范本.docx	none	-
+huacev4	画册V3.pdf	none	-
+xm2025	项目2024.docx	none	-
+2025zongjie	2024总结.pptx	none	-
+fenxibaogao	行业分析.pptx	none	-
+shuzhu	数据.csv	none	-
+lvse	蓝色壁纸.png	none	-
+nvsheng	男生宿舍.jpg	none	-
+xiaomao	小鸟.jpg	none	-
+zhangdan	菜单.pdf	none	-
+wenzhang	文件.txt	none	-
+
+# No match: middle of a Latin word followed by hanzi
+tbaogao	report报告.docx	none	-
+rtbg	report报告.docx	none	-
+ortbaogao	report报告.docx	none	-
+sanzhuang	Windows安装说明.txt	none	-
+wsanzhuang	Windows安装说明.txt	none	-
+psheji	App设计稿.sketch	none	-
+nrumen	Python入门.pdf	none	-
+lhanshu	Excel函数.xlsx	none	-
+sbushu	jenkins部署文档.md	none	-
+otjiaocheng	spring boot教程.pdf	none	-
+
+# No match: Latin words
+rpt	report.docx	none	-
+rprt	report.docx	none	-
+eropt	report.docx	none	-
+erport	report.docx	none	-
+niovice	invoice.pdf	none	-
+vinoice	invoice.pdf	none	-
+report2	report.docx	none	-
+reports	report.docx	none	-
+reportz	report_final.docx	none	-
+rxpxrt	report.docx	none	-
+tst	test.js	none	-
+cfg	config.yaml	none	-
+ivnocie	invoice.pdf	none	-
+imv	image.png	none	-
+stp	GoodFilesSetup.exe	none	-
+mrx	meeting_report_draft.docx	none	-
+drm	meeting_report_draft.docx	none	-
+fgs	GoodFilesSetup.exe	none	-
+eetraft	meeting_draft.docx	none	-
+photoshop	photo.jpg	none	-
+excel	exe安装包.zip	none	-
+java	jam.txt	none	-
+budget2025	budget2024.xlsx	none	-
+img_2032	IMG_2031.HEIC	none	-
+docx	项目计划.doc	none	-
+xlsx	预算.xls	none	-
+.pdf	pdf说明.txt	none	-
+
+# No match: one word of several is missing
+xiangmu 2025	项目2024.docx	none	-
+报告 预算	项目报告.docx	none	-
+my invoice	my_report.pdf	none	-
+hetong lisi	合同_张三.docx	none	-
+jh xz	项目计划.docx	none	-
+fapiao taobao	发票_京东.pdf	none	-
+annual budget	annual_report.pdf	none	-
+
+# No match: other characters
+策	画册.pdf	none	-
+相	项目.docx	none	-
+画板	画册.pdf	none	-
+项木表	项目计划.docx	none	-
+合同	合作协议.docx	none	-
+会议	会计实务.pdf	none	-
+报表	报告.docx	none	-
+张三	张四_简历.pdf	none	-
+图画	图片.png	none	-
+
+# No match: short queries and everyday look-alikes
+haue	画册.pdf	none	-
+gao	过往合同.zip	none	-
+fen	发票.pdf	none	-
+xie	下雪.jpg	none	-
+hang	海滩.jpg	none	-
+zhuang	照片整理.docx	none	-
+wenj	文档.txt	none	-
+yinhangka	银行流水.pdf	none	-
+tupianji	图片处理.exe	none	-
+shezhi	摄影作品.zip	none	-
+qq	微信截图.png	none	-
+wx	文件.txt	none	-
+hr	合同.pdf	none	-

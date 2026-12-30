@@ -17,6 +17,7 @@ gf-ai = { path = "crates/ai" }
 gf-browse = { path = "crates/browse" }
 gf-contracts = { path = "crates/contracts" }
 gf-library = { path = "crates/library" }
+gf-matcher = { path = "crates/matcher" }
 gf-mcp = { path = "crates/mcp" }
 gf-media = { path = "crates/media" }
 gf-ops = { path = "crates/ops" }
