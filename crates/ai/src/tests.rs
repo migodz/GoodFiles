@@ -351,7 +351,8 @@ impl World {
     ) -> TaskId {
         let language = "zh-CN".into();
         let basis = Basis::new(ModelPlace::Cloud, vec![]);
-        let begun = self.ai.begin(&self.ctx(), basis, source, language, work);
+        let listed = self.ai.list(&self.ctx(), basis).unwrap();
+        let begun = self.ai.begin(&self.ctx(), listed, source, language, work);
         begun.unwrap().task
     }
 
@@ -825,7 +826,8 @@ fn summary_during(
 
 #[test]
 fn withdrawing_a_permission_counts_for_a_task_that_is_not_in_the_list_yet() {
-    let withdraw: [(&[ReadCategory], &dyn Fn(&World)); 4] = [
+    type Change = dyn Fn(&World);
+    let withdraw: [(&[ReadCategory], &Change); 4] = [
         (&[], &|world| world.set(json!({"ai.readContents": "ask"}))),
         (&[], &|world| world.set(json!({"ai.readContents": "deny"}))),
         (&[], &|world| {
@@ -874,6 +876,7 @@ fn only_the_waiting_tasks_that_use_a_withdrawn_permission_end() {
     for (withdrawn, ends) in [("Images", false), ("Contents", true)] {
         let world = World::answering(|_| json!("Short."));
         world.set(json!({"ai.readContents": "allow", "ai.readImages": "allow"}));
+        world.until(|| world.ai.gate.is_open());
         let (running, go_on) = <(Arc<AtomicUsize>, Arc<AtomicBool>)>::default();
         let others = [(); 3].map(|()| {
             let (running, go_on) = (running.clone(), go_on.clone());
@@ -1184,6 +1187,7 @@ fn a_permission_is_for_one_service_only() {
 #[test]
 fn an_imported_permission_counts_only_for_its_own_service() {
     let world = World::answering(|_| json!("Short."));
+    world.set(json!({"ai.readNames": "allow", "ai.readImages": "ask"}));
     let item = world.item("a.txt");
     let summary = || AiRequest::Summarise { item: item.clone() };
     let ask = || code(world.ask_of(summary(), &[], Some(LOOPBACK)));

@@ -36,7 +36,7 @@ pub use elsewhere::{CredentialManager, WinHttp};
 #[cfg(windows)]
 pub use {credential::CredentialManager, winhttp::WinHttp};
 
-use consent::Settings;
+use consent::{Settings, Withdrawal, Withdrawals};
 use credential::Vault;
 use gf_access::Folders;
 use gf_contracts::ai::*;
@@ -57,7 +57,6 @@ use plans::Plans;
 use save::{Gathered, Saves};
 use searches::Searches;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use tasks::{Basis, Listed, Report, Tasks};
 
@@ -83,8 +82,8 @@ pub struct Ai {
     switching: Mutex<()>,
     /// How often AI was turned off. Whoever read the settings before that does not open the gate.
     turned_off: Mutex<u32>,
-    /// How often the user withdrew a permission.
-    withdrawn: AtomicU32,
+    /// The permissions that the user withdrew.
+    withdrawn: Mutex<Withdrawals>,
     /// Held from reading the status until it is sent, for the same reason.
     telling: Mutex<()>,
 }
@@ -115,7 +114,7 @@ impl Ai {
             context: OnceLock::new(),
             switching: Mutex::default(),
             turned_off: Mutex::default(),
-            withdrawn: AtomicU32::default(),
+            withdrawn: Mutex::default(),
             telling: Mutex::default(),
         }
     }
@@ -203,9 +202,11 @@ impl Ai {
             // Now, because AI may be on again before anyone reads the settings.
             self.end();
         }
-        if let Some(withdrawn) = consent::withdraws(change) {
-            self.withdrawn.fetch_add(1, Ordering::SeqCst);
-            self.tasks.cancel_granted(withdrawn);
+        if let Some(withdrawal) = Withdrawal::of(change) {
+            // In this order, so that `ask` finds out about it when its task is not in the list.
+            lock(&self.withdrawn).add(&withdrawal);
+            self.tasks
+                .cancel_granted(|granted| withdrawal.takes(granted));
         }
         // If this fails, `ask` finds out.
         let _ = consent::follow(ctx, change, || setup::server(&self.cloud().ok()??));
@@ -330,7 +331,7 @@ impl Ai {
             language,
         } = params;
         check(&request, &language)?;
-        let withdrawn = self.withdrawn.load(Ordering::SeqCst);
+        let before = *lock(&self.withdrawn);
         let mut settings = self.enabled_settings(ctx)?;
         let (server, model) = self.model(settings.place, service.as_deref())?;
         settings.use_for(ctx, server.as_deref());
@@ -368,10 +369,6 @@ impl Ai {
         let (this, seen) = (self.clone(), basis.clone());
         let of_job = language.clone();
         let work = move |ctx: &Context, cancel: &CancelToken, report: Report| {
-            // Withdrawn before the task was in the list, where it would have ended.
-            if this.withdrawn.load(Ordering::SeqCst) != withdrawn {
-                return Err(ErrorCode::ConsentRequired.into());
-            }
             let close = move |ctx: &Context| {
                 // Before the folders are looked up, so that none is closed unnoticed in between.
                 let status = ctx.call::<GetIndexStatus>(Empty {})?;
@@ -393,19 +390,26 @@ impl Ai {
             };
             this.work(&job, request)
         };
-        self.begin(ctx, basis, source, language, work)
+        let listed = self.list(ctx, basis.clone())?;
+        // Withdrawn after the settings were read and before the task was in the list, where it
+        // would have ended.
+        let now = *lock(&self.withdrawn);
+        let mut granted = basis.granted.iter();
+        if granted.any(|granted| now.take_since(&before, granted)) {
+            return Err(ErrorCode::ConsentRequired.into());
+        }
+        self.begin(ctx, listed, source, language, work)
     }
 
     /// Starts a task and keeps its result, when that is one that can be saved beside `source`.
     fn begin(
         self: &Arc<Self>,
         ctx: &Context,
-        basis: Arc<Basis>,
+        listed: Listed,
         source: Option<PathBuf>,
         language: String,
         work: impl FnOnce(&Context, &CancelToken, Report) -> Result<bool> + Send + 'static,
     ) -> Result<AiTask> {
-        let listed = self.list(ctx, basis)?;
         let gathered = Arc::new(Gathered::default());
         let gather = gathered.clone();
         let work = move |ctx: &Context, cancel: &CancelToken, report: Report| {

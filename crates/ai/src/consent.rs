@@ -19,6 +19,9 @@ const IMAGES: &str = "ai.readImages";
 /// counts for this computer only. Written by this module and by nobody else.
 const ALLOWED_FOR: &str = "ai.allowedFor";
 
+/// All that a click in the interface can change together with `allow`.
+const CLICKED: [&str; 4] = [MODEL, NAMES, CONTENTS, IMAGES];
+
 const ALL: [(ReadCategory, &str); 3] = [(Names, NAMES), (Contents, CONTENTS), (Images, IMAGES)];
 
 thread_local! {
@@ -167,47 +170,98 @@ pub fn withdraw(ctx: &Context) -> Result<()> {
     store(ctx, ask.collect())
 }
 
-/// Follows a change of the settings that the user made: `allow` counts for the server that is
-/// chosen now, and for no other one. `server` finds that out, `None` when none is set up.
+/// Follows a change of the settings that somebody else made: an `allow` that the user clicked
+/// counts for the server that is chosen now, and for no other one. `server` finds that out,
+/// `None` when none is set up.
+///
+/// `settings.import` tells its values in the same way, and what a file allows counts only for
+/// the server that the file names. A click never changes [`ALLOWED_FOR`] or anything of another
+/// kind, while an exported file has at least [`ENABLED`] beside an `allow`. Only a file that was
+/// written by hand can look like a click; that ends when `settings` leaves out
+/// `gf_contracts::settings::NOT_IN_FILES`, as its contract says.
 pub fn follow(
     ctx: &Context,
     change: &SettingsChanged,
     server: impl FnOnce() -> Option<String>,
 ) -> Result<()> {
     let allow = json!(ReadPermission::Allow);
-    let mut anew = vec![CONTENTS, IMAGES];
-    anew.retain(|key| change.values.get(*key) == Some(&allow));
-    if OURS.get() || anew.is_empty() && !change.values.contains_key(MODEL) {
+    let mut allowed = vec![CONTENTS, IMAGES];
+    allowed.retain(|key| change.values.get(*key) == Some(&allow));
+    let named = change.values.contains_key(ALLOWED_FOR);
+    if OURS.get() || allowed.is_empty() && !named && !change.values.contains_key(MODEL) {
         return Ok(());
     }
-    let settings = Settings::read(ctx)?;
+    let clicked = change.values.keys().all(|key| CLICKED.contains(&&**key));
+    let mut settings = Settings::read(ctx)?;
+    let mut changes = Values::new();
+    if !clicked {
+        if named {
+            // What the user allowed before was not for the server in the file.
+            for (key, permission) in [
+                (CONTENTS, &mut settings.contents),
+                (IMAGES, &mut settings.images),
+            ] {
+                if *permission == ReadPermission::Allow && !allowed.contains(&key) {
+                    *permission = ReadPermission::Ask;
+                    changes.insert(key.into(), json!(ReadPermission::Ask));
+                }
+            }
+        } else if !allowed.is_empty() && settings.allowed_for.take().is_some() {
+            changes.insert(ALLOWED_FOR.into(), Value::Null);
+        }
+        allowed.clear();
+    }
     let server = match settings.place {
-        ModelPlace::Local => None,
-        ModelPlace::Cloud => match server() {
-            // Before one is set up, the permissions are withdrawn.
-            None => return Ok(()),
-            server => server,
-        },
+        ModelPlace::Local => Some(None),
+        // Before one is set up, the permissions are withdrawn.
+        ModelPlace::Cloud => server().map(Some),
     };
-    store(ctx, settings.changes_for(server.as_deref(), &anew))
+    if let Some(server) = server {
+        changes.extend(settings.changes_for(server.as_deref(), &allowed));
+    }
+    store(ctx, changes)
 }
 
-/// Tells what the user no longer allows after this change. `None` when it takes nothing away.
-pub fn withdraws(change: &SettingsChanged) -> Option<impl Fn(&Granted) -> bool> {
-    let of = |(category, key): (ReadCategory, &str)| {
-        let value = change.values.get(key);
-        let changed = value.is_some() || change.reset.iter().any(|reset| reset == key);
-        let now = permission(category, value);
-        (changed && now != ReadPermission::Allow).then_some((category, now))
-    };
-    let less: Vec<_> = ALL.into_iter().filter_map(of).collect();
-    let takes_away = !less.is_empty() && !OURS.get();
-    let withdrawn = move |granted: &Granted| {
-        let denied = |permission| permission == ReadPermission::Deny || !granted.once;
-        let mut less = less.iter();
-        less.any(|(category, now)| *category == granted.category && denied(*now))
-    };
-    takes_away.then_some(withdrawn)
+/// What a change of the settings took away: these categories may now be read less.
+pub struct Withdrawal(Vec<(ReadCategory, ReadPermission)>);
+
+impl Withdrawal {
+    /// `None` when the change takes nothing away.
+    pub fn of(change: &SettingsChanged) -> Option<Self> {
+        let of = |(category, key): (ReadCategory, &str)| {
+            let value = change.values.get(key);
+            let changed = value.is_some() || change.reset.iter().any(|reset| reset == key);
+            let now = permission(category, value);
+            (changed && now != ReadPermission::Allow).then_some((category, now))
+        };
+        let less: Vec<_> = ALL.into_iter().filter_map(of).collect();
+        (!less.is_empty() && !OURS.get()).then_some(Self(less))
+    }
+
+    pub fn takes(&self, granted: &Granted) -> bool {
+        let taken = |now| now == ReadPermission::Deny || !granted.once;
+        let mut less = self.0.iter();
+        less.any(|(category, now)| *category == granted.category && taken(*now))
+    }
+}
+
+/// How often each category was set to be asked for, and how often it was denied. Whoever reads
+/// the settings compares it with an earlier one to find out what was withdrawn since then.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Withdrawals([[u32; 2]; 3]);
+
+impl Withdrawals {
+    pub fn add(&mut self, withdrawal: &Withdrawal) {
+        for (category, now) in &withdrawal.0 {
+            self.0[*category as usize][usize::from(*now == ReadPermission::Deny)] += 1;
+        }
+    }
+
+    pub fn take_since(&self, before: &Self, granted: &Granted) -> bool {
+        let category = granted.category as usize;
+        let [asked, denied] = [0, 1].map(|now| self.0[category][now] != before.0[category][now]);
+        denied || asked && !granted.once
+    }
 }
 
 /// Whether a change concerns this module, and whether it turns AI off.
