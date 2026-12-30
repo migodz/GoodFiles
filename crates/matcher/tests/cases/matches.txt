@@ -1066,4 +1066,6 @@ yiyue	音乐.mp3	fuzzy	[音乐].mp3
 rwport xm	项目 report.docx	fuzzy	[项目] [report].docx
 2026.03.01	Screenshot 2026-03-01.png	fuzzy	Screenshot [2026-03-01].png
 2026/03/01	Screenshot 2026-03-01.png	fuzzy	Screenshot [2026-03-01].png
+main.js	main js 说明.docx	none	
+main.js	main_js.docx	none	
 zhg	中先h西g.txt	fuzzy	[中]先h西[g].txt

@@ -329,7 +329,7 @@ impl Similar {
     fn new(pattern: &Pattern, options: &Options) -> Self {
         let typed = pattern.units();
         let is_digit = |unit: u32| (0x30..=0x39).contains(&unit);
-        // At the ends they are meant. A dot is one only in a date.
+        // At the ends they are meant. A dot is one only between digits, as in a date.
         let is_separator = |around: &[u32]| match char::from_u32(around[1]) {
             Some('_' | '-' | '/') => true,
             Some('.') => is_digit(around[0]) && is_digit(around[2]),

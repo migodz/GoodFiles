@@ -360,6 +360,9 @@ fn only_the_usual_reading_can_be_accepted() {
         ("zhenmi", "縝密.docx", true),
         ("jiyu", "鯽魚.jpg", true),
         ("zhuzuo", "著作.docx", true),
+        ("qianlong", "乾隆.docx", true),
+        ("liaowang", "瞭望.docx", true),
+        ("panghuang", "彷徨.docx", true),
     ] {
         let query = Query::with(text, &options);
         assert_eq!(found(&query, name).is_some(), usual, "{text} | {name}");

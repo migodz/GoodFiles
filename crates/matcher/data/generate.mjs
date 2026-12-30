@@ -83,10 +83,11 @@ for (const codes of syllables.values()) {
   }
 }
 
-// `縝` is mostly read `zhen`, like `缜`. The characters in everyday use have their own reading.
+// `縝` is mostly read `zhen`, like `缜`. Characters of the standard list are used in simplified
+// text as well and keep their own reading, such as `乾` in `乾隆`.
 for (const [from, to] of pairs) {
   const reading = usual.get(to.codePointAt(0));
-  if (reading && !EVERYDAY.some(([c]) => c === from)) usual.set(from.codePointAt(0), reading);
+  if (reading && !kept.has(from.codePointAt(0))) usual.set(from.codePointAt(0), reading);
 }
 
 const ascending = (a, b) => (a < b ? -1 : 1);
