@@ -16,7 +16,8 @@ pub struct SettingsMap {
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct SettingsKeys {
-    /// Keys to reset to their defaults. Empty resets everything.
+    /// Keys to reset to their defaults. Empty resets everything, also how long history is kept,
+    /// so that older records are deleted. The interface therefore names the keys.
     pub keys: Vec<String>,
 }
 
@@ -32,13 +33,31 @@ pub struct SettingsChanged {
     pub reset: Vec<String>,
 }
 
+/// Settings that are never in an exported file and are ignored in one that is imported: what the
+/// user allowed AI and other applications to do, and how long history is kept. An old file must
+/// not bring back a permission that has ended since, because contents would then be sent to a
+/// service without a question; nor may it shorten the history, which deletes records.
+pub const NOT_IN_FILES: [&str; 7] = [
+    "ai.enabled",
+    "ai.model",
+    "ai.readNames",
+    "ai.readContents",
+    "ai.readImages",
+    "mcp.enabled",
+    "settings.historyDays",
+];
+
 contract! {
     commands {
         /// Only values that differ from their defaults are present.
         GetSettings = "settings.get" (crate::Empty) -> SettingsMap;
         SetSettings = "settings.set" (SettingsMap) -> crate::Empty;
         ResetSettings = "settings.reset" (SettingsKeys) -> crate::Empty;
+        /// Leaves out [`NOT_IN_FILES`].
         ExportSettings = "settings.export" (SettingsFile) -> crate::Empty;
+        /// Values of the file replace those stored; settings that it does not have stay. Ignores
+        /// [`NOT_IN_FILES`]: they are never stored, not even for a moment, and neither the answer
+        /// nor `settings.changed` has them.
         ImportSettings = "settings.import" (SettingsFile) -> SettingsMap;
     }
     events {
