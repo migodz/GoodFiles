@@ -13,15 +13,26 @@ fn read_signs(signs: &[Sign]) -> Vec<String> {
 }
 
 fn read_page(signs: &[Sign], mode: &str) -> Vec<String> {
+    read_marked(signs, mode, &[])
+}
+
+/// Each mark is an operator that is written before the sign with this number.
+fn read_marked(signs: &[Sign], mode: &str, marks: &[(usize, &str)]) -> Vec<String> {
     let mut contents = format!("BT {mode} /F 10 Tf ");
     let mut widths = String::new();
     let mut names = String::new();
     for (index, (text, x, y, width)) in signs.iter().enumerate() {
+        for (_, mark) in marks.iter().filter(|(at, _)| *at == index) {
+            contents.push_str(mark);
+        }
         let code = index + 1;
         let _ = write!(contents, "1 0 0 1 {x} {y} Tm <{code:02X}> Tj ");
         let _ = write!(widths, "{width} ");
         let units: String = text.encode_utf16().map(|c| format!("{c:04X}")).collect();
         let _ = writeln!(names, "<{code:02X}> <{units}>");
+    }
+    for (_, mark) in marks.iter().filter(|(at, _)| *at == signs.len()) {
+        contents.push_str(mark);
     }
     contents.push_str("ET");
     let count = signs.len();
@@ -36,7 +47,7 @@ fn read_page(signs: &[Sign], mode: &str) -> Vec<String> {
         "<</Type/Catalog/Pages 2 0 R>>".to_owned(),
         "<</Type/Pages/Count 1/Kids[3 0 R]>>".to_owned(),
         "<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 400]/Contents 4 0 R\
-         /Resources<</Font<</F 5 0 R>>>>>>"
+         /Resources<</Font<</F 5 0 R>>/Properties<</Named<</ActualText(fi)>>>>>>>>"
             .to_owned(),
         stream(&contents),
         format!(
@@ -248,4 +259,93 @@ fn right_to_left_writing_is_in_logical_order() {
         ("ﺳ", 77.5, 300.0, 500),
     ];
     assert_eq!(read_signs(&signs), ["سلا مرحباً"]);
+}
+
+/// Programs write the text beside glyphs that cannot be told apart, or that stand for several
+/// characters.
+#[test]
+fn text_given_for_glyphs_replaces_theirs() {
+    const END: &str = "EMC ";
+    let word = along(&["o", "x", "y", "c", "e"], 50.0, 300.0, 5.0);
+    let read = |marks: &[(usize, &str)]| read_marked(&word, "0 Tr", marks);
+    let direct = "/Span <</ActualText <FEFF0066>>> BDC ";
+    assert_eq!(read(&[(1, direct), (3, END)]), ["ofce"]);
+    assert_eq!(read(&[(1, "/Span /Named BDC "), (3, END)]), ["ofice"]);
+    let utf8 = "/Span <</ActualText (\\357\\273\\277\\303\\251)>> BDC ";
+    assert_eq!(read(&[(1, utf8), (3, END)]), ["oéce"]);
+    // The outer one counts, and others give no text.
+    let nested = [
+        (0, "/P BMC "),
+        (1, direct),
+        (2, "/Span /Named BDC "),
+        (3, END),
+        (4, END),
+    ];
+    assert_eq!(read(&[&nested[..], &[(5, END)]].concat()), ["ofe"]);
+    // Nothing, or an end that is missing or too many.
+    assert_eq!(
+        read(&[(1, "/Span <</ActualText ()>> BDC "), (3, END)]),
+        ["o ce"]
+    );
+    assert_eq!(read(&[(1, direct)]), ["of"]);
+    assert_eq!(read(&[(0, END), (1, direct), (3, END), (3, END)]), ["ofce"]);
+    // As large as all its glyphs together, whatever their order.
+    let signs = [
+        ("b", 60.0, 300.0, 500),
+        ("a", 50.0, 300.0, 500),
+        ("x", 55.0, 300.0, 500),
+        ("c", 65.0, 300.0, 500),
+        ("d", 45.0, 300.0, 500),
+    ];
+    let long = "/Span <</ActualText (ax b)>> BDC ";
+    assert_eq!(
+        read_marked(&signs, "0 Tr", &[(0, long), (3, END)]),
+        ["dax bc"]
+    );
+}
+
+/// Fonts for Windows have shifted Thai marks under numbers of their own.
+#[test]
+fn private_thai_characters_become_ordinary_ones() {
+    let signs = [
+        ("ช", 50.0, 300.0, 600),
+        ("\u{F70B}", 56.0, 300.0, 0),
+        ("\u{F70F}", 56.0, 300.0, 600),
+        ("\u{F71A}", 62.0, 300.0, 0),
+    ];
+    assert_eq!(read_signs(&signs), ["ช้ญฺ"]);
+}
+
+/// A paragraph keeps the space at the end of a line where the scripts change.
+#[test]
+fn lines_are_joined_as_they_were_written() {
+    let read = |first: &[&str], second: &[&str]| {
+        let mut signs = along(first, 50.0, 300.0, 10.0);
+        signs.extend(along(second, 50.0, 286.0, 10.0));
+        for sign in &mut signs {
+            sign.3 = 1000;
+        }
+        read_signs(&signs)
+    };
+    assert_eq!(read(&["页", "码", "的", " "], &["i", "d"]), ["页码的 id"]);
+    assert_eq!(read(&["页", "码", "的"], &["i", "d"]), ["页码的id"]);
+    assert_eq!(read(&["o", "f", " "], &["页", "码"]), ["of 页码"]);
+    assert_eq!(
+        read(&["页", "码", "的", " "], &["内", "容"]),
+        ["页码的内容"]
+    );
+}
+
+/// Tables without spaces and contents made on purpose.
+#[test]
+fn a_very_long_line_takes_no_longer_than_its_length() {
+    let mut signs = vec![("ש", ()), ("1", ())];
+    signs.resize(200_000, ("1", ()));
+    signs.push(("a", ()));
+    let start = std::time::Instant::now();
+    assert_eq!(
+        super::script::reorder(&signs, |()| false).0.len(),
+        signs.len()
+    );
+    assert!(start.elapsed().as_secs() < 3);
 }

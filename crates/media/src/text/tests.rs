@@ -128,6 +128,23 @@ fn scripts_of_every_direction_are_read_from_a_pdf() {
     assert_eq!(read_document("writing.pdf").unwrap(), on(1, &expected));
 }
 
+/// Their glyphs have the names of other characters, and the text stands beside them.
+#[test]
+fn joined_characters_of_a_pdf_are_read() {
+    let thai = "ผู้ใช้ ความ น้ำ ที่นี่";
+    let french = "résumé façade";
+    let vietnamese = "tiếng Việt có dấu é";
+    assert_eq!(
+        read_document("joined.pdf").unwrap(),
+        on(1, &[thai, thai, thai, french, vietnamese])
+    );
+    let last = format!("{french} {vietnamese}");
+    assert_eq!(
+        read_document("thai.pdf").unwrap(),
+        on(1, &[thai, thai, &last])
+    );
+}
+
 #[test]
 fn fonts_do_not_divide_the_lines_of_a_pdf() {
     let expected = [
