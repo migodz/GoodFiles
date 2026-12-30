@@ -1,0 +1,42 @@
+.floating {
+  position: fixed;
+  inset: auto;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100vh - 16px);
+  margin: 0;
+  overflow: hidden auto;
+  overscroll-behavior: contain;
+  border: 0;
+  border-radius: var(--radius-menu);
+  background: var(--surface-menu);
+  box-shadow: var(--shadow-overlay);
+  color: inherit;
+  font-size: var(--text-size-body);
+  font-weight: 400;
+  line-height: 20px;
+  text-align: start;
+  white-space: normal;
+  opacity: 0;
+  pointer-events: none;
+  /* The way out. The way in is played by the script, see motion.ts. */
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-out),
+    display var(--motion-fast) allow-discrete,
+    overlay var(--motion-fast) allow-discrete;
+}
+
+.floating:popover-open {
+  opacity: 1;
+  pointer-events: auto;
+  transition: opacity var(--motion-normal) var(--motion-ease-out);
+}
+
+.floating:focus-visible {
+  outline: none;
+}
+
+@media (forced-colors: active) {
+  .floating {
+    border: 1px solid CanvasText;
+  }
+}

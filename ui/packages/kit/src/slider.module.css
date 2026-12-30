@@ -25,11 +25,14 @@
 .slider::-webkit-slider-runnable-track {
   height: 4px;
   border-radius: 2px;
-  background: linear-gradient(
-    to right,
-    var(--rest) var(--from),
-    var(--fill) var(--from) var(--to),
-    var(--rest) var(--to)
+  background: var(
+    --track,
+    linear-gradient(
+      to right,
+      var(--rest) var(--from),
+      var(--fill) var(--from) var(--to),
+      var(--rest) var(--to)
+    )
   );
 }
 

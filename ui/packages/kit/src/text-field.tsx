@@ -54,7 +54,10 @@ export function TextField(props: Props) {
   const note = error ?? hint;
   const keyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     onKeyDown?.(event);
-    if (event.defaultPrevented || event.key !== "Enter" || !onSubmit || disabled) return;
+    if (event.defaultPrevented || event.key !== "Enter") return;
+    // Neither its own action nor that of a form around it.
+    if (disabled) event.preventDefault();
+    if (!onSubmit || disabled) return;
     if (event.nativeEvent.isComposing || event.repeat) return;
     event.preventDefault();
     onSubmit();

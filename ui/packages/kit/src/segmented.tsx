@@ -3,6 +3,7 @@ import { ignoreHeldKey } from "./button";
 import type { Option } from "./choice";
 import { play } from "./motion";
 import css from "./segmented.module.css";
+import { tip } from "./tooltip";
 
 interface Props<T extends string> {
   label: string;
@@ -63,7 +64,7 @@ export function Segmented<T extends string>(props: Props<T>) {
       onKeyDown={onKeyDown}
     >
       {options.map((option) => {
-        const { value: own, label: text, icon: Glyph, disabled } = option;
+        const { value: own, label: text, icon: Glyph, disabled, reason } = option;
         return (
           <button
             key={own}
@@ -72,6 +73,8 @@ export function Segmented<T extends string>(props: Props<T>) {
             className={css.segment}
             aria-checked={own === value}
             aria-disabled={disabled || undefined}
+            aria-description={disabled ? reason : undefined}
+            {...tip(disabled ? reason : undefined)}
             tabIndex={own === stop ? 0 : -1}
             data-value={own}
             onClick={() => choose(option)}

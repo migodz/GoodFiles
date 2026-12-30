@@ -1,0 +1,32 @@
+.split {
+  display: inline-flex;
+  align-items: center;
+}
+
+.split > button:first-child {
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+}
+
+.split > button:last-of-type {
+  padding: 0 8px;
+  border-start-start-radius: 0;
+  border-end-start-radius: 0;
+}
+
+.split > button:focus-visible {
+  z-index: 1;
+}
+
+.line {
+  z-index: 1;
+  align-self: stretch;
+  width: 1px;
+  margin-inline: -1px 0;
+  background: var(--ring);
+}
+
+.line[data-variant="primary"],
+.line[data-variant="danger"] {
+  background: color-mix(in srgb, var(--action-text) 24%, transparent);
+}

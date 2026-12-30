@@ -1,0 +1,148 @@
+import { type RefObject, useCallback, useEffect, useLayoutEffect, useRef } from "react";
+import { play } from "./motion";
+
+/** What something floats beside. A point is where the mouse was. */
+export type Anchor = Element | { x: number; y: number };
+
+export type Side = "below" | "right" | "point";
+
+interface Box {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+interface Size {
+  width: number;
+  height: number;
+}
+
+/** Kept free at the edges of the window. */
+const EDGE = 8;
+
+const clamp = (at: number, size: number, room: number) =>
+  Math.max(EDGE, Math.min(at, room - EDGE - size));
+
+/**
+ * Where a box of this size goes: on the wanted side, or on the opposite one where only that has
+ * room, and always inside the window. `gap` is negative where the two overlap.
+ */
+export function positionOf(
+  anchor: Box,
+  size: Size,
+  room: Size,
+  { side, align, gap }: { side: Side; align: "start" | "center" | "end"; gap: number },
+): { x: number; y: number; turned: boolean } {
+  if (side === "right") {
+    const turned =
+      anchor.right + gap + size.width > room.width - EDGE && anchor.left - gap - size.width >= EDGE;
+    const x = turned ? anchor.left - gap - size.width : anchor.right + gap;
+    return {
+      x: clamp(x, size.width, room.width),
+      y: clamp(anchor.top, size.height, room.height),
+      turned,
+    };
+  }
+  const turned =
+    anchor.bottom + gap + size.height > room.height - EDGE &&
+    anchor.top - gap - size.height >= EDGE;
+  const y = turned ? anchor.top - gap - size.height : anchor.bottom + gap;
+  const starts = {
+    start: anchor.left,
+    center: (anchor.left + anchor.right - size.width) / 2,
+    end: anchor.right - size.width,
+  };
+  // Beside a point it opens to the left of it, instead of being pushed under the pointer.
+  const left = side === "point" && anchor.left + size.width > room.width - EDGE;
+  const x = left ? anchor.left - size.width : starts[align];
+  return { x: clamp(x, size.width, room.width), y: clamp(y, size.height, room.height), turned };
+}
+
+export interface Placement {
+  side: Side;
+  align?: "start" | "center" | "end";
+  gap?: number;
+}
+
+export const boxOf = (anchor: Anchor): Box =>
+  anchor instanceof Element
+    ? anchor.getBoundingClientRect()
+    : { left: anchor.x, right: anchor.x, top: anchor.y, bottom: anchor.y };
+
+/** Moves a box that is already drawn. Returns whether it is on the opposite side. */
+export function placeAt(element: HTMLElement, box: Box, placement: Placement): boolean {
+  const { side, align = "start", gap = 0 } = placement;
+  // Not the size on screen, which an animation may change.
+  const size = { width: element.offsetWidth, height: element.offsetHeight };
+  const room = { width: innerWidth, height: innerHeight };
+  const { x, y, turned } = positionOf(box, size, room, { side, align, gap });
+  element.style.left = `${Math.round(x)}px`;
+  element.style.top = `${Math.round(y)}px`;
+  return turned;
+}
+
+/**
+ * Shows an element with `popover="manual"` above everything else, gives it the keyboard, and
+ * closes it with a press elsewhere. The returned function closes it: the keyboard goes back at
+ * once, and `onClosed` follows when the element has faded out.
+ */
+export function useFloating(
+  ref: RefObject<HTMLElement | null>,
+  anchor: Anchor,
+  placement: Placement,
+  onClosed: () => void,
+): () => void {
+  const state = useRef({ before: null as Element | null, closing: false, onClosed });
+  useEffect(() => {
+    state.current.onClosed = onClosed;
+  }, [onClosed]);
+
+  const close = useCallback(() => {
+    const element = ref.current;
+    if (!element || state.current.closing) return;
+    state.current.closing = true;
+    const { before } = state.current;
+    const had = element.contains(document.activeElement);
+    element.hidePopover();
+    if (had && before instanceof HTMLElement) before.focus({ preventScroll: true });
+    const fading = element.getAnimations().map((animation) => animation.finished);
+    void Promise.allSettled(fading).then(() => state.current.onClosed());
+  }, [ref]);
+
+  // biome-ignore lint/correctness/useExhaustiveDependencies: it stays where it opened
+  useLayoutEffect(() => {
+    const element = ref.current;
+    if (!element) return;
+    state.current.before = document.activeElement;
+    state.current.closing = false;
+    element.showPopover();
+    const turned = placeAt(element, boxOf(anchor), placement);
+    const from = placement.side === "point" ? 1 : 0.6;
+    play(element, { opacity: from, translate: `0 ${turned ? 4 : -4}px` });
+    element.focus({ preventScroll: true });
+
+    const elsewhere = (event: Event) => {
+      const target = event.target as Node;
+      if (element.contains(target)) return;
+      // What it belongs to closes it by itself, and would open it again otherwise.
+      if (event.type === "pointerdown" && anchor instanceof Element && anchor.contains(target)) {
+        return;
+      }
+      close();
+    };
+    const options = { capture: true, passive: true };
+    addEventListener("pointerdown", elsewhere, options);
+    addEventListener("wheel", elsewhere, options);
+    addEventListener("resize", close);
+    addEventListener("blur", close);
+    return () => {
+      removeEventListener("pointerdown", elsewhere, options);
+      removeEventListener("wheel", elsewhere, options);
+      removeEventListener("resize", close);
+      removeEventListener("blur", close);
+    };
+  }, []);
+
+  return close;
+}

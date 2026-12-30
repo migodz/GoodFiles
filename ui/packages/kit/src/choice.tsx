@@ -75,6 +75,8 @@ export interface Option<T extends string> {
   detail?: string;
   icon?: Icon;
   disabled?: boolean;
+  /** Why it is not available, for `Segmented`. A detail says so itself. */
+  reason?: string;
 }
 
 interface RadioGroupProps<T extends string> {
