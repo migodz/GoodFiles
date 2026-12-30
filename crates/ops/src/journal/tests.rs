@@ -528,6 +528,8 @@ fn a_crash_leaves_a_new_file_either_complete_or_absent() {
         .map(|effect| touched(effect).next().unwrap().0.clone())
         .collect();
     assert_eq!(created, [f.path("a/0"), f.path("a/3")]);
+    let entry = f.journal.entries(&query(false)).unwrap().entries.remove(0);
+    assert_eq!((entry.state, entry.items), (OperationState::Partial, 2));
     assert_eq!(f.journal.recover().unwrap(), recovered(0, 0));
 }
 

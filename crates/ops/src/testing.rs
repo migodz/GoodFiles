@@ -300,6 +300,10 @@ fn carry_out(
         cancel,
         ..Notes::default()
     };
+    let mut conflicts = Conflicts::new(rest);
+    if step == Step::Do {
+        conflicts = conflicts.asking_first();
+    }
     let result = work.run(&Tools {
         disk,
         control,
@@ -308,7 +312,7 @@ fn carry_out(
             disk,
         },
         watch: &notes,
-        conflicts: &Conflicts::new(rest),
+        conflicts: &conflicts,
     });
     if !disk.crashed() {
         if result.is_ok() && !disk.reached() {

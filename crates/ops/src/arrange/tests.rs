@@ -523,3 +523,33 @@ fn long_chains_and_many_exchanges_take_little_time() {
         assert!(time < Duration::from_secs(180), "{time:?}");
     }
 }
+
+#[test]
+fn some_of_the_failed_items_are_tried_again_alone() {
+    use crate::work::Work;
+    let place = Place::new();
+    place.put(&["1", "2", "3"]);
+    let moves = [("1", "new/1"), ("2", "new/2"), ("3", "missing/3")];
+    let mut work = arrange(&place, &["new"], &moves);
+    // Nothing can be created or renamed.
+    std::fs::write(place.at("new"), "in the way").unwrap();
+    let errors = run(&place, &mut work, None);
+    let of = |name: &str| errors.iter().position(|(_, path)| path.ends_with(name));
+    assert_eq!(errors.len(), 4, "{errors:?}");
+    std::fs::remove_file(place.at("new")).unwrap();
+    place.put(&["missing/"]);
+    let disk = place.disk();
+    let journal = place.journal(disk.clone());
+    let again = |work: &mut dyn Work| {
+        let (result, _) = attempt(work, &disk, &journal, Step::Do, None);
+        assert_eq!(result.unwrap(), []);
+    };
+    let mut second = work.split(&[of("2").unwrap()]).unwrap();
+    again(&mut *second);
+    let there = |names: &[&str]| {
+        assert_eq!(found(&place).keys().collect::<Vec<_>>(), names);
+    };
+    there(&["1", "3", "new/2"]);
+    again(&mut work);
+    there(&["missing/3", "new/1", "new/2"]);
+}

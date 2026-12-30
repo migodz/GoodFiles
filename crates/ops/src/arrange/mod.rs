@@ -44,6 +44,8 @@ pub struct Arrange {
     list: List,
     /// Compares copies on another drive with the original.
     verify: bool,
+    /// Takes an earlier operation back.
+    reversing: bool,
     /// Why nothing is done at all.
     refused: Vec<ErrorInfo>,
     /// The plan was found to be possible.
@@ -92,6 +94,7 @@ impl Arrange {
                 removals,
                 ..List::default()
             },
+            reversing: true,
             checked: true,
             ..Self::default()
         }
@@ -186,6 +189,7 @@ impl Work for Arrange {
         Some(Box::new(Self {
             list,
             verify: self.verify,
+            reversing: self.reversing,
             refused: vec![],
             checked: self.checked,
             track: self.track.clone(),
@@ -257,7 +261,14 @@ impl Arrange {
         let mut stuck: HashSet<Vec<u16>> = opened.iter().map(of_folder).collect();
         loop {
             tools.watch.phase(Phase::Preparing);
-            let mut round = Round::new(tools, &todo, &stuck, &decisions, &self.track, self.verify);
+            let mut round = Round::new(
+                tools,
+                &todo,
+                &stuck,
+                &decisions,
+                &self.track,
+                (self.verify, self.reversing),
+            );
             let result = round.go();
             let mut done = round.finish();
             self.list.append(done.failed);

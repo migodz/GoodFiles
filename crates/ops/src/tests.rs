@@ -563,3 +563,44 @@ fn what_makes_no_sense_for_a_task_is_refused() {
     let speeds = f.call::<GetSpeedHistory>(TaskParams { task }).unwrap();
     assert!(speeds.points.len() <= 200);
 }
+
+#[test]
+fn chosen_items_are_copied_later_and_others_given_up() {
+    let f = Fixture::new(&["b/", "x"]);
+    let copy = Operation::Copy {
+        items: ["x", "1", "2", "3"].map(|name| f.item(name)).into(),
+        target: f.path("b"),
+        options: TransferOptions::default(),
+    };
+    let task = f.begin(copy, Origin::User);
+    let status = f.wait(task, OperationState::Partial);
+    let id = |name: &str| {
+        let path = Some(f.path(name));
+        let mut failures = status.failures.iter();
+        failures.find(|f| f.error.path == path).unwrap().id
+    };
+    assert_eq!(status.failed_items, 3);
+    f.place.put(&["1", "2", "3"]);
+    f.call::<RetryFailed>(gf_contracts::ops::RetryFailures {
+        task,
+        failures: Some(vec![id("2")]),
+    })
+    .unwrap();
+    let start = Instant::now();
+    while !f.place.tree().contains_key("b/2") {
+        assert!(start.elapsed() < Duration::from_secs(20));
+    }
+    assert_eq!(f.wait(task, OperationState::Partial).failed_items, 2);
+    f.call::<SkipFailed>(gf_contracts::ops::SkipFailures {
+        task,
+        failures: vec![id("1"), id("3")],
+    })
+    .unwrap();
+    let status = f.wait(task, OperationState::Done);
+    assert!(status.can_undo && status.failures.is_empty());
+    let tree = f.place.tree();
+    assert!(tree.contains_key("b/x") && !tree.contains_key("b/1"));
+    let journal = f.journal(false);
+    assert_eq!(journal.len(), 1, "one entry for all attempts");
+    assert_eq!((journal[0].items, journal[0].state), (2, status.state));
+}

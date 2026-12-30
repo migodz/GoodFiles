@@ -264,6 +264,9 @@ struct Run<'a> {
     expected: AtomicI64,
     before: u64,
     over: AtomicBool,
+    /// Only finds out what the user decides. What fails then, or has nothing to do, gets its turn
+    /// later, and counts then.
+    only_asks: bool,
 }
 
 /// How often a step is made again whose trouble is over as soon as one looks.
@@ -383,7 +386,10 @@ impl Transfer<'_> {
             self.conflicts.begin();
             return Ok(entries);
         }
-        let run = Run::new(self);
+        let run = Run {
+            only_asks: true,
+            ..Run::new(self)
+        };
         let mut settled = std::thread::scope(|scope| {
             let _closing = Closing(&run);
             scope.spawn(|| run.follow_conflicts());
@@ -391,7 +397,6 @@ impl Transfer<'_> {
         });
         self.control.check()?;
         let failures = std::mem::take(&mut *lock(&run.failures)).into_iter();
-        // They fail again when their turn comes.
         settled.extend(failures.map(|failure| failure.entry));
         Ok(settled)
     }
@@ -423,6 +428,7 @@ impl<'a> Run<'a> {
             expected: AtomicI64::new(0),
             before: with.control.bytes(),
             over: AtomicBool::new(false),
+            only_asks: false,
         }
     }
 
@@ -501,6 +507,9 @@ impl<'a> Run<'a> {
 
     /// Leaves an item where it is.
     fn skip(&self, item: Item) {
+        if self.only_asks {
+            return self.leave_out(item);
+        }
         let (items, bytes) = self.weigh(&item);
         self.total(1 - items, -bytes);
         self.with.control.finished_item();
@@ -510,9 +519,19 @@ impl<'a> Run<'a> {
         if error.code == ErrorCode::Cancelled {
             return;
         }
+        if self.only_asks {
+            return self.leave_out(item);
+        }
         let (items, bytes) = self.weigh(&item);
         self.total(1 - items, -bytes);
         self.fail_alone(item, error);
+    }
+
+    fn leave_out(&self, item: Item) {
+        lock(&self.failures).push(Failure {
+            error: ErrorCode::Cancelled.into(),
+            entry: item.into_entry(),
+        });
     }
 
     fn fail_alone(&self, item: Item, error: ErrorInfo) {
