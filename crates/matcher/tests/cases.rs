@@ -1,6 +1,6 @@
 //! Cases written from the rules, apart from the implementation. See the files for the format.
 
-use gf_contracts::search::MatchMethod;
+use gf_contracts::search::{MatchMethod, TextRange};
 use gf_matcher::{Name, Options, Query, Rank};
 
 /// Lines of a file, without comments, split into fields.
@@ -441,4 +441,252 @@ fn all_forms_of_a_character_are_found() {
             assert!(query.may_match_loosely(name.fingerprint()), "{pair}");
         }
     }
+}
+
+/// The name's characters with their readings: `项[x]iàng 目[]mù`.
+fn explained(query: &Query, name: &str) -> String {
+    let units: Vec<u16> = name.encode_utf16().collect();
+    let readings = query.readings(&Name::new(name)).into_iter().map(|reading| {
+        let character = &units[reading.range.start as usize..reading.range.end as usize];
+        let pinyin: Vec<u16> = reading.pinyin.encode_utf16().collect();
+        assert!(reading.typed.len() <= 1, "{reading:?}");
+        let typed = reading.typed.first().map_or(0, |typed| {
+            assert!(typed.start == 0 && typed.end > 0, "{reading:?}");
+            typed.end as usize
+        });
+        let text = String::from_utf16_lossy;
+        let (typed, rest) = pinyin.split_at(typed);
+        format!("{}[{}]{}", text(character), text(typed), text(rest))
+    });
+    match readings.collect::<Vec<_>>() {
+        none if none.is_empty() => "-".into(),
+        readings => readings.join(" "),
+    }
+}
+
+#[test]
+fn matches_by_sound_are_explained() {
+    let mut failures = vec![];
+    let mut count = 0;
+    for case in cases(include_str!("cases/readings.txt")) {
+        let [text, name, readings] = case[..] else {
+            panic!("three fields: {case:?}");
+        };
+        count += 1;
+        let is = explained(&Query::new(text), name);
+        if is != readings {
+            failures.push(format!("{text} | {name}: {is}, not {readings}"));
+        }
+    }
+    assert!(count >= 120, "{count} cases");
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn explanations_follow_the_options() {
+    let with = |pinyin, all_readings, sounds: &[&str]| Options {
+        pinyin,
+        all_readings,
+        sounds: sounds.iter().map(|&sound| sound.into()).collect(),
+    };
+    for (options, text, name, readings) in [
+        (with(false, true, &["z/zh"]), "xm", "项目.docx", "-"),
+        (with(false, true, &["z/zh"]), "向目", "项目.docx", "-"),
+        (with(true, false, &[]), "chongqing", "重庆.docx", "-"),
+        (
+            with(true, false, &[]),
+            "zhongqing",
+            "重庆.docx",
+            "重[zhòng] 庆[qìng]",
+        ),
+        // Only the usual reading of `绿` counts, and `u` means its `ü`.
+        (with(true, false, &[]), "luse", "绿色.png", "绿[lǜ] 色[sè]"),
+        (with(true, true, &[]), "zongjie", "钟杰.docx", "-"),
+        (
+            with(true, true, &["n/l"]),
+            "liunai",
+            "牛奶.docx",
+            "牛[niú] 奶[nǎi]",
+        ),
+        (
+            with(true, true, &["n/l"]),
+            "lnai",
+            "牛奶.docx",
+            "牛[n]iú 奶[nǎi]",
+        ),
+        (
+            with(true, true, &["an/ang"]),
+            "fanggan",
+            "饭感.docx",
+            "饭[fàn] 感[gǎn]",
+        ),
+        // `z` stands for `zh` only where the two sound the same.
+        (
+            with(true, true, &["s/sh"]),
+            "zsanghai",
+            "中上海.jpg",
+            "中[z]hōng 上[shàng] 海[hǎi]",
+        ),
+        // The syllable is not complete.
+        (
+            with(true, true, &["z/zh"]),
+            "mingzon",
+            "明中.txt",
+            "明[míng] 中[zhōn]g",
+        ),
+    ] {
+        let is = explained(&Query::with(text, &options), name);
+        assert_eq!(is, readings, "{text} | {name}");
+    }
+}
+
+#[test]
+fn explanations_agree_with_the_highlight() {
+    let mut state = 0xA076_1D64_78BD_642F_u64;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 20) as usize % below
+    };
+    // Pieces of names with ways to type them, also wrong ones.
+    let parts: [(&str, &[&str]); 21] = [
+        ("项", &["xiang", "x", "向", "xian", "项"]),
+        ("目", &["mu", "m", "木"]),
+        ("重", &["zhong", "chong", "z", "c", "zh", "虫", "zon"]),
+        ("庆", &["qing", "q", "qin"]),
+        ("绿", &["lv", "lu", "lyu", "nü", "l"]),
+        ("總", &["zong", "z", "zhong", "zh", "总"]),
+        ("结", &["jie", "j", "节"]),
+        ("行", &["xing", "hang", "x", "h", "han"]),
+        ("女", &["nü", "nv", "nu", "n", "lv"]),
+        ("〇", &["ling", "l", "lin", "零"]),
+        ("𬭎", &["hong", "h", "红"]),
+        ("嗯", &["ng", "en", "n"]),
+        ("诶", &["ei", "e"]),
+        ("x", &["x"]),
+        ("an", &["an", "a", "ang"]),
+        ("_", &["_", " ", ""]),
+        (" ", &[" ", "'", ""]),
+        (".", &[".", ""]),
+        ("2", &["2"]),
+        ("😀", &["", "😀"]),
+        ("e\u{301}", &["e"]),
+    ];
+    // The letters of a reading as they were typed.
+    let plain = |c: char| {
+        let toned = [
+            "aāáǎà",
+            "eēéěèêếề",
+            "iīíǐì",
+            "oōóǒò",
+            "uūúǔù",
+            "üǖǘǚǜ",
+            "nńňǹ",
+        ];
+        let base = toned.iter().find(|all| all.contains(c));
+        base.and_then(|all| all.chars().next()).unwrap_or(c)
+    };
+    let options = [
+        Options::default(),
+        Options {
+            all_readings: false,
+            ..Options::default()
+        },
+        Options {
+            sounds: ["n/l", "hu/f", "an/ang", "z/zh"].map(String::from).to_vec(),
+            ..Options::default()
+        },
+        Options {
+            pinyin: false,
+            ..Options::default()
+        },
+    ];
+    let mut counts = [0; 4];
+    let mut compared = 0;
+    for _ in 0..5_000 {
+        let pieces: Vec<_> = (0..1 + random(5))
+            .map(|_| parts[random(parts.len())])
+            .collect();
+        let name: String = pieces.iter().map(|piece| piece.0).collect();
+        let start = random(pieces.len());
+        let text: String = pieces[start..]
+            .iter()
+            .take(1 + random(4))
+            .map(|(_, ways)| ways[random(ways.len())])
+            .collect();
+        let which = random(options.len());
+        let query = Query::with(&text, &options[which]);
+        let prepared = Name::new(&name);
+        let readings = query.readings(&prepared);
+        let marked = query.highlight(&prepared);
+        let case = format!("{text} | {name}: {readings:?}, {marked:?}");
+        let units: Vec<u16> = name.encode_utf16().collect();
+        assert!(
+            readings.is_sorted_by(|a, b| a.range.end <= b.range.start),
+            "{case}"
+        );
+        for reading in &readings {
+            let range = reading.range;
+            let covers = |mark: &TextRange| mark.start <= range.start && range.end <= mark.end;
+            assert!(marked.iter().any(covers), "{case}");
+            assert!(range.start < range.end, "{case}");
+            let character = &units[range.start as usize..range.end as usize];
+            assert!(String::from_utf16(character).is_ok(), "{case}");
+            let length = reading.pinyin.encode_utf16().count() as u32;
+            assert!(length > 0, "{case}");
+            for typed in &reading.typed {
+                assert!(typed.start < typed.end && typed.end <= length, "{case}");
+            }
+        }
+        // Every marked character was typed by its sound, unless it was typed as it is.
+        let method = query.find(&prepared).map(|found| found.method);
+        let method = method.or_else(|| query.find_loosely(&prepared).map(|found| found.method));
+        match method {
+            Some(
+                MatchMethod::PinyinFull
+                | MatchMethod::PinyinInitials
+                | MatchMethod::PinyinMixed
+                | MatchMethod::SimilarSound,
+            ) if text.chars().all(|c| c < '\u{3000}') => {
+                let chinese = |range: &TextRange| {
+                    let units = &units[range.start as usize..range.end as usize];
+                    let text = String::from_utf16_lossy(units);
+                    text.chars()
+                        .filter(|&c| c >= '\u{3000}' && c != '😀')
+                        .count()
+                };
+                let marked: usize = marked.iter().map(chinese).sum();
+                assert_eq!(readings.len(), marked, "{case}");
+                let latin = name
+                    .chars()
+                    .any(|c| c.is_ascii_alphanumeric() || c == '\u{301}');
+                if !latin
+                    && method != Some(MatchMethod::SimilarSound)
+                    && text.chars().all(char::is_alphabetic)
+                {
+                    // Together, the letters are what was typed.
+                    let letters = readings.iter().flat_map(|reading| {
+                        let typed = reading.typed.first().map_or(0, |typed| typed.end);
+                        reading.pinyin.chars().take(typed as usize).map(plain)
+                    });
+                    let same = |(a, b): (char, char)| a == b || a == 'ü' && b == 'v';
+                    let count = letters.clone().count();
+                    let typed = text.replace("lyu", "lü");
+                    assert_eq!(count, typed.chars().count(), "{case}");
+                    assert!(letters.zip(typed.chars()).all(same), "{case}");
+                    compared += 1;
+                }
+            }
+            Some(MatchMethod::PinyinMixed) => assert!(!readings.is_empty(), "{case}"),
+            Some(MatchMethod::Exact | MatchMethod::Prefix) | None => {
+                assert!(readings.is_empty(), "{case}");
+            }
+            _ => {}
+        }
+        counts[which] += usize::from(!readings.is_empty());
+    }
+    let [all, usual, sounds, off] = counts;
+    assert!(all.min(usual).min(sounds) > 200 && off == 0, "{counts:?}");
+    assert!(compared > 200, "{compared}");
 }
