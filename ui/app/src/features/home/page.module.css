@@ -1,0 +1,261 @@
+.content {
+  --files-height: 218px;
+  --folder-gap: 10px;
+}
+
+.section:not(:first-child) {
+  margin-top: 30px;
+}
+
+.section:first-child {
+  margin-top: 22px;
+}
+
+.heading {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  margin-bottom: 14px;
+}
+
+.heading h2 {
+  flex: 1;
+  margin: 0;
+  font-size: var(--text-size-heading);
+  font-weight: 600;
+  line-height: 22px;
+}
+
+/* Two pixels lower than the two above it, whose heading has a button beside it. */
+.section:last-child:not(:first-child) .heading {
+  height: 22px;
+}
+
+.link {
+  display: flex;
+  align-items: center;
+  height: 24px;
+  padding: 0 4px;
+  border-radius: var(--radius-icon-button);
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  gap: 4px;
+  scroll-margin: 60px 0;
+  transition: color var(--motion-fast) var(--motion-ease-out);
+}
+
+.link:hover,
+.link[aria-expanded="true"] {
+  color: var(--text-primary);
+}
+
+.files,
+.folders,
+.locations {
+  display: grid;
+}
+
+.files {
+  grid-template-columns: repeat(var(--recent), minmax(0, 1fr));
+  gap: 20px;
+}
+
+.folders {
+  grid-template-columns: repeat(var(--folders), minmax(0, 1fr));
+  gap: 18px;
+}
+
+.locations {
+  grid-template-columns: repeat(var(--locations), minmax(0, 1fr));
+  gap: 18px;
+}
+
+.file,
+.folder,
+.location {
+  scroll-margin: 60px 0 40px;
+}
+
+.file {
+  display: flex;
+  flex-direction: column;
+  height: var(--files-height);
+  gap: 10px;
+}
+
+.folder {
+  --tile-gap: var(--folder-gap);
+
+  min-width: 0;
+}
+
+.text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  padding: 0 3px;
+}
+
+.context {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  line-height: 20px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file[data-missing] .text {
+  color: var(--text-tertiary);
+}
+
+.location {
+  display: flex;
+  flex-direction: column;
+  height: 103px;
+  padding: 16px 18px 18px;
+  border-radius: var(--radius-menu);
+  box-shadow: inset 0 0 0 1px var(--ring);
+  gap: 12px;
+  transition: background-color var(--motion-fast) var(--motion-ease-out);
+}
+
+.location:hover {
+  background: var(--surface-hover);
+}
+
+.locationHead {
+  display: flex;
+  align-items: center;
+  height: 20px;
+  gap: 10px;
+}
+
+.locationHead svg {
+  flex: none;
+}
+
+.locationName {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.quiet {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.location[data-away] .locationHead {
+  color: var(--text-tertiary);
+}
+
+.note {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  height: var(--files-height);
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+  text-align: center;
+}
+
+.note[data-low] {
+  height: 103px;
+}
+
+.note p {
+  margin: 0 0 4px;
+  font-weight: 600;
+}
+
+.note p + p {
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+  font-weight: 400;
+}
+
+.note button {
+  margin-top: 12px;
+}
+
+.content [role="option"]:focus {
+  outline: none;
+}
+
+/* The same ring for what is selected and for where the keyboard is. */
+.file[aria-selected="true"] > :first-child,
+.content[data-keyboard] .file:focus > :first-child {
+  box-shadow:
+    0 0 0 2px var(--surface-content),
+    0 0 0 4px var(--accent);
+}
+
+.folder[aria-selected="true"],
+.content[data-keyboard] .folder:focus {
+  --tile-ring: 0 0 0 2px var(--surface-content), 0 0 0 4px var(--accent);
+}
+
+.location[aria-selected="true"],
+.content[data-keyboard] .location:focus {
+  box-shadow:
+    inset 0 0 0 1px var(--ring),
+    0 0 0 2px var(--surface-content),
+    0 0 0 4px var(--accent);
+}
+
+/* After a press with the mouse, a button does not need a ring. */
+.content:not([data-keyboard]) .link:focus-visible {
+  outline: none;
+}
+
+/* Not at once: most of the time the cards are there before anyone sees it. */
+.outline {
+  animation: appear var(--motion-slow) var(--motion-ease-out) var(--delay-progress) backwards;
+}
+
+.outline::before {
+  display: block;
+  height: 168px;
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+  content: "";
+}
+
+.folder.outline::before {
+  height: auto;
+  margin-bottom: calc(20px + var(--folder-gap));
+  aspect-ratio: 1 / 0.647;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .content {
+    --folder-gap: 7px;
+  }
+}
+
+@media (forced-colors: active) {
+  .location,
+  .note {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+
+  .content [role="option"][aria-selected="true"],
+  .content[data-keyboard] [role="option"]:focus {
+    outline: 2px solid Highlight;
+    outline-offset: 2px;
+  }
+}

@@ -1,0 +1,87 @@
+.page {
+  /* `end` in `layout.steps` of the tokens. */
+  --space-end: 24px;
+  --space-top: 20px;
+
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+@media (min-width: 1100px) {
+  .page {
+    --space-end: 32px;
+  }
+}
+
+@media (min-width: 1360px) {
+  .page {
+    --space-end: 40px;
+  }
+}
+
+@media (min-width: 1700px) {
+  .page {
+    --space-end: 72px;
+  }
+}
+
+.toolbar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 36px;
+  padding: 0 12px;
+  gap: 2px;
+}
+
+.here {
+  margin-left: 11px;
+  overflow: hidden;
+  font-size: var(--text-size-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scroller {
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--space-end) 40px var(--layout-padding);
+  /* Opaque, as on the page of a folder: scrolling drops frames without it. */
+  background: var(--surface-content);
+}
+
+/* Weak, so that a message in place of the content can fill what is left. */
+:where(.scroller) > * {
+  flex: none;
+}
+
+.head {
+  display: flex;
+  align-items: baseline;
+  padding-top: var(--space-top);
+  gap: 14px;
+}
+
+.title {
+  margin: 0;
+  overflow: hidden;
+  font-size: var(--text-size-title);
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  line-height: var(--text-line-title);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .page {
+    --space-top: 12px;
+  }
+
+  .title {
+    font-size: var(--text-size-title-compact);
+    line-height: var(--text-line-title-compact);
+  }
+}
