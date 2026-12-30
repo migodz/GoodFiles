@@ -6,7 +6,7 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
-import { nextRequest } from "../../core/requests";
+import { askUntil } from "../../core/requests";
 import type { FileItem, Item } from "./items";
 import { pictureAsked, pictureSettled, releasePictures } from "./pictures";
 import { fullDate, parentFolder, placeText, shortName } from "./place-text";
@@ -68,11 +68,11 @@ function addressOf(media: Media): string | null {
 }
 
 async function measure(item: ItemRef, left: AbortSignal): Promise<Shown["contents"]> {
-  const measure = nextRequest();
-  left.addEventListener("abort", () => {
-    call("browse.stopMeasure", { measure }).catch(() => undefined);
-  });
-  const sums = await call("browse.measure", { measure, items: [item] }).catch(() => null);
+  const sums = await askUntil(
+    left,
+    (measure) => call("browse.measure", { measure, items: [item] }),
+    (measure) => call("browse.stopMeasure", { measure }),
+  ).catch(() => null);
   return sums ? { items: sums.files + sums.folders, bytes: sums.bytes } : undefined;
 }
 
@@ -83,14 +83,14 @@ async function load({ path, type }: FileItem, left: AbortSignal): Promise<Shown 
     const contents = await measure(item, left);
     return left.aborted ? null : { path, type, media: NONE, address: null, contents };
   }
-  const request = nextRequest();
-  const cancel = () => void call("media.cancelPreview", { request }).catch(() => undefined);
-  left.addEventListener("abort", cancel);
-  const media = await call("media.preview", { item, request }).then(
+  const media = await askUntil(
+    left,
+    (request) => call("media.preview", { item, request }),
+    (request) => call("media.cancelPreview", { request }),
+  ).then(
     ({ preview }) => preview,
     () => NONE,
   );
-  left.removeEventListener("abort", cancel);
   if (left.aborted) return null;
   const address = addressOf(media);
   if (!address) return { path, type, media, address };
