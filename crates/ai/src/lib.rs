@@ -14,6 +14,7 @@ pub mod interpret;
 pub mod job;
 pub mod local;
 pub mod model;
+pub mod plans;
 pub mod reading;
 pub mod schema;
 pub mod searches;
