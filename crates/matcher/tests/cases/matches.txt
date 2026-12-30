@@ -197,7 +197,7 @@ dzfp	电子发票2024.pdf	pinyinInitials	[电子发票]2024.pdf
 bxd	3月报销单.xlsx	pinyinInitials	3月[报销单].xlsx
 kqb	7月考勤表.xls	pinyinInitials	7月[考勤表].xls
 gsgz	公司规章制度.docx	pinyinInitials	[公司规章]制度.docx
-zhzh	制作流程.docx	none	-
+zhzh	制作流程.docx	fuzzy	-
 szh	深圳办公室.jpg	pinyinInitials	[深圳]办公室.jpg
 
 # Mixed

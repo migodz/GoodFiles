@@ -5,13 +5,14 @@
 //! depends on the length of the name alone.
 
 use crate::name::{Cell, Fingerprint, Name};
+use crate::options::{Options, variants};
 use crate::tables::{Syllable, TABLES, initial_len};
 
 pub const SPACE: u32 = 0x20;
 pub const APOSTROPHE: u32 = 0x27;
 /// In a pattern `ü` stays apart from `u`, because it also means the `v` of `绿` (`lv`).
 pub const U_UMLAUT: u32 = 0xFC;
-const LONGEST_SPELLING: usize = 6;
+pub const LONGEST_SPELLING: usize = 6;
 
 /// How the characters of a name may be typed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +65,8 @@ pub struct Pattern {
     /// What each syllable matches; the first row matches nothing.
     rows: Vec<Row>,
     row_of: Vec<u16>,
+    /// How many readings of a character count, the usual one first.
+    readings: usize,
     goal: u64,
 }
 
@@ -81,9 +84,15 @@ struct Row {
 
 /// Matched positions: without and with a character typed by its sound.
 #[derive(Default, Clone, Copy)]
-struct Positions {
-    plain: u64,
-    spoken: u64,
+pub struct Positions {
+    pub plain: u64,
+    pub spoken: u64,
+}
+
+impl Positions {
+    pub fn all(self) -> u64 {
+        self.plain | self.spoken
+    }
 }
 
 impl Pattern {
@@ -91,13 +100,20 @@ impl Pattern {
     const LONGEST: usize = 63;
 
     /// `units` are folded, without spaces at its ends or in a row.
-    pub fn new(units: Vec<u32>) -> Self {
+    pub fn new(units: Vec<u32>, options: &Options) -> Self {
+        Self::with_sounds(units, options, false)
+    }
+
+    /// With `similar`, sounds that people do not tell apart count as the same, and a Chinese
+    /// character stands for all others with the same sound.
+    pub fn with_sounds(units: Vec<u32>, options: &Options, similar: bool) -> Self {
         let mut pattern = Self {
             optional: 0,
             ascii: [0; 128],
             others: vec![],
             rows: vec![Row::default()],
             row_of: vec![0; TABLES.syllables.len()],
+            readings: options.readings(),
             goal: 0,
             units,
         };
@@ -123,8 +139,33 @@ impl Pattern {
         for separator in "_-.".bytes() {
             pattern.ascii[separator as usize] |= pattern.ascii[SPACE as usize];
         }
-        for (number, syllable) in TABLES.syllables.iter().enumerate() {
-            let row = pattern.row(syllable);
+        let syllables = if options.pinyin {
+            &TABLES.syllables[..]
+        } else {
+            &[]
+        };
+        let own: Vec<&[u16]> = match similar {
+            true => pattern
+                .units
+                .iter()
+                .map(|&u| pattern.of(TABLES.readings(u)))
+                .collect(),
+            false => vec![],
+        };
+        let has_latin = pattern.ascii[0x61..=0x7A]
+            .iter()
+            .any(|&positions| positions != 0);
+        for (number, syllable) in syllables.iter().enumerate() {
+            let mut row = match (has_latin, similar) {
+                (false, _) => Row::default(),
+                (true, false) => pattern.row(syllable),
+                (true, true) => pattern.row(&variants(syllable, &options.sounds)),
+            };
+            for (start, readings) in own.iter().enumerate() {
+                if readings.contains(&(number as u16)) {
+                    row.full[1] |= 1 << start;
+                }
+            }
             if row != Row::default() {
                 pattern.row_of[number] = pattern.rows.len() as u16;
                 pattern.rows.push(row);
@@ -133,8 +174,17 @@ impl Pattern {
         pattern
     }
 
-    fn is_long(&self) -> bool {
+    pub fn is_long(&self) -> bool {
         self.units.len() > Self::LONGEST
+    }
+
+    pub fn units(&self) -> &[u32] {
+        &self.units
+    }
+
+    /// The readings that count.
+    fn of<'a>(&self, readings: &'a [u16]) -> &'a [u16] {
+        &readings[..readings.len().min(self.readings)]
     }
 
     fn row(&self, syllable: &Syllable) -> Row {
@@ -188,7 +238,47 @@ impl Pattern {
         all
     }
 
-    fn literal(&self, code: u32) -> u64 {
+    /// The same for a pattern made with similar sounds.
+    pub fn similar_fingerprint(&self, options: &Options) -> Fingerprint {
+        let mut changing: Vec<u32> = vec![];
+        for (one, other) in options
+            .sounds
+            .iter()
+            .filter_map(|pair| pair.split_once('/'))
+        {
+            let only = |a: &str, b: &str| a.chars().filter(|&c| !b.contains(c)).collect::<String>();
+            changing.extend(
+                (only(one, other) + &only(other, one))
+                    .chars()
+                    .map(u32::from),
+            );
+        }
+        let mut all = Fingerprint::default();
+        for &unit in &self.units {
+            let readings = self.of(TABLES.readings(unit));
+            if readings.is_empty() {
+                if ![SPACE, APOSTROPHE, U_UMLAUT].contains(&unit) && !changing.contains(&unit) {
+                    all.add(unit);
+                }
+                continue;
+            }
+            // Whatever character it is, the name has the letters of its sound.
+            let mut common = u64::MAX;
+            for &reading in readings {
+                for spelling in &TABLES.syllables[reading as usize].spellings {
+                    let mut letters = Fingerprint::default();
+                    spelling
+                        .iter()
+                        .for_each(|&letter| letters.add(u32::from(letter)));
+                    common &= letters.0;
+                }
+            }
+            all.0 |= common;
+        }
+        all
+    }
+
+    pub fn literal(&self, code: u32) -> u64 {
         if code < 128 {
             return self.ascii[code as usize];
         }
@@ -203,7 +293,13 @@ impl Pattern {
 
     /// Moves all positions over one character. The second result says whether the pattern ends
     /// within the character's syllable.
-    fn step(&self, typing: Typing, cell: &Cell, skip: bool, from: Positions) -> (Positions, bool) {
+    pub fn step(
+        &self,
+        typing: Typing,
+        cell: &Cell,
+        skip: bool,
+        from: Positions,
+    ) -> (Positions, bool) {
         let same = self.literal(cell.code);
         let mut to = Positions::default();
         let mut ends = false;
@@ -214,7 +310,7 @@ impl Pattern {
         }
         if spoken {
             let all = from.plain | from.spoken;
-            for &reading in cell.readings {
+            for &reading in self.of(cell.readings) {
                 let row = &self.rows[self.row_of[reading as usize] as usize];
                 if typing != Typing::Initials {
                     for (letters, starts) in row.full.iter().enumerate().skip(1) {
@@ -398,34 +494,9 @@ impl Pattern {
         // Backwards: which position in front of this character led to the one after it?
         loop {
             let skip = name.cells[at].is_symbol() && at != name.stem;
-            let step = |from: usize, was_spoken: bool| {
-                let bit = 1 << from;
-                let set = if was_spoken {
-                    before[at].spoken
-                } else {
-                    before[at].plain
-                };
-                if set & bit == 0 {
-                    return false;
-                }
-                let from = match was_spoken {
-                    true => Positions {
-                        plain: 0,
-                        spoken: bit,
-                    },
-                    false => Positions {
-                        plain: bit,
-                        spoken: 0,
-                    },
-                };
-                let (to, _) = self.step(typing, &name.cells[at], skip, from);
-                let to = if spoken { to.spoken } else { to.plain };
-                to >> position & 1 == 1
-            };
-            // From the start of the pattern if possible, which gives whole syllables.
-            let Some((from, was_spoken)) = (0..=position)
-                .flat_map(|from| [(from, true), (from, false)])
-                .find(|&(from, was_spoken)| step(from, was_spoken))
+            let after = (position, spoken);
+            let Some((from, was_spoken)) =
+                self.back(typing, &name.cells[at], skip, before[at], after)
             else {
                 break;
             };
@@ -448,10 +519,41 @@ impl Pattern {
         }
     }
 
+    /// Which of the positions in front of a character leads to the one `after` it; whether a
+    /// character was typed by its sound until then goes with each. From the start of the
+    /// pattern if possible, which gives whole syllables.
+    pub fn back(
+        &self,
+        typing: Typing,
+        cell: &Cell,
+        skip: bool,
+        before: Positions,
+        after: (usize, bool),
+    ) -> Option<(usize, bool)> {
+        (0..=after.0)
+            .flat_map(|from| [(from, true), (from, false)])
+            .find(|&(from, was_spoken)| {
+                let bit = 1 << from;
+                let from = match was_spoken {
+                    true => Positions {
+                        plain: 0,
+                        spoken: before.spoken & bit,
+                    },
+                    false => Positions {
+                        plain: before.plain & bit,
+                        spoken: 0,
+                    },
+                };
+                let (to, _) = self.step(typing, cell, skip, from);
+                let to = if after.1 { to.spoken } else { to.plain };
+                to >> after.0 & 1 == 1
+            })
+    }
+
     /// The position in front of a character within whose syllable the pattern ends.
-    fn before_end(&self, cell: &Cell, before: Positions) -> Option<(usize, bool)> {
-        let rows = cell
-            .readings
+    pub fn before_end(&self, cell: &Cell, before: Positions) -> Option<(usize, bool)> {
+        let rows = self
+            .of(cell.readings)
             .iter()
             .map(|&reading| &self.rows[self.row_of[reading as usize] as usize]);
         let (mut later, mut initial) = (0, 0);
@@ -470,7 +572,7 @@ impl Pattern {
 
 impl Name {
     /// Whether a word ends here. `mp4` is one word when it is the extension.
-    fn is_word_end(&self, at: usize) -> bool {
+    pub(crate) fn is_word_end(&self, at: usize) -> bool {
         self.cells
             .get(at + 1)
             .is_none_or(|next| next.word && at < self.stem)

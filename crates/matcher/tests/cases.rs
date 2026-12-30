@@ -1,7 +1,7 @@
 //! Cases written from the rules, apart from the implementation. See the files for the format.
 
 use gf_contracts::search::MatchMethod;
-use gf_matcher::{Name, Query, Rank};
+use gf_matcher::{Name, Options, Query, Rank};
 
 /// Lines of a file, without comments, split into fields.
 fn cases(text: &'static str) -> impl Iterator<Item = Vec<&'static str>> {
@@ -34,7 +34,8 @@ fn names_match_as_people_type_them() {
         count += 1;
         let query = Query::new(text);
         let prepared = Name::new(name);
-        let found = query.find(&prepared);
+        let strict = query.find(&prepared);
+        let found = strict.or_else(|| query.find_loosely(&prepared));
         let is = found.map_or("none".into(), |found| {
             serde_json::to_value(found.method)
                 .unwrap()
@@ -42,12 +43,15 @@ fn names_match_as_people_type_them() {
                 .unwrap()
                 .to_owned()
         });
-        // Names that are only similar are not part of `Query::find`.
-        let method = if method == "fuzzy" { "none" } else { method };
         if is != method {
             failures.push(format!("{text} | {name}: {is}, not {method}"));
         } else if found.is_some() {
-            assert!(query.may_match(prepared.fingerprint()), "{text} | {name}");
+            let print = prepared.fingerprint();
+            let may_match = match strict {
+                Some(_) => query.may_match(print),
+                None => query.may_match_loosely(print),
+            };
+            assert!(may_match, "{text} | {name}");
             let is = marked(&query, name);
             if highlight != "-" && is != highlight {
                 failures.push(format!("{text}: {is}, not {highlight}"));
@@ -63,7 +67,6 @@ fn names_match_as_people_type_them() {
     );
 }
 
-/// Names that only match tolerantly come last in a line; `Query::find` does not find them.
 #[test]
 fn better_matches_come_first() {
     let mut failures = vec![];
@@ -71,13 +74,14 @@ fn better_matches_come_first() {
         let query = Query::new(case[0]);
         let ranks: Vec<Option<(Rank, MatchMethod)>> = case[1..]
             .iter()
-            .map(|name| query.find(&Name::new(name)).map(|m| (m.rank, m.method)))
+            .map(|name| {
+                let name = Name::new(name);
+                let found = query.find(&name).or_else(|| query.find_loosely(&name));
+                found.map(|found| (found.rank, found.method))
+            })
             .collect();
-        let found = ranks.iter().map_while(|rank| *rank);
-        let rest = ranks.len() - found.clone().count();
-        if !found.is_sorted_by(|a, b| a.0 > b.0)
-            || ranks.iter().flatten().count() + rest != ranks.len()
-        {
+        let sorted = ranks.is_sorted_by(|a, b| a.map(|a| a.0) > b.map(|b| b.0));
+        if !sorted || ranks.contains(&None) {
             failures.push(format!("{case:?}: {ranks:?}"));
         }
     }
@@ -225,7 +229,7 @@ fn any_text_can_be_matched_and_highlighted() {
         .collect();
     let mut found = 0;
     for _ in 0..5_000 {
-        let longest = [8, 8, 8, 300][random(4)];
+        let longest = if random(16) == 0 { 300 } else { 8 };
         // Halves of the last character become unpaired surrogates.
         let mut text = |longest| -> Vec<u16> {
             let length = random(longest);
@@ -238,7 +242,10 @@ fn any_text_can_be_matched_and_highlighted() {
         let ranges = query.highlight(&name);
         assert_eq!(
             ranges.is_empty(),
-            query.find(&name).is_none(),
+            query
+                .find(&name)
+                .or_else(|| query.find_loosely(&name))
+                .is_none(),
             "{typed:?} | {wide:?}"
         );
         assert!(ranges.iter().all(|range| range.start < range.end));
@@ -251,4 +258,98 @@ fn any_text_can_be_matched_and_highlighted() {
         found += usize::from(!ranges.is_empty());
     }
     assert!(found > 100, "{found}");
+}
+
+fn found(query: &Query, name: &str) -> Option<MatchMethod> {
+    let name = Name::new(name);
+    let found = query.find(&name).or_else(|| query.find_loosely(&name));
+    found.map(|found| found.method)
+}
+
+#[test]
+fn pinyin_can_be_turned_off() {
+    let options = Options {
+        pinyin: false,
+        ..Options::default()
+    };
+    for (text, name, method) in [
+        ("xiangmu", "项目.docx", None),
+        ("xm", "项目.docx", None),
+        ("xiagnmu", "项目.docx", None),
+        ("向目", "项目.docx", None),
+        ("项目", "项目.docx", Some(MatchMethod::Exact)),
+        ("report", "Report 2.docx", Some(MatchMethod::Prefix)),
+        ("reprot", "report.docx", Some(MatchMethod::Fuzzy)),
+        ("项报", "项目报告.docx", Some(MatchMethod::Fuzzy)),
+    ] {
+        let query = Query::with(text, &options);
+        assert_eq!(found(&query, name), method, "{text} | {name}");
+    }
+}
+
+#[test]
+fn only_the_usual_reading_can_be_accepted() {
+    let options = Options {
+        all_readings: false,
+        ..Options::default()
+    };
+    for (text, name, usual) in [
+        ("zhongyao", "重要.docx", true),
+        ("chongqing", "重庆.docx", false),
+        ("yinyue", "音乐.docx", false),
+        ("yinle", "音乐.docx", true),
+        ("xiangmu", "项目.docx", true),
+        // The typing error does not bring the reading back.
+        ("yinyeu", "音乐.docx", false),
+    ] {
+        let query = Query::with(text, &options);
+        assert_eq!(found(&query, name).is_some(), usual, "{text} | {name}");
+        assert!(found(&Query::new(text), name).is_some(), "{text} | {name}");
+    }
+}
+
+#[test]
+fn similar_sounds_follow_the_options() {
+    let with = |sounds: &[&str]| Options {
+        sounds: sounds.iter().map(|&sound| sound.into()).collect(),
+        ..Options::default()
+    };
+    for (text, name, sounds) in [
+        ("zongjie", "钟杰.docx", "z/zh"),
+        ("cangcheng", "长城.docx", "c/ch"),
+        ("sanghai", "上海.docx", "s/sh"),
+        ("chenji", "成绩.docx", "en/eng"),
+        ("yinyi", "英译.docx", "in/ing"),
+        ("liunai", "牛奶.docx", "n/l"),
+        ("fanggan", "饭感.docx", "an/ang"),
+    ] {
+        let query = Query::with(text, &with(&[sounds]));
+        assert_eq!(
+            found(&query, name),
+            Some(MatchMethod::Fuzzy),
+            "{text} | {name}"
+        );
+        assert!(query.may_match_loosely(Name::new(name).fingerprint()));
+        // Without it, another kind of error at best.
+        let query = Query::with(text, &with(&[]));
+        let strict = query.find(&Name::new(name));
+        assert!(strict.is_none(), "{text} | {name}");
+    }
+    let none = Query::with("cangcheng", &with(&["en/eng"]));
+    assert_eq!(found(&none, "上城.docx"), None);
+}
+
+#[test]
+fn long_and_unusual_text_is_treated_as_one_piece() {
+    // More words than anybody types are only looked for in their order.
+    let many: Vec<String> = (0..17).map(|i| format!("w{i}")).collect();
+    let (text, name) = (many.join(" "), many.join("_"));
+    let backwards: Vec<&str> = many.iter().rev().map(String::as_str).collect();
+    let query = Query::new(&text);
+    assert!(query.find(&Name::new(&name)).is_some());
+    assert!(query.find(&Name::new(&backwards.join(" "))).is_none());
+    // Symbols at the start may be left out like all others.
+    assert!(Query::new("(2").find(&Name::new("(-2) a.txt")).is_some());
+    assert!(Query::new("NǙER").find(&Name::new("女儿.jpg")).is_some());
+    assert!(Query::new("ΟΔΟΣ").find(&Name::new("οδος.txt")).is_some());
 }

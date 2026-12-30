@@ -17,15 +17,25 @@
 //! To filter a folder, keep the names for which [`Query::find`] returns something. To search,
 //! sort by [`Match::rank`] as well. Names are prepared in a [`Name`] that is used again and
 //! again, so that matching does not allocate.
+//!
+//! When only few names match, [`Query::find_loosely`] finds more: with sounds that people do not
+//! tell apart, other characters of the same sound, typing errors, or with something left out.
+//! All of these rank below every name that [`Query::find`] finds.
 
+mod gaps;
 mod name;
+mod options;
 mod pattern;
 mod tables;
+mod typos;
 
 pub use name::{Fingerprint, Name};
+pub use options::Options;
 
 use gf_contracts::search::{MatchMethod, TextRange};
 use pattern::{APOSTROPHE, Pattern, SPACE, Start, Typing, U_UMLAUT};
+use std::sync::OnceLock;
+use typos::Typos;
 
 /// What the user typed.
 pub struct Query {
@@ -34,6 +44,21 @@ pub struct Query {
     /// Several words may also be spread over the name in any order.
     words: Vec<Pattern>,
     fingerprint: Fingerprint,
+    options: Options,
+    /// Only needed when few names match.
+    loose: OnceLock<Loose>,
+}
+
+/// The same text in forms that match more names.
+struct Loose {
+    phrase: Similar,
+    words: Vec<Similar>,
+}
+
+struct Similar {
+    sounds: Pattern,
+    fingerprint: Fingerprint,
+    typos: Option<Typos>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +89,13 @@ impl Rank {
 /// say more when they are a whole word: `js` may mean `main.js`, but `xm` seldom means `a.xml`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Tier {
+    ScatteredSimilar,
+    TwoTypos,
+    TwoGaps,
+    OneGap,
+    WordInitials,
+    OneTypo,
+    SimilarSound,
     Scattered,
     Middle,
     ExtensionPart,
@@ -71,9 +103,9 @@ enum Tier {
     MixedInside,
     InitialsInside,
     FullInside,
+    SpacedStart,
     Extension,
     WordPart,
-    SpacedStart,
     MixedStart,
     InitialsStart,
     FullStart,
@@ -102,6 +134,13 @@ impl Tier {
                 MatchMethod::PinyinInitials
             }
             Self::MixedStart | Self::MixedInside => MatchMethod::PinyinMixed,
+            Self::ScatteredSimilar
+            | Self::TwoGaps
+            | Self::OneGap
+            | Self::WordInitials
+            | Self::TwoTypos
+            | Self::OneTypo
+            | Self::SimilarSound => MatchMethod::Fuzzy,
         }
     }
 
@@ -111,7 +150,6 @@ impl Tier {
             Self::Exact | Self::Prefix => (Typing::Literal, Start::Name),
             Self::Word | Self::WordPart => (Typing::Literal, Start::Word),
             Self::Extension | Self::ExtensionPart => (Typing::Literal, Start::Extension),
-            Self::Middle | Self::Scattered => (Typing::Literal, Start::Anywhere),
             Self::WholeFull | Self::FullStart => (Typing::Full, Start::Name),
             Self::WholeInitials | Self::InitialsStart => (Typing::Initials, Start::Name),
             Self::MixedStart => (Typing::Mixed, Start::Name),
@@ -120,6 +158,8 @@ impl Tier {
             Self::FullInside => (Typing::Full, Start::Word),
             Self::InitialsInside => (Typing::Initials, Start::Word),
             Self::MixedInside => (Typing::Mixed, Start::Word),
+            // Text that is not in one place is marked in other ways.
+            _ => (Typing::Literal, Start::Anywhere),
         }
     }
 }
@@ -191,7 +231,8 @@ fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
             }
         }
     }
-    if best.is_none() && name.spaced && find(Typing::Spaced, Start::Word).is_some() {
+    let single = pattern.units().len() == 1;
+    if best.is_none() && name.spaced && !single && find(Typing::Spaced, Start::Word).is_some() {
         let start = find(Typing::Spaced, Start::Name).is_some();
         let tier = if start {
             Tier::SpacedStart
@@ -203,25 +244,89 @@ fn best(pattern: &Pattern, name: &Name) -> Option<(Tier, bool)> {
     best
 }
 
+/// Marks the cells that a pattern covers. False if it is not found.
+fn mark(pattern: &Pattern, name: &Name, marked: &mut [bool]) -> bool {
+    let found = best(pattern, name);
+    if let Some((tier, _)) = found {
+        let (typing, start) = tier.place();
+        pattern.mark(name, typing, start, marked);
+    }
+    found.is_some()
+}
+
+impl Similar {
+    fn new(pattern: &Pattern, options: &Options) -> Self {
+        let units = pattern.units();
+        let sounds = Pattern::with_sounds(units.to_vec(), options, true);
+        Self {
+            fingerprint: sounds.similar_fingerprint(options),
+            sounds,
+            typos: Typos::new(units, options),
+        }
+    }
+
+    fn may_match(&self, name: Fingerprint) -> bool {
+        self.fingerprint.is_in(name)
+            || self
+                .typos
+                .as_ref()
+                .is_some_and(|typos| typos.may_match(name))
+    }
+
+    /// A single character has too many others with its sound.
+    fn has_sound(&self) -> bool {
+        self.sounds.units().len() > 1
+    }
+
+    fn find(&self, name: &Name) -> Option<(Tier, bool)> {
+        if self.has_sound()
+            && let Some((_, complete)) = best(&self.sounds, name)
+        {
+            return Some((Tier::SimilarSound, complete));
+        }
+        let found = self.typos.as_ref()?.find(name)?;
+        let tier = if found.errors == 1 {
+            Tier::OneTypo
+        } else {
+            Tier::TwoTypos
+        };
+        Some((tier, true))
+    }
+
+    fn mark(&self, name: &Name, marked: &mut [bool]) {
+        if self.has_sound() && mark(&self.sounds, name, marked) {
+            return;
+        }
+        if let Some(typos) = &self.typos {
+            typos.mark(name, marked);
+        }
+    }
+}
+
 impl Query {
     pub fn new(text: &str) -> Self {
+        Self::with(text, &Options::default())
+    }
+
+    pub fn with(text: &str, options: &Options) -> Self {
         let units = fold(text);
-        // Nobody types more words than that; pasted text may have thousands.
+        // Nobody types more words than that. Text with more of them, probably pasted, is only
+        // looked for as one piece.
         const MOST_WORDS: usize = 16;
         let mut words: Vec<&[u32]> = vec![];
         for word in units.split(|&unit| unit == SPACE) {
-            if words.len() < MOST_WORDS && !words.contains(&word) {
+            if words.len() <= MOST_WORDS && !words.contains(&word) {
                 words.push(word);
             }
         }
-        if !units.contains(&SPACE) {
+        if !units.contains(&SPACE) || words.len() > MOST_WORDS {
             words.clear();
         }
         let words = words
             .into_iter()
-            .map(|word| Pattern::new(word.to_vec()))
+            .map(|word| Pattern::new(word.to_vec(), options))
             .collect();
-        let phrase = (!units.is_empty()).then(|| Pattern::new(units));
+        let phrase = (!units.is_empty()).then(|| Pattern::new(units, options));
         Self {
             fingerprint: phrase
                 .as_ref()
@@ -229,7 +334,21 @@ impl Query {
                 .unwrap_or_default(),
             words,
             phrase,
+            options: options.clone(),
+            loose: OnceLock::new(),
         }
+    }
+
+    /// `None` when nothing was typed.
+    fn loose(&self) -> Option<&Loose> {
+        let phrase = self.phrase.as_ref()?;
+        Some(self.loose.get_or_init(|| {
+            let similar = |pattern| Similar::new(pattern, &self.options);
+            Loose {
+                phrase: similar(phrase),
+                words: self.words.iter().map(similar).collect(),
+            }
+        }))
     }
 
     /// Nothing but spaces was typed. Such a query finds nothing; show everything instead.
@@ -239,7 +358,7 @@ impl Query {
 
     /// Whether a name with this fingerprint is worth a closer look.
     pub fn may_match(&self, name: Fingerprint) -> bool {
-        self.fingerprint.0 & !name.0 == 0
+        self.fingerprint.is_in(name)
     }
 
     pub fn find(&self, name: &Name) -> Option<Match> {
@@ -263,26 +382,52 @@ impl Query {
         })
     }
 
-    /// The parts of a name that match; none when [`Query::find`] does not accept it. The rows on
-    /// the screen need this, not every result.
-    pub fn highlight(&self, name: &Name) -> Vec<TextRange> {
-        if self.find(name).is_none() {
-            return vec![];
-        }
-        let mut marked = vec![false; name.cells.len()];
-        let mut mark = |pattern: &Pattern| {
-            let found = best(pattern, name);
-            if let Some((tier, _)) = found {
-                let (typing, start) = tier.place();
-                pattern.mark(name, typing, start, &mut marked);
-            }
-            found.is_some()
+    /// The same as [`Query::may_match`] for [`Query::find_loosely`].
+    pub fn may_match_loosely(&self, name: Fingerprint) -> bool {
+        self.loose().is_some_and(|loose| {
+            self.may_match(name)
+                || loose.phrase.may_match(name)
+                || !loose.words.is_empty() && loose.words.iter().all(|word| word.may_match(name))
+        })
+    }
+
+    /// Finds names that are similar to what was typed. Meant for the names that [`Query::find`]
+    /// does not accept, when these are not enough.
+    pub fn find_loosely(&self, name: &Name) -> Option<Match> {
+        let (phrase, loose) = (self.phrase.as_ref()?, self.loose()?);
+        let found = |tier: Tier, complete| Match {
+            method: tier.method(),
+            rank: Rank::new(tier, complete, name),
         };
-        if !self.phrase.as_ref().is_some_and(&mut mark) {
-            for word in &self.words {
-                mark(word);
-            }
+        let similar = loose.phrase.find(name);
+        if let Some((tier, complete)) = similar.max(self.gaps(phrase, name)) {
+            return Some(found(tier, complete));
         }
+        let mut words = self.words.iter().zip(&loose.words);
+        let all = !self.words.is_empty()
+            && words
+                .all(|(word, similar)| best(word, name).is_some() || similar.find(name).is_some());
+        all.then(|| found(Tier::ScatteredSimilar, true))
+    }
+
+    /// Several words have their own way of leaving something out.
+    fn gaps(&self, phrase: &Pattern, name: &Name) -> Option<(Tier, bool)> {
+        if !self.words.is_empty() {
+            return None;
+        }
+        let tier = match gaps::find(phrase, name)?.gaps {
+            0 => Tier::WordInitials,
+            1 => Tier::OneGap,
+            _ => Tier::TwoGaps,
+        };
+        Some((tier, true))
+    }
+
+    /// The parts of a name that match, also loosely; none when it does not. The rows on the
+    /// screen need this, not every result.
+    pub fn highlight(&self, name: &Name) -> Vec<TextRange> {
+        let mut marked = vec![false; name.cells.len()];
+        self.mark(name, &mut marked);
         let mut ranges: Vec<TextRange> = vec![];
         for (cell, _) in name.cells.iter().zip(marked).filter(|(_, marked)| *marked) {
             match ranges.last_mut() {
@@ -294,6 +439,31 @@ impl Query {
             }
         }
         ranges
+    }
+
+    fn mark(&self, name: &Name, marked: &mut [bool]) -> Option<()> {
+        let (phrase, loose) = (self.phrase.as_ref()?, self.loose()?);
+        if self.find(name).is_some() {
+            if !mark(phrase, name, marked) {
+                for word in &self.words {
+                    mark(word, name, marked);
+                }
+            }
+            return Some(());
+        }
+        let (similar, gaps) = (loose.phrase.find(name), self.gaps(phrase, name));
+        if gaps > similar {
+            gaps::mark(phrase, name, marked);
+        } else if similar.is_some() {
+            loose.phrase.mark(name, marked);
+        } else if self.find_loosely(name).is_some() {
+            for (word, similar) in self.words.iter().zip(&loose.words) {
+                if !mark(word, name, marked) {
+                    similar.mark(name, marked);
+                }
+            }
+        }
+        Some(())
     }
 }
 
@@ -310,7 +480,7 @@ fn fold(text: &str) -> Vec<u32> {
                 U_UMLAUT
             }
             None => continue,
-            Some(_) if "üÜǖǘǚǜ".contains(c) => U_UMLAUT,
+            Some(_) if "üÜǖǘǚǜǕǗǙǛ".contains(c) => U_UMLAUT,
             Some(unit) => unit,
         };
         match (units.last().copied().unwrap_or(SPACE), unit) {

@@ -9,7 +9,7 @@ const OPENCC =
 
 // Dictionaries of modern Mandarin. The large historical ones are left out on purpose: their
 // readings are never typed and would only add wrong matches.
-const DICTIONARIES = ["kMandarin_8105", "kTGHZ2013", "kXHC1983", "kHanyuPinlu", "kMandarin"];
+const DICTIONARIES = ["kMandarin_8105", "kMandarin", "kTGHZ2013", "kXHC1983", "kHanyuPinlu"];
 
 async function lines(url) {
   const answer = await fetch(url);
@@ -33,6 +33,8 @@ const common = (code) => (code >= 0x3400 && code <= 0x9fff) || code === 0x3007;
 // `〇`, as in `二〇二六年`, is missing in this version of the data.
 const syllables = new Map([["ling", new Set([0x3007])]]);
 const kept = new Set();
+/** The usual syllable of each character: the first one in the first dictionary that has it. */
+const usual = new Map([[0x3007, "ling"]]);
 for (const [rank, name] of DICTIONARIES.entries()) {
   for (const line of await lines(`${PINYIN}${name}.txt`)) {
     const [code, readings] = line.split(":");
@@ -45,6 +47,7 @@ for (const [rank, name] of DICTIONARIES.entries()) {
       if (!/^[a-z]{1,6}$/.test(syllable)) throw new Error(`${line}: ${syllable}`);
       if (!syllables.has(syllable)) syllables.set(syllable, new Set());
       syllables.get(syllable).add(number);
+      if (!usual.has(number)) usual.set(number, syllable);
     }
   }
 }
@@ -53,8 +56,11 @@ const ascending = (a, b) => (a < b ? -1 : 1);
 const pinyin = [...syllables]
   .sort(([a], [b]) => ascending(a, b))
   .map(([syllable, codes]) => {
-    const characters = [...codes].sort((a, b) => a - b).map((code) => String.fromCodePoint(code));
-    return `${syllable} ${characters.join("")}\n`;
+    const sorted = [...codes].sort((a, b) => a - b);
+    const [first, others] = [true, false].map((first) =>
+      sorted.filter((code) => (usual.get(code) === syllable) === first),
+    );
+    return `${syllable} ${String.fromCodePoint(...first)} ${String.fromCodePoint(...others)}\n`;
   });
 writeFileSync(new URL("pinyin.txt", import.meta.url), pinyin.join(""));
 
@@ -62,6 +68,7 @@ writeFileSync(new URL("pinyin.txt", import.meta.url), pinyin.join(""));
 const simplified = new Map([
   ["著", "着"],
   ["帐", "账"],
+  ["甚", "什"],
 ]);
 for (const line of await lines(OPENCC)) {
   const [from, to] = line.split("\t");
@@ -85,7 +92,7 @@ const RANGES = [
   [0xff61, 0xff9f],
   [0xffe0, 0xffe6],
 ];
-const accents = new Map([..."dđ dð oø lł hħ tŧ iı".split(" ")].map(([base, c]) => [c, base]));
+const accents = new Map([..."dđ dð oø lł hħ tŧ iı σς".split(" ")].map(([base, c]) => [c, base]));
 for (const [first, last] of RANGES) {
   for (let code = first; code <= last; code++) {
     const c = String.fromCodePoint(code);
