@@ -276,7 +276,14 @@ impl Call {
             | WINHTTP_CALLBACK_STATUS_REQUEST_ERROR
             | WINHTTP_CALLBACK_STATUS_HANDLE_CLOSING;
         // SAFETY: `progress` ignores calls without a context, which is set next.
-        let previous = unsafe { WinHttpSetStatusCallback(handle.0, Some(progress), events, 0) };
+        let previous = unsafe {
+            WinHttpSetStatusCallback(
+                handle.0,
+                Some(progress),
+                if cfg!(test) { u32::MAX } else { events },
+                0,
+            )
+        };
         // On failure it returns `WINHTTP_INVALID_STATUS_CALLBACK`, which is -1.
         if previous.is_some_and(|previous| previous as usize == usize::MAX) {
             return Err(failed(windows::core::Error::from_thread()));
@@ -453,6 +460,8 @@ unsafe extern "system" fn progress(
     }
     // SAFETY: That reference lives until the call above.
     let shared = unsafe { &*context };
+    #[cfg(test)]
+    tests::note(format!("event {status:#x}"));
     let result = match status {
         WINHTTP_CALLBACK_STATUS_REQUEST_SENT => {
             shared.sent.store(true, Ordering::Relaxed);
@@ -485,6 +494,134 @@ fn failed(error: windows::core::Error) -> ErrorInfo {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    static NOTES: Mutex<Vec<(Instant, String)>> = Mutex::new(Vec::new());
+
+    pub fn note(text: String) {
+        NOTES.lock().unwrap().push((Instant::now(), text));
+    }
+
+    /// Only for this trial. Run alone: `cargo test -p gf-ai trial`.
+    #[test]
+    #[ignore = "is run by the other test"]
+    fn trial_inner() {
+        let mut all = String::new();
+        for (name, method, body, to_answer, quiet, warm) in [
+            (
+                "post, quiet 2 s",
+                Method::Post,
+                &b"{} END"[..],
+                TO_ANSWER,
+                Some(2_000),
+                false,
+            ),
+            (
+                "post, quiet 2 s, warm",
+                Method::Post,
+                b"{} END",
+                TO_ANSWER,
+                Some(2_000),
+                true,
+            ),
+            (
+                "get, quiet 2 s",
+                Method::Get,
+                b"",
+                TO_ANSWER,
+                Some(2_000),
+                false,
+            ),
+            (
+                "post, system 500 ms",
+                Method::Post,
+                b"{} END",
+                500,
+                None,
+                false,
+            ),
+            (
+                "post, system 5 s",
+                Method::Post,
+                b"{} END",
+                5_000,
+                None,
+                false,
+            ),
+            ("get, system 500 ms", Method::Get, b"", 500, None, false),
+            (
+                "https",
+                Method::Post,
+                b"{} END",
+                TO_ANSWER,
+                Some(2_000),
+                false,
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            thread::spawn(move || {
+                for (n, stream) in listener.incoming().enumerate() {
+                    note(format!("server: connection {n}"));
+                    thread::spawn(move || {
+                        let mut stream = stream.unwrap();
+                        let mut piece = [0; 4096];
+                        while let Ok(count) = stream.read(&mut piece) {
+                            note(format!("server: {n} got {count} bytes"));
+                            if count == 0 {
+                                break;
+                            }
+                            if warm && n == 0 {
+                                stream.write_all(b"HTTP/1.1 204 No\r\n\r\n").unwrap();
+                            }
+                        }
+                    });
+                }
+            });
+            let http = WinHttp {
+                to_answer,
+                ..WinHttp::default()
+            };
+            let request = Request {
+                method,
+                url: format!(
+                    "{}://{address}/a",
+                    if name == "https" { "https" } else { "http" }
+                ),
+                headers: vec![],
+                body: body.to_vec(),
+                quiet: quiet.map(Duration::from_millis),
+            };
+            if warm {
+                let _ = http.send(&request, &CancelToken::new());
+            }
+            NOTES.lock().unwrap().clear();
+            let began = Instant::now();
+            let result = http.send(&request, &CancelToken::new());
+            let took = began.elapsed();
+            thread::sleep(Duration::from_secs(1));
+            all += &format!(
+                "== {name}: {:x?} after {took:?}\n",
+                result.err().map(|e| e.os_code)
+            );
+            for (at, text) in NOTES.lock().unwrap().iter() {
+                all += &format!("  {:?} {text}\n", at.saturating_duration_since(began));
+            }
+        }
+        panic!("{all}");
+    }
+
+    #[test]
+    fn trial() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", "winhttp::tests::trial_inner"])
+            .output()
+            .unwrap();
+        panic!(
+            "{}",
+            String::from_utf8_lossy(&[output.stdout, output.stderr].concat())
+        );
+    }
+
     use std::io::Write;
     use std::net::{TcpListener, TcpStream};
     use std::sync::mpsc::{Sender, channel};
