@@ -1,19 +1,26 @@
 # Installs, starts, updates, restores and removes the real programs, as a user of --silent
-# does, and fails when Windows is not as it was before. Changes the computer it runs on.
+# does, and fails when Windows is not as it was before. Changes the computer it runs on. Needs
+# as-user.ps1, so that whatever only an administrator may do fails here.
 param(
   [Parameter(Mandatory)][string]$Setup,
+  # goodfiles-setup.exe as it was before it got a package. The uninstaller must be the same.
+  [Parameter(Mandatory)][string]$Bare,
   # Installers of newer versions, see test-versions.ps1: one that must be taken back, and one
   # that works.
   [string]$Broken,
   [string]$Newer,
+  # Installs into this new folder, after others have put their files there.
+  [string]$Folder,
   # For a picture of the installed application.
   [Parameter(Mandatory)][string]$Out
 )
 $ErrorActionPreference = 'Stop'
 if ($env:CI -ne 'true') { throw 'Runs only in continuous integration.' }
-. "$PSScriptRoot/capture.ps1"
+$user = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+if ($user.IsInRole('Administrators')) { throw 'Runs only with as-user.ps1.' }
+. "$PSScriptRoot/pictures.ps1"
 
-$root = "$env:LOCALAPPDATA\Programs\GoodFiles"
+$root = $Folder ? "$Folder\GoodFiles" : "$env:LOCALAPPDATA\Programs\GoodFiles"
 $launcher = "$root\goodfiles.exe"
 $entry = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\GoodFiles'
 $startMenu = [Environment]::GetFolderPath('Programs')
@@ -76,7 +83,8 @@ function Assert-Installed([string]$Version) {
   Assert ($own -eq (Get-FileHash "$folder\launcher\goodfiles.exe").Hash) 'The launcher differs'
 
   $uninstaller = "$root\uninstall.exe"
-  Assert (Test-Path $uninstaller) 'The uninstaller is missing'
+  $same = (Get-FileHash $uninstaller).Hash -eq (Get-FileHash $Bare).Hash
+  Assert $same 'The uninstaller is not the setup program, byte for byte'
   $values = Get-ItemProperty $entry
   $wanted = @{
     DisplayName = 'GoodFiles'; DisplayVersion = $Version; InstallLocation = $root
@@ -108,43 +116,49 @@ function Wait-Application([string]$Version) {
   }
 }
 
-# Everything of the user that an application can leave behind, one line each.
+# What Windows may add at any time: its own packages, such as Windows Security. Never GoodFiles.
+filter Skip-Packages {
+  if ($_ -match 'goodfiles' -or $_ -notmatch '\\AppX\w+|: AppX|\\\.all$|\\windowsdefender$|\\PackagedApps ') { $_ }
+}
+
+# Everything that an application can leave behind, for this user or for all, one line each.
 function Get-Snapshot {
-  # Shortcuts, also on the taskbar.
+  # Shortcuts, also on the taskbar, and the files of others, with their content.
   $pinned = "$env:APPDATA\Microsoft\Internet Explorer\Quick Launch\User Pinned"
-  Get-ChildItem $startMenu, $desktop, $pinned -Recurse -Force -ErrorAction Ignore | ForEach-Object FullName
+  $forAll = 'CommonPrograms', 'CommonDesktopDirectory' | ForEach-Object { [Environment]::GetFolderPath($_) }
+  $places = @($startMenu, $desktop, $pinned) + $forAll + $Folder | Where-Object { $_ }
+  Get-ChildItem $places -Recurse -Force -ErrorAction Ignore | ForEach-Object {
+    "$($_.FullName) $((Get-FileHash -LiteralPath $_.FullName -ErrorAction Ignore).Hash)"
+  }
 
-  # New folders for data, and whatever has the name. Direct3D keeps its cache for all programs.
-  # The uninstaller cannot remove its own running file, see installer/README.md.
-  $folders = $env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs", $env:APPDATA
+  # New folders for data and programs, and whatever has the name. Direct3D keeps its cache for
+  # all programs. The uninstaller cannot remove its own running file, see installer/README.md.
+  $machine = $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData
+  $folders = @($env:LOCALAPPDATA, "$env:LOCALAPPDATA\Programs", $env:APPDATA, "$env:SystemDrive\") + $machine
   @(
-    Get-ChildItem $folders -Force -ErrorAction Ignore | ForEach-Object FullName
-    Get-ChildItem $env:USERPROFILE -Filter *goodfiles* -Recurse -Depth 5 -Force -ErrorAction Ignore |
-      ForEach-Object FullName
-  ) -notmatch '\\Local\\(D3DSCache$|Temp\\goodfiles-uninstall-)'
+    Get-ChildItem $folders -Force -ErrorAction Ignore
+    Get-ChildItem $env:USERPROFILE -Filter *goodfiles* -Recurse -Depth 5 -Force -ErrorAction Ignore
+    Get-ChildItem $machine -Filter *goodfiles* -Recurse -Depth 2 -Force -ErrorAction Ignore
+  ).FullName -notmatch '\\Local\\(D3DSCache$|Temp\\goodfiles-uninstall-)'
 
-  # Every place where programs register, and whatever names the application anywhere else.
-  # Windows itself notes which programs have run in the keys that are left out, and may install
-  # one of its own packages at any time, such as Windows Security.
-  $packages = '\\AppX\w+|\\\.all$|\\windowsdefender$|\\PackagedApps '
-  @(
-    foreach ($key in 'HKCU:\Software', 'HKCU:\Software\Classes') {
-      Get-ChildItem $key -ErrorAction Ignore | ForEach-Object Name
-    }
-  ) -notmatch $packages
-  $current = 'HKCU\Software\Microsoft\Windows\CurrentVersion'
-  $searches = @(
-    @('HKCU', '/f', 'goodfiles'), @('HKCU\Environment'), @('HKCU\Software\RegisteredApplications'),
-    @("$current\Uninstall"), @("$current\Run"), @("$current\RunOnce"), @("$current\App Paths")
-  )
+  # Every place where programs register, and whatever names the application anywhere else of the
+  # user. To search everything of the computer would take two minutes.
+  $keys = 'HKCU:\Software', 'HKCU:\Software\Classes', 'HKLM:\Software', 'HKLM:\Software\Classes',
+    'HKLM:\Software\WOW6432Node'
+  Get-ChildItem $keys -ErrorAction Ignore | ForEach-Object Name | Skip-Packages
+  $searches = @(@('HKCU', '/f', 'goodfiles'), @('HKCU\Environment'))
+  $current = 'Software\Microsoft\Windows\CurrentVersion'
+  foreach ($key in 'Software\RegisteredApplications', "$current\Uninstall", "$current\Run",
+    "$current\RunOnce", "$current\App Paths") {
+    $searches += @(@("HKCU\$key"), @("HKLM\$key", '/f', 'goodfiles'))
+  }
+  # Windows notes there which programs have run.
   $notes = '\\Local Settings\\Software\\Microsoft\\Windows\\Shell\\MuiCache|\\AppCompatFlags\\|\\Explorer\\FeatureUsage\\'
   foreach ($search in $searches) {
     $key = ''
     foreach ($line in reg.exe query @search /s 2>$null) {
       if ($line -like 'HKEY_*') { $key = $line }
-      if ($line -match '^(HKEY_| {4})' -and $key -notmatch $notes) {
-        "$key : $($line.Trim())" | Where-Object { $_ -notmatch "$packages|RegisteredApplications : AppX" }
-      }
+      if ($line -match '^(HKEY_| {4})' -and $key -notmatch $notes) { "$key : $($line.Trim())" | Skip-Packages }
     }
   }
   # Finds nothing on most computers, which is no failure of this script.
@@ -163,7 +177,21 @@ $null = New-Item -ItemType Directory $Out -Force
 $Out = Convert-Path $Out
 $Setup = Convert-Path $Setup
 Assert (-not (Test-Path $root) -and -not (Test-Path $entry)) 'GoodFiles is installed on this computer'
-$before = @(Get-Snapshot | Sort-Object -Unique)
+$options = @('--silent')
+if ($Folder) {
+  # Names that GoodFiles uses too, and shortcuts that lead there.
+  foreach ($file in 'notes.txt', 'state.json', 'uninstall.exe', 'versions\3.11.4\python.exe') {
+    $null = New-Item "$Folder\$file" -Value "of others: $file" -Force
+  }
+  $shell = New-Object -ComObject WScript.Shell
+  foreach ($place in $startMenu, $desktop) {
+    $shortcut = $shell.CreateShortcut("$place\Of others.lnk")
+    $shortcut.TargetPath = "$Folder\uninstall.exe"
+    $shortcut.Save()
+  }
+  $options += '--folder', "`"$Folder`""
+}
+[string[]]$before = Get-Snapshot
 $rows = [ordered]@{ 'Size of the installer (MB)' = Get-Megabytes (Get-Item $Setup).Length }
 
 # What is published has none of the options for tests.
@@ -171,7 +199,7 @@ $refused = Start-Process $Setup '--simulate', 'install' -PassThru -Wait
 Assert ($refused.ExitCode -eq 2) "--simulate ended with $($refused.ExitCode)"
 
 $version = Get-VersionOf $Setup
-$rows['Installation (s)'] = Invoke-Program $Setup '--silent'
+$rows['Installation (s)'] = Invoke-Program $Setup $options
 Assert-Installed $version
 $size = (Get-ChildItem $root -Recurse -File | Measure-Object Length -Sum).Sum
 $rows['Size of the installation (MB)'] = Get-Megabytes $size
@@ -212,12 +240,12 @@ $rows['Removal (s)'] = Invoke-Program $Matches[1] $Matches[2], '--delete-data'
 # Processes of WebView2 end a moment after the application.
 $limit = [DateTime]::UtcNow.AddSeconds(15)
 do {
-  $after = @(Get-Snapshot | Sort-Object -Unique)
-  $changes = @($after | Where-Object { $_ -notin $before } | ForEach-Object { "left behind: $_" }) +
-    @($before | Where-Object { $_ -notin $after } | ForEach-Object { "gone: $_" })
+  [string[]]$after = Get-Snapshot
+  $changes = @([Linq.Enumerable]::Except($after, $before) | ForEach-Object { "left behind: $_" }) +
+    @([Linq.Enumerable]::Except($before, $after) | ForEach-Object { "gone: $_" })
 } while ($changes -and [DateTime]::UtcNow -lt $limit)
 
-$table = @("### GoodFiles $version", '', '| | |', '| --- | ---: |') +
+$table = @("### GoodFiles $version$($Newer ? ', updated' : '')$($Folder ? ', beside other files' : '')", '', '| | |', '| --- | ---: |') +
   $rows.GetEnumerator().ForEach({ "| $($_.Key) | $($_.Value) |" }) + ''
 $table | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append | Out-Host
 if ($changes) { throw "Windows is not as it was before:`n$($changes -join "`n")" }

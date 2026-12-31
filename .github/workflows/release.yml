@@ -6,13 +6,22 @@ on:
   pull_request:
     paths:
       - .github/workflows/release.yml
+      - Cargo.lock
+      - Cargo.toml
+      - crates/app/**
       - crates/install/**
       - crates/launcher/**
       - crates/release/**
       - crates/setup/**
+      # Where the application writes its settings into Windows.
+      - crates/shell/**
       - crates/updater/**
       - installer/**
       - "!installer/**/*.md"
+      - package.json
+      - pnpm-lock.yaml
+      - rust-toolchain.toml
+      - ui/**
   workflow_dispatch:
     inputs:
       version:
@@ -37,6 +46,7 @@ jobs:
     timeout-minutes: 35
     outputs:
       version: ${{ steps.version.outputs.version }}
+      installer: ${{ steps.scope.outputs.installer }}
     env:
       # Windows does not come with the runtime of Visual C++.
       RUSTFLAGS: -C target-feature=+crt-static
@@ -44,6 +54,19 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      # Any other change leaves the window of the installer as it is, so it needs no pictures.
+      - name: Does this change the installer
+        id: scope
+        shell: bash
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          installer=true
+          if [ -n "$BASE" ] && git diff --quiet "$BASE...$HEAD" -- .github/workflows/release.yml \
+            crates/install crates/launcher crates/release crates/setup installer; then installer=false; fi
+          echo "installer=$installer" | tee -a "$GITHUB_OUTPUT"
       # The programs and this workflow take the version from the same place.
       - name: Version
         id: version
@@ -92,11 +115,9 @@ jobs:
           GOODFILES_PUBLIC_KEY: ${{ github.event_name == 'workflow_dispatch' && vars.GOODFILES_PUBLIC_KEY || env.TEST_PUBLIC_KEY }}
         run: cargo build --profile dist --locked --workspace --bins --exclude gf-devtools
       - name: Put the application together
-        run: installer/release/assemble.ps1 -Programs target/dist -Out application/files
-      - name: Programs without a signature are refused
         run: |
-          try { installer/release/sign-code.ps1 application/files/goodfiles.exe } catch { $refused = "$_" }
-          if ($refused -notlike '*NotSigned*') { throw "sign-code.ps1 accepts a program without a signature: $refused" }
+          installer/release/assemble.ps1 -Programs target/dist -Out application/files `
+            -Release:('${{ github.event_name }}' -eq 'workflow_dispatch')
       - name: Keep the setup program for the release
         if: github.event_name == 'workflow_dispatch'
         shell: bash
@@ -131,11 +152,31 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           installer/release/test-versions.ps1 -Version $env:VERSION -Application application/files `
-            -Programs programs -StandIn tests/stand-in.exe -Out tests/versions
+            -Programs programs -StandIn tests/stand-in.exe -Out tests/versions `
+            -Release:('${{ github.event_name }}' -eq 'workflow_dispatch')
+          cp programs/goodfiles-setup.exe tests/bare.exe
+      # With programs that every build server has, because Windows trusts a certificate made here
+      # only after somebody has confirmed that.
+      - name: Check the check of the signatures
+        run: |
+          $own = "$PSHOME/pwsh.exe"
+          installer/release/check-signatures.ps1 $own, "$PSHOME/pwsh.dll"
+          $wrong = @{
+            'different publishers' = (Get-Command node).Source
+            'NotSigned' = 'application/files/goodfiles.exe'
+            # Signed with a certificate that Windows does not trust.
+            'UnknownError' = (Get-Item tests/versions/first/*-setup.exe).FullName
+          }
+          foreach ($reason in $wrong.Keys) {
+            $refused = try { installer/release/check-signatures.ps1 $own, $wrong[$reason] } catch { "$_" }
+            Write-Output "$reason`: $refused"
+            if ($refused -notlike "*$reason*") { throw "Not refused for: $reason" }
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: installer-tests
           path: |
+            tests/bare.exe
             tests/goodfiles-setup.exe
             tests/versions/*/*-setup.exe
           if-no-files-found: error
@@ -147,7 +188,8 @@ jobs:
           name: application-unsigned
           path: application/
           if-no-files-found: error
-          retention-days: 3
+          # As long as the draft can wait for approval.
+          retention-days: 30
       # To read crash reports of this version.
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: github.event_name == 'workflow_dispatch'
@@ -170,11 +212,28 @@ jobs:
         with:
           name: installer-tests
           path: tests
-      - name: Install, update, restore and remove
+      # Alone, because the update ends with a stand-in as long as the application does not call
+      # confirm_start.
+      - name: Install, start and remove the application
         run: |
-          installer/release/lifecycle.ps1 -Setup (Get-Item tests/versions/first/*.exe) `
-            -Broken (Get-Item tests/versions/broken/*.exe) -Newer (Get-Item tests/versions/newer/*.exe) `
-            -Out test-results
+          installer/release/as-user.ps1 {
+            installer/release/lifecycle.ps1 -Setup (Get-Item tests/versions/first/*.exe) `
+              -Bare tests/bare.exe -Out test-results/application
+          }
+      - name: Update, restore and remove
+        run: |
+          installer/release/as-user.ps1 {
+            installer/release/lifecycle.ps1 -Setup (Get-Item tests/versions/first/*.exe) `
+              -Broken (Get-Item tests/versions/broken/*.exe) -Newer (Get-Item tests/versions/newer/*.exe) `
+              -Bare tests/bare.exe -Out test-results/updated
+          }
+      - name: The same beside the files of others
+        run: |
+          installer/release/as-user.ps1 {
+            installer/release/lifecycle.ps1 -Setup (Get-Item tests/versions/first/*.exe) `
+              -Broken (Get-Item tests/versions/broken/*.exe) -Newer (Get-Item tests/versions/newer/*.exe) `
+              -Folder "$env:USERPROFILE\Of others" -Bare tests/bare.exe -Out test-results/others
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
@@ -186,6 +245,7 @@ jobs:
   screenshots:
     name: Pictures and speed of the installer
     needs: build
+    if: needs.build.outputs.installer == 'true'
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -232,8 +292,10 @@ jobs:
           path: application
       - name: Sign the programs
         run: |
-          $programs = Get-ChildItem application/files -Filter *.exe -Recurse
-          installer/release/sign-code.ps1 (@($programs.FullName) + 'application/goodfiles-setup.exe')
+          $programs = @((Get-ChildItem application/files -Filter *.exe -Recurse).FullName) +
+            (Get-Item application/goodfiles-setup.exe).FullName
+          installer/release/sign-code.ps1 $programs
+          installer/release/check-signatures.ps1 $programs
       - name: Package
         env:
           GOODFILES_SIGNING_KEY: ${{ secrets.GOODFILES_SIGNING_KEY }}
@@ -241,9 +303,16 @@ jobs:
           installer/release/package.ps1 -Tool application/goodfiles-release.exe -Version $env:VERSION `
             -Application application/files -Setup application/goodfiles-setup.exe -Out release
       - name: Sign the installer
-        run: installer/release/sign-code.ps1 "release/GoodFiles-$env:VERSION-x64-setup.exe"
+        run: |
+          $installer = (Get-Item "release/GoodFiles-$env:VERSION-x64-setup.exe").FullName
+          installer/release/sign-code.ps1 $installer
+          installer/release/check-signatures.ps1 $installer, (Get-Item application/goodfiles-setup.exe).FullName
       - name: Install and remove the finished installer
-        run: installer/release/lifecycle.ps1 -Setup "release/GoodFiles-$env:VERSION-x64-setup.exe" -Out test-results
+        run: |
+          installer/release/as-user.ps1 {
+            installer/release/lifecycle.ps1 -Setup "release/GoodFiles-$env:VERSION-x64-setup.exe" `
+              -Bare application/goodfiles-setup.exe -Out test-results
+          }
       - name: Create the draft
         env:
           GH_TOKEN: ${{ github.token }}
