@@ -40,7 +40,8 @@ export const useAiStatus = () => useAnswer(ai);
 export const useMcpStatus = () => useAnswer(mcp);
 
 /** Whether contents of files can leave this device. */
-export const usesCloud = (status: AiStatus): boolean => status.enabled && status.cloudConfigured;
+export const usesCloud = ({ enabled, place, cloud }: AiStatus): boolean =>
+  enabled && place === "cloud" && cloud !== null;
 
 /** How many applications can see files now. */
 export const connectedApps = (status: McpStatus): number =>

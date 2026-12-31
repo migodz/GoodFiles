@@ -131,10 +131,13 @@ export const activityHandlers: MockHandlers = {
   ...((state === "apps-connected" || state === "apps-cloud") && {
     "mcp.status": () => ({
       enabled: true,
+      error: null,
       connectCommand: "goodfiles mcp",
       clients: ["desk", "editor"].map((id) => ({
         id,
         name: id === "desk" ? "Desk Assistant" : "Code Editor",
+        kind: id === "desk" ? ("other" as const) : ("codeEditor" as const),
+        program: null,
         access: "readAndOrganise" as const,
         folders: ["D:\\工作"],
         lastUsedMs: null,
@@ -144,9 +147,15 @@ export const activityHandlers: MockHandlers = {
   ...(state === "apps-cloud" && {
     "ai.status": () => ({
       enabled: true,
-      activeModel: "Sample model",
+      place: "cloud" as const,
       local: { state: "notInstalled" as const, downloadBytes: 0 },
-      cloudConfigured: true,
+      cloud: {
+        provider: "sample",
+        providerName: "Sample Cloud",
+        baseUrl: "https://api.example.com/v1",
+        model: "sample-large",
+      },
+      providers: [],
     }),
   }),
 };
