@@ -195,8 +195,10 @@ let frequent = empty
   ? []
   : [DOWNLOADS, PROJECT, EXCLUDED, "D:\\工作\\春季画册项目", "D:\\工作\\品牌规范", "D:\\图片"];
 let hidden: readonly string[] = [];
-const forgotten = new Map<string, RecentItem[]>();
+const forgotten = new Map<string, { items: RecentItem[]; folders: string[] }>();
+let removals = 0;
 let failures = state === "recent-fails" ? 1 : 0;
+let off = state === "recent-off";
 
 function changed(host: MockHost): void {
   const none = { tags: false, favorites: false, searches: false, paths: [], more: false };
@@ -204,14 +206,17 @@ function changed(host: MockHost): void {
 }
 
 const slowly = () =>
-  new Promise((resolve) => setTimeout(resolve, state === "library-slow" ? 1500 : 0));
-const off = state === "recent-off";
+  new Promise((resolve) => {
+    if (state !== "library-loading") setTimeout(resolve, state === "library-slow" ? 1500 : 0);
+  });
 const isNewest = (a: RecentItem, b: RecentItem) => b.openedMs - a.openedMs;
 const sampleOf = (path: string) => files.find((file) => file.path === path);
 
 /**
  * States, given as `state` in the address: `nothing-yet`, `recent-off`, `recent-fails` (works on
- * the second try), `library-missing` (a host that has none of this yet), `library-slow`, `folders-away` (one folder is locked, another out of reach).
+ * the second try), `library-missing` (a host that has none of this yet), `library-slow`,
+ * `library-loading` (no answer at all), `folders-away` (one folder is locked, another out of
+ * reach).
  * What other features ask for is left to their own samples.
  */
 const handlers = {
@@ -254,8 +259,10 @@ const handlers = {
   "library.forgetRecent": ({ paths }, host) => {
     const gone = recent.filter(({ path }) => paths.includes(path));
     recent = recent.filter(({ path }) => !paths.includes(path));
-    const id = gone.length > 0 ? String(forgotten.size + 1) : null;
-    if (id) forgotten.set(id, gone);
+    const folders = frequent.filter((path) => paths.includes(path));
+    frequent = frequent.filter((path) => !paths.includes(path));
+    const id = gone.length > 0 || folders.length > 0 ? String(++removals) : null;
+    if (id) forgotten.set(id, { items: gone, folders });
     changed(host);
     return { forgotten: id };
   },
@@ -263,7 +270,8 @@ const handlers = {
     const gone = forgotten.get(id);
     if (!gone) throw new HostError({ code: "notFound" });
     forgotten.delete(id);
-    recent = [...recent, ...gone];
+    recent = [...recent, ...gone.items];
+    frequent = [...frequent, ...gone.folders];
     changed(host);
     return {};
   },
@@ -273,6 +281,14 @@ const handlers = {
     forgotten.clear();
     changed(host);
     return {};
+  },
+  // Stored by the samples of the settings. Every window is told about it, also this one.
+  "settings.set": ({ values }, host) => {
+    if ("settings.keepRecent" in values) {
+      off = values["settings.keepRecent"] === false;
+      host.emit("settings.changed", { values, reset: [] });
+    }
+    return undefined;
   },
   "settings.get": () => (off ? { values: { "settings.keepRecent": false } } : undefined),
   "search.indexStatus": () => ({

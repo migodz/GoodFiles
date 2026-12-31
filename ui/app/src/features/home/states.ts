@@ -14,4 +14,19 @@ export default [
     query: { ...home, state: "recent-off" },
     shows: { message: "home.recentOff" },
   },
+  {
+    name: "home-loading",
+    query: { ...home, state: "library-loading" },
+    shows: { message: "home.folders" },
+  },
+  {
+    name: "home-failed",
+    query: { ...home, state: "library-missing" },
+    shows: { message: "home.foldersFailed" },
+  },
+  {
+    name: "home-folders-away",
+    query: { ...home, state: "folders-away" },
+    shows: { message: "home.locations" },
+  },
 ] satisfies ScreenState[];

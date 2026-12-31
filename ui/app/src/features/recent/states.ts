@@ -19,4 +19,24 @@ export default [
     query: { ...recent, state: "clearing" },
     shows: { role: "dialog", message: "recent.clearTitle" },
   },
+  {
+    name: "recent-failed",
+    query: { ...recent, state: "recent-fails" },
+    shows: { message: "recent.failed" },
+  },
+  {
+    name: "recent-filtered",
+    query: { ...recent, state: "filtered" },
+    shows: { message: "recent.last7Days" },
+  },
+  {
+    name: "recent-filter-empty",
+    query: { ...recent, state: "filter-without-results" },
+    shows: { message: "recent.filterEmpty" },
+  },
+  {
+    name: "recent-selected",
+    query: { ...recent, state: "several-selected" },
+    shows: { role: "grid", message: "recent.yesterday" },
+  },
 ] satisfies ScreenState[];
