@@ -3,7 +3,7 @@ use super::path::same_name;
 use super::turn::Turn;
 use super::win::patiently;
 use super::{Place, Registration, ShortcutError, Shortcuts, UNINSTALLER, is_usable};
-use gf_install::{Bundle, Installation, LAUNCHER, PackageError, Progress, Release};
+use gf_install::{Bundle, Installation, LAUNCHER, PackageError, Progress, Release, version_of};
 use semver::Version;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -56,7 +56,7 @@ impl From<io::Error> for InstallError {
 /// The version that starts next. `None` when none is installed, or its installation was
 /// interrupted. An error says nothing about that.
 pub fn installed_version(installation: &Installation) -> io::Result<Option<Version>> {
-    if !installation.exists() || installation.stored()?.is_none() {
+    if !installation.exists()? || installation.stored()?.is_none() {
         return Ok(None);
     }
     installation.installed_version()
@@ -178,11 +178,14 @@ impl Install<'_> {
         Ok(())
     }
 
-    /// Removes only what was not there before.
+    /// Removes only what was not there before. The application may have prepared another version
+    /// in the meantime, which stays.
     fn undo(&self, before: &Before, is_first: bool) {
         let root = self.installation.root();
+        let version = &self.release.manifest().version;
         for (name, _) in self.installation.folders() {
-            if !before.versions.contains(&name) {
+            let is_new = !before.versions.contains(&name);
+            if is_new && version_of(name.trim_start_matches('~')).as_ref() == Some(version) {
                 let _ = patiently(PATIENCE, || self.installation.remove(&name));
             }
         }

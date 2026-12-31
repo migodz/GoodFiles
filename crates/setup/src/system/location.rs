@@ -1,9 +1,10 @@
 //! Where the application can be installed.
 
-use super::path::{plain, real, same_name, within};
+use super::path::{is_file, is_real_folder, plain, real, same_name, within};
+use super::version::is_own_program;
 use super::win::known_folder;
 use super::{NAME, Registration, UNINSTALLER, data};
-use gf_install::{Installation, PROGRAM};
+use gf_install::{Installation, Owner, PROGRAM, State};
 use std::fs::{self, DirEntry};
 use std::io::{self, ErrorKind};
 use std::os::windows::ffi::OsStrExt;
@@ -24,7 +25,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::core::HSTRING;
 
-/// What the installation puts into its folder. Everything else there belongs to the user.
+/// What the installation puts into its folder. Everything else there belongs to the user, and so
+/// do [`foreign_files`].
 pub(super) const OWN_FILES: [&str; 11] = [
     PROGRAM,
     // While the programs are being replaced.
@@ -39,7 +41,6 @@ pub(super) const OWN_FILES: [&str; 11] = [
     "prepare.lock",
     UNINSTALLER,
 ];
-const LOCKS: [&str; 3] = ["state.lock", "start.lock", "prepare.lock"];
 pub(super) const VERSIONS: &str = "versions";
 
 /// Windows starts programs only from paths of up to 259 characters. This leaves room for the
@@ -58,13 +59,12 @@ fn programs() -> io::Result<PathBuf> {
 }
 
 /// Where the application goes when the user has chosen this folder: into the folder itself if
-/// nothing else is there, otherwise into a new one in it. A complete path, however it was
-/// written.
-pub fn folder_for(chosen: &Path) -> PathBuf {
+/// [`is_usable`], otherwise into a new one in it. A complete path, however it was written.
+pub fn folder_for(chosen: &Path, registration: &Registration) -> PathBuf {
     let chosen = std::path::absolute(chosen).unwrap_or_else(|_| chosen.to_owned());
     // Without a separator at its end.
     let chosen: PathBuf = plain(&chosen).components().collect();
-    if !is_shared(&chosen) && is_free(&chosen) {
+    if is_usable(&chosen, registration) {
         chosen
     } else {
         chosen.join(NAME)
@@ -72,36 +72,75 @@ pub fn folder_for(chosen: &Path) -> PathBuf {
 }
 
 /// Whether the application is installed there, complete or not. Goes by what it has written, not
-/// by names.
+/// by names. Also when something keeps this from being read, so that nothing is lost.
 pub fn is_installation(folder: &Path) -> bool {
-    Installation::at(folder).exists()
+    Installation::at(folder).exists().unwrap_or(true)
 }
 
 /// Whether an installation may put its files into this folder, and replace those that have the
-/// same names. The uninstaller accepts every such folder.
+/// same names: when nothing is there, when it is installed there, or when only parts of it are
+/// left. The uninstaller accepts every such folder.
 pub fn is_usable(folder: &Path, registration: &Registration) -> bool {
-    // Windows still lists the application, but its versions are gone.
-    let is_remnant = || {
-        let installation = Installation::at(folder);
-        registration.belongs_to(&installation) && matches!(installation.stored(), Ok(Some(_)))
-    };
-    !is_shared(folder) && (is_free(folder) || is_remnant())
+    let installation = Installation::at(folder);
+    !is_shared(folder)
+        && (is_confirmed(&installation, registration)
+            || foreign_files(&installation, registration).is_ok_and(|files| files.is_empty())
+                && (is_installation(folder) || has_only_own(&installation)))
 }
 
-/// Not there yet, empty, or with an installation.
-fn is_free(folder: &Path) -> bool {
-    is_installation(folder)
-        || all(folder, |entry| {
-            // An installation that was interrupted at its very beginning has made these.
-            let is_empty = |file: fs::Metadata| file.is_file() && file.len() == 0;
-            match entry.file_name().to_str() {
-                Some(VERSIONS) => {
-                    fs::read_dir(entry.path()).is_ok_and(|mut all| all.next().is_none())
-                }
-                Some(name) => LOCKS.contains(&name) && entry.metadata().is_ok_and(is_empty),
-                None => false,
-            }
-        })
+/// Whether Windows lists the application here, and the user has not replaced it with something
+/// else by hand. Then its files are its own even when they are damaged.
+fn is_confirmed(installation: &Installation, registration: &Registration) -> bool {
+    registration.belongs_to(installation)
+        && (matches!(installation.exists(), Ok(true))
+            || matches!(installation.stored(), Ok(Some(_))))
+}
+
+/// Which files have a name of [`OWN_FILES`], but are of somebody else. Others use some of these
+/// names too, so without [`is_confirmed`] it depends on the content. An error when that cannot be
+/// read.
+pub(super) fn foreign_files(
+    installation: &Installation,
+    registration: &Registration,
+) -> io::Result<Vec<&'static str>> {
+    let mut foreign = Vec::new();
+    if is_confirmed(installation, registration) {
+        return Ok(foreign);
+    }
+    for name in OWN_FILES {
+        let path = installation.root().join(name);
+        if !is_file(&path) {
+            continue;
+        }
+        let is_own = match name {
+            "state.json" | "state.new" => State::read(&fs::read(&path)?).is_some(),
+            _ if name.ends_with(".lock") => fs::metadata(&path)?.len() == 0,
+            _ => is_own_program(&path)?,
+        };
+        if !is_own {
+            foreign.push(name);
+        }
+    }
+    Ok(foreign)
+}
+
+/// Whether nothing is there but [`OWN_FILES`], and versions that were interrupted before they
+/// could tell whose they are. Always true for a folder that does not exist.
+fn has_only_own(installation: &Installation) -> bool {
+    let is_name = |name: &str| OWN_FILES.contains(&name);
+    let versions: Vec<_> = installation.folders();
+    let is_own = |entry: &DirEntry| {
+        let owner = versions
+            .iter()
+            .find(|(name, _)| entry.file_name() == **name);
+        owner.is_some_and(|(_, owner)| owner.is_removable())
+    };
+    all(installation.root(), |entry| {
+        match entry.file_name().to_str() {
+            Some(VERSIONS) => is_real_folder(&entry.path()) && all(&entry.path(), is_own),
+            name => name.is_some_and(is_name) && is_file(&entry.path()),
+        }
+    })
 }
 
 fn all(folder: &Path, fits: impl Fn(&DirEntry) -> bool) -> bool {
@@ -260,14 +299,18 @@ fn free_space(folder: &Path) -> io::Result<u64> {
 
 /// Whether what an installation puts into this folder may be removed from it. Accepts whatever
 /// [`is_usable`] and [`check`] have accepted, and an earlier attempt may have left.
-pub(super) fn may_remove_from(folder: &Path, is_registered: bool) -> bool {
+pub(super) fn may_remove_from(installation: &Installation, is_registered: bool) -> bool {
+    let folder = installation.root();
     folder.is_absolute()
         && !folder
             .components()
             .any(|part| matches!(part, Component::ParentDir))
         && !is_shared(folder)
         && !is_system(folder)
-        && (is_registered || is_installation(folder))
+        && (is_registered
+            || is_installation(folder)
+            // Of a copy that Windows does not list; the rest has gone before.
+            || is_file(&folder.join(UNINSTALLER)) && has_only_own(installation))
 }
 
 /// The programs of an installation. Shortcuts and entries in Windows that lead to anything else
@@ -284,7 +327,7 @@ impl Programs {
         Self {
             root: real(installation.root()),
             versions: versions
-                .filter_map(|(name, ours)| ours.then_some(name))
+                .filter_map(|(name, owner)| matches!(owner, Owner::Ours).then_some(name))
                 .collect(),
         }
     }

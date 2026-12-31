@@ -1,6 +1,7 @@
 use crate::manifest::{RELEASE, Release};
 use crate::{PROGRAM, State, Trial, version_of};
 use semver::Version;
+use serde::de::IgnoredAny;
 use std::fs::{self, File, OpenOptions, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,26 @@ const VERSIONS: &str = "versions";
 /// In the folder of a version that has worked after an update. Tells it from one that was only
 /// prepared when the state is lost.
 pub(crate) const CONFIRMED: &str = "confirmed";
+
+/// Whose a folder in `versions` is.
+#[derive(Debug)]
+pub enum Owner {
+    /// Has the release that its name tells.
+    Ours,
+    /// Empty but for the beginning of a release: interrupted at its first or last step. May be
+    /// removed, but says nothing about what is around it.
+    Nobody,
+    Others,
+    /// The release cannot be read, or is damaged ([`ErrorKind::InvalidData`]).
+    Unknown(io::Error),
+}
+
+impl Owner {
+    /// Whether [`Installation::remove`] accepts it.
+    pub fn is_removable(&self) -> bool {
+        matches!(self, Self::Ours | Self::Nobody)
+    }
+}
 
 impl Installation {
     pub fn at(root: impl Into<PathBuf>) -> Self {
@@ -107,60 +128,73 @@ impl Installation {
         Ok(names.collect())
     }
 
-    /// Whether this folder in `versions` was certainly made by the application: it has the
-    /// release that its name tells. Other programs and users keep versions there too, so nothing
-    /// is ours because of its name.
-    fn is_ours(&self, name: &str) -> bool {
-        let release = self.version(name).join(RELEASE);
-        self.is_folder(name)
-            && patiently(BRIEFLY, || fs::read(&release))
-                .ok()
-                .and_then(|envelope| Release::unverified(&envelope).ok())
-                .is_some_and(|manifest| {
-                    version_of(name.strip_prefix('~').unwrap_or(name)) == Some(manifest.version)
+    /// Goes by the release, because names prove nothing: other programs and users keep versions
+    /// in such folders too.
+    pub(crate) fn owner(&self, name: &str) -> Owner {
+        let folder = self.version(name);
+        // Never a link: whoever has made it, what it leads to is not ours.
+        if !fs::symlink_metadata(&folder).is_ok_and(|found| found.is_dir()) {
+            return Owner::Others;
+        }
+        let has_only = |own: Option<&str>| {
+            fs::read_dir(&folder).is_ok_and(|mut files| {
+                files.all(|file| {
+                    file.is_ok_and(|file| own.is_some_and(|own| file.file_name() == own))
                 })
-    }
-
-    /// Never a link: whoever has made it, what it leads to is not ours.
-    fn is_folder(&self, name: &str) -> bool {
-        fs::symlink_metadata(self.version(name)).is_ok_and(|found| found.is_dir())
+            })
+        };
+        let release = match patiently(BRIEFLY, || fs::read(folder.join(RELEASE))) {
+            Ok(release) => release,
+            Err(error) if error.kind() != ErrorKind::NotFound => return Owner::Unknown(error),
+            Err(_) if has_only(None) => return Owner::Nobody,
+            Err(_) => return Owner::Others,
+        };
+        let version = version_of(name.strip_prefix('~').unwrap_or(name));
+        match Release::unverified(&release) {
+            Ok(manifest) if version.as_ref() == Some(&manifest.version) => Owner::Ours,
+            // Complete, but of something else.
+            _ if serde_json::from_slice::<IgnoredAny>(&release).is_ok() => Owner::Others,
+            // It is written before any other file.
+            _ if has_only(Some(RELEASE)) => Owner::Nobody,
+            _ => Owner::Unknown(ErrorKind::InvalidData.into()),
+        }
     }
 
     /// Whether the application was installed here, or an installation began. It may be damaged.
-    pub fn exists(&self) -> bool {
-        self.folders().iter().any(|(name, _)| self.is_ours(name))
+    /// An error when something keeps this from being read.
+    pub fn exists(&self) -> io::Result<bool> {
+        let mut result = Ok(false);
+        for (_, owner) in self.folders() {
+            match owner {
+                Owner::Ours => return Ok(true),
+                // Does not get better by trying again.
+                Owner::Unknown(error) if error.kind() != ErrorKind::InvalidData => {
+                    result = Err(error);
+                }
+                _ => {}
+            }
+        }
+        result
     }
 
-    /// What has the name of a version, complete or not, and for each whether [`remove`] would
-    /// remove it.
-    ///
-    /// [`remove`]: Installation::remove
-    pub fn folders(&self) -> Vec<(String, bool)> {
+    /// What has the name of a version, complete or not.
+    pub fn folders(&self) -> Vec<(String, Owner)> {
         fs::read_dir(self.versions())
             .into_iter()
             .flatten()
             .filter_map(|entry| entry.ok()?.file_name().into_string().ok())
             .filter(|name| is_name(name.strip_prefix('~').unwrap_or(name)))
             .map(|name| {
-                let is_removable = self.is_removable(&name);
-                (name, is_removable)
+                let owner = self.owner(&name);
+                (name, owner)
             })
             .collect()
-    }
-
-    /// Empty ones were interrupted at their first or last step.
-    pub(crate) fn is_removable(&self, name: &str) -> bool {
-        let is_empty = || {
-            let mut files = fs::read_dir(self.version(name)).into_iter().flatten();
-            self.is_folder(name) && files.next().is_none()
-        };
-        self.is_ours(name) || is_empty()
     }
 
     /// Removes the folder of a version, but never one of others. When that stops halfway, nothing
     /// takes the rest for a complete version any more, and it can still be removed later.
     pub fn remove(&self, name: &str) -> io::Result<()> {
-        if !self.is_removable(name) {
+        if !self.owner(name).is_removable() {
             return Err(ErrorKind::InvalidInput.into());
         }
         let folder = self.version(name);
@@ -216,8 +250,7 @@ impl Installation {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
             result => result,
         })?;
-        let state = serde_json::from_slice::<State>(&text).ok();
-        Ok(state.filter(|state| state.names().all(is_name)))
+        Ok(State::read(&text))
     }
 
     /// Reads, changes and stores the state while no other process does.
@@ -304,10 +337,10 @@ impl Installation {
         };
         let _lock = self.lock("state.lock")?;
         let state = self.state()?;
-        for (name, is_removable) in self.folders() {
+        for (name, owner) in self.folders() {
             // As a whole or not at all: other programs may still run from it, such as the one
             // that serves an assistant.
-            if is_removable && !state.uses(&name) && !self.is_in_use(&name) {
+            if owner.is_removable() && !state.uses(&name) && !self.is_in_use(&name) {
                 let _ = self.remove(&name);
             }
         }

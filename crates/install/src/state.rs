@@ -1,5 +1,6 @@
 //! Which version runs. A plain value; [`crate::Installation`] stores it.
 
+use crate::installation::is_name;
 use semver::{BuildMetadata, Version};
 use serde::{Deserialize, Serialize};
 
@@ -59,6 +60,13 @@ impl State {
             current,
             ..Self::default()
         }
+    }
+
+    /// The content of the file. `None` when it is damaged or something else.
+    pub fn read(content: &[u8]) -> Option<Self> {
+        let state = serde_json::from_slice::<Self>(content).ok()?;
+        let is_valid = state.names().all(is_name);
+        is_valid.then_some(state)
     }
 
     /// Decides what starts now. Call it only when the current version is not running: two

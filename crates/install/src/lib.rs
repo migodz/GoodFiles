@@ -12,7 +12,7 @@ mod state;
 mod tests;
 
 pub use bundle::{Bundle, write_bundle};
-pub use installation::{Installation, confirm_start, is_first_start};
+pub use installation::{Installation, Owner, confirm_start, is_first_start};
 pub use manifest::{ARCHITECTURE, Manifest, PackedFile, PublicKey, Release, Sha256};
 pub use package::{PackageError, Progress, Source, WINDOW};
 pub use state::{Attempt, Failure, State, Trial, version_of};

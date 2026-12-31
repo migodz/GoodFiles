@@ -1,5 +1,5 @@
-use super::location::{OWN_FILES, Programs, may_remove_from};
-use super::path::is_real_folder;
+use super::location::{OWN_FILES, Programs, foreign_files, may_remove_from};
+use super::path::{is_file, is_real_folder};
 use super::running::wait_until_gone;
 use super::turn::Turn;
 use super::win::patiently;
@@ -7,7 +7,7 @@ use super::{
     DataError, Entries, Original, Program, REMOVE_INTEGRATION, Registration, Shortcuts,
     UNINSTALLER, UserData, end_helpers,
 };
-use gf_install::Installation;
+use gf_install::{Installation, Owner};
 use std::fs::{self, File};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
@@ -62,7 +62,8 @@ pub enum Integration {
 #[derive(Debug)]
 pub struct Removal {
     pub integration: Integration,
-    /// Parts of the installation and shortcuts that are in use or protected. While parts of the
+    /// Parts of the installation and shortcuts that are in use or protected, and versions whose
+    /// release cannot be read or is damaged ([`ErrorKind::InvalidData`]). While parts of the
     /// installation remain, the uninstaller and its entry in Windows stay as well, so that the
     /// user can try again.
     pub left: Vec<(PathBuf, io::Error)>,
@@ -87,7 +88,7 @@ impl Uninstall<'_> {
         };
         // Compares folders, which works only while they are there.
         let is_registered = self.registration.belongs_to(self.installation);
-        if !may_remove_from(root, is_registered) {
+        if !may_remove_from(self.installation, is_registered) {
             return Err(UninstallError::Refused(root.to_owned()));
         }
         let wait = |patience, concerned: fn(&Program) -> bool| {
@@ -101,6 +102,9 @@ impl Uninstall<'_> {
             return Err(UninstallError::Busy);
         }
 
+        // Both go by what is there now.
+        let foreign = foreign_files(self.installation, self.registration);
+        let foreign = foreign.map_err(UninstallError::Failed)?;
         let programs = Programs::of(self.installation);
         let integration = self.remove_integration();
         // Whatever it could not take back. What remains then leads nowhere, which is no reason
@@ -111,7 +115,7 @@ impl Uninstall<'_> {
         let _ = end_helpers(self.installation, Duration::from_secs(2));
         let mut left = self.shortcuts.remove(&programs);
         let shortcuts = left.len();
-        let (files, kept) = remove_files(self.installation);
+        let (files, kept) = remove_files(self.installation, &foreign);
         left.extend(files);
         if let Some(jump_list) = jump_list {
             let _ = jump_list.forget();
@@ -121,7 +125,7 @@ impl Uninstall<'_> {
         let mut is_complete = left.len() == shortcuts;
         if is_complete {
             let made_folders = self.registration.made_folders();
-            match self.finish(is_registered) {
+            match self.finish(is_registered, !foreign.contains(&UNINSTALLER)) {
                 Ok(removed) => data = removed,
                 Err(error) => {
                     left.push((root.join(UNINSTALLER), error));
@@ -150,15 +154,23 @@ impl Uninstall<'_> {
 
     /// The last steps, when only the uninstaller is left. If they fail, Windows still lists the
     /// application, so that the user can try again.
-    fn finish(&self, is_registered: bool) -> io::Result<Option<Result<(), DataError>>> {
+    fn finish(
+        &self,
+        is_registered: bool,
+        has_uninstaller: bool,
+    ) -> io::Result<Option<Result<(), DataError>>> {
         // Before the uninstaller ends, because others wait for that and then look at the list.
         if is_registered {
             self.registration.hide()?;
         }
-        let finished = self.take_out_uninstaller().and_then(|file| {
+        let file = match has_uninstaller {
+            true => self.take_out_uninstaller(),
+            false => Ok(None),
+        };
+        let finished = file.and_then(|file| {
             let data = self.data.map(|data| self.remove_data(data, is_registered));
             if let (Some(original), Some(file)) = (self.original, file) {
-                original.remove(&file)?;
+                original.remove(&file, matches!(data, Some(Err(_))))?;
             }
             Ok(data)
         });
@@ -231,12 +243,16 @@ fn run(program: &Path, patience: Duration) -> io::Result<()> {
 }
 
 /// Everything that belongs to the installation except the uninstaller. Returns what could not be
-/// removed, and what may belong to others.
-fn remove_files(installation: &Installation) -> (Vec<(PathBuf, io::Error)>, Vec<PathBuf>) {
+/// removed, and the versions that belong to others.
+fn remove_files(
+    installation: &Installation,
+    foreign: &[&str],
+) -> (Vec<(PathBuf, io::Error)>, Vec<PathBuf>) {
     let (mut left, mut kept) = (Vec::new(), Vec::new());
     for name in OWN_FILES.into_iter().filter(|name| *name != UNINSTALLER) {
         let path = installation.root().join(name);
         if is_file(&path)
+            && !foreign.contains(&name)
             && let Err(error) = patiently(PATIENCE, || fs::remove_file(&path))
         {
             left.push((path, error));
@@ -252,19 +268,19 @@ fn remove_files(installation: &Installation) -> (Vec<(PathBuf, io::Error)>, Vec<
         kept.extend(fs::symlink_metadata(&versions).is_ok().then_some(versions));
         return (left, kept);
     }
-    for (name, is_removable) in installation.folders() {
+    for (name, owner) in installation.folders() {
         let path = installation.version(&name);
-        if !is_removable {
-            kept.push(path);
-        } else if let Err(error) = patiently(PATIENCE, || installation.remove(&name)) {
-            left.push((path, error));
+        match owner {
+            Owner::Others => kept.push(path),
+            Owner::Unknown(error) => left.push((path, error)),
+            Owner::Ours | Owner::Nobody => {
+                if let Err(error) = patiently(PATIENCE, || installation.remove(&name)) {
+                    left.push((path, error));
+                }
+            }
         }
     }
     // Windows refuses this while there is anything in it.
     let _ = fs::remove_dir(&versions);
     (left, kept)
-}
-
-fn is_file(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|found| found.is_file())
 }

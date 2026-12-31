@@ -157,7 +157,7 @@ impl Problem {
             Self::InUse { .. } | Self::Busy => 15,
             Self::Canceled => 16,
             Self::Newer { .. } => EXIT_NEWER,
-            Self::Data { .. } | Self::DataNeeded { .. } => 18,
+            Self::Data { .. } | Self::DataNeeded { .. } => gf_setup::EXIT_DATA,
             // Nothing is wrong, but a person should know.
             Self::Kept { .. } => 0,
         }

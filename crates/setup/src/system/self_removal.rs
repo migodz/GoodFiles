@@ -6,7 +6,8 @@
 //! 2. When the installation is empty, the copy moves the running `uninstall.exe` out of it:
 //!    Windows allows that within a drive. Everything is gone before the uninstaller ends.
 //! 3. When the installation is on another drive than the temporary files, the copy asks
-//!    `uninstall.exe` to end and then removes it, which takes a moment longer.
+//!    `uninstall.exe` to end and then removes it, which takes a moment longer. Which of two
+//!    events it uses for that tells whether data is left, for the exit code.
 //!
 //! In both cases one file is left among the temporary files, because the last program to run
 //! cannot remove itself. [`clear_copies`] removes it the next time, or Windows does. The ways
@@ -16,6 +17,7 @@
 use super::path::{is_link, real, same, same_name};
 use super::win::{new_temporary_folder, own, patiently, raw, wait};
 use super::{Program, UNINSTALLER};
+use crate::EXIT_DATA;
 use gf_install::Installation;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -44,8 +46,18 @@ const COPY: &str = "--copy-of";
 
 const PATIENCE: Duration = Duration::from_secs(5);
 
-fn event_name(process: u32) -> HSTRING {
-    HSTRING::from(format!(r"Local\{FOLDERS}{process}"))
+/// The copy is done but for the file of the original, which can end now.
+#[derive(Debug, Clone, Copy)]
+enum Done {
+    Everything,
+    /// See [`EXIT_DATA`].
+    ExceptData,
+}
+
+impl Done {
+    fn event(self, process: u32) -> HSTRING {
+        HSTRING::from(format!(r"Local\{FOLDERS}{process}-{self:?}"))
+    }
 }
 
 /// The installation that this program removes, going by its name as `uninstall.exe`.
@@ -68,22 +80,23 @@ pub fn run_copy(
     let folder = new_temporary_folder(FOLDERS)?;
     let copy = folder.join(UNINSTALLER);
     let ended = start_and_wait(installation, &copy, args);
-    if !matches!(ended, Ok(Ended::Released)) {
+    if !matches!(ended, Ok(Ended::Released(_))) {
         let _ = patiently(PATIENCE, || fs::remove_file(&copy));
         // Stays when `uninstall.exe` is in it now.
         let _ = fs::remove_dir(&folder);
     }
     match ended? {
         Ended::Copy(code) => Ok(code),
-        Ended::Released => Ok(0),
+        Ended::Released(Done::Everything) => Ok(0),
+        Ended::Released(Done::ExceptData) => Ok(EXIT_DATA.into()),
     }
 }
 
 enum Ended {
     /// With this exit code.
     Copy(i32),
-    /// The copy is done but for the file of this program, and waits for it to end.
-    Released,
+    /// The copy waits for the end of this program.
+    Released(Done),
 }
 
 fn start_and_wait(
@@ -94,7 +107,8 @@ fn start_and_wait(
     fs::copy(std::env::current_exe()?, copy)?;
     let id = std::process::id();
     // SAFETY: The name lives until the call returns.
-    let released = own(unsafe { CreateEventW(None, true, false, &event_name(id)) }?);
+    let event = |done: Done| unsafe { CreateEventW(None, true, false, &done.event(id)) }.map(own);
+    let (everything, except_data) = (event(Done::Everything)?, event(Done::ExceptData)?);
     let mut child = Command::new(copy)
         .arg(COPY)
         .arg(installation.root())
@@ -104,8 +118,14 @@ fn start_and_wait(
     // The user has started this program, so only this one may hand on the front.
     // SAFETY: Takes a plain number.
     let _ = unsafe { AllowSetForegroundWindow(child.id()) };
-    match wait(&[child.as_handle(), released.as_handle()], None)? {
-        Some(1) => Ok(Ended::Released),
+    let events = [
+        child.as_handle(),
+        everything.as_handle(),
+        except_data.as_handle(),
+    ];
+    match wait(&events, None)? {
+        Some(1) => Ok(Ended::Released(Done::Everything)),
+        Some(2) => Ok(Ended::Released(Done::ExceptData)),
         _ => Ok(Ended::Copy(child.wait()?.code().unwrap_or(1))),
     }
 }
@@ -168,8 +188,11 @@ impl Original {
     }
 
     /// Lets `uninstall.exe` end, and then removes its file.
-    pub(super) fn remove(&self, file: &File) -> io::Result<()> {
-        self.release()?;
+    pub(super) fn remove(&self, file: &File, is_data_left: bool) -> io::Result<()> {
+        self.release(match is_data_left {
+            true => Done::ExceptData,
+            false => Done::Everything,
+        })?;
         patiently(PATIENCE, || {
             let gone = FILE_DISPOSITION_INFO { DeleteFile: true };
             // SAFETY: The handle is open, and the size is that of the value.
@@ -186,13 +209,13 @@ impl Original {
     }
 
     /// Lets `uninstall.exe` end, and waits for that.
-    fn release(&self) -> io::Result<()> {
+    fn release(&self, done: Done) -> io::Result<()> {
         let Some(process) = &self.process else {
             return Ok(());
         };
         // SAFETY: The name lives until the call returns, and the event is open for the other.
         unsafe {
-            let event = own(OpenEventW(EVENT_MODIFY_STATE, false, &event_name(self.id))?);
+            let event = own(OpenEventW(EVENT_MODIFY_STATE, false, &done.event(self.id))?);
             SetEvent(raw(&event))?;
         }
         match wait(&[process.as_handle()], Some(PATIENCE))? {

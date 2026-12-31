@@ -98,7 +98,7 @@ impl Installer {
         let is_still_there = |folder: &PathBuf| folder.is_dir() && is_usable(folder, &registration);
         match registration.folder().filter(is_still_there) {
             Some(folder) => Ok(folder),
-            None => Ok(folder_for(&default_folder()?)),
+            None => Ok(folder_for(&default_folder()?, &registration)),
         }
     }
 
@@ -220,6 +220,12 @@ impl Installer {
             UninstallError::Failed(error) => other(&error),
         })?;
         if !removal.is_complete {
+            // Trying again does not help until the user has removed it.
+            let damaged = removal.left.into_iter();
+            let damaged = damaged.filter(|(_, error)| error.kind() == ErrorKind::InvalidData);
+            if let Some((folder, _)) = damaged.into_iter().next() {
+                return Err(Problem::AccessDenied { folder });
+            }
             return Err(in_use(&running(installation).unwrap_or_default()));
         }
         match removal.data {
@@ -252,7 +258,7 @@ impl Work for Installer {
     }
 
     fn folder_in(&self, chosen: &Path) -> PathBuf {
-        folder_for(chosen)
+        folder_for(chosen, &Registration::default())
     }
 
     fn install(&self, choice: &Choice, progress: &Progress) -> Result<(), Problem> {

@@ -384,25 +384,28 @@ fn own_folder(folder: &Folder) {
     assert!(default.ends_with(r"Programs\GoodFiles"), "{default:?}");
 
     let new = folder.path.join("new");
-    assert_eq!(folder_for(&new), new);
+    assert_eq!(folder_for(&new, &folder.registration()), new);
     fs::create_dir(&new).unwrap();
-    assert_eq!(folder_for(&new), new);
+    assert_eq!(folder_for(&new, &folder.registration()), new);
     // Left by an installation that did not finish.
     fs::create_dir(new.join("versions")).unwrap();
-    assert_eq!(folder_for(&new), new);
+    assert_eq!(folder_for(&new, &folder.registration()), new);
     fs::write(new.join("notes.txt"), "mine").unwrap();
-    assert_eq!(folder_for(&new), new.join(NAME));
+    assert_eq!(folder_for(&new, &folder.registration()), new.join(NAME));
 
     let installation = folder.install("installed", Behaviour::Closes);
     fs::write(installation.root().join("notes.txt"), "mine").unwrap();
     assert!(is_installation(installation.root()));
-    assert_eq!(folder_for(installation.root()), installation.root());
+    assert_eq!(
+        folder_for(installation.root(), &folder.registration()),
+        installation.root()
+    );
 
     // Never spread out in a folder that has other purposes, even while it is empty.
     let drive = folder.path.ancestors().last().unwrap();
-    assert_eq!(folder_for(drive), drive.join(NAME));
+    assert_eq!(folder_for(drive, &folder.registration()), drive.join(NAME));
     let programs = default.parent().unwrap();
-    assert_eq!(folder_for(programs), default);
+    assert_eq!(folder_for(programs, &folder.registration()), default);
 }
 
 fn problems(folder: &Folder) {

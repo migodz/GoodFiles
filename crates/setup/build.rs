@@ -5,9 +5,9 @@ use std::env;
 use std::io;
 
 /// Every library of Windows in use, except those that Windows always takes from its own folder.
-const LATER: [&str; 10] = [
-    "comctl32", "crypt32", "d2d1", "dwmapi", "dwrite", "propsys", "rstrtmgr", "userenv", "winhttp",
-    "wintrust",
+const LATER: [&str; 11] = [
+    "comctl32", "crypt32", "d2d1", "dwmapi", "dwrite", "propsys", "rstrtmgr", "userenv", "version",
+    "winhttp", "wintrust",
 ];
 
 fn main() -> io::Result<()> {

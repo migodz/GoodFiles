@@ -164,7 +164,7 @@ impl Installation {
             let folder = self.version(&name);
             if !folder.try_exists().map_err(Write)? {
                 let unfinished = format!("~{name}");
-                let is_free = self.is_removable(&unfinished)
+                let is_free = self.owner(&unfinished).is_removable()
                     || !self.version(&unfinished).try_exists().map_err(Write)?;
                 if is_free {
                     break name;
@@ -288,7 +288,7 @@ impl Unfinished {
     fn new(installation: &Installation, name: &str) -> io::Result<Self> {
         let folder = installation.version(name);
         patiently(PATIENCE, || {
-            if installation.is_removable(name) {
+            if installation.owner(name).is_removable() {
                 installation.remove(name)?;
             }
             fs::create_dir(&folder)

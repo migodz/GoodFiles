@@ -71,6 +71,11 @@ pub fn is_real_folder(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|found| found.is_dir() && !is_link(&found))
 }
 
+/// The same for a file.
+pub fn is_file(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_file())
+}
+
 /// Junctions and symbolic links: what leads out of a folder. Folders in cloud storage are none,
 /// although Windows marks them in a similar way.
 pub fn is_link(found: &fs::Metadata) -> bool {

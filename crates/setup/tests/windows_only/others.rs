@@ -52,26 +52,36 @@ pub fn chosen_folders(folder: &Folder) {
         let chosen = folder.path.join(format!("chosen-{}", name.len()));
         fs::create_dir(&chosen).unwrap();
         if name.is_empty() {
-            assert_eq!(folder_for(&chosen), chosen);
+            assert_eq!(folder_for(&chosen, &folder.registration()), chosen);
             continue;
         }
         fs::create_dir_all(chosen.join(name).parent().unwrap()).unwrap();
         fs::write(chosen.join(name), "mine").unwrap();
-        assert_eq!(folder_for(&chosen), chosen.join(NAME), "{name}");
+        assert_eq!(
+            folder_for(&chosen, &folder.registration()),
+            chosen.join(NAME),
+            "{name}"
+        );
     }
     // Written into the registry, where it has to mean the same for every program.
     let here = std::env::current_dir().unwrap();
-    assert_eq!(folder_for(Path::new("not there")), here.join("not there"));
+    assert_eq!(
+        folder_for(Path::new("not there"), &folder.registration()),
+        here.join("not there")
+    );
     let new = folder.path.join("new");
     let long_way = folder.path.join("x").join("..").join("new").join("");
-    assert_eq!(folder_for(&long_way), new);
+    assert_eq!(folder_for(&long_way, &folder.registration()), new);
     // `join` would only add the last part.
     let mut slash = new.clone().into_os_string();
     slash.push("\\");
-    assert_eq!(folder_for(slash.as_ref()).as_os_str(), new.as_os_str());
+    assert_eq!(
+        folder_for(slash.as_ref(), &folder.registration()).as_os_str(),
+        new.as_os_str()
+    );
     let mut verbatim = std::ffi::OsString::from(r"\\?\");
     verbatim.push(&new);
-    assert_eq!(folder_for(verbatim.as_ref()), new);
+    assert_eq!(folder_for(verbatim.as_ref(), &folder.registration()), new);
 
     let user = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
     for shared in [
@@ -88,7 +98,10 @@ pub fn chosen_folders(folder: &Folder) {
         "Videos",
     ] {
         let shared = user.join(shared);
-        assert_eq!(folder_for(&shared), shared.join(NAME));
+        assert_eq!(
+            folder_for(&shared, &folder.registration()),
+            shared.join(NAME)
+        );
         // Most of them are empty, or not there, on a computer for tests.
         assert!(!is_usable(&shared, &folder.registration()), "{shared:?}");
     }
@@ -163,13 +176,16 @@ pub fn beside_a_copy(folder: &Folder) {
         fs::write(root.join(name), content).unwrap();
         let intact = || assert_eq!(fs::read_to_string(root.join(name)).unwrap(), content);
 
-        assert_eq!(folder_for(root), root.join(NAME), "{name}");
+        assert_eq!(
+            folder_for(root, &folder.registration()),
+            root.join(NAME),
+            "{name}"
+        );
         let result = Small::new(folder, "1.0.0").install_until(folder, &installation, usize::MAX);
         assert!(matches!(result, Err(InstallError::Taken)), "{name}");
         intact();
         let removal = folder.uninstall(&installation).unwrap();
         assert!(removal.is_complete, "{removal:?}");
-        assert_eq!(removal.kept, [root.join(name)]);
         assert!(!installation.versions().exists());
         intact();
     }
@@ -218,7 +234,7 @@ pub fn unknown_version(folder: &Folder) {
 pub fn leftovers(folder: &Folder) {
     let again = |installation: &Installation, when: &str| {
         let root = installation.root();
-        assert_eq!(folder_for(root), root, "{when}");
+        assert_eq!(folder_for(root, &folder.registration()), root, "{when}");
         assert!(is_usable(root, &folder.registration()), "{when}");
         Small::new(folder, "1.0.0").install(folder, installation);
         assert_eq!(names(&installation.versions()), ["1.0.0"], "{when}");
@@ -409,11 +425,13 @@ pub fn unreadable_state(folder: &Folder) {
     let installation = Installation::at(folder.path.join("app"));
     let mut setup = Small::new(folder, "1.0.0");
     setup.install(folder, &installation);
-    let open = open_alone(&installation.root().join("state.json"), 0);
-    assert!(installed_version(&installation).is_err());
-    let result = setup.install_until(folder, &installation, usize::MAX);
-    assert!(matches!(result, Err(InstallError::Failed(_))), "{result:?}");
-    drop(open);
+    let release = installation.version("1.0.0").join("release.json");
+    for file in [release, installation.root().join("state.json")] {
+        let _open = open_alone(&file, 0);
+        assert!(installed_version(&installation).is_err(), "{file:?}");
+        let result = setup.install_until(folder, &installation, usize::MAX);
+        assert!(matches!(result, Err(InstallError::Failed(_))), "{result:?}");
+    }
     assert!(folder.registration().belongs_to(&installation));
     for place in [Place::StartMenu, Place::Desktop] {
         assert!(folder.shortcuts.exists(place, &installation));
@@ -594,6 +612,8 @@ pub fn made_folders(folder: &Folder) {
     Small::new(folder, "1.0.0").install(folder, &copy);
     let installation = Installation::at(folder.path.join(r"made\app"));
     Small::new(folder, "1.0.0").install(folder, &installation);
+    // Without the entry, only a real program shows whose it is.
+    copy_self(&copy.launcher());
     Small::new(folder, "1.1.0").install(folder, &copy);
     assert!(folder.registration().belongs_to(&copy));
     assert!(folder.uninstall(&copy).unwrap().is_complete);
