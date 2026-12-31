@@ -104,6 +104,11 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm check:ui
       - run: pnpm licenses:check
+      # Every shipped package has its licence text. Reading the list of crates compiles nothing,
+      # so the toolchain of the image does, instead of installing the one the project pins.
+      - run: node installer/licenses/generate.ts --check
+        env:
+          RUSTUP_TOOLCHAIN: stable
       - run: pnpm build
       - run: pnpm exec playwright install --with-deps chromium-headless-shell
       - run: pnpm test:browser
