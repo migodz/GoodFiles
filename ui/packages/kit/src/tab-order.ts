@@ -17,24 +17,32 @@ const stopsIn = (element: Element): HTMLElement[] =>
 const controlsIn = (element: Element): HTMLElement[] =>
   stopsIn(element).filter((each) => each.tabIndex >= 0);
 
+/** What text is typed into. */
+export const WRITTEN = `input:is(${["text", "password", "search", "email", "url", "number"]
+  .map((type) => `[type='${type}']`)
+  .join()}, :not([type])), textarea`;
+
 /** What gets the keyboard first: what asks for it, a text field, the main button, or any control. */
 export function firstField(element: Element): HTMLElement | undefined {
   const stops = controlsIn(element);
   return (
     stops.find((each) => each.matches("[data-initial-focus]")) ??
-    stops.find((each) => each.matches("input:is([type='text'], :not([type])), textarea")) ??
+    stops.find((each) => each.matches(WRITTEN)) ??
     stops.find((each) => each.matches("[type='submit']")) ??
     stops[0]
   );
 }
 
 /** Goes from the last control on to the first, instead of out of the window. */
-export function keepTabInside(event: KeyboardEvent<HTMLElement>): void {
+export function keepTabInside(
+  event: KeyboardEvent<HTMLElement>,
+  inside: Element = event.currentTarget,
+): void {
   if (event.key !== "Tab" || event.ctrlKey || event.altKey) return;
-  const stops = stopsIn(event.currentTarget);
+  const stops = stopsIn(inside);
   const [first, last] = [stops[0], stops.at(-1)];
   const at = document.activeElement;
-  const before = at === event.currentTarget;
+  const before = at === inside;
   if (event.shiftKey ? at === first || before : at === last) {
     event.preventDefault();
     (event.shiftKey ? last : first)?.focus();

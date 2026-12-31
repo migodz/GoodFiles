@@ -2,7 +2,7 @@ import { Button, ConfirmDialog } from "@goodfiles/kit";
 import { useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
-import { closeNotice, MOST_NOTICES, notify, showError, useNotices } from "../../core/notice";
+import { closeNotice, notify, showError, useNotices } from "../../core/notice";
 import { clearJournal } from "./journal";
 import { SettingRow } from "./rows";
 
@@ -16,19 +16,6 @@ const PARTS: readonly [failed: string, clear: () => Promise<unknown>][] = [
   [`${NAME}.failedTags`, () => call("library.clearTagChanges")],
   [`${NAME}.failedFolders`, () => call("browse.clearCached")],
 ];
-
-/** Not more than fit on screen, so that none takes the place of another one. */
-const roomForNotice = (): Promise<void> =>
-  new Promise((resolve) => {
-    const isRoom = () =>
-      useNotices.getState().notices.filter(({ leaving }) => !leaving).length < MOST_NOTICES;
-    if (isRoom()) return resolve();
-    const stop = useNotices.subscribe(() => {
-      if (!isRoom()) return;
-      stop();
-      resolve();
-    });
-  });
 
 /** Counts how often it was asked for. What failed before counts no more the next time. */
 let turn = 0;
@@ -50,16 +37,7 @@ async function clearAll(): Promise<void> {
   }
   if (own !== turn) return;
   if (failures.length === 0) notify({ kind: "success", text: `${NAME}.done` });
-  void tell(failures);
-}
-
-async function tell(failures: readonly [text: string, error: unknown][]): Promise<void> {
-  const own = turn;
-  for (const [text, error] of failures) {
-    await roomForNotice();
-    if (own !== turn) return;
-    showError(error, text);
-  }
+  for (const [text, error] of failures) showError(error, text);
 }
 
 export function ClearHistory() {

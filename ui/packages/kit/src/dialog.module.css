@@ -67,14 +67,50 @@
   min-height: 0;
 }
 
+.head {
+  flex: none;
+  padding: var(--dialog-top, 26px) 28px 0;
+}
+
+.content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
 .body {
-  padding: var(--dialog-top, 26px) 28px 6px;
+  --fade: 32px;
+
+  padding: 0 28px 6px;
   overflow-x: hidden;
+  /* What the keyboard reaches stops above the faded end. */
+  scroll-padding-bottom: calc(var(--fade) + 4px);
 }
 
 .body:focus-visible {
-  border-radius: var(--radius-dialog) var(--radius-dialog) 0 0;
   outline-offset: -2px;
+}
+
+/* There is more below. The scroll bar stays above it. */
+.body::after {
+  position: absolute;
+  inset: auto 16px 0 0;
+  height: var(--fade);
+  background: linear-gradient(to bottom, transparent, var(--surface-raised));
+  content: "";
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--motion-fast) var(--motion-ease-out);
+}
+
+.content[data-more] .body::after {
+  opacity: 1;
+}
+
+.end {
+  height: 1px;
+  margin-top: -1px;
 }
 
 .title {
@@ -111,5 +147,9 @@
 @media (forced-colors: active) {
   .dialog {
     border: 1px solid CanvasText;
+  }
+
+  .body::after {
+    display: none;
   }
 }

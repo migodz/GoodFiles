@@ -36,7 +36,8 @@ export function Frame() {
           <Sidebar />
         </div>
       )}
-      <div className={css.main}>
+      {/* Notices stand in the middle of it. */}
+      <div className={css.main} data-content>
         <TitleBar showSidebarButton={!open} />
         <main
           data-area="page"

@@ -1,10 +1,15 @@
-import { firstField, IconButton, keepTabInside, openOnTop, ScrollArea } from "@goodfiles/kit";
+import {
+  firstField,
+  IconButton,
+  keepTabInside,
+  openOnTop,
+  ScrollArea,
+  useMoreBelow,
+} from "@goodfiles/kit";
 import { ArrowLeft, X } from "@phosphor-icons/react";
 import {
   type ComponentType,
   type KeyboardEvent,
-  type RefObject,
-  useEffect,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -158,24 +163,6 @@ function Content({ Shown, hidden }: { Shown: ComponentType | undefined; hidden?:
       </ScrollArea>
     </div>
   );
-}
-
-/** Whether the end of the content is still out of sight. */
-function useMoreBelow(
-  scroller: RefObject<HTMLElement | null>,
-  end: RefObject<HTMLElement | null>,
-): boolean {
-  const [more, setMore] = useState(false);
-  useEffect(() => {
-    if (!end.current) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setMore(entry?.isIntersecting === false),
-      { root: scroller.current },
-    );
-    observer.observe(end.current);
-    return () => observer.disconnect();
-  }, [scroller, end]);
-  return more;
 }
 
 /** Shows the setting that was asked for, and marks it until the next press. */
