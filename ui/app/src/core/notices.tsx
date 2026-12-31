@@ -24,7 +24,14 @@ import {
 import { createPortal } from "react-dom";
 import { useText } from "./environment";
 import { focusPage } from "./focus";
-import { closeNotice, dropNotice, type ShownNotice, showError, useNotices } from "./notice";
+import {
+  closeNotice,
+  dismissNotice,
+  dropNotice,
+  type ShownNotice,
+  showError,
+  useNotices,
+} from "./notice";
 import css from "./notices.module.css";
 
 type Box = RefObject<HTMLDivElement | null>;
@@ -71,6 +78,10 @@ export function Notices() {
       aria-label={t("notice.area")}
       data-area={any ? "notices" : undefined}
       className={css.notices}
+      // A press on the text leaves the keyboard where it is, for example in the command bar.
+      onMouseDown={(event) => {
+        if (!(event.target as Element).closest("button")) event.preventDefault();
+      }}
       onKeyDown={onKeyDown}
       onFocus={({ relatedTarget }) => {
         if (!box.current?.contains(relatedTarget)) before.current = relatedTarget;
@@ -99,7 +110,10 @@ function useHost(box: Box) {
   const [dialog, setDialog] = useState<HTMLDialogElement | null>(null);
   useLayoutEffect(() => {
     const stop = watchTopDialog((top) => {
-      (top ?? document.body).append(host);
+      const parent = top ?? document.body;
+      if (host.parentElement !== parent) parent.append(host);
+      // Above a dialog that was shown again, too.
+      box.current?.hidePopover();
       box.current?.showPopover();
       setDialog(top);
     });
@@ -251,6 +265,8 @@ function Item({ notice, returnKeyboard }: { notice: ShownNotice; returnKeyboard:
   useLayoutEffect(() => {
     if (leaving && item.current?.contains(document.activeElement)) returnKeyboard();
   }, [leaving, returnKeyboard]);
+  // It may have to wait for room while the keyboard is on it.
+  useLayoutEffect(() => returnKeyboard, [returnKeyboard]);
   useEffect(() => {
     if (!leaving) return;
     const fading = item.current?.getAnimations().map((animation) => animation.finished) ?? [];
@@ -259,7 +275,7 @@ function Item({ notice, returnKeyboard }: { notice: ShownNotice; returnKeyboard:
 
   /** Before anything else happens, so that a question that follows returns to the right place. */
   const close = (): boolean => {
-    if (!closeNotice(id)) return false;
+    if (!dismissNotice(id)) return false;
     returnKeyboard();
     return true;
   };

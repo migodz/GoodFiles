@@ -1,9 +1,8 @@
 // Asks before something that cannot be undone, or that needs a decision.
 import type { MessageValues } from "@goodfiles/i18n";
-import { ConfirmDialog } from "@goodfiles/kit";
 import type { Icon } from "@phosphor-icons/react";
 import { create } from "zustand";
-import { useText } from "./environment";
+import { later } from "./later";
 
 export interface Question {
   /** Message keys. The title asks, the description says what follows. */
@@ -21,7 +20,7 @@ export interface Question {
   danger?: boolean;
 }
 
-interface Asked extends Question {
+export interface Asked extends Question {
   id: number;
   answer: (yes: boolean) => void;
 }
@@ -46,13 +45,21 @@ export const confirm = (question: Question): Promise<boolean> =>
     useQuestions.setState(({ asked }) => ({ asked: [...asked, next] }));
   });
 
-function answer(question: Asked, yes: boolean): void {
+export function answer(question: Asked, yes: boolean): void {
   useQuestions.setState(({ asked }) => ({
     asked: asked.filter((each) => each !== question),
     answered: question,
   }));
   question.answer(yes);
 }
+
+/** When it cannot be shown, nobody has agreed. */
+const Asking = later<{ question: Asked; open: boolean }>(
+  () => import("./question").then((module) => module.Asking),
+  () => {
+    for (const question of useQuestions.getState().asked) answer(question, false);
+  },
+);
 
 /** Shows them one after the other. Each is a dialog of its own and starts at its own button. */
 export function Questions() {
@@ -61,23 +68,5 @@ export function Questions() {
   return [answered, current].map(
     (question) =>
       question && <Asking key={question.id} question={question} open={question === current} />,
-  );
-}
-
-function Asking({ question, open }: { question: Asked; open: boolean }) {
-  const { t } = useText();
-  const { title, description, values, icon, danger = false } = question;
-  return (
-    <ConfirmDialog
-      open={open}
-      title={t(title, values)}
-      description={description && t(description, values)}
-      confirm={t(question.confirm)}
-      cancel={t(question.cancel ?? "common.cancel")}
-      icon={icon}
-      danger={danger}
-      onConfirm={() => answer(question, true)}
-      onClose={() => answer(question, false)}
-    />
   );
 }

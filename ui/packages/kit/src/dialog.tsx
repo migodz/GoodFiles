@@ -11,52 +11,10 @@ import {
 } from "react";
 import { Button } from "./button";
 import css from "./dialog.module.css";
-import { useMoreBelow } from "./more-below";
+import { useMoreAbove, useMoreBelow } from "./more-below";
 import { ScrollArea } from "./scroll-area";
 import { firstField, keepTabInside } from "./tab-order";
-
-/** Open ones, the last on top. */
-let open: readonly HTMLDialogElement[] = [];
-type Watcher = (top: HTMLDialogElement | null) => void;
-const watchers = new Set<Watcher>();
-const setOpen = (next: readonly HTMLDialogElement[]) => {
-  open = next;
-  for (const changed of watchers) changed(open.at(-1) ?? null);
-};
-
-/**
- * Tells which dialog is on top, now and after every change, before the keyboard goes back from
- * one that closes. Nothing outside it answers to the mouse, so what must stay usable while it is
- * open, such as a notice, has to be drawn inside it. Returns how to stop that.
- */
-export function watchTopDialog(changed: Watcher): () => void {
-  watchers.add(changed);
-  changed(open.at(-1) ?? null);
-  return () => watchers.delete(changed);
-}
-
-/** What had the keyboard before each dialog was opened. */
-const origins = new WeakMap<Element, Element | null>();
-
-/** Shows a dialog on top of the others. Returns what closes it and gives the keyboard back. */
-export function openOnTop(dialog: HTMLDialogElement): () => void {
-  origins.set(dialog, document.activeElement);
-  dialog.showModal();
-  setOpen([...open, dialog]);
-  return () => {
-    setOpen(open.filter((each) => each !== dialog));
-    dialog.close();
-    // The browser does the same, but not when the page takes the dialog away, and not when the
-    // one below was closed first.
-    let before = origins.get(dialog);
-    for (;;) {
-      const closed: Element | null | undefined = before?.closest("dialog:not([open])");
-      if (!closed) break;
-      before = origins.get(closed);
-    }
-    if (before instanceof HTMLElement) before.focus({ preventScroll: true });
-  };
-}
+import { openOnTop, showAgain } from "./top-dialog";
 
 export interface DialogProps {
   open: boolean;
@@ -106,7 +64,9 @@ function Shown(props: DialogProps & { onGone: () => void }) {
   const { title, description, width, height, bare, footer, note, children, onGone } = props;
   const element = useRef<HTMLDialogElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
+  const start = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  const above = useMoreAbove(scroller, start);
   const more = useMoreBelow(scroller, end);
   /** The press that is going on began beside the dialog. */
   const pressed = useRef(false);
@@ -179,7 +139,7 @@ function Shown(props: DialogProps & { onGone: () => void }) {
         const dialog = event.currentTarget;
         if (event.target !== dialog || !props.open || dialog.open) return;
         // The browser lets nobody prevent Esc several times in a row.
-        dialog.showModal();
+        showAgain(dialog);
         firstField(dialog)?.focus({ preventScroll: true });
         props.onClose();
       }}
@@ -221,8 +181,13 @@ function Shown(props: DialogProps & { onGone: () => void }) {
               {children && text}
             </div>
             {(children || text) && (
-              <div className={css.content} data-more={more || undefined}>
+              <div
+                className={css.content}
+                data-above={above || undefined}
+                data-more={more || undefined}
+              >
                 <ScrollArea scroller={scroller} className={css.body}>
+                  <div ref={start} className={css.start} />
                   {children || text}
                   <div ref={end} className={css.end} />
                 </ScrollArea>

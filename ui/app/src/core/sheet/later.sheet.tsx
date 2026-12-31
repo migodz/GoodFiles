@@ -5,7 +5,7 @@ import { create } from "zustand";
 import { runCommand } from "../commands";
 import { installFeatures } from "../feature";
 import { later, laterIcons, laterRun } from "../later";
-import { useNotice } from "../notice";
+import { useNotices } from "../notice";
 
 const useSheet = create(() => ({ shown: false, page: false, count: 0, ran: "" }));
 
@@ -56,7 +56,7 @@ installFeatures([
 
 export default function LaterSheet() {
   const { shown, page, count, ran } = useSheet();
-  const problem = useNotice((state) => state.open);
+  const problem = useNotices(({ notices }) => notices.some(({ kind }) => kind === "error"));
   return (
     <>
       <Button onClick={() => useSheet.setState({ shown: !shown })}>Show</Button>

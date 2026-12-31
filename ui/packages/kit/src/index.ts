@@ -1,7 +1,7 @@
 export { Banner } from "./banner";
 export { Button, IconButton, ignoreHeldKey } from "./button";
 export { Checkbox, type Option, RadioGroup } from "./choice";
-export { ConfirmDialog, Dialog, type DialogProps, openOnTop, watchTopDialog } from "./dialog";
+export { ConfirmDialog, Dialog, type DialogProps } from "./dialog";
 export { EmptyState, FolderArt } from "./empty-state";
 export { FileName } from "./file-name";
 export { type Anchor, giveBack } from "./floating";
@@ -23,4 +23,5 @@ export { firstField, keepTabInside } from "./tab-order";
 export { Chip, TagDot, TagLabel } from "./tag";
 export { TextField } from "./text-field";
 export { isCut, showTip, Tooltips, tip } from "./tooltip";
+export { openOnTop, watchTopDialog } from "./top-dialog";
 export { type Reveal, VirtualRows } from "./virtual-rows";

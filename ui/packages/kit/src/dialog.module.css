@@ -84,17 +84,19 @@
 
   padding: 0 28px 6px;
   overflow-x: hidden;
-  /* What the keyboard reaches stops above the faded end. */
-  scroll-padding-bottom: calc(var(--fade) + 4px);
+  /* What the keyboard reaches stops short of the faded ends. */
+  scroll-padding-block: calc(var(--fade) + 4px);
 }
 
 .body:focus-visible {
   outline-offset: -2px;
 }
 
-/* There is more below. The scroll bar stays above it. */
+/* There is more above or below. The scroll bar stays above it. */
+.body::before,
 .body::after {
   position: absolute;
+  z-index: 1;
   inset: auto 16px 0 0;
   height: var(--fade);
   background: linear-gradient(to bottom, transparent, var(--surface-raised));
@@ -104,8 +106,19 @@
   transition: opacity var(--motion-fast) var(--motion-ease-out);
 }
 
+.body::before {
+  inset: 0 16px auto 0;
+  rotate: 180deg;
+}
+
+.content[data-above] .body::before,
 .content[data-more] .body::after {
   opacity: 1;
+}
+
+.start {
+  height: 1px;
+  margin-bottom: -1px;
 }
 
 .end {
@@ -149,6 +162,7 @@
     border: 1px solid CanvasText;
   }
 
+  .body::before,
   .body::after {
     display: none;
   }

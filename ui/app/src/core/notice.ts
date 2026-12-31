@@ -14,12 +14,15 @@ export interface NoticeAction {
 }
 
 export interface Notice {
-  /** One with the same id takes the place of the one on screen, for example while work goes on. */
+  /**
+   * One with the same id takes the place of the one on screen, for example while work goes on.
+   * Every piece of work has its own.
+   */
   id?: string;
   /**
    * `success` stays for 6 seconds, `info` for 3. An `error` stays until it is closed, and
-   * `progress` until another kind takes its place. Work whose notice was closed is not shown
-   * again before it ends.
+   * `progress` until another kind takes its place. Work whose notice the user has closed is
+   * not shown again before it ends.
    */
   kind: "success" | "info" | "error" | "progress";
   /** Message key. */
@@ -48,7 +51,7 @@ export interface ShownNotice extends Notice {
   /** Changes when it is replaced, and the time starts again. */
   version: number;
   leaving?: boolean;
-  /** An error that newer ones have taken the place of. It returns when there is room. */
+  /** An error, or work that goes on, without room for now. It returns when there is some. */
   waiting?: boolean;
 }
 
@@ -57,7 +60,7 @@ export const useNotices = create<{ notices: readonly ShownNotice[] }>(() => ({ n
 
 const MOST = 3;
 let last = 0;
-/** Work whose notice was closed, or had no room. It only says how it ended. */
+/** Work whose notice the user has closed. It only says how it ended. */
 const silent = new Set<string>();
 
 /** Returns the id, to change or close the notice later. */
@@ -87,13 +90,17 @@ export function notify(notice: Notice): string {
       values: { ...notice.values, count },
     };
     // The work that this ends has no notice of its own any more.
-    const next = notices.map((each) => (each === like ? sum : each === same ? leave(each) : each));
-    useNotices.setState({ notices: arrange(next) });
+    const others = notices.map((each) => (each === same ? leave(each) : each));
+    const next = like.waiting
+      ? [...others.filter((each) => each !== like), sum]
+      : others.map((each) => (each === like ? sum : each));
+    useNotices.setState({ notices: arrange(next, sum) });
     return like.id;
   }
   const shown: ShownNotice = { ...notice, id, version: last };
+  if (same?.waiting && notice.kind === "progress") shown.waiting = true;
   const next =
-    same && !same.waiting
+    same && (!same.waiting || shown.waiting)
       ? notices.map((each) => (each === same ? shown : each))
       : [...notices.filter((each) => each !== same), shown];
   useNotices.setState({ notices: arrange(next, shown) });
@@ -102,41 +109,60 @@ export function notify(notice: Notice): string {
 
 const leave = (notice: ShownNotice): ShownNotice => ({ ...notice, leaving: true });
 
-/** Which of too many gives way to the newest. An error only gives way to another error. */
+/**
+ * Which of too many gives way to the newest. What was done is told in any case, because it may
+ * have to be undone. Work that goes on takes the place of nothing.
+ */
 function givesWay(shown: readonly ShownNotice[], newest: ShownNotice): ShownNotice {
-  const others = shown.filter((each) => each !== newest);
-  const oldest = (...kinds: Notice["kind"][]) => others.find(({ kind }) => kinds.includes(kind));
-  if (newest.kind === "error") {
-    return oldest("success", "info") ?? oldest("progress") ?? others[0] ?? newest;
-  }
-  return oldest(newest.kind) ?? oldest("success", "info") ?? oldest("progress") ?? newest;
+  const oldest = (...kinds: Notice["kind"][]) =>
+    shown.find((each) => each !== newest && kinds.includes(each.kind));
+  if (newest.kind === "progress") return newest;
+  return (
+    (newest.kind === "error" ? undefined : oldest(newest.kind)) ??
+    oldest("success", "info") ??
+    oldest("progress") ??
+    oldest("error") ??
+    newest
+  );
 }
+
+const isLasting = ({ kind }: Notice) => kind === "error" || kind === "progress";
 
 /** Makes room for the newest, or uses the room that another one has left. */
 function arrange(notices: readonly ShownNotice[], newest?: ShownNotice): readonly ShownNotice[] {
   const shown = notices.filter((each) => !each.leaving && !each.waiting);
   if (newest && shown.length > MOST) {
     const given = givesWay(shown, newest);
-    if (given.kind === "progress") silent.add(given.id);
-    if (given === newest) return notices.filter((each) => each !== newest);
-    const gone = given.kind === "error" ? { ...given, waiting: true } : leave(given);
+    const gone = isLasting(given) ? { ...given, waiting: true } : leave(given);
     return notices.map((each) => (each === given ? gone : each));
   }
-  const back = shown.length < MOST && notices.findLast((each) => each.waiting);
+  if (shown.length >= MOST) return notices;
+  const back =
+    notices.findLast((each) => each.waiting && each.kind === "error") ??
+    notices.find((each) => each.waiting);
   if (!back) return notices;
   return arrange(notices.map((each) => (each === back ? { ...back, waiting: false } : each)));
 }
 
 /** All of them without an id. They fade out first. Returns whether there was one to close. */
 export function closeNotice(id?: string): boolean {
+  if (id !== undefined) silent.delete(id);
   const { notices } = useNotices.getState();
   const closed = notices.filter((each) => !each.leaving && (id === undefined || each.id === id));
   if (closed.length === 0) return false;
-  for (const each of closed) if (each.kind === "progress") silent.add(each.id);
   const next = notices
     .filter((each) => !(each.waiting && closed.includes(each)))
     .map((each) => (closed.includes(each) ? leave(each) : each));
   useNotices.setState({ notices: arrange(next) });
+  return true;
+}
+
+/** The user has closed it. */
+export function dismissNotice(id: string): boolean {
+  const { notices } = useNotices.getState();
+  const isWork = notices.some((each) => each.id === id && each.kind === "progress");
+  if (!closeNotice(id)) return false;
+  if (isWork) silent.add(id);
   return true;
 }
 
