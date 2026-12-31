@@ -64,7 +64,7 @@ let task = 7000;
 const refused = new Set<string>();
 /** `name` is what is cleared. */
 const clears = async (name: string) => {
-  await soon(state === "history-clear-slow" ? 300 : 40);
+  await soon(state === "history-clear-slow" ? 1000 : 40);
   const first = state === "history-in-use-once" && !refused.has(name);
   refused.add(name);
   if (first || (state === "history-in-use" && LOCKED.has(name))) {
