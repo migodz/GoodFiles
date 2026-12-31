@@ -18,3 +18,10 @@
   line-height: 20px;
   text-align: center;
 }
+
+/* Shadows are not drawn there. */
+@media (forced-colors: active) {
+  .key {
+    outline: 1px solid;
+  }
+}

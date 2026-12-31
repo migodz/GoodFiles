@@ -223,3 +223,12 @@ test("a notice can be used while a dialog is open, and stays when it closes", as
   await alert.getByRole("button", { name: "关闭通知" }).click();
   await expect(alert).toHaveCount(0);
 });
+
+test("a dialog that does not fit is as wide as the window lets it", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 480 });
+  await button(page, "同步差异").click();
+  const question = dialog(page, "同步 3 个项目？");
+  await expect(question).toHaveCSS("scale", "1");
+  const box = await question.boundingBox();
+  expect([box?.x, box?.width]).toEqual([16, 448]);
+});
