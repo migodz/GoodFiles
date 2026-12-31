@@ -4,6 +4,12 @@ mod resources;
 use std::env;
 use std::io;
 
+/// Every library of Windows in use, except those that Windows always takes from its own folder.
+const LATER: [&str; 10] = [
+    "comctl32", "crypt32", "d2d1", "dwmapi", "dwrite", "propsys", "rstrtmgr", "userenv", "winhttp",
+    "wintrust",
+];
+
 fn main() -> io::Result<()> {
     println!("cargo:rerun-if-env-changed=GOODFILES_PUBLIC_KEY");
     // A mistake here would only show when the finished program refuses to install.
@@ -16,10 +22,16 @@ fn main() -> io::Result<()> {
             "GOODFILES_PUBLIC_KEY must be 64 lower-case hexadecimal digits, or several of them separated by commas",
         ));
     }
-    // The folder of downloads may have a library with the name of one that Windows has. This makes
-    // Windows look for all of them, also before `main`, only where its own are.
+    // Windows looks for libraries in the folder of a program first, and the folder for downloads
+    // may have any. The first argument keeps it to its own folder for what this program needs
+    // before `main`, but not for what those libraries need in turn. So the others come later,
+    // after `main` has said the same for all.
     if env::var("CARGO_CFG_TARGET_ENV").is_ok_and(|env| env == "msvc") {
         println!("cargo:rustc-link-arg-bins=/DEPENDENTLOADFLAG:0x800");
+        println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        for library in LATER {
+            println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll");
+        }
     }
     resources::embed(&resources::Program {
         file: "goodfiles-setup.exe",

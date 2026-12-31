@@ -175,7 +175,12 @@ goodfiles-release bundle --setup goodfiles-setup.exe --release release.json --pa
 
 ### 加载的 DLL
 
-安装程序通常位于“下载”文件夹，其中可能有同名的恶意 DLL。因此以 `/DEPENDENTLOADFLAG:0x800` 链接（仅 MSVC），并在启动时调用 `SetDefaultDllDirectories`，只从 System32 加载。测试在安装程序旁放置与 System32 中全部 DLL 同名的无效文件，加载其中任何一个都会失败。
+安装程序通常位于“下载”文件夹，其中可能有同名的恶意 DLL，因此只从 System32 加载：
+
+- 进入 `main` 之前加载的 DLL：以 `/DEPENDENTLOADFLAG:0x800` 链接。该设置不涵盖这些 DLL 自身所需的其他 DLL，因此 Windows 不固定从 System32 加载的系统 DLL 一律延迟加载（`crates/setup/build.rs` 的 `LATER`，仅 MSVC）。使用新的系统 DLL 时，须加入该列表。
+- 之后加载的 DLL：启动时调用 `SetDefaultDllDirectories`。
+
+测试在安装程序旁放置与 System32 中全部 DLL 同名的无效文件，加载其中任何一个都会失败，并列出其名称。
 
 ### 安装、更新与修复
 

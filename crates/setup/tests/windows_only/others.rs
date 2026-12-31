@@ -437,17 +437,37 @@ pub fn libraries(folder: &Folder) {
     assert_eq!(code(&mut unprotected), Some(0));
 
     let system = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
-    let mut count = 0;
-    for name in names(&system) {
-        if name.to_ascii_lowercase().ends_with(".dll") {
-            fs::write(folder.path.join(name), "not a library").unwrap();
-            count += 1;
+    let mut libraries = names(&system);
+    libraries.retain(|name| name.to_ascii_lowercase().ends_with(".dll"));
+    assert!(libraries.len() > 1000, "{}", libraries.len());
+    let libraries: Vec<_> = libraries
+        .iter()
+        .map(|name| folder.path.join(name))
+        .collect();
+    for library in &libraries {
+        fs::write(library, "not a library").unwrap();
+    }
+    assert_ne!(code(&mut unprotected), Some(0));
+    for (command, expected) in [(Command::new(&setup).arg("--unknown"), 2), (&mut render, 0)] {
+        if code(command) != Some(expected) {
+            for library in &libraries {
+                fs::remove_file(library).unwrap();
+            }
+            // One by one, which takes some minutes.
+            let mut is_taken = |library: &PathBuf| {
+                fs::write(library, "not a library").unwrap();
+                let code = code(command);
+                fs::remove_file(library).unwrap();
+                code != Some(expected)
+            };
+            let taken: Vec<_> = libraries
+                .iter()
+                .filter(|library| is_taken(library))
+                .map(|library| library.file_name())
+                .collect();
+            panic!("{command:?} takes {taken:?}");
         }
     }
-    assert!(count > 1000, "{count}");
-    assert_ne!(code(&mut unprotected), Some(0));
-    assert_eq!(code(Command::new(&setup).arg("--unknown")), Some(2));
-    assert_eq!(code(&mut render), Some(0));
 }
 
 /// `None` when it does not end, such as while Windows shows a message about it.
