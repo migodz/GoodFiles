@@ -198,6 +198,25 @@ test("only what is in sight is found", () => {
   }
 });
 
+test("wide pictures stand alone in a narrow page", () => {
+  for (const [width, size, wide] of [
+    [420, 2, 5],
+    [500, 2, 6],
+    [860, 4, 6],
+  ] as const) {
+    const layout = layOut(plan("rows", { width, size, rows: 6, ratioOf: () => wide }));
+    expect(lines(layout).map((line) => line.length)).toEqual([1, 1, 1, 1, 1, 1]);
+  }
+});
+
+test("extreme pictures have a limited size", () => {
+  const [high, wide] = boxes(
+    layOut(plan("masonry", { rows: 2, ratioOf: (row) => (row === 0 ? 0.01 : 100) })),
+  );
+  expect(high?.height).toBe(Math.round(208.8 / 0.25));
+  expect(wide?.height).toBe(Math.round(208.8 / 6));
+});
+
 test("a high picture is still found after something below it has changed", () => {
   const ratios = (changed: number) => (row: number) =>
     row === 99 ? 0.25 : row === 250 ? changed : 6;

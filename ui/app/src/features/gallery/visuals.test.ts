@@ -52,16 +52,19 @@ const image = (i: number, more: Partial<SampleEntry> = {}): SampleEntry => ({
 });
 
 let number = 0;
-function folder(entries: SampleEntry[], options: { path?: string; slow?: boolean } = {}) {
+function folder(
+  entries: SampleEntry[],
+  options: { path?: string; slow?: boolean; complete?: boolean } = {},
+) {
   const id = ++number;
   const listing = new Listing(id);
   const order = (count: number, rows: number[], revision: number, complete = true) =>
     listing.apply(decodeFrame(encodeOrder(id, revision, count, Uint32Array.from(rows), complete)));
-  const apply = (all: SampleEntry[], revision: number) => {
+  const apply = (all: SampleEntry[], revision: number, complete = true) => {
     listing.apply(decodeFrame(encodeEntries(id, revision, 0, all)));
-    order(all.length, [...all.keys()], revision);
+    order(all.length, [...all.keys()], revision, complete);
   };
-  apply(entries, 1);
+  apply(entries, 1, options.complete);
   const arrived: number[][] = [];
   const visuals = new Visuals({
     listing,
@@ -220,6 +223,100 @@ test("while jump follows jump, only the first and the last are asked for", async
   ).toEqual([50_000, 50_100]);
 });
 
+test("dragging the scroll bar slowly through a large folder asks for little", () => {
+  vi.useFakeTimers();
+  for (const by of [120, -120]) {
+    asked = [];
+    const { visuals } = folder(images(100_000));
+    let row = by > 0 ? 0 : 99_000;
+    // 200 times a second for three seconds.
+    for (let i = 0; i < 600; i++) {
+      row += by;
+      visuals.want(row, row + 20, 1, 0);
+      vi.advanceTimersByTime(5);
+    }
+    expect(open().length).toBeLessThan(10);
+    vi.advanceTimersByTime(100);
+    expect(open().at(-2)?.rows[0]).toBe(row);
+    visuals.close();
+  }
+});
+
+test("scrolling is not dragging: what comes into view is asked for at once", async () => {
+  const { visuals } = folder(images(100_000));
+  let time = 0;
+  const clock = vi.spyOn(performance, "now").mockImplementation(() => time);
+  for (let row = 0; row < 2000; row += 5) {
+    visuals.want(row, row + 20, 1, 0);
+    while (open().length > 0) await answer();
+    expect(visuals.answered(row, row + 20)).toBe(true);
+    time += 5;
+  }
+  clock.mockRestore();
+});
+
+test("a few changes in a folder are asked for together", async () => {
+  const { visuals, apply } = folder(images(5000));
+  visuals.want(0, 20, 1, 0);
+  await answerAll();
+  apply(
+    Array.from({ length: 5000 }, (_, i) => image(i, { modifiedMs: i % 50 === 49 ? 2 : 1 })),
+    2,
+  );
+  visuals.want(0, 20, 2, 0);
+  const requests: number[] = [];
+  for (let i = 0; i < 40; i++) {
+    if (open().length > 0) {
+      requests.push(open()[0]?.rows.length ?? 0);
+      await answer();
+    }
+    await settled();
+  }
+  expect(requests).toEqual([100]);
+});
+
+test("a change that is seen is asked for at once", async () => {
+  const { visuals, apply } = folder(images(5000));
+  visuals.want(0, 20, 1, 0);
+  await answerAll();
+  apply([image(0, { modifiedMs: 2 }), ...images(5000).slice(1)], 2);
+  visuals.want(0, 20, 2, 0);
+  expect(open().map(({ rows }) => rows)).toEqual([[0]]);
+});
+
+test("a request that was given up is no failure", async () => {
+  const { visuals } = folder(images(4000), { slow: true });
+  visuals.want(0, 20, 1, 0);
+  visuals.want(3000, 3020, 1, 0);
+  // The host says that both were cancelled.
+  await answer(false);
+  await answer(false);
+  await answerAll();
+  await new Promise((resolve) => setTimeout(resolve, 110));
+  visuals.want(0, 20, 1, 0);
+  expect(open()[0]?.rows[0]).toBe(0);
+});
+
+test("an answer that comes too late does not replace a newer one", async () => {
+  const { visuals, apply } = folder(images(4000), { slow: true });
+  visuals.want(0, 20, 1, 0);
+  const late = open()[0];
+  visuals.want(3000, 3020, 1, 0);
+  apply(
+    Array.from({ length: 4000 }, (_, i) => image(i, { modifiedMs: 2 })),
+    2,
+  );
+  asked = [];
+  await new Promise((resolve) => setTimeout(resolve, 110));
+  visuals.want(0, 20, 2, 0);
+  while (open()[0]?.rows[0] !== 0) await answer();
+  await answer(true, 150);
+  if (late) asked = [late];
+  await answer();
+  visuals.use();
+  expect(visuals.ratioOf(0)).toBe(1.5);
+});
+
 test("items that have not been read yet are waited for in peace", () => {
   vi.useFakeTimers();
   const { visuals, order } = folder([]);
@@ -247,10 +344,12 @@ test("after leaving nothing goes on", async () => {
 });
 
 test("folders have no pictures, and a failed request is not repeated", async () => {
-  const { visuals } = folder([{ name: "a", kind: "folder" }, image(1), image(2)]);
+  const { visuals, arrived } = folder([{ name: "a", kind: "folder" }, image(1), image(2)]);
   visuals.want(0, 3, 1, 1);
   expect(open().map(({ rows }) => rows)).toEqual([[1, 2]]);
+  expect(arrived).toEqual([]);
   await answer(false);
+  expect(arrived).toHaveLength(1);
   visuals.want(0, 3, 1, 1);
   expect(open()).toEqual([]);
   expect(visuals.answered(0, 3)).toBe(true);
@@ -327,24 +426,125 @@ test("sizes are remembered for the way back to a folder", async () => {
   expect(second.visuals.info(3)).toBeUndefined();
 });
 
-test("sizes of a large folder are remembered while its files are the same", async () => {
-  const visit = (entries: SampleEntry[]) => folder(entries, { path: "large", slow: true });
-  const { visuals: first, order } = visit(images(8000));
+const LARGE = 8000;
+/** A folder of which the pictures around row 4000 have been seen before. */
+async function seenBefore(path: string): Promise<void> {
+  const { visuals } = folder(images(LARGE), { path, slow: true });
+  visuals.want(4000, 4020, 1, 0);
+  await answerAll();
+  visuals.use();
+  visuals.close();
+}
+const knownOf = (visuals: Visuals) =>
+  Array.from({ length: LARGE + 1 }, (_, row) => row).filter((row) => visuals.ratioOf(row));
+
+test("sizes of a large folder are remembered, also after a filter for a while", async () => {
+  const { visuals: first, order } = folder(images(LARGE), { path: "large", slow: true });
   first.want(4000, 4020, 1, 0);
   await answerAll();
   first.use();
-  // A filter for a while changes nothing.
-  order(8000, [4000, 4001], 2);
+  order(LARGE, [4000, 4001], 2);
   first.want(0, 2, 2, 0);
   first.use();
   first.close();
-  const { visuals: second } = visit(images(8000));
+  const { visuals: second } = folder(images(LARGE), { path: "large", slow: true });
   second.recall();
-  expect(second.ratioOf(4010)).toBe(3);
-  expect(second.ratioOf(10)).toBeUndefined();
-  const { visuals: third } = visit([image(9000), ...images(8000)]);
-  third.recall();
-  expect(third.ratioOf(4010)).toBeUndefined();
+  expect(knownOf(second)).toEqual(Array.from({ length: 500 }, (_, i) => 3800 + i));
+});
+
+test("numbers that belong to other files now are not used", async () => {
+  await seenBefore("changed");
+  const recalled = (entries: SampleEntry[]) => {
+    const { visuals } = folder(entries, { path: "changed", slow: true });
+    visuals.recall();
+    return knownOf(visuals);
+  };
+  const all = images(LARGE);
+  expect(recalled([image(9000), ...all])).toEqual([]);
+  expect(recalled([...all, image(9000)])).toHaveLength(500);
+  // One moves behind the next hundred, as after a new name.
+  const moved = [...all.slice(0, 4010), ...all.slice(4011, 4130), image(4010), ...all.slice(4130)];
+  expect(recalled(moved)).toEqual([
+    ...Array.from({ length: 200 }, (_, i) => 3800 + i),
+    ...Array.from({ length: 100 }, (_, i) => 4200 + i),
+  ]);
+});
+
+test("sizes are remembered while a large folder arrives in parts", async () => {
+  await seenBefore("parts");
+  for (let visit = 0; visit < 2; visit++) {
+    const options = { path: "parts", slow: true, complete: false };
+    const { visuals, apply, order } = folder(images(1000), options);
+    visuals.recall();
+    visuals.want(0, 20, 1, 0);
+    await answerAll();
+    visuals.use();
+    apply(images(LARGE), 2, false);
+    // Two of those seen before are read again before the others are back.
+    order(LARGE, [4010, 4011], 3, false);
+    visuals.want(0, 2, 3, 0);
+    await answerAll();
+    visuals.use();
+    apply(images(LARGE), 4);
+    visuals.recall();
+    expect(visuals.ratioOf(4050)).toBe(3);
+    visuals.close();
+  }
+});
+
+test("sizes that were read before the last part has arrived are remembered", async () => {
+  const all = [...Array(LARGE).keys()];
+  const { visuals, order } = folder(images(LARGE), { path: "early", slow: true });
+  order(LARGE, all.slice(0, 1000), 2, false);
+  visuals.want(0, 20, 2, 0);
+  await answerAll();
+  visuals.use();
+  order(LARGE, all, 3);
+  visuals.close();
+  const { visuals: second } = folder(images(LARGE), { path: "early", slow: true });
+  second.recall();
+  expect(knownOf(second)).toHaveLength(300);
+});
+
+test("a small folder that arrives in parts gets all its sizes back", async () => {
+  const first = folder(images(300), { path: "small parts" });
+  first.visuals.want(0, 20, 1, 0);
+  await answerAll();
+  first.visuals.use();
+  first.visuals.close();
+  const { visuals, apply } = folder(images(50), { path: "small parts", complete: false });
+  visuals.recall();
+  expect(visuals.ratioOf(49)).toBe(3);
+  apply(images(300), 2);
+  visuals.recall();
+  expect(visuals.ratioOf(299)).toBe(3);
+});
+
+test("the size of a picture that has none any more is forgotten", async () => {
+  const visit = () => folder(images(3), { path: "forgotten" });
+  const first = visit();
+  first.visuals.want(0, 3, 1, 0);
+  await answer();
+  first.visuals.use();
+  first.visuals.again(1);
+  await answer(true, 0);
+  first.visuals.use();
+  expect(first.visuals.ratioOf(1)).toBeUndefined();
+  first.visuals.close();
+  const second = visit();
+  second.visuals.recall();
+  expect([0, 1, 2].map(second.visuals.ratioOf)).toEqual([3, undefined, 3]);
+});
+
+test("many sizes can be in use", async () => {
+  const { visuals } = folder(images(3000));
+  visuals.want(0, 20, 1, 0);
+  while (open().length > 0) {
+    await answer();
+    visuals.use();
+    await settled();
+  }
+  expect(Array.from({ length: 3000 }, (_, row) => visuals.ratioOf(row)).every(Boolean)).toBe(true);
 });
 
 test.each([3, 6000])("what is known now comes before what was remembered: %i", async (count) => {
@@ -360,9 +560,11 @@ test.each([3, 6000])("what is known now comes before what was remembered: %i", a
   order(count, all, 2, false);
   visuals.want(0, 3, 1, 0);
   await answer(true, 150);
-  visuals.use();
+  visuals.use([0, 1]);
   visuals.recall();
   order(count, all, 3);
   visuals.recall();
   expect(visuals.ratioOf(1)).toBe(1.5);
+  // Its new size has arrived, but is not in use.
+  expect(visuals.ratioOf(2)).toBe(3);
 });
