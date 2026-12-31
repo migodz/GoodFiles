@@ -37,5 +37,5 @@
   "error.verificationFailed": "The copy didn’t match the original and was removed. Try again. If the problem continues, check the disk.",
   "notice.area": "Notifications",
   "notice.close": "Close notification",
-  "notice.settingNotSaved": "The setting couldn’t be saved and was changed back."
+  "notice.settingNotSaved": "The setting wasn’t saved and was restored."
 }

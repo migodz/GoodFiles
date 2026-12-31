@@ -2,7 +2,6 @@ import type { Location } from "@goodfiles/contracts";
 import {
   ArrowsLeftRight,
   Clock,
-  GearSix,
   HardDrive,
   HardDrives,
   House,
@@ -19,7 +18,6 @@ export const placeIcons: Record<Exclude<PlaceKind, "folder">, Icon> = {
   recent: Clock,
   transfers: ArrowsLeftRight,
   recycleBin: Trash,
-  settings: GearSix,
   search: MagnifyingGlass,
   tag: Tag,
   tags: Tag,

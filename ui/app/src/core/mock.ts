@@ -1,6 +1,6 @@
 // Runs the interface without the host. Each feature keeps its sample answers in its own
 // `mock.ts`; this file only collects them.
-import type { Commands, Events } from "@goodfiles/contracts";
+import type { AppInfo, Commands, Events } from "@goodfiles/contracts";
 import { HostError, type Transport } from "./bridge";
 import { startParams } from "./params";
 
@@ -16,17 +16,20 @@ export type MockHandlers = {
   ) => Commands[C]["result"] | Promise<Commands[C]["result"]>;
 };
 
+const dark = matchMedia("(prefers-color-scheme: dark)");
+
+const appInfo = (): AppInfo => ({
+  version: "0.0.0",
+  locale: startParams.lang ?? navigator.language,
+  theme: startParams.theme ?? (dark.matches ? "dark" : "light"),
+  accessibility: {
+    reduceMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
+    highContrast: matchMedia("(forced-colors: active)").matches,
+  },
+});
+
 const coreHandlers: MockHandlers = {
-  "app.getInfo": () => ({
-    version: "0.0.0",
-    locale: startParams.lang ?? navigator.language,
-    theme:
-      startParams.theme ?? (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light"),
-    accessibility: {
-      reduceMotion: matchMedia("(prefers-reduced-motion: reduce)").matches,
-      highContrast: matchMedia("(forced-colors: active)").matches,
-    },
-  }),
+  "app.getInfo": appInfo,
   "app.windowAction": () => ({}),
   "app.recordPerf": () => ({}),
   "settings.get": () => ({ values: {} }),
@@ -62,6 +65,9 @@ export async function mockTransport(): Promise<Transport> {
   return {
     start(target) {
       receive = target;
+      dark.addEventListener("change", () =>
+        host.emit("app.environmentChanged", { info: appInfo() }),
+      );
     },
     async send({ id, method, params }) {
       sent.push({ method, params: structuredClone(params) });

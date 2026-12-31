@@ -6,12 +6,12 @@ import type { Place, PlaceKind } from "./navigation";
 /** Value that a place cannot be shown without. */
 const REQUIRED: Partial<Record<PlaceKind, string>> = { folder: "path", tag: "tag", search: "text" };
 
-/** The place in `page` and the parameters named like its fields, for example `section`. */
+/** The place in `page` and the parameters named like its fields, for example `path`. */
 export function placeIn(params: URLSearchParams): Place | null {
   const kind = params.get("page") as PlaceKind | null;
   const required = kind && REQUIRED[kind];
   if (!kind || (required && !params.get(required))) return null;
-  const fields = ["path", "tag", "text", "section"].filter((name) => params.has(name));
+  const fields = ["path", "tag", "text"].filter((name) => params.has(name));
   return Object.fromEntries([
     ["kind", kind],
     ...fields.map((name) => [name, params.get(name)]),
@@ -24,6 +24,8 @@ export const startParams = {
   theme: params.get("theme") as ResolvedTheme | null,
   lang: params.get("lang"),
   place: placeIn(params),
+  /** Opens the settings at a section, for example `settings.appearance`. */
+  settings: params.get("settings"),
   /** Read by the sample data of each feature, for example `loading`, `empty` or `error`. */
   state: params.get("state"),
   /** Number of rows in the sample folder. */

@@ -10,8 +10,7 @@ export type Place =
   | { kind: "search"; text: string }
   | { kind: "recent" }
   | { kind: "transfers" }
-  | { kind: "recycleBin" }
-  | { kind: "settings"; section?: string };
+  | { kind: "recycleBin" };
 export type PlaceKind = Place["kind"];
 
 export interface Tab {

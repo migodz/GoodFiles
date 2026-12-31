@@ -18,3 +18,11 @@
   line-height: 20px;
   text-align: center;
 }
+
+/* Backgrounds and shadows are gone there. */
+@media (forced-colors: active) {
+  .key {
+    border: 1px solid CanvasText;
+    line-height: 18px;
+  }
+}

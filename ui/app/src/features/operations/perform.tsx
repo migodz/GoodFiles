@@ -74,7 +74,7 @@ async function tellBlocker(id: string, failure: ItemFailure | undefined): Promis
   const [first] = apps;
   const shown = useNotices.getState().notices.find((notice) => notice.id === id);
   if (!first || shown?.kind !== "error" || shown.leaving) return;
-  const { version: _, since: __, ...notice } = shown;
+  const { version: _, ...notice } = shown;
   notify({ ...notice, detail: "transfers.usedBy", detailValues: { app: first.name } });
 }
 

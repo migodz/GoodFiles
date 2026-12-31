@@ -18,6 +18,7 @@ const setting = (key: string, text: string, hidden = false): Candidate => ({
   kind: "setting",
   key,
   section: "a.b",
+  entry: null,
   icon: Glyph,
   title: "字体",
   page: "外观",

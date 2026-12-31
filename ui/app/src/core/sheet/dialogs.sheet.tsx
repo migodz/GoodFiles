@@ -1,6 +1,7 @@
 import { Button, Dialog, RadioGroup, TextField } from "@goodfiles/kit";
-import { Copy } from "@phosphor-icons/react";
+import { Copy, Trash } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
+import { HostError } from "../bridge";
 import { confirm, Questions } from "../confirm";
 import { closeNotice, notify, showError } from "../notice";
 import { Notices } from "../notices";
@@ -56,6 +57,20 @@ const texts = {
     copiedAll: "已复制 1,204 个文件",
     opened: "已打开传输页",
     closeAll: "全部关闭",
+    several: "连续询问",
+    stop: "取消传输",
+    stopTitle: "取消传输？",
+    stopText: "已复制的文件会保留。",
+    keep: "继续传输",
+    unlock: "输入密码",
+    unlockText: "此压缩文件已加密。",
+    password: "密码",
+    must: "必须回答",
+    mustText: "按 Esc 不会关闭此对话框。",
+    over: "再打开一个",
+    both: "同时关闭",
+    fails: "操作失败",
+    asks: "操作需要确认",
   },
   en: {
     dialogs: "Dialogs",
@@ -104,6 +119,20 @@ const texts = {
     copiedAll: "Copied 1,204 files",
     opened: "Transfers opened",
     closeAll: "Close all",
+    several: "Several questions",
+    stop: "Cancel the transfer",
+    stopTitle: "Cancel the transfer?",
+    stopText: "Files that are already copied stay.",
+    keep: "Continue the transfer",
+    unlock: "Enter password",
+    unlockText: "This archive is encrypted.",
+    password: "Password",
+    must: "Needs an answer",
+    mustText: "Esc doesn’t close this dialog.",
+    over: "Open another one",
+    both: "Close both",
+    fails: "Action that fails",
+    asks: "Action that asks",
   },
 };
 
@@ -126,6 +155,23 @@ const show = {
       text: t.inUse,
       action: { text: t.retry, run: () => done(t.retry) },
     }),
+  fails: (t: Texts) =>
+    notify({
+      id: "in-use",
+      kind: "error",
+      text: t.inUse,
+      action: {
+        text: t.retry,
+        run: () => Promise.reject(new HostError({ code: "offline" })),
+      },
+    }),
+  asks: (t: Texts) =>
+    notify({
+      id: "in-use",
+      kind: "error",
+      text: t.inUse,
+      action: { text: t.remove, run: () => void askToRemove(t) },
+    }),
   progress: (t: Texts, progress: number, done: (text: string) => void) =>
     notify({
       id: "copy",
@@ -136,10 +182,12 @@ const show = {
     }),
 };
 
+type Shown = "form" | "clear" | "help" | "long" | "unlock" | "must";
+
 export default function Dialogs() {
   const t = useSample(texts);
   const [last, setLast] = useState("");
-  const [open, setOpen] = useState<"form" | "clear" | "help" | "long" | null>(null);
+  const [open, setOpen] = useState<Shown | null>(null);
   useEffect(() => {
     if (startParams.state === "notices") {
       show.progress(t, 0.46, setLast);
@@ -171,6 +219,24 @@ export default function Dialogs() {
           >
             {t.remove}
           </Button>
+          <Button
+            onClick={async () => {
+              const yes = await askToStop(t);
+              setLast(yes ? t.stop : t.keep);
+            }}
+          >
+            {t.stop}
+          </Button>
+          <Button
+            onClick={async () => {
+              // Both wait for an answer from the start, and the third comes after them.
+              const two = await Promise.all([askToRemove(t), askToRemove(t)]);
+              const answers = [...two, await askToStop(t)];
+              setLast(answers.map((yes) => (yes ? "✓" : "✗")).join(" "));
+            }}
+          >
+            {t.several}
+          </Button>
         </Line>
         <Line>
           <Button onClick={() => setOpen("form")}>{t.form}</Button>
@@ -179,6 +245,8 @@ export default function Dialogs() {
           </Button>
           <Button onClick={() => setOpen("help")}>{t.help}</Button>
           <Button onClick={() => setOpen("long")}>{t.long}</Button>
+          <Button onClick={() => setOpen("unlock")}>{t.unlock}</Button>
+          <Button onClick={() => setOpen("must")}>{t.must}</Button>
         </Line>
         <Line name={t.last}>
           <output aria-label={t.last}>{last}</output>
@@ -201,6 +269,15 @@ export default function Dialogs() {
           setOpen(null);
         }}
       />
+      <Unlock
+        open={open === "unlock"}
+        onClose={() => setOpen(null)}
+        onSubmit={() => {
+          setLast(t.submitted);
+          setOpen(null);
+        }}
+      />
+      {open === "must" && <Must onGone={() => setOpen(null)} />}
       <Dialog
         open={open === "help" || open === "long"}
         title={open === "long" ? t.long : t.help}
@@ -227,7 +304,16 @@ export default function Dialogs() {
 }
 
 const askToRemove = (t: Texts) =>
-  confirm({ title: t.removeTitle, description: t.removeText, confirm: t.remove, danger: true });
+  confirm({
+    title: t.removeTitle,
+    description: t.removeText,
+    confirm: t.remove,
+    icon: Trash,
+    danger: true,
+  });
+
+const askToStop = (t: Texts) =>
+  confirm({ title: t.stopTitle, description: t.stopText, confirm: t.stop, cancel: t.keep });
 
 interface FormProps {
   open: boolean;
@@ -267,6 +353,66 @@ function Clear(props: FormProps) {
         />
       </div>
     </Dialog>
+  );
+}
+
+function Unlock(props: FormProps) {
+  const t = useSample(texts);
+  const [password, setPassword] = useState("");
+  return (
+    <Dialog
+      {...props}
+      title={t.unlock}
+      description={t.unlockText}
+      width={500}
+      footer={
+        <>
+          <Button size="large" onClick={props.onClose}>
+            {t.cancel}
+          </Button>
+          <Button type="submit" size="large" variant="primary" disabled={password === ""}>
+            {t.unlock}
+          </Button>
+        </>
+      }
+    >
+      <div className={css.form}>
+        <TextField label={t.password} type="password" value={password} onChange={setPassword} />
+      </div>
+    </Dialog>
+  );
+}
+
+/** One that Esc does not close, with another one over it. Both go at once. */
+function Must({ onGone }: { onGone: () => void }) {
+  const t = useSample(texts);
+  const [over, setOver] = useState(false);
+  return (
+    <>
+      <Dialog
+        open
+        title={t.must}
+        description={t.mustText}
+        width={500}
+        onClose={() => {}}
+        footer={
+          <Button size="large" onClick={() => setOver(true)}>
+            {t.over}
+          </Button>
+        }
+      />
+      <Dialog
+        open={over}
+        title={t.over}
+        width={400}
+        onClose={() => setOver(false)}
+        footer={
+          <Button size="large" onClick={onGone}>
+            {t.both}
+          </Button>
+        }
+      />
+    </>
   );
 }
 
@@ -325,6 +471,10 @@ function NoticeButtons({ done }: { done: (text: string) => void }) {
         <Button onClick={() => show.info(t)}>{t.info}</Button>
         <Button onClick={() => show.error(t, done)}>{t.error}</Button>
         <Button onClick={() => showError(new Error("sample"), t.longText)}>{t.reason}</Button>
+      </Line>
+      <Line>
+        <Button onClick={() => show.fails(t)}>{t.fails}</Button>
+        <Button onClick={() => show.asks(t)}>{t.asks}</Button>
       </Line>
       <Line name={t.progress}>
         <Button onClick={() => advance(0)}>{t.progress}</Button>

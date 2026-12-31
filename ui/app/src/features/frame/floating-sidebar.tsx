@@ -1,3 +1,4 @@
+import { openOnTop } from "@goodfiles/kit";
 import { type ReactNode, useEffect, useRef } from "react";
 import { create } from "zustand";
 import { useText } from "../../core/environment";
@@ -16,10 +17,10 @@ export function FloatingSidebar({ children }: { children: ReactNode }) {
   // The dialog keeps the focus inside, closes on Esc and returns the focus.
   useEffect(() => {
     const element = dialog.current;
-    if (open && !element?.open) {
-      element?.showModal();
-      element?.querySelector<HTMLElement>("[aria-current]")?.focus();
-    } else if (!open) element?.close();
+    if (!open || !element) return;
+    const close = openOnTop(element);
+    element.querySelector<HTMLElement>("[aria-current]")?.focus();
+    return close;
   }, [open]);
   // A window that becomes wide shows the sidebar beside the page instead.
   useEffect(
