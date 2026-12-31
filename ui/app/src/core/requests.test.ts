@@ -1,4 +1,4 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { askUntil } from "./requests";
 
 test("leaving before the answer cancels this request, and only this one", async () => {
@@ -27,4 +27,23 @@ test("after the answer or a failure there is nothing to cancel", async () => {
   await expect(failed).rejects.toThrow("no");
   leaving.abort();
   expect(cancel).not.toHaveBeenCalled();
+});
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+test("numbers go on above the old ones when the page is loaded again", async () => {
+  vi.useFakeTimers({ now: new Date(2026, 11, 31), toFake: ["Date"] });
+  const load = async () => {
+    vi.resetModules();
+    return (await import("./requests")).nextRequest;
+  };
+  const before = await load();
+  let highest = 0;
+  for (let request = 0; request < 40; request++) highest = before();
+  vi.setSystemTime(Date.now() + 20_000);
+  const after = (await load())();
+  expect(after).toBeGreaterThan(highest);
+  expect(after).toBeLessThan(2 ** 32);
 });

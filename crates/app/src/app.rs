@@ -3,8 +3,9 @@
 use crate::args::Args;
 use crate::environment;
 use crate::outbox::{Outbox, Outgoing};
+use crate::state::{self, Store};
 use crate::webview::Pages;
-use crate::window::Windows;
+use crate::window::{self, Windows};
 use gf_contracts::app::{
     CheckForUpdate, GetInfo, GetUpdateStatus, OpenWindow, PerformWindowAction, RecordPerf,
     UpdateStatus, WindowAction,
@@ -12,6 +13,7 @@ use gf_contracts::app::{
 use gf_contracts::{Empty, ErrorCode};
 use gf_runtime::{Builder, Module, data_folder, perf};
 use std::sync::Arc;
+use std::time::Duration;
 
 pub fn run(args: Args) -> webview2_com::Result<()> {
     if std::env::var_os(PERF_LOG).is_some() {
@@ -19,16 +21,22 @@ pub fn run(args: Args) -> webview2_com::Result<()> {
     }
     perf::mark("app:main");
     let outbox = Arc::new(Outbox::default());
-    let windows = Windows::new(outbox.clone(), Pages::find(args.page))?;
+    let file = data_folder().join("windows.json");
+    // One small file, read before there is a window that could wait for it.
+    let loaded = state::load(&file);
+    let store = Store::new(file, &loaded);
+    let pages = Pages::find(args.page);
+    let windows = Windows::new(outbox.clone(), pages, store.clone())?;
 
     // Modules read their data while WebView2 starts; both take most of the time.
-    windows.open(args.folder.as_deref())?;
+    windows.open_first(loaded.saved, args.folder)?;
     let runtime = Arc::new(modules(&outbox).build(outbox.clone()));
     perf::mark("app:modules");
     windows.attach(runtime.clone());
 
     let result = windows.run();
     runtime.stop();
+    store.finish(Duration::from_secs(3));
     write_perf_log();
     result
 }
@@ -81,13 +89,14 @@ impl Module for App {
             if params.action == WindowAction::Ready {
                 perf::mark("app:ready");
             }
-            context.on_window_thread(move |window| crate::window::act(window, params.action))?;
+            context.on_window_thread(move |window| window::act(window, params.action))?;
             Ok(Empty {})
         });
 
+        let outbox = self.outbox.clone();
         builder.command::<OpenWindow>(move |_, params| {
-            self.outbox.push(Outgoing::Do(Box::new(move || {
-                crate::window::open_another(params.path.as_deref());
+            outbox.push(Outgoing::Do(Box::new(|| {
+                window::open_another(params.path.map(Into::into));
             })));
             Ok(Empty {})
         });
@@ -96,7 +105,7 @@ impl Module for App {
             if !perf::kept() {
                 return Ok(Empty {});
             }
-            let start = context.on_window_thread(crate::window::page_start_ms)?;
+            let start = context.on_window_thread(window::page_start_ms)?;
             for mut mark in params.marks {
                 mark.at_ms += start;
                 perf::record(mark);

@@ -51,11 +51,13 @@ const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
  * Node 24 reports EPERM at once on Windows.
  */
 export async function removeFolder(path: string): Promise<void> {
-  const deadline = Date.now() + 10_000;
+  // From the first failure on: deleting 100,000 files takes longer than the processes need to end.
+  let deadline: number | undefined;
   for (;;) {
     try {
       return rmSync(path, { recursive: true, force: true });
     } catch (error) {
+      deadline ??= Date.now() + 10_000;
       if (Date.now() > deadline) throw error;
       await pause(200);
     }

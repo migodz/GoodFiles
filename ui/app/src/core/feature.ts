@@ -1,5 +1,7 @@
 // How a part of the interface plugs in. A feature is a folder `features/<id>/` whose
 // `index.ts` exports a `Feature`; nothing else has to be edited to add one.
+// The start reads every `index.ts` with all that it imports. Components that are not on screen
+// then belong in `later`, and what commands do in `laterRun`, see later.tsx.
 import type { Icon } from "@phosphor-icons/react";
 import type { ComponentType } from "react";
 import type { Place, PlaceKind } from "./navigation";
@@ -26,6 +28,7 @@ interface Sometimes {
 interface CommandBase {
   /** `<feature>.<name>`. Its title is the message `<feature>.command.<name>`. */
   id: string;
+  /** From `laterIcons`, unless it is on screen at the start, such as in a toolbar. */
   icon?: Icon;
   /** Default shortcuts, for example `Ctrl+Shift+F`. People can change them. */
   shortcuts?: readonly string[];
@@ -63,19 +66,30 @@ export interface SettingsSection {
   /** `<feature>.<name>`; the title is the message `<feature>.settings.<name>`. */
   id: string;
   icon: Icon;
+  /**
+   * The hundreds divide the navigation into groups: 100 for the interface, 200 for AI and MCP,
+   * 300 for shortcuts, privacy and the application itself.
+   */
   order: number;
-  component: ComponentType;
+  /** Reads the page when the settings open: `() => import("./general-settings")`. */
+  load: () => Promise<{ default: ComponentType }>;
   /** What the settings search finds on this page. */
   entries?: readonly SettingsEntry[];
 }
 
 export interface SettingsEntry {
-  /** `id` of the element to scroll to. */
+  /** `id` of the element to scroll to; its first control receives the keyboard. */
   id: string;
   /** Message with the name of the setting. */
   label: string;
   /** Message with its explanation, searched as well. */
   description?: string;
+  /** Message with the title of the group that it stands in. */
+  group?: string;
+  /** Messages with what can be chosen, for example the names of the themes. */
+  choices?: readonly string[];
+  /** False leaves out what the page does not show now. */
+  shown?: () => boolean;
 }
 
 /** A state of the interface that is photographed for review; see `states.ts` of a feature. */

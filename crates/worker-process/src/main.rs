@@ -5,8 +5,9 @@
 use gf_worker::Profile;
 
 fn main() -> std::process::ExitCode {
-    gf_worker::run(|profile, _services| match profile {
+    gf_worker::run(|profile, services| match profile {
         // Modules register their functions here.
-        Profile::Files | Profile::Extensions => {}
+        Profile::Files => gf_media::register_isolated(services),
+        Profile::Extensions => {}
     })
 }
