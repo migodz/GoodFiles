@@ -885,7 +885,9 @@ export type ItemState = "present" | "missing" | "offline";
  *
  * Everything in one event happened at once: `from` and `removed` are paths before it, `to`
  * and `created` are paths after it. Two items that exchange their names are two entries of
- * `moved`. What depends on an earlier change comes in a later event.
+ * `moved`. What depends on an earlier change comes in a later event. Items that change at once
+ * but do not fit into one event, such as thousands that get each other's names, come in several,
+ * see `ItemsChanged::continues`.
  *
  * The contents of a folder are not listed when all of it was copied, moved, restored or
  * deleted. They are when it was merged into a folder that was there, and when only a part of
@@ -929,7 +931,15 @@ restored: Array<RestoredItem>,
  * to it. When it goes long before the other arrives, as a folder that is replaced from
  * another drive, an event of its own says so at once.
  */
-removed: Array<string>, };
+removed: Array<string>, 
+/**
+ * An event has at most 200 entries in all of its lists together. `true` only when a change
+ * that happened at once does not fit: then the next event of this task has more of it, with
+ * the same `started_ms` and `destination`. Whoever follows items has to wait for all parts, up
+ * to the one with `false`, and to apply them as if they were one event. The last part always
+ * comes, also after `ops.cancel` or a failure.
+ */
+continues: boolean, };
 
 export type ItemsParams = { items: Array<ItemRef>, };
 
@@ -1385,9 +1395,12 @@ export type OpenWithApps = { apps: Array<OpenWithApp>, };
  * - Items that one operation recycles, or replaces, count together. Those with which the limit
  *   would be exceeded count as too big, so that an operation never pushes out what it has put
  *   there itself.
- * - Restoring and undoing take an item out of the bin before they put anything in.
+ * - Restoring and undoing take all the items they need out of a bin before they put anything into
+ *   the same bin. What is not restored in the end, as after `ops.cancel`, a failure or a decision
+ *   to skip, goes back and stays in the bin.
  *
- * Every item that is replaced stays until the new one is complete. A move to another drive
+ * A file that is replaced stays until the new one is complete. A folder that is replaced goes to
+ * the recycle bin before the new one arrives from another drive. A move to another drive
  * deletes a file only after its copy is complete and has the name at the target, and only while
  * the file is as it was when it was copied.
  */
@@ -1525,8 +1538,8 @@ skippedItems: number, failedItems: number,
 failures: Array<ItemFailure>, 
 /**
  * Something of it can be undone. Files that were deleted for good do not come back. `false`
- * when undoing would have to recycle new items where there is no bin, as after a copy to a
- * network location.
+ * when undoing would have to recycle new items that the bin does not take, as after a copy to
+ * a network location or of more than the limit of the bin.
  */
 canUndo: boolean, 
 /**
