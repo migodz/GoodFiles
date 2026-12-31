@@ -7,9 +7,10 @@ import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
 import { askUntil } from "../../core/requests";
+import { shortName } from "../../core/short-name";
 import type { FileItem, Item } from "./items";
 import { pictureAsked, pictureSettled, releasePictures } from "./pictures";
-import { fullDate, parentFolder, placeText, shortName } from "./place-text";
+import { fullDate, parentFolder, placeText } from "./place-text";
 import css from "./preview.module.css";
 
 /** `open`: closed, the bar loads nothing any more. */
