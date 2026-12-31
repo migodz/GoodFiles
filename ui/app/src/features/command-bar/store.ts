@@ -111,7 +111,7 @@ export const isBehind = ({ shown, ...now }: CommandBar): boolean =>
 
 /** Nothing could be searched, and there is nothing to choose from. */
 export const isStopped = (bar: CommandBar): boolean =>
-  bar.failed && !bar.more && bar.groups.length === 0 && !isBehind(bar);
+  bar.failed && !bar.searching && !bar.more && bar.groups.length === 0 && !isBehind(bar);
 
 const PATIENCE_MS = Number.parseInt(tokens.delay.progress, 10);
 
@@ -339,6 +339,7 @@ export function setContents(contents: boolean): void {
   const now = getState();
   if (!now.open || now.contents === contents) return;
   setState({ contents, chosen: false });
+  if (now.searching) goesOn();
   if (isSearch(getState())) void search();
   else showStart();
 }
@@ -562,6 +563,10 @@ function isMeant({ key, title }: CommandItem): boolean {
   const [name, text] = [title.toLowerCase(), state.text.trim().toLowerCase()];
   return state.chosen || name === text || !name.includes(text);
 }
+
+/** Whether a command that runs from outside, while the bar is open, has this shortcut. */
+export const isShortcut = (pressed: string): boolean =>
+  commands().some((each) => each.overDialog?.() && shortcutsOf(each).includes(pressed));
 
 /** The command in the list that has this shortcut. */
 export const itemWithShortcut = (pressed: string): CommandItem | undefined =>

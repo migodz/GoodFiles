@@ -30,6 +30,7 @@ import {
   clearHistory,
   closeCommandBar,
   isBehind,
+  isShortcut,
   isStopped,
   itemsOf,
   itemWithShortcut,
@@ -197,7 +198,7 @@ function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | nul
     if (needsKey(target, pressed)) return;
     const item = itemWithShortcut(pressed);
     // A shortcut that is held would otherwise count as pressed again.
-    if (!item && !(event.repeat && /^(Ctrl|Alt|F\d)/.test(pressed))) return;
+    if (!item && !(event.repeat && isShortcut(pressed))) return;
     if (item) once(() => run(item));
   }
   event.preventDefault();
@@ -604,7 +605,7 @@ function Count() {
     return (
       <>
         <Spinner />
-        {t("command-bar.searchingFound", { count: total })}
+        {total > 0 ? t("command-bar.searchingFound", { count: total }) : t("command-bar.searching")}
       </>
     );
   }

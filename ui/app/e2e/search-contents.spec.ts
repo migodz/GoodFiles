@@ -180,6 +180,17 @@ test("a slow search inside files does not say that nothing was found", async ({ 
   await expect(options(page)).not.toHaveCount(0);
 });
 
+test("also not when the search by name was slow already", async ({ page }) => {
+  await start(page, { bar: "批量供货", state: "search-slow" });
+  await expect(page.getByRole("heading", { name: "没有与" })).toBeVisible();
+  await page.keyboard.type("x");
+  const footer = page.getByRole("dialog").locator("footer");
+  await expect(footer).toContainText("正在搜索");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+Shift+f");
+  await expect(page.getByRole("heading", { name: "没有与" })).toHaveCount(0, { timeout: 300 });
+});
+
 test("the shortcut that is held does not mark the text", async ({ page }) => {
   await start(page, { bar: "纸张" });
   await page.keyboard.down("Control");
@@ -191,6 +202,18 @@ test("the shortcut that is held does not mark the text", async ({ page }) => {
   await page.keyboard.up("Control");
   await page.keyboard.type("x");
   await expect(inside(page)).toHaveValue("纸张x");
+});
+
+test("keys that edit go on while they are held", async ({ page }) => {
+  await start(page, { bar: "aa bb cc dd ee" });
+  await page.keyboard.down("Control");
+  for (let times = 0; times < 4; times++) await page.keyboard.down("ArrowLeft");
+  const at = () => field(page).evaluate((input) => (input as HTMLInputElement).selectionStart);
+  expect(await at()).toBe(3);
+  await page.keyboard.up("ArrowLeft");
+  await page.keyboard.press("End");
+  for (let times = 0; times < 4; times++) await page.keyboard.down("Backspace");
+  await expect(field(page)).toHaveValue("aa ");
 });
 
 test("all marks of a passage are equally high", async ({ page }) => {
