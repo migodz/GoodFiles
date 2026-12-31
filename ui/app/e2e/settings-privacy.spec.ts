@@ -142,7 +142,7 @@ test.describe("clearing everything", () => {
     await expect(button(page)).toBeFocused();
     await button(page).click();
     await confirm(page).click();
-    await expect(dialog(page).getByRole("status").last()).toContainText("记录已清除");
+    await expect(dialog(page).getByRole("log")).toContainText("记录已清除");
     await dialog(page).getByRole("button", { name: "查看" }).click();
     await expect(dialog(page).getByText("没有操作记录")).toBeVisible();
   });
@@ -151,13 +151,9 @@ test.describe("clearing everything", () => {
     await start(page, "history-in-use");
     await button(page).click();
     await confirm(page).click();
-    const alert = dialog(page).getByRole("alert");
-    await expect(alert).toContainText("无法清除操作记录");
-    await alert.getByRole("button", { name: "关闭通知" }).click();
+    const alerts = dialog(page).getByRole("alert");
     // The one after it was tried as well.
-    await expect(alert).toContainText("无法清除保存的文件夹内容");
-    await alert.getByRole("button", { name: "关闭通知" }).click();
-    await expect(alert).toBeHidden();
+    await expect(alerts).toContainText(["无法清除操作记录", "无法清除保存的文件夹内容"]);
     await expect(button(page)).not.toHaveAttribute("aria-busy");
   });
 });

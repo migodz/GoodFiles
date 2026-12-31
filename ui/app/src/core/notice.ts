@@ -1,35 +1,127 @@
-// One short message at the bottom of the window, for what has no better place on the page.
+// Short messages at the bottom of the window, for what has no better place on the page.
 import type { MessageValues } from "@goodfiles/i18n";
+import type { Icon } from "@phosphor-icons/react";
 import { create } from "zustand";
 import { HostError } from "./bridge";
 
-export interface Notice {
-  kind: "info" | "success" | "error";
-  /** Message keys. */
+export interface NoticeAction {
+  /** Message key. */
   text: string;
-  /** For `text`. */
+  /** Shown beside it, for example `Ctrl+Z`. */
+  shortcut?: string;
+  /** The notice goes away first. */
+  run: () => void | Promise<void>;
+}
+
+export interface Notice {
+  /** One with the same id takes the place of the one on screen, for example while work goes on. */
+  id?: string;
+  /**
+   * `success` stays for 6 seconds, `info` for 3. An `error` stays until it is closed, and
+   * `progress` until another kind takes its place.
+   */
+  kind: "success" | "info" | "error" | "progress";
+  /** Message key. */
+  text: string;
   values?: MessageValues;
+  /** Message key of the reason, below the text. */
   detail?: string;
+  detailValues?: MessageValues;
+  /** For `info`: what was done. */
+  icon?: Icon;
+  /** From 0 to 1, or null while the amount is unknown. */
+  progress?: number | null;
+  action?: NoticeAction;
+  /** A press on the notice leads to more about it. */
+  onOpen?: () => void;
+  /**
+   * The same action several times in a row becomes one notice: while one with the same `to` is on
+   * screen, their `count`s are added, and `many` is the message with the sum. The action is
+   * that of the last one.
+   */
+  adds?: { to: string; many: string };
 }
 
-interface State {
-  /** The last one stays while it fades out. */
-  notice: Notice | null;
-  open: boolean;
-  /** The mouse is on it. It stays, also where it is shown a second time in a dialog. */
-  held: boolean;
+export interface ShownNotice extends Notice {
+  id: string;
+  /** Changes when it is replaced, and the time starts again. */
+  version: number;
+  /** When it appeared, in the time of `performance.now()`. */
+  since: number;
+  leaving?: boolean;
 }
 
-export const useNotice = create<State>(() => ({ notice: null, open: false, held: false }));
+/** Oldest first. */
+export const useNotices = create<{ notices: readonly ShownNotice[] }>(() => ({ notices: [] }));
 
-export const showNotice = (notice: Notice): void => useNotice.setState({ notice, open: true });
-export const closeNotice = (): void => useNotice.setState({ open: false, held: false });
-export const holdNotice = (held: boolean): void => useNotice.setState({ held });
+/** On screen at the same time. */
+export const MOST_NOTICES = 3;
+let last = 0;
+
+/** Returns the id, to change or close the notice later. */
+export function notify(notice: Notice): string {
+  last += 1;
+  const { notices } = useNotices.getState();
+  const same = notices.find(
+    (each) =>
+      each.id === notice.id ||
+      (notice.adds &&
+        !each.leaving &&
+        each.adds?.to === notice.adds.to &&
+        each.kind === notice.kind),
+  );
+  const id = same?.id ?? notice.id ?? `notice-${last}`;
+  const shown: ShownNotice = {
+    ...notice,
+    id,
+    version: last,
+    since: same?.since ?? performance.now(),
+  };
+  if (same && notice.adds && same.id !== notice.id) {
+    const count = Number(same.values?.count ?? 1) + Number(notice.values?.count ?? 1);
+    shown.text = notice.adds.many;
+    shown.values = { ...notice.values, count };
+  }
+  const next = same ? notices.map((each) => (each === same ? shown : each)) : [...notices, shown];
+  useNotices.setState({ notices: next });
+  const staying = next.filter((each) => !each.leaving && each !== shown);
+  if (staying.length >= MOST_NOTICES) {
+    const given =
+      staying.find((each) => each.kind === notice.kind) ??
+      staying.find((each) => each.kind === "success" || each.kind === "info") ??
+      staying[0];
+    if (given) closeNotice(given.id);
+  }
+  return id;
+}
+
+/** All of them without an id. They fade out first. */
+export function closeNotice(id?: string): void {
+  useNotices.setState(({ notices }) => ({
+    notices: notices.map((each) =>
+      id === undefined || each.id === id ? { ...each, leaving: true } : each,
+    ),
+  }));
+}
+
+/** Once it has faded out, unless it is back by now. */
+export function dropNotice(id: string): void {
+  useNotices.setState(({ notices }) => ({
+    notices: notices.filter((each) => each.id !== id || !each.leaving),
+  }));
+}
 
 /** Says why something failed, after `text` when the reason alone does not tell what. */
-export function showError(error: unknown, text?: string): void {
+export function showError(error: unknown, text?: string, values?: MessageValues): void {
   const code = error instanceof HostError ? error.info.code : "internal";
   if (code === "cancelled") return;
   const reason = `error.${code}`;
-  showNotice(text ? { kind: "error", text, detail: reason } : { kind: "error", text: reason });
+  notify({
+    // The same failure again is not a second one to close.
+    id: `error-${text ?? code}`,
+    kind: "error",
+    text: text ?? reason,
+    ...(values && { values }),
+    ...(text && { detail: reason }),
+  });
 }

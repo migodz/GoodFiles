@@ -1,7 +1,7 @@
 import type { IndexedLocation, IndexLocations, IndexStatus } from "@goodfiles/contracts";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { connect, type Transport } from "../../core/bridge";
-import { useNotice } from "../../core/notice";
+import { useNotices } from "../../core/notice";
 import {
   addLocation,
   excludeFolder,
@@ -117,10 +117,7 @@ const shown = () => {
     excluded: status?.excluded,
   };
 };
-const said = () => {
-  const { open, notice } = useNotice.getState();
-  return open ? notice?.text : null;
-};
+const said = () => useNotices.getState().notices.at(-1)?.text ?? null;
 const kind = () => useIndexStatus.getState().view?.kind;
 
 beforeEach(async () => {
@@ -133,7 +130,7 @@ beforeEach(async () => {
     },
     send: (request) => requests.push(request),
   });
-  useNotice.setState({ notice: null, open: false });
+  useNotices.setState({ notices: [] });
   useIndexStatus.setState({ host: null, edits: [], status: null, view: null, run: [] });
   void readIndexStatus();
   await answerAll();
@@ -245,7 +242,7 @@ test("a new index says when it is there, once and only here", async () => {
   expect(said()).toBeNull();
   tell(all("ready", { progress: null }));
   expect(said()).toBe("settings.index.rebuilt");
-  useNotice.setState({ open: false });
+  useNotices.setState({ notices: [] });
   tell(all("rebuilding"));
   tell(all("ready"));
   expect(said()).toBeNull();

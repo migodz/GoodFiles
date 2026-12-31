@@ -40,5 +40,5 @@ test("a moment has its day and its time", () => {
   expect(momentText(at(2025, 11, 22, 13, 45), chinese)).toBe("2025 年 12 月 22 日 13:45");
   vi.setSystemTime(at(2026, 11, 30, 11, 0));
   expect(momentText(at(2026, 11, 22, 13, 45), chinese)).toBe("12 月 22 日 13:45");
-  expect(momentText(at(2026, 11, 22, 13, 45), english)).toBe("Dec 22, 13:45");
+  expect(momentText(at(2026, 11, 22, 13, 45), english)).toBe("Dec 22, 1:45 PM");
 });

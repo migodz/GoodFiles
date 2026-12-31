@@ -42,8 +42,9 @@ let integration: Integration = { defaultFileManager: false, startWithWindows: tr
 let globalShortcut: string | null = "Ctrl+Alt+F";
 let cache = { bytes: 286 * 1024 ** 2, limitBytes: 1024 ** 3 };
 /** Windows and the disk do not answer at once. */
+const SLOW = ["windows-slow", "cache-in-use"];
 const soon = () =>
-  new Promise((done) => setTimeout(done, startParams.state === "windows-slow" ? 400 : 40));
+  new Promise((done) => setTimeout(done, SLOW.includes(startParams.state ?? "") ? 400 : 40));
 const failsWhenFull = () => {
   if (startParams.state === "disk-full") throw new HostError({ code: "diskFull" });
 };

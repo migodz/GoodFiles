@@ -1,7 +1,7 @@
 import { GearSix } from "@phosphor-icons/react";
 import { beforeEach, expect, test, vi } from "vitest";
 import { installFeatures } from "../../core/feature";
-import { useNotice } from "../../core/notice";
+import { useNotices } from "../../core/notice";
 import {
   appsSection,
   closeSettings,
@@ -37,7 +37,7 @@ beforeEach(() => {
   ]);
   useSettingsWindow.setState({ open: false, section: null, target: null, subpage: null });
   useSettingsWindow.setState({ query: "", pages: {} });
-  useNotice.setState({ notice: null, open: false });
+  useNotices.setState({ notices: [] });
 });
 
 test("the settings open at the page that was asked for, then where they were", async () => {
@@ -67,11 +67,11 @@ test("a page that cannot be read says so when it is chosen, and is read again", 
   second = () => Promise.reject(new Error("Not there"));
   await openSettings("test.first");
   // Nobody has asked for it yet.
-  expect(useNotice.getState().open).toBe(false);
+  expect(useNotices.getState().notices).toEqual([]);
   showSection("test.second");
   await settled();
   expect(state().section).toBe("test.second");
-  expect(useNotice.getState().open).toBe(true);
+  expect(useNotices.getState().notices).toHaveLength(1);
   second = async () => ({ default: Page });
   showSection("test.first");
   showSection("test.second");

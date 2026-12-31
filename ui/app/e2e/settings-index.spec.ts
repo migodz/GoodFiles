@@ -18,7 +18,7 @@ const card = (page: Page) => page.locator("#index-status");
 const place = (page: Page, name: string) => dialog(page).getByRole("switch", { name, exact: true });
 const line = (page: Page, name: string) =>
   page.locator("[data-folder]").filter({ has: page.getByText(name, { exact: true }) });
-const notice = (page: Page) => dialog(page).getByRole("status").last();
+const notice = (page: Page) => dialog(page).getByRole("log");
 const asking = (page: Page) => page.getByRole("dialog", { name: "重建索引？" });
 /** What the next folder dialog of the system answers. */
 const pick = (page: Page, path: string) =>

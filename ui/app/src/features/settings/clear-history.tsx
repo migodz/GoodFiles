@@ -2,7 +2,7 @@ import { Button, ConfirmDialog } from "@goodfiles/kit";
 import { useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
-import { showError, showNotice, useNotice } from "../../core/notice";
+import { MOST_NOTICES, notify, showError, useNotices } from "../../core/notice";
 import { SettingRow } from "./rows";
 
 const NAME = "settings.privacy.clear";
@@ -16,11 +16,14 @@ const PARTS: readonly [failed: string, clear: () => Promise<unknown>][] = [
   [`${NAME}.failedFolders`, () => call("browse.clearCached")],
 ];
 
-const noticeClosed = (): Promise<void> =>
+/** Not more than fit on screen, so that none takes the place of another one. */
+const roomForNotice = (): Promise<void> =>
   new Promise((resolve) => {
-    if (!useNotice.getState().open) return resolve();
-    const stop = useNotice.subscribe(({ open }) => {
-      if (open) return;
+    const isRoom = () =>
+      useNotices.getState().notices.filter(({ leaving }) => !leaving).length < MOST_NOTICES;
+    if (isRoom()) return resolve();
+    const stop = useNotices.subscribe(() => {
+      if (!isRoom()) return;
       stop();
       resolve();
     });
@@ -35,15 +38,14 @@ async function clearAll(): Promise<void> {
       failures.push([failed, error]);
     }
   }
-  if (failures.length === 0) showNotice({ kind: "success", text: `${NAME}.done` });
+  if (failures.length === 0) notify({ kind: "success", text: `${NAME}.done` });
   void tell(failures);
 }
 
-/** There is room for one notice at a time. */
 async function tell(failures: readonly [text: string, error: unknown][]): Promise<void> {
   for (const [text, error] of failures) {
+    await roomForNotice();
     showError(error, text);
-    await noticeClosed();
   }
 }
 

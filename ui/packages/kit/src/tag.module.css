@@ -121,6 +121,7 @@ button.tag:focus-visible {
 .chip[data-kind="multiple"][aria-pressed="true"] {
   background: var(--accent-soft);
   color: var(--match-text);
+  font-weight: 500;
 }
 
 .chip[aria-expanded="true"] {

@@ -6,7 +6,7 @@ const dayNumber = (d: Date) => Date.UTC(d.getFullYear(), d.getMonth(), d.getDate
 const daysSince = (date: Date) => dayNumber(now()) - dayNumber(date);
 const inOtherYear = (date: Date) => date.getFullYear() !== now().getFullYear();
 
-/** Within a sentence: `2 minutes ago`, `yesterday at 10:42` or `Dec 28`. */
+/** Within a sentence: `2 minutes ago`, `yesterday at 10:42 AM` or `Dec 28`. */
 export function agoText(date: Date, { t, time, day }: Translator): string {
   const minutes = Math.floor((now().getTime() - date.getTime()) / MINUTE);
   // The clock of a server can be a little ahead.
@@ -20,7 +20,7 @@ export function agoText(date: Date, { t, time, day }: Translator): string {
   return day(date, inOtherYear(date));
 }
 
-/** `Today, 10:42` or `Dec 22, 13:45`. */
+/** `Today, 10:42` or `Dec 22, 1:45 PM`. */
 export function momentText(date: Date, { t, time, day }: Translator): string {
   const days = daysSince(date);
   if (days === 0) return t("settings.time.today", { time: time(date) });

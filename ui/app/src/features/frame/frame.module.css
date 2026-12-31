@@ -11,6 +11,8 @@
   flex: 1;
   flex-direction: column;
   min-width: 0;
+  /* Notices stand in the middle of it. */
+  anchor-name: --content;
 }
 
 .page {

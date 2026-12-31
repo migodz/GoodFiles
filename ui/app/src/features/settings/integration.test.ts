@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "vitest";
 import { connect, type Transport } from "../../core/bridge";
-import { useNotice } from "../../core/notice";
+import { useNotices } from "../../core/notice";
 import { readIntegration, setIntegration, useIntegration } from "./integration";
 
 /** Windows, which answers only when it is told to. */
@@ -21,7 +21,7 @@ const shown = () => {
   const { integration, changing } = useIntegration.getState();
   return { ...integration, ...changing };
 };
-const said = () => useNotice.getState().open;
+const said = () => useNotices.getState().notices.length > 0;
 
 beforeEach(async () => {
   requests = [];
@@ -32,7 +32,7 @@ beforeEach(async () => {
     },
     send: (request) => requests.push(request as (typeof requests)[number]),
   });
-  useNotice.setState({ notice: null, open: false });
+  useNotices.setState({ notices: [] });
   void readIntegration();
   await settled();
   await answer();

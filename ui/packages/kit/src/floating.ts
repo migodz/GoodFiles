@@ -92,8 +92,11 @@ export function placeAt(element: HTMLElement, box: Box, placement: Placement): b
 
 /** Closes each one that is open, by what it floats beside. */
 const openAt = new Map<Anchor, () => void>();
-/** The press that closed each one last. One press can close several, one in the other. */
-const closedWith = new WeakMap<Anchor, Event>();
+/**
+ * When the press that closed each one last was made. One press can close several, one in the
+ * other. The event itself would keep the elements that it was made on.
+ */
+const closedWith = new WeakMap<Anchor, number>();
 
 /** Closes what is open beside a button. Returns whether there was something. */
 export function closeAt(anchor: Anchor): boolean {
@@ -104,7 +107,7 @@ export function closeAt(anchor: Anchor): boolean {
 
 /** Whether this press on a button has closed what was open beside it. */
 export const hasClosed = (press: Event, anchor: Anchor): boolean =>
-  closedWith.get(anchor) === press;
+  closedWith.get(anchor) === press.timeStamp;
 
 const WRITTEN = "input:is([type='text'], [type='search'], :not([type])), textarea";
 
@@ -113,6 +116,16 @@ function giveBack(element: HTMLElement): void {
   // A text field always shows that it has the keyboard.
   const ring = lastInput.byKey || element.matches(WRITTEN);
   element.focus({ preventScroll: true, ...(!ring && { focusVisible: false }) });
+}
+
+/** Moves it up when its content grows beyond the window. Returns how to stop that. */
+export function keepInside(element: HTMLElement): () => void {
+  const observer = new ResizeObserver(() => {
+    const over = element.offsetTop + element.offsetHeight - (innerHeight - EDGE);
+    if (over > 0) element.style.top = `${Math.max(EDGE, element.offsetTop - over)}px`;
+  });
+  observer.observe(element);
+  return () => observer.disconnect();
 }
 
 /**
@@ -157,13 +170,18 @@ export function useFloating(
     openAt.set(anchor, close);
     element.showPopover();
     const turned = placeAt(element, boxOf(anchor), placement);
+    if (turned && placement.side !== "right") {
+      // It stays beside the anchor when its content gets smaller.
+      element.style.bottom = `${innerHeight - element.offsetTop - element.offsetHeight}px`;
+      element.style.top = "auto";
+    }
     const from = placement.side === "point" ? 1 : 0.6;
     play(element, { opacity: from, translate: `0 ${turned ? 4 : -4}px` });
     element.focus({ preventScroll: true });
 
     const elsewhere = (event: Event) => {
       if (state.current.closing || element.contains(event.target as Node)) return;
-      closedWith.set(anchor, event);
+      closedWith.set(anchor, event.timeStamp);
       close();
     };
     const options = { capture: true, passive: true };
@@ -171,7 +189,9 @@ export function useFloating(
     addEventListener("wheel", elsewhere, options);
     addEventListener("resize", close);
     addEventListener("blur", close);
+    const release = keepInside(element);
     return () => {
+      release();
       if (openAt.get(anchor) === close) openAt.delete(anchor);
       removeEventListener("pointerdown", elsewhere, options);
       removeEventListener("wheel", elsewhere, options);

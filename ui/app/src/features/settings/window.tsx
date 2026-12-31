@@ -1,4 +1,4 @@
-import { firstField, IconButton, keepTabInside, ScrollArea } from "@goodfiles/kit";
+import { firstField, IconButton, keepTabInside, openOnTop, ScrollArea } from "@goodfiles/kit";
 import { ArrowLeft, X } from "@phosphor-icons/react";
 import {
   type ComponentType,
@@ -13,7 +13,6 @@ import {
 import { flushSync } from "react-dom";
 import { shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { NoticeBar } from "../../core/notice-bar";
 import { Navigation } from "./navigation";
 import { isRecording } from "./recording";
 import {
@@ -37,17 +36,16 @@ export function SettingsWindow() {
 
   useLayoutEffect(() => {
     const element = dialog.current;
-    if (!element) return;
-    if (open) {
-      if (element.open) return;
-      element.showModal();
-      element
-        .querySelector<HTMLElement>("[role='tab'][aria-selected='true']")
-        ?.focus({ preventScroll: true });
-      return;
-    }
-    element.close();
-    const fading = element.getAnimations().map((animation) => animation.finished);
+    if (!element || !open) return;
+    const close = openOnTop(element);
+    element
+      .querySelector<HTMLElement>("[role='tab'][aria-selected='true']")
+      ?.focus({ preventScroll: true });
+    return close;
+  }, [open]);
+  useLayoutEffect(() => {
+    if (open) return;
+    const fading = dialog.current?.getAnimations().map((animation) => animation.finished) ?? [];
     void Promise.allSettled(fading).then(
       () => useSettingsWindow.getState().open || setDrawn(false),
     );
@@ -101,8 +99,6 @@ export function SettingsWindow() {
         <>
           <Navigation />
           <Page />
-          {/* The one of the page stands behind this window and cannot be reached. */}
-          <NoticeBar />
         </>
       )}
     </dialog>

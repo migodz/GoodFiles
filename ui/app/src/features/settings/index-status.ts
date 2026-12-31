@@ -2,7 +2,7 @@
 import type { IndexedLocation, IndexLocations, IndexStatus } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError, on } from "../../core/bridge";
-import { showError, showNotice } from "../../core/notice";
+import { notify, showError } from "../../core/notice";
 import { oneAtATime } from "./one-at-a-time";
 import { isSame, isWithin } from "./paths";
 
@@ -172,7 +172,7 @@ function followRebuilding(status: IndexStatus): void {
     if (!now || now.state === "offline") rebuilding.delete(path);
     else if (done && (before.began || now.updatedMs !== before.updatedMs)) {
       rebuilding.delete(path);
-      if (rebuilding.size === 0) showNotice({ kind: "success", text: "settings.index.rebuilt" });
+      if (rebuilding.size === 0) notify({ kind: "success", text: "settings.index.rebuilt" });
     }
   }
   if (rebuilding.size === 0) rebuilding = null;
