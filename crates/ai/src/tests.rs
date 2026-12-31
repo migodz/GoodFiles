@@ -25,6 +25,7 @@ const OWN: &str = "https://ai.example.com/v1";
 const WINDOW: WindowId = WindowId(1);
 
 type Script = Box<dyn Fn(&Asked) -> Value + Send + Sync>;
+type Hears = Box<dyn Fn(&Request) -> Value + Send + Sync>;
 
 /// Counts what is sent, and answers or waits until it is cancelled.
 #[derive(Default)]
@@ -35,12 +36,24 @@ struct Net {
     silent: AtomicBool,
     /// Answers for a Chat Completions service, on this computer or the user's own.
     script: Mutex<Option<Script>>,
+    /// Answers for a service that hears.
+    hears: Mutex<Option<Hears>>,
     asked: Mutex<Vec<Asked>>,
     requests: Mutex<Vec<Request>>,
 }
 
 impl Net {
     fn answer(&self, request: &Request) -> Option<Response> {
+        if let Some(hears) = &*lock(&self.hears)
+            && request.url == format!("{SERVICE}/audio/transcriptions")
+        {
+            let body = hears(request).to_string();
+            return Some(Response {
+                status: 200,
+                headers: vec![],
+                body: Box::new(std::io::Cursor::new(body)),
+            });
+        }
         let script = lock(&self.script);
         let script = script.as_ref()?;
         let base_url = request.url.strip_suffix("/chat/completions")?;
@@ -689,6 +702,12 @@ fn asks_for_what_a_request_has_to_read() {
             AiRequest::ExtractTables { item: text.clone() },
             [Must, Must, Never],
         ),
+        (
+            AiRequest::Transcribe {
+                item: video.clone(),
+            },
+            [Must, Must, Never],
+        ),
         (similar(&picture), [Must, Never, Must]),
         (similar(&text), [Must, May, Never]),
         (similar(&video), [Must, May, Never]),
@@ -728,11 +747,6 @@ fn asks_for_what_a_request_has_to_read() {
     assert_eq!(ask(&interpret), None);
     world.set(json!({keys[0]: "deny", keys[1]: "allow"}));
     assert_eq!(ask(&interpret), Some(ErrorCode::NotAllowed));
-    let transcribe = AiRequest::Transcribe { item: text.clone() };
-    world.set(json!({keys[0]: "allow", keys[1]: "ask"}));
-    assert_eq!(ask(&transcribe), Some(ErrorCode::ConsentRequired));
-    world.set(json!({keys[1]: "allow"}));
-    assert_eq!(ask(&transcribe), Some(ErrorCode::ModelUnsupported));
     world.until(|| world.idle());
 }
 
@@ -1665,3 +1679,6 @@ fn a_command_is_chosen_without_any_name() {
     assert!(matches!(&updates[0], AiUpdate::Command { command: c } if *c == command));
     assert!(world.told().contains("2 × text") && !world.told().contains("secret"));
 }
+
+#[path = "transcripts_tests.rs"]
+mod transcripts;

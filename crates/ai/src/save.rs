@@ -1,8 +1,8 @@
-//! Saves finished translations and tables as new files. `ops` creates the file, so that it can
+//! Saves finished translations, tables and transcripts as new files. `ops` creates the file, so that it can
 //! be undone like any other.
 
 use crate::office;
-use gf_contracts::ai::{AiUpdate, BlockStyle, ExtractedTable, TextBlock};
+use gf_contracts::ai::{AiUpdate, BlockStyle, ExtractedTable, TextBlock, Transcript};
 use gf_contracts::ops::{
     Operation, OperationState, OperationStatus, Origin, Start, StartOperation, TaskParams,
 };
@@ -117,9 +117,28 @@ impl Saves {
         let of_task = |f: &&Arc<Finished>| f.task == task && f.window == ctx.window();
         let finished = lock(&self.finished).iter().find(of_task).cloned();
         let finished = finished.ok_or(ErrorCode::NotFound)?;
-        let parent = finished.source.parent().ok_or(ErrorCode::NotFound)?;
-        let (stem, extension, contents) = finished.file()?;
+        self.create(ctx, &finished.source, finished.file()?)
+    }
 
+    /// `source` is the recording, whose name the file gets.
+    pub fn save_transcript(
+        &self,
+        ctx: &Context,
+        source: &Path,
+        transcript: &Transcript,
+    ) -> Result<TaskParams> {
+        let file = (stem(source), ".txt".into(), spoken(transcript));
+        self.create(ctx, source, file)
+    }
+
+    /// Beside `source`: a name without extension, the extension with its dot, and the contents.
+    fn create(
+        &self,
+        ctx: &Context,
+        source: &Path,
+        (stem, extension, contents): (String, String, Vec<u8>),
+    ) -> Result<TaskParams> {
+        let parent = source.parent().ok_or(ErrorCode::NotFound)?;
         let copy = self.write(&contents, &extension)?;
         let started = (1..100)
             .map(|number| name(&stem, number, &extension))
@@ -219,7 +238,7 @@ impl Finished {
     /// Name without extension, extension with its dot, and contents.
     fn file(&self) -> Result<(String, String, Vec<u8>)> {
         let path = &self.source;
-        let stem = path_text(path.file_stem().map_or(path.as_path(), Path::new));
+        let stem = stem(path);
         let chinese = self.language.starts_with("zh");
         let Parts {
             target,
@@ -248,6 +267,32 @@ impl Finished {
             (stem, ".docx".into(), office::document(blocks)?)
         })
     }
+}
+
+fn stem(path: &Path) -> String {
+    path_text(path.file_stem().map_or(path, Path::new))
+}
+
+/// A line for each segment, with the time at which it begins. No words of ours, because nobody
+/// tells here which language the user reads.
+fn spoken(transcript: &Transcript) -> Vec<u8> {
+    let mut text = String::new();
+    let mut write = |ms: f64, spoken: &str| {
+        let seconds = (ms / 1_000.0) as u64;
+        let (hours, minutes, seconds) = (seconds / 3_600, seconds / 60 % 60, seconds % 60);
+        text.push('[');
+        if hours > 0 {
+            text.push_str(&format!("{hours}:"));
+        }
+        text.push_str(&format!("{minutes:02}:{seconds:02}] {spoken}\r\n"));
+    };
+    for segment in &transcript.segments {
+        write(segment.start_ms, &segment.text);
+    }
+    if let Some(until) = transcript.until_ms {
+        write(until, "…");
+    }
+    text.into_bytes()
 }
 
 fn text(blocks: &[TextBlock], markdown: bool) -> Vec<u8> {

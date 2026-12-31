@@ -14,8 +14,9 @@ use gf_contracts::library::{
     TagColor, TagList,
 };
 use gf_contracts::media::{
-    CancelExtraction, ExtractText, ExtractedText, GetPicture, GetPreview, GetProperties, Paragraph,
-    Picture, Preview, Properties, Property, PropertyValue, Sheet, TAKEN,
+    CancelExtraction, ExtractText, ExtractedText, GetPicture, GetPreview, GetProperties, GetSound,
+    Paragraph, Picture, Preview, Properties, Property, PropertyValue, Sheet, Sound, SoundParams,
+    TAKEN,
 };
 use gf_contracts::ops::{Start, StartOperation, TaskParams};
 use gf_contracts::path::{path_from_text, path_text};
@@ -125,6 +126,10 @@ pub struct Files {
     pub searches: Mutex<Vec<SearchParams>>,
     pub cancelled: Mutex<Vec<QueryId>>,
     pub follows: Mutex<Follows>,
+    /// Loudness of the sections of each recording, with their lengths in milliseconds.
+    recordings: Mutex<HashMap<String, Vec<(u32, i16)>>>,
+    /// Where the parts begin that were asked for.
+    pub sounds: Mutex<Vec<f64>>,
     /// Every request to a module takes a minute.
     pub slow: AtomicBool,
     /// Files whose text or picture was asked for.
@@ -220,6 +225,67 @@ impl Files {
     }
 }
 
+/// As its contract says, except that silence comes without its samples, which would take time.
+/// The quietest moment is always a second before the end.
+fn sound(sections: &[(u32, i16)], params: &SoundParams) -> Result<Sound> {
+    let total_ms: f64 = sections.iter().map(|(length, _)| f64::from(*length)).sum();
+    if params.start_ms >= total_ms {
+        return Err(ErrorCode::InvalidRequest.into());
+    }
+    let end_ms = params.start_ms + params.longest_ms;
+    let end_ms = if end_ms < total_ms {
+        end_ms - 1_000.0
+    } else {
+        total_ms
+    };
+    let mut samples = vec![];
+    let mut begin = 0.0;
+    for &(length, level) in sections {
+        let end = begin + f64::from(length);
+        let inside = end.min(end_ms) - params.start_ms.max(begin);
+        // A pair takes an eighth of a millisecond.
+        let pairs = (inside.max(0.0) * 8.0) as usize;
+        samples.extend([level, -level].map(i16::to_le_bytes).concat().repeat(pairs));
+        begin = end;
+    }
+    if samples.iter().all(|sample| *sample == 0) {
+        samples.clear();
+    }
+    Ok(Sound {
+        data: base64(&wav(&samples)),
+        end_ms,
+        total_ms,
+    })
+}
+
+pub fn wav(samples: &[u8]) -> Vec<u8> {
+    let length = samples.len() as u32;
+    let mut wav = [&b"RIFF"[..], &(length + 36).to_le_bytes(), b"WAVEfmt "].concat();
+    wav.extend(16_u32.to_le_bytes());
+    wav.extend([1_u16, 1].iter().flat_map(|n| n.to_le_bytes()));
+    wav.extend([16_000_u32, 32_000].iter().flat_map(|n| n.to_le_bytes()));
+    wav.extend([2_u16, 16].iter().flat_map(|n| n.to_le_bytes()));
+    [&wav[..], b"data", &length.to_le_bytes(), samples].concat()
+}
+
+pub fn base64(bytes: &[u8]) -> String {
+    const LETTERS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut text = String::new();
+    for three in bytes.chunks(3) {
+        let at = |index| u32::from(three.get(index).copied().unwrap_or(0));
+        let bits = at(0) << 16 | at(1) << 8 | at(2);
+        for index in 0..4 {
+            let letter = LETTERS[(bits >> (18 - 6 * index) & 63) as usize];
+            text.push(if index > three.len() {
+                '='
+            } else {
+                letter.into()
+            });
+        }
+    }
+    text
+}
+
 /// All modules that a task asks.
 pub struct Others(pub Arc<Files>);
 
@@ -253,6 +319,18 @@ impl Module for Others {
                 mime: "image/png".into(),
                 data: "AAAA".into(),
             })
+        });
+        let files = self.0.clone();
+        builder.command::<GetSound>(move |_, params| {
+            let path = path(&params.item);
+            files.read.lock().unwrap().push(path.clone());
+            files.sounds.lock().unwrap().push(params.start_ms);
+            files.delay();
+            let recordings = files.recordings.lock().unwrap();
+            sound(
+                recordings.get(&path).ok_or(ErrorCode::Unsupported)?,
+                &params,
+            )
         });
         let files = self.0.clone();
         builder.command::<GetPreview>(move |_, params| {
@@ -463,6 +541,13 @@ impl World {
         let paragraphs = paragraphs.iter().map(paragraph).collect();
         let mut texts = self.files.texts.lock().unwrap();
         texts.insert(self.path(name), paragraphs);
+        item
+    }
+
+    pub fn recording(&self, name: &str, sections: &[(u32, i16)]) -> ItemRef {
+        let item = self.file(name);
+        let mut recordings = self.files.recordings.lock().unwrap();
+        recordings.insert(self.path(name), sections.to_vec());
         item
     }
 

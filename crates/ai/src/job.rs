@@ -1,12 +1,12 @@
 //! What one task works with.
 
-use crate::model::{Answer, Model, Part, Prompt, tokens};
+use crate::model::{Answer, Heard, Model, Part, Prompt, Sound, tokens};
 use crate::searches::Searches;
 use gf_access::Closed;
 use gf_contracts::ai::{AiUpdate, ReadCategory};
 use gf_contracts::media::{
-    CancelExtraction, ExtractText, ExtractTextParams, ExtractedText, Extraction, GetPicture,
-    GetProperties, ItemParams, Picture, PictureParams, PropertyValue, TAKEN,
+    self, CancelExtraction, ExtractText, ExtractTextParams, ExtractedText, Extraction, GetPicture,
+    GetProperties, GetSound, ItemParams, Picture, PictureParams, PropertyValue, SoundParams, TAKEN,
 };
 use gf_contracts::path::path_text;
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, ItemRef, TimestampMs};
@@ -48,6 +48,12 @@ impl Job<'_> {
     pub fn ask(&self, prompt: &Prompt, written: &mut dyn FnMut(&str)) -> Result<Answer> {
         self.task.check()?;
         self.model.ask(prompt, self.cancel, written)
+    }
+
+    /// The same for recordings.
+    pub fn hear(&self, sound: &Sound) -> Result<Vec<Heard>> {
+        self.task.check()?;
+        self.model.hear(sound, self.cancel)
     }
 
     pub fn may_read(&self, category: ReadCategory) -> bool {
@@ -147,6 +153,19 @@ impl Job<'_> {
                 let _ = self.ctx.call::<CancelExtraction>(Extraction { extraction });
             },
         )
+    }
+
+    /// The part of a recording from `start_ms` on.
+    pub fn sound(&self, item: &Item, start_ms: f64, longest_ms: f64) -> Result<media::Sound> {
+        if !self.may_read(ReadCategory::Contents) {
+            return Err(ErrorCode::ConsentRequired.into());
+        }
+        let params = SoundParams {
+            item: item.reference(),
+            start_ms,
+            longest_ms,
+        };
+        self.wait(move |ctx| ctx.call::<GetSound>(params), || {})
     }
 
     /// When the picture was taken, as the file tells.

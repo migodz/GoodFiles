@@ -2,8 +2,9 @@
 
 use super::aloud::Aloud;
 use super::failure::{self, Failure};
+use super::hearing::Ears;
 use crate::http::{Http, Method, Request};
-use crate::model::{Answer, Model, Part, Prompt};
+use crate::model::{Answer, Heard, Model, Part, Prompt, Sound};
 use crate::{schema, sse};
 use gf_contracts::ErrorCode;
 use gf_runtime::{CancelToken, Result};
@@ -16,10 +17,10 @@ use std::time::{Duration, Instant};
 /// Tokens for what a model thinks before it answers, which services count as part of the answer.
 pub const THINKING: u32 = 16_000;
 
-const ATTEMPTS: u32 = 4;
+pub(super) const ATTEMPTS: u32 = 4;
 /// Asking a service that wants a longer pause would keep the user waiting.
-const LONGEST_PAUSE: Duration = Duration::from_secs(30);
-const LONGEST_ERROR: usize = 64 << 10;
+pub(super) const LONGEST_PAUSE: Duration = Duration::from_secs(30);
+pub(super) const LONGEST_ERROR: usize = 64 << 10;
 
 type Attempt = std::result::Result<Answer, Failure>;
 
@@ -96,6 +97,8 @@ pub struct Service {
     /// First pause before another attempt.
     pub(super) pause: Duration,
     pub(super) known: Known,
+    /// `None` when nothing is known about how the service hears.
+    pub(super) ears: Option<Ears>,
 }
 
 /// The ways that worked last, so that later requests begin with them.
@@ -151,6 +154,14 @@ impl Model for Service {
             }
         }
         Err(ErrorCode::Internal.into())
+    }
+
+    fn hears(&self) -> bool {
+        self.ears.is_some()
+    }
+
+    fn hear(&self, sound: &Sound, cancel: &CancelToken) -> Result<Vec<Heard>> {
+        self.listen(sound, cancel)
     }
 }
 
@@ -354,7 +365,7 @@ pub fn read_all(mut body: impl Read, most: usize, cancel: &CancelToken) -> Resul
     }
 }
 
-fn rest(pause: Duration, cancel: &CancelToken) -> Result<()> {
+pub(super) fn rest(pause: Duration, cancel: &CancelToken) -> Result<()> {
     let end = Instant::now() + pause;
     loop {
         cancel.check()?;

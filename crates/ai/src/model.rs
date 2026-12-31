@@ -1,5 +1,6 @@
 //! What a language model has to offer, wherever it runs.
 
+use gf_contracts::ErrorCode;
 use gf_contracts::media::Picture;
 use gf_runtime::{CancelToken, Result};
 use serde_json::Value;
@@ -29,6 +30,21 @@ pub struct Answer {
     pub cut: bool,
 }
 
+/// A part of a recording: a complete WAV file, and the same in base64.
+pub struct Sound<'a> {
+    pub wav: &'a [u8],
+    pub base64: &'a str,
+}
+
+/// As the service told it, so nothing about it is certain. Times count from the beginning of the
+/// part.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Heard {
+    pub start_ms: Option<f64>,
+    pub end_ms: Option<f64>,
+    pub text: String,
+}
+
 /// Failures: `unauthorized`, `quotaExceeded`, `rateLimited` after a few attempts, `network`,
 /// `tooLarge` when the prompt does not fit, `outOfMemory`, `modelMissing`, `cancelled`, and
 /// `internal` for everything else, such as a refusal.
@@ -50,6 +66,16 @@ pub trait Model: Send + Sync {
         cancel: &CancelToken,
         written: &mut dyn FnMut(&str),
     ) -> Result<Answer>;
+
+    /// Whether [`Model::hear`] can work.
+    fn hears(&self) -> bool {
+        false
+    }
+
+    /// Writes down what is said. Also fails with `modelUnsupported`.
+    fn hear(&self, _sound: &Sound, _cancel: &CancelToken) -> Result<Vec<Heard>> {
+        Err(ErrorCode::ModelUnsupported.into())
+    }
 }
 
 /// Tokens that a picture of at most 512 pixels takes, at most.

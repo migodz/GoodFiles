@@ -3,7 +3,7 @@
 //! What a model writes only ever chooses among what the application offers. The user's decision
 //! is checked against the stored plan again, and nothing here changes a file.
 
-mod identity;
+pub mod identity;
 mod names;
 mod organise;
 mod rename;
