@@ -176,7 +176,7 @@ export class Visuals {
     } else if (names.size > 0) {
       for (const id of listing.find(new Set(names.keys()))) {
         const known = names.get(listing.entry(id)?.name ?? "");
-        if (known !== undefined && !this.#known.has(id)) this.#setRatio(id, known);
+        if (known !== undefined) this.#setRatio(id, known);
       }
     }
   }

@@ -198,6 +198,15 @@ test("only what is in sight is found", () => {
   }
 });
 
+test("a high picture is still found after something below it has changed", () => {
+  const ratios = (changed: number) => (row: number) =>
+    row === 99 ? 0.25 : row === 250 ? changed : 6;
+  const before = layOut(plan("masonry", { rows: 400, ratioOf: ratios(6) }));
+  const after = layOut(plan("masonry", { rows: 400, ratioOf: ratios(5) }), before);
+  const { y, height } = after.at(99);
+  expect(after.between(y + height - 1, y + height)).toContain(99);
+});
+
 test("up and down lead to the nearest item of the next line", () => {
   const rows = layOut(plan("rows"));
   for (let row = 0; row < rows.rows; row++) {
