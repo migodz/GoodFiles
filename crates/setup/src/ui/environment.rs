@@ -2,12 +2,16 @@
 
 use super::messages::Language;
 use super::theme::{self, Color, SystemColors, Theme, rgb};
+use std::time::Duration;
+use windows::Win32::Foundation::FILETIME;
 use windows::Win32::Globalization::GetUserDefaultUILanguage;
 use windows::Win32::Graphics::Gdi::{
     COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
     COLOR_WINDOW, COLOR_WINDOWTEXT, GetSysColor, SYS_COLOR_INDEX,
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
+use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
+use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 use windows::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
 use windows::Win32::UI::WindowsAndMessaging::{
     SPI_GETCLIENTAREAANIMATION, SPI_GETHIGHCONTRAST, SPI_GETKEYBOARDCUES,
@@ -64,6 +68,24 @@ pub fn reduces_motion() -> bool {
 /// The person wants to see always which letters press the controls.
 pub fn always_shows_keys() -> bool {
     parameter(SPI_GETKEYBOARDCUES, BOOL(0)).as_bool()
+}
+
+/// Since the start of this process.
+pub fn running_for() -> Duration {
+    let number =
+        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
+    let (mut start, mut a, mut b, mut c) = Default::default();
+    // SAFETY: the values live until the calls return.
+    let now = unsafe {
+        let _ = GetProcessTimes(GetCurrentProcess(), &mut start, &mut a, &mut b, &mut c);
+        GetSystemTimePreciseAsFileTime()
+    };
+    // In units of 100 nanoseconds.
+    Duration::from_nanos(
+        number(now)
+            .saturating_sub(number(start))
+            .saturating_mul(100),
+    )
 }
 
 fn prefers_dark() -> bool {

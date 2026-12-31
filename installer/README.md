@@ -283,7 +283,7 @@ cargo build --release --features simulate -p gf-setup
 goodfiles-setup --simulate install --measure times.json
 ```
 
-`startToFirstFrameMs` 与 `startToFirstPageMs` 为从进程启动到窗口出现、到首个页面完整显示的时间，`turns` 与 `progress` 为换页和进度变化期间的帧间隔（`intervalMs`）与绘制时间（`drawingMs`）。Wine 中的结果不能作为依据。
+`startToFirstFrameMs` 与 `startToFirstPageMs` 为从进程启动到窗口出现、到首个页面完整显示的时间，`turns` 与 `progress` 为换页和进度变化期间的帧间隔（`intervalMs`）、绘制时间（`drawingMs`）与绘制后等待 Windows 显示的时间（`waitingMs`）。`start` 依次列出启动的各个步骤，以及从进程启动到该步骤完成的时间。Wine 中的结果不能作为依据。
 
 ### 窗口
 
