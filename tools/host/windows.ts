@@ -45,7 +45,8 @@ const encoded = (script: string): string[] => [
   Buffer.from(script, "utf16le").toString("base64"),
 ];
 
-function powershell(script: string): unknown {
+/** Runs a script whose output is one JSON value. */
+export function powershell(script: string): unknown {
   return JSON.parse(execFileSync(PROGRAM, encoded(script), { encoding: "utf8", ...LIMIT }));
 }
 
