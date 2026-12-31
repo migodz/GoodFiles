@@ -122,7 +122,6 @@ fn a_transcript_belongs_to_the_file_as_it_is() {
     let world = hearing();
     let item = world.recording("a.m4a", &[(5_000, LOUD)]);
     heard(&world, &item);
-    exclude(&world, "private");
     // Another name is still the same file, and another file with the name is not.
     fs::rename(world.path("a.m4a"), world.path("b.m4a")).unwrap();
     let moved = ItemRef::Path {
