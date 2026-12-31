@@ -200,7 +200,8 @@ pub struct ListingSource {
     pub cached_at_ms: Option<TimestampMs>,
 }
 
-/// Adds up files and folders with everything inside. Links are counted, not followed.
+/// Adds up files and folders with everything inside. Links are counted, not followed. A file
+/// with several names counts once for each of them, as in File Explorer.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
 pub struct MeasureItems {
     /// Number chosen by the interface, unique in the window.
