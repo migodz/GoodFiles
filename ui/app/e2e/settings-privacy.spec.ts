@@ -103,6 +103,19 @@ test("a folder that cannot be excluded goes again, and a notice says so", async 
   await expect(folders(page)).toHaveCount(2);
 });
 
+test("folders are not counted while another page covers them", async ({ page }) => {
+  await start(page, "index-counts-slow");
+  await expect(folders(page)).toHaveCount(2);
+  await dialog(page).getByRole("button", { name: "查看" }).click();
+  await expect(heading(page)).toHaveText("操作记录");
+  // Long enough for both.
+  await page.waitForTimeout(2500);
+  await page.keyboard.press("Alt+ArrowLeft");
+  await expect(heading(page)).toHaveText("隐私与权限");
+  await expect(folders(page).first()).not.toContainText("个项目", { timeout: 1 });
+  await expect(folders(page)).toHaveText([/1,204 个项目$/, /36 个项目$/]);
+});
+
 test("a folder that is not there says so", async ({ page }) => {
   await start(page, "index-nested");
   await expect(folders(page)).toContainText(["未找到", "未找到"]);
