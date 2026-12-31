@@ -33,7 +33,10 @@ interface Props {
 /** Of what is selected, or of the folder itself. */
 export function FolderEntries({ at, onClose }: Props) {
   // Something else was chosen while this was read for the first time.
-  const [isLate] = useState(() => chosen().selection !== at.of.selection);
+  const [isLate] = useState(() => {
+    const { place, selection } = chosen();
+    return place !== at.of.place || selection !== at.of.selection;
+  });
   useEffect(() => {
     if (isLate) onClose();
   }, [isLate, onClose]);

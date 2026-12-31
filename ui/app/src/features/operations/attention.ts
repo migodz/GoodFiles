@@ -11,10 +11,11 @@ function count(event: Event): void {
   inputs++;
 }
 
+/** Not at the window: keys that are held back while a part is read end there, see core/later. */
 export function followAttention(): void {
   const options = { capture: true, passive: true };
-  addEventListener("pointerdown", count, options);
-  addEventListener("keydown", count, options);
+  document.addEventListener("pointerdown", count, options);
+  document.addEventListener("keydown", count, options);
 }
 
 export interface Moment {

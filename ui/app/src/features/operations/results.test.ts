@@ -94,9 +94,9 @@ test("undoing says what is there again, and redoing what was done again", () => 
     text: "operations.undone.version",
     values: { name: "表.xlsx" },
   });
-  // Into a folder that has the same name.
+  // An earlier version, or into a folder that has the same name.
   const folder = { ...version, sample: "图片", sampleKind: "folder", target: "D:\\图片" } as const;
-  expect(reversedText(ended(folder, { step: "undo" })).text).toBe("operations.redone.recycle");
+  expect(reversedText(ended(folder, { step: "undo" })).text).toBe("operations.undone.other");
   // Stopped after three names.
   const some = { kind: "rename", chosenItems: 10 } as const;
   expect(reversedText(ended(some, { step: "undo", doneItems: 3 })).values).toEqual({ count: 3 });

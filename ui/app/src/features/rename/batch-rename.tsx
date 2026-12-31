@@ -105,12 +105,11 @@ async function showRenamed(operation: Operation, outcome: Outcome): Promise<void
     notify({ kind: "info", text: "rename.stopped", values, ...undoable(outcome) });
     return;
   }
+  const isPartial = state === "partial" && doneItems > 0;
   const isDenied = failures.some(({ error }) => error.code === "accessDenied");
-  // That one offers to go on as an administrator.
-  if (state !== "partial" || doneItems === 0 || isDenied) {
-    tell(operation, outcome);
-    return;
-  }
+  // In a notice of its own that offers to go on as an administrator, beside the one to undo.
+  if (!isPartial || isDenied) tell(operation, outcome);
+  if (!isPartial) return;
   const values = { done: doneItems, failed: failedItems };
   notify({ kind: "error", text: "rename.partial", values, ...undoable(outcome) });
 }

@@ -328,8 +328,9 @@ export default {
     return {};
   },
   "shell.setClipboardText": () => ({}),
-  "shell.finishPaste": ({ effect }, host) => {
-    if (effect === "move") {
+  "shell.finishPaste": ({ version, effect }, host) => {
+    // Something else may have been cut meanwhile.
+    if (effect === "move" && version === clipboard.version) {
       clipboard = { ...clipboard, paths: [], version: clipboard.version + 1 };
       host.emit("shell.clipboardChanged", clipboard);
     }

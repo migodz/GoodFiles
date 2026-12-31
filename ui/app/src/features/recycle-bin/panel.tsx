@@ -117,7 +117,13 @@ function Fact({
         <Glyph size={16} aria-hidden />
         {label}
       </dt>
-      <dd data-wrap={wrap || undefined}>{children}</dd>
+      <dd data-wrap={wrap || undefined}>
+        {typeof children === "string" && !wrap ? (
+          <span {...tip(children, { cut: true })}>{children}</span>
+        ) : (
+          children
+        )}
+      </dd>
     </div>
   );
 }

@@ -152,7 +152,9 @@ export function reversedText(status: OperationStatus): Text {
   const again = status.step === "redo";
   const way = again ? "redone" : "undone";
   // Taking back what was restored puts it into the recycle bin again.
-  if (kind === "restore" && sample && sampleKind !== "folder" && nameOf(target ?? "") === sample) {
+  if (kind === "restore" && sample && nameOf(target ?? "") === sample) {
+    // Either an earlier version of the folder, or one that went into a folder of the same name.
+    if (sampleKind === "folder") return sentence(`${way}.other`);
     // An earlier version in the place of the file.
     return sentence(`${way}.version`, { name: shortName(sample) });
   }

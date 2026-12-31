@@ -295,3 +295,19 @@ test("a button that has no room in the panel is in its menu", async ({ page }) =
   await panel(page).getByRole("button", { name: "More actions" }).click();
   await expect(page.getByRole("menuitem", { name: "Delete permanently" })).toBeVisible();
 });
+
+test("more types than there is room for are cut with an ellipsis, and told in full", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await open(page);
+  await page.getByRole("grid").focus();
+  await page.keyboard.press("Control+a");
+  const types = panel(page).getByText(/^PDF|^Folder/);
+  await expect(types).toHaveCSS("text-overflow", "ellipsis");
+  const isCut = () => types.evaluate((each) => each.scrollWidth > each.clientWidth);
+  expect(await isCut()).toBe(true);
+  await types.hover();
+  const told = page.locator("[popover][aria-hidden='true']");
+  await expect(told).toHaveText((await types.textContent()) ?? "");
+});

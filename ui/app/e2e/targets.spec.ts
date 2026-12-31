@@ -162,3 +162,97 @@ for (const [what, open] of [
     await expect(dialog(page)).toHaveCount(0);
     expect(await sentTo(page, "library.assignTags")).toEqual([]);
   });
+
+const slowly = (page: Page, part: RegExp, ms: number) =>
+  page.route(part, async (route) => {
+    await new Promise((go) => setTimeout(go, ms));
+    await route.continue();
+  });
+
+test("whoever has gone on while the dialog about names is read again is told again", async ({
+  page,
+}) => {
+  let works = false;
+  await page.route(/conflict-dialog-.*\.js/, async (route) => {
+    if (!works) return route.abort();
+    await new Promise((go) => setTimeout(go, 700));
+    return route.continue();
+  });
+  await openFolder(page, { state: "conflicts", readAhead: false });
+  await copyAndPaste(page);
+  const review = page.getByRole("alert").getByRole("button", { name: "Review" });
+  await expect(review).toBeVisible();
+  works = true;
+  await review.click();
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("F2");
+  await page.keyboard.type("report");
+  await page.waitForTimeout(900);
+  await expect(dialog(page)).toHaveCount(0);
+  await expect(review).toBeVisible();
+  await expect(field(page)).toHaveValue("report.md");
+});
+
+for (const [what, goOn] of [
+  ["another item was selected", (page: Page) => row(page, "归档").click()],
+  [
+    "another place was opened",
+    (page: Page) =>
+      page.locator("[data-area=sidebar]").getByRole("button", { name: "Recycle Bin" }).click(),
+  ],
+] as const) {
+  test(`the menu does not open when ${what} while it was read`, async ({ page }) => {
+    await slowly(page, /folder-entries-.*\.js/, 700);
+    await openFolder(page, { readAhead: false });
+    if (what.startsWith("another item")) await row(page, "图片清单").click({ button: "right" });
+    else await page.getByRole("heading", { level: 1 }).click({ button: "right" });
+    await goOn(page);
+    await page.waitForTimeout(1000);
+    await expect(page.getByRole("menu")).toHaveCount(0);
+  });
+}
+
+test("a menu that could not be read opens the next time", async ({ page }) => {
+  let works = false;
+  await page.route(/folder-entries-.*\.js/, (route) => (works ? route.continue() : route.abort()));
+  await openFolder(page, { readAhead: false });
+  await row(page, "图片清单").click();
+  await page.keyboard.press("ContextMenu");
+  await expect(page.getByRole("alert")).toBeVisible();
+  works = true;
+  await page.keyboard.press("ContextMenu");
+  await expect(page.getByRole("menu")).toBeVisible();
+});
+
+test("keys that are held back while a command is read do not stop its question", async ({
+  page,
+}) => {
+  await slowly(page, /deletion-.*\.js/, 500);
+  await openFolder(page, { readAhead: false });
+  await row(page, "拍摄脚本").click();
+  await page.keyboard.press("Shift+Delete");
+  await page.keyboard.press("Tab");
+  await expect(dialog(page)).toContainText("拍摄脚本");
+});
+
+test("what was cut later cannot be moved twice, though the first has arrived", async ({ page }) => {
+  await openFolder(page, { state: "slow-operations", slow: "ops.start:1500" });
+  const cutInto = async (name: string) => {
+    const before = (await sentTo(page, "shell.setClipboard")).length;
+    await row(page, name).click();
+    await page.keyboard.press("Control+x");
+    await expect.poll(() => sentTo(page, "shell.setClipboard")).toHaveLength(before + 1);
+    await pasteInto();
+  };
+  const pasteInto = async () => {
+    await row(page, "归档").click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Paste", exact: true }).click();
+  };
+  await cutInto("图片清单");
+  await page.waitForTimeout(1200);
+  await cutInto("拍摄脚本");
+  await expect.poll(() => sentTo(page, "shell.finishPaste")).toHaveLength(1);
+  await pasteInto();
+  await expect(page.getByText(/^The items you cut are still being moved/)).toBeVisible();
+  expect(await started(page)).toHaveLength(2);
+});
