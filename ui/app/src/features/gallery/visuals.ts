@@ -1,5 +1,5 @@
 // Sizes and addresses of the pictures of a folder, asked for near the visible part first.
-import type { Listing, VisualInfo } from "@goodfiles/contracts";
+import { Attribute, type Listing, type VisualInfo } from "@goodfiles/contracts";
 import { call } from "../../core/bridge";
 import { askUntil } from "../../core/requests";
 
@@ -13,17 +13,42 @@ const AHEAD = 200;
 /** In folders with at most this many items everything is read, so that nothing moves later. */
 const ALL = 5000;
 
-/** Ratios of folders that were seen lately, for the way back to the same position. */
-const FOLDERS_KEPT = 8;
-const seen = new Map<string, Map<string, number>>();
+/** Entries that are compared with what is known in one go. The others follow in the next task. */
+const READ_AT_ONCE = 500;
+/** While one jump follows another, nothing is asked for. */
+const CALM_MS = 100;
 
-function ratiosOf(path: string): Map<string, number> {
-  const ratios = seen.get(path) ?? new Map<string, number>();
-  seen.delete(path);
-  seen.set(path, ratios);
-  const [oldest] = seen.keys();
-  if (seen.size > FOLDERS_KEPT && oldest !== undefined) seen.delete(oldest);
-  return ratios;
+/**
+ * Ratios of a folder that was seen lately, for the way back to the same position. By name as long
+ * as it is small, and then also right when files were added. All names of a large one take too
+ * long: there they belong to the entry numbers, if these names still do.
+ */
+interface Visit {
+  names: Map<string, number>;
+  large: { ratios: Float32Array; names: readonly (readonly [id: number, name: string])[] } | null;
+}
+const FOLDERS_KEPT = 8;
+const NAMES_COMPARED = 64;
+const visits = new Map<string, Visit>();
+
+function visitOf(path: string): Visit {
+  const visit = visits.get(path) ?? { names: new Map(), large: null };
+  visits.delete(path);
+  visits.set(path, visit);
+  const [oldest] = visits.keys();
+  if (visits.size > FOLDERS_KEPT && oldest !== undefined) visits.delete(oldest);
+  return visit;
+}
+
+/** From all parts of the folder, so that a file that is added or removed changes some of them. */
+function someNames(listing: Listing): [number, string][] {
+  const step = Math.max(listing.rows / NAMES_COMPARED, 1);
+  const names: [number, string][] = [];
+  for (let row = 0; row < listing.rows; row += step) {
+    const entry = listing.entryAt(Math.floor(row));
+    if (entry) names.push([entry.id, entry.name]);
+  }
+  return names;
 }
 
 interface Known {
@@ -31,6 +56,8 @@ interface Known {
   /** Of the file when it was asked for. */
   modifiedMs: number | null;
   size: number | null;
+  /** Pictures that are only online often have no thumbnail. */
+  online: boolean;
   /** `version` of the folder in which the file was compared last. */
   checked: number;
 }
@@ -43,31 +70,45 @@ const NONE: VisualInfo = {
   durationMs: null,
   approximate: false,
 };
+/** No file is the same as this. */
+const NOTHING: Known = {
+  info: NONE,
+  modifiedMs: Number.NaN,
+  size: null,
+  online: false,
+  checked: -1,
+};
 
-const ratio = ({ width, height }: VisualInfo) =>
-  width > 0 && height > 0 ? width / height : undefined;
+/** 0 when it is not known. */
+const ratio = ({ width, height }: VisualInfo) => (width > 0 && height > 0 ? width / height : 0);
+const isOnline = ({ attributes }: Entry) => (attributes & Attribute.cloudOnly) !== 0;
 
 export interface VisualsOptions {
   listing: Listing;
   path: string;
   /** Reading much of a slow location costs more than it helps. */
   slow: boolean;
-  /** Sizes are there for these rows, see `use`. */
+  /**
+   * Answers are there for these rows, and their sizes after `use`. Only the arrangements `rows`
+   * and `masonry` depend on them.
+   */
   arrived: (rows: readonly number[]) => void;
 }
 
 export class Visuals {
   readonly #options: VisualsOptions;
   readonly #known = new Map<number, Known>();
-  readonly #asked = new Map<AbortController, readonly number[]>();
+  /** Entry numbers of each request. Rows may be others when the answer comes. */
+  readonly #asked = new Map<AbortController, ReadonlySet<number>>();
   /** Being asked for, by entry number. */
   readonly #waiting = new Set<number>();
-  /** By name, for the next visit. */
-  readonly #remembered: Map<string, number>;
-  /** Names that were known when the folder was opened, and the sizes of their entries. */
-  readonly #names: ReadonlySet<string>;
-  readonly #earlier = new Map<number, number>();
-  #recalled = -1;
+  /** For the next visit, and from the one before. */
+  readonly #visit: Visit;
+  #recalls: boolean;
+  /** Too large for names. Stays so while it is filtered. */
+  #large = false;
+  /** In use, by entry number. 0 when it is not known. */
+  #ratios = new Float32Array();
   /** Their sizes are known, but not used before `use` is called. */
   readonly #withheld = new Set<number>();
   #version = 0;
@@ -77,11 +118,15 @@ export class Visuals {
   /** `version` of the folder for which everything is known. */
   #complete = -1;
   #closed = true;
+  /** When the visible rows were last far from those before. */
+  #jumped = Number.NEGATIVE_INFINITY;
+  /** Goes on asking. */
+  #later: ReturnType<typeof setTimeout> | undefined;
 
   constructor(options: VisualsOptions) {
     this.#options = options;
-    this.#remembered = ratiosOf(options.path);
-    this.#names = new Set(this.#remembered.keys());
+    this.#visit = visitOf(options.path);
+    this.#recalls = this.#visit.names.size > 0 || this.#visit.large !== null;
   }
 
   open(): void {
@@ -90,6 +135,8 @@ export class Visuals {
 
   close(): void {
     this.#closed = true;
+    clearTimeout(this.#later);
+    this.#later = undefined;
     for (const asked of this.#asked.keys()) asked.abort();
   }
 
@@ -100,33 +147,60 @@ export class Visuals {
   /** Width divided by height of the picture in a row, when it is known. */
   ratioOf = (row: number): number | undefined => {
     const id = this.#options.listing.idAt(row);
-    if (id === null) return undefined;
-    const info = this.#known.get(id)?.info;
-    if (info && !this.#withheld.has(id)) return ratio(info);
-    return this.#earlier.get(id);
+    return id === null ? undefined : this.#ratios[id] || undefined;
   };
 
-  /** Looks up the sizes from an earlier visit. For every `version` of the folder. */
-  recall(version: number): void {
-    if (this.#names.size === 0 || version === this.#recalled) return;
-    this.#recalled = version;
-    this.#earlier.clear();
+  #setRatio(id: number, value: number): void {
+    if (id >= this.#ratios.length) {
+      const longer = new Float32Array(Math.max(id + 1, this.#ratios.length * 2, 1024));
+      longer.set(this.#ratios);
+      this.#ratios = longer;
+    }
+    this.#ratios[id] = value;
+  }
+
+  /** Looks up the sizes from an earlier visit, until the folder has been read. */
+  recall(): void {
+    if (!this.#recalls) return;
     const { listing } = this.#options;
-    for (const id of listing.find(this.#names)) {
-      const known = this.#remembered.get(listing.entry(id)?.name ?? "");
-      if (known !== undefined) this.#earlier.set(id, known);
+    this.#recalls = !listing.complete;
+    const { names, large } = this.#visit;
+    this.#large ||= listing.rows > ALL;
+    if (this.#large) {
+      if (!large?.names.every(([id, name]) => listing.entry(id)?.name === name)) return;
+      this.#ratios = large.ratios.slice();
+      this.#recalls = false;
+      for (const [id, { info }] of this.#known) {
+        if (!this.#withheld.has(id)) this.#setRatio(id, ratio(info));
+      }
+    } else if (names.size > 0) {
+      for (const id of listing.find(new Set(names.keys()))) {
+        const known = names.get(listing.entry(id)?.name ?? "");
+        if (known !== undefined && !this.#known.has(id)) this.#setRatio(id, known);
+      }
     }
   }
 
   /** From now on `ratioOf` tells what has arrived for these rows, or for all. */
   use(rows?: readonly number[]): void {
     const { listing } = this.#options;
+    const visit = this.#visit;
+    this.#large ||= listing.rows > ALL;
     const ids = rows ? rows.map((row) => listing.idAt(row)) : [...this.#withheld];
     for (const id of ids) {
       const info = id !== null && this.#withheld.delete(id) && this.#known.get(id)?.info;
-      const known = info && ratio(info);
-      const name = known && listing.entry(id)?.name;
-      if (name) this.#remembered.set(name, known);
+      if (!info || id === null) continue;
+      const known = ratio(info);
+      this.#setRatio(id, known);
+      const name = !this.#large && listing.entry(id)?.name;
+      if (!name) continue;
+      if (known) visit.names.set(name, known);
+      else visit.names.delete(name);
+    }
+    if (!this.#large) visit.large = null;
+    else if (listing.complete && visit.large?.ratios !== this.#ratios) {
+      visit.names.clear();
+      visit.large = { ratios: this.#ratios, names: someNames(listing) };
     }
   }
 
@@ -146,7 +220,7 @@ export class Visuals {
     for (let row = from; row < Math.min(to, listing.rows); row++) {
       const entry = listing.entryAt(row);
       if (!entry || entry.kind === "folder" || this.#known.has(entry.id)) continue;
-      if (!this.#earlier.has(entry.id)) return false;
+      if (!this.#ratios[entry.id]) return false;
     }
     return true;
   }
@@ -157,6 +231,13 @@ export class Visuals {
 
   /** The rows that are visible now. `folders` rows at the beginning are folders. */
   want(from: number, to: number, version: number, folders: number): void {
+    if (from >= this.#to + AHEAD || to <= this.#from - AHEAD) {
+      const now = performance.now();
+      const calm = now - this.#jumped >= CALM_MS;
+      this.#jumped = now;
+      clearTimeout(this.#later);
+      this.#later = calm ? undefined : this.#after(CALM_MS);
+    }
     this.#from = from;
     this.#to = to;
     this.#version = version;
@@ -164,7 +245,17 @@ export class Visuals {
     this.#next();
   }
 
-  /** Asks again for one whose address does not work any more. */
+  #after(ms: number): ReturnType<typeof setTimeout> {
+    return setTimeout(() => {
+      this.#later = undefined;
+      this.#next();
+    }, ms);
+  }
+
+  /**
+   * Asks again for one whose address does not work any more. The new one may not work either, so
+   * whoever shows the picture has to limit how often.
+   */
   again(id: number): void {
     const known = this.#known.get(id);
     if (!known) return;
@@ -175,14 +266,28 @@ export class Visuals {
     this.#next();
   }
 
+  /** There is nothing to find out about this row any more. */
+  #isChecked(row: number): boolean {
+    const id = this.#options.listing.idAt(row);
+    if (id === null || this.#waiting.has(id)) return true;
+    return this.#known.get(id)?.checked === this.#version;
+  }
+
   #needs(row: number): boolean {
     const id = this.#options.listing.idAt(row);
-    if (id === null || this.#waiting.has(id)) return false;
+    if (id === null || this.#isChecked(row)) return false;
     const known = this.#known.get(id);
-    if (known?.checked === this.#version) return false;
     const entry = this.#options.listing.entry(id);
-    if (!entry || entry.kind === "folder") return false;
-    if (known?.modifiedMs === entry.modifiedMs && known.size === entry.size) {
+    if (!entry) return false;
+    if (entry.kind === "folder") {
+      this.#known.set(id, { ...NOTHING, checked: this.#version });
+      return false;
+    }
+    const same =
+      known?.modifiedMs === entry.modifiedMs &&
+      known.size === entry.size &&
+      known.online === isOnline(entry);
+    if (same) {
       known.checked = this.#version;
       return false;
     }
@@ -209,15 +314,24 @@ export class Visuals {
   }
 
   #next(): void {
-    if (this.#closed || this.#complete === this.#version) return;
+    if (this.#closed || this.#later !== undefined || this.#complete === this.#version) return;
     this.#giveUp();
     if (this.#asked.size >= AT_ONCE) return;
     const batch = new Set<number>();
+    let read = 0;
     for (const row of this.#inOrder()) {
+      if (this.#isChecked(row)) continue;
       if (this.#needs(row)) batch.add(row);
+      // Not read yet.
+      else if (!this.#isChecked(row)) continue;
       if (batch.size === BATCH) break;
+      if (++read === READ_AT_ONCE) {
+        this.#later = this.#after(0);
+        break;
+      }
     }
     if (batch.size === 0) {
+      if (this.#later !== undefined) return;
       if (this.#asked.size === 0 && this.#readsAll) this.#complete = this.#version;
       return;
     }
@@ -231,15 +345,18 @@ export class Visuals {
     let missing = false;
     for (let row = this.#from; row < this.#to && !missing; row++) missing = this.#needs(row);
     if (!missing) return;
-    const near = (row: number) => row >= this.#from - AHEAD && row < this.#to + AHEAD;
-    for (const [asked, rows] of this.#asked) if (!rows.some(near)) asked.abort();
+    const { listing } = this.#options;
+    const near = listing.ids(Math.max(this.#from - AHEAD, 0), this.#to + AHEAD);
+    for (const [asked, ids] of this.#asked) {
+      if (!near.some((id) => ids.has(id))) asked.abort();
+    }
   }
 
   async #ask(rows: readonly number[]): Promise<void> {
     const { listing } = this.#options;
     const entries = rows.map((row) => listing.entryAt(row)).filter((entry) => entry !== null);
     const left = new AbortController();
-    this.#asked.set(left, rows);
+    this.#asked.set(left, new Set(entries.map(({ id }) => id)));
     for (const { id } of entries) this.#waiting.add(id);
     const version = this.#version;
     const over = () => {
@@ -264,25 +381,42 @@ export class Visuals {
     const given = !left.signal.aborted;
     over();
     if (this.#closed) return;
-    // Without an answer the type icons stay; asked again when the folder is read anew.
-    if (found || given) this.#take(entries, found, version);
+    if (found) this.#take(rows, entries, found, version);
+    else if (given) this.#fail(entries, version);
     this.#next();
   }
 
-  #take(entries: readonly Entry[], found: readonly VisualInfo[] | null, version: number): void {
-    entries.forEach(({ id, modifiedMs, size }, i) => {
-      const info = found?.[i] ?? NONE;
-      this.#known.set(id, { info, modifiedMs, size, checked: version });
+  #take(
+    asked: readonly number[],
+    entries: readonly Entry[],
+    found: readonly VisualInfo[],
+    version: number,
+  ): void {
+    entries.forEach((entry, i) => {
+      const { id, modifiedMs, size } = entry;
+      const info = found[i] ?? NONE;
+      this.#known.set(id, { info, modifiedMs, size, online: isOnline(entry), checked: version });
       this.#withheld.add(id);
     });
-    const ids = new Set(entries.map(({ id }) => id));
-    // The order may have changed while the answer was on its way.
-    const rows: number[] = [];
     const { listing } = this.#options;
-    for (let row = 0; row < listing.rows && rows.length < ids.size; row++) {
-      const id = listing.idAt(row);
-      if (id !== null && ids.has(id)) rows.push(row);
+    const ids = new Set(entries.map(({ id }) => id));
+    let rows = asked.filter((row) => ids.has(listing.idAt(row) ?? -1));
+    // The order has changed while the answer was on its way.
+    if (rows.length < ids.size) {
+      rows = [];
+      listing.ids().forEach((id, row) => {
+        if (ids.has(id)) rows.push(row);
+      });
     }
     this.#options.arrived(rows);
+  }
+
+  /** What is known stays, and otherwise the type icon. Asked again when the folder changes. */
+  #fail(entries: readonly Entry[], version: number): void {
+    for (const { id } of entries) {
+      const info = this.#known.get(id)?.info ?? NONE;
+      this.#known.set(id, { ...NOTHING, info, checked: version });
+    }
+    this.#options.arrived([]);
   }
 }
