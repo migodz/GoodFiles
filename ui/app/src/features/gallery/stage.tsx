@@ -116,6 +116,7 @@ export function Stage(props: Props) {
   /** Where the page put the position last. */
   const own = useRef(-1);
   const held = useRef<Held | null>(null);
+  const arranged = useRef(arrangement);
   const visible = useRef({ from: 0, to: 0 });
   const revealed = useRef<Reveal>(null);
 
@@ -191,7 +192,13 @@ export function Stage(props: Props) {
     const topNow = () => view.getBoundingClientRect().top - stage.getBoundingClientRect().top;
 
     if (layoutRef.current !== layout) {
-      const keep = holds.current ?? held.current;
+      let keep = holds.current ?? held.current;
+      const chosen = chosenIn(listing);
+      if (arranged.current !== arrangement && chosen !== null && keep?.id !== chosen) {
+        // The tools are above the items, so whoever uses them has often scrolled away from it.
+        keep = { id: chosen, share: 0.5, at: view.clientHeight / 2 };
+      }
+      arranged.current = arrangement;
       holds.current = null;
       layoutRef.current = layout;
       const row = keep ? listing.rowOf(keep.id) : -1;
@@ -217,7 +224,7 @@ export function Stage(props: Props) {
       }
     }
     update();
-  }, [layout, reveal, update, listing, layoutRef, holds]);
+  }, [layout, arrangement, reveal, update, listing, layoutRef, holds]);
 
   // Sizes change the layout only where that disturbs nobody.
   const pending = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -334,6 +341,13 @@ export function Stage(props: Props) {
   );
 }
 
+/** Where the keyboard is, if that item is selected. */
+function chosenIn(listing: Listing): number | null {
+  const { current, selection } = useFolder.getState();
+  const id = listing.idAt(current);
+  return id !== null && selection.has(id) ? id : null;
+}
+
 /** The selected item, or else the first one that is seen completely. */
 function heldIn(
   layout: Layout,
@@ -341,10 +355,9 @@ function heldIn(
   seen: readonly number[],
   top: number,
 ): Held | null {
-  const { current, selection } = useFolder.getState();
-  const chosen = listing.idAt(current);
+  const chosen = chosenIn(listing);
   const row =
-    seen.find((each) => each === current && chosen !== null && selection.has(chosen)) ??
+    seen.find((each) => chosen !== null && listing.idAt(each) === chosen) ??
     seen.find((each) => layout.at(each).y >= top) ??
     seen[0];
   const id = row === undefined ? null : listing.idAt(row);
