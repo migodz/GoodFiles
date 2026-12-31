@@ -32,8 +32,13 @@ const NEXT_MS = 300;
 /** What the keyboard moves to scrolls into view first. That does not take its tooltip away. */
 const ARRIVE_MS = 200;
 
-const isCut = (element: Element) =>
-  [element, ...element.querySelectorAll("*")].some((each) => each.scrollWidth > each.clientWidth);
+/** Whether some of the text in it does not fit. */
+export const isCut = (element: Element) =>
+  [element, ...element.querySelectorAll("*")].some(
+    (each) =>
+      each.scrollWidth > each.clientWidth ||
+      (each.scrollHeight > each.clientHeight && getComputedStyle(each).webkitLineClamp !== "none"),
+  );
 
 /**
  * One element shows the tooltips of the whole window, so that buttons and rows cost nothing.
@@ -99,6 +104,8 @@ export function Tooltips() {
       focusout: () => goTo(null),
       [ASK]: (event) => {
         arrived = performance.now();
+        // Again also for the same one, because the key before took it away.
+        target = null;
         goTo(tipAt(event));
       },
       // The press says enough. It comes back when the pointer has been elsewhere.

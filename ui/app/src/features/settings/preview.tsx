@@ -4,7 +4,7 @@ import { Play } from "@phosphor-icons/react";
 import { type ReactNode, useEffect, useState } from "react";
 import { call, HostError } from "../../core/bridge";
 import { useText } from "../../core/environment";
-import { showError, showNotice } from "../../core/notice";
+import { notify, showError } from "../../core/notice";
 import { setSetting, useSetting } from "../../core/settings";
 import { previewTypes, storedAs } from "./entries";
 import own from "./preview.module.css";
@@ -157,7 +157,7 @@ function Cache() {
       const size = bytes(Math.max((info?.bytes ?? 0) - left.bytes, 0));
       setCleared(true);
       setInfo(left);
-      showNotice({ kind: "success", text: `${name}.cleared`, values: { size } });
+      notify({ kind: "success", text: `${name}.cleared`, values: { size } });
     } catch (error) {
       showError(error, `${name}.failed`);
       // Some of it may be gone.

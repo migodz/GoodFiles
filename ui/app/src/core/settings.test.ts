@@ -1,7 +1,7 @@
 import { beforeEach, expect, test } from "vitest";
 import { connect, type Transport } from "./bridge";
 import { installFeatures } from "./feature";
-import { useNotice } from "./notice";
+import { useNotices } from "./notice";
 import { loadSettings, setSetting, useSettings } from "./settings";
 
 /** Answers only when it is told to, as a slow disk does. */
@@ -28,7 +28,7 @@ beforeEach(async () => {
   const loaded = loadSettings();
   receive.message({ id: requests.shift()?.id, result: { values: {} } });
   await loaded;
-  useNotice.setState({ notice: null, open: false });
+  useNotices.setState({ notices: [] });
 });
 
 test("when several changes fail, what is stored returns, and not one of them", async () => {
@@ -39,11 +39,11 @@ test("when several changes fail, what is stored returns, and not one of them", a
   await settled();
   // The newer one may still succeed.
   expect(color()).toBe("blue");
-  expect(useNotice.getState().open).toBe(false);
+  expect(useNotices.getState().notices).toEqual([]);
   answer(false);
   await settled();
   expect(color()).toBe("red");
-  expect(useNotice.getState().open).toBe(true);
+  expect(useNotices.getState().notices).toHaveLength(1);
 });
 
 test("a change that fails returns to the one stored before it", async () => {

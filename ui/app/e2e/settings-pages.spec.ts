@@ -483,9 +483,7 @@ test("the cache can be cleared once, and says how much that was", async ({ page 
   const clear = cache.getByRole("button", { name: "清除缓存" });
   // The second press comes while the first one is still at work.
   await clear.dblclick();
-  await expect(dialog(page).getByRole("status").last()).toContainText(
-    "缓存已清除，释放 286 MB 空间",
-  );
+  await expect(dialog(page).getByRole("log")).toContainText("缓存已清除，释放 286 MB 空间");
   await expect(cache).toContainText("0 B，上限 1 GB");
   await expect(clear).toHaveAttribute("aria-disabled", "true");
   await expect(clear).toBeFocused();

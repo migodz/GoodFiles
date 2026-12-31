@@ -1,3 +1,8 @@
+const HELD = new Set(["Shift", "Control", "Alt", "AltGraph", "Meta"]);
+
+/** Does nothing on its own, and can be held down while the mouse is used. */
+export const isHeld = (key: string): boolean => HELD.has(key);
+
 /** The last thing that was done in this window: with a key or not, and where the pointer is. */
 export const lastInput = { byKey: false, x: Number.NaN, y: Number.NaN };
 
@@ -5,8 +10,8 @@ if (typeof window !== "undefined") {
   const options = { capture: true, passive: true };
   addEventListener(
     "keydown",
-    () => {
-      lastInput.byKey = true;
+    ({ key }) => {
+      if (!isHeld(key)) lastInput.byKey = true;
     },
     options,
   );
