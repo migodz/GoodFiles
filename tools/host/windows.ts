@@ -130,6 +130,14 @@ export function moveWindow(
   ConvertTo-Json`);
 }
 
+/** The processes that a process has started and that still run. */
+export const childProcesses = (pid: number): number[] =>
+  powershell(`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$found = Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${pid}'
+ConvertTo-Json -InputObject @($found | ForEach-Object { $_.ProcessId })`) as number[];
+
 export interface Raiser {
   /** Says which application to wait for. Its first window is raised as soon as it appears. */
   raise(pid: number): void;

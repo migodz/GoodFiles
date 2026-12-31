@@ -1,6 +1,7 @@
 //! Which windows there are: those of the last run, those that later starts ask for, the one that
 //! stays ready in the background, and what is kept when they close.
 
+use super::leaving::Reason;
 use super::location::resolve_soon;
 use super::opening::{Hears, Opening};
 use super::{Problem, Window, Windows, show_error, windows};
@@ -24,7 +25,9 @@ const ADDRESS_PATIENCE: Duration = Duration::from_millis(300);
 
 /// Opens one more window. Call on the window thread.
 pub fn open_another(path: Option<String>) {
-    if let Some(windows) = windows() {
+    // The page may have asked while its window was closing.
+    if let Some(windows) = windows().filter(|windows| !windows.leaving.get()) {
+        windows.stay();
         let location = path.map(|path| Location {
             path: Some(path),
             select: Vec::new(),
@@ -52,6 +55,10 @@ pub unsafe fn handed_over(l: LPARAM) -> bool {
     let Some(request) = (unsafe { instance::received(l) }) else {
         return false;
     };
+    if request.quit && windows.transfers.unfinished() {
+        // Who asks tries again for some time.
+        return false;
+    }
     if request.quit {
         // Who starts from now on waits for the end.
         windows.accepting.set(false);
@@ -106,7 +113,7 @@ impl Windows {
         let windows = self.all();
         let hidden = windows.iter().all(|it| it.contents.background.get());
         if !prefs.background && hidden && !windows.is_empty() {
-            self.quit();
+            self.quit(Reason::Unneeded);
         } else {
             self.open_rest();
         }
@@ -140,16 +147,21 @@ impl Windows {
     /// Carries out what a later start asked for.
     fn requested(&self, request: Request) {
         if request.quit {
-            self.quit();
+            self.quit(Reason::Replaced);
         } else if !request.background {
             self.show(request.locations, request.new_window);
         }
     }
 
-    pub fn show(&self, mut locations: Vec<Location>, new_window: bool) {
-        // Asked for after the last window went; see `promise`.
+    /// The last window may have gone after this was asked for; see `promise`.
+    fn stay(&self) {
         self.leaving.set(false);
+        self.ends_later.set(false);
         self.accepting.set(true);
+    }
+
+    pub fn show(&self, mut locations: Vec<Location>, new_window: bool) {
+        self.stay();
         let apart = new_window || self.prefs().folders_in_windows;
         if let Some(window) = self.background_window() {
             let rest = match apart && locations.len() > 1 {
@@ -214,6 +226,7 @@ impl Windows {
             });
             let mut known: Vec<_> = known.collect();
             let task = move |windows: &Self| {
+                windows.stay();
                 let hidden = windows
                     .get(id)
                     .filter(|window| !window.contents.shown.get());
@@ -279,17 +292,24 @@ impl Windows {
 
     /// Closes a window. When it is the last one, another one gets ready in the background, so
     /// that the next start shows it at once. A new page begins without what the old one had
-    /// collected in memory.
+    /// collected in memory. File operations go on in any case.
     pub(super) fn close(&self, window: &Window) {
+        let unfinished = self.transfers.unfinished();
+        let hidden = window.contents.background.get();
         // Who asks the hidden window to close wants the application to end.
-        let last = !window.contents.background.get()
-            && self.all().iter().all(|other| other.id == window.id);
+        if hidden && unfinished {
+            self.ends_later.set(true);
+            return;
+        }
+        let last = !hidden && self.all().iter().all(|other| other.id == window.id);
         if last {
             self.save();
         } else {
             self.expect_save();
         }
-        if last && window.ready.get() && self.prefs().background {
+        let stays = self.prefs().background;
+        if last && (unfinished || window.ready.get() && stays) {
+            self.ends_later.set(!stays);
             // SAFETY: a plain call on a live window.
             let _ = unsafe { ShowWindow(window.handle, SW_HIDE) };
             let _ = self.open(Opening {
@@ -302,19 +322,12 @@ impl Windows {
         destroy(window);
     }
 
-    /// Ends the application and keeps all windows for the next start.
-    pub fn quit(&self) {
-        self.save();
-        self.leaving.set(true);
-        self.accepting.set(false);
-        for window in self.all() {
-            destroy(&window);
-        }
-    }
-
-    /// Ends the message loop when nothing is open and nothing is promised.
+    /// Ends the message loop when nothing is open, promised or unfinished.
     pub fn end_when_empty(&self) {
-        if self.open.borrow().is_empty() && self.promises.get() == 0 && !self.ended.get() {
+        let busy = self.promises.get() != 0
+            || (self.transfers.unfinished() && !self.must_end.get())
+            || self.ended.get();
+        if self.open.borrow().is_empty() && !busy {
             self.leaving.set(true);
             self.accepting.set(false);
             // SAFETY: posts a message to this thread.
@@ -335,6 +348,7 @@ impl Windows {
         let _ = unsafe { KillTimer(Some(self.dispatcher), SAVE_TIMER) };
         self.save_expected.set(false);
         if self.leaving.get() {
+            // All windows were stored, and now they close one after the other.
             return;
         }
         let mut open = self.all();
@@ -348,23 +362,19 @@ impl Windows {
             self.store.save(Saved { windows: saved });
         }
     }
-
-    /// Windows ends the session; the process can be gone right after this.
-    pub fn session_ends(&self) {
-        self.save();
-        self.store.finish(Duration::from_secs(1));
-    }
 }
 
 fn keep_promise(task: impl FnOnce(&Windows)) {
     if let Some(windows) = windows() {
-        task(&windows);
+        if !windows.must_end.get() {
+            task(&windows);
+        }
         windows.promises.set(windows.promises.get() - 1);
         windows.end_when_empty();
     }
 }
 
-fn destroy(window: &Window) {
+pub(super) fn destroy(window: &Window) {
     // SAFETY: a plain call on a window of this thread.
     let _ = unsafe { DestroyWindow(window.handle) };
 }
@@ -383,7 +393,6 @@ mod tests {
     use super::*;
     use crate::window::tests::{TestWindows, exists, folder, visible};
     use serde_json::{Value, json};
-    use windows::Win32::Foundation::WPARAM;
 
     fn sessions(test: &TestWindows) -> Vec<Option<Value>> {
         test.stored().into_iter().map(|w| w.session).collect()
@@ -452,7 +461,7 @@ mod tests {
 
         // The setting can also change while only the hidden window is there.
         assert!(test.ends());
-        test.windows.leaving.set(false);
+        test.windows.stay();
         test.windows.set_prefs(Prefs::default());
         closed_with(&test, json!(1));
         test.windows.set_prefs(prefs);
@@ -479,7 +488,7 @@ mod tests {
         assert_eq!(sessions(&test), numbers(&[1, 2]));
         // Ending the application keeps all of them, as they are now.
         first.contents.session.replace(Some(json!(4)));
-        test.windows.quit();
+        test.windows.quit(Reason::Unneeded);
         assert!(test.windows.all().is_empty());
         assert_eq!(sessions(&test), numbers(&[4, 2]));
     }
@@ -652,17 +661,6 @@ mod tests {
     }
 
     #[test]
-    fn the_end_of_the_session_stores_what_is_open() {
-        let test = TestWindows::new("session", Prefs::default());
-        let window = test.open(Some(json!(1)));
-        // SAFETY: a plain call on a live window.
-        unsafe { SendMessageW(window.handle, WM_ENDSESSION, Some(WPARAM(1)), None) };
-        // Already on the disk: the process may be gone now.
-        let saved = crate::state::load(&test.file).saved;
-        assert_eq!(saved.windows[0].session, Some(json!(1)));
-    }
-
-    #[test]
     fn a_hidden_window_that_fails_says_nothing() {
         let test = TestWindows::new("hidden", Prefs::default());
         let prepared = closed_with(&test, json!(1));
@@ -672,6 +670,8 @@ mod tests {
         assert!(!exists(&prepared));
         assert!(test.ends());
         assert!(test.windows.failure.borrow().is_none());
+        // The application had started long before.
+        assert!(!test.windows.start_failed());
     }
 
     #[test]

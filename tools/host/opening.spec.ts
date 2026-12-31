@@ -1,10 +1,10 @@
 // How the application starts, what it keeps, and how it stays ready, in the real application.
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
 import { appPath, launch, newDataFolder, type RunningApp, request, startAgain } from "./launch";
-import { appWindows, moveWindow } from "./windows";
+import { appWindows, childProcesses, moveWindow } from "./windows";
 
 const exe = appPath();
 /**
@@ -36,6 +36,14 @@ test.afterEach(async () => {
 });
 
 const visible = (pid: number) => appWindows(pid).filter((window) => window.visible);
+
+const running = (pid: number): boolean => {
+  try {
+    return process.kill(pid, 0);
+  } catch {
+    return false;
+  }
+};
 
 /** Collects the events of one name that reach a page. */
 const listen = (page: Page, name: string) =>
@@ -101,6 +109,38 @@ test("windows come back at their place with their tabs", async () => {
   await expect
     .poll(() => visible(app?.pid ?? 0)[0])
     .toMatchObject({ left: 60, top: 40, width: 900, height: 620 });
+});
+
+test("windows come back with their tabs after the application was ended by force", async () => {
+  app = await launch({ exe, data });
+  const { page, pid } = app;
+  const [first] = visible(pid);
+  if (!first) throw new Error("The application has no window");
+  await request(page, "app.start", {});
+  moveWindow(first.handle, 60, 40, 900, 620);
+  const session = { tabs: [{ location: folder }] };
+  await request(page, "app.saveSession", { session });
+  const stored = () => {
+    try {
+      return JSON.parse(readFileSync(join(data, "windows.json"), "utf8")).windows[0];
+    } catch {
+      return undefined;
+    }
+  };
+  // Nothing closes in good order below, so it has to be on the disk already.
+  const placement = { left: 60, top: 40, width: 900, height: 620 };
+  await expect.poll(stored).toMatchObject({ session, placement });
+
+  const parts = childProcesses(pid);
+  expect(parts.length).toBeGreaterThan(0);
+  process.kill(pid, "SIGKILL");
+  app = undefined;
+  // WebView2 lets go of its folder a moment later.
+  await expect.poll(() => [pid, ...parts].filter(running), { timeout: 15_000 }).toEqual([]);
+
+  app = await launch({ exe, data });
+  expect(visible(app.pid)).toMatchObject([{ ...placement, maximized: false }]);
+  expect((await request(app.page, "app.start", {})).session).toEqual(session);
 });
 
 test("after the last window closes, the next one appears from the background", async () => {
@@ -191,13 +231,12 @@ test("without the background, closing the last window ends the application", asy
   const { page, pid } = app;
   await request(page, "app.windowAction", { action: "close" }).catch(() => undefined);
   await expect.poll(() => appWindows(pid)).toHaveLength(0);
-  const running = () => {
-    try {
-      return process.kill(pid, 0);
-    } catch {
-      return false;
-    }
-  };
-  await expect.poll(running).toBe(false);
+  await expect.poll(() => running(pid)).toBe(false);
   app = undefined;
+});
+
+test("the uninstaller can take the registration back without a window", async () => {
+  expect(await startAgain(exe, data, ["--remove-integration"])).toBe(0);
+  // It has not started the application: nothing was stored, not even by WebView2.
+  expect(readdirSync(data)).toEqual([]);
 });

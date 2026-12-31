@@ -3,6 +3,7 @@
 //! the outbox.
 
 mod frame;
+mod leaving;
 mod lifetime;
 mod location;
 mod notice;
@@ -11,16 +12,19 @@ mod overlay;
 mod placement;
 
 pub use frame::set_maximize_button;
+pub use leaving::transfers_finished;
 pub use lifetime::{open_another, set_prefs};
 pub use opening::{answer_start, save_session};
 
 use crate::outbox::{Outbox, Outgoing, WM_OUTBOX};
 use crate::prefs::Prefs;
 use crate::state::{SavedWindow, Store};
+use crate::transfers::Transfers;
 use crate::webview::{self, Environment, Listener, Pages, ResourceQuestion, WebView};
 use crate::{colors, environment};
 use gf_contracts::app::WindowAction;
 use gf_runtime::{NativeWindow, Runtime, WindowId, perf};
+use leaving::Reason;
 use notice::{Reactions, Wait};
 use opening::Opening;
 use std::cell::{Cell, OnceCell, RefCell};
@@ -147,6 +151,7 @@ pub struct Windows {
     outbox: Arc<Outbox>,
     pages: Rc<Pages>,
     store: Store,
+    transfers: Transfers,
     save_expected: Cell<bool>,
     /// `None` until they were read.
     prefs: Cell<Option<Prefs>>,
@@ -154,8 +159,15 @@ pub struct Windows {
     rest: RefCell<Vec<SavedWindow>>,
     /// Counts how often a window was activated.
     clock: Cell<u32>,
-    /// The application is ending; nothing is stored any more.
+    /// The application is ending, unless somebody has asked for something before. Nothing is
+    /// stored any more.
     leaving: Cell<bool>,
+    /// What was asked for before does not count any more either.
+    must_end: Cell<bool>,
+    /// Nobody needs the application, but it stays until the file operations are over.
+    ends_later: Cell<bool>,
+    /// Windows shows the person that file operations keep it from ending the session.
+    blocking: Cell<bool>,
     /// Later starts can hand over what they were asked for.
     accepting: Cell<bool>,
     /// Requests that were accepted and are not carried out yet.
@@ -171,6 +183,14 @@ pub struct Windows {
     /// The message loop is over; only the box with an error may follow.
     ended: Cell<bool>,
     failure: RefCell<Option<windows::core::Error>>,
+    /// The start failed in the background, where nobody is told.
+    failed_unseen: Cell<bool>,
+}
+
+/// What must not be lost when the application ends.
+pub struct Kept {
+    pub store: Store,
+    pub transfers: Transfers,
 }
 
 struct Window {
@@ -196,7 +216,7 @@ impl Windows {
     pub fn new(
         start: Start,
         pages: Pages,
-        store: Store,
+        kept: Kept,
         name: &str,
     ) -> webview2_com::Result<Rc<Self>> {
         start.reaches("WebView2");
@@ -243,12 +263,16 @@ impl Windows {
             dispatcher,
             outbox,
             pages: Rc::new(pages),
-            store,
+            store: kept.store,
+            transfers: kept.transfers,
             save_expected: Cell::new(false),
             prefs: Cell::new(None),
             rest: RefCell::default(),
             clock: Cell::new(0),
             leaving: Cell::new(false),
+            must_end: Cell::new(false),
+            ends_later: Cell::new(false),
+            blocking: Cell::new(false),
             accepting: Cell::new(true),
             promises: Cell::new(0),
             runtime: OnceCell::new(),
@@ -259,6 +283,7 @@ impl Windows {
             first_wait: RefCell::new(wait),
             ended: Cell::new(false),
             failure: RefCell::new(None),
+            failed_unseen: Cell::new(false),
         });
         let _ = WINDOWS.with(|cell| cell.set(this.clone()));
         webview::start_environment(|result| {
@@ -421,7 +446,10 @@ impl Windows {
             keep_error(error.to_string());
             self.outbox.push(Outgoing::Do(Box::new(|| {
                 if let Some(windows) = self::windows() {
-                    windows.quit();
+                    windows
+                        .failed_unseen
+                        .set(!windows.started.load(Ordering::Relaxed));
+                    windows.quit(Reason::Unneeded);
                 }
             })));
             return;
@@ -444,7 +472,12 @@ impl Windows {
             self.outbox.push(Outgoing::Do(Box::new(move || {
                 let Some(windows) = windows() else { return };
                 match windows.get(id) {
-                    Some(window) if hidden(&window) => windows.close(&window),
+                    Some(window) if hidden(&window) => {
+                        windows
+                            .failed_unseen
+                            .set(!windows.started.load(Ordering::Relaxed));
+                        lifetime::destroy(&window);
+                    }
                     // Somebody has asked for it in the meantime.
                     _ => windows.window_failed(id, &error),
                 }
@@ -523,6 +556,11 @@ impl Windows {
             // SAFETY: a plain call on a window of this thread.
             let _ = unsafe { DestroyWindow(window.handle) };
         }
+    }
+
+    /// For the exit code, after `run` has not reported an error.
+    pub fn start_failed(&self) -> bool {
+        self.failed_unseen.get()
     }
 
     pub fn run(&self) -> webview2_com::Result<()> {
@@ -627,7 +665,9 @@ pub fn act(window: NativeWindow, action: WindowAction) {
         match action {
             WindowAction::Ready => {
                 window.ready.set(true);
-                windows.started.store(true, Ordering::Relaxed);
+                if !windows.started.swap(true, Ordering::Relaxed) {
+                    crate::app::confirm_start();
+                }
                 window.page_ready();
             }
             WindowAction::Minimize => {
@@ -928,8 +968,12 @@ unsafe extern "system" fn window_procedure(
                     return LRESULT(0);
                 }
             }
-            WM_ENDSESSION if w.0 != 0 => {
-                windows().inspect(|windows| windows.session_ends());
+            WM_QUERYENDSESSION => {
+                let may_end = windows().is_none_or(|windows| windows.may_end(handle, l));
+                return LRESULT(may_end.into());
+            }
+            WM_ENDSESSION => {
+                windows().inspect(|windows| windows.session_ends(handle, w, l));
                 return LRESULT(0);
             }
             WM_SETFOCUS => {
@@ -1311,11 +1355,15 @@ mod tests {
             outbox: Arc::default(),
             pages: Rc::new(Pages::Folder(Default::default())),
             store: Store::new(std::env::temp_dir().join(file), &Default::default()),
+            transfers: Transfers::default(),
             save_expected: Cell::new(false),
             prefs: Cell::new(None),
             rest: RefCell::default(),
             clock: Cell::new(0),
             leaving: Cell::new(false),
+            must_end: Cell::new(false),
+            ends_later: Cell::new(false),
+            blocking: Cell::new(false),
             accepting: Cell::new(true),
             promises: Cell::new(0),
             runtime: OnceCell::new(),
@@ -1326,6 +1374,7 @@ mod tests {
             first_wait: RefCell::new(None),
             ended: Cell::new(false),
             failure: RefCell::new(None),
+            failed_unseen: Cell::new(false),
         });
         assert!(WINDOWS.with(|cell| cell.set(windows.clone())).is_ok());
         windows
