@@ -9,11 +9,12 @@ export interface MockHost {
   frame(bytes: ArrayBuffer): void;
 }
 
+/** Several features can answer the same command: `undefined` leaves it to the next one. */
 export type MockHandlers = {
   [C in keyof Commands]?: (
     params: Commands[C]["params"],
     host: MockHost,
-  ) => Commands[C]["result"] | Promise<Commands[C]["result"]>;
+  ) => Commands[C]["result"] | undefined | Promise<Commands[C]["result"] | undefined>;
 };
 
 const dark = matchMedia("(prefers-color-scheme: dark)");
@@ -39,16 +40,22 @@ const coreHandlers: MockHandlers = {
   },
 };
 
+/** Everything the interface has asked for, so that tests can look at it. */
+const sent: { method: string; params: unknown }[] = [];
+Object.assign(globalThis, { sentToHost: sent });
+
 export async function mockTransport(): Promise<Transport> {
   const files = import.meta.glob<{ default: MockHandlers }>("../features/*/mock.ts");
   const loaded = await Promise.all(Object.values(files).map((load) => load()));
-  const handlers: MockHandlers = Object.assign({}, coreHandlers, ...loaded.map((m) => m.default));
+  const answering: MockHandlers[] = [...loaded.map((m) => m.default), coreHandlers];
 
   let receive: Parameters<Transport["start"]>[0] | null = null;
   const host: MockHost = {
     emit: (event, data) => queueMicrotask(() => receive?.message({ event, data })),
     frame: (bytes) => queueMicrotask(() => receive?.frame(bytes)),
   };
+  // Tests let the host say something by itself.
+  Object.assign(globalThis, { hostSays: host.emit });
   return {
     start(target) {
       receive = target;
@@ -57,12 +64,17 @@ export async function mockTransport(): Promise<Transport> {
       );
     },
     async send({ id, method, params }) {
-      const handler = handlers[method as keyof Commands] as
-        | ((params: unknown, host: MockHost) => unknown)
-        | undefined;
+      sent.push({ method, params: structuredClone(params) });
       try {
-        if (!handler) throw new HostError({ code: "unavailable" });
-        const result = await handler(params, host);
+        let result: unknown;
+        for (const handlers of answering) {
+          const handler = handlers[method as keyof Commands] as
+            | ((params: unknown, host: MockHost) => unknown)
+            | undefined;
+          result = await handler?.(params, host);
+          if (result !== undefined) break;
+        }
+        if (result === undefined) throw new HostError({ code: "unavailable" });
         receive?.message({ id, result });
       } catch (error) {
         const info = error instanceof HostError ? error.info : { code: "internal" as const };

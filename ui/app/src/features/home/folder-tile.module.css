@@ -1,0 +1,182 @@
+/*
+ * A drawing, whose gradients would go in high contrast. Its measures follow its width.
+ * `--tile-ring` is the shadow that marks it.
+ */
+.art {
+  --corner: 6.6cqw;
+
+  position: relative;
+  display: block;
+  width: 100%;
+  aspect-ratio: 1 / 0.647;
+  container-type: inline-size;
+  forced-color-adjust: none;
+}
+
+.art[data-low] {
+  aspect-ratio: 1 / 0.5;
+}
+
+.art > * {
+  position: absolute;
+}
+
+.back {
+  inset: 0;
+  overflow: hidden;
+  border-radius: 0 0 var(--corner) var(--corner);
+}
+
+.back svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+/* The papers look out a little above the folder, and not at its sides or below it. */
+.above {
+  inset: -20% 0 0;
+  overflow: hidden;
+  /* What is above the folder can be pressed. */
+  pointer-events: none;
+  border-radius: 0 0 var(--corner) var(--corner);
+}
+
+.papers {
+  position: absolute;
+  inset: 16.67% 0 0;
+}
+
+.paper {
+  position: absolute;
+  top: 12%;
+  left: 24%;
+  display: block;
+  width: 42%;
+  aspect-ratio: 0.97;
+  rotate: -1deg;
+}
+
+.paper[data-wide] {
+  left: 21%;
+  width: 57%;
+  aspect-ratio: 1.45;
+}
+
+.paper[data-place="2-1"],
+.paper[data-place="3-1"] {
+  left: 6%;
+  rotate: -4deg;
+}
+
+.paper[data-place="2-2"],
+.paper[data-place="3-2"] {
+  top: 11%;
+  left: 52%;
+  rotate: 4deg;
+}
+
+.paper[data-wide][data-place="2-2"],
+.paper[data-wide][data-place="3-2"] {
+  left: 40%;
+}
+
+.paper[data-place="3-3"] {
+  top: 16%;
+  left: 30%;
+}
+
+.paper[data-wide][data-place="3-3"] {
+  left: 22%;
+}
+
+.picture {
+  width: 100%;
+  height: 100%;
+  border-radius: var(--radius-marquee);
+  box-shadow: var(--shadow-paper);
+  object-fit: cover;
+  object-position: top;
+}
+
+.front {
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 55%;
+  overflow: hidden;
+  border-radius: var(--corner);
+  background: var(--folder-back-bottom);
+  box-shadow: 0 -2px 8px var(--folder-ring);
+}
+
+/* As high as the whole folder, so that the papers continue behind the front. */
+.behind {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 181.8%;
+  background: var(--folder-back-bottom);
+  filter: blur(3.5cqw) saturate(1.5) brightness(var(--folder-content-brightness));
+}
+
+.glass {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: var(--folder-front);
+  box-shadow:
+    inset 0 1px 0 var(--folder-edge),
+    inset 0 0 0 0.5px var(--folder-ring);
+}
+
+.ring {
+  inset: 0;
+  border-radius: var(--corner);
+  box-shadow: var(--tile-ring, none);
+}
+
+.outline {
+  inset: 0;
+  height: auto;
+  border-radius: var(--corner);
+}
+
+.reason {
+  position: absolute;
+  inset: 0;
+  margin: auto;
+  color: var(--text-tertiary);
+}
+
+.text {
+  display: flex;
+  align-items: baseline;
+  height: 20px;
+  margin-top: var(--tile-gap, 10px);
+  padding: 0 3px;
+  gap: 8px;
+}
+
+.name {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  font-weight: 500;
+}
+
+/* Without text, there is no line to stand on. */
+.text[data-outline] {
+  align-items: center;
+}
+
+.count {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.text[data-away] .name {
+  color: var(--text-tertiary);
+}

@@ -1,0 +1,89 @@
+.scroller {
+  /* What stays at the top while the rows move. The list reads the sum. */
+  --bar-height: 44px;
+  --columns-height: 36px;
+  --heading-height: 34px;
+  --row-height: var(--size-row);
+
+  --covered-top: 114px;
+}
+
+.summary {
+  flex: none;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.description {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+}
+
+.bar {
+  position: sticky;
+  z-index: 3;
+  top: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  height: var(--bar-height);
+  margin: 14px -10px;
+  padding: 0;
+  background: var(--surface-content);
+  gap: 2px;
+}
+
+/* Fills what is left of the page, so that a message can stand in its middle. */
+.content {
+  display: flex;
+  flex: 1 0 auto;
+  flex-direction: column;
+}
+
+/* Has the keyboard where there is nothing to act on, and then a ring would only frame a message. */
+.content:focus-visible {
+  outline: none;
+}
+
+/*
+ * A message stands at the same height with and without a bar above it: as much as is above
+ * the place where it begins is left free below it, as far as there is room.
+ */
+.content[data-message] {
+  --above: 26px;
+}
+
+.content[data-message][data-bar] {
+  --above: 98px;
+}
+
+.content[data-message]::after {
+  flex: 0 1 var(--above);
+  content: "";
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .scroller {
+    --columns-height: 32px;
+    --row-height: var(--size-row-compact);
+
+    --covered-top: 110px;
+  }
+
+  .description {
+    margin-top: 2px;
+  }
+
+  .bar {
+    margin: 6px -10px;
+  }
+
+  .content[data-message] {
+    --above: 22px;
+  }
+
+  .content[data-message][data-bar] {
+    --above: 78px;
+  }
+}

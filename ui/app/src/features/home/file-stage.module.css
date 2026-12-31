@@ -1,0 +1,67 @@
+.stage {
+  position: relative;
+  display: grid;
+  flex: none;
+  place-items: center;
+  height: 168px;
+  overflow: hidden;
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+}
+
+.stage > * {
+  grid-area: 1 / 1;
+}
+
+.missing {
+  color: var(--text-tertiary);
+}
+
+/* The page goes on below the edge. */
+.stage[data-shown="page"] {
+  align-items: start;
+}
+
+.stage[data-shown="page"] .picture {
+  margin-top: 20px;
+}
+
+.waiting {
+  align-self: center;
+}
+
+.stage[data-shown="page"] .picture,
+.stage[data-shown="fit"] .picture {
+  border-radius: 4px;
+  box-shadow: var(--shadow-paper);
+}
+
+.stage[data-shown="fill"] .picture {
+  width: 100%;
+  height: 168px;
+  object-fit: cover;
+}
+
+/* These colours lie on a picture and are the same in every theme. */
+.play {
+  display: grid;
+  place-items: center;
+  width: 42px;
+  height: 42px;
+  border-radius: 21px;
+  background: rgba(20, 16, 12, 0.42);
+  color: #fff;
+}
+
+.length {
+  position: absolute;
+  right: 9px;
+  bottom: 8px;
+  padding: 0 6px;
+  border-radius: var(--radius-key);
+  background: rgba(20, 16, 12, 0.5);
+  color: #fff;
+  font-size: var(--text-size-caption);
+  font-variant-numeric: tabular-nums;
+  line-height: 18px;
+}

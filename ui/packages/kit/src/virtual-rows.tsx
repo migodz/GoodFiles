@@ -22,6 +22,8 @@ interface Props {
    */
   renderRow: (index: number) => ReactNode;
   reveal?: Reveal | null;
+  /** Is always drawn, for example because the keyboard is there. */
+  keep?: number | undefined;
   /** Pixels drawn above and below the visible part, once the first picture is on screen. */
   overscan?: number;
 }
@@ -57,7 +59,8 @@ const SETTLED_MS = 100;
  * true when the page jumps: dragging the scroll bar does so in every frame. The wheel and touch
  * keep the rows around, because there the browser moves the picture before the page can draw.
  */
-export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 800 }: Props) {
+export function VirtualRows(props: Props) {
+  const { count, rowHeight, renderRow, reveal, keep, overscan = 800 } = props;
   const box = useRef<HTMLDivElement>(null);
   const [drawn, setDrawn] = useState<Drawn>({ first: 0, rows: [], partial: false });
   const latest = useRef(drawn);
@@ -170,6 +173,9 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
             // biome-ignore lint/suspicious/noArrayIndexKey: the elements are what stays
             <Row key={slot} index={index} top={index * rowHeight} renderRow={renderRow} />
           ),
+      )}
+      {keep !== undefined && keep < count && !drawn.rows.includes(keep) && (
+        <Row index={keep} top={keep * rowHeight} renderRow={renderRow} />
       )}
     </div>
   );

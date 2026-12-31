@@ -1,0 +1,38 @@
+/* Not at once: most of the time the cards are there before anyone sees it. */
+.outlines {
+  animation: appear var(--motion-slow) var(--motion-ease-out) var(--delay-progress) backwards;
+  pointer-events: none;
+}
+
+.outlines[data-waited] {
+  animation-delay: 0s;
+}
+
+.pulse {
+  animation: pulse var(--motion-pulse) ease-in-out infinite;
+}
+
+/* Weak, so that each place can give it another size. */
+:where(.block) {
+  display: block;
+  flex: none;
+  height: 12px;
+  border-radius: 6px;
+  background: var(--surface-track);
+}
+
+:where(.block)[data-line] {
+  margin: 4px 0;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
+}

@@ -429,7 +429,9 @@ test("a folder that is not on screen is let go", async ({ page }) => {
   await page.locator("#folder-row-0").waitFor();
   const handled = () =>
     page.evaluate(() => {
-      const event = new KeyboardEvent("keydown", { key: "F5", code: "F5", cancelable: true });
+      // Not F5, which other pages have too.
+      const init = { key: "a", code: "KeyA", ctrlKey: true, cancelable: true };
+      const event = new KeyboardEvent("keydown", init);
       return !dispatchEvent(event);
     });
   expect(await handled()).toBe(true);
