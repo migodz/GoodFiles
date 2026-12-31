@@ -1,4 +1,5 @@
-let last = 0;
+// The host may still know the numbers of this page before it was loaded again.
+let last = Math.floor(Date.now() / 1000);
 
 /** For a request that can be cancelled. Every number is higher than the ones before. */
 export const nextRequest = (): number => ++last;

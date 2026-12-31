@@ -1,6 +1,7 @@
 //! Writes `ui/packages/contracts/src/generated.ts` from the Rust contract.
 
 use gf_contracts::{Command, ContractVisitor, Event, visit_all};
+use std::any::type_name;
 use std::collections::BTreeMap;
 use std::path::Path;
 use ts_rs::{Config, TS, TypeVisitor};
@@ -8,7 +9,8 @@ use ts_rs::{Config, TS, TypeVisitor};
 #[derive(Default)]
 struct Collector {
     config: Config,
-    types: BTreeMap<String, String>,
+    /// Text by name, with the full name in Rust.
+    types: BTreeMap<String, (String, &'static str)>,
     commands: Vec<String>,
     events: Vec<String>,
 }
@@ -16,14 +18,22 @@ struct Collector {
 impl TypeVisitor for Collector {
     fn visit<T: TS + 'static + ?Sized>(&mut self) {
         // Types without an output path are built in: strings, numbers, arrays.
-        if T::output_path().is_none() || self.types.contains_key(&T::ident(&self.config)) {
+        if T::output_path().is_none() {
+            return;
+        }
+        let name = T::ident(&self.config);
+        // Without the parameters of a generic type, which is declared once for all.
+        let path = type_name::<T>().split('<').next().unwrap_or_default();
+        if let Some((_, first)) = self.types.get(&name) {
+            assert!(
+                *first == path,
+                "{first} and {path} are both {name} in TypeScript. Rename one of them."
+            );
             return;
         }
         let docs = T::docs().unwrap_or_default();
-        self.types.insert(
-            T::ident(&self.config),
-            format!("{docs}export {}\n", T::decl(&self.config)),
-        );
+        let text = format!("{docs}export {}\n", T::decl(&self.config));
+        self.types.insert(name, (text, path));
         T::visit_dependencies(self);
     }
 }
@@ -53,7 +63,11 @@ fn generate() -> String {
         ..Collector::default()
     };
     visit_all(&mut collector);
-    let types: Vec<String> = collector.types.into_values().collect();
+    let types: Vec<String> = collector
+        .types
+        .into_values()
+        .map(|(text, _)| text)
+        .collect();
     format!(
         "// Generated from crates/contracts by `pnpm contracts`. Do not edit.\n\n{}\n\
          export interface Commands {{\n{}}}\n\nexport interface Events {{\n{}}}\n",
@@ -81,4 +95,37 @@ pub fn run(check: bool) -> Result<(), String> {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     std::fs::write(&path, text).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    mod first {
+        #[derive(ts_rs::TS)]
+        #[expect(dead_code, reason = "only its declaration is used")]
+        pub struct Size(u32);
+    }
+
+    mod second {
+        #[derive(ts_rs::TS)]
+        #[expect(dead_code, reason = "only its declaration is used")]
+        pub struct Size(String);
+    }
+
+    #[test]
+    fn a_type_can_be_used_more_than_once() {
+        let mut collector = Collector::default();
+        collector.visit::<first::Size>();
+        collector.visit::<first::Size>();
+        assert_eq!(collector.types.len(), 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "are both Size in TypeScript")]
+    fn two_types_with_one_name_are_an_error() {
+        let mut collector = Collector::default();
+        collector.visit::<first::Size>();
+        collector.visit::<second::Size>();
+    }
 }

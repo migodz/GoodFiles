@@ -2201,18 +2201,7 @@ export type SpeedLimit = {
  */
 bytesPerSecond: number | null, };
 
-/**
- * Counts items with everything inside. Answered at once; `shell.measured` follows.
- */
-export type StartMeasure = { 
-/**
- * Number chosen by the interface, unique in the window.
- */
-measure: number, items: Array<ItemRef>, };
-
 export type StartOperation = { operation: Operation, origin: Origin, };
-
-export type StopMeasure = { measure: number, };
 
 export type StopReceive = { receive: number, };
 
@@ -2648,8 +2637,6 @@ export interface Commands {
   "shell.renameDrive": { params: RenameDrive; result: Empty };
   "shell.quickAccess": { params: Empty; result: ShellPaths };
   "shell.facts": { params: ShellItems; result: ItemFacts };
-  "shell.measure": { params: StartMeasure; result: Empty };
-  "shell.stopMeasure": { params: StopMeasure; result: Empty };
   "shell.placePreview": { params: PlacePreview; result: Empty };
   "shell.newFileTypes": { params: Empty; result: NewFileTypes };
   "shell.permissions": { params: ShellItem; result: Permissions };
@@ -2699,7 +2686,6 @@ export interface Events {
   "shell.notificationActivated": NotificationActivated;
   "shell.globalShortcutPressed": GlobalShortcutPressed;
   "shell.driveRemoval": DriveRemoval;
-  "shell.measured": Measured;
   "shell.received": Received;
   "ai.statusChanged": AiStatus;
   "ai.progress": AiProgress;
