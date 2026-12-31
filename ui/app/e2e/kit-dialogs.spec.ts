@@ -575,3 +575,12 @@ test("high contrast tells a dangerous button and the keys apart", async ({ page 
       .evaluate((element) => getComputedStyle(element).backgroundColor);
   expect(await color("永久删除")).not.toBe(await color("取消"));
 });
+
+test("a dialog that does not fit is as wide as the window lets it", async ({ page }) => {
+  await page.setViewportSize({ width: 480, height: 480 });
+  await button(page, "同步差异").click();
+  const question = dialog(page, "同步 3 个项目？");
+  await expect(question).toHaveCSS("scale", "1");
+  const box = await question.boundingBox();
+  expect([box?.x, box?.width]).toEqual([16, 448]);
+});

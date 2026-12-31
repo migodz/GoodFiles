@@ -39,7 +39,7 @@ test("when several changes fail, what is stored returns, and not one of them", a
   await settled();
   // The newer one may still succeed.
   expect(color()).toBe("blue");
-  expect(useNotices.getState().notices).toHaveLength(0);
+  expect(useNotices.getState().notices).toEqual([]);
   answer(false);
   await settled();
   expect(color()).toBe("red");

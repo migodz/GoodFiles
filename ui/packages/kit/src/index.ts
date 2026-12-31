@@ -22,5 +22,5 @@ export { Switch } from "./switch";
 export { firstField, keepTabInside } from "./tab-order";
 export { Chip, TagDot, TagLabel } from "./tag";
 export { TextField } from "./text-field";
-export { Tooltips, tip } from "./tooltip";
+export { isCut, showTip, Tooltips, tip } from "./tooltip";
 export { type Reveal, VirtualRows } from "./virtual-rows";

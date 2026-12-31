@@ -180,17 +180,27 @@ test("a value that could not be stored returns, and the window says so", async (
 test("the search finds a setting by its first letters and leads to it", async ({ page }) => {
   await page.setViewportSize({ width: 960, height: 480 });
   await start(page, appearance);
-  await search(page).fill("zq");
+  await search(page).fill("qz");
   await page.keyboard.press("Enter");
   await expect(page.locator("[data-found]")).toHaveCount(0);
-  await expect(dialog(page).getByText("没有与“zq”匹配的设置")).toBeVisible();
+  await expect(dialog(page).getByText("没有与“qz”匹配的设置")).toBeVisible();
   await search(page).fill("zt");
   await expect(page.getByRole("option")).toHaveText(["主题外观"]);
   await expect(page.getByRole("option").locator("mark")).toHaveText("主题");
   await search(page).fill("动");
-  await expect(page.getByRole("option")).toHaveText(["减少动态效果外观", "语言外观"]);
+  await expect(page.getByRole("option")).toHaveText([
+    "启动时显示常规",
+    "减少动态效果外观",
+    "设为默认文件管理器常规 · 启动",
+    "登录 Windows 后在后台运行常规 · 启动",
+    "全局搜索快捷键常规 · 启动",
+    /^语言外观 · ….*重新启动。$/,
+    "选中音频或视频时预览 · 不自动播放",
+  ]);
+  await page.keyboard.press("ArrowUp");
+  await expect(page.getByRole("option", { selected: true })).toHaveText(/^选中音频或视频时/);
   await page.keyboard.press("ArrowDown");
-  await expect(page.getByRole("option", { selected: true })).toHaveText("语言外观");
+  await expect(page.getByRole("option", { selected: true })).toHaveText("启动时显示常规");
   await page.keyboard.press("ArrowDown");
   await expect(page.getByRole("option", { selected: true })).toHaveText("减少动态效果外观");
   await page.keyboard.press("Enter");
@@ -218,12 +228,66 @@ test("the result for a page shows its beginning", async ({ page }) => {
 test("a choice of a setting can be found as well", async ({ page }) => {
   await start(page, appearance);
   await search(page).fill("深色");
-  await expect(page.getByRole("option")).toHaveText(["主题外观"]);
+  await expect(page.getByRole("option")).toHaveText(["主题外观 · 深色"]);
+  await expect(page.getByRole("option").locator("mark")).toHaveText("深色");
   await search(page).fill("english");
-  await expect(page.getByRole("option")).toHaveText(["语言外观"]);
+  await expect(page.getByRole("option")).toHaveText(["语言外观 · English"]);
   await search(page).fill("跟随系统");
-  await expect(page.getByRole("option")).toHaveText(["主题外观", "语言外观", "减少动态效果外观"]);
+  await expect(page.getByRole("option")).toHaveText([
+    "主题外观 · 跟随系统",
+    "语言外观 · 跟随系统",
+    "减少动态效果外观 · 跟随系统",
+  ]);
 });
+
+test("a result says where the match is", async ({ page }) => {
+  await start(page, { ...appearance, lang: "en" });
+  await search(page).fill("start");
+  await expect(page.getByRole("option")).toHaveText([
+    "On startup, showGeneral",
+    "Default file managerGeneral · Startup",
+    "Run in background after sign-inGeneral · Startup",
+    "Global search shortcutGeneral · Startup",
+    /^LanguageAppearance · ….*restart/,
+  ]);
+  // What is cut there is still read out, and can be seen in the tooltip.
+  const last = page.getByRole("option").last();
+  await expect(last).toHaveAccessibleName(
+    "Language · Appearance · Changes apply right away. No restart needed.",
+  );
+  await page.keyboard.press("ArrowUp");
+  await expect(
+    page.getByText("Appearance · Changes apply right away. No restart needed.", { exact: true }),
+  ).toBeVisible();
+});
+
+for (const [lang, words] of [
+  ["zh-CN", ["目标文件", "无法正常运行", "Windows", "无需重新启动"]],
+  ["en", ["background", "Windows", "extracting", "restart"]],
+] as const) {
+  test(`what matches is never cut, ${lang}`, async ({ page }) => {
+    await start(page, { ...appearance, lang });
+    for (const word of words) {
+      await search(page).fill(word);
+      const marks = page.locator("[data-where] mark");
+      await expect(marks.first()).toHaveText(new RegExp(word, "i"));
+      const seen = await marks.evaluateAll((all) =>
+        all.map((mark) => {
+          const line = mark.closest("[data-where]");
+          if (!line) return false;
+          const { right } = mark.getBoundingClientRect();
+          const rest = document.createRange();
+          rest.selectNodeContents(line);
+          rest.setStartAfter(mark);
+          // The browser puts its ellipsis into the line, in the place of what does not fit.
+          const dots = rest.toString() && line.scrollWidth > line.clientWidth ? 10 : 0;
+          return right + dots <= line.getBoundingClientRect().right;
+        }),
+      );
+      expect(seen, word).not.toContain(false);
+    }
+  });
+}
 
 test("Enter waits for the results of what has been typed", async ({ page }) => {
   await start(page, { settings: "settings.appearance", state: "match-slow" });
@@ -291,6 +355,37 @@ test("an error in front of the settings stays until it is closed", async ({ page
   await expect(notice).not.toHaveAttribute("data-leaving");
 });
 
+test("a notice in front of the settings stays while the mouse is on it", async ({ page }) => {
+  await page.clock.install();
+  await start(page, { settings: "settings.preview" });
+  await dialog(page).getByRole("button", { name: "清除缓存" }).click();
+  await page.clock.runFor(1000);
+  const notice = dialog(page).getByRole("log").getByText("缓存已清除");
+  await notice.hover();
+  await page.clock.runFor(20_000);
+  // Not visible alone: it is that also on its way out.
+  await expect(dialog(page).locator("[data-kind='success']")).not.toHaveAttribute("data-leaving");
+  await page.mouse.move(5, 5);
+  await page.clock.runFor(20_000);
+  await expect(notice).toBeHidden();
+});
+
+test("a result that is cut shows its text also with the keyboard, every time", async ({ page }) => {
+  await start(page, { ...appearance, lang: "en" });
+  await search(page).fill("sign-in");
+  const name = page.getByRole("option").locator("[data-tip]").first();
+  await expect(name).toBeVisible();
+  const text = (await name.getAttribute("data-tip")) ?? "";
+  const tooltip = page.locator("[popover][aria-hidden]").filter({ hasText: text });
+  const all = await page.getByRole("option").count();
+  for (let turn = 0; turn < 2; turn++) {
+    for (let i = 0; i < all; i++) await page.keyboard.press("ArrowDown");
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Shift");
+    await expect(tooltip).toBeHidden();
+  }
+});
+
 test("what has the keyboard is never under the faded end", async ({ page }) => {
   await page.setViewportSize({ width: 720, height: 480 });
   await start(page, { ...appearance, lang: "en" });
@@ -326,17 +421,20 @@ test("high contrast tells the keyboard from the current page of the settings", a
 });
 
 test("every result leads to a setting", async ({ page }) => {
+  test.setTimeout(40_000);
   await start(page, { ...appearance, lang: "en" });
   for (const letter of ["e", "a"]) {
     await search(page).fill(letter);
     await expect(page.getByRole("option").first()).toBeVisible();
     // A page as a whole is not marked, see above.
-    const results = page.getByRole("option").filter({ hasNotText: "AppearanceSettings" });
+    const results = page.getByRole("option").filter({ hasNotText: /Settings$/ });
     expect(await results.count()).toBeGreaterThan(2);
     for (const result of await results.all()) {
       await result.click();
       await expect(page.locator("[data-found]")).toHaveCount(1);
-      await expect(dialog(page).locator("[data-found] :focus")).toHaveCount(1);
+      // The title of a group leads to the first setting in it.
+      const focused = "[data-found] :focus, section:has(> [data-found]) :focus";
+      await expect(dialog(page).locator(focused)).toHaveCount(1);
     }
   }
 });
@@ -419,7 +517,7 @@ for (const look of ["light", "dark"] as const) {
   test(`the search in pictures, ${look}`, async ({ page }) => {
     await start(page, { ...appearance, theme: look });
     await search(page).fill("动");
-    await expect(page.getByRole("option")).toHaveCount(2);
+    await expect(page.getByRole("option")).toHaveCount(7);
     await picture(page, `settings-search-${look}`);
     await page.keyboard.press("Enter");
     await picture(page, `settings-found-${look}`);

@@ -112,6 +112,9 @@
 }
 
 .where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-tertiary);
   font-size: var(--text-size-caption);
   font-weight: 400;

@@ -56,7 +56,7 @@ test("a page that cannot be read says so when it is chosen, and is read again", 
   second = () => Promise.reject(new Error("Not there"));
   await openSettings("test.first");
   // Nobody has asked for it yet.
-  expect(useNotices.getState().notices).toHaveLength(0);
+  expect(useNotices.getState().notices).toEqual([]);
   showSection("test.second");
   await settled();
   expect(state().section).toBe("test.second");
