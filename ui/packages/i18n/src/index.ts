@@ -1,10 +1,12 @@
 // Messages are ICU MessageFormat, one file per feature and language. Simplified Chinese is
-// the reference; adding a language means adding files and one entry in `locales`.
+// the reference; adding a language means adding files and one entry in `locales`. The build
+// parses them, see ui/app/vite/messages.ts: the application has no parser.
 import { IntlMessageFormat } from "intl-messageformat";
 
 export const locales = ["zh-CN", "en"] as const;
 export type Locale = (typeof locales)[number];
-export type Catalog = Readonly<Record<string, string>>;
+export type Catalog = Readonly<Record<string, string | ParsedMessage>>;
+type ParsedMessage = ReturnType<IntlMessageFormat["getAst"]>;
 export type MessageValues = Record<string, string | number | Date>;
 
 export function resolveLocale(preferred: readonly string[]): Locale {
@@ -15,6 +17,9 @@ export function resolveLocale(preferred: readonly string[]): Locale {
   }
   return "en";
 }
+
+/** A message that is the text itself. The build leaves it as it is. */
+export const isPlain = (message: string): boolean => !/[{}'#]/.test(message);
 
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 
@@ -52,6 +57,7 @@ export class Translator {
   t = (key: string, values?: MessageValues): string => {
     const message = this.#catalog[key];
     if (message === undefined) return key;
+    if (typeof message === "string" && isPlain(message)) return message;
     let format = this.#formats.get(key);
     if (!format) {
       format = new IntlMessageFormat(message, this.locale, undefined, { ignoreTag: true });
