@@ -80,6 +80,8 @@ mod tests;
 mod versions;
 #[cfg(windows)]
 mod volume_name;
+#[cfg(windows)]
+mod watch;
 
 use gf_runtime::{Builder, Context, Module, WindowId};
 use std::sync::Arc;
@@ -92,6 +94,8 @@ pub struct Shell {
     removals: Arc<removal::Removals>,
     #[cfg(windows)]
     replacer: replace::Replacer,
+    #[cfg(windows)]
+    watch: watch::Watch,
 }
 
 impl Module for Shell {
@@ -123,12 +127,14 @@ impl Module for Shell {
         }
     }
 
-    fn start(&self, _: &Context) {
+    #[cfg_attr(not(windows), expect(unused_variables))]
+    fn start(&self, context: &Context) {
         #[cfg(windows)]
         {
             let replacer = self.replacer.clone();
             // It reads the disk.
             std::thread::spawn(move || replacer.recover());
+            self.watch.start(context.downgrade(), self.removals.clone());
         }
     }
 
@@ -143,6 +149,7 @@ impl Module for Shell {
     fn stop(&self) {
         #[cfg(windows)]
         {
+            self.watch.stop();
             self.removals.stop();
             images::wait_for_formats();
         }

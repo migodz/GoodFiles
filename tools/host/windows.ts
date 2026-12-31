@@ -37,12 +37,17 @@ foreach ($place in -2, -1) {
 const PROGRAM = "powershell.exe";
 const LIMIT = { timeout: 60_000, windowsHide: true };
 
-/** Encoded, so that no quoting rule can change the script. */
-const encoded = (script: string): string[] => [
+/**
+ * Encoded, so that no quoting rule can change the script. Errors arrive as text and without
+ * reports of progress, which would hide them.
+ */
+export const encoded = (script: string): string[] => [
   "-NoProfile",
   "-NonInteractive",
+  "-OutputFormat",
+  "Text",
   "-EncodedCommand",
-  Buffer.from(script, "utf16le").toString("base64"),
+  Buffer.from(`$ProgressPreference = 'SilentlyContinue'\n${script}`, "utf16le").toString("base64"),
 ];
 
 function powershell(script: string): unknown {
