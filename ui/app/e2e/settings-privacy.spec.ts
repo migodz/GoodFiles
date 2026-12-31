@@ -110,7 +110,7 @@ test("a folder that is not there says so", async ({ page }) => {
 });
 
 test("a long path is folded in its middle", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 720 });
+  await page.setViewportSize({ width: 940, height: 720 });
   await start(page, "index-nested");
   const long = folders(page).last();
   const shown = long.getByText("…");

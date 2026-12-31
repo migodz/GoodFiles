@@ -97,7 +97,8 @@ const findable: Record<string, readonly string[]> = {
   "settings.appearance.reduceMotion": ["system"],
   "settings.preview.networkLimit": ["none"],
   "settings.preview.cache": ["clear"],
-  "settings.privacy.activity": ["keepForever"],
+  "settings.privacy.activity": ["view", "keepForever"],
+  "settings.privacy.clear": ["confirm"],
 };
 
 /** Title of a group and its settings. Without a title for rows that stand alone. */

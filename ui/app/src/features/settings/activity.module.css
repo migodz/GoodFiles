@@ -43,12 +43,15 @@
 }
 
 .what {
+  position: relative;
   font-weight: 500;
+  font-variant-numeric: tabular-nums;
 }
 
 .detail {
   color: var(--text-tertiary);
   font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
   line-height: 19px;
 }
 
@@ -84,8 +87,18 @@
   gap: 20px;
 }
 
-.failed > :first-child {
-  flex: 1;
+.reason {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  line-height: 19px;
+}
+
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
 }
 
 .end {

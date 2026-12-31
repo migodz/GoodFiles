@@ -55,4 +55,9 @@ export default [
     query: { ...folder, settings: "settings.privacy", state: "apps-cloud" },
     shows: { message: "settings.privacy.status.cloudTitle" },
   },
+  {
+    name: "settings-privacy-unknown",
+    query: { ...folder, settings: "settings.privacy", state: "apps-unknown" },
+    shows: { message: "settings.privacy.status.unknown" },
+  },
 ] satisfies ScreenState[];

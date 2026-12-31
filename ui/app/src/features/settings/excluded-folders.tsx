@@ -53,14 +53,18 @@ function Folder({ path, onRemove }: { path: string; onRemove: (path: string) => 
     <div className={css.folder} data-folder={path} data-missing={missing || undefined}>
       <FileGlyph kind="folder" size={20} />
       <FolderPath path={path} id={id} />
-      {counted && !missing && (
-        <span className={css.count}>{t("settings.items", { count: counted.items })}</span>
+      {counted && (
+        <span id={`${id}-count`} className={css.count}>
+          {missing
+            ? t("settings.privacy.excluded.missing")
+            : t("settings.items", { count: counted.items })}
+        </span>
       )}
       <IconButton
         icon={X}
         size={14}
         label={t("settings.privacy.excluded.remove")}
-        describedBy={id}
+        describedBy={missing ? `${id} ${id}-count` : id}
         onClick={() => onRemove(path)}
       />
     </div>

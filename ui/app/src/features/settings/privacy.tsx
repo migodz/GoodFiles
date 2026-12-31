@@ -1,6 +1,6 @@
 import { Button } from "@goodfiles/kit";
-import { Cloud, ShieldCheck } from "@phosphor-icons/react";
-import { useEffect } from "react";
+import { Cloud, ShieldCheck, WarningCircle } from "@phosphor-icons/react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { useSetting } from "../../core/settings";
@@ -37,8 +37,42 @@ export default function Privacy() {
 
 function Status() {
   const { t } = useText();
-  const ai = useAiStatus();
-  const mcp = useMcpStatus();
+  const [reading, setReading] = useState(false);
+  const aiAnswer = useAiStatus();
+  const mcpAnswer = useMcpStatus();
+  const { now: ai } = aiAnswer;
+  const { now: mcp } = mcpAnswer;
+  const reason = aiAnswer.reason ?? mcpAnswer.reason;
+  const retried = useRef(false);
+  useLayoutEffect(() => {
+    if (!retried.current || reason !== undefined) return;
+    retried.current = false;
+    // The button is gone, and the keyboard would be nowhere.
+    if (document.activeElement === document.body) document.getElementById(PRIVACY_CARD)?.focus();
+  }, [reason]);
+  if (reason !== undefined) {
+    const again = async () => {
+      retried.current = true;
+      setReading(true);
+      const failed = [aiAnswer, mcpAnswer].filter((each) => each.reason !== undefined);
+      await Promise.all(failed.map(({ read }) => read()));
+      setReading(false);
+    };
+    return (
+      <StatusCard
+        id={PRIVACY_CARD}
+        icon={<WarningCircle size={20} />}
+        tone="danger"
+        title={t("settings.privacy.status.unknown")}
+        summary={t(reason)}
+        spoken={t("settings.privacy.status.unknown")}
+      >
+        <Button busy={reading} onClick={() => void again()}>
+          {t("settings.retry")}
+        </Button>
+      </StatusCard>
+    );
+  }
   // Nothing is claimed before it is known.
   const known = ai !== undefined && mcp !== undefined;
   const cloud = Boolean(ai && usesCloud(ai));
@@ -56,6 +90,7 @@ function Status() {
           ? t("settings.privacy.status.description", { count: apps })
           : t("settings.privacy.status.descriptionNone"))
       }
+      spoken={known ? title : undefined}
     >
       {appsSection() && (
         <Button onClick={() => openApps().catch(showError)}>
@@ -95,7 +130,7 @@ function Activity() {
       ]}
       before={
         <Button
-          aria-describedby={`${name}.note`}
+          describedBy={`${name}.note`}
           onClick={(event) => openSubpage(activity, event.currentTarget).catch(showError)}
         >
           {t(`${name}.view`)}

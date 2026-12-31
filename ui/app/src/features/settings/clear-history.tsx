@@ -2,7 +2,8 @@ import { Button, ConfirmDialog } from "@goodfiles/kit";
 import { useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
-import { MOST_NOTICES, notify, showError, useNotices } from "../../core/notice";
+import { closeNotice, MOST_NOTICES, notify, showError, useNotices } from "../../core/notice";
+import { clearJournal } from "./journal";
 import { SettingRow } from "./rows";
 
 const NAME = "settings.privacy.clear";
@@ -11,7 +12,7 @@ const NAME = "settings.privacy.clear";
 const PARTS: readonly [failed: string, clear: () => Promise<unknown>][] = [
   [`${NAME}.failedRecent`, () => call("library.clearRecent")],
   [`${NAME}.failedSearches`, () => call("library.clearSearchHistory")],
-  [`${NAME}.failedActivity`, () => call("ops.clearJournal")],
+  [`${NAME}.failedActivity`, clearJournal],
   [`${NAME}.failedTags`, () => call("library.clearTagChanges")],
   [`${NAME}.failedFolders`, () => call("browse.clearCached")],
 ];
@@ -29,7 +30,16 @@ const roomForNotice = (): Promise<void> =>
     });
   });
 
+/** Counts how often it was asked for. What failed before counts no more the next time. */
+let turn = 0;
+
 async function clearAll(): Promise<void> {
+  turn += 1;
+  const own = turn;
+  const texts = PARTS.map(([failed]) => failed);
+  for (const { id, text } of useNotices.getState().notices) {
+    if (texts.includes(text)) closeNotice(id);
+  }
   const failures: [text: string, error: unknown][] = [];
   for (const [failed, clear] of PARTS) {
     try {
@@ -38,13 +48,16 @@ async function clearAll(): Promise<void> {
       failures.push([failed, error]);
     }
   }
+  if (own !== turn) return;
   if (failures.length === 0) notify({ kind: "success", text: `${NAME}.done` });
   void tell(failures);
 }
 
 async function tell(failures: readonly [text: string, error: unknown][]): Promise<void> {
+  const own = turn;
   for (const [text, error] of failures) {
     await roomForNotice();
+    if (own !== turn) return;
     showError(error, text);
   }
 }
@@ -61,7 +74,12 @@ export function ClearHistory() {
   };
   return (
     <SettingRow name={NAME}>
-      <Button destructive busy={clearing} onClick={() => setConfirming(true)}>
+      <Button
+        destructive
+        busy={clearing}
+        describedBy={`${NAME}.note`}
+        onClick={() => setConfirming(true)}
+      >
         {t(`${NAME}.button`)}
       </Button>
       <ConfirmDialog

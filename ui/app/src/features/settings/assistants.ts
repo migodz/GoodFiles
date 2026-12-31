@@ -1,30 +1,52 @@
 // What AI and connected applications can see. Both can be missing altogether.
 import type { AiStatus, McpStatus } from "@goodfiles/contracts";
-import { useEffect, useState } from "react";
-import { call, on } from "../../core/bridge";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { call, HostError, on } from "../../core/bridge";
 
 interface Source<T> {
   read: () => Promise<T>;
   follow: (changed: (now: T) => void) => () => void;
 }
 
-/** `undefined` until there is an answer, `null` when the feature is not there. */
-function useAnswer<T>({ read, follow }: Source<T>): T | null | undefined {
-  const [answer, setAnswer] = useState<T | null>();
+interface Answer<T> {
+  /** `undefined` until there is an answer, `null` when the feature is not there. */
+  now?: T | null | undefined;
+  /** Message that says why it could not be read. Stays while that is tried again. */
+  reason?: string | undefined;
+  read: () => Promise<void>;
+}
+
+/** Any other failure says nothing about what the feature does. */
+const isMissing = (code: string) =>
+  code === "unknownCommand" || (__MOCK__ && code === "unavailable");
+
+function useAnswer<T>({ read, follow }: Source<T>): Answer<T> {
+  const [answer, setAnswer] = useState<Omit<Answer<T>, "read">>({});
+  /** Another number when an answer that is still to come is older than what is known. */
+  const turn = useRef(0);
+  const ask = useCallback(async () => {
+    turn.current += 1;
+    const own = turn.current;
+    const show = (found: Omit<Answer<T>, "read">) => own === turn.current && setAnswer(found);
+    try {
+      show({ now: await read() });
+    } catch (error) {
+      const code = error instanceof HostError ? error.info.code : "internal";
+      show(isMissing(code) ? { now: null } : { reason: `error.${code}` });
+    }
+  }, [read]);
   useEffect(() => {
-    let done = false;
     const stop = follow((now) => {
-      done = true;
-      setAnswer(now);
+      turn.current += 1;
+      setAnswer({ now });
     });
-    const first = (now: T | null) => done || setAnswer(now);
-    read().then(first, () => first(null));
+    void ask();
     return () => {
-      done = true;
+      turn.current += 1;
       stop();
     };
-  }, [read, follow]);
-  return answer;
+  }, [ask, follow]);
+  return { ...answer, read: ask };
 }
 
 const ai: Source<AiStatus> = {

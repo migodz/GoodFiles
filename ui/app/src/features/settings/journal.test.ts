@@ -1,8 +1,10 @@
-import type { OperationKind, OperationStatus } from "@goodfiles/contracts";
+import type { JournalEntry, OperationKind, OperationStatus } from "@goodfiles/contracts";
 import { Translator } from "@goodfiles/i18n";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
+import * as bridge from "../../core/bridge";
 import { connect, HostError, type Transport } from "../../core/bridge";
-import { describe, undoEntry } from "./journal";
+import { useNotices } from "../../core/notice";
+import { clearJournal, describe, takeBack, undoEntry, useChanges } from "./journal";
 import zh from "./messages/zh-CN.json";
 import { nameOf } from "./paths";
 
@@ -94,4 +96,75 @@ test("an undo that is refused says why", async () => {
   const ended = undoEntry("1");
   receive.message({ id: asked, error: { code: "superseded" } });
   await expect(ended).rejects.toBeInstanceOf(HostError);
+});
+
+test("nothing listens any more once an undo has ended or was refused", async () => {
+  const stops: ReturnType<typeof vi.fn>[] = [];
+  const on = bridge.on;
+  const listen = vi.spyOn(bridge, "on").mockImplementation((event, handler) => {
+    const stop = vi.fn(on(event, handler));
+    stops.push(stop);
+    return stop;
+  });
+  const ended = undoEntry("1");
+  receive.message({ id: asked, result: { task: 7 } });
+  await settled();
+  expect(stops[0]).not.toHaveBeenCalled();
+  tell(7, "done");
+  await ended;
+  const refused = undoEntry("2");
+  receive.message({ id: asked, error: { code: "superseded" } });
+  await expect(refused).rejects.toBeInstanceOf(HostError);
+  expect(stops).toHaveLength(2);
+  for (const stop of stops) expect(stop).toHaveBeenCalledOnce();
+  listen.mockRestore();
+});
+
+const entry = (id: string): JournalEntry => ({
+  id,
+  atMs: 0,
+  operation: { kind: "move", sample: null, target: null, source: null, origin: { kind: "user" } },
+  items: 2,
+  undone: false,
+  canUndo: true,
+});
+const end = async (state: OperationStatus["state"], failures: { code: string }[] = []) => {
+  receive.message({ id: asked, result: { task: 7 } });
+  receive.message({ event: "ops.statusChanged", data: { task: 7, state, failures } });
+  await settled();
+};
+
+test("an entry is taken back once, also when the page is not open meanwhile", async () => {
+  void takeBack(entry("10"));
+  const first = asked;
+  expect(useChanges.getState().undoing.has("10")).toBe(true);
+  void takeBack(entry("10"));
+  expect(asked).toBe(first);
+  await end("done");
+  expect(useChanges.getState().undoing.size).toBe(0);
+  expect(useChanges.getState().undone.has("10")).toBe(true);
+  void takeBack(entry("10"));
+  expect(asked).toBe(first);
+});
+
+test.each(["failed", "partial"] as const)("an undo that ends as %s says why", async (state) => {
+  useNotices.setState({ notices: [] });
+  void takeBack(entry(state));
+  await end(state, [{ code: "changed" }]);
+  expect(useNotices.getState().notices).toMatchObject([{ kind: "error", text: "error.changed" }]);
+  expect(useChanges.getState().undone.has(state)).toBe(false);
+  expect(useChanges.getState().undoing.size).toBe(0);
+});
+
+test("after the journal was cleared, it is read again", async () => {
+  void takeBack(entry("20"));
+  await end("done");
+  const { cleared } = useChanges.getState();
+  void clearJournal();
+  expect(useChanges.getState().cleared).toBe(cleared);
+  receive.message({ id: asked, result: {} });
+  await settled();
+  expect(useChanges.getState().cleared).toBe(cleared + 1);
+  // The numbers can be used once more.
+  expect(useChanges.getState().undone.size).toBe(0);
 });
