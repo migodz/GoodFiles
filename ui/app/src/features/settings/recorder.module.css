@@ -1,0 +1,43 @@
+.both {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+}
+
+.recorder {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 200px;
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius-control);
+  background: var(--surface-content);
+  box-shadow: inset 0 0 0 1px var(--ring);
+  color: var(--text-tertiary);
+  cursor: text;
+  font-size: var(--text-size-label);
+}
+
+/* Also with the mouse. */
+.recorder:focus {
+  outline: none;
+  box-shadow: inset 0 0 0 1.5px var(--accent);
+}
+
+.recorder + button {
+  height: 32px;
+}
+
+/* Shadows are not drawn there. */
+@media (forced-colors: active) {
+  .recorder {
+    outline: 1px solid FieldText;
+    outline-offset: -1px;
+  }
+
+  .recorder:focus {
+    outline: 2px solid Highlight;
+  }
+}

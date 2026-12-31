@@ -14,6 +14,13 @@ export function shortcutsOf(command: CommandSpec): readonly string[] {
   return custom?.[command.id] ?? command.shortcuts ?? [];
 }
 
+/** First shortcut of a command, as it is now. */
+export const useShortcut = (id: string | undefined): string | undefined =>
+  useSettings(() => {
+    const command = id === undefined ? undefined : findCommand(id);
+    return command && shortcutsOf(command)[0];
+  });
+
 export const findCommand = (id: string): CommandSpec | undefined =>
   commands().find((item) => item.id === id);
 
@@ -83,7 +90,7 @@ export function needsKey(
     return PRESSING.test(pressed) || CHANGING.test(pressed);
   }
   if (is("input, textarea, select, [contenteditable]")) {
-    return EDITING.has(pressed) || !/^(Ctrl|Alt|F\d)/.test(pressed);
+    return EDITING.has(pressed) || !/^(Ctrl|Alt|(Shift\+)?F\d)/.test(pressed);
   }
   return is("button, a[href]") && PRESSING.test(pressed);
 }

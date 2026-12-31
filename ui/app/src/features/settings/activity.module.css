@@ -1,0 +1,94 @@
+.activity {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.list:focus-visible {
+  outline: none;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 53px;
+  gap: 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+/* The ring stands around the row that the keyboard is at. */
+.list:focus-visible .row[data-current]::before {
+  position: absolute;
+  inset: 1px -10px 2px;
+  border-radius: var(--radius-control);
+  outline: 2px solid var(--accent);
+  content: "";
+  pointer-events: none;
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  gap: 1px;
+}
+
+.what,
+.detail {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.what {
+  font-weight: 500;
+}
+
+.detail {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  line-height: 19px;
+}
+
+.row[data-undone] .what {
+  color: var(--text-tertiary);
+}
+
+.undone {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.waiting {
+  display: grid;
+  place-items: center;
+  height: 53px;
+  color: var(--text-secondary);
+  /* What is read sooner than this does not flicker. */
+  animation: show 0s var(--delay-progress) both;
+}
+
+@keyframes show {
+  from {
+    opacity: 0;
+  }
+}
+
+.failed {
+  display: flex;
+  align-items: center;
+  min-height: 53px;
+  gap: 20px;
+}
+
+.failed > :first-child {
+  flex: 1;
+}
+
+.end {
+  height: 1px;
+  margin-top: -1px;
+}

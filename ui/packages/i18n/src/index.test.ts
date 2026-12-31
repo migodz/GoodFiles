@@ -29,5 +29,9 @@ test("dates follow the typography of each language", () => {
   expect(zh.day(date)).toBe("12 月 28 日");
   expect(zh.day(date, true)).toBe("2026 年 12 月 28 日");
   expect(zh.time(date)).toBe("09:05");
-  expect(new Translator("en", {}).day(date, true)).toBe("Dec 28, 2026");
+  const en = new Translator("en", {});
+  expect(en.day(date, true)).toBe("Dec 28, 2026");
+  expect(en.time(date)).toBe("9:05 AM");
+  expect(en.time(new Date(2026, 11, 28, 18, 30))).toBe("6:30 PM");
+  expect(en.time(new Date(2026, 11, 28))).toBe("12:00 AM");
 });

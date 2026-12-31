@@ -1,18 +1,28 @@
-import { firstField, IconButton, keepTabInside, ScrollArea } from "@goodfiles/kit";
-import { X } from "@phosphor-icons/react";
+import { firstField, IconButton, keepTabInside, openOnTop, ScrollArea } from "@goodfiles/kit";
+import { ArrowLeft, X } from "@phosphor-icons/react";
 import {
+  type ComponentType,
   type KeyboardEvent,
   type RefObject,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
 } from "react";
+import { flushSync } from "react-dom";
 import { shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { NoticeBar } from "../../core/notice-bar";
 import { Navigation } from "./navigation";
-import { closeSettings, PANEL, sectionTitle, setQuery, useSettingsWindow } from "./store";
+import { isRecording } from "./recording";
+import {
+  closeSettings,
+  closeSubpage,
+  PANEL,
+  sectionTitle,
+  setQuery,
+  useSettingsWindow,
+} from "./store";
 import css from "./window.module.css";
 
 export function SettingsWindow() {
@@ -26,17 +36,16 @@ export function SettingsWindow() {
 
   useLayoutEffect(() => {
     const element = dialog.current;
-    if (!element) return;
-    if (open) {
-      if (element.open) return;
-      element.showModal();
-      element
-        .querySelector<HTMLElement>("[role='tab'][aria-selected='true']")
-        ?.focus({ preventScroll: true });
-      return;
-    }
-    element.close();
-    const fading = element.getAnimations().map((animation) => animation.finished);
+    if (!element || !open) return;
+    const close = openOnTop(element);
+    element
+      .querySelector<HTMLElement>("[role='tab'][aria-selected='true']")
+      ?.focus({ preventScroll: true });
+    return close;
+  }, [open]);
+  useLayoutEffect(() => {
+    if (open) return;
+    const fading = dialog.current?.getAnimations().map((animation) => animation.finished) ?? [];
     void Promise.allSettled(fading).then(
       () => useSettingsWindow.getState().open || setDrawn(false),
     );
@@ -46,6 +55,8 @@ export function SettingsWindow() {
 
   const onKeyDown = (event: KeyboardEvent<HTMLDialogElement>) => {
     if (event.defaultPrevented || event.nativeEvent.isComposing) return;
+    // One that is open above this has its own keys.
+    if ((event.target as Element).closest("dialog") !== event.currentTarget) return;
     const search = event.currentTarget.querySelector("[data-search]");
     const input = search?.querySelector("input");
     if (event.key === "Escape") {
@@ -58,8 +69,15 @@ export function SettingsWindow() {
       if (search?.contains(document.activeElement)) input?.focus();
     } else if (shortcutOf(event.nativeEvent) === "Ctrl+F") {
       event.preventDefault();
+      if (isRecording()) return;
       input?.focus();
       input?.select();
+    } else if (
+      shortcutOf(event.nativeEvent) === "Alt+Left" &&
+      useSettingsWindow.getState().subpage
+    ) {
+      event.preventDefault();
+      goBack();
     } else keepTabInside(event);
   };
   const outside = (event: { target: unknown; currentTarget: unknown }) =>
@@ -81,46 +99,61 @@ export function SettingsWindow() {
         <>
           <Navigation />
           <Page />
-          {/* The one of the page stands behind this window and cannot be reached. */}
-          <NoticeBar />
         </>
       )}
     </dialog>
   );
 }
 
+/** Back to the page, as it was left. */
+function goBack(): void {
+  const from = useSettingsWindow.getState().subpage?.from;
+  // What had the keyboard can take it only once it is on screen again.
+  flushSync(closeSubpage);
+  from?.focus({ preventScroll: true });
+}
+
 function Page() {
   const { t } = useText();
   const section = useSettingsWindow((state) => state.section);
+  const Section = useSettingsWindow((state) => section && state.pages[section]);
+  const subpage = useSettingsWindow((state) => state.subpage);
+  const header = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    // What opened it is out of sight now.
+    if (subpage) header.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [subpage]);
   if (!section) return null;
   return (
     <div className={css.page}>
-      <header className={css.header}>
+      <header ref={header} className={css.header}>
+        {subpage && (
+          <IconButton icon={ArrowLeft} label={t("settings.back")} size={16} onClick={goBack} />
+        )}
         <h2 id={`${PANEL}-title`} className={css.title}>
-          {t(sectionTitle(section))}
+          {t(subpage?.title ?? sectionTitle(section))}
         </h2>
         <IconButton icon={X} label={t("settings.close")} size={16} onClick={closeSettings} />
       </header>
-      <Content key={section} section={section} />
+      <div id={PANEL} role="tabpanel" aria-labelledby={`${PANEL}-title`} className={css.panel}>
+        {/* Stays below the other one, where it was scrolled to. */}
+        <Content key={section} Shown={Section || undefined} hidden={subpage !== null} />
+        {subpage && <Content Shown={subpage.Page} />}
+      </div>
     </div>
   );
 }
 
-function Content({ section }: { section: string }) {
-  const Section = useSettingsWindow((state) => state.pages[section]);
+function Content({ Shown, hidden }: { Shown: ComponentType | undefined; hidden?: boolean }) {
   const scroller = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const more = useMoreBelow(scroller, end);
+  // Not drawn again when the end comes into sight.
+  const page = useMemo(() => Shown && <Shown />, [Shown]);
   return (
-    <div
-      id={PANEL}
-      role="tabpanel"
-      aria-labelledby={`${PANEL}-title`}
-      className={css.panel}
-      data-more={more || undefined}
-    >
+    <div className={css.view} data-more={more || undefined} hidden={hidden}>
       <ScrollArea scroller={scroller} className={css.content}>
-        {Section && <Section />}
+        {page}
         <div ref={end} className={css.end} />
       </ScrollArea>
     </div>

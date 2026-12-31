@@ -3,7 +3,7 @@
   flex-direction: column;
 }
 
-.group + .group {
+.group:not(:first-child) {
   margin-top: var(--group-gap);
 }
 
@@ -11,9 +11,21 @@
   margin-top: 8px;
 }
 
-.heading {
-  --found: -4px;
+.group.bare:first-child {
+  margin-top: 0;
+}
 
+/* None of its settings is there, because the features are missing that use them. */
+.group:empty,
+.group:has(> .rows:empty) {
+  display: none;
+}
+
+.head {
+  --found: -4px;
+}
+
+.heading {
   margin: 0;
   font-size: var(--text-size-heading);
   font-weight: 600;
@@ -42,7 +54,7 @@
 /* With less room than this the control goes below. */
 .text {
   display: flex;
-  flex: 1 1 160px;
+  flex: 1 1 var(--text, 160px);
   flex-direction: column;
   gap: 1px;
   min-width: 0;
@@ -50,6 +62,13 @@
 
 .title {
   font-weight: 500;
+}
+
+.beside {
+  margin-left: 10px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-weight: 400;
 }
 
 .description {
@@ -63,7 +82,15 @@
   line-height: 19px;
 }
 
-.group > .description {
+.description[data-tone="warning"] {
+  color: var(--tag-amber);
+}
+
+.description[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.head > .description {
   display: block;
   line-height: 20px;
 }
@@ -79,4 +106,25 @@
   min-width: var(--select, 132px);
   max-width: 100%;
   font-size: var(--text-size-label);
+}
+
+.select > button {
+  width: auto;
+}
+
+/* The usual space to a control is smaller here. */
+.keys {
+  flex: none;
+  margin-right: -6px;
+}
+
+.before {
+  flex: none;
+  margin-right: -12px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
 }

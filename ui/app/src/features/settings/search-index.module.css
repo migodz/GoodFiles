@@ -1,0 +1,56 @@
+/* So narrow that the similar sounds stay beside their title as long as the design has it. */
+.page {
+  --text: 126px;
+}
+
+.location {
+  display: flex;
+  align-items: center;
+  min-height: 53px;
+  gap: 13px;
+  border-bottom: 1px solid var(--line);
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  color: var(--text-secondary);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+}
+
+.name,
+.update {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  font-weight: 500;
+}
+
+.update {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.count {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.location[data-disabled] .name {
+  color: var(--text-tertiary);
+}
+
+.add {
+  margin-top: 4px;
+}

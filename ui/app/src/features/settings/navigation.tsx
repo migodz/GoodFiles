@@ -1,8 +1,18 @@
-import { ignoreHeldKey, ScrollArea, TextField } from "@goodfiles/kit";
+import { ignoreHeldKey, isCut, ScrollArea, showTip, TextField, tip } from "@goodfiles/kit";
 import { MagnifyingGlass } from "@phosphor-icons/react";
-import { Fragment, type KeyboardEvent, useEffect, useId, useRef, useState } from "react";
+import {
+  Fragment,
+  type KeyboardEvent,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 import { useEnvironment, useText } from "../../core/environment";
 import { showError } from "../../core/notice";
+import { useSettings } from "../../core/settings";
+import { type Cut, cutAround } from "./cut";
 import css from "./navigation.module.css";
 import { candidatesOf, type Found, searchSettings } from "./search";
 import {
@@ -61,7 +71,10 @@ export function Navigation() {
     const by = { ArrowDown: 1, ArrowUp: -1 }[event.key];
     if (!by || !found?.length) return;
     event.preventDefault();
-    setActive((active + by + found.length) % found.length);
+    const next = (active + by + found.length) % found.length;
+    setActive(next);
+    const [name, where] = document.getElementById(`${list}-${next}`)?.children ?? [];
+    showTip((name && isCut(name) ? name : where) ?? null);
   };
   return (
     <div className={css.navigation}>
@@ -107,6 +120,12 @@ function choose({ section, entry }: Found): void {
 function Sections() {
   const { t } = useText();
   const current = useSettingsWindow((state) => state.section);
+  // A page appears with the settings on it.
+  useSettings(() =>
+    sections()
+      .map(({ id }) => id)
+      .join(),
+  );
   const all = sections();
   const tabs = useRef<HTMLDivElement>(null);
   const onKeyDown = (event: KeyboardEvent) => {
@@ -185,22 +204,70 @@ function Results({ id, found, active, onChoose }: ResultsProps) {
           id={`${id}-${i}`}
           role="option"
           aria-selected={i === active}
+          aria-label={nameOf(result, t)}
           className={css.result}
           // The search field keeps the keyboard until the setting receives it.
           onMouseDown={(event) => event.preventDefault()}
           onClick={() => onChoose(result)}
         >
-          <span className={css.label}>{marked(result)}</span>
-          <span className={css.where}>
-            {t(result.entry ? sectionTitle(result.section) : "settings.title")}
+          <span className={css.label} {...tip(result.label, { cut: true })}>
+            {marked(result.label, result.highlights)}
           </span>
+          <Where result={result} />
         </div>
       ))}
     </div>
   );
 }
 
-function marked({ label, highlights }: Found) {
+const SEPARATOR = "\n";
+const NONE: Found["highlights"] = [];
+
+type Text = ReturnType<typeof useText>;
+
+/** The whole text, also where it is cut on screen. */
+function nameOf({ section, entry, label, instead }: Found, t: Text["t"]): string {
+  const page = t(entry ? sectionTitle(section) : "settings.title");
+  const where = instead ? t("settings.searchMatch", { page, match: instead.text }) : page;
+  return t("settings.searchMatch", { page: label, match: where });
+}
+
+/** The page, and what matches when it is not the name. */
+function Where({ result: { section, entry, instead } }: { result: Found }) {
+  const { t } = useText();
+  const line = useRef<HTMLSpanElement>(null);
+  const page = t(entry ? sectionTitle(section) : "settings.title");
+  const [cut, setCut] = useState<Cut>({ page: page.length, from: 0 });
+  const { text = "", highlights = NONE } = instead ?? {};
+  const between = t("settings.searchMatch", { page: SEPARATOR, match: SEPARATOR })
+    .split(SEPARATOR)
+    .join("");
+  useLayoutEffect(() => {
+    if (!line.current || !text) return;
+    const next = cutAround(line.current, { page, between, text, matches: highlights });
+    setCut((last) => (last.page === next.page && last.from === next.from ? last : next));
+  }, [page, between, text, highlights]);
+  if (!instead) return <span className={css.where}>{page}</span>;
+  const shown = highlights
+    .map((range) => ({ start: range.start - cut.from, end: range.end - cut.from }))
+    .filter((range) => range.start >= 0);
+  const whole = cut.from === 0 && cut.page === page.length;
+  return (
+    <span
+      ref={line}
+      className={css.where}
+      data-where
+      {...tip(t("settings.searchMatch", { page, match: text }), { cut: whole })}
+    >
+      {cut.page < page.length ? `${page.slice(0, cut.page).trimEnd()}…` : page}
+      {between}
+      {cut.from > 0 && "…"}
+      {marked(text.slice(cut.from), shown)}
+    </span>
+  );
+}
+
+function marked(label: string, highlights: Found["highlights"]) {
   let at = 0;
   return (
     <>

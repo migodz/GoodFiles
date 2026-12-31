@@ -1,0 +1,7 @@
+.sample {
+  display: block;
+  flex: none;
+  border-radius: 4px;
+  /* A picture keeps its colours in high contrast. */
+  forced-color-adjust: none;
+}
