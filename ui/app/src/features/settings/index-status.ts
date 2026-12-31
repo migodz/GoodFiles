@@ -37,6 +37,8 @@ interface State {
   view: IndexView | null;
   /** Paths that are being indexed, and those that were finished since that began. */
   run: readonly string[];
+  /** Paths of that run that a pause has stopped, until they go on. */
+  halted: readonly string[];
   /** The index is being asked to pause, to go on or to start again. */
   asking: boolean;
   /** Message that says why the status could not be read. */
@@ -49,6 +51,7 @@ export const useIndexStatus = create<State>(() => ({
   status: null,
   view: null,
   run: [],
+  halted: [],
   asking: false,
   unavailable: false,
 }));
@@ -58,12 +61,22 @@ const { getState, setState } = useIndexStatus;
 export const countedIn = ({ locations }: IndexStatus): readonly IndexedLocation[] =>
   locations.filter(({ enabled, partOf }) => enabled && partOf === null);
 
-const isBuilding = ({ state }: IndexedLocation) =>
-  state === "notIndexed" || state === "building" || state === "rebuilding";
+const UNFINISHED: ReadonlySet<IndexedLocation["state"]> = new Set([
+  "notIndexed",
+  "building",
+  "rebuilding",
+  "paused",
+]);
+const isBuilding = ({ state }: IndexedLocation) => UNFINISHED.has(state);
 
-export function runOf(status: IndexStatus, before: readonly string[]): readonly string[] {
+/** `waiting` is true while some of the run is halted, although no location says so. */
+export function runOf(
+  status: IndexStatus,
+  before: readonly string[],
+  waiting = false,
+): readonly string[] {
   const counted = countedIn(status);
-  if (!counted.some(isBuilding)) return [];
+  if (!waiting && !counted.some(isBuilding)) return [];
   return counted
     .filter((each) => isBuilding(each) || (each.state !== "offline" && before.includes(each.path)))
     .map(({ path }) => path);
@@ -79,6 +92,19 @@ function percentOf(status: IndexStatus, run: readonly string[]): number | null {
   }
   // Sums of fractions can end just below the whole number.
   return Math.floor((sum / parts.length) * 100 + 1e-6);
+}
+
+/** One that is rebuilt is `ready` while it is paused, and for a moment after that. */
+function haltedOf(status: IndexStatus, before: Pick<State, "status" | "halted">) {
+  const building = (from: IndexStatus) =>
+    countedIn(from)
+      .filter(isBuilding)
+      .map(({ path }) => path);
+  if (status.paused) {
+    return before.status && !before.status.paused ? building(before.status) : before.halted;
+  }
+  const waiting = countedIn(status).filter((each) => each.state !== "offline" && !isBuilding(each));
+  return before.halted.filter((path) => waiting.some((each) => each.path === path));
 }
 
 export function viewOf(status: IndexStatus, run: readonly string[]): IndexView {
@@ -143,39 +169,57 @@ function show(view: IndexView): void {
 }
 
 function follow(changed: Partial<Pick<State, "host" | "edits">>): void {
-  const { host, edits, run: before } = { ...getState(), ...changed };
+  const before = getState();
+  const { host, edits } = { ...before, ...changed };
   if (!host) {
     setState(changed);
     return;
   }
   const status = edits.reduce((now, { change }) => withChange(now, change), host);
-  const run = runOf(status, before);
-  setState({ ...changed, status, run, unavailable: false });
+  const halted = haltedOf(status, before);
+  const run = runOf(status, before.run, halted.length > 0);
+  setState({ ...changed, status, run, halted, unavailable: false });
   show(viewOf(status, run));
 }
 
-/** What a new index was asked for, with the time of the last update before. */
-let rebuilding: Map<string, { updatedMs: number | null; began: boolean }> | null = null;
+/** A location that a new index was asked for. */
+interface Rebuilt {
+  updatedMs: number | null;
+  /** It was seen being read again. Only that tells the end of it from any other update. */
+  began: boolean;
+  done: boolean;
+}
+let rebuilding: Map<string, Rebuilt> | null = null;
 
 /** Tells when the index that was asked for here is there. */
 function followRebuilding(status: IndexStatus): void {
   if (!rebuilding) return;
-  for (const [path, before] of rebuilding) {
-    const now = countedIn(status).find((each) => each.path === path);
-    if (now?.state === "failed" && before.began) {
+  const all = [...rebuilding.values()];
+  const counted = countedIn(status).filter(({ state }) => state !== "offline");
+  const left: boolean[] = [];
+  for (const { path, state, updatedMs } of counted) {
+    const own = rebuilding.get(path);
+    if (!own) continue;
+    if (state === "failed" && own.began) {
       // The page says so as long as it is true.
       rebuilding = null;
       return;
     }
-    if (now?.state === "rebuilding") before.began = true;
-    const done = now?.state === "ready" || now?.state === "updating";
-    if (!now || now.state === "offline") rebuilding.delete(path);
-    else if (done && (before.began || now.updatedMs !== before.updatedMs)) {
-      rebuilding.delete(path);
-      if (rebuilding.size === 0) notify({ kind: "success", text: "settings.index.rebuilt" });
-    }
+    if (status.paused) {
+      // It is `ready` now without being so, and begins once more after that.
+      if (!own.done) own.began = false;
+    } else if (UNFINISHED.has(state)) {
+      own.began = true;
+      own.done = false;
+    } else if (own.began) own.done = true;
+    // Before any of them has begun, this is a usual update.
+    if (!all.some(({ began }) => began)) own.updatedMs = updatedMs;
+    left.push(own.done || (state === "ready" && updatedMs !== own.updatedMs));
   }
-  if (rebuilding.size === 0) rebuilding = null;
+  if (status.paused || left.includes(false)) return;
+  const done = all.some((each) => each.done);
+  if (done) notify({ kind: "success", text: "settings.index.rebuilt" });
+  if (done || left.length === 0) rebuilding = null;
 }
 
 function receive(host: IndexStatus): void {
@@ -193,7 +237,9 @@ export async function readIndexStatus(): Promise<void> {
     // What was known before is still the best answer.
     if (getState().host) return;
     const code = error instanceof HostError ? error.info.code : "internal";
-    setState({ unavailable: `error.${code}` });
+    // The usual text leads to a switch in the settings, and there is none.
+    const own = code === "unavailable" && "settings.index.status.unavailable";
+    setState({ unavailable: own || `error.${code}` });
   }
 }
 
@@ -287,8 +333,17 @@ export const canRebuild = (status: IndexStatus): boolean =>
 export async function rebuildIndex(): Promise<void> {
   const { host, asking } = getState();
   if (!host || asking) return;
-  const connected = countedIn(host).filter(({ state }) => state !== "offline");
-  rebuilding = new Map(connected.map(({ path, updatedMs }) => [path, { updatedMs, began: false }]));
-  const work = () => next(() => call("search.rebuild", { paths: [] }));
+  const work = () =>
+    next(() => {
+      // Not earlier, because changes that are written before it update the index as well. Not
+      // later, because a small one can be there before the answer.
+      const connected = countedIn(getState().host ?? host).filter(
+        (each) => each.state !== "offline",
+      );
+      rebuilding = new Map(
+        connected.map(({ path, updatedMs }) => [path, { updatedMs, began: false, done: false }]),
+      );
+      return call("search.rebuild", { paths: [] });
+    });
   if (!(await ask(work, "settings.index.status.failed"))) rebuilding = null;
 }
