@@ -15,17 +15,33 @@ function real(year: number, month: number, day: number): string | null {
   return year >= 1000 && same ? dayId(year, month, day) : null;
 }
 
+const MONTHS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+
+/** `Aug 1, 2026` as `8/1/2026`, which is how the app itself writes days in English. */
+const withoutNames = (text: string) =>
+  text.replace(/^([a-z]{3})[a-z]*\.?\s*(\d+)(?:,?\s+(\d+))?$/i, (all, name, day, year) => {
+    const month = MONTHS.indexOf(name.toLowerCase()) + 1;
+    return month === 0 ? all : [month, day, year].filter(Boolean).join("/");
+  });
+
+/** The nearest of these years that has this day: February 29 is not in each one. */
+const firstOf = (years: readonly number[], fits: (year: number) => string | null) =>
+  years.map(fits).find((day) => day !== null) ?? null;
+
+const EIGHT_YEARS = [0, 1, 2, 3, 4, 5, 6, 7, 8];
+
 /**
- * The day that was typed, as in the search syntax: `2026/8/1`, `2026年8月1日`, `20260801` or
- * `8/1/2026`. Without a year it is the last one that has been, and only meant so once typing is
- * `done`. Empty without a text, `null` when it is no day.
+ * The day that was typed, as in the search syntax: `2026/8/1`, `2026年8月1日`, `20260801`,
+ * `8/1/2026` or `Aug 1, 2026`. Without a year it is only meant so once typing is `done`: then it
+ * is the first one from the `start` on, or without one the last that has been. Empty without a
+ * text, `null` when it is no day.
  */
-export function dayFrom(typed: string, done: boolean): string | null {
-  const text = typed.normalize("NFKC").trim();
+export function dayFrom(typed: string, done: boolean, start = ""): string | null {
+  const text = withoutNames(typed.normalize("NFKC").trim());
   if (text === "") return "";
   const parts =
     /^(\d{4})(\d\d)(\d\d)$/.exec(text) ??
-    /^(\d+)[-/.年月\s]+(\d+)(?:[-/.月\s]+(\d+))?\s*日?$/.exec(text);
+    /^(\d+)[-/.年月\s]+(\d+)(?:[-/.月\s]+(\d+))?\s*[日号]?$/.exec(text);
   if (!parts) return null;
   const [, first = "", second = "", third] = parts;
   if (third !== undefined) {
@@ -33,11 +49,20 @@ export function dayFrom(typed: string, done: boolean): string | null {
     return third.length === 4 ? real(+third, +first, +second) : null;
   }
   if (!done) return null;
-  const today = now();
-  const year = today.getFullYear();
-  const last = real(year, +first, +second);
-  const isPast = last !== null && last <= dayId(year, today.getMonth() + 1, today.getDate());
-  return isPast ? last : real(year - 1, +first, +second);
+  if (start !== "") {
+    const years = EIGHT_YEARS.map((more) => Number(start.slice(0, 4)) + more);
+    return firstOf(years, (year) => {
+      const day = real(year, +first, +second);
+      return day !== null && day >= start ? day : null;
+    });
+  }
+  const date = now();
+  const today = dayId(date.getFullYear(), date.getMonth() + 1, date.getDate());
+  const years = EIGHT_YEARS.map((less) => date.getFullYear() - less);
+  return firstOf(years, (year) => {
+    const day = real(year, +first, +second);
+    return day !== null && day <= today ? day : null;
+  });
 }
 
 /** As people who speak this language write it, with all its parts. */

@@ -121,11 +121,15 @@ interface ConditionProps extends Place {
   onChange: Props["onChange"];
 }
 
+/** As far as the cross is wide: whoever moves on with the button down no longer wants it. */
+const AWAY = 24;
+
 function Condition(props: ConditionProps) {
   const { id, icon: Glyph, name, value, otherwise = name, detail, ...more } = props;
   const { entries, onChange, onLeft, ...place } = more;
   const { t } = useText();
   const shown = value ?? otherwise;
+  const pressed = useRef({ x: 0, y: 0 });
   return (
     <MenuButton label={name} entries={entries} align="start">
       {(trigger: Trigger) => (
@@ -154,7 +158,14 @@ function Condition(props: ConditionProps) {
               // Not over the first choice.
               {...tip(trigger["aria-expanded"] ? undefined : t("search.removeCondition"))}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => {
+              // The press also closes the days. That can make the chip longer and move the cross.
+              onPointerDown={({ currentTarget, pointerId, clientX: x, clientY: y }) => {
+                pressed.current = { x, y };
+                currentTarget.setPointerCapture(pointerId);
+              }}
+              onClick={({ clientX, clientY }) => {
+                const { x, y } = pressed.current;
+                if (Math.hypot(clientX - x, clientY - y) > AWAY) return;
                 onChange({ [id]: noConditions[id] });
                 onLeft?.();
               }}
@@ -295,7 +306,7 @@ function Tags({ value, onChange, ...place }: Of<"tags">) {
 function Modified({ value, onChange, ...place }: Of<"modified">) {
   const { t, day } = useText();
   /** Where the days are set, beside the chip. */
-  const [days, setDays] = useState<{ anchor: Element; byKey: boolean } | null>(null);
+  const [days, setDays] = useState<{ anchor: Element; byKey: boolean; time: number } | null>(null);
   const box = useRef<HTMLSpanElement>(null);
   const between = typeof value === "object" ? value : null;
   const text = () => {
@@ -318,7 +329,8 @@ function Modified({ value, onChange, ...place }: Of<"modified">) {
   };
   const askDays = () => {
     const anchor = box.current?.querySelector("[data-condition]");
-    if (anchor) setDays({ anchor, byKey: usesKeyboard() });
+    // Those opened before may still be fading out.
+    if (anchor) setDays({ anchor, byKey: usesKeyboard(), time: performance.now() });
   };
   const entries: MenuEntry[] = [
     ...PERIODS.map((period) => ({
@@ -351,7 +363,9 @@ function Modified({ value, onChange, ...place }: Of<"modified">) {
           label={t("search.modified")}
           align="start"
           width={312}
-          {...days}
+          key={days.time}
+          anchor={days.anchor}
+          byKey={days.byKey}
           onClose={() => setDays(null)}
         >
           {(close) => (

@@ -461,6 +461,9 @@ test("keys that come with the first drawing of the bar are not lost", async ({ p
     };
     addEventListener("focusin", type);
   });
-  await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", bar: "" })}`);
-  await expect(page.getByRole("combobox")).toHaveValue("xm");
+  // Whether React listens by then is a matter of luck, so that one try would prove little.
+  for (let tries = 0; tries < 6; tries++) {
+    await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", bar: "" })}`);
+    await expect(page.getByRole("combobox")).toHaveValue("xm");
+  }
 });

@@ -26,7 +26,7 @@
 
 /* A folder is known by the beginning of its name. */
 .condition[data-set][data-id="within"] {
-  flex-shrink: 2;
+  flex-shrink: 1.5;
 }
 
 .condition[data-set][data-id="tags"] {

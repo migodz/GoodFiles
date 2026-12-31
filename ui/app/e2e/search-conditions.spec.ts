@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 
 const start = async (page: Page, extra: Record<string, string> = {}) => {
   const query = { page: "folder", path: "D:\\工作", lang: "zh-CN", now: "2026-12-30T11:00" };
@@ -198,7 +198,7 @@ test("conditions stay when the text is cleared, and go when the bar closes", asy
   await expect(field(page)).toHaveValue("");
   await expect(chip(page, "修改日期：过去 30 天")).toBeVisible();
   // Files that meet it, without commands.
-  await expect(page.getByRole("group", { name: "转到" })).toHaveCount(0);
+  await expect(page.getByRole("listbox").getByRole("group")).toHaveCount(1);
   await page.keyboard.press("Escape");
   await page.keyboard.press("Control+k");
   await expect(chip(page, "修改日期")).toHaveAttribute("aria-pressed", "false");
@@ -245,6 +245,57 @@ test("what is no date is said once the field is left", async ({ page }) => {
   await from.fill("2026/2/28");
   await expect(page.getByRole("alert")).toHaveCount(0);
   await expect(chip(page, "修改日期：2 月 28 日至今")).toBeVisible();
+});
+
+/** As a hand does it: the button goes up where it went down. */
+const press = async (page: Page, target: Locator, x?: number) => {
+  const box = await target.boundingBox();
+  if (!box) throw new Error("not drawn");
+  await page.mouse.move(box.x + (x ?? box.width / 2), box.y + box.height / 2);
+  await page.mouse.down();
+  await page.waitForTimeout(80);
+  await page.mouse.up();
+};
+
+test("one press is enough while a date is not finished", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  const from = page.getByLabel("开始日期");
+  await setDays(page, "", "");
+  await from.fill("abc");
+  await press(page, page.getByRole("button", { name: "清除", exact: true }));
+  await expect(from).toHaveValue("");
+
+  await from.fill("abc");
+  await from.press("Tab");
+  await expect(page.getByRole("alert")).toBeVisible();
+  await from.fill("8/1");
+  // It can be a day now, although it is not yet known in which year.
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await press(page, page.getByRole("button", { name: "完成" }));
+  await expect(from).toHaveCount(0);
+  await expect(chip(page, "修改日期：8 月 1 日至今")).toBeVisible();
+
+  await setDays(page, "2026/8/1", "8/31");
+  const width = (await chip(page, "修改日期：").boundingBox())?.width ?? 0;
+  await press(page, chip(page, "修改日期："), width - 8);
+  await expect(chip(page, "修改日期")).toHaveAttribute("aria-pressed", "false");
+  await expect(from).toHaveCount(0);
+  await expect(field(page)).toBeFocused();
+});
+
+test("an end without a year follows the start, and the days are replaced by typing", async ({
+  page,
+}) => {
+  await start(page, { bar: "xmjh" });
+  await setDays(page, "12-20", "1-5");
+  await page.keyboard.press("Enter");
+  const set = chip(page, "修改日期：2026 年 12 月 20 日 至 2027 年 1 月 5 日");
+  await expect(set).toBeVisible();
+  await expect(field(page)).toBeFocused();
+  for (const key of ["Tab", "Enter", "End", "Enter"]) await page.keyboard.press(key);
+  await expect(page.getByLabel("开始日期")).toBeFocused();
+  await page.keyboard.type("20261221");
+  await expect(chip(page, "修改日期：2026 年 12 月 21 日 至 2027 年 1 月 5 日")).toBeVisible();
 });
 
 test("days in the wrong order stay open to be corrected", async ({ page }) => {
