@@ -1,10 +1,11 @@
 import { Keyboard } from "@phosphor-icons/react";
 import { CUSTOM, SCHEME } from "../../core/commands";
 import { defineFeature } from "../../core/feature";
+import { readGlobalShortcut } from "../../core/global-shortcut";
 import { showError } from "../../core/notice";
 import { startParams } from "../../core/params";
 import { SheetHost } from "./sheet-host";
-import { openSheet, SECTION } from "./store";
+import { closeSheet, openSheet, SECTION, useSheet } from "./store";
 
 export default defineFeature({
   id: "shortcuts",
@@ -15,7 +16,9 @@ export default defineFeature({
       icon: Keyboard,
       shortcuts: ["Ctrl+/"],
       group: "search",
-      run: openSheet,
+      // The same keys close it.
+      overDialog: () => useSheet.getState().open,
+      run: () => (useSheet.getState().open ? closeSheet() : openSheet()),
     },
   ],
   settingsSections: [
@@ -36,6 +39,8 @@ export default defineFeature({
   ],
   slots: { overlay: SheetHost },
   setup() {
+    // Commands with the same shortcut are shown without it. This can wait for the first page.
+    requestIdleCallback(() => void readGlobalShortcut());
     if (startParams.state === "shortcut-list") openSheet().catch(showError);
   },
 });
