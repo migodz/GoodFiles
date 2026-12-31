@@ -1111,7 +1111,8 @@ export type McpStatus = { enabled: boolean,
 connectCommand: string, clients: Array<McpClient>, };
 
 /**
- * Adds up files and folders with everything inside. Links are counted, not followed.
+ * Adds up files and folders with everything inside. Links are counted, not followed. A file
+ * with several names counts once for each of them, as in File Explorer.
  */
 export type MeasureItems = { 
 /**

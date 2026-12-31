@@ -45,7 +45,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | 文件夹视图的承载框架（`Feature.folderViews`） | A | G 的图库 |
 | 设置页面框架（`Feature.settingsSections`） | J | K 及其他功能的设置分区 |
 
-各界面尚缺的契约见[各界面使用的契约](../design/screens/data.md)。命令按名称的前缀归属：`browse`、`settings`、`library` 归 B，`ops` 归 C，`search` 归 D，`media` 归 E，`shell` 与 `app` 归 F（`app` 中与更新有关的归 L），`ai` 与 `mcp` 归 K；统计所含项目与大小的 `browse.measure` 及相关命令由 F 实现。负责模块核对其中属于自己的内容，提出单独的契约合并请求，合入后更新该文中对应的一行。暂不提供的内容须说明理由，并请设计负责方确认界面的处理方式。
+各界面尚缺的契约见[各界面使用的契约](../design/screens/data.md)。命令按名称的前缀归属：`browse`、`settings`、`library` 归 B，`ops` 归 C，`search` 归 D，`media` 归 E，`shell` 与 `app` 归 F（`app` 中与更新有关的归 L），`ai` 与 `mcp` 归 K。负责模块核对其中属于自己的内容，提出单独的契约合并请求，合入后更新该文中对应的一行。暂不提供的内容须说明理由，并请设计负责方确认界面的处理方式。
 
 该文未列出的一项：拖出文件时由界面提供拖动图像（6.4），由 F 提出。
 
