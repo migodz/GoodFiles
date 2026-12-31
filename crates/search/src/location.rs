@@ -563,6 +563,11 @@ impl Worker {
         store.is_folder(id).then_some(id)
     }
 
+    /// Whether the location still is the folder that was read, and not away or another one.
+    fn is_there(&self) -> bool {
+        disk::identity(&self.setup.path) == self.identity
+    }
+
     fn tell(&mut self, state: IndexState) {
         self.tell_progress(state, None);
     }
@@ -867,7 +872,7 @@ impl Worker {
             if look_at <= now {
                 look_at = now + self.setup.times.retry;
                 // Also when another folder has taken its place.
-                if disk::identity(&self.setup.path) != self.identity {
+                if !self.is_there() {
                     self.watch = None;
                     return Step::Read;
                 }
@@ -919,9 +924,7 @@ impl Worker {
                 .collect();
             drop(store);
             if !jobs.is_empty() && heard.next.is_none() {
-                let (outcome, mut later) = self.crawl(jobs, self.effort(), false);
-                self.write().remove_unseen(&outcome.reading);
-                self.unsaved = true;
+                let mut later = self.read_again(jobs);
                 heard.changes.append(&mut later.changes);
                 heard.lost |= later.lost;
                 heard.next = later.next;
@@ -939,6 +942,17 @@ impl Worker {
             changes = heard.changes;
         }
         None
+    }
+
+    /// Reads folders in which something has changed.
+    fn read_again(&mut self, jobs: Vec<Job>) -> Heard {
+        let (outcome, heard) = self.crawl(jobs, self.effort(), false);
+        // Otherwise the folders were not empty, but could not be found.
+        if self.is_there() {
+            self.write().remove_unseen(&outcome.reading);
+        }
+        self.unsaved = true;
+        heard
     }
 
     /// Looks at the items that have changed. Only what is there now counts, because more may
@@ -1044,6 +1058,10 @@ impl Worker {
             return true;
         }
         let found = disk::read_item(&path, name, scratch);
+        // Nothing is known about the item when the whole folder has gone meanwhile.
+        if found.is_err() && !self.is_there() {
+            return true;
+        }
         let store = self.store.clone();
         let mut store = store.write().unwrap_or_else(|e| e.into_inner());
         let known = store.child(folder, name);

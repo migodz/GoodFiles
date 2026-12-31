@@ -196,6 +196,37 @@ fn a_folder_that_is_gone_keeps_its_names_and_comes_back() {
     wait_for("online", || is_current(&location, &folder));
 }
 
+/// The news about it can arrive before it is noticed that the whole folder is gone.
+#[test]
+fn changes_in_a_folder_that_is_gone_remove_nothing() {
+    let folder = Folder::new();
+    folder.write("a/b.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    worker.watch = None;
+    let before = known(&worker.store);
+    let (id, path) = (worker.find("a").unwrap(), join(&worker.setup.path, "a"));
+    let jobs = || vec![Job::new(id, path.clone(), true)];
+    let away = folder.0.join("away");
+    insist(|| fs::rename(folder.files(), &away));
+    for another in [false, true] {
+        if another {
+            fs::create_dir(folder.files()).unwrap();
+        }
+        let change = Change::Touched("a".into());
+        assert!(worker.look_at(&[change], None).is_empty());
+        assert_eq!(known(&worker.store), before);
+        assert_eq!(worker.read_again(jobs()).next, None);
+        assert_eq!(known(&worker.store), before);
+    }
+    // When it is still there, they do.
+    fs::remove_dir(folder.files()).unwrap();
+    insist(|| fs::rename(&away, folder.files()));
+    fs::remove_file(folder.files().join("a/b.txt")).unwrap();
+    worker.read_again(jobs());
+    assert_eq!(known(&worker.store), ["a None"]);
+}
+
 #[test]
 fn a_pause_reads_nothing_and_a_rebuild_ends_it() {
     let folder = Folder::new();
