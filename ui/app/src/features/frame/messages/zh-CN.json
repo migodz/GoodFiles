@@ -11,6 +11,7 @@
   "frame.command.toggleSidebar": "显示或隐藏侧栏",
   "frame.content": "内容",
   "frame.home": "主页",
+  "frame.keys.tabs": "在标签栏中切换标签页",
   "frame.locations": "位置",
   "frame.locationsFailed": "无法读取位置列表",
   "frame.maximize": "最大化",

@@ -26,8 +26,11 @@ const FUNCTION = /^F([1-9]|1\d|2[0-4])$/;
 /** Commands that people use all the time, in nearly every application. */
 const COMMON = /^Ctrl\+[ACFNOPSTVWXYZ]$/;
 
-/** `key` is for one that no shortcut can have. `taken` is only known when it is tried. */
-export type Problem = "key" | "invalid" | "system" | "common" | "taken";
+/**
+ * `key` is for one that no shortcut can have, and `fixed` for one that a page needs itself.
+ * `taken` is only known when it is tried.
+ */
+export type Problem = "key" | "invalid" | "system" | "common" | "taken" | "fixed";
 
 const partsOf = (shortcut: string) => shortcut.split(/\+(?!$)/);
 

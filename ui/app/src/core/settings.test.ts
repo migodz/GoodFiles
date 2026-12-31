@@ -2,7 +2,7 @@ import { beforeEach, expect, test } from "vitest";
 import { connect, type Transport } from "./bridge";
 import { installFeatures } from "./feature";
 import { useNotices } from "./notice";
-import { loadSettings, setSetting, useSettings } from "./settings";
+import { loadSettings, setSetting, setSettings, useSettings } from "./settings";
 
 /** Answers only when it is told to, as a slow disk does. */
 let requests: { id: number; method: string }[];
@@ -72,4 +72,14 @@ test("changes in other windows arrive here", () => {
   expect(color()).toBe("green");
   changed({}, ["test.color"]);
   expect(color()).toBe("red");
+});
+
+test("settings that belong together are stored at once, and return together", async () => {
+  const stored = setSettings({ "test.color": "green", "test.size": 2 });
+  expect(requests).toHaveLength(1);
+  answer(false);
+  expect(await stored).toBe(false);
+  expect(color()).toBe("red");
+  expect(useSettings.getState()["test.size"]).toBeUndefined();
+  expect(useNotices.getState().notices).toHaveLength(1);
 });

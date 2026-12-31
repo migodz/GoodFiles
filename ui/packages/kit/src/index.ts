@@ -6,7 +6,7 @@ export { EmptyState, FolderArt } from "./empty-state";
 export { FileName } from "./file-name";
 export { type Anchor, giveBack } from "./floating";
 export { FileGlyph, GlyphSprite } from "./glyph";
-export { Keys } from "./keys";
+export { Keys, keysText } from "./keys";
 export { Menu, type MenuAction, type MenuEntry, type MenuPanelProps, type MenuProps } from "./menu";
 export { MenuButton, SplitButton } from "./menu-button";
 export { useMoreBelow } from "./more-below";

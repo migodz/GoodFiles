@@ -1,5 +1,6 @@
 import { GlyphSprite, Tooltips } from "@goodfiles/kit";
 import type { ComponentType, ReactNode } from "react";
+import { useShortcutChanges } from "./commands";
 import { Questions } from "./confirm";
 import { features, pageOf, type Slot } from "./feature";
 import { placeOf, useActiveTab } from "./navigation";
@@ -25,6 +26,8 @@ export function CurrentPage({ fallback }: { fallback: ReactNode }) {
 }
 
 export function App({ frame: Frame }: { frame: ComponentType }) {
+  // Tooltips and buttons everywhere name shortcuts.
+  useShortcutChanges();
   return (
     <>
       <GlyphSprite />

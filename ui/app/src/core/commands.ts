@@ -1,25 +1,52 @@
 // Every action has one entry here: shortcuts, menus and the command bar all start from it.
 import { useCallback, useSyncExternalStore } from "react";
 import { type CommandSpec, features } from "./feature";
+import { useGlobalShortcut } from "./global-shortcut";
 import { showError } from "./notice";
 import { useSettings } from "./settings";
 
 export const commands = (): readonly CommandSpec[] => features().flatMap((f) => f.commands ?? []);
 
 /** Changed shortcuts by command, `{ "folder.refresh": ["F6"] }`. */
-const CUSTOM = "shortcuts.custom";
+export const CUSTOM = "shortcuts.custom";
+/** With `custom` they are in use. Otherwise they are only kept. */
+export const SCHEME = "shortcuts.scheme";
 
+/** Another version may have stored anything. */
+export const isShortcuts = (value: unknown): value is readonly string[] =>
+  Array.isArray(value) && value.every((each) => typeof each === "string" && each !== "");
+
+/** The ones that a command has been given, whether or not they reach it. */
+export function assignedOf(command: CommandSpec): readonly string[] {
+  const { [CUSTOM]: custom, [SCHEME]: scheme } = useSettings.getState();
+  const own = scheme === "custom" && (custom as Record<string, unknown> | null)?.[command.id];
+  return isShortcuts(own) ? own : (command.shortcuts ?? []);
+}
+
+/** The ones that work. The one that works everywhere never reaches the page. */
 export function shortcutsOf(command: CommandSpec): readonly string[] {
-  const custom = useSettings.getState()[CUSTOM] as Record<string, readonly string[]> | undefined;
-  return custom?.[command.id] ?? command.shortcuts ?? [];
+  const assigned = assignedOf(command);
+  const { shortcut } = useGlobalShortcut.getState();
+  return shortcut && assigned.includes(shortcut)
+    ? assigned.filter((each) => each !== shortcut)
+    : assigned;
+}
+
+/** Draws again when any shortcut has changed. */
+export function useShortcutChanges(): void {
+  useSettings((all) => all[CUSTOM]);
+  useSettings((all) => all[SCHEME]);
+  useGlobalShortcut(({ shortcut }) =>
+    shortcut && commands().some((each) => assignedOf(each).includes(shortcut)) ? shortcut : null,
+  );
 }
 
 /** First shortcut of a command, as it is now. */
-export const useShortcut = (id: string | undefined): string | undefined =>
-  useSettings(() => {
-    const command = id === undefined ? undefined : findCommand(id);
-    return command && shortcutsOf(command)[0];
-  });
+export function useShortcut(id: string | undefined): string | undefined {
+  useShortcutChanges();
+  const command = id === undefined ? undefined : findCommand(id);
+  return command && shortcutsOf(command)[0];
+}
 
 export const findCommand = (id: string): CommandSpec | undefined =>
   commands().find((item) => item.id === id);

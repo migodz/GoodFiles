@@ -11,6 +11,15 @@ import { isFloating } from "./use-layout-steps";
 export default defineFeature({
   id: "frame",
   settings: { "frame.sidebarOpen": true },
+  // The strip of tabs handles them, see `title-bar.tsx`.
+  keys: [
+    {
+      id: "frame.tabs",
+      group: "windows",
+      shortcuts: ["Left", "Right"],
+      also: ["Shift+Left", "Shift+Right"],
+    },
+  ],
   setup() {
     followLocations();
     let place = placeOf(activeTab());

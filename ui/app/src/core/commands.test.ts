@@ -1,7 +1,8 @@
 import { beforeEach, expect, test, vi } from "vitest";
 import { HostError } from "./bridge";
-import { needsKey, runCommand, shortcutOf } from "./commands";
+import { assignedOf, needsKey, runCommand, shortcutOf, shortcutsOf } from "./commands";
 import { installFeatures } from "./feature";
+import { useGlobalShortcut } from "./global-shortcut";
 import { useNotices } from "./notice";
 
 const press = (key: string, code: string, held: Partial<KeyboardEvent> = { ctrlKey: true }) =>
@@ -72,4 +73,13 @@ test("a command that fails says why, and one that does not apply does nothing", 
       text: "error.offline",
     });
   }
+});
+
+test("a shortcut that works everywhere reaches no command", () => {
+  const command = { id: "test.now", shortcuts: ["Ctrl+/", "F8"], run: () => {} };
+  useGlobalShortcut.setState({ shortcut: "Ctrl+/" });
+  expect(shortcutsOf(command)).toEqual(["F8"]);
+  expect(assignedOf(command)).toEqual(["Ctrl+/", "F8"]);
+  useGlobalShortcut.setState({ shortcut: null });
+  expect(shortcutsOf(command)).toEqual(["Ctrl+/", "F8"]);
 });

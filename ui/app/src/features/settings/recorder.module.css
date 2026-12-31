@@ -5,12 +5,15 @@
   gap: 8px;
 }
 
+.both > button {
+  height: 32px;
+}
+
 .recorder {
   display: flex;
   flex: none;
   align-items: center;
   width: 200px;
-  height: 32px;
   padding: 0 10px;
   border-radius: var(--radius-control);
   background: var(--surface-content);
