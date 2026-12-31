@@ -100,6 +100,8 @@ export interface SettingsEntry {
   label: string;
   /** Message with its explanation, searched as well. */
   description?: string;
+  /** Message with the title of the group that it stands in. */
+  group?: string;
   /** Messages with what can be chosen, for example the names of the themes. */
   choices?: readonly string[];
   /** False leaves out what the page does not show now. */
