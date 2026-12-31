@@ -399,6 +399,7 @@ impl<'a> Reporter<'a> {
                 created: ready.created,
                 moved: ready.moved,
                 removed: ready.removed,
+                continues: false,
             }));
         }
         if let Some(algorithm) = ready.algorithm {
