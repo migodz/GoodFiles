@@ -77,6 +77,13 @@ export interface FolderViewProps {
   scroller: RefObject<HTMLElement | null>;
 }
 
+export interface FileToOpen {
+  path: string;
+  name: string;
+  /** Its row in the folder, for what goes on from there to the next file. */
+  row: number;
+}
+
 /** One page of the settings. Any feature can add its own. */
 export interface SettingsSection {
   /** `<feature>.<name>`; the title is the message `<feature>.settings.<name>`. */
@@ -124,6 +131,12 @@ export interface Feature {
   pages?: { [K in PlaceKind]?: ComponentType<{ place: Extract<Place, { kind: K }> }> };
   slots?: { [S in Slot]?: ComponentType };
   folderViews?: readonly FolderView[];
+  /**
+   * Opens a file of the folder on screen in the window itself, such as a picture in the viewer.
+   * Returns false for one that it does not know: the next feature is asked, and at last the
+   * file opens in its application.
+   */
+  openFile?: (file: FileToOpen) => boolean;
   /** Default values of the feature's settings. Keys are `<feature>.<name>`. */
   settings?: Readonly<Record<string, unknown>>;
   settingsSections?: readonly SettingsSection[];

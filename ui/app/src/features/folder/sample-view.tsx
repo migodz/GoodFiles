@@ -78,11 +78,16 @@ function Tiles({ title, scroller }: FolderViewProps) {
   );
 }
 
-export const installSampleView = () =>
-  installFeatures([
-    ...features(),
-    defineFeature({
-      id: "sample",
-      folderViews: [{ id: "sample.tiles", icon: GridNine, order: 2, component: Tiles }],
-    }),
-  ]);
+/** Only the list and this view, or only the list, whatever other features bring. */
+export function installSampleView(alone: boolean): void {
+  const others = features().map((feature) => {
+    if (feature.id === "folder") return feature;
+    const { toolbar: _, ...slots } = feature.slots ?? {};
+    return { ...feature, slots, folderViews: [] };
+  });
+  const sample = defineFeature({
+    id: "sample",
+    folderViews: [{ id: "sample.tiles", icon: GridNine, order: 2, component: Tiles }],
+  });
+  installFeatures(alone ? others : [...others, sample]);
+}

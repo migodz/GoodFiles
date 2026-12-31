@@ -27,7 +27,7 @@ test("the views stand in their order, and only a choice of several is shown", as
   await page.goto(open());
   await expect(bar(page).getByRole("button")).toHaveText(["列表", TILES]);
   await expect(view(page, "列表")).toHaveAttribute("aria-pressed", "true");
-  await page.goto(open({ state: "" }));
+  await page.goto(open({ state: "one-view" }));
   await expect(list(page)).toBeVisible();
   await expect(bar(page)).toHaveCount(0);
 });

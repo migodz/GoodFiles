@@ -11,7 +11,9 @@ import { Listing } from "@goodfiles/contracts";
 import type { Reveal } from "@goodfiles/kit";
 import { create } from "zustand";
 import { call, HostError, on, onFrame } from "../../core/bridge";
+import { features } from "../../core/feature";
 import { activeTab, navigate, type Place, placeOf } from "../../core/navigation";
+import { showError } from "../../core/notice";
 import { markDrawn } from "../../core/perf";
 import { noSelection, useSelection } from "../../core/selection";
 import { breadcrumbsOf, childPath } from "./path";
@@ -452,12 +454,19 @@ export function clearSelection(): void {
   setState({ selection: Selection.none });
 }
 
-/** Opens the folder at a row. Files open once `shell.open` exists. */
+/** Opens what is at a row: a folder here, a file with a feature or in its application. */
 export function openRow(row: number): void {
-  const { listing, path, opened } = getState();
+  const { listing, path: folder, opened } = getState();
   const entry = listing?.entryAt(row);
-  if (path === null || entry?.kind !== "folder") return;
-  navigate.to({ kind: "folder", path: childPath(opened?.path ?? path, entry.name) });
+  if (folder === null || !entry) return;
+  const { name } = entry;
+  const path = childPath(opened?.path ?? folder, name);
+  if (entry.kind === "folder") navigate.to({ kind: "folder", path });
+  else if (!features().some((feature) => feature.openFile?.({ path, name, row }))) {
+    call("shell.open", { items: [{ kind: "path", path }], app: null })
+      .then(() => call("library.recordOpened", { paths: [path] }).catch(() => undefined))
+      .catch(showError);
+  }
 }
 
 export const parentOf = (path: string) => breadcrumbsOf(path).at(-2)?.path ?? null;

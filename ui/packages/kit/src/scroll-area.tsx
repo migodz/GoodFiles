@@ -64,11 +64,19 @@ export function ScrollArea(props: Props) {
   useLayoutEffect(() => {
     const view = scroller.current;
     if (!view) return;
-    observer.current = new ResizeObserver(update);
-    observer.current.observe(view);
+    const sizes = new ResizeObserver(update);
+    observer.current = sizes;
+    sizes.observe(view);
+    // Content can come later, without a drawing of this component.
+    const added = new MutationObserver(() => {
+      for (const child of view.children) sizes.observe(child);
+      update();
+    });
+    added.observe(view, { childList: true });
     view.addEventListener("scroll", update, { passive: true });
     return () => {
-      observer.current?.disconnect();
+      sizes.disconnect();
+      added.disconnect();
       view.removeEventListener("scroll", update);
     };
   }, [scroller, update]);
