@@ -29,7 +29,7 @@
 
 - **范围与条件行：** 有所选项目，并且输入为空、首个结果为命令或正在选择移动、复制的目标时，显示所选项目；其他情况显示筛选条件。
 - **所选项目：** 高 28，`surface-selected` 底，无描边，依次为 18 px 文件图标和完整文件名（13 / 20 / 500 `text-primary`）。选中多项时显示 `common.itemCount`。文字最宽 240，超出时在中间截断。
-- **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过[搜索语法](#搜索语法)输入。点击已选中条件的 `x` 移除该条件，点击其余部分打开选项菜单。
+- **筛选条件：** 依次为范围、类型（`search.filterType`）、修改日期（`search.filterModified`）、标签（`search.filterTags`）。类型的选项为 `filter.typeFolders`、`filter.typeDocuments`、`filter.typeImages`、`filter.typeMedia`、`filter.typeArchives`、`filter.typeCode`、`filter.typeOther`；修改日期的选项为 `filter.dateToday`、`filter.dateLast7Days`、`filter.dateLast30Days`、`filter.dateCustom`，自定义日期的输入见[筛选](operations.md#筛选)；标签的选项为全部标签。选中后以所选内容代替条件名称。大小和扩展名通过[搜索语法](#搜索语法)输入。点击已选中条件的 `x` 移除该条件，点击其余部分打开选项菜单。
 - **搜索范围内的内容：** 默认只搜索名称。搜索文件内容须按 Ctrl Shift F，或选择命令“搜索文件内容”，见[拼音搜索](#拼音搜索-search-pinyin)。
 - **范围：** 选项依次为“全部位置”（`search.scopeAll`，默认）、当前文件夹（显示文件夹名称，没有当前文件夹时不显示）、侧栏中的各个磁盘与网络位置、“选择文件夹…”（`search.scopeChoose`）。选择文件夹时，范围包括其子文件夹。
 - **在文件夹中搜索：** 执行“在“秋季画册项目”中搜索”（`toolbar.searchHere`，`magnifying-glass`）时打开指令栏，范围为该文件夹。该命令在文件夹的右键菜单中位于“在双窗格中打开”（`menu.context.openInSplitView`）之后，在空白处的右键菜单中位于“粘贴快捷方式”（`menu.context.pasteShortcut`）之后。
@@ -143,7 +143,7 @@
 
 - 结果依次分为“最佳匹配”（`search.groupBest`，仅 1 项）、“拼音匹配”（`search.groupPinyin`）、“原文与模糊匹配”（`search.groupFuzzy`，包括单词首字母匹配与近似匹配）和“文件内容匹配”（`search.groupContent`，只在搜索文件内容时显示），组内按匹配程度排列，指令栏中不提供其他排序方式。没有结果的分组不显示。匹配的命令与设置位于文件分组之后，标题为 `palette.groupCommands` 和 `palette.groupSettings`。
 - 名称中的匹配文字分段标出。例如输入“xmjh”时，“厦门集美海湾.jpg”标出“厦门集”和“海”。
-- 第二行为所在位置。文件内容匹配的第二行为匹配段落，单行，匹配文字居于可见范围，右侧以 `preview.page` 代替日期。
+- 第二行为所在位置。文件内容匹配的第二行为匹配段落，单行，匹配文字居于可见范围，右侧以 `preview.page` 代替日期，没有分页的文件不显示。指令栏不显示预览时，名称后间隔 8 显示所在文件夹的名称，12 / 20 `text-tertiary`，在末尾截断，名称优先显示。
 - 拼音对照只显示匹配的文字，拼音带声调。匹配文字超过 6 个时自动换行，匹配方式移至对照下方。
 - 匹配方式由 `MatchMethod` 决定，只有前四种显示拼音对照：
 
@@ -172,7 +172,8 @@
 - 页脚依次为“选择”（`palette.keySelect`，↑ ↓）、“预览”（`palette.keyPreview`，空格键）、“打开所在位置”（`search.openLocation`，Ctrl Enter）、“打开”（`palette.keyOpen`，Enter）。当前行为“在标签页中显示全部结果”时，只显示“选择”和“打开”。
 - Enter 使用默认应用打开文件，或在当前标签页中打开文件夹。Ctrl Enter 打开所在文件夹并选中该项。
 - 选中“在标签页中显示全部结果”后按 Enter，或随时按 Ctrl Shift Enter，在[结果标签页](#结果标签页)中显示全部结果，并关闭指令栏。
-- Ctrl Shift F 打开指令栏并只搜索文件内容，“搜索文件内容”（`search.searchContents`）以标签显示在输入内容之前，标签样式见[移动到文件夹](#移动到文件夹-palette-move)，占位文字为“输入要查找的文字”（`search.contentsPlaceholder`）。指令栏已打开时保留输入内容；输入内容用于查找该命令本身时除外，此时清空输入。搜索记录的说明改为“在文件内容中搜索此文字。”（`search.contentsHistoryDescription`）。输入为空时按 Backspace 移除标签，恢复为搜索名称。
+- Ctrl Shift F 打开指令栏并只搜索文件内容，“搜索文件内容”（`search.searchContents`）以标签显示在输入内容之前，标签样式见[移动到文件夹](#移动到文件夹-palette-move)，占位文字为“输入要查找的文字”（`search.contentsPlaceholder`）。标签末尾为 12 px `x`，颜色为 `action-text`，点击区域为 24 × 28，工具提示为 `common.remove`，点击后移除标签，输入内容保留。指令栏已打开时保留输入内容；输入内容用于查找该命令本身时除外，此时清空输入。搜索记录的说明改为“在文件内容中搜索此文字。”（`search.contentsHistoryDescription`）。输入为空时按 Backspace 移除标签，恢复为搜索名称。显示该标签时按 Ctrl K，同样移除标签，并选中全部输入内容。
+- 搜索文件内容时，输入为空且没有搜索记录的，结果列表显示 `search.contentsHint`，14 / 22 `text-tertiary`，水平与垂直居中，最大宽度 320；预览不显示内容。输入为空而已启用筛选条件时，列出符合条件的文件，第二行为所在位置，右侧为修改日期。
 
 ### 窗口尺寸与语言
 
@@ -196,7 +197,7 @@
 
 ### 数据
 
-- 条件依次为搜索内容（`magnifying-glass`）、范围（`folder-simple`）、类型（`file`）、修改日期（`calendar-blank`）和标签（`tag`），只列出已设置的条件，选项见[共同规则](#指令栏的共同规则)。
+- 条件依次为搜索内容（`magnifying-glass`）、范围（`folder-simple`）、类型（`file`）、修改日期（`calendar-blank`）和标签（`tag`），只列出已设置的条件，选项见[共同规则](#指令栏的共同规则)。由 AI 搜索保存的智能文件夹还可以有大小（`database`）、排除的标签（`tag`）和内容（`text-aa`），显示方式见 [AI 搜索的数据](ai.md#数据)。
 - 结果包括文件和文件夹，不含命令与设置，不分组。摘要行左侧为 `search.resultCount`。
 - 结果行的名称以 `match` 标出匹配文字。文件内容匹配时，匹配说明为匹配段落；其他匹配方式不显示该行，名称与位置在行内垂直居中。
 - 预览面板的内容与文件区域相同，不显示“匹配依据”及其上方的分隔线。
@@ -208,6 +209,21 @@
 - 打开智能文件夹时重新搜索，相对日期按当日计算。更改条件不影响已保存的智能文件夹。
 - 按 F5 重新搜索。横幅的内容与[指令栏的共同规则](#指令栏的共同规则)相同，位于条件下方，宽度与内容列相同。
 - 没有结果时，条件、横幅与摘要行保持显示，其下显示 `search.emptyTitle`；没有搜索内容时显示 `state.filterEmpty.title`。搜索提前中止且没有结果时，不显示横幅，摘要行不显示数量，其下显示 `search.failedTitle`、`search.failedDescription` 和“重试”（`common.retry`），样式见[搜索失败](#无搜索结果-search-empty)。均不显示预览面板。
+
+### 含内容条件的智能文件夹
+
+内容条件（`FindConditions.about`）须由 AI 判断。含有该条件的智能文件夹以 `ai.ask`（`Find`）执行，结果的内容、匹配依据与状态同 [AI 搜索](ai.md#ai-搜索-ai-search)；其他智能文件夹以 `search.query` 执行，AI 功能关闭时同样可用。
+
+| 情况 | 表现 |
+|---|---|
+| 由用户打开 | 适用[读取权限](ai.md#读取权限)，需要询问时先显示对话框。选择“不允许”后，按“尚未搜索”显示 |
+| 启动时恢复标签页 | 不自动搜索，按“尚未搜索”显示 |
+| 尚未搜索 | 标题与条件保持显示，其下为 `search.smartNotRun`，14 / 22 `text-secondary`，间隔 12 为次要按钮“搜索”（`palette.keySearch`），执行后按第一种情况处理 |
+| AI 功能已关闭 | 标题与条件保持显示，其下以相同样式显示 `search.smartNeedsAi` 与次要按钮“打开 AI 设置”（`ai.openSettings`） |
+| 必需的读取权限为“不允许”，或模型不能使用 | 在条件下方显示横幅，文案与操作见 [AI 页面的共同规则](ai.md#状态) |
+
+- 以上情况均不得忽略内容条件而显示其余条件的结果。移除内容条件后改用 `search.query`，立即显示结果。
+- 打开期间关闭 AI 功能时，不关闭标签页，已有的结果清除，按“AI 功能已关闭”显示。
 
 ## 指令栏 `palette`
 
@@ -449,5 +465,5 @@
 ### 窗口尺寸与语言
 
 - 1280 × 720：图标位于 608, 211，首个操作项位于 400, 371，尺寸与间距不变。有 4 个操作项时，图标的上边距由 52 改为 32，其后内容相应上移。
-- 指令栏高度小于 600 时，不显示图标，标题的上边距为 20，首项上间距为 12，操作项在标题与说明下方独立滚动，未滚动到末尾时底部显示 24 px 渐隐，↑ ↓ 选中的操作项始终完整可见。搜索失败时同样不显示图标，标题的上边距为 20。
+- 指令栏高度小于 600 时，不显示图标，标题的上边距为 20，首项上间距为 12，操作项在标题与说明下方独立滚动，未滚动到末尾时底部显示 24 px 渐隐，顶部不渐隐，↑ ↓ 选中的操作项始终完整可见。搜索失败时同样不显示图标，标题的上边距为 20。
 - 英文界面的操作项尺寸不变，名称与说明各为一行，在末尾截断。

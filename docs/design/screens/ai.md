@@ -12,7 +12,7 @@
 
 ### AI 操作菜单
 
-AI 功能关闭时，不显示任何 AI 入口、菜单项和按钮，Ctrl J 不生效。
+AI 功能关闭时，不显示任何 AI 入口、菜单项和按钮，Ctrl J 不生效。[含内容条件的智能文件夹](search.md#含内容条件的智能文件夹)中的“打开 AI 设置”除外。
 
 点击“AI 操作”按钮（`toolbar.aiActions`）或按 Ctrl J 打开菜单，内容由当前选择决定：
 
@@ -21,12 +21,12 @@ AI 功能关闭时，不显示任何 AI 入口、菜单项和按钮，Ctrl J 不
 | 没有选择 | “AI 整理”（`ai.organize`，当前文件夹）、“使用 AI 查找”（`search.searchAi`）、“描述其他操作…”（`ai.custom`） |
 | 一个可提取文字的文档 | “生成摘要”（`ai.summarize`）、“翻译文档”（`ai.translate`）、“提取表格”（`ai.extractTables`）、“建议名称”（`ai.suggestNames`）、“查找相似文件”（`ai.findSimilar`）、“描述其他操作…” |
 | 一个其他文件 | “建议名称”、“查找相似文件”、“描述其他操作…” |
-| 多个文件 | “AI 批量重命名”（`ai.renamePanel`）、“AI 整理”、“描述其他操作…” |
+| 多个文件 | “AI 批量重命名”（`ai.renamePanel`）、“AI 整理”（位于同一文件夹时）、“描述其他操作…” |
 | 一个文件夹 | “AI 整理”（所选文件夹）、“描述其他操作…” |
-| 含有文件夹的多个项目 | “AI 整理”、“描述其他操作…” |
+| 含有文件夹的多个项目 | “AI 整理”（位于同一文件夹时）、“描述其他操作…” |
 
 - “描述其他操作…”之前为分隔线。图标依次为：`text-align-left`（生成摘要）、`translate`（翻译文档）、`table`（提取表格）、`text-aa`（建议名称）、`files`（查找相似文件）、`chat-circle-text`（描述其他操作），其余为 `sparkle`。菜单项均不显示快捷键。样式见[菜单](../components.md#13-菜单)。
-- 主页、最近使用、标签、搜索结果和回收站等页面没有当前文件夹，没有选择时不显示“AI 整理”。
+- 主页、最近使用、标签、搜索结果和回收站等页面没有当前文件夹，没有选择时不显示“AI 整理”。所选项目不在同一文件夹时，同样不显示，由“描述其他操作…”对应到整理时，按不适用于所选项目处理。
 - 可提取文字的文档包括文本、Word 文档、PDF、演示文稿和表格。没有文字的扫描件按其他文件处理。
 - 按 Ctrl J 打开时，菜单位于可见的“AI 操作”按钮旁；同时显示多个按钮时，依次以操作栏、预览面板、视图栏中的为准；没有该按钮时，位于键盘位置的项目旁。右键菜单中的“AI 操作”（`menu.context.aiActions`）子菜单内容与之相同。
 - 在指令栏中按 Ctrl J，与执行命令“AI 操作”（`ai.actions`）相同：关闭指令栏，随后打开该菜单。
@@ -107,7 +107,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | `consentRequired` | 显示[读取权限](#读取权限)对话框，不显示错误 | — |
 | `notAllowed` | `ai.deniedNames`、`ai.deniedContents` 或 `ai.deniedImages` | `ai.openSettings` |
 | `modelChanged` | 按[读取权限](#读取权限)重新询问，不显示错误 | — |
-| `unavailable`，AI 功能已关闭 | 关闭 AI 页面与结果，返回原文件夹，不显示错误 | — |
+| `unavailable`，AI 功能已关闭 | 关闭 AI 页面与结果，返回原文件夹，不显示错误。智能文件夹除外，见[含内容条件的智能文件夹](search.md#含内容条件的智能文件夹) | — |
 | `cancelled` | 不显示错误 | — |
 | 其他 | `error.aiFailed` | 重试 |
 
@@ -273,7 +273,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 ## AI 整理 `ai-organise`
 
-按内容与用途为文件选择目标位置。在[“AI 操作”菜单](#ai-操作菜单)中选择“AI 整理”（`ai.organize`）后，或由“描述其他操作…”转到时显示，代替文件夹的内容区。整理范围由选择决定：没有选择时为当前文件夹；选中一个文件夹时为该文件夹；选中多个文件，或含有文件夹的多个项目时，只整理所选项目，其中的文件夹作为整体移动，不整理其内容。
+按内容与用途为文件选择目标位置。在[“AI 操作”菜单](#ai-操作菜单)中选择“AI 整理”（`ai.organize`）后，或由“描述其他操作…”转到时显示，代替文件夹的内容区。整理范围由选择决定：没有选择时为当前文件夹；选中一个文件夹时为该文件夹；选中多个文件，或含有文件夹的多个项目时，只整理所选项目，其中的文件夹作为整体移动，不整理其内容。所选项目须位于同一文件夹。在搜索结果等页面中打开时，代替该页面的内容区，关闭后返回该页面。
 
 - 原型：[中文](../prototypes/ai-organise.html)、[英文](../prototypes/en/ai-organise.html)、[1280 × 720](../prototypes/1280x720/ai-organise.html)
 - 参考截图：[浅色](../screenshots/ai-organise.webp)、[深色](../screenshots/ai-organise-dark.webp)
@@ -294,7 +294,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 ### 数据
 
-- 页面标题中为当前文件夹的名称，选中一个文件夹时为该文件夹的名称。默认描述为 `ai.organizeDefaultPrompt`；由“描述其他操作…”转到时，描述为输入的内容。
+- 页面标题中为当前文件夹的名称，选中一个文件夹时为该文件夹的名称，在搜索结果等页面中选中多个项目时为所在文件夹的名称。默认描述为 `ai.organizeDefaultPrompt`；由“描述其他操作…”转到时，描述为输入的内容。
 - 清单按目标文件夹分组，现有文件夹在前，按文件数量从多到少排列；新建的文件夹与现有文件夹使用相同规则，以标签区分。图中顺序为“合同与报价”“印刷资料”“会议”“展览”。
 - 依据由模型生成，说明选择该位置的原因，单行，在末尾截断，悬停显示完整内容。
 - 方案概要依次为：“移动”（`ai.organizeMove`），值为 `common.itemCount`；“新建文件夹”（`ai.organizeNewFolders`），值为 `ai.organizeNewFolderCount`；“保留在原位置”，值为 `common.itemCount`；“占用空间变化”（`ai.organizeSpaceChange`），值为“无”（`common.none`）。目标位于其他磁盘时，空间变化显示目标磁盘增加的大小。
@@ -332,12 +332,12 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 - 从菜单执行时打开指令栏，以该命令为当前结果并直接开始。在指令栏中选中命令时只显示处理对象，按 Enter 后开始。需要授权时先显示[读取权限](#读取权限)对话框。
 - 处理对象、结果区的内边距、标题、正文、页码与底部操作的样式，以及生成中、停止和失败的表现，均与“生成摘要”相同。结果超出高度时在内部滚动，操作固定于底部。
 - 焦点按[指令栏的共同规则](search.md#指令栏的共同规则)在输入框与预览之间移动。
-- 文件过长、只处理了部分内容时（`Done` 的 `truncated`），在标题下方 8 处显示 14 px `warning-circle`，`tag-amber`，间隔 6 为 `ai.truncated`，12 / 20 `text-secondary`。生成摘要同样适用。复制与保存的内容只包含已处理的部分。
-- 保存的新文件位于原文件旁，已有同名文件时自动命名为“名称 (2)”，完成后显示 `toast.fileCreated`，含“撤销”（`common.undo`）。原文件所在位置为只读或未连接时，保存按钮不可用，并说明原因。
+- 文件过长、只处理了部分内容时（`Done` 的 `truncated`），在标题下方 8 处显示 14 px `warning-circle`，`tag-amber`，间隔 6 为 `ai.truncated`，12 / 20 `text-secondary`，可换行，图标与首行对齐。生成摘要同样适用。复制与保存的内容只包含已处理的部分。
+- 保存的新文件位于原文件旁，已有同名文件时自动命名为“名称 (2)”，完成后显示 `toast.fileCreated`，含“撤销”（`common.undo`）。原文件所在位置为只读或未连接时，保存按钮不可用，工具提示见[只读与未连接](operations.md#只读与未连接)。
 
 ### 翻译文档
 
-- 结果顶部为“目标语言”（`ai.translateTo`，13 / 20 `text-tertiary`）和[下拉列表](../components.md#3-选择控件)，高 32，间距 12。默认为界面语言，原文为该语言时默认为另一种界面语言。更改后立即重新翻译。
+- 结果顶部为“目标语言”（`ai.translateTo`，13 / 20 `text-tertiary`）和[下拉列表](../components.md#3-选择控件)，高 32，间距 12。默认为界面语言，原文为该语言时默认为另一种界面语言。更改后立即重新翻译。选项首项为界面语言，其后依次为下列语言中的其余各项：简体中文、繁体中文、英语、日语、韩语、法语、德语、西班牙语、葡萄牙语、意大利语、俄语、阿拉伯语、印地语、泰语、越南语、印度尼西亚语。名称以 `Intl.DisplayNames` 按界面语言生成，新文件名称中的 `{language}` 与之相同。
 - 其下间隔 14 为标题“译文”（`ai.translation`）与译文，保留原文的段落、标题与列表。
 - 操作为“复制”（`common.copy`，`copy`）和“保存为新文件”（`ai.translateSave`）。复制的内容为纯文本，并显示 `toast.textCopied`。新文件的名称为 `ai.translateFileName`，保留原格式；不支持写入的格式保存为 .docx。
 
@@ -394,7 +394,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 
 由 AI 设置中的“配置…”打开，字段、测试与保存的规则见 [AI 设置](settings.md#ai-settings-ai)。原型为已配置并通过测试的状态。
 
-- 已保存的密钥不返回界面，密钥框为空，占位文字为 `settings.ai.cloud.apiKeySaved`。输入密钥时，右侧显示 28 × 28 的 `eye` 按钮（`settings.ai.cloud.apiKeyShow`），显示后改为 `eye-slash` 与 `settings.ai.cloud.apiKeyHide`，只作用于正在输入的密钥。
+- 已保存的密钥不返回界面，密钥框为空，占位文字为 `settings.ai.cloud.apiKeySaved`。输入密钥时，右侧显示 28 × 28 的 `eye` 按钮（17 px，`settings.ai.cloud.apiKeyShow`），显示后改为 `eye-slash` 与 `settings.ai.cloud.apiKeyHide`，只作用于正在输入的密钥。
 - 密钥框下方 6 为说明，12 / 20 `text-tertiary`，默认为 `settings.ai.cloud.apiKeyDescription`。
 - “模型”下方 6 为测试状态，12 / 20。失败的说明可换行，图标与首行对齐，对话框高度相应增加；其他状态为单行：
 
@@ -415,10 +415,14 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 情况 | 表现 |
 |---|---|
 | GoodFiles 位于前台 | 全部窗口显示[请求类通知](../components.md#15-通知)，图标为 `plugs-connected`，内容为对话框的标题，按钮为“查看”（`common.view`） |
-| GoodFiles 位于后台 | 发送内容相同的 Windows 通知。每个请求分别发送。点击后显示最近使用的窗口并打开对话框，没有窗口时先新建窗口；窗口中已有设置和属性以外的对话框时，该对话框关闭后打开。未点击通知而直接切换至 GoodFiles 时，显示应用内的通知 |
+| GoodFiles 位于后台 | 发送内容相同的 Windows 通知。每个请求只发送一条，不随窗口数量增加，标识为请求的 `id`。点击后显示最近使用的窗口并打开对话框，没有窗口时先新建窗口；窗口中已有设置和属性以外的对话框时，该对话框关闭后打开。未点击通知而直接切换至 GoodFiles 时，显示应用内的通知 |
 | 有多个请求 | 应用内只显示最早一个请求的通知，不合并。答复或失效后，显示下一个。按 Esc 关闭对话框后，该请求排至最后 |
 | 设置或属性已打开，其上没有其他对话框 | 点击“查看”或 Windows 通知后，对话框叠放在其上，两者之间显示遮罩 |
-| 其他对话框已打开 | 暂不显示通知，该对话框关闭后显示 |
+| 指令栏、快速预览或快捷键一览已打开 | 显示通知。点击“查看”后，先关闭该浮层，再打开对话框 |
+| 图片查看、裁剪或调整已打开 | 显示通知。点击“查看”后，对话框叠放在其上，关闭后返回，未保存的更改保留 |
+| 其他[对话框](../components.md#14-对话框)已打开 | 暂不显示通知，该对话框关闭后显示 |
+
+通知可以用键盘到达，见[焦点](../interaction.md#6-焦点)。
 
 标题如下：
 
@@ -429,7 +433,7 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 | 重命名 | `mcp.requestRenameTitle` |
 | 只新建文件夹 | `mcp.requestCreateTitle` |
 
-应用名称由该应用自行提供，未经核实，因此全部对话框均显示发出请求的程序（`McpClient.program`）的完整路径，12 / 20 `text-tertiary`，在中间截断，工具提示显示全部。请求连接时只显示路径，请求更改文件时为 `mcp.requestSource`；无法确定程序时均为 `mcp.unknownProgram`。名称过长时在末尾截断，标题始终为单行。
+应用名称由该应用自行提供，未经核实，因此全部对话框均显示发出请求的程序（`McpClient.program`）的完整路径，12 / 20 `text-tertiary`，在中间截断，工具提示显示全部。请求连接时只显示路径，请求更改文件时为 `mcp.requestSource`。无法确定程序时，前者为 `mcp.unknownProgramConnect`，后者为 `mcp.unknownProgram`，权限的有效期见 [MCP 服务](settings.md#mcp-服务-settings-mcp)。名称过长时在末尾截断，标题始终为单行。
 
 **请求连接**
 
@@ -445,28 +449,33 @@ AI 可读取的内容分为三类，在 [AI 设置](settings.md#ai-settings-ai)�
 **请求更改文件**
 
 - 说明为 `mcp.requestDescription`，其下间隔 2 为 `mcp.requestSource`，再间隔 14 为清单。清单上下各为 1 px `line`，内边距上下各 8，最大高度 360，超出时在内部滚动。
-- 移动的清单按目标文件夹分组，分组行高 40，组间距 4，样式同 [AI 整理](#ai-整理-ai-organise)，位置显示完整路径。项目行高 34，左缩进 30，间距 10：复选框、文件图标、名称，右侧为原所在文件夹的名称，12 / 20 `text-tertiary`，最大宽度 180，工具提示显示完整路径。
+- 移动的清单按目标文件夹分组，分组行高 40，组间距 4，样式同 [AI 整理](#ai-整理-ai-organise)，文件夹图标为 22，文件图标为 21，位置显示完整路径。项目行高 34，左缩进 30，间距 10：复选框、文件图标、名称，右侧为原所在文件夹的名称，12 / 20 `text-tertiary`，最大宽度 180，工具提示显示完整路径。
 - 重命名的清单行高 46，间距 12：复选框、44 × 34 缩略图或 22 px 文件图标、原名称（宽 150）、`arrow-right` 14、新名称，样式同 [AI 批量重命名](#ai-批量重命名-ai-rename)。
 - 没有项目移入的新文件夹显示为带“新建”标签的分组行，不显示项目数，位于其他分组之后。
-- 全部项目默认勾选，名称和目标不能修改。勾选或取消分组行时，同时更改其中的全部项目；部分勾选时，分组行的复选框为部分选中状态。有项目移入的新文件夹，在其项目全部取消勾选后不创建；答复时，已勾选项目所需的新文件夹须一并列入 `McpDecision::Apply` 的 `changes`。
+- 全部项目默认勾选，名称和目标不能修改。勾选或取消分组行时，同时更改其中的全部项目；部分勾选时，分组行的复选框为部分选中状态。有项目移入的新文件夹，在其项目全部取消勾选后不创建。新文件夹位于另一个新文件夹中时，只要其中仍有已勾选的项目或新文件夹，上级文件夹保持勾选，复选框不可用；全部取消后恢复可用。答复时，已勾选项目所需的各级新文件夹须一并列入 `McpDecision::Apply` 的 `changes`。
 - 无法执行的项目（`ProposedChange.problem`）不能勾选，复选框不可用且未选中，原因的样式见[状态](#状态)，其余项目仍可允许。
 - 主要按钮为“允许 {count} 项更改”（`mcp.requestAllowCount`），数量为已勾选的移动或重命名的项目数，加上没有项目移入的新文件夹数；没有勾选任何项目时不可用。
-- 允许后关闭对话框，进度、完成通知与撤销同用户自行执行的操作，操作记录中注明来源，见[隐私与权限](settings.md#隐私与权限-settings-privacy)。
+- 允许后关闭对话框，进度、完成通知与撤销同用户自行执行的操作。答复请求的窗口视为发起操作的窗口，以 `ops.statusChanged` 中 `Origin::Mcp` 的 `plan` 与请求的 `id` 对应，由该窗口显示[同名文件](operations.md#同名文件-conflict)对话框。操作记录中注明来源，见[隐私与权限](settings.md#隐私与权限-settings-privacy)。
 
 **答复与超时**
 
 - 按钮区左侧为剩余时间，13 / 20 `text-tertiary`：剩余 1 分钟及以上时为 `mcp.expiresMinutes`，向上取整；不足 1 分钟时为 `mcp.expiresSeconds`，每 10 秒更新一次。更新时不向屏幕阅读器播报。
 - 焦点初始位于权限或清单的首个控件。Enter 只执行焦点所在的按钮，不直接执行“允许”。
 - Esc 关闭对话框但不答复，超时前可从通知再次打开。点击遮罩不关闭。“拒绝”（`mcp.requestDeny`）立即答复。
-- 答复的窗口以 `mcp.answer` 的结果为准，忽略同一请求随后的 `mcp.approvalClosed`。请求在对话框打开期间失效时，对话框关闭，并显示一般通知；对话框未打开时，只移除请求的通知。请求答复或失效后，同时移除对应的 Windows 通知：
+- 答复的窗口以 `mcp.answer` 的结果为准，忽略同一请求随后的 `mcp.approvalClosed`。请求在对话框打开期间失效时，对话框关闭，并显示通知；对话框未打开时，只移除请求的通知。请求答复或失效后，同时移除对应的 Windows 通知：
 
-| 原因 | 通知 |
-|---|---|
-| 已在其他窗口中答复 | 不显示 |
-| 超时（`expired`） | `mcp.requestExpired` |
-| 应用取消请求，或用户更改了该应用的权限（`withdrawn`） | `mcp.requestWithdrawn` |
-| 答复时项目已移动、删除或重命名（`mcp.answer` 返回 `changed`） | `mcp.requestChanged` |
-| 答复或点击 Windows 通知时请求已失效（`notFound`，或不在 `mcp.approvals` 中） | `mcp.requestUnavailable` |
+| 原因 | 通知 | 类型 |
+|---|---|---|
+| 已在其他窗口中答复 | 不显示 | — |
+| 超时（`expired`） | `mcp.requestExpired` | 一般 |
+| 应用取消请求，或用户更改了该应用的权限（`withdrawn`） | `mcp.requestWithdrawn` | 一般 |
+| 点击 Windows 通知时请求已失效（不在 `mcp.approvals` 中） | `mcp.requestUnavailable` | 一般 |
+| 答复时请求已失效（`mcp.answer` 返回 `notFound`，没有路径） | `mcp.requestUnavailable` | 错误 |
+| 答复时项目已移动、删除或重命名，或应用的权限已更改（返回 `changed`） | `mcp.requestChanged` | 错误 |
+| 允许更改后未能开始执行（返回其他错误） | `mcp.requestFailed` | 错误 |
+
+- 允许连接时返回带有路径的错误，表示该文件夹不能访问，请求仍然有效。对话框保持打开，在该文件夹行的下方显示原因，12 / 20 `danger`，左侧与路径对齐：`excluded` 时为 `settings.mcp.folderExcluded`，其他错误为 `mcp.folderUnavailable`。移除该文件夹后可以再次答复。其他错误在按钮区上方以相同样式显示 `mcp.connectFailed`，对话框保持打开。
+- 用户拒绝后，10 分钟内不再显示同一应用的请求，由服务直接答复。此后应用再次请求时，重新显示通知。
 
 ### 窗口尺寸与语言
 

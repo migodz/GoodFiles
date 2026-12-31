@@ -463,14 +463,14 @@
 - 配置对话框宽 500，标题为“云端模型”，依次为“服务商”（`settings.ai.cloud.provider`，下拉列表）、“接口地址”（`settings.ai.cloud.endpoint`）、“API 密钥”（`settings.ai.cloud.apiKey`，隐藏输入，下方为 `settings.ai.cloud.apiKeyDescription`）、“模型”（`settings.ai.cloud.model`，可输入的下拉列表，规则见[文本输入](../components.md#4-文本输入)）。结构与测试状态见[云端模型](ai.md#云端模型)。
 - 测试失败时，按原因显示 `settings.ai.cloud.keyInvalid`、`error.cloudUnreachable`、`error.cloudRateLimited` 或 `error.cloudQuota`，其他原因为 `settings.ai.cloud.testFailed`。保存失败时对话框保持打开，在相同位置显示 `settings.ai.cloud.saveFailed`。“移除”经确认后执行 `ai.removeCloud` 并关闭配置对话框，状态恢复为“尚未配置”，所选模型不变。
 - 服务商列表来自 `ai.status`，名称为空的一项显示为“其他兼容服务”（`settings.ai.cloud.providerOther`），位于末尾。选择服务商后，填入其建议的接口地址和首选模型，均可更改；没有建议时留空。测试通过后，“模型”的选项改为该服务返回的模型，返回为空时保持不变，已填写的模型不变。
-- 已保存密钥时，密钥框留空表示不更改。更改服务商，或更改接口地址中的服务器后，已保存的密钥不再适用，占位文字移除，密钥框下方改为 `settings.ai.cloud.apiKeyRequired`；选择“其他兼容服务”时改为 `settings.ai.cloud.apiKeyOptional`。
-- 没有适用的已保存密钥时须输入密钥，“其他兼容服务”可以留空。接口地址、模型或必需的密钥为空时，“测试连接”与“保存”不可用。“测试连接”不保存任何内容，也不运行模型。
+- 已保存密钥时，密钥框留空表示不更改。更改服务商，或更改接口地址中的服务器后，已保存的密钥不再适用，占位文字移除，密钥框下方改为 `settings.ai.cloud.apiKeyRequired`；可以留空时改为 `settings.ai.cloud.apiKeyOptional`，条件见下一项。
+- 没有适用的已保存密钥时须输入密钥；选择“其他兼容服务”，或接口地址为本机（`localhost`、`127.0.0.1`、`[::1]`）时可以留空。接口地址须以 `https://` 开头，本机的地址可以使用 `http://`；焦点离开后仍不符合时，在输入框下方间隔 6 显示 `settings.ai.cloud.endpointInvalid`，12 / 20，`danger`。接口地址为空或无效、模型或必需的密钥为空时，“测试连接”与“保存”不可用。“测试连接”不保存任何内容，也不运行模型。
 - “删除模型”打开确认对话框（`dialog.deleteModel.title`、`dialog.deleteModel.description`、`dialog.deleteModel.confirm`）。
 - 在询问对话框中选择“始终允许”（`ai.permissionAllowAlways`）时，写入的时机见[读取权限](ai.md#读取权限)，设置已打开时同步更新。
 
 ### 窗口尺寸与语言
 
-内容宽度小于 560 时，两张卡片上下排列。英文的卡片说明为两行，卡片高 128，其后内容下移 20，1280 × 720 中内容滚动。
+内容宽度小于 740 时，两张卡片上下排列，确保状态与操作在一行内完整显示。英文的卡片说明为两行，卡片高 128，其后内容下移 20，1280 × 720 中内容滚动。
 
 ## MCP 服务 `settings-mcp`
 
@@ -499,6 +499,8 @@
 | `rename_files` | `settings.mcp.toolRename` | “需确认”（`settings.mcp.toolAsks`），`tag-amber`、`tag-amber-soft` |
 | `move_files` | `settings.mcp.toolMove` | “需确认” |
 
+只用于查询请求结果的 `get_change_status` 不列出。
+
 ### 设置项
 
 | 名称 | 控件 | 可选值 | 默认值 | 生效 | 依赖或禁用条件 | 存储 |
@@ -514,7 +516,9 @@
 - 连接后尚未使用的应用，状态为“从未使用”（`settings.mcp.neverUsed`），可访问的文件夹在提示中列出，排在已使用的应用之后。
 - 没有可访问的文件夹时，状态为“没有可访问的文件夹”（`settings.mcp.noFolders`）。
 - 应用按最近使用时间排列。图标由 `McpClient.kind` 决定。
-- 应用以程序的完整路径与名称区分。程序位于其他位置的同名应用为不同的应用，单独列出，须重新请求连接；仅路径中的版本号不同时视为同一应用。名称的工具提示显示程序的完整路径，无法确定程序时为 `mcp.unknownProgram`。
+- 应用以程序的完整路径与名称区分。程序位于其他位置的同名应用为不同的应用，单独列出，须重新请求连接。仅文件夹名称中的版本号（例如 `app-1.2.3`）不同时视为同一应用，网络位置中的程序除外。
+- 无法确定程序的应用，权限只在本次连接期间有效，不保存，也不因名称相同而沿用其他应用的权限。断开后从列表中移除，再次连接时须重新请求。
+- 名称的工具提示为程序的完整路径，无法确定程序时为 `settings.mcp.unknownProgram`。列表中有同名的应用时，名称后间隔 8 直接显示该内容，12 / 20，`text-tertiary`，路径在中间截断；断开连接的确认对话框在说明下方间隔 6 同样显示。
 
 ### 状态
 

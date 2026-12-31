@@ -515,9 +515,9 @@
 
 - 标题为“保存为智能文件夹”（`search.saveTitle`），说明为 `search.saveDescription`，主要按钮为“保存”（`common.save`）。
 - “名称”（`column.name`）在 AI 搜索中默认为标签页名称，在普通搜索中默认为搜索内容，没有搜索内容时为首个条件的名称。打开时全选。名称为空时主要按钮不可用，与现有智能文件夹重复时显示 `error.nameExists`。
-- “条件”（`search.saveConditions`）以[筛选条件](../components.md#21-筛选条件)的样式列出，高 28，间距 6，自动换行，只读，不带移除按钮。图标为搜索内容 `magnifying-glass`、类型 `file`、修改日期 `calendar-blank`、标签 `tag`、范围 `folder-simple`。
+- “条件”（`search.saveConditions`）以[筛选条件](../components.md#21-筛选条件)的样式列出，高 28，间距 6，自动换行，只读，不带移除按钮。图标为搜索内容 `magnifying-glass`、类型 `file`、修改日期 `calendar-blank`、大小 `database`、标签 `tag`、内容 `text-aa`、范围 `folder-simple`，大小与内容只来自 AI 搜索。保存时须包括全部条件；含内容条件时，同时保存描述。
 - “固定到侧栏”（`search.savePin`）默认选中，保存后加入侧栏“智能文件夹”（`nav.smartFolders`）分组的末尾。取消选中时，只在指令栏中按名称找到。
-- 完成后显示 `toast.smartFolderSaved`。打开智能文件夹时重新执行搜索，相对日期按打开当日计算。
+- 完成后显示 `toast.smartFolderSaved`。打开智能文件夹时重新执行搜索，相对日期按打开当日计算；含内容条件时由 AI 执行，见[含内容条件的智能文件夹](search.md#含内容条件的智能文件夹)。
 
 ### 清除最近使用的记录
 

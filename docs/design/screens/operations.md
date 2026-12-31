@@ -171,7 +171,7 @@
 | 底部 | 高 40，内边距 6、6、4、10 | “6 项匹配” `filter.matchCount`（`text-size-label`，`text-tertiary`）、“清除” `filter.clear` 文字按钮、“完成” `filter.done` 主要按钮 52 × 30 |
 
 - 更改后立即筛选，菜单保持打开。同一区域内的条件为“或”，区域之间为“且”。数量按其他区域的条件计算。
-- 选择“自定义…”后，在条件下方显示“开始日期” `filter.dateFrom` 和“结束日期” `filter.dateTo` 两个输入框，菜单高度随之增加。结束日期早于开始日期时，不应用该条件。
+- 选择“自定义…”后，在条件下方显示“开始日期” `filter.dateFrom` 和“结束日期” `filter.dateTo` 两个输入框，菜单高度随之增加。输入框接受 `2026/8/1`、`2026-08-01`、`2026年8月1日`、`Aug 1, 2026` 等写法，不提供日历；没有年份时，开始日期为最近一次的该日期，结束日期为开始日期当天或之后的首个该日期。焦点离开后仍不能识别时，输入框下方显示 `filter.dateInvalid`，12 / 20 `danger`，不应用该条件。结束日期早于开始日期时，同样不应用。条件的文字：只有开始日期时为 `ai.searchConditionSince`，开始日期晚于今天时为 `filter.dateStarting`；只有结束日期时为 `ai.searchConditionUntil`；两者均有时为 `ai.searchConditionRange`，为同一天时只显示该日期。
 - 没有启用条件时，“清除”不可用。“完成”、Esc 和点击菜单以外的区域均关闭菜单，并保留条件。没有结果时的页面见 [空文件夹](states.md#空文件夹-state-empty) 中的其他空状态。
 
 ### 标签
