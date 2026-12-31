@@ -1,22 +1,60 @@
-// Parts of the interface that are read after the start, so that the window appears sooner.
-import type { Icon, IconProps } from "@phosphor-icons/react";
+// Code that is read after the start, so that the window appears sooner: `later` for components,
+// `laterRun` for commands and `Feature.icons` for the icons of commands.
 import { type ComponentType, type ReactNode, useLayoutEffect, useState } from "react";
 import { showError } from "./notice";
 import { mark } from "./perf";
 
+interface Part<T> {
+  /** Nothing before it was read. */
+  found?: T;
+  read: () => Promise<T>;
+}
+
 /** Each reads one part that nobody has asked for yet. */
 const waiting = new Set<() => Promise<unknown>>();
 
+/** Set while all is read, to go on when another part is added. */
+let goOn: (() => void) | undefined;
+
+/** Is read in a quiet moment after the start, or when it is needed if that comes sooner. */
+export function partOf<T>(load: () => Promise<T>): Part<T> {
+  let reading: Promise<T> | undefined;
+  const read = () => {
+    waiting.delete(read);
+    reading ??= load().then(
+      (found) => {
+        part.found = found;
+        return found;
+      },
+      (error: unknown) => {
+        // The next time that it is needed, it is read again.
+        reading = undefined;
+        throw error;
+      },
+    );
+    return reading;
+  };
+  const part: Part<T> = { read };
+  waiting.add(read);
+  goOn?.();
+  return part;
+}
+
 /**
- * A component whose code is read in a quiet moment after the start, see `readAhead`, or when it
- * is first shown if that comes sooner. Until it is there, it shows nothing.
+ * A component that is read later. Until it is there, it shows nothing.
  *
- *     const ConflictDialog = later(() => import("./conflict-dialog").then((m) => m.ConflictDialog));
+ *     const ConflictDialog = later(
+ *       () => import("./conflict-dialog").then((m) => m.ConflictDialog),
+ *       closeConflicts,
+ *     );
  *
  * Works for pages, slots, folder views and pages of the settings. A component that is always
  * there but mostly shows nothing, such as a dialog, needs a small part that decides:
  *
  *     const Overlay = () => useConflicts((state) => state.open) && <ConflictDialog />;
+ *
+ * `failed` runs when it cannot be read, after the person was told. It closes what is open, so
+ * that opening it once more tries again.
  *
  * Not for what people type into at once, such as the command bar: keys that are pressed while a
  * part is read are lost.
@@ -24,38 +62,26 @@ const waiting = new Set<() => Promise<unknown>>();
 // `Suspense` would keep a part that is there after 10 ms back for 300 ms.
 export function later<P extends object>(
   load: () => Promise<ComponentType<P>>,
+  failed?: () => void,
 ): (props: P) => ReactNode {
-  let found: ComponentType<P> | undefined;
-  let reading: Promise<unknown> | undefined;
-  const read = () => {
-    waiting.delete(read);
-    reading ??= load().then(
-      (component) => {
-        found = component;
-      },
-      (error: unknown) => {
-        // The next time that it is shown, it is read again.
-        reading = undefined;
-        throw error;
-      },
-    );
-    return reading;
-  };
-  waiting.add(read);
-
+  const part = partOf(load);
   // biome-ignore lint/correctness/noComponentHookFactories: `later` is called once for each part
   return function Later(props: P) {
-    const [Component, show] = useState(() => found);
+    const [Component, show] = useState(() => part.found);
     useLayoutEffect(() => {
       if (Component) return;
       let gone = false;
-      const release = hold(["keydown"]);
-      read().then(
+      // An Enter that is meant for a dialog must not open a file behind it. What is typed into a
+      // field goes on.
+      const release = hold(["keydown"], ({ target }) => !isTextField(target));
+      part.read().then(
         // The keys are held until the part is on the page, not only until it is read.
-        () => gone || show(() => found),
+        (found) => gone || show(() => found),
         (error: unknown) => {
           release();
+          if (gone) return;
           showError(error);
+          failed?.();
         },
       );
       return () => {
@@ -68,113 +94,106 @@ export function later<P extends object>(
 }
 
 /**
- * What a command does, read like the parts above. Once it is there, it runs within the same key
- * press, so that it works on what is selected then. Until it is, neither keys nor the mouse can
- * select something else.
- *
- *     run: laterRun(() => import("./actions").then((m) => m.paste)),
+ * What a command does, read later: `run: laterRun(() => import("./actions").then((m) => m.paste))`.
+ * Once it is there, it runs at once, within the key press. Until then, keys and the mouse do
+ * nothing, so that the selection is still the one that the command was meant for.
  */
-export function laterRun<F extends (...args: never[]) => unknown>(
-  load: () => Promise<F>,
-): (...args: Parameters<F>) => ReturnType<F> | Promise<Awaited<ReturnType<F>>> {
-  type Result = ReturnType<F>;
-  let found: F | undefined;
-  let reading: Promise<F> | undefined;
-  const read = () => {
-    waiting.delete(read);
-    reading ??= load().then(
-      (run) => {
-        found = run;
-        return run;
-      },
-      (error: unknown) => {
-        reading = undefined;
-        throw error;
+export function laterRun<A extends unknown[]>(
+  load: () => Promise<(...args: A) => unknown>,
+): (...args: A) => Promise<void> {
+  const part = partOf(load);
+  /** While one is about to run, the same command does not run again. */
+  let busy = false;
+  return async (...args) => {
+    if (part.found) {
+      await part.found(...args);
+      return;
+    }
+    if (busy) return;
+    busy = true;
+    let late = false;
+    const release = hold(
+      INPUT,
+      () => true,
+      () => {
+        late = true;
       },
     );
-    return reading;
-  };
-  waiting.add(read);
-
-  return (...args) => {
-    if (found) return found(...args) as Result;
-    const release = hold(["keydown", "pointerdown", "mousedown", "click", "contextmenu"]);
-    return read()
-      .finally(release)
-      .then((run) => run(...args)) as Promise<Awaited<Result>>;
+    let result: unknown;
+    try {
+      const run = await part.read();
+      // Something else can be selected by now.
+      if (late) throw new Error("The command took too long to read");
+      result = run(...args);
+    } finally {
+      release();
+      busy = false;
+    }
+    await result;
   };
 }
 
-/**
- * Keeps keys from the page behind a part that is about to appear: an Enter that is meant for a
- * dialog must not open a file. The same for the mouse while a command is read.
- */
-function hold(types: readonly string[]): () => void {
+const INPUT = [
+  "keydown",
+  "pointerdown",
+  "pointerup",
+  "mousedown",
+  "mouseup",
+  "click",
+  "dblclick",
+  "contextmenu",
+];
+
+/** Reading takes a few milliseconds. When something is wrong, the window must not stay locked. */
+const LONGEST_HOLD = 1000;
+
+/** Keeps input from the page until the result is called, or for as long as it may take. */
+function hold(
+  types: readonly string[],
+  which: (event: Event) => boolean,
+  tooLong?: () => void,
+): () => void {
   const stop = (event: Event) => {
+    if (!which(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   };
   for (const type of types) addEventListener(type, stop, { capture: true });
-  return () => {
+  const release = () => {
+    clearTimeout(timer);
     for (const type of types) removeEventListener(type, stop, { capture: true });
   };
+  const timer = setTimeout(() => {
+    release();
+    tooLong?.();
+  }, LONGEST_HOLD);
+  return release;
 }
+
+const isTextField = (target: EventTarget | null) =>
+  target instanceof Element &&
+  target.matches(
+    "input:not([type='checkbox'], [type='radio'], [type='range']), textarea, [contenteditable]",
+  );
 
 /**
  * Reads all parts, one in each quiet moment, so that dialogs and menus open at once. Parts that
- * these bring along are read as well. What fails is read again when it is shown.
+ * are added afterwards are read as well. What fails is read again when it is needed.
  */
 export function readAhead(quiet: (then: () => void) => void = requestIdleCallback): void {
   const next = () => {
     const [read] = waiting;
-    if (!read) return mark("read-ahead");
+    if (!read) {
+      mark("read-ahead");
+      goOn = () => {
+        goOn = undefined;
+        quiet(next);
+      };
+      return;
+    }
     read()
       .catch(() => undefined)
       .then(() => quiet(next));
   };
   quiet(next);
-}
-
-/**
- * The icons of commands, which only menus and the command bar show: their place is empty for the
- * moment in which they are read.
- *
- *     const icon = laterIcons(() => import("./icons"));
- *     { id: "operations.cut", icon: icon("Scissors"), … }
- */
-export function laterIcons<K extends string>(
-  load: () => Promise<Record<K, Icon>>,
-): (name: K) => Icon {
-  let found: Record<K, Icon> | undefined;
-  let reading: Promise<unknown> | undefined;
-  const read = () => {
-    waiting.delete(read);
-    reading ??= load().then(
-      (icons) => {
-        found = icons;
-      },
-      (error: unknown) => {
-        reading = undefined;
-        throw error;
-      },
-    );
-    return reading;
-  };
-  waiting.add(read);
-
-  return (name) => {
-    // biome-ignore lint/correctness/noComponentHookFactories: called once for each command
-    function LaterIcon({ size = "1em", ...rest }: IconProps) {
-      const [Drawn, show] = useState<Icon | undefined>(() => found?.[name]);
-      useLayoutEffect(() => {
-        if (!Drawn) read().then(() => show(() => found?.[name]), showError);
-      }, [Drawn]);
-      return Drawn ? (
-        <Drawn size={size} {...rest} />
-      ) : (
-        <svg width={size} height={size} aria-hidden />
-      );
-    }
-    return LaterIcon as Icon;
-  };
 }

@@ -1,5 +1,4 @@
-// Of the commands.
-export {
+import {
   AppWindow,
   ArrowArcLeft,
   ArrowArcRight,
@@ -25,3 +24,40 @@ export {
   Trash,
   UserCircle,
 } from "@phosphor-icons/react";
+
+/** Of the commands. */
+export const icons = {
+  "operations.togglePanel": SidebarSimple,
+  "operations.undo": ArrowArcLeft,
+  "operations.redo": ArrowArcRight,
+  "operations.open": ArrowSquareOut,
+  "operations.openInNewTab": AppWindow,
+  "operations.openInNewWindow": AppWindow,
+  "operations.cut": Scissors,
+  "operations.copy": Copy,
+  "operations.rename": CursorText,
+  "operations.moveTo": FolderSimple,
+  "operations.copyTo": CopySimple,
+  "operations.newFolderWithSelection": FolderPlus,
+  "operations.compress": FileZip,
+  "operations.compressAs": FileZip,
+  "operations.extractHere": FileZip,
+  "operations.extractTo": FileZip,
+  "operations.share": ShareNetwork,
+  "operations.copyPath": LinkSimple,
+  "operations.recycle": Trash,
+  "operations.deletePermanently": Trash,
+  "operations.newFolder": FolderPlus,
+  "operations.newText": FileText,
+  "operations.newMarkdown": FileText,
+  "operations.newFromClipboard": ClipboardText,
+  "operations.runAsAdmin": ShieldCheck,
+  "operations.runAsUser": UserCircle,
+  "operations.pinToStart": PushPin,
+  "operations.pinToTaskbar": PushPin,
+  "operations.installFont": TextAa,
+  "operations.mount": HardDrive,
+  "operations.showTarget": FolderSimple,
+  "operations.changeTarget": PencilSimple,
+  "operations.showSystemMenu": List,
+};

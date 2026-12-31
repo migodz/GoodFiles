@@ -7,7 +7,7 @@ import { type OpenedAt, placeOfCurrent, ROW_LIST } from "./place";
 import { openedFolder } from "./selected";
 
 const FolderEntries = later(() => import("./folder-entries").then((m) => m.FolderEntries));
-const showSystemMenu = laterRun(() => import("./system").then((m) => m.showSystemMenu));
+const showSystemMenu = laterRun(async () => (await import("./system")).showSystemMenu);
 const showWindows = (at: { x: number; y: number }) =>
   void Promise.resolve(showSystemMenu(at)).catch(showError);
 

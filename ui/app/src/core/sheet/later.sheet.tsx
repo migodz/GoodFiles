@@ -1,43 +1,54 @@
-// Not for screenshots: ui/app/e2e/later.spec.ts decides here when a part is there.
+// Not for screenshots: ui/app/e2e/later.spec.ts decides here when something is there.
 import { Button } from "@goodfiles/kit";
-import { useState } from "react";
+import { create } from "zustand";
+import { runCommand } from "../commands";
+import { installFeatures } from "../feature";
 import { later, laterRun } from "../later";
-import { showError, useNotices } from "../notice";
+import { useNotices } from "../notice";
 
-/** Read when the test sends the event `part`, and broken when its detail is `false`. */
-async function read(): Promise<void> {
-  const event = await new Promise((resolve) => addEventListener("part", resolve, { once: true }));
+const useSheet = create(() => ({ shown: false, count: 0, ran: "" }));
+
+/** Ends when the test sends the event, with an error when its detail is `false`. */
+async function wait(name: string): Promise<void> {
+  dispatchEvent(new Event(`${name}:asked`));
+  const event = await new Promise((resolve) => addEventListener(name, resolve, { once: true }));
   if (!(event as CustomEvent<boolean>).detail) throw new Error("gone");
 }
 
-const Part = later<{ name: string }>(async () => {
-  await read();
-  return ({ name }) => <p role="note">{name}</p>;
-});
+const Part = later<{ name: string }>(
+  async () => {
+    await wait("part");
+    return ({ name }) => <p role="note">{name}</p>;
+  },
+  () => useSheet.setState({ shown: false }),
+);
 
-/** Adds to the text of the page. */
-const add = laterRun(async () => {
-  await read();
-  return (text: string) => {
-    document.title += text;
-  };
-});
+installFeatures([
+  {
+    id: "sheet",
+    commands: [
+      {
+        id: "sheet.run",
+        run: laterRun(async () => {
+          await wait("run");
+          return () => useSheet.setState(({ count, ran }) => ({ ran: `${ran}${count};` }));
+        }),
+      },
+    ],
+  },
+]);
 
 export default function LaterSheet() {
-  const [shown, setShown] = useState(false);
-  const [pressed, setPressed] = useState(0);
+  const { shown, count, ran } = useSheet();
   const problem = useNotices((state) => state.notices.length > 0);
   return (
     <>
-      <Button onClick={() => setShown(!shown)}>Show</Button>
-      <Button onClick={() => setPressed(pressed + 1)}>Press</Button>
-      <input
-        aria-label="Add"
-        onKeyDown={({ key }) => {
-          Promise.resolve(add(key)).catch(showError);
-        }}
-      />
-      <output>{pressed}</output>
+      <Button onClick={() => useSheet.setState({ shown: !shown })}>Show</Button>
+      <Button onClick={() => useSheet.setState({ count: count + 1 })}>Count</Button>
+      <Button onClick={() => runCommand("sheet.run")}>Run</Button>
+      <input aria-label="Field" />
+      <output aria-label="Count">{count}</output>
+      <output aria-label="Ran">{ran}</output>
       {shown && <Part name="Part" />}
       {problem && <p role="alert">Problem</p>}
     </>

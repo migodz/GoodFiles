@@ -1,11 +1,15 @@
 import { later } from "../../core/later";
-import { Asked } from "./ask";
+import { Asked, askNext } from "./ask";
 import { useConflicts } from "./conflict/state";
 import { FolderMenu } from "./folder-menu";
 import { NameField } from "./naming/name-field";
 
-const ConflictDialog = later(() =>
-  import("./conflict/conflict-dialog").then((m) => m.ConflictDialog),
+const ConflictDialog = later(
+  () => import("./conflict/conflict-dialog").then((m) => m.ConflictDialog),
+  () => {
+    useConflicts.setState({ open: false, task: null });
+    askNext();
+  },
 );
 
 export function Overlay() {
