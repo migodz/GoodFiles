@@ -34,6 +34,7 @@
   "command-bar.key.location": "打开所在位置",
   "command-bar.key.open": "打开",
   "command-bar.key.remove": "移除",
+  "command-bar.key.retry": "重试",
   "command-bar.key.run": "执行",
   "command-bar.key.search": "搜索",
   "command-bar.key.select": "选择",

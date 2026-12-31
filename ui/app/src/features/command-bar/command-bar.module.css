@@ -203,14 +203,18 @@
 .ways {
   padding: 28px 20px 16px;
   mask-image: linear-gradient(to top, transparent, black var(--ways-below));
-  animation: ways-below linear both;
+  /* Not in short: the build would add the timeline, and no browser reads that. */
+  animation-name: ways-below;
+  animation-timing-function: linear;
+  animation-fill-mode: both;
   animation-timeline: scroll(self);
   animation-range: calc(100% - 24px) 100%;
 }
 
-/* The rule for reduced motion ends animations at once, and this one would then never end. */
+/* It says that there is more, and moves only with the hand. */
 :global(:root[data-motion="reduced"]) .ways {
-  animation: none;
+  /* biome-ignore lint/complexity/noImportantStyles: so is the rule that ends all others */
+  animation-duration: auto !important;
 }
 
 @property --ways-below {

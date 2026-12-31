@@ -30,6 +30,7 @@ import {
   clearHistory,
   closeCommandBar,
   isBehind,
+  isStopped,
   itemsOf,
   itemWithShortcut,
   run,
@@ -195,8 +196,9 @@ function onKeyDown(event: KeyboardEvent, input: RefObject<HTMLInputElement | nul
   } else {
     if (needsKey(target, pressed)) return;
     const item = itemWithShortcut(pressed);
-    if (!item) return;
-    once(() => run(item));
+    // A shortcut that is held would otherwise count as pressed again.
+    if (!item && !(event.repeat && /^(Ctrl|Alt|F\d)/.test(pressed))) return;
+    if (item) once(() => run(item));
   }
   event.preventDefault();
 }
@@ -508,8 +510,13 @@ const conditionHints = (opened: boolean, set: boolean): [keys: string, label: st
       ];
 
 /** Keys that can be used now, and what they do. */
-function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label: string][] {
-  if (!item) return [["Esc", typed ? "clear" : "close"]];
+function hintsFor(
+  item: Item | undefined,
+  { typed, stopped }: { typed: boolean; stopped: boolean },
+): [keys: string, label: string][] {
+  const esc: [string, string] = ["Esc", typed ? "clear" : "close"];
+  if (stopped) return [["Enter", "retry"], esc];
+  if (!item) return [esc];
   if (item.kind !== "file") {
     return [
       ["↑+↓", "select"],
@@ -526,12 +533,13 @@ function hintsFor(item: Item | undefined, typed: boolean): [keys: string, label:
 
 function Footer() {
   const { t } = useText();
-  const { shown, groups, current, typed, behind, focused, opened, set } = useCommandBar(
+  const { shown, groups, current, typed, stopped, behind, focused, opened, set } = useCommandBar(
     useShallow((bar) => ({
       shown: bar.shown,
       groups: bar.groups,
       current: bar.current,
       typed: bar.text !== "",
+      stopped: isStopped(bar),
       behind: bar.searching && isBehind(bar),
       focused: bar.focused !== null,
       opened: bar.focused === "opened",
@@ -547,7 +555,7 @@ function Footer() {
       </span>
       {/* From right to left, so that the first ones go when there is no room. */}
       <span className={css.hints}>
-        {(focused ? conditionHints(opened, set) : hintsFor(item, typed))
+        {(focused ? conditionHints(opened, set) : hintsFor(item, { typed, stopped }))
           .toReversed()
           .map(([keys, label]) => (
             <span key={label} className={css.hint}>

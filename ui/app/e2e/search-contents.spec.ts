@@ -124,14 +124,73 @@ test("the preview shows the page of the passage", async ({ page }) => {
   await expect(page.locator("[data-preview='ready'] img")).toHaveAttribute("src", /\/4\?w=/);
 });
 
-test("in the smallest window, the ways out stay above the keys", async ({ page }) => {
-  await page.setViewportSize({ width: 720, height: 480 });
-  await start(page, { bar: "供应商名称", within: "D:\\工作\\秋季画册项目" });
-  await expect(options(page)).toHaveCount(2);
-  await page.keyboard.press("ArrowUp");
-  const last = (await options(page).last().boundingBox()) ?? { y: 0, height: 0 };
-  const keys = (await page.getByRole("dialog").locator("footer").boundingBox()) ?? { y: 0 };
-  expect(last.y + last.height).toBeLessThan(keys.y);
+const below = (page: Page) =>
+  options(page)
+    .last()
+    .evaluate((last) => {
+      const view = last.parentElement?.parentElement as HTMLElement;
+      return {
+        fades: getComputedStyle(view).getPropertyValue("--ways-below"),
+        rest: view.scrollHeight - view.clientHeight - view.scrollTop,
+      };
+    });
+
+for (const reducedMotion of ["no-preference", "reduce"] as const) {
+  test(`in the smallest window, the ways out scroll above the keys: ${reducedMotion}`, async ({
+    page,
+  }) => {
+    await page.emulateMedia({ reducedMotion });
+    await page.setViewportSize({ width: 720, height: 480 });
+    const bar = "没有这样的一段文字在任何文件的名称或者内容之中存在";
+    await start(page, { bar, within: "D:\\工作\\秋季画册项目" });
+    await expect(options(page)).toHaveCount(2);
+    const title = page.getByRole("heading", { name: "没有与" });
+    await page.waitForTimeout(300);
+    const before = await title.boundingBox();
+    expect((await below(page)).rest).toBeGreaterThan(24);
+    expect((await below(page)).fades).toBe("24px");
+    await page.keyboard.press("ArrowUp");
+    await expect.poll(() => below(page)).toEqual({ fades: "0px", rest: 0 });
+    const last = (await options(page).last().boundingBox()) ?? { y: 0, height: 0 };
+    const keys = (await page.getByRole("dialog").locator("footer").boundingBox()) ?? { y: 0 };
+    expect(last.y + last.height).toBeLessThan(keys.y);
+    expect(await title.boundingBox()).toEqual(before);
+  });
+}
+
+test("a search that failed goes on with Enter, and does not look elsewhere", async ({ page }) => {
+  await start(page, { bar: "xmjh", state: "search-fails" });
+  await expect(page.getByRole("heading", { name: "搜索未完成" })).toBeVisible();
+  const footer = page.getByRole("dialog").locator("footer");
+  await expect(footer.getByText("重试", { exact: true })).toBeVisible();
+  await page.keyboard.press("Control+Shift+f");
+  await expect(inside(page)).toHaveCount(0);
+  await page.keyboard.press("Enter");
+  await expect(options(page)).toHaveCount(8);
+  await expect(field(page)).toBeFocused();
+});
+
+test("a slow search inside files does not say that nothing was found", async ({ page }) => {
+  await start(page, { bar: "批量供货", state: "search-slow" });
+  await expect(page.getByRole("heading", { name: "没有与" })).toBeVisible();
+  await page.keyboard.press("Control+Shift+f");
+  await expect(page.getByRole("dialog").locator("footer")).toContainText("正在搜索");
+  await expect(page.getByRole("heading", { name: "没有与" })).toHaveCount(0);
+  await expect(options(page)).toHaveCount(0);
+  await expect(options(page)).not.toHaveCount(0);
+});
+
+test("the shortcut that is held does not mark the text", async ({ page }) => {
+  await start(page, { bar: "纸张" });
+  await page.keyboard.down("Control");
+  await page.keyboard.down("Shift");
+  await page.keyboard.down("f");
+  await page.keyboard.down("f");
+  await page.keyboard.up("f");
+  await page.keyboard.up("Shift");
+  await page.keyboard.up("Control");
+  await page.keyboard.type("x");
+  await expect(inside(page)).toHaveValue("纸张x");
 });
 
 test("all marks of a passage are equally high", async ({ page }) => {

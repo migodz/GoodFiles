@@ -34,6 +34,7 @@
   "command-bar.key.location": "Open file location",
   "command-bar.key.open": "Open",
   "command-bar.key.remove": "Remove",
+  "command-bar.key.retry": "Retry",
   "command-bar.key.run": "Run",
   "command-bar.key.search": "Search",
   "command-bar.key.select": "Select",

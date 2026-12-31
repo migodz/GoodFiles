@@ -109,6 +109,10 @@ export const isBehind = ({ shown, ...now }: CommandBar): boolean =>
     shown.conditions !== now.conditions ||
     shown.contents !== now.contents);
 
+/** Nothing could be searched, and there is nothing to choose from. */
+export const isStopped = (bar: CommandBar): boolean =>
+  bar.failed && !bar.more && bar.groups.length === 0 && !isBehind(bar);
+
 const PATIENCE_MS = Number.parseInt(tokens.delay.progress, 10);
 
 const files = new SearchSession(1);
@@ -254,6 +258,7 @@ interface Opening {
 export function openCommandBar(opening: Opening = {}): void {
   const { text = "", within = null, contents = false } = opening;
   if (getState().open) {
+    if (contents && isStopped(getState())) return;
     if (contents && !getState().contents) {
       // For what is in the field already.
       setContents(true);
@@ -369,6 +374,13 @@ let waiting: How | null = null;
 /** Runs from the first search that has no answer yet, also while typing goes on. */
 let patience: ReturnType<typeof setTimeout> | undefined;
 
+/** Says so. That nothing has such a name tells nothing about what is inside files. */
+function goesOn(): void {
+  const { shown, contents, groups } = getState();
+  const isOther = shown !== null && shown.contents !== contents && groups[0]?.id === "actions";
+  setState({ searching: true, ...(isOther && { shown: null, groups: [], current: null }) });
+}
+
 function answered(): void {
   clearTimeout(patience);
   patience = undefined;
@@ -410,7 +422,7 @@ async function search(): Promise<void> {
   const since = performance.now();
   asked = text;
   waiting = null;
-  patience ??= setTimeout(() => setState({ searching: true }), PATIENCE_MS);
+  patience ??= setTimeout(goesOn, PATIENCE_MS);
   // Each time anew: what can be done changes while a folder is being read behind the bar.
   const candidates = contents || onlyFiles(conditions) ? [] : readCandidates();
   let found: SearchResults | null = null;
@@ -482,6 +494,10 @@ export function runCurrent(how: How = "open"): void {
   const state = getState();
   if (!state.chosen && isBehind(state)) {
     waiting = how;
+    return;
+  }
+  if (isStopped(state)) {
+    if (how === "open") searchAgain();
     return;
   }
   const item = currentItem();
