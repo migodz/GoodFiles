@@ -7,6 +7,7 @@ use super::isolated::{Decode, DecodeParams, Encoding, Size};
 use super::tokens::Known;
 use super::turns::Turns;
 use super::{LARGEST, Pictures, after, is_away, keep, may_read, thumbnail_key};
+use crate::playback::media_type;
 use crate::preview::host::Previews;
 use crate::preview::{PictureIn, ReadPicture};
 use crate::source::only_in_cloud;
@@ -170,7 +171,7 @@ fn step_of_part(width: u32) -> u32 {
 
 /// Media type of a file that is served as it is, by its first bytes.
 fn type_of_file(head: &[u8]) -> Option<&'static str> {
-    font_type(head)
+    font_type(head).or_else(|| media_type(head))
 }
 
 /// The page and the pictures have different hosts. Only the pages of the application can ask:

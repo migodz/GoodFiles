@@ -8,6 +8,7 @@ use crate::location::{Found, look};
 use crate::pictures::contents::{self, HEAD};
 use crate::pictures::isolated::describe;
 use crate::pictures::{Facts, Version};
+use crate::playback;
 use crate::source::Source;
 use crate::text::zipped::{Book, Container, identify, reopen};
 use crate::text::{self as documents, Stop};
@@ -35,6 +36,8 @@ pub enum Format {
     Rtf,
     Pdf,
     Font,
+    /// Sound or video, which `playback` describes.
+    Playable,
     /// Values separated by commas or the like.
     Separated,
     Text,
@@ -65,6 +68,9 @@ pub fn format_of(path: &Path, head: &[u8]) -> Format {
         return Format::Pdf;
     }
     let kind = kind_of(path);
+    if let Some(format) = format_of_playable(kind, head) {
+        return format;
+    }
     match (kind, extension_of(path).as_str()) {
         (FileKind::Font, _) if font::is_font(head) => Format::Font,
         (_, "csv" | "tsv") => Format::Separated,
@@ -88,6 +94,23 @@ pub fn format_of(path: &Path, head: &[u8]) -> Format {
             None => Format::Unknown,
         },
         _ => Format::Foreign,
+    }
+}
+
+/// `None` for a file that has nothing to do with sound or video.
+fn format_of_playable(kind: FileKind, head: &[u8]) -> Option<Format> {
+    use playback::Container::{Aac, Mpeg};
+    let is_named = matches!(kind, FileKind::Audio | FileKind::Video);
+    match playback::Container::of(head) {
+        // A few bytes that other files may contain as well.
+        Some(Mpeg | Aac) if !is_named => None,
+        Some(_) => Some(Format::Playable),
+        None if !is_named => None,
+        None if head.is_empty() => Some(Format::Damaged),
+        // Such as a list of songs.
+        None if documents::plain::sample(head, false).is_some() => Some(Format::Unknown),
+        // Windows may know it.
+        None => Some(Format::Playable),
     }
 }
 
@@ -179,6 +202,8 @@ pub struct Shown {
     pub text: String,
     /// Of `Preview::Image`.
     pub facts: Option<Facts>,
+    /// Whether the file has sound or video, about which another function is asked.
+    pub playable: bool,
 }
 
 impl From<Preview> for Shown {
@@ -187,6 +212,7 @@ impl From<Preview> for Shown {
             preview,
             text: String::new(),
             facts: None,
+            playable: false,
         }
     }
 }
@@ -294,6 +320,10 @@ impl Library {
                 let document = pdf::Document::read(file, self.fonts.clone())?;
                 Opened::Kept(Kept::Pdf(Rc::new(document)))
             }
+            Format::Playable => other(Shown {
+                playable: true,
+                ..Preview::None.into()
+            }),
             Format::Font => other(font::read(&mut file)?.into()),
             Format::Separated => {
                 let name = path.file_stem().map(|name| name.to_string_lossy());

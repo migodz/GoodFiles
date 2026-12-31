@@ -142,8 +142,15 @@ fn show(
         previews.call::<ReadPreview>(context, item, purpose, cancel, |file| file)?;
     let failed = |error: ErrorInfo| error.at(path.to_string_lossy());
     let version = answer.result.stamp.clone();
-    let shown = finish(answer, &media.pictures, &path);
-    let preview = shown.ok_or_else(|| failed(ErrorCode::Corrupt.into()))?;
+    let preview = if answer.result.playable {
+        match media.preview_playable(&path, cancel) {
+            Err(error) if error.code == ErrorCode::Unsupported => shown_by_others(&path),
+            shown => shown.map_err(failed)?,
+        }
+    } else {
+        let shown = finish(answer, &media.pictures, &path);
+        shown.ok_or_else(|| failed(ErrorCode::Corrupt.into()))?
+    };
     Ok(Previewed { version, preview })
 }
 

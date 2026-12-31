@@ -65,6 +65,8 @@ pub(crate) struct Shown {
     /// Of `Preview::Image`.
     pub facts: Option<Facts>,
     pub folder: bool,
+    /// Whether the file has sound or video. The preview is `Preview::None` then.
+    pub playable: bool,
 }
 
 /// A part that may contain pictures, with their numbers instead of addresses.
@@ -217,6 +219,7 @@ pub(crate) fn register(services: &mut Services) {
                 version: found.version,
                 facts: shown.facts,
                 folder: found.is_dir(),
+                playable: shown.playable,
             },
             bytes: shown.text.into_bytes(),
         })

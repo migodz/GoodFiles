@@ -25,7 +25,7 @@ use headers::Header;
 use pixels::Pixels;
 use raw::Raw;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Seek};
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -234,6 +234,18 @@ pub fn encode_page(width: u32, height: u32, drawn: &[u8]) -> Result<Encoded, Err
     let pixels = Pixels::of_page(width, height, drawn);
     platform::encode(&pixels, pixels.is_plain())
 }
+
+/// Decodes a picture that lies inside another file, such as the cover of an album.
+pub fn from_memory(contents: &[u8], step: u32) -> Result<Encoded, ErrorInfo> {
+    let format = Format::of(&contents[..contents.len().min(HEAD)]);
+    let format = format.filter(|format| *format != Format::Svg);
+    let format = format.ok_or(ErrorCode::Unsupported)?;
+    let header = headers::read(format, &mut Cursor::new(contents));
+    platform::decode(contents, header, None, step)
+}
+
+#[cfg(windows)]
+pub use platform::encode_frame;
 
 /// A file that has begun to answer.
 struct Opened<'a> {
