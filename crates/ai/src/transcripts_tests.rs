@@ -355,6 +355,9 @@ fn a_task_ends_at_once_when_it_may_not_go_on() {
             assert_eq!(failed(&world.end(task)), "cancelled");
             assert!(begun.elapsed() < Duration::from_millis(200));
             assert_eq!((world.sent(), kept(&world).len()), (sent, 0));
+            if slow {
+                assert_eq!(*lock(&world.files.stopped), *lock(&world.files.asked));
+            }
         }
     }
 }

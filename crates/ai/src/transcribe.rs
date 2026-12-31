@@ -106,7 +106,7 @@ fn go_on(
         unchanged()?;
         let end = sound.end_ms;
         // `>` is false for what is no number.
-        if !(end > start && end <= start + PART_MS + 1.0 && sound.total_ms >= end) {
+        if !(end > start && end <= start + PART_MS + 1.0) {
             return Err(ErrorCode::Internal.into());
         }
         let wav = decode(&sound.data).ok_or(ErrorCode::Internal)?;
@@ -123,7 +123,7 @@ fn go_on(
             }
         }
         begun.start = end;
-        if end >= sound.total_ms {
+        if sound.last {
             return Ok(false);
         }
         if end >= LONGEST_MS {

@@ -130,6 +130,9 @@ pub struct Files {
     recordings: Mutex<HashMap<String, Vec<(u32, i16)>>>,
     /// Where the parts begin that were asked for.
     pub sounds: Mutex<Vec<f64>>,
+    /// Numbers of the sounds that were asked for, and of what was cancelled.
+    pub asked: Mutex<Vec<u32>>,
+    pub stopped: Mutex<Vec<u32>>,
     /// Every request to a module takes a minute.
     pub slow: AtomicBool,
     /// Files whose text or picture was asked for.
@@ -262,7 +265,7 @@ fn sound(sections: &[(u32, i16)], params: &SoundParams) -> Result<Sound> {
     Ok(Sound {
         data: base64(&wav(&samples)),
         end_ms,
-        total_ms,
+        last: end_ms >= total_ms,
     })
 }
 
@@ -319,7 +322,11 @@ impl Module for Others {
                 truncated: false,
             })
         });
-        builder.command::<CancelExtraction>(|_, _| Ok(Empty {}));
+        let files = self.0.clone();
+        builder.command::<CancelExtraction>(move |_, params| {
+            files.stopped.lock().unwrap().push(params.extraction);
+            Ok(Empty {})
+        });
         let files = self.0.clone();
         builder.command::<GetPicture>(move |_, params| {
             files.read.lock().unwrap().push(path(&params.item));
@@ -333,6 +340,7 @@ impl Module for Others {
             let path = path(&params.item);
             files.read.lock().unwrap().push(path.clone());
             files.sounds.lock().unwrap().push(params.start_ms);
+            files.asked.lock().unwrap().push(params.extraction);
             files.delay();
             let recordings = files.recordings.lock().unwrap();
             sound(
