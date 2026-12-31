@@ -368,7 +368,7 @@ for (const { width, height } of [
         left(area.locator("[class*=folder]:not([class*=folders]):not([role=row])")),
         left(area.locator("[class*=columns]")),
         left(area.locator("[class*=heading]").first()),
-        left(area.locator("[class*=row]:not([class*=rows])").first()),
+        left(area.locator("[class*=row]:not([class*=rows], [role=presentation])").first()),
         left(area.locator("[class*=row] > [class*=location]").first()),
         left(area.locator("[class*=row] > [class*=time]").first()),
       ]);
@@ -444,6 +444,7 @@ test("every row says which one of all it is", async ({ page }) => {
 
 test("the row that the keyboard is at stays when it is scrolled away", async ({ page }) => {
   await start(page, { rows: "5000" });
+  await expect(row(page, "连拍 00001")).toBeVisible();
   await press(page, "End");
   await expect(row(page, "连拍 05000")).toBeInViewport();
   await scroller(page).evaluate((view) => view.scrollTo(0, 0));
@@ -468,26 +469,27 @@ test("a message in place of the list can be answered with keys at once", async (
   await expect(page.locator("main [data-page-focus]")).toBeFocused();
 });
 
-test("messages stand at the same height, whatever is above them", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 900 });
-  const tops: number[] = [];
-  for (const [state, text] of [
-    ["recent-off", "未记录最近使用的文件"],
-    ["nothing-yet", "没有最近使用的文件"],
-    ["recent-fails", "无法读取最近使用的文件"],
-  ] as const) {
+for (const [state, text] of [
+  ["recent-off", "未记录最近使用的文件"],
+  ["nothing-yet", "没有最近使用的文件"],
+  ["recent-fails", "无法读取最近使用的文件"],
+] as const) {
+  test(`a message stands where the design has it: ${state}`, async ({ page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
     await start(page, { state });
-    const heading = page.getByRole("heading", { level: 2, name: text });
-    await expect(heading).toBeVisible();
-    await page.waitForTimeout(400);
-    const box = await heading.locator("..").boundingBox();
-    const icon = await heading.locator("..").locator("span").first().boundingBox();
-    if (!box || !icon) throw new Error("not on screen");
-    tops.push(icon.y);
-  }
-  // 344 for one with a line of text and buttons, and lower by half of what is missing.
-  for (const top of tops) expect(Math.abs(top - 344)).toBeLessThanOrEqual(32);
-});
+    const message = page.getByRole("heading", { level: 2, name: text }).locator("..");
+    // From 344 to 607 there. What is above it on the page makes no difference.
+    await expect
+      .poll(() =>
+        message.evaluate((element) => {
+          const first = element.firstElementChild?.getBoundingClientRect().top ?? 0;
+          const last = element.lastElementChild?.getBoundingClientRect().bottom ?? 0;
+          return Math.abs((first + last) / 2 - (344 + 607) / 2);
+        }),
+      )
+      .toBeLessThanOrEqual(4);
+  });
+}
 
 test("F5 reads the list again, and Ctrl+Shift+Enter opens folders in tabs", async ({ page }) => {
   await start(page);

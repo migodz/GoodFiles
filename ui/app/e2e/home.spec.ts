@@ -301,7 +301,7 @@ const reachable = (item: Locator) =>
 test("what looks out of a folder does not cover what stands above it", async ({ page }) => {
   await page.setViewportSize({ width: 1920, height: 1080 });
   await start(page);
-  await expect(folders(page).last().locator("img").first()).toBeAttached();
+  await expect(folders(page).nth(4).locator("img").first()).toBeAttached();
   const manage = page.getByRole("button", { name: "管理" });
   expect(await reachable(manage)).toBeGreaterThan(0.95);
   await manage.click();
@@ -357,12 +357,12 @@ test("F5 reads everything again", async ({ page }) => {
   await expect.poll(async () => (await sentTo(page, "browse.itemDetails")).length).toBe(2);
 });
 
-test("a tooltip stands below what it belongs to", async ({ page }) => {
-  for (const size of [
-    { width: 1440, height: 900 },
-    { width: 800, height: 560 },
-  ]) {
-    await page.setViewportSize(size);
+for (const { width, height } of [
+  { width: 1440, height: 900 },
+  { width: 800, height: 560 },
+]) {
+  test(`a tooltip stands below what it belongs to, ${width} × ${height}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
     await start(page);
     const items = [
       files(page).first().getByText("秋季画册项目，"),
@@ -385,8 +385,8 @@ test("a tooltip stands below what it belongs to", async ({ page }) => {
       await title(page, "主页").hover();
       await expect(tip).toHaveCount(0);
     }
-  }
-});
+  });
+}
 
 for (const { width, height } of [
   { width: 1180, height: 800 },
@@ -492,17 +492,21 @@ test("in high contrast, a selected folder has one ring", async ({ page }) => {
   expect(shadows).toEqual(["none"]);
 });
 
-test("pictures and pages have about the same width in every window", async ({ page }) => {
-  const widths = async (width: number, height: number) => {
+for (const { width, height } of [
+  { width: 1280, height: 720 },
+  { width: 1440, height: 900 },
+  { width: 1920, height: 1080 },
+]) {
+  test(`pictures are about as wide as pages, ${width} × ${height}`, async ({ page }) => {
     await page.setViewportSize({ width, height });
     await start(page);
     const pictures = files(page).locator("[data-shown] img");
     await expect(pictures).toHaveCount(4);
-    return pictures.evaluateAll((all) => all.map((each) => Math.round(each.clientWidth)));
-  };
-  // The second one is a photograph.
-  expect((await widths(1440, 900))[1]).toBe(204);
-  expect((await widths(1280, 720))[1]).toBe(204);
-  const [document, photograph] = await widths(1920, 1080);
-  expect(Math.abs((document ?? 0) - (photograph ?? 0))).toBeLessThanOrEqual(8);
-});
+    // The second one is a photograph.
+    const [document = 0, photograph = 0] = await pictures.evaluateAll((all) =>
+      all.map((each) => Math.round(each.clientWidth)),
+    );
+    if (width < 1920) expect(photograph).toBe(204);
+    else expect(Math.abs(document - photograph)).toBeLessThanOrEqual(8);
+  });
+}
