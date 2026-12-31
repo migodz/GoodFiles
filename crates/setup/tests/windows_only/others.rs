@@ -402,6 +402,21 @@ pub fn waiting(folder: &Folder) {
     });
     assert!(!installation.root().exists() && !start_menu.exists());
     assert!(folder.registration().folder().is_none());
+
+    // The other way round, the installer begins in an empty folder, and nothing of what it has
+    // installed is removed afterwards.
+    let installation = folder.install("app", Behaviour::Hangs);
+    std::thread::scope(|scope| {
+        let removal = scope.spawn(|| folder.uninstall(&installation));
+        within_seconds(20, || !running(&installation).unwrap().is_empty());
+        first.install(folder, &installation);
+        let removal = removal.join().unwrap().unwrap();
+        assert!(removal.is_complete, "{removal:?}");
+    });
+    assert_eq!(names(&installation.versions()), ["1.1.0"]);
+    assert_eq!(installation.state().unwrap(), State::new("1.1.0".into()));
+    assert!(installation.launcher().exists() && start_menu.exists());
+    assert!(folder.registration().belongs_to(&installation));
 }
 
 /// The application prepares an update by itself while the installer is open.
