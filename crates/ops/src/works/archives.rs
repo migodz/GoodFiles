@@ -432,7 +432,7 @@ fn estimate(
 }
 
 /// Files and bytes of the chosen entries. Fails when they need a password and that is missing or
-/// wrong.
+/// wrong, or when no password helps for any of them.
 fn count(
     archive: &Path,
     listing: &Listing,
@@ -442,6 +442,7 @@ fn count(
 ) -> Result<(i64, i64)> {
     let chosen: HashSet<&str> = entries.iter().map(|path| &**path).collect();
     let mut encrypted = false;
+    let mut readable = false;
     let mut sum = (0, 0);
     for entry in &listing.entries {
         let mut above = entry
@@ -454,12 +455,24 @@ fn count(
         if !wanted || entry.kind != archive::Kind::File {
             continue;
         }
-        if entry.encrypted && password.is_none_or(|password| password.0.is_empty()) {
+        if entry.encrypted
+            && !listing.sealed
+            && password.is_none_or(|password| password.0.is_empty())
+        {
             return Err(ErrorCode::PasswordRequired.into());
         }
+        readable |= !entry.encrypted;
         encrypted |= entry.encrypted;
         sum.0 += 1;
         sum.1 += entry.size.unwrap_or_default() as i64;
+    }
+    if encrypted && listing.sealed {
+        // Otherwise the encrypted ones are reported one by one.
+        return if readable {
+            Ok(sum)
+        } else {
+            Err(ErrorCode::Unsupported.into())
+        };
     }
     if encrypted {
         unlock(archive, entries, password, tools)?;

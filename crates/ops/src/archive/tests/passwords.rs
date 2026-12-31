@@ -39,10 +39,16 @@ fn partly(place: &Place, format: Format) -> PathBuf {
 }
 
 fn sevenz_methods(encrypted: bool, compressed: bool) -> Vec<EncoderConfiguration> {
-    let mut aes = AesEncoderOptions::new(KEY.into());
-    aes.num_cycles_power = 8;
+    sevenz_methods_with(encrypted.then_some(KEY), compressed)
+}
+
+fn sevenz_methods_with(key: Option<&str>, compressed: bool) -> Vec<EncoderConfiguration> {
     let mut methods = Vec::new();
-    methods.extend(encrypted.then(|| aes.into()));
+    methods.extend(key.map(|key| {
+        let mut aes = AesEncoderOptions::new(key.into());
+        aes.num_cycles_power = 8;
+        aes.into()
+    }));
     methods.push(if compressed {
         Lzma2Options::from_level(1).into()
     } else {
@@ -169,4 +175,166 @@ fn a_password_can_be_checked_before_anything_else() {
     // Formats without encryption.
     let archive = tarred(&place, &[(b"a.txt", ::tar::EntryType::Regular, "a")]);
     assert_eq!(check(&archive, &[], Some("falsch")), Ok(()));
+}
+
+/// Each file in a block of its own, encrypted with its own password.
+fn sevenz_of(place: &Place, files: &[(&str, Option<&str>, &[u8])], compressed: bool) -> PathBuf {
+    let path = place.path("own.7z");
+    let mut archive = ArchiveWriter::create(&path).unwrap();
+    for (name, key, content) in files {
+        archive.set_content_methods(sevenz_methods_with(*key, compressed));
+        let entry = ArchiveEntry::new_file(name);
+        archive.push_archive_entry(entry, Some(*content)).unwrap();
+    }
+    archive.set_content_methods(sevenz_methods(false, true));
+    archive.finish().unwrap();
+    path
+}
+
+/// Whoever adds files to an archive can choose another password for them. Neither password is
+/// right for all of it, and nothing is damaged.
+#[test]
+fn a_password_has_to_be_right_for_every_chosen_file() {
+    let place = Place::new();
+    let texts = [3, 5, 4].map(|size| noise(size * 1000));
+    let keys = ["eins", "zwei", "eins"];
+    let names = ["a.txt", "b.txt", "c.txt"];
+    let mut archives = Vec::new();
+    for compressed in [true, false] {
+        let files: Vec<_> = (0..3)
+            .map(|n| (names[n], Some(keys[n]), &*texts[n]))
+            .collect();
+        let made = sevenz_of(&place, &files, compressed);
+        let path = place.path(&format!("{compressed}.7z"));
+        fs::rename(made, &path).unwrap();
+        archives.push(path);
+    }
+    let path = place.path("aes.zip");
+    let mut archive = ::zip::ZipWriter::new(File::create(&path).unwrap());
+    for n in 0..3 {
+        let options = ::zip::write::SimpleFileOptions::default()
+            .with_aes_encryption(::zip::AesMode::Aes256, keys[n]);
+        archive.start_file(names[n], options).unwrap();
+        archive.write_all(&texts[n]).unwrap();
+    }
+    archive.finish().unwrap();
+    archives.push(path);
+    let packed: Vec<_> = (0..3)
+        .map(|n| zip_crypto(keys[n], &texts[n], &texts[n]))
+        .collect();
+    let files: Vec<Parts<'_>> = (0..3)
+        .map(|n| (names[n], 0, true, &*texts[n], &*packed[n]))
+        .collect();
+    archives.push(place.write("old.zip", zip_with(&files)));
+
+    for archive in archives {
+        let check = |entries: &[&str], key| {
+            let entries: Vec<String> = entries.iter().map(|path| (*path).into()).collect();
+            let result = unlock(&archive, &entries, secret(Some(key)).as_ref(), &control());
+            result.map_err(|error| error.code)
+        };
+        let locked = Err(ErrorCode::PasswordRequired);
+        for key in ["eins", "zwei"] {
+            assert_eq!(check(&[], key), locked, "{archive:?} {key}");
+            let error = place.unpack_with(&archive, &[], Some(key)).unwrap_err();
+            assert_eq!(error.code, ErrorCode::PasswordRequired, "{archive:?} {key}");
+        }
+        assert_eq!(check(&["a.txt", "c.txt"], "eins"), Ok(()));
+        assert_eq!(check(&["b.txt"], "zwei"), Ok(()));
+        let result = place.unpack_with(&archive, &["b.txt"], Some("zwei"));
+        let result = result.unwrap();
+        assert_eq!((result.files, result.failed.len()), (1, 0), "{archive:?}");
+    }
+}
+
+/// Also when the names are encrypted: they have the last password.
+#[test]
+fn the_password_of_the_names_says_nothing_about_the_files() {
+    let place = Place::new();
+    let path = place.path("test.7z");
+    let mut archive = ArchiveWriter::create(&path).unwrap();
+    archive.set_encrypt_header(true);
+    for (name, key) in [("a.txt", "eins"), ("b.txt", "zwei")] {
+        archive.set_content_methods(sevenz_methods_with(Some(key), true));
+        let text = noise(3000);
+        let entry = ArchiveEntry::new_file(name);
+        archive.push_archive_entry(entry, Some(&*text)).unwrap();
+    }
+    archive.finish().unwrap();
+    let key = secret(Some("zwei"));
+    assert_eq!(
+        list(&path, key.as_ref(), &control()).unwrap().entries.len(),
+        2
+    );
+    let error = unlock(&path, &[], key.as_ref(), &control()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::PasswordRequired);
+}
+
+/// Damage in one block does not make the password wrong, unless it is at the very beginning.
+#[test]
+fn a_damaged_block_is_not_one_with_another_password() {
+    let place = Place::new();
+    let text: String = (0..60_000).map(|n| format!("{n} ")).collect();
+    let small = noise(3000);
+    let files = [
+        ("a.txt", Some(KEY), &*small),
+        ("b.txt", Some(KEY), text.as_bytes()),
+        ("c.txt", Some(KEY), &*small),
+    ];
+    let archive = sevenz_of(&place, &files, true);
+    let mut bytes = fs::read(&archive).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    fs::write(&archive, bytes).unwrap();
+    let key = secret(Some(KEY));
+    unlock(&archive, &[], key.as_ref(), &control()).unwrap();
+    let result = place.unpack_with(&archive, &[], Some(KEY)).unwrap();
+    assert_eq!(codes(&result.failed), [("b.txt", ErrorCode::Corrupt)]);
+    assert_eq!(result.files, 2);
+    let error = place.unpack_with(&archive, &[], Some("falsch"));
+    assert_eq!(error.unwrap_err().code, ErrorCode::PasswordRequired);
+}
+
+/// The first bytes of an encrypted file tell whether the password is right, so damage there cannot
+/// be told from another password. The others can still be chosen.
+#[test]
+fn files_can_be_chosen_when_the_start_of_another_one_is_damaged() {
+    let place = Place::new();
+    let archive = partly(&place, Format::Zip);
+    let mut bytes = fs::read(&archive).unwrap();
+    let name = bytes.windows(5).position(|part| part == b"b.txt");
+    let head = name.unwrap() - 30;
+    let extra = usize::from(u16::from_le_bytes([bytes[head + 28], bytes[head + 29]]));
+    bytes[head + 35 + extra] ^= 1;
+    let archive = place.write("salt.zip", bytes);
+    let key = secret(Some(KEY));
+    let error = unlock(&archive, &[], key.as_ref(), &control()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::PasswordRequired);
+    let chosen = place.unpack_with(&archive, &["a.txt", "c.txt"], Some(KEY));
+    assert_eq!(chosen.unwrap().files, 2);
+}
+
+/// Every file of the newer encryption has a key of its own, which takes a millisecond.
+#[test]
+fn many_files_are_checked_by_several_threads() {
+    let place = Place::new();
+    let path = place.path("many.zip");
+    let mut archive = ::zip::ZipWriter::new(File::create(&path).unwrap());
+    for number in 0..200 {
+        let key = if number == 150 { "zwei" } else { "eins" };
+        let options = ::zip::write::SimpleFileOptions::default()
+            .with_aes_encryption(::zip::AesMode::Aes256, key);
+        archive.start_file(format!("{number}"), options).unwrap();
+        archive.write_all(b"text").unwrap();
+    }
+    archive.finish().unwrap();
+    let key = secret(Some("eins"));
+    let error = unlock(&path, &[], key.as_ref(), &control()).unwrap_err();
+    assert_eq!(error.code, ErrorCode::PasswordRequired);
+    let most: Vec<String> = (0..150).map(|number| number.to_string()).collect();
+    unlock(&path, &most, key.as_ref(), &control()).unwrap();
+    let cancelled = control();
+    cancelled.cancel();
+    let error = unlock(&path, &most, key.as_ref(), &cancelled).unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
 }

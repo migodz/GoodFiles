@@ -97,6 +97,60 @@ fn sizes_that_the_library_ignores_let_nothing_pass() {
     assert_eq!(place.unpack(&archive).unwrap().files, 2);
 }
 
+/// The older kind of sparse files has two sizes in its header: with and without the zeros. Only the
+/// one without them says where the next entry begins, unless a record that the library reads does.
+#[test]
+fn sizes_of_sparse_files_let_nothing_pass() {
+    const LARGE: u64 = 1 << 60;
+    let sparse = |size: u64| {
+        let mut header = header(b"a", EntryType::GNUSparse, 0);
+        let number = |value: u64, field: &mut [u8; 12]| {
+            *field = [0; 12];
+            field[0] = 0x80;
+            field[4..].copy_from_slice(&value.to_be_bytes());
+        };
+        let gnu = header.as_gnu_mut().unwrap();
+        number(size, &mut gnu.realsize);
+        // One part without content at the end.
+        number(size, &mut gnu.sparse[0].offset);
+        number(0, &mut gnu.sparse[0].numbytes);
+        header.set_cksum();
+        header.as_bytes().to_vec()
+    };
+    let place = Place::new();
+    let size = field("size", &LARGE.to_string());
+    for (records, large) in [
+        ("comment", LARGE),
+        (&*["bad\n", &*size].concat(), 0),
+        (&*["10 size=x\n", &*size].concat(), 0),
+        (&*[&*field("size", "0"), &*size].concat(), LARGE),
+    ] {
+        let long = vec![b'n'; 6 << 20];
+        let before = raw_tar(
+            &place,
+            "a.tar",
+            &[(b"g", EntryType::XHeader, records.as_bytes())],
+        );
+        let after = raw_tar(
+            &place,
+            "b.tar",
+            &[
+                (b"b", EntryType::GNULongName, &long),
+                (b"b", EntryType::Regular, b"2"),
+            ],
+        );
+        let mut bytes = fs::read(before).unwrap();
+        bytes.truncate(1024);
+        bytes.extend(sparse(large));
+        bytes.extend(fs::read(after).unwrap());
+        let archive = place.write("test.tar", bytes);
+        let listing = list(&archive, None, &control()).unwrap();
+        let found: Vec<_> = listing.entries.iter().map(|e| (&*e.path, e.size)).collect();
+        assert_eq!(found, [("a", Some(large))], "{records:?}");
+        assert_eq!(listing.damaged.unwrap().code, ErrorCode::Corrupt);
+    }
+}
+
 /// A folder is named with the whole path to it, so many levels take up far more than the names.
 #[test]
 fn what_is_remembered_about_new_names_has_a_limit() {
@@ -1049,4 +1103,122 @@ fn marked_names_in_a_zip_are_taken_as_they_are() {
     let mut listing = Listing::default();
     zip::read_with(&open, None, Some(b"cn"), &control, &mut listing).unwrap();
     assert_eq!(listing.entries[0].path, "é.txt");
+}
+
+/// Method, properties, and the size that is said to come out.
+type Coder<'a> = (&'a [u8], &'a [u8], u64);
+
+/// A 7z archive with one block and one file, whose decoders follow each other. The data makes no
+/// sense.
+fn sevenz_with(coders: &[Coder<'_>]) -> Vec<u8> {
+    fn number(value: u64) -> Vec<u8> {
+        if value < 0x80 {
+            return vec![u8::try_from(value).unwrap()];
+        }
+        [&[0xFF][..], &value.to_le_bytes()].concat()
+    }
+    let data = [0; 100];
+    // Index, streams, packed data: place, count, sizes.
+    let mut index = vec![1, 4, 6, 0, 1, 9];
+    index.extend(number(data.len() as u64));
+    // One block, described here.
+    index.extend([0, 7, 11, 1, 0]);
+    index.extend(number(coders.len() as u64));
+    for (method, properties, _) in coders {
+        index.push(0x20 | u8::try_from(method.len()).unwrap());
+        index.extend(*method);
+        index.extend(number(properties.len() as u64));
+        index.extend(*properties);
+    }
+    for next in 1..coders.len() {
+        index.extend([u8::try_from(next).unwrap(), u8::try_from(next - 1).unwrap()]);
+    }
+    index.push(12);
+    index.extend(coders.iter().flat_map(|(_, _, size)| number(*size)));
+    // The block is one part, for one file with a name.
+    index.extend([0, 8, 0, 0, 5, 1, 17, 5, 0, b'a', 0, 0, 0, 0, 0]);
+    let mut start = Vec::new();
+    start.extend((data.len() as u64).to_le_bytes());
+    start.extend((index.len() as u64).to_le_bytes());
+    start.extend(checksum(&index).to_le_bytes());
+    let mut bytes = b"7z\xBC\xAF\x27\x1C\0\x04".to_vec();
+    bytes.extend(checksum(&start).to_le_bytes());
+    bytes.extend(start);
+    bytes.extend(data);
+    bytes.extend(index);
+    bytes
+}
+
+/// The decoders of a block work at the same time, so their dictionaries count together.
+#[test]
+fn a_7z_cannot_ask_for_any_amount_of_memory_with_several_decoders() {
+    const GB: u64 = 1 << 30;
+    const LZMA2: &[u8] = &[0x21];
+    const PPMD: &[u8] = &[3, 4, 1];
+    const ZSTD: &[u8] = &[4, 0xF7, 0x11, 1];
+    let place = Place::new();
+    // The properties stand for 1 GB, 512 MB and 4 GB.
+    let [large, half, huge] = [36_u8, 34, 40].map(|size| [size]);
+    let lzma = [&[0x5D][..], &(1_u32 << 30).to_le_bytes()].concat();
+    let ppmd = [&[6][..], &(1_u32 << 30).to_le_bytes()].concat();
+    let cases: [(&[Coder<'_>], bool); 9] = [
+        (&[(LZMA2, &large, GB)], true),
+        (&[(LZMA2, &half, GB), (LZMA2, &half, GB)], true),
+        // More than the size is not used.
+        (&[(LZMA2, &huge, 1000), (LZMA2, &huge, 1000)], true),
+        (&[(ZSTD, &[], GB)], true),
+        (&[(LZMA2, &huge, 4 * GB)], false),
+        (&[(LZMA2, &large, GB), (LZMA2, &large, GB)], false),
+        (&[(LZMA2, &large[..], GB); 4], false),
+        (&[(&[3, 1, 1], &lzma, GB), (PPMD, &ppmd, GB)], false),
+        (&[(ZSTD, &[], GB), (LZMA2, &large, GB)], false),
+    ];
+    for (coders, fits) in cases {
+        let archive = place.write("test.7z", sevenz_with(coders));
+        let result = place.unpack(&archive).unwrap();
+        // The data is refused, but only after the decoders were made.
+        let code = if fits {
+            ErrorCode::Corrupt
+        } else {
+            ErrorCode::TooLarge
+        };
+        assert_eq!(codes(&result.failed), [("a", code)], "{coders:?}");
+    }
+}
+
+/// The library goes by the name in an additional field, and only returns one file for each name.
+#[test]
+fn files_with_the_same_name_in_an_additional_field_are_reported() {
+    let named = |files: [(&str, &str); 2]| {
+        let parts = files.map(|(raw, _)| (raw, 0, false, &b"text"[..], &b"text"[..]));
+        let mut bytes = zip_with(&parts);
+        let mut at = 0;
+        let mut added = 0;
+        for (raw, name) in files {
+            at += bytes[at..]
+                .windows(4)
+                .position(|part| part == b"PK\x01\x02")
+                .unwrap();
+            // Number, length, version, checksum of the usual name, name.
+            let mut field = vec![0x75, 0x70, u8::try_from(name.len() + 5).unwrap(), 0, 1];
+            field.extend(checksum(raw.as_bytes()).to_le_bytes());
+            field.extend(name.as_bytes());
+            bytes[at + 30] = u8::try_from(field.len()).unwrap();
+            added += field.len();
+            at += 46 + raw.len();
+            bytes.splice(at..at, field);
+        }
+        let end = bytes.len() - 10;
+        bytes[end] += u8::try_from(added).unwrap();
+        bytes
+    };
+    let place = Place::new();
+    let archive = place.write("one.zip", named([("a1", "x.txt"), ("a2", "x.txt")]));
+    let result = place.unpack(&archive).unwrap();
+    assert_eq!(result.files, 1);
+    assert_eq!(codes(&result.failed), [("a1", ErrorCode::AlreadyExists)]);
+    let archive = place.write("two.zip", named([("aa", "x.txt"), ("aa", "y.txt")]));
+    let result = place.unpack(&archive).unwrap();
+    assert_eq!((result.files, result.failed.len()), (2, 0));
+    assert_eq!(place.out().keys().collect::<Vec<_>>(), ["x.txt", "y.txt"]);
 }

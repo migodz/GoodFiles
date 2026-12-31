@@ -55,7 +55,7 @@ const MEMORY: u64 = 1100 << 20;
 const INDEX: u64 = 512 << 20;
 
 /// So much of an encrypted file is decoded to find out whether the password is right. The decoders
-/// recognize wrong data after a few bytes.
+/// recognize wrong data after a few bytes; without one, only the checksum at the end does.
 const ENOUGH: u64 = 4 << 20;
 
 const BUFFER: usize = 256 << 10;
@@ -172,6 +172,8 @@ pub struct Listing {
     pub entries: Vec<Entry>,
     /// The archive is damaged after these entries.
     pub damaged: Option<ErrorInfo>,
+    /// Encrypted entries cannot be read with any password.
+    pub sealed: bool,
     tally: Tally,
 }
 
@@ -198,14 +200,12 @@ impl Tally {
 /// Fails with `passwordRequired` when even the names are encrypted and the password is missing or
 /// wrong.
 pub fn list(archive: &Path, password: Option<&Secret>, control: &Control) -> Result<Listing> {
-    let mut listing = Listing::default();
-    let result = read(
-        archive,
-        Format::detect(archive)?,
-        password,
-        (control, false),
-        &mut listing,
-    );
+    let format = Format::detect(archive)?;
+    let mut listing = Listing {
+        sealed: format == Format::Rar,
+        ..Listing::default()
+    };
+    let result = read(archive, format, password, (control, false), &mut listing);
     if let Err(error) = result {
         if listing.entries.is_empty() || error.code != ErrorCode::Corrupt {
             return Err(error);
@@ -231,9 +231,15 @@ impl Visit for Listing {
 /// Receives the entries of an archive in the order in which they are read best.
 trait Visit {
     /// Whether [`Visit::entry`] will ask for the content of this file. Compressed blocks without
-    /// a wanted entry are skipped. With an encrypted one, the password is checked before the
-    /// first entry: the reading fails with `passwordRequired` when it is missing or wrong.
+    /// a wanted entry are skipped. With encrypted ones, the password is checked for one of them
+    /// before the first entry: the reading fails with `passwordRequired` when it is missing or
+    /// wrong. Files can have different passwords, and for the others that shows later.
     fn wants(&self, entry: &Entry) -> bool;
+
+    /// Whether the password is checked for all wanted entries before the first one.
+    fn checks_only(&self) -> bool {
+        false
+    }
 
     /// An error ends the reading.
     fn entry(&mut self, entry: &Entry, data: &mut Data<'_>) -> Result<()>;
@@ -261,7 +267,7 @@ fn read(
     let open = || Input::open(archive, control, patient);
     let result = match format {
         Format::Zip => zip::read(&open, password, control, visit),
-        Format::SevenZip => sevenz::read(open()?, password, control, visit),
+        Format::SevenZip => sevenz::read(&open, password, control, visit),
         Format::Tar(filter) => tar::read(&open, filter, control, visit),
         Format::Rar => rar::read(archive, (control, patient), visit),
         Format::Single(filter) => tar::read_single(archive, open()?, filter, visit),

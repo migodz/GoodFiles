@@ -109,7 +109,10 @@ impl Chosen {
 
 /// Fails with `passwordRequired` when one of the chosen entries is encrypted and the password is
 /// missing or wrong. This takes little time, whatever the size of the archive, so users can be
-/// asked for the password before anything else.
+/// asked for the password before anything else. With many encrypted files it can take a part of
+/// the time for unpacking, because each one can have a password of its own.
+///
+/// Damage in the first bytes of a file cannot be told from another password.
 ///
 /// A wrong password can pass in rare cases: one of 256 with the older encryption of ZIP and a
 /// large file that is not compressed, and with 7z when such a file is not compressed. Unpacking
@@ -126,6 +129,10 @@ pub fn unlock(
     impl Visit for Lock {
         fn wants(&self, entry: &Entry) -> bool {
             self.0.includes(&entry.path)
+        }
+
+        fn checks_only(&self) -> bool {
+            true
         }
 
         fn entry(&mut self, _entry: &Entry, _data: &mut Data<'_>) -> Result<()> {
@@ -151,7 +158,8 @@ pub fn unlock(
 /// unpacked. Entries that fail do not stop the others. An error means that the folder is
 /// incomplete and should be removed: cancelled, no space left, over a limit, or not a readable
 /// archive at all. It is `passwordRequired` when the password is missing or wrong for any of the
-/// entries; nearly always that is found out before the first file is written.
+/// entries. After [`unlock`] that hardly ever happens; without it, files that have another password
+/// than the first ones are only found when others were written.
 ///
 /// Waits when the drive is full or a connection is lost.
 ///

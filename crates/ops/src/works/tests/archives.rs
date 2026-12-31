@@ -166,6 +166,35 @@ fn an_archive_with_a_wrong_password_is_left_out_as_a_whole() {
     }
 }
 
+/// No password helps there, so nobody is asked for one. `b.txt` and `d.txt` are encrypted.
+#[test]
+fn an_encrypted_rar_is_not_supported_with_and_without_a_password() {
+    let place = Place::new();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/archive/testdata");
+    let archive = place.at("a.rar");
+    fs::copy(data.join("rar5_encrypted.rar"), &archive).unwrap();
+    for password in [None, Some(Secret("geheim".into()))] {
+        for own_folder in [true, false] {
+            fs::create_dir(place.at("to")).unwrap();
+            let extract = |entries: &[&str], expected: &[ErrorCode]| {
+                let entries = entries.iter().map(|entry| (*entry).to_owned()).collect();
+                let archives = vec![archive.clone()];
+                let to = place.at("to");
+                let password = password.clone();
+                let mut work = Extract::new(archives, &to, entries, own_folder, password);
+                quietly(&place, &mut work, expected);
+                place.tree("to")
+            };
+            let unsupported = ErrorCode::Unsupported;
+            assert!(extract(&["b.txt"], &[unsupported]).is_empty());
+            let found = extract(&[], &[unsupported; 2]);
+            let files = found.iter().filter(|path| path.ends_with(".txt"));
+            assert_eq!(files.count(), 2, "{found:?}");
+            fs::remove_dir_all(place.at("to")).unwrap();
+        }
+    }
+}
+
 #[test]
 fn names_of_archives_become_names_of_folders() {
     for (name, folder) in [

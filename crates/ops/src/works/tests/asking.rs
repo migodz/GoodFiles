@@ -2,7 +2,9 @@
 
 use super::*;
 use crate::disk::frail::Frail;
+use gf_contracts::Secret;
 use gf_contracts::ops::PauseReason;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 fn until(what: &dyn Fn() -> bool) {
@@ -225,4 +227,45 @@ fn other_operations_go_on_when_the_connection_is_back_or_there_is_space() {
     assert_eq!(result.unwrap(), []);
 
     assert_eq!(place.tree("to"), ["1", "2"]);
+}
+
+/// Tells when it is done.
+struct Ending<'a>(Extract, &'a AtomicBool);
+
+impl Work for Ending<'_> {
+    fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
+        let result = self.0.run(tools);
+        self.1.store(true, Ordering::Relaxed);
+        result
+    }
+}
+
+/// Found out before the user decides about names, although the password opens one of the files.
+#[test]
+fn nobody_is_asked_about_names_when_the_files_have_different_passwords() {
+    let place = Place::new();
+    let path = place.at("two.zip");
+    let mut archive = ::zip::ZipWriter::new(fs::File::create(&path).unwrap());
+    for (name, key) in [("one.txt", "eins"), ("two.txt", "zwei")] {
+        let options = ::zip::write::SimpleFileOptions::default()
+            .with_aes_encryption(::zip::AesMode::Aes256, key);
+        archive.start_file(name, options).unwrap();
+        std::io::Write::write_all(&mut archive, name.as_bytes()).unwrap();
+    }
+    archive.finish().unwrap();
+    place.put("to/two.txt", "mine");
+    for password in ["eins", "zwei"] {
+        let password = Some(Secret(password.into()));
+        let archives = vec![path.clone()];
+        let done = AtomicBool::new(false);
+        let work = Extract::new(archives, &place.at("to"), vec![], false, password);
+        let mut work = Ending(work, &done);
+        let result = beside(&place, &place.disk(), &mut work, |_, conflicts| {
+            until(&|| done.load(Ordering::Relaxed) || conflicts.count() > 0);
+            assert_eq!(conflicts.count(), 0);
+        });
+        assert_eq!(codes(&result.unwrap()), [ErrorCode::PasswordRequired]);
+        assert_eq!(place.tree("to"), ["two.txt"]);
+        assert_eq!(place.text("to/two.txt"), "mine");
+    }
 }
