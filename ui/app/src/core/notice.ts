@@ -18,7 +18,8 @@ export interface Notice {
   id?: string;
   /**
    * `success` stays for 6 seconds, `info` for 3. An `error` stays until it is closed, and
-   * `progress` until another kind takes its place.
+   * `progress` until another kind takes its place. Work whose notice was closed is not shown
+   * again before it ends.
    */
   kind: "success" | "info" | "error" | "progress";
   /** Message key. */
@@ -46,62 +47,97 @@ export interface ShownNotice extends Notice {
   id: string;
   /** Changes when it is replaced, and the time starts again. */
   version: number;
-  /** When it appeared, in the time of `performance.now()`. */
-  since: number;
   leaving?: boolean;
+  /** An error that newer ones have taken the place of. It returns when there is room. */
+  waiting?: boolean;
 }
 
 /** Oldest first. */
 export const useNotices = create<{ notices: readonly ShownNotice[] }>(() => ({ notices: [] }));
 
-/** On screen at the same time. */
-export const MOST_NOTICES = 3;
+const MOST = 3;
 let last = 0;
+/** Work whose notice was closed, or had no room. It only says how it ended. */
+const silent = new Set<string>();
 
 /** Returns the id, to change or close the notice later. */
 export function notify(notice: Notice): string {
   last += 1;
   const { notices } = useNotices.getState();
-  const same = notices.find(
+  const id = notice.id ?? `notice-${last}`;
+  if (notice.kind !== "progress") silent.delete(id);
+  else if (silent.has(id)) return id;
+  const same = notices.find((each) => each.id === id);
+  const like = notices.find(
     (each) =>
-      each.id === notice.id ||
-      (notice.adds &&
-        !each.leaving &&
-        each.adds?.to === notice.adds.to &&
-        each.kind === notice.kind),
+      each !== same &&
+      !each.leaving &&
+      notice.adds !== undefined &&
+      each.adds?.to === notice.adds.to &&
+      each.kind === notice.kind,
   );
-  const id = same?.id ?? notice.id ?? `notice-${last}`;
-  const shown: ShownNotice = {
-    ...notice,
-    id,
-    version: last,
-    since: same?.since ?? performance.now(),
-  };
-  if (same && notice.adds && same.id !== notice.id) {
-    const count = Number(same.values?.count ?? 1) + Number(notice.values?.count ?? 1);
-    shown.text = notice.adds.many;
-    shown.values = { ...notice.values, count };
+  if (like && notice.adds) {
+    const count = Number(like.values?.count ?? 1) + Number(notice.values?.count ?? 1);
+    const { many: text } = notice.adds;
+    const sum = {
+      ...notice,
+      id: like.id,
+      version: last,
+      text,
+      values: { ...notice.values, count },
+    };
+    // The work that this ends has no notice of its own any more.
+    const next = notices.map((each) => (each === like ? sum : each === same ? leave(each) : each));
+    useNotices.setState({ notices: arrange(next) });
+    return like.id;
   }
-  const next = same ? notices.map((each) => (each === same ? shown : each)) : [...notices, shown];
-  useNotices.setState({ notices: next });
-  const staying = next.filter((each) => !each.leaving && each !== shown);
-  if (staying.length >= MOST_NOTICES) {
-    const given =
-      staying.find((each) => each.kind === notice.kind) ??
-      staying.find((each) => each.kind === "success" || each.kind === "info") ??
-      staying[0];
-    if (given) closeNotice(given.id);
-  }
+  const shown: ShownNotice = { ...notice, id, version: last };
+  const next =
+    same && !same.waiting
+      ? notices.map((each) => (each === same ? shown : each))
+      : [...notices.filter((each) => each !== same), shown];
+  useNotices.setState({ notices: arrange(next, shown) });
   return id;
 }
 
-/** All of them without an id. They fade out first. */
-export function closeNotice(id?: string): void {
-  useNotices.setState(({ notices }) => ({
-    notices: notices.map((each) =>
-      id === undefined || each.id === id ? { ...each, leaving: true } : each,
-    ),
-  }));
+const leave = (notice: ShownNotice): ShownNotice => ({ ...notice, leaving: true });
+
+/** Which of too many gives way to the newest. An error only gives way to another error. */
+function givesWay(shown: readonly ShownNotice[], newest: ShownNotice): ShownNotice {
+  const others = shown.filter((each) => each !== newest);
+  const oldest = (...kinds: Notice["kind"][]) => others.find(({ kind }) => kinds.includes(kind));
+  if (newest.kind === "error") {
+    return oldest("success", "info") ?? oldest("progress") ?? others[0] ?? newest;
+  }
+  return oldest(newest.kind) ?? oldest("success", "info") ?? oldest("progress") ?? newest;
+}
+
+/** Makes room for the newest, or uses the room that another one has left. */
+function arrange(notices: readonly ShownNotice[], newest?: ShownNotice): readonly ShownNotice[] {
+  const shown = notices.filter((each) => !each.leaving && !each.waiting);
+  if (newest && shown.length > MOST) {
+    const given = givesWay(shown, newest);
+    if (given.kind === "progress") silent.add(given.id);
+    if (given === newest) return notices.filter((each) => each !== newest);
+    const gone = given.kind === "error" ? { ...given, waiting: true } : leave(given);
+    return notices.map((each) => (each === given ? gone : each));
+  }
+  const back = shown.length < MOST && notices.findLast((each) => each.waiting);
+  if (!back) return notices;
+  return arrange(notices.map((each) => (each === back ? { ...back, waiting: false } : each)));
+}
+
+/** All of them without an id. They fade out first. Returns whether there was one to close. */
+export function closeNotice(id?: string): boolean {
+  const { notices } = useNotices.getState();
+  const closed = notices.filter((each) => !each.leaving && (id === undefined || each.id === id));
+  if (closed.length === 0) return false;
+  for (const each of closed) if (each.kind === "progress") silent.add(each.id);
+  const next = notices
+    .filter((each) => !(each.waiting && closed.includes(each)))
+    .map((each) => (closed.includes(each) ? leave(each) : each));
+  useNotices.setState({ notices: arrange(next) });
+  return true;
 }
 
 /** Once it has faded out, unless it is back by now. */
@@ -117,8 +153,8 @@ export function showError(error: unknown, text?: string, values?: MessageValues)
   if (code === "cancelled") return;
   const reason = `error.${code}`;
   notify({
-    // The same failure again is not a second one to close.
-    id: `error-${text ?? code}`,
+    // The same failure again is not a second one to close. That of another file is.
+    id: `error-${JSON.stringify([text ?? code, values])}`,
     kind: "error",
     text: text ?? reason,
     ...(values && { values }),

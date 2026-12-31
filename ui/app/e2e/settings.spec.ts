@@ -345,6 +345,17 @@ test("a language that cannot be read says so and changes nothing", async ({ page
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
 });
 
+test("an error in front of the settings stays until it is closed", async ({ page }) => {
+  await page.clock.install();
+  await start(page, { settings: "settings.appearance", state: "disk-full" });
+  await dialog(page).getByText("深色").click();
+  const notice = dialog(page).getByRole("alert");
+  await expect(notice).toBeVisible();
+  await page.clock.runFor(60_000);
+  await expect(notice).toBeVisible();
+  await expect(notice).not.toHaveAttribute("data-leaving");
+});
+
 test("a notice in front of the settings stays while the mouse is on it", async ({ page }) => {
   await page.clock.install();
   await start(page, { settings: "settings.preview" });
