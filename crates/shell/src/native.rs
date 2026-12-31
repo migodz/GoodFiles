@@ -2,7 +2,7 @@
 
 use std::ffi::OsString;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
-use std::path::{Component, Path, Prefix};
+use std::path::{Component, Path, PathBuf, Prefix};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
@@ -90,6 +90,12 @@ pub fn whole_drive(path: &Path) -> Option<char> {
     let rest = path.components().skip(1);
     let inside = rest.filter(|part| !matches!(part, Component::RootDir));
     drive_letter(path).filter(|_| inside.count() == 0)
+}
+
+/// A path in a buffer of Windows, up to its end mark.
+pub fn path(buffer: &[u16]) -> PathBuf {
+    let end = buffer.iter().position(|&unit| unit == 0);
+    OsString::from_wide(&buffer[..end.unwrap_or(buffer.len())]).into()
 }
 
 #[cfg(test)]
