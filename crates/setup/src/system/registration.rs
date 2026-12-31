@@ -43,6 +43,10 @@ impl Registration {
         let uninstaller = root.join(UNINSTALLER);
         let uninstaller = uninstaller.display();
         let key = Key::create(&self.key)?;
+        if !self.belongs_to(installation) {
+            // The number is that of the other one.
+            key.set_text(MADE_FOLDERS, "0")?;
+        }
         key.set_text(LOCATION, root)?;
         key.set_text("DisplayIcon", &launcher)?;
         key.set_text("Publisher", NAME)?;
