@@ -29,6 +29,18 @@ pub struct Leaving {
     progress: f32,
 }
 
+/// How one page follows another: the old one is nearly gone before the new one shows, because
+/// their titles are in the same place. The folder moves all the time and holds them together.
+mod turn {
+    use super::motion;
+
+    /// Of the page before, evenly.
+    pub const LEAVE: f64 = 80.0;
+    /// Until the new page begins to show.
+    pub const WAIT: f64 = 50.0;
+    pub const ENTER: f64 = motion::NORMAL;
+}
+
 /// From where a page rises that tells how the work has ended.
 const RISE: f32 = 6.0;
 
@@ -237,20 +249,15 @@ impl State {
         if turned {
             self.turned = now;
             self.leaving = Some(Leaving {
-                visible: Moving::between(
-                    self.entered.at(now),
-                    0.0,
-                    now,
-                    motion::FAST,
-                    Ease::Linear,
-                ),
+                visible: Moving::between(self.entered.at(now), 0.0, now, turn::LEAVE, Ease::Linear),
                 progress: self.progress.at(now),
                 view: before,
                 layout,
             });
-            self.entered = Moving::between(0.0, 1.0, now, motion::SLOW, Ease::Out);
+            let enters = now + turn::WAIT;
+            self.entered = Moving::between(0.0, 1.0, enters, turn::ENTER, Ease::Out);
             let from = self.view.badge.map_or(0.0, |_| RISE);
-            self.rise = Moving::between(from, 0.0, now, motion::SLOW, Ease::Out);
+            self.rise = Moving::between(from, 0.0, enters, turn::ENTER, Ease::Out);
             if self.folder.end() == 0.0 {
                 // Not there yet, so it does not come from anywhere.
                 self.top = Moving::at_rest(self.layout.folder.y);
