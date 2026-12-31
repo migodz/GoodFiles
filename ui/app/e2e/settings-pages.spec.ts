@@ -223,6 +223,9 @@ test.describe("the global shortcut", () => {
     // Would open the command bar otherwise.
     await page.keyboard.press("Control+k");
     await expect(field(page)).toBeHidden();
+    await expect(note).toContainText("“搜索文件和命令”");
+    await dialog(page).getByRole("button", { name: "保存" }).click();
+    await expect(edit(page)).toHaveCount(1);
     await expect(keys(page)).toHaveText("CtrlK");
     await expect(page.getByRole("dialog")).toHaveCount(1);
     await edit(page).click();

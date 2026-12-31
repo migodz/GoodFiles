@@ -52,12 +52,18 @@ test("the commands that are there stand where the design has them", () => {
     "frame.forward",
     "folder.up",
     "frame.nextTab",
-    "frame.nextArea",
-    "folder.refresh",
-    "frame.previousArea",
     "frame.previousTab",
+    "frame.nextArea",
+    "frame.previousArea",
+    "folder.refresh",
   ]);
-  expect(titles("windows")).toEqual(["frame.newTab", "frame.closeTab", "frame.toggleSidebar"]);
+  expect(titles("windows")).toEqual([
+    "frame.newTab",
+    "frame.closeTab",
+    "frame.toggleSidebar",
+    "frame.tabs",
+  ]);
+  expect(titles("files")?.[0]).toBe("folder.open");
 });
 
 test("a command that nobody has thought of here is listed at the end", () => {

@@ -131,7 +131,9 @@ test("only the first of several shortcuts changes, and all can be cleared", asyn
   const search = row(page, "search.open");
   await record(search, "Control+Shift+k");
   await keys(search).hover();
-  await expect(page.getByText("Ctrl Shift K / Ctrl F / Ctrl E / F3")).toBeVisible();
+  await expect(
+    page.getByText("Ctrl Shift K / Ctrl F / Ctrl E / F3", { exact: true }),
+  ).toBeVisible();
   await edit(search).click();
   await page.keyboard.press("Backspace");
   await expect(search).toContainText("未设置");
@@ -207,11 +209,15 @@ test("names are found by their first letters", async ({ page }) => {
   await start(page);
   await find(page).fill("bqy");
   await expect(rows(page)).toHaveText([
-    "切换标签页",
+    "切换到下一个标签页",
     "切换到上一个标签页",
     "新建标签页",
     "关闭标签页",
+    "在标签栏中切换标签页",
   ]);
+  await expect(settings(page).getByRole("status").filter({ hasText: "找到" })).toHaveText(
+    "找到 5 项结果",
+  );
   await expect(settings(page).getByRole("heading", { level: 3 })).toHaveText([
     "导航",
     "窗口与标签页",
@@ -290,6 +296,397 @@ test("a command and the search from any application cannot share", async ({ page
   await page.keyboard.press("Enter");
   await expect(keys(refresh)).toHaveText("Ctrl/");
   await expect(global).toContainText("未设置");
+});
+
+test("a change starts from what is shown, and what was kept can return", async ({ page }) => {
+  await start(page);
+  const refresh = row(page, "folder.refresh");
+  const close = row(page, "frame.closeTab");
+  const add = row(page, "frame.newTab");
+  await record(refresh, "Control+Alt+j");
+  await record(close, "Backspace");
+  await choose(page, "GoodFiles 默认方案");
+  // Kept, but not in use: free for another command.
+  await record(add, "Control+Alt+j");
+  await expect(keys(add)).toHaveText("CtrlAltJ");
+  await expect(keys(refresh)).toHaveText("F5");
+  await expect(keys(close)).toHaveText("CtrlW");
+  await expect(scheme(page)).toHaveText("自定义方案");
+  const notice = settings(page).getByRole("log");
+  await expect(notice).toContainText("原有的自定义快捷键已被替换");
+  await picture(page, "shortcuts-replaced");
+  await notice.getByRole("button", { name: "撤销" }).click();
+  await expect(keys(add)).toHaveText("CtrlT");
+  await expect(scheme(page)).toHaveText("GoodFiles 默认方案");
+  await choose(page, "自定义方案");
+  await expect(keys(refresh)).toHaveText("CtrlAltJ");
+  await expect(close).toContainText("未设置");
+});
+
+test("the search from any application does not change the scheme", async ({ page }) => {
+  await start(page);
+  const refresh = row(page, "folder.refresh");
+  await record(refresh, "Control+Alt+j");
+  await choose(page, "GoodFiles 默认方案");
+  await record(row(page, "globalSearch"), "Control+Alt+j");
+  await expect(keys(row(page, "globalSearch"))).toHaveText("CtrlAltJ");
+  await expect(edit(row(page, "globalSearch"))).toBeFocused();
+  await expect(scheme(page)).toHaveText("GoodFiles 默认方案");
+  await expect(keys(refresh)).toHaveText("F5");
+  // Only the change of the scheme makes them the same, and nobody could be asked before.
+  await choose(page, "自定义方案");
+  await expect(refresh).toContainText("Ctrl Alt J 已用于“在任何应用中搜索”，对此命令无效。");
+  await refresh.getByRole("button", { name: "重新设置" }).click();
+  await page.keyboard.press("F9");
+  await expect(keys(refresh)).toHaveText("F9");
+  await expect(edit(refresh)).toBeFocused();
+});
+
+test("one that no longer works is marked, and named nowhere else", async ({ page }) => {
+  await start(page);
+  const global = row(page, "globalSearch");
+  const sidebar = row(page, "frame.toggleSidebar");
+  const named = page.locator("[data-tip-keys='Ctrl+B']");
+  await expect(named.first()).toBeAttached();
+  await record(global, "Control+b");
+  await page.keyboard.press("Enter");
+  await expect(sidebar).toContainText("未设置");
+  await choose(page, "GoodFiles 默认方案");
+  await expect(sidebar).toContainText("Ctrl B 已用于“在任何应用中搜索”，对此命令无效。");
+  await expect(sidebar).toHaveCSS("height", "58px");
+  await expect(keys(sidebar)).toHaveText("CtrlB");
+  await expect(named).toHaveCount(0);
+  await sidebar.scrollIntoViewIfNeeded();
+  await picture(page, "shortcuts-without-effect");
+  await page.keyboard.press("Escape");
+  await expect(settings(page)).toBeHidden();
+  await page.keyboard.press("Control+/");
+  await expect(list(page).getByText("在任何应用中搜索")).toBeVisible();
+  await expect(list(page).getByText("显示或隐藏侧栏")).toHaveCount(0);
+});
+
+test("the shortcuts that count are the ones shown", async ({ page }) => {
+  await start(page);
+  const shown = row(page, "shortcuts.open");
+  const global = row(page, "globalSearch");
+  await record(shown, "F8");
+  await choose(page, "GoodFiles 默认方案");
+  await record(global, "Control+/");
+  await expect(global).toContainText("“查看键盘快捷键”");
+  await page.keyboard.press("Enter");
+  await expect(keys(global)).toHaveText("Ctrl/");
+  await expect(shown).toContainText("未设置");
+});
+
+test("everything that loses a shortcut is named", async ({ page }) => {
+  await start(page);
+  const search = row(page, "search.open");
+  const refresh = row(page, "folder.refresh");
+  await record(search, "Backspace");
+  await expect(search).toContainText("未设置");
+  await record(refresh, "Control+k");
+  await record(row(page, "frame.closeTab"), "F3");
+  await record(row(page, "globalSearch"), "Control+e");
+  await expect(keys(row(page, "globalSearch"))).toHaveText("CtrlE");
+  await edit(search).click();
+  await search.getByRole("button", { name: "恢复默认" }).click();
+  await expect(search).toContainText("“刷新”、“在任何应用中搜索”和“关闭标签页”");
+  await expect(keys(search)).toHaveText(["CtrlK", "CtrlE", "F3"]);
+  await picture(page, "shortcuts-several-conflicts");
+  await page.keyboard.press("Enter");
+  await expect(keys(search)).toHaveText(["CtrlK"]);
+  for (const id of ["folder.refresh", "frame.closeTab", "globalSearch"]) {
+    await expect(row(page, id)).toContainText("未设置");
+  }
+});
+
+test.describe("when something cannot be stored", () => {
+  for (const [state, what] of [
+    ["settings-full", "the settings"],
+    ["shortcut-not-stored", "the search from any application"],
+  ] as const) {
+    test(`both stay as they were, without ${what}`, async ({ page }) => {
+      await start(page, { state });
+      const global = row(page, "globalSearch");
+      const refresh = row(page, "folder.refresh");
+      const alert = settings(page).getByRole("alert");
+      await record(refresh, "Control+Alt+f");
+      await expect(refresh).toContainText("“在任何应用中搜索”");
+      await page.keyboard.press("Enter");
+      await expect(alert).toContainText("设置未能保存，已恢复为原来的值。");
+      await expect(keys(refresh)).toHaveText("F5");
+      await expect(keys(global)).toHaveText("CtrlAltF");
+      await record(global, "Control+/");
+      await page.keyboard.press("Enter");
+      await expect(edit(global)).toBeFocused();
+      await expect(keys(global)).toHaveText("CtrlAltF");
+      await expect(keys(row(page, "shortcuts.open"))).toHaveText("Ctrl/");
+      await expect(scheme(page)).toHaveText("GoodFiles 默认方案");
+      await page.reload();
+      await expect(keys(refresh)).toHaveText("F5");
+    });
+  }
+
+  test("a command keeps what another application has already", async ({ page }) => {
+    await start(page);
+    const global = row(page, "globalSearch");
+    const refresh = row(page, "folder.refresh");
+    await record(refresh, "Control+Alt+g");
+    await record(global, "Control+Alt+g");
+    await expect(global).toContainText("“刷新”");
+    await page.keyboard.press("Enter");
+    await expect(global).toContainText("此快捷键已被其他应用占用，请使用其他组合。");
+    await expect(field(global)).toBeFocused();
+    await expect(keys(refresh)).toHaveText("CtrlAltG");
+  });
+
+  test("the commands are restored although the usual one is taken", async ({ page }) => {
+    await start(page, { state: "usual-shortcut-taken" });
+    const global = row(page, "globalSearch");
+    const shown = row(page, "shortcuts.open");
+    await record(row(page, "folder.refresh"), "F9");
+    await record(global, "Control+/");
+    await page.keyboard.press("Enter");
+    await expect(shown).toContainText("未设置");
+    await settings(page).getByRole("button", { name: "恢复默认" }).click();
+    await page.keyboard.press("Enter");
+    await expect(global).toContainText("此快捷键已被其他应用占用，请使用其他组合。");
+    await expect(keys(global)).toHaveText("Ctrl/");
+    await expect(keys(row(page, "folder.refresh"))).toHaveText("F5");
+    await expect(shown).toContainText("Ctrl / 已用于“在任何应用中搜索”，对此命令无效。");
+  });
+});
+
+test("keys that a page handles itself cannot be taken from it", async ({ page }) => {
+  await start(page, { state: "every-shortcut" });
+  const add = row(page, "frame.newTab");
+  await edit(add).click();
+  for (const [key, name] of [
+    ["Control+ArrowDown", "移动键盘位置而不更改选择"],
+    ["Control+Home", "移动键盘位置而不更改选择"],
+    ["Control+Space", "选择或取消选择键盘位置的项目"],
+    ["Control+Enter", "打开"],
+  ] as const) {
+    await page.keyboard.press("Alt+F4");
+    await expect(add).toContainText("由 Windows 保留");
+    await page.keyboard.press(key);
+    await expect(add).toContainText(`此快捷键固定用于“${name}”，请使用其他组合。`);
+    await expect(field(add)).toBeFocused();
+  }
+  await page.keyboard.press("Escape");
+  await expect(keys(add)).toHaveText("CtrlT");
+  const global = row(page, "globalSearch");
+  await record(global, "Control+Enter");
+  await expect(global).toContainText("固定用于");
+  await page.keyboard.press("Escape");
+  // No list of files there.
+  const rotate = row(page, "sample.rotateImage");
+  await record(rotate, "Control+ArrowDown");
+  await expect(keys(rotate)).toHaveText("Ctrl↓");
+});
+
+/** The keys that the list has for a feature, `Ctrl↑` for example. More are in the tooltip. */
+async function listed(page: Page, feature: string) {
+  const all = await settings(page)
+    .locator(`[id^="${feature}."]:not(:has(button)) > :last-child`)
+    .evaluateAll((found) =>
+      found.flatMap((each) =>
+        (each as HTMLElement).dataset.tip
+          ? ((each as HTMLElement).dataset.tip ?? "").split(" / ")
+          : [...each.querySelectorAll("kbd")].map((key) => key.textContent ?? ""),
+      ),
+    );
+  return all.map((each) => each.replaceAll(" ", "")).toSorted();
+}
+
+/** Presses every key with every modifier, and tells which ones the element has used. */
+const used = (at: Locator, ...first: string[]) =>
+  at.evaluate(async (element, first) => {
+    const names: Record<string, string> = {
+      ArrowUp: "↑",
+      ArrowDown: "↓",
+      ArrowLeft: "←",
+      ArrowRight: "→",
+      Escape: "Esc",
+      " ": "Space",
+    };
+    const others = [
+      "PageUp",
+      "PageDown",
+      "Home",
+      "End",
+      "Tab",
+      "Insert",
+      "Delete",
+      "Backspace",
+      "F2",
+      "F10",
+      "a",
+      "1",
+    ];
+    const found: string[] = [];
+    // After the features, and before the commands of the window.
+    const stop = (event: Event) => {
+      if (event.defaultPrevented) found.push((event as CustomEvent & { shown: string }).shown);
+      event.stopPropagation();
+    };
+    document.addEventListener("keydown", stop);
+    for (const key of [...first, ...Object.keys(names), ...others]) {
+      for (let held = 0; held < 8; held++) {
+        const ctrlKey = (held & 1) > 0;
+        const altKey = (held & 2) > 0;
+        const shiftKey = (held & 4) > 0;
+        const event = new KeyboardEvent("keydown", {
+          key,
+          bubbles: true,
+          cancelable: true,
+          ctrlKey,
+          altKey,
+          shiftKey,
+        });
+        const parts = [ctrlKey && "Ctrl", altKey && "Alt", shiftKey && "Shift", names[key] ?? key];
+        Object.assign(event, { shown: parts.filter(Boolean).join("") });
+        element.dispatchEvent(event);
+      }
+      await new Promise(requestAnimationFrame);
+    }
+    document.removeEventListener("keydown", stop);
+    return found;
+  }, first);
+
+test.describe("all keys that work are listed", () => {
+  test("in the list of files", async ({ page }) => {
+    await start(page);
+    const named = await listed(page, "folder");
+    await page.keyboard.press("Escape");
+    await expect(settings(page)).toBeHidden();
+    const found = await used(page.getByRole("grid"));
+    expect(found.toSorted()).toEqual(named.filter((each) => !each.endsWith("Enter")));
+  });
+
+  test("in the list of files, to open something", async ({ page }) => {
+    await start(page);
+    const named = (await listed(page, "folder")).filter((each) => each.endsWith("Enter"));
+    expect(named).toEqual(["CtrlEnter", "CtrlShiftEnter", "Enter", "ShiftEnter"]);
+    // It leaves the event as it is, so what it does has to be seen.
+    for (const key of ["Enter", "Shift+Enter", "Control+Enter", "Control+Shift+Enter"]) {
+      await open(page);
+      await page.getByRole("grid").focus();
+      await page.keyboard.press("ArrowDown");
+      await page.keyboard.press(key);
+      await expect(page.getByRole("tab", { selected: true })).not.toHaveText(/^工作/);
+    }
+  });
+
+  test("in the tabs", async ({ page }) => {
+    await start(page);
+    const named = await listed(page, "frame");
+    await page.keyboard.press("Escape");
+    await expect(settings(page)).toBeHidden();
+    const tab = page.locator("[data-area=tabs]").getByRole("tab");
+    expect((await used(tab)).toSorted()).toEqual(named);
+  });
+
+  test("in the command bar", async ({ page }) => {
+    await start(page);
+    const named = await listed(page, "command-bar");
+    await page.keyboard.press("Escape");
+    await expect(settings(page)).toBeHidden();
+    await page.keyboard.press("Control+k");
+    const input = page.getByRole("combobox");
+    await expect(input).toBeFocused();
+    // Nothing to run, so that the bar stays.
+    await input.fill("zzzz");
+    await expect(page.getByRole("option")).toHaveCount(0);
+    const found = await used(input, "Enter");
+    expect([...new Set(found)].toSorted()).toEqual(named);
+  });
+});
+
+test("both lists show the keys of the pages", async ({ page }) => {
+  await start(page);
+  await expect(keys(row(page, "folder.ends"))).toHaveText(["Home", "End"]);
+  await expect(keys(row(page, "folder.open"))).toHaveText("Enter");
+  await expect(edit(row(page, "folder.open"))).toHaveCount(0);
+  await find(page).focus();
+  for (const [key, name] of [
+    ["Control+Space", "选择或取消选择键盘位置的项目"],
+    ["Control+Home", "移动键盘位置而不更改选择"],
+  ] as const) {
+    await page.keyboard.press(key);
+    await expect(rows(page)).toHaveText([name]);
+  }
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(settings(page)).toBeHidden();
+  await page.keyboard.press("Control+/");
+  const line = (name: string) => list(page).locator("dl > div", { hasText: name });
+  await expect(line("移至首项、末项").locator("kbd")).toHaveText(["Home", "End"]);
+  await expect(line("清除输入，再次按下关闭").locator("kbd")).toHaveText("Esc");
+});
+
+test("the button says which shortcuts there are now", async ({ page }) => {
+  await start(page);
+  const search = row(page, "search.open");
+  const all = "Ctrl K / Ctrl F / Ctrl E / F3";
+  await expect(edit(search)).toHaveAccessibleDescription(`搜索文件和命令 快捷键 ${all}`);
+  await edit(row(page, "globalSearch")).focus();
+  await page.keyboard.press("Shift+Tab");
+  await expect(edit(search)).toBeFocused();
+  await expect(page.locator("[popover]", { hasText: all })).toBeVisible();
+  const refresh = row(page, "folder.refresh");
+  await record(refresh, "F9");
+  await expect(edit(refresh)).toBeFocused();
+  await expect(edit(refresh)).toHaveAccessibleDescription("刷新 快捷键 F9");
+  await record(refresh, "Backspace");
+  await expect(edit(refresh)).toHaveAccessibleDescription("刷新 未设置");
+});
+
+for (const { width, height, lang } of [
+  { width: 1440, height: 900, lang: "zh-CN" },
+  { width: 1440, height: 900, lang: "en" },
+  { width: 800, height: 560, lang: "zh-CN" },
+  { width: 800, height: 560, lang: "en" },
+])
+  test(`nothing below moves while recording, ${width} ${lang}`, async ({ page }) => {
+    await page.setViewportSize({ width, height });
+    await start(page, { lang });
+    const up = row(page, "folder.up");
+    await up.getByRole("button").click();
+    const field = up.getByRole("button").first();
+    const next = async () => (await row(page, "frame.nextTab").boundingBox())?.y;
+    if (width === 1440) await expect(up).toHaveCSS("height", "58px");
+    const before = await next();
+    for (const key of ["g", "Alt+F4", "Control+ArrowDown", "Control+CapsLock"]) {
+      await page.keyboard.press(key);
+      await expect(field).toBeFocused();
+      expect(await next()).toBe(before);
+    }
+    await page.keyboard.press("Control+w");
+    await expect(up.locator("[data-save]")).toBeFocused();
+    expect(await next()).toBe(before);
+  });
+
+test("no word is broken in a narrow window", async ({ page }) => {
+  await page.setViewportSize({ width: 800, height: 560 });
+  await start(page);
+  const refresh = row(page, "folder.refresh");
+  await record(refresh, "F9");
+  await edit(refresh).click();
+  const lines = await refresh.locator("[id$='.note']").evaluate((note) => {
+    const text = document.createTreeWalker(note, NodeFilter.SHOW_TEXT).nextNode() as Text;
+    const range = document.createRange();
+    const found = new Map<number, string>();
+    for (let i = 0; i < text.length; i++) {
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      const top = range.getBoundingClientRect().top;
+      found.set(top, (found.get(top) ?? "") + text.data[i]);
+    }
+    return [...found.values()].map((each) => each.trim());
+  });
+  expect(lines.join("")).toContain("清除");
+  expect(lines.some((line) => line.endsWith("清除"))).toBe(true);
 });
 
 test("a shortcut that another application has is marked", async ({ page }) => {
@@ -385,8 +782,6 @@ test.describe("the list", () => {
     await page.keyboard.press("Control+/");
     await expect(list(page)).toBeVisible();
     await expect(list(page).getByRole("region")).toBeFocused();
-    await page.keyboard.press("Control+/");
-    await expect(page.locator("dialog[open]")).toHaveCount(1);
     for (const name of ["自定义", "关闭"]) {
       await page.keyboard.press("Tab");
       await expect(list(page).getByRole("button", { name })).toBeFocused();
@@ -400,6 +795,54 @@ test.describe("the list", () => {
     await expect(list(page)).toBeVisible();
     await page.mouse.click(20, 400);
     await expect(list(page)).toBeHidden();
+  });
+
+  test("closes with the keys that open it, also when they are others", async ({ page }) => {
+    await start(page);
+    await record(row(page, "shortcuts.open"), "Control+Alt+l");
+    await page.keyboard.press("Escape");
+    await expect(settings(page)).toBeHidden();
+    for (const at of ["region", "button"] as const) {
+      await page.keyboard.press("Control+Alt+l");
+      await expect(list(page)).toBeVisible();
+      await list(page).getByRole(at).first().focus();
+      await page.keyboard.press("Control+Alt+l");
+      await expect(list(page)).toBeHidden();
+    }
+  });
+
+  test("keeps its place when the keyboard comes back", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 720 });
+    await open(page, { state: "shortcut-list" });
+    await expect(list(page).getByRole("region")).toBeFocused();
+    const area = list(page).locator("[data-scroll-area]");
+    const top = () => area.evaluate((each) => each.scrollTop);
+    await page.keyboard.press("End");
+    await expect
+      .poll(() => area.evaluate((each) => each.scrollHeight - each.clientHeight - each.scrollTop))
+      .toBeLessThan(1);
+    const before = await top();
+    expect(before).toBeGreaterThan(0);
+    for (let i = 0; i < 3; i++) await page.keyboard.press("Tab");
+    await expect(list(page).getByRole("region")).toBeFocused();
+    expect(await top()).toBe(before);
+  });
+
+  test("does not read what only records shortcuts", async ({ page }) => {
+    await open(page);
+    const read: string[] = [];
+    page.on("request", (request) => read.push(request.url()));
+    await page.keyboard.press("Control+/");
+    await expect(list(page)).toBeVisible();
+    expect(read.filter((url) => /sheet-/.test(url))).not.toEqual([]);
+    expect(read.filter((url) => /(shortcut|record|control)[a-z-]*-[^/]*$/.test(url))).toEqual([]);
+  });
+
+  test("says that the search from any application cannot be read", async ({ page }) => {
+    await open(page, { state: "shortcut-unreadable" });
+    await page.keyboard.press("Control+/");
+    const line = list(page).locator("dl > div", { hasText: "在任何应用中搜索" });
+    await expect(line).toContainText("无法读取");
   });
 
   test("is read when it is asked for, not at the start", async ({ page }) => {
@@ -462,6 +905,11 @@ test.describe("the list", () => {
         return [offsetWidth, offsetHeight];
       });
       expect(drawn).toEqual(size);
+      const place = await list(page).boundingBox();
+      const left = place?.x ?? 0;
+      const right = width - left - (place?.width ?? 0);
+      expect(left).toBeGreaterThanOrEqual(16);
+      expect(Math.abs(left - right)).toBeLessThanOrEqual(1);
       const headings = await list(page)
         .getByRole("heading", { level: 3 })
         .evaluateAll((all) =>
@@ -474,9 +922,9 @@ test.describe("the list", () => {
       expect(places).toHaveLength(columns);
       const first = headings.filter(({ x }) => x === places[0]).toSorted((a, b) => a.y - b.y);
       const names = [
-        "导航,窗口与标签页,文件操作,搜索与命令,视图,图片查看",
-        "导航,窗口与标签页,搜索与命令,视图,图片查看",
-        "导航,窗口与标签页",
+        "导航,窗口与标签页,指令栏,文件操作,搜索与命令,视图,图片查看",
+        "导航,窗口与标签页,指令栏,搜索与命令,视图,图片查看",
+        "导航,窗口与标签页,指令栏",
       ];
       expect(first.map(({ name }) => name).join()).toBe(names[columns - 1]);
     });

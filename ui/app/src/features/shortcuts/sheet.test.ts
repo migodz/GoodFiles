@@ -14,7 +14,7 @@ const commands: CommandSpec[] = [
   { id: "folder.sortByName", run },
 ];
 const keys = [{ id: "folder.filterFolder", group: "search" as const }];
-const lines = (group: string, global: string | null = null) => {
+const lines = (group: string, global: string | null | undefined = null) => {
   const section = readSections(text).find((each) => each.group === group);
   return section ? linesOf(section, global, text).map((line) => [line.title, line.shortcuts]) : [];
 };
@@ -44,4 +44,10 @@ test("what has no shortcut is left out, and what can be typed is not", () => {
   expect(lines("view")).toEqual([]);
   expect(lines("search")).toEqual([["folder.keys.filterFolder", []]]);
   expect(lines("search", "Ctrl+Alt+F")).toHaveLength(2);
+});
+
+test("what cannot be read is said, and not left out", () => {
+  const section = readSections(text).find((each) => each.group === "search");
+  const said = section && linesOf(section, undefined, text).map((line) => line.instead);
+  expect(said).toEqual(["shortcuts.justType", "shortcuts.unreadable"]);
 });

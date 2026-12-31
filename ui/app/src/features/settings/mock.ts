@@ -84,6 +84,7 @@ export default {
     return integration;
   },
   "shell.globalShortcut": (_, host) => {
+    if (startParams.state === "shortcut-unreadable") throw new HostError({ code: "unavailable" });
     // Like Windows, which keeps the keys to itself.
     pressed = () => host.emit("shell.globalShortcutPressed", {});
     const active = globalShortcut !== "Ctrl+Alt+F" || startParams.state !== "shortcut-taken";
@@ -92,7 +93,11 @@ export default {
   "shell.setGlobalShortcut": async ({ shortcut }) => {
     await soon();
     failsWhenFull();
-    if (shortcut === "Ctrl+Alt+G") throw new HostError({ code: "alreadyExists" });
+    if (startParams.state === "shortcut-not-stored") throw new HostError({ code: "diskFull" });
+    const usualTaken = startParams.state === "usual-shortcut-taken";
+    if (shortcut === "Ctrl+Alt+G" || (usualTaken && shortcut === "Ctrl+Alt+F")) {
+      throw new HostError({ code: "alreadyExists" });
+    }
     globalShortcut = shortcut;
     return {};
   },
