@@ -60,7 +60,7 @@ export function describe(
   }
 }
 
-const ENDED: ReadonlySet<OperationStatus["state"]> = new Set([
+export const ENDED: ReadonlySet<OperationStatus["state"]> = new Set([
   "done",
   "partial",
   "failed",
