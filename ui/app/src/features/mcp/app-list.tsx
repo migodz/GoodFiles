@@ -14,6 +14,7 @@ import css from "./app-list.module.css";
 import { appText, moreAbout, sameNames } from "./apps";
 import { APPS } from "./entries";
 import { chooseFolders } from "./folder-access";
+import { FolderAccessDialog } from "./folder-access-dialog";
 import { receive, updateClient, useMcp } from "./status";
 
 /** "5 minutes ago" becomes six while it is on screen. */
@@ -47,6 +48,7 @@ export function Apps() {
           </p>
         )}
       </div>
+      <FolderAccessDialog />
     </SettingsGroup>
   );
 }
@@ -80,31 +82,21 @@ function App({ client: stored, sameName }: { client: McpClient; sameName: boolea
   const text = `mcp.app.${id}`;
 
   const changeFolders = async (access?: McpAccess) => {
-    const folders = await chooseFolders?.(client);
+    const folders = await chooseFolders(access ? { ...client, access } : client);
     if (folders) await updateClient(id, { folders, ...(access && { access }) });
   };
   const allow = (access: McpAccess) => {
     if (access === "disabled" || client.folders.length > 0) void updateClient(id, { access });
     else changeFolders(access).catch(showError);
   };
-  const noFolder = !chooseFolders && client.folders.length === 0;
-  const options = accesses.map(([value, message]) => ({
-    value,
-    label: t(message),
-    ...(noFolder &&
-      value !== "disabled" && { disabled: true, reason: t("mcp.unavailable.noFolder") }),
-  }));
+  const options = accesses.map(([value, message]) => ({ value, label: t(message) }));
   const entries: MenuEntry[] = [
-    ...(chooseFolders
-      ? [
-          {
-            id: "folders",
-            label: t("mcp.changeFolders"),
-            onSelect: () => void changeFolders().catch(showError),
-          },
-          "divider" as const,
-        ]
-      : []),
+    {
+      id: "folders",
+      label: t("mcp.changeFolders"),
+      onSelect: () => void changeFolders().catch(showError),
+    },
+    "divider",
     {
       id: "disconnect",
       label: t("mcp.disconnect"),

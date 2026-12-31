@@ -1,0 +1,21 @@
+.name {
+  display: flex;
+  min-width: 0;
+  white-space: pre;
+}
+
+.name > * {
+  flex: none;
+}
+
+.name > .start {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.extension {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}

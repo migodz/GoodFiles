@@ -1,0 +1,29 @@
+/* Wider than its rows, so that the scroll bar stands beside them. */
+.folders {
+  display: flex;
+  flex-direction: column;
+  max-height: calc(4 * 45px);
+  margin-right: -18px;
+}
+
+.scroller {
+  padding-right: 18px;
+}
+
+.folder {
+  display: flex;
+  align-items: center;
+  height: 45px;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.add:not(:first-child) {
+  margin-top: 10px;
+}
+
+.refused {
+  margin: 6px 0 0;
+  color: var(--danger);
+  font-size: var(--text-size-label);
+}

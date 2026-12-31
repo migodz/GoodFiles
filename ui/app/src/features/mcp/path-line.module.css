@@ -1,0 +1,20 @@
+.line {
+  position: relative;
+  display: block;
+  min-width: 0;
+  overflow: hidden;
+  white-space: pre;
+}
+
+/* Measured, and never seen. */
+.trial {
+  position: absolute;
+  visibility: hidden;
+}
+
+/* As wide as the text, so that a flexible box around it knows how much it needs. */
+.shown {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

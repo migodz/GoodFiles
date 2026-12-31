@@ -1,0 +1,167 @@
+.list {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  max-height: 360px;
+  margin: 14px 28px 6px;
+  border-block: 1px solid var(--line);
+}
+
+/* Beyond the lines on both sides, for the outline of the boxes and for the scroll bar. */
+.wide {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  margin: 0 -20px 0 -6px;
+}
+
+/* The rows fade out where the list continues. Nothing fades while all of them fit. */
+.scroller {
+  padding: 8px 20px 8px 6px;
+  overflow-x: hidden;
+  mask-image: linear-gradient(to top, transparent, black var(--list-fade));
+  animation: list-fade linear both;
+  animation-timeline: scroll(self);
+  animation-range: calc(100% - 24px) 100%;
+}
+
+/* The rule for reduced motion ends animations at once, and nothing would fade. */
+:global(:root[data-motion="reduced"]) .scroller {
+  animation: none;
+}
+
+@property --list-fade {
+  syntax: "<length>";
+  inherits: false;
+  initial-value: 0;
+}
+
+@keyframes list-fade {
+  from {
+    --list-fade: 24px;
+  }
+}
+
+.group + .group {
+  margin-top: 4px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.folder {
+  min-height: 40px;
+}
+
+.item {
+  min-height: 34px;
+  padding-left: 30px;
+}
+
+.rename {
+  min-height: 46px;
+  gap: 12px;
+}
+
+.row:has(.problem) {
+  min-height: 52px;
+}
+
+.box {
+  flex: none;
+}
+
+.glyph {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+}
+
+.names {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name {
+  font-weight: 500;
+}
+
+.rename .name {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The place gives way first. */
+.folder .names {
+  flex: 0 1 auto;
+}
+
+.folder .name {
+  font-weight: 600;
+}
+
+.row[data-off] .name {
+  color: var(--text-tertiary);
+  font-weight: 400;
+}
+
+.folder[data-off] .name {
+  font-weight: 600;
+}
+
+.problem {
+  overflow: hidden;
+  color: var(--danger);
+  font-size: var(--text-size-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Next to a long name it keeps enough for its last folder, and never more than it needs. */
+.place {
+  flex: 0 100 auto;
+  min-width: min(var(--length) * 0.45em, 132px);
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.new {
+  display: flex;
+  flex: none;
+}
+
+.count {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.from {
+  flex: none;
+  max-width: 180px;
+  overflow: hidden;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.old {
+  flex: none;
+  width: 150px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.arrow {
+  flex: none;
+  color: var(--text-tertiary);
+}

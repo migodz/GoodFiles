@@ -3,6 +3,7 @@ import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { now, startParams } from "../../core/params";
 import { sampleSettings } from "../settings/mock";
+import { requestHandlers } from "./mock-requests";
 
 const MINUTE = 60_000;
 const { state } = startParams;
@@ -93,6 +94,7 @@ const refuses = () => {
 sampleSettings.follow((_, host) => void change(host));
 
 export default {
+  ...requestHandlers,
   "mcp.status": () => {
     if (state === "mcp-unavailable") throw new HostError({ code: "internal" });
     return status();

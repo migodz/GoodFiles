@@ -1,0 +1,43 @@
+.header {
+  flex: none;
+  padding: 26px 28px 0;
+}
+
+.title {
+  display: flex;
+  margin: 0;
+  font-size: var(--text-size-panel);
+  font-weight: 600;
+  line-height: 28px;
+  white-space: pre;
+}
+
+.title > * {
+  flex: none;
+}
+
+.title > .app {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.description {
+  margin: 6px 0 0;
+  color: var(--text-secondary);
+  line-height: 22px;
+}
+
+.program {
+  margin-top: 2px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.remaining {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

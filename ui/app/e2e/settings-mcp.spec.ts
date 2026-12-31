@@ -21,6 +21,17 @@ const access = (page: Page, app: string) =>
 const more = (page: Page) => dialog(page).getByRole("button", { name: "更多操作" });
 const option = (page: Page, name: string) => page.getByRole("option", { name });
 const copy = (page: Page) => dialog(page).getByRole("button", { name: "复制", exact: true });
+/** The dialog for the folders of an application. */
+const folders = (page: Page) => page.getByRole("dialog", { name: "可访问的文件夹" });
+const rows = (page: Page) => folders(page).locator("[data-folder]");
+const paths = (page: Page) =>
+  rows(page).evaluateAll((all) => all.map((row) => (row as HTMLElement).dataset.folder));
+const save = (page: Page) => folders(page).getByRole("button", { name: "保存" });
+/** Adds a folder, which the window of Windows would return. */
+async function pick(page: Page, path: string) {
+  await page.evaluate((picked) => sessionStorage.setItem("picked", picked), path);
+  await folders(page).getByRole("button", { name: "添加文件夹" }).click();
+}
 const tooltip = (page: Page) => page.locator("[popover][aria-hidden='true']");
 const notices = (page: Page) => dialog(page).getByRole("log");
 
@@ -64,8 +75,7 @@ test("an application leaves after a question, and the keyboard goes on", async (
   const asking = page.getByRole("dialog", { name: "断开与“Claude Desktop”的连接？" });
   const leave = async () => {
     await page.keyboard.press("Enter");
-    // Only what is there already is offered.
-    await expect(page.getByRole("menuitem")).toHaveText(["断开连接"]);
+    await expect(page.getByRole("menuitem")).toHaveText(["更改可访问的文件夹…", "断开连接"]);
     await page.getByRole("menuitem", { name: "断开连接" }).click();
   };
   await more(page).first().focus();
@@ -89,7 +99,7 @@ test("an application leaves after a question, and the keyboard goes on", async (
   await expect(empty).toBeFocused();
 });
 
-test("without a folder there is nothing to allow", async ({ page }) => {
+test("an application without a folder is allowed something only with one", async ({ page }) => {
   await start(page, "many");
   const app = access(
     page,
@@ -97,10 +107,73 @@ test("without a folder there is nothing to allow", async ({ page }) => {
   );
   await expect(app).toHaveAccessibleDescription("没有可访问的文件夹");
   await app.click();
-  await expect(option(page, "只读")).toBeDisabled();
-  await expect(option(page, "只读")).toHaveAccessibleDescription("至少选择一个文件夹。");
-  await expect(option(page, "读取与整理")).toBeDisabled();
-  await expect(option(page, "停用")).toBeEnabled();
+  await option(page, "只读").click();
+  await expect(save(page)).toBeDisabled();
+  await expect(save(page)).toHaveAccessibleDescription("至少选择一个文件夹。");
+  await page.keyboard.press("Escape");
+  await expect(folders(page)).toHaveCount(0);
+  await expect(app).toHaveText("停用");
+  await expect(app).toBeFocused();
+
+  await app.click();
+  await option(page, "只读").click();
+  await pick(page, "D:\\图片");
+  await save(page).click();
+  await expect(app).toHaveText("只读");
+  await expect(app).toHaveAccessibleDescription(/可访问 D:\\图片$/);
+  await expect(app).toBeFocused();
+});
+
+test("the folders of an application change together, with a press on the button", async ({
+  page,
+}) => {
+  await start(page);
+  await more(page).first().click();
+  await page.getByRole("menuitem", { name: "更改可访问的文件夹…" }).click();
+  await expect.poll(() => paths(page)).toEqual(["D:\\工作"]);
+  await expect(save(page)).toBeFocused();
+  await pick(page, "D:\\下载");
+  await expect(rows(page)).toHaveCount(2);
+  await pick(page, "D:\\图片");
+  await expect.poll(() => paths(page)).toEqual(["D:\\工作", "D:\\下载", "D:\\图片"]);
+  // One inside another is there already.
+  await pick(page, "D:\\工作\\网站");
+  await expect(rows(page)).toHaveCount(3);
+  await expect(rows(page).first().getByRole("button", { name: "移除" })).toBeFocused();
+  // The keyboard goes on with the next one.
+  await page.keyboard.press("Enter");
+  await expect.poll(() => paths(page)).toEqual(["D:\\下载", "D:\\图片"]);
+  await expect(rows(page).first().getByRole("button", { name: "移除" })).toBeFocused();
+  await expect(access(page, "Claude Desktop")).toHaveAccessibleDescription(/可访问 D:\\工作$/);
+  await save(page).click();
+  await expect(access(page, "Claude Desktop")).toHaveAccessibleDescription(/可访问 2 个文件夹/);
+  await expect(more(page).first()).toBeFocused();
+});
+
+test("a folder that is excluded from the search is not added", async ({ page }) => {
+  await start(page);
+  await more(page).first().click();
+  await page.getByRole("menuitem", { name: "更改可访问的文件夹…" }).click();
+  await pick(page, "D:\\财务\\2026");
+  await expect(folders(page).getByRole("alert")).toHaveText("此文件夹已被排除，其他应用不能访问。");
+  await expect(rows(page)).toHaveCount(1);
+  await pick(page, "D:\\下载");
+  await expect(folders(page).getByRole("alert")).toHaveCount(0);
+  await expect(rows(page)).toHaveCount(2);
+});
+
+test("many folders scroll, and the buttons stay in view", async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await start(page);
+  await more(page).first().click();
+  await page.getByRole("menuitem", { name: "更改可访问的文件夹…" }).click();
+  for (const name of ["下载", "图片", "音乐", "视频", "展览"]) {
+    await pick(page, `D:\\${name}`);
+    await expect.poll(async () => (await paths(page)).at(-1)).toBe(`D:\\${name}`);
+  }
+  await expect(rows(page).last()).toBeInViewport({ ratio: 1 });
+  await expect(rows(page).first()).not.toBeInViewport();
+  await expect(save(page)).toBeInViewport({ ratio: 1 });
 });
 
 test("applications with the same name differ by their program", async ({ page }) => {

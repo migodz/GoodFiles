@@ -1,0 +1,77 @@
+.body {
+  padding: 16px 28px 6px;
+  overflow-x: hidden;
+}
+
+.app {
+  display: flex;
+  align-items: center;
+  height: 60px;
+  padding: 0 14px 0 12px;
+  gap: 12px;
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-image);
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+}
+
+.about {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.program {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.field {
+  margin-top: 16px;
+}
+
+.label {
+  display: block;
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+}
+
+.access {
+  margin-top: 7px;
+}
+
+/* Both are as wide, whatever they say. */
+.access [role="radiogroup"] > [role="radio"] {
+  flex-basis: 0;
+}
+
+.means {
+  margin: 6px 0 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+/* Backgrounds are gone there. */
+@media (forced-colors: active) {
+  .app {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}
