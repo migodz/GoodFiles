@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
 /** Ends the reading, which began in a quiet moment or when it was needed. */
-const end = (page: Page, name: "part" | "icon" | "run", works: boolean) =>
+const end = (page: Page, name: "part" | "page" | "icon" | "run", works: boolean) =>
   page.evaluate(([name, detail]) => dispatchEvent(new CustomEvent(name, { detail })), [
     name,
     works,
@@ -14,7 +14,7 @@ const ran = (page: Page) => page.getByRole("status", { name: "Ran" });
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     const asked: string[] = [];
-    for (const name of ["part", "icon", "run"])
+    for (const name of ["part", "page", "icon", "run"])
       addEventListener(`${name}:asked`, () => asked.push(name));
     Object.assign(window, { asked });
   });
@@ -27,7 +27,9 @@ test("everything is read after the start, one after the other", async ({ page })
   // The icon is on the page, so it is asked for at once.
   await expect.poll(asked).toEqual(["icon", "part"]);
   await end(page, "part", true);
-  await expect.poll(asked).toEqual(["icon", "part", "run"]);
+  await expect.poll(asked).toEqual(["icon", "part", "page"]);
+  await end(page, "page", true);
+  await expect.poll(asked).toEqual(["icon", "part", "page", "run"]);
 });
 
 test("nothing is read ahead while somebody uses the window", async ({ page }) => {
@@ -42,7 +44,7 @@ test("nothing is read ahead while somebody uses the window", async ({ page }) =>
   await page.waitForTimeout(600);
   expect(await asked()).toEqual(["icon", "part"]);
   await page.evaluate(() => clearInterval((window as unknown as { moving: number }).moving));
-  await expect.poll(asked).toEqual(["icon", "part", "run"]);
+  await expect.poll(asked).toEqual(["icon", "part", "page"]);
 });
 
 test("an icon appears in its place when it is read", async ({ page }) => {
@@ -95,6 +97,7 @@ test("typing into a field goes on while a part is read, but its keys do nothing 
   // In the files, the keyboard is in a hidden field, and these are commands.
   await page.keyboard.press("Backspace");
   await page.keyboard.press("Control+a");
+  await page.keyboard.press("Space");
   await page.keyboard.type("d");
   await expect(field).toHaveValue("abcd");
 });
@@ -151,6 +154,13 @@ test("a part that does not come is reported, and does not appear by surprise", a
   await expect(page.getByRole("note")).toHaveCount(0);
   await button(page, "Show").click();
   await expect(page.getByRole("note")).toBeVisible();
+});
+
+test("a page that comes late is reported, and still shown", async ({ page }) => {
+  await button(page, "Open").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await end(page, "page", true);
+  await expect(page.getByRole("article")).toBeVisible();
 });
 
 test("a command works on what was selected when it was called", async ({ page }) => {

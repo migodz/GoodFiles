@@ -7,7 +7,7 @@ import { installFeatures } from "../feature";
 import { later, laterIcons, laterRun } from "../later";
 import { useNotices } from "../notice";
 
-const useSheet = create(() => ({ shown: false, count: 0, ran: "" }));
+const useSheet = create(() => ({ shown: false, page: false, count: 0, ran: "" }));
 
 /** Ends when the test sends the event, with an error when its detail is `false`. */
 async function wait(name: string): Promise<void> {
@@ -23,6 +23,12 @@ const Part = later<{ name: string }>(
   },
   () => useSheet.setState({ shown: false }),
 );
+
+/** Like a page, it cannot be closed. */
+const Page = later<object>(async () => {
+  await wait("page");
+  return () => <article>Page</article>;
+});
 
 const icon = laterIcons(async () => {
   await wait("icon");
@@ -49,7 +55,7 @@ installFeatures([
 ]);
 
 export default function LaterSheet() {
-  const { shown, count, ran } = useSheet();
+  const { shown, page, count, ran } = useSheet();
   const problem = useNotices((state) => state.notices.length > 0);
   return (
     <>
@@ -60,6 +66,8 @@ export default function LaterSheet() {
       <output aria-label="Count">{count}</output>
       <output aria-label="Ran">{ran}</output>
       {shown && <Part name="Part" />}
+      <Button onClick={() => useSheet.setState({ page: true })}>Open</Button>
+      {page && <Page />}
       <span data-testid="icon">
         <CopyLater size={18} />
       </span>

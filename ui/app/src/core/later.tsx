@@ -56,13 +56,13 @@ function partOf<T>(load: () => Promise<T>): Part<T> {
  *       closeConflicts,
  *     );
  *
- * Works for pages, slots, folder views and pages of the settings. A component that is always
- * there but mostly shows nothing, such as a dialog, needs a small part that decides:
+ * Works for pages, slots and folder views. A component that is always there but mostly shows
+ * nothing, such as a dialog, needs a small part that decides:
  *
  *     const Overlay = () => useConflicts((state) => state.open) && <ConflictDialog />;
  *
  * `failed` runs when it cannot be read, after the person was told. It closes what is open, so
- * that opening it once more tries again.
+ * that opening it once more tries again, and nothing appears by surprise. Pages have none.
  *
  * Not for what people type into at once, such as the command bar: keys that are pressed while a
  * part is read are lost.
@@ -84,7 +84,13 @@ export function later<P extends object>(
         (found) => show(() => found),
         (error) => {
           showError(error);
-          failed?.();
+          if (failed) failed();
+          // A page stays open: what comes late is still better than nothing.
+          else
+            part.read().then(
+              (found) => show(() => found),
+              () => undefined,
+            );
         },
       );
     }, [Component]);
@@ -195,12 +201,15 @@ function whenRead<T>(
 }
 
 /**
- * Only text: the files have the keyboard in a hidden field, where Enter and Delete are commands.
+ * Only text: the files have the keyboard in a hidden field, where Enter, Delete and Space are
+ * commands.
  */
 const isTyping = ({ target, key, ctrlKey, altKey, metaKey, isComposing }: KeyboardEvent) =>
   target instanceof Element &&
   target.matches("input, textarea, [contenteditable]") &&
-  (isComposing || key === "Process" || (key.length === 1 && !ctrlKey && !altKey && !metaKey));
+  (isComposing ||
+    key === "Process" ||
+    (key.length === 1 && key !== " " && !ctrlKey && !altKey && !metaKey));
 
 /**
  * Reads all parts, one in each quiet moment, so that dialogs and menus open at once. Parts that
