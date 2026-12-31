@@ -4,6 +4,7 @@ use crate::http::TIMED_OUT;
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::channel;
+use std::sync::{OnceLock, Weak};
 use zip::write::{SimpleFileOptions, ZipWriter};
 
 const FIRST: &str = "https://first.example/";
@@ -742,6 +743,33 @@ fn a_pause_does_not_flicker() {
     until(|| setup.asked().len() > 2);
     let states = std::mem::take(&mut *lock(&setup.states));
     assert!(!states.iter().any(is_paused), "{states:?}");
+}
+
+/// Otherwise the files could be removed in between, and the pause would be what is told last.
+#[test]
+fn nothing_comes_between_a_pause_and_its_state() {
+    let mut setup = Setup::new("between");
+    let mirrors = Arc::get_mut(&mut setup.mirrors).unwrap();
+    mirrors.lingers = Duration::from_millis(500);
+    *lock(&mirrors.breaks_after) = Some(100_000);
+    mirrors.stalls = true.into();
+    let held: Arc<OnceLock<Weak<Installer>>> = Arc::default();
+    let alone: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let mut installer = setup.installer();
+    let work = Arc::get_mut(&mut installer.work).unwrap();
+    let (known, seen, here) = (held.clone(), alone.clone(), thread::current().id());
+    work.changed = Box::new(move |state| {
+        if thread::current().id() == here && matches!(state, LocalModel::Paused { .. }) {
+            let installer = known.get().unwrap().upgrade().unwrap();
+            lock(&seen).push(installer.running.try_lock().is_err());
+        }
+    });
+    let installer = Arc::new(installer);
+    held.set(Arc::downgrade(&installer)).unwrap();
+    installer.install().unwrap();
+    until(|| length(&setup.part()) == 100_000);
+    installer.pause();
+    assert_eq!(*lock(&alone), [true]);
 }
 
 /// The application ends while a state is told, which then holds the last reference.

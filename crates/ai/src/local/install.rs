@@ -189,26 +189,11 @@ impl Installer {
     /// Keeps what was downloaded. Also for the moment in which AI is turned off, because an
     /// answer that is already arriving does not pass the gate again.
     pub fn pause(&self) {
-        if !self.halt() {
+        // Held until all is told, so that a removal does not come in between.
+        let running = lock(&self.running);
+        if !halt(running.as_ref()) {
             self.work.report(self.work.on_disk());
         }
-    }
-
-    /// Returns whether the download has ended, for which this waits only a moment.
-    fn halt(&self) -> bool {
-        let running = lock(&self.running);
-        let Some(running) = running.as_ref().filter(|r| !r.thread.is_finished()) else {
-            return true;
-        };
-        running.cancel.cancel();
-        let began = Instant::now();
-        while !running.thread.is_finished() {
-            if began.elapsed() > STOP {
-                return false;
-            }
-            thread::sleep(STOP / 20);
-        }
-        true
     }
 
     /// For a program that is not the one that was installed. The user can install it anew.
@@ -291,8 +276,24 @@ impl Installer {
 impl Drop for Installer {
     /// Tells nothing: this can happen on the thread of the download, while it tells a state.
     fn drop(&mut self) {
-        self.halt();
+        halt(lock(&self.running).as_ref());
     }
+}
+
+/// Returns whether the download has ended, for which this waits only a moment.
+fn halt(running: Option<&Running>) -> bool {
+    let Some(running) = running.filter(|running| !running.thread.is_finished()) else {
+        return true;
+    };
+    running.cancel.cancel();
+    let began = Instant::now();
+    while !running.thread.is_finished() {
+        if began.elapsed() > STOP {
+            return false;
+        }
+        thread::sleep(STOP / 20);
+    }
+    true
 }
 
 /// Until nothing uses the files any more.
