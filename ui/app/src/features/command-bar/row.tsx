@@ -39,11 +39,13 @@ function Parts({ item, current, detailed }: Omit<Props, "id">) {
   if (item.kind === "history") {
     return <Line icon={ClockCounterClockwise} name={<FileName name={item.text} />} />;
   }
+  // Actions have a list of their own.
+  if (item.kind === "action") return null;
   return <NamedParts item={item} current={current} detailed={detailed} />;
 }
 
 function NamedParts(props: {
-  item: Exclude<Item, { kind: "file" | "history" }>;
+  item: Exclude<Item, { kind: "file" | "history" | "action" }>;
   current: boolean;
   detailed: boolean;
 }) {

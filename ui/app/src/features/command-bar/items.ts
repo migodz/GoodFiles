@@ -2,6 +2,10 @@
 import type { FileKind, MatchMethod, SearchHit, TextMatch, TextRange } from "@goodfiles/contracts";
 import type { Icon } from "@phosphor-icons/react";
 
+/** For the field, which tells screen readers where in the list it is. */
+export const LIST_ID = "command-bar-list";
+export const optionId = (index: number) => `command-bar-option-${index}`;
+
 interface Base {
   /** Stays the same while the results change. */
   key: string;
@@ -47,10 +51,27 @@ export interface HistoryItem extends Base {
   text: string;
 }
 
-export type Item = CommandItem | SettingItem | FileItem | HistoryItem;
+/** Another way to search, when nothing was found. */
+export interface ActionItem extends Base {
+  kind: "action";
+  id: "searchAll";
+  icon: Icon;
+  shortcut: string;
+}
+
+export type Item = CommandItem | SettingItem | FileItem | HistoryItem | ActionItem;
 
 export type GroupId =
-  "best" | "pinyin" | "fuzzy" | "files" | "commands" | "settings" | "history" | "recent" | "goTo";
+  | "best"
+  | "pinyin"
+  | "fuzzy"
+  | "files"
+  | "commands"
+  | "settings"
+  | "history"
+  | "recent"
+  | "goTo"
+  | "actions";
 
 export interface Group {
   id: GroupId;
@@ -165,6 +186,10 @@ export const fileItem = (hit: SearchHit): FileItem => ({
   method: hit.method,
   highlights: hit.highlights,
 });
+
+/** In the order in which they came. */
+export const filesOnly = (hits: readonly SearchHit[]): Group[] =>
+  hits.length > 0 ? [{ id: "files", items: hits.map(fileItem) }] : [];
 
 /**
  * Puts the best match of all kinds at the top. Its kind comes first, then the others. Files are

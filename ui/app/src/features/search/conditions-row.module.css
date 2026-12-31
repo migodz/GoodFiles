@@ -1,0 +1,66 @@
+.row {
+  display: flex;
+  flex: none;
+  height: 43px;
+  padding: 0 20px;
+  gap: 7px;
+  border-bottom: 1px solid var(--line);
+}
+
+.anchor {
+  display: contents;
+}
+
+.condition {
+  position: relative;
+  display: flex;
+  flex: none;
+  align-self: flex-start;
+}
+
+/* Those that are set share the room that there is. The names of the others stay readable. */
+.condition[data-set] {
+  flex: 0 1 auto;
+  min-width: 72px;
+}
+
+/* A folder is known by the beginning of its name. */
+.condition[data-set][data-id="within"] {
+  flex-shrink: 1.5;
+}
+
+.condition[data-set][data-id="tags"] {
+  max-width: 240px;
+}
+
+.condition > [data-condition] {
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.condition > [data-condition] > svg {
+  flex: none;
+}
+
+/* It does something else than the rest of the chip. */
+.cross {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 24px;
+}
+
+.condition[data-set] > [data-condition] > svg:last-child {
+  box-sizing: content-box;
+  margin: -3.5px;
+  padding: 3.5px;
+  border-radius: var(--radius-key);
+}
+
+.condition:has(> .cross:hover) > [data-condition] > svg:last-child {
+  background: var(--surface-content);
+}
+
+.value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

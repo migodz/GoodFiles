@@ -33,6 +33,8 @@ export const startParams = {
   now: params.get("now"),
   /** Opens the command bar with this text, which can be empty. */
   bar: params.get("bar"),
+  /** The folder that it searches, instead of all locations. */
+  within: params.get("within"),
   /** Shows a sheet of components instead of the window, see core/sheet. */
   sheet: params.get("sheet"),
 };

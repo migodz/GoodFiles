@@ -4,7 +4,10 @@ const start = async (page: Page, extra: Record<string, string> = {}) => {
   const query = { page: "folder", path: "D:\\工作", lang: "zh-CN", now: "2026-12-30T11:00" };
   await page.goto(`/?${new URLSearchParams({ ...query, ...extra })}`);
   // With text for the bar, it is open from the start.
-  await expect(extra.bar === undefined ? page.getByRole("grid") : field(page)).toBeFocused();
+  if (extra.bar === undefined) return expect(page.getByRole("grid")).toBeFocused();
+  await expect(field(page)).toBeFocused();
+  // Until all of it is there, only letters are taken; nobody is as fast as a test.
+  await expect(dialog(page).getByRole("contentinfo")).toBeVisible();
 };
 const dialog = (page: Page) => page.getByRole("dialog", { name: "指令栏" });
 const field = (page: Page) => page.getByRole("combobox");
@@ -219,6 +222,8 @@ test("a search that failed can be tried again, also with the keyboard", async ({
   await start(page, { bar: "xmjh", state: "search-fails" });
   await expect(page.getByRole("heading", { name: "搜索未完成" })).toBeVisible();
   const retry = page.getByRole("button", { name: "重试" });
+  // The conditions come first.
+  await page.keyboard.press("Tab");
   await page.keyboard.press("Tab");
   await expect(retry).toBeFocused();
   await page.keyboard.press("Enter");
@@ -287,11 +292,15 @@ test("Tab goes around the field and the buttons, and typing is never lost", asyn
   await page.keyboard.press("Escape");
   const clear = page.getByRole("button", { name: "清除搜索记录" });
   await expect(clear).toBeVisible();
-  for (const key of ["Tab", "Shift+Tab"]) {
-    await page.keyboard.press(key);
-    await expect(clear).toBeFocused();
+  const conditions = page.getByRole("button", { name: "范围：全部位置" });
+  const stops = [field(page), conditions, clear, field(page)];
+  for (const stop of stops.slice(1)) {
     await page.keyboard.press("Tab");
-    await expect(field(page)).toBeFocused();
+    await expect(stop).toBeFocused();
+  }
+  for (const stop of stops.toReversed().slice(1)) {
+    await page.keyboard.press("Shift+Tab");
+    await expect(stop).toBeFocused();
   }
 });
 
@@ -441,4 +450,85 @@ test("a long name keeps its end in the title", async ({ page }) => {
   await page.setViewportSize({ width: 1300, height: 800 });
   await expect(title).not.toHaveText(short ?? "");
   expect(await hidden()).toBe(0);
+});
+
+test("what is typed before all of the bar is there is not lost", async ({ page }) => {
+  await page.route(/\/body-[^/]+\.js/, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 400));
+    await route.continue();
+  });
+  await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", lang: "zh-CN" })}`);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("xmjh");
+  await expect(field(page)).toHaveValue("xmjh");
+  await expect(dialog(page).getByRole("contentinfo")).toHaveCount(0);
+  await expect(current(page)).toContainText("项目计划书.docx");
+  await page.keyboard.press("ArrowDown");
+  await expect(current(page)).toHaveAttribute("id", "command-bar-option-1");
+});
+
+test("when the rest of the bar cannot be read, it closes and can be opened again", async ({
+  page,
+}) => {
+  await page.route(/\/body-[^/]+\.js/, (route) => route.abort());
+  await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", lang: "zh-CN" })}`);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await expect(page.locator("dialog:modal")).toHaveCount(0);
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.unroute(/\/body-[^/]+\.js/);
+  await page.keyboard.press("Control+k");
+  await expect(dialog(page).getByRole("contentinfo")).toBeVisible();
+  await expect(field(page)).toBeFocused();
+});
+
+test("a bar that is closed before all of it is there can be opened again", async ({ page }) => {
+  let fail = () => {};
+  const failing = new Promise<void>((resolve) => {
+    fail = resolve;
+  });
+  let failed = false;
+  await page.route(/\/body-[^/]+\.js/, async (route) => {
+    if (failed) return route.continue();
+    await failing;
+    await route.abort();
+  });
+  await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", lang: "zh-CN" })}`);
+  await expect(page.getByRole("grid")).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await expect(field(page)).toBeFocused();
+  await page.mouse.click(5, 300);
+  await expect(page.locator("dialog:modal")).toHaveCount(0);
+  // The keys belong to the page again at once.
+  await page.keyboard.press("Control+k");
+  await expect(field(page)).toBeFocused();
+  await page.mouse.click(5, 300);
+  fail();
+  failed = true;
+  await expect(async () => {
+    await page.keyboard.press("Control+k");
+    await expect(dialog(page).getByRole("contentinfo")).toBeVisible({ timeout: 500 });
+  }).toPass();
+  await expect(field(page)).toBeFocused();
+});
+
+test("keys that come with the first drawing of the bar are not lost", async ({ page }) => {
+  await page.addInitScript(() => {
+    const type = ({ target: field }: Event) => {
+      if (!(field instanceof HTMLInputElement) || field.role !== "combobox") return;
+      removeEventListener("focusin", type);
+      // As soon as the drawing is done that opens the bar.
+      queueMicrotask(() => {
+        for (const letter of "xm") document.execCommand("insertText", false, letter);
+      });
+    };
+    addEventListener("focusin", type);
+  });
+  // Whether React listens by then is a matter of luck, so that one try would prove little.
+  for (let tries = 0; tries < 6; tries++) {
+    await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", bar: "" })}`);
+    await expect(page.getByRole("combobox")).toHaveValue("xm");
+  }
 });

@@ -1,0 +1,25 @@
+.days {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  padding: 10px;
+  gap: 12px 10px;
+}
+
+/* As below a field. */
+.wrong {
+  display: flex;
+  grid-column: 1 / -1;
+  align-items: center;
+  margin: -6px 0 0;
+  gap: 6px;
+  color: var(--danger);
+  font-size: var(--text-size-caption);
+  line-height: 18px;
+}
+
+.buttons {
+  display: flex;
+  grid-column: 1 / -1;
+  justify-content: flex-end;
+  gap: 6px;
+}

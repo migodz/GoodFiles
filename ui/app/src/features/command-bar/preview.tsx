@@ -7,7 +7,7 @@ import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
 import { askUntil } from "../../core/requests";
-import type { FileItem, Item } from "./items";
+import type { ActionItem, FileItem, Item } from "./items";
 import { pictureAsked, pictureSettled, releasePictures } from "./pictures";
 import { fullDate, parentFolder, placeText, shortName } from "./place-text";
 import css from "./preview.module.css";
@@ -19,13 +19,13 @@ export function Preview({ item, open }: { item: Item | undefined; open: boolean 
       {item?.kind === "file" ? (
         <FilePreview item={item} open={open} />
       ) : (
-        item && <About item={item} />
+        item && item.kind !== "action" && <About item={item} />
       )}
     </div>
   );
 }
 
-function About({ item }: { item: Exclude<Item, FileItem> }) {
+function About({ item }: { item: Exclude<Item, FileItem | ActionItem> }) {
   const { t } = useText();
   const lead =
     item.kind === "history"

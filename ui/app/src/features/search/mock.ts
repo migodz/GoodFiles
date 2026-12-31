@@ -1,4 +1,12 @@
-import type { FileKind, ItemRef, Preview, SearchHit, SearchResults } from "@goodfiles/contracts";
+import type {
+  FileKind,
+  ItemRef,
+  Preview,
+  SearchFilters,
+  SearchHit,
+  SearchResults,
+  Tag,
+} from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
 import type { MockHandlers } from "../../core/mock";
 import { now, startParams } from "../../core/params";
@@ -21,6 +29,18 @@ interface SampleFile {
   modified: string;
   picture?: string;
 }
+
+const tags: readonly Tag[] = [
+  { id: "review", name: "待审核", color: "amber", sidebar: true },
+  { id: "final", name: "已定稿", color: "green", sidebar: true },
+  { id: "print", name: "印刷", color: "rose", sidebar: true },
+];
+/** Files that have tags. */
+const TAGGED: Record<string, readonly string[]> = {
+  "项目计划书.docx": ["review"],
+  "XMJH-2026-014.pdf": ["final"],
+  "纸样清单.xlsx": ["print"],
+};
 
 const file = (
   path: string,
@@ -70,10 +90,27 @@ function previewOf(found: SampleFile | undefined): Preview {
 
 const nameOf = (path: string) => path.split("\\").at(-1) ?? path;
 
-function find(text: string): SearchHit[] {
-  return files.flatMap(({ path, kind, size, modified }) => {
+function meets({ path, kind, modified }: SampleFile, filters: SearchFilters): boolean {
+  const { within, kinds, tags, modifiedAfterMs, modifiedBeforeMs } = filters;
+  const time = new Date(modified).getTime();
+  const own = TAGGED[nameOf(path)] ?? [];
+  return (
+    (within === null || path.startsWith(`${within.replace(/\\$/, "")}\\`)) &&
+    (kinds.length === 0 || kinds.includes(kind)) &&
+    (tags.length === 0 || tags.some((tag) => own.includes(tag))) &&
+    time >= (modifiedAfterMs ?? 0) &&
+    time <= (modifiedBeforeMs ?? Number.POSITIVE_INFINITY)
+  );
+}
+
+function find(text: string, filters: SearchFilters): SearchHit[] {
+  const found = files.filter((each) => meets(each, filters));
+  // Without words, the newest come first.
+  if (!text.trim()) found.sort((a, b) => b.modified.localeCompare(a.modified));
+  return found.flatMap(({ path, kind, size, modified }) => {
     const name = nameOf(path);
-    const match = sampleMatch(name, text);
+    const all = { method: "exact" as const, highlights: [] };
+    const match = text.trim() ? sampleMatch(name, text) : all;
     const modifiedMs = new Date(modified).getTime();
     return match ? [{ path, name, kind, size, modifiedMs, ...match, excerpt: null }] : [];
   });
@@ -109,10 +146,10 @@ let history = ["no-history", "nothing-yet"].includes(startParams.state ?? "")
   ? []
   : ["画册版式", "报价 2026", "扫描件"];
 const RECENT = [
-  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false, kind: "document" as const },
-  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false, kind: "spreadsheet" as const },
-  { path: "D:\\工作\\秋季画册项目\\样片", folder: true, kind: "folder" as const },
-];
+  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false, kind: "document" },
+  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false, kind: "spreadsheet" },
+  { path: "D:\\工作\\秋季画册项目\\样片", folder: true, kind: "folder" },
+] as const;
 let failures = startParams.state === "search-fails" ? 1 : 0;
 
 /**
@@ -122,10 +159,10 @@ let failures = startParams.state === "search-fails" ? 1 : 0;
  * `match-slow` (commands and settings are found after 200 ms).
  */
 export default {
-  "search.query": async ({ id, text, offset, limit }) => {
+  "search.query": async ({ id, text, filters, offset, limit }) => {
     if (failures-- > 0) throw new HostError({ code: "internal" });
     if (startParams.state === "search-slow") await pause(1000);
-    const hits = find(text);
+    const hits = find(text, filters);
     const results: SearchResults = {
       id,
       hits: hits.slice(offset, offset + limit),
@@ -150,6 +187,7 @@ export default {
       }),
     };
   },
+  "library.tags": () => ({ tags: [...tags] }),
   "library.searchHistory": ({ limit }) => ({ texts: history.slice(0, limit) }),
   "library.recordSearch": ({ text }, host) => {
     history = [text, ...history.filter((item) => item !== text)];
@@ -163,12 +201,14 @@ export default {
   },
   "library.recent": ({ limit }) => {
     const items = startParams.state === "nothing-yet" ? [] : RECENT;
+    const openedMs = now().getTime();
     return {
-      items: items.slice(0, limit).map((item) => ({ ...item, openedMs: now().getTime() })),
+      items: items.slice(0, limit).map((item) => ({ ...item, openedMs })),
       total: items.length,
     };
   },
   "library.recordOpened": () => ({}),
+  "shell.pick": () => ({ path: "D:\\图片\\2026" }),
   "shell.open": ({ items: [item] }) => {
     if (item?.kind === "path" && item.path.startsWith("\\\\")) {
       throw new HostError({ code: "notFound", path: item.path });

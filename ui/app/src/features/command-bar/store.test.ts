@@ -1,4 +1,4 @@
-import type { MatchMethod, SearchHit, SearchResults } from "@goodfiles/contracts";
+import type { MatchMethod, SearchFilters, SearchHit, SearchResults } from "@goodfiles/contracts";
 import { GearSix } from "@phosphor-icons/react";
 import { afterEach, expect, test, vi } from "vitest";
 
@@ -22,6 +22,7 @@ import {
   openCommandBar,
   run,
   runCurrent,
+  setConditions,
   setText,
   setup,
   step,
@@ -31,7 +32,12 @@ import {
 interface Request {
   id: number;
   method: string;
-  params: { id: SearchResults["id"]; text: string; items: { path: string }[] };
+  params: {
+    id: SearchResults["id"];
+    text: string;
+    items: { path: string }[];
+    filters: SearchFilters;
+  };
 }
 
 let asked: Request[] = [];
@@ -72,7 +78,13 @@ const sent = (method: string) => asked.filter((request) => request.method === me
 const settle = () => new Promise((resolve) => setTimeout(resolve));
 const names = () =>
   itemsOf(get().groups).map((item) =>
-    item.kind === "file" ? item.name : item.kind === "history" ? item.text : item.title,
+    item.kind === "file"
+      ? item.name
+      : item.kind === "history"
+        ? item.text
+        : item.kind === "action"
+          ? item.id
+          : item.title,
   );
 
 const hit = (name: string, method: MatchMethod = "prefix"): SearchHit => ({
@@ -138,7 +150,7 @@ test("late results of an earlier text are not shown", async () => {
   await answerFiles(["a.txt"], false, files);
   await answerNames([], matches);
   expect(names()).toEqual(["ab.txt"]);
-  expect(get().shown).toBe("ab");
+  expect(get().shown?.text).toBe("ab");
 });
 
 test("the old results stay until the new ones are there", async () => {
@@ -344,6 +356,71 @@ test("closing releases the pictures that are still being loaded", () => {
   pictureSettled("https://thumb/1");
   closeCommandBar();
   expect(last("media.release").params).toEqual({ urls: ["https://thumb/2"] });
+});
+
+test("with a type, only files are searched, also without a text", async () => {
+  openCommandBar();
+  setConditions({ types: ["images"] });
+  expect(last("search.query").params.filters.kinds).toEqual(["image"]);
+  expect(sent("search.matchTexts")).toEqual([]);
+  await answerFiles(["a.txt"]);
+  expect(names()).toEqual(["a.txt"]);
+  setConditions({ types: [] });
+  expect(get().shown).toBeNull();
+});
+
+test("a folder alone is not a search", () => {
+  openCommandBar({ within: "D:\\" });
+  expect(sent("search.query")).toEqual([]);
+  setText("a");
+  expect(last("search.query").params.filters.within).toBe("D:\\");
+});
+
+test("Enter waits for the results of a condition that was just set", async () => {
+  openCommandBar({ text: "a" });
+  await answerFiles(["old.txt"]);
+  await answerNames();
+  setConditions({ within: "D:\\" });
+  runCurrent();
+  expect(sent("shell.open")).toEqual([]);
+  await answerFiles(["new.txt"]);
+  await answerNames();
+  expect(last("shell.open").params.items[0]?.path).toBe("D:\\new.txt");
+});
+
+test("clearing the text keeps the conditions, opening again does not", async () => {
+  openCommandBar({ text: "a", within: "D:\\" });
+  setText("");
+  expect(get().conditions.within).toBe("D:\\");
+  closeCommandBar();
+  openCommandBar();
+  expect(get().conditions.within).toBeNull();
+});
+
+test("nothing found in a folder offers all locations, and Enter alone does not run it", async () => {
+  openCommandBar({ text: "a", within: "D:\\" });
+  await answerFiles([]);
+  await answerNames();
+  expect(names()).toEqual(["searchAll"]);
+  expect(get().current).toBeNull();
+  runCurrent();
+  expect(get().conditions.within).toBe("D:\\");
+  runCurrent("location");
+  expect(get().conditions.within).toBeNull();
+  expect(last("search.query").params).toMatchObject({ text: "a", filters: { within: null } });
+  await answerFiles([]);
+  await answerNames();
+  expect(names()).toEqual([]);
+});
+
+test("the arrow keys choose an action from either end", async () => {
+  openCommandBar({ text: "a", within: "D:\\" });
+  await answerFiles([]);
+  await answerNames();
+  step(-1);
+  expect(get().current).toBe("action:searchAll");
+  runCurrent();
+  expect(get().conditions.within).toBeNull();
 });
 
 const candidates = () =>
