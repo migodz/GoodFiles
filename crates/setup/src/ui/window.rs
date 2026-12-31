@@ -28,7 +28,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{
-    HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_TIMEOUT, WPARAM,
+    COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WAIT_TIMEOUT, WPARAM,
 };
 use windows::Win32::Graphics::Direct2D::ID2D1Factory;
 use windows::Win32::Graphics::Dwm::{
@@ -36,9 +36,10 @@ use windows::Win32::Graphics::Dwm::{
     DwmSetWindowAttribute,
 };
 use windows::Win32::Graphics::Gdi::{
-    BeginPaint, EndPaint, GetMonitorInfoW, HDC, MONITOR_DEFAULTTONEAREST, MONITORINFO,
-    MapWindowPoints, MonitorFromRect, MonitorFromWindow, PAINTSTRUCT, RDW_ALLCHILDREN,
-    RDW_INVALIDATE, RDW_UPDATENOW, REDRAW_WINDOW_FLAGS, RedrawWindow, ScreenToClient,
+    BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetDC, GetMonitorInfoW, HDC,
+    MONITOR_DEFAULTTONEAREST, MONITORINFO, MapWindowPoints, MonitorFromRect, MonitorFromWindow,
+    PAINTSTRUCT, RDW_ALLCHILDREN, RDW_INVALIDATE, RDW_UPDATENOW, REDRAW_WINDOW_FLAGS, RedrawWindow,
+    ReleaseDC, ScreenToClient,
 };
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -89,6 +90,11 @@ const TIP_DELAY: u32 = 500;
 /// is there by then, and nothing has to change on the open window.
 const GRACE: Duration = Duration::from_millis(50);
 
+/// When the program has taken longer than this to get to its window, Windows still reads what the
+/// program needs from the disk. Then the first page would take a second or more, half of it for
+/// showing any window at all. Otherwise the program gets there in a fifth of this.
+const SLOW_START: Duration = Duration::from_millis(250);
+
 /// Leaves a little of the desktop around a window that hardly fits.
 const ROOM: f32 = 0.96;
 
@@ -112,7 +118,7 @@ pub fn run(work: Arc<dyn Work>, arguments: &Arguments) -> Result<u8> {
         OleInitialize(None)?;
     }
     reached("com");
-    let window = Window::open(work, arguments)?;
+    let window = Window::open(work, arguments, environment::running_for() > SLOW_START)?;
     window.show();
     window.run();
     let code = window.exit_code();
@@ -157,8 +163,9 @@ pub struct Window {
 }
 
 impl Window {
-    /// Creates the window, still hidden. The thread must have initialised COM.
-    fn open(work: Arc<dyn Work>, arguments: &Arguments) -> Result<Rc<Self>> {
+    /// Creates the window, still hidden unless the start is `slow`: then it appears at once,
+    /// empty. The thread must have initialised COM.
+    fn open(work: Arc<dyn Work>, arguments: &Arguments, slow: bool) -> Result<Rc<Self>> {
         let language = match &arguments.language {
             Some(name) => Language::named(name),
             None => environment::language(),
@@ -203,12 +210,14 @@ impl Window {
         }
         let theme = fixed_theme.unwrap_or_else(environment::theme);
         let mut folder = Folder::default();
-        paint(
-            &mut folder,
-            &mailbox,
-            scale_of(handle, None, fixed_scale).0,
-            theme,
-        );
+        let (scale, area) = scale_of(handle, None, fixed_scale);
+        paint(&mut folder, &mailbox, scale, theme);
+        if slow {
+            decorate(handle, &theme);
+            place(handle, None, scale, area);
+            show_empty(handle, &theme);
+            reached("background");
+        }
 
         reached("theme");
         let fonts = Fonts::new(language)?;
@@ -282,13 +291,19 @@ impl Window {
         reached("page");
         // SAFETY: plain calls on the window of this thread.
         unsafe {
-            // It appears together with its picture, not empty.
-            self.attribute(DWMWA_CLOAK, &BOOL(1));
-            let _ = ShowWindow(self.handle, SW_SHOWNORMAL);
-            self.draw_now();
-            reached("picture");
-            self.attribute(DWMWA_CLOAK, &BOOL(0));
-            let _ = SetForegroundWindow(self.handle);
+            if IsWindowVisible(self.handle).as_bool() {
+                self.draw_now();
+                reached("picture");
+            } else {
+                // It appears together with its picture, not empty.
+                attribute(self.handle, DWMWA_CLOAK, &BOOL(1));
+                let _ = ShowWindow(self.handle, SW_SHOWNORMAL);
+                reached("shown");
+                self.draw_now();
+                reached("picture");
+                attribute(self.handle, DWMWA_CLOAK, &BOOL(0));
+                let _ = SetForegroundWindow(self.handle);
+            }
         }
         self.measured();
     }
@@ -403,6 +418,8 @@ impl Window {
         self.draw_now();
         #[cfg(any(debug_assertions, feature = "simulate"))]
         let drawn = self.now();
+        // On a computer without a graphics card, Windows itself leaves out pictures, and this
+        // waits for the next one. A timer would only draw what never gets to the screen.
         // SAFETY: a plain call.
         let waited = unsafe { DwmFlush() };
         if waited.is_err() || start.elapsed() < FRAME / 2 {
@@ -509,6 +526,7 @@ impl Window {
             Some(surface) if (surface.width, surface.height) == (width, height) => surface,
             surface => surface.insert(Surface::new(&self.direct2d, width, height)?),
         };
+        reached("surface");
         surface.draw(state.scale, |target| {
             let scene = |view, layout, moment| Scene {
                 view,
@@ -1032,29 +1050,8 @@ impl Window {
             let folder = &mut self.folder.borrow_mut();
             paint(folder, &self.mailbox, state.scale, theme);
         }
-        const DEFAULT_BORDER: u32 = 0xFFFF_FFFF;
-        let border: u32 = match (theme.high_contrast, theme.dark) {
-            (true, _) => DEFAULT_BORDER,
-            // As the windows of the application.
-            (_, true) => 0x003C_3F40,
-            (_, false) => 0xFFFF_FFFE,
-        };
-        self.attribute(DWMWA_USE_IMMERSIVE_DARK_MODE, &BOOL::from(theme.dark));
-        self.attribute(DWMWA_BORDER_COLOR, &border);
+        decorate(self.handle, &theme);
         self.redraw();
-    }
-
-    fn attribute<T>(&self, attribute: DWMWINDOWATTRIBUTE, value: &T) {
-        // SAFETY: callers pass the type that the attribute has. Older versions of Windows
-        // refuse the ones they do not know.
-        unsafe {
-            let _ = DwmSetWindowAttribute(
-                self.handle,
-                attribute,
-                (&raw const *value).cast(),
-                size_of::<T>() as u32,
-            );
-        }
     }
 
     /// Sizes the window for its monitor: where Windows has `moved` it, or in the middle.
@@ -1066,23 +1063,7 @@ impl Window {
             let folder = &mut self.folder.borrow_mut();
             paint(folder, &self.mailbox, scale, state.theme);
         }
-        let (width, height) = pixels(scale);
-        // SAFETY: plain calls on the window of this thread.
-        unsafe {
-            let (side, bottom) = frame(GetDpiForWindow(self.handle).max(96));
-            let (width, height) = (width + 2 * side, height + bottom);
-            let (x, y, still) = match (moved, area) {
-                (Some(moved), _) => (moved.left, moved.top, SET_WINDOW_POS_FLAGS(0)),
-                (None, Some(area)) => (
-                    (area.left + area.right - width) / 2,
-                    (area.top + area.bottom - height) / 2,
-                    SET_WINDOW_POS_FLAGS(0),
-                ),
-                (None, None) => (0, 0, SWP_NOMOVE),
-            };
-            let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | still;
-            let _ = SetWindowPos(self.handle, None, x, y, width, height, flags);
-        }
+        place(self.handle, moved, scale, area);
     }
 
     /// The place of a point on the screen, in the units of the layout.
@@ -1284,6 +1265,77 @@ impl Window {
             drop(state);
             self.redraw();
         }
+    }
+}
+
+/// The colours of the frame around the window, which Windows draws.
+fn decorate(window: HWND, theme: &Theme) {
+    const DEFAULT_BORDER: u32 = 0xFFFF_FFFF;
+    let border: u32 = match (theme.high_contrast, theme.dark) {
+        (true, _) => DEFAULT_BORDER,
+        // As the windows of the application.
+        (_, true) => 0x003C_3F40,
+        (_, false) => 0xFFFF_FFFE,
+    };
+    attribute(
+        window,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
+        &BOOL::from(theme.dark),
+    );
+    attribute(window, DWMWA_BORDER_COLOR, &border);
+}
+
+fn attribute<T>(window: HWND, attribute: DWMWINDOWATTRIBUTE, value: &T) {
+    // SAFETY: callers pass the type that the attribute has. Older versions of Windows refuse the
+    // ones they do not know.
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            window,
+            attribute,
+            (&raw const *value).cast(),
+            size_of::<T>() as u32,
+        );
+    }
+}
+
+/// Sizes the window for its scaling: where Windows has `moved` it, or in the middle of `area`.
+fn place(window: HWND, moved: Option<RECT>, scale: f32, area: Option<RECT>) {
+    let (width, height) = pixels(scale);
+    // SAFETY: plain calls on the window of this thread.
+    unsafe {
+        let (side, bottom) = frame(GetDpiForWindow(window).max(96));
+        let (width, height) = (width + 2 * side, height + bottom);
+        let (x, y, still) = match (moved, area) {
+            (Some(moved), _) => (moved.left, moved.top, SET_WINDOW_POS_FLAGS(0)),
+            (None, Some(area)) => (
+                (area.left + area.right - width) / 2,
+                (area.top + area.bottom - height) / 2,
+                SET_WINDOW_POS_FLAGS(0),
+            ),
+            (None, None) => (0, 0, SWP_NOMOVE),
+        };
+        let flags = SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED | still;
+        let _ = SetWindowPos(window, None, x, y, width, height, flags);
+    }
+}
+
+/// Shows the window with nothing but its background, which needs only what Windows has loaded
+/// for every program.
+fn show_empty(window: HWND, theme: &Theme) {
+    let color = theme.colors.content;
+    // SAFETY: plain calls on the window of this thread; what is created is freed.
+    unsafe {
+        attribute(window, DWMWA_CLOAK, &BOOL(1));
+        let _ = ShowWindow(window, SW_SHOWNORMAL);
+        let mut all = RECT::default();
+        let _ = GetClientRect(window, &mut all);
+        let brush = CreateSolidBrush(COLORREF(u32::from_le_bytes([color.r, color.g, color.b, 0])));
+        let context = GetDC(Some(window));
+        FillRect(context, &all, brush);
+        ReleaseDC(Some(window), context);
+        let _ = DeleteObject(brush.into());
+        attribute(window, DWMWA_CLOAK, &BOOL(0));
+        let _ = SetForegroundWindow(window);
     }
 }
 

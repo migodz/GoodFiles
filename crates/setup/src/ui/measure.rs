@@ -4,10 +4,8 @@
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::{Mutex, PoisonError};
-use windows::Win32::Foundation::{FILETIME, HWND};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, VREFRESH};
-use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
-use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 /// An animation of a page is over by then.
 const TURN: f64 = 400.0;
@@ -131,14 +129,5 @@ fn round(milliseconds: f64) -> f64 {
 }
 
 fn since_start() -> f64 {
-    let number =
-        |time: FILETIME| (u64::from(time.dwHighDateTime) << 32) | u64::from(time.dwLowDateTime);
-    let (mut start, mut a, mut b, mut c) = Default::default();
-    // SAFETY: the values live until the calls return.
-    let now = unsafe {
-        let _ = GetProcessTimes(GetCurrentProcess(), &mut start, &mut a, &mut b, &mut c);
-        GetSystemTimePreciseAsFileTime()
-    };
-    // In units of 100 nanoseconds.
-    number(now).saturating_sub(number(start)) as f64 / 10_000.0
+    super::environment::running_for().as_secs_f64() * 1000.0
 }

@@ -53,7 +53,7 @@ fn complete(window: &Window) {
 fn opened(work: Arc<dyn Work>, name: &str, language: &str, test: impl FnOnce(&Window)) {
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     unsafe { OleInitialize(None).unwrap() };
-    let window = Window::open(work, &arguments(name, language)).unwrap();
+    let window = Window::open(work, &arguments(name, language), false).unwrap();
     window.show();
     window.state.borrow_mut().still = false;
     test(&window);
@@ -347,6 +347,29 @@ fn the_window_does_not_wait_for_a_slow_disk() {
     });
 }
 
+#[test]
+fn a_slow_start_shows_the_window_before_its_page() {
+    let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
+    unsafe { OleInitialize(None).unwrap() };
+    let window = Window::open(simulated("install"), &arguments("install", "en"), true).unwrap();
+    let place = || {
+        let mut place = RECT::default();
+        unsafe { GetWindowRect(window.handle, &mut place) }.unwrap();
+        place
+    };
+    let before = place();
+    assert!(unsafe { IsWindowVisible(window.handle) }.as_bool());
+    assert!(before.right > before.left);
+    assert_eq!(window.state.borrow().drawn, 0);
+    window.show();
+    complete(&window);
+    assert_eq!(place(), before);
+    assert!(window.state.borrow().drawn > 0);
+    assert_eq!(window.focused(), Some(Action::Begin));
+    let _ = unsafe { DestroyWindow(window.handle) };
+    WINDOW.with(|cell| cell.take());
+}
+
 fn shown_tip(window: &Window) -> Option<Hint> {
     window.state.borrow().tip.as_ref().map(|(hint, ..)| *hint)
 }
@@ -432,7 +455,7 @@ fn a_measurement_runs_by_itself() {
     line.test.measure = Some(file.clone());
     let _alone = ALONE.lock().unwrap_or_else(PoisonError::into_inner);
     unsafe { OleInitialize(None).unwrap() };
-    let window = Window::open(simulated("install"), &line).unwrap();
+    let window = Window::open(simulated("install"), &line, false).unwrap();
     window.show();
     window.run();
     WINDOW.with(|cell| cell.take());
@@ -441,6 +464,11 @@ fn a_measurement_runs_by_itself() {
     let written: serde_json::Value = serde_json::from_str(&written).unwrap();
     assert!(written["startToFirstFrameMs"].as_f64().unwrap() > 0.0);
     assert!(written["startToFirstPageMs"].as_f64().unwrap() > 0.0);
+    let steps = written["start"].as_array().unwrap();
+    for step in ["window", "fonts", "direct2d", "controls", "picture"] {
+        let found = steps.iter().find(|one| one["step"] == step);
+        assert!(found.unwrap()["ms"].as_f64().unwrap() > 0.0, "{step}");
+    }
     assert!(written["turns"]["intervalMs"]["count"].as_u64().unwrap() > 0);
 }
 

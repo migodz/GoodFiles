@@ -283,11 +283,12 @@ cargo build --release --features simulate -p gf-setup
 goodfiles-setup --simulate install --measure times.json
 ```
 
-`startToFirstFrameMs` 与 `startToFirstPageMs` 为从进程启动到窗口出现、到首个页面完整显示的时间，`turns` 与 `progress` 为换页和进度变化期间的帧间隔（`intervalMs`）与绘制时间（`drawingMs`）。Wine 中的结果不能作为依据。
+`startToFirstFrameMs` 与 `startToFirstPageMs` 为从进程启动到首次显示内容、到首个页面完整显示的时间，`turns` 与 `progress` 为换页和进度变化期间的帧间隔（`intervalMs`）、绘制时间（`drawingMs`）与绘制后等待 Windows 显示的时间（`waitingMs`）。`start` 依次列出启动的各个步骤，以及从进程启动到该步骤完成的时间。Wine 中的结果不能作为依据。
 
 ### 窗口
 
 - 窗口出现之前，界面线程不读写文件，也不解码图片。检查安装状态与绘制文件夹图形各使用一个线程。窗口最多等待 50 毫秒，仍未完成时先显示窗口，内容随后淡入。
+- 重新启动 Windows 后首次运行时，系统组件须从磁盘读取，启动时间为平时的数倍。进程启动 250 毫秒后仍未创建窗口时，先显示只有底色的窗口，再准备字体与绘图组件。
 - 系统设置为减少动画时，所有内容直接显示。
 
 更改 `crates/setup/messages` 后，运行 `crates/setup/assets/fonts/subset.py` 重新生成字体；更改标志后，运行 `installer/icon/make.py` 重新生成图标。
