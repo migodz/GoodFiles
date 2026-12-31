@@ -134,15 +134,21 @@ interface SwitchRowProps {
   busy?: boolean;
   /** Command that changes the same, for its shortcut. */
   command?: string;
+  height?: number;
 }
 
 export function SwitchRow(props: SwitchRowProps) {
-  const { name, checked, onChange, unavailable, busy = false, command } = props;
+  const { name, checked, onChange, unavailable, busy = false, command, height } = props;
   const { t } = useText();
   const control = `${name}.switch`;
   const shortcut = useShortcut(command);
   return (
-    <SettingRow name={name} control={control} disabled={Boolean(unavailable)}>
+    <SettingRow
+      name={name}
+      control={control}
+      disabled={Boolean(unavailable)}
+      {...(height !== undefined && { height })}
+    >
       {shortcut && (
         <span className={css.keys}>
           <Keys shortcut={shortcut} />
@@ -170,7 +176,10 @@ interface SettingProps {
 }
 
 /** A switch for a stored setting. Like all of them, it is not there while the setting is not. */
-export function SwitchSetting({ setting, ...row }: SettingProps & { command?: string }) {
+export function SwitchSetting({
+  setting,
+  ...row
+}: SettingProps & { command?: string; height?: number }) {
   const checked = useSetting<boolean | undefined>(setting);
   if (checked === undefined) return null;
   return <SwitchRow {...row} checked={checked} onChange={(on) => void setSetting(setting, on)} />;
@@ -186,15 +195,23 @@ interface ChoiceProps<T extends string> extends SettingProps {
   options: readonly Option<T>[];
 }
 
-/** A list to choose from, for a stored setting. `numeric` stores numbers. */
-export function SelectSetting<T extends string>(props: ChoiceProps<T> & { numeric?: boolean }) {
-  const { name, setting, options, unavailable, numeric } = props;
+interface SelectProps<T extends string> extends ChoiceProps<T> {
+  /** Stores numbers. */
+  numeric?: boolean;
+  /** A button that belongs to the setting, on the left of the list. */
+  before?: ReactNode;
+}
+
+/** A list to choose from, for a stored setting. */
+export function SelectSetting<T extends string>(props: SelectProps<T>) {
+  const { name, setting, options, unavailable, numeric, before } = props;
   const { t } = useText();
   const value = useSetting<T | number | undefined>(setting);
   const note = useNote(name, unavailable);
   if (value === undefined) return null;
   return (
     <SettingRow name={name} disabled={Boolean(unavailable)}>
+      {before && <div className={css.before}>{before}</div>}
       <div className={css.select}>
         <Select
           label={t(`${name}.title`)}

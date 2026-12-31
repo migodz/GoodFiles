@@ -47,13 +47,16 @@ export function cutFor(parts: Parts, room: number, widthOf: (text: string) => nu
 
 let context: CanvasRenderingContext2D | null = null;
 
-/** Measures without a layout for every try. */
-export function cutAround(line: HTMLElement, parts: Parts): Cut {
+/** Tells how wide a text is in the font of an element, without a layout for every try. */
+export function widthIn(element: Element): (text: string) => number {
   context ??= document.createElement("canvas").getContext("2d");
   const pen = context;
-  if (!pen) return { page: parts.page.length, from: 0 };
-  const { fontWeight, fontSize, fontFamily } = getComputedStyle(line);
+  if (!pen) return () => 0;
+  const { fontWeight, fontSize, fontFamily } = getComputedStyle(element);
   pen.font = `${fontWeight} ${fontSize} ${fontFamily}`;
-  // Not all of it, because the browser rounds.
-  return cutFor(parts, line.clientWidth - 1, (text) => pen.measureText(text).width);
+  return (text) => pen.measureText(text).width;
 }
+
+export const cutAround = (line: HTMLElement, parts: Parts): Cut =>
+  // Not all of it, because the browser rounds.
+  cutFor(parts, line.clientWidth - 1, widthIn(line));

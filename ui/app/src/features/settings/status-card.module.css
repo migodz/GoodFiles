@@ -1,0 +1,65 @@
+.card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 70px;
+  margin-top: 12px;
+  padding: 12px 16px 12px 20px;
+  gap: 8px 16px;
+  border-radius: var(--radius-menu);
+  background: var(--surface-well);
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--text-secondary);
+}
+
+.icon[data-tone="success"] {
+  color: var(--success);
+}
+
+.icon[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.title,
+.summary {
+  margin: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.title {
+  font-weight: 600;
+}
+
+.summary {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Backgrounds are gone there. */
+@media (forced-colors: active) {
+  .card {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}

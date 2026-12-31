@@ -1,0 +1,30 @@
+.folder {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  gap: 12px;
+}
+
+.folder:has(+ .folder) {
+  height: 45px;
+  border-bottom: 1px solid var(--line);
+}
+
+.count {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-variant-numeric: tabular-nums;
+}
+
+.folder[data-missing] {
+  color: var(--text-tertiary);
+}
+
+.folder[data-missing] > :first-child {
+  opacity: 0.5;
+}
+
+.add:not(:first-child) {
+  margin-top: 4px;
+}

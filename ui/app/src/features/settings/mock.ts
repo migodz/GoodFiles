@@ -3,6 +3,8 @@ import { HostError } from "../../core/bridge";
 import { shortcutOf } from "../../core/commands";
 import type { MockHandlers } from "../../core/mock";
 import { startParams } from "../../core/params";
+import { activityHandlers } from "./mock-activity";
+import { indexHandlers } from "./mock-index";
 
 /** Settings of features that may not be there yet, to see the page as a whole. */
 const everySetting = {
@@ -61,13 +63,15 @@ addEventListener(
 );
 
 /** States in which no page is left out. */
-const EVERY = ["every-setting", "cache-in-use"];
+const EVERY = /^(every-setting|cache-in-use|(index|history|apps)-.*)$/;
 const STORED = "settings";
 const stored = (): Record<string, unknown> => JSON.parse(sessionStorage.getItem(STORED) ?? "{}");
 
 export default {
+  ...indexHandlers,
+  ...activityHandlers,
   "settings.get": () => ({
-    values: { ...(EVERY.includes(startParams.state ?? "") && everySetting), ...stored() },
+    values: { ...(EVERY.test(startParams.state ?? "") && everySetting), ...stored() },
   }),
   // Kept until the tab of the browser is closed, so that a reload works like a new start.
   "settings.set": ({ values }) => {

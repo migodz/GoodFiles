@@ -3,6 +3,7 @@ import type { Integration } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError } from "../../core/bridge";
 import { showError } from "../../core/notice";
+import { oneAtATime } from "./one-at-a-time";
 
 type Key = keyof Integration;
 
@@ -22,16 +23,8 @@ export const useIntegration = create<State>(() => ({
 }));
 const { getState, setState } = useIntegration;
 
-/**
- * One after the other: a change always sends all values, and has to know what became of the
- * change before.
- */
-let last: Promise<unknown> = Promise.resolve();
-function next<T>(work: () => Promise<T>): Promise<T> {
-  const done = last.then(work);
-  last = done.catch(() => undefined);
-  return done;
-}
+/** A change always sends all values, and has to know what became of the change before. */
+const next = oneAtATime();
 
 async function read(): Promise<void> {
   try {

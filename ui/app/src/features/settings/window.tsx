@@ -6,13 +6,28 @@ import {
   ScrollArea,
   useMoreBelow,
 } from "@goodfiles/kit";
-import { X } from "@phosphor-icons/react";
-import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { ArrowLeft, X } from "@phosphor-icons/react";
+import {
+  type ComponentType,
+  type KeyboardEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { flushSync } from "react-dom";
 import { shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { Navigation } from "./navigation";
 import { isRecording } from "./recording";
-import { closeSettings, PANEL, sectionTitle, setQuery, useSettingsWindow } from "./store";
+import {
+  closeSettings,
+  closeSubpage,
+  PANEL,
+  sectionTitle,
+  setQuery,
+  useSettingsWindow,
+} from "./store";
 import css from "./window.module.css";
 
 export function SettingsWindow() {
@@ -62,6 +77,12 @@ export function SettingsWindow() {
       if (isRecording()) return;
       input?.focus();
       input?.select();
+    } else if (
+      shortcutOf(event.nativeEvent) === "Alt+Left" &&
+      useSettingsWindow.getState().subpage
+    ) {
+      event.preventDefault();
+      goBack();
     } else keepTabInside(event);
   };
   const outside = (event: { target: unknown; currentTarget: unknown }) =>
@@ -89,38 +110,53 @@ export function SettingsWindow() {
   );
 }
 
+/** Back to the page, as it was left. */
+function goBack(): void {
+  const from = useSettingsWindow.getState().subpage?.from;
+  // What had the keyboard can take it only once it is on screen again.
+  flushSync(closeSubpage);
+  from?.focus({ preventScroll: true });
+}
+
 function Page() {
   const { t } = useText();
   const section = useSettingsWindow((state) => state.section);
+  const Section = useSettingsWindow((state) => section && state.pages[section]);
+  const subpage = useSettingsWindow((state) => state.subpage);
+  const header = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    // What opened it is out of sight now.
+    if (subpage) header.current?.querySelector("button")?.focus({ preventScroll: true });
+  }, [subpage]);
   if (!section) return null;
   return (
     <div className={css.page}>
-      <header className={css.header}>
+      <header ref={header} className={css.header}>
+        {subpage && (
+          <IconButton icon={ArrowLeft} label={t("settings.back")} size={16} onClick={goBack} />
+        )}
         <h2 id={`${PANEL}-title`} className={css.title}>
-          {t(sectionTitle(section))}
+          {t(subpage?.title ?? sectionTitle(section))}
         </h2>
         <IconButton icon={X} label={t("settings.close")} size={16} onClick={closeSettings} />
       </header>
-      <Content key={section} section={section} />
+      <div id={PANEL} role="tabpanel" aria-labelledby={`${PANEL}-title`} className={css.panel}>
+        {/* Stays below the other one, where it was scrolled to. */}
+        <Content key={section} Shown={Section || undefined} hidden={subpage !== null} />
+        {subpage && <Content Shown={subpage.Page} />}
+      </div>
     </div>
   );
 }
 
-function Content({ section }: { section: string }) {
-  const Section = useSettingsWindow((state) => state.pages[section]);
+function Content({ Shown, hidden }: { Shown: ComponentType | undefined; hidden?: boolean }) {
   const scroller = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
   const more = useMoreBelow(scroller, end);
   // Not drawn again when the end comes into sight.
-  const page = useMemo(() => Section && <Section />, [Section]);
+  const page = useMemo(() => Shown && <Shown />, [Shown]);
   return (
-    <div
-      id={PANEL}
-      role="tabpanel"
-      aria-labelledby={`${PANEL}-title`}
-      className={css.panel}
-      data-more={more || undefined}
-    >
+    <div className={css.view} data-more={more || undefined} hidden={hidden}>
       <ScrollArea scroller={scroller} className={css.content}>
         {page}
         <div ref={end} className={css.end} />

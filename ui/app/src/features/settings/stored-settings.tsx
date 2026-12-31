@@ -15,7 +15,7 @@ interface Props<N extends StoredName = StoredName> {
 }
 type WithChoices = StoredName & keyof typeof choices;
 
-export const StoredSwitch = (props: Props & { command?: string }) => (
+export const StoredSwitch = (props: Props & { command?: string; height?: number }) => (
   <SwitchSetting {...props} setting={storedAs[props.name]} />
 );
 
