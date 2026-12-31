@@ -237,9 +237,13 @@ test("a merge asked for with letters and Enter takes the tag that was typed", as
 test("the notice about a deletion waits for the keyboard", async ({ page }) => {
   await page.clock.install({ time: new Date("2026-12-30T10:20") });
   await open(page);
-  await page.getByRole("region").getByRole("button", { name: "Delete tag" }).click();
+  await page.getByRole("region").getByRole("button", { name: "Delete tag" }).press("Enter");
+  await expect(names(page)).toHaveText(ORDER.slice(1));
+  // The list has the keyboard again before that.
+  await expect(page.locator(":focus")).toHaveCount(1);
   const undo = page.getByRole("button", { name: "Undo" });
   await undo.focus();
+  await expect(page.locator(":focus-visible")).toHaveText("Undo");
   await page.clock.runFor(20_000);
   await expect(undo).toBeFocused();
 });
