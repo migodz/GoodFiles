@@ -41,28 +41,27 @@ impl Text {
     /// [`tokens`] would leave more out of a table only because models split numbers.
     pub fn limit(&mut self, longest: usize) {
         let thirds = |c: char| if c >= '\u{2E80}' { 3 } else { 1 };
-        let mut all = 0;
+        let mut left = longest;
         let end = self.paragraphs.iter().position(|paragraph| {
-            all += paragraph.text.chars().map(thirds).sum::<usize>() / 3 + 1;
-            all > longest
+            let size = paragraph.text.chars().map(thirds).sum::<usize>() / 3 + 1;
+            let fits = size <= left;
+            left = if fits { left - size } else { left };
+            !fits
         });
         let Some(end) = end else {
             return;
         };
-        self.paragraphs.truncate(end.max(1));
         self.truncated = true;
-        if end == 0
-            && let Some(first) = self.paragraphs.first_mut()
-        {
-            let mut all = 0;
-            let cut = first.text.char_indices().find(|(at, c)| {
-                all += thirds(*c);
-                *at > 0 && all >= longest * 3
-            });
-            if let Some((cut, _)) = cut {
-                first.text.truncate(cut);
-            }
-        }
+        // A text file without line breaks is a single paragraph.
+        let text = &mut self.paragraphs[end].text;
+        let mut all = 0;
+        let cut = text.char_indices().find(|(at, c)| {
+            all += thirds(*c);
+            all >= left * 3 && (*at > 0 || end > 0)
+        });
+        text.truncate(cut.map_or(text.len(), |(at, _)| at));
+        let kept = end + usize::from(!text.is_empty());
+        self.paragraphs.truncate(kept);
     }
 }
 
