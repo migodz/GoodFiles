@@ -569,6 +569,32 @@ fn a_file_that_the_system_had_moved_away_is_put_back() {
 }
 
 #[test]
+fn recovering_leaves_alone_what_this_run_has_begun() {
+    let scratch = Scratch::new("just begun");
+    let path = scratch.write("a.jpg", &photo("one"));
+    let originals = &scratch.saver.originals;
+    let beside = Beside::new(&path).unwrap();
+    let copy = Beside::new(&path).unwrap();
+    let plan = Plan {
+        path: &path,
+        beside: &beside,
+        before: Contents::of(&photo("one")),
+        after: Contents::of(b"new"),
+        made: None,
+    };
+    originals.begin(plan).unwrap();
+    originals.begin_copy(&path, &copy).unwrap();
+    for beside in [&beside, &copy] {
+        std::fs::write(&beside.temporary, b"new").unwrap();
+    }
+    originals.recover();
+    assert!(beside.temporary.exists() && copy.temporary.exists());
+    let scratch = scratch.again();
+    scratch.saver.originals.recover();
+    assert_eq!(scratch.names(), ["a.jpg"]);
+}
+
+#[test]
 fn a_file_that_changes_while_it_is_saved_is_left_alone() {
     let scratch = Scratch::new("changing");
     for (step, name) in [
