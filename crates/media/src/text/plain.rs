@@ -21,7 +21,9 @@ pub fn read(file: impl Read, text: &mut Text) -> Result<(), Stop> {
 
 /// Every line is a paragraph, however the lines end.
 pub fn add(contents: &str, text: &mut Text) -> Result<(), Stop> {
-    for line in contents.split(['\n', '\r', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}']) {
+    let lines = contents.split(['\n', '\r', '\u{0C}', '\u{85}', '\u{2028}', '\u{2029}']);
+    for (count, line) in lines.enumerate() {
+        text.after(count)?;
         text.add(line)?;
     }
     Ok(())

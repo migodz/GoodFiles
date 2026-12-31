@@ -173,6 +173,14 @@ impl<'a> Text<'a> {
         Ok(())
     }
 
+    /// Like [`Text::go_on`] for each of many short steps, of which this many are done.
+    fn after(&mut self, steps: usize) -> Result<(), Full> {
+        match steps % 4096 {
+            4095 => self.go_on(),
+            _ => Ok(()),
+        }
+    }
+
     /// Keeps what stands before the damage. Everything else that went wrong ends reading.
     fn damaged_by(&mut self, stop: Stop) -> Result<(), Stop> {
         match stop {

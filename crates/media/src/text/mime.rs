@@ -63,7 +63,7 @@ pub fn read(file: impl Read, text: &mut Text) -> Result<(), Stop> {
 }
 
 fn message(bytes: &[u8], depth: usize, text: &mut Text) -> Result<(), Stop> {
-    let part = Part::of(bytes);
+    let part = Part::of(bytes, text)?;
     for name in ["subject", "from", "to", "cc"] {
         let value = part.header(name);
         // What browsers write into a saved page.
@@ -81,10 +81,14 @@ struct Part<'a> {
 }
 
 impl<'a> Part<'a> {
-    fn of(bytes: &'a [u8]) -> Self {
+    fn of(bytes: &'a [u8], text: &mut Text) -> Result<Self, Stop> {
         let mut headers: Vec<(String, String)> = Vec::new();
         let mut rest = bytes;
-        while !rest.is_empty() {
+        for count in 0.. {
+            if rest.is_empty() {
+                break;
+            }
+            text.after(count)?;
             let end = rest.iter().position(|byte| *byte == b'\n');
             let (line, after) = rest.split_at(end.map_or(rest.len(), |end| end + 1));
             rest = after;
@@ -102,10 +106,10 @@ impl<'a> Part<'a> {
                 headers.push((name.to_ascii_lowercase(), value.trim().to_owned()));
             }
         }
-        Self {
+        Ok(Self {
             headers,
             body: rest,
-        }
+        })
     }
 
     fn header(&self, name: &str) -> String {
@@ -135,7 +139,7 @@ impl<'a> Part<'a> {
         if kind.starts_with("multipart/")
             && let Some(boundary) = boundary
         {
-            let parts = parts(self.body, &boundary);
+            let parts = parts(self.body, &boundary, text)?;
             // The same contents in several formats.
             if kind == "multipart/alternative"
                 && let Some(plain) = parts.iter().find(|p| p.kind("").0 == "text/plain")
@@ -166,28 +170,30 @@ impl<'a> Part<'a> {
     }
 }
 
-fn parts<'a>(body: &'a [u8], boundary: &str) -> Vec<Part<'a>> {
+fn parts<'a>(body: &'a [u8], boundary: &str, text: &mut Text) -> Result<Vec<Part<'a>>, Stop> {
     let mark = format!("--{boundary}");
     let mut parts = Vec::new();
     // What stands before the first boundary is for old programs.
     let mut start = None;
     let mut at = 0;
-    for line in body.split_inclusive(|byte| *byte == b'\n') {
+    let lines = body.split_inclusive(|byte| *byte == b'\n');
+    for (count, line) in lines.enumerate() {
+        text.after(count)?;
         if line.starts_with(mark.as_bytes()) {
             if let Some(start) = start.replace(at + line.len()) {
-                parts.push(Part::of(&body[start..at]));
+                parts.push(Part::of(&body[start..at], text)?);
             }
             if line[mark.len()..].starts_with(b"--") {
-                return parts;
+                return Ok(parts);
             }
         }
         at += line.len();
     }
     // Cut off.
     if let Some(start) = start {
-        parts.push(Part::of(&body[start..]));
+        parts.push(Part::of(&body[start..], text)?);
     }
-    parts
+    Ok(parts)
 }
 
 /// Resolves `=?utf-8?B?…?=` in a header.

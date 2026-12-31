@@ -425,6 +425,36 @@ fn a_mark_tells_more_about_the_encoding_than_the_page() {
     }
 }
 
+/// The application ends a process that is silent for a while, and takes the file for damaged.
+#[test]
+fn long_files_with_little_text_do_not_look_like_a_process_that_hangs() {
+    const COUNT: usize = 200_000;
+    let mail = format!("Subject: a\n{}\n\nb", "X-A: \u{E9}\n".repeat(COUNT));
+    let parts = format!(
+        "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n\n{}",
+        "\n".repeat(COUNT)
+    );
+    let xml = format!(
+        "<office:document>{}</office:document>",
+        "<a/>".repeat(COUNT)
+    );
+    let page = format!("<html>{}", "<b>".repeat(COUNT));
+    let lines = "\n".repeat(COUNT);
+    let calls = std::cell::Cell::new(0);
+    let alive = || calls.set(calls.get() + 1);
+    let check = |name, read: &dyn Fn(&mut Text) -> Result<(), Stop>| {
+        calls.set(0);
+        let mut text = Text::new(&alive, Trouble::default(), Duration::MAX);
+        read(&mut text).unwrap();
+        assert!(calls.get() >= COUNT / 5000, "{name}: {}", calls.get());
+    };
+    check("headers", &|text| mime::read(mail.as_bytes(), text));
+    check("parts", &|text| mime::read(parts.as_bytes(), text));
+    check("XML", &|text| open::read_flat(&xml, text));
+    check("page", &|text| html::read(page.as_bytes(), text));
+    check("lines", &|text| plain::read(lines.as_bytes(), text));
+}
+
 #[test]
 fn a_mail_without_the_line_that_says_so_is_recognised_by_its_name() {
     let mail = "From: a@example.com\r\nSubject: =?utf-8?B?5a2j5bqm?=\r\n\r\nPrices: 5\r\n";

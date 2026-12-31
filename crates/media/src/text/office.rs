@@ -158,7 +158,7 @@ fn comments(xml: &str, text: &mut Text) -> Result<(), Stop> {
     let mut contents = String::new();
     let mut authors: Vec<String> = Vec::new();
     let mut is_copy = false;
-    events(xml, |event| {
+    visit(xml, text, |event, text| {
         match event {
             Event::Start(element) => {
                 if matches!(element.local_name().as_ref(), "author" | "text") {
@@ -179,6 +179,7 @@ fn comments(xml: &str, text: &mut Text) -> Result<(), Stop> {
         }
         Ok(())
     })
+    .map(drop)
 }
 
 /// Names of the categories and series of a chart.
@@ -187,7 +188,7 @@ fn chart_names(xml: &str, text: &mut Text) -> Result<(), Stop> {
     let mut is_name = false;
     // Every series repeats the categories.
     let mut seen = HashSet::new();
-    events(xml, |event| {
+    visit(xml, text, |event, text| {
         match event {
             Event::Start(element) => {
                 is_name |= element.local_name().as_ref() == "strCache";
@@ -205,6 +206,7 @@ fn chart_names(xml: &str, text: &mut Text) -> Result<(), Stop> {
         }
         Ok(())
     })
+    .map(drop)
 }
 
 /// Parts with the slides, in the order in which they are shown.
@@ -266,7 +268,7 @@ pub fn office_text(xml: &str, text: &mut Text) -> Result<(), Stop> {
     let mut skip = Skip::default();
     let mut within = false;
     let mut contents = String::new();
-    let whole = visit(xml, |event| {
+    let whole = visit(xml, text, |event, text| {
         // Text that was deleted or moved away, copies of text boxes for old versions, slide
         // numbers, and how characters are read.
         if skip.covers(event, &["del", "moveFrom", "Fallback", "fld", "w:rt"]) {

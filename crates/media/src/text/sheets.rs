@@ -158,7 +158,7 @@ pub fn read_flat(xml: &str, text: &mut Text) -> Result<(), Stop> {
     let mut number = 0;
     let mut row = Row::default();
     let mut contents = None;
-    let whole = visit(xml, |event| {
+    let whole = visit(xml, text, |event, text| {
         match event {
             Event::Start(element) => match element.local_name().as_ref() {
                 "Worksheet" => {

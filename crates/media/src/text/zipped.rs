@@ -174,14 +174,27 @@ pub fn xml_of(bytes: Vec<u8>) -> String {
     }
 }
 
-/// Calls `visit` for every event. Damaged XML gives what stands before the damage, because
-/// that is still worth finding.
+/// Calls `visitor` for every event of a short part, such as a list of others. Damaged XML gives
+/// what stands before the damage, because that is still worth finding.
 pub fn events(xml: &str, visitor: impl FnMut(&Event) -> Result<(), Stop>) -> Result<(), Stop> {
-    visit(xml, visitor).map(drop)
+    walk(xml, visitor).map(drop)
 }
 
-/// Like [`events`], and tells whether the XML is whole.
-pub fn visit(xml: &str, mut visitor: impl FnMut(&Event) -> Result<(), Stop>) -> Result<bool, Stop> {
+/// Like [`events`] for a part of any length, and tells whether the XML is whole.
+pub fn visit(
+    xml: &str,
+    text: &mut Text,
+    mut visitor: impl FnMut(&Event, &mut Text) -> Result<(), Stop>,
+) -> Result<bool, Stop> {
+    let mut count = 0;
+    walk(xml, |event| {
+        text.after(count)?;
+        count += 1;
+        visitor(event, text)
+    })
+}
+
+fn walk(xml: &str, mut visitor: impl FnMut(&Event) -> Result<(), Stop>) -> Result<bool, Stop> {
     let mut reader = Reader::from_str(xml);
     let config = reader.config_mut();
     config.expand_empty_elements = true;
