@@ -4,7 +4,6 @@
 // then belong in `later`, and what commands do in `laterRun`, see later.tsx.
 import type { Icon } from "@phosphor-icons/react";
 import type { ComponentType } from "react";
-import { partOf } from "./later";
 import type { Place, PlaceKind } from "./navigation";
 
 /** Anything that tells when it changed, such as a zustand store. */
@@ -29,7 +28,7 @@ interface Sometimes {
 interface CommandBase {
   /** `<feature>.<name>`. Its title is the message `<feature>.command.<name>`. */
   id: string;
-  /** Only what is on screen at the start, such as in a toolbar. For others see `Feature.icons`. */
+  /** From `laterIcons`, unless it is on screen at the start, such as in a toolbar. */
   icon?: Icon;
   /** Default shortcuts, for example `Ctrl+Shift+F`. People can change them. */
   shortcuts?: readonly string[];
@@ -95,11 +94,6 @@ export interface ScreenState {
 export interface Feature {
   id: string;
   commands?: readonly CommandSpec[];
-  /**
-   * Icons of commands that only menus and the command bar show, by command. They are read after
-   * the start: `icons: () => import("./icons").then((m) => m.icons)`.
-   */
-  icons?: () => Promise<Readonly<Record<string, Icon>>>;
   pages?: { [K in PlaceKind]?: ComponentType<{ place: Extract<Place, { kind: K }> }> };
   slots?: { [S in Slot]?: ComponentType };
   folderViews?: readonly FolderView[];
@@ -118,16 +112,6 @@ let installed: readonly Feature[] = [];
 /** Called once by `main.tsx`, before anything else of the core is used. */
 export function installFeatures(found: readonly Feature[]): void {
   installed = found.toSorted((a, b) => a.id.localeCompare(b.id));
-  for (const { id, commands = [], icons } of installed) {
-    if (!icons) continue;
-    partOf(async () => {
-      for (const [name, icon] of Object.entries(await icons())) {
-        const command = commands.find((each) => each.id === name);
-        if (!command) throw new Error(`${id} has an icon for ${name}, but no such command`);
-        command.icon = icon;
-      }
-    });
-  }
 }
 
 export const features = (): readonly Feature[] => installed;

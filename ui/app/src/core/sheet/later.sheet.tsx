@@ -1,9 +1,10 @@
 // Not for screenshots: ui/app/e2e/later.spec.ts decides here when something is there.
 import { Button } from "@goodfiles/kit";
+import { Copy } from "@phosphor-icons/react";
 import { create } from "zustand";
 import { runCommand } from "../commands";
 import { installFeatures } from "../feature";
-import { later, laterRun } from "../later";
+import { later, laterIcons, laterRun } from "../later";
 import { useNotice } from "../notice";
 
 const useSheet = create(() => ({ shown: false, count: 0, ran: "" }));
@@ -23,16 +24,25 @@ const Part = later<{ name: string }>(
   () => useSheet.setState({ shown: false }),
 );
 
+const icon = laterIcons(async () => {
+  await wait("icon");
+  return { Copy };
+});
+const CopyLater = icon("Copy");
+
 installFeatures([
   {
     id: "sheet",
     commands: [
       {
         id: "sheet.run",
-        run: laterRun(async () => {
-          await wait("run");
-          return () => useSheet.setState(({ count, ran }) => ({ ran: `${ran}${count};` }));
-        }),
+        run: laterRun(
+          async () => {
+            await wait("run");
+            return (count: number) => useSheet.setState(({ ran }) => ({ ran: `${ran}${count};` }));
+          },
+          () => useSheet.getState().count,
+        ),
       },
     ],
   },
@@ -50,6 +60,9 @@ export default function LaterSheet() {
       <output aria-label="Count">{count}</output>
       <output aria-label="Ran">{ran}</output>
       {shown && <Part name="Part" />}
+      <span data-testid="icon">
+        <CopyLater size={18} />
+      </span>
       {problem && <p role="alert">Problem</p>}
     </>
   );

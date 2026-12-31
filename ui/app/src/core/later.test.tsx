@@ -1,10 +1,14 @@
-import type { Icon } from "@phosphor-icons/react";
+import type { Icon, IconProps } from "@phosphor-icons/react";
+import { forwardRef } from "react";
 import { renderToString } from "react-dom/server";
 import { beforeEach, expect, test, vi } from "vitest";
-import { defineFeature, installFeatures } from "./feature";
-import { later, laterRun, readAhead } from "./later";
+import { later, laterIcons, laterRun, readAhead } from "./later";
 
 const Hello = ({ name }: { name: string }) => <p>{name}</p>;
+
+const Go: Icon = forwardRef<SVGSVGElement, IconProps>(({ size }, ref) => (
+  <svg ref={ref} width={size} data-go />
+));
 
 /** Lets one quiet moment after the other pass until all is read, and counts what was read. */
 async function readAll() {
@@ -64,23 +68,27 @@ test("a part that is added after all were read is read as well", async () => {
 });
 
 test("what was read ahead runs within the call, and its failure is passed on", async () => {
-  const run = vi.fn((fails: boolean) => {
-    if (fails) throw new Error("no");
+  const run = vi.fn((target: string) => {
+    if (target === "b") throw new Error("no");
   });
-  const command = laterRun(async () => run);
+  let selected = "a";
+  const command = laterRun(
+    async () => run,
+    () => selected,
+  );
   await readAll();
-  const done = command(false);
-  expect(run).toHaveBeenCalledTimes(1);
+  const done = command();
+  expect(run.mock.calls).toEqual([["a"]]);
   await done;
-  await expect(command(true)).rejects.toThrow("no");
+  selected = "b";
+  await expect(command()).rejects.toThrow("no");
 });
 
-test("icons of commands are read ahead", async () => {
-  const command = { id: "test.go", run: () => undefined };
-  const Go = (() => null) as unknown as Icon;
-  installFeatures([
-    defineFeature({ id: "test", commands: [command], icons: async () => ({ "test.go": Go }) }),
-  ]);
+test("an icon keeps its place until it is read", async () => {
+  const GoLater = laterIcons(async () => ({ Go }))("Go");
+  expect(renderToString(<GoLater size={18} className="x" />)).toBe(
+    '<svg width="18" height="18" class="x" aria-hidden="true"></svg>',
+  );
   await readAll();
-  expect(command).toMatchObject({ icon: Go });
+  expect(renderToString(<GoLater size={18} />)).toBe('<svg width="18" data-go="true"></svg>');
 });
