@@ -18,9 +18,8 @@ impl Scratch {
         tags
     }
 
-    /// With nothing in the recycle bin.
     fn clean(&self) {
-        self.saver.originals.clean(|| Some(Default::default()));
+        self.saver.originals.clean();
     }
 
     /// Number and bytes.

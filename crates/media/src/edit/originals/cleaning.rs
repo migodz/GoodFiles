@@ -1,29 +1,20 @@
 //! Removes originals that nothing can be restored with any more.
 //!
-//! An original stays as long as a file may belong to it: one that was made of it, that
-//! somebody has changed since, or whose place is not known. It also stays while its file is in
-//! the recycle bin, or while an edit can be undone or done again, which ends with the
-//! application. Whatever cannot be found out keeps it.
+//! There is no limit for the originals. Only two things let one go by itself, and only when no
+//! other file needs it: its picture is again what it was, and that can no longer be undone,
+//! which ends with the application; or its picture was deleted here for good. Everything else
+//! is for the user to decide, with [`Originals::clear`].
 //!
-//! Two things the user decides: a picture that is deleted here for good takes its original with
-//! it, unless another file needs that, and [`Originals::clear`] removes everything.
+//! So an original stays for a file that somebody has changed since, or whose place is not known.
+//! It also stays for one that went to the recycle bin, even when it is no longer there: another
+//! program may have put it anywhere, which looks the same as deleting it for good.
 
 use super::following::is_gone;
-use super::{BACKUP, DATABASE, Originals, SESSION, names_in, now_ms, place_of};
+use super::{BACKUP, DATABASE, Originals, SESSION, names_in, place_of};
 use gf_contracts::{ErrorCode, ErrorInfo, path_from_text};
 use rusqlite::{Connection, params};
 use std::collections::HashSet;
 use std::path::{Component, Path, PathBuf};
-
-/// A file that was deleted a moment ago may not be in the list of the recycle bin yet.
-const JUST_NOW: i64 = 24 * 60 * 60 * 1000;
-
-/// A line about a deleted file.
-struct Deleted {
-    id: i64,
-    place: String,
-    length: u64,
-}
 
 /// How many originals there are, and how much space they take.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -33,25 +24,11 @@ pub struct Usage {
 }
 
 impl Originals {
-    /// `recycled` returns the places of everything in the recycle bin, see `place_of`, and
-    /// `None` when it does not know them. Takes a while, so it is for when nothing else is to
-    /// be done.
-    pub fn clean(&self, recycled: impl FnOnce() -> Option<HashSet<String>>) {
-        if !self.is_alone() {
-            return;
+    /// Takes a while, so it is for when nothing else is to be done.
+    pub fn clean(&self) {
+        if self.is_alone() {
+            self.remove_without(&self.purged());
         }
-        let mut gone = self.deleted(2, now_ms() - JUST_NOW);
-        if !gone.is_empty() {
-            match recycled() {
-                Some(bin) => gone.retain(|one| {
-                    let mut at = Path::new(&one.place).ancestors();
-                    !at.any(|at| at.to_str().is_some_and(|at| bin.contains(at)))
-                }),
-                None => gone.clear(),
-            }
-        }
-        gone.extend(self.deleted(3, i64::MAX));
-        self.remove_without(&gone);
     }
 
     /// Whether no other run of the application may need what this one does not know about.
@@ -59,30 +36,23 @@ impl Originals {
         self.exist() && self.with(|_| Ok(())).is_ok() && self.lock().session.is_some()
     }
 
-    /// Files that were deleted until this time and are not there again.
-    fn deleted(&self, state: i32, until: i64) -> Vec<Deleted> {
-        let deleted = self.with(|database| {
+    /// The lines about files that were deleted here for good and are not there again.
+    fn purged(&self) -> HashSet<i64> {
+        let purged = self.with(|database| {
             let mut find = database.prepare(
-                "SELECT id, place, length FROM files
-                 WHERE state = ?1 AND place IS NOT NULL AND ended <= ?2",
+                "SELECT id, place, length FROM files WHERE state = 3 AND place IS NOT NULL",
             )?;
-            let lines = find.query_map(params![state, until], |row| {
-                Ok(Deleted {
-                    id: row.get(0)?,
-                    place: row.get(1)?,
-                    length: row.get::<_, i64>(2)?.cast_unsigned(),
-                })
-            })?;
-            lines.collect::<rusqlite::Result<Vec<_>>>()
+            let lines = find.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+            lines.collect::<rusqlite::Result<Vec<(i64, String, i64)>>>()
         });
-        let mut deleted = deleted.unwrap_or_default();
-        deleted.retain(|one| !is_back(Path::new(&one.place), one.length));
-        deleted
+        let purged = purged.unwrap_or_default().into_iter();
+        let purged =
+            purged.filter(|(_, place, length)| !is_back(Path::new(place), length.cast_unsigned()));
+        purged.map(|(id, ..)| id).collect()
     }
 
     /// Removes every original that no file needs but these.
-    fn remove_without(&self, gone: &[Deleted]) {
-        let gone: HashSet<i64> = gone.iter().map(|one| one.id).collect();
+    fn remove_without(&self, gone: &HashSet<i64>) {
         let _ = self.change(|database| {
             // One of them may be the copy of an edited file.
             if Self::has_new(database)? {
@@ -90,7 +60,7 @@ impl Originals {
             }
             // Nothing is looked up meanwhile, because the database is locked.
             let used = self.used().keys().copied().collect();
-            forget_unneeded(database, used, &gone)
+            forget_unneeded(database, used, gone)
         });
         self.remove_unused();
     }
@@ -126,7 +96,7 @@ impl Originals {
         if !self.is_alone() {
             return;
         }
-        let gone = self.deleted(3, i64::MAX);
+        let gone = self.purged();
         if !gone.is_empty() {
             self.remove_without(&gone);
         }

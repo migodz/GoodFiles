@@ -31,19 +31,15 @@ use gf_contracts::media::{
     ApplyEdit, CancelEdit, Convert, EditFrame, EditTask, EditedImage, GetEditFrame, GetEditResults,
     GetHistogram, ImageEdit, RestoreOriginal, SuggestEdit, UndoEdit,
 };
-use gf_contracts::ops::{
-    GetRecycled, ItemsChanged, ListOperations, OperationKind, OperationStep, RecycledItem,
-    RecycledQuery,
-};
-use gf_contracts::{Empty, ErrorCode, ErrorInfo, ItemRef, TaskId, path_from_text};
+use gf_contracts::ops::{ItemsChanged, ListOperations, OperationKind, OperationStep};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo, ItemRef, TaskId};
 use gf_runtime::{Builder, CancelToken, Context, Result};
 use gf_worker::{Failure, Profile, Workers};
 use isolated::{Look, Looked, Made, Make, Wanted};
-use originals::{Originals, place_of};
+use originals::Originals;
 use preview::Viewer;
 pub use save::Seen;
 use save::{Painter, Saver, Work};
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -141,7 +137,7 @@ impl Edits {
             while !ending.is_cancelled() {
                 match context.upgrade() {
                     Some(context) if context.quiet_for() >= QUIET => {
-                        return originals.clean(|| recycled(&context, &ending));
+                        return originals.clean();
                     }
                     Some(_) => {}
                     None => return,
@@ -235,23 +231,6 @@ fn deletes(context: &Context, task: TaskId) -> bool {
             && one.operation.kind == OperationKind::DeletePermanently
             && one.step != OperationStep::Undo
     })
-}
-
-/// The places of everything in the recycle bin. `None` when that is not known.
-fn recycled(context: &Context, ending: &CancelToken) -> Option<HashSet<String>> {
-    let mut places = HashSet::new();
-    let mut after = None;
-    loop {
-        ending.check().ok()?;
-        let page = context.call::<GetRecycled>(RecycledQuery { limit: 200, after });
-        let page = page.ok()?;
-        let place = |item: &RecycledItem| place_of(&path_from_text(&item.original_path));
-        places.extend(page.items.iter().map(place));
-        after = page.next;
-        if after.is_none() {
-            return Some(places);
-        }
-    }
 }
 
 /// The part of an address after `edit=`. `None` when it is not a valid edit.
