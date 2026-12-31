@@ -3,7 +3,7 @@ import { Button, IconButton, Keys, keysText, tip } from "@goodfiles/kit";
 import { PencilSimple } from "@phosphor-icons/react";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { useText } from "../../core/environment";
-import { showNotice } from "../../core/notice";
+import { notify } from "../../core/notice";
 import { Recorder } from "./recorder";
 import type { Problem } from "./recording";
 import css from "./shortcut-control.module.css";
@@ -110,7 +110,7 @@ export function useShortcutControl(options: Options): {
       } else stop(place.current?.contains(document.activeElement) ?? false);
     }
     // Somebody has gone on, and no longer looks here.
-    else if (refused) showNotice({ kind: "error", text: texts[refused] });
+    else if (refused) notify({ kind: "error", text: texts[refused] });
     return refused;
   };
   const propose = async (next: readonly string[]) => {

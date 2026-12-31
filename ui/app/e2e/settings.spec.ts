@@ -273,8 +273,15 @@ for (const [lang, words] of [
       await expect(marks.first()).toHaveText(new RegExp(word, "i"));
       const seen = await marks.evaluateAll((all) =>
         all.map((mark) => {
-          const line = mark.closest("[data-where]")?.getBoundingClientRect();
-          return mark.getBoundingClientRect().right <= (line?.right ?? 0);
+          const line = mark.closest("[data-where]");
+          if (!line) return false;
+          const { right } = mark.getBoundingClientRect();
+          const rest = document.createRange();
+          rest.selectNodeContents(line);
+          rest.setStartAfter(mark);
+          // The browser puts its ellipsis into the line, in the place of what does not fit.
+          const dots = rest.toString() && line.scrollWidth > line.clientWidth ? 10 : 0;
+          return right + dots <= line.getBoundingClientRect().right;
         }),
       );
       expect(seen, word).not.toContain(false);
@@ -337,18 +344,35 @@ test("a language that cannot be read says so and changes nothing", async ({ page
   await expect(page.locator("html")).toHaveAttribute("lang", "zh-CN");
 });
 
-test("a notice stays while the mouse is on it", async ({ page }) => {
+test("a notice in front of the settings stays while the mouse is on it", async ({ page }) => {
   await page.clock.install();
-  await start(page, { settings: "settings.appearance", state: "disk-full" });
-  await dialog(page).getByText("深色").click();
-  const notice = dialog(page).getByRole("alert");
+  await start(page, { settings: "settings.preview" });
+  await dialog(page).getByRole("button", { name: "清除缓存" }).click();
+  await page.clock.runFor(1000);
+  const notice = dialog(page).getByRole("log").getByText("缓存已清除");
   await notice.hover();
   await page.clock.runFor(20_000);
   // Not visible alone: it is that also on its way out.
-  await expect(notice).toHaveAttribute("data-open");
+  await expect(dialog(page).locator("[data-kind='success']")).not.toHaveAttribute("data-leaving");
   await page.mouse.move(5, 5);
   await page.clock.runFor(20_000);
   await expect(notice).toBeHidden();
+});
+
+test("a result that is cut shows its text also with the keyboard, every time", async ({ page }) => {
+  await start(page, { ...appearance, lang: "en" });
+  await search(page).fill("sign-in");
+  const name = page.getByRole("option").locator("[data-tip]").first();
+  await expect(name).toBeVisible();
+  const text = (await name.getAttribute("data-tip")) ?? "";
+  const tooltip = page.locator("[popover][aria-hidden]").filter({ hasText: text });
+  const all = await page.getByRole("option").count();
+  for (let turn = 0; turn < 2; turn++) {
+    for (let i = 0; i < all; i++) await page.keyboard.press("ArrowDown");
+    await expect(tooltip).toBeVisible();
+    await page.keyboard.press("Shift");
+    await expect(tooltip).toBeHidden();
+  }
 });
 
 test("what has the keyboard is never under the faded end", async ({ page }) => {

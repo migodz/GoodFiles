@@ -46,4 +46,9 @@
   .line {
     display: none;
   }
+
+  /* Inside, or the other button would cover it. */
+  .split > button[aria-expanded="true"] {
+    outline-offset: -4px;
+  }
 }

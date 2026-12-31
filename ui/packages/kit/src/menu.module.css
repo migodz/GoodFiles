@@ -9,6 +9,10 @@
   width: 272px;
 }
 
+.panel {
+  padding: 6px;
+}
+
 /* It appears at once, and goes at once. */
 .next,
 .next:popover-open {

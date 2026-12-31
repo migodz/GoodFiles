@@ -1,11 +1,12 @@
 // The right half of the bar: what the current item is.
-import type { FileKind, Preview as Media } from "@goodfiles/contracts";
+import type { FileKind, ItemRef, Preview as Media } from "@goodfiles/contracts";
 import { FileGlyph, FolderArt } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { useLocations } from "../../core/locations";
+import { askUntil } from "../../core/requests";
 import type { FileItem, Item } from "./items";
 import { pictureAsked, pictureSettled, releasePictures } from "./pictures";
 import { fullDate, parentFolder, placeText, shortName } from "./place-text";
@@ -49,6 +50,8 @@ interface Shown {
   type: FileKind;
   media: Media;
   address: string | null;
+  /** Of a folder, once everything inside is counted. */
+  contents?: { items: number; bytes: number } | undefined;
 }
 
 const NONE: Media = { kind: "none" };
@@ -64,9 +67,30 @@ function addressOf(media: Media): string | null {
   return media.kind === "pages" ? `${media.url}/1?w=${pixels(PAGE_WIDTH)}` : null;
 }
 
+async function measure(item: ItemRef, left: AbortSignal): Promise<Shown["contents"]> {
+  const sums = await askUntil(
+    left,
+    (measure) => call("browse.measure", { measure, items: [item] }),
+    (measure) => call("browse.stopMeasure", { measure }),
+  ).catch(() => null);
+  return sums ? { items: sums.files + sums.folders, bytes: sums.bytes } : undefined;
+}
+
 /** `null` once nobody waits for it any more. */
 async function load({ path, type }: FileItem, left: AbortSignal): Promise<Shown | null> {
-  const media = await call("media.preview", { item: { kind: "path", path } }).catch(() => NONE);
+  const item: ItemRef = { kind: "path", path };
+  if (type === "folder") {
+    const contents = await measure(item, left);
+    return left.aborted ? null : { path, type, media: NONE, address: null, contents };
+  }
+  const media = await askUntil(
+    left,
+    (request) => call("media.preview", { item, request }),
+    (request) => call("media.cancelPreview", { request }),
+  ).then(
+    ({ preview }) => preview,
+    () => NONE,
+  );
   if (left.aborted) return null;
   const address = addressOf(media);
   if (!address) return { path, type, media, address };
@@ -145,6 +169,7 @@ function FilePreview({ item, open }: { item: FileItem; open: boolean }) {
   const { path, name, type, size, modifiedMs } = item;
   const { shown, late } = useMedia(item, open);
   const media = shown?.path === path ? shown.media : null;
+  const contents = shown?.path === path ? shown.contents : null;
   // A folder is drawn at once, and in the same place, so that it can also fade like the others.
   const drawn = type === "folder" ? { type, media: NONE, address: null } : shown;
   const state = type === "folder" || media ? "ready" : late ? "waiting" : "old";
@@ -168,9 +193,9 @@ function FilePreview({ item, open }: { item: FileItem; open: boolean }) {
           {type !== "folder" && size !== null && (
             <Detail name={t("command-bar.size")}>{bytes(size)}</Detail>
           )}
-          {media?.kind === "folder" && (
+          {contents && (
             <Detail name={t("command-bar.contents")}>
-              {t("command-bar.itemsSize", { count: media.items, size: bytes(media.bytes) })}
+              {t("command-bar.itemsSize", { count: contents.items, size: bytes(contents.bytes) })}
             </Detail>
           )}
         </dl>
