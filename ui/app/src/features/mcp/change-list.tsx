@@ -7,6 +7,7 @@ import {
   memo,
   type ReactNode,
   useCallback,
+  useDeferredValue,
   useId,
   useLayoutEffect,
   useRef,
@@ -47,8 +48,13 @@ function useOneStop(first: string) {
 const keyOf = (row: ProposedChange | Group): string =>
   "id" in row ? `change-${row.id}` : `group-${row.items[0]?.id}`;
 
+/** More than there is room for. The dialog opens with them, and has the others right after that. */
+const FIRST = 16;
+const soonAll = <T,>(rows: readonly T[], isAll: boolean) => (isAll ? rows : rows.slice(0, FIRST));
+
 /** Every change of the request, by the folder that it goes to. */
 export function ChangeList({ review, chosen, onChange }: Props) {
+  const isAll = useDeferredValue(true, false);
   const { groups, folders, renames } = review;
   const scroller = useRef<HTMLDivElement>(null);
   const all = [...groups.flatMap((group) => [group, ...group.items]), ...folders, ...renames];
@@ -88,7 +94,7 @@ export function ChangeList({ review, chosen, onChange }: Props) {
           {/* biome-ignore lint/a11y/noStaticElementInteractions: keys for the boxes in it */}
           <div onKeyDown={onKeyDown} onFocus={onFocus}>
             <Thumbs value={thumbs}>
-              {groups.map((group) => (
+              {soonAll(groups, isAll).map((group) => (
                 <section key={keyOf(group)} className={css.group}>
                   <FolderRow
                     target={group.target}
@@ -100,12 +106,12 @@ export function ChangeList({ review, chosen, onChange }: Props) {
                     onStop={setStop}
                     onPress={onPress}
                   />
-                  {group.items.map((item) => (
+                  {soonAll(group.items, isAll).map((item) => (
                     <MoveRow key={item.id} {...rowOf(item)} />
                   ))}
                 </section>
               ))}
-              {folders.map((folder) => {
+              {soonAll(folders, isAll).map((folder) => {
                 const { on, problem, ...row } = rowOf(folder);
                 return (
                   <section key={folder.id} className={css.group}>
@@ -120,7 +126,7 @@ export function ChangeList({ review, chosen, onChange }: Props) {
                   </section>
                 );
               })}
-              {renames.map((item) => (
+              {soonAll(renames, isAll).map((item) => (
                 <RenameRow key={item.id} {...rowOf(item)} />
               ))}
             </Thumbs>
