@@ -169,6 +169,8 @@ pub struct Originals {
     /// Originals that this run has looked up or made. A task may still need them, or undoing
     /// it. Only changed while the database is locked.
     used: Mutex<HashSet<i64>>,
+    /// Exchanges and copies that this run has begun, which are not to be recovered from.
+    own: Mutex<HashSet<i64>>,
     looking: following::Looking,
 }
 
@@ -230,6 +232,7 @@ impl Originals {
             changes: AtomicU64::new(0),
             remembered: Mutex::default(),
             used: Mutex::default(),
+            own: Mutex::default(),
             looking: following::Looking::default(),
         }
     }
@@ -278,7 +281,15 @@ impl Originals {
             File::create(self.folder.join("in-use"))
         };
         let session = create().map_err(|error| failed(&error))?;
-        if session.try_lock().is_ok() {
+        // One that is just ending lets go of it in a moment.
+        let mut free = session.try_lock().is_ok();
+        for _ in 0..10 {
+            if !free {
+                std::thread::sleep(Duration::from_millis(10));
+                free = session.try_lock().is_ok();
+            }
+        }
+        if free {
             state.session = Some(session);
             for file in names_in(&self.undo_folder()) {
                 let _ = std::fs::remove_file(file);
@@ -316,6 +327,10 @@ impl Originals {
         });
         self.lock().changed = true;
         result
+    }
+
+    fn own(&self) -> MutexGuard<'_, HashSet<i64>> {
+        self.own.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn used(&self) -> MutexGuard<'_, HashSet<i64>> {
@@ -568,6 +583,7 @@ impl Originals {
                 };
                 let pending =
                     insert_pending(database, plan.path, plan.beside, Some(&exchange), file)?;
+                self.own().insert(pending);
                 Ok((pending, file))
             })
         };
@@ -602,7 +618,11 @@ impl Originals {
 
     /// Notes a copy, of which a crash leaves at most a temporary file.
     pub fn begin_copy(&self, path: &Path, beside: &Beside) -> Result<Begun, ErrorInfo> {
-        let pending = self.change(|database| insert_pending(database, path, beside, None, None))?;
+        let pending = self.change(|database| {
+            let pending = insert_pending(database, path, beside, None, None)?;
+            self.own().insert(pending);
+            Ok(pending)
+        })?;
         Ok(Begun {
             pending,
             file: None,
@@ -682,7 +702,9 @@ impl Originals {
             // The other one may be in the middle of it.
             return;
         }
-        for (begun, path, beside) in pending.unwrap_or_default() {
+        let mut pending = pending.unwrap_or_default();
+        pending.retain(|(begun, ..)| !self.own().contains(&begun.pending));
+        for (begun, path, beside) in pending {
             self.recover_one(&begun, &path, &beside);
         }
     }
