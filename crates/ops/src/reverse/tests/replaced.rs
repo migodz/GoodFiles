@@ -60,16 +60,13 @@ fn count(folder: &Path) -> usize {
 }
 
 fn each(test: impl Fn(Mode, bool, Lost, &str) + Sync) {
-    let test = &test;
-    std::thread::scope(|scope| {
-        for mode in [Mode::Copy, Mode::Move] {
-            for drives in [false, true] {
-                for lost in [Lost::Replaced, Lost::Purged] {
-                    let what = format!("{mode:?}, drives {drives}, {lost:?}");
-                    scope.spawn(move || test(mode, drives, lost, &what));
-                }
-            }
-        }
+    let ways = [Lost::Replaced, Lost::Purged].map(|lost| [(false, lost), (true, lost)]);
+    let all = [Mode::Copy, Mode::Move]
+        .into_iter()
+        .flat_map(|mode| ways.into_iter().flatten().map(move |way| (mode, way)));
+    side_by_side(all, |(mode, (drives, lost))| {
+        let what = format!("{mode:?}, drives {drives}, {lost:?}");
+        test(mode, drives, lost, &what);
     });
 }
 
@@ -264,58 +261,55 @@ fn doing_it_again_replaces_nothing_for_good() {
 #[test]
 fn a_bin_with_little_room_loses_nothing_that_comes_back() {
     let with_bin = |case: &&Case| case.mode.is_some();
-    std::thread::scope(|scope| {
-        for case in CASES.iter().filter(with_bin) {
-            scope.spawn(move || {
-                let mut refused = 0;
-                let mut done = 0;
-                for limit in 0..120 {
-                    let mut place = case.place();
-                    let before = place.tree();
-                    let contents = place.contents();
-                    case.carry_out(&place);
-                    let after = place.tree();
-                    place.limit = Some(limit);
-                    let mut now = &after;
-                    for redo in [false, true, false] {
-                        let what = format!("{}, limit {limit}, redo {redo}", case.name);
-                        let result = try_turn(&place, redo).unwrap();
-                        assert_eq!(place.contents(), contents, "{what}");
-                        let bin = place.beside("bin");
-                        for item in fs::read_dir(bin).unwrap() {
-                            let name = item.unwrap().file_name();
-                            assert!(!name.to_string_lossy().starts_with('~'), "{what}");
-                        }
-                        let wanted = if redo { &after } else { &before };
-                        match result {
-                            Ok(errors) if errors.is_empty() => {
-                                done += 1;
-                                now = wanted;
-                                assert_eq!(place.tree(), *now, "{what}");
-                            }
-                            Ok(errors) => {
-                                refused += 1;
-                                assert!(redo, "{what}");
-                                assert_eq!(errors[0].code, ErrorCode::NoRecycleBin, "{what}");
-                                break;
-                            }
-                            Err(error) => {
-                                refused += 1;
-                                assert_eq!(error.code, ErrorCode::NoRecycleBin, "{what}");
-                                assert_eq!(place.tree(), *now, "{what}");
-                                break;
-                            }
-                        }
+    side_by_side(CASES.iter().filter(with_bin), |case| {
+        let mut refused = 0;
+        let mut done = 0;
+        for limit in 0..120 {
+            let mut place = case.place();
+            let before = place.tree();
+            let contents = place.contents();
+            place.limit = Some(1000);
+            case.carry_out(&place);
+            let after = place.tree();
+            place.limit = Some(limit);
+            let mut now = &after;
+            for redo in [false, true, false] {
+                let what = format!("{}, limit {limit}, redo {redo}", case.name);
+                let result = try_turn(&place, redo).unwrap();
+                assert_eq!(place.contents(), contents, "{what}");
+                let bin = place.beside("bin");
+                for item in fs::read_dir(bin).unwrap() {
+                    let name = item.unwrap().file_name();
+                    assert!(!name.to_string_lossy().starts_with('~'), "{what}");
+                }
+                let wanted = if redo { &after } else { &before };
+                match result {
+                    Ok(errors) if errors.is_empty() => {
+                        done += 1;
+                        now = wanted;
+                        assert_eq!(place.tree(), *now, "{what}");
+                    }
+                    Ok(errors) => {
+                        refused += 1;
+                        assert!(redo, "{what}");
+                        assert_eq!(errors[0].code, ErrorCode::NoRecycleBin, "{what}");
+                        break;
+                    }
+                    Err(error) => {
+                        refused += 1;
+                        assert_eq!(error.code, ErrorCode::NoRecycleBin, "{what}");
+                        assert_eq!(place.tree(), *now, "{what}");
+                        break;
                     }
                 }
-                assert!(
-                    refused > 0 || case.name == "folder to another drive",
-                    "{}",
-                    case.name
-                );
-                assert!(done > 0, "{}", case.name);
-            });
+            }
         }
+        assert!(
+            refused > 0 || case.name == "folder to another drive",
+            "{}",
+            case.name
+        );
+        assert!(done > 0, "{}", case.name);
     });
 }
 
@@ -323,48 +317,46 @@ fn a_bin_with_little_room_loses_nothing_that_comes_back() {
 #[test]
 fn a_crash_with_little_room_in_the_bin_loses_nothing() {
     let with_bin = |case: &&Case| case.mode.is_some();
-    std::thread::scope(|scope| {
-        for case in CASES.iter().filter(with_bin) {
-            scope.spawn(move || {
-                // The least with which it works.
-                let limit = (0..200).find(|limit| {
-                    let mut place = case.place();
-                    case.carry_out(&place);
-                    place.limit = Some(*limit);
-                    [false, true]
-                        .iter()
-                        .all(|redo| try_turn(&place, *redo) == Some(Ok(vec![])))
-                });
-                for redo in [false, true] {
-                    for step in 1.. {
-                        let mut place = case.place();
-                        let contents = place.contents();
-                        case.carry_out(&place);
-                        place.limit = limit;
-                        let what = format!("{}, redo {redo}, step {step}", case.name);
-                        if redo {
-                            turn(&place, false, &what);
-                        }
-                        let disk = place.failing(step, Fault::Crash);
-                        let journal = place.journal_unrecovered(disk.clone());
-                        let next = if redo {
-                            journal.redoable()
-                        } else {
-                            journal.undoable()
-                        };
-                        let (kind, mut work) = reversal(next.unwrap().unwrap(), redo);
-                        let _ = attempt(&mut work, &disk, &journal, kind, None);
-                        drop(journal);
-                        drop(place.journal(place.disk()));
-                        let told = place.tree();
-                        assert_eq!(place.contents(), contents, "{what}: {told:#?}");
-                        assert_eq!(count_aside(&place), 0, "{what}");
-                        if !disk.reached() {
-                            break;
-                        }
-                    }
+    side_by_side(CASES.iter().filter(with_bin), |case| {
+        // The least with which it works.
+        let limit = (0..200).find(|limit| {
+            let mut place = case.place();
+            place.limit = Some(1000);
+            case.carry_out(&place);
+            place.limit = Some(*limit);
+            [false, true]
+                .iter()
+                .all(|redo| try_turn(&place, *redo) == Some(Ok(vec![])))
+        });
+        for redo in [false, true] {
+            for step in 1.. {
+                let mut place = case.place();
+                let contents = place.contents();
+                place.limit = Some(1000);
+                case.carry_out(&place);
+                place.limit = limit;
+                let what = format!("{}, redo {redo}, step {step}", case.name);
+                if redo {
+                    turn(&place, false, &what);
                 }
-            });
+                let disk = place.failing(step, Fault::Crash);
+                let journal = place.journal_unrecovered(disk.clone());
+                let next = if redo {
+                    journal.redoable()
+                } else {
+                    journal.undoable()
+                };
+                let (kind, mut work) = reversal(next.unwrap().unwrap(), redo);
+                let _ = attempt(&mut work, &disk, &journal, kind, None);
+                drop(journal);
+                drop(place.journal(place.disk()));
+                let told = place.tree();
+                assert_eq!(place.contents(), contents, "{what}: {told:#?}");
+                assert_eq!(count_aside(&place), 0, "{what}");
+                if !disk.reached() {
+                    break;
+                }
+            }
         }
     });
 }

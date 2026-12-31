@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 
 /// A folder of its own for each test, with a recycle bin and a journal beside it.
 pub struct Place {
@@ -168,6 +168,45 @@ fn read(root: &Path) -> BTreeMap<String, String> {
         }
     }
     found
+}
+
+/// Checks each of these in a thread of its own, because most of the time goes into waiting for the
+/// disk. In all tests together only as many at once as there are processors: others that measure
+/// time run beside them. Returns how many there were.
+pub fn side_by_side<T: Send>(
+    items: impl IntoIterator<Item = T>,
+    check: impl Fn(T) + Sync,
+) -> usize {
+    static RUNNING: Mutex<usize> = Mutex::new(0);
+    static ENDED: Condvar = Condvar::new();
+    struct Turn;
+    impl Turn {
+        fn wait() -> Self {
+            let most = std::thread::available_parallelism().map_or(4, |count| count.get());
+            let running = RUNNING.lock().unwrap();
+            let mut running = ENDED.wait_while(running, |count| *count >= most).unwrap();
+            *running += 1;
+            Self
+        }
+    }
+    impl Drop for Turn {
+        fn drop(&mut self) {
+            // Also after a check that failed. Nothing panics while this is locked.
+            *RUNNING.lock().unwrap() -= 1;
+            ENDED.notify_one();
+        }
+    }
+    let check = &check;
+    std::thread::scope(|scope| {
+        let start = |item| {
+            scope.spawn(move || {
+                let _turn = Turn::wait();
+                check(item);
+            })
+        };
+        let threads: Vec<_> = items.into_iter().map(start).collect();
+        threads.len()
+    })
 }
 
 /// Counts and notes what an operation reports.

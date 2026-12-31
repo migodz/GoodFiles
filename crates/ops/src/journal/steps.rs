@@ -4,7 +4,7 @@
 use super::Step;
 use crate::disk::faulty::Fault;
 use crate::disk::{Disk, Facts};
-use crate::testing::{Place, Transferring, attempt};
+use crate::testing::{Place, Transferring, attempt, side_by_side};
 use crate::transfer::{Entry, Mode};
 use gf_contracts::ops::Resolution;
 use gf_runtime::Result;
@@ -175,13 +175,12 @@ fn crash_at_each_step(case: &Case, created: i64, ids: bool) {
 
 #[test]
 fn after_a_crash_everything_is_recorded_whatever_the_drive_tells() {
-    std::thread::scope(|scope| {
-        for case in &CASES {
-            for created in [-86_400 * SECOND, -10 * SECOND, 10 * SECOND] {
-                for ids in [true, false] {
-                    scope.spawn(move || crash_at_each_step(case, created, ids));
-                }
-            }
-        }
+    let created = [-86_400 * SECOND, -10 * SECOND, 10 * SECOND];
+    let ways = created.map(|created| [(created, true), (created, false)]);
+    let all = CASES
+        .iter()
+        .flat_map(|case| ways.into_iter().flatten().map(move |way| (case, way)));
+    side_by_side(all, |(case, (created, ids))| {
+        crash_at_each_step(case, created, ids);
     });
 }

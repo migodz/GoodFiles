@@ -1,7 +1,7 @@
 use crate::arrange::{Arrange, Relocation};
 use crate::disk::faulty::Fault;
 use crate::journal::Step;
-use crate::testing::{Place, Transferring, attempt, cancelled_at, reversal};
+use crate::testing::{Place, Transferring, attempt, cancelled_at, reversal, side_by_side};
 use crate::transfer::{Entry, Mode};
 use crate::work::Work;
 use gf_contracts::ops::Resolution;
@@ -178,14 +178,8 @@ fn cases() -> impl Iterator<Item = &'static Case> {
     CASES.iter().filter(fits)
 }
 
-/// All at once, because most of the time goes into waiting for the disk.
 fn for_each_case(test: impl Fn(&'static Case) + Sync) {
-    let count = std::thread::scope(|scope| {
-        let test = &test;
-        let start = |case| scope.spawn(move || test(case));
-        let threads: Vec<_> = cases().map(start).collect();
-        threads.len()
-    });
+    let count = side_by_side(cases(), test);
     assert!(count >= 9, "{count}");
 }
 

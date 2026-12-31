@@ -2,7 +2,7 @@ use super::{Arrange, Relocation};
 use crate::disk::faulty::Fault;
 use crate::effects::Effect;
 use crate::journal::Step;
-use crate::testing::{Place, attempt, cancelled, cancelled_at};
+use crate::testing::{Place, attempt, cancelled, cancelled_at, side_by_side};
 use gf_contracts::ErrorCode;
 use gf_contracts::ops::Resolution;
 use std::collections::BTreeMap;
@@ -401,15 +401,13 @@ fn after_an_error_at_any_step_another_attempt_completes_the_work() {
             None,
         ),
     ];
-    // Side by side, because each step waits for the disk.
-    std::thread::scope(|scope| {
-        for case in cases {
-            let ends = [ErrorKind::PermissionDenied, ErrorKind::StorageFull].map(Some);
-            for end in ends.into_iter().chain([None]) {
-                scope.spawn(move || end_at_each_step(*case, end));
-            }
-        }
-    });
+    let ends = [
+        Some(ErrorKind::PermissionDenied),
+        Some(ErrorKind::StorageFull),
+        None,
+    ];
+    let all = cases.iter().flat_map(|case| ends.map(|end| (*case, end)));
+    side_by_side(all, |(case, end)| end_at_each_step(case, end));
 }
 
 /// Files, new folders, moves, whether folders are drives, and the decision for all conflicts.

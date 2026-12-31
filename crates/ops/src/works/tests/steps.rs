@@ -1,4 +1,5 @@
 use super::*;
+use crate::testing::side_by_side;
 use gf_contracts::ops::ChecksumAlgorithm;
 
 /// Fails to record anything once the disk crashed.
@@ -294,11 +295,8 @@ fn cancelling_ends_every_operation_and_removes_unfinished_work() {
 }
 
 fn each_case(cases: &[Case], check: impl Fn(usize, &Case) + Sync) {
-    std::thread::scope(|scope| {
-        for (number, case) in cases.iter().enumerate() {
-            let check = &check;
-            scope.spawn(move || check(number, case));
-        }
+    side_by_side(cases.iter().enumerate(), |(number, case)| {
+        check(number, case)
     });
 }
 
