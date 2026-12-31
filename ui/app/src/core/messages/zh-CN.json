@@ -1,4 +1,11 @@
 {
+  "common.cancel": "取消",
+  "common.close": "关闭",
+  "common.continue": "继续",
+  "common.done": "完成",
+  "common.retry": "重试",
+  "common.save": "保存",
+  "common.undo": "撤销",
   "error.accessDenied": "没有访问权限。请更改权限，或以管理员身份重试。",
   "error.alreadyExists": "该位置已存在同名项目。请使用其他名称。",
   "error.cancelled": "操作已取消。",
@@ -26,6 +33,7 @@
   "error.unknownCommand": "当前版本不支持该操作。请更新 GoodFiles。",
   "error.unsupported": "不支持此文件或位置。请使用其他应用打开。",
   "error.verificationFailed": "副本与原文件不一致，已删除副本。请重试；如果问题仍然存在，请检查磁盘。",
+  "notice.area": "通知",
   "notice.close": "关闭通知",
   "notice.settingNotSaved": "设置未能保存，已恢复为原来的值。"
 }

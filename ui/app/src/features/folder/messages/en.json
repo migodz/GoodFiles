@@ -35,8 +35,8 @@
   "folder.selected": "{count, plural, one {# item} other {# items}}, {selected} selected",
   "folder.size": "Size",
   "folder.stop": "Stop",
-  "folder.today": "Today {time}",
+  "folder.today": "Today, {time}",
   "folder.view.list": "List",
   "folder.viewBar": "View",
-  "folder.yesterday": "Yesterday {time}"
+  "folder.yesterday": "Yesterday, {time}"
 }

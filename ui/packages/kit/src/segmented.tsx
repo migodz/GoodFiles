@@ -12,13 +12,15 @@ interface Props<T extends string> {
   onChange: (value: T) => void;
   /** The lower one stands beside a picture that is being edited. */
   size?: "small" | "normal";
+  /** As wide as what it stands in. */
+  wide?: boolean;
   /** `id` of an explanation beside it. */
   describedBy?: string;
 }
 
 /** Two to four choices side by side. One stop for Tab, and the arrow keys choose. */
 export function Segmented<T extends string>(props: Props<T>) {
-  const { label, options, value, onChange, size = "normal" } = props;
+  const { label, options, value, onChange, size = "normal", wide } = props;
   const group = useRef<HTMLDivElement>(null);
   const seenAt = useRef<number>(undefined);
   const mark = () => group.current?.querySelector("[data-mark]");
@@ -64,6 +66,7 @@ export function Segmented<T extends string>(props: Props<T>) {
       aria-describedby={props.describedBy}
       className={css.group}
       data-size={size}
+      data-wide={wide || undefined}
       onKeyDown={onKeyDown}
     >
       {options.map((option) => {

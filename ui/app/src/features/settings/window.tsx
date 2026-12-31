@@ -1,17 +1,15 @@
-import { firstField, IconButton, keepTabInside, ScrollArea } from "@goodfiles/kit";
-import { X } from "@phosphor-icons/react";
 import {
-  type KeyboardEvent,
-  type RefObject,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+  firstField,
+  IconButton,
+  keepTabInside,
+  openOnTop,
+  ScrollArea,
+  useMoreBelow,
+} from "@goodfiles/kit";
+import { X } from "@phosphor-icons/react";
+import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { NoticeBar } from "../../core/notice-bar";
 import { Navigation } from "./navigation";
 import { isRecording } from "./recording";
 import { closeSettings, PANEL, sectionTitle, setQuery, useSettingsWindow } from "./store";
@@ -28,17 +26,16 @@ export function SettingsWindow() {
 
   useLayoutEffect(() => {
     const element = dialog.current;
-    if (!element) return;
-    if (open) {
-      if (element.open) return;
-      element.showModal();
-      element
-        .querySelector<HTMLElement>("[role='tab'][aria-selected='true']")
-        ?.focus({ preventScroll: true });
-      return;
-    }
-    element.close();
-    const fading = element.getAnimations().map((animation) => animation.finished);
+    if (!element || !open) return;
+    const close = openOnTop(element);
+    element
+      .querySelector<HTMLElement>("[role='tab'][aria-selected='true']")
+      ?.focus({ preventScroll: true });
+    return close;
+  }, [open]);
+  useLayoutEffect(() => {
+    if (open) return;
+    const fading = dialog.current?.getAnimations().map((animation) => animation.finished) ?? [];
     void Promise.allSettled(fading).then(
       () => useSettingsWindow.getState().open || setDrawn(false),
     );
@@ -86,8 +83,6 @@ export function SettingsWindow() {
         <>
           <Navigation />
           <Page />
-          {/* The one of the page stands behind this window and cannot be reached. */}
-          <NoticeBar />
         </>
       )}
     </dialog>
@@ -132,24 +127,6 @@ function Content({ section }: { section: string }) {
       </ScrollArea>
     </div>
   );
-}
-
-/** Whether the end of the content is still out of sight. */
-function useMoreBelow(
-  scroller: RefObject<HTMLElement | null>,
-  end: RefObject<HTMLElement | null>,
-): boolean {
-  const [more, setMore] = useState(false);
-  useEffect(() => {
-    if (!end.current) return;
-    const observer = new IntersectionObserver(
-      ([entry]) => setMore(entry?.isIntersecting === false),
-      { root: scroller.current },
-    );
-    observer.observe(end.current);
-    return () => observer.disconnect();
-  }, [scroller, end]);
-  return more;
 }
 
 /** Shows the setting that was asked for, and marks it until the next press. */
