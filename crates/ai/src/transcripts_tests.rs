@@ -229,7 +229,7 @@ fn a_recording_that_was_moved_into_a_closed_folder_loses_its_transcript() {
         );
         store
     };
-    world.until(|| world.folder.join("data/transcripts/excluded").exists());
+    world.until(|| seen(&world).contains("private"));
     let store = started(&[&private]);
     assert!(store.get(&at("d.m4a")).is_some() && store.get(&at("b.m4a")).is_some());
     // Opened and closed again while the application did not run.
@@ -253,7 +253,6 @@ fn a_transcript_is_removed_unless_its_recording_is_certainly_elsewhere() {
     fs::rename(world.path("a.m4a"), world.path("c.m4a")).unwrap();
     world.file("a.m4a");
     // Only Windows has drives that may not be connected.
-    let store = world.folder.join("data/transcripts");
     let of_gone = |file: &PathBuf| fs::read_to_string(file).unwrap().contains("b.m4a");
     if cfg!(windows) {
         let file = kept(&world).into_iter().find(of_gone).unwrap();
@@ -264,7 +263,7 @@ fn a_transcript_is_removed_unless_its_recording_is_certainly_elsewhere() {
         fs::remove_file(world.path("b.m4a")).unwrap();
     }
     exclude(&world, "private");
-    world.until(|| store.join("excluded").exists());
+    world.until(|| seen(&world).contains("private"));
     let left = kept(&world);
     assert!(left.len() == 1 && of_gone(&left[0]), "{left:?}");
 }
