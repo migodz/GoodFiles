@@ -18,6 +18,13 @@ export default defineConfig(({ mode }) => ({
     outDir: mode === "mock" ? "dist-mock" : "dist",
     target: "esnext",
     assetsInlineLimit: 0,
+    // What is read later needs its style sheets listed. Listing its scripts as well would make
+    // the start larger and gain little, because they are read from this computer.
+    modulePreload: {
+      polyfill: false,
+      resolveDependencies: (_, files, { hostType }) =>
+        hostType === "html" ? files : files.filter((file) => file.endsWith(".css")),
+    },
   },
   server: { port: 5173, strictPort: true },
   preview: { port: 4173, strictPort: true },

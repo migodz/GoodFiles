@@ -3,6 +3,7 @@ import { largestParts, startChunks, startSize } from "./start-size";
 
 const chunk = (fileName: string, imports: string[] = [], modules: Record<string, number> = {}) => ({
   fileName,
+  facadeModuleId: `/x/ui/app/src/${fileName}`,
   isEntry: fileName === "index.js",
   code: "",
   imports,
@@ -51,7 +52,7 @@ test("a start that is too large fails the build and names the largest parts", ()
   const build = (limit: number) => {
     const said: string[] = [];
     const { generateBundle } = startSize({ limit });
-    if (typeof generateBundle !== "function") throw new Error("not a function");
+    if (typeof generateBundle !== "object") throw new Error("not an object");
     const context = {
       info: (text: string) => said.push(text),
       error: (text: string) => {
@@ -61,10 +62,14 @@ test("a start that is too large fails the build and names the largest parts", ()
     const code = "é".repeat(500);
     const entry = { ...chunk("index.js", [], { "/x/ui/app/src/features/tags/a.tsx": 1000 }), code };
     const later = { ...chunk("later.js"), code };
-    const bundle = { a: { type: "chunk", ...entry }, b: { type: "chunk", ...later } };
-    Reflect.apply(generateBundle, context, [{}, bundle, true]);
+    const text = { ...chunk("messages/en.json"), code: "x".repeat(250) };
+    const bundle = Object.fromEntries(
+      [entry, later, text].map((file) => [file.fileName, { type: "chunk", ...file }]),
+    );
+    Reflect.apply(generateBundle.handler, context, [{}, bundle, true]);
     return said.join();
   };
   expect(build(1000)).toContain("1.0 kB of at most 1.0 kB");
+  expect(build(1000)).toContain("zh-CN 0.0 kB, en 0.3 kB");
   expect(() => build(999)).toThrow(/1\.0 kB {2}features\/tags/);
 });

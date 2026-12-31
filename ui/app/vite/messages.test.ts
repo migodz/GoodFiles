@@ -1,8 +1,8 @@
 import { globSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { Translator } from "@goodfiles/i18n";
+import { type Catalog, Translator } from "@goodfiles/i18n";
 import { expect, test } from "vitest";
-import { parseMessages } from "./messages";
+import { messages, parseMessages } from "./messages";
 
 const source = fileURLToPath(new URL("../src/", import.meta.url));
 
@@ -12,7 +12,7 @@ test.each(["zh-CN", "en"] as const)("parsed messages say the same in %s", (local
   for (const file of files) {
     const texts: Record<string, string> = JSON.parse(readFileSync(source + file, "utf8"));
     // As the build writes it.
-    const parsed = JSON.parse(JSON.stringify(parseMessages(texts)));
+    const parsed = JSON.parse(JSON.stringify(parseMessages(texts, locale)));
     const before = new Translator(locale, texts);
     const after = new Translator(locale, parsed);
     for (const [key, text] of Object.entries(texts)) {
@@ -25,4 +25,36 @@ test.each(["zh-CN", "en"] as const)("parsed messages say the same in %s", (local
       }
     }
   }
+});
+
+test("the locale decides how the time is written", () => {
+  const texts = { at: "{at, time, ::jmm}" };
+  const at = new Date(2026, 0, 2, 22, 5);
+  for (const locale of ["zh-CN", "en"] as const) {
+    const text = new Translator(locale, texts).t("at", { at });
+    expect(new Translator(locale, parseMessages(texts, locale) as Catalog).t("at", { at })).toBe(
+      text,
+    );
+  }
+});
+
+test("a message with a mistake is named", () => {
+  expect(() => parseMessages({ "a.good": "{x}", "a.bad": "{x" }, "en")).toThrow("a.bad");
+});
+
+test("the build fails when the parser is part of the interface", () => {
+  const { generateBundle } = messages();
+  if (typeof generateBundle !== "function") throw new Error("not a function");
+  const build = (...files: string[]) => {
+    const context = {
+      getModuleIds: () => files.map((file) => `/x/node_modules/${file}`),
+      error: (text: string) => {
+        throw new Error(text);
+      },
+    };
+    Reflect.apply(generateBundle, context, [{}, {}, true]);
+  };
+  const parser = "@formatjs/icu-messageformat-parser";
+  build("react/index.js", `${parser}/no-parser.js`);
+  expect(() => build(`${parser}/no-parser.js`, `${parser}/index.js`)).toThrow("again");
 });

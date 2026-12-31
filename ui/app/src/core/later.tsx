@@ -10,6 +10,7 @@ import {
   useState,
 } from "react";
 import { showError } from "./notice";
+import { mark } from "./perf";
 
 interface Part<T> {
   /** Nothing before it was read. */
@@ -64,7 +65,8 @@ function partOf<T>(load: () => Promise<T>): Part<T> {
  * that opening it once more tries again, and nothing appears by surprise. Pages have none.
  *
  * Not for what people type into at once, such as the command bar: keys that are pressed while a
- * part is read are lost.
+ * part is read are lost. Nor for a dialog that opens by itself, for example when a name is taken:
+ * read it first, make sure that it is still wanted, and open it then.
  */
 // `Suspense` would keep a part that is there after 10 ms back for 300 ms.
 export function later<P extends object>(
@@ -105,7 +107,7 @@ export function later<P extends object>(
  *     run: laterRun(() => import("./actions").then((m) => m.moveToRecycleBin), selectedItems)
  */
 export function laterRun<T>(
-  load: () => Promise<(target: T) => unknown>,
+  load: () => Promise<(target: NoInfer<T>) => unknown>,
   target: () => T,
 ): () => Promise<void> {
   const part = partOf(load);
@@ -216,9 +218,12 @@ const isTyping = ({ target, key, ctrlKey, altKey, metaKey, isComposing }: Keyboa
  */
 export function readAhead(quiet: (then: () => void) => void = whenQuiet): void {
   if (quiet === whenQuiet) watchUse();
+  let isFirst = true;
   const next = () => {
     const [read] = waiting;
     if (!read) {
+      if (isFirst) mark("ui:read-ahead");
+      isFirst = false;
       goOn = () => {
         goOn = undefined;
         quiet(next);

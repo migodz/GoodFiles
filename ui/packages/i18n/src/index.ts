@@ -18,8 +18,8 @@ export function resolveLocale(preferred: readonly string[]): Locale {
   return "en";
 }
 
-/** Without any of these, a message is the text itself. The build leaves it as it is. */
-const SYNTAX = /[{}'#]/;
+/** A message that is the text itself. The build leaves it as it is. */
+export const isPlain = (message: string): boolean => !/[{}'#]/.test(message);
 
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 
@@ -57,7 +57,7 @@ export class Translator {
   t = (key: string, values?: MessageValues): string => {
     const message = this.#catalog[key];
     if (message === undefined) return key;
-    if (typeof message === "string" && !SYNTAX.test(message)) return message;
+    if (typeof message === "string" && isPlain(message)) return message;
     let format = this.#formats.get(key);
     if (!format) {
       format = new IntlMessageFormat(message, this.locale, undefined, { ignoreTag: true });
