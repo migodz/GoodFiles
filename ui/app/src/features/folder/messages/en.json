@@ -6,6 +6,7 @@
   "folder.command.clearSelection": "Clear selection",
   "folder.command.refresh": "Refresh",
   "folder.command.selectAll": "Select all",
+  "folder.command.showAsList": "Show as list",
   "folder.command.sortByModified": "Sort by date modified",
   "folder.command.sortByName": "Sort by name",
   "folder.command.sortBySize": "Sort by size",
@@ -35,5 +36,7 @@
   "folder.size": "Size",
   "folder.stop": "Stop",
   "folder.today": "Today, {time}",
+  "folder.view.list": "List",
+  "folder.viewBar": "View",
   "folder.yesterday": "Yesterday, {time}"
 }

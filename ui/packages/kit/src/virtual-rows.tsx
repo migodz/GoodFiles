@@ -10,8 +10,8 @@ import {
 import { flushSync } from "react-dom";
 import css from "./virtual-rows.module.css";
 
-/** Scrolls once for each new object: a row into view, or to a position. */
-export type Reveal = { row: number } | { top: number };
+/** Scrolls once for each new object: a row into view or, with `first`, to the top, or to a position. */
+export type Reveal = { row: number; first?: boolean } | { top: number };
 
 interface Props {
   count: number;
@@ -50,7 +50,7 @@ const SETTLED_MS = 100;
 /**
  * Draws only the rows near the visible part. Rows that leave are reused for rows that enter,
  * so scrolling creates and moves no elements. `--covered-top` and
- * `--covered-bottom` of the `ScrollArea` tell in pixels how much of it is covered by content
+ * `--covered-bottom`, set around them, tell in pixels how much of it is covered by content
  * that stays in place. Not `scroll-padding-top`: with it, the
  * browser scrolls when that content itself receives the keyboard. With another `key` for other
  * content, only the visible rows have to be drawn before that content appears. The same is
@@ -133,7 +133,7 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
       if (view.scrollTop !== before) jumping.current = true;
     };
     if ("top" in reveal) return scrollTo(reveal.top);
-    const style = getComputedStyle(view);
+    const style = getComputedStyle(rows);
     const covered = (edge: string) =>
       Number.parseFloat(style.getPropertyValue(`--covered-${edge}`)) || 0;
     const [from, to] = [covered("top"), view.clientHeight - covered("bottom")];
@@ -142,7 +142,7 @@ export function VirtualRows({ count, rowHeight, renderRow, reveal, overscan = 80
     const bottom = top + rowHeight;
     // The first row also shows what stands above the list.
     if (reveal.row === 0) scrollTo(0);
-    else if (top < from) scrollTo(before + top - from);
+    else if (reveal.first || top < from) scrollTo(before + top - from);
     else if (bottom > to) scrollTo(before + bottom - to);
   }, [reveal, rowHeight]);
 

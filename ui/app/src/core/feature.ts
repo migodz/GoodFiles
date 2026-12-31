@@ -3,7 +3,7 @@
 // The start reads every `index.ts` with all that it imports. Components that are not on screen
 // then belong in `later`, and what commands do in `laterRun`, see later.tsx.
 import type { Icon } from "@phosphor-icons/react";
-import type { ComponentType } from "react";
+import type { ComponentType, RefObject } from "react";
 import type { Place, PlaceKind } from "./navigation";
 
 /** Anything that tells when it changed, such as a zustand store. */
@@ -53,12 +53,28 @@ export type Slot =
   /** Dialogs, menus and anything else above the page. */
   | "overlay";
 
+/**
+ * A way to show the items of a folder, such as the list. It is drawn below the title while the
+ * folder has items; the page around it shows everything else. What it needs is in
+ * `features/folder/items.ts`.
+ */
 export interface FolderView {
-  /** `<feature>.<name>`; the label is the message `<feature>.view.<name>`. */
+  /**
+   * `<feature>.<name>`; the label is the message `<feature>.view.<name>`. The name is also the
+   * value of the setting `folder.defaultView`: `list`, `gallery`, `columns` or `timeline`.
+   */
   id: string;
   icon: Icon;
+  /** From left to right. */
   order: number;
-  component: ComponentType;
+  component: ComponentType<FolderViewProps>;
+}
+
+export interface FolderViewProps {
+  /** Name of the folder, to be read out. */
+  title: string;
+  /** What scrolls: the view, together with the title above it. */
+  scroller: RefObject<HTMLElement | null>;
 }
 
 /** One page of the settings. Any feature can add its own. */

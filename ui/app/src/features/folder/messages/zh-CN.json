@@ -6,6 +6,7 @@
   "folder.command.clearSelection": "取消选择",
   "folder.command.refresh": "刷新",
   "folder.command.selectAll": "全选",
+  "folder.command.showAsList": "以列表显示",
   "folder.command.sortByModified": "按修改日期排序",
   "folder.command.sortByName": "按名称排序",
   "folder.command.sortBySize": "按大小排序",
@@ -35,5 +36,7 @@
   "folder.size": "大小",
   "folder.stop": "停止",
   "folder.today": "今天 {time}",
+  "folder.view.list": "列表",
+  "folder.viewBar": "视图",
   "folder.yesterday": "昨天 {time}"
 }
