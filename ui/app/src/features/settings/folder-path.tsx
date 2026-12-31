@@ -1,6 +1,6 @@
 import { tip } from "@goodfiles/kit";
 import { useRef } from "react";
-import { useFitted } from "./fit";
+import { useFitted, useWidth } from "./fit";
 import css from "./folder-path.module.css";
 import { foldPath } from "./paths";
 
@@ -13,9 +13,8 @@ interface Props {
 /** A path as Windows writes it. Where it does not fit, its middle is left out. */
 export function FolderPath({ path, id }: Props) {
   const box = useRef<HTMLSpanElement>(null);
-  const folded = useFitted(box, path, (room) =>
-    room === Number.POSITIVE_INFINITY ? path : foldPath(path, room),
-  );
+  const say = (room: number) => (room === Number.POSITIVE_INFINITY ? path : foldPath(path, room));
+  const folded = useFitted(box, path, say, useWidth(box));
   return (
     <span ref={box} className={css.path} {...(folded !== null && tip(path))}>
       <span id={id} hidden>

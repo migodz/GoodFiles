@@ -27,7 +27,7 @@ import { shortName } from "../../core/short-name";
 import css from "./activity.module.css";
 import { useMcpStatus } from "./assistants";
 import { momentText } from "./dates";
-import { useFitted } from "./fit";
+import { useFitted, useWidth } from "./fit";
 import { describe, takeBack, useChanges, useJournal } from "./journal";
 import { nameOf } from "./paths";
 
@@ -41,6 +41,7 @@ export default function Activity() {
   const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
+  const width = useWidth(root);
   const [chosen, setCurrent] = useState(0);
   // There are fewer after they were cleared.
   const current = Math.max(0, Math.min(chosen, entries.length - 1));
@@ -143,10 +144,11 @@ export default function Activity() {
           busy={undoing.has(entry.id)}
           undone={entry.undone || undone.has(entry.id)}
           mcp={mcp ?? null}
+          width={width}
         />
       );
     },
-    [entries, current, undoing, undone, mcp],
+    [entries, current, undoing, undone, mcp, width],
   );
 
   const retry = (
@@ -233,9 +235,11 @@ interface RowProps {
   busy: boolean;
   undone: boolean;
   mcp: McpStatus | null;
+  /** Of the whole list. */
+  width: number;
 }
 
-const Row = memo(function Row({ entry, row, current, busy, undone, mcp }: RowProps) {
+const Row = memo(function Row({ entry, row, current, busy, undone, mcp, width }: RowProps) {
   const text = useText();
   const { t } = text;
   const places = useLocations((state) => state.items);
@@ -246,13 +250,15 @@ const Row = memo(function Row({ entry, row, current, busy, undone, mcp }: RowPro
   const what = t(key, values);
   const box = useRef<HTMLSpanElement>(null);
   // Its end can say what was done, so the names in it give way.
-  const fitted = useFitted(box, what, (room) => {
+  const say = (room: number) => {
     const names = Object.entries(values).map(([name, value]) => [
       name,
       typeof value === "string" ? shortName(value, room) : value,
     ]);
     return t(key, Object.fromEntries(names));
-  });
+  };
+  const hasButton = entry.canUndo && !undone;
+  const fitted = useFitted(box, what, say, `${width} ${hasButton}`);
   const { origin } = entry.operation;
   const source = () => {
     if (origin.kind === "user") return t("settings.activity.byYou");
@@ -293,7 +299,7 @@ const Row = memo(function Row({ entry, row, current, busy, undone, mcp }: RowPro
           {t("settings.activity.undone")}
         </span>
       )}
-      {entry.canUndo && !undone && (
+      {hasButton && (
         <span role="gridcell">
           <Button
             tabIndex={-1}

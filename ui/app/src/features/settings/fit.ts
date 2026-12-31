@@ -24,30 +24,41 @@ export function fit(say: Say, width: number, widthOf: (text: string) => number):
   return say(room);
 }
 
-/** What fits into an element, or `null` when that is all of it. `whole` is the text in full. */
+/** Changes with the width of an element, before that is on screen. */
+export function useWidth(box: RefObject<HTMLElement | null>): number {
+  const [width, setWidth] = useState(0);
+  useLayoutEffect(() => {
+    if (!box.current) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) flushSync(() => setWidth(entry.contentRect.width));
+    });
+    observer.observe(box.current);
+    return () => observer.disconnect();
+  }, [box]);
+  return width;
+}
+
+/**
+ * What fits into an element, or `null` when that is all of it. `whole` is the text in full. It is
+ * measured again when `room` changes, so that not every row of a list needs an observer.
+ */
 export function useFitted(
   box: RefObject<HTMLElement | null>,
   whole: string,
   say: Say,
+  room: unknown,
 ): string | null {
-  const [fitted, setFitted] = useState({ whole, text: whole });
+  const [fitted, setFitted] = useState<{ whole: string; text: string } | null>(null);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `say` changes with the whole text
   useLayoutEffect(() => {
-    const element = box.current;
-    if (!element) return;
-    // It tells the width without another layout, and before the element is first on screen.
-    const observer = new ResizeObserver(([entry]) => {
-      if (!entry) return;
-      const measure = widthIn(element);
-      // Digits of the same width are as wide as a zero, which the canvas does not know.
-      const widthOf = (text: string) => measure(text.replace(/\d/g, "0"));
-      const text = fit(say, entry.contentRect.width - 1, widthOf);
-      flushSync(() =>
-        setFitted((now) => (now.whole === whole && now.text === text ? now : { whole, text })),
-      );
-    });
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, [box, whole]);
-  return fitted.whole === whole && fitted.text !== whole ? fitted.text : null;
+    if (!box.current) return;
+    const measure = widthIn(box.current);
+    // Digits of the same width are as wide as a zero, which the canvas does not know.
+    const widthOf = (text: string) => measure(text.replace(/\d/g, "0"));
+    // Not all of it, because the browser rounds.
+    const text = fit(say, box.current.clientWidth - 1, widthOf);
+    // Most texts fit, and are not drawn a second time.
+    setFitted(text === whole ? null : { whole, text });
+  }, [box, whole, room]);
+  return fitted?.whole === whole ? fitted.text : null;
 }
