@@ -14,12 +14,14 @@ mod requests;
 mod source;
 mod text;
 
+pub use edit::Usage as OriginalsUsage;
 use gf_contracts::media::Preview;
 use gf_runtime::{Builder, CancelToken, Context, Module, Result, WindowId};
 use gf_worker::Services;
 pub use pictures::Reduced;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The functions that run in the separate process.
 pub fn register_isolated(services: &mut Services) {
@@ -56,7 +58,7 @@ impl Media {
         Self::build(Some(program), None)
     }
 
-    /// Also keeps the pictures below another folder. For tests.
+    /// Also keeps pictures and originals below another folder. For tests.
     pub fn with_worker_and_data(program: PathBuf, data: PathBuf) -> Self {
         Self::build(Some(program), Some(data))
     }
@@ -64,11 +66,11 @@ impl Media {
     fn build(program: Option<PathBuf>, data: Option<PathBuf>) -> Self {
         Self {
             extractions: extract::Extractions::new(program.clone()),
-            pictures: pictures::Pictures::new(program.clone(), data),
+            pictures: pictures::Pictures::new(program.clone(), data.clone()),
             playback: playback::Playback::new(program.clone()),
             previews: preview::host::Previews::new(program.clone()),
             properties: properties::PropertiesOfFiles::new(program.clone()),
-            edits: edit::Edits::new(program),
+            edits: edit::Edits::new(program, data),
             requests: Arc::default(),
         }
     }
@@ -93,6 +95,19 @@ impl Media {
     ) -> Result<Reduced> {
         self.pictures.reduced(context, path, size, cancel)
     }
+
+    /// Number and size of the originals that are kept of edited pictures. For the settings,
+    /// like the next one; the contract has no command for them yet.
+    pub fn originals(&self) -> Result<OriginalsUsage> {
+        self.edits.originals()
+    }
+
+    /// Removes all originals, and with them the possibility to undo edits of pictures. Those
+    /// that are being saved are finished first, which can take a while. Returns what was
+    /// removed.
+    pub fn clear_originals(&self) -> Result<OriginalsUsage> {
+        self.edits.clear_originals()
+    }
 }
 
 impl Module for Media {
@@ -114,7 +129,13 @@ impl Module for Media {
         self.requests.window_closed(window);
     }
 
+    fn start(&self, context: &Context) {
+        self.edits.start(context);
+    }
+
     fn stop(&self) {
+        // First, because it may be in the middle of exchanging a file.
+        self.edits.stop(Duration::from_millis(200));
         self.pictures.stop();
     }
 }

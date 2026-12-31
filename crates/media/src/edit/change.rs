@@ -68,7 +68,6 @@ fn check_adjustments(adjust: &Adjustments) -> Result<(), ErrorInfo> {
     }
 }
 
-#[expect(dead_code, reason = "saving uses it")]
 pub fn check_change(change: &EditChange) -> Result<(), ErrorInfo> {
     match change {
         EditChange::Replace { edit } => check(edit),
@@ -82,7 +81,6 @@ pub fn check_change(change: &EditChange) -> Result<(), ErrorInfo> {
 
 /// The whole edit after the change. The result is written in one way only, so that one which
 /// changes nothing equals `ImageEdit::default()`.
-#[cfg_attr(not(test), expect(dead_code, reason = "saving uses it"))]
 pub fn combined(before: &ImageEdit, change: &EditChange) -> ImageEdit {
     let mut edit = match change {
         EditChange::Replace { edit } => edit.clone(),

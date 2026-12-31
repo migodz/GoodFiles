@@ -7,12 +7,13 @@ use super::{
     ReadPageText, ReadPreview, ReadRichText, ReadSheetCells, Shown, TextIn, program,
 };
 use crate::Media;
+use crate::edit::Seen;
 use crate::extract::of_file;
 use crate::pictures::isolated::Encoding;
-use crate::pictures::{Address, Pictures, may_read};
+use crate::pictures::{Address, Pictures, may_read, token_of};
 use gf_contracts::media::{
-    Block, EditedImage, FindInPages, GetArchiveEntries, GetPageText, GetPreview, GetRichText,
-    GetSheetCells, Preview, Previewed, RichText, Span,
+    Block, FindInPages, GetArchiveEntries, GetPageText, GetPreview, GetRichText, GetSheetCells,
+    Preview, Previewed, RichText, Span,
 };
 use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
 use gf_runtime::{Builder, CancelToken, Context, Result};
@@ -22,12 +23,6 @@ use std::sync::Arc;
 
 pub struct Previews {
     desks: Desks,
-}
-
-/// The original that is kept of a picture, for `Preview::Image`. The store of originals
-/// belongs to the edits, which will answer here.
-fn edited(_path: &Path) -> Option<EditedImage> {
-    None
 }
 
 pub fn register(media: &Arc<Media>, builder: &mut Builder) {
@@ -141,7 +136,7 @@ fn show(
     let (path, answer) =
         previews.call::<ReadPreview>(context, item, purpose, cancel, |file| file)?;
     let failed = |error: ErrorInfo| error.at(path.to_string_lossy());
-    let version = answer.result.stamp.clone();
+    let mut version = answer.result.stamp.clone();
     let preview = if answer.result.playable {
         match media.preview_playable(&path, cancel) {
             Err(error) if error.code == ErrorCode::Unsupported => shown_by_others(&path),
@@ -149,7 +144,20 @@ fn show(
         }
     } else {
         let shown = finish(answer, &media.pictures, &path);
-        shown.ok_or_else(|| failed(ErrorCode::Corrupt.into()))?
+        let mut shown = shown.ok_or_else(|| failed(ErrorCode::Corrupt.into()))?;
+        if let Preview::Image { url, edited, .. } = &mut shown {
+            let found = media.edits.edited(&path, cancel);
+            cancel.check()?;
+            let original = found.as_ref().and_then(|found| found.original);
+            version = Seen::write(&version, original);
+            if !media.edits.begin_from(token_of(url), original) {
+                let another = media.pictures.another_address(url);
+                *url = another.ok_or_else(|| failed(ErrorCode::Internal.into()))?;
+                media.edits.begin_from(token_of(url), original);
+            }
+            *edited = found.map(|found| found.image);
+        }
+        shown
     };
     Ok(Previewed { version, preview })
 }
@@ -255,11 +263,7 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
             *program = program::may_show(path);
         }
         Preview::Image {
-            url,
-            width,
-            height,
-            edited,
-            ..
+            url, width, height, ..
         } => {
             let facts = facts?.checked();
             if !facts.state.can_be_shown() || pictures.is_damaged(path, version) {
@@ -267,7 +271,6 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
             }
             let address = pictures.address(path, version, Some(facts))?;
             (*url, *width, *height) = (address.picture(), facts.width, facts.height);
-            *edited = self::edited(path);
         }
         Preview::Pages { url, .. } => *url = address()?.pages(),
         Preview::Font { url, .. } => *url = address()?.file(),

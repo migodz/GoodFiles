@@ -3,13 +3,14 @@
 use super::change::check;
 use super::engine::size_before_crop;
 use super::isolated::{Count, KIND, Show, Suggest, View};
+use super::originals::{Kept, Originals};
 use crate::extract::of_file;
 use crate::pictures::turns::Turns;
 use gf_contracts::media::{EditSuggestion, Histogram, ImageEdit};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::CancelToken;
 use gf_worker::{Answer, Call, FilePath, Profile, Workers};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, sync_channel};
@@ -28,13 +29,18 @@ const OVERVIEW: u32 = 1024;
 /// ones show several states beside each other, such as the presets.
 const SEVERAL: u32 = 512;
 const LOOK: Duration = Duration::from_millis(50);
+/// More pictures than are edited in all windows together.
+const REMEMBERED: usize = 1000;
 
 pub struct Viewer {
+    originals: Arc<Originals>,
     /// Only one, so that it has the picture that the others were made from.
     workers: Arc<Workers>,
     turns: Arc<Turns>,
     latest: Mutex<HashMap<String, u64>>,
     next: AtomicU64,
+    /// Tokens of pictures whose edits begin from an original, the latest last.
+    begun: Mutex<VecDeque<(String, i64)>>,
 }
 
 /// A picture as an address asks for it.
@@ -72,9 +78,10 @@ impl Drop for Latest<'_> {
 }
 
 impl Viewer {
-    pub fn new(program: Option<PathBuf>) -> Self {
+    pub fn new(program: Option<PathBuf>, originals: Arc<Originals>) -> Self {
         let workers = Workers::new(Profile::Files, 1);
         Self {
+            originals,
             workers: Arc::new(match program {
                 Some(program) => workers.program(program),
                 None => workers,
@@ -82,6 +89,35 @@ impl Viewer {
             turns: Arc::new(Turns::new(1)),
             latest: Mutex::default(),
             next: AtomicU64::new(0),
+            begun: Mutex::default(),
+        }
+    }
+
+    /// See `Edits::begin_from`.
+    pub fn begin_from(&self, token: &str, original: Option<i64>) -> bool {
+        let mut begun = self.begun.lock().unwrap_or_else(|e| e.into_inner());
+        let known = begun.iter().position(|(known, _)| known == token);
+        let known = known.and_then(|at| begun.remove(at));
+        let before = known.as_ref().map(|(_, original)| *original);
+        if before.is_some() && before != original {
+            // The old address stays what it was.
+            begun.extend(known);
+            return false;
+        }
+        begun.extend(original.map(|original| (token.to_owned(), original)));
+        if begun.len() > REMEMBERED {
+            begun.pop_front();
+        }
+        true
+    }
+
+    /// Fails with `changed` when edits at this address began from another original.
+    fn check_start(&self, token: &str, original: Option<i64>) -> Result<(), ErrorInfo> {
+        let begun = self.begun.lock().unwrap_or_else(|e| e.into_inner());
+        let known = begun.iter().find(|(known, _)| known == token);
+        match known.is_none_or(|(_, known)| Some(*known) == original) {
+            true => Ok(()),
+            false => Err(ErrorCode::Changed.into()),
         }
     }
 
@@ -108,11 +144,17 @@ impl Viewer {
             }
         });
         let gone = || gone() || latest.as_ref().is_some_and(Latest::is_replaced);
+        let original = self.original_of(asked.path, &CancelToken::new())?;
+        self.check_start(asked.token, original.as_ref().and_then(Kept::start))?;
+        let (file, size) = match original {
+            Some(kept) => (kept.file, (kept.width, kept.height)),
+            None => (asked.path.to_owned(), asked.size),
+        };
         let turn = self.turns.take(asked.arrived, &gone);
         let _turn = turn.ok_or(ErrorCode::Cancelled)?;
         let view = View {
-            file: FilePath::from(asked.path),
-            step: step_for(asked.size, asked.width, &asked.edit),
+            file: FilePath::from(file.as_path()),
+            step: step_for(size, asked.width, &asked.edit),
             edit: asked.edit.clone(),
         };
         let answer = self.workers.call::<Show>(&view, &CancelToken::new());
@@ -123,6 +165,12 @@ impl Viewer {
         }
     }
 
+    /// The original that an edit starts from, unless that is the file itself.
+    fn original_of(&self, path: &Path, cancel: &CancelToken) -> Result<Option<Kept>, ErrorInfo> {
+        let kept = self.originals.of_file(path, cancel)?;
+        Ok(kept.filter(|kept| kept.edit.is_some()))
+    }
+
     /// Without an edit, of the file as it is.
     pub fn histogram(
         &self,
@@ -131,9 +179,13 @@ impl Viewer {
         arrived: f64,
         cancel: &CancelToken,
     ) -> Result<Histogram, ErrorInfo> {
-        let edit = edit.unwrap_or_default();
+        let Some(edit) = edit else {
+            return self.ask::<Count>(path.to_owned(), ImageEdit::default(), arrived, cancel);
+        };
         check(&edit)?;
-        self.ask::<Count>(path, edit, arrived, cancel)
+        let original = self.original_of(path, cancel)?;
+        let original = original.map_or_else(|| path.to_owned(), |kept| kept.file);
+        self.ask::<Count>(original, edit, arrived, cancel)
     }
 
     pub fn suggest(
@@ -144,14 +196,16 @@ impl Viewer {
         cancel: &CancelToken,
     ) -> Result<EditSuggestion, ErrorInfo> {
         check(&edit)?;
-        self.ask::<Suggest>(path, edit, arrived, cancel)
+        let original = self.original_of(path, cancel)?;
+        let original = original.map_or_else(|| path.to_owned(), |kept| kept.file);
+        self.ask::<Suggest>(original, edit, arrived, cancel)
     }
 
     /// Waits on another thread: after cancelling, the process finishes what it does, because
     /// ending it would cost the pictures that it has.
     fn ask<C>(
         &self,
-        file: &Path,
+        file: PathBuf,
         edit: ImageEdit,
         arrived: f64,
         cancel: &CancelToken,
@@ -161,7 +215,7 @@ impl Viewer {
         C::Result: Send + 'static,
     {
         let view = View {
-            file: FilePath::from(file),
+            file: FilePath::from(file.as_path()),
             step: OVERVIEW,
             edit,
         };
