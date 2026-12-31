@@ -11,8 +11,8 @@ use crate::extract::of_file;
 use crate::pictures::isolated::Encoding;
 use crate::pictures::{Address, Pictures, may_read};
 use gf_contracts::media::{
-    Block, EditedImage, FindInPages, GetArchiveEntries, GetPageText, GetPreview, GetRichText,
-    GetSheetCells, Preview, Previewed, RichText, Span,
+    Block, FindInPages, GetArchiveEntries, GetPageText, GetPreview, GetRichText, GetSheetCells,
+    Preview, Previewed, RichText, Span,
 };
 use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
 use gf_runtime::{Builder, CancelToken, Context, Result};
@@ -22,12 +22,6 @@ use std::sync::Arc;
 
 pub struct Previews {
     desks: Desks,
-}
-
-/// The original that is kept of a picture, for `Preview::Image`. The store of originals
-/// belongs to the edits, which will answer here.
-fn edited(_path: &Path) -> Option<EditedImage> {
-    None
 }
 
 pub fn register(media: &Arc<Media>, builder: &mut Builder) {
@@ -149,7 +143,12 @@ fn show(
         }
     } else {
         let shown = finish(answer, &media.pictures, &path);
-        shown.ok_or_else(|| failed(ErrorCode::Corrupt.into()))?
+        let mut shown = shown.ok_or_else(|| failed(ErrorCode::Corrupt.into()))?;
+        if let Preview::Image { edited, .. } = &mut shown {
+            *edited = media.edits.edited(&path, cancel);
+            cancel.check()?;
+        }
+        shown
     };
     Ok(Previewed { version, preview })
 }
@@ -255,11 +254,7 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
             *program = program::shows(path);
         }
         Preview::Image {
-            url,
-            width,
-            height,
-            edited,
-            ..
+            url, width, height, ..
         } => {
             let facts = facts?.checked();
             if !facts.state.can_be_shown() || pictures.is_damaged(path, version) {
@@ -267,7 +262,6 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
             }
             let address = pictures.address(path, version, Some(facts))?;
             (*url, *width, *height) = (address.picture(), facts.width, facts.height);
-            *edited = self::edited(path);
         }
         Preview::Pages { url, .. } => *url = address()?.pages(),
         Preview::Font { url, .. } => *url = address()?.file(),

@@ -3,6 +3,7 @@
 //! Files are read in `goodfiles-worker.exe`, see [`register_isolated`]. This side only
 //! decides what to read and checks what comes back.
 
+mod edit;
 mod extract;
 mod location;
 mod pictures;
@@ -19,6 +20,7 @@ use gf_worker::Services;
 pub use pictures::Reduced;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 /// The functions that run in the separate process.
 pub fn register_isolated(services: &mut Services) {
@@ -30,6 +32,7 @@ pub fn register_isolated(services: &mut Services) {
     playback::isolated::add_properties(&mut readers);
     readers.register(services);
     playback::isolated::register(services);
+    edit::register_isolated(services);
 }
 
 pub struct Media {
@@ -38,6 +41,7 @@ pub struct Media {
     playback: playback::Playback,
     previews: preview::host::Previews,
     properties: properties::PropertiesOfFiles,
+    edits: edit::Edits,
     requests: Arc<requests::Requests>,
 }
 
@@ -53,7 +57,7 @@ impl Media {
         Self::build(Some(program), None)
     }
 
-    /// Also keeps the pictures below another folder. For tests.
+    /// Also keeps pictures and originals below another folder. For tests.
     pub fn with_worker_and_data(program: PathBuf, data: PathBuf) -> Self {
         Self::build(Some(program), Some(data))
     }
@@ -61,10 +65,11 @@ impl Media {
     fn build(program: Option<PathBuf>, data: Option<PathBuf>) -> Self {
         Self {
             extractions: extract::Extractions::new(program.clone()),
-            pictures: pictures::Pictures::new(program.clone(), data),
+            pictures: pictures::Pictures::new(program.clone(), data.clone()),
             playback: playback::Playback::new(program.clone()),
             previews: preview::host::Previews::new(program.clone()),
-            properties: properties::PropertiesOfFiles::new(program),
+            properties: properties::PropertiesOfFiles::new(program.clone()),
+            edits: edit::Edits::new(program, data),
             requests: Arc::default(),
         }
     }
@@ -102,6 +107,7 @@ impl Module for Media {
         playback::register(&self, builder);
         preview::host::register(&self, builder);
         properties::register(&self, builder);
+        edit::register(&self, builder);
         requests::Requests::register(&self.requests, builder);
     }
 
@@ -109,7 +115,13 @@ impl Module for Media {
         self.requests.window_closed(window);
     }
 
+    fn start(&self, context: &Context) {
+        self.edits.start(context);
+    }
+
     fn stop(&self) {
+        // First, because it may be in the middle of exchanging a file.
+        self.edits.stop(Duration::from_millis(200));
         self.pictures.stop();
     }
 }

@@ -41,7 +41,7 @@ use windows::Win32::UI::Shell::{
     IShellItem2, IShellItemImageFactory, SHCreateItemFromParsingName, SHCreateMemStream, SIIGBF,
     SIIGBF_INCACHEONLY, SIIGBF_THUMBNAILONLY,
 };
-use windows::core::{GUID, HSTRING, Interface, PWSTR, Result, w};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, PWSTR, Result, w};
 
 /// Hardly to be told from the original, at a tenth of the length of PNG.
 const QUALITY: f32 = 0.85;
@@ -52,7 +52,7 @@ const MOST_FRAMES: u32 = 64;
 
 /// A decoder that is missing says nothing about the file; everything else does, because the
 /// file was read before.
-fn refused(error: windows::core::Error) -> ErrorInfo {
+pub fn refused(error: windows::core::Error) -> ErrorInfo {
     let missing = [
         WINCODEC_ERR_COMPONENTNOTFOUND,
         WINCODEC_ERR_COMPONENTINITIALIZEFAILURE,
@@ -105,17 +105,17 @@ pub fn encode(pixels: &Pixels, sharp: bool) -> std::result::Result<Encoded, Erro
 }
 
 /// A picture file and the one of its pictures that is shown.
-struct File<'a> {
+pub struct File<'a> {
     format: Option<Format>,
     decoder: IWICBitmapDecoder,
-    frame: IWICBitmapFrameDecode,
+    pub frame: IWICBitmapFrameDecode,
     /// What the decoder reads.
     contents: &'a [u8],
 }
 
 impl File<'_> {
     /// Windows turns some formats by itself.
-    fn orientation(&self, header: Option<Header>) -> Result<u8> {
+    pub fn orientation(&self, header: Option<Header>) -> Result<u8> {
         let Some(header) = header else { return Ok(1) };
         if matches!(self.format, Some(Format::Heif | Format::Avif)) {
             return Ok(1);
@@ -143,9 +143,9 @@ pub fn encode_frame(
     encode().map_err(refused)
 }
 
-struct Imaging(IWICImagingFactory);
+pub struct Imaging(IWICImagingFactory);
 
-fn dimensions(source: &IWICBitmapSource) -> Result<(u32, u32)> {
+pub fn dimensions(source: &IWICBitmapSource) -> Result<(u32, u32)> {
     let (mut width, mut height) = (0, 0);
     // SAFETY: Both numbers live through the call.
     unsafe { source.GetSize(&mut width, &mut height)? };
@@ -156,7 +156,7 @@ fn dimensions(source: &IWICBitmapSource) -> Result<(u32, u32)> {
 }
 
 /// Bytes of one line and of all of them, unless they are too many.
-fn space(width: u32, height: u32, bits: u32) -> Result<(u32, usize)> {
+pub fn space(width: u32, height: u32, bits: u32) -> Result<(u32, usize)> {
     let line = (u64::from(width) * u64::from(bits)).div_ceil(32) * 4;
     let all = line * u64::from(height);
     match (u32::try_from(line), usize::try_from(all)) {
@@ -165,13 +165,41 @@ fn space(width: u32, height: u32, bits: u32) -> Result<(u32, usize)> {
     }
 }
 
+fn is_for_print(format: &GUID) -> bool {
+    [
+        GUID_WICPixelFormat32bppCMYK,
+        GUID_WICPixelFormat64bppCMYK,
+        GUID_WICPixelFormat40bppCMYKAlpha,
+        GUID_WICPixelFormat80bppCMYKAlpha,
+    ]
+    .contains(format)
+}
+
+/// The name of a property that an encoder has.
+pub fn option(name: PCWSTR) -> PROPBAG2 {
+    PROPBAG2 {
+        pstrName: PWSTR(name.as_ptr().cast_mut()),
+        ..Default::default()
+    }
+}
+
 impl Imaging {
-    fn new() -> Result<Self> {
+    pub fn factory(&self) -> &IWICImagingFactory {
+        &self.0
+    }
+
+    /// Whether the values of the pixels are inks.
+    pub fn is_for_print(&self, frame: &IWICBitmapFrameDecode) -> Result<bool> {
+        // SAFETY: Only asks for a value.
+        Ok(is_for_print(&unsafe { frame.GetPixelFormat()? }))
+    }
+
+    pub fn new() -> Result<Self> {
         // SAFETY: COM is initialized on every thread of this process, see `gf_worker`.
         unsafe { CoCreateInstance(&CLSID_WICImagingFactory2, None, CLSCTX_INPROC_SERVER) }.map(Self)
     }
 
-    fn open<'a>(&self, contents: &'a [u8]) -> Result<File<'a>> {
+    pub fn open<'a>(&self, contents: &'a [u8]) -> Result<File<'a>> {
         let format = Format::of(contents);
         if format == Some(Format::Icon)
             && let Some(picture) = super::headers::png_in_icon(contents)
@@ -205,7 +233,7 @@ impl Imaging {
         }
     }
 
-    fn pixels(
+    pub fn pixels(
         &self,
         file: &File,
         header: Option<Header>,
@@ -231,14 +259,8 @@ impl Imaging {
         let profile = self.profile(&file.frame);
         // SAFETY: Only asks for a value.
         let format = unsafe { source.GetPixelFormat()? };
-        let printed = [
-            GUID_WICPixelFormat32bppCMYK,
-            GUID_WICPixelFormat64bppCMYK,
-            GUID_WICPixelFormat40bppCMYKAlpha,
-            GUID_WICPixelFormat80bppCMYKAlpha,
-        ];
         let opaque = &GUID_WICPixelFormat24bppBGR;
-        if printed.contains(&format) {
+        if is_for_print(&format) {
             // Such a profile describes the inks, so it comes before everything else.
             let source = profile
                 .and_then(|profile| {
@@ -267,7 +289,7 @@ impl Imaging {
 
     /// A smaller picture that the decoder gets with less work. It is at least as large as the
     /// target. `None` when there is none.
-    fn reduced(&self, file: &File, target: (u32, u32)) -> Option<IWICBitmapSource> {
+    pub fn reduced(&self, file: &File, target: (u32, u32)) -> Option<IWICBitmapSource> {
         let size = dimensions(&file.frame).ok()?;
         match file.format {
             Some(Format::Jpeg) => self.reduced_jpeg(&file.frame, size, target).ok()?,
@@ -337,7 +359,7 @@ impl Imaging {
     }
 
     /// Whether pixels of this format can be transparent. A palette can always be.
-    fn has_alpha(&self, format: &GUID) -> bool {
+    pub fn has_alpha(&self, format: &GUID) -> bool {
         let Ok(info) = self.info(format) else {
             return true;
         };
@@ -351,7 +373,12 @@ impl Imaging {
 
     /// Straight alpha stays in the result; in between it is multiplied, so that the color of
     /// transparent pixels does not get into their neighbours.
-    fn scaled(&self, source: &IWICBitmapSource, target: (u32, u32), alpha: bool) -> Result<Pixels> {
+    pub fn scaled(
+        &self,
+        source: &IWICBitmapSource,
+        target: (u32, u32),
+        alpha: bool,
+    ) -> Result<Pixels> {
         let (between, format) = if alpha {
             (
                 &GUID_WICPixelFormat32bppPBGRA,
@@ -420,7 +447,7 @@ impl Imaging {
 
     /// The profile inside the file. The color space that EXIF data names is left out, as
     /// WebView2 does, so that both sizes of a picture look the same.
-    fn profile(&self, frame: &IWICBitmapFrameDecode) -> Option<IWICColorContext> {
+    pub fn profile(&self, frame: &IWICBitmapFrameDecode) -> Option<IWICColorContext> {
         // SAFETY: The list has as many places as the second call is told.
         unsafe {
             let mut count = 0;
@@ -480,10 +507,7 @@ impl Imaging {
             if encoding == Encoding::Jpeg
                 && let Some(options) = &options
             {
-                let quality = PROPBAG2 {
-                    pstrName: PWSTR(w!("ImageQuality").as_ptr().cast_mut()),
-                    ..Default::default()
-                };
+                let quality = option(w!("ImageQuality"));
                 options.Write(1, &quality, &VARIANT::from(QUALITY))?;
             }
             frame.Initialize(options.as_ref())?;
@@ -497,13 +521,13 @@ impl Imaging {
             frame.WritePixels(pixels.height, line, &pixels.data)?;
             frame.Commit()?;
             encoder.Commit()?;
-            let bytes = contents(&stream)?;
+            let bytes = contents_of(&stream)?;
             Ok(Encoded { encoding, bytes })
         }
     }
 }
 
-fn contents(stream: &IStream) -> Result<Vec<u8>> {
+pub fn contents_of(stream: &IStream) -> Result<Vec<u8>> {
     let mut about = STATSTG::default();
     // SAFETY: The buffer is as long as the call is told, and `read` lives through it.
     unsafe {

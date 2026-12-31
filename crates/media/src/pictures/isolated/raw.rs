@@ -87,28 +87,6 @@ pub fn plain(file: &mut (impl Read + Seek)) -> Option<Header> {
     })
 }
 
-/// Whether a TIFF file has more than its first picture: further pages, or the layers of
-/// Photoshop.
-pub fn has_more(file: &mut (impl Read + Seek)) -> bool {
-    const LAYERS: u16 = 37_724;
-    let mut look = || {
-        file.rewind().ok()?;
-        let head: [u8; 8] = bytes(file)?;
-        let order = Order(head[0] == b'I');
-        let [_, _, _, _, first @ ..] = head;
-        file.seek(SeekFrom::Start(order.four(first).into())).ok()?;
-        for _ in 0..order.two(bytes(file)?) {
-            let [t1, t2, ..] = bytes::<12>(file)?;
-            if order.two([t1, t2]) == LAYERS {
-                return Some(true);
-            }
-        }
-        Some(order.four(bytes(file)?) != 0)
-    };
-    // One that cannot be read had better not be replaced.
-    look().unwrap_or(true)
-}
-
 fn area(header: Header) -> u64 {
     u64::from(header.width) * u64::from(header.height)
 }
@@ -303,13 +281,6 @@ mod tests {
     fn a_scan_has_the_size_of_its_first_page() {
         let header = plain(&mut Cursor::new(picture("turned.tif"))).unwrap();
         assert_eq!((header.shown(), header.orientation), ((40, 60), 6));
-    }
-
-    #[test]
-    fn further_pages_are_noticed() {
-        assert!(has_more(&mut Cursor::new(picture("pages.tif"))));
-        assert!(!has_more(&mut Cursor::new(picture("turned.tif"))));
-        assert!(has_more(&mut Cursor::new(b"II*\0")));
     }
 
     #[test]
