@@ -1,55 +1,57 @@
 // What Windows does with items in its own windows, and its complete menu.
-import type { ItemRef, MenuCommand, SystemAction } from "@goodfiles/contracts";
+import type { MenuCommand, SystemAction } from "@goodfiles/contracts";
 import { call } from "../../core/bridge";
 import { runCommand } from "../../core/commands";
 import { navigate } from "../../core/navigation";
 import { notify } from "../../core/notice";
 import { useFolder } from "../folder/store";
 import { paste, pasteShortcut } from "./actions";
-import { hasGoneOn, moment } from "./attention";
+import { hasGoneOn } from "./attention";
 import { parentPath } from "./paths";
 import { selectWhenListed } from "./perform";
 import { placeOfCurrent } from "./place";
-import { isSingle, openedFolder, selectedEntries, selectedRefs } from "./selected";
+import { type Chosen, chosen, selectedEntries, selectedRefs } from "./selected";
 import { shortName } from "./short-name";
 
-const folderRef = (): ItemRef[] => {
-  const path = openedFolder()?.path;
-  return path ? [{ kind: "path", path }] : [];
-};
-
-export const act = async (action: SystemAction, items = selectedRefs()) => {
+export const act = async (of: Chosen, action: SystemAction, items = selectedRefs(of)) => {
   await call("shell.performAction", { action, items });
 };
 
 /** Mounted drives show their contents. */
-export async function mount(): Promise<void> {
-  const since = moment();
-  const { drive } = await call("shell.performAction", { action: "mount", items: selectedRefs() });
-  if (drive && !hasGoneOn(since)) navigate.to({ kind: "folder", path: drive });
+export async function mount(of: Chosen): Promise<void> {
+  const items = selectedRefs(of);
+  const { drive } = await call("shell.performAction", { action: "mount", items });
+  if (drive && !hasGoneOn(of.since)) navigate.to({ kind: "folder", path: drive });
 }
 
 /** In the folder that is selected, or else in the one on screen. */
-export const openTerminal = () =>
-  act("openTerminal", isSingle("folder") ? selectedRefs() : folderRef());
+export async function openTerminal(of: Chosen): Promise<void> {
+  const items = selectedRefs(of);
+  if (items.length === 0 && of.folder) items.push({ kind: "path", path: of.folder.path });
+  await act(of, "openTerminal", items);
+}
 
 /** Goes to where a shortcut leads. */
-export async function showTarget(): Promise<void> {
-  const since = moment();
-  const [item] = selectedRefs();
+export async function showTarget(of: Chosen): Promise<void> {
+  const [item] = selectedRefs(of);
   if (!item) return;
   const { target } = await call("shell.shortcut", { item });
-  if (!target || hasGoneOn(since)) return;
+  if (!target || hasGoneOn(of.since)) return;
   navigate.to({ kind: "folder", path: parentPath(target) });
   selectWhenListed([target]);
+}
+
+interface Point {
+  x: number;
+  y: number;
 }
 
 const folderOf = (path: string) => parentPath(path).replace(/\\+$/, "").toLowerCase();
 
 /** Lets a shortcut lead to something else, and keeps everything else about it. */
-export async function changeTarget(): Promise<void> {
-  const [item] = selectedRefs();
-  const [entry] = selectedEntries(1);
+export async function changeTarget(of: Chosen): Promise<void> {
+  const [item] = selectedRefs(of);
+  const [entry] = selectedEntries(of, 1);
   if (!item || !entry) return;
   const shortcut = await call("shell.shortcut", { item });
   const { items } = await call("browse.itemDetails", { paths: [shortcut.target] });
@@ -83,20 +85,22 @@ const CHOSEN: Record<MenuCommand, string> = {
   properties: "properties.open",
 };
 
-export async function showSystemMenu({ x, y }: { x: number; y: number }): Promise<void> {
-  const folder = openedFolder()?.path ?? null;
-  const items = selectedRefs();
-  const [into] = isSingle("folder") ? selectedEntries(1) : [];
-  const { listing, selection } = useFolder.getState();
+export async function showSystemMenu(of: Chosen, { x, y }: Point): Promise<void> {
+  const { listing, selection } = of;
+  const folder = of.folder?.path ?? null;
+  const items = selectedRefs(of);
+  const [only] = items.length === 1 ? selectedEntries(of, 1) : [];
+  const into = only?.kind === "folder" ? only : null;
   const { command } = await call("shell.showSystemMenu", { items, folder, x, y });
   // The choice is about what the menu was opened for, and that is not here any more.
   if (!command || useFolder.getState().listing?.id !== listing?.id) return;
   if (useFolder.getState().selection !== selection) useFolder.setState({ selection });
   // Into the folder that the menu was opened for.
-  if (command === "paste" && into) await paste(into.path);
-  else if (command === "pasteShortcut" && into) await pasteShortcut(into.path);
+  if (command === "paste" && into) await paste(chosen(), into.path);
+  else if (command === "pasteShortcut" && into) await pasteShortcut(chosen(), into.path);
   else if (command === "rename" && items.length > 1) runCommand("rename.open");
   else runCommand(CHOSEN[command]);
 }
 
-export const showSystemMenuHere = (): Promise<void> => showSystemMenu(placeOfCurrent());
+export const showSystemMenuHere = (of: Chosen): Promise<void> =>
+  showSystemMenu(of, placeOfCurrent());

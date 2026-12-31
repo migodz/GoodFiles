@@ -1,10 +1,11 @@
 // What the commands for files act on: the folder on screen, and what is selected in it.
 import type { FileKind, ItemRef, Listing } from "@goodfiles/contracts";
 import { call } from "../../core/bridge";
-import { activeTab, placeOf, useNavigation } from "../../core/navigation";
+import { activeTab, type Place, placeOf, useNavigation } from "../../core/navigation";
 import { childPath } from "../folder/path";
-import type { Selection } from "../folder/selection";
-import { useFolder } from "../folder/store";
+import { Selection } from "../folder/selection";
+import { isOnScreen, useFolder } from "../folder/store";
+import { type Moment, moment } from "./attention";
 import { paced } from "./pace";
 
 /** Stores that everything below reads, for the `watch` of a command. */
@@ -19,10 +20,40 @@ export interface OpenFolder {
   isVirtual: boolean;
 }
 
-/** `null` on a page without a folder, and until the folder is open. */
+/**
+ * What a command works on, taken in the moment in which it starts. All of it can change while the
+ * command waits for something, so nothing after that may look for itself.
+ */
+export interface Chosen {
+  place: Place;
+  /** `null` on a page without a folder, and until the folder is open. */
+  folder: OpenFolder | null;
+  listing: Listing | null;
+  /** Empty without a folder. */
+  selection: Selection;
+  since: Moment;
+}
+
+export function chosen(): Chosen {
+  const place = placeOf(activeTab());
+  const folder = openedFolder();
+  const { listing, selection } = useFolder.getState();
+  return {
+    place,
+    folder,
+    listing: folder && listing,
+    selection: folder ? selection : Selection.none,
+    since: moment(),
+  };
+}
+
+/**
+ * `null` on a page without a folder, and until the folder is open: the one before stays on screen
+ * for a moment, but nobody means it any more.
+ */
 export function openedFolder(): OpenFolder | null {
   const { opened } = useFolder.getState();
-  if (!opened || placeOf(activeTab()).kind !== "folder") return null;
+  if (!opened || !isOnScreen(placeOf(activeTab()))) return null;
   const { canWrite, hasRecycleBin, isNetwork, isVirtual = false } = opened.capabilities;
   return { path: opened.path, canWrite, hasRecycleBin, isNetwork, isVirtual };
 }
@@ -32,16 +63,14 @@ export const countSelected = (): number =>
   openedFolder() ? useFolder.getState().selection.size : 0;
 
 /** Entry numbers in the order of the list. */
-function selectedIds(): Uint32Array {
-  const { listing, selection } = useFolder.getState();
-  return listing && countSelected() > 0 ? selection.in(listing.ids()) : new Uint32Array();
-}
+const selectedIds = ({ listing, selection }: Chosen): Uint32Array =>
+  listing && selection.size > 0 ? selection.in(listing.ids()) : new Uint32Array();
 
-/** In the order of the list. Meant for the moment in which a command starts. */
-export function selectedRefs(): ItemRef[] {
-  const { opened } = useFolder.getState();
-  if (!opened) return [];
-  return Array.from(selectedIds(), (entry) => ({ kind: "entry", listing: opened.listing, entry }));
+/** In the order of the list. */
+export function selectedRefs(of = chosen()): ItemRef[] {
+  const { listing } = of;
+  if (!listing) return [];
+  return Array.from(selectedIds(of), (entry) => ({ kind: "entry", listing: listing.id, entry }));
 }
 
 type Entry = NonNullable<ReturnType<Listing["entry"]>>;
@@ -51,12 +80,12 @@ export interface SelectedEntry extends Entry {
 }
 
 /** At most so many, in the order of the list. */
-export function selectedEntries(most = Number.POSITIVE_INFINITY): SelectedEntry[] {
-  const { listing, opened } = useFolder.getState();
-  if (!listing || !opened) return [];
-  return Array.from(selectedIds().subarray(0, most), (id) => listing.entry(id))
+export function selectedEntries(of = chosen(), most = Number.POSITIVE_INFINITY): SelectedEntry[] {
+  const { listing, folder } = of;
+  if (!listing || !folder) return [];
+  return Array.from(selectedIds(of).subarray(0, most), (id) => listing.entry(id))
     .filter((entry) => entry !== null)
-    .map((entry) => ({ ...entry, path: childPath(opened.path, entry.name) }));
+    .map((entry) => ({ ...entry, path: childPath(folder.path, entry.name) }));
 }
 
 export interface SelectedItem extends SelectedEntry {
@@ -65,34 +94,32 @@ export interface SelectedItem extends SelectedEntry {
 
 /** With their places on the disk, in the order of the list. Those without a path are left out. */
 export async function selectedItems(
+  of = chosen(),
   most = Number.POSITIVE_INFINITY,
 ): Promise<readonly SelectedItem[]> {
-  const isVirtual = openedFolder()?.isVirtual === true;
-  const { listing, opened } = useFolder.getState();
-  if (!listing || !opened) return [];
-  const chosen: SelectedItem[] = [];
+  const { listing, folder } = of;
+  if (!listing || !folder) return [];
+  const found: SelectedItem[] = [];
   const pace = paced();
   // A copy, because the order of the list can change meanwhile.
-  for (const [i, id] of selectedIds().slice(0, most).entries()) {
+  for (const [i, id] of selectedIds(of).slice(0, most).entries()) {
     if (i % 100 === 99) await pace();
     const entry = listing.entry(id);
-    const item: ItemRef = { kind: "entry", listing: opened.listing, entry: id };
-    if (entry) chosen.push({ ...entry, path: childPath(opened.path, entry.name), item });
+    const item: ItemRef = { kind: "entry", listing: listing.id, entry: id };
+    if (entry) found.push({ ...entry, path: childPath(folder.path, entry.name), item });
   }
-  if (!isVirtual || chosen.length === 0) return chosen;
-  const { paths } = await call("browse.itemPaths", { items: chosen.map(({ item }) => item) });
-  return chosen
+  if (!folder.isVirtual || found.length === 0) return found;
+  const { paths } = await call("browse.itemPaths", { items: found.map(({ item }) => item) });
+  return found
     .map((each, i) => ({ ...each, path: paths[i] ?? "" }))
     .filter(({ path }) => path !== "");
 }
 
-export const selectedPaths = async (): Promise<string[]> =>
-  (await selectedItems()).map(({ path }) => path);
+export const selectedPaths = async (of = chosen()): Promise<string[]> =>
+  (await selectedItems(of)).map(({ path }) => path);
 
 /** Of the files alone, without what is in folders. */
-export function selectedBytes(): number {
-  return useFolder.getState().listing?.bytes(selectedIds()) ?? 0;
-}
+export const selectedBytes = (of = chosen()): number => of.listing?.bytes(selectedIds(of)) ?? 0;
 
 /** Those of these paths that the folder on screen shows. */
 export function entriesNamed(paths: readonly string[]): SelectedEntry[] {
@@ -110,11 +137,11 @@ export function entriesNamed(paths: readonly string[]): SelectedEntry[] {
 let known: { selection: Selection; revision: number; kinds: ReadonlySet<FileKind> } | null = null;
 
 /** The kinds among what is selected. */
-export function selectedKinds(): ReadonlySet<FileKind> {
-  const { listing, selection } = useFolder.getState();
-  if (!listing || countSelected() === 0) return NO_KINDS;
+export function selectedKinds(of = chosen()): ReadonlySet<FileKind> {
+  const { listing, selection } = of;
+  if (!listing || selection.size === 0) return NO_KINDS;
   if (known?.selection === selection && known.revision === listing.revision) return known.kinds;
-  const kinds = listing.kinds(selectedIds());
+  const kinds = listing.kinds(selectedIds(of));
   known = { selection, revision: listing.revision, kinds };
   return kinds;
 }

@@ -1,7 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 
 /** Ends the reading, which began in a quiet moment or when it was needed. */
-const end = (page: Page, name: "part" | "run", works: boolean) =>
+const end = (page: Page, name: "part" | "icon" | "run", works: boolean) =>
   page.evaluate(([name, detail]) => dispatchEvent(new CustomEvent(name, { detail })), [
     name,
     works,
@@ -14,7 +14,8 @@ const ran = (page: Page) => page.getByRole("status", { name: "Ran" });
 test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     const asked: string[] = [];
-    for (const name of ["part", "run"]) addEventListener(`${name}:asked`, () => asked.push(name));
+    for (const name of ["part", "icon", "run"])
+      addEventListener(`${name}:asked`, () => asked.push(name));
     Object.assign(window, { asked });
   });
   await page.goto("/?sheet=later&lang=zh-CN");
@@ -23,9 +24,34 @@ test.beforeEach(async ({ page }) => {
 
 test("everything is read after the start, one after the other", async ({ page }) => {
   const asked = () => page.evaluate(() => (window as unknown as { asked: string[] }).asked);
-  await expect.poll(asked).toEqual(["part"]);
+  // The icon is on the page, so it is asked for at once.
+  await expect.poll(asked).toEqual(["icon", "part"]);
   await end(page, "part", true);
-  await expect.poll(asked).toEqual(["part", "run"]);
+  await expect.poll(asked).toEqual(["icon", "part", "run"]);
+});
+
+test("nothing is read ahead while somebody uses the window", async ({ page }) => {
+  const asked = () => page.evaluate(() => (window as unknown as { asked: string[] }).asked);
+  await expect.poll(asked).toEqual(["icon", "part"]);
+  await page.evaluate(() => {
+    const move = () => dispatchEvent(new Event("wheel"));
+    Object.assign(window, { moving: setInterval(move, 20) });
+    move();
+    dispatchEvent(new CustomEvent("part", { detail: true }));
+  });
+  await page.waitForTimeout(600);
+  expect(await asked()).toEqual(["icon", "part"]);
+  await page.evaluate(() => clearInterval((window as unknown as { moving: number }).moving));
+  await expect.poll(asked).toEqual(["icon", "part", "run"]);
+});
+
+test("an icon appears in its place when it is read", async ({ page }) => {
+  const icon = page.getByTestId("icon").locator("svg");
+  await expect(icon).toHaveAttribute("width", "18");
+  await expect(icon.locator("path")).toHaveCount(0);
+  await end(page, "icon", true);
+  await expect(icon.locator("path")).toHaveCount(1);
+  await expect(icon).toHaveAttribute("width", "18");
 });
 
 test("keys do not reach the page while a part is read, and do again when it is there", async ({
@@ -58,11 +84,19 @@ test("keys are held until the part can be seen, not only until it is read", asyn
   expect(passed).toBe(0);
 });
 
-test("typing into a field goes on while a part is read", async ({ page }) => {
+test("typing into a field goes on while a part is read, but its keys do nothing else", async ({
+  page,
+}) => {
   await button(page, "Show").click();
-  await page.getByRole("textbox").focus();
+  const field = page.getByRole("textbox");
+  await field.focus();
   await page.keyboard.type("abc");
-  await expect(page.getByRole("textbox")).toHaveValue("abc");
+  await expect(field).toHaveValue("abc");
+  // In the files, the keyboard is in a hidden field, and these are commands.
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Control+a");
+  await page.keyboard.type("d");
+  await expect(field).toHaveValue("abcd");
 });
 
 test("a part appears as soon as it is there", async ({ page }) => {
@@ -106,34 +140,54 @@ test("a part that cannot be read is reported and closed, and read again the next
   await expect(page.getByRole("note")).toBeVisible();
 });
 
-test("the window is not locked when a part does not come", async ({ page }) => {
+test("a part that does not come is reported, and does not appear by surprise", async ({ page }) => {
   await button(page, "Show").click();
   await button(page, "Count").focus();
-  await page.waitForTimeout(1100);
+  await expect(page.getByRole("alert")).toBeVisible();
   await page.keyboard.press("Enter");
   await expect(count(page)).toHaveText("1");
+  await end(page, "part", true);
+  await page.waitForTimeout(100);
+  await expect(page.getByRole("note")).toHaveCount(0);
+  await button(page, "Show").click();
+  await expect(page.getByRole("note")).toBeVisible();
 });
 
-test("a command runs once on what it was meant for, however long it is read", async ({ page }) => {
+test("a command works on what was selected when it was called", async ({ page }) => {
   await button(page, "Run").click();
-  await page.keyboard.press("Enter");
-  // Not `click`, which waits until the button gets the click.
-  const box = await button(page, "Count").boundingBox();
-  await page.mouse.click((box?.x ?? 0) + 5, (box?.y ?? 0) + 5);
+  await button(page, "Count").click();
+  await expect(count(page)).toHaveText("1");
   await end(page, "run", true);
   await expect(ran(page)).toHaveText("0;");
-  await button(page, "Count").click();
   await button(page, "Run").click();
   await expect(ran(page)).toHaveText("0;1;");
 });
 
-test("a command that takes too long to read does not run any more", async ({ page }) => {
+test("keys do not reach the page while a command is read, and do again when it ran", async ({
+  page,
+}) => {
+  await button(page, "Run").focus();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await button(page, "Count").focus();
+  await page.keyboard.press("Enter");
+  await expect(count(page)).toHaveText("0");
+  await end(page, "run", true);
+  await expect(ran(page)).toHaveText("0;");
+  await page.keyboard.press("Enter");
+  await expect(count(page)).toHaveText("1");
+});
+
+test("a command that takes too long to read is reported and does not run any more", async ({
+  page,
+}) => {
   await button(page, "Run").click();
-  await page.waitForTimeout(1100);
-  await button(page, "Count").click();
+  await expect(page.getByRole("alert")).toBeVisible();
+  await button(page, "Count").focus();
+  await page.keyboard.press("Enter");
   await expect(count(page)).toHaveText("1");
   await end(page, "run", true);
-  await expect(page.getByRole("alert")).toBeVisible();
+  await page.waitForTimeout(100);
   await expect(ran(page)).toHaveText("");
   await button(page, "Run").click();
   await expect(ran(page)).toHaveText("1;");

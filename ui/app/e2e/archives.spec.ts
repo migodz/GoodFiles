@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
-import { allRead } from "./host";
+import { allRead, started } from "./host";
 
 const open = async (page: Page, more = "") => {
   const folder = encodeURIComponent("D:\\工作\\秋季画册项目");
@@ -152,3 +152,17 @@ test("a damaged archive is named", async ({ page }) => {
   await choose(page, "印刷素材", "Extract here");
   await expect(page.getByText("“印刷素材.zip” is corrupted and can’t be extracted.")).toBeVisible();
 });
+
+for (const [state, own] of [
+  ["one-at-top", false],
+  ["", true],
+] as const) {
+  test(`an archive ${own ? "with several items" : "with one item"} at the top gets ${own ? "a" : "no"} folder of its own`, async ({
+    page,
+  }) => {
+    await open(page, `&state=${state}`);
+    await choose(page, "印刷素材", "Extract here");
+    await expect(page.getByText(/^Extracted to/)).toBeVisible();
+    expect(await started(page)).toMatchObject([{ ownFolder: own }]);
+  });
+}

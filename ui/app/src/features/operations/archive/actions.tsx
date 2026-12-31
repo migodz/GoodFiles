@@ -11,7 +11,7 @@ import { archiveName, unpackedName } from "../new-names";
 import { noticeId } from "../notice-id";
 import { parentPath } from "../paths";
 import { perform, selectCreated } from "../perform";
-import { selectedEntries, selectedItems, selectedRefs } from "../selected";
+import { type Chosen, selectedEntries, selectedItems, selectedRefs } from "../selected";
 import { shortName } from "../short-name";
 import { undoable } from "../undo";
 import { CompressDialog, type Wanted } from "./compress-dialog";
@@ -21,11 +21,14 @@ import { type Archive, type Extracted, extract } from "./unlock";
 const nameOf = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
 
 /** What is selected, where that is, and what an archive of it is called. */
-async function chosen() {
-  const items = selectedRefs();
-  const named = selectedEntries(2).map(({ name, kind }) => ({ name, isFolder: kind === "folder" }));
+async function sourceOf(of: Chosen) {
+  const items = selectedRefs(of);
+  const named = selectedEntries(of, 2).map(({ name, kind }) => ({
+    name,
+    isFolder: kind === "folder",
+  }));
   const only = named.length === 1 ? named[0]?.name : undefined;
-  const [first] = await selectedItems(1);
+  const [first] = await selectedItems(of, 1);
   if (!first) return null;
   const folder = parentPath(first.path);
   return { folder, only, items, name: archiveName(named, folder) };
@@ -35,17 +38,16 @@ const pack = async (items: ItemRef[], wanted: Wanted, since: Moment): Promise<vo
   selectCreated(await perform({ kind: "compress", items, ...wanted }, since));
 
 /** Into a ZIP file beside what is selected, without a question. */
-export async function compress(): Promise<void> {
-  const since = moment();
-  const what = await chosen();
+export async function compress(of: Chosen): Promise<void> {
+  const what = await sourceOf(of);
   if (!what) return;
   const archive = childPath(what.folder, `${what.name}.zip`);
-  await pack(what.items, { archive, level: "normal", password: null }, since);
+  await pack(what.items, { archive, level: "normal", password: null }, of.since);
 }
 
-export async function compressAs(): Promise<void> {
-  const since = moment();
-  const what = await chosen();
+export async function compressAs(of: Chosen): Promise<void> {
+  const { since } = of;
+  const what = await sourceOf(of);
   if (!what) return;
   let wanted: Wanted | null = null;
   const confirm = (answer: Wanted) => {
@@ -58,13 +60,12 @@ export async function compressAs(): Promise<void> {
   if (yes && wanted) await pack(what.items, wanted, since);
 }
 
-const selectedArchives = async (): Promise<Archive[]> =>
-  (await selectedItems()).map(({ item, name, path }) => ({ item, name, path }));
+const selectedArchives = async (of: Chosen): Promise<Archive[]> =>
+  (await selectedItems(of)).map(({ item, name, path }) => ({ item, name, path }));
 
 /** Each archive for itself: into a new folder, when it would leave several items lying about. */
-export async function extractHere(): Promise<void> {
-  const since = moment();
-  await unpackHere(await selectedArchives(), since);
+export async function extractHere(of: Chosen): Promise<void> {
+  await unpackHere(await selectedArchives(of), of.since);
 }
 
 async function unpackHere(archives: readonly Archive[], since: Moment): Promise<void> {
@@ -144,9 +145,9 @@ function showExtracted({ created, done, isIncomplete }: Extracted, target: strin
   });
 }
 
-export async function extractTo(): Promise<void> {
-  const since = moment();
-  const [archive] = await selectedArchives();
+export async function extractTo(of: Chosen): Promise<void> {
+  const { since } = of;
+  const [archive] = await selectedArchives(of);
   if (!archive) return;
   const folder = parentPath(archive.path);
   let destination = null as Destination | null;

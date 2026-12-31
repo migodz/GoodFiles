@@ -122,6 +122,16 @@ test("the selection and the keyboard stay with their items when others go", asyn
   expect(state.current).toBe(4);
 });
 
+test("as many selected as were read are not taken for the same items", () => {
+  const ids = [item(1), item(2), item(3)];
+  expect(
+    selectedOf({
+      items: ids.slice(0, 2),
+      selection: new Set([ids[1]?.id ?? "", ids[2]?.id ?? ""]),
+    }),
+  ).toEqual([ids[1]]);
+});
+
 test("changes on another drive do not read the list again", async () => {
   chooseDrive("D:\\");
   await vi.waitFor(() => expect(names()).toHaveLength(150));

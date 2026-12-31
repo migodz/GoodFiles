@@ -267,3 +267,31 @@ test("many selected items are told at once, and their sum a moment later", async
   await expect(panel(page)).toContainText("Total size");
   await expect(panel(page)).toContainText(/[TG]B/);
 });
+
+test("the first and the last date are both told in full", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await open(page);
+  await row(page, "旧版样张").click();
+  await row(page, "IMG_4029.jpg").click({ modifiers: ["Control"] });
+  const range = panel(page).getByText(/^Dec\s29,\s2026/);
+  await expect(range).toHaveText(/Dec\s30,\s2026$/);
+  const cut = await range.evaluate((each) => each.scrollWidth > each.clientWidth);
+  expect(cut).toBe(false);
+  const [text, around] = [await range.boundingBox(), await panel(page).boundingBox()];
+  expect((text?.x ?? 0) + (text?.width ?? 0)).toBeLessThan(
+    (around?.x ?? 0) + (around?.width ?? 0) - 16,
+  );
+});
+
+test("a button that has no room in the panel is in its menu", async ({ page }) => {
+  const forGood = panel(page).getByRole("button", { name: "Delete permanently" });
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await open(page);
+  await row(page, "旧版样张").click();
+  await expect(forGood).toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await expect(panel(page).getByRole("button", { name: "Restore to…" })).toBeVisible();
+  await expect(forGood).toBeHidden();
+  await panel(page).getByRole("button", { name: "More actions" }).click();
+  await expect(page.getByRole("menuitem", { name: "Delete permanently" })).toBeVisible();
+});

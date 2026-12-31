@@ -145,12 +145,14 @@ const SAID: ReadonlySet<OperationKind> = new Set<OperationKind>([
 
 /** After an operation was undone or repeated: what is there again. */
 export function reversedText(status: OperationStatus): Text {
-  const { kind, sample, chosenItems, target } = status.operation;
-  const count = chosenItems || status.doneItems || 1;
+  const { kind, sample, sampleKind, chosenItems, target } = status.operation;
+  // A folder is one item that was chosen and many that are done. When only some of what was
+  // chosen had been done, as after a stop, there is less to undo.
+  const count = Math.min(chosenItems || Infinity, status.doneItems || chosenItems || 1);
   const again = status.step === "redo";
   const way = again ? "redone" : "undone";
   // Taking back what was restored puts it into the recycle bin again.
-  if (kind === "restore" && sample && nameOf(target ?? "") === sample) {
+  if (kind === "restore" && sample && sampleKind !== "folder" && nameOf(target ?? "") === sample) {
     // An earlier version in the place of the file.
     return sentence(`${way}.version`, { name: shortName(sample) });
   }

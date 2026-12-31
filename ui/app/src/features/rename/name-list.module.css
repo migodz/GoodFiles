@@ -139,13 +139,12 @@
 
 /* Then the names need the space more than the pictures do. */
 @media (max-width: 799px) {
-  .row > :nth-child(3) {
+  .check + * {
     display: none;
   }
 
   .all {
     width: 20px;
-    overflow: visible;
     white-space: nowrap;
   }
 }

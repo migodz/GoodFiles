@@ -190,10 +190,13 @@ export default {
     return { version: "1", preview: isArchive ? archivePreview() : previewOf(found) };
   },
   "media.cancelPreview": () => ({}),
-  "browse.measure": async ({ measure }) => {
-    if (startParams.state === "preview-slow") await pause(600);
-    const sums = { files: 21, folders: 3, bytes: 380 * MB, diskBytes: 380 * MB, unreadable: 0 };
-    return { measure, ...sums };
-  },
+  // For the preview beside the results. Dialogs have a sample of their own.
+  ...(startParams.bar !== null && {
+    "browse.measure": async ({ measure }) => {
+      if (startParams.state === "preview-slow") await pause(600);
+      const sums = { files: 21, folders: 3, bytes: 380 * MB, diskBytes: 380 * MB, unreadable: 0 };
+      return { measure, ...sums };
+    },
+  }),
   "browse.stopMeasure": () => ({}),
 } satisfies MockHandlers;

@@ -38,11 +38,40 @@ function show(task: TaskId, before: boolean): void {
   }));
 }
 
+/**
+ * The dialog is read before it opens. Otherwise it would appear in the middle of what the reader
+ * has turned to meanwhile, and the next key would be the answer.
+ */
+let dialog: "unread" | "reading" | "read" | "missing" = "unread";
+let reading: Promise<unknown>;
+
+/** Whether it is there now. When it cannot be read, it is read again the next time. */
+async function readDialog(): Promise<boolean> {
+  if (dialog === "unread" || dialog === "missing") {
+    dialog = "reading";
+    reading = import("./conflict-dialog").then(
+      () => {
+        dialog = "read";
+      },
+      (error: unknown) => {
+        dialog = "missing";
+        showError(error);
+      },
+    );
+  }
+  await reading;
+  return dialog === "read";
+}
+
 /** For what waits in the list of transfers. */
-export function reviewConflicts(task: TaskId): void {
-  show(task, false);
+export async function reviewConflicts(task: TaskId, since = moment()): Promise<void> {
   // Also when nothing has been started from this window.
   watchConflicts();
+  const canAsk = (await readDialog()) && !hasGoneOn(since);
+  if (canAsk && statusOf(task)?.state === "needsDecision") return show(task, false);
+  // Told once more, because the notice that led here is gone.
+  told.delete(task);
+  tellLate();
 }
 
 /**
@@ -63,7 +92,9 @@ function look(): void {
     if (status?.state !== "needsDecision" || status.hasChanges || told.has(task)) continue;
     if (hasGoneOn(since) || isAnswered(task, status)) continue;
     if (!hasQuestions(status, task === shown ? answered : new Set())) continue;
-    show(task, true);
+    if (dialog === "read") show(task, true);
+    // Whoever has gone on by then is told.
+    else if (dialog === "unread") void readDialog().then(look).then(tellLate);
     return;
   }
 }
@@ -101,13 +132,14 @@ function tellLate(): void {
     }
     if (told.has(task) || isAnswered(task, status)) continue;
     // The dialog asks about them, now or in a moment.
-    if (!status.hasChanges && !hasGoneOn(since)) continue;
+    if (!status.hasChanges && !hasGoneOn(since) && dialog !== "missing") continue;
     if (getState().open && getState().task === task) continue;
     told.add(task);
     if (placeOf(activeTab()).kind === "transfers") continue;
     const { sample } = status.operation;
     const text = isMove(status) ? "operations.conflict.foundMove" : "operations.conflict.found";
     notify({
+      id: `conflicts-${task}`,
       kind: "error",
       text,
       values: { name: shortName(sample ?? ""), count: status.openConflicts },

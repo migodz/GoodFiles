@@ -6,11 +6,11 @@ import { useText } from "../../core/environment";
 import { focusPage } from "../../core/focus";
 import { useLocations } from "../../core/locations";
 import { notify, showError } from "../../core/notice";
-import { hasGoneOn, moment } from "../operations/attention";
+import { hasGoneOn } from "../operations/attention";
 import { Page } from "../operations/page";
 import { parentPath, stepsTo } from "../operations/paths";
 import { allFailures, attempt, type Outcome, selectWhenListed, tell } from "../operations/perform";
-import { selectedItems } from "../operations/selected";
+import { type Chosen, selectedItems } from "../operations/selected";
 import { cancelTask } from "../operations/tasks";
 import { undoable } from "../operations/undo";
 import { followNames, type NameCheck } from "./check";
@@ -20,9 +20,8 @@ import type { RuleSpec } from "./rules";
 import { actionsOf, allImages, createSession, type RenameItem, type SessionStore } from "./session";
 import { isShown, useShown } from "./shown";
 
-export async function openForSelected(): Promise<void> {
-  const since = moment();
-  const items = (await selectedItems()).map(
+export async function openForSelected(of: Chosen): Promise<void> {
+  const items = (await selectedItems(of)).map(
     ({ path, name, kind, modifiedMs }): RenameItem => ({
       // The numbers of the entries end with the list, which the new page replaces.
       item: { kind: "path", path },
@@ -32,7 +31,7 @@ export async function openForSelected(): Promise<void> {
       modifiedMs,
     }),
   );
-  if (items.length > 0 && !hasGoneOn(since) && !isShown()) openBatchRename(items);
+  if (items.length > 0 && !hasGoneOn(of.since) && !isShown()) openBatchRename(items);
 }
 
 /** Shows new names for the items instead of the folder that is open, until they are applied. */
@@ -74,6 +73,8 @@ async function apply(session: SessionStore, check: NameCheck, close: () => void)
     await showRenamed(operation, outcome);
   } catch (error) {
     showError(error);
+    // The page is still there, also after somebody tried to leave it.
+    stopped.delete(session);
   } finally {
     begun.delete(session);
     session.setState({ applying: false, task: null });
@@ -104,7 +105,9 @@ async function showRenamed(operation: Operation, outcome: Outcome): Promise<void
     notify({ kind: "info", text: "rename.stopped", values, ...undoable(outcome) });
     return;
   }
-  if (state !== "partial" || doneItems === 0) {
+  const isDenied = failures.some(({ error }) => error.code === "accessDenied");
+  // That one offers to go on as an administrator.
+  if (state !== "partial" || doneItems === 0 || isDenied) {
     tell(operation, outcome);
     return;
   }

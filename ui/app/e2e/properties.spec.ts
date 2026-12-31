@@ -323,6 +323,20 @@ test("details of several files show how far they are, and can be stopped", async
     .toBeGreaterThan(sent);
 });
 
+test("what failed is told as well after the rest was stopped", async ({ page }) => {
+  const query = { lang: "en", page: "folder", path: FOLDER, rows: "200" };
+  await page.goto(`/?${new URLSearchParams({ ...query, state: "slow-failing-details" })}`);
+  await allRead(page);
+  await row(page, "docx").first().click();
+  await page.keyboard.press("Shift+End");
+  await page.keyboard.press("Alt+Enter");
+  await page.getByRole("textbox", { name: "Title" }).fill("秋季");
+  await button(page, "Save").click();
+  await expect(properties(page).getByRole("progressbar")).toBeVisible();
+  await button(page, "Stop").click();
+  await expect(properties(page).getByRole("alert")).toBeVisible();
+});
+
 test("a version of a file in a library is restored where the file is", async ({ page }) => {
   await page.goto(`/?lang=en&page=folder&path=${encodeURIComponent("::{library}")}`);
   await allRead(page);

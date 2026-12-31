@@ -96,6 +96,8 @@ interface Visit {
 /** The place that was asked for last, and the one whose items are on screen. */
 let wanted: FolderPlace | null = null;
 let shown: FolderPlace | null = null;
+/** False while the page still shows the folder before, until this one is there. */
+export const isOnScreen = (place: Place): boolean => place === shown;
 /**
  * What of its earlier visit is still restored while the items arrive. Whoever scrolls or
  * selects meanwhile has chosen otherwise, and that stays.
@@ -239,6 +241,7 @@ export function closeFolder(): void {
   clearTimeout(patience);
   early = null;
   release();
+  shown = null;
   setState({ ...nothing, path: null });
 }
 

@@ -8,7 +8,7 @@ import { commandEntry } from "../../core/command-items";
 import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { newFile } from "./actions";
-import { canWrite } from "./selected";
+import { canWrite, chosen } from "./selected";
 
 /** Those that people look for first, under a name of our own. */
 const OFFICE: Record<string, [label: string, kind: FileKind]> = {
@@ -72,7 +72,7 @@ export function useNewEntries(): MenuEntry[] {
       disabled: !canWrite(),
       onSelect: () => {
         const type = t("operations.newFileName", { type: name });
-        newFile(`${type}${extension}`, template).catch(showError);
+        newFile(chosen(), `${type}${extension}`, template).catch(showError);
       },
     };
   });

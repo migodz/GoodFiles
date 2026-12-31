@@ -22,7 +22,7 @@ import { parentPath } from "../operations/paths";
 import { Picture } from "../operations/pictures";
 import css from "./bin-list.module.css";
 import { openSelected } from "./restore";
-import { useBin } from "./state";
+import { selectedOf, useBin } from "./state";
 import { picturedOf, type SelectHow, select, sortBy } from "./store";
 
 const compact = matchMedia(`(max-height: ${tokens.layout.compactHeight - 1}px)`);
@@ -89,7 +89,7 @@ export function BinList({ scroller }: { scroller: RefObject<HTMLDivElement | nul
     if (event.key === "Enter" && !event.ctrlKey && !event.shiftKey) {
       event.preventDefault();
       if (selection.size === 0) select(current, "only");
-      if (!event.repeat) openSelected();
+      if (!event.repeat) openSelected({ items: selectedOf(useBin.getState()) });
       return;
     }
     const page = Math.floor((scroller.current?.clientHeight ?? 0) / rowHeight) - 1;
@@ -227,7 +227,9 @@ const Row = memo(function Row({ row, item, selected, many, above, below, current
       onClick={(event) => {
         if (selected && howOf(event) === "only") select(row, "only");
       }}
-      onDoubleClick={(event) => howOf(event) === "only" && openSelected()}
+      onDoubleClick={(event) =>
+        howOf(event) === "only" && openSelected({ items: selectedOf(useBin.getState()) })
+      }
     >
       <span role="gridcell" className={css.name}>
         <Picture of={picturedOf(item)} width={24} height={24} glyph={24} />

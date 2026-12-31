@@ -9,16 +9,15 @@ import type {
 } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, HostError } from "../../core/bridge";
-import { activeTab, placeOf } from "../../core/navigation";
 import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
-import { hasGoneOn, moment } from "../operations/attention";
+import { hasGoneOn } from "../operations/attention";
 import { nameProblem } from "../operations/names";
 import { drawn, FEW } from "../operations/pace";
 import { parentPath } from "../operations/paths";
 import { attempt, elevate, idsOf, type Outcome, selectCreated } from "../operations/perform";
 import {
-  countSelected,
+  type Chosen,
   isTaken,
   openedFolder,
   selectedEntries,
@@ -132,19 +131,18 @@ const folderSubject = (path: string, canWrite: boolean): Subject => ({
   canWrite,
 });
 
-async function subjectOf(): Promise<Subject | null> {
-  const folder = openedFolder();
+async function subjectOf(of: Chosen): Promise<Subject | null> {
+  const { folder, place } = of;
   if (!folder) {
     // One that cannot be read still has properties, above all its permissions.
-    const place = placeOf(activeTab());
     return place.kind === "folder" ? folderSubject(place.path, true) : null;
   }
   const { path, canWrite, isVirtual } = folder;
-  const about = { items: selectedRefs(), count: countSelected() };
-  const hasFolder = selectedKinds().has("folder");
+  const about = { items: selectedRefs(of), count: of.selection.size };
+  const hasFolder = selectedKinds(of).has("folder");
   // Without a path when the host knows of none.
-  const [listed] = selectedEntries(1);
-  const [first = listed && { ...listed, path: "" }] = await selectedItems(1);
+  const [listed] = selectedEntries(of, 1);
+  const [first = listed && { ...listed, path: "" }] = await selectedItems(of, 1);
   if (first) {
     return {
       ...about,
@@ -161,10 +159,10 @@ async function subjectOf(): Promise<Subject | null> {
 }
 
 /** For what is selected, or else for the folder on screen. */
-export async function openProperties(tab: Tab = "general"): Promise<void> {
-  const since = moment();
-  const subject = await subjectOf();
-  if (subject && !hasGoneOn(since)) showProperties(subject, tab);
+export async function openProperties(of: Chosen, tab: Tab = "general"): Promise<void> {
+  // The dialog is read before it opens, so that it does not appear in the middle of something else.
+  const [subject] = await Promise.all([subjectOf(of), import("./properties-dialog")]);
+  if (subject && !hasGoneOn(of.since)) showProperties(subject, tab);
 }
 
 export function showProperties(subject: Subject, tab: Tab = "general"): void {
@@ -282,7 +280,11 @@ async function saveDetails(subject: Subject, changes: Partial<Values>): Promise<
     // One that is in use does not keep the others from being saved.
     failed.push(...failures);
     const { parts } = getState();
-    if (parts?.stopped) throw new HostError({ code: "cancelled" });
+    if (parts?.stopped) {
+      // What went wrong before that is still told.
+      if (failed[0]) break;
+      throw new HostError({ code: "cancelled" });
+    }
     if (parts) setState({ parts: { ...parts, done: Math.min(done + PART, total) } });
   }
   if (failed[0]) {

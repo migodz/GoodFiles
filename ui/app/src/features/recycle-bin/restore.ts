@@ -15,7 +15,7 @@ import {
 } from "../operations/perform";
 import { shortName } from "../operations/short-name";
 import { showProperties } from "../properties/store";
-import { selectedOf, useBin } from "./state";
+import { type OfDrive, type Selected, useBin } from "./state";
 import { hideDrive, hideItems, scopeOf } from "./store";
 
 const { getState } = useBin;
@@ -38,18 +38,17 @@ export async function restore(
   }
 }
 
-export async function restoreSelected(): Promise<void> {
-  await restore([...getState().selection]);
+export async function restoreSelected({ items }: Selected): Promise<void> {
+  await restore(items.map(({ id }) => id));
 }
 
-export async function restoreTo(): Promise<void> {
-  await restoreInto([...getState().selection]);
+export async function restoreTo({ items }: Selected): Promise<void> {
+  await restoreInto(items.map(({ id }) => id));
 }
 
 /** Everything on the chosen drives, also what has not been read yet. */
-export async function restoreAll(): Promise<void> {
-  const { drive, restoring } = getState();
-  if (restoring) return;
+export async function restoreAll({ drive }: OfDrive): Promise<void> {
+  if (getState().restoring) return;
   const show = hideDrive(drive);
   try {
     await carryOut({ kind: "restoreAll", scope: scopeOf(drive) });
@@ -132,8 +131,7 @@ async function restoreInto(
 }
 
 /** The dialog shows where they were. They can only be changed once they are restored. */
-export function openSelected(): void {
-  const items = selectedOf(getState());
+export function openSelected({ items }: Pick<Selected, "items">): void {
   const [first] = items;
   if (!first) return;
   showProperties({

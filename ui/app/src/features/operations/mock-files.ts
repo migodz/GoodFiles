@@ -10,6 +10,7 @@ import { compressAs, extractHere, extractTo } from "./archive/actions";
 import { deletePermanently, recycle } from "./deletion";
 import { startRename, typeName } from "./naming/store";
 import { unpackedName } from "./new-names";
+import { type Chosen, chosen } from "./selected";
 
 const KINDS: Record<string, FileKind> = { txt: "text", md: "text", zip: "archive", png: "image" };
 const nameOf = (path: string) => path.slice(path.lastIndexOf("\\") + 1);
@@ -132,18 +133,18 @@ const openMenuAt = (selector: string) => () =>
     }),
   );
 
-const selectAnd = (first: number, last: number, run: () => Promise<void>) => () => {
+const selectAnd = (first: number, last: number, run: (of: Chosen) => Promise<void>) => () => {
   select(first);
   select(last, "range");
-  void run();
+  void run(chosen());
 };
 
-const selectNamed = (name: string, run: () => Promise<void>) => () => {
+const selectNamed = (name: string, run: (of: Chosen) => Promise<void>) => () => {
   const { listing } = useFolder.getState();
   const [id] = listing?.find(new Set([name])) ?? [];
   if (!listing || id === undefined) return;
   select(listing.rowOf(id));
-  void run();
+  void run(chosen());
 };
 
 const SHOWS: Record<string, () => void> = {

@@ -4,19 +4,17 @@ import { HardDrive, Trash } from "@phosphor-icons/react";
 import { useEnvironment, useText } from "../../core/environment";
 import { notify } from "../../core/notice";
 import { type Asking, ask } from "../operations/ask";
-import { moment } from "../operations/attention";
 import { ConfirmDialog } from "../operations/confirm-dialog";
 import { DeleteDialog, type Doomed } from "../operations/delete-dialog";
 import { perform } from "../operations/perform";
 import { useDriveName } from "./drive-cards";
 import css from "./purge.module.css";
-import { isReturning, selectedOf, usageOf, useBin } from "./state";
+import { isReturning, type OfDrive, type Selected, usageOf, useBin } from "./state";
 import { picturedOf, scopeOf } from "./store";
 
 const pathRef = (path: string): ItemRef => ({ kind: "path", path });
 
-export async function purgeSelected(): Promise<void> {
-  const items = selectedOf(useBin.getState());
+export async function purgeSelected({ items, since }: Selected): Promise<void> {
   const ids = items.map(({ id }) => id);
   if (ids.length === 0) return;
   const shown = items
@@ -36,16 +34,14 @@ export async function purgeSelected(): Promise<void> {
         total={total}
       />
     ),
-    moment(),
+    since,
   );
   if (yes) await perform({ kind: "purge", items: ids });
 }
 
 /** Everything on the chosen drives. */
-export async function emptyBin(): Promise<void> {
-  // The drive that was named in the question, whatever is chosen when it is answered.
-  const { drive } = useBin.getState();
-  const yes = await ask((asking) => <EmptyDialog asking={asking} drive={drive} />, moment());
+export async function emptyBin({ drive, since }: OfDrive): Promise<void> {
+  const yes = await ask((asking) => <EmptyDialog asking={asking} drive={drive} />, since);
   if (!yes) return;
   // It can have begun while the question was open, for example in another window.
   if (isReturning()) notify({ kind: "info", text: "recycle-bin.notEmptied" });

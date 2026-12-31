@@ -70,13 +70,15 @@
   display: grid;
   margin: 16px 0 0;
   font-size: var(--text-size-label);
+  line-height: 22px;
   gap: 12px;
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .facts > div {
   display: flex;
-  align-items: center;
-  height: 22px;
+  align-items: flex-start;
+  min-height: 22px;
   gap: 12px;
 }
 
@@ -104,6 +106,12 @@
   white-space: nowrap;
 }
 
+/* Between the two dates, and not within one. */
+.facts dd[data-wrap] {
+  white-space: normal;
+  word-break: keep-all;
+}
+
 .note {
   display: flex;
   align-items: flex-start;
@@ -122,6 +130,7 @@
 }
 
 .footer {
+  container-type: inline-size;
   display: flex;
   flex: none;
   align-items: center;
@@ -136,6 +145,19 @@
 
 .last button {
   margin-right: -10px;
+}
+
+/* Where there is no room for three. The menu above has the command as well. */
+@container (max-width: 220px) {
+  .last[data-optional] {
+    display: none;
+  }
+}
+
+@container (max-width: 328px) {
+  .last[data-optional]:lang(en) {
+    display: none;
+  }
 }
 
 /* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */

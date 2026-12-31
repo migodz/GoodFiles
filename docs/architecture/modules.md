@@ -67,7 +67,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 | F 窗口与系统集成 | `crates/{app,shell}`、`tools/host/{launch,windows,host.spec}.ts`（`tools/perf` 也使用前两个文件，修改时须确认性能测量仍可运行） |
 | G 图片与预览界面 | `features/{gallery,viewer,preview,image-edit}` |
 | H 指令栏与搜索界面 | `features/{command-bar,search}` |
-| I 文件操作界面 | `features/{operations,transfers,properties,tags,recycle-bin}` |
+| I 文件操作界面 | `features/{operations,rename,transfers,properties,tags,recycle-bin}` |
 | J 设置、主页与首次使用 | `features/{settings,shortcuts,home,recent,onboarding}` |
 | K AI 与 MCP | `crates/{access,ai,mcp,mcp-server}`、`features/ai` |
 | L 安装、更新与发布 | `crates/install`（公共库：安装位置、版本状态与安装包格式）、`crates/launcher`（启动程序）、`crates/setup`（安装与卸载程序）、`crates/updater`（检查与下载更新）、`crates/release`（打包工具，不随应用分发）、`installer`（打包所需的资源与配置）、`.github/workflows/release.yml` |
@@ -215,7 +215,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 ### E 媒体
 
-**交付：** 隔离进程 `goodfiles-worker.exe` 及其管理；供内容索引使用的文字提取；缩略图与磁盘缓存；图片、RAW、视频、音频、PDF、文档、表格、代码、字体、压缩包和文件夹的预览数据；属性读取；图片裁剪、旋转与调整，保留原图；5,000 张图片的测试数据集。
+**交付：** 隔离进程 `goodfiles-worker.exe` 及其管理；供内容索引使用的文字提取；缩略图与磁盘缓存；图片、RAW、视频、音频、PDF、文档、表格、代码、字体和压缩包的预览数据（文件夹的预览数据由 B 提供）；属性读取；图片裁剪、旋转与调整，保留原图；5,000 张图片的测试数据集。
 
 **先行合入：** 隔离进程的接口，包括启动、管道、调用、超时和重启，供 F 加载第三方右键菜单。此合并请求不含解码功能，应最先提交。其后提交文字提取，供 D 建立内容索引。
 
@@ -249,7 +249,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 
 **交付：** 图库的三种排列；图片查看、对比、裁剪与调整；预览面板；快速预览，包括空格键命令与在其中切换文件。
 
-**设计页面：** 1-Mixed、2-Gallery、2-Masonry、2-Viewer、2-Compare、2-Types、图片裁剪、图片调整、快速预览。
+**设计页面：** 1-Mixed、2-Gallery、2-Masonry、2-Viewer、2-Compare、2-Types、图片裁剪、图片调整、快速预览、文档的显示方式。再次编辑图片时的初始状态见[图片](../design/screens/images.md#再次编辑)。
 
 **验收：** 等高、瀑布流与网格三种排列在 5,000 张图片中滚动符合预算，版面不跳动；缩放与平移跟随指针；功能清单第 9 节的每种文件类型均显示对应的内容和操作，无法预览时显示图标、属性和原因；调整图片时画面实时更新，帧间隔 P99 不超过 16 ms。
 
@@ -291,4 +291,4 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
 - 维护功能清单，每批次结束时逐项核对并记录结果。
 - 每批次结束时在参考设备上运行 `pnpm perf --budgets --rounds 20`，并完成整机验收。
 - 补测重启后的冷启动和未提升权限的运行情况，并在低配置设备上核对启动时间与内存，见 [performance.md](performance.md#低配置设备)。
-- 检查 55 个设计页面是否全部实现，并与设计稿逐页比对。
+- 检查 56 个设计页面是否全部实现，并与设计稿逐页比对。

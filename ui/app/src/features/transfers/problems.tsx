@@ -67,7 +67,7 @@ function ProblemBanner({ problem, status }: { problem: Problem; status: Operatio
           tone="warning"
           title={t(moves ? "transfers.conflictsMove" : "transfers.conflicts", values)}
           action={
-            <Button variant="primary" onClick={() => reviewConflicts(task)}>
+            <Button variant="primary" onClick={() => void reviewConflicts(task)}>
               {t("transfers.review")}
             </Button>
           }

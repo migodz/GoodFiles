@@ -152,7 +152,9 @@ export function ItemGrid({ scroller }: { scroller: RefObject<HTMLDivElement | nu
       case "Escape":
         return selection.size > 0 ? act(clearSelection) : undefined;
       case "Enter":
-        return act(() => !event.repeat && void openSelected().catch(showError));
+        return act(
+          () => !event.repeat && void openSelected({ items: selectedItems() }).catch(showError),
+        );
     }
   };
   const onContextMenu = (event: MouseEvent) => {
@@ -320,7 +322,7 @@ const handlers = ({ index, item, selected, current }: ItemProps) => ({
   onClick: (event: MouseEvent) => {
     if (selected && howOf(event) === "only") select(index, "only");
   },
-  onDoubleClick: () => void openSelected().catch(showError),
+  onDoubleClick: () => void openSelected({ items: selectedItems() }).catch(showError),
 });
 
 const nameOf = ({ name, kind }: TagItem) => (

@@ -50,3 +50,10 @@ export const selectedItems = (): TagItem[] => {
   const { items, selection } = getState();
   return isOpen() ? items.filter(({ path }) => selection.has(path)) : [];
 };
+
+/** The tag on screen, and those of its items that a command is for, from when it started. */
+export interface Tagged {
+  tag: string | null;
+  items: readonly TagItem[];
+}
+export const tagged = (): Tagged => ({ tag: getState().tag, items: selectedItems() });

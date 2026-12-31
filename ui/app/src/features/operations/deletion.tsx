@@ -10,9 +10,8 @@ import { DeleteDialog, type Doomed, RecycleDialog } from "./delete-dialog";
 import { pathSteps } from "./paths";
 import { allFailures, attempt, forgetFailures, perform, tell } from "./perform";
 import {
-  countSelected,
+  type Chosen,
   entriesNamed,
-  openedFolder,
   type SelectedEntry,
   selectedBytes,
   selectedEntries,
@@ -47,15 +46,13 @@ function describe({ path, isNetwork }: { path: string; isNetwork: boolean }): st
   return t("operations.deleteHint");
 }
 
-export async function deletePermanently(): Promise<void> {
-  const since = moment();
-  const folder = openedFolder();
-  // What is selected when the question is asked, not when it is answered.
-  const items = selectedRefs();
+export async function deletePermanently(of: Chosen): Promise<void> {
+  const { folder } = of;
+  const items = selectedRefs(of);
   if (!folder || items.length === 0) return;
-  const shown = selectedEntries(SHOWN).map((entry, i) => doomed(entry, items[i] as ItemRef));
-  const count = countSelected();
-  const total = selectedKinds().has("folder") ? items : selectedBytes();
+  const shown = selectedEntries(of, SHOWN).map((entry, i) => doomed(entry, items[i] as ItemRef));
+  const count = items.length;
+  const total = selectedKinds(of).has("folder") ? items : selectedBytes(of);
   const description = describe(folder);
   const yes = await ask(
     (asking) => (
@@ -67,23 +64,21 @@ export async function deletePermanently(): Promise<void> {
         total={total}
       />
     ),
-    since,
+    of.since,
   );
   if (yes) await perform({ kind: "deletePermanently", items });
 }
 
-export async function recycle(): Promise<void> {
-  const since = moment();
-  const folder = openedFolder();
-  if (!folder) return;
-  if (!folder.hasRecycleBin) return deletePermanently();
-  const refs = selectedRefs();
+export async function recycle(of: Chosen): Promise<void> {
+  if (!of.folder) return;
+  if (!of.folder.hasRecycleBin) return deletePermanently(of);
+  const refs = selectedRefs(of);
   const items = refs.filter((item) => !leaving.has(keyOf(item)));
-  if (items.length === 0 || !(await mayRecycle(items, refs, since))) return;
+  if (items.length === 0 || !(await mayRecycle(of, items, refs))) return;
   const keys = items.map(keyOf);
   for (const key of keys) leaving.add(key);
   try {
-    await moveToBin(items, since);
+    await moveToBin(items, of.since);
   } finally {
     for (const key of keys) leaving.delete(key);
   }
@@ -108,11 +103,12 @@ async function moveToBin(items: ItemRef[], since: Moment): Promise<void> {
   if (others.length > 0) tell(operation, outcome, others);
   const paths = refused.flatMap(({ error }) => error.path ?? []);
   const deleted = await deleteRefused(paths, since);
-  if (deleted === "notAsked") return offerToDelete(paths, status, refused);
+  if (deleted === "notAsked") offerToDelete(paths, status, refused);
   // They were deleted, or given up.
-  await forgetFailures(status, refused);
+  else await forgetFailures(status, refused);
   // The others can still be taken back. What went wrong is more important.
-  const hasFailed = others.length > 0 || (deleted !== null && deleted.state !== "done");
+  const isDeleted = typeof deleted !== "object" || deleted === null || deleted.state === "done";
+  const hasFailed = others.length > 0 || !isDeleted;
   if (hasFailed || status.doneItems === 0) return;
   const values = { count: status.doneItems };
   notify({ kind: "success", text: "operations.done.recycled", values, ...undoable(outcome) });
@@ -139,20 +135,20 @@ function offerToDelete(
 
 /** Asks first when the settings say so. */
 async function mayRecycle(
+  of: Chosen,
   items: readonly ItemRef[],
   refs: readonly ItemRef[],
-  since: Moment,
 ): Promise<boolean> {
   if (useSettings.getState()["operations.confirmRecycle"] !== true) return true;
   // Without those that are on their way already, although they are still selected.
   const wanted = new Set(items);
-  const shown = selectedEntries(refs.length - items.length + SHOWN)
+  const shown = selectedEntries(of, refs.length - items.length + SHOWN)
     .map((entry, i) => ({ entry, item: refs[i] as ItemRef }))
     .filter(({ item }) => wanted.has(item))
     .slice(0, SHOWN)
     .map(({ entry, item }) => doomed(entry, item));
   const isAll = refs.length === items.length;
-  const total = isAll && !selectedKinds().has("folder") ? selectedBytes() : items;
+  const total = isAll && !selectedKinds(of).has("folder") ? selectedBytes(of) : items;
   let again = true;
   const yes = await ask(
     (asking) => (
@@ -166,7 +162,7 @@ async function mayRecycle(
         }}
       />
     ),
-    since,
+    of.since,
   );
   if (yes && !again) await setSetting("operations.confirmRecycle", false);
   return yes === true;

@@ -223,3 +223,14 @@ test("items of a library are renamed where they are", async ({ page }) => {
     changes: [{ item: { kind: "path", path: "C:\\Users\\Public\\图片清单.json" } }],
   });
 });
+
+test("the narrowest window still tells which name becomes which", async ({ page }) => {
+  await page.setViewportSize({ width: 720, height: 480 });
+  await open(page, "renamenew");
+  const [old, renamed] = [page.getByText("原名称"), page.getByText("新名称", { exact: true })];
+  const names = row(page, "IMG_4021.jpg").getByText("IMG_4021.jpg");
+  await expect(names.first()).toBeVisible();
+  const left = async (of: typeof old) => Math.round((await of.boundingBox())?.x ?? 0);
+  expect(await left(names.first())).toBe(await left(old));
+  expect(await left(row(page, "IMG_4021.jpg").locator("svg + span"))).toBe(await left(renamed));
+});

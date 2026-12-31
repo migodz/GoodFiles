@@ -5,6 +5,7 @@ import { startParams } from "../../core/params";
 import { select, useFolder } from "../folder/store";
 import { effects } from "../operations/mock";
 import { nameOf, samplePictures } from "../operations/mock-pictures";
+import { chosen } from "../operations/selected";
 import { calculate } from "./checksums";
 import { change, openProperties, type Tab } from "./store";
 
@@ -29,7 +30,7 @@ if (state.startsWith("properties")) {
       select(detail === "folder" ? 0 : row);
       if (detail === "many") select(row + 2, "range");
       const isTab = ["permissions", "versions", "checksums"].includes(detail);
-      await openProperties(isTab ? (detail as Tab) : "general");
+      await openProperties(chosen(), isTab ? (detail as Tab) : "general");
       if (detail === "checksums") void calculate({ kind: "path", path: "D:\\画册版式 V3.pdf" });
       if (detail === "discard") {
         change({ hidden: true });
@@ -112,8 +113,9 @@ export default {
     mixed: [],
   }),
   "shell.setFileDetails": async () => {
-    if (state === "slow-details") await new Promise((resolve) => setTimeout(resolve, 200));
-    return { failures: [] };
+    const fails = state === "slow-failing-details";
+    if (fails || state === "slow-details") await new Promise((resolve) => setTimeout(resolve, 200));
+    return { failures: fails ? [{ code: "inUse" }] : [] };
   },
   "shell.permissions": () => {
     if (state === "properties-denied") throw new HostError({ code: "accessDenied" });

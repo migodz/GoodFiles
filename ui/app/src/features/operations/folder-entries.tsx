@@ -13,7 +13,9 @@ import { useNewEntries } from "./new-menu";
 import { useOtherApps } from "./other-apps";
 import type { OpenedAt } from "./place";
 import {
+  type Chosen,
   canWrite,
+  chosen,
   countSelected,
   openedFolder,
   selectedEntries,
@@ -24,12 +26,18 @@ import {
 import { showSystemMenu } from "./system";
 
 interface Props {
-  at: OpenedAt;
+  at: OpenedAt & { of: Chosen };
   onClose: () => void;
 }
 
 /** Of what is selected, or of the folder itself. */
 export function FolderEntries({ at, onClose }: Props) {
+  // Something else was chosen while this was read for the first time.
+  const [isLate] = useState(() => chosen().selection !== at.of.selection);
+  useEffect(() => {
+    if (isLate) onClose();
+  }, [isLate, onClose]);
+  if (isLate) return null;
   return countSelected() > 0 ? (
     <ItemsMenu at={at} onClose={onClose} />
   ) : (
@@ -46,7 +54,7 @@ function ItemsMenu({ at, onClose }: Props) {
   const [{ count, kinds, first }] = useState(() => ({
     count: countSelected(),
     kinds: selectedKinds(),
-    first: selectedEntries(1)[0],
+    first: selectedEntries(at.of, 1)[0],
   }));
   // There can be 100,000 of them, so they are only collected for what needs them.
   const paths = useRef<readonly string[]>(undefined);
@@ -54,10 +62,10 @@ function ItemsMenu({ at, onClose }: Props) {
   const [isVirtual] = useState(() => openedFolder()?.isVirtual === true);
   const [found, setFound] = useState<readonly string[] | null>(null);
   useEffect(() => {
-    if (isVirtual) selectedPaths().then(setFound, () => setFound([]));
-  }, [isVirtual]);
+    if (isVirtual) selectedPaths(at.of).then(setFound, () => setFound([]));
+  }, [isVirtual, at.of]);
   const hasFolder = kinds.has("folder");
-  const { verbs, apps } = useOtherApps(selectedRefs, !hasFolder);
+  const { verbs, apps } = useOtherApps(() => selectedRefs(at.of), !hasFolder);
   const files = useClipboard((state) => state.paths.length);
   const command = (id: string, change?: Partial<MenuAction>) => commandEntry(id, t, change);
   /** Only while it can be used. */
@@ -86,7 +94,7 @@ function ItemsMenu({ at, onClose }: Props) {
     command("operations.copy"),
     folder !== null && {
       ...command("operations.paste", { icon: BLANK, disabled: files === 0 || !canWrite() }),
-      onSelect: () => void paste(folder.path).catch(showError),
+      onSelect: () => void paste(chosen(), folder.path).catch(showError),
     },
     command(count > 1 ? "rename.open" : "operations.rename"),
     command("operations.moveTo"),
@@ -99,7 +107,7 @@ function ItemsMenu({ at, onClose }: Props) {
       icon: Tag,
       disabled: isVirtual && !found?.length,
       panel: (panel) => {
-        paths.current ??= found ?? selectedEntries().map(({ path }) => path);
+        paths.current ??= found ?? selectedEntries(at.of).map(({ path }) => path);
         return <TagPicker paths={paths.current} {...panel} />;
       },
     },
@@ -117,7 +125,7 @@ function ItemsMenu({ at, onClose }: Props) {
     folder !== null && maybe("operations.openInTerminal", { icon: BLANK }),
     { id: "otherApps", label: t("operations.otherApps"), icon: PuzzlePiece, items: verbs },
     command("operations.showSystemMenu", {
-      onSelect: () => void showSystemMenu(at).catch(showError),
+      onSelect: () => void showSystemMenu(at.of, at).catch(showError),
     }),
     "divider",
     command("operations.recycle", { label: t("operations.delete"), danger: true }),
@@ -159,7 +167,7 @@ function SpaceMenu({ at, onClose }: Props) {
     blank("properties.open"),
     {
       ...commandEntry("operations.showSystemMenu", t),
-      onSelect: () => void showSystemMenu(at).catch(showError),
+      onSelect: () => void showSystemMenu(at.of, at).catch(showError),
     },
   ];
   return (

@@ -1,6 +1,7 @@
 // What the page of the recycle bin shows, and which of it is selected.
 import type { ErrorInfo, RecycleBin, RecycledItem, RecycledSortKey } from "@goodfiles/contracts";
 import { create } from "zustand";
+import type { Moment } from "../operations/attention";
 import { isEnded } from "../operations/progress";
 import { useTasks } from "../operations/tasks";
 
@@ -72,6 +73,17 @@ export const clearSelection = (): void => setState({ selection: new Set(), selec
 export const selectedOf = ({ items, selection }: Pick<Bin, "items" | "selection">) =>
   // Not by their number: while the list is read, both can be equal and mean different items.
   selection.size === 0 ? [] : items.filter(({ id }) => selection.has(id));
+
+/** What a command works on, from the moment in which it started. */
+export interface Selected {
+  items: readonly RecycledItem[];
+  since: Moment;
+}
+export interface OfDrive {
+  /** `null` for all of them. */
+  drive: string | null;
+  since: Moment;
+}
 
 export interface Usage {
   items: number;

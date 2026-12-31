@@ -49,7 +49,7 @@ if (startParams.state?.startsWith("conflict") && tasks.has(3)) {
   const stop = useTasks.subscribe(({ loaded }) => {
     if (!loaded) return;
     stop();
-    reviewConflicts(3);
+    void reviewConflicts(3);
   });
 }
 let clipboard: ClipboardFiles = { paths: [], effect: "copy", version: 0, content: "text" };

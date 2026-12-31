@@ -1,6 +1,5 @@
 import { Button, Opener } from "@goodfiles/kit";
 import { Plus } from "@phosphor-icons/react";
-import { useCommandEnabled } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { later } from "../../core/later";
 import { placeOf, useActiveTab } from "../../core/navigation";
@@ -12,8 +11,8 @@ const NewMenu = later(() => import("./new-menu").then((m) => m.NewMenu));
 export function NewButton() {
   const { t } = useText();
   const isFolder = placeOf(useActiveTab()).kind === "folder";
-  const opened = useFolder((state) => state.opened !== null);
-  const canCreate = useCommandEnabled("operations.newFolder");
+  // Not whether the command can be used: while another folder opens, the button would flash.
+  const canWrite = useFolder((state) => state.opened?.capabilities.canWrite);
   if (!isFolder) return null;
   return (
     <Opener kind="menu" content={(opened) => <NewMenu {...opened} />}>
@@ -21,8 +20,8 @@ export function NewButton() {
         <Button
           variant="primary"
           icon={Plus}
-          disabled={!canCreate}
-          reason={opened ? t("operations.readOnly") : undefined}
+          disabled={!canWrite}
+          reason={canWrite === false ? t("operations.readOnly") : undefined}
           {...trigger}
         >
           {t("operations.new")}

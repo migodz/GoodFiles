@@ -2,6 +2,7 @@ import type { FileKind, RecycledItem, RecycledQuery } from "@goodfiles/contracts
 import { HostError } from "../../core/bridge";
 import type { MockHandlers } from "../../core/mock";
 import { now, startParams } from "../../core/params";
+import { moment } from "../operations/attention";
 import { effects } from "../operations/mock";
 import { samplePictures } from "../operations/mock-pictures";
 import { emptyBin } from "./purge";
@@ -145,7 +146,7 @@ if (state === "emptying") {
   const stop = useBin.subscribe(({ bins }) => {
     if (!bins) return;
     stop();
-    setTimeout(emptyBin);
+    setTimeout(() => emptyBin({ drive: null, since: moment() }));
   });
 }
 

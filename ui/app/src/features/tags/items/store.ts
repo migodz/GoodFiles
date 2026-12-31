@@ -7,7 +7,7 @@ import { useTags } from "../../../core/tags";
 import { selectWhenListed } from "../../operations/perform";
 import { assign } from "../assigned";
 import { groupsOf, itemOf, type TagItem, type TagView, viewOf } from "./layout";
-import { NOTHING, selectedItems, useTagItems } from "./state";
+import { NOTHING, type Tagged, useTagItems } from "./state";
 
 const { getState, setState } = useTagItems;
 
@@ -117,8 +117,7 @@ export const selectAll = (): void =>
   setState(({ items }) => ({ selection: new Set(items.map(({ path }) => path)) }));
 export const clearSelection = (): void => setState({ selection: new Set() });
 
-export async function openSelected(): Promise<void> {
-  const items = selectedItems();
+export async function openSelected({ items }: Pick<Tagged, "items">): Promise<void> {
   const [first] = items;
   if (!first) return;
   if (items.some(({ state }) => state === "offline")) {
@@ -126,59 +125,51 @@ export async function openSelected(): Promise<void> {
     return;
   }
   const files = items.filter(({ kind }) => kind !== "folder");
-  if (files.length > 0) {
-    const refs = files.map(({ path }) => ({ kind: "path" as const, path }));
-    await call("shell.open", { items: refs, app: null });
-  }
+  const refs = files.map(({ path }) => ({ kind: "path" as const, path }));
+  const opening = refs.length > 0 && call("shell.open", { items: refs, app: null });
+  // At once: when the files are open, the reader may be busy with something else.
   if (items.length === 1 && first.kind === "folder") {
-    return navigate.to({ kind: "folder", path: first.path });
+    navigate.to({ kind: "folder", path: first.path });
+  } else {
+    for (const { kind, path } of items) {
+      if (kind === "folder") navigate.openTab({ kind: "folder", path });
+    }
   }
-  for (const { kind, path } of items) {
-    if (kind === "folder") navigate.openTab({ kind: "folder", path });
-  }
+  await opening;
 }
 
-export function openLocation(): void {
-  const [first] = selectedItems();
+export function openLocation({ items }: Tagged): void {
+  const [first] = items;
   if (!first) return;
   navigate.to({ kind: "folder", path: first.folder });
-  const here = selectedPathsIn(first.folder);
-  selectWhenListed(here.length > 0 ? here : [first.path]);
+  selectWhenListed(items.filter(({ folder }) => folder === first.folder).map(({ path }) => path));
 }
 
-const selectedPathsIn = (folder: string): string[] => {
-  const { items, selection } = getState();
-  return items
-    .filter((item) => item.folder === folder && selection.has(item.path))
-    .map(({ path }) => path);
-};
-
-export async function copyPaths(): Promise<void> {
-  const text = selectedItems()
-    .map(({ path }) => path)
-    .join("\r\n");
+export async function copyPaths({ items }: Tagged): Promise<void> {
+  const text = items.map(({ path }) => path).join("\r\n");
   if (!text) return;
   await call("shell.setClipboardText", { text });
   notify({ kind: "info", text: "operations.pathCopied" });
 }
 
-export async function copyFiles(): Promise<void> {
-  const items = selectedItems().map(({ path }) => ({ kind: "path" as const, path }));
+export async function copyFiles({ items: tagged }: Tagged): Promise<void> {
+  const items = tagged.map(({ path }) => ({ kind: "path" as const, path }));
   if (items.length > 0) await call("shell.setClipboard", { items, effect: "copy" });
 }
 
 /** They leave at once, and come back when that fails or is undone. */
-export async function removeTag(): Promise<void> {
-  const { tag: id, items, view } = getState();
+export async function removeTag({ tag: id, items: removed }: Tagged): Promise<void> {
   const tag = useTags.getState().tags.find((each) => each.id === id);
-  const removed = selectedItems();
   const paths = removed.map(({ path }) => path);
   if (!tag || paths.length === 0) return;
   for (const path of paths) leaving.add(path);
-  show(
-    items.filter(({ path }) => !leaving.has(path)),
-    view,
-  );
+  const { tag: shown, items, view } = getState();
+  if (shown === id) {
+    show(
+      items.filter(({ path }) => !leaving.has(path)),
+      view,
+    );
+  }
   try {
     await assign(paths, tag, false);
     for (const path of paths) leaving.delete(path);

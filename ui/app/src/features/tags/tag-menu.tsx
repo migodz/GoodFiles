@@ -1,9 +1,10 @@
 // The tags of items, beside the button that opened them, or where a command was started.
 import { type Anchor, Popover } from "@goodfiles/kit";
 import { useText } from "../../core/environment";
+import { hasGoneOn } from "../operations/attention";
 import { placeOfCurrent } from "../operations/place";
-import { selectedPaths } from "../operations/selected";
-import { countSelected as countTagged, selectedItems } from "./items/state";
+import { type Chosen, selectedPaths } from "../operations/selected";
+import type { TagItem } from "./items/layout";
 import { useOpened } from "./opened";
 import { TagPicker } from "./tag-picker";
 
@@ -23,12 +24,19 @@ export function TagMenu({ paths, anchor, align = "start", onClose }: Props) {
   );
 }
 
+export interface ForMenu {
+  of: Chosen;
+  /** Among the items of a tag. */
+  tagged: readonly TagItem[];
+}
+
 /** For what is selected in the folder, or among the items of a tag. */
-export async function openTagMenu(): Promise<void> {
-  const tagged = countTagged() > 0;
-  const anchor = tagged ? (document.activeElement ?? document.body) : placeOfCurrent();
-  const paths = tagged ? selectedItems().map(({ path }) => path) : await selectedPaths();
-  if (paths.length === 0) return;
+export async function openTagMenu({ of, tagged }: ForMenu): Promise<void> {
+  const isTagged = tagged.length > 0;
+  const anchor = isTagged ? (document.activeElement ?? document.body) : placeOfCurrent();
+  const paths = isTagged ? tagged.map(({ path }) => path) : await selectedPaths(of);
+  // The next key would choose a tag.
+  if (paths.length === 0 || hasGoneOn(of.since)) return;
   useOpened.setState(({ opened }) => ({
     opened: { paths, anchor, count: (opened?.count ?? 0) + 1 },
   }));

@@ -103,10 +103,12 @@ function Stack({ items }: { items: readonly RecycledItem[] }) {
 function Fact({
   icon: Glyph,
   label,
+  wrap,
   children,
 }: {
   icon: Icon;
   label: string;
+  wrap?: boolean;
   children: ReactNode;
 }) {
   return (
@@ -115,7 +117,7 @@ function Fact({
         <Glyph size={16} aria-hidden />
         {label}
       </dt>
-      <dd>{children}</dd>
+      <dd data-wrap={wrap || undefined}>{children}</dd>
     </div>
   );
 }
@@ -192,7 +194,7 @@ function One({ item }: { item: RecycledItem }) {
         <Button onClick={() => runCommand("recycle-bin.restoreTo")}>
           {commandTitle("recycle-bin.restoreTo", t)}
         </Button>
-        <span className={css.last}>
+        <span className={css.last} data-optional>
           <Button
             variant="ghost"
             destructive
@@ -212,7 +214,8 @@ function Many({ items }: { items: readonly RecycledItem[] }) {
   const typeName = useTypeName();
   const about = useSummary(items);
   const [from, to] = about
-    ? [about.from, about.to].map((ms) => day(new Date(ms), true))
+    ? // Only the whole range is broken into lines.
+      [about.from, about.to].map((ms) => day(new Date(ms), true).replaceAll(" ", "\u00a0"))
     : [undefined, undefined];
   return (
     <>
@@ -232,7 +235,7 @@ function Many({ items }: { items: readonly RecycledItem[] }) {
               about && t("recycle-bin.folders", { count: about.folders })
             )}
           </Fact>
-          <Fact icon={Trash} label={t("recycle-bin.deleted")}>
+          <Fact icon={Trash} label={t("recycle-bin.deleted")} wrap>
             {from && to && (from === to ? from : t("recycle-bin.range", { from, to }))}
           </Fact>
         </dl>
@@ -258,7 +261,7 @@ function Many({ items }: { items: readonly RecycledItem[] }) {
         <Button onClick={() => runCommand("recycle-bin.clearSelection")}>
           {commandTitle("recycle-bin.clearSelection", t)}
         </Button>
-        <span className={css.last}>
+        <span className={css.last} data-optional>
           <Keys shortcut="Esc" />
         </span>
       </footer>
