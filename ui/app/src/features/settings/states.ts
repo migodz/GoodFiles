@@ -19,6 +19,18 @@ const indexStates = [
   ["unavailable", "settings.index.status.unknown"],
 ] as const;
 
+/** What the card with the version says in each of them. */
+const updateStates = [
+  ["", "settings.about.upToDate"],
+  ["checking", "settings.about.checking"],
+  ["available", "settings.about.available"],
+  ["downloading", "settings.about.downloading"],
+  ["ready", "settings.about.ready"],
+  ["check-fails", "settings.about.checkFailed"],
+  ["install-fails", "settings.about.installFailed"],
+  ["managed", "settings.about.checkUpdates"],
+] as const;
+
 export default [
   {
     name: "settings-general",
@@ -55,4 +67,9 @@ export default [
     query: { ...folder, settings: "settings.privacy", state: "apps-cloud" },
     shows: { message: "settings.privacy.status.cloudTitle" },
   },
+  ...updateStates.map(([state, message]) => ({
+    name: `settings-about${state && `-${state}`}`,
+    query: { ...folder, settings: "settings.about", state: state ? `update-${state}` : "" },
+    shows: { message },
+  })),
 ] satisfies ScreenState[];

@@ -3,6 +3,7 @@ import { HostError } from "../../core/bridge";
 import { shortcutOf } from "../../core/commands";
 import type { MockHandlers } from "../../core/mock";
 import { startParams } from "../../core/params";
+import { aboutHandlers } from "./mock-about";
 import { activityHandlers } from "./mock-activity";
 import { indexHandlers } from "./mock-index";
 
@@ -63,15 +64,17 @@ addEventListener(
 );
 
 /** States in which no page is left out. */
-const EVERY = /^(every-setting|cache-in-use|(index|history|apps)-.*)$/;
+const EVERY = /^(every-setting|cache-in-use|(index|history|apps|update)-.*)$/;
+const samplesIfAny = () => (EVERY.test(startParams.state ?? "") ? everySetting : {});
 const STORED = "settings";
 const stored = (): Record<string, unknown> => JSON.parse(sessionStorage.getItem(STORED) ?? "{}");
 
 export default {
   ...indexHandlers,
   ...activityHandlers,
+  ...aboutHandlers,
   "settings.get": () => ({
-    values: { ...(EVERY.test(startParams.state ?? "") && everySetting), ...stored() },
+    values: { ...samplesIfAny(), ...stored() },
   }),
   // Kept until the tab of the browser is closed, so that a reload works like a new start.
   "settings.set": ({ values }) => {
@@ -79,6 +82,26 @@ export default {
     if (startParams.state === "settings-full") throw new HostError({ code: "diskFull" });
     sessionStorage.setItem(STORED, JSON.stringify({ ...stored(), ...values }));
     return {};
+  },
+  "settings.reset": async ({ keys }, host) => {
+    await soon();
+    failsWhenFull();
+    const kept = Object.entries(stored()).filter(([key]) => !keys.includes(key));
+    sessionStorage.setItem(STORED, JSON.stringify(Object.fromEntries(kept)));
+    // Their features are not there to know the defaults.
+    const values = Object.fromEntries(
+      Object.entries(samplesIfAny()).filter(([key]) => keys.includes(key)),
+    );
+    host.emit("settings.changed", { values, reset: keys.filter((key) => !(key in values)) });
+    return {};
+  },
+  "settings.import": async (_, host) => {
+    await soon();
+    if (startParams.state === "backup-broken") throw new HostError({ code: "corrupt" });
+    const values = { "settings.theme": "dark", "settings.verifyCopies": true };
+    sessionStorage.setItem(STORED, JSON.stringify({ ...stored(), ...values }));
+    host.emit("settings.changed", { values, reset: [] });
+    return { values };
   },
   "shell.integration": () => integration,
   "shell.setIntegration": async (wanted) => {

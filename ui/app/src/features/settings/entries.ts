@@ -69,6 +69,9 @@ export const storedAs = {
   "settings.privacy.searchHistory": "settings.keepSearchHistory",
   "settings.privacy.activity": "settings.historyDays",
   "settings.privacy.protected": "settings.protectedFolders",
+
+  "settings.about.autoUpdate": "settings.autoUpdate",
+  "settings.about.channel": "settings.updateChannel",
 } as const;
 export type StoredName = keyof typeof storedAs;
 
@@ -89,6 +92,7 @@ export const choices = {
   "settings.preview.openImages": ["viewer", "defaultApp"],
   "settings.preview.autoplay": ["off", "muted", "on"],
   "settings.privacy.protected": ["ask", "never"],
+  "settings.about.channel": ["stable", "preview"],
 } as const;
 
 /** Not "on" and "off", which would find every switch. */
@@ -98,6 +102,7 @@ const findable: Record<string, readonly string[]> = {
   "settings.preview.networkLimit": ["none"],
   "settings.preview.cache": ["clear"],
   "settings.privacy.activity": ["keepForever"],
+  "settings.about.backup": ["import", "export"],
 };
 
 /** Title of a group and its settings. Without a title for rows that stand alone. */
@@ -245,6 +250,26 @@ export const privacyEntries: readonly SettingsEntry[] = [
     },
     { title: "settings.privacy.sectionPermissions", rows: ["settings.privacy.protected"] },
   ]),
+];
+
+export const ABOUT_CARD = "about-version";
+
+const SUPPORT = "settings.about.sectionSupport";
+
+export const aboutEntries: readonly SettingsEntry[] = [
+  { id: ABOUT_CARD, label: "settings.about.checkUpdates" },
+  ...pageEntries([
+    { rows: ["settings.about.autoUpdate", "settings.about.channel"] },
+    {
+      title: "settings.about.sectionSettings",
+      rows: ["settings.about.backup", "settings.about.restore"],
+    },
+  ]),
+  // Not by its explanation, which needs the version.
+  { id: "settings.about.releaseNotes", label: "settings.about.releaseNotes.title", group: SUPPORT },
+  { id: "settings.about.help", label: "settings.about.help", group: SUPPORT },
+  ...pageEntries([{ title: SUPPORT, rows: ["settings.about.feedback"] }]),
+  { id: "settings.about.licenses", label: "settings.about.licenses", group: SUPPORT },
 ];
 
 /** What a file is previewed as, each with its own switch. */

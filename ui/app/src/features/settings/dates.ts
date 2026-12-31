@@ -20,6 +20,15 @@ export function agoText(date: Date, { t, time, day }: Translator): string {
   return day(date, inOtherYear(date));
 }
 
+/** Within a sentence: `today at 10:42 AM`, `yesterday at 10:42 AM` or `Dec 22, 1:45 PM`. */
+export function momentInline(date: Date, text: Translator): string {
+  const days = daysSince(date);
+  const time = text.time(date);
+  if (days === 0) return text.t("settings.time.todayInline", { time });
+  if (days === 1) return text.t("settings.time.yesterdayInline", { time });
+  return momentText(date, text);
+}
+
 /** `Today, 10:42` or `Dec 22, 1:45 PM`. */
 export function momentText(date: Date, { t, time, day }: Translator): string {
   const days = daysSince(date);

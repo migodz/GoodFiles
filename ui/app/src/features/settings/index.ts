@@ -1,6 +1,7 @@
 import {
   Eye,
   GearSix,
+  Info,
   ListBullets,
   MagnifyingGlass,
   PaintBrush,
@@ -11,6 +12,7 @@ import { defineFeature } from "../../core/feature";
 import { showError } from "../../core/notice";
 import { startParams } from "../../core/params";
 import {
+  aboutEntries,
   appearanceEntries,
   filesEntries,
   generalEntries,
@@ -40,6 +42,8 @@ export default defineFeature({
     "settings.keepSearchHistory": true,
     "settings.historyDays": 30,
     "settings.protectedFolders": "ask",
+    "settings.autoUpdate": true,
+    "settings.updateChannel": "stable",
   },
   commands: [
     {
@@ -91,6 +95,13 @@ export default defineFeature({
       order: 310,
       load: () => import("./privacy"),
       entries: privacyEntries,
+    },
+    {
+      id: "settings.about",
+      icon: Info,
+      order: 320,
+      load: () => import("./about"),
+      entries: aboutEntries,
     },
   ],
   slots: { overlay: WindowHost },

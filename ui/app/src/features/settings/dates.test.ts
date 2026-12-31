@@ -1,6 +1,6 @@
 import { Translator } from "@goodfiles/i18n";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { agoText, momentText } from "./dates";
+import { agoText, momentInline, momentText } from "./dates";
 import en from "./messages/en.json";
 import zh from "./messages/zh-CN.json";
 
@@ -41,4 +41,14 @@ test("a moment has its day and its time", () => {
   vi.setSystemTime(at(2026, 11, 30, 11, 0));
   expect(momentText(at(2026, 11, 22, 13, 45), chinese)).toBe("12 月 22 日 13:45");
   expect(momentText(at(2026, 11, 22, 13, 45), english)).toBe("Dec 22, 1:45 PM");
+});
+
+test("within a sentence, the day has no capital letter", () => {
+  expect(momentInline(at(2026, 0, 2, 10, 42), english)).toBe("today at 10:42 AM");
+  expect(momentInline(at(2026, 0, 1, 23, 50), english)).toBe("yesterday at 11:50 PM");
+  expect(momentInline(at(2026, 0, 2, 10, 42), chinese)).toBe("今天 10:42");
+  vi.setSystemTime(at(2026, 11, 30, 11, 0));
+  expect(momentInline(at(2026, 11, 22, 13, 45), english)).toBe(
+    momentText(at(2026, 11, 22, 13, 45), english),
+  );
 });

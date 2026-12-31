@@ -1,0 +1,110 @@
+.list {
+  outline: none;
+}
+
+.row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  height: 46px;
+  gap: 10px;
+  border-bottom: 1px solid var(--line);
+}
+
+.row::before {
+  position: absolute;
+  z-index: -1;
+  inset: 0 -12px;
+  border-radius: var(--radius-control);
+  content: "";
+  pointer-events: none;
+}
+
+.row:hover::before {
+  background: var(--surface-hover);
+}
+
+.list:focus-visible .row[data-current]::before {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.name,
+.license {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  font-weight: 500;
+}
+
+.version {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.version:empty {
+  display: none;
+}
+
+.license {
+  flex: 1 1 0;
+  min-width: 30%;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  text-align: right;
+}
+
+.arrow {
+  flex: none;
+  color: var(--text-tertiary);
+  transition: rotate var(--motion-fast) var(--motion-ease-out);
+}
+
+.row[aria-expanded="true"] .arrow {
+  rotate: 90deg;
+}
+
+.opened {
+  padding: 16px 0 20px;
+  border-bottom: 1px solid var(--line);
+}
+
+.opened p {
+  margin: 0;
+  color: var(--text-secondary);
+  /* Not `--font-mono`: while its first font is missing, letters come from one that is not
+     monospaced. */
+  font:
+    400 var(--text-size-label) / 20px "JetBrains Mono Variable",
+    Consolas,
+    monospace;
+  overflow-wrap: anywhere;
+  user-select: text;
+  white-space: pre-wrap;
+}
+
+/* One licence after the other. */
+.opened p + p {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--line);
+}
+
+.waiting {
+  display: grid;
+  place-items: center;
+  height: 46px;
+  color: var(--text-secondary);
+  /* What is read sooner than this does not flicker. */
+  animation: show 0s var(--delay-progress) both;
+}
+
+@keyframes show {
+  from {
+    opacity: 0;
+  }
+}
