@@ -141,10 +141,11 @@ pub fn register(services: &mut Services) {
     services.add::<Show>(move |task, view| {
         let mut bases = kept.borrow_mut();
         let base = bases.get(&view.file.0, view.step, &|| task.alive())?;
-        let shown = engine::render(&base.pixels, &for_the_screen(view.edit), base.scale)?;
+        let edit = for_the_screen(view.edit);
+        let (size, shown) = engine::render_behind(quick::ROOM, &base.pixels, &edit, base.scale)?;
         Ok(Answer {
             result: (),
-            bytes: quick::encode(&shown, base.profile.as_deref())?,
+            bytes: quick::finish(size, shown, base.profile.as_deref())?,
         })
     });
     let kept = bases.clone();

@@ -534,6 +534,47 @@ fn bands_leave_no_seams() {
 }
 
 #[test]
+#[cfg(target_arch = "x86_64")]
+fn every_processor_makes_the_same_picture() {
+    if !is_x86_feature_detected!("avx2") {
+        return;
+    }
+    let everything = Adjustments {
+        exposure: -0.3,
+        contrast: 0.4,
+        highlights: -0.5,
+        shadows: 0.6,
+        temperature: 0.2,
+        vibrance: 0.5,
+        sharpen: 0.7,
+        denoise: 0.6,
+        ..Adjustments::default()
+    };
+    let mut pixels = scene(211, 173);
+    for see_through in [false, true] {
+        for (straighten, perspective_x, output_width) in
+            [(0.0, 0.0, None), (3.0, 0.4, None), (0.0, 0.0, Some(120))]
+        {
+            let edit = ImageEdit {
+                straighten,
+                perspective_x,
+                output_width,
+                adjust: everything,
+                ..ImageEdit::default()
+            };
+            let [four, eight] = [false, true].map(|eight| make(3, &pixels, &edit, 0.7, eight));
+            assert!(
+                four.unwrap() == eight.unwrap(),
+                "{see_through} {straighten}"
+            );
+        }
+        for (index, pixel) in pixels.data.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            pixel[3] = (index % 251) as u8;
+        }
+    }
+}
+
+#[test]
 fn a_reduced_preview_looks_like_the_saved_picture() {
     let original = scene(1600, 1066);
     let half = |pixels: &Pixels| {

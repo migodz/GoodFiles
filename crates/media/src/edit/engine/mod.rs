@@ -14,13 +14,14 @@ mod tests;
 pub use geometry::{size_after, size_before_crop};
 pub use suggest::suggest;
 
-use color::Color;
+use color::{Color, WHOLE};
 use detail::Detail;
 use geometry::Geometry;
 use gf_contracts::media::{Adjustments, Histogram, ImageEdit};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use rayon::prelude::*;
 use resample::Sampler;
+use std::ops::Range;
 
 /// A picture as RGBA with 8 bits each, in sRGB or in a space whose values are spaced alike,
 /// such as Display P3. Alpha is not multiplied into the colors.
@@ -93,7 +94,6 @@ impl Band {
 struct Scratch {
     band: Band,
     sampler: resample::Scratch,
-    color: color::Scratch,
     detail: detail::Scratch,
 }
 
@@ -108,62 +108,142 @@ struct Scratch {
 /// `InvalidRequest` for a crop without any pixels and with `TooLarge` when the result would
 /// exceed [`geometry::LONGEST_SIDE`] or [`geometry::MOST_PIXELS`].
 pub fn render(source: &Pixels, edit: &ImageEdit, scale: f32) -> Result<Pixels, ErrorInfo> {
+    let ((width, height), data) = render_behind(0, source, edit, scale)?;
+    Ok(Pixels {
+        width,
+        height,
+        data,
+    })
+}
+
+/// The same, but the first bytes stay free for the head of a file: copying the pixels behind it
+/// would take a good part of the time that making them does. Returns the size as well.
+pub fn render_behind(
+    head: usize,
+    source: &Pixels,
+    edit: &ImageEdit,
+    scale: f32,
+) -> Result<((u32, u32), Vec<u8>), ErrorInfo> {
+    #[cfg(target_arch = "x86_64")]
+    let eight = is_x86_feature_detected!("avx2");
+    #[cfg(not(target_arch = "x86_64"))]
+    let eight = false;
+    make(head, source, edit, scale, eight)
+}
+
+/// `eight` says that the processor calculates with eight numbers at once.
+fn make(
+    head: usize,
+    source: &Pixels,
+    edit: &ImageEdit,
+    scale: f32,
+    eight: bool,
+) -> Result<((u32, u32), Vec<u8>), ErrorInfo> {
     source.check()?;
     let geometry = Geometry::new(source.width, source.height, edit, scale)?;
     let (width, height) = (geometry.output.0 as usize, geometry.output.1 as usize);
     let adjust = limited(&edit.adjust);
     let color = Color::new(&adjust);
     let detail = Detail::new(&adjust, &geometry);
-    let mut data = vec![0; width * height * 4];
+    let mut file = vec![0; head + width * height * 4];
+    let data = &mut file[head..];
 
     if let (Some(orientation), None, None) = (geometry.exact(), &color, &detail) {
         let rows = data.par_chunks_mut(width * 4).enumerate();
         rows.for_each(|(y, row)| orientation.copy_row(source, y, row));
-        return Ok(geometry.pixels(data));
+        return Ok((geometry.output, file));
     }
 
     let opaque = source.opaque();
     let sampler = Sampler::new(source, &geometry, opaque);
     let detail = detail.unwrap_or_default();
-    let (before, around) = (detail.sharpen_margin(), detail.margin());
+    let around = detail.margin();
     // Bands overlap by the reach of the filters; higher ones repeat less work.
-    let rows = (around * 6).max(32);
+    let rows = (around * 12).max(32);
+    let work = Work {
+        sampler,
+        color,
+        detail,
+        opaque,
+        width,
+        height,
+    };
     let bands = data.par_chunks_mut(rows * width * 4).enumerate();
     bands.for_each_init(Scratch::default, |scratch, (index, out)| {
-        let core = index * rows..(index * rows + out.len() / (width * 4));
+        work.make_rows(index * rows, out, scratch, eight);
+    });
+    Ok((geometry.output, file))
+}
+
+/// Everything that a band is made with.
+struct Work<'a> {
+    sampler: Sampler<'a>,
+    color: Option<Color>,
+    detail: Detail,
+    opaque: bool,
+    width: usize,
+    height: usize,
+}
+
+impl Work<'_> {
+    /// Nearly every processor calculates with eight numbers at once, but a program may only
+    /// rely on four. The results are the same.
+    fn make_rows(&self, first: usize, out: &mut [u8], scratch: &mut Scratch, eight: bool) {
+        #[cfg(target_arch = "x86_64")]
+        if eight {
+            // SAFETY: The processor has these instructions.
+            unsafe { self.make_with_eight(first, out, scratch) };
+            return;
+        }
+        let _ = eight;
+        self.make(first, out, scratch);
+    }
+
+    /// The compiler translates everything again that is put in here, so what takes time is
+    /// marked with `inline(always)`.
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx2")]
+    fn make_with_eight(&self, first: usize, out: &mut [u8], scratch: &mut Scratch) {
+        self.make(first, out, scratch);
+    }
+
+    /// Makes the rows that begin with `first`.
+    #[inline(always)]
+    fn make(&self, first: usize, out: &mut [u8], scratch: &mut Scratch) {
+        let (width, height, opaque, detail) = (self.width, self.height, self.opaque, &self.detail);
+        let (before, around) = (detail.sharpen_margin(), detail.margin());
+        let core = first..first + out.len() / (width * 4);
         let widened = |by: usize| core.start.saturating_sub(by)..(core.end + by).min(height);
         let (loaded, colored) = (widened(around), widened(before));
         let band = &mut scratch.band;
         band.resize(width, loaded.len());
-        sampler.fill(loaded.clone(), band, &mut scratch.sampler);
-        detail.reduce_noise(band, opaque, &mut scratch.detail);
-        if let Some(color) = &color {
-            for y in colored.clone() {
-                let [red, green, blue, _] = band.row(y - loaded.start);
-                color.apply([red, green, blue], &mut scratch.color);
+        self.sampler
+            .fill(loaded.clone(), band, &mut scratch.sampler);
+        let inside = |rows: &Range<usize>| rows.start - loaded.start..rows.end - loaded.start;
+        detail.reduce_noise(band, inside(&colored), opaque, &mut scratch.detail);
+        if let Some(color) = &self.color {
+            for y in inside(&colored) {
+                let [red, green, blue, _] = band.row(y);
+                color.apply([red, green, blue]);
             }
         }
-        let inside = |y: usize| y - loaded.start;
-        let core = inside(core.start)..inside(core.end);
-        let colored = inside(colored.start)..inside(colored.end);
+        let (core, colored) = (inside(&core), inside(&colored));
         detail.sharpen(band, colored, core.clone(), opaque, &mut scratch.detail);
         for (y, out) in core.zip(out.chunks_exact_mut(width * 4)) {
             store(band.row(y), out);
         }
-    });
-    Ok(geometry.pixels(data))
+    }
 }
 
+#[inline(always)]
 fn store(planes: [&mut [f32]; 4], out: &mut [u8]) {
-    let [red, green, blue, alpha] = planes;
-    let colors = red
-        .iter()
-        .zip(green.iter())
-        .zip(blue.iter().zip(alpha.iter()));
-    for (out, ((r, g), (b, a))) in out.as_chunks_mut::<4>().0.iter_mut().zip(colors) {
-        for (out, value) in out.iter_mut().zip([r, g, b, a]) {
-            *out = (value * 255.0 + 0.5) as u8;
-        }
+    let out = out.as_chunks_mut::<4>().0;
+    let width = out.len();
+    let [red, green, blue, alpha] = planes.map(|plane| &plane[..width]);
+    let byte = |value: f32| (value * 255.0 + WHOLE).to_bits() & 0xFF;
+    for x in 0..width {
+        let colors = byte(red[x]) | byte(green[x]) << 8 | byte(blue[x]) << 16;
+        out[x] = (colors | byte(alpha[x]) << 24).to_le_bytes();
     }
 }
 

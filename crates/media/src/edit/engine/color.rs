@@ -18,17 +18,30 @@ pub(super) const TINT: f32 = 0.35;
 
 const STEPS: usize = 1024;
 
-/// A curve as a table, from 0 to `most`.
-struct Curve {
-    values: Box<[f32; STEPS + 2]>,
+/// Added to a number, this leaves its nearest whole one in the lowest bits. That is quicker than
+/// converting it. The number must be smaller than a third of this one.
+pub(super) const WHOLE: f32 = 12_582_912.0;
+
+/// Pixels that are looked up together. The numbers around the table are then calculated side
+/// by side, and only the reading itself is done one by one.
+const GROUP: usize = 16;
+
+/// Two curves as one table, from 0 to `most`. Each step has both values there, and how much
+/// they grow up to the next one.
+struct Curves {
+    values: Box<[[f32; 4]; STEPS + 1]>,
     steps: f32,
 }
 
-impl Curve {
-    fn new(most: f32, value: impl Fn(f32) -> f32) -> Self {
-        let mut values = Box::new([0.0; STEPS + 2]);
+impl Curves {
+    fn new(most: f32, value: impl Fn(f32) -> [f32; 2]) -> Self {
+        let at = |step: usize| value(step.min(STEPS) as f32 / STEPS as f32 * most);
+        let mut values = Box::new([[0.0; 4]; STEPS + 1]);
+        let mut next = at(0);
         for (step, out) in values.iter_mut().enumerate() {
-            *out = value(step.min(STEPS) as f32 / STEPS as f32 * most);
+            let low = next;
+            next = at(step + 1);
+            *out = [low[0], low[1], next[0] - low[0], next[1] - low[1]];
         }
         Self {
             values,
@@ -36,36 +49,99 @@ impl Curve {
         }
     }
 
+    /// The values of both curves at each of these places, which are not negative.
     #[inline(always)]
-    fn at(&self, x: f32) -> f32 {
-        let x = x * self.steps;
-        let index = (x as usize).min(STEPS);
-        let (low, high) = (self.values[index], self.values[index + 1]);
-        low + (high - low) * (x - index as f32)
+    fn at(&self, places: &[f32; GROUP]) -> [[f32; GROUP]; 2] {
+        let mut steps = [0; GROUP];
+        let mut parts = [0.0; GROUP];
+        for index in 0..GROUP {
+            let place = places[index] * self.steps;
+            // The nearest one to half a step less is the one below.
+            let step = place - 0.5 + WHOLE;
+            steps[index] = step.to_bits() & (2 * STEPS as u32 - 1);
+            parts[index] = place - (step - WHOLE);
+        }
+        let mut found = [[0.0; GROUP]; 4];
+        for index in 0..GROUP {
+            let values = &self.values[(steps[index] as usize).min(STEPS)];
+            for (found, value) in found.iter_mut().zip(values) {
+                found[index] = *value;
+            }
+        }
+        let [mut first, mut second, more, other] = found;
+        for index in 0..GROUP {
+            first[index] += more[index] * parts[index];
+            second[index] += other[index] * parts[index];
+        }
+        [first, second]
+    }
+}
+
+/// Multiplies the light of a channel, and turns the result into the stored value again.
+struct Light {
+    /// Above this value, the powers in [`decode`] and [`encode`] cancel each other out, and a
+    /// straight line remains.
+    straight: f32,
+    slope: f32,
+    /// For darker ones. It is so fine that the nearest value will do, and exact for the values
+    /// that a picture has before anything has changed them.
+    dark: Box<[f32; 4096]>,
+}
+
+impl Light {
+    const STEPS: f32 = 255.0 * 16.0;
+
+    fn new(gain: f32) -> Self {
+        let straight = larger(DARK, encode(DARK_LIGHT / gain));
+        let value = |step: usize| {
+            let place = step as f32 / Self::STEPS;
+            // Never read much above.
+            if place > straight + 0.01 {
+                0.0
+            } else {
+                encode(decode(place) * gain)
+            }
+        };
+        Self {
+            straight,
+            slope: gain.powf(1.0 / 2.4),
+            dark: Box::new(std::array::from_fn(value)),
+        }
+    }
+
+    #[inline(always)]
+    fn apply(&self, values: &mut [f32; GROUP]) {
+        let mut dark = 0;
+        for value in &*values {
+            dark += u32::from(*value <= self.straight);
+        }
+        let before = *values;
+        for value in &mut *values {
+            *value = (*value + 0.055) * self.slope - 0.055;
+        }
+        if dark == 0 {
+            return;
+        }
+        for (value, before) in values.iter_mut().zip(before) {
+            if before <= self.straight {
+                *value = self.dark[((before * Self::STEPS + WHOLE).to_bits() & 4095) as usize];
+            }
+        }
     }
 }
 
 /// The adjustments prepared for many pixels.
 pub(super) struct Color {
     /// Exposure and white balance. Results above 1 are kept for the curve of the brightness.
-    light: Option<[Curve; 3]>,
+    light: Option<[Light; 3]>,
     tone: Option<Tone>,
     saturation: f32,
     vibrance: f32,
 }
 
 struct Tone {
-    brightness: Curve,
-    /// How much the color grows with the brightness.
-    color: Curve,
-}
-
-#[derive(Default)]
-pub(super) struct Scratch {
-    /// Before the curve.
-    before: Vec<f32>,
-    after: Vec<f32>,
-    strength: Vec<f32>,
+    /// The brightness, and how much the color grows with it.
+    curves: Curves,
 }
 
 impl Color {
@@ -85,7 +161,7 @@ impl Color {
             return None;
         }
         let gains = gains(adjust);
-        let light = lit.then(|| gains.map(|gain| Curve::new(1.0, |x| encode(decode(x) * gain))));
+        let light = lit.then(|| gains.map(Light::new));
         let [red, green, blue] = gains.map(encode);
         let most = (RED * red + GREEN * green + BLUE * blue).max(1.0);
         Some(Self {
@@ -97,48 +173,42 @@ impl Color {
     }
 
     /// Changes one row.
-    pub fn apply(&self, planes: [&mut [f32]; 3], scratch: &mut Scratch) {
-        let width = planes[0].len();
-        if let Some(light) = &self.light {
-            let [red, green, blue] = light;
-            let [r, g, b] = planes;
-            for ((r, g), b) in r.iter_mut().zip(g.iter_mut()).zip(b.iter_mut()) {
-                (*r, *g, *b) = (red.at(*r), green.at(*g), blue.at(*b));
-            }
-            self.finish([r, g, b], width, scratch);
-        } else {
-            self.finish(planes, width, scratch);
+    #[inline(always)]
+    pub fn apply(&self, planes: [&mut [f32]; 3]) {
+        let [red, green, blue] = planes;
+        let (red, red_end) = red.as_chunks_mut::<GROUP>();
+        let (green, green_end) = green.as_chunks_mut::<GROUP>();
+        let (blue, blue_end) = blue.as_chunks_mut::<GROUP>();
+        for ((red, green), blue) in red.iter_mut().zip(green).zip(blue) {
+            self.change([red, green, blue]);
+        }
+        let mut end = [[0.0; GROUP]; 3];
+        let ends = [red_end, green_end, blue_end];
+        for (group, end) in end.iter_mut().zip(&ends) {
+            group[..end.len()].copy_from_slice(end);
+        }
+        self.change(end.each_mut());
+        for (group, end) in end.iter().zip(ends) {
+            end.copy_from_slice(&group[..end.len()]);
         }
     }
 
-    fn finish(&self, planes: [&mut [f32]; 3], width: usize, scratch: &mut Scratch) {
-        let [red, green, blue] = planes.map(|plane| &mut plane[..width]);
-        let Scratch {
-            before,
-            after,
-            strength,
-        } = scratch;
-        before.resize(width, 0.0);
-        after.resize(width, 0.0);
-        strength.resize(width, 0.0);
-        let (before, after, strength) = (
-            &mut before[..width],
-            &mut after[..width],
-            &mut strength[..width],
-        );
-        for x in 0..width {
+    #[inline(always)]
+    fn change(&self, [red, green, blue]: [&mut [f32; GROUP]; 3]) {
+        if let Some(light) = &self.light {
+            for (light, values) in light.iter().zip([&mut *red, green, blue]) {
+                light.apply(values);
+            }
+        }
+        let mut before = [0.0; GROUP];
+        for x in 0..GROUP {
             before[x] = RED * red[x] + GREEN * green[x] + BLUE * blue[x];
         }
-        if let Some(tone) = &self.tone {
-            for x in 0..width {
-                after[x] = tone.brightness.at(before[x]);
-                strength[x] = tone.color.at(before[x]);
-            }
-        } else {
-            after.copy_from_slice(before);
-            strength.fill(1.0);
-        }
-        for x in 0..width {
+        let [after, strength] = match &self.tone {
+            Some(tone) => tone.curves.at(&before),
+            None => [before, [1.0; GROUP]],
+        };
+        for x in 0..GROUP {
             let (r, g, b) = (red[x], green[x], blue[x]);
             let (from, to) = (before[x], after[x]);
             let (high, low) = (larger(larger(r, g), b), smaller(smaller(r, g), b));
@@ -194,9 +264,13 @@ fn gains(adjust: &Adjustments) -> [f32; 3] {
     [red * exposure, green * exposure, blue * exposure]
 }
 
+/// The stored value up to which the light grows evenly, and the light there.
+const DARK: f32 = 0.04045;
+const DARK_LIGHT: f32 = 0.003_130_8;
+
 /// From the stored value to the amount of light.
 pub(super) fn decode(value: f32) -> f32 {
-    if value <= 0.04045 {
+    if value <= DARK {
         value / 12.92
     } else {
         ((value + 0.055) / 1.055).powf(2.4)
@@ -204,7 +278,7 @@ pub(super) fn decode(value: f32) -> f32 {
 }
 
 pub(super) fn encode(light: f32) -> f32 {
-    if light <= 0.003_130_8 {
+    if light <= DARK_LIGHT {
         light * 12.92
     } else {
         1.055 * light.powf(1.0 / 2.4) - 0.055
@@ -213,7 +287,7 @@ pub(super) fn encode(light: f32) -> f32 {
 
 impl Tone {
     fn new(adjust: &Adjustments, most: f32) -> Self {
-        let brightness = Curve::new(most, |x| {
+        let brightness = |x: f32| {
             let x = roll_off(x, most);
             let x = both_ways(x, adjust.blacks, |x, amount| {
                 x + 0.12 * amount * (1.0 - x).powi(4)
@@ -229,13 +303,15 @@ impl Tone {
                 let turn = std::f32::consts::TAU;
                 x - 0.6 * amount * (turn * x).sin() / turn
             })
-        });
-        let color = Curve::new(most, |x| {
-            let ratio = (brightness.at(x) + 0.02) / (x + 0.02);
+        };
+        let curves = Curves::new(most, |x| {
+            let bright = brightness(x);
+            let ratio = (bright + 0.02) / (x + 0.02);
             // Where shadows get much brighter, full color would show the noise in them.
-            if ratio > 1.0 { ratio.powf(0.7) } else { ratio }
+            let color = if ratio > 1.0 { ratio.powf(0.7) } else { ratio };
+            [bright, color]
         });
-        Self { brightness, color }
+        Self { curves }
     }
 }
 

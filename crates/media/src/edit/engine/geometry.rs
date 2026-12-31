@@ -235,14 +235,6 @@ impl Geometry {
     pub fn exact(&self) -> Option<&Orientation> {
         (self.projection.is_none() && self.output == self.crop).then_some(&self.orientation)
     }
-
-    pub fn pixels(&self, data: Vec<u8>) -> Pixels {
-        Pixels {
-            width: self.output.0,
-            height: self.output.1,
-            data,
-        }
-    }
 }
 
 /// Whole pixels, so that cropping alone does not change any.

@@ -4,6 +4,7 @@
 //! reduced picture of the preview, and weighted by alpha, so that the color of invisible pixels
 //! never shows at an edge.
 
+use super::color::{WHOLE, larger, smaller};
 use super::geometry::{Geometry, Orientation, Projection};
 use super::{Band, Pixels};
 use std::ops::Range;
@@ -59,6 +60,7 @@ impl<'a> Sampler<'a> {
     }
 
     /// Fills the band with these rows of the result.
+    #[inline(always)]
     pub fn fill(&self, rows: Range<usize>, band: &mut Band, scratch: &mut Scratch) {
         match &self.way {
             Way::Exact(orientation) => {
@@ -120,6 +122,7 @@ impl<'a> Sampler<'a> {
         }
     }
 
+    #[inline(always)]
     fn load_exact(&self, orientation: &Orientation, y: usize, planes: [&mut [f32]; 4]) {
         let [red, green, blue, alpha] = planes;
         let (start, step) = orientation.position(self.source, 0, y);
@@ -141,6 +144,7 @@ impl<'a> Sampler<'a> {
         }
     }
 
+    #[inline(always)]
     fn load<const OPAQUE: bool>(&self, orientation: &Orientation, y: usize, line: &mut [Color]) {
         let (start, step) = orientation.position(self.source, 0, y);
         let pixels = self.source.data.as_chunks().0;
@@ -162,6 +166,7 @@ impl<'a> Sampler<'a> {
     }
 
     /// Back to colors that are not multiplied. The filters may swing beyond the limits.
+    #[inline(always)]
     fn unload(&self, line: &[Color], planes: [&mut [f32]; 4]) {
         let [red, green, blue, alpha] = planes;
         let out = red.iter_mut().zip(green).zip(blue.iter_mut().zip(alpha));
@@ -179,6 +184,7 @@ impl<'a> Sampler<'a> {
         }
     }
 
+    #[inline(always)]
     fn project<const OPAQUE: bool>(
         &self,
         projection: &Projection,
@@ -192,56 +198,108 @@ impl<'a> Sampler<'a> {
         let start = rows.map(|row| (row[0] * 0.5 + row[1] * y + row[2]) as f32);
         let right = rows.map(|row| row[0] as f32);
         let down = rows.map(|row| row[1] as f32);
-        for (x, color) in line.iter_mut().enumerate() {
+        let place = |x: usize| {
             let along = x as f32;
             let depth = 1.0 / (start[2] + right[2] * along);
             let at = [0, 1].map(|axis| (start[axis] + right[axis] * along) * depth);
-            // Pixels of the source, along each of its axes, for one of the result.
-            let reach = [0, 1].map(|axis| {
+            (at, depth)
+        };
+        // Pixels of the source, along each of its axes, for one of the result.
+        let reach = |(at, depth): ([f32; 2], f32)| {
+            [0, 1].map(|axis| {
                 let right = (right[axis] - at[axis] * right[2]) * depth;
                 let down = (down[axis] - at[axis] * down[2]) * depth;
                 (right * right + down * down).sqrt()
-            });
-            // Up to here, the reduction is too small to need a wider filter.
-            *color = if reach[0] < 1.05 && reach[1] < 1.05 {
-                self.sample::<OPAQUE>(phases, at)
-            } else {
-                self.average::<OPAQUE>(at, reach, weights)
-            };
+            })
+        };
+        // Up to here, the reduction is too small to need a wider filter.
+        let sharp = |reach: [f32; 2]| reach[0] < 1.05 && reach[1] < 1.05;
+        for (group, colors) in line.chunks_mut(GROUP).enumerate() {
+            let first = group * GROUP;
+            // The reach grows or shrinks steadily, so both ends tell about all in between.
+            let last = first + colors.len() - 1;
+            if sharp(reach(place(first))) && sharp(reach(place(last))) {
+                let at = std::array::from_fn(|index| place(first + index).0);
+                self.sample::<OPAQUE>(phases, &at, colors);
+                continue;
+            }
+            for (x, color) in (first..).zip(colors) {
+                let at = place(x);
+                *color = self.average::<OPAQUE>(at.0, reach(at), weights);
+            }
         }
     }
 
-    /// Four by four pixels.
+    /// Four by four pixels for each of these places.
     #[inline(always)]
-    fn sample<const OPAQUE: bool>(&self, phases: &Phases, at: [f32; 2]) -> Color {
-        let [(left, column), (top, row)] = at.map(|at| {
-            // Moved by some pixels, the position is positive and `as` rounds it down.
-            let at = at + 7.5;
-            let whole = at as i32;
-            let phase = ((at - whole as f32) * PHASES as f32 + 0.5) as i32;
-            (whole - 9, &phases[(phase as usize).min(PHASES)])
-        });
-        let (width, height) = (self.source.width as i32, self.source.height as i32);
-        let mut sum = [0.0; 4];
-        if left >= 0 && top >= 0 && left + 4 <= width && top + 4 <= height {
-            let start = top as usize * width as usize + left as usize;
-            let pixels = &self.source.data.as_chunks().0[start..];
-            let lines = pixels.chunks(width as usize);
-            let lines = lines.filter_map(|line| line.first_chunk::<4>());
-            for (line, &weight) in lines.zip(row) {
-                let mut across = [0.0; 4];
-                for (pixel, &weight) in line.iter().zip(column) {
-                    add(&mut across, weight, &Self::color::<OPAQUE>(pixel));
-                }
-                add(&mut sum, weight, &across);
+    fn sample<const OPAQUE: bool>(
+        &self,
+        phases: &Phases,
+        at: &[[f32; 2]; GROUP],
+        colors: &mut [Color],
+    ) {
+        let mut corners = [[0i32; GROUP]; 2];
+        let mut parts = [[0u32; GROUP]; 2];
+        for axis in 0..2 {
+            for index in 0..GROUP {
+                // Between the middle of the second pixel and that of the third one. No picture
+                // is so large that the limits count, but any number is harmless with them.
+                let at = smaller(4e6, larger(at[index][axis], -8.0));
+                let nearest = at - 1.0 + WHOLE;
+                let part = at - 0.5 - (nearest - WHOLE);
+                let below = nearest.to_bits().wrapping_sub(WHOLE.to_bits());
+                corners[axis][index] = below.cast_signed() - 1;
+                parts[axis][index] =
+                    (part * PHASES as f32 + WHOLE).to_bits() & (2 * PHASES as u32 - 1);
             }
-        } else {
-            self.gather::<OPAQUE>((left, top), column, row, &mut sum);
         }
-        sum
+        let phase = |axis: usize, index: usize| &phases[(parts[axis][index] as usize).min(PHASES)];
+        let (width, height) = (self.source.width as i32, self.source.height as i32);
+        let pixels = &self.source.data;
+        // Two halves of a sum, because eight numbers are added as quickly as four.
+        let mut sums = [[0.0f32; 8]; GROUP];
+        for (index, sum) in sums.iter_mut().enumerate().take(colors.len()) {
+            let (left, top) = (corners[0][index], corners[1][index]);
+            let (column, row) = (phase(0, index), phase(1, index));
+            if !(left >= 0 && top >= 0 && left + 4 <= width && top + 4 <= height) {
+                let mut color = [0.0; 4];
+                self.gather::<OPAQUE>((left, top), &column.one, &row.one, &mut color);
+                sum[..4].copy_from_slice(&color);
+                continue;
+            }
+            // First down each of the four columns, all at once, and then across.
+            let mut columns = [[0.0f32; 8]; 2];
+            let start = (top as usize * width as usize + left as usize) * 4;
+            for (line, &weight) in row.one.iter().enumerate() {
+                let line = &pixels[start + line * width as usize * 4..];
+                let Some(line) = line.first_chunk::<16>() else {
+                    continue;
+                };
+                for (columns, line) in columns.iter_mut().zip(line.as_chunks::<8>().0) {
+                    let mut line = line.map(f32::from);
+                    if !OPAQUE {
+                        let shares = [line[3] / 255.0, line[7] / 255.0];
+                        for index in [0, 1, 2, 4, 5, 6] {
+                            line[index] *= shares[index / 4];
+                        }
+                    }
+                    for index in 0..8 {
+                        columns[index] += weight * line[index];
+                    }
+                }
+            }
+            for index in 0..8 {
+                sum[index] = columns[0][index] * column.wide[0][index]
+                    + columns[1][index] * column.wide[1][index];
+            }
+        }
+        for (color, sum) in colors.iter_mut().zip(&sums) {
+            *color = std::array::from_fn(|index| sum[index] + sum[index + 4]);
+        }
     }
 
     /// A wider filter where the picture gets smaller.
+    #[inline(always)]
     fn average<const OPAQUE: bool>(
         &self,
         at: [f32; 2],
@@ -267,6 +325,7 @@ impl<'a> Sampler<'a> {
     }
 
     /// Continues the pixels at the border beyond it.
+    #[inline(always)]
     fn gather<const OPAQUE: bool>(
         &self,
         corner: (i32, i32),
@@ -304,14 +363,28 @@ fn weigh(weights: &[f32], colors: &[Color]) -> Color {
     sum
 }
 
+/// Pixels whose filter is chosen together.
+const GROUP: usize = 16;
+
 /// Weights of the four nearest pixels for positions between two pixels.
-type Phases = [[f32; 4]; PHASES + 1];
+type Phases = [Phase; PHASES + 1];
 const PHASES: usize = 256;
+
+struct Phase {
+    one: [f32; 4],
+    /// Each one four times, for all channels of a pixel.
+    wide: [[f32; 8]; 2],
+}
 
 fn phases() -> Box<Phases> {
     Box::new(std::array::from_fn(|phase| {
         let at = phase as f32 / PHASES as f32;
-        std::array::from_fn(|tap| cubic(tap as f32 - 1.0 - at))
+        let one: [f32; 4] = std::array::from_fn(|tap| cubic(tap as f32 - 1.0 - at));
+        let wide = |half: usize| std::array::from_fn(|index| one[half * 2 + index / 4]);
+        Phase {
+            one,
+            wide: [wide(0), wide(1)],
+        }
     }))
 }
 

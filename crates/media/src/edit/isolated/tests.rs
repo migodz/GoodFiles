@@ -271,19 +271,16 @@ fn decoded_pictures_stay_until_the_file_changes() {
 
 #[test]
 fn the_quick_picture_is_a_bitmap_with_its_profile() {
-    let pixels = Pixels {
-        width: 2,
-        height: 1,
-        data: vec![1, 2, 3, 4, 5, 6, 7, 8],
-    };
-    let file = quick::encode(&pixels, Some(b"profile")).unwrap();
+    let pixels = [1, 2, 3, 4, 5, 6, 7, 8];
+    let behind = || [&[0; quick::ROOM][..], &pixels].concat();
+    let file = quick::finish((2, 1), behind(), Some(b"profile")).unwrap();
     let number = |at: usize| u32::from_le_bytes(*file[at..].first_chunk().unwrap());
     assert_eq!(number(2) as usize, file.len());
     assert_eq!((number(10), number(14)), (138, 124));
     assert_eq!((number(18), number(22).cast_signed()), (2, -1));
     let start = 14 + number(14 + 112) as usize;
     assert_eq!(&file[start..][..number(14 + 116) as usize], b"profile");
-    assert_eq!(file[138..][..8], pixels.data);
-    let plain = quick::encode(&pixels, None).unwrap();
+    assert_eq!(file[138..][..8], pixels);
+    let plain = quick::finish((2, 1), behind(), None).unwrap();
     assert_eq!(plain.len(), 138 + 8);
 }

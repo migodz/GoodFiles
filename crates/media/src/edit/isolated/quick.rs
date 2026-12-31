@@ -1,6 +1,5 @@
 //! The picture for the editor, which is looked at for a fraction of a second.
 
-use crate::edit::engine::Pixels;
 use gf_contracts::{ErrorCode, ErrorInfo};
 
 /// Making a JPEG or a PNG would take longer than the edit itself. This is only a head in front
@@ -12,13 +11,22 @@ const HEAD: u32 = 124;
 /// Of what comes before it.
 const START: u32 = 14;
 
-pub fn encode(pixels: &Pixels, profile: Option<&[u8]>) -> Result<Vec<u8>, ErrorInfo> {
+/// Bytes in front of the pixels.
+pub const ROOM: usize = (START + HEAD) as usize;
+
+/// Makes a file of pixels that come after [`ROOM`] bytes.
+pub fn finish(
+    (width, height): (u32, u32),
+    mut file: Vec<u8>,
+    profile: Option<&[u8]>,
+) -> Result<Vec<u8>, ErrorInfo> {
     const SRGB: u32 = u32::from_be_bytes(*b"sRGB");
     const EMBEDDED: u32 = u32::from_be_bytes(*b"MBED");
-    let too_large = |_| ErrorCode::TooLarge;
     let profile = profile.unwrap_or_default();
-    let length = u32::try_from(pixels.data.len()).map_err(too_large)?;
-    let whole = (START + HEAD) as usize + pixels.data.len() + profile.len();
+    file.extend(profile);
+    // All numbers in the head are below this one.
+    let whole = u32::try_from(file.len()).map_err(|_| ErrorCode::TooLarge)?;
+    let length = whole - START - HEAD - profile.len() as u32;
     let (space, place) = match profile.is_empty() {
         true => (SRGB, 0),
         false => (EMBEDDED, HEAD + length),
@@ -27,9 +35,9 @@ pub fn encode(pixels: &Pixels, profile: Option<&[u8]>) -> Result<Vec<u8>, ErrorI
         // Where the pixels begin.
         START + HEAD,
         HEAD,
-        pixels.width,
+        width,
         // Negative: from top to bottom.
-        pixels.height.wrapping_neg(),
+        height.wrapping_neg(),
         // One plane with 32 bits, in which the colors lie as told below.
         1 | 32 << 16,
         3,
@@ -45,16 +53,16 @@ pub fn encode(pixels: &Pixels, profile: Option<&[u8]>) -> Result<Vec<u8>, ErrorI
         0xFF00_0000,
         space,
     ];
-    let mut file = Vec::with_capacity(whole);
-    file.extend(b"BM");
-    file.extend(u32::try_from(whole).map_err(too_large)?.to_le_bytes());
-    file.extend([0; 4]);
-    file.extend(numbers.iter().flat_map(|number| number.to_le_bytes()));
-    // Primary colors and curves, which count only for a third kind of space.
-    file.extend([0; 12 * 4]);
     let end = [4, place, profile.len() as u32, 0];
-    file.extend(end.iter().flat_map(|number| number.to_le_bytes()));
-    file.extend(&pixels.data);
-    file.extend(profile);
+    let mut head = [0; ROOM];
+    head[..2].copy_from_slice(b"BM");
+    head[2..6].copy_from_slice(&whole.to_le_bytes());
+    // Between them are primary colors and curves, which count only for a third kind of space.
+    for (from, numbers) in [(10, &numbers[..]), (ROOM - 16, &end[..])] {
+        for (out, number) in head[from..].as_chunks_mut().0.iter_mut().zip(numbers) {
+            *out = number.to_le_bytes();
+        }
+    }
+    file[..ROOM].copy_from_slice(&head);
     Ok(file)
 }

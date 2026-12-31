@@ -15,6 +15,7 @@ use std::time::Instant;
 fn main() {
     for (name, width, height, scale, runs) in [
         ("1600 x 1067", 1600, 1067, 1600.0 / 6000.0, 30),
+        ("1792 x 1344", 1792, 1344, 1792.0 / 4000.0, 30),
         ("6000 x 4000", 6000, 4000, 1.0, 5),
     ] {
         println!("{name}: median and slowest of {runs}, in milliseconds");

@@ -22,14 +22,15 @@ pub(super) struct Detail {
     radius: f32,
 }
 
-/// Values of a pixel that are averaged at the same time.
-type Sums = [f32; 8];
+/// Planes that are averaged: the first ones are products of colors, or lines, and the last one
+/// is alpha, which is left out of opaque pictures.
+const PLANES: usize = 7;
 
 #[derive(Default)]
 pub(super) struct Scratch {
-    sums: Vec<Sums>,
-    averages: Vec<Sums>,
-    columns: Vec<Sums>,
+    products: Averaging,
+    lines: Averaging,
+    averages: Vec<f32>,
     brightness: Vec<f32>,
     blurred: Vec<f32>,
     weight: Vec<f32>,
@@ -77,74 +78,104 @@ impl Detail {
     /// Guided filter: within a small square, each value becomes a straight line over the
     /// brightness. Where the brightness hardly varies, that is the average; at an edge, the
     /// line follows the edge. Values of `denoise` below 0 have no effect.
-    pub fn reduce_noise(&self, band: &mut Band, opaque: bool, scratch: &mut Scratch) {
+    ///
+    /// Only the rows of `core` are right afterwards. Everything in between is kept for just as
+    /// many rows as are needed at the same time: that fits into the cache of the processor.
+    #[inline(always)]
+    pub fn reduce_noise(
+        &self,
+        band: &mut Band,
+        core: Range<usize>,
+        opaque: bool,
+        scratch: &mut Scratch,
+    ) {
         if self.denoise <= 0.0 {
             return;
         }
         let width = band.width;
-        let [red, green, blue, alpha] = &mut band.planes;
+        let last = band.planes[0].len() / width - 1;
+        let planes = if opaque { PLANES - 1 } else { PLANES };
         let Scratch {
-            sums,
+            products,
+            lines,
             averages,
-            columns,
             ..
         } = scratch;
-        sums.clear();
-        let colors = red
-            .iter()
-            .zip(green.iter())
-            .zip(blue.iter().zip(alpha.iter()));
-        sums.extend(colors.map(|((&r, &g), (&b, &a))| {
-            let y = RED * r + GREEN * g + BLUE * b;
-            let (warm, cold) = (r - y, b - y);
-            [y, y * y, warm, y * warm, cold, y * cold, a, 0.0]
-        }));
-        averages.resize(sums.len(), [0.0; 8]);
-        average(sums, averages, columns, width, self.radius);
+        averages.resize(planes * width, 0.0);
+        let ahead = self.radius as usize + 1;
+        let first = core.start.saturating_sub(ahead);
+        products.begin(self.radius, planes, width);
+        lines.begin(self.radius, planes, width);
+        let (mut read, mut lined) = (first.saturating_sub(ahead), first);
+        for y in core {
+            while lined <= (y + ahead).min(last) {
+                while read <= (lined + ahead).min(last) {
+                    multiply(band.row(read), products.row(read));
+                    read += 1;
+                }
+                products.average(lined, last, lines.row(lined));
+                self.fit_lines(lines.row(lined), width);
+                lined += 1;
+            }
+            lines.average(y, last, averages);
+            self.follow_lines(band.row(y), averages, opaque);
+        }
+    }
+
+    /// From averages to lines: how steep each one is, and where it begins.
+    #[inline(always)]
+    fn fit_lines(&self, averages: &mut [f32], width: usize) {
         // Differences in brightness below these count as noise.
         let light = (0.07 * self.denoise).powi(2);
         let color = (0.02 + 0.08 * self.denoise).powi(2);
-        for value in averages.iter_mut() {
-            let [y, yy, warm, y_warm, cold, y_cold, a, _] = *value;
-            let variance = larger(0.0, yy - y * y);
+        let [y, yy, warm, y_warm, cold, y_cold] =
+            split(averages, width).map(|row| &mut row[..width]);
+        for x in 0..width {
+            let average = y[x];
+            let variance = larger(0.0, yy[x] - average * average);
             let slope = variance / (variance + light);
-            let warm_slope = (y_warm - y * warm) / (variance + color);
-            let cold_slope = (y_cold - y * cold) / (variance + color);
-            *value = [
-                slope,
-                y - slope * y,
-                warm_slope,
-                warm - warm_slope * y,
-                cold_slope,
-                cold - cold_slope * y,
-                a,
-                0.0,
-            ];
+            let share = 1.0 / (variance + color);
+            let warm_slope = (y_warm[x] - average * warm[x]) * share;
+            let cold_slope = (y_cold[x] - average * cold[x]) * share;
+            (y[x], yy[x]) = (slope, average - slope * average);
+            (warm[x], y_warm[x]) = (warm_slope, warm[x] - warm_slope * average);
+            (cold[x], y_cold[x]) = (cold_slope, cold[x] - cold_slope * average);
         }
-        average(averages, sums, columns, width, self.radius);
+    }
+
+    #[inline(always)]
+    fn follow_lines(&self, planes: [&mut [f32]; 4], lines: &mut [f32], opaque: bool) {
+        let width = planes[0].len();
+        let [red, green, blue, _] = planes.map(|plane| &mut plane[..width]);
         let full = smaller(1.0, self.denoise * 3.0);
-        let colors = red.iter_mut().zip(green).zip(blue);
-        for (((r, g), b), lines) in colors.zip(sums.iter()) {
-            let y = RED * *r + GREEN * *g + BLUE * *b;
-            // The color of invisible pixels must not spread into visible ones.
-            let share = if opaque {
-                1.0
-            } else {
-                larger(0.0, 1.0 - 4.0 * (1.0 - lines[6]))
-            };
-            let new = y + (lines[0] * y + lines[1] - y) * share;
-            let mix = |old: f32, line: f32| old + (line - old) * full * share;
-            let warm = mix(*r - y, lines[2] * y + lines[3]);
-            let cold = mix(*b - y, lines[4] * y + lines[5]);
-            let inside = |value: f32| smaller(1.0, larger(0.0, value));
-            *r = inside(new + warm);
-            *b = inside(new + cold);
-            *g = inside(new - (RED * warm + BLUE * cold) / GREEN);
+        let (lines, alpha) = lines.split_at_mut((PLANES - 1) * width);
+        // The color of invisible pixels must not spread into visible ones.
+        for alpha in alpha.iter_mut() {
+            *alpha = larger(0.0, 1.0 - 4.0 * (1.0 - *alpha));
+        }
+        let [slope, start, warm_slope, warm_start, cold_slope, cold_start] =
+            split(lines, width).map(|row| &row[..width]);
+        // Never read, but just as long.
+        let alpha = if opaque { slope } else { &alpha[..width] };
+        for x in 0..width {
+            let (r, g, b) = (red[x], green[x], blue[x]);
+            let y = RED * r + GREEN * g + BLUE * b;
+            let share = if opaque { 1.0 } else { alpha[x] };
+            let new = y + (slope[x] * y + start[x] - y) * share;
+            let color = full * share;
+            let (warm, cold) = (r - y, b - y);
+            let warm = warm + (warm_slope[x] * y + warm_start[x] - warm) * color;
+            let cold = cold + (cold_slope[x] * y + cold_start[x] - cold) * color;
+            let new_green = new - (RED * warm + BLUE * cold) * (1.0 / GREEN);
+            red[x] = smaller(1.0, larger(0.0, new + warm));
+            green[x] = smaller(1.0, larger(0.0, new_green));
+            blue[x] = smaller(1.0, larger(0.0, new + cold));
         }
     }
 
     /// Adds to the brightness what a blurred copy lacks, or takes it away. `rows` are ready to
     /// be read, and `core` is what must be right.
+    #[inline(always)]
     pub fn sharpen(
         &self,
         band: &mut Band,
@@ -220,6 +251,7 @@ impl Detail {
         detail * visible * self.sharpen * 2.2 / (1.0 + 9.0 * size)
     }
 
+    #[inline(always)]
     fn blur_row(&self, from: &[f32], to: &mut [f32], line: &mut [f32]) {
         let margin = self.sharpen_margin();
         let width = from.len();
@@ -238,6 +270,7 @@ impl Detail {
         }
     }
 
+    #[inline(always)]
     fn blur_column(&self, from: &[f32], row: usize, to: &mut [f32]) {
         let width = to.len();
         let last = from.len() / width - 1;
@@ -273,51 +306,135 @@ fn bell(spread: f32) -> Vec<f32> {
     weights
 }
 
-/// Average over a square with sides of `2 * radius + 1`, in time that does not depend on it.
-/// `radius` need not be whole: the outermost pixels then count in part. `scratch` holds the
-/// sums of the columns and one row.
-fn average(from: &[Sums], to: &mut [Sums], scratch: &mut Vec<Sums>, width: usize, radius: f32) {
-    let whole = radius as usize;
-    let part = radius - whole as f32;
-    let share = (2.0 * radius + 1.0).powi(-2);
-    let last = from.len() / width - 1;
-    let row = |row: usize| &from[row.min(last) * width..][..width];
-    scratch.clear();
-    scratch.resize(2 * width, [0.0; 8]);
-    let (columns, line) = scratch.split_at_mut(width);
-    for y in 0..=2 * whole {
-        for (sum, value) in columns.iter_mut().zip(row(y.saturating_sub(whole))) {
-            for (sum, value) in sum.iter_mut().zip(value) {
-                *sum += value;
-            }
-        }
+/// Rows of the same number of planes, one after another.
+#[inline(always)]
+fn split<const N: usize>(rows: &mut [f32], width: usize) -> [&mut [f32]; N] {
+    let mut rows = rows.chunks_exact_mut(width);
+    std::array::from_fn(|_| rows.next().unwrap_or_default())
+}
+
+/// What the lines are made of: the brightness, two differences of colors, and their products
+/// with the brightness.
+#[inline(always)]
+fn multiply(planes: [&mut [f32]; 4], products: &mut [f32]) {
+    let width = planes[0].len();
+    let [red, green, blue, alpha] = planes.map(|plane| &plane[..width]);
+    let (products, last) = products.split_at_mut((PLANES - 1) * width);
+    let [y, yy, warm, y_warm, cold, y_cold] = split(products, width).map(|row| &mut row[..width]);
+    for x in 0..width {
+        let bright = RED * red[x] + GREEN * green[x] + BLUE * blue[x];
+        let differences = (red[x] - bright, blue[x] - bright);
+        (y[x], yy[x]) = (bright, bright * bright);
+        (warm[x], y_warm[x]) = (differences.0, bright * differences.0);
+        (cold[x], y_cold[x]) = (differences.1, bright * differences.1);
     }
-    for (y, to) in to.chunks_exact_mut(width).enumerate() {
-        let before = row(y.saturating_sub(whole + 1));
-        let leaving = row(y.saturating_sub(whole));
-        let after = row(y + whole + 1);
-        for x in 0..width {
-            let (sum, out) = (&mut columns[x], &mut line[x]);
-            let (before, leaving, after) = (&before[x], &leaving[x], &after[x]);
-            for lane in 0..8 {
-                out[lane] = (sum[lane] + part * (before[lane] + after[lane])) * share;
-                sum[lane] += after[lane] - leaving[lane];
+    if !last.is_empty() {
+        last.copy_from_slice(alpha);
+    }
+}
+
+/// Averages over a square with sides of `2 * radius + 1`, row by row. `radius` need not be
+/// whole: the outermost pixels then count in part.
+#[derive(Default)]
+struct Averaging {
+    whole: usize,
+    part: f32,
+    share: f32,
+    width: usize,
+    /// Of one row with all its planes.
+    length: usize,
+    /// The latest rows, each in the place that is left when its number is divided by theirs.
+    rows: Vec<f32>,
+    /// Of the rows around the next one, for each column.
+    sums: Vec<f32>,
+    begun: bool,
+    /// One row of one plane, with what lies beyond its ends.
+    line: Vec<f32>,
+}
+
+impl Averaging {
+    fn begin(&mut self, radius: f32, planes: usize, width: usize) {
+        self.whole = radius as usize;
+        self.part = radius - self.whole as f32;
+        self.share = (2.0 * radius + 1.0).powi(-2);
+        self.width = width;
+        self.length = planes * width;
+        self.rows.resize(self.count() * self.length, 0.0);
+        self.sums.resize(self.length, 0.0);
+        self.begun = false;
+        self.line.resize(width + 2 * (self.whole + 1), 0.0);
+    }
+
+    /// Rows that are needed for one average.
+    fn count(&self) -> usize {
+        2 * self.whole + 3
+    }
+
+    #[inline(always)]
+    fn row(&mut self, row: usize) -> &mut [f32] {
+        let place = row % self.count() * self.length;
+        &mut self.rows[place..][..self.length]
+    }
+
+    /// Of row `y`, which follows the one before. Beyond the row `last`, it goes on the same.
+    #[inline(always)]
+    fn average(&mut self, y: usize, last: usize, out: &mut [f32]) {
+        let (whole, part, share, width) = (self.whole, self.part, self.share, self.width);
+        let (count, length) = (self.count(), self.length);
+        let (rows, sums) = (&self.rows, &mut self.sums[..]);
+        let row = |row: usize| &rows[row.min(last) % count * length..][..length];
+        if !self.begun {
+            self.begun = true;
+            sums.fill(0.0);
+            for distance in 0..=2 * whole {
+                let row = row((y + distance).saturating_sub(whole));
+                for (sum, value) in sums.iter_mut().zip(row) {
+                    *sum += value;
+                }
             }
         }
-        let at = |x: usize| &line[x.min(width - 1)];
-        let mut sum = [0.0; 8];
-        for x in 0..=2 * whole {
-            for (sum, value) in sum.iter_mut().zip(at(x.saturating_sub(whole))) {
-                *sum += value;
+        let before = row(y.saturating_sub(whole + 1)).chunks_exact(width);
+        let leaving = row(y.saturating_sub(whole)).chunks_exact(width);
+        let after = row(y + whole + 1).chunks_exact(width);
+        let rows = before.zip(leaving).zip(after);
+        let planes = sums
+            .chunks_exact_mut(width)
+            .zip(out.chunks_exact_mut(width));
+        let line = &mut self.line[..width + 2 * (whole + 1)];
+        for ((sums, out), ((before, leaving), after)) in planes.zip(rows) {
+            // Of a length that the compiler can see, which makes the loops quick.
+            let (sums, out) = (&mut sums[..width], &mut out[..width]);
+            let [before, leaving, after] = [before, leaving, after].map(|row| &row[..width]);
+            let middle = &mut line[whole + 1..][..width];
+            for x in 0..width {
+                middle[x] = (sums[x] + part * (before[x] + after[x])) * share;
+                sums[x] += after[x] - leaving[x];
             }
-        }
-        for (x, out) in to.iter_mut().enumerate() {
-            let before = at(x.saturating_sub(whole + 1));
-            let leaving = at(x.saturating_sub(whole));
-            let after = at(x + whole + 1);
-            for lane in 0..8 {
-                out[lane] = sum[lane] + part * (before[lane] + after[lane]);
-                sum[lane] += after[lane] - leaving[lane];
+            let (left, right) = (middle[0], middle[width - 1]);
+            line[..=whole].fill(left);
+            line[whole + 1 + width..].fill(right);
+            let line = &line[..];
+            // Rows that are moved to both sides by the same number of pixels.
+            let beside = |distance: usize| {
+                let (left, right) = (whole + 1 - distance, whole + 1 + distance);
+                (&line[left..][..width], &line[right..][..width])
+            };
+            let ((middle, _), (left, right)) = (beside(0), beside(whole + 1));
+            if whole == 0 {
+                for x in 0..width {
+                    out[x] = middle[x] + part * (left[x] + right[x]);
+                }
+                continue;
+            }
+            let (next, other) = beside(1);
+            for x in 0..width {
+                out[x] = middle[x] + (next[x] + other[x]) + part * (left[x] + right[x]);
+            }
+            for distance in 2..=whole {
+                let (left, right) = beside(distance);
+                for x in 0..width {
+                    out[x] += left[x] + right[x];
+                }
             }
         }
     }
