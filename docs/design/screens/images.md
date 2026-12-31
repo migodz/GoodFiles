@@ -335,7 +335,7 @@
 - **保存为原图：** 第二种条件下，全部取值恢复为与原图相同后，“保存”执行 `media.restoreOriginal`，文件与原图完全一致，不重新压缩，通知为 `toast.imageReverted`。
 - **“还原为原图”：** 立即执行。完成后放弃未保存的更改，返回图片查看，显示通知 `toast.imageReverted`，含撤销。
 - **“将原图另存为副本”：** 保存在同一文件夹中，自动命名为“名称 (2)”。有多份原图时全部保存。完成后显示通知 `toast.originalSaved`，多份时为 `toast.originalsSaved`，含撤销，停留在当前页面，未保存的更改保留。
-- **核对：** 执行 `media.restoreOriginal` 之前，包括由“保存”执行时，以 `media.preview` 核对 `version`。图片已被更改，或命令返回 `changed` 时，按下述规则处理；没有未保存的更改时，重新开始后显示通知 `toast.imageReloaded`。
+- **核对：** 还原为原图之前，包括由“保存”执行时，以 `media.preview` 核对 `version`。图片已被更改，或命令返回 `changed` 时不还原，按下述规则处理；没有未保存的更改时，重新开始后显示错误通知 `error.imageRevertChanged`。“将原图另存为副本”不更改图片，无须核对。
 - **执行失败：** 停留在当前页面，保留未保存的更改，以通知分别显示 `error.imageRevertFailed`、`error.originalSaveFailed`。
 - **编辑期间图片已被更改：** 包括由其他应用或其他窗口更改。画面地址失效或保存返回 `changed` 时，重新执行 `media.preview`，`version` 不同即为已更改。没有未保存的更改时，直接以更改后的图片重新开始。有未保存的更改时，立即显示通知 `error.imageChanged` 与“重新载入”（`error.imageChangedAction`），全部保存入口（“保存”“另存为副本”与 Ctrl S）和“还原为原图”均不可用，不得以新的 `version` 继续编辑。点击“重新载入”后放弃当前的更改，以更改后的图片重新开始。通知在重新载入或离开本页前不消失。此时离开本页的确认对话框不显示“保存”。
 - **编辑期间图片已被删除或移动：** 没有未保存的更改时返回图片查看，按[图片查看的状态](#状态-2)处理。有未保存的更改时，显示通知 `error.imageMissing`，全部保存入口、“还原为原图”与“将原图另存为副本”均不可用，离开本页时按上一项确认。

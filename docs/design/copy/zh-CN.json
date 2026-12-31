@@ -1949,5 +1949,8 @@
   "undo.imageLabel": "撤销图片编辑",
   "undo.imageUndone": "已撤销对 {count} 张图片的编辑",
   "undo.imageRedone": "已重做对 {count} 张图片的编辑",
-  "toast.imageReloaded": "“{name}”已被更改，现显示最新内容"
+  "error.imageRevertChanged": "“{name}”已被更改，未还原为原图。现显示最新内容。",
+  "preview.pageCount": "{count} 页",
+  "preview.sheetCount": "{count} 个工作表",
+  "preview.slideCount": "{count} 张幻灯片"
 }

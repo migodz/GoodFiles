@@ -1949,5 +1949,8 @@
   "undo.imageLabel": "Undo image edit",
   "undo.imageUndone": "Undid edit of {count, plural, one {# image} other {# images}}",
   "undo.imageRedone": "Redid edit of {count, plural, one {# image} other {# images}}",
-  "toast.imageReloaded": "“{name}” was changed. Showing the latest version."
+  "error.imageRevertChanged": "Can’t revert “{name}”. The file changed. Showing the latest version.",
+  "preview.pageCount": "{count, plural, one {# page} other {# pages}}",
+  "preview.sheetCount": "{count, plural, one {# sheet} other {# sheets}}",
+  "preview.slideCount": "{count, plural, one {# slide} other {# slides}}"
 }
