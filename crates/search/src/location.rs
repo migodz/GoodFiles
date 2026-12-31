@@ -162,6 +162,9 @@ const UNFINISHED: [&str; 4] = ["new", "part1", "part2", "failed"];
 /// files of others.
 pub fn owner(path: &Path) -> Option<PathBuf> {
     let extension = path.extension()?.to_str()?;
+    if extension == "failed" {
+        return owner(&path.with_extension(""));
+    }
     let ours = extension == "names" || UNFINISHED.contains(&extension);
     let usual = numbered(path).map_or_else(|| path.to_owned(), |(usual, _)| usual);
     ours.then(|| usual.with_extension("names"))
@@ -177,7 +180,10 @@ fn remove_unfinished(file: &Path) {
         .map(|item| item.path())
     {
         let ending = path.extension().and_then(|extension| extension.to_str());
+        // Why a file must not be used is still needed when that could not be removed.
+        let needed = ending == Some("failed") && path.with_extension("").exists();
         if ending.is_some_and(|ending| UNFINISHED.contains(&ending))
+            && !needed
             && owner(&path).is_some_and(|owner| owner == file)
         {
             let _ = std::fs::remove_file(path);
@@ -548,6 +554,13 @@ impl Worker {
         let store = self.store.read().unwrap_or_else(|e| e.into_inner());
         let mut names = path.split(MAIN_SEPARATOR).filter(|name| !name.is_empty());
         names.try_fold(ROOT, |folder, name| store.child(folder, name))
+    }
+
+    /// The same for a folder. A file that is known there has been replaced since.
+    fn find_folder(&self, path: &str) -> Option<u32> {
+        let id = self.find(path)?;
+        let store = self.store.read().unwrap_or_else(|e| e.into_inner());
+        store.is_folder(id).then_some(id)
     }
 
     fn tell(&mut self, state: IndexState) {
@@ -963,10 +976,10 @@ impl Worker {
         // Sorted, so that a new folder comes before what is in it.
         for (folder, names) in folders {
             // Otherwise it is new and will be read, is left out, or is gone.
-            let Some(id) = self.find(folder) else {
+            let Some(id) = self.find_folder(folder) else {
                 if reading.is_none()
                     && let Some(folder) = self.long(folder)
-                    && let Some(id) = self.find(&folder)
+                    && let Some(id) = self.find_folder(&folder)
                 {
                     jobs.push(Job::new(id, join(&self.setup.path, &folder), false));
                 }
@@ -1004,7 +1017,7 @@ impl Worker {
     /// Moves an entry with everything below it.
     fn rename(&mut self, from: &str, to: &str) {
         let (folder, name) = split(to);
-        let (Some(id), Some(parent)) = (self.find(from), self.find(folder)) else {
+        let (Some(id), Some(parent)) = (self.find(from), self.find_folder(folder)) else {
             return;
         };
         let mut store = self.write();
@@ -1084,9 +1097,13 @@ impl Worker {
             // Damaged, or of another version: everything is read again, unless the one before
             // is still there. What is older is no longer needed, and neither is a file that
             // could not be read while it was in use.
-            if store.is_some() || failure.exists() {
+            if failure.exists() {
+                // It says so until the file is gone.
+                if std::fs::remove_file(path).is_ok() {
+                    let _ = std::fs::remove_file(failure);
+                }
+            } else if store.is_some() {
                 let _ = std::fs::remove_file(path);
-                let _ = std::fs::remove_file(failure);
             } else {
                 store = open(&path).ok();
             }
@@ -1208,14 +1225,21 @@ impl Worker {
         };
         self.use_file(&path)?;
         self.clean &= !compact;
-        for (_, old) in saved(&self.setup.file) {
-            if old != path {
+        self.remove_older(&path);
+        self.remove_parts();
+        Ok(true)
+    }
+
+    /// Removes the files before this one. Those after it are from another thread that has followed
+    /// this one.
+    fn remove_older(&self, path: &Path) {
+        let number = numbered(path).map(|(_, number)| number);
+        for (old_number, old) in saved(&self.setup.file) {
+            if Some(old_number) < number {
                 // Otherwise the next time.
                 let _ = std::fs::remove_file(old);
             }
         }
-        self.remove_parts();
-        Ok(true)
     }
 
     /// Continues with a file that has just been written. Only this thread changes the store, so

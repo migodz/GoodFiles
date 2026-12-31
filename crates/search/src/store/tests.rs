@@ -220,8 +220,46 @@ fn reading_again_corrects_what_another_version_found_out() {
     let item = found("报告.txt", false, 1);
     let id = store.put(ROOT, &item).id;
     store.fingerprints.set(id as usize, 0);
+    store.set_facts(id, Facts::new(1, item.name.len(), FileKind::Other, 0));
     store.put(ROOT, &item);
     assert_eq!(store.fingerprint(id), item.fingerprint);
+    assert_eq!(store.kind(id), FileKind::Text);
+}
+
+/// Everything else relies on this being found out when the file is opened.
+#[test]
+fn names_that_are_no_text_are_not_opened() {
+    let mut store = Store::new("root");
+    store.put(ROOT, &found("报告.txt", false, 1));
+    let mut good = vec![];
+    store.write(&mut good, false).unwrap();
+    let at = good.windows(3).position(|part| part == "报".as_bytes());
+    let end = good.len() - 8;
+    // The sum is right each time.
+    let open = |change: u8| {
+        let mut bytes = good.clone();
+        bytes[at.unwrap()] ^= change;
+        let mut sum = Sum::new();
+        bytes[..end].chunks(PIECE).for_each(|piece| sum.add(piece));
+        bytes[end..].copy_from_slice(&sum.end().to_ne_bytes());
+        Store::read(&mut &*bytes, bytes.len() as u64)
+    };
+    assert!(open(0).is_ok());
+    assert!(open(0x80).is_err());
+}
+
+#[test]
+fn a_folder_with_another_name_can_become_quiet() {
+    let mut store = Store::new("root");
+    let folder = store.put(ROOT, &found("code", true, 0)).id;
+    let file = store.put(folder, &found("a.txt", false, 1)).id;
+    for (name, quiet) in [("node_modules", true), ("code", false)] {
+        store.rename(folder, ROOT, name);
+        store.settle();
+        for id in [folder, file] {
+            assert_eq!(store.flags(id) & flags::QUIET != 0, quiet, "{name}");
+        }
+    }
 }
 
 /// For drives that may be gone at any time.

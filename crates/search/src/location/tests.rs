@@ -477,7 +477,8 @@ fn files_belong_to_a_location_whatever_their_ending_is() {
         "files.3.new",
         "files.3.part1",
         "files.3.part2",
-        "files.2.failed",
+        "files.2.names.failed",
+        "files.10.part1.failed",
     ];
     let others = [
         "other.names",
@@ -513,6 +514,84 @@ fn files_belong_to_a_location_whatever_their_ending_is() {
         left,
         [index.join("files.10.names"), index.join("files.9.names")]
     );
+}
+
+#[test]
+fn a_marker_stays_as_long_as_its_file() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    // A folder that has something in it cannot be removed as a file.
+    let stuck = worker.setup.file.with_extension("9.names");
+    fs::create_dir(&stuck).unwrap();
+    fs::write(map::failure(&stuck), "").unwrap();
+    assert_eq!(names_after_start(&folder), ["a.txt Some(4)"]);
+    assert!(map::failure(&stuck).exists());
+    fs::remove_dir(&stuck).unwrap();
+    assert_eq!(names_after_start(&folder), ["a.txt Some(4)"]);
+    assert!(!map::failure(&stuck).exists());
+}
+
+/// Two threads can be at work for a moment when the first one did not end in time.
+#[test]
+fn threads_do_not_use_the_files_of_each_other() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let (mut old, mut new) = (worker(folder.setup()), worker(folder.setup()));
+    for ending in ["new", "part1", "part2"] {
+        assert_ne!(old.unfinished(ending), new.unfinished(ending));
+    }
+    assert_eq!(old.read(), Step::Follow);
+    assert_eq!(new.read(), Step::Follow);
+    let path = old.write_file(false).unwrap().unwrap();
+    assert!(new.save_to_file(false).unwrap());
+    let last = saved(&new.setup.file)[0].clone();
+    // What the old one does after it has written its file.
+    fs::copy(&last.1, &path).unwrap();
+    old.use_file(&path).unwrap();
+    old.remove_older(&path);
+    assert_eq!(saved(&new.setup.file)[0], last);
+}
+
+#[test]
+fn nothing_unfinished_is_left_when_it_cannot_be_used() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    let files = index_files(&folder);
+    worker.abandoned.store(true, Ordering::Relaxed);
+    assert!(!worker.save_to_file(false).unwrap());
+    assert_eq!(index_files(&folder), files);
+}
+
+/// While the application was closed, a file was replaced by a folder with the same name, and the
+/// first news is about what is in it.
+#[test]
+fn nothing_is_put_below_a_file() {
+    let folder = Folder::new();
+    folder.write("d");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    // Nothing else is heard of.
+    worker.watch = None;
+    fs::remove_file(folder.files().join("d")).unwrap();
+    folder.write("d/x.txt");
+    folder.write("y.txt");
+    let inner = join("d", "x.txt");
+    assert!(
+        worker
+            .look_at(&[Change::Touched(inner.clone())], None)
+            .is_empty()
+    );
+    assert!(worker.find(&inner).is_none());
+    worker.apply(vec![Change::Touched("y.txt".into())]);
+    fs::rename(folder.files().join("y.txt"), folder.files().join("d/y.txt")).unwrap();
+    worker.rename("y.txt", &join("d", "y.txt"));
+    assert!(worker.find("y.txt").is_some());
+    assert_eq!(worker.read(), Step::Follow);
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
 }
 
 /// The same random numbers each time.

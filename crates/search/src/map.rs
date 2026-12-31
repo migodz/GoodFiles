@@ -57,7 +57,9 @@ unsafe impl Sync for Map {}
 
 /// Left next to a file by [`faults`] when the application ended because it could not be read.
 pub fn failure(path: &Path) -> PathBuf {
-    path.with_extension("failed")
+    let mut name = path.as_os_str().to_owned();
+    name.push(".failed");
+    name.into()
 }
 
 /// Opens a file for [`Map::file`]. Fails on Windows while somebody else can write to it.
