@@ -1,12 +1,13 @@
 //! Where windows are, so that they come back there.
 
+use super::frame::scaled;
 use super::{Window, monitor_info, monitor_of};
 use crate::state::Placement;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromRect, PtInRect,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Distance between a window and the next one, at 100% scaling.
@@ -15,17 +16,19 @@ const STEP: i32 = 32;
 const MIN_SIZE: (i32, i32) = (720, 480);
 
 impl Window {
+    pub fn window_placement(&self) -> Option<WINDOWPLACEMENT> {
+        let mut now = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the structure has its size set and lives until the call returns.
+        unsafe { GetWindowPlacement(self.handle, &mut now) }.ok()?;
+        Some(now)
+    }
+
     pub fn placement(&self) -> Option<Placement> {
         let full_screen = *self.before_fullscreen.borrow();
-        let now = full_screen.or_else(|| {
-            let mut now = WINDOWPLACEMENT {
-                length: size_of::<WINDOWPLACEMENT>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: the structure has its size set and lives until the call returns.
-            unsafe { GetWindowPlacement(self.handle, &mut now) }.ok()?;
-            Some(now)
-        })?;
+        let now = full_screen.or_else(|| self.window_placement())?;
         let area = now.rcNormalPosition;
         let maximized = now.showCmd == SW_SHOWMAXIMIZED.0 as u32
             || (now.showCmd == SW_SHOWMINIMIZED.0 as u32
@@ -35,14 +38,9 @@ impl Window {
             top: area.top,
             width: area.right - area.left,
             height: area.bottom - area.top,
-            dpi: self.dpi().cast_unsigned(),
+            dpi: self.dpi(),
             maximized: maximized || self.will_be_maximized(),
         })
-    }
-
-    fn dpi(&self) -> i32 {
-        // SAFETY: a plain call on a live window.
-        unsafe { GetDpiForWindow(self.handle) }.cast_signed()
     }
 
     /// Puts a window that is not visible yet where it was. Answers `false` when it was on a
@@ -64,17 +62,16 @@ impl Window {
                 let placement = WINDOWPLACEMENT {
                     length: size_of::<WINDOWPLACEMENT>() as u32,
                     showCmd: SW_HIDE.0 as u32,
-                    rcNormalPosition: area(place.at(self.dpi().cast_unsigned())),
+                    rcNormalPosition: area(place.at(self.dpi())),
                     ..Default::default()
                 };
                 if SetWindowPlacement(self.handle, &placement).is_err() {
                     return false;
                 }
             }
-            // The title bar goes away when the frame is calculated again.
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
-            let _ = SetWindowPos(self.handle, None, 0, 0, 0, 0, flags);
         }
+        // Without this the title bar would stay.
+        self.recalculate_frame();
         self.keep_in_view();
         true
     }
@@ -86,7 +83,7 @@ impl Window {
         if unsafe { GetWindowRect(self.handle, &mut now) }.is_err() {
             return;
         }
-        let area = in_view(now, self.dpi().cast_unsigned());
+        let area = in_view(now, self.dpi());
         if area != now {
             let (width, height) = (area.right - area.left, area.bottom - area.top);
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
@@ -100,7 +97,7 @@ impl Window {
     /// Place for one more window beside this one.
     pub fn next_place(&self) -> Option<Placement> {
         let mut place = self.placement()?;
-        let step = STEP * self.dpi() / 96;
+        let step = scaled(STEP, self.dpi());
         place.left += step;
         place.top += step;
         place.maximized = false;
@@ -134,17 +131,16 @@ pub fn borders(dpi: u32) -> (i32, i32) {
 /// the screen has.
 pub fn smallest(dpi: u32, work: RECT) -> POINT {
     let (side, below) = borders(dpi);
-    let scale = |size: i32| size * dpi as i32 / 96;
     POINT {
-        x: scale(MIN_SIZE.0).min(work.right - work.left) + 2 * side,
-        y: scale(MIN_SIZE.1).min(work.bottom - work.top) + below,
+        x: scaled(MIN_SIZE.0, dpi).min(work.right - work.left) + 2 * side,
+        y: scaled(MIN_SIZE.1, dpi).min(work.bottom - work.top) + below,
     }
 }
 
 /// The same area for a window that can be seen as a whole. Otherwise one inside the nearest work
 /// area, because the monitor has become smaller, has gone or has another scaling. A window that
 /// lies across two monitors stays.
-fn in_view(area: RECT, dpi: u32) -> RECT {
+pub fn in_view(area: RECT, dpi: u32) -> RECT {
     let (side, below) = borders(dpi);
     let seen = [area.left + side, area.right - side - 1];
     let is_seen = |y| seen.iter().all(|&x| in_work_area(x, y));
@@ -276,7 +272,7 @@ mod tests {
 
     /// The part of a window that can be seen.
     fn seen(window: &Window) -> RECT {
-        let (side, below) = borders(window.dpi().cast_unsigned());
+        let (side, below) = borders(window.dpi());
         let area = area(window);
         RECT {
             left: area.left + side,
@@ -404,5 +400,25 @@ mod tests {
         window.toggle_fullscreen();
         assert_ne!(area(&window).left, PLACE.left);
         assert_eq!(window.placement(), Some(PLACE));
+    }
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn a_place_that_is_gone_moves_into_view() {
+        let work = rect(0, 0, 1280, 680);
+        assert_eq!(fit(rect(100, 80, 900, 600), work), rect(100, 80, 900, 600));
+        assert_eq!(
+            fit(rect(2000, 80, 2800, 600), work),
+            rect(480, 80, 1280, 600)
+        );
+        assert_eq!(fit(rect(-900, -50, 1500, 1200), work), work);
     }
 }

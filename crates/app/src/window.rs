@@ -2,12 +2,15 @@
 //! which does no file work: requests go to the command pool and answers come back through
 //! the outbox.
 
+mod frame;
 mod lifetime;
 mod location;
 mod notice;
 mod opening;
+mod overlay;
 mod placement;
 
+pub use frame::set_maximize_button;
 pub use lifetime::{open_another, set_prefs};
 pub use opening::{answer_start, save_session};
 
@@ -185,6 +188,7 @@ struct Window {
     reported: Cell<bool>,
     /// Placement before full screen, `None` in a normal window.
     before_fullscreen: RefCell<Option<WINDOWPLACEMENT>>,
+    frame: frame::Frame,
 }
 
 impl Windows {
@@ -292,6 +296,7 @@ impl Windows {
             wait: RefCell::new(None),
             reported: Cell::new(false),
             before_fullscreen: RefCell::new(None),
+            frame: frame::Frame::default(),
         });
         if !place.is_some_and(|place| window.place(place)) {
             window.scale_first_size();
@@ -336,6 +341,7 @@ impl Windows {
             Page(window.id),
         )?;
         let _ = window.view.set(view);
+        window.place_overlays();
         Ok(())
     }
 
@@ -666,10 +672,10 @@ impl Window {
     /// its page is laid out once.
     fn client(&self) -> RECT {
         if self.will_be_maximized() {
-            let work = monitor_of(self.handle).rcWork;
+            let area = self.frame.maximized(monitor_of(self.handle).rcWork);
             return RECT {
-                right: work.right - work.left,
-                bottom: work.bottom - work.top,
+                right: area.right - area.left,
+                bottom: area.bottom - area.top,
                 ..RECT::default()
             };
         }
@@ -685,7 +691,7 @@ impl Window {
     fn scale_first_size(&self) {
         // SAFETY: plain calls on a live window.
         unsafe {
-            let scale = |size: i32| size * GetDpiForWindow(self.handle) as i32 / 96;
+            let scale = |size: i32| frame::scaled(size, self.dpi());
             let work = monitor_of(self.handle).rcWork;
             let width = scale(FIRST_SIZE.0).min(work.right - work.left);
             let height = scale(FIRST_SIZE.1).min(work.bottom - work.top);
@@ -726,41 +732,6 @@ impl Window {
     fn moved(&self) {
         if !self.contents.moving.get() && !self.contents.background.get() {
             windows().inspect(|windows| windows.expect_save());
-        }
-    }
-
-    fn toggle_fullscreen(&self) {
-        let before = self.before_fullscreen.borrow_mut().take();
-        // SAFETY: plain calls on a live window; the structures live until the calls return.
-        unsafe {
-            let style = GetWindowLongPtrW(self.handle, GWL_STYLE);
-            let frame = WS_OVERLAPPEDWINDOW.0 as isize;
-            if let Some(before) = before {
-                SetWindowLongPtrW(self.handle, GWL_STYLE, style | frame);
-                let _ = SetWindowPlacement(self.handle, &before);
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED;
-                let _ = SetWindowPos(self.handle, None, 0, 0, 0, 0, flags);
-            } else {
-                let mut placement = WINDOWPLACEMENT {
-                    length: size_of::<WINDOWPLACEMENT>() as u32,
-                    ..Default::default()
-                };
-                if GetWindowPlacement(self.handle, &mut placement).is_err() {
-                    return;
-                }
-                *self.before_fullscreen.borrow_mut() = Some(placement);
-                let area = monitor_of(self.handle).rcMonitor;
-                SetWindowLongPtrW(self.handle, GWL_STYLE, style & !frame);
-                let _ = SetWindowPos(
-                    self.handle,
-                    Some(HWND_TOP),
-                    area.left,
-                    area.top,
-                    area.right - area.left,
-                    area.bottom - area.top,
-                    SWP_FRAMECHANGED,
-                );
-            }
         }
     }
 }
@@ -865,7 +836,8 @@ unsafe extern "system" fn window_procedure(
         let window = windows().and_then(|all| all.get(WindowId(id)));
         match message {
             WM_NCCALCSIZE if w.0 != 0 => {
-                remove_title_bar(handle, &mut *(l.0 as *mut NCCALCSIZE_PARAMS));
+                let size = &mut *(l.0 as *mut NCCALCSIZE_PARAMS);
+                frame::remove_title_bar(handle, window.as_deref(), size);
                 return LRESULT(0);
             }
             WM_GETMINMAXINFO => {
@@ -894,6 +866,8 @@ unsafe extern "system" fn window_procedure(
                         }
                         view.set_visible(!minimized && !window.contents.background.get());
                     });
+                    window.place_overlays();
+                    window.follow_monitor();
                     window.report_state();
                     window.moved();
                 }
@@ -903,9 +877,22 @@ unsafe extern "system" fn window_procedure(
                 if let Some(window) = window {
                     window.with_view(WebView::moved);
                     window.moved();
+                    window.follow_monitor();
+                }
+            }
+            WM_DISPLAYCHANGE => {
+                if let Some(window) = window {
+                    window.display_changed();
                 }
             }
             WM_DPICHANGED => {
+                let dpi = w.0 as u32 & 0xFFFF;
+                if window
+                    .as_ref()
+                    .is_some_and(|it| it.fullscreen_scaling_changed(dpi))
+                {
+                    return LRESULT(0);
+                }
                 let area = &*(l.0 as *const RECT);
                 let _ = SetWindowPos(
                     handle,
@@ -916,6 +903,9 @@ unsafe extern "system" fn window_procedure(
                     area.bottom - area.top,
                     SWP_NOZORDER | SWP_NOACTIVATE,
                 );
+                if let Some(window) = window {
+                    window.place_overlays();
+                }
                 return LRESULT(0);
             }
             WM_ENTERSIZEMOVE | WM_EXITSIZEMOVE => {
@@ -951,6 +941,9 @@ unsafe extern "system" fn window_procedure(
             WM_SETTINGCHANGE | WM_THEMECHANGED => {
                 if let Some(window) = window {
                     window.apply_theme();
+                    if w.0 as u32 == SPI_SETWORKAREA.0 {
+                        window.look_for_hidden_bars();
+                    }
                     window.report_environment();
                 }
             }
@@ -963,30 +956,6 @@ unsafe extern "system" fn window_procedure(
             _ => {}
         }
         DefWindowProcW(handle, message, w, l)
-    }
-}
-
-/// Gives the title bar's space to the interface. The invisible borders at the sides stay, so
-/// that Windows keeps the shadow, the rounded corners and resizing.
-///
-/// # Safety
-/// `handle` must be a live window, and `size` the data of its `WM_NCCALCSIZE` message.
-unsafe fn remove_title_bar(handle: HWND, size: &mut NCCALCSIZE_PARAMS) {
-    // SAFETY: plain calls on a live window.
-    unsafe {
-        let style = GetWindowLongPtrW(handle, GWL_STYLE) as u32;
-        if style & WS_THICKFRAME.0 == 0 {
-            return;
-        }
-        let (side, below) = placement::borders(GetDpiForWindow(handle));
-        let area = &mut size.rgrc[0];
-        area.left += side;
-        area.right -= side;
-        area.bottom -= below;
-        if IsZoomed(handle).as_bool() {
-            // A maximised window reaches past the monitor by the width of its frame.
-            area.top += below;
-        }
     }
 }
 
@@ -1098,7 +1067,7 @@ mod tests {
     use windows::Win32::System::Threading::GetCurrentThreadId;
 
     /// The windows of this thread, with `window` as the only one.
-    fn windows_with(window: &Rc<Window>, started: bool) -> Rc<Windows> {
+    pub(super) fn windows_with(window: &Rc<Window>, started: bool) -> Rc<Windows> {
         let windows = without_pages("goodfiles-unused.json");
         windows
             .open
@@ -1514,7 +1483,7 @@ mod tests {
     }
 
     /// A window without a page.
-    fn window() -> Window {
+    pub(super) fn window() -> Window {
         Window {
             id: WindowId(1),
             handle: create_window(instance(), 1).unwrap(),
@@ -1525,6 +1494,7 @@ mod tests {
             wait: RefCell::new(None),
             reported: Cell::new(false),
             before_fullscreen: RefCell::new(None),
+            frame: frame::Frame::default(),
         }
     }
 

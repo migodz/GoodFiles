@@ -10,7 +10,7 @@ use crate::webview::Pages;
 use crate::window::{self, Start, Windows};
 use gf_contracts::app::{
     CheckForUpdate, GetInfo, GetStart, GetUpdateStatus, OpenWindow, PerformWindowAction,
-    RecordPerf, SaveSession, UpdateStatus, WindowAction,
+    RecordPerf, SaveSession, SetMaximizeButton, UpdateStatus, WindowAction,
 };
 use gf_contracts::settings::SettingsChanged;
 use gf_contracts::{Empty, ErrorCode};
@@ -135,6 +135,22 @@ impl Module for App {
         });
 
         builder.on::<SettingsChanged>(move |context, _| self.apply_settings(context));
+
+        // In order, so that the last place is the one that counts.
+        builder.ordered::<SetMaximizeButton>(
+            "app.maximizeButton",
+            |_| 0,
+            |context, button| {
+                let sizes = [button.x, button.y, button.width, button.height];
+                if !sizes.iter().all(|size| (0.0..=1e6).contains(size)) {
+                    return Err(ErrorCode::InvalidRequest.into());
+                }
+                context.on_window_thread(move |window| {
+                    window::set_maximize_button(window, button);
+                })?;
+                Ok(Empty {})
+            },
+        );
 
         builder.command::<RecordPerf>(|context, params| {
             if !perf::kept() {
