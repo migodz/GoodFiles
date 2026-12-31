@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 /// Enough for a few hundred hours of speech. The oldest ones go first.
 const MOST: u64 = 20 << 20;
@@ -60,10 +60,19 @@ impl PartialEq for Recording {
 }
 
 /// The first line of a file; the transcript is the second one.
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 struct Head {
     path: String,
     real: String,
+}
+
+impl Head {
+    fn of(recording: &Recording) -> Self {
+        Self {
+            path: path_text(&recording.path),
+            real: path_text(&recording.real),
+        }
+    }
 }
 
 impl Recording {
@@ -100,10 +109,19 @@ impl Transcripts {
         if lock(&self.closed).left {
             self.sweep();
         }
+        let mut text = vec![];
         let file = File::open(self.folder.join(recording.name())).ok()?;
-        let mut lines = BufReader::new(file.take(LONGEST));
-        lines.skip_until(b'\n').ok()?;
-        serde_json::from_reader(lines).ok()
+        file.take(LONGEST).read_to_end(&mut text).ok()?;
+        let end = text.iter().position(|byte| *byte == b'\n')?;
+        let (head, body) = (&text[..end], &text[end + 1..]);
+        let transcript = serde_json::from_slice(body).ok()?;
+        // It was renamed or moved. Otherwise closing any folder would remove this, see
+        // `is_outside`. Here it is only an attempt.
+        let known = serde_json::from_slice(head).ok();
+        if known != Some(Head::of(recording)) {
+            drop(self.write(recording, body));
+        }
+        Some(transcript)
     }
 
     /// Of the last attempt, when it was for this recording and at the same place.
@@ -123,19 +141,23 @@ impl Transcripts {
         if lock(&self.closed).left {
             self.sweep();
         }
-        let _files = lock(&self.files);
+        let body = serde_json::to_vec(transcript).map_err(|_| ErrorCode::Internal)?;
+        let _files = self.write(recording, &body)?;
+        self.tidy(&recording.name(), &format!("{}-", recording.item));
+        Ok(())
+    }
+
+    /// Unless the folder of the recording was closed meanwhile.
+    fn write(&self, recording: &Recording, body: &[u8]) -> Result<MutexGuard<'_, ()>> {
+        let files = lock(&self.files);
         let folders = lock(&self.closed).folders.clone().unwrap_or_default();
         let closed = Closed::new(folders.iter().map(|folder| path_from_text(folder)));
         if closed.contain(&recording.path) || closed.contain(&recording.real) {
             return Err(ErrorCode::Excluded.into());
         }
-        let head = Head {
-            path: path_text(&recording.path),
-            real: path_text(&recording.real),
-        };
-        let head = serde_json::to_string(&head).map_err(|_| ErrorCode::Internal)?;
-        let body = serde_json::to_string(transcript).map_err(|_| ErrorCode::Internal)?;
-        let text = format!("{head}\n{body}");
+        let mut text = serde_json::to_vec(&Head::of(recording)).map_err(|_| ErrorCode::Internal)?;
+        text.push(b'\n');
+        text.extend(body);
         if text.len() as u64 >= LONGEST {
             return Err(ErrorCode::TooLarge.into());
         }
@@ -146,7 +168,7 @@ impl Transcripts {
         let write = || {
             fs::create_dir_all(&self.folder)?;
             let mut file = File::create(&part)?;
-            file.write_all(text.as_bytes())?;
+            file.write_all(&text)?;
             file.sync_all()?;
             drop(file);
             fs::rename(&part, self.folder.join(&name))
@@ -155,8 +177,7 @@ impl Transcripts {
             let _ = fs::remove_file(&part);
             ErrorInfo::from_io(&error)
         })?;
-        self.tidy(&name, &format!("{}-", recording.item));
-        Ok(())
+        Ok(files)
     }
 
     fn all(&self) -> impl Iterator<Item = PathBuf> {

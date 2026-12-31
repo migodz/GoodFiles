@@ -37,6 +37,12 @@ fn kept(world: &World) -> Vec<PathBuf> {
         .collect()
 }
 
+/// The folders that were closed when the store was looked through.
+fn seen(world: &World) -> String {
+    let file = world.folder.join("data/transcripts/excluded");
+    fs::read_to_string(file).unwrap_or_default()
+}
+
 fn heard(world: &World, item: &ItemRef) -> Transcript {
     let task = world.ask(transcribe(item), &[]).unwrap();
     let end = world.end(task);
@@ -116,6 +122,7 @@ fn a_transcript_belongs_to_the_file_as_it_is() {
     let world = hearing();
     let item = world.recording("a.m4a", &[(5_000, LOUD)]);
     heard(&world, &item);
+    exclude(&world, "private");
     // Another name is still the same file, and another file with the name is not.
     fs::rename(world.path("a.m4a"), world.path("b.m4a")).unwrap();
     let moved = ItemRef::Path {
@@ -125,6 +132,10 @@ fn a_transcript_belongs_to_the_file_as_it_is() {
     assert_eq!(code(get(&world, &item)), Some(ErrorCode::NotFound));
     world.file("a.m4a");
     assert!(get(&world, &item).unwrap().is_none());
+    // Its place is known again, so closing another folder is no reason to remove it.
+    exclude(&world, "other");
+    world.until(|| seen(&world).contains("other"));
+    assert!(get(&world, &moved).unwrap().is_some());
 
     fs::write(world.path("b.m4a"), "changed").unwrap();
     assert!(get(&world, &moved).unwrap().is_none());
@@ -224,8 +235,39 @@ fn a_recording_that_was_moved_into_a_closed_folder_loses_its_transcript() {
     assert!(store.get(&at("d.m4a")).is_some() && store.get(&at("b.m4a")).is_some());
     // Opened and closed again while the application did not run.
     assert!(started(&[]).get(&at("d.m4a")).is_some());
+    fs::rename(world.path("d.m4a"), world.path("e.m4a")).unwrap();
     let store = started(&[&private]);
-    assert!(store.get(&at("b.m4a")).is_some() && store.get(&at("d.m4a")).is_none());
+    assert!(store.get(&at("b.m4a")).is_some() && store.get(&at("e.m4a")).is_none());
+}
+
+/// The recordings were moved, or cannot be looked at.
+#[test]
+fn a_transcript_is_removed_unless_its_recording_is_certainly_elsewhere() {
+    let world = hearing();
+    let sound = [(5_000, LOUD)];
+    let replaced = world.recording("a.m4a", &sound);
+    let gone = world.recording("b.m4a", &sound);
+    for item in [&replaced, &gone] {
+        heard(&world, item);
+    }
+    // Another file has its place now.
+    fs::rename(world.path("a.m4a"), world.path("c.m4a")).unwrap();
+    world.file("a.m4a");
+    // Only Windows has drives that may not be connected.
+    let store = world.folder.join("data/transcripts");
+    let of_gone = |file: &PathBuf| fs::read_to_string(file).unwrap().contains("b.m4a");
+    if cfg!(windows) {
+        let file = kept(&world).into_iter().find(of_gone).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        let (_, body) = text.split_once('\n').unwrap();
+        let head = json!({"path": r"Q:\b.m4a", "real": r"Q:\b.m4a"});
+        fs::write(file, format!("{head}\n{body}")).unwrap();
+        fs::remove_file(world.path("b.m4a")).unwrap();
+    }
+    exclude(&world, "private");
+    world.until(|| store.join("excluded").exists());
+    let left = kept(&world);
+    assert!(left.len() == 1 && of_gone(&left[0]), "{left:?}");
 }
 
 /// Nothing that was paid for is asked for again.
@@ -258,6 +300,34 @@ fn another_attempt_goes_on_where_the_last_one_failed() {
     // The next one is a new one.
     assert_eq!(heard(&world, &item).segments.len(), 3);
     assert_eq!(count.load(Ordering::SeqCst), 7);
+
+    // Also when the store fails, after everything was heard.
+    let store = world.folder.join("data/transcripts");
+    fs::remove_dir_all(&store).unwrap();
+    fs::write(&store, "").unwrap();
+    let task = world.ask(transcribe(&item), &[]).unwrap();
+    failed(&world.end(task));
+    assert_eq!(count.load(Ordering::SeqCst), 10);
+    fs::remove_file(&store).unwrap();
+    assert_eq!(heard(&world, &item).segments.len(), 3);
+    assert_eq!(count.load(Ordering::SeqCst), 10);
+
+    // And when a service answers with something else. Closing a folder ends it.
+    hears(11);
+    let answer = Box::new(|_: &crate::http::Request| json!("no transcript"));
+    let fails = |world: &World| {
+        let task = world.ask(transcribe(&item), &[]).unwrap();
+        failed(&world.end(task));
+        world.updates(task).len()
+    };
+    fails(&world);
+    let sent = count.load(Ordering::SeqCst);
+    *lock(&world.net.hears) = Some(answer);
+    // What is there already is shown again.
+    assert_eq!(fails(&world), 2);
+    exclude(&world, "private");
+    assert_eq!(fails(&world), 1);
+    assert_eq!(count.load(Ordering::SeqCst), sent);
 }
 
 /// What the module learns first may be old, and is no reason to read anything.
@@ -389,7 +459,7 @@ fn what_is_no_recording_has_a_reason() {
         (&world.file("a.txt"), "unsupported"),
         (&folder, "unsupported"),
         (&missing, "notFound"),
-        (&world.recording("empty.wav", &[]), "invalidRequest"),
+        (&world.recording("empty.wav", &[]), "unsupported"),
     ] {
         let sent = world.sent();
         let task = world.ask(transcribe(item), &[]).unwrap();

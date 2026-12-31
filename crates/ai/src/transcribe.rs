@@ -66,24 +66,23 @@ pub fn transcribe(
             Err(ErrorCode::Changed.into())
         }
     };
-    let truncated = match go_on(job, &item, &unchanged, &mut begun) {
-        Ok(truncated) => truncated,
-        Err(error) => {
-            use ErrorCode::{Network, QuotaExceeded, RateLimited, Unauthorized};
-            if [Network, QuotaExceeded, RateLimited, Unauthorized].contains(&error.code) {
-                kept.remember(recording, place, begun);
-            }
-            return Err(error);
+    let done = go_on(job, &item, &unchanged, &mut begun).and_then(|truncated| {
+        let transcript = Transcript {
+            place,
+            segments: begun.segments.clone(),
+            until_ms: truncated.then_some(begun.start),
+        };
+        let (kept, recording) = (kept.clone(), recording.clone());
+        job.wait(move |_| kept.keep(&recording, &transcript), || {})?;
+        Ok(truncated)
+    });
+    if let Err(error) = &done {
+        use ErrorCode::{Cancelled, Changed, Excluded};
+        if ![Cancelled, Changed, Excluded].contains(&error.code) {
+            kept.remember(recording, place, begun);
         }
-    };
-    let transcript = Transcript {
-        place,
-        segments: begun.segments,
-        until_ms: truncated.then_some(begun.start),
-    };
-    let kept = kept.clone();
-    job.wait(move |_| kept.keep(&recording, &transcript), || {})?;
-    Ok(truncated)
+    }
+    done
 }
 
 /// What is written down of a recording, up to `start`.
@@ -91,6 +90,8 @@ pub fn transcribe(
 pub struct Begun {
     segments: Vec<SpokenText>,
     start: f64,
+    /// Nothing is left to hear. Then this is what `go_on` returned.
+    ended: Option<bool>,
 }
 
 /// Returns whether the recording is longer than what was written down.
@@ -101,6 +102,10 @@ fn go_on(
     begun: &mut Begun,
 ) -> Result<bool> {
     loop {
+        if let Some(truncated) = begun.ended {
+            unchanged()?;
+            return Ok(truncated);
+        }
         let start = begun.start;
         let sound = job.sound(item, start, PART_MS)?;
         unchanged()?;
@@ -124,10 +129,9 @@ fn go_on(
         }
         begun.start = end;
         if sound.last {
-            return Ok(false);
-        }
-        if end >= LONGEST_MS {
-            return Ok(true);
+            begun.ended = Some(false);
+        } else if end >= LONGEST_MS {
+            begun.ended = Some(true);
         }
     }
 }

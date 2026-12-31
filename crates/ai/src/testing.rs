@@ -240,6 +240,9 @@ impl Files {
 /// The quietest moment is always a second before the end.
 fn sound(sections: &[(u32, i16)], params: &SoundParams) -> Result<Sound> {
     let total_ms: f64 = sections.iter().map(|(length, _)| f64::from(*length)).sum();
+    if total_ms == 0.0 {
+        return Err(ErrorCode::Unsupported.into());
+    }
     if params.start_ms >= total_ms {
         return Err(ErrorCode::InvalidRequest.into());
     }
