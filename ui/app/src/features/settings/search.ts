@@ -11,14 +11,25 @@ export interface Candidate {
   /** Name of the setting or of the page. */
   label: string;
   text: string;
+  /** Which of its texts this is, by how much it says about the setting. */
+  rank: Rank;
+}
+
+enum Rank {
+  Name,
+  Choice,
+  Group,
+  Description,
 }
 
 export interface Found {
   section: string;
   entry: string | null;
   label: string;
-  /** Matched parts of `label`. Empty when only the explanation or a choice matches. */
+  /** Matched parts of `label`. */
   highlights: readonly TextRange[];
+  /** What matches instead when the name does not. */
+  instead: { text: string; highlights: readonly TextRange[] } | null;
 }
 
 interface Texts {
@@ -26,47 +37,56 @@ interface Texts {
   has: (key: string) => boolean;
 }
 
-/** Titles of the pages; names, explanations and choices of the settings on them. */
+/** Titles of the pages; names, choices, groups and explanations of the settings on them. */
 export function candidatesOf(sections: readonly SettingsSection[], { t, has }: Texts): Candidate[] {
   return sections.flatMap(({ id: section, entries = [] }) => {
     const title = t(sectionTitle(section));
     return [
-      { section, entry: null, label: title, text: title },
+      { section, entry: null, label: title, text: title, rank: Rank.Name },
       ...entries
         .filter(({ shown }) => shown?.() !== false)
-        .flatMap(({ id, label: name, description, choices = [] }) => {
+        .flatMap(({ id, label: name, group, description, choices = [] }) => {
           const label = t(name);
-          const more = [description, ...choices].filter((key) => key !== undefined && has(key));
-          return [label, ...more.map((key) => t(String(key)))].map((text) => ({
-            section,
-            entry: id,
-            label,
-            text,
-          }));
+          const texts = [
+            [name, Rank.Name] as const,
+            ...choices.map((choice) => [choice, Rank.Choice] as const),
+            [group, Rank.Group] as const,
+            [description, Rank.Description] as const,
+          ];
+          return texts.flatMap(([key, rank]) =>
+            key !== undefined && (key === name || has(key))
+              ? [{ section, entry: id, label, text: t(key), rank }]
+              : [],
+          );
         }),
     ];
   });
 }
 
-/** One result for each setting, in the order of the matches. Names go before explanations. */
+/** One result for each setting, in the order of the matches. Those in names go first. */
 export function resultsOf(
   candidates: readonly Candidate[],
   matches: readonly Pick<TextMatch, "candidate" | "highlights">[],
 ): Found[] {
-  const found = new Map<string, Found>();
-  for (const { candidate, highlights } of matches) {
-    const match = candidates[candidate];
-    if (!match) continue;
-    const { section, entry, label, text } = match;
-    const key = `${section}\n${entry ?? ""}`;
-    const named = text === label;
-    const before = found.get(key);
-    if (!before) found.set(key, { section, entry, label, highlights: named ? highlights : [] });
-    else if (named && before.highlights.length === 0) before.highlights = highlights;
+  const best = new Map<string, { candidate: Candidate; highlights: readonly TextRange[] }>();
+  for (const { candidate: at, highlights } of matches) {
+    const candidate = candidates[at];
+    if (!candidate) continue;
+    const key = `${candidate.section}\n${candidate.entry ?? ""}`;
+    const before = best.get(key);
+    // It keeps the place of its first match.
+    if (!before || candidate.rank < before.candidate.rank) best.set(key, { candidate, highlights });
   }
-  const results = [...found.values()];
-  const named = ({ highlights }: Found) => highlights.length > 0;
-  return [...results.filter(named), ...results.filter((result) => !named(result))];
+  const results = [...best.values()].map(({ candidate, highlights }): Found => {
+    const { section, entry, label, text, rank } = candidate;
+    return rank === Rank.Name
+      ? { section, entry, label, highlights, instead: null }
+      : { section, entry, label, highlights: [], instead: { text, highlights } };
+  });
+  return [
+    ...results.filter(({ instead }) => !instead),
+    ...results.filter(({ instead }) => instead),
+  ];
 }
 
 /** Without Pinyin, for a host that cannot match texts. */

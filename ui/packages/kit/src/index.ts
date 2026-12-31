@@ -20,5 +20,5 @@ export { firstField, keepTabInside } from "./tab-order";
 export { Chip, TagDot, TagLabel } from "./tag";
 export { TextField } from "./text-field";
 export { Toolbar } from "./toolbar";
-export { Tooltips, tip } from "./tooltip";
+export { showTip, Tooltips, tip } from "./tooltip";
 export { type Reveal, VirtualRows } from "./virtual-rows";

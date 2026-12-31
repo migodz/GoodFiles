@@ -34,24 +34,30 @@ export function useSetting<T>(key: string): T {
   return useSettings((all) => all[key]) as T;
 }
 
-/** Shows the new value at once and stores it. If that fails, the stored value returns. */
-export async function setSetting(key: string, value: unknown): Promise<void> {
+/**
+ * Shows the new value at once and stores it. If that fails, the stored value returns, and so
+ * does `false`.
+ */
+export async function setSetting(key: string, value: unknown): Promise<boolean> {
   const stored = useSettings.getState()[key];
   const change = saving.get(key) ?? { stored, waiting: 0, newest: 0 };
   saving.set(key, change);
   change.newest += 1;
   change.waiting += 1;
   const own = change.newest;
+  let stores = true;
   useSettings.setState({ [key]: value });
   try {
     await call("settings.set", { values: { [key]: value } });
     change.stored = value;
   } catch (error) {
+    stores = false;
     // A newer change decides by itself what is on screen in the end.
     if (own === change.newest) showError(error, "notice.settingNotSaved");
   }
   change.waiting -= 1;
-  if (change.waiting > 0) return;
+  if (change.waiting > 0) return stores;
   saving.delete(key);
   useSettings.setState({ [key]: change.stored });
+  return stores;
 }

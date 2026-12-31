@@ -1,5 +1,8 @@
 import type { MatchMethod, SearchHit, SearchResults } from "@goodfiles/contracts";
+import { GearSix } from "@phosphor-icons/react";
 import { afterEach, expect, test, vi } from "vitest";
+
+vi.mock("../settings/window", () => ({ SettingsWindow: () => null }));
 
 vi.hoisted(() => {
   vi.stubGlobal("addEventListener", () => undefined);
@@ -11,11 +14,13 @@ vi.hoisted(() => {
 import { connect } from "../../core/bridge";
 import { installFeatures } from "../../core/feature";
 import { activeTab, placeOf } from "../../core/navigation";
+import { useSettingsWindow } from "../settings/store";
 import { pictureAsked, pictureSettled } from "./pictures";
 import {
   closeCommandBar,
   itemsOf,
   openCommandBar,
+  run,
   runCurrent,
   setText,
   setup,
@@ -41,7 +46,26 @@ connect({
 setup();
 
 const refresh = vi.fn();
-installFeatures([{ id: "folder", commands: [{ id: "folder.refresh", run: refresh }] }]);
+let density = false;
+let pageRead = () => {};
+installFeatures([
+  { id: "folder", commands: [{ id: "folder.refresh", run: refresh }] },
+  {
+    id: "test",
+    settingsSections: [
+      {
+        id: "test.look",
+        icon: GearSix,
+        order: 1,
+        entries: [{ id: "test.density", label: "test.density", shown: () => density }],
+        load: () =>
+          new Promise((resolve) => {
+            pageRead = () => resolve({ default: () => null });
+          }),
+      },
+    ],
+  },
+]);
 
 const get = useCommandBar.getState;
 const sent = (method: string) => asked.filter((request) => request.method === method);
@@ -320,4 +344,32 @@ test("closing releases the pictures that are still being loaded", () => {
   pictureSettled("https://thumb/1");
   closeCommandBar();
   expect(last("media.release").params).toEqual({ urls: ["https://thumb/2"] });
+});
+
+const candidates = () =>
+  (sent("search.matchTexts").at(-1)?.params as { candidates?: string[] } | undefined)?.candidates;
+
+test("a setting that is there now can be found the next time", () => {
+  openCommandBar({ text: "a" });
+  expect(candidates()).not.toContain("test.density");
+  closeCommandBar();
+  density = true;
+  openCommandBar({ text: "a" });
+  expect(candidates()).toContain("test.density");
+});
+
+test("settings that are still being read do not open above the bar", async () => {
+  openCommandBar();
+  const item = { kind: "setting", key: "a", section: "test.look", entry: null } as const;
+  run({ ...item, icon: GearSix, title: "", page: null, highlights: [] });
+  await settle();
+  openCommandBar();
+  pageRead();
+  await settle();
+  expect(useSettingsWindow.getState().open).toBe(false);
+  closeCommandBar();
+  // Without the bar they do.
+  run({ ...item, icon: GearSix, title: "", page: null, highlights: [] });
+  await settle();
+  expect(useSettingsWindow.getState().open).toBe(true);
 });
