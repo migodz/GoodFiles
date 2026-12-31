@@ -1,6 +1,7 @@
 //! What kind of device is behind a drive letter, and which drive shows an image file.
 
-use std::path::{Component, Path, Prefix};
+use crate::native;
+use std::path::Path;
 use windows::Win32::Foundation::{
     CloseHandle, ERROR_FILE_CORRUPT, ERROR_SUCCESS, ERROR_VHD_BLOCK_ALLOCATION_TABLE_CORRUPT,
     ERROR_VHD_DRIVE_FOOTER_CHECKSUM_MISMATCH, ERROR_VHD_DRIVE_FOOTER_CORRUPT,
@@ -54,7 +55,7 @@ pub enum Kind {
 impl Drive {
     /// `None` when the path is not the root of a drive with a letter.
     pub fn of(path: &Path) -> Option<Self> {
-        let letter = letter(path)?;
+        let letter = native::whole_drive(path)?;
         Some(Self {
             letter,
             kind: kind(letter),
@@ -64,23 +65,7 @@ impl Drive {
 
 /// Whether the path begins with a letter that stands for a folder in the network.
 pub fn is_mapped(path: &Path) -> bool {
-    path_letter(path).is_some_and(|letter| kind(letter) == Kind::Network)
-}
-
-fn letter(path: &Path) -> Option<char> {
-    let mut parts = path.components().skip(1);
-    let root = parts.all(|part| part == Component::RootDir);
-    path_letter(path).filter(|_| root)
-}
-
-fn path_letter(path: &Path) -> Option<char> {
-    let Some(Component::Prefix(prefix)) = path.components().next() else {
-        return None;
-    };
-    let (Prefix::Disk(letter) | Prefix::VerbatimDisk(letter)) = prefix.kind() else {
-        return None;
-    };
-    Some(char::from(letter.to_ascii_uppercase()))
+    native::drive_letter(path).is_some_and(|letter| kind(letter) == Kind::Network)
 }
 
 fn kind(letter: char) -> Kind {
@@ -109,10 +94,10 @@ fn system_letter() -> Option<char> {
 }
 
 /// A device, opened without the right to read it. That needs no administrator.
-struct Device(HANDLE);
+pub struct Device(HANDLE);
 
 impl Device {
-    fn open(name: &str) -> Option<Self> {
+    pub fn open(name: &str) -> Option<Self> {
         // SAFETY: the text lives until the call returns.
         let handle = unsafe {
             CreateFileW(
@@ -128,7 +113,7 @@ impl Device {
         handle.ok().map(Self)
     }
 
-    fn of_drive(letter: char) -> Option<Self> {
+    pub fn of_drive(letter: char) -> Option<Self> {
         Self::open(&format!("\\\\.\\{letter}:"))
     }
 
@@ -154,10 +139,16 @@ impl Device {
     }
 
     /// The same for a disk and for the volumes on it.
-    fn number(&self) -> Option<(u32, u32)> {
+    pub fn number(&self) -> Option<(u32, u32)> {
         let number: STORAGE_DEVICE_NUMBER =
             self.ask::<(), _>(IOCTL_STORAGE_GET_DEVICE_NUMBER, None)?;
         Some((number.DeviceType, number.DeviceNumber))
+    }
+
+    pub fn about(&self) -> Option<STORAGE_DEVICE_DESCRIPTOR> {
+        // All zero asks for the description of the device.
+        let question = STORAGE_PROPERTY_QUERY::default();
+        self.ask(IOCTL_STORAGE_QUERY_PROPERTY, Some(&question))
     }
 }
 
@@ -168,28 +159,32 @@ impl Drop for Device {
     }
 }
 
-fn bus(letter: char) -> Option<STORAGE_BUS_TYPE> {
-    let device = Device::of_drive(letter)?;
-    let about: STORAGE_DEVICE_DESCRIPTOR = device.ask(
-        IOCTL_STORAGE_QUERY_PROPERTY,
-        // All zero asks for the description of the device.
-        Some(&STORAGE_PROPERTY_QUERY::default()),
-    )?;
-    Some(about.BusType)
+pub fn bus(letter: char) -> Option<STORAGE_BUS_TYPE> {
+    Some(Device::of_drive(letter)?.about()?.BusType)
+}
+
+/// Letters of all drives.
+pub fn letters() -> impl Iterator<Item = char> {
+    // SAFETY: a plain call.
+    let letters = unsafe { GetLogicalDrives() };
+    ('A'..='Z')
+        .enumerate()
+        .filter(move |(bit, _)| letters >> bit & 1 == 1)
+        .map(|(_, letter)| letter)
+}
+
+/// Letters of the drives on a disk.
+pub fn on_disk(disk: (u32, u32)) -> impl Iterator<Item = char> {
+    letters().filter(move |&letter| {
+        Device::of_drive(letter).and_then(|drive| drive.number()) == Some(disk)
+    })
 }
 
 /// Whether an image is mounted, and the first drive that shows it: `None` when it is not
 /// mounted, `Some(None)` when it has no letter, or none yet.
 pub fn of_image(image: &Path) -> Option<Option<char>> {
     let disk = Device::open(&physical_path(image)?)?.number()?;
-    // SAFETY: a plain call.
-    let letters = unsafe { GetLogicalDrives() };
-    let letter = ('A'..='Z')
-        .enumerate()
-        .filter(|(bit, _)| letters >> bit & 1 == 1)
-        .map(|(_, letter)| letter)
-        .find(|&letter| Device::of_drive(letter).and_then(|drive| drive.number()) == Some(disk));
-    Some(letter)
+    Some(on_disk(disk).next())
 }
 
 /// Whether Windows says that the image file is damaged or no image at all.
@@ -233,7 +228,7 @@ fn open_image(
 }
 
 /// Such as `\\.\CDROM1`. `None` when the file is no image or is not mounted.
-fn physical_path(image: &Path) -> Option<String> {
+pub fn physical_path(image: &Path) -> Option<String> {
     // ISO images can only be opened for reading.
     let disk = open_image(image, VIRTUAL_DISK_ACCESS_GET_INFO)
         .or_else(|_| open_image(image, VIRTUAL_DISK_ACCESS_READ))
@@ -249,17 +244,6 @@ fn physical_path(image: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_VHD_PARENT_VHD_NOT_FOUND};
-
-    #[test]
-    fn only_the_root_of_a_drive_is_one() {
-        let letter = |path| letter(Path::new(path));
-        assert_eq!(letter("e:\\"), Some('E'));
-        assert_eq!(letter("E:"), Some('E'));
-        assert_eq!(letter("\\\\?\\E:\\"), Some('E'));
-        assert_eq!(letter("E:\\资料"), None);
-        assert_eq!(letter("\\\\server\\share\\"), None);
-        assert_eq!(letter("资料"), None);
-    }
 
     #[test]
     fn the_drive_with_windows_is_known() {

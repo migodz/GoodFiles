@@ -3,7 +3,7 @@
 use crate::items::{extension, taken, text};
 use crate::{execute, icon, items, sta};
 use gf_contracts::shell::{GetOpenWithApps, OpenWithApp, OpenWithApps};
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{Builder, Result};
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::S_OK;
@@ -40,7 +40,7 @@ pub fn hand_over(paths: &[PathBuf], app: Option<&str>) -> Result<()> {
     };
     // Uninstalled since the list was shown.
     let found = found.ok_or_else(|| {
-        let missing = app.map_or_else(|| first.to_string_lossy(), Into::into);
+        let missing = app.map_or_else(|| path_text(first), str::to_owned);
         ErrorInfo::new(ErrorCode::NotFound).at(missing)
     })?;
     let data = items::data_object(paths)?;
@@ -139,7 +139,7 @@ fn apps(paths: &[PathBuf]) -> Result<Vec<OpenWithApp>> {
     let types = one_of_each_type(paths);
     for path in &types {
         let about = std::fs::metadata(path)
-            .map_err(|error| ErrorInfo::from_io(&error).at(path.to_string_lossy()))?;
+            .map_err(|error| ErrorInfo::from_io(&error).at(path_text(path)))?;
         if about.is_dir() {
             return Ok(Vec::new());
         }

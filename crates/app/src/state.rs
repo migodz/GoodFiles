@@ -1,8 +1,9 @@
-//! Which windows are open and where they are. Kept for the next start.
+//! Which windows are open, where they are and what they show. Kept for the next start.
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::fs::{File, TryLockError};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -16,6 +17,8 @@ pub struct Saved {
 #[derive(Debug, Clone, Default, PartialEq, Serialize)]
 pub struct SavedWindow {
     pub placement: Option<Placement>,
+    /// Belongs to the interface.
+    pub session: Option<Value>,
 }
 
 /// In the coordinates of `WINDOWPLACEMENT`.
@@ -66,26 +69,50 @@ enum Content {
 }
 
 /// Another program, such as a virus scanner, holds a file only for a moment.
-const READ_ATTEMPTS: u32 = 6;
-const READ_PAUSE: Duration = Duration::from_millis(50);
+const ATTEMPTS: u32 = 6;
+const PAUSE: Duration = Duration::from_millis(50);
+
+fn patiently<T>(attempt: impl Fn() -> std::io::Result<T>) -> std::io::Result<T> {
+    for _ in 1..ATTEMPTS {
+        match attempt() {
+            Err(error) if error.kind() != ErrorKind::NotFound => std::thread::sleep(PAUSE),
+            done => return done,
+        }
+    }
+    attempt()
+}
+
+/// Reserves the file for this process, for as long as the answer is kept. `None` when another
+/// process has it: the same person can be signed in twice, and one copy of the application runs
+/// in each session. Windows lets go of a locked file when the process fails. The answer comes at
+/// once: only another copy locks the file, a virus scanner merely reads it.
+pub fn reserve(file: &Path) -> Option<Reservation> {
+    if let Some(folder) = file.parent() {
+        let _ = std::fs::create_dir_all(folder);
+    }
+    let lock = file.with_extension("lock");
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(false);
+    // A folder in which nothing can be reserved is no reason to forget the windows.
+    let held = patiently(|| options.open(&lock)).ok();
+    match held.as_ref().map(File::try_lock) {
+        Some(Err(TryLockError::WouldBlock)) => None,
+        _ => Some(Reservation(held)),
+    }
+}
+
+pub struct Reservation(#[expect(dead_code, reason = "open until it is dropped")] Option<File>);
 
 /// Reads the file of the last run, as far as that is possible.
 pub fn load(file: &Path) -> Loaded {
-    let mut attempts = READ_ATTEMPTS;
-    let bytes = loop {
-        match std::fs::read(file) {
-            Ok(bytes) => break bytes,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Loaded::default(),
-            Err(_) if attempts > 1 => {
-                attempts -= 1;
-                std::thread::sleep(READ_PAUSE);
-            }
-            Err(_) => {
-                return Loaded {
-                    content: Content::Unread,
-                    ..Loaded::default()
-                };
-            }
+    let bytes = match patiently(|| std::fs::read(file)) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Loaded::default(),
+        Err(_) => {
+            return Loaded {
+                content: Content::Unread,
+                ..Loaded::default()
+            };
         }
     };
     let mut content = Content::Whole;
@@ -97,6 +124,7 @@ pub fn load(file: &Path) -> Loaded {
                 if window.is_object() {
                     windows.push(SavedWindow {
                         placement: field(&mut window, "placement", &mut content),
+                        session: field(&mut window, "session", &mut content),
                     });
                 } else {
                     content = Content::Unread;
@@ -133,6 +161,8 @@ pub struct Store {
 }
 
 struct Shared {
+    /// `None` keeps nothing.
+    file: Option<PathBuf>,
     state: Mutex<State>,
     changed: Condvar,
 }
@@ -163,15 +193,7 @@ impl Store {
     /// `loaded` is what the file contained before.
     pub fn new(file: PathBuf, loaded: &Loaded) -> Self {
         let written = (loaded.content == Content::Whole).then(|| loaded.saved.clone());
-        let this = Self {
-            shared: Arc::new(Shared {
-                state: Mutex::new(State {
-                    written,
-                    ..State::default()
-                }),
-                changed: Condvar::new(),
-            }),
-        };
+        let this = Self::with(Some(file.clone()), written);
         let kept = this.shared.clone();
         let mut unread = loaded.content == Content::Unread;
         std::thread::spawn(move || {
@@ -213,8 +235,29 @@ impl Store {
         this
     }
 
+    /// For a copy that runs beside another one: the file belongs to that.
+    pub fn nowhere() -> Self {
+        Self::with(None, None)
+    }
+
+    fn with(file: Option<PathBuf>, written: Option<Saved>) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                file,
+                state: Mutex::new(State {
+                    written,
+                    ..State::default()
+                }),
+                changed: Condvar::new(),
+            }),
+        }
+    }
+
     /// Replaces what waits to be written.
     pub fn save(&self, saved: Saved) {
+        if self.shared.file.is_none() {
+            return;
+        }
         self.shared.state().next = Some(saved);
         self.shared.changed.notify_all();
     }
@@ -251,7 +294,7 @@ fn write(file: &Path, saved: &Saved) -> std::io::Result<()> {
         std::fs::create_dir_all(folder)?;
     }
     let part = file.with_extension("part");
-    let mut target = std::fs::File::create(&part)?;
+    let mut target = File::create(&part)?;
     target.write_all(&serde_json::to_vec(saved)?)?;
     target.sync_all()?;
     drop(target);
@@ -261,6 +304,7 @@ fn write(file: &Path, saved: &Saved) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::windows::fs::OpenOptionsExt;
 
     fn placement() -> Placement {
         Placement {
@@ -281,6 +325,7 @@ mod tests {
                     left,
                     ..placement()
                 }),
+                session: Some(serde_json::json!({ "tabs": [left] })),
             }],
         }
     }
@@ -355,7 +400,6 @@ mod tests {
 
     #[test]
     fn a_file_that_is_in_use_for_a_moment_is_read() {
-        use std::os::windows::fs::OpenOptionsExt;
         let folder = folder("in-use");
         let file = folder.join("windows.json");
         std::fs::write(&file, serde_json::to_vec(&saved(3)).unwrap()).unwrap();
@@ -372,6 +416,28 @@ mod tests {
         std::thread::sleep(Duration::from_millis(60));
         drop(other);
         assert_eq!(reader.join().unwrap().saved, saved(3));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_file_belongs_to_one_process_at_a_time() {
+        let folder = folder("reserved");
+        let file = folder.join("missing").join("windows.json");
+        let first = reserve(&file);
+        assert!(first.is_some());
+        let start = std::time::Instant::now();
+        assert!(reserve(&file).is_none());
+        // The start of a second copy does not wait for the first one.
+        assert!(start.elapsed() < PAUSE);
+        // It is not kept from being read or written.
+        write(&file, &saved(1)).unwrap();
+        assert_eq!(load(&file).saved, saved(1));
+        drop(first);
+        assert!(reserve(&file).is_some());
+
+        // Nobody else has a file that cannot be opened for another reason.
+        std::fs::create_dir(folder.join("windows.lock")).unwrap();
+        assert!(reserve(&folder.join("windows.json")).is_some());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -431,5 +497,14 @@ mod tests {
         store.finish(LIMIT);
         assert_eq!(load(&file).saved, saved(2));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_copy_beside_another_one_waits_for_nothing() {
+        let store = Store::nowhere();
+        store.save(Saved::default());
+        let start = std::time::Instant::now();
+        store.finish(Duration::from_secs(5));
+        assert!(start.elapsed() < Duration::from_secs(1));
     }
 }

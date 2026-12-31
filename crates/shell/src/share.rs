@@ -3,7 +3,7 @@
 use crate::execute::handle;
 use crate::items;
 use gf_contracts::shell::Share;
-use gf_contracts::{Empty, ErrorCode, ErrorInfo};
+use gf_contracts::{Empty, ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{Builder, NativeWindow, Result};
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -21,7 +21,7 @@ pub fn register(builder: &mut Builder) {
         // Applications take files, not folders.
         if let Some(folder) = paths.iter().find(|path| path.is_dir()) {
             let error = ErrorInfo::new(ErrorCode::Unsupported);
-            return Err(error.at(folder.to_string_lossy()));
+            return Err(error.at(path_text(folder)));
         }
         let files = files(paths)?;
         context

@@ -3,8 +3,8 @@
 use gf_runtime::{Resource, Sink, WindowId, WindowTask};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
@@ -13,8 +13,10 @@ use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 pub const WM_OUTBOX: u32 = WM_APP + 1;
 
 pub enum Outgoing {
-    /// JSON for one window, or for all of them.
-    Message(Option<WindowId>, String),
+    /// JSON for all windows.
+    Message(String),
+    /// An event for one window, with its name.
+    Event(WindowId, &'static str, String),
     Frame(WindowId, Vec<u8>),
     Task(WindowId, WindowTask),
     /// Answers the question with this number.
@@ -25,8 +27,14 @@ pub enum Outgoing {
 
 #[derive(Default)]
 pub struct Outbox {
-    queue: Mutex<VecDeque<Outgoing>>,
+    queue: Mutex<Queue>,
     dispatcher: AtomicIsize,
+}
+
+#[derive(Default)]
+struct Queue {
+    items: VecDeque<Outgoing>,
+    closed: bool,
 }
 
 impl Outbox {
@@ -39,21 +47,47 @@ impl Outbox {
 
     pub fn push(&self, item: Outgoing) {
         let first = {
-            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            queue.push_back(item);
-            queue.len() == 1
+            let mut queue = self.queue();
+            if queue.closed {
+                // Not while the queue is locked: a task may own something that pushes at its end.
+                drop(queue);
+                drop(item);
+                return;
+            }
+            queue.items.push_back(item);
+            queue.items.len() == 1
         };
         if first {
             self.wake();
         }
     }
 
+    /// Drops everything, now and from now on, because the message loop is over. Threads that wait
+    /// for the window thread learn from that that nobody will answer.
+    pub fn close(&self) {
+        let items = {
+            let mut queue = self.queue();
+            queue.closed = true;
+            std::mem::take(&mut queue.items)
+        };
+        drop(items);
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.queue().items.is_empty()
+    }
+
+    fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.queue.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Takes one item. When more wait, another message follows, so that they are also delivered
     /// while the item runs a message loop of its own, such as a dialog, and stay in order.
     pub fn next(&self) -> Option<Outgoing> {
         let (item, more) = {
-            let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-            (queue.pop_front(), !queue.is_empty())
+            let mut queue = self.queue();
+            (queue.items.pop_front(), !queue.items.is_empty())
         };
         if more {
             self.wake();
@@ -80,7 +114,10 @@ impl Outbox {
 impl Sink for Outbox {
     fn event(&self, to: Option<WindowId>, name: &'static str, data: Value) {
         let message = json!({ "event": name, "data": data }).to_string();
-        self.push(Outgoing::Message(to, message));
+        self.push(match to {
+            Some(window) => Outgoing::Event(window, name, message),
+            None => Outgoing::Message(message),
+        });
     }
 
     fn frame(&self, to: WindowId, bytes: Vec<u8>) {
@@ -116,7 +153,7 @@ mod tests {
         if message == WM_OUTBOX {
             let (outbox, seen) = TEST.with_borrow(|test| test.clone()).unwrap();
             match outbox.next() {
-                Some(Outgoing::Message(_, text)) => seen.borrow_mut().push(text),
+                Some(Outgoing::Message(text)) => seen.borrow_mut().push(text),
                 Some(Outgoing::Do(task)) => task(),
                 _ => {}
             }
@@ -142,7 +179,7 @@ mod tests {
         let outbox = Rc::new(Outbox::default());
         let seen = Seen::default();
         TEST.set(Some((outbox.clone(), seen.clone())));
-        let message = |text: &str| Outgoing::Message(None, text.into());
+        let message = |text: &str| Outgoing::Message(text.into());
         outbox.push(message("1"));
         outbox.push(Outgoing::Do(Box::new(pump)));
         outbox.push(message("2"));

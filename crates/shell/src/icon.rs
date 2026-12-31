@@ -10,10 +10,15 @@ use windows::Win32::Graphics::Imaging::{
     IWICBitmapSource, IWICImagingFactory, WICBitmapEncoderNoCache, WICBitmapInterpolationModeFant,
     WICDecodeMetadataCacheOnDemand,
 };
+use windows::Win32::Storage::FileSystem::FILE_ATTRIBUTE_NORMAL;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, CoCreateInstance, IStream, STATFLAG_NONAME, STATSTG, STREAM_SEEK_SET,
 };
-use windows::Win32::UI::Shell::{SHCreateMemStream, SHDefExtractIconW, SHLoadIndirectString};
+use windows::Win32::UI::Controls::{IImageList, ILD_TRANSPARENT};
+use windows::Win32::UI::Shell::{
+    SHCreateMemStream, SHDefExtractIconW, SHFILEINFOW, SHGFI_SYSICONINDEX, SHGFI_USEFILEATTRIBUTES,
+    SHGetFileInfoW, SHGetImageList, SHIL_EXTRALARGE, SHLoadIndirectString,
+};
 use windows::Win32::UI::WindowsAndMessaging::{DestroyIcon, HICON};
 use windows::core::{HSTRING, Interface, Result};
 
@@ -71,6 +76,51 @@ fn found(location: &str, index: i32) -> Option<String> {
     Some(address(&png.ok()?))
 }
 
+/// A picture of blue, green, red and opacity for each pixel, from the top. Needs an apartment.
+pub fn of_pixels(width: u32, height: u32, pixels: &[u8]) -> Option<String> {
+    let encode = || {
+        let factory = factory()?;
+        // SAFETY: a plain call, which checks the size of the buffer and copies it.
+        let picture = unsafe {
+            factory.CreateBitmapFromMemory(
+                width,
+                height,
+                &GUID_WICPixelFormat32bppBGRA,
+                width * 4,
+                pixels,
+            )
+        }?;
+        small(&factory, &picture.cast()?)
+    };
+    Some(address(&encode().ok()?))
+}
+
+/// The icon of a type of file. Needs an apartment.
+pub fn of_type(extension: &str) -> Option<String> {
+    let mut info = SHFILEINFOW::default();
+    let name = HSTRING::from(format!("a.{extension}"));
+    // SAFETY: the text and `info` live until the calls return; the icon is our own and
+    // destroyed once.
+    unsafe {
+        let found = SHGetFileInfoW(
+            &name,
+            FILE_ATTRIBUTE_NORMAL,
+            Some(&mut info),
+            size_of::<SHFILEINFOW>() as u32,
+            SHGFI_USEFILEATTRIBUTES | SHGFI_SYSICONINDEX,
+        );
+        if found == 0 {
+            return None;
+        }
+        // 48 pixels; the next size is smaller than `SIZE`.
+        let icons: IImageList = SHGetImageList(SHIL_EXTRALARGE.cast_signed()).ok()?;
+        let icon = icons.GetIcon(info.iIcon, ILD_TRANSPARENT.0).ok()?;
+        let png = png(icon);
+        let _ = DestroyIcon(icon);
+        Some(address(&png.ok()?))
+    }
+}
+
 /// Packages may bring much larger pictures than what is drawn.
 fn picture(file: &Path) -> Option<String> {
     let small = std::fs::metadata(file).ok()?.len() <= MAX_BYTES;
@@ -90,18 +140,25 @@ fn smaller(file: &Path) -> Result<Vec<u8>> {
             GENERIC_READ,
             WICDecodeMetadataCacheOnDemand,
         )?;
-        let picture = decoder.GetFrame(0)?;
+        small(&factory, &decoder.GetFrame(0)?.cast()?)
+    }
+}
+
+/// Encodes a picture no larger than it is drawn.
+fn small(factory: &IWICImagingFactory, picture: &IWICBitmapSource) -> Result<Vec<u8>> {
+    // SAFETY: plain calls on live objects of this thread.
+    unsafe {
         let (mut width, mut height) = (0, 0);
         picture.GetSize(&mut width, &mut height)?;
         let longest = width.max(height);
         if longest <= SIZE {
-            return encoded(&factory, &picture.cast()?);
+            return encoded(factory, picture);
         }
         let scaler = factory.CreateBitmapScaler()?;
         let side = |side: u32| (side * SIZE / longest).max(1);
         let (width, height) = (side(width), side(height));
-        scaler.Initialize(&picture, width, height, WICBitmapInterpolationModeFant)?;
-        encoded(&factory, &scaler.cast()?)
+        scaler.Initialize(picture, width, height, WICBitmapInterpolationModeFant)?;
+        encoded(factory, &scaler.cast()?)
     }
 }
 
@@ -203,6 +260,8 @@ mod tests {
     fn an_icon_of_windows_becomes_a_picture() {
         let address = sta::run(|| Ok(at("shell32.dll", 0))).unwrap().unwrap();
         // The first bytes of every PNG file.
+        assert!(address.starts_with("data:image/png;base64,iVBORw0KGgo"));
+        let address = sta::run(|| Ok(of_type("txt"))).unwrap().unwrap();
         assert!(address.starts_with("data:image/png;base64,iVBORw0KGgo"));
         assert_eq!(sta::run(|| Ok(at("C:\\没有.dll", 0))), Ok(None));
     }

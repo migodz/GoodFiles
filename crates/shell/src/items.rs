@@ -1,10 +1,12 @@
 //! From the items of a request to the objects of Windows.
 
-use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
+use crate::native::only_online;
+use gf_contracts::{ErrorCode, ErrorInfo, ItemRef, path_text};
 use gf_runtime::{Context, Result};
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::{HWND, MAX_PATH};
 use windows::Win32::System::Com::{CoTaskMemFree, IBindCtx, IDataObject};
@@ -35,7 +37,7 @@ pub fn error_at(cause: &windows::core::Error, path: &Path) -> ErrorInfo {
     if is_long(path) && error.code == ErrorCode::NotFound && path.symlink_metadata().is_ok() {
         error.code = ErrorCode::PathTooLong;
     }
-    error.at(path.to_string_lossy())
+    error.at(path_text(path))
 }
 
 /// Length for Windows. That of an `OsStr` is another one: three for a Chinese character.
@@ -128,7 +130,7 @@ impl Folders {
         if !self.0.contains_key(folder) {
             let place = self
                 .place(folder)
-                .map_err(|error| error.at(path.to_string_lossy()))?;
+                .map_err(|error| error.at(path_text(path)))?;
             // SAFETY: a plain call; the place lives until it returns.
             let opened = unsafe { SHBindToObject(None, place.0, None::<&IBindCtx>) }.map_err(at)?;
             self.0.insert(folder.to_owned(), (place, opened));
@@ -173,6 +175,16 @@ pub fn each<T>(items: impl IntoIterator<Item = T>, act: impl FnMut(T) -> Result<
 pub fn text(buffer: &[u16]) -> String {
     let end = buffer.iter().position(|&unit| unit == 0);
     String::from_utf16_lossy(&buffer[..end.unwrap_or(buffer.len())])
+}
+
+/// Fails with `onlyInCloud` for a file that would be downloaded first.
+pub fn is_here(path: &Path) -> Result<()> {
+    let item = std::fs::symlink_metadata(path)
+        .map_err(|cause| ErrorInfo::from_io(&cause).at(path_text(path)))?;
+    if only_online(item.file_attributes()) {
+        return Err(ErrorInfo::new(ErrorCode::OnlyInCloud).at(path_text(path)));
+    }
+    Ok(())
 }
 
 /// In lower case and without the dot; empty when there is none.

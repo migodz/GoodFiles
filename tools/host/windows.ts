@@ -1,7 +1,8 @@
 // Asks Windows about the running application. Uses PowerShell, so that neither the product nor
 // the tools need code for it. Nothing here moves the pointer or presses keys.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 
 const FUNCTIONS = `
 $ErrorActionPreference = 'Stop'
@@ -37,16 +38,29 @@ foreach ($place in -2, -1) {
 const PROGRAM = "powershell.exe";
 const LIMIT = { timeout: 60_000, windowsHide: true };
 
-/** Encoded, so that no quoting rule can change the script. */
-const encoded = (script: string): string[] => [
+/**
+ * Encoded, so that no quoting rule can change the script. Errors arrive as text and without
+ * reports of progress, which would hide them.
+ */
+export const encoded = (script: string): string[] => [
   "-NoProfile",
   "-NonInteractive",
+  "-OutputFormat",
+  "Text",
   "-EncodedCommand",
-  Buffer.from(script, "utf16le").toString("base64"),
+  Buffer.from(`$ProgressPreference = 'SilentlyContinue'\n${script}`, "utf16le").toString("base64"),
 ];
 
-function powershell(script: string): unknown {
+/** Runs a script whose output is one JSON value. */
+export function powershell(script: string): unknown {
   return JSON.parse(execFileSync(PROGRAM, encoded(script), { encoding: "utf8", ...LIMIT }));
+}
+
+/** The same without holding up the test, for what happens while a request is not answered yet. */
+export async function powershellBeside(script: string): Promise<unknown> {
+  const run = promisify(execFile);
+  const { stdout } = await run(PROGRAM, encoded(script), { encoding: "utf8", ...LIMIT });
+  return JSON.parse(stdout);
 }
 
 export interface WindowState {
@@ -128,6 +142,14 @@ export function moveWindow(
 [Tests.Native]::SetWindowPos([IntPtr]${handle}, [IntPtr]::Zero, ${left}, ${top}, ${width}, ${height}, 0x14) |
   ConvertTo-Json`);
 }
+
+/** The processes that a process has started and that still run. */
+export const childProcesses = (pid: number): number[] =>
+  powershell(`
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$found = Get-CimInstance Win32_Process -Filter 'ParentProcessId = ${pid}'
+ConvertTo-Json -InputObject @($found | ForEach-Object { $_.ProcessId })`) as number[];
 
 export interface Raiser {
   /** Says which application to wait for. Its first window is raised as soon as it appears. */
@@ -240,4 +262,47 @@ ConvertTo-Json -InputObject $found`) as Process[];
     throw new Error("Windows gives no memory figures; its performance counters may be off");
   }
   return memory;
+}
+
+const CLIPBOARD = `
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+function Done { ConvertTo-Json $true }
+`;
+
+/** What other programs find on the clipboard. */
+export function clipboardFiles(): { paths: string[]; effect: number } {
+  return powershell(`${CLIPBOARD}
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+$data = [Windows.Forms.Clipboard]::GetDataObject()
+$effect = $data.GetData('Preferred DropEffect')
+@{
+  paths = @([Windows.Forms.Clipboard]::GetFileDropList())
+  effect = $(if ($effect) { $effect.ReadByte() } else { 0 })
+} | ConvertTo-Json`) as { paths: string[]; effect: number };
+}
+
+/** Fills the clipboard the way File Explorer does for "cut". */
+export function cutFiles(paths: string[]): void {
+  const quoted = paths.map((path) => `'${path.replaceAll("'", "''")}'`);
+  powershell(`${CLIPBOARD}
+$data = New-Object Windows.Forms.DataObject
+$list = New-Object Collections.Specialized.StringCollection
+$list.AddRange([string[]](${quoted.join(", ")}))
+$data.SetFileDropList($list)
+$data.SetData('Preferred DropEffect', (New-Object IO.MemoryStream (,[byte[]](2, 0, 0, 0))))
+[Windows.Forms.Clipboard]::SetDataObject($data, $true)
+Done`);
+}
+
+export function copyPicture(): void {
+  powershell(`${CLIPBOARD}
+[Windows.Forms.Clipboard]::SetImage((New-Object Drawing.Bitmap 3, 2))
+Done`);
+}
+
+export function emptyClipboard(): void {
+  powershell(`${CLIPBOARD}
+[Windows.Forms.Clipboard]::Clear()
+Done`);
 }

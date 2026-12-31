@@ -7,9 +7,17 @@ mod app;
 #[cfg(windows)]
 mod environment;
 #[cfg(windows)]
+mod instance;
+#[cfg(windows)]
 mod outbox;
 #[cfg(windows)]
+mod prefs;
+#[cfg(windows)]
+mod reports;
+#[cfg(windows)]
 mod state;
+#[cfg(windows)]
+mod transfers;
 #[cfg(windows)]
 mod webview;
 #[cfg(windows)]
@@ -22,7 +30,7 @@ mod colors;
 fn main() -> std::process::ExitCode {
     gf_runtime::perf::start_clock();
     match app::run(args::Args::from_env()) {
-        Ok(()) => std::process::ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(error) => {
             window::show_error(None, window::Problem::Start, &error.to_string());
             std::process::ExitCode::FAILURE

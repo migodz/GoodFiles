@@ -6,11 +6,11 @@ use crate::images::{DISC_IMAGES, DISK_IMAGES, Offers, offers};
 use crate::items::extension;
 use crate::program::Shortcut;
 use crate::system::{System, Windows};
-use crate::{apps, images, items, print, program, properties, registry, sta, terminal};
+use crate::{apps, images, items, print, program, properties, registry, sta, terminal, unfinished};
 use gf_contracts::shell::{
     ActionDone, GetSystemActions, PerformSystemAction, SystemAction, SystemActions,
 };
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{Builder, NativeWindow, Result};
 use std::collections::HashMap;
 use std::os::windows::fs::MetadataExt;
@@ -176,7 +176,7 @@ fn actions(subjects: &[Subject], offers: Offers) -> SystemActions {
 
 /// Asks Windows once for the `verbs` of each type.
 fn subject(path: &Path, verbs: &mut HashMap<String, Offered>) -> Result<Subject> {
-    let not_there = |error| Err(ErrorInfo::from_io(&error).at(path.to_string_lossy()));
+    let not_there = |error| Err(ErrorInfo::from_io(&error).at(path_text(path)));
     if let Some(drive) = Drive::of(path) {
         return match drive.kind {
             Kind::Missing => not_there(std::io::ErrorKind::NotFound.into()),
@@ -271,7 +271,7 @@ fn perform(
         SystemAction::BurnImage => images::burn(system, owner, path)?,
         SystemAction::OpenTerminal => terminal::open(system, owner, path, false)?,
         SystemAction::OpenTerminalAsAdministrator => terminal::open(system, owner, path, true)?,
-        SystemAction::FormatDrive => images::format(owner, path)?,
+        SystemAction::FormatDrive => unfinished::format(owner, path)?,
         SystemAction::CheckDrive => {
             properties::show(owner, vec![path.clone()], Some(properties::Page::Tools))?;
         }

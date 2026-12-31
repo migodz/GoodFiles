@@ -2,7 +2,7 @@
 //! because the interface is what has not appeared yet. It has a thread of its own: the first
 //! start of WebView2 keeps the window thread busy for seconds.
 
-use super::monitor_of;
+use super::{chinese, dark, icon, monitor_of};
 use crate::{colors, environment};
 use gf_runtime::perf;
 use std::cell::Cell;
@@ -237,8 +237,7 @@ fn text(chinese: bool, starting: bool) -> &'static str {
 impl Notice {
     /// Not visible yet; on the monitor where the pointer is.
     fn new(starting: bool) -> Result<Self> {
-        let info = environment::info();
-        let text = text(info.locale.starts_with("zh"), starting);
+        let text = text(chinese(), starting);
         // SAFETY: plain calls; everything they point at lives until they return.
         unsafe {
             let instance: HINSTANCE = GetModuleHandleW(None)?.into();
@@ -275,12 +274,11 @@ impl Notice {
                 bottom: size.cy + 2 * space,
                 ..Default::default()
             };
-            AdjustWindowRectExForDpi(&mut outer, STYLE, false, WS_EX_DLGMODALFRAME, dpi)?;
+            AdjustWindowRectExForDpi(&mut outer, STYLE, false, WS_EX_APPWINDOW, dpi)?;
             let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
             let work = monitor_of(owner).rcWork;
             let handle = CreateWindowExW(
-                // Without an icon as long as the application has none.
-                WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME,
+                WS_EX_APPWINDOW,
                 CLASS,
                 w!("GoodFiles"),
                 STYLE,
@@ -293,12 +291,13 @@ impl Notice {
                 Some(instance),
                 None,
             )?;
-            let dark = environment::prefers_dark();
+            icon::apply(handle);
+            let dark = dark();
             let notice = Self {
                 owner,
                 handle,
                 font,
-                colors: Colors::now(dark, info.accessibility.high_contrast),
+                colors: Colors::now(dark, environment::info().accessibility.high_contrast),
             };
             let title = BOOL::from(dark);
             let _ = DwmSetWindowAttribute(
@@ -419,6 +418,7 @@ unsafe extern "system" fn procedure(handle: HWND, message: u32, w: WPARAM, l: LP
                 let _ = DestroyWindow(handle);
                 return LRESULT(0);
             }
+            WM_DPICHANGED => icon::apply(handle),
             WM_DESTROY => PostQuitMessage(0),
             _ => {}
         }
@@ -483,6 +483,8 @@ pub mod tests {
         let shown = notice(&wait);
         // SAFETY: a plain call.
         until(|| unsafe { IsWindowVisible(shown) }.as_bool().then_some(()));
+        assert!(icon::tests::shown(shown, ICON_SMALL) >= 16);
+        icon::tests::follow_scaling(shown);
         wait.reaches("the page");
         assert_eq!(reports.recv_timeout(LONG), Ok("the page"));
         drop(wait);

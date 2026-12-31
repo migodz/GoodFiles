@@ -4,14 +4,15 @@ use crate::colors;
 use gf_runtime::{Resource, data_folder, perf};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use webview2_com::Microsoft::Web::WebView2::Win32::*;
 use webview2_com::{
     CoTaskMemPWSTR, CoreWebView2EnvironmentOptions, CreateCoreWebView2ControllerCompletedHandler,
     CreateCoreWebView2EnvironmentCompletedHandler, NavigationCompletedEventHandler,
-    NavigationStartingEventHandler, NewWindowRequestedEventHandler, WebMessageReceivedEventHandler,
-    WebResourceRequestedEventHandler, take_pwstr,
+    NavigationStartingEventHandler, NewWindowRequestedEventHandler, ProcessFailedEventHandler,
+    WebMessageReceivedEventHandler, WebResourceRequestedEventHandler, take_pwstr,
 };
 use windows::Win32::Foundation::{E_FAIL, E_POINTER, HWND, RECT};
 use windows::Win32::UI::Shell::SHCreateMemStream;
@@ -103,6 +104,8 @@ pub struct WebView {
     controller: ICoreWebView2Controller,
     core: ICoreWebView2,
     page_start_ms: Cell<f64>,
+    /// The interface has loaded since the view began, or began again.
+    loaded: Rc<Cell<bool>>,
     /// Requests that wait for a module's answer.
     loading: Rc<RefCell<HashMap<u32, Loading>>>,
 }
@@ -119,13 +122,50 @@ pub struct ResourceQuestion {
     pub range: Option<String>,
 }
 
+/// What can happen to the processes of WebView2 and does not repair itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Crash {
+    /// The process of the page has ended; the view shows nothing.
+    Page,
+    /// It does not react. Reported every few seconds for as long as that is so.
+    Stuck,
+    /// The browser process has ended, and all views with it.
+    Browser,
+}
+
+impl Crash {
+    /// `None` when WebView2 starts what has ended again by itself.
+    fn of(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> Option<Self> {
+        match kind {
+            COREWEBVIEW2_PROCESS_FAILED_KIND_BROWSER_PROCESS_EXITED => Some(Self::Browser),
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED => Some(Self::Page),
+            COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE => Some(Self::Stuck),
+            _ => None,
+        }
+    }
+}
+
+/// `None` for a process that still runs, and with a WebView2 that does not say.
+fn exit_code(event: &ICoreWebView2ProcessFailedEventArgs) -> Option<u32> {
+    let mut code = 0;
+    let event = event.cast::<ICoreWebView2ProcessFailedEventArgs2>().ok()?;
+    // SAFETY: the event is live during its handler; `code` outlives the call.
+    unsafe { event.ExitCode(&mut code) }.ok()?;
+    // `STILL_ACTIVE`
+    (code != 259).then_some(code as u32)
+}
+
 /// What a page tells its window.
 pub trait Listener: 'static {
     fn message(&self, json: String);
+    /// A page begins to load, the first one or the same one again.
+    fn loading(&self);
     /// The contents are in place; the scripts run next.
     fn loaded(&self);
     /// The interface cannot be shown.
     fn failed(&self, error: Error);
+    /// A process behind the page has ended, with this code, or does not react.
+    fn crashed(&self, crash: Crash, code: Option<u32>);
     /// To be answered with [`WebView::answer`], also when there is no such resource.
     fn resource(&self, question: ResourceQuestion);
 }
@@ -150,6 +190,7 @@ impl WebView {
                         controller,
                         core,
                         page_start_ms: Cell::new(0.0),
+                        loaded: Rc::default(),
                         loading: Rc::default(),
                     })
                 }));
@@ -165,7 +206,7 @@ impl WebView {
     pub fn load(
         &self,
         pages: &Rc<Pages>,
-        folder: Option<&Path>,
+        folder: Option<&str>,
         dark: bool,
         hosts: impl Iterator<Item = &'static str>,
         listener: impl Listener,
@@ -176,6 +217,10 @@ impl WebView {
         let mut token = 0;
 
         let allowed = pages.clone();
+        let begins = listener.clone();
+        // The one that loads the interface. After a crash there may be others for error pages.
+        let current = Rc::new(Cell::new(0));
+        let started = current.clone();
         let navigation = NavigationStartingEventHandler::create(Box::new(move |_, event| {
             if let Some(event) = event {
                 let mut uri = PWSTR::null();
@@ -184,22 +229,33 @@ impl WebView {
                 if !allowed.allows(&take_pwstr(uri)) {
                     // SAFETY: as above.
                     unsafe { event.SetCancel(true) }?;
+                } else {
+                    let mut number = 0;
+                    // SAFETY: as above; the number outlives the call.
+                    unsafe { event.NavigationId(&mut number) }?;
+                    started.set(number);
+                    begins.loading();
                 }
             }
             Ok(())
         }));
-        let loaded = Cell::new(false);
+        let loaded = self.loaded.clone();
         let outcome = listener.clone();
         let completed = NavigationCompletedEventHandler::create(Box::new(move |_, event| {
             let Some(event) = event else { return Ok(()) };
             let mut success = BOOL::default();
             let mut status = COREWEBVIEW2_WEB_ERROR_STATUS::default();
-            // SAFETY: the event is live during its handler, and both values outlive the calls.
+            let mut number = 0;
+            // SAFETY: the event is live during its handler, and the values outlive the calls.
             unsafe {
                 event.IsSuccess(&mut success)?;
                 event.WebErrorStatus(&mut status)?;
+                event.NavigationId(&mut number)?;
             }
-            // Later failures are refused addresses; the interface stays as it is.
+            if number != current.get() {
+                return Ok(());
+            }
+            // Later failures leave the interface as it is.
             if success.as_bool() {
                 loaded.set(true);
                 outcome.loaded();
@@ -213,6 +269,17 @@ impl WebView {
             // Handled without a window: the interface never opens browser windows.
             // SAFETY: the event is live during its handler.
             event.map_or(Ok(()), |event| unsafe { event.SetHandled(true) })
+        }));
+        let watcher = listener.clone();
+        let crashed = ProcessFailedEventHandler::create(Box::new(move |_, event| {
+            let Some(event) = event else { return Ok(()) };
+            let mut kind = COREWEBVIEW2_PROCESS_FAILED_KIND::default();
+            // SAFETY: the event is live during its handler; `kind` outlives the call.
+            unsafe { event.ProcessFailedKind(&mut kind) }?;
+            if let Some(crash) = Crash::of(kind) {
+                watcher.crashed(crash, exit_code(&event));
+            }
+            Ok(())
         }));
         let message = WebMessageReceivedEventHandler::create(Box::new(move |_, event| {
             if let Some(event) = event {
@@ -228,6 +295,7 @@ impl WebView {
             self.core.add_NavigationStarting(&navigation, &mut token)?;
             self.core.add_NavigationCompleted(&completed, &mut token)?;
             self.core.add_NewWindowRequested(&popup, &mut token)?;
+            self.core.add_ProcessFailed(&crashed, &mut token)?;
             self.core.add_WebMessageReceived(&message, &mut token)?;
             if let Pages::Folder(folder) = &**pages {
                 self.core
@@ -242,11 +310,20 @@ impl WebView {
         let mut address = pages.address();
         if let Some(folder) = folder {
             address.push_str("?page=folder&path=");
-            address.push_str(&percent_encoded(&folder.to_string_lossy()));
+            address.push_str(&percent_encoded(folder));
         }
         self.page_start_ms.set(perf::now_ms());
         // SAFETY: as above.
         unsafe { self.core.Navigate(&HSTRING::from(address)) }
+    }
+
+    /// Loads the page once more, also after its process has ended.
+    pub fn reload(&self) -> Result<()> {
+        self.loading.borrow_mut().clear();
+        self.loaded.set(false);
+        self.page_start_ms.set(perf::now_ms());
+        // SAFETY: COM call on a live object, on its thread.
+        unsafe { self.core.Reload() }
     }
 
     /// Process time at which the page load began; the page counts its own marks from there.
@@ -274,7 +351,9 @@ impl WebView {
         if !asked {
             return Ok(());
         }
-        let (loading, last) = (self.loading.clone(), Cell::new(0));
+        /// For all views, because an answer can arrive after the view was replaced.
+        static LAST: AtomicU32 = AtomicU32::new(0);
+        let loading = self.loading.clone();
         let requested = WebResourceRequestedEventHandler::create(Box::new(move |_, event| {
             let Some(event) = event else { return Ok(()) };
             let mut address = PWSTR::null();
@@ -288,8 +367,7 @@ impl WebView {
                 let _ = request.Headers()?.GetHeader(w!("Range"), &mut range);
                 event.GetDeferral()?
             };
-            let number = last.get() + 1;
-            last.set(number);
+            let number = LAST.fetch_add(1, Ordering::Relaxed);
             loading.borrow_mut().insert(number, (event, deferral));
             listener.resource(ResourceQuestion {
                 number,
@@ -328,19 +406,15 @@ impl WebView {
     }
 
     fn configure(&self, dark: bool) -> Result<()> {
-        let [r, g, b] = colors::background(dark);
-        let background = COREWEBVIEW2_COLOR {
-            A: 255,
-            R: r,
-            G: g,
-            B: b,
-        };
+        self.set_background(dark)?;
         let tools = cfg!(debug_assertions) || std::env::var_os("GOODFILES_DEVTOOLS").is_some();
         // SAFETY: COM calls on live objects, on their thread.
         unsafe {
+            // The window itself accepts drops, see `gf_shell::Drops`. The windows of WebView2
+            // belong to another process, lie above it and would be asked first.
             self.controller
-                .cast::<ICoreWebView2Controller2>()?
-                .SetDefaultBackgroundColor(background)?;
+                .cast::<ICoreWebView2Controller4>()?
+                .SetAllowExternalDrop(false)?;
             let settings = self.core.Settings()?;
             settings.SetAreDevToolsEnabled(tools)?;
             settings.SetAreDefaultContextMenusEnabled(false)?;
@@ -367,6 +441,30 @@ impl WebView {
         Ok(())
     }
 
+    /// The colour until the page has drawn something.
+    pub fn set_background(&self, dark: bool) -> Result<()> {
+        let [r, g, b] = colors::background(dark);
+        let background = COREWEBVIEW2_COLOR {
+            A: 255,
+            R: r,
+            G: g,
+            B: b,
+        };
+        let controller = self.controller.cast::<ICoreWebView2Controller2>()?;
+        // SAFETY: COM call on a live object, on its thread.
+        unsafe { controller.SetDefaultBackgroundColor(background) }
+    }
+
+    /// Title of the page, empty before it has one.
+    pub fn title(&self) -> String {
+        let mut title = PWSTR::null();
+        // SAFETY: COM call on a live object, on its thread; `title` is ours to free.
+        match unsafe { self.core.DocumentTitle(&mut title) } {
+            Ok(()) => take_pwstr(title),
+            Err(_) => String::new(),
+        }
+    }
+
     pub fn resize(&self, bounds: RECT) {
         // SAFETY: COM call on a live object, on its thread. A failure leaves the old size.
         let _ = unsafe { self.controller.SetBounds(bounds) };
@@ -388,6 +486,38 @@ impl WebView {
     pub fn set_visible(&self, visible: bool) {
         // SAFETY: as above.
         let _ = unsafe { self.controller.SetIsVisible(visible) };
+    }
+
+    /// Hides the page and lets go of memory that it does not need for that. Showing it again
+    /// takes no new loading.
+    ///
+    /// The page keeps running, so it hears about folders to open and about changed settings.
+    /// `TrySuspend` would stop that, and WebView2 advises against using both.
+    pub fn set_resting(&self, resting: bool) {
+        self.set_visible(!resting);
+        let level = if resting {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        // SAFETY: as above. Older runtimes do not know it and keep their memory.
+        let _ = self
+            .core
+            .cast::<ICoreWebView2_19>()
+            .and_then(|core| unsafe { core.SetMemoryUsageTargetLevel(level) });
+    }
+
+    /// Whether WebView2 has taken over what [`Self::set_resting`] asked for.
+    pub fn is_resting(&self) -> Result<bool> {
+        let mut visible = BOOL::default();
+        let mut level = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL;
+        // SAFETY: as above; both places live until the calls return.
+        unsafe {
+            self.controller.IsVisible(&mut visible)?;
+            let core = self.core.cast::<ICoreWebView2_19>()?;
+            core.MemoryUsageTargetLevel(&mut level)?;
+        }
+        Ok(!visible.as_bool() && level == COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
     }
 
     pub fn send(&self, json: &str) {
@@ -466,6 +596,13 @@ mod tests {
         let server = Pages::Address("http://localhost:5173/?lang=en".into());
         assert!(server.allows("http://localhost:5173/"));
         assert!(!server.allows("http://localhost:51730/"));
+    }
+
+    #[test]
+    fn only_what_webview2_does_not_repair_is_a_crash() {
+        let of = |kind| Crash::of(COREWEBVIEW2_PROCESS_FAILED_KIND(kind));
+        let crashes: Vec<_> = (0..12).filter_map(of).collect();
+        assert_eq!(crashes, [Crash::Browser, Crash::Page, Crash::Stuck]);
     }
 
     #[test]

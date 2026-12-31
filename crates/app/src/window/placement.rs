@@ -1,12 +1,13 @@
 //! Where windows are, so that they come back there.
 
+use super::frame::scaled;
 use super::{Window, monitor_info, monitor_of};
 use crate::state::Placement;
 use windows::Win32::Foundation::{POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MonitorFromPoint, MonitorFromRect, PtInRect,
 };
-use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+use windows::Win32::UI::HiDpi::GetSystemMetricsForDpi;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Distance between a window and the next one, at 100% scaling.
@@ -15,17 +16,19 @@ const STEP: i32 = 32;
 const MIN_SIZE: (i32, i32) = (720, 480);
 
 impl Window {
+    pub fn window_placement(&self) -> Option<WINDOWPLACEMENT> {
+        let mut now = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the structure has its size set and lives until the call returns.
+        unsafe { GetWindowPlacement(self.handle, &mut now) }.ok()?;
+        Some(now)
+    }
+
     pub fn placement(&self) -> Option<Placement> {
         let full_screen = *self.before_fullscreen.borrow();
-        let now = full_screen.or_else(|| {
-            let mut now = WINDOWPLACEMENT {
-                length: size_of::<WINDOWPLACEMENT>() as u32,
-                ..Default::default()
-            };
-            // SAFETY: the structure has its size set and lives until the call returns.
-            unsafe { GetWindowPlacement(self.handle, &mut now) }.ok()?;
-            Some(now)
-        })?;
+        let now = full_screen.or_else(|| self.window_placement())?;
         let area = now.rcNormalPosition;
         let maximized = now.showCmd == SW_SHOWMAXIMIZED.0 as u32
             || (now.showCmd == SW_SHOWMINIMIZED.0 as u32
@@ -35,14 +38,9 @@ impl Window {
             top: area.top,
             width: area.right - area.left,
             height: area.bottom - area.top,
-            dpi: self.dpi().cast_unsigned(),
+            dpi: self.dpi(),
             maximized: maximized || self.will_be_maximized(),
         })
-    }
-
-    fn dpi(&self) -> i32 {
-        // SAFETY: a plain call on a live window.
-        unsafe { GetDpiForWindow(self.handle) }.cast_signed()
     }
 
     /// Puts a window that is not visible yet where it was. Answers `false` when it was on a
@@ -64,17 +62,16 @@ impl Window {
                 let placement = WINDOWPLACEMENT {
                     length: size_of::<WINDOWPLACEMENT>() as u32,
                     showCmd: SW_HIDE.0 as u32,
-                    rcNormalPosition: area(place.at(self.dpi().cast_unsigned())),
+                    rcNormalPosition: area(place.at(self.dpi())),
                     ..Default::default()
                 };
                 if SetWindowPlacement(self.handle, &placement).is_err() {
                     return false;
                 }
             }
-            // The title bar goes away when the frame is calculated again.
-            let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
-            let _ = SetWindowPos(self.handle, None, 0, 0, 0, 0, flags);
         }
+        // Without this the title bar would stay.
+        self.recalculate_frame();
         self.keep_in_view();
         true
     }
@@ -86,7 +83,7 @@ impl Window {
         if unsafe { GetWindowRect(self.handle, &mut now) }.is_err() {
             return;
         }
-        let area = in_view(now, self.dpi().cast_unsigned());
+        let area = in_view(now, self.dpi());
         if area != now {
             let (width, height) = (area.right - area.left, area.bottom - area.top);
             let flags = SWP_NOZORDER | SWP_NOACTIVATE;
@@ -100,14 +97,22 @@ impl Window {
     /// Place for one more window beside this one.
     pub fn next_place(&self) -> Option<Placement> {
         let mut place = self.placement()?;
-        let step = STEP * self.dpi() / 96;
+        let step = scaled(STEP, self.dpi());
         place.left += step;
         place.top += step;
         place.maximized = false;
         let work = monitor_of(self.handle).rcWork;
         if place.left + place.width > work.right || place.top + place.height > work.bottom {
-            place.left = work.left;
-            place.top = work.top;
+            let was_at_the_start = place.left - step <= work.left && place.top - step <= work.top;
+            if was_at_the_start {
+                // On a small screen a window can fill all of it. The next one must not cover it
+                // exactly, or it would look as if nothing had opened.
+                place.width = place.width.min(work.right - place.left);
+                place.height = place.height.min(work.bottom - place.top);
+            } else {
+                place.left = work.left;
+                place.top = work.top;
+            }
         }
         Some(place)
     }
@@ -126,17 +131,16 @@ pub fn borders(dpi: u32) -> (i32, i32) {
 /// the screen has.
 pub fn smallest(dpi: u32, work: RECT) -> POINT {
     let (side, below) = borders(dpi);
-    let scale = |size: i32| size * dpi as i32 / 96;
     POINT {
-        x: scale(MIN_SIZE.0).min(work.right - work.left) + 2 * side,
-        y: scale(MIN_SIZE.1).min(work.bottom - work.top) + below,
+        x: scaled(MIN_SIZE.0, dpi).min(work.right - work.left) + 2 * side,
+        y: scaled(MIN_SIZE.1, dpi).min(work.bottom - work.top) + below,
     }
 }
 
 /// The same area for a window that can be seen as a whole. Otherwise one inside the nearest work
 /// area, because the monitor has become smaller, has gone or has another scaling. A window that
 /// lies across two monitors stays.
-fn in_view(area: RECT, dpi: u32) -> RECT {
+pub fn in_view(area: RECT, dpi: u32) -> RECT {
     let (side, below) = borders(dpi);
     let seen = [area.left + side, area.right - side - 1];
     let is_seen = |y| seen.iter().all(|&x| in_work_area(x, y));
@@ -180,9 +184,10 @@ fn in_work_area(x: i32, y: i32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::prefs::Prefs;
     use crate::state::SavedWindow;
     use crate::window::opening::Opening;
-    use crate::window::tests::TestWindows;
+    use crate::window::tests::{TestWindows, visible};
     use windows::Win32::Foundation::LPARAM;
 
     const PLACE: Placement = Placement {
@@ -203,8 +208,8 @@ mod tests {
 
     #[test]
     fn a_window_returns_to_its_place_unless_the_monitor_is_gone() {
-        let test = TestWindows::new("place");
-        let window = test.open();
+        let test = TestWindows::new("place", Prefs::default());
+        let window = test.open(None);
         let away = Placement {
             left: 90_000,
             ..PLACE
@@ -217,7 +222,7 @@ mod tests {
         assert_eq!((next.left, next.top), (60 + STEP, 40 + STEP));
 
         // The application then takes the size and place of a first start, in the middle.
-        let first = area(&test.open());
+        let first = area(&test.open(None));
         let work = monitor_of(window.handle).rcWork;
         let beside = (first.left - work.left) - (work.right - first.right);
         let above = (first.top - work.top) - (work.bottom - first.bottom);
@@ -228,15 +233,46 @@ mod tests {
         let opening = Opening {
             saved: SavedWindow {
                 placement: Some(away),
+                session: None,
             },
             ..Opening::default()
         };
         assert_eq!(area(&test.windows.open(opening).unwrap()), first);
     }
 
+    #[test]
+    fn a_window_beside_one_that_fills_the_screen_leaves_part_of_it_in_view() {
+        let test = TestWindows::new("beside", Prefs::default());
+        let window = test.open(None);
+        let work = monitor_of(window.handle).rcWork;
+        let all = Placement {
+            left: work.left,
+            top: work.top,
+            width: work.right - work.left,
+            height: work.bottom - work.top,
+            ..PLACE
+        };
+        assert!(window.place(all));
+        let next = window.next_place().unwrap();
+        let expected = Placement {
+            left: work.left + STEP,
+            top: work.top + STEP,
+            width: all.width - STEP,
+            height: all.height - STEP,
+            ..PLACE
+        };
+        assert_eq!(next, expected);
+
+        // The one after that starts from the corner again.
+        assert!(window.place(next));
+        let after = window.next_place().unwrap();
+        assert_eq!((after.left, after.top), (work.left, work.top));
+        assert_eq!((after.width, after.height), (next.width, next.height));
+    }
+
     /// The part of a window that can be seen.
     fn seen(window: &Window) -> RECT {
-        let (side, below) = borders(window.dpi().cast_unsigned());
+        let (side, below) = borders(window.dpi());
         let area = area(window);
         RECT {
             left: area.left + side,
@@ -248,8 +284,8 @@ mod tests {
 
     #[test]
     fn a_window_from_other_monitors_can_be_seen_as_a_whole() {
-        let test = TestWindows::new("view");
-        let window = test.open();
+        let test = TestWindows::new("view", Prefs::default());
+        let window = test.open(None);
         let work = monitor_of(window.handle).rcWork;
         for (left, top, width, height, dpi) in [
             (80, 40, work.right + 640, work.bottom + 400, 96),
@@ -280,6 +316,14 @@ mod tests {
                 "{seen:?}"
             );
         }
+        // The monitor can also go while the window waits in the background.
+        // SAFETY: a plain call on a live window.
+        unsafe { SetWindowPos(window.handle, None, 20_000, 100, 0, 0, SWP_NOSIZE) }.unwrap();
+        window.contents.background.set(true);
+        test.windows.show(Vec::new(), false);
+        assert!(visible(&window));
+        assert!(seen(&window).right <= work.right);
+
         // At the edges only the invisible borders are outside.
         let (side, below) = borders(96);
         let snapped = Placement {
@@ -295,8 +339,8 @@ mod tests {
 
     #[test]
     fn a_window_is_not_smaller_than_the_design_allows_nor_larger_than_the_screen() {
-        let test = TestWindows::new("smallest");
-        let window = test.open();
+        let test = TestWindows::new("smallest", Prefs::default());
+        let window = test.open(None);
         assert!(window.place(Placement {
             width: 100,
             height: 100,
@@ -329,13 +373,14 @@ mod tests {
     /// The page would otherwise be laid out twice, and the second time in view.
     #[test]
     fn a_window_that_will_be_maximised_has_that_size_before_it_appears() {
-        let test = TestWindows::new("maximised");
+        let test = TestWindows::new("maximised", Prefs::default());
         let window = test.loading(Opening {
             saved: SavedWindow {
                 placement: Some(Placement {
                     maximized: true,
                     ..PLACE
                 }),
+                session: None,
             },
             ..Opening::default()
         });
@@ -349,11 +394,31 @@ mod tests {
 
     #[test]
     fn a_window_in_full_screen_keeps_its_place_from_before() {
-        let test = TestWindows::new("full");
-        let window = test.open();
+        let test = TestWindows::new("full", Prefs::default());
+        let window = test.open(None);
         assert!(window.place(PLACE));
         window.toggle_fullscreen();
         assert_ne!(area(&window).left, PLACE.left);
         assert_eq!(window.placement(), Some(PLACE));
+    }
+
+    fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
+        RECT {
+            left,
+            top,
+            right,
+            bottom,
+        }
+    }
+
+    #[test]
+    fn a_place_that_is_gone_moves_into_view() {
+        let work = rect(0, 0, 1280, 680);
+        assert_eq!(fit(rect(100, 80, 900, 600), work), rect(100, 80, 900, 600));
+        assert_eq!(
+            fit(rect(2000, 80, 2800, 600), work),
+            rect(480, 80, 1280, 600)
+        );
+        assert_eq!(fit(rect(-900, -50, 1500, 1200), work), work);
     }
 }
