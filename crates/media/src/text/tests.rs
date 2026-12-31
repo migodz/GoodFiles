@@ -273,6 +273,19 @@ fn parts_of_documents_are_only_read_when_programs_write_them_so() {
         }
     }
 
+    // The list of the sheets in a binary workbook is not XML.
+    let links = r#"<Relationships><Relationship Id="rId1" Target="xl/workbook.bin"
+        Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/>
+        </Relationships>"#;
+    let binary = archive(&[("_rels/.rels", links), ("xl/workbook.bin", "none")]);
+    let result = collect_file("a.xlsb", &with_header(&binary, "xl/workbook.bin", locked));
+    assert_eq!(result, Err(ErrorCode::PasswordRequired));
+    for method in [9, 12, 14, 93, 95, 98] {
+        let binary = with_header(&binary, "xl/workbook.bin", packed(method));
+        let result = collect_file("a.xlsb", &binary);
+        assert_eq!(result, Err(ErrorCode::Unsupported), "{method}");
+    }
+
     // AES has a method of its own, and says in another field how the part was packed.
     let mut archive = zip::ZipWriter::new(Cursor::new(vec![]));
     let mut options = zip::write::FullFileOptions::default();
@@ -399,6 +412,60 @@ fn unknown_files_are_read_when_they_are_text() {
     assert_eq!(collect_file("page", page), Ok(on(0, &["one", "two"])));
     let mail = b"MIME-Version: 1.0\nSubject: one\n\ntwo";
     assert_eq!(collect_file("a.eml", mail), Ok(on(0, &["one", "two"])));
+}
+
+/// Whoever converts an old page to UTF-8 often leaves what it says about itself.
+#[test]
+fn a_mark_tells_more_about_the_encoding_than_the_page() {
+    let page = r#"<html><meta charset="gb2312"><table><tr><td>姓名</td><td>张三</td></tr>
+        </table></html>"#;
+    let mhtml = format!(
+        "MIME-Version: 1.0\r\nContent-Type: text/html; charset=\"gbk\"\r\n\r\n\u{FEFF}{page}"
+    );
+    let marked = format!("\u{FEFF}{page}");
+    let wide = |bytes: fn(u16) -> [u8; 2]| marked.encode_utf16().flat_map(bytes).collect();
+    let (little, big): (Vec<u8>, Vec<u8>) = (wide(u16::to_le_bytes), wide(u16::to_be_bytes));
+    for (name, contents) in [
+        ("a.html", marked.as_bytes()),
+        ("a.html", &little),
+        ("a.html", &big),
+        ("a.xls", marked.as_bytes()),
+        ("a.mht", mhtml.as_bytes()),
+    ] {
+        let found = collect_file(name, contents).unwrap();
+        let found: Vec<&str> = found.iter().map(|(text, _)| &**text).collect();
+        assert_eq!(found.join(" "), "姓名 张三", "{name}");
+    }
+}
+
+/// The application ends a process that is silent for a while, and takes the file for damaged.
+#[test]
+fn long_files_with_little_text_do_not_look_like_a_process_that_hangs() {
+    const COUNT: usize = 200_000;
+    let mail = format!("Subject: a\n{}\n\nb", "X-A: \u{E9}\n".repeat(COUNT));
+    let parts = format!(
+        "MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=b\n\n{}",
+        "\n".repeat(COUNT)
+    );
+    let xml = format!(
+        "<office:document>{}</office:document>",
+        "<a/>".repeat(COUNT)
+    );
+    let page = format!("<html>{}", "<b>".repeat(COUNT));
+    let lines = "\n".repeat(COUNT);
+    let calls = std::cell::Cell::new(0);
+    let alive = || calls.set(calls.get() + 1);
+    let check = |name, read: &dyn Fn(&mut Text) -> Result<(), Stop>| {
+        calls.set(0);
+        let mut text = Text::new(&alive, Trouble::default(), Duration::MAX);
+        read(&mut text).unwrap();
+        assert!(calls.get() >= COUNT / 5000, "{name}: {}", calls.get());
+    };
+    check("headers", &|text| mime::read(mail.as_bytes(), text));
+    check("parts", &|text| mime::read(parts.as_bytes(), text));
+    check("XML", &|text| open::read_flat(&xml, text));
+    check("page", &|text| html::read(page.as_bytes(), text));
+    check("lines", &|text| plain::read(lines.as_bytes(), text));
 }
 
 #[test]

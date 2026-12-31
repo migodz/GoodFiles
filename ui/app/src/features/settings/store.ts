@@ -26,9 +26,11 @@ export const useSettingsWindow = create<State>(() => ({
 }));
 const { getState, setState } = useSettingsWindow;
 
+/** A page is left out while the features are missing that use its settings. */
 export const sections = (): readonly SettingsSection[] =>
   features()
     .flatMap((feature) => feature.settingsSections ?? [])
+    .filter(({ entries }) => !entries?.length || entries.some(({ shown }) => shown?.() !== false))
     .toSorted((a, b) => a.order - b.order);
 
 /** `id` of the part of the window with the page. As a target it means the whole page. */
@@ -49,6 +51,9 @@ let asked = 0;
 async function loadWindow(): Promise<void> {
   if (!getState().Window) setState({ Window: (await import("./window")).SettingsWindow });
 }
+
+/** Reads the window ahead, so that nothing is missing in between when it opens. */
+export const prepareSettings = (): void => void loadWindow().catch(() => undefined);
 
 /**
  * Opens the settings at a page, or where they were last, and shows one setting of it. `section`

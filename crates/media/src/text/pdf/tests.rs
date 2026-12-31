@@ -1,6 +1,7 @@
 //! Signs at exact places, as programs of every kind write them.
 
-use super::super::testing::collect_file;
+use super::super::testing::{collect, collect_file};
+use super::{Pdf, Text, read_pages, read_some};
 use std::fmt::Write;
 
 /// Text, position from the lower left corner, and advance in thousandths of the size, which
@@ -305,6 +306,22 @@ fn text_given_for_glyphs_replaces_theirs() {
         read_marked(&signs, "0 Tr", &[(0, long), (3, END)]),
         ["dax bc"]
     );
+}
+
+/// A long document is opened again and again, so that not all of it stays in memory.
+#[test]
+fn pages_are_the_same_however_much_stays_in_memory() {
+    for name in ["mixed.pdf", "report.pdf", "layout.pdf", "joined.pdf"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/documents");
+        let bytes = std::fs::read(path.join(name)).unwrap();
+        let open = || Pdf::new(bytes.clone()).unwrap();
+        let read = |most| collect(|text| read_pages(open(), most, text)).unwrap();
+        let whole = read(usize::MAX);
+        assert!(!whole.is_empty());
+        assert_eq!(read(0), whole, "{name}");
+        let mut text = Text::unlimited();
+        assert_eq!(read_some(&open(), 0, 0, &mut text).unwrap(), 1);
+    }
 }
 
 /// Fonts for Windows have shifted Thai marks under numbers of their own.

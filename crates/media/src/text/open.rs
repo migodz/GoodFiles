@@ -110,7 +110,7 @@ fn objects(archive: &mut Archive, all: bool, text: &mut Text) -> Result<Objects,
         let mut seen = HashSet::new();
         // Elements that are open and hold text.
         let mut within = 0_usize;
-        visit(&xml, |event| {
+        visit(&xml, text, |event, _| {
             // The source of a formula, which repeats it.
             if skip.covers(event, &["annotation"]) {
                 return Ok(());
@@ -277,7 +277,7 @@ fn flow(
     text: &mut Text,
 ) -> Result<(), Stop> {
     let mut styles = Styles::default();
-    visit(named, |event| {
+    visit(named, text, |event, _| {
         if let Event::Start(element) = event {
             styles.start(element);
         }
@@ -297,7 +297,7 @@ fn flow(
     let mut change = None;
     let mut deletions = HashSet::new();
     let mut deleted = false;
-    let result = visit(xml, |event| {
+    let result = visit(xml, text, |event, text| {
         if let Event::Start(element) = event {
             match element.name().as_ref() {
                 "text:changed-region" => change = attribute(element, "id"),
@@ -401,7 +401,7 @@ fn margins(styles: &str, text: &mut Text) -> Result<(), Stop> {
     let mut skip = Skip::default();
     let mut within = false;
     let mut seen: Vec<String> = Vec::new();
-    visit(styles, |event| {
+    visit(styles, text, |event, text| {
         if is_unwanted(&mut skip, event) {
             return Ok(());
         }
@@ -456,7 +456,7 @@ fn sheets(xml: &str, objects: &Objects, text: &mut Text) -> Result<(), Stop> {
     let mut others = Vec::new();
     // Elements that are open within one of these.
     let mut beside = 0_usize;
-    let whole = visit(xml, |event| {
+    let whole = visit(xml, text, |event, text| {
         if is_unwanted(&mut skip, event) {
             return Ok(());
         }

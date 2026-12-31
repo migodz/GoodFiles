@@ -1,7 +1,8 @@
 // What the pages of the settings are made of. Other features use it for their own pages, so
 // that all of them look and behave the same.
-import { type Option, Segmented, Select, Switch } from "@goodfiles/kit";
-import type { ReactNode } from "react";
+import { Chip, Keys, type Option, Segmented, Select, Switch } from "@goodfiles/kit";
+import { type KeyboardEvent, type ReactNode, useRef, useState } from "react";
+import { useShortcut } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { setSetting, useSetting } from "../../core/settings";
 import css from "./rows.module.css";
@@ -23,8 +24,11 @@ export function SettingsPage({ row, gap, children }: PageProps) {
 }
 
 interface GroupProps {
-  /** Message with the title. It is also the `id` that a search result leads to. */
-  title: string;
+  /**
+   * Message with the title. It is also the `id` that a search result leads to. Without one the
+   * rows stand alone.
+   */
+  title?: string;
   /** Message with the explanation of the whole group. */
   description?: string;
   children: ReactNode;
@@ -32,12 +36,15 @@ interface GroupProps {
 
 export function SettingsGroup({ title, description, children }: GroupProps) {
   const { t } = useText();
+  if (!title) return <div className={`${css.group} ${css.bare}`}>{children}</div>;
   return (
-    <section className={css.group} aria-labelledby={title}>
-      <h3 id={title} className={css.heading}>
-        {t(title)}
-      </h3>
-      {description && <p className={css.description}>{t(description)}</p>}
+    <section className={css.group} aria-labelledby={`${title}.title`}>
+      <div id={title} className={css.head}>
+        <h3 id={`${title}.title`} className={css.heading}>
+          {t(title)}
+        </h3>
+        {description && <p className={css.description}>{t(description)}</p>}
+      </div>
       <div className={css.rows}>{children}</div>
     </section>
   );
@@ -51,29 +58,44 @@ interface RowProps {
   name: string;
   /** For the messages, for example how much space something takes. */
   values?: Record<string, string | number>;
+  /** Smaller text after the title, such as how much space something takes. */
+  beside?: ReactNode;
   /** Takes the place of the explanation, for example to show a problem. */
   note?: ReactNode;
+  /** The note says that something is wrong. */
+  tone?: "warning" | "danger" | undefined;
   /** `id` of the control that a press on the text changes. */
   control?: string;
   /** Its control is not available. */
   disabled?: boolean;
+  /** Where the design gives one row more room than the others, with its line. */
+  height?: number;
   children: ReactNode;
 }
 
 /** One setting: what it is on the left, and what changes it on the right. */
-export function SettingRow({ name, values, note, control, disabled, children }: RowProps) {
+export function SettingRow(props: RowProps) {
+  const { name, values, beside, note, tone, control, disabled, height, children } = props;
   const { t, has } = useText();
   const description = note ?? (has(`${name}.description`) && t(`${name}.description`, values));
   const title = t(`${name}.title`, values);
   return (
-    <div id={name} className={css.row} data-disabled={disabled || undefined}>
+    <div
+      id={name}
+      className={css.row}
+      style={height === undefined ? undefined : { "--row": `${height}px` }}
+      data-disabled={disabled || undefined}
+    >
       <div className={css.text}>
         {control ? (
           <label className={css.title} htmlFor={control}>
             {title}
           </label>
         ) : (
-          <span className={css.title}>{title}</span>
+          <span className={css.title}>
+            {title}
+            {beside && <span className={css.beside}>{beside}</span>}
+          </span>
         )}
         {description && (
           // A press on it is one on the switch. The name of the switch stays the title alone.
@@ -82,6 +104,7 @@ export function SettingRow({ name, values, note, control, disabled, children }: 
           <span
             id={`${name}.note`}
             className={css.description}
+            data-tone={tone}
             onClick={control ? () => document.getElementById(control)?.click() : undefined}
           >
             {description}
@@ -93,10 +116,13 @@ export function SettingRow({ name, values, note, control, disabled, children }: 
   );
 }
 
-/** Connects a control with the explanation of its row, for screen readers. */
-export function useNote(name: string): { describedBy?: string } {
+/**
+ * Connects a control with the explanation of its row, for screen readers. While it is not
+ * available, they say why instead.
+ */
+export function useNote(name: string, unavailable?: string | false): { describedBy?: string } {
   const { has } = useText();
-  return has(`${name}.description`) ? { describedBy: `${name}.note` } : {};
+  return !unavailable && has(`${name}.description`) ? { describedBy: `${name}.note` } : {};
 }
 
 interface SwitchRowProps {
@@ -106,18 +132,27 @@ interface SwitchRowProps {
   /** Message that says why it is not available. */
   unavailable?: string | false;
   busy?: boolean;
+  /** Command that changes the same, for its shortcut. */
+  command?: string;
 }
 
-export function SwitchRow({ name, checked, onChange, unavailable, busy = false }: SwitchRowProps) {
+export function SwitchRow(props: SwitchRowProps) {
+  const { name, checked, onChange, unavailable, busy = false, command } = props;
   const { t } = useText();
   const control = `${name}.switch`;
+  const shortcut = useShortcut(command);
   return (
     <SettingRow name={name} control={control} disabled={Boolean(unavailable)}>
+      {shortcut && (
+        <span className={css.keys}>
+          <Keys shortcut={shortcut} />
+        </span>
+      )}
       <Switch
         id={control}
         checked={checked}
         onChange={onChange}
-        {...useNote(name)}
+        {...useNote(name, unavailable)}
         disabled={Boolean(unavailable)}
         reason={unavailable ? t(unavailable) : undefined}
         busy={busy}
@@ -134,9 +169,10 @@ interface SettingProps {
   unavailable?: string | false;
 }
 
-/** A switch for a stored setting. */
-export function SwitchSetting({ setting, ...row }: SettingProps) {
-  const checked = useSetting<boolean>(setting);
+/** A switch for a stored setting. Like all of them, it is not there while the setting is not. */
+export function SwitchSetting({ setting, ...row }: SettingProps & { command?: string }) {
+  const checked = useSetting<boolean | undefined>(setting);
+  if (checked === undefined) return null;
   return <SwitchRow {...row} checked={checked} onChange={(on) => void setSetting(setting, on)} />;
 }
 
@@ -150,21 +186,24 @@ interface ChoiceProps<T extends string> extends SettingProps {
   options: readonly Option<T>[];
 }
 
-/** A list to choose from, for a stored setting. */
-export function SelectSetting<T extends string>(props: ChoiceProps<T>) {
-  const { name, setting, options, unavailable } = props;
+/** A list to choose from, for a stored setting. `numeric` stores numbers. */
+export function SelectSetting<T extends string>(props: ChoiceProps<T> & { numeric?: boolean }) {
+  const { name, setting, options, unavailable, numeric } = props;
   const { t } = useText();
+  const value = useSetting<T | number | undefined>(setting);
+  const note = useNote(name, unavailable);
+  if (value === undefined) return null;
   return (
     <SettingRow name={name} disabled={Boolean(unavailable)}>
       <div className={css.select}>
         <Select
           label={t(`${name}.title`)}
           options={options}
-          value={useSetting<T>(setting)}
-          onChange={(value) => void setSetting(setting, value)}
+          value={String(value) as T}
+          onChange={(next) => void setSetting(setting, numeric ? Number(next) : next)}
           disabled={Boolean(unavailable)}
           reason={unavailable ? t(unavailable) : undefined}
-          {...useNote(name)}
+          {...note}
         />
       </div>
     </SettingRow>
@@ -175,6 +214,9 @@ export function SelectSetting<T extends string>(props: ChoiceProps<T>) {
 export function SegmentedSetting<T extends string>(props: ChoiceProps<T>) {
   const { name, setting, options, unavailable } = props;
   const { t } = useText();
+  const value = useSetting<T | undefined>(setting);
+  const note = useNote(name, unavailable);
+  if (value === undefined) return null;
   return (
     <SettingRow name={name} disabled={Boolean(unavailable)}>
       <Segmented
@@ -184,10 +226,63 @@ export function SegmentedSetting<T extends string>(props: ChoiceProps<T>) {
             ? options.map((option) => ({ ...option, disabled: true, reason: t(unavailable) }))
             : options
         }
-        value={useSetting<T>(setting)}
-        onChange={(value) => void setSetting(setting, value)}
-        {...useNote(name)}
+        value={value}
+        onChange={(next) => void setSetting(setting, next)}
+        {...note}
       />
+    </SettingRow>
+  );
+}
+
+/** Any number of choices, for a stored list. One stop for Tab, and the space bar chooses. */
+export function MultipleSetting<T extends string>(props: ChoiceProps<T>) {
+  const { name, setting, options, unavailable } = props;
+  const { t } = useText();
+  const value = useSetting<readonly T[] | undefined>(setting);
+  const note = useNote(name, unavailable);
+  const group = useRef<HTMLDivElement>(null);
+  const [stop, setStop] = useState(0);
+  if (value === undefined) return null;
+
+  const onKeyDown = (event: KeyboardEvent) => {
+    const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[event.key];
+    if (!by || event.altKey || event.ctrlKey || event.metaKey) return;
+    event.preventDefault();
+    const next = (stop + by + options.length) % options.length;
+    setStop(next);
+    (group.current?.children[next] as HTMLElement | undefined)?.focus();
+  };
+  const toggle = (own: T) => {
+    const chosen = options
+      .map((option) => option.value)
+      .filter((each) => (each === own ? !value.includes(own) : value.includes(each)));
+    void setSetting(setting, chosen);
+  };
+  return (
+    <SettingRow name={name} disabled={Boolean(unavailable)}>
+      <div
+        ref={group}
+        role="group"
+        aria-label={t(`${name}.title`)}
+        className={css.chips}
+        onKeyDown={onKeyDown}
+      >
+        {options.map((option, i) => (
+          <Chip
+            key={option.value}
+            kind="multiple"
+            selected={value.includes(option.value)}
+            tabIndex={i === stop ? 0 : -1}
+            disabled={Boolean(unavailable)}
+            reason={unavailable ? t(unavailable) : undefined}
+            onFocus={() => setStop(i)}
+            onClick={() => toggle(option.value)}
+            {...note}
+          >
+            {option.label}
+          </Chip>
+        ))}
+      </div>
     </SettingRow>
   );
 }
