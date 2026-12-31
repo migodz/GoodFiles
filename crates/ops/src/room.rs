@@ -11,7 +11,7 @@
 
 use crate::control::Control;
 use crate::disk::{Disk, Facts};
-use crate::effects::Recorder;
+use crate::effects::{Aside, Recorder};
 use crate::paths::{failed, shown};
 use crate::recycle;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -56,6 +56,16 @@ struct Drive {
 }
 
 impl Contents {
+    /// Releases the memory once there will be no other attempt.
+    pub fn forget(&self) {
+        *self.lock() = HashMap::new();
+    }
+
+    #[cfg(test)]
+    pub fn is_empty(&self) -> bool {
+        self.lock().is_empty()
+    }
+
     fn lock(&self) -> MutexGuard<'_, HashMap<Option<u64>, Drive>> {
         self.drives.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -203,12 +213,20 @@ impl<'a> Room<'a> {
             return Ok(());
         };
         places.retain(|place| self.disk.facts(place).is_ok());
-        let known: Vec<_> = places.iter().map(|place| (place.clone(), drive)).collect();
+        let known = places.iter().map(|place| Aside {
+            place: place.clone(),
+            volume: drive,
+            record: recycle::record(place),
+        });
+        let known: Vec<_> = known.collect();
         if known.is_empty() {
             return Ok(());
         }
         held.noted = true;
         let mut result = self.recorder.set_aside(&known);
+        let mut records: HashMap<_, _> = (known.into_iter())
+            .map(|item| (item.place, item.record))
+            .collect();
         while result.is_ok()
             && let Some(place) = places.pop()
         {
@@ -217,7 +235,7 @@ impl<'a> Room<'a> {
                 result = Err(error);
                 break;
             }
-            let record = recycle::record(&place);
+            let record = records.remove(&place).flatten();
             match self.disk.rename(&place, &aside(&place)) {
                 Ok(()) => {
                     held.beside.insert(place, record);

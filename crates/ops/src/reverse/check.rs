@@ -5,7 +5,8 @@ use crate::disk::Facts;
 use crate::effects::{Effect, Stamp};
 use crate::look::Look;
 use crate::names::{folders, key};
-use crate::paths::{failed, shown};
+use crate::paths::{failed, from_text, shown};
+use crate::room::aside;
 use crate::stamp::{stamp_of, stamp_without};
 use crate::work::Tools;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -47,10 +48,6 @@ pub fn settled(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Stays> {
             _ => {}
         }
     }
-    let has_gone = |bin: &Path| {
-        let there = tools.disk.facts(bin);
-        bin.as_os_str().is_empty() || there.is_err_and(|e| e.kind() == ErrorKind::NotFound)
-    };
     if !replaced.is_empty() {
         for path in effects.iter().filter_map(|(_, effect)| arrival(effect)) {
             tools.control.check()?;
@@ -59,7 +56,7 @@ pub fn settled(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Stays> {
             let before = || key(before(&moves, &path).as_os_str());
             let found = replaced.get(&at).or_else(|| replaced.get(&before()));
             if let Some((id, bin)) = found
-                && has_gone(bin)
+                && (bin.as_os_str().is_empty() || is_gone(tools, bin, &path)?)
             {
                 stays.insert(*id, None);
                 lost.insert(at);
@@ -83,17 +80,67 @@ pub fn settled(tools: &Tools<'_>, effects: &[(u64, Effect)]) -> Result<Stays> {
     Ok(stays)
 }
 
-/// Notes in the journal which items stay. Returns how many.
-pub fn leave(tools: &Tools<'_>, effects: &[(u64, Effect)], stays: &Stays) -> Result<u64> {
+/// Whether an item has left the recycle bin for good, whose place `new` has now. Nothing is
+/// decided when that is gone as well: another drive can have the letter.
+fn is_gone(tools: &Tools<'_>, bin: &Path, new: &Path) -> Result<bool> {
+    let missing = |path: &Path| match tools.disk.facts(path) {
+        Ok(_) => Ok(false),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(true),
+        Err(e) => Err(failed(&e, new)),
+    };
+    if !missing(bin)? {
+        return Ok(false);
+    }
+    if !missing(&aside(bin))? {
+        return Err(ErrorInfo::new(ErrorCode::InUse).at(shown(new)));
+    }
+    if !is_connected(tools, bin) {
+        return Err(ErrorInfo::new(ErrorCode::Offline).at(shown(new)));
+    }
+    Ok(!missing(new)?)
+}
+
+fn is_connected(tools: &Tools<'_>, path: &Path) -> bool {
+    let root = path.ancestors().last().unwrap_or(path);
+    tools.disk.facts(root).is_ok()
+}
+
+/// On a drive that is not there nothing is as it was, which does not mean that it was changed.
+pub fn unless_away(tools: &Tools<'_>, error: ErrorInfo) -> ErrorInfo {
+    let path = error.path.as_deref().map(from_text);
+    match path {
+        Some(Ok(path)) if error.code == ErrorCode::Changed && !is_connected(tools, &path) => {
+            ErrorInfo {
+                code: ErrorCode::Offline,
+                ..error
+            }
+        }
+        _ => error,
+    }
+}
+
+/// Notes in the journal which items stay. Returns how many. `effects` has the rest then; after an
+/// error it says what the journal says.
+pub fn leave(tools: &Tools<'_>, effects: &mut Vec<(u64, Effect)>, stays: &Stays) -> Result<u64> {
     let mut count = 0;
-    for (id, effect) in effects {
-        let Some(path) = stays.get(id) else { continue };
+    let mut left = std::mem::take(effects).into_iter();
+    while let Some((id, effect)) = left.next() {
+        let Some(path) = stays.get(&id) else {
+            effects.push((id, effect));
+            continue;
+        };
         count += u64::from(path.is_some());
-        if !matches!(effect, Effect::Replaced { .. }) {
-            let replaced = path
-                .iter()
-                .map(|path| Effect::Replaced { path: path.clone() });
-            tools.recorder.refine(*id, &replaced.collect::<Vec<_>>())?;
+        if matches!(effect, Effect::Replaced { .. }) {
+            continue;
+        }
+        let replaced = path
+            .iter()
+            .map(|path| Effect::Replaced { path: path.clone() });
+        let replaced: Vec<_> = replaced.collect();
+        if let Err(error) = tools.recorder.refine(id, &replaced) {
+            effects.push((id, effect));
+            effects.extend(left);
+            return Err(error);
         }
     }
     Ok(count)
@@ -207,9 +254,18 @@ impl Check<'_, '_> {
             Effect::Recycled { path, bin } => {
                 let path = &self.origin(path);
                 self.has_folder(path)?;
-                if bin.as_os_str().is_empty() || self.tools.disk.facts(bin).is_err() {
-                    // Gone for good, or restored in another way.
+                // Gone for good, or restored in another way.
+                if bin.as_os_str().is_empty() {
                     return Err(changed(path));
+                }
+                if let Err(e) = self.tools.disk.facts(bin) {
+                    let kept = || self.tools.disk.facts(&aside(bin)).is_ok();
+                    return Err(match e.kind() {
+                        ErrorKind::NotFound if kept() => {
+                            ErrorInfo::new(ErrorCode::InUse).at(shown(path))
+                        }
+                        _ => gone(&e, path),
+                    });
                 }
                 if !self.is_free(path) {
                     return Err(changed(path));

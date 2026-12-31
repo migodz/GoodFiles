@@ -1,7 +1,7 @@
 //! What the interface sees of the journal.
 
 use super::store::{self, COLUMNS};
-use super::{End, HAS_EFFECTS, Journal, SETTLED, number, select, summary};
+use super::{AGAIN, DO, End, HAS_EFFECTS, Journal, SETTLED, number, select, summary};
 use crate::effects::Effect;
 use crate::paths;
 use gf_contracts::ops::{
@@ -55,16 +55,24 @@ impl Journal {
         Ok(Entries { entries })
     }
 
-    /// What an entry did when it was made, item by item.
+    /// What an entry did when it was made, item by item, with what succeeded only at another
+    /// attempt.
     pub fn changes(&self, query: &JournalChangesQuery) -> Result<JournalChanges> {
         let changes = self.0.read(|db| {
             select(
                 db,
                 &format!(
-                    "SELECT {COLUMNS} FROM effects e WHERE e.operation = ?1 AND e.settled = 1
-                 ORDER BY e.id LIMIT ?2 OFFSET ?3"
+                    "SELECT {COLUMNS} FROM operations p CROSS JOIN effects e ON e.operation = p.id
+                     WHERE p.entry = ?1 AND p.step IN (?4, ?5) AND e.settled = 1
+                     ORDER BY p.id, e.id LIMIT ?2 OFFSET ?3"
                 ),
-                params![number(&query.entry)?, query.limit.min(PAGE), query.offset],
+                params![
+                    number(&query.entry)?,
+                    query.limit.min(PAGE),
+                    query.offset,
+                    DO,
+                    AGAIN
+                ],
                 |row| store::effect(row, 0),
             )
         })?;

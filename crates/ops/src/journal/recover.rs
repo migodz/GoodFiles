@@ -3,13 +3,14 @@
 
 use super::running::{is_gone, keep, settle};
 use super::{
-    Amount, End, Journal, Known, REDO, UNDO, close, fail, lock_file, open_lock, select, store,
+    AGAIN, Amount, DO, End, Journal, Known, REDO, UNDO, close, fail, lock_file, open_lock, select,
+    store,
 };
 use crate::disk::{Disk, Facts, since_1601};
-use crate::effects::{Effect, Stamp};
-use crate::names;
+use crate::effects::{Aside, Effect, Stamp};
 use crate::room::aside;
 use crate::stamp::stamp_without;
+use crate::{names, recycle};
 use gf_contracts::ErrorCode;
 use gf_runtime::Result;
 use rusqlite::{OptionalExtension, params};
@@ -17,6 +18,22 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+/// When so many items in a row are there, the earlier ones are, too: a drive stores its changes in
+/// their order, within seconds.
+const CERTAIN: u64 = 10_000;
+
+/// How soon what waits is tried again at the earliest.
+const PAUSE: Duration = if cfg!(test) {
+    Duration::from_millis(100)
+} else {
+    Duration::from_secs(2)
+};
+
+/// How long somebody waits for that.
+const PATIENCE: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Recovered {
@@ -62,6 +79,30 @@ impl Journal {
         self.recover_on(&*self.0.disk)
     }
 
+    /// Tries again what waits for a drive that was not there. Call it when the user begins
+    /// something or looks at the journal; nobody else tells that a drive was connected. A drive
+    /// that is slow keeps the caller only for a moment, and the rest is done meanwhile.
+    pub fn recover_waiting(&self) {
+        {
+            let mut waiting = self.0.waiting();
+            let soon = |since: Instant| since.elapsed() < PAUSE;
+            if waiting.running || !waiting.some || waiting.since.is_some_and(soon) {
+                return;
+            }
+            waiting.running = true;
+        }
+        let journal = self.clone();
+        let (ended, end) = mpsc::channel::<()>();
+        std::thread::spawn(move || {
+            let _ended = ended;
+            let result = journal.recover();
+            let mut waiting = journal.0.waiting();
+            waiting.running = false;
+            waiting.some |= result.is_err();
+        });
+        let _ = end.recv_timeout(PATIENCE);
+    }
+
     /// Like [`Journal::recover`], for what can only be reached in another way, such as with
     /// more rights.
     pub fn recover_on(&self, disk: &dyn Disk) -> Result<Recovered> {
@@ -77,6 +118,9 @@ impl Journal {
                 }
             }
         }
+        let mut waiting = self.0.waiting();
+        waiting.some = result.waiting > 0;
+        waiting.since = Some(Instant::now());
         Ok(result)
     }
 
@@ -235,6 +279,7 @@ impl Journal {
                 Err(Unreachable) => complete = false,
             }
         }
+        complete = complete && self.forget_lost(operation, &mut disk)?;
         if complete {
             let folders: Vec<(Vec<u8>, Option<i64>)> = select(
                 &self.0.lock(),
@@ -251,7 +296,7 @@ impl Journal {
             }
         }
         let there = |folder: &Path| disk.disk.facts(folder).is_ok();
-        let binless = complete && self.0.is_binless(operation.id, disk.disk, there);
+        let binless = complete && self.0.is_binless(operation.entry, disk.disk, there);
         self.0.write(|db| {
             if complete {
                 let amount = db
@@ -283,6 +328,64 @@ impl Journal {
             }
         })?;
         Ok(complete)
+    }
+
+    /// The drive may not have stored the names of the latest copies before the power failed. Those
+    /// that are gone, alone or from a new folder, were not made. Returns whether all could be
+    /// looked for.
+    fn forget_lost(&self, operation: &Unfinished, disk: &mut Reachable<'_>) -> Result<bool> {
+        if operation.step != DO && operation.step != AGAIN {
+            // Undoing and redoing give items other names, which cannot get lost alone.
+            return Ok(true);
+        }
+        let mut before = i64::MAX;
+        let mut intact = 0;
+        while intact < CERTAIN {
+            let latest: Vec<(i64, Effect, Option<u64>)> = select(
+                &self.0.lock(),
+                &format!(
+                    "SELECT {}, e.id, e.volume FROM effects e WHERE e.operation = ?1
+                     AND +e.kind = ?2 AND e.settled = 1 AND e.reversed = 0 AND e.id < ?3
+                     ORDER BY e.id DESC LIMIT 256",
+                    store::COLUMNS
+                ),
+                params![operation.id, store::CREATED, before],
+                |row| {
+                    let volume = row.get::<_, Option<i64>>(7)?.map(i64::cast_unsigned);
+                    Ok((row.get(6)?, store::effect(row, 0)?, volume))
+                },
+            )?;
+            let Some((last, ..)) = latest.last() else {
+                break;
+            };
+            before = *last;
+            for (id, effect, volume) in latest {
+                let Effect::Created { path, stamp, .. } = &effect else {
+                    continue;
+                };
+                let Ok(there) = disk.facts(path, volume) else {
+                    return Ok(false);
+                };
+                let mut left = there.map(|_| *stamp);
+                if there.is_some_and(|facts| facts.is_folder()) {
+                    let Ok(found) = disk.left_in(path, &operation.prefix) else {
+                        return Ok(false);
+                    };
+                    // Otherwise somebody changed it.
+                    left = left.map(|all| if found.items < all.items { found } else { all });
+                }
+                if left == Some(*stamp) {
+                    intact += stamp.items;
+                    continue;
+                }
+                intact = 0;
+                self.0.write(|db| match left {
+                    Some(left) => keep(db, id, left).map_err(fail),
+                    None => settle(db, operation.entry, operation.step, id, None).map_err(fail),
+                })?;
+            }
+        }
+        Ok(true)
     }
 
     /// When a folder went back only in part, what moved it can be undone again.
@@ -342,27 +445,35 @@ impl Journal {
         Ok(true)
     }
 
-    /// Brings items back to their places in the recycle bin. Returns whether all are there.
+    /// Brings items back to their places in the recycle bin, with their records, which Windows may
+    /// have deleted meanwhile. Returns whether all are there.
     fn put_back(&self, operation: i64, disk: &dyn Disk) -> Result<bool> {
         let places = select(
             &self.0.lock(),
-            "SELECT place, volume FROM aside WHERE operation = ?1",
+            "SELECT place, volume, record FROM aside WHERE operation = ?1",
             [operation],
             |row| {
                 let place = store::from_blob(&row.get::<_, Vec<u8>>(0)?);
-                Ok((place, row.get::<_, Option<i64>>(1)?.map(i64::cast_unsigned)))
+                Ok(Aside {
+                    place,
+                    volume: row.get::<_, Option<i64>>(1)?.map(i64::cast_unsigned),
+                    record: row.get(2)?,
+                })
             },
         )?;
         let mut disk = Reachable::new(disk);
-        let mut back = |(place, volume): &(PathBuf, Option<u64>)| -> Found<()> {
-            let waits = aside(place);
-            if disk.facts(&waits, *volume)?.is_some() {
-                disk.rename(&waits, place)?;
+        let mut back = |item: &Aside| -> Found<()> {
+            let waits = aside(&item.place);
+            if disk.facts(&waits, item.volume)?.is_some() {
+                disk.rename(&waits, &item.place)?;
+            } else if disk.facts(&item.place, item.volume)?.is_none() {
+                return Ok(());
             }
+            recycle::remember(&item.place, item.record.as_deref());
             Ok(())
         };
         // Those on other drives, too.
-        let left = places.iter().filter(|place| back(place).is_err()).count();
+        let left = places.iter().filter(|item| back(item).is_err()).count();
         Ok(left == 0)
     }
 
@@ -666,6 +777,12 @@ impl<'a> Reachable<'a> {
             *stamp = self.stamp(to)?;
         }
         Ok(Some(effect))
+    }
+
+    /// What is left of a new folder, after everything in it that has a temporary name is deleted.
+    fn left_in(&self, folder: &Path, prefix: &str) -> Found<Stamp> {
+        self.clean_below(folder, prefix)?;
+        self.stamp(folder)
     }
 
     /// Deletes unfinished copies in a new folder and all folders in it.

@@ -135,11 +135,33 @@ impl SetAttributes {
 
 impl Work for SetAttributes {
     fn run(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
-        let Tools { disk, control, .. } = *tools;
-        let mut errors = self.rename(tools)?;
+        let errors = self.rename(tools)?;
         if !errors.is_empty() || (self.read_only, self.hidden) == (None, None) {
             return Ok(errors);
         }
+        let all = self.items.clone();
+        self.change(tools).inspect_err(|_| {
+            // Those that have the attributes already are passed over the next time.
+            self.items = all;
+        })
+    }
+
+    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
+        if self.new_name.is_some() {
+            return None;
+        }
+        Some(Box::new(Self {
+            items: take_chosen(&mut self.items, chosen),
+            new_name: None,
+            ..*self
+        }))
+    }
+}
+
+impl SetAttributes {
+    fn change(&mut self, tools: &Tools<'_>) -> Result<Vec<ErrorInfo>> {
+        let Tools { disk, control, .. } = *tools;
+        let mut errors = vec![];
         let mut found = vec![];
         tools.watch.phase(Phase::Preparing);
         for (item, deep) in std::mem::take(&mut self.items) {
@@ -196,16 +218,5 @@ impl Work for SetAttributes {
         }
         control.check()?;
         Ok(errors)
-    }
-
-    fn split(&mut self, chosen: &[usize]) -> Option<Box<dyn Work>> {
-        if self.new_name.is_some() {
-            return None;
-        }
-        Some(Box::new(Self {
-            items: take_chosen(&mut self.items, chosen),
-            new_name: None,
-            ..*self
-        }))
     }
 }

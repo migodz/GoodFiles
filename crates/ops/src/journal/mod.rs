@@ -23,6 +23,7 @@ use gf_contracts::ops::{OperationKind, OperationState, OperationSummary, Origin}
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
@@ -55,8 +56,19 @@ struct Inner {
     lock: File,
     /// Operations that ended here while the database could not be written.
     dropped: Mutex<Vec<i64>>,
+    waiting: Mutex<Waiting>,
     #[cfg(test)]
     trial: Trial,
+}
+
+/// Operations that the latest recovery could not finish, because their drive was not there.
+#[derive(Default)]
+struct Waiting {
+    some: bool,
+    /// Another recovery has begun.
+    running: bool,
+    /// When the latest one ended.
+    since: Option<Instant>,
 }
 
 /// Lets tests end the journal between two parts of a change.
@@ -228,6 +240,7 @@ impl Journal {
             owner,
             lock,
             dropped: Mutex::default(),
+            waiting: Mutex::default(),
             #[cfg(test)]
             trial: Trial {
                 part: usize::MAX.into(),
@@ -507,27 +520,54 @@ fn is_transfer(kind: OperationKind) -> bool {
 }
 
 impl Inner {
-    /// Whether an operation made something where no recycle bin is, which undoing would have to put
-    /// there. Leaves out folders that are not `there`, on a drive that was removed.
-    fn is_binless(&self, operation: i64, disk: &dyn Disk, there: impl Fn(&Path) -> bool) -> bool {
+    /// Whether the attempts at an entry made something that the recycle bin does not take, where
+    /// undoing would have to put it: no bin is there, or all of it together exceeds the limit.
+    /// Leaves out folders that are not `there`, on a drive that was removed.
+    fn is_binless(&self, entry: i64, disk: &dyn Disk, there: impl Fn(&Path) -> bool) -> bool {
         let (_, _, empty) = store::stamp(Stamp::empty_folder());
         let created = self.read(|db| {
             select(
                 db,
-                "SELECT path FROM effects WHERE operation = ?1 AND +kind = ?2 AND digest != ?3",
-                params![operation, store::CREATED, empty],
-                |row| Ok(store::from_blob(&row.get::<_, Vec<u8>>(0)?)),
+                "SELECT e.path, e.b, e.digest = ?4 FROM operations p JOIN effects e ON e.operation = p.id
+                 WHERE p.entry = ?1 AND p.step != ?2 AND +e.kind = ?3 AND e.reversed = 0
+                 ORDER BY e.id",
+                params![entry, UNDO, store::CREATED, empty],
+                |row| {
+                    let path = store::from_blob(&row.get::<_, Vec<u8>>(0)?);
+                    let bytes = row.get::<_, i64>(1)?.cast_unsigned();
+                    Ok((path, bytes, row.get::<_, bool>(2)?))
+                },
             )
         });
-        // What it made inside of its own folders is on the same drive.
-        let mut folders = HashSet::new();
-        created.unwrap_or_default().iter().any(|path| {
-            let folder = path.parent().unwrap_or(path);
-            !folder.ancestors().any(|above| folders.contains(above))
-                && folders.insert(folder.to_owned())
-                && there(folder)
-                && disk.bin_limit(path).is_none()
-        })
+        // The drives of folders. `None` for what is not there.
+        let mut folders: HashMap<PathBuf, Option<Option<u64>>> = HashMap::new();
+        let mut left: HashMap<Option<u64>, u64> = HashMap::new();
+        for (path, bytes, is_empty_folder) in created.unwrap_or_default() {
+            let folder = path.parent().unwrap_or(&path);
+            let drive = folders.get(folder).copied().unwrap_or_else(|| {
+                let drive = there(folder).then(|| disk.volume(folder));
+                folders.insert(folder.to_owned(), drive);
+                drive
+            });
+            if is_empty_folder {
+                // Undoing deletes it. It is on the same drive, with everything that came into it.
+                folders.insert(path, drive);
+                continue;
+            }
+            let Some(drive) = drive else { continue };
+            let left = match left.entry(drive) {
+                Entry::Occupied(left) => left.into_mut(),
+                Entry::Vacant(new) => match disk.bin_limit(&path) {
+                    Some(limit) => new.insert(limit),
+                    None => return true,
+                },
+            };
+            match left.checked_sub(bytes) {
+                Some(rest) => *left = rest,
+                None => return true,
+            }
+        }
+        false
     }
 
     /// Everyone gets it in turn, also beside somebody who wants it again and again, as
@@ -622,6 +662,10 @@ impl Inner {
         if released.is_err() {
             self.dropped().push(operation);
         }
+    }
+
+    fn waiting(&self) -> MutexGuard<'_, Waiting> {
+        self.waiting.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn dropped(&self) -> MutexGuard<'_, Vec<i64>> {

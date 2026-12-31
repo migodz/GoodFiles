@@ -624,12 +624,12 @@ impl Work for Reverse {
             let stays = check::settled(tools, &self.effects)?;
             let taken_back = |(id, _): &&(u64, Effect)| !stays.contains_key(id);
             let effects: Vec<_> = self.effects.iter().filter(taken_back).cloned().collect();
-            let merges = check::check(tools, &effects)?;
-            let left_alone = check::leave(tools, &self.effects, &stays)?;
+            let merges = check::check(tools, &effects);
+            let merges = merges.map_err(|error| check::unless_away(tools, error))?;
+            let left_alone = check::leave(tools, &mut self.effects, &stays)?;
             tools.watch.total(left_alone as i64, 0);
             (0..left_alone).for_each(|_| tools.control.finished_item());
             tools.control.skipped_items(left_alone);
-            self.effects = effects;
             check::split(tools, &mut self.effects, merges)?;
             self.sort();
             let places = self.recycled.iter().map(|item| item.bin.clone());

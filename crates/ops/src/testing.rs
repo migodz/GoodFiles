@@ -8,7 +8,7 @@ use crate::disk::frail::Frail;
 pub use crate::disk::portable::Portable as Real;
 #[cfg(windows)]
 pub use crate::disk::windows::WindowsDisk as Real;
-use crate::effects::{Effect, Recorder, Stamp};
+use crate::effects::{Aside, Effect, Recorder, Stamp};
 use crate::journal::{End, Journal, Reversal, Running, Step};
 use crate::reverse::Reverse;
 use crate::room::{Contents, Room};
@@ -296,7 +296,7 @@ impl Recorder for Recording<'_> {
         self.check()?;
         self.running.kept(effect, stamp)
     }
-    fn set_aside(&self, places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+    fn set_aside(&self, places: &[Aside]) -> Result<()> {
         self.check()?;
         self.running.set_aside(places)
     }
@@ -440,11 +440,13 @@ fn carry_out(
         }
         if disk.reached() {
             // What the fault left unfinished is finished as in the application.
-            if running.finish(End::Done, 1).is_err() {
+            let finished = running.finish_unless(End::Done, 1, || disk.crashed());
+            if finished.is_err() && !disk.crashed() {
                 assert_eq!(journal.recover().unwrap().waiting, 0);
             }
         } else {
-            running.finish(End::Done, 1).unwrap();
+            let finished = running.finish_unless(End::Done, 1, || disk.crashed());
+            assert!(finished.is_ok() || disk.crashed(), "{finished:?}");
         }
     }
     (result, notes)

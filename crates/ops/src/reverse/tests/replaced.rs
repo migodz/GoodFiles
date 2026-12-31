@@ -3,7 +3,7 @@
 use super::*;
 use crate::disk::faulty::Faulty;
 use crate::testing::{Notes, Real, attempt_agreed};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -313,21 +313,25 @@ fn a_bin_with_little_room_loses_nothing_that_comes_back() {
     });
 }
 
+/// The least with which undoing and redoing work.
+fn least_limit(case: &Case) -> Option<u64> {
+    (0..200).find(|limit| {
+        let mut place = case.place();
+        place.limit = Some(1000);
+        case.carry_out(&place);
+        place.limit = Some(*limit);
+        [false, true]
+            .iter()
+            .all(|redo| try_turn(&place, *redo) == Some(Ok(vec![])))
+    })
+}
+
 /// The same with a crash at each step, where the bin has just enough room.
 #[test]
 fn a_crash_with_little_room_in_the_bin_loses_nothing() {
     let with_bin = |case: &&Case| case.mode.is_some();
     side_by_side(CASES.iter().filter(with_bin), |case| {
-        // The least with which it works.
-        let limit = (0..200).find(|limit| {
-            let mut place = case.place();
-            place.limit = Some(1000);
-            case.carry_out(&place);
-            place.limit = Some(*limit);
-            [false, true]
-                .iter()
-                .all(|redo| try_turn(&place, *redo) == Some(Ok(vec![])))
-        });
+        let limit = least_limit(case);
         for redo in [false, true] {
             for step in 1.. {
                 let mut place = case.place();
@@ -361,10 +365,132 @@ fn a_crash_with_little_room_in_the_bin_loses_nothing() {
     });
 }
 
+/// The same when it is cancelled, and the user goes on or turns back after that. What had left the
+/// bin is back there then, beside what came. Together they can be too big for it until Windows
+/// makes room for the next item, but the operation puts none there after that.
+#[test]
+fn cancelling_with_little_room_in_the_bin_loses_nothing() {
+    let with_bin = |case: &&Case| case.mode.is_some();
+    side_by_side(CASES.iter().filter(with_bin), |case| {
+        let limit = least_limit(case);
+        for redo in [false, true] {
+            for step in 1.. {
+                let mut place = case.place();
+                let contents = place.contents();
+                place.limit = Some(1000);
+                case.carry_out(&place);
+                place.limit = limit;
+                let what = format!("{}, redo {redo}, step {step}", case.name);
+                if redo {
+                    turn(&place, false, &what);
+                }
+                let disk = place.disk();
+                let journal = place.journal(disk.clone());
+                let next = if redo {
+                    journal.redoable()
+                } else {
+                    journal.undoable()
+                };
+                let (kind, mut work) = reversal(next.unwrap().unwrap(), redo);
+                let (result, _) = cancelled_at(&mut work, &disk, &journal, kind, None, step);
+                drop(journal);
+                assert_eq!(count_aside(&place), 0, "{what}");
+                assert_eq!(place.contents(), contents, "{what}");
+                if result.is_ok() && !disk.happened() {
+                    break;
+                }
+                for redo in [redo, !redo] {
+                    let _ = try_turn(&place, redo);
+                    assert_eq!(place.contents(), contents, "{what}, then redo {redo}");
+                }
+            }
+        }
+    });
+}
+
 fn count_aside(place: &Place) -> usize {
     let items = fs::read_dir(place.beside("bin")).unwrap();
     let names = items.map(|item| item.unwrap().file_name());
     names
         .filter(|name| name.to_string_lossy().starts_with("~gf-"))
         .count()
+}
+
+/// Copies a file over another one on a drive that is taken away then.
+fn unplugged() -> (Place, Arc<Faulty<Real>>, Vec<(PathBuf, PathBuf)>) {
+    let mut place = Place::new();
+    (place.drives, place.limit) = (true, Some(1000));
+    place.put(&["a/one", "b/one"]);
+    let mut work = Transferring {
+        mode: Mode::Copy,
+        entries: vec![Entry {
+            source: place.at("a/one"),
+            target: place.at("b/one"),
+            decision: None,
+        }],
+    };
+    let disk = place.disk();
+    let journal = place.journal(disk.clone());
+    let (result, _) = attempt_agreed(&mut work, &disk, &journal);
+    assert_eq!(result, Ok(vec![]));
+    let away = [place.at("b"), place.beside("bin")];
+    let away = away.map(|path| (path.clone(), path.with_extension("away")));
+    for (from, to) in &away {
+        fs::rename(from, to).unwrap();
+    }
+    disk.unplug(true);
+    (place, disk, away.into())
+}
+
+/// Nothing is found then, but nothing is lost either.
+#[test]
+fn an_undo_without_the_drive_can_be_made_later() {
+    let (place, disk, away) = unplugged();
+    for _ in 0..2 {
+        let (result, _) = undo(&place, &disk).unwrap();
+        assert_eq!(result.unwrap_err().code, ErrorCode::Offline);
+    }
+    for (from, to) in away {
+        fs::rename(to, from).unwrap();
+    }
+    assert!(turn(&place, false, "the drive is there again"));
+    assert_eq!(place.tree()["b/one"], "contents of b/one");
+    assert!(turn(&place, true, "again"));
+    assert_eq!(place.tree()["b/one"], "contents of a/one");
+}
+
+/// Another drive has the letter, or somebody deleted both files. Nobody can tell what is right.
+#[test]
+fn an_undo_keeps_the_record_when_neither_file_is_found() {
+    let (place, disk, away) = unplugged();
+    disk.unplug(false);
+    for (from, _) in &away {
+        fs::create_dir(from).unwrap();
+    }
+    let (result, _) = undo(&place, &disk).unwrap();
+    assert_eq!(result.unwrap_err().code, ErrorCode::Changed);
+    for (from, to) in away {
+        fs::remove_dir(&from).unwrap();
+        fs::rename(to, from).unwrap();
+    }
+    assert!(turn(&place, false, "the drive is there again"));
+    assert_eq!(place.tree()["b/one"], "contents of b/one");
+}
+
+/// An operation that is still running has taken it out of the bin, see `room`.
+#[test]
+fn an_undo_waits_for_what_another_operation_keeps_beside_the_bin() {
+    let (place, disk, away) = unplugged();
+    disk.unplug(false);
+    for (from, to) in away {
+        fs::rename(to, from).unwrap();
+    }
+    let bin = fs::read_dir(place.beside("bin")).unwrap().next().unwrap();
+    let bin = bin.unwrap().path();
+    fs::rename(&bin, crate::room::aside(&bin)).unwrap();
+    let (result, _) = undo(&place, &disk).unwrap();
+    assert_eq!(result.unwrap_err().code, ErrorCode::InUse);
+    fs::rename(crate::room::aside(&bin), &bin).unwrap();
+    assert!(turn(&place, false, "the other one has ended"));
+    assert_eq!(place.tree()["b/one"], "contents of b/one");
 }

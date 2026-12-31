@@ -72,7 +72,7 @@ pub use helper::run as run_helper;
 pub use trust::is_signed;
 
 use crate::disk::{Disk, Facts};
-use crate::effects::{Effect, Recorder, Stamp};
+use crate::effects::{Aside, Effect, Recorder, Stamp};
 use crate::paths::shown;
 use gf_contracts::ops::ProtectedEntries;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -595,7 +595,7 @@ impl Recorder for Records<'_> {
         self.recorder.kept(effect, stamp)
     }
 
-    fn set_aside(&self, places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+    fn set_aside(&self, places: &[Aside]) -> Result<()> {
         self.check()?;
         self.recorder.set_aside(places)
     }

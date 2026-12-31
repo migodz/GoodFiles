@@ -1,7 +1,7 @@
 use super::recover::Recovered;
 use super::*;
 use crate::disk::{Facts, ItemKind};
-use crate::effects::{Recorder, Stamp};
+use crate::effects::{Aside, Recorder, Stamp};
 use crate::stamp::stamp_of;
 
 use gf_contracts::ops::{JournalChangesQuery, JournalPart, JournalQuery};
@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 /// Folders `a` and `b` of the test folder are drives of their own.
 struct Plain {
@@ -18,6 +18,8 @@ struct Plain {
     gone: Mutex<HashSet<PathBuf>>,
     /// Finds items also by names in another letter case, as Windows does.
     folds: AtomicBool,
+    /// What the recycle bin takes.
+    limit: AtomicU64,
 }
 
 impl Plain {
@@ -112,7 +114,7 @@ impl Disk for Plain {
         unreachable!()
     }
     fn bin_limit(&self, _: &Path) -> Option<u64> {
-        Some(u64::MAX)
+        Some(self.limit.load(Ordering::Relaxed))
     }
 
     fn recycle(&self, _: &Path) -> Result<PathBuf> {
@@ -166,6 +168,7 @@ impl Fixture {
             root: root.clone(),
             gone: Mutex::default(),
             folds: AtomicBool::new(false),
+            limit: AtomicU64::new(u64::MAX),
         });
         let journal = Journal::open(&root.join("journal.db"), disk.clone()).unwrap();
         Self {
@@ -395,21 +398,100 @@ fn an_older_change_is_undone_alone_only_when_no_later_one_concerns_its_files() {
     assert_eq!(missing.code, ErrorCode::NotFound);
 }
 
+/// The time grows with the number of effects, not with the number of pairs. Compares two amounts
+/// instead of asking for a time, and takes the fastest of several attempts, because other tests
+/// use the processors, too.
 #[test]
 fn many_effects_are_compared_quickly() {
+    const FEW: usize = 6_250;
+    const TIMES: usize = 16;
     let f = Fixture::new();
-    let many = |folder: &str| -> Vec<Effect> {
-        (0..100_000)
-            .map(|i| f.created(&format!("a/{folder}/{i}")))
-            .collect()
+    let two = |name: &str, count: usize| {
+        let many = |folder: &str| -> Vec<Effect> {
+            (0..count)
+                .map(|i| f.created(&format!("a/{name} {folder}/{i}")))
+                .collect()
+        };
+        let (entry, _) = f.run(Step::Do, &many("one"));
+        f.run(Step::Do, &many("two"));
+        entry
     };
-    let (entry, _) = f.run(Step::Do, &many("one"));
-    f.run(Step::Do, &many("two"));
-    let start = std::time::Instant::now();
-    let undo = f.journal.undoable_entry(&entry).unwrap();
-    assert_eq!(undo.effects.len(), 100_000);
-    // Generous, because tests run without optimisation and beside each other.
-    assert!(start.elapsed() < Duration::from_secs(10));
+    let time = |entry: &str, count: usize| {
+        let start = Instant::now();
+        let undo = f.journal.undoable_entry(entry).unwrap();
+        assert_eq!(undo.effects.len(), count);
+        start.elapsed()
+    };
+    let few = two("few", FEW);
+    let many = two("many", FEW * TIMES);
+    let mut least = [Duration::MAX; 2];
+    for _ in 0..10 {
+        for (least, (entry, count)) in least.iter_mut().zip([(&few, FEW), (&many, FEW * TIMES)]) {
+            *least = time(entry, count).min(*least);
+        }
+        // Each pair would take 256 times as long.
+        if least[1] < least[0] * 3 * TIMES as u32 {
+            return;
+        }
+    }
+    panic!("{least:?}");
+}
+
+/// Everything that an entry made counts together, whatever the attempt.
+#[test]
+fn an_entry_that_the_bin_does_not_take_back_cannot_be_undone() {
+    let f = Fixture::new();
+    let new = |path: &str, bytes| Effect::Created {
+        path: f.path(path),
+        source: None,
+        stamp: Stamp {
+            items: 1,
+            bytes,
+            digest: 1,
+        },
+    };
+    f.disk.limit.store(100, Ordering::Relaxed);
+    let (entry, can) = f.run(Step::Do, &[new("a/1", 60)]);
+    assert!(can);
+    let again = Step::Again(entry.parse().unwrap());
+    assert!(f.run(again, &[new("a/2", 40)]).1);
+    assert!(!f.run(again, &[new("a/3", 1)]).1);
+    let entries = f.journal.entries(&query(false)).unwrap().entries;
+    assert!(!entries[0].can_undo);
+    // What was moved goes back without the bin.
+    let (_, can) = f.run(Step::Do, &[f.moved("a/4", "b/4", 200), new("a/5", 100)]);
+    assert!(can);
+}
+
+/// The list shows what all attempts did, also those that the user asked for after some items had
+/// failed, and not what undoing did.
+#[test]
+fn the_changes_of_an_entry_are_those_of_all_attempts() {
+    let f = Fixture::new();
+    let gone = |path: &str| Effect::Recycled {
+        path: f.path(path),
+        bin: f.path("bin"),
+    };
+    let (entry, _) = f.run(Step::Do, &[gone("a/1")]);
+    let number = entry.parse().unwrap();
+    f.run(Step::Do, &[gone("a/of another")]);
+    f.run(Step::Again(number), &[gone("a/2"), gone("a/3")]);
+    let paths = |offset, limit| {
+        let query = JournalChangesQuery {
+            entry: entry.clone(),
+            offset,
+            limit,
+        };
+        let changes = f.journal.changes(&query).unwrap().changes;
+        let before = changes.into_iter().map(|change| change.before.unwrap());
+        before.collect::<Vec<_>>()
+    };
+    let shown = |path| paths::shown(&f.path(path));
+    let all = [shown("a/1"), shown("a/2"), shown("a/3")];
+    assert_eq!(paths(0, 10), all);
+    assert_eq!(paths(1, 1), all[1..2]);
+    f.run(Step::Undo(number), &[f.created("a/1")]);
+    assert_eq!(paths(0, 10), all);
 }
 
 #[test]
@@ -715,26 +797,70 @@ fn a_drive_that_is_not_connected_keeps_its_work_for_later() {
     assert_eq!(f.left().len(), 1);
 }
 
-/// One of two that were taken out of the way when the power failed.
+/// One of two that were taken out of the way when the power failed. Windows deletes records
+/// without items, and shows no items without records.
 #[test]
 fn items_beside_the_recycle_bin_go_back_as_soon_as_their_drive_is_there() {
-    let f = Fixture::new();
-    let places = ["a/item", "b/item"].map(|path| f.write(path, "deleted"));
-    let volume = f.disk.volume(&places[0]);
-    let running = f.journal.begin(&user(), Step::Do).unwrap();
-    let known = places.clone().map(|place| (place, volume));
-    running.set_aside(&known).unwrap();
-    for place in &places {
-        fs::rename(place, crate::room::aside(place)).unwrap();
+    for has_record in [false, true] {
+        let f = Fixture::new();
+        let places = ["a/$Ritem", "b/$Ritem"].map(|path| f.write(path, "deleted"));
+        let volume = f.disk.volume(&places[0]);
+        let running = f.journal.begin(&user(), Step::Do).unwrap();
+        let known = places.clone().map(|place| Aside {
+            record: Some(format!("record of {}", place.display()).into()),
+            place,
+            volume,
+        });
+        running.set_aside(&known).unwrap();
+        for place in &places {
+            fs::rename(place, crate::room::aside(place)).unwrap();
+        }
+        if has_record {
+            f.write("b/$Iitem", "the old one");
+        }
+        // Not without them.
+        assert!(running.finish(End::Done, 0).is_err());
+        f.disk.gone.lock().unwrap().insert(f.disk.root.join("a"));
+        assert_eq!(f.journal.recover().unwrap(), recovered(0, 1));
+        assert_eq!(f.files("b"), ["$Iitem", "$Ritem"]);
+        let record = |place: &Path| format!("record of {}", place.display());
+        if has_record {
+            assert_eq!(f.read("b/$Iitem"), "the old one");
+        } else {
+            assert_eq!(f.read("b/$Iitem"), record(&places[1]));
+        }
+        f.disk.gone.lock().unwrap().clear();
+        // Somebody took one of them meanwhile.
+        fs::remove_file(f.path("b/$Iitem")).unwrap();
+        fs::remove_file(f.path("b/$Ritem")).unwrap();
+        assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
+        assert_eq!(f.files("a"), ["$Iitem", "$Ritem"]);
+        assert_eq!(f.read("a/$Iitem"), record(&places[0]));
+        assert_eq!(f.files("b"), [""; 0]);
     }
-    // Not without them.
-    assert!(running.finish(End::Done, 0).is_err());
-    f.disk.gone.lock().unwrap().insert(f.disk.root.join("a"));
+}
+
+/// Nobody starts the application again after connecting a drive.
+#[test]
+fn what_waits_for_a_drive_is_recovered_when_the_journal_is_used_again() {
+    let f = Fixture::new();
+    let running = f.journal.begin(&user(), Step::Do).unwrap();
+    running.announce(&plain(&[f.created("a/new")])).unwrap();
+    drop(running);
+    fs::create_dir(f.path("a/new")).unwrap();
+    let drive = f.disk.root.join("a");
+    f.disk.gone.lock().unwrap().insert(drive);
     assert_eq!(f.journal.recover().unwrap(), recovered(0, 1));
-    assert_eq!(f.files("b"), ["item"]);
+    let entries = || f.journal.entries(&query(false)).unwrap().entries.len();
+    let pause = || std::thread::sleep(Duration::from_millis(150));
+    pause();
+    f.journal.recover_waiting();
+    assert_eq!(entries(), 0);
     f.disk.gone.lock().unwrap().clear();
-    assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
-    assert_eq!(f.files("a"), ["item"]);
+    pause();
+    f.journal.recover_waiting();
+    assert_eq!(entries(), 1);
+    assert_eq!(f.left().len(), 1);
 }
 
 #[test]
@@ -976,6 +1102,7 @@ fn items_are_recognised_with_the_disk_of_the_operation() {
         root: f.root.clone(),
         gone: Mutex::default(),
         folds: AtomicBool::new(false),
+        limit: AtomicU64::new(u64::MAX),
     });
     f.disk.gone.lock().unwrap().insert(f.path("a"));
     let running = f.journal.begin_on(&user(), Step::Do, helper).unwrap();

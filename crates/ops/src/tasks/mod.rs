@@ -367,6 +367,7 @@ impl Tasks {
                 let nothing = !inner.has_changes && (task.recorded || inner.items == 0);
                 let state = inner.outcome(nothing || inner.broken_off);
                 inner.attempt.set_state(state);
+                task.release(&inner);
                 if let Step::Again(entry) = inner.next {
                     // The files are as they are, whatever the journal says.
                     let _ = self

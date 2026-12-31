@@ -262,6 +262,58 @@ fn a_folder_that_is_made_again_has_no_date() {
     assert!(undone[0].moved.is_empty() || !undone[0].restored.is_empty());
 }
 
+/// What it put into the bin counts for other attempts, and only for those.
+#[test]
+fn an_operation_that_cannot_be_tried_again_keeps_no_list_of_its_items() {
+    let place = Place::new();
+    place.put(&["a/1", "a/2"]);
+    let disk = Arc::new(with_bin(&place));
+    disk.refuse_to_recycle(&place.at("a/2"));
+    let f = Asked::new(place, disk);
+    let both = Operation::Recycle {
+        items: vec![f.item("a/1"), f.item("a/2")],
+    };
+    let task = f.begin(both, Origin::User);
+    f.told(task, OperationState::Partial);
+    let kept = f.tasks.get(task).unwrap();
+    assert!(!kept.recycled.is_empty());
+    let failed = f.tasks.failures(task, 0, 9).unwrap()[0].id;
+    f.tasks.skip(task, &[failed]).unwrap();
+    f.told(task, OperationState::Done);
+    assert!(kept.recycled.is_empty());
+}
+
+/// Undoing would have to put more into the bin than it takes, one by one or all together.
+#[test]
+fn an_operation_whose_copies_the_bin_does_not_take_cannot_be_undone() {
+    let one = "contents of a/1".len() as u64;
+    for (limit, items, can) in [
+        (one, &["a/1"][..], true),
+        (one - 1, &["a/1"], false),
+        (2 * one, &["a/1", "a/2"], true),
+        (2 * one - 1, &["a/1", "a/2"], false),
+        (2 * one - 1, &["a/f"], false),
+    ] {
+        let place = Place::new();
+        place.put(&["a/1", "a/2", "a/f/1", "a/f/2", "b/"]);
+        let disk = with_bin(&place).with_small_bin(limit);
+        let f = Asked::new(place, Arc::new(disk));
+        f.done(f.transfer(false, items, "b"));
+        assert_eq!(f.tasks.list()[0].can_undo, can, "{items:?} {limit}");
+        let query = JournalQuery {
+            limit: 9,
+            part: JournalPart::All,
+            before: None,
+        };
+        let entries = f.journal.entries(&query).unwrap().entries;
+        assert_eq!(entries[0].can_undo, can, "{items:?} {limit}");
+        if can {
+            f.turn(false);
+            assert!(!f.place.tree().contains_key(&items[0].replace('a', "b")));
+        }
+    }
+}
+
 /// The bin cannot take the copies again, as with a drive that has none.
 #[test]
 fn an_operation_that_would_need_a_missing_bin_cannot_be_undone() {

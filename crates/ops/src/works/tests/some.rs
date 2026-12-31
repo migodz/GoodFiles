@@ -182,3 +182,152 @@ fn chosen_differences_are_synchronised() {
     assert_eq!(fails(&place, &place.disk(), &mut work), [""; 0]);
     assert_eq!(place.tree("r"), ["1", "2", "3"]);
 }
+
+/// What the user had chosen is gone except for what failed. Nobody agreed to lose anything else.
+#[test]
+fn deleting_again_takes_nothing_that_came_later() {
+    let place = Place::new();
+    for name in ["a/kept/locked", "a/kept/x/2", "a/3"] {
+        place.put(name, name);
+    }
+    let mut work = DeletePermanently::new(vec![place.at("a")]).unwrap();
+    let disk = place.disk().keeping(place.at("a/kept/locked"));
+    assert_eq!(fails(&place, &disk, &mut work), ["locked"]);
+    assert_eq!(place.tree("a"), ["kept", "kept/locked"]);
+    for name in ["a/new", "a/kept/x/more"] {
+        place.put(name, name);
+    }
+    assert_eq!(fails(&place, &place.disk(), &mut work), [""; 0]);
+    assert_eq!(place.tree("a"), ["kept", "kept/x", "kept/x/more", "new"]);
+}
+
+#[test]
+fn deleting_again_leaves_items_that_took_the_place_of_others() {
+    let place = Place::new();
+    let locked = place.put("a/kept/locked", "old");
+    let single = place.put("single", "old");
+    let items = vec![place.at("a"), single.clone()];
+    let mut work = DeletePermanently::new(items).unwrap();
+    let disk = place.disk().keeping(locked);
+    assert_eq!(fails(&place, &disk, &mut work), ["locked"]);
+    fs::rename(place.at("a"), place.at("away")).unwrap();
+    place.put("a/kept/locked", "new");
+    fs::write(&single, "new").unwrap();
+    for _ in 0..2 {
+        let (result, _) = place.run_loosely(&place.disk(), &mut work, &Conflicts::new(None));
+        assert_eq!(codes(&result.unwrap()), [ErrorCode::Changed]);
+        assert_eq!(place.text("a/kept/locked"), "new");
+        assert_eq!(place.text("single"), "new");
+    }
+    // An empty folder is another item, too.
+    fs::remove_dir_all(place.at("a/kept")).unwrap();
+    assert_eq!(fails(&place, &place.disk(), &mut work), [""; 0]);
+    assert!(place.has("a") && place.has("away/kept/locked"));
+}
+
+/// The folder was empty when it could not be deleted.
+#[test]
+fn a_folder_that_only_could_not_be_deleted_itself_keeps_what_comes_into_it() {
+    let place = Place::new();
+    fs::create_dir_all(place.at("a/x")).unwrap();
+    let mut work = DeletePermanently::new(vec![place.at("a")]).unwrap();
+    let disk = place.disk().keeping(place.at("a/x"));
+    assert_eq!(fails(&place, &disk, &mut work), ["x"]);
+    assert_eq!(place.tree("a"), ["x"]);
+    place.put("a/x/later", "later");
+    assert_eq!(fails(&place, &place.disk(), &mut work), ["x"]);
+    assert_eq!(place.text("a/x/later"), "later");
+    fs::remove_file(place.at("a/x/later")).unwrap();
+    assert_eq!(fails(&place, &place.disk(), &mut work), [""; 0]);
+    assert!(!place.has("a"));
+}
+
+/// Nothing is found on a drive that is not there, and nothing was deleted from it either.
+#[test]
+fn what_is_on_a_drive_that_is_gone_is_not_deleted() {
+    let place = Place::new();
+    for name in ["b/a/1", "b/a/x/2", "b/3"] {
+        place.put(name, name);
+    }
+    for step in 1..30 {
+        let items = vec![place.at("b/a"), place.at("b/3")];
+        let mut work = DeletePermanently::new(items).unwrap();
+        let (from, to) = (place.at("b"), place.at("gone"));
+        let disk = place.disk();
+        let (gone, there) = (to.clone(), from.clone());
+        disk.at_step(step, move || fs::rename(from, to).unwrap());
+        let (result, _) = place.run_loosely(&disk, &mut work, &Conflicts::new(None));
+        if disk.happened() {
+            let left = |name: &str| fs::exists(gone.join(name)).unwrap();
+            let left = usize::from(left("a")) + usize::from(left("3"));
+            let told = result.unwrap().len();
+            assert!(told >= left.min(1), "step {step}: {left} are left");
+            fs::rename(gone, &there).unwrap();
+        }
+        assert_eq!(fails(&place, &place.disk(), &mut work), [""; 0]);
+        assert_eq!(place.tree("b"), [""; 0], "step {step}");
+        for name in ["b/a/1", "b/a/x/2", "b/3"] {
+            place.put(name, name);
+        }
+    }
+}
+
+/// The journal cannot be written any more in the middle of the work.
+#[test]
+fn what_could_not_be_recorded_is_done_by_the_next_attempt() {
+    type IsDone = fn(&Place) -> bool;
+    type Make = fn(&Place) -> Box<dyn Work>;
+    let works: [(Make, IsDone); 3] = [
+        (
+            |place| {
+                Box::new(Recycle::new(
+                    (0..150).map(|n| place.at(&format!("a/{n}"))).collect(),
+                ))
+            },
+            |place| place.tree("a").is_empty(),
+        ),
+        (
+            |place| {
+                let items = (0..150).map(|n| place.at(&format!("a/{n}"))).collect();
+                Box::new(SetAttributes::new(items, Some(true), None, false))
+            },
+            |place| {
+                place
+                    .tree("a")
+                    .iter()
+                    .all(|name| is_read_only(&place.at("a").join(name)))
+            },
+        ),
+        (
+            |place| {
+                let items = vec![place.at("a"), place.at("b")];
+                Box::new(SetAttributes::new(items, Some(true), None, true))
+            },
+            |place| {
+                let read_only = |name: &String| is_read_only(&place.at("a").join(name));
+                place.tree("a").iter().all(read_only) && is_read_only(&place.at("b/1"))
+            },
+        ),
+    ];
+    for (make, is_done) in works {
+        let mut failed = 0;
+        for writes in 1..8 {
+            let place = Place::new();
+            for number in 0..150 {
+                place.put(&format!("a/{number}"), "x");
+            }
+            place.put("b/1", "x");
+            let mut work = make(&place);
+            place.journal().limit(usize::MAX, writes);
+            let (result, _) = place.run_loosely(&place.disk(), &mut *work, &Conflicts::new(None));
+            place.journal().limit(usize::MAX, usize::MAX);
+            place.journal().recover().unwrap();
+            failed += usize::from(result.is_err());
+            if result.is_err() {
+                assert_eq!(fails(&place, &place.disk(), &mut *work), [""; 0]);
+            }
+            assert!(is_done(&place), "{writes} writes");
+        }
+        assert!(failed > 0);
+    }
+}

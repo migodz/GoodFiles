@@ -56,6 +56,16 @@ pub struct Stamp {
     pub digest: u128,
 }
 
+/// An item that leaves its place in the recycle bin for a while.
+#[derive(Debug, Clone)]
+pub struct Aside {
+    pub place: PathBuf,
+    /// The drive, if it has a number.
+    pub volume: Option<u64>,
+    /// What Windows notes beside the item, without which it is not shown in the bin.
+    pub record: Option<Vec<u8>>,
+}
+
 /// Keeps the effects of one operation, so that they survive a crash or power failure.
 ///
 /// The order is always: say what will happen, do it, say what happened. After a crash the
@@ -105,7 +115,7 @@ pub trait Recorder: Send + Sync {
     /// Says that these items will leave their places in the recycle bin for those that
     /// [`crate::room::aside`] tells. Returns when that is stored durably. After a crash they go
     /// back.
-    fn set_aside(&self, _places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+    fn set_aside(&self, _places: &[Aside]) -> Result<()> {
         Err(ErrorCode::Unsupported.into())
     }
 

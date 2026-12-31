@@ -3,7 +3,7 @@
 use super::report::{Attempt, Reporter, is_end};
 use super::{Inner, Out, PLACES, Part, Shared, Task, Turn};
 use crate::control::Control;
-use crate::effects::{Effect, Recorder, Stamp};
+use crate::effects::{Aside, Effect, Recorder, Stamp};
 use crate::elevated::{Elevated, Records};
 use crate::journal::{Amount, End, Running, Step};
 use crate::paths::from_text;
@@ -472,7 +472,10 @@ impl Shared {
     }
 
     fn ended(self: &Arc<Self>, task: &Task) {
-        task.lock().ended = Some(Instant::now());
+        let mut inner = task.lock();
+        inner.ended = Some(Instant::now());
+        task.release(&inner);
+        drop(inner);
         self.tell(task);
         // Under the lock, so that nobody misses it who has just looked.
         let state = self.lock();
@@ -547,6 +550,16 @@ impl Inner {
 }
 
 impl Task {
+    /// Many operations that have ended stay in the list. Without failures nothing of them is tried
+    /// again.
+    pub(super) fn release(&self, inner: &Inner) {
+        // Another attempt may have begun just now.
+        let tries = !is_end(inner.attempt.state()) || !inner.turns.is_empty();
+        if inner.failed.is_empty() && !tries {
+            self.recycled.forget();
+        }
+    }
+
     /// Something is about to be written, or was.
     pub(super) fn begins_to_change(&self) {
         let mut inner = self.lock();
@@ -592,7 +605,7 @@ impl Recorder for Noting<'_> {
         self.recorder.kept(effect, stamp)
     }
 
-    fn set_aside(&self, places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+    fn set_aside(&self, places: &[Aside]) -> Result<()> {
         self.recorder.set_aside(places)
     }
 

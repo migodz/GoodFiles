@@ -1,9 +1,9 @@
 //! The record of an operation while it is carried out.
 
 use super::store::{self, Stored};
-use super::{AGAIN, Amount, DO, End, Inner, Known, REDO, UNDO, close, fail};
+use super::{AGAIN, Amount, DO, End, Inner, Known, REDO, UNDO, fail};
 use crate::disk::{Disk, Facts, FileId};
-use crate::effects::{Effect, Recorder, Stamp};
+use crate::effects::{Aside, Effect, Recorder, Stamp};
 use crate::room::aside;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
@@ -35,10 +35,18 @@ impl Running {
     /// Announced changes that were not settled, and items that are still beside the recycle bin,
     /// leave the operation unfinished, as a crash would, and the next
     /// [`Journal::recover`](super::Journal::recover) settles them.
-    pub fn conclude(mut self, end: End, amount: Amount) -> Result<bool> {
+    pub fn conclude(self, end: End, amount: Amount) -> Result<bool> {
+        let binless = self.is_binless();
+        self.close(end, amount, binless)
+    }
+
+    fn is_binless(&self) -> bool {
         // Its drives were there a moment ago.
-        let binless = matches!(self.step, DO | AGAIN)
-            && self.journal.is_binless(self.id, &*self.disk, |_| true);
+        matches!(self.step, DO | AGAIN)
+            && self.journal.is_binless(self.entry, &*self.disk, |_| true)
+    }
+
+    fn close(mut self, end: End, amount: Amount, binless: bool) -> Result<bool> {
         let done = self.journal.write(|db| {
             let open: bool = db
                 .query_row(
@@ -52,7 +60,7 @@ impl Running {
                 return Err(ErrorCode::Internal.into());
             }
             let ids = (self.id, self.entry);
-            let can_undo = close(db, ids, end, amount, binless).map_err(fail)?;
+            let can_undo = super::close(db, ids, end, amount, binless).map_err(fail)?;
             if self.step == DO {
                 // Nothing happened, so there is nothing to tell.
                 db.execute(
@@ -69,11 +77,26 @@ impl Running {
 
     #[cfg(test)]
     pub fn finish(self, end: End, items: u32) -> Result<bool> {
+        self.finish_unless(end, items, || false)
+    }
+
+    /// Writes nothing when the power failed while the disk was asked.
+    #[cfg(test)]
+    pub fn finish_unless(
+        self,
+        end: End,
+        items: u32,
+        failed: impl FnOnce() -> bool,
+    ) -> Result<bool> {
         let amount = Amount {
             items,
             ..Amount::default()
         };
-        self.conclude(end, amount)
+        let binless = self.is_binless();
+        if failed() {
+            return Err(ErrorCode::Internal.into());
+        }
+        self.close(end, amount, binless)
     }
 
     /// Forgets an operation that has written nothing.
@@ -266,15 +289,16 @@ impl Recorder for Running {
         })
     }
 
-    fn set_aside(&self, places: &[(PathBuf, Option<u64>)]) -> Result<()> {
+    fn set_aside(&self, places: &[Aside]) -> Result<()> {
         self.journal.write(|db| {
             let mut insert = db
-                .prepare_cached("INSERT OR IGNORE INTO aside VALUES (?1, ?2, ?3)")
+                .prepare_cached("INSERT OR IGNORE INTO aside VALUES (?1, ?2, ?3, ?4)")
                 .map_err(fail)?;
-            for (place, volume) in places {
-                let volume = volume.map(u64::cast_signed);
+            for item in places {
+                let volume = item.volume.map(u64::cast_signed);
+                let place = store::to_blob(&item.place);
                 insert
-                    .execute(params![self.id, store::to_blob(place), volume])
+                    .execute(params![self.id, place, volume, item.record])
                     .map_err(fail)?;
             }
             Ok(())
@@ -349,15 +373,15 @@ pub(super) fn settle(
     let as_announced = db
         .prepare_cached(
             "UPDATE effects SET a = ?5, b = ?6, digest = ?7, settled = 1, through = NULL,
-             volume = NULL, file = NULL, folder = NULL, size = NULL, date = NULL
-             WHERE id = ?1 AND +kind = ?2 AND path = ?3 AND other IS ?4",
+             volume = iif(+kind = 0, volume, NULL), file = NULL, folder = NULL, size = NULL,
+             date = NULL WHERE id = ?1 AND +kind = ?2 AND path = ?3 AND other IS ?4",
         )?
         .execute(values)?;
     if as_announced == 0 {
         db.prepare_cached(
             "UPDATE effects SET kind = ?2, path = ?3, other = ?4, a = ?5, b = ?6, digest = ?7,
-             settled = 1, through = NULL, volume = NULL, file = NULL, folder = NULL,
-             size = NULL, date = NULL WHERE id = ?1",
+             settled = 1, through = NULL, volume = iif(+?2 = 0, volume, NULL), file = NULL,
+             folder = NULL, size = NULL, date = NULL WHERE id = ?1",
         )?
         .execute(values)?;
     }

@@ -3,17 +3,18 @@
 
 use super::Step;
 use crate::arrange::{Arrange, Relocation};
-use crate::disk::faulty::Fault;
+use crate::disk::faulty::{Fault, Faulty};
 use crate::disk::{Disk, Facts};
 use crate::testing::{Place, Transferring, attempt, reversal, side_by_side};
 use crate::transfer::{Entry, Mode};
-use gf_contracts::ops::Resolution;
+use gf_contracts::ops::{JournalPart, JournalQuery, Resolution};
 use gf_runtime::Result;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 const SECOND: i64 = 10_000_000;
 
@@ -250,5 +251,148 @@ fn a_crash_between_the_parts_of_a_change_loses_nothing() {
         |(part, undoing)| {
             crash(part, undoing);
         },
+    );
+}
+
+/// A folder goes into another one, from which a file goes to the same path on its own. The user
+/// leaves alone what is taken.
+#[test]
+fn a_crash_in_a_move_into_a_folder_that_is_moved_too_leaves_nothing_open() {
+    let items = ["a/g/x", "b/y/g/f"];
+    let targets = [("b/y", "b/y/g/f"), ("b/y/g", "b/y/g/f"), ("b/y", "b/f")];
+    let crash = |((folder, file), rest, undoing): ((&str, &str), Resolution, bool)| {
+        for step in 1.. {
+            let mut place = Place::new();
+            place.drives = true;
+            place.put(&items);
+            let (before, contents) = (place.tree(), place.contents());
+            let entries = [("a/g", folder), ("b/y/g/f", file)].map(|(from, to)| Entry {
+                source: place.at(from),
+                target: place.at(to),
+                decision: None,
+            });
+            let mut work = Transferring {
+                mode: Mode::Move,
+                entries: entries.into(),
+            };
+            let what = format!("{folder}, {file}, {rest:?}, undoing {undoing}, step {step}");
+            if undoing {
+                let (disk, rest) = (place.disk(), Some(rest));
+                let journal = place.journal(disk.clone());
+                let _ = attempt(&mut work, &disk, &journal, Step::Do, rest);
+            }
+            let disk = place.failing(step, Fault::Crash);
+            let journal = place.journal_unrecovered(disk.clone());
+            if undoing {
+                let Some(next) = journal.undoable().unwrap() else {
+                    // Everything was left alone.
+                    break;
+                };
+                let (step, mut work) = reversal(next, false);
+                let _ = attempt(&mut work, &disk, &journal, step, None);
+            } else {
+                let _ = attempt(&mut work, &disk, &journal, Step::Do, Some(rest));
+            }
+            drop(journal);
+            let recovered = place.journal_unrecovered(place.disk()).recover().unwrap();
+            let what = format!("{what}: {:#?}", place.tree());
+            assert_eq!(recovered.waiting, 0, "{what}");
+            assert_eq!(place.contents(), contents, "{what}");
+            let hidden = place.tree().keys().any(|path| path.contains("~gf-"));
+            assert!(!hidden, "{what}");
+            place.undo(&what);
+            assert_eq!(place.tree(), before, "{what}");
+            if !disk.reached() {
+                assert!(step > 5, "{what}");
+                break;
+            }
+        }
+    };
+    let rests = [Resolution::Skip, Resolution::KeepBoth, Resolution::Replace];
+    let all = targets.into_iter().flat_map(|target| {
+        let ways = rests
+            .into_iter()
+            .flat_map(|rest| [(rest, false), (rest, true)]);
+        ways.map(move |(rest, undoing)| (target, rest, undoing))
+    });
+    side_by_side(all, crash);
+}
+
+/// The names of files that were copied last are not on the drive yet when the power fails. Those
+/// copies are gone, although the journal has them as done.
+#[test]
+fn copies_that_a_power_failure_took_back_do_not_count() {
+    // What was copied is given its name after half a second at the latest.
+    let slow = |from: &Path, _: &Path| {
+        if from.ends_with("slow") {
+            std::thread::sleep(Duration::from_millis(500));
+        }
+    };
+    let crash = |(folders, ids): (bool, bool)| {
+        let names = ["a/f/1", "a/f/slow", "a/g/1", "a/g/2"];
+        let chosen = if folders { &["a/f", "a/g"] } else { &names[..] };
+        let try_it = |at: usize| {
+            let place = Place::new();
+            place.put(&names);
+            place.put(&["b/"]);
+            let entries = chosen.iter().map(|name| Entry {
+                source: place.at(name),
+                target: place.at(&format!("b/{}", name[2..].replace('/', " "))),
+                decision: None,
+            });
+            let mut work = Transferring {
+                mode: Mode::Copy,
+                entries: entries.collect(),
+            };
+            let before = place.tree();
+            let disk = Faulty::new(place.real(), at, Fault::Crash);
+            let disk = Arc::new(disk.quick().after_copy(slow));
+            let seen = |disk| {
+                Arc::new(Kind {
+                    disk,
+                    created: 0,
+                    ids,
+                })
+            };
+            let journal = place.journal_unrecovered(seen(disk.clone()));
+            let _ = attempt(&mut work, &disk, &journal, Step::Do, None);
+            drop(journal);
+            if at == 0 {
+                return disk.steps();
+            }
+            let journal = place.journal_unrecovered(seen(place.disk()));
+            let recovered = journal.recover().unwrap();
+            assert_eq!(recovered.waiting, 0);
+            if recovered.finished == 0 {
+                // The operation had ended before.
+                return 0;
+            }
+            let after = place.tree();
+            let what = format!("folders {folders}, ids {ids}, step {at}: {after:#?}");
+            let hidden = after.keys().any(|path| path.contains("~gf-"));
+            assert!(!hidden, "{what}");
+            let query = JournalQuery {
+                limit: 1,
+                part: JournalPart::All,
+                before: None,
+            };
+            let entries = journal.entries(&query).unwrap().entries;
+            let items = entries.first().map_or(0, |entry| entry.items as usize);
+            let new = after.keys().filter(|path| !before.contains_key(*path));
+            let there = new.filter(|path| path[2..].trim_end_matches('/').find('/').is_none());
+            assert_eq!(items, there.count(), "{what}");
+            drop(journal);
+            place.undo(&what);
+            assert_eq!(place.tree(), before, "{what}");
+            0
+        };
+        let steps = try_it(0);
+        for at in steps - 20..=steps {
+            try_it(at);
+        }
+    };
+    side_by_side(
+        [(false, true), (false, false), (true, true), (true, false)],
+        crash,
     );
 }

@@ -141,8 +141,15 @@ impl Parts {
         Ok(new)
     }
 
+    /// The same, after what a crash left on a drive that was not there was tried again.
+    fn recovered(&self, context: &Context) -> Result<Arc<Ready>> {
+        let ready = self.ready(context)?;
+        ready.journal.recover_waiting();
+        Ok(ready)
+    }
+
     fn undo(&self, context: &Context, wanted: Wanted) -> Result<TaskParams> {
-        let task = self.ready(context)?.tasks.turn_back(wanted)?;
+        let task = self.recovered(context)?.tasks.turn_back(wanted)?;
         Ok(TaskParams { task })
     }
 
@@ -180,7 +187,7 @@ impl Module for Ops {
             LANE,
             |_| 0,
             move |context, params| {
-                let ready = this.ready(context)?;
+                let ready = this.recovered(context)?;
                 let resolve = resolve(context);
                 let plan = plan(params.operation, params.origin, &*ready.disk, &resolve)?;
                 let task = ready.tasks.start(plan)?;
@@ -223,6 +230,7 @@ impl Module for Ops {
                     if std::mem::take(&mut first) {
                         let _ = ready.journal.recover();
                     }
+                    ready.journal.recover_waiting();
                     let _ = this.expire(&context);
                 }
                 drop((this, context));
@@ -343,7 +351,7 @@ impl Parts {
         });
         let this = self.clone();
         builder.command::<GetJournal>(move |context, query| {
-            this.ready(context)?.journal.entries(&query)
+            this.recovered(context)?.journal.entries(&query)
         });
         let this = self.clone();
         builder.command::<GetJournalChanges>(move |context, query| {

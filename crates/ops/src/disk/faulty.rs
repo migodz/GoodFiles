@@ -8,6 +8,7 @@ use std::ffi::OsString;
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
@@ -41,7 +42,7 @@ pub struct Faulty<D> {
     quick: bool,
     /// How long it takes to rename something.
     delay: Option<Duration>,
-    /// Files in here cannot be deleted.
+    /// Files in here cannot be deleted, and neither can the folder.
     kept: Option<PathBuf>,
     /// Nothing can be renamed to a name in here, except for temporary ones.
     closed: Option<PathBuf>,
@@ -51,6 +52,8 @@ pub struct Faulty<D> {
     call: Option<Box<dyn Fn() + Send + Sync>>,
     /// Pretends to be on a drive without a recycle bin.
     unrecyclable: Mutex<Option<PathBuf>>,
+    /// The roots of drives are not found.
+    unplugged: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -127,6 +130,7 @@ impl<D: Disk> Faulty<D> {
             after_copy: None,
             call: None,
             unrecyclable: Mutex::default(),
+            unplugged: AtomicBool::new(false),
             state: Mutex::new(State {
                 steps: 0,
                 at,
@@ -197,6 +201,11 @@ impl<D: Disk> Faulty<D> {
         self
     }
 
+    /// As if the drive were not there. What was on it has to be taken away besides.
+    pub fn unplug(&self, unplugged: bool) {
+        self.unplugged.store(unplugged, Ordering::Relaxed);
+    }
+
     /// Calls this with the original and the copy after each file that was copied.
     pub fn after_copy(mut self, call: impl Fn(&Path, &Path) + Send + Sync + 'static) -> Self {
         self.after_copy = Some(Box::new(call));
@@ -227,6 +236,12 @@ impl<D: Disk> Faulty<D> {
     /// Whether the event of [`Faulty::at_step`] took place.
     pub fn happened(&self) -> bool {
         self.state().event.is_none()
+    }
+
+    /// How many steps there were.
+    #[cfg(not(windows))]
+    pub fn steps(&self) -> usize {
+        self.state().steps
     }
 
     pub fn crashed(&self) -> bool {
@@ -335,6 +350,9 @@ impl<D: Disk> Faulty<D> {
 impl<D: Disk> Disk for Faulty<D> {
     fn facts(&self, path: &Path) -> io::Result<Facts> {
         self.step()?;
+        if path.parent().is_none() && self.unplugged.load(Ordering::Relaxed) {
+            return Err(ErrorKind::NotFound.into());
+        }
         Ok(self.seen(path, self.disk.facts(path)?))
     }
 
@@ -491,6 +509,9 @@ impl<D: Disk> Disk for Faulty<D> {
 
     fn remove_folder_judged(&self, path: &Path, judged: &Facts) -> Result<()> {
         let real = self.real(path, judged)?;
+        if self.kept.as_deref() == Some(path) {
+            return Err(ErrorInfo::new(ErrorCode::AccessDenied).at(crate::paths::shown(path)));
+        }
         self.disk.remove_folder_judged(path, &real)
     }
 

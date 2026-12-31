@@ -76,7 +76,7 @@ CREATE TABLE effects (
     reversed INTEGER NOT NULL DEFAULT 0,
     -- Only until it is settled: the temporary name, whether it held a complete copy, whether
     -- the name of a new item was taken, and how to recognise the item that gets another name,
-    -- see `Known`.
+    -- see `Known`. The drive of a new item stays, see `Journal::recover`.
     through BLOB,
     complete INTEGER NOT NULL DEFAULT 0,
     taken INTEGER NOT NULL DEFAULT 0,
@@ -100,6 +100,8 @@ CREATE TABLE aside (
     operation INTEGER NOT NULL REFERENCES operations(id) ON DELETE CASCADE,
     place BLOB NOT NULL,
     volume INTEGER,
+    -- What Windows notes beside the item.
+    record BLOB,
     PRIMARY KEY (operation, place)
 ) STRICT, WITHOUT ROWID;
 ";
