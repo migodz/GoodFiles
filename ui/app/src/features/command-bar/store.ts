@@ -7,7 +7,6 @@ import { create } from "zustand";
 import { call, on } from "../../core/bridge";
 import { commands, findCommand, needsKey, runCommand, shortcutsOf } from "../../core/commands";
 import { useEnvironment } from "../../core/environment";
-import { features } from "../../core/feature";
 import { focusPage, keepFocus } from "../../core/focus";
 import { folderName, navigate } from "../../core/navigation";
 import { showError } from "../../core/notice";
@@ -15,6 +14,8 @@ import { startParams } from "../../core/params";
 import { markDrawn } from "../../core/perf";
 import { closeFloating } from "../frame/floating-sidebar";
 import { noFilters, type Query, SearchSession } from "../search/session";
+import { candidatesOf } from "../settings/search";
+import { openSettings, sections, sectionTitle } from "../settings/store";
 import {
   type Candidate,
   type CommandItem,
@@ -124,7 +125,7 @@ const recentItem = ({ path, folder }: RecentItem): FileItem => ({
 /** Commands that lead somewhere, shown before anything is typed. */
 const GO_TO = ["settings.open", "settings.shortcuts"];
 
-/** Shown when there is nothing else yet, so that the first look says what the bar is for. */
+/** Shown first when nothing was used yet, so that the first look says what the bar is for. */
 const FIRST = ["frame.newTab", "frame.toggleSidebar"];
 
 function startGroups(): Group[] {
@@ -142,11 +143,9 @@ function startGroups(): Group[] {
     { id: "recent", items: recent.map(recentItem) },
     { id: "goTo", items: named(GO_TO) },
   ];
-  const filled = groups.filter(({ items }) => items.length > 0);
-  return filled.length > 0 ? filled : [{ id: "commands", items: named(FIRST) }];
+  if (history.length + recent.length === 0) groups.unshift({ id: "commands", items: named(FIRST) });
+  return groups.filter(({ items }) => items.length > 0);
 }
-
-type Translate = Translator["t"];
 
 const titleOf = (id: string, part: string) => id.replace(".", `.${part}.`);
 
@@ -155,7 +154,8 @@ const FIELD = { matches: (selector: string) => selector.includes("textarea") };
 
 /** What can be found by name besides files. What can be done now differs each time. */
 function readCandidates(): Candidate[] {
-  const { t } = useEnvironment.getState().translator;
+  const { translator } = useEnvironment.getState();
+  const { t } = translator;
   const found = commands()
     .filter((command) => command.id !== "search.open" && command.enabled?.() !== false)
     .map((command): Candidate => {
@@ -172,29 +172,26 @@ function readCandidates(): Candidate[] {
         shortcut: shortcutsOf(command).find((shortcut) => !needsKey(FIELD, shortcut)),
       };
     });
-  return [...found, ...settingsIn(t)];
+  return [...found, ...settingsIn(translator)];
 }
 
 /** The settings change only with the language. */
-let settings: { t: Translate; candidates: Candidate[] } | null = null;
+let settings: { translator: Translator; candidates: Candidate[] } | null = null;
 
-function settingsIn(t: Translate): Candidate[] {
-  if (settings?.t === t) return settings.candidates;
-  const found: Candidate[] = [];
-  for (const { settingsSections = [] } of features()) {
-    for (const { id, icon, entries = [] } of settingsSections) {
-      const page = t(titleOf(id, "settings"));
-      const common = { kind: "setting", section: id, icon } as const;
-      found.push({ ...common, key: `setting:${id}`, title: page, text: page, page: null });
-      for (const entry of entries) {
-        const title = t(entry.label);
-        const item = { ...common, key: `setting:${id}#${entry.id}`, title, page };
-        found.push({ ...item, text: title });
-        if (entry.description) found.push({ ...item, text: t(entry.description), hidden: true });
-      }
-    }
-  }
-  settings = { t, candidates: found };
+function settingsIn(translator: Translator): Candidate[] {
+  if (settings?.translator === translator) return settings.candidates;
+  const { t } = translator;
+  const pages = new Map(sections().map((page) => [page.id, page]));
+  const found = candidatesOf([...pages.values()], translator).flatMap((each): Candidate[] => {
+    const { section, entry, label, text } = each;
+    const icon = pages.get(section)?.icon;
+    if (!icon) return [];
+    const key = `setting:${section}#${entry ?? ""}`;
+    const page = entry === null ? null : t(sectionTitle(section));
+    const hidden = text !== label;
+    return [{ kind: "setting", key, section, entry, icon, title: label, page, text, hidden }];
+  });
+  settings = { translator, candidates: found };
   return found;
 }
 
@@ -394,7 +391,7 @@ export function run(item: Item, how: How = "open"): void {
     // A command is nowhere.
   } else if (item.kind === "setting") {
     leave();
-    navigate.to({ kind: "settings", section: item.section });
+    openSettings(item.section, item.entry ?? undefined).catch(showError);
   } else {
     leave();
     runCommand(item.id);
