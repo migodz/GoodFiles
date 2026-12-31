@@ -55,8 +55,8 @@ function partOf<T>(load: () => Promise<T>): Part<T> {
  *       closeConflicts,
  *     );
  *
- * Works for pages, slots, folder views and pages of the settings. A component that is always
- * there but mostly shows nothing, such as a dialog, needs a small part that decides:
+ * Works for pages, slots and folder views. A component that is always there but mostly shows
+ * nothing, such as a dialog, needs a small part that decides:
  *
  *     const Overlay = () => useConflicts((state) => state.open) && <ConflictDialog />;
  *

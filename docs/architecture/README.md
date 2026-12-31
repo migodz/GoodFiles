@@ -118,7 +118,7 @@ flowchart LR
 4. **示例数据：** 写入 `features/<功能>/mock.ts`，使界面在宿主尚未实现时即可开发和截图。
 5. **截图：** 在 `features/<功能>/states.ts` 中登记每个界面状态及其必须显示的内容，对话框、菜单等浮层同样适用，自动检查并生成浅色、深色、中文、英文、不同缩放和窗口宽度的截图。`shows.message` 可使用本功能或公共文案的键名，按文案中不含参数的最长一段查找；全部由参数组成的文案改用 `shows.role`。
 
-地址参数用于复现状态：`?theme=dark&lang=en&page=folder&path=D:\示例&state=loading&rows=100000&now=2026-12-30T11:00`。`page` 为页面类型，`path`、`tag`、`text` 和 `section` 对应该页面的各项参数，例如 `?page=search&text=报告`。`?settings=<分区 id>` 打开指定的设置分区，例如 `?settings=settings.appearance`。
+地址参数用于复现状态：`?theme=dark&lang=en&page=folder&path=D:\示例&state=loading&rows=100000&now=2026-12-30T11:00`。`page` 为页面类型，`path`、`tag` 和 `text` 对应该页面的各项参数，例如 `?page=search&text=报告`。`?settings=<分区 id>` 打开指定的设置分区，例如 `?settings=settings.appearance`。
 
 ### 契约变更
 
