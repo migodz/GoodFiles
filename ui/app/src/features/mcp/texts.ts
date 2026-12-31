@@ -13,6 +13,8 @@ export function titleOf({ plan }: McpApproval): { text: string; count?: number }
 
 const WIDE = /[\u1100-\u11ff\u2e80-\ua4cf\uac00-\ud7a3\uf900-\ufaff\ufe30-\ufe6f\uff00-\uff60]/;
 /** Chinese characters are twice as wide as others. */
+export const widthOf = (text: string): number =>
+  [...text].reduce((width, char) => width + (WIDE.test(char) ? 2 : 1), 0);
 const NAME_WIDTH = 40;
 
 /** A notice has two lines. The name that an application gives itself must not take both. */
@@ -20,7 +22,7 @@ export function shortName(name: string): string {
   let width = 0;
   let kept = "";
   for (const char of name) {
-    width += WIDE.test(char) ? 2 : 1;
+    width += widthOf(char);
     if (width < NAME_WIDTH) kept += char;
   }
   return width > NAME_WIDTH ? `${kept.trimEnd()}…` : name;

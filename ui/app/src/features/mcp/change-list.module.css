@@ -131,6 +131,12 @@
   font-size: var(--text-size-caption);
 }
 
+/* A reason is longer than most names, and must not take the place away. */
+.folder:has(.problem) .place {
+  flex-shrink: 0;
+  max-width: 40%;
+}
+
 .new {
   display: flex;
   flex: none;

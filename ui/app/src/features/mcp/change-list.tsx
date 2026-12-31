@@ -19,6 +19,7 @@ import css from "./change-list.module.css";
 import type { Chosen, Group, Review } from "./changes";
 import { LongName } from "./long-name";
 import { PathLine } from "./path-line";
+import { widthOf } from "./texts";
 import { Thumb, Thumbs, useThumbs } from "./thumbs";
 
 interface Props {
@@ -239,7 +240,7 @@ const FolderRow = memo(function FolderRow(props: FolderRowProps) {
         <Problem id={`${id}-problem`} code={problem} />
       </span>
       {parent !== null && (
-        <span className={css.place} style={{ "--length": parent.length }}>
+        <span className={css.place} style={{ "--length": widthOf(parent) }}>
           <PathLine path={parent} />
         </span>
       )}

@@ -1,6 +1,6 @@
 import type { ChangeKind, McpApproval } from "@goodfiles/contracts";
 import { expect, test } from "vitest";
-import { nameParts, pathForms, shortName, titleOf } from "./texts";
+import { nameParts, pathForms, shortName, titleOf, widthOf } from "./texts";
 
 const approval = (...kinds: ChangeKind["kind"][]): McpApproval => {
   const kindOf = (kind: ChangeKind["kind"]): ChangeKind =>
@@ -86,4 +86,9 @@ test("a name that is cut keeps its extension and what comes before it", () => {
   expect(nameParts("v1.2", true)).toEqual(["v1", ".2", ""]);
   // Not between the halves of a character.
   expect(nameParts("山谷🏔🏔.jpg", false)).toEqual(["山谷", "🏔🏔", ".jpg"]);
+});
+
+test("Chinese characters count twice", () => {
+  expect(widthOf("D:\\Work")).toBe(7);
+  expect(widthOf("D:\\工作")).toBe(7);
 });
