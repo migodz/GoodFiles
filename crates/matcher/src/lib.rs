@@ -24,8 +24,10 @@
 //!
 //! [`Query::highlight`] says which parts of a name match, and [`Query::readings`] how its Chinese
 //! characters were read where they match by their sound.
+//! [`Literal`] is for `"exact words"` and patterns such as `*.jpg`.
 
 mod gaps;
+mod literal;
 mod name;
 mod options;
 mod pattern;
@@ -33,6 +35,7 @@ mod readings;
 mod tables;
 mod typos;
 
+pub use literal::Literal;
 pub use name::{Fingerprint, Name};
 pub use options::Options;
 pub use readings::Reading;
@@ -90,6 +93,17 @@ impl Rank {
 
     pub fn value(self) -> u16 {
         self.0
+    }
+
+    /// Whether only [`Query::find_loosely`] finds names of this rank.
+    pub fn is_loose(self) -> bool {
+        self.0 >> 10 < Tier::OtherSeparators as u16 + 1
+    }
+
+    /// Whether the text is at a place where people look for it: not in the middle of a word,
+    /// and not spread over the name.
+    pub fn is_strong(self) -> bool {
+        self.0 >> 10 >= Tier::WordInitials as u16
     }
 }
 
@@ -540,22 +554,7 @@ impl Query {
     pub fn highlight(&self, name: &Name) -> Vec<TextRange> {
         let mut marks = Marks::new(name, false);
         self.mark(name, &mut marks);
-        let mut ranges: Vec<TextRange> = vec![];
-        for (cell, _) in name
-            .cells
-            .iter()
-            .zip(marks.cells)
-            .filter(|(_, marked)| *marked)
-        {
-            match ranges.last_mut() {
-                Some(last) if last.end == cell.start => last.end = cell.end,
-                _ => ranges.push(TextRange {
-                    start: cell.start,
-                    end: cell.end,
-                }),
-            }
-        }
-        ranges
+        ranges(name, &marks.cells)
     }
 
     /// How the Chinese characters that match by their sound were read, in the order of the name.
@@ -589,6 +588,21 @@ impl Query {
         }
         Some(())
     }
+}
+
+/// Marked cells as ranges of the text.
+fn ranges(name: &Name, marked: &[bool]) -> Vec<TextRange> {
+    let mut ranges: Vec<TextRange> = vec![];
+    for (cell, _) in name.cells.iter().zip(marked).filter(|(_, marked)| **marked) {
+        match ranges.last_mut() {
+            Some(last) if last.end == cell.start => last.end = cell.end,
+            _ => ranges.push(TextRange {
+                start: cell.start,
+                end: cell.end,
+            }),
+        }
+    }
+    ranges
 }
 
 /// Folds what was typed like a name. Spaces become single ones; apostrophes next to them and

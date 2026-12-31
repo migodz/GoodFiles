@@ -1,5 +1,7 @@
 // How a part of the interface plugs in. A feature is a folder `features/<id>/` whose
 // `index.ts` exports a `Feature`; nothing else has to be edited to add one.
+// The start reads every `index.ts` with all that it imports. Components that are not on screen
+// then belong in `later`, and what commands do in `laterRun`, see later.tsx.
 import type { Icon } from "@phosphor-icons/react";
 import type { ComponentType, RefObject } from "react";
 import type { Place, PlaceKind } from "./navigation";
@@ -26,6 +28,7 @@ interface Sometimes {
 interface CommandBase {
   /** `<feature>.<name>`. Its title is the message `<feature>.command.<name>`. */
   id: string;
+  /** From `laterIcons`, unless it is on screen at the start, such as in a toolbar. */
   icon?: Icon;
   /** Default shortcuts, for example `Ctrl+Shift+F`. People can change them. */
   shortcuts?: readonly string[];
