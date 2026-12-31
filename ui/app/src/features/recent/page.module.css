@@ -40,27 +40,26 @@
   flex-direction: column;
 }
 
-.outline {
-  animation: appear var(--motion-slow) var(--motion-ease-out);
+/* Has the keyboard where there is nothing to act on, and then a ring would only frame a message. */
+.content:focus-visible {
+  outline: none;
 }
 
-.outline > div {
-  display: flex;
-  align-items: center;
-  height: var(--row-height);
-  gap: 12px;
+/*
+ * A message stands at the same height with and without a bar above it: as much as is above
+ * the place where it begins is left free below it, as far as there is room.
+ */
+.content[data-message] {
+  --above: 26px;
 }
 
-.block {
-  height: 12px;
-  border-radius: 6px;
-  background: var(--surface-track);
+.content[data-message][data-bar] {
+  --above: 98px;
 }
 
-@keyframes appear {
-  from {
-    opacity: 0;
-  }
+.content[data-message]::after {
+  flex: 0 1 var(--above);
+  content: "";
 }
 
 /* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
@@ -78,5 +77,13 @@
 
   .bar {
     margin: 6px -10px;
+  }
+
+  .content[data-message] {
+    --above: 22px;
+  }
+
+  .content[data-message][data-bar] {
+    --above: 78px;
   }
 }

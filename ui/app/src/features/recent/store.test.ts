@@ -32,7 +32,7 @@ async function start({ keeps = true, count = 3 } = {}) {
   const loading = loadSettings();
   await settled();
   await loading;
-  const recent = await import("./store");
+  const recent = { ...(await import("./store")), ...(await import("./state")) };
   return { host, state, recent, setSetting };
 }
 
@@ -79,4 +79,23 @@ test("an answer that is older than another one does not replace it", async () =>
   host.changed();
   await settled();
   expect(recent.useRecent.getState().files).toHaveLength(2);
+});
+
+test("a list that is not on screen is only read when someone comes back", async () => {
+  const { recent, state, host } = await start();
+  const place = { kind: "recent" } as const;
+  recent.enterRecent(place);
+  await settled();
+  recent.leaveRecent(place, 0);
+  const before = host.sent("library.recent").length;
+  state.files = files(5);
+  host.changed();
+  host.changed();
+  await settled();
+  expect(host.sent("library.recent")).toHaveLength(before);
+  recent.enterRecent(place);
+  await settled();
+  // Files and folders, once each.
+  expect(host.sent("library.recent")).toHaveLength(before + 2);
+  expect(recent.useRecent.getState().total).toBe(5);
 });

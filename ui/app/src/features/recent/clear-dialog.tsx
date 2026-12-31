@@ -4,19 +4,13 @@ import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { showError } from "../../core/notice";
 import { now } from "../../core/params";
+import { dropRemoved } from "../home/forget";
 import css from "./clear-dialog.module.css";
-import { askToClear, useRecent } from "./store";
+import { startOf } from "./periods";
+import { askToClear, useRecent } from "./state";
 
 const RANGES = ["all", "lastHour", "today", "last7Days"] as const;
 type Range = (typeof RANGES)[number];
-
-/** Where a range begins, counted back from now. `null` for everything. */
-export function startOf(range: Range, time: Date): number | null {
-  if (range === "lastHour") return time.getTime() - 3_600_000;
-  const day = new Date(time.getFullYear(), time.getMonth(), time.getDate());
-  if (range === "today") return day.getTime();
-  return range === "last7Days" ? time.getTime() - 7 * 86_400_000 : null;
-}
 
 export function ClearDialog() {
   const { t } = useText();
@@ -30,8 +24,8 @@ export function ClearDialog() {
   }
   const clear = () => {
     askToClear(false);
-    const sinceMs = startOf(range, now());
-    call("library.clearRecent", sinceMs === null ? {} : { sinceMs }).catch(showError);
+    const params = range === "all" ? {} : { sinceMs: startOf(range, now()) };
+    call("library.clearRecent", params).then(dropRemoved, showError);
   };
   return (
     <Dialog

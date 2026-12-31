@@ -3,6 +3,10 @@ import { breadcrumbsOf } from "../folder/path";
 /** Windows ignores the letter case of paths. */
 export const pathKey = (path: string): string => path.replace(/\\+$/, "").toLowerCase();
 
+/** Whether a path is one of these. */
+export const isAmong = (path: string, paths: readonly string[]): boolean =>
+  paths.some((each) => pathKey(each) === pathKey(path));
+
 /** Whether a path is one of these folders or lies somewhere below one. */
 export function isInside(path: string, folders: readonly string[]): boolean {
   const own = `${pathKey(path)}\\`;

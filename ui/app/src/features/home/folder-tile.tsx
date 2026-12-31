@@ -5,6 +5,7 @@ import { useText } from "../../core/environment";
 import { summaries, visuals } from "./answers";
 import css from "./folder-tile.module.css";
 import { useAnswer } from "./lookup";
+import { Block } from "./outlines";
 import { nameParts } from "./paths";
 import { Picture } from "./picture";
 
@@ -70,6 +71,20 @@ export function FolderTile({ path, width, low = false }: Props) {
           <FileName name={nameParts(path, true).name} />
         </span>
         <span className={css.count}>{found && number(found.items)}</span>
+      </span>
+    </>
+  );
+}
+
+/** Has the size of the tile and stands in its place while its folder is not known. */
+export function FolderOutline({ low = false }: { low?: boolean }) {
+  return (
+    <>
+      <span className={css.art} data-low={low || undefined}>
+        <Block className={css.outline} />
+      </span>
+      <span className={css.text} data-outline>
+        <Block width="46%" />
       </span>
     </>
   );

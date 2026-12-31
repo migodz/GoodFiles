@@ -1,5 +1,37 @@
-.grid {
+/* Wide enough for the longest time of use: `12 月 28 日 22:48`, `Nov 28, 10:48 PM`. */
+.grid,
+.outline {
+  --time-width: 112px;
+
   flex: none;
+}
+
+:is(.grid, .outline):lang(en) {
+  --time-width: 120px;
+}
+
+/* `2026 年 12 月 28 日`. */
+.grid[data-years]:lang(zh) {
+  --time-width: 132px;
+}
+
+.outline {
+  animation:
+    appear var(--motion-slow) var(--motion-ease-out),
+    pulse var(--motion-pulse) ease-in-out var(--motion-slow) infinite;
+  pointer-events: none;
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.55;
+  }
 }
 
 .grid:focus-visible {
@@ -8,7 +40,7 @@
 
 .folders {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 264px));
   margin-bottom: 20px;
   gap: 16px;
 }
@@ -40,7 +72,7 @@
   background: var(--surface-content);
 }
 
-.columns > * {
+.columns > [class] {
   color: var(--text-tertiary);
   font-size: var(--text-size-caption);
 }
@@ -165,13 +197,54 @@
 }
 
 .time {
-  width: 112px;
+  width: var(--time-width);
   font-variant-numeric: tabular-nums;
   text-align: right;
 }
 
-/* A drawing has no edge of its own there. */
+/* A line where rows go below what stays at the top. */
+[data-covers]::after {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: var(--line);
+  content: "";
+}
+
+.outline :is(.location, .time) {
+  display: flex;
+  align-items: center;
+  height: 20px;
+}
+
+.outline .time {
+  justify-content: flex-end;
+}
+
+/* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
+@media (max-height: 799px) {
+  .folders {
+    margin-bottom: 10px;
+  }
+
+  .folder {
+    --tile-gap: 7px;
+  }
+}
+
+/* A drawing has no edge of its own there. One ring is enough, and its own would stay. */
 @media (forced-colors: active) {
+  .folder[aria-selected="true"],
+  .grid[data-keyboard]:focus .folder[data-current] {
+    --tile-ring: none;
+  }
+
+  [data-covers]::after {
+    background: CanvasText;
+  }
+
   .folder[aria-selected="true"],
   .grid[data-keyboard]:focus .folder[data-current] {
     outline: 2px solid Highlight;

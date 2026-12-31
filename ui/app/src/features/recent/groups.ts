@@ -2,6 +2,7 @@
 import type { FileKind, RecentItem } from "@goodfiles/contracts";
 import { dayNumber } from "../home/dates";
 import { pathKey } from "../home/paths";
+import { startOf } from "./periods";
 
 const GROUPS = [
   "future",
@@ -59,21 +60,20 @@ const TYPE_OF: Partial<Record<FileKind, TypeId>> = {
 const typeOf = ({ folder, kind }: RecentItem): TypeId =>
   folder ? "folders" : (TYPE_OF[kind] ?? "other");
 
-/** Days back from today that each choice reaches. */
-export const PERIODS = { today: 0, last7Days: 6, last30Days: 29 } as const;
-export type PeriodId = keyof typeof PERIODS;
+export const PERIODS = ["today", "last7Days", "last30Days"] as const;
+export type PeriodId = (typeof PERIODS)[number];
 
 export interface Filter {
   /** Any of these. None means all. */
   types: ReadonlySet<TypeId>;
   period: PeriodId | null;
 }
-export const noFilter: Filter = { types: new Set(), period: null };
 export const isFiltering = ({ types, period }: Filter): boolean =>
   types.size > 0 || period !== null;
 
-const isInPeriod = (item: RecentItem, period: PeriodId | null, today: Date) =>
-  period === null || dayNumber(today) - dayNumber(new Date(item.openedMs)) <= PERIODS[period];
+/** When the chosen period began. */
+const beginOf = (period: PeriodId | null, now: Date) =>
+  period === null ? 0 : startOf(period, now);
 
 /** How many of each type there are, whatever types are chosen. */
 export function countTypes(
@@ -81,9 +81,10 @@ export function countTypes(
   period: PeriodId | null,
   today: Date,
 ): ReadonlyMap<TypeId, number> {
+  const begin = beginOf(period, today);
   const counts = new Map<TypeId, number>();
   for (const item of items) {
-    if (!isInPeriod(item, period, today)) continue;
+    if (item.openedMs < begin) continue;
     const type = typeOf(item);
     counts.set(type, (counts.get(type) ?? 0) + 1);
   }
@@ -123,8 +124,9 @@ export function arrange(
   closed: ReadonlySet<GroupId>,
   today: Date,
 ): Arrangement {
+  const begin = beginOf(period, today);
   const passes = (item: RecentItem) =>
-    (types.size === 0 || types.has(typeOf(item))) && isInPeriod(item, period, today);
+    (types.size === 0 || types.has(typeOf(item))) && item.openedMs >= begin;
   const folders = all.folders.filter(passes);
   const files = all.files.filter(passes);
   const byGroup = Map.groupBy(files, ({ openedMs }) => groupOf(new Date(openedMs), today));

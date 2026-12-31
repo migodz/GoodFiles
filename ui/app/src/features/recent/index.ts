@@ -1,4 +1,5 @@
 import {
+  ArrowClockwise,
   Clock,
   Eraser,
   FolderSimple,
@@ -9,8 +10,7 @@ import {
 import { defineFeature } from "../../core/feature";
 import { activeTab, navigate, placeOf } from "../../core/navigation";
 import { startParams } from "../../core/params";
-import { lazyPage } from "../home/lazy-page";
-import { forget, openLocation } from "../home/open";
+import { lazyPart } from "../home/lazy-part";
 import {
   askToClear,
   clearSelection,
@@ -18,9 +18,9 @@ import {
   selectAll,
   selectedItems,
   useRecent,
-} from "./store";
+} from "./state";
 
-const page = lazyPage(async () => (await import("./page")).RecentPage);
+const page = lazyPart(async () => (await import("./page")).RecentPage);
 
 const { getState } = useRecent;
 const watch = [useRecent];
@@ -32,7 +32,7 @@ const selectedFile = () => {
 
 export default defineFeature({
   id: "recent",
-  pages: { recent: page.Page },
+  pages: { recent: page.Part },
   commands: [
     {
       id: "recent.open",
@@ -40,11 +40,19 @@ export default defineFeature({
       run: () => navigate.to({ kind: "recent" }),
     },
     {
+      id: "recent.refresh",
+      icon: ArrowClockwise,
+      shortcuts: ["F5"],
+      watch,
+      enabled: () => getState().open,
+      run: async () => (await import("./store")).refreshRecent(),
+    },
+    {
       id: "recent.openLocation",
       icon: FolderSimple,
       watch,
       enabled: () => selectedFile() !== null,
-      run: () => openLocation(selectedFile()?.path ?? ""),
+      run: async () => (await import("../home/open")).openLocation(selectedFile()?.path ?? ""),
     },
     {
       id: "recent.selectAll",
@@ -69,7 +77,10 @@ export default defineFeature({
       shortcuts: ["Delete", "Ctrl+D"],
       watch,
       enabled: hasSelection,
-      run: () => forget(selectedItems().map(({ path }) => path)),
+      run: async () => {
+        const paths = selectedItems().map(({ path }) => path);
+        await (await import("../home/forget")).forget(paths);
+      },
     },
     {
       id: "recent.clear",

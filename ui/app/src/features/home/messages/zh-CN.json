@@ -1,6 +1,9 @@
 {
+  "home.checking": "正在检查连接",
   "home.command.open": "转到主页",
+  "home.command.refresh": "刷新主页",
   "home.driveFree": "可用 {free}，共 {total}",
+  "home.failedHint": "请重试；如果问题仍然存在，请重新启动 GoodFiles。",
   "home.fileContext": "{folder}，{date}",
   "home.find": "查找此文件",
   "home.folders": "常用文件夹",

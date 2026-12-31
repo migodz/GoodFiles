@@ -1,10 +1,8 @@
 // What can be done with files and folders that stand on a page outside of their own folder.
 import { call } from "../../core/bridge";
 import { folderName, navigate, useNavigation } from "../../core/navigation";
-import { notify } from "../../core/notice";
 import { parentFolder } from "../command-bar/place-text";
 import { select, useFolder } from "../folder/store";
-import { announce } from "./announcer";
 import { pathKey } from "./paths";
 
 export interface Item {
@@ -57,21 +55,4 @@ export function openLocation(path: string): void {
       select(listing.rowOf(id), "only", true);
   };
   looking = useFolder.subscribe(look);
-}
-
-/** Removes only the records. The files stay where they are. */
-export async function forget(paths: readonly string[]): Promise<void> {
-  const { forgotten } = await call("library.forgetRecent", { paths: [...paths] });
-  const count = paths.length;
-  const restore = async () => {
-    if (forgotten === null) return;
-    await call("library.restoreRecent", { forgotten });
-    announce("home.restored", { count });
-  };
-  notify({
-    kind: "success",
-    text: "home.removed",
-    values: { count },
-    ...(forgotten !== null && { action: { text: "home.undo", run: restore } }),
-  });
 }

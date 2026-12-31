@@ -1,14 +1,6 @@
 import type { Location, RecentItem } from "@goodfiles/contracts";
-import {
-  Button,
-  CapacityBar,
-  FileName,
-  Menu,
-  MenuButton,
-  type MenuEntry,
-  tip,
-} from "@goodfiles/kit";
-import { CaretRight, EyeSlash, X } from "@phosphor-icons/react";
+import { Button, CapacityBar, FileName, Opener, tip } from "@goodfiles/kit";
+import { CaretRight } from "@phosphor-icons/react";
 import {
   type FocusEvent,
   type KeyboardEvent,
@@ -20,21 +12,22 @@ import {
   useRef,
   useState,
 } from "react";
-import { tidyEntries } from "../../core/command-items";
 import { useText } from "../../core/environment";
 import { usesKeyboard } from "../../core/focus";
 import { loadLocations, useLocations } from "../../core/locations";
-import { folderName, navigate, type Place } from "../../core/navigation";
+import { navigate, type Place } from "../../core/navigation";
 import { showError } from "../../core/notice";
 import { locationIcon } from "../frame/place";
-import { details, renewAnswers } from "./answers";
+import { details, isMissing, renewAnswers } from "./answers";
 import { inlineDate, useToday } from "./dates";
 import { FileStage } from "./file-stage";
-import { FolderTile } from "./folder-tile";
+import { FolderOutline, FolderTile } from "./folder-tile";
 import { PATIENCE_MS, useAfter, useWidth } from "./hooks";
-import { isMissing, itemEntries } from "./item-menu";
+import { lazyPart, useLoadLater } from "./lazy-part";
 import { useAnswer } from "./lookup";
-import { forget, type Item, openInNewTab, openItems } from "./open";
+import type { OpenMenu } from "./menu";
+import { type Item, openInNewTab, openItems } from "./open";
+import { Block, Outlines } from "./outlines";
 import css from "./page.module.css";
 import { PageFrame } from "./page-frame";
 import { foldersAbove, nameParts, pathKey } from "./paths";
@@ -45,22 +38,14 @@ import {
   MOST_RECENT,
   retryFolders,
   retryRecent,
-  setFolderShown,
   shownFolders,
   useHome,
-  useKeepsRecent,
 } from "./store";
 
 /** Where the keyboard is, and whether that item is also selected. */
 interface Position {
   key: string | null;
   selected: boolean;
-}
-
-interface OpenMenu {
-  key: string;
-  item: Item;
-  anchor: { x: number; y: number };
 }
 
 /** Where the reader was, by history entry. */
@@ -70,12 +55,14 @@ const VIEW_ALL = "all";
 const MANAGE = "manage";
 const isCard = (key: string | null) => key !== null && key !== VIEW_ALL && key !== MANAGE;
 
+const cardMenu = lazyPart(async () => (await import("./menu")).CardMenu);
+const manageMenu = lazyPart(async () => (await import("./menu")).ManageMenu);
+
 const ARROWS = /^(Arrow(Up|Down|Left|Right)|Home|End)$/;
 
 export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> }) {
   const { t } = useText();
   const home = useHome();
-  const keeps = useKeepsRecent();
   const { items: locations, loaded: locationsLoaded, error: locationsError } = useLocations();
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
@@ -87,6 +74,7 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
   const [keyboard, setKeyboard] = useState(usesKeyboard);
   const [menu, setMenu] = useState<OpenMenu | null>(null);
   useToday();
+  useLoadLater([cardMenu, manageMenu]);
 
   useLayoutEffect(() => {
     const leave = enterHome();
@@ -101,7 +89,7 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
     folders: columnsIn(width, 140, 18, MOST_FOLDERS),
     locations: columnsIn(width, 280, 18, 3),
   };
-  const { recent, recentFailed, folders, foldersFailed, hidden } = home;
+  const { keeps, recent, recentFailed, folders, foldersFailed, hidden } = home;
   const files = useMemo(
     () => (keeps ? (recent ?? []).slice(0, across.recent) : []),
     [keeps, recent, across.recent],
@@ -193,6 +181,8 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
     return () => void visits.set(place, { top: view?.scrollTop ?? 0, position: latest.current });
   }, [place]);
 
+  const keyAt = (event: { target: EventTarget }) =>
+    (event.target as Element).closest<HTMLElement>("[data-key]")?.dataset.key ?? null;
   const itemOf = (key: string | null): Item | null => {
     const path = elementOf(key)?.dataset.path;
     return key && path ? { path, folder: !key.startsWith("file:") } : null;
@@ -206,13 +196,21 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
   const open = (key: string | null) => {
     const item = itemOf(key);
     // What is gone cannot be opened, but it can be looked for.
-    if (item && isMissing(item)) openMenu(key);
+    if (item && isMissing(item.path)) openMenu(key);
     else if (item) openItems([item]).catch(showError);
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.altKey || event.ctrlKey || event.metaKey || current === null) return;
+    // Other buttons, such as the one that tries again, use their keys themselves.
+    if (keyAt(event) === null || current === null || event.altKey || event.metaKey) return;
     const card = isCard(current);
+    if (event.ctrlKey) {
+      const item = event.shiftKey && event.key === "Enter" ? itemOf(current) : null;
+      if (!item?.folder) return;
+      event.preventDefault();
+      if (!event.repeat) openInNewTab(item.path);
+      return;
+    }
     if (event.key === "Enter" && card) {
       event.preventDefault();
       if (!event.repeat && (keyboard || selected)) open(current);
@@ -235,8 +233,6 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
       } else elementOf(next)?.scrollIntoView({ block: "nearest" });
     }
   };
-  const keyAt = (event: { target: EventTarget }) =>
-    (event.target as Element).closest<HTMLElement>("[data-key]")?.dataset.key ?? null;
   const onFocus = (event: FocusEvent) => {
     setKeyboard(usesKeyboard());
     const key = keyAt(event);
@@ -317,14 +313,26 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
             {(id) => {
               if (!keeps) return <Note title={t("home.recentOff")}>{t("home.recentOffHint")}</Note>;
               if (recentFailed)
-                return <Note title={t("home.recentFailed")} onRetry={retryRecent} />;
+                return (
+                  <Note title={t("home.recentFailed")} onRetry={retryRecent}>
+                    {t("home.failedHint")}
+                  </Note>
+                );
               if (recent?.length === 0)
                 return <Note title={t("home.recentEmpty")}>{t("home.recentEmptyHint")}</Note>;
               if (!recent) {
-                return <Outlines count={across.recent} className={css.files} each={css.file} />;
+                return (
+                  <Outlines count={across.recent} className={css.files} each={css.file}>
+                    <Block className={css.stageOutline} />
+                    <span className={css.text}>
+                      <Block line width="62%" />
+                      <Block line width="44%" />
+                    </span>
+                  </Outlines>
+                );
               }
               return (
-                <div role="listbox" aria-labelledby={id} className={css.files}>
+                <div {...listOf(id)} className={css.files}>
                   {files.map((file) => (
                     <FileCard
                       key={file.path}
@@ -348,14 +356,27 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
               >
                 {(id) => {
                   if (foldersFailed) {
-                    return <Note title={t("home.foldersFailed")} low onRetry={retryFolders} />;
+                    return (
+                      <Note title={t("home.foldersFailed")} low onRetry={retryFolders}>
+                        {t("home.failedHint")}
+                      </Note>
+                    );
                   }
                   if (!known) {
-                    const count = across.folders;
-                    return <Outlines count={count} className={css.folders} each={css.folder} />;
+                    // As many as there can be, so that nothing below has to move for a second row.
+                    return (
+                      <Outlines
+                        waited
+                        count={MOST_FOLDERS}
+                        className={css.folders}
+                        each={css.folder}
+                      >
+                        <FolderOutline />
+                      </Outlines>
+                    );
                   }
                   return (
-                    <div role="listbox" aria-labelledby={id} className={css.folders}>
+                    <div {...listOf(id)} className={css.folders}>
                       {shown.map((path) => (
                         <div
                           key={path}
@@ -373,11 +394,9 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
             {locationsError ? (
               <Section title={t("home.locations")}>
                 {() => (
-                  <Note
-                    title={t("home.locationsFailed")}
-                    low
-                    onRetry={() => void loadLocations()}
-                  />
+                  <Note title={t("home.locationsFailed")} low onRetry={() => void loadLocations()}>
+                    {t("home.failedHint")}
+                  </Note>
                 )}
               </Section>
             ) : (
@@ -385,7 +404,7 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
               locations.length > 0 && (
                 <Section title={t("home.locations")}>
                   {(id) => (
-                    <div role="listbox" aria-labelledby={id} className={css.locations}>
+                    <div {...listOf(id)} className={css.locations}>
                       {locations.map((location) => (
                         <LocationCard
                           key={location.path}
@@ -401,52 +420,17 @@ export function HomePage({ place }: { place: Extract<Place, { kind: "home" }> })
           </>
         )}
       </div>
-      {menu && (
-        <Menu
-          label={folderName(menu.item.path)}
-          anchor={menu.anchor}
-          entries={menuEntries(menu, t)}
-          onClose={() => setMenu(null)}
-        />
-      )}
+      {menu && <cardMenu.Part menu={menu} onClose={() => setMenu(null)} />}
     </PageFrame>
   );
 }
 
-function menuEntries({ key, item }: OpenMenu, t: (key: string) => string): MenuEntry[] {
-  return tidyEntries([
-    ...itemEntries([item], t),
-    "divider",
-    key.startsWith("folder:") && {
-      id: "hide",
-      label: t("home.hideFromHome"),
-      icon: EyeSlash,
-      onSelect: () => void setFolderShown(item.path, false),
-    },
-    !item.folder && {
-      id: "remove",
-      label: t("home.removeFromRecent"),
-      icon: X,
-      onSelect: () => void forget([item.path]).catch(showError),
-    },
-  ]);
-}
-
-/** Stand where the cards will be. They can only be seen when those take long. */
-function Outlines(props: {
-  count: number;
-  className: string | undefined;
-  each: string | undefined;
-}) {
-  return (
-    <div className={props.className} aria-hidden="true">
-      {Array.from({ length: props.count }, (_, index) => (
-        // biome-ignore lint/suspicious/noArrayIndexKey: they are all the same
-        <div key={index} className={`${props.each} ${css.outline}`} />
-      ))}
-    </div>
-  );
-}
+/** Cards stand side by side, also for what floats beside them, such as a tooltip. */
+const listOf = (title: string) => ({
+  role: "listbox",
+  "aria-orientation": "horizontal" as const,
+  "aria-labelledby": title,
+});
 
 function Section(props: {
   title: string;
@@ -479,29 +463,12 @@ function Note(props: { title: string; low?: boolean; children?: ReactNode; onRet
 
 function Manage({ stop, shown }: { stop: object; shown: readonly string[] }) {
   const { t } = useText();
-  const { folders, hidden } = useHome();
-  const isIn = (path: string, list: readonly string[]) =>
-    list.some((each) => pathKey(each) === pathKey(path));
-  const candidates = folders ?? [];
-  // Each stays at its place in the menu when it is hidden or shown again.
-  const listed = [
-    ...candidates.filter((path) => isIn(path, shown) || isIn(path, hidden)),
-    ...hidden.filter((path) => !isIn(path, candidates)),
-  ];
-  const title = t("home.manageFrequent");
   return (
-    <MenuButton
-      label={title}
-      entries={[
-        { heading: title },
-        ...listed.map((path) => ({
-          id: path,
-          label: folderName(path),
-          several: "box" as const,
-          checked: !isIn(path, hidden),
-          onSelect: () => void setFolderShown(path, isIn(path, useHome.getState().hidden)),
-        })),
-      ]}
+    <Opener
+      kind="menu"
+      content={({ anchor, byKey, onClose }) => (
+        <manageMenu.Part shown={shown} anchor={anchor} byKey={byKey} onClose={onClose} />
+      )}
     >
       {(trigger) => (
         // Arrow keys go on to the next row, as everywhere on the page.
@@ -509,7 +476,7 @@ function Manage({ stop, shown }: { stop: object; shown: readonly string[] }) {
           {t("home.manage")}
         </button>
       )}
-    </MenuButton>
+    </Opener>
   );
 }
 
@@ -557,7 +524,7 @@ function LocationCard({ location, card }: { location: Location; card: object }) 
       <span className={css.quiet}>
         {known
           ? t("home.driveFree", { free: bytes(freeBytes), total: bytes(totalBytes) })
-          : !online && !checking && t("home.notConnected")}
+          : !online && t(checking ? "home.checking" : "home.notConnected")}
       </span>
     </div>
   );

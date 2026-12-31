@@ -15,15 +15,28 @@ export function inlineDate(date: Date, { t, time, day }: Translator): string {
   return day(date, date.getFullYear() !== today.getFullYear());
 }
 
+/** Tells every midnight which day it is now. Returns how to stop it. */
+export function watchDay(changed: (day: number) => void): () => void {
+  let timer: ReturnType<typeof setTimeout>;
+  const wait = () => {
+    const time = now();
+    const midnight = new Date(time.getFullYear(), time.getMonth(), time.getDate() + 1);
+    timer = setTimeout(
+      () => {
+        changed(dayNumber(now()));
+        // The clock may have been put back, and midnight is still to come.
+        wait();
+      },
+      +midnight - +time + 50,
+    );
+  };
+  wait();
+  return () => clearTimeout(timer);
+}
+
 /** The current day as a number. Draws again at midnight, when today becomes yesterday. */
 export function useToday(): number {
   const [today, setToday] = useState(() => dayNumber(now()));
-  // biome-ignore lint/correctness/useExhaustiveDependencies: waits for the next midnight each time
-  useEffect(() => {
-    const time = now();
-    const midnight = new Date(time.getFullYear(), time.getMonth(), time.getDate() + 1);
-    const timer = setTimeout(() => setToday(dayNumber(now())), +midnight - +time + 50);
-    return () => clearTimeout(timer);
-  }, [today]);
+  useEffect(() => watchDay(setToday), []);
   return today;
 }

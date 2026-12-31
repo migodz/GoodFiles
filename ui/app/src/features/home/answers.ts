@@ -8,6 +8,7 @@ import { pathKey, rootOf } from "./paths";
 /** The picture of a file. Without one, its type icon stays. */
 export const visuals = createLookup<VisualInfo>({
   group: rootOf,
+  stops: true,
   ask: async (paths, left) => {
     const items = paths.map((path) => ({ kind: "path" as const, path }));
     const found = await askUntil(
@@ -34,7 +35,17 @@ export const summaries = createLookup<Summary>({
   failed: (error) => ({ error: error instanceof HostError ? error.info.code : "internal" }),
 });
 
+const ALL = [visuals, details, summaries];
+
 /** A page is left. The next one asks again, because files change meanwhile. */
 export function renewAnswers(): void {
-  for (const answers of [visuals, details, summaries]) answers.renew();
+  for (const answers of ALL) answers.renew();
 }
+
+/** Asks again for everything that is on screen. */
+export function refreshAnswers(): void {
+  for (const answers of ALL) answers.refresh();
+}
+
+export const isMissing = (path: string): boolean =>
+  details.answers.getState()[path]?.state === "missing";

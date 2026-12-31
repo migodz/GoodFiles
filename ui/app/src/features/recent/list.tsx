@@ -1,7 +1,7 @@
 import type { RecentItem } from "@goodfiles/contracts";
-import { FileGlyph, FileName, Menu, tip, VirtualRows } from "@goodfiles/kit";
+import { FileGlyph, FileName, tip, VirtualRows } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
-import { CaretDown, FileDashed, X } from "@phosphor-icons/react";
+import { CaretDown, FileDashed } from "@phosphor-icons/react";
 import {
   type KeyboardEvent,
   type MouseEvent,
@@ -14,39 +14,36 @@ import {
   useSyncExternalStore,
 } from "react";
 import { flushSync } from "react-dom";
-import { commandEntry, tidyEntries } from "../../core/command-items";
 import { useText } from "../../core/environment";
 import { usesKeyboard } from "../../core/focus";
 import { showError } from "../../core/notice";
 import { now } from "../../core/params";
 import { fullDate } from "../command-bar/place-text";
-import { details, visuals } from "../home/answers";
+import { details, isMissing, visuals } from "../home/answers";
 import { dayNumber } from "../home/dates";
-import { FolderTile } from "../home/folder-tile";
-import { isMissing, itemEntries } from "../home/item-menu";
+import { FolderOutline, FolderTile } from "../home/folder-tile";
+import { lazyPart } from "../home/lazy-part";
 import { useAnswer } from "../home/lookup";
 import { openInNewTab, openItems } from "../home/open";
+import { Block } from "../home/outlines";
 import { foldersAbove, nameParts } from "../home/paths";
 import { Picture } from "../home/picture";
-import { type Group, groupKey, keyOf } from "./groups";
+import { type Group, type GroupId, groupKey, keyOf } from "./groups";
 import css from "./list.module.css";
-import {
-  clearSelection,
-  currentLine,
-  type SelectHow,
-  select,
-  selectedItems,
-  selectGroup,
-  setKeyboard,
-  toggleGroup,
-  useRecent,
-} from "./store";
+import { clearSelection, currentLine, type RecentState, selectedItems, useRecent } from "./state";
+import { type SelectHow, select, selectGroup, setKeyboard, toggleGroup } from "./store";
+
+export const recentMenu = lazyPart(async () => (await import("./menu")).RecentMenu);
 
 const compactQuery = matchMedia(`(max-height: ${tokens.layout.compactHeight - 1}px)`);
 const watchCompact = (changed: () => void) => {
   compactQuery.addEventListener("change", changed);
   return () => compactQuery.removeEventListener("change", changed);
 };
+
+/** Whether the window is so low that rows and folders are too. */
+export const useCompact = (): boolean =>
+  useSyncExternalStore(watchCompact, () => compactQuery.matches);
 
 /** So far outside the visible part, the rows of a group are not drawn. */
 const NEAR = 1000;
@@ -58,10 +55,17 @@ const howOf = (event: MouseEvent): SelectHow =>
 const keyAt = (event: MouseEvent) =>
   (event.target as Element).closest<HTMLElement>("[data-key]")?.dataset.key ?? null;
 
+/** Cards of folders do not grow beyond this in a wide window. */
+const WIDEST = 264;
+const GAP = 16;
+
+const isCurrent = ({ current, view }: RecentState, key: string) =>
+  key === (current ?? view.lines[0]?.key);
+
 /** Opens what is selected, or shows what can be done when that is a file that is gone. */
 function open(showMenu: () => void): void {
   const items = selectedItems();
-  const there = items.filter((item) => !isMissing(item));
+  const there = items.filter(({ path }) => !isMissing(path));
   if (there.length > 0) openItems(there).catch(showError);
   else if (items.length > 0) showMenu();
 }
@@ -74,8 +78,8 @@ export function List({
   width: number;
 }) {
   const { t } = useText();
-  const { view, current, selection, keyboard, reveal } = useRecent();
-  const compact = useSyncExternalStore(watchCompact, () => compactQuery.matches);
+  const { files, view, current, selection, keyboard, reveal } = useRecent();
+  const compact = useCompact();
   const rowHeight = Number.parseInt(tokens.size[compact ? "row-compact" : "row"], 10);
   const grid = useRef<HTMLDivElement>(null);
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null);
@@ -134,6 +138,11 @@ export function List({
     if (event.key === "Enter") {
       event.preventDefault();
       if (event.repeat) return;
+      if (event.ctrlKey && event.shiftKey) {
+        // Each one opens beside the tab on screen, so the last one comes first.
+        for (const each of selectedItems().toReversed()) if (each.folder) openInNewTab(each.path);
+        return;
+      }
       if (!item && group) toggleGroup(group);
       else if (selection.size > 0) open(openMenu);
       else if (keyboard) {
@@ -241,19 +250,28 @@ export function List({
     openMenu(byKey ? undefined : { x: event.clientX, y: event.clientY });
   };
 
-  const isMany = selection.size > 1;
+  const folderRows = view.folders.length > 0 ? 1 : 0;
+  const headRows = folderRows + (view.files > 0 ? 1 : 0);
+  /** Which row of the grid a line stands in. */
+  const rowOf = (key: string) => headRows + (view.at.get(key) ?? 0) - view.folders.length + 1;
+  // The last one is the oldest. The years stay in the column when the filter hides their files.
+  const year = now().getFullYear();
+  const others = [files?.[0], files?.at(-1)].some(
+    (item) => item && new Date(item.openedMs).getFullYear() !== year,
+  );
   return (
     <div
       ref={grid}
       role="grid"
       aria-label={t("recent.title")}
-      aria-rowcount={view.lines.length - Math.max(view.folders.length - 1, 0) + 1}
+      aria-rowcount={headRows + view.lines.length - view.folders.length}
       aria-multiselectable="true"
       aria-activedescendant={here && idOf(here)}
       tabIndex={0}
       className={css.grid}
       data-page-focus
       data-keyboard={keyboard || undefined}
+      data-years={others || undefined}
       onKeyDown={onKeyDown}
       onFocus={() => usesKeyboard() && setKeyboard(true)}
       onMouseDown={onMouseDown}
@@ -263,27 +281,20 @@ export function List({
       onContextMenu={onContextMenu}
     >
       {view.folders.length > 0 && (
-        <div role="row" className={css.folders}>
-          {view.folders.map((item) => {
-            const key = keyOf(item);
-            return (
-              <div
-                key={key}
-                id={idOf(key)}
-                data-key={key}
-                role="gridcell"
-                aria-selected={selection.has(key)}
-                data-current={key === here || undefined}
-                className={css.folder}
-              >
-                <FolderTile path={item.path} width={(width + 16) / 4 - 16} low={compact} />
-              </div>
-            );
-          })}
+        <div role="row" aria-rowindex={1} className={css.folders}>
+          {view.folders.map((item) => (
+            <FolderCard
+              key={keyOf(item)}
+              path={item.path}
+              line={keyOf(item)}
+              width={Math.min((width + GAP) / 4 - GAP, WIDEST)}
+              low={compact}
+            />
+          ))}
         </div>
       )}
       {view.files > 0 && (
-        <div role="row" className={css.columns}>
+        <div role="row" aria-rowindex={headRows} className={css.columns} data-sticky>
           <span role="columnheader" className={css.name}>
             {t("recent.filesSummary", { count: view.files })}
           </span>
@@ -300,64 +311,80 @@ export function List({
           key={group.id}
           group={group}
           rowHeight={rowHeight}
-          here={here}
-          selection={selection}
-          many={isMany}
+          row={rowOf(groupKey(group.id))}
         />
       ))}
-      {menu && (
-        <Menu
-          label={t("recent.title")}
-          anchor={menu}
-          entries={tidyEntries([
-            ...itemEntries(selectedItems(), t),
-            "divider",
-            commandEntry("recent.forget", t, { label: t("recent.remove"), icon: X }),
-          ])}
-          onClose={() => setMenu(null)}
-        />
-      )}
+      {menu && <recentMenu.Part anchor={menu} onClose={() => setMenu(null)} />}
     </div>
   );
+}
+
+interface CardProps {
+  path: string;
+  /** Its key among the lines. */
+  line: string;
+  width: number;
+  low: boolean;
+}
+
+const FolderCard = memo(function FolderCard({ path, line, width, low }: CardProps) {
+  const selected = useRecent(({ selection }) => selection.has(line));
+  const current = useRecent((state) => isCurrent(state, line));
+  return (
+    <div
+      id={idOf(line)}
+      data-key={line}
+      role="gridcell"
+      aria-selected={selected}
+      data-current={current || undefined}
+      className={css.folder}
+    >
+      <FolderTile path={path} width={width} low={low} />
+    </div>
+  );
+});
+
+/** Which file of a group the keyboard is at, or -1. */
+function currentIn({ current, view }: RecentState, id: GroupId): number {
+  const at = view.at.get(current ?? "") ?? -1;
+  const line = view.lines[at];
+  return line?.item && line.group === id ? at - (view.at.get(groupKey(id)) ?? 0) - 1 : -1;
 }
 
 interface GroupProps {
   group: Group;
   rowHeight: number;
-  here: string | undefined;
-  selection: ReadonlySet<string>;
-  /** Several items are selected. */
-  many: boolean;
+  /** Which row of the grid its heading is. */
+  row: number;
 }
 
-function GroupPart({ group, rowHeight, here, selection, many }: GroupProps) {
+/** What is selected changes only the rows that it is about. */
+const GroupPart = memo(function GroupPart({ group, rowHeight, row }: GroupProps) {
   const { t, number } = useText();
   const { id, items, open } = group;
   const key = groupKey(id);
   const rows = useRef<HTMLDivElement>(null);
   const near = useNear(rows);
+  const here = useRecent((state) => isCurrent(state, key));
+  // Screen readers are told that the keyboard is there, so it is there also when out of sight.
+  const kept = useRecent((state) => currentIn(state, id));
   const renderRow = useCallback(
     (index: number) => {
       const item = items[index];
-      if (!item) return null;
-      const isOn = (at: number) => {
-        const other = items[at];
-        return other !== undefined && selection.has(keyOf(other));
-      };
-      const on = isOn(index);
+      const [above, below] = [items[index - 1], items[index + 1]];
       return (
-        <Row
-          key={item.path}
-          item={item}
-          current={keyOf(item) === here}
-          selected={on}
-          many={on && many}
-          above={on && isOn(index - 1)}
-          below={on && isOn(index + 1)}
-        />
+        item && (
+          <Row
+            key={item.path}
+            item={item}
+            row={row + index + 1}
+            above={above && keyOf(above)}
+            below={below && keyOf(below)}
+          />
+        )
       );
     },
-    [items, selection, here, many],
+    [items, row],
   );
   return (
     <div role="rowgroup" aria-label={t(`recent.${id}`)}>
@@ -365,9 +392,11 @@ function GroupPart({ group, rowHeight, here, selection, many }: GroupProps) {
         id={idOf(key)}
         data-key={key}
         role="row"
+        aria-rowindex={row}
         aria-expanded={open}
-        data-current={key === here || undefined}
+        data-current={here || undefined}
         className={css.heading}
+        data-sticky
       >
         <span role="gridcell">
           <CaretDown size={12} weight="bold" aria-hidden />
@@ -382,12 +411,25 @@ function GroupPart({ group, rowHeight, here, selection, many }: GroupProps) {
           role="presentation"
           style={{ height: items.length * rowHeight }}
         >
-          {near && <VirtualRows count={items.length} rowHeight={rowHeight} renderRow={renderRow} />}
+          {near ? (
+            <VirtualRows
+              count={items.length}
+              rowHeight={rowHeight}
+              renderRow={renderRow}
+              keep={kept < 0 ? undefined : kept}
+            />
+          ) : (
+            kept >= 0 && (
+              <div role="presentation" style={{ paddingTop: kept * rowHeight }}>
+                {renderRow(kept)}
+              </div>
+            )
+          )}
         </div>
       )}
     </div>
   );
-}
+});
 
 /** Whether an element is on screen or close to it. */
 function useNear(element: RefObject<HTMLElement | null>): boolean {
@@ -419,21 +461,28 @@ function useNear(element: RefObject<HTMLElement | null>): boolean {
 
 interface RowProps {
   item: RecentItem;
-  current: boolean;
-  selected: boolean;
-  /** One of several selected rows, and whether it touches the next ones. */
-  many: boolean;
-  above: boolean;
-  below: boolean;
+  /** Which row of the grid it is. */
+  row: number;
+  /** Keys of the rows that it touches. */
+  above: string | undefined;
+  below: string | undefined;
 }
 
-const Row = memo(function Row({ item, current, selected, many, above, below }: RowProps) {
+const Row = memo(function Row({ item, row, above, below }: RowProps) {
+  const key = keyOf(item);
+  const selected = useRecent(({ selection }) => selection.has(key));
+  const current = useRecent((state) => isCurrent(state, key));
+  /** One of several selected rows, and whether the next ones are selected too. */
+  const many = useRecent(({ selection }) => selection.size > 1 && selection.has(key));
+  const isJoined = ({ selection }: RecentState, other: string | undefined) =>
+    other !== undefined && selection.has(key) && selection.has(other);
+  const joinsAbove = useRecent((state) => isJoined(state, above));
+  const joinsBelow = useRecent((state) => isJoined(state, below));
   const text = useText();
   const { t, time, day } = text;
   const { path, kind, openedMs } = item;
   const state = useAnswer(details, path)?.state;
   const missing = state === "missing";
-  const key = keyOf(item);
   const date = new Date(openedMs);
   const age = dayNumber(now()) - dayNumber(date);
   const thisYear = date.getFullYear() === now().getFullYear();
@@ -448,11 +497,12 @@ const Row = memo(function Row({ item, current, selected, many, above, below }: R
       id={idOf(key)}
       data-key={key}
       role="row"
+      aria-rowindex={row}
       aria-selected={selected}
       data-current={current || undefined}
       data-many={many || undefined}
-      data-above={above || undefined}
-      data-below={below || undefined}
+      data-above={joinsAbove || undefined}
+      data-below={joinsBelow || undefined}
       data-away={missing || state === "offline" || undefined}
       className={css.row}
     >
@@ -485,6 +535,55 @@ function Thumbnail({ path }: { path: string }) {
     <Picture visual={visual} width={THUMBNAIL * wide} className={css.thumbnail}>
       <FileGlyph kind="image" size={24} />
     </Picture>
+  );
+}
+
+/** Widths of the names, so that they look like some. */
+const NAMES = [210, 164, 238, 142, 196, 176, 220];
+
+/** Stands where the list will be, with everything in its place. */
+export function Outline() {
+  const low = useCompact();
+  return (
+    <div aria-hidden="true" className={css.outline}>
+      <div className={css.folders}>
+        {[1, 2, 3, 4].map((each) => (
+          <div key={each} className={css.folder}>
+            <FolderOutline low={low} />
+          </div>
+        ))}
+      </div>
+      <div className={css.columns}>
+        <span className={css.name}>
+          <Block width={56} />
+        </span>
+        <span className={css.location}>
+          <Block width={28} />
+        </span>
+        <span className={css.time}>
+          <Block width={48} />
+        </span>
+      </div>
+      <div className={css.heading}>
+        <span>
+          <Block width={64} />
+        </span>
+      </div>
+      {NAMES.map((width, index) => (
+        <div key={width} className={css.row} style={{ opacity: 1 - index * 0.11 }}>
+          <span className={css.name}>
+            <Block className={css.icon} />
+            <Block width={width} />
+          </span>
+          <span className={css.location}>
+            <Block width={120} />
+          </span>
+          <span className={css.time}>
+            <Block width={40} />
+          </span>
+        </div>
+      ))}
+    </div>
   );
 }
 

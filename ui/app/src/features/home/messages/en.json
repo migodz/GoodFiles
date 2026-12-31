@@ -1,6 +1,9 @@
 {
+  "home.checking": "Checking connection",
   "home.command.open": "Go to Home",
+  "home.command.refresh": "Refresh Home",
   "home.driveFree": "{free} free of {total}",
+  "home.failedHint": "Try again. If the problem remains, restart GoodFiles.",
   "home.fileContext": "{folder}, {date}",
   "home.find": "Find this file",
   "home.folders": "Frequent folders",

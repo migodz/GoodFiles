@@ -1,6 +1,8 @@
 import type { FileKind, RecentItem } from "@goodfiles/contracts";
 import { expect, test } from "vitest";
-import { arrange, countTypes, groupOf, noFilter } from "./groups";
+import { arrange, countTypes, groupOf } from "./groups";
+import { startOf } from "./periods";
+import { noFilter } from "./state";
 
 /** A Wednesday. */
 const TODAY = new Date(2026, 11, 30, 11);
@@ -66,5 +68,15 @@ test("the filter keeps any of the types within the period", () => {
     ["folders", 1],
     ["documents", 2],
     ["images", 1],
+  ]);
+});
+
+test("the filter begins where clearing the same period does", () => {
+  const begin = startOf("last7Days", TODAY);
+  const both = [item("D:\\in.txt", new Date(begin)), item("D:\\out.txt", new Date(begin - 1))];
+  const filter = { types: new Set<never>(), period: "last7Days" } as const;
+  expect(keys({ files: both, folders: [] }, filter, new Set(), TODAY)).toEqual([
+    "group:lastWeek",
+    "item:d:\\in.txt",
   ]);
 });

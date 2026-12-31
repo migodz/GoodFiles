@@ -1,13 +1,13 @@
-import { House } from "@phosphor-icons/react";
+import { ArrowClockwise, House } from "@phosphor-icons/react";
 import { call } from "../../core/bridge";
 import { defineFeature } from "../../core/feature";
-import { activeTab, navigate, placeOf } from "../../core/navigation";
+import { activeTab, navigate, placeOf, useNavigation } from "../../core/navigation";
 import { startParams } from "../../core/params";
 import { breadcrumbsOf } from "../folder/path";
 import { useFolder } from "../folder/store";
-import { lazyPage } from "./lazy-page";
+import { lazyPart } from "./lazy-part";
 
-const page = lazyPage(async () => (await import("./page")).HomePage);
+const page = lazyPart(async () => (await import("./page")).HomePage);
 
 /** Only the interface knows which folders are entered. Drives always stand on the page anyway. */
 function recordFolders(): void {
@@ -23,7 +23,7 @@ function recordFolders(): void {
 
 export default defineFeature({
   id: "home",
-  pages: { home: page.Page },
+  pages: { home: page.Part },
   commands: [
     {
       id: "home.open",
@@ -31,12 +31,24 @@ export default defineFeature({
       shortcuts: ["Alt+Home"],
       run: () => navigate.to({ kind: "home" }),
     },
+    {
+      id: "home.refresh",
+      icon: ArrowClockwise,
+      shortcuts: ["F5"],
+      watch: [useNavigation],
+      enabled: () => placeOf(activeTab()).kind === "home",
+      run: async () => (await import("./store")).refreshHome(),
+    },
   ],
   setup() {
     recordFolders();
     const read = () => void page.load().catch(() => undefined);
     const start = startParams.place ?? placeOf(activeTab());
-    if (start.kind === "home") read();
-    else requestIdleCallback(read, { timeout: 2000 });
+    if (start.kind !== "home") requestIdleCallback(read, { timeout: 2000 });
+    else {
+      read();
+      // The page and what it shows arrive together. If this fails, the page tries again.
+      import("./store").then(({ startHome }) => startHome()).catch(() => undefined);
+    }
   },
 });

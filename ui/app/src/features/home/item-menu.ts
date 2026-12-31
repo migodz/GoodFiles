@@ -7,16 +7,13 @@ import { findCommand } from "../../core/commands";
 import { folderName } from "../../core/navigation";
 import { showError } from "../../core/notice";
 import { openCommandBar } from "../command-bar/store";
-import { details } from "./answers";
+import { isMissing } from "./answers";
 import { type Item, openInNewTab, openItems, openLocation } from "./open";
-
-export const isMissing = ({ path }: Item): boolean =>
-  details.answers.getState()[path]?.state === "missing";
 
 export function itemEntries(items: readonly Item[], t: Translator["t"]): (MenuEntry | false)[] {
   const [only] = items;
   const single = items.length === 1 ? only : undefined;
-  if (single && isMissing(single)) {
+  if (single && isMissing(single.path)) {
     return [
       findCommand("search.open") !== undefined && {
         id: "find",
@@ -26,7 +23,7 @@ export function itemEntries(items: readonly Item[], t: Translator["t"]): (MenuEn
       },
     ];
   }
-  const there = items.filter((item) => !isMissing(item));
+  const there = items.filter(({ path }) => !isMissing(path));
   return [
     {
       id: "open",
@@ -40,6 +37,7 @@ export function itemEntries(items: readonly Item[], t: Translator["t"]): (MenuEn
       id: "newTab",
       label: t("home.openInNewTab"),
       icon: Tabs,
+      shortcut: "Ctrl+Shift+Enter",
       onSelect: () => openInNewTab(single.path),
     },
     single?.folder === false && {

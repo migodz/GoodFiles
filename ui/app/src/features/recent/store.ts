@@ -1,67 +1,23 @@
-// The page of recently used files: what it lists, what is selected, and where the keyboard is.
-import type { RecentItem } from "@goodfiles/contracts";
-import { create } from "zustand";
+// Reads what the page of recently used files lists, and moves the keyboard and the selection.
 import { call, on } from "../../core/bridge";
 import type { Place } from "../../core/navigation";
 import { now } from "../../core/params";
 import { useSettings } from "../../core/settings";
-import type { Item } from "../home/open";
-import { keepsRecent } from "../home/store";
+import { announce } from "../home/announcer";
+import { refreshAnswers } from "../home/answers";
+import { keepsRecent, onKeepsRecent } from "../home/keeps";
 import {
   type Arrangement,
   arrange,
   type Filter,
   type GroupId,
   groupKey,
+  isFiltering,
   type Line,
-  noFilter,
   toggled,
 } from "./groups";
+import { currentLine, nothing, type RecentState, useRecent } from "./state";
 
-interface RecentState {
-  /** The page is on screen. */
-  open: boolean;
-  /** The newest first, `null` until they are read. */
-  files: readonly RecentItem[] | null;
-  folders: readonly RecentItem[];
-  /** How many files there are, also those that are still to be read. */
-  total: number;
-  failed: boolean;
-  filter: Filter;
-  closed: ReadonlySet<GroupId>;
-  /** The three above as they are drawn. */
-  view: Arrangement;
-  /** Line that the keyboard is at. */
-  current: string | null;
-  selection: ReadonlySet<string>;
-  /** The keyboard was used last to move around, so the current line is marked. */
-  keyboard: boolean;
-  /** Scrolls to the current line, once for each new object. */
-  reveal: object | null;
-  /** The dialog that asks before the list is cleared. */
-  clearing: boolean;
-}
-
-const none: ReadonlySet<never> = new Set();
-const nothing = {
-  filter: noFilter,
-  closed: none,
-  current: null,
-  selection: none,
-  reveal: null,
-  clearing: false,
-} satisfies Partial<RecentState>;
-
-export const useRecent = create<RecentState>(() => ({
-  ...nothing,
-  open: false,
-  files: null,
-  folders: [],
-  total: 0,
-  failed: false,
-  view: arrange({ files: [], folders: [] }, noFilter, none, new Date()),
-  keyboard: false,
-}));
 const { getState, setState } = useRecent;
 
 /** Folders with a card of their own. */
@@ -104,44 +60,66 @@ function show(change: Partial<RecentState>, gone = false): void {
   setState({ ...change, view, current, selection });
 }
 
+let keeps = true;
 let request = 0;
 async function load(): Promise<void> {
   const own = ++request;
+  const known = getState().files?.length ?? 0;
+  const read = (limit: number) => call("library.recent", { limit, folders: false });
   const [files, folders] = await Promise.allSettled([
-    call("library.recent", {
-      limit: Math.max(FIRST, getState().files?.length ?? 0),
-      folders: false,
-    }),
+    read(Math.max(FIRST, known)),
     call("library.recent", { limit: FOLDERS, folders: true }),
   ]);
   if (own !== request) return;
   const cards = folders.status === "fulfilled" ? { folders: folders.value.items } : {};
   if (files.status === "rejected") {
-    // What was read before stays, it is still true enough.
-    return show({ ...cards, failed: getState().files === null }, true);
+    // What was read before stays, it is still true enough, unless it was with the other setting.
+    const before = getState().keeps === keeps ? getState().files : null;
+    return show({ ...cards, keeps, files: before, failed: before === null }, true);
   }
   const { items, total } = files.value;
-  show({ ...cards, files: items, total, failed: false }, true);
-  if (total <= items.length) return;
-  const all = await call("library.recent", { limit: total, folders: false }).catch(() => null);
-  if (all && own === request) show({ files: all.items, total: all.total });
+  const first = { ...cards, keeps, files: items, total, failed: false };
+  const isPart = total > items.length;
+  // A part of a list that is there already would take away what is selected in the rest.
+  if (!isPart || known === 0) show(first, true);
+  if (!isPart) return;
+  const all = await read(total).catch(() => null);
+  if (own === request) show({ ...first, ...(all && { files: all.items, total: all.total }) }, true);
+}
+
+/** Something has changed while the page was not on screen. */
+let missed = false;
+function follow(): void {
+  if (getState().open) void load();
+  else missed = true;
 }
 
 let started = false;
 function start(): void {
   if (started) return;
   started = true;
+  keeps = keepsRecent(useSettings.getState());
+  setState({ keeps });
   void load();
   on("library.changed", ({ recent }) => {
-    if (recent) void load();
+    if (recent) follow();
   });
-  useSettings.subscribe((settings, before) => {
-    if (keepsRecent(settings) !== keepsRecent(before)) void load();
+  onKeepsRecent((now) => {
+    keeps = now;
+    // What is not kept any more is not even seen for a moment.
+    if (!getState().open) show({ keeps, files: null, folders: [], total: 0 });
+    follow();
   });
 }
 
 export function retry(): void {
   setState({ failed: false });
+  void load();
+}
+
+/** Reads all of it once more, also what is known about single files and folders. */
+export function refreshRecent(): void {
+  refreshAnswers();
   void load();
 }
 
@@ -156,6 +134,8 @@ export function enterRecent(place: Place): number {
   anchor = null;
   show({ ...nothing, ...visit, open: true });
   if (started && getState().failed) retry();
+  else if (missed) void load();
+  missed = false;
   start();
   return top;
 }
@@ -170,21 +150,20 @@ export function leaveRecent(place: Place, top: number): void {
 export const divideAgain = (): void => show({});
 export const setFilter = (filter: Filter): void => show({ filter });
 
+/** Where nothing beside it tells how many are left. */
+export function changeFilter(filter: Filter): void {
+  setFilter(filter);
+  const { files, folders } = getState().view;
+  if (isFiltering(filter)) announce("recent.filterResults", { count: files + folders.length });
+  else announce("recent.filterCleared");
+}
+
 export function toggleGroup(id: GroupId, open?: boolean): void {
   const closed = new Set(getState().closed);
   if (open ?? closed.has(id)) closed.delete(id);
   else closed.add(id);
   show({ closed });
 }
-
-const lineAt = (key: string | null): Line | undefined => {
-  const { view } = getState();
-  return key === null ? undefined : view.lines[view.at.get(key) ?? -1];
-};
-
-/** The line that the keyboard is at, the first one until it is moved. */
-export const currentLine = (): Line | undefined =>
-  lineAt(getState().current) ?? getState().view.lines[0];
 
 export type SelectHow =
   /** Only this one. */
@@ -214,15 +193,10 @@ export function select(key: string, how: SelectHow = "only", reveal = false): vo
   } else if (how !== "none") {
     anchor = key;
     const isItem = view.lines[to]?.item !== null;
-    if (how === "only") next.selection = isItem ? new Set([key]) : none;
+    if (how === "only") next.selection = isItem ? new Set([key]) : nothing.selection;
     else if (isItem) next.selection = toggled(selection, key);
   }
   setState(next);
-}
-
-export function selectAll(): void {
-  const keys = getState().view.lines.flatMap(({ key, item }) => (item ? [key] : []));
-  setState({ selection: new Set(keys) });
 }
 
 export function selectGroup(id: GroupId): void {
@@ -231,20 +205,6 @@ export function selectGroup(id: GroupId): void {
   setState({ selection: new Set(lines.map(({ key }) => key)) });
 }
 
-export const clearSelection = (): void => setState({ selection: none });
-
-/** In the order in which they are listed. */
-export const selectedItems = (): Item[] => {
-  const { view, selection } = getState();
-  return view.lines.flatMap(({ key, item }) => (item && selection.has(key) ? [item] : []));
-};
-
 export const setKeyboard = (keyboard: boolean): void => {
   if (getState().keyboard !== keyboard) setState({ keyboard });
 };
-
-export const askToClear = (clearing: boolean): void => setState({ clearing });
-
-/** Something is listed that can be cleared, whatever the filter hides. */
-export const hasRecords = ({ files, folders }: RecentState): boolean =>
-  (files?.length ?? 0) + folders.length > 0;

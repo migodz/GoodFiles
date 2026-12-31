@@ -159,14 +159,15 @@
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  height: var(--files-height);
+  min-height: var(--files-height);
+  padding: 16px;
   border-radius: var(--radius-preview);
   background: var(--surface-well);
   text-align: center;
 }
 
 .note[data-low] {
-  height: 103px;
+  min-height: 103px;
 }
 
 .note p {
@@ -214,29 +215,9 @@
   outline: none;
 }
 
-/* Not at once: most of the time the cards are there before anyone sees it. */
-.outline {
-  animation: appear var(--motion-slow) var(--motion-ease-out) var(--delay-progress) backwards;
-}
-
-.outline::before {
-  display: block;
+.stageOutline {
   height: 168px;
   border-radius: var(--radius-preview);
-  background: var(--surface-well);
-  content: "";
-}
-
-.folder.outline::before {
-  height: auto;
-  margin-bottom: calc(20px + var(--folder-gap));
-  aspect-ratio: 1 / 0.647;
-}
-
-@keyframes appear {
-  from {
-    opacity: 0;
-  }
 }
 
 /* One less than `layout.compactHeight` of the tokens; conditions cannot use variables. */
@@ -251,6 +232,12 @@
   .note {
     outline: 1px solid CanvasText;
     outline-offset: -1px;
+  }
+
+  /* The drawing of a folder keeps its own ring, and one is enough. */
+  .folder[aria-selected="true"],
+  .content[data-keyboard] .folder:focus {
+    --tile-ring: none;
   }
 
   .content [role="option"][aria-selected="true"],

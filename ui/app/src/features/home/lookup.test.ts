@@ -63,3 +63,41 @@ test("a failure of one place leaves the others alone", async () => {
     "good",
   ]);
 });
+
+test("what is still being answered is not asked for again, and serves the next page", async () => {
+  const answers: ((lengths: number[]) => void)[] = [];
+  const ask = vi.fn(() => new Promise<number[]>((resolve) => answers.push(resolve)));
+  const lookup = createLookup({ ask, group: () => "" });
+  for (let visit = 0; visit < 8; visit++) {
+    const leave = lookup.want("C1");
+    await vi.advanceTimersByTimeAsync(500);
+    lookup.renew();
+    leave();
+  }
+  expect(ask).toHaveBeenCalledTimes(1);
+  lookup.want("C1");
+  answers[0]?.([7]);
+  await vi.runAllTimersAsync();
+  expect(lookup.answers.getState().C1).toBe(7);
+  expect(ask).toHaveBeenCalledTimes(1);
+  // Nobody has seen this answer when the next page opens later, so that one asks for its own.
+  lookup.renew();
+  lookup.want("C1");
+  await vi.runAllTimersAsync();
+  expect(ask).toHaveBeenCalledTimes(2);
+});
+
+test("an answer that was given up does not replace the next one", async () => {
+  const answers: ((lengths: number[]) => void)[] = [];
+  const ask = vi.fn(() => new Promise<number[]>((resolve) => answers.push(resolve)));
+  const lookup = createLookup({ ask, group: () => "", stops: true });
+  lookup.want("C1");
+  await vi.runAllTimersAsync();
+  lookup.refresh();
+  await vi.runAllTimersAsync();
+  expect(ask).toHaveBeenCalledTimes(2);
+  answers[1]?.([2]);
+  answers[0]?.([1]);
+  await vi.runAllTimersAsync();
+  expect(lookup.answers.getState().C1).toBe(2);
+});

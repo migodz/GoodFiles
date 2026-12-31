@@ -13,7 +13,15 @@ const settled = () => vi.advanceTimersByTimeAsync(TAKES_MS * 20);
 
 /** A host that remembers hidden folders and whether records are kept. */
 async function start({ keeps = true, hidden = [] as string[] } = {}) {
-  const state = { keeps, hidden, used: FOLDERS, failHidden: 0, failSave: 0 };
+  const state = {
+    keeps,
+    hidden,
+    used: FOLDERS,
+    files: ["D:\\a.txt"],
+    failHidden: 0,
+    failSave: 0,
+    tells: true,
+  };
   const list = (paths: readonly string[], item: (path: string) => RecentItem) => ({
     items: state.keeps ? paths.map(item) : [],
     total: state.keeps ? paths.length : 0,
@@ -25,7 +33,7 @@ async function start({ keeps = true, hidden = [] as string[] } = {}) {
       host.emit("settings.changed", { values, reset: [] });
       return {};
     },
-    "library.recent": () => list(["D:\\a.txt"], file),
+    "library.recent": () => list(state.files, file),
     "library.frequent": () => list(state.used, folder),
     "library.hiddenFolders": () => {
       if (state.failHidden > 0) {
@@ -40,7 +48,7 @@ async function start({ keeps = true, hidden = [] as string[] } = {}) {
         throw new Error();
       }
       state.hidden = paths;
-      host.changed();
+      if (state.tells) host.changed();
       return {};
     },
   });
@@ -58,7 +66,7 @@ test("several folders that are hidden one after the other all stay hidden", asyn
     home.enterHome();
     await settled();
     for (const path of FOLDERS) {
-      void home.setFolderShown(path, false);
+      home.setFolderShown(path, false);
       expect(home.useHome.getState().hidden).toContain(path);
       await vi.advanceTimersByTimeAsync(pause);
     }
@@ -73,7 +81,7 @@ test("folders hidden before stay hidden although they could not be read at first
   state.failHidden = 1;
   home.enterHome();
   await settled();
-  void home.setFolderShown("D:\\C", false);
+  home.setFolderShown("D:\\C", false);
   await settled();
   expect(state.hidden).toEqual(["D:\\A", "D:\\B", "D:\\C"]);
 });
@@ -83,8 +91,8 @@ test("a folder that cannot be hidden comes back", async () => {
   home.enterHome();
   await settled();
   state.failSave = 1;
-  void home.setFolderShown("D:\\B", false);
-  void home.setFolderShown("D:\\C", false);
+  home.setFolderShown("D:\\B", false);
+  home.setFolderShown("D:\\C", false);
   expect(home.useHome.getState().hidden).toEqual(["D:\\A", "D:\\B", "D:\\C"]);
   await settled();
   expect(home.useHome.getState().hidden).toEqual(["D:\\A", "D:\\C"]);
@@ -117,13 +125,34 @@ test("an answer that is older than another one does not replace it", async () =>
   await settled();
   host.answersAfter(TAKES_MS * 5);
   state.used = ["D:\\A"];
+  state.files = [];
   host.changed();
   await vi.advanceTimersByTimeAsync(TAKES_MS * 0.7);
   host.answersAfter(TAKES_MS);
   state.used = ["D:\\A", "D:\\New"];
+  state.files = ["D:\\new.txt"];
   host.changed();
   await settled();
   expect(home.useHome.getState().folders).toEqual(["D:\\A", "D:\\New"]);
+  expect(home.useHome.getState().recent).toEqual([file("D:\\new.txt")]);
+});
+
+test("an answer from before a folder was hidden does not bring it back", async () => {
+  const { home, state, host } = await start();
+  // The host says that something has changed only much later.
+  state.tells = false;
+  home.enterHome();
+  await settled();
+  host.answersAfter(TAKES_MS * 5);
+  host.changed();
+  await vi.advanceTimersByTimeAsync(TAKES_MS * 0.7);
+  host.answersAfter(TAKES_MS);
+  home.setFolderShown("D:\\A", false);
+  await settled();
+  expect(home.useHome.getState().hidden).toEqual(["D:\\A"]);
+  home.setFolderShown("D:\\B", false);
+  await settled();
+  expect(state.hidden).toEqual(["D:\\A", "D:\\B"]);
 });
 
 test("folders keep their places while the page is open, and find new ones when it opens", async () => {

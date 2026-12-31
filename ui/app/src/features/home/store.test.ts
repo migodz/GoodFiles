@@ -1,5 +1,6 @@
 import { expect, test } from "vitest";
-import { foldersOf, keepOrder, keepsRecent, shownFolders } from "./store";
+import { keepsRecent } from "./keeps";
+import { foldersOf, keepOrder, shownFolders } from "./store";
 
 const A = "D:\\A";
 const B = "D:\\B";

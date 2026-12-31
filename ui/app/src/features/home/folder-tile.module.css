@@ -37,6 +37,8 @@
 .above {
   inset: -20% 0 0;
   overflow: hidden;
+  /* What is above the folder can be pressed. */
+  pointer-events: none;
   border-radius: 0 0 var(--corner) var(--corner);
 }
 
@@ -135,6 +137,12 @@
   box-shadow: var(--tile-ring, none);
 }
 
+.outline {
+  inset: 0;
+  height: auto;
+  border-radius: var(--corner);
+}
+
 .reason {
   position: absolute;
   inset: 0;
@@ -156,6 +164,11 @@
   flex: 1;
   min-width: 0;
   font-weight: 500;
+}
+
+/* Without text, there is no line to stand on. */
+.text[data-outline] {
+  align-items: center;
 }
 
 .count {
