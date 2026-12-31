@@ -377,6 +377,7 @@ test("the files have the keyboard again after a notice was answered", async ({ p
 
 test("notices stand in the middle of the content and move with it", async ({ page }) => {
   await start(page, { ...folder, page: "folder" });
+  await expect(page.getByRole("log")).toBeAttached();
   await page.route("**/*", (route) => route.abort());
   await page.keyboard.press("Control+Comma");
   await expect(page.getByRole("alert")).toBeVisible();

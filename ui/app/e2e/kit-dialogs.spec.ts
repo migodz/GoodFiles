@@ -325,6 +325,47 @@ test("the same action again changes the notice, and there are at most three", as
   await expect(page.getByRole("alert")).toBeVisible();
 });
 
+test("three errors do not hide that something was done, nor how to undo it", async ({ page }) => {
+  await button(page, "操作失败").click();
+  await page.getByRole("alert").getByRole("button", { name: "重试" }).click();
+  await button(page, "错误与原因").click();
+  await button(page, "错误").click();
+  await expect(page.getByRole("alert")).toHaveCount(3);
+  await button(page, "成功").click();
+  await expect(notices(page).locator("> div:not([data-leaving])")).toHaveCount(3);
+  await notice(page, "封面.psd").getByRole("button", { name: "撤销" }).click();
+  await expect(last(page)).toHaveText("已撤销");
+  await expect(page.getByRole("alert")).toHaveCount(3);
+});
+
+test("the keyboard stays when the text of a notice is pressed", async ({ page }) => {
+  await button(page, "新建标签").click();
+  const form = dialog(page, "新建标签");
+  await form.getByRole("button", { name: "错误" }).click();
+  await form.getByRole("textbox").focus();
+  await page.getByRole("alert").getByText("无法移动").click();
+  await expect(form.getByRole("textbox")).toBeFocused();
+});
+
+test("the keyboard goes back when a notice has to wait", async ({ page }) => {
+  await button(page, "错误").click();
+  await button(page, "进度").click();
+  await button(page, "错误与原因").focus();
+  await page.getByRole("alert").getByRole("button", { name: "重试" }).focus();
+  // Closed by its key, so that the keyboard stays where it is until the work gives way.
+  await notice(page, "正在复制").getByRole("button").focus();
+  await page.evaluate(() => {
+    for (const name of ["错误与原因", "一般"]) {
+      const found = [...document.querySelectorAll("button")].find(
+        (each) => each.textContent === name,
+      );
+      found?.click();
+    }
+  });
+  await expect(notice(page, "正在复制")).toHaveCount(0);
+  await expect(button(page, "错误与原因")).toBeFocused();
+});
+
 test("a text that is too long can be read in a tooltip", async ({ page }) => {
   await button(page, "错误与原因").click();
   const text = page.getByRole("alert").getByText("年度画册最终确认版本");
@@ -455,8 +496,11 @@ test("the title of a long dialog stays, and a faded end says that there is more"
       const { opacity, backgroundImage } = getComputedStyle(each, "::after");
       return backgroundImage.includes("gradient") ? opacity : "none";
     });
+  const start = () => area.evaluate((each) => getComputedStyle(each, "::before").opacity);
   await expect.poll(end).toBe("1");
+  expect(await start()).toBe("0");
   await area.evaluate((each) => each.scrollTo(0, 400));
+  await expect.poll(start).toBe("1");
   await expect(long.getByRole("heading", { name: "长内容" })).toBeInViewport({ ratio: 1 });
   await expect(long.getByText("不会删除文件")).toBeInViewport({ ratio: 1 });
   await area.evaluate((each) => each.scrollTo(0, each.scrollHeight));
@@ -484,6 +528,18 @@ test("Esc never closes a dialog that wants to stay", async ({ page }) => {
   }
   await expect(must).toBeVisible();
   await expect(must).toHaveJSProperty("open", true);
+});
+
+test("a notice can still be used after the browser has closed a dialog by force", async ({
+  page,
+}) => {
+  await button(page, "错误").click();
+  await button(page, "必须回答").click();
+  const must = dialog(page, "必须回答");
+  await must.evaluate((each) => (each as HTMLDialogElement).close());
+  await expect(must).toBeVisible();
+  await page.getByRole("alert").getByRole("button", { name: "关闭通知" }).click({ timeout: 2000 });
+  await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
 test("the keyboard gets back also from two dialogs that go at once", async ({ page }) => {
@@ -583,4 +639,9 @@ test("a dialog that does not fit is as wide as the window lets it", async ({ pag
   await expect(question).toHaveCSS("scale", "1");
   const box = await question.boundingBox();
   expect([box?.x, box?.width]).toEqual([16, 448]);
+});
+
+test("the place of the notices is there before the first one", async ({ page }) => {
+  await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", lang: "zh-CN" })}`);
+  await expect(page.getByRole("log", { name: "通知" })).toBeAttached();
 });

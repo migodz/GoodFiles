@@ -1,6 +1,6 @@
 import { beforeEach, expect, test } from "vitest";
 import { HostError } from "./bridge";
-import { closeNotice, dropNotice, notify, showError, useNotices } from "./notice";
+import { closeNotice, dismissNotice, dropNotice, notify, showError, useNotices } from "./notice";
 
 const shown = () =>
   useNotices
@@ -82,8 +82,66 @@ test("nothing takes the place of an error but the same error", () => {
   for (const name of ["a.psd", "b.psd", "b.psd"]) showError(offline, "rename", { name });
   expect(shown().map(({ values }) => values?.name)).toEqual(["a.psd", "b.psd"]);
   showError(offline, "read");
-  for (const kind of ["info", "success", "progress"] as const) notify({ kind, text: kind });
-  expect(shown().map(({ kind }) => kind)).toEqual(["error", "error", "error"]);
+  expect(shown()).toHaveLength(3);
+});
+
+test("what was done is told even when there are three errors, and they come back", () => {
+  for (const text of ["first", "second", "third"]) notify({ kind: "error", text });
+  const undo = { text: "undo", run: () => {} };
+  const moved = notify({ kind: "success", text: "moved", action: undo });
+  expect(texts()).toEqual(["second", "third", "moved"]);
+  expect(shown().at(-1)).toMatchObject({ action: undo });
+  // The next one takes its place, and not that of another error.
+  const renamed = notify({ kind: "info", text: "renamed" });
+  expect(texts()).toEqual(["second", "third", "renamed"]);
+  dropNotice(moved);
+  closeNotice(renamed);
+  expect(texts()).toEqual(["first", "second", "third"]);
+});
+
+test("work goes on out of sight while there is no room, and comes back as it is by then", () => {
+  const errors = ["first", "second", "third"].map((text) => notify({ kind: "error", text }));
+  const copying = (progress: number) =>
+    notify({ id: "copy", kind: "progress", text: "copying", progress });
+  copying(0.1);
+  copying(0.2);
+  expect(texts()).toEqual(["first", "second", "third"]);
+  closeNotice(errors[0]);
+  expect(texts()).toEqual(["second", "third", "copying"]);
+  expect(shown().at(-1)).toMatchObject({ progress: 0.2 });
+  // It gives way for a moment to what was done, and then goes on.
+  const moved = notify({ kind: "success", text: "moved" });
+  expect(texts()).toEqual(["second", "third", "moved"]);
+  copying(0.6);
+  expect(texts()).toEqual(["second", "third", "moved"]);
+  closeNotice(moved);
+  expect(texts()).toEqual(["second", "third", "copying"]);
+  expect(shown().at(-1)).toMatchObject({ progress: 0.6 });
+});
+
+test("work that ends while it is out of sight says so", () => {
+  for (const text of ["first", "second", "third"]) notify({ kind: "error", text });
+  notify({ id: "copy", kind: "progress", text: "copying" });
+  notify({ id: "copy", kind: "success", text: "copied" });
+  expect(texts()).toEqual(["second", "third", "copied"]);
+  expect(useNotices.getState().notices.filter(({ id }) => id === "copy")).toHaveLength(1);
+});
+
+test("an error that waits is counted on without a fourth one", () => {
+  const adds = { to: "read", many: "readMany" };
+  notify({ kind: "error", text: "read", adds });
+  for (const text of ["a", "b", "c"]) notify({ kind: "error", text });
+  notify({ kind: "error", text: "read", adds });
+  expect(texts()).toEqual(["b", "c", "readMany"]);
+  expect(shown().at(-1)).toMatchObject({ values: { count: 2 } });
+});
+
+test("an error that waits can be closed", () => {
+  const first = notify({ kind: "error", text: "first" });
+  const others = ["a", "b", "c"].map((text) => notify({ kind: "error", text }));
+  expect(closeNotice(first)).toBe(true);
+  closeNotice(others[0]);
+  expect(texts()).toEqual(["b", "c"]);
 });
 
 test("an error takes the place of anything else first, and more than three wait", () => {
@@ -100,11 +158,11 @@ test("an error takes the place of anything else first, and more than three wait"
   expect(texts()).toEqual(["first", "second", "fourth"]);
 });
 
-test("work that was closed says only how it ended", () => {
+test("work whose notice the user closed says only how it ended", () => {
   const copying = (progress: number) =>
     notify({ id: "copy", kind: "progress", text: "copying", progress });
   copying(0.1);
-  closeNotice("copy");
+  dismissNotice("copy");
   copying(0.2);
   expect(texts()).toEqual([]);
   dropNotice("copy");
@@ -115,6 +173,19 @@ test("work that was closed says only how it ended", () => {
   // It is tried again.
   copying(0);
   expect(texts()).toEqual(["copying"]);
+});
+
+test("work can start again after its feature has closed the notice", () => {
+  const scanning = () => notify({ id: "scan", kind: "progress", text: "scanning" });
+  scanning();
+  closeNotice("scan");
+  dropNotice("scan");
+  scanning();
+  expect(texts()).toEqual(["scanning"]);
+  dismissNotice("scan");
+  closeNotice("scan");
+  scanning();
+  expect(texts()).toEqual(["scanning"]);
 });
 
 test("more work than there is room for does not take turns", () => {
