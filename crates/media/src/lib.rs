@@ -3,6 +3,7 @@
 //! Files are read in `goodfiles-worker.exe`, see [`register_isolated`]. This side only
 //! decides what to read and checks what comes back.
 
+mod edit;
 mod extract;
 mod location;
 mod pictures;
@@ -30,6 +31,7 @@ pub fn register_isolated(services: &mut Services) {
     playback::isolated::add_properties(&mut readers);
     readers.register(services);
     playback::isolated::register(services);
+    edit::register_isolated(services);
 }
 
 pub struct Media {
@@ -38,6 +40,7 @@ pub struct Media {
     playback: playback::Playback,
     previews: preview::host::Previews,
     properties: properties::PropertiesOfFiles,
+    edits: edit::Edits,
     requests: Arc<requests::Requests>,
 }
 
@@ -64,7 +67,8 @@ impl Media {
             pictures: pictures::Pictures::new(program.clone(), data),
             playback: playback::Playback::new(program.clone()),
             previews: preview::host::Previews::new(program.clone()),
-            properties: properties::PropertiesOfFiles::new(program),
+            properties: properties::PropertiesOfFiles::new(program.clone()),
+            edits: edit::Edits::new(program),
             requests: Arc::default(),
         }
     }
@@ -102,6 +106,7 @@ impl Module for Media {
         playback::register(&self, builder);
         preview::host::register(&self, builder);
         properties::register(&self, builder);
+        edit::register(&self, builder);
         requests::Requests::register(&self.requests, builder);
     }
 

@@ -200,7 +200,10 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     let this = media.clone();
     builder.resources(PICTURE_HOST, move |context, request| {
         let playable = this.pictures.playable(&this.playback, context, request);
-        playable.unwrap_or_else(|| this.pictures.answer(context, &this.previews, request))
+        playable.unwrap_or_else(|| {
+            let (previews, edits) = (&this.previews, &this.edits);
+            this.pictures.answer(context, previews, edits, request)
+        })
     });
 }
 

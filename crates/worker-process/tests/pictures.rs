@@ -405,11 +405,16 @@ fn wrong_addresses_are_not_answered() {
     ] {
         assert_eq!(load(&runtime, &wrong, None).status, 404, "{wrong}");
     }
-    for query in ["w=none", "w=0", "edit=%7B%7D"] {
+    for query in ["w=none", "w=0", "page=1", "edit=1"] {
         for part in ["", "/inside/1", "/page/1"] {
             let wrong = format!("{address}{part}?{query}");
             assert_eq!(load(&runtime, &wrong, None).status, 400, "{wrong}");
         }
+    }
+    // Only the picture that the file is can be edited.
+    for part in ["/file", "/inside/1", "/page/1"] {
+        let wrong = format!("{address}{part}?edit=%7B%7D");
+        assert_eq!(load(&runtime, &wrong, None).status, 400, "{wrong}");
     }
     // A picture is neither a font nor an archive nor a document.
     for part in ["file", "inside/0", "page/1"] {
