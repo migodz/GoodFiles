@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { expect, test } from "@playwright/test";
 import type { ShellVerb } from "../../ui/packages/contracts/src/generated.ts";
 import { appPath, launch, newDataFolder, type RunningApp, removeFolder, request } from "./launch";
-import { powershell } from "./windows";
+import { powershell, powershellBeside } from "./windows";
 
 const exe = appPath();
 let data: string;
@@ -37,7 +37,7 @@ ConvertTo-Json $true`);
 
 /** Waits for a menu on the screen, sends it these keys, and returns whose menu it was. */
 const answerMenu = (keys: number[]) =>
-  powershell(`
+  powershellBeside(`
 $ErrorActionPreference = 'Stop'
 Add-Type -Namespace Tests -Name Menu -MemberDefinition @'
 [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowEx(
@@ -132,11 +132,11 @@ test("the complete menu of Windows belongs to another process", async () => {
   const params = { items: [item(path)], folder, x: 200, y: 200 };
   const closed = request(page, "shell.showSystemMenu", params);
   // Escape.
-  expect(answerMenu([0x1b])).toBe("goodfiles-worker");
+  expect(await answerMenu([0x1b])).toBe("goodfiles-worker");
   expect(await closed).toEqual({ command: null });
   // The interface has answered all the time, and does so now.
   const next = request(page, "shell.showSystemMenu", params);
   // Down and Enter: the first entry, which is "Open".
-  answerMenu([0x28, 0x0d]);
+  await answerMenu([0x28, 0x0d]);
   expect(await next).toEqual({ command: "open" });
 });

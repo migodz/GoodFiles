@@ -1,7 +1,8 @@
 // Asks Windows about the running application. Uses PowerShell, so that neither the product nor
 // the tools need code for it. Nothing here moves the pointer or presses keys.
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createInterface } from "node:readline";
+import { promisify } from "node:util";
 
 const FUNCTIONS = `
 $ErrorActionPreference = 'Stop'
@@ -53,6 +54,13 @@ export const encoded = (script: string): string[] => [
 /** Runs a script whose output is one JSON value. */
 export function powershell(script: string): unknown {
   return JSON.parse(execFileSync(PROGRAM, encoded(script), { encoding: "utf8", ...LIMIT }));
+}
+
+/** The same without holding up the test, for what happens while a request is not answered yet. */
+export async function powershellBeside(script: string): Promise<unknown> {
+  const run = promisify(execFile);
+  const { stdout } = await run(PROGRAM, encoded(script), { encoding: "utf8", ...LIMIT });
+  return JSON.parse(stdout);
 }
 
 export interface WindowState {

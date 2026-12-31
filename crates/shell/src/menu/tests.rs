@@ -37,6 +37,14 @@ fn an_entry_is_found_again_by_its_labels() {
     ];
     assert_eq!(follow(&after, &way), Some(5));
     assert_eq!(follow(&after[1..], &way), None);
+    // Two applications can use the same label.
+    let twice = [
+        verb(1, "比较", vec![]),
+        verb(100, "工具", vec![verb(2, "比较", vec![])]),
+        verb(3, "比较", vec![]),
+    ];
+    assert_eq!(follow(&twice, &["比较".into()]), None);
+    assert_eq!(follow(&twice, &["工具".into(), "比较".into()]), Some(2));
     // Another application has taken the label for a group.
     assert_eq!(follow(&after, &["工具".into()]), None);
     let mut off = verb(5, "打开", vec![]);
@@ -64,4 +72,23 @@ fn a_subject_names_each_folder_once() {
     let one = Subject::new(&paths[..2], None).unwrap();
     assert_eq!(one.place(), Some("D:\\工作".into()));
     assert!(Subject::new(&[], None).is_err());
+}
+
+/// Only there, "delete" is the command of Windows.
+#[test]
+fn entries_of_a_group_are_not_at_the_top() {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        AppendMenuW, CreatePopupMenu, DestroyMenu, MF_POPUP, MF_STRING,
+    };
+    use windows::core::w;
+    // SAFETY: plain calls with menus that this test has made. The group goes with its menu.
+    unsafe {
+        let (menu, group) = (CreatePopupMenu().unwrap(), CreatePopupMenu().unwrap());
+        AppendMenuW(menu, MF_STRING, 7, w!("a")).unwrap();
+        AppendMenuW(group, MF_STRING, 8, w!("b")).unwrap();
+        AppendMenuW(menu, MF_POPUP, group.0 as usize, w!("c")).unwrap();
+        assert!(open::is_at_the_top(menu, 7));
+        assert!(!open::is_at_the_top(menu, 8));
+        DestroyMenu(menu).unwrap();
+    }
 }

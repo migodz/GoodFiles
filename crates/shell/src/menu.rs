@@ -382,14 +382,24 @@ fn trail(verbs: &[ShellVerb], entry: u32) -> Option<Vec<String>> {
 }
 
 /// The entry at the end of the way in a menu that was built again. Never another one: numbers
-/// can change when a file has changed.
+/// can change when a file has changed, and of two entries with the same labels nobody knows which
+/// one it was.
 fn follow(verbs: &[ShellVerb], trail: &[String]) -> Option<u32> {
-    let (label, rest) = trail.split_first()?;
-    verbs
-        .iter()
-        .filter(|verb| verb.label == *label && verb.enabled)
-        .find_map(|verb| match (rest, verb.children.as_slice()) {
-            ([], []) => Some(verb.id),
-            (rest, children) => follow(children, rest),
+    match ends(verbs, trail)[..] {
+        [verb] if verb.enabled => Some(verb.id),
+        _ => None,
+    }
+}
+
+fn ends<'a>(verbs: &'a [ShellVerb], trail: &[String]) -> Vec<&'a ShellVerb> {
+    let Some((label, rest)) = trail.split_first() else {
+        return Vec::new();
+    };
+    let named = verbs.iter().filter(|verb| verb.label == *label);
+    named
+        .flat_map(|verb| match (rest, verb.children.as_slice()) {
+            ([], []) => vec![verb],
+            (rest, children) => ends(children, rest),
         })
+        .collect()
 }

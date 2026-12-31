@@ -23,11 +23,11 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CreatePopupMenu, DestroyMenu, DispatchMessageW, EnumWindows, GetForegroundWindow,
-    GetWindowThreadProcessId, HMENU, IsWindowVisible, MSG, MWMO_INPUTAVAILABLE,
-    MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT, SW_SHOWNORMAL,
-    SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, TPM_RETURNCMD,
-    TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_DRAWITEM, WM_INITMENUPOPUP,
-    WM_MEASUREITEM, WM_MENUCHAR,
+    GetMenuItemCount, GetMenuItemID, GetWindowThreadProcessId, HMENU, IsWindowVisible, MSG,
+    MWMO_INPUTAVAILABLE, MsgWaitForMultipleObjectsEx, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
+    SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, TrackPopupMenuEx, TranslateMessage, WM_DRAWITEM,
+    WM_INITMENUPOPUP, WM_MEASUREITEM, WM_MENUCHAR,
 };
 use windows::core::{BOOL, HSTRING, Interface, PCSTR, PCWSTR};
 
@@ -39,6 +39,12 @@ pub const LAST: u32 = 0x7FFF;
 const UNICODE_AND_WAIT: u32 = 0x4000 | 0x100;
 /// Looked up before the application hears that the menu makes progress.
 const PART: usize = 200;
+
+/// Whether an entry is in the menu itself and not in a group.
+pub fn is_at_the_top(menu: HMENU, id: u32) -> bool {
+    // SAFETY: plain calls, which refuse what is no menu.
+    unsafe { (0..GetMenuItemCount(Some(menu))).any(|place| GetMenuItemID(menu, place) == id) }
+}
 
 /// Which entries a menu has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -151,7 +157,10 @@ impl Open {
         let chosen = match entry {
             None => Chosen::Nothing,
             Some(entry) => {
-                match entries::verb(&self.verbs, entry).and_then(|verb| own::ours(&verb)) {
+                // Below that, a command of another application can have the same name.
+                let own = entries::verb(&self.verbs, entry)
+                    .filter(|_| is_at_the_top(self.menu, entry + FIRST));
+                match own.and_then(|verb| own::ours(&verb)) {
                     Some(ours) => Chosen::Ours(ours),
                     None => Chosen::Entry(entry),
                 }
