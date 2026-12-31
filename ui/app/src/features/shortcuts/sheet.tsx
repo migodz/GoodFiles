@@ -4,10 +4,10 @@ import { Fragment, useEffect, useId, useRef } from "react";
 import { shortcutsOf, useShortcutChanges } from "../../core/commands";
 import { useText } from "../../core/environment";
 import type { CommandGroup } from "../../core/feature";
+import { readGlobalShortcut, useGlobalShortcut } from "../../core/global-shortcut";
 import { showError } from "../../core/notice";
-import { readGlobalShortcut, useGlobalShortcut } from "../settings/global-shortcut";
 import { useMoreBelow } from "../settings/more-below";
-import { type Item, readSections, type Section, type Texts } from "./items";
+import { readSections, type Section, type Texts } from "./items";
 import css from "./sheet.module.css";
 import { closeSheet, customize, useSheet } from "./store";
 
@@ -29,24 +29,32 @@ const PAIRS = [
 export interface Line {
   id: string;
   title: string;
-  /** Empty when any text can be typed. */
   shortcuts: readonly string[];
+  /** Stands there when there are no keys to show. */
+  instead?: string;
 }
 
-/** What a group shows: the first shortcut of everything that has one. */
+/**
+ * What a group shows: the first shortcut of everything that has one. `global` is `undefined`
+ * when it cannot be read.
+ */
 export function linesOf(
   { items }: Pick<Section, "items">,
-  global: string | null,
+  global: string | null | undefined,
   { t }: Pick<Texts, "t">,
 ): Line[] {
-  const firstOf = (item: Item): readonly string[] | null => {
-    if (item.kind === "keys") return item.keys.shortcuts ?? [];
-    const first = item.kind === "command" ? shortcutsOf(item.command)[0] : global;
-    return first ? [first] : null;
-  };
   const lines = items.flatMap((item): Line[] => {
-    const shortcuts = firstOf(item);
-    return shortcuts ? [{ id: item.id, title: item.title, shortcuts }] : [];
+    const { id, title } = item;
+    const line = { id, title, shortcuts: [] };
+    if (item.kind === "keys") {
+      const { shortcuts } = item.keys;
+      return [shortcuts ? { ...line, shortcuts } : { ...line, instead: t("shortcuts.justType") }];
+    }
+    if (item.kind === "global" && global === undefined) {
+      return [{ ...line, instead: t("shortcuts.unreadable") }];
+    }
+    const first = item.kind === "command" ? shortcutsOf(item.command)[0] : global;
+    return first ? [{ ...line, shortcuts: [first] }] : [];
   });
   for (const [one, other, name] of PAIRS) {
     const first = lines.findIndex(({ id }) => id.endsWith(`.${one}`));
@@ -82,7 +90,8 @@ function Content() {
   const text = useText();
   const { t } = text;
   useShortcutChanges();
-  const { shortcut, active } = useGlobalShortcut();
+  const { shortcut = null, active, unavailable } = useGlobalShortcut();
+  const global = unavailable ? undefined : active ? shortcut : null;
   useEffect(() => void readGlobalShortcut(), []);
   const scroller = useRef<HTMLDivElement>(null);
   const end = useRef<HTMLDivElement>(null);
@@ -113,9 +122,7 @@ function Content() {
               <div key={groups[0]} className={css.column}>
                 {groups.flatMap((group) => {
                   const section = sections.find((each) => each.group === group);
-                  const lines = section
-                    ? linesOf(section, active ? (shortcut ?? null) : null, text)
-                    : [];
+                  const lines = section ? linesOf(section, global, text) : [];
                   return section && lines.length > 0
                     ? [<Group key={group} title={t(section.title)} lines={lines} />]
                     : [];
@@ -131,7 +138,6 @@ function Content() {
 }
 
 function Group({ title, lines }: { title: string; lines: readonly Line[] }) {
-  const { t } = useText();
   const id = useId();
   return (
     <div>
@@ -145,9 +151,7 @@ function Group({ title, lines }: { title: string; lines: readonly Line[] }) {
               {line.title}
             </dt>
             <dd className={css.keys}>
-              {line.shortcuts.length === 0 && (
-                <span className={css.typed}>{t("shortcuts.justType")}</span>
-              )}
+              {line.instead && <span className={css.instead}>{line.instead}</span>}
               {line.shortcuts.map((each, i) => (
                 <Fragment key={each}>
                   {i > 0 && <span>/</span>}

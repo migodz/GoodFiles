@@ -1,6 +1,16 @@
-import { Button, ConfirmDialog, Keys, type Option, Select, TextField } from "@goodfiles/kit";
+import {
+  Button,
+  ConfirmDialog,
+  Keys,
+  keysText,
+  type Option,
+  Select,
+  TextField,
+  tip,
+} from "@goodfiles/kit";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import {
+  Fragment,
   type KeyboardEvent,
   memo,
   type ReactNode,
@@ -11,34 +21,20 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { on } from "../../core/bridge";
-import { shortcutOf, shortcutsOf, useShortcutChanges } from "../../core/commands";
+import { assignedOf, shortcutOf, useShortcutChanges } from "../../core/commands";
 import { useText } from "../../core/environment";
-import type { CommandSpec } from "../../core/feature";
+import type { CommandSpec, FixedKeys } from "../../core/feature";
+import { isGlobalUsual, useGlobalShortcut } from "../../core/global-shortcut";
 import { showError } from "../../core/notice";
 import { useSettings } from "../../core/settings";
-import {
-  isGlobalUsual,
-  restoreGlobalShortcut,
-  setGlobalShortcut,
-  useGlobalControl,
-  useGlobalShortcut,
-} from "../settings/global-shortcut";
+import { useGlobalControl } from "../settings/global-shortcut";
 import { isUsable, problemOf } from "../settings/recording";
 import { SettingsGroup, SettingsPage } from "../settings/rows";
 import { matchTexts } from "../settings/search";
 import { useShortcutControl } from "../settings/shortcut-control";
 import { type Item, readSections } from "./items";
 import css from "./page.module.css";
-import {
-  assign,
-  chooseScheme,
-  currentScheme,
-  hasCustom,
-  restoreAll,
-  type Scheme,
-  sharing,
-  titlesOf,
-} from "./scheme";
+import { chooseScheme, currentScheme, hasCustom, restoreAll, type Scheme } from "./scheme";
 import { FIND } from "./store";
 
 /** What is looked for: a part of a name, or a combination that was pressed. */
@@ -64,8 +60,9 @@ export default function ShortcutsPage() {
         <SchemeChoice />
         <Restore />
       </div>
-      <p className={css.empty} role="status">
+      <p className={css.found} data-none={found?.size === 0 || undefined} role="status">
         {found?.size === 0 && t("settings.shortcuts.empty")}
+        {found && found.size > 0 && t("shortcuts.found", { count: found.size })}
       </p>
       <SettingsPage row={43} gap={22}>
         {sections.map(({ group, title, items }) => {
@@ -85,8 +82,8 @@ export default function ShortcutsPage() {
 }
 
 function hasKeys(item: Item, keys: string): boolean {
-  if (item.kind === "command") return shortcutsOf(item.command).includes(keys);
-  if (item.kind === "keys") return item.keys.shortcuts?.includes(keys) === true;
+  if (item.kind === "command") return assignedOf(item.command).includes(keys);
+  if (item.kind === "keys") return handledBy(item.keys).includes(keys);
   return useGlobalShortcut.getState().shortcut === keys;
 }
 
@@ -226,7 +223,6 @@ function Restore() {
         onConfirm={() => {
           setAsking(false);
           void restoreAll();
-          void restoreGlobalShortcut();
         }}
       />
     </div>
@@ -240,53 +236,49 @@ const ItemRow = memo(function ItemRow({ item }: { item: Item }) {
   if (item.kind === "global") return <GlobalRow id={id} title={title} />;
   return (
     <Row id={id} title={title}>
-      <FixedKeys shortcuts={item.keys.shortcuts} />
+      <FixedShortcuts keys={item.keys} />
     </Row>
   );
 });
 
-function FixedKeys({ shortcuts }: { shortcuts: readonly string[] | undefined }) {
+const handledBy = ({ shortcuts = [], also = [] }: FixedKeys) => [...shortcuts, ...also];
+
+function FixedShortcuts({ keys }: { keys: FixedKeys }) {
   const { t } = useText();
-  const [first] = shortcuts ?? [];
+  const { shortcuts, also } = keys;
   return (
-    <span className={css.fixed}>{first ? <Keys shortcut={first} /> : t("shortcuts.justType")}</span>
+    <span className={css.fixed} {...tip(also ? keysText(handledBy(keys).join(" / ")) : undefined)}>
+      {shortcuts
+        ? shortcuts.map((each, i) => (
+            <Fragment key={each}>
+              {i > 0 && <span>/</span>}
+              <Keys shortcut={each} />
+            </Fragment>
+          ))
+        : t("shortcuts.justType")}
+    </span>
   );
 }
 
 function CommandRow({ id, title, command }: { id: string; title: string; command: CommandSpec }) {
-  const text = useText();
-  const joined = useSettings(() => shortcutsOf(command).join("\n"));
-  const shortcuts = useMemo(() => (joined ? joined.split("\n") : []), [joined]);
+  const { t } = useText();
+  const joined = useSettings(() => assignedOf(command).join("\n"));
+  const all = useMemo(() => (joined ? joined.split("\n") : []), [joined]);
+  const lost = useGlobalShortcut(({ shortcut }) => all.find((each) => each === shortcut));
   const { control, ...row } = useShortcutControl({
     id,
     label: title,
-    shortcuts,
+    command,
+    // The one to replace is the one that does not work.
+    shortcuts: lost ? [lost, ...all.filter((each) => each !== lost)] : all,
     usual: command.shortcuts ?? [],
-    conflictOf: (next) => {
-      for (const shortcut of next) {
-        const others = sharing(shortcut, command);
-        if (others.length > 0) return { shortcut, name: titlesOf(others, text) };
-        if (useGlobalShortcut.getState().shortcut === shortcut) {
-          return { shortcut, name: text.t("shortcuts.globalSearch") };
+    trouble: lost
+      ? {
+          text: "settings.shortcuts.conflictLost",
+          values: { shortcut: keysText(lost), command: t("shortcuts.globalSearch") },
+          reassign: true,
         }
-      }
-      return null;
-    },
-    change: async (next) => {
-      const global = () => useGlobalShortcut.getState().shortcut;
-      if (next.some((each) => each === global())) {
-        await setGlobalShortcut(null);
-        // It still goes before all others. A notice has said why.
-        if (global() !== null) return null;
-      }
-      // Shown at once. If it cannot be stored, a notice says so and the ones before return.
-      void assign(command, next);
-      return null;
-    },
-    onGlobal: (record) => {
-      const { shortcut } = useGlobalShortcut.getState();
-      if (shortcut) record(shortcut);
-    },
+      : null,
   });
   return (
     <Row id={id} title={title} {...row}>

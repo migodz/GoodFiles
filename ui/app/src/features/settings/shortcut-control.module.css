@@ -9,11 +9,12 @@
   display: flex;
   flex: none;
   align-items: center;
+  justify-content: flex-end;
   gap: 8px;
 }
 
 /* It stands on a coloured row. */
-.question > :nth-child(2) {
+.question > button:nth-last-child(2) {
   background: var(--surface-raised);
 }
 

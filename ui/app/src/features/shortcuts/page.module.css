@@ -64,13 +64,23 @@
   inset: -4px;
 }
 
-.empty {
+.found {
   margin: 0;
   color: var(--text-tertiary);
 }
 
-.empty:not(:empty) {
+.found[data-none] {
   padding-top: 8px;
+}
+
+/* How many there are can be seen. */
+.found:not([data-none], :empty) {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 
 .row {
@@ -89,14 +99,16 @@
   scroll-margin-top: 100px;
 }
 
+/* The space above and below is that of a coloured row, so that none moves the others. */
 .row[data-high] {
   min-height: 58px;
+  margin: 2px 0;
 }
 
 .row[data-tone="warning"] {
   margin: 2px -14px;
   padding: 4px 14px;
-  border-bottom: 0;
+  border-bottom-color: transparent;
   border-radius: var(--radius-preview);
   background: var(--tag-amber-soft);
 }
@@ -123,6 +135,9 @@
 .note {
   color: var(--text-tertiary);
   font-size: var(--text-size-caption);
+  /* Not within a word. */
+  overflow-wrap: anywhere;
+  word-break: keep-all;
 }
 
 .row[data-tone="warning"] .note {
@@ -135,10 +150,18 @@
 
 /* In line with the keys of the other rows, which have a button behind them. */
 .fixed {
+  display: flex;
   flex: none;
+  align-items: center;
   margin-right: calc(var(--size-icon-button) + var(--edit-gap));
   color: var(--text-secondary);
   font-size: var(--text-size-label);
+  gap: 6px;
+}
+
+.fixed > span {
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
 }
 
 @media (forced-colors: active) {
