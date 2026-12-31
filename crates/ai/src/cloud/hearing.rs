@@ -136,6 +136,7 @@ impl Ears {
         headers.push(("Content-Type".into(), kind));
         Request {
             method: Method::Post,
+            quiet: None,
             url: self.url.clone(),
             headers,
             body,

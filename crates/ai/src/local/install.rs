@@ -33,6 +33,8 @@ const STOP: Duration = Duration::from_millis(100);
 const SYNC: u64 = 64 << 20;
 /// Names of the files and folders that the application made here, one per line.
 const LIST: &str = "installed.txt";
+/// How long a mirror may send nothing before the other one gets its turn.
+const QUIET: Duration = Duration::from_secs(30);
 /// Attempts in a row that bring nothing, over all mirrors.
 const ATTEMPTS: u32 = 4;
 const MOST_REDIRECTS: usize = 5;
@@ -66,9 +68,14 @@ struct Work {
     free_space: fn(&Path) -> Option<u64>,
     /// Pause after an attempt that brought nothing; doubles with each.
     patience: Duration,
+    /// See [`QUIET`].
+    quiet: Duration,
     /// Where the next attempt goes.
     mirror: AtomicUsize,
     state: Mutex<LocalModel>,
+    /// Number of the download that began last. Locked while a state is told, so that the
+    /// listener gets them in their order.
+    telling: Mutex<u32>,
     changed: Listener,
 }
 
@@ -96,8 +103,10 @@ impl Installer {
             root: folder.into(),
             free_space: system::free_space,
             patience: Duration::from_secs(1),
+            quiet: QUIET,
             mirror: AtomicUsize::new(system::nearest() as usize),
             state: Mutex::new(LocalModel::Verifying),
+            telling: Mutex::default(),
             changed: Box::new(changed),
         })
     }
@@ -149,16 +158,16 @@ impl Installer {
         }
         let (cancel, ended) = (CancelToken::new(), Arc::new(AtomicBool::default()));
         let state = self.work.state().clone();
-        self.work.report(self.work.downloading());
+        let number = self.work.begin();
         let mut before = running.take();
         let thread = thread::Builder::new().name("model download".into()).spawn({
             let (work, cancel, ended) = (self.work.clone(), cancel.clone(), ended.clone());
             move || {
                 if before.is_some() {
                     stop(&mut before);
-                    work.report(work.downloading());
+                    work.progress(&cancel, work.downloading());
                 }
-                work.run(&cancel, &ended);
+                work.run(number, &cancel, &ended);
             }
         });
         match thread {
@@ -221,7 +230,8 @@ impl Installer {
         }
         stop(&mut running);
         self.work.pieces().iter().for_each(remove);
-        self.work.fail(ErrorCode::VerificationFailed.into());
+        let failed = self.work.failed(ErrorCode::VerificationFailed.into());
+        self.work.report(failed);
     }
 
     /// Deletes what was downloaded, but nothing that an older version uses.
@@ -291,8 +301,32 @@ impl Work {
     }
 
     fn report(&self, state: LocalModel) {
+        let _telling = lock(&self.telling);
+        self.tell(state);
+    }
+
+    /// Only while `telling` is locked.
+    fn tell(&self, state: LocalModel) {
         self.state().clone_from(&state);
         (self.changed)(state);
+    }
+
+    /// From now on, an earlier download that has not ended yet tells nothing more.
+    fn begin(&self) -> u32 {
+        let state = self.downloading();
+        let mut number = lock(&self.telling);
+        *number += 1;
+        self.tell(state);
+        *number
+    }
+
+    /// Of a download. Nothing after it was cancelled: the user sees a pause already, while the
+    /// thread may still wait for the disk.
+    fn progress(&self, cancel: &CancelToken, state: LocalModel) {
+        let _telling = lock(&self.telling);
+        if !cancel.is_cancelled() {
+            self.tell(state);
+        }
     }
 
     fn remove(&self) -> Result<()> {
@@ -460,20 +494,24 @@ impl Work {
         }
     }
 
-    fn fail(&self, error: ErrorInfo) {
-        self.report(LocalModel::Failed {
+    fn failed(&self, error: ErrorInfo) -> LocalModel {
+        LocalModel::Failed {
             error,
             done_bytes: self.done() as f64,
             total_bytes: self.catalog.download_bytes() as f64,
-        });
+        }
     }
 
-    fn run(&self, cancel: &CancelToken, ended: &AtomicBool) {
+    fn run(&self, number: u32, cancel: &CancelToken, ended: &AtomicBool) {
         let result = self.install(cancel);
         ended.store(true, Ordering::SeqCst);
-        match result {
-            Err(error) if !cancel.is_cancelled() => self.fail(error),
-            _ => self.report(self.on_disk()),
+        let state = match result {
+            Err(error) if !cancel.is_cancelled() => self.failed(error),
+            _ => self.on_disk(),
+        };
+        let last = lock(&self.telling);
+        if *last == number {
+            self.tell(state);
         }
     }
 
@@ -487,7 +525,7 @@ impl Work {
         // Ended before they were checked, or the program could not read them.
         for piece in &pieces {
             if length(&piece.part) == piece.file.bytes {
-                self.report(LocalModel::Verifying);
+                self.progress(cancel, LocalModel::Verifying);
                 self.verify(piece, cancel)?;
             }
         }
@@ -500,7 +538,7 @@ impl Work {
             self.download(piece, cancel)?;
         }
         cancel.check()?;
-        self.report(LocalModel::Verifying);
+        self.progress(cancel, LocalModel::Verifying);
         // All of them, so that the next attempt fetches every damaged one from the other mirror.
         let mut intact = true;
         for piece in &pieces {
@@ -610,7 +648,7 @@ impl Work {
             }
             if reported.elapsed() >= REPORT {
                 reported = Instant::now();
-                self.report(self.downloading());
+                self.progress(cancel, self.downloading());
             }
         }
         to.sync_all().map_err(|error| self.disk(&error))
@@ -626,6 +664,7 @@ impl Work {
                 url: url.clone(),
                 headers: range.into_iter().collect(),
                 body: Vec::new(),
+                quiet: Some(self.quiet),
             };
             let answer = self.http.send(&request, cancel)?;
             if !matches!(answer.status, 301 | 302 | 303 | 307 | 308) {

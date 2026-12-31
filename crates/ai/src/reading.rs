@@ -1,13 +1,10 @@
 //! Documents in pieces that fit a model.
 
 use crate::job::{Item, Job};
-use crate::model::tokens;
+use crate::model::{fitting, tokens};
 use gf_contracts::ErrorCode;
 use gf_contracts::media::Paragraph;
 use gf_runtime::Result;
-
-/// Tokens of a line that names a page, at most.
-const PAGE_MARK: usize = 7;
 
 /// Tokens of a prompt that are not kept for the document: the task and the marks around it.
 const FOR_TASK: usize = 900;
@@ -39,18 +36,42 @@ pub fn read(job: &Job, item: &Item) -> Result<Text> {
 }
 
 impl Text {
-    /// Leaves out what comes after `longest` tokens, but never everything.
+    /// Leaves out what comes after the first `longest` characters, but never everything. Three
+    /// letters or digits count as one character, because a Chinese one says about as much.
+    /// [`tokens`] would leave more out of a table only because models split numbers.
     pub fn limit(&mut self, longest: usize) {
-        let mut all = 0;
+        let thirds = |c: char| if c >= '\u{2E80}' { 3 } else { 1 };
+        let mut left = longest;
         let end = self.paragraphs.iter().position(|paragraph| {
-            all += tokens(&paragraph.text);
-            all > longest
+            let size = paragraph.text.chars().map(thirds).sum::<usize>() / 3 + 1;
+            let fits = size <= left;
+            left = if fits { left - size } else { left };
+            !fits
         });
-        if let Some(end) = end {
-            self.paragraphs.truncate(end.max(1));
-            self.truncated = true;
-        }
+        let Some(end) = end else {
+            return;
+        };
+        self.truncated = true;
+        // A text file without line breaks is a single paragraph.
+        let text = &mut self.paragraphs[end].text;
+        let mut all = 0;
+        let cut = text.char_indices().find(|(at, c)| {
+            all += thirds(*c);
+            all >= left * 3 && (*at > 0 || end > 0)
+        });
+        text.truncate(cut.map_or(text.len(), |(at, _)| at));
+        let kept = end + usize::from(!text.is_empty());
+        self.paragraphs.truncate(kept);
     }
+}
+
+/// Tokens of the line that [`with_pages`] writes before a page.
+fn page_mark(page: Option<u32>) -> usize {
+    page.map_or(0, |number| tokens(&page_line(number)))
+}
+
+fn page_line(number: u32) -> String {
+    format!("[page {number}]\n")
 }
 
 /// Neighbouring paragraphs that together have at most `longest` tokens as [`with_pages`] writes
@@ -60,13 +81,19 @@ pub fn chunks(paragraphs: &[Paragraph], longest: usize) -> Vec<Vec<Paragraph>> {
     let mut chunk: Vec<Paragraph> = vec![];
     let mut left = longest;
     for paragraph in paragraphs {
-        for text in divide(&paragraph.text, longest.saturating_sub(PAGE_MARK)) {
-            let new_page = chunk.last().is_none_or(|last| last.page != paragraph.page);
-            let mark = if new_page { PAGE_MARK } else { 0 };
-            let size = tokens(text) + mark;
+        let mark = page_mark(paragraph.page);
+        // The end of the line is one more.
+        for text in divide(&paragraph.text, longest.saturating_sub(mark + 1)) {
+            let mut size = tokens(text) + 1;
+            if chunk.last().is_some_and(|last| last.page != paragraph.page) {
+                size += mark;
+            }
             if size > left && !chunk.is_empty() {
                 chunks.push(std::mem::take(&mut chunk));
+            }
+            if chunk.is_empty() {
                 left = longest;
+                size = tokens(text) + 1 + mark;
             }
             left = left.saturating_sub(size);
             chunk.push(Paragraph {
@@ -80,20 +107,16 @@ pub fn chunks(paragraphs: &[Paragraph], longest: usize) -> Vec<Vec<Paragraph>> {
 }
 
 /// Pieces of at most `longest` tokens, which together are the whole text. They end after a
-/// sentence where there is one, or else at a space.
+/// sentence where there is one, or else at a space. No piece is empty, even if not a single
+/// character fits.
 pub fn divide(mut text: &str, longest: usize) -> Vec<&str> {
     let mut pieces = vec![];
-    while tokens(text) > longest {
-        // As many characters as fit in any case.
-        let most = text
-            .char_indices()
-            .nth(longest.max(1))
-            .map_or(text.len(), |(at, _)| at);
-        let most = if text.is_char_boundary(most * 2) && tokens(&text[..most * 2]) <= longest {
-            most * 2
-        } else {
-            most
-        };
+    loop {
+        let one = text.chars().next().map_or(0, char::len_utf8);
+        let most = fitting(text, longest).max(one);
+        if most == text.len() {
+            break;
+        }
         let after = |found: &dyn Fn(usize, char) -> bool| {
             let mut all = text[..most].char_indices().rev();
             let last = all.find(|(at, c)| found(*at, *c));
@@ -124,7 +147,7 @@ pub fn with_pages(paragraphs: &[Paragraph]) -> String {
         if paragraph.page != page
             && let Some(number) = paragraph.page
         {
-            text.push_str(&format!("[page {number}]\n"));
+            text.push_str(&page_line(number));
         }
         page = paragraph.page;
         text.push_str(paragraph.text.trim());
@@ -159,6 +182,43 @@ mod tests {
         assert!(divide(&"句子。".repeat(40), 50)[0].ends_with('。'));
         assert!(divide(&"A sentence. ".repeat(40), 50)[0].ends_with(". "));
         assert!(divide("", 50).is_empty());
+    }
+
+    /// Such as emoji, which take several tokens each.
+    #[test]
+    fn pieces_of_any_text_fit() {
+        let characters = [
+            'a', ' ', '7', '。', 'é', 'я', '合', '𠮷', '😀', '\n', '\u{301}',
+        ];
+        for one in characters {
+            for other in characters {
+                let text = format!("{one}{other}{other}").repeat(400);
+                let pieces = divide(&text, 50);
+                assert!(pieces.iter().all(|piece| tokens(piece) <= 50), "{text}");
+                assert_eq!(pieces.concat(), text);
+                // Not much smaller than they may be either.
+                assert!(pieces.len() <= tokens(&text) / 24 + 1, "{text}");
+            }
+        }
+        // Not even one fits, but the text has to end.
+        assert_eq!(divide("😀😀", 2), ["😀", "😀"]);
+    }
+
+    #[test]
+    fn chunks_of_any_text_fit() {
+        for text in ["a", "7", "😀", "合同", "12,5"] {
+            for page in [None, Some(7), Some(123_456)] {
+                let short = vec![paragraph(text, page); 500];
+                let pages = (0..500).map(|n| paragraph(text, page.map(|page| page + n)));
+                let long = [paragraph(&text.repeat(500), page)];
+                for all in [short, pages.collect(), long.into()] {
+                    for chunk in chunks(&all, 200) {
+                        let written = with_pages(&chunk);
+                        assert!(tokens(&written) <= 200, "{text} {page:?}");
+                    }
+                }
+            }
+        }
     }
 
     #[test]
@@ -197,5 +257,22 @@ mod tests {
         assert_eq!((text.paragraphs.len(), text.truncated), (2, true));
         text.limit(1);
         assert_eq!(text.paragraphs.len(), 1);
+    }
+
+    /// A text file without line breaks can have millions of characters.
+    #[test]
+    fn a_paragraph_that_is_too_long_is_cut() {
+        for (long, kept) in [("7".repeat(9_000), 297), ("合".repeat(9_000), 99)] {
+            let mut text = Text {
+                paragraphs: vec![paragraph(&long, None), paragraph("b", None)],
+                pages: 0,
+                truncated: false,
+            };
+            text.limit(100);
+            assert_eq!(text.paragraphs.len(), 1);
+            assert!(text.truncated);
+            let left = text.paragraphs[0].text.chars().count();
+            assert!((kept..kept + 3).contains(&left), "{left}");
+        }
     }
 }

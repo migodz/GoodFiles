@@ -5,6 +5,7 @@ use gf_runtime::{CancelToken, Result};
 use std::io::Read;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Method {
@@ -20,6 +21,9 @@ pub struct Request {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
+    /// How long the server may send nothing, before the first byte and between two pieces.
+    /// `None` leaves it the minutes that a model can think or load before it writes.
+    pub quiet: Option<Duration>,
 }
 
 pub struct Response {
@@ -114,6 +118,7 @@ mod tests {
             url: "https://api.example.com".into(),
             headers: Vec::new(),
             body: Vec::new(),
+            quiet: None,
         };
         let send = || copy.send(&request, &CancelToken::new());
 

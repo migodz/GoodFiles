@@ -409,6 +409,158 @@ fn a_table_whose_answers_are_too_long_stays_one() {
     }
 }
 
+/// How many questions a task may ask, by how many the model answers at the same time.
+const BOUNDS: [(usize, usize); 2] = [(1, 60), (4, 150)];
+
+fn row(n: usize) -> String {
+    format!("{n:05}|2026-12-30|6222021234567890|-0001234.56|0000098765.43")
+}
+
+fn rows(count: usize) -> Vec<String> {
+    (0..count).map(row).collect()
+}
+
+/// Such as an export of a bank.
+#[test]
+fn a_long_table_of_numbers_is_read_within_a_limit() {
+    // As many rows as when three digits counted as one token, with one more for each row.
+    let before = 60_000 / (row(0).len() / 3 + 1);
+    for (parallel, most) in BOUNDS {
+        let mut world = World::new(|asked| {
+            let rows = rows_in(asked);
+            let continues = rows[0][0] != "00000";
+            json!({"tables": [{"page": null, "continues": continues, "rows": rows}]})
+        });
+        world.model.room = 6_000;
+        world.model.parallel = parallel;
+        let lines = rows(before * 3);
+        let lines: Vec<_> = lines.iter().map(|line| (&**line, None)).collect();
+        let item = world.document("a.txt", &lines);
+        let (result, updates) = world.run(&[CONTENTS], |job| tables(job, &item));
+        assert!(result.unwrap());
+        let asked = world.model.asked.lock().unwrap().len();
+        assert!(asked <= most, "{asked}");
+        let tables = found_tables(&updates);
+        assert_eq!(tables.len(), 1);
+        let least = if parallel == 1 { before / 2 } else { before };
+        assert!(tables[0].rows.len() >= least, "{}", tables[0].rows.len());
+        for (n, found) in tables[0].rows.iter().enumerate() {
+            assert_eq!(found.join("|"), row(n));
+        }
+    }
+}
+
+/// Parts whose answers are too long are asked for in halves, which counts as well.
+#[test]
+fn halves_of_a_table_count_as_questions() {
+    for (parallel, most) in BOUNDS {
+        let mut world = World::new(|asked| {
+            let rows = rows_in(asked);
+            if rows.len() > 5 {
+                return json!(CUT);
+            }
+            let continues = rows[0][0] != "00000";
+            json!({"tables": [{"page": null, "continues": continues, "rows": rows}]})
+        });
+        world.model.parallel = parallel;
+        let lines = rows(2_000);
+        let lines: Vec<_> = lines.iter().map(|line| (&**line, None)).collect();
+        let item = world.document("a.txt", &lines);
+        let (result, updates) = world.run(&[CONTENTS], |job| tables(job, &item));
+        assert!(result.unwrap());
+        assert_eq!(world.model.asked.lock().unwrap().len(), most);
+        // What is there has no gap.
+        let tables = found_tables(&updates);
+        assert_eq!(tables.len(), 1);
+        for (n, found) in tables[0].rows.iter().enumerate() {
+            assert_eq!(found.join("|"), row(n));
+        }
+    }
+}
+
+#[test]
+fn a_translation_has_a_limited_number_of_questions() {
+    for (parallel, most) in BOUNDS {
+        // Every question is asked twice, and those about more than ten blocks in halves.
+        let mut world = World::new(|asked| {
+            let blocks = data(asked, "document").as_array().unwrap().len();
+            if blocks > 10 {
+                return json!(CUT);
+            }
+            translated(asked, |text| {
+                let again = blocks == 1 || !text.ends_with('0');
+                again.then(|| text.replace("Part", "Teil"))
+            })
+        });
+        world.model.room = 6_000;
+        world.model.parallel = parallel;
+        let paragraphs: Vec<_> = (0..2_000)
+            .map(|n| format!("Part {n} {}", "of the text ".repeat(20)) + &(n % 10).to_string())
+            .collect();
+        let long: Vec<_> = paragraphs.iter().map(|text| (&**text, None)).collect();
+        let item = world.document("a.txt", &long);
+        let (result, updates) = world.run(&[CONTENTS], |job| translate(job, &item, Some("de")));
+        assert!(result.unwrap());
+        let asked = world.model.asked.lock().unwrap().len();
+        assert!((most - parallel..=most).contains(&asked), "{asked}");
+        let (_, blocks) = blocks(&updates);
+        assert!(blocks.len() > most, "{}", blocks.len());
+        for (n, block) in blocks.iter().enumerate() {
+            assert!(
+                block.text.contains(&format!(" {n} ")),
+                "{n}: {}",
+                block.text
+            );
+        }
+    }
+}
+
+/// The part of a paragraph that was translated is shown.
+#[test]
+fn a_paragraph_that_reaches_the_limit_is_not_lost() {
+    let mut world = World::new(|asked| translated(asked, |text| Some(text.to_uppercase())));
+    world.model.room = 6_000;
+    let long = "This is the text of the report. ".repeat(20_000);
+    let item = world.document("a.txt", &[("Begin", None), (&long, None), ("End", None)]);
+    let (result, updates) = world.run(&[CONTENTS], |job| translate(job, &item, Some("de")));
+    assert!(result.unwrap());
+    assert_eq!(world.model.asked.lock().unwrap().len(), 60);
+    let (_, blocks) = blocks(&updates);
+    assert_eq!(blocks.len(), 2);
+    assert!(blocks[1].text.matches("REPORT").count() > 1_000);
+}
+
+#[test]
+fn a_summary_has_a_limited_number_of_questions() {
+    for (parallel, most) in BOUNDS {
+        // Notes as long as they may be.
+        let mut world = World::new(|asked| {
+            let is_note = asked.system.contains("for a summary that is written later");
+            json!(if is_note {
+                "合".repeat(690)
+            } else {
+                "Short.".into()
+            })
+        });
+        world.model.room = 6_000;
+        world.model.parallel = parallel;
+        let ask = |text: &str, paragraphs: usize| {
+            world.model.asked.lock().unwrap().clear();
+            let item = world.document("a.txt", &vec![(text, None); paragraphs]);
+            let (result, updates) = world.run(&[CONTENTS], |job| summarise(job, &item));
+            assert_eq!(last_summary(&updates).0, "Short.");
+            let asked = world.model.asked.lock().unwrap().len();
+            (result.unwrap(), asked)
+        };
+        let (truncated, asked) = ask(&"6222021234567890 ".repeat(60), 1_200);
+        assert!(truncated);
+        assert!((most * 3 / 4..=most).contains(&asked), "{asked}");
+        // Usual documents are far from it.
+        let (truncated, asked) = ask(&"合同条款。".repeat(40), 300);
+        assert!(!truncated && asked < 20, "{asked}");
+    }
+}
+
 /// Such as a column for remarks. Which part of the table has one depends on where the answers
 /// were too long.
 #[test]

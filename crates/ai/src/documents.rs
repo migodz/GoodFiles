@@ -12,12 +12,42 @@ use gf_contracts::{ErrorCode, FileKind, ItemRef};
 use gf_runtime::Result;
 use serde::Deserialize;
 use serde_json::json;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
-/// More of a document is not worth the wait and the cost; the rest is reported as left out.
-const MOST_SUMMARISED: usize = 400_000;
-const MOST_TRANSLATED: usize = 120_000;
-const MOST_SEARCHED_FOR_TABLES: usize = 60_000;
+/// How much of a document is searched for tables, as [`Text::limit`] counts it: 60,000 Chinese
+/// characters or 180,000 letters and digits. More is not worth the cost; [`Questions`] limits
+/// the time. What is left out is reported.
+const MOST: usize = 60_000;
+/// Numbers alone are not translated.
+const MOST_TRANSLATED: usize = 2 * MOST;
+/// The answers are short.
+const MOST_SUMMARISED: usize = 7 * MOST;
+
+/// What one task may still ask, counting the parts that are asked again or in halves.
+///
+/// The user waits for the questions and not for the characters. Without a graphics card, the
+/// model on this computer can need a minute for one, so 60 already are up to an hour. That is
+/// enough for a summary of 250,000 Chinese characters and for the tables in 60,000. A service
+/// is faster and answers several at the same time.
+struct Questions(AtomicUsize);
+
+impl Questions {
+    fn new(job: &Job) -> Self {
+        let one_by_one = job.model.parallel() == 1;
+        Self(AtomicUsize::new(if one_by_one { 60 } else { 150 }))
+    }
+
+    /// False when there is none left.
+    fn take(&self) -> bool {
+        let left = |left: usize| left.checked_sub(1);
+        self.0.try_update(Relaxed, Relaxed, left).is_ok()
+    }
+
+    fn left(&self) -> usize {
+        self.0.load(Relaxed)
+    }
+}
 
 const REPORT_EVERY: Duration = Duration::from_millis(100);
 
@@ -28,8 +58,15 @@ pub fn summarise(job: &Job, item: &ItemRef) -> Result<bool> {
     text.limit(MOST_SUMMARISED);
     let room = room(job, usize::MAX);
     let mut parts = chunks(&text.paragraphs, room);
+    let questions = Questions::new(job);
+    let mut left_out = text.truncated;
     // Each round makes the text several times shorter.
     for _ in 0..4 {
+        // A sixth is for the notes on notes, and the last question for the summary.
+        let left = questions.left();
+        let most = (left - left.div_ceil(6)).max(1);
+        left_out |= parts.len() > most;
+        parts.truncate(most);
         if parts.len() < 2 {
             break;
         }
@@ -38,7 +75,10 @@ pub fn summarise(job: &Job, item: &ItemRef) -> Result<bool> {
             job,
             job.model.parallel(),
             &parts,
-            |job, part| note(job, &language, part, text.pages > 0),
+            |job, part| {
+                questions.take();
+                note(job, &language, part, text.pages > 0)
+            },
             |part| {
                 notes.push(Paragraph {
                     text: part,
@@ -53,7 +93,7 @@ pub fn summarise(job: &Job, item: &ItemRef) -> Result<bool> {
     let first = parts.first().ok_or(ErrorCode::Unsupported)?;
     let document = Part::Text(data.wrap("document", &with_pages(first)));
     summary(job, &language, &data, document, text.pages)?;
-    Ok(text.truncated || parts.len() > 1)
+    Ok(left_out || parts.len() > 1)
 }
 
 /// What one part of a long document says.
@@ -278,11 +318,12 @@ pub fn translate(job: &Job, item: &ItemRef, target: Option<&str>) -> Result<bool
         }
         None => &job.language,
     };
-    translate_text(job, &text, target)?;
-    Ok(text.truncated)
+    let whole = translate_text(job, &text, target)?;
+    Ok(text.truncated || !whole)
 }
 
-fn translate_text(job: &Job, text: &Text, target: &str) -> Result<()> {
+/// Whether there were enough questions for all of it.
+fn translate_text(job: &Job, text: &Text, target: &str) -> Result<bool> {
     const BULLETS: [char; 9] = ['•', '·', '◦', '▪', '●', '○', '■', '–', '-'];
     // The translation can be longer than the original and has to fit in the answer.
     let most = room(job, 1_200);
@@ -327,13 +368,26 @@ fn translate_text(job: &Job, text: &Text, target: &str) -> Result<()> {
         " "
     };
     let mut begun = String::new();
+    let questions = Questions::new(job);
+    let mut whole = true;
+    let report = |blocks: Vec<TextBlock>| {
+        if !blocks.is_empty() {
+            let target = target.to_owned();
+            (job.report)(AiUpdate::Translation { target, blocks });
+        }
+    };
+    let list_item = |paragraph: usize| sources[paragraph].0;
+    let mut current = 0;
     in_order(
         job,
         job.model.parallel(),
         &batches,
         |job, batch| {
             let asked: Vec<&str> = batch.iter().filter(|p| p.is_text).map(|p| p.text).collect();
-            let mut answers = translate_pieces(job, &language, &asked)?.into_iter();
+            let Some(answers) = translate_pieces(job, &questions, &language, &asked)? else {
+                return Ok(None);
+            };
+            let mut answers = answers.into_iter();
             let answers = batch.iter().map(|piece| {
                 let answer = piece.is_text.then(|| answers.next().flatten()).flatten();
                 // What the model left out twice stays as it is, which the reader notices. A
@@ -341,9 +395,14 @@ fn translate_text(job: &Job, text: &Text, target: &str) -> Result<()> {
                 let (level, text) = answer.unwrap_or_else(|| (0, piece.text.to_owned()));
                 (piece.paragraph, piece.last, level, text)
             });
-            Ok(answers.collect::<Vec<_>>())
+            Ok(Some(answers.collect::<Vec<_>>()))
         },
         |batch| {
+            // What comes after a gap is left out too.
+            let Some(batch) = batch.filter(|_| whole) else {
+                whole = false;
+                return Ok(());
+            };
             let mut blocks = vec![];
             for (paragraph, last, level, text) in batch {
                 let whole = begun.is_empty() && last;
@@ -351,9 +410,10 @@ fn translate_text(job: &Job, text: &Text, target: &str) -> Result<()> {
                     begun.push_str(between);
                 }
                 begun.push_str(text.trim());
+                current = paragraph;
                 if last {
                     let style = match level {
-                        _ if sources[paragraph].0 => BlockStyle::ListItem,
+                        _ if list_item(paragraph) => BlockStyle::ListItem,
                         1..=6 if whole => BlockStyle::Heading { level },
                         _ => BlockStyle::Paragraph,
                     };
@@ -361,29 +421,44 @@ fn translate_text(job: &Job, text: &Text, target: &str) -> Result<()> {
                     blocks.push(TextBlock { style, text });
                 }
             }
-            if !blocks.is_empty() {
-                let target = target.to_owned();
-                (job.report)(AiUpdate::Translation { target, blocks });
-            }
+            report(blocks);
             Ok(())
         },
-    )
+    )?;
+    if !begun.is_empty() {
+        let style = match list_item(current) {
+            true => BlockStyle::ListItem,
+            false => BlockStyle::Paragraph,
+        };
+        report(vec![TextBlock { style, text: begun }]);
+    }
+    Ok(whole)
 }
 
-/// One result for each piece, with the level of a heading or 0. `None` for what the model did
-/// not translate, also when asked again.
+/// A translation with the level of a heading or 0.
+type Block = Option<(u8, String)>;
+
+/// One result for each piece. `None` for what the model did
+/// not translate, also when asked again. Nothing at all when there are not enough questions.
 fn translate_pieces(
     job: &Job,
+    questions: &Questions,
     language: &str,
     pieces: &[&str],
-) -> Result<Vec<Option<(u8, String)>>> {
-    let mut results: Vec<Option<(u8, String)>> = vec![None; pieces.len()];
-    for _ in 0..2 {
+) -> Result<Option<Vec<Block>>> {
+    let mut results: Vec<Block> = vec![None; pieces.len()];
+    for again in [false, true] {
         let missing: Vec<usize> = (0..pieces.len())
             .filter(|&i| results[i].is_none())
             .collect();
         if missing.is_empty() {
             break;
+        }
+        if !questions.take() {
+            if again {
+                break;
+            }
+            return Ok(None);
         }
         let data = Data::new();
         let blocks: Vec<_> = missing
@@ -414,7 +489,10 @@ fn translate_pieces(
             if missing.len() > 1 {
                 for half in missing.chunks(missing.len().div_ceil(2)) {
                     let texts: Vec<_> = half.iter().map(|&index| pieces[index]).collect();
-                    let translated = translate_pieces(job, language, &texts)?;
+                    let Some(translated) = translate_pieces(job, questions, language, &texts)?
+                    else {
+                        return Ok(None);
+                    };
                     for (&index, result) in half.iter().zip(translated) {
                         results[index] = result;
                     }
@@ -432,7 +510,7 @@ fn translate_pieces(
             }
         }
     }
-    Ok(results)
+    Ok(Some(results))
 }
 
 #[derive(Deserialize)]
@@ -450,14 +528,15 @@ pub fn tables(job: &Job, item: &ItemRef) -> Result<bool> {
         return Ok(truncated);
     }
     let mut text = read(job, &item)?;
-    text.limit(MOST_SEARCHED_FOR_TABLES);
+    text.limit(MOST);
     let parts = chunks(&text.paragraphs, room(job, 2_000));
+    let questions = Questions::new(job);
     let mut found = Tables::default();
     in_order(
         job,
         job.model.parallel(),
         &parts,
-        |job, part| tables_in(job, part),
+        |job, part| tables_in(job, &questions, part),
         |more| {
             found.append(more);
             let complete = found.all.len().saturating_sub(1);
@@ -466,7 +545,7 @@ pub fn tables(job: &Job, item: &ItemRef) -> Result<bool> {
         },
     )?;
     report_tables(job, found.all);
-    Ok(text.truncated)
+    Ok(text.truncated || found.ended)
 }
 
 /// Tables in one part of a document or in several that follow each other.
@@ -477,11 +556,17 @@ struct Tables {
     continues: bool,
     /// The last one can go on in the next part.
     open: bool,
+    /// There were not enough questions. What comes later is left out, so that there is no gap.
+    ended: bool,
 }
 
 impl Tables {
     /// Adds those of the next part.
     fn append(&mut self, more: Tables) {
+        if self.ended {
+            return;
+        }
+        self.ended = more.ended;
         let mut tables = more.all.into_iter();
         if self.open
             && more.continues
@@ -532,15 +617,21 @@ fn sheets(job: &Job, item: &Item) -> Result<Option<bool>> {
     Ok(Some(truncated))
 }
 
-fn tables_in(job: &Job, part: &[Paragraph]) -> Result<Tables> {
+fn tables_in(job: &Job, questions: &Questions, part: &[Paragraph]) -> Result<Tables> {
+    if !questions.take() {
+        return Ok(Tables {
+            ended: true,
+            ..Tables::default()
+        });
+    }
     let data = Data::new();
     let document = data.wrap("document", &with_pages(part));
     let found = match find_tables(job, &data, document) {
         // The answer was too long: the tables in half of the text make a shorter one.
         Err(error) if error.code == ErrorCode::TooLarge && part.len() > 1 => {
             let (first, second) = part.split_at(part.len() / 2);
-            let mut found = tables_in(job, first)?;
-            found.append(tables_in(job, second)?);
+            let mut found = tables_in(job, questions, first)?;
+            found.append(tables_in(job, questions, second)?);
             return Ok(found);
         }
         found => found?,
@@ -558,6 +649,7 @@ fn tables_in(job: &Job, part: &[Paragraph]) -> Result<Tables> {
         continues: continues.first() == Some(&true),
         open: !all.is_empty(),
         all,
+        ended: false,
     })
 }
 

@@ -236,6 +236,7 @@ impl Service {
             url: self.url.clone(),
             headers,
             body: body.to_string().into_bytes(),
+            quiet: None,
         }
     }
 

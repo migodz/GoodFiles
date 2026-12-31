@@ -265,6 +265,7 @@ pub fn list_models(
                 url,
                 headers: headers.to_vec(),
                 body: body.to_vec(),
+                quiet: None,
             },
             cancel,
         )?;

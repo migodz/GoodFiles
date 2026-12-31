@@ -566,4 +566,121 @@ fn the_model_decides_what_comes_first() {
 fn words_are_no_conditions() {
     let words = ["ext:pdf", "-draft", "\"", "报告", "报告"].map(str::to_owned);
     assert_eq!(usable_words(words.into()), ["ext pdf", "draft", "报告"]);
+    // What the search field gives a meaning to, also as a Chinese keyboard types it.
+    for (word, usable) in [
+        ("标签：重要", "标签 重要"),
+        ("合同 -草稿", "合同 草稿"),
+        ("合同 －草稿 !旧 ！a", "合同 草稿 旧 a"),
+        ("!-draft", "draft"),
+        ("(-draft)", "draft"),
+        ("NOT draft", "not draft"),
+        ("a OR b AND c", "a or b and c"),
+        ("(NOT)a", "not a"),
+        ("a|b｜c", "a b c"),
+        ("“a”「b」", "a b"),
+        ("(a) （b）", "a b"),
+        ("*.jpg;*.png", ".jpg; .png"),
+        ("what?", "what"),
+        (r"D:\工作\报告", "D 工作 报告"),
+        ("//server/share", "server share"),
+        ("TCP/IP", "TCP IP"),
+        ("size:>10MB", "size 10MB"),
+        // Not seen, and left out only afterwards.
+        ("\u{200B}-draft", "draft"),
+        ("N\u{200B}OT draft", "not draft"),
+        // These are parts of names.
+        ("2026-12", "2026-12"),
+        ("Q&A C++ C#", "Q&A C++ C#"),
+        ("Notes", "Notes"),
+    ] {
+        assert_eq!(usable_words(vec![word.into()]), [usable], "{word}");
+    }
+    for nothing in ["-", " ！ ", "()", "*", "::"] {
+        assert_eq!(usable_words(vec![nothing.into()]), [""; 0], "{nothing}");
+    }
+}
+
+/// Both tasks that take words from the model.
+#[test]
+fn no_word_of_the_model_reaches_the_search_as_a_condition() {
+    let words = ["标签：重要", "合同 -草稿", "NOT draft", "a|b", "in:C:\\"];
+    let world = World::new(move |asked| {
+        if is_judging(asked) {
+            return judged(asked, |_| None);
+        }
+        if asked.system.contains("resemble one file") {
+            return json!({"about": "合同", "words": words});
+        }
+        conditions(Some("合同"), &words)
+    });
+    let item = world.document("a.txt", &[("合同", None)]);
+    let task = |job: &Job| find(job, "合同", None, None).and_then(|_| similar(job, &item, None));
+    world.run(&[NAMES, CONTENTS], task).0.unwrap();
+    let searches = world.files.searches.lock().unwrap();
+    let texts: HashSet<_> = searches.iter().map(|search| &*search.text).collect();
+    let expected = ["标签 重要", "合同 草稿", "not draft", "a b", "in C", ""];
+    assert_eq!(texts, expected.into());
+}
+
+#[test]
+fn tags_that_the_model_rules_out_are_left_out() {
+    let world = World::new(|asked| {
+        if is_judging(asked) {
+            return judged(asked, |_| Some("strong"));
+        }
+        let mut answer = conditions(Some("合同"), &["合同"]);
+        answer["without_tags"] = json!(["已归档", "no such tag"]);
+        answer
+    });
+    world.file("合同 1.pdf");
+    world.file("合同 2.pdf");
+    world.tag("合同 1.pdf", "t1");
+    let (_, updates) = world.run(&[NAMES], |job| find(job, "未归档的合同", None, None));
+    assert_eq!(told(&updates).1.filters.without_tags, ["t1"]);
+    assert_eq!(names(&found(&updates)), ["合同 2.pdf"]);
+}
+
+/// The search finds nothing without words and filters.
+#[test]
+fn when_no_word_is_found_the_newest_files_are_judged() {
+    let world = World::new(|asked| {
+        if is_judging(asked) {
+            return judged(asked, |_| Some("strong"));
+        }
+        conditions(Some("海边的照片"), &["海边"])
+    });
+    world.file("IMG_1234.jpg");
+    world.file("setup.exe");
+    let search = |within: Option<&str>| {
+        let (_, updates) = world.run(&[NAMES, IMAGES], |job| find(job, "海边", within, None));
+        // The user did not ask for these kinds, so they are not told as a condition.
+        assert!(told(&updates).1.filters.kinds.is_empty());
+        let items = found(&updates);
+        names(&items).join(" ")
+    };
+    assert_eq!(search(None), "IMG_1234.jpg");
+    // The folder is a filter.
+    assert_eq!(search(Some(&world.path(""))), "IMG_1234.jpg setup.exe");
+}
+
+#[test]
+fn long_names_of_rare_characters_fit_in_a_question() {
+    let mut world = World::new(|asked| {
+        if !is_judging(asked) {
+            return conditions(Some("a"), &["😀"]);
+        }
+        judged(asked, |_| Some("strong"))
+    });
+    world.model.room = 6_000;
+    let (folder, text) = ("😀".repeat(40), "合同。".repeat(200));
+    for number in 0..40 {
+        let name = format!("{folder}/{}{number}.txt", "😀".repeat(45));
+        world.document(&name, &[(&text, None)]);
+    }
+    let (result, _) = world.run(&[NAMES, CONTENTS], |job| find(job, "a", None, None));
+    result.unwrap();
+    for asked in world.model.asked.lock().unwrap().iter() {
+        let size = tokens(&asked.system) + tokens(&asked.text);
+        assert!(size <= 6_000, "{size}");
+    }
 }

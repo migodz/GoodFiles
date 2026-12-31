@@ -84,8 +84,22 @@ pub const PICTURE_TOKENS: usize = 1_200;
 /// Estimate that is rather too high, because a prompt that does not fit fails. Models split
 /// numbers into single digits, and most scripts other than the Latin one into short pieces.
 pub fn tokens(text: &str) -> usize {
-    // In sixths of a token.
-    let size = |c: char| match c {
+    text.chars().map(sixths).sum::<usize>() / 6 + 1
+}
+
+/// Bytes of the longest beginning that has at most `longest` tokens.
+pub fn fitting(text: &str, longest: usize) -> usize {
+    let mut left = longest.saturating_mul(6);
+    let end = text.char_indices().find(|(_, c)| {
+        left = left.saturating_sub(sixths(*c));
+        left == 0
+    });
+    end.map_or(text.len(), |(at, _)| at)
+}
+
+/// Of a token.
+fn sixths(c: char) -> usize {
+    match c {
         'a'..='z' | 'A'..='Z' | ' ' => 2,
         '\0'..='\x7F' => 6,
         // Latin with accents, Greek and Cyrillic.
@@ -93,8 +107,7 @@ pub fn tokens(text: &str) -> usize {
         '\u{590}'..='\u{FFFF}' => 6,
         // Rare characters and emoji are several bytes to a model.
         _ => 18,
-    };
-    text.chars().map(size).sum::<usize>() / 6 + 1
+    }
 }
 
 #[cfg(test)]
