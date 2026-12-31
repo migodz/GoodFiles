@@ -24,6 +24,7 @@ gf-runtime.workspace = true
 gf-search.workspace = true
 gf-settings.workspace = true
 gf-shell.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]

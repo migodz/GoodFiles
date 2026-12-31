@@ -29,6 +29,8 @@ export const showTip = (element: Element | null): void => {
 const DELAY_MS = Number.parseInt(tokens.delay.tooltip, 10);
 /** So soon after one was seen, the next appears at once. */
 const NEXT_MS = 300;
+/** What the keyboard moves to scrolls into view first. That does not take its tooltip away. */
+const ARRIVE_MS = 200;
 
 const isCut = (element: Element) =>
   [element, ...element.querySelectorAll("*")].some((each) => each.scrollWidth > each.clientWidth);
@@ -46,6 +48,7 @@ export function Tooltips() {
     let target: HTMLElement | null = null;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let seen = Number.NEGATIVE_INFINITY;
+    let arrived = Number.NEGATIVE_INFINITY;
     let watching: ReturnType<typeof setInterval> | undefined;
 
     const show = () => {
@@ -89,14 +92,19 @@ export function Tooltips() {
       },
       focusin: (event) => {
         const next = tipAt(event);
-        if (next?.matches(":focus-visible")) goTo(next);
+        if (!next?.matches(":focus-visible")) return;
+        arrived = performance.now();
+        goTo(next);
       },
       focusout: () => goTo(null),
-      [ASK]: (event) => goTo(tipAt(event)),
+      [ASK]: (event) => {
+        arrived = performance.now();
+        goTo(tipAt(event));
+      },
       // The press says enough. It comes back when the pointer has been elsewhere.
       pointerdown: hide,
       keydown: hide,
-      scroll: hide,
+      scroll: () => performance.now() - arrived < ARRIVE_MS || hide(),
       blur: hide,
     };
     const options = { capture: true, passive: true };

@@ -1,10 +1,16 @@
 import react from "@vitejs/plugin-react";
 import { defineConfig } from "vite";
+import { icons } from "./vite/icons.ts";
+import { startSize } from "./vite/start-size.ts";
 
 // `vite build` makes the interface that ships. `vite build --mode mock` also includes the
 // sample data, so that the interface runs in any browser without the host.
 export default defineConfig(({ mode }) => ({
-  plugins: [react()],
+  plugins: [
+    react(),
+    icons({ strict: mode !== "production" }),
+    mode === "production" && startSize({ limit: 420_000 }),
+  ],
   define: { __MOCK__: JSON.stringify(mode !== "production") },
   build: {
     outDir: mode === "mock" ? "dist-mock" : "dist",

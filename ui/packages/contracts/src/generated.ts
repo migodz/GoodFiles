@@ -1111,7 +1111,8 @@ export type McpStatus = { enabled: boolean,
 connectCommand: string, clients: Array<McpClient>, };
 
 /**
- * Adds up files and folders with everything inside. Links are counted, not followed.
+ * Adds up files and folders with everything inside. Links are counted, not followed. A file
+ * with several names counts once for each of them, as in File Explorer.
  */
 export type MeasureItems = { 
 /**
@@ -2201,18 +2202,7 @@ export type SpeedLimit = {
  */
 bytesPerSecond: number | null, };
 
-/**
- * Counts items with everything inside. Answered at once; `shell.measured` follows.
- */
-export type StartMeasure = { 
-/**
- * Number chosen by the interface, unique in the window.
- */
-measure: number, items: Array<ItemRef>, };
-
 export type StartOperation = { operation: Operation, origin: Origin, };
-
-export type StopMeasure = { measure: number, };
 
 export type StopReceive = { receive: number, };
 
@@ -2378,7 +2368,7 @@ verify: boolean,
  */
 onConflict: Resolution | null, };
 
-export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest" } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "failed" };
+export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest", checkedMs: number, } | { "state": "available", version: string, } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "checkFailed" } | { "state": "installFailed", version: string, } | { "state": "managed" };
 
 /**
  * An earlier state of a file or folder, kept by Windows.
@@ -2509,6 +2499,7 @@ export interface Commands {
   "app.setMaximizeButton": { params: MaximizeButton; result: Empty };
   "app.updateStatus": { params: Empty; result: UpdateStatus };
   "app.checkForUpdate": { params: Empty; result: UpdateStatus };
+  "app.downloadUpdate": { params: Empty; result: UpdateStatus };
   "app.installUpdate": { params: Empty; result: Empty };
   "app.recordPerf": { params: PerfMarks; result: Empty };
   "settings.get": { params: Empty; result: SettingsMap };
@@ -2647,8 +2638,6 @@ export interface Commands {
   "shell.renameDrive": { params: RenameDrive; result: Empty };
   "shell.quickAccess": { params: Empty; result: ShellPaths };
   "shell.facts": { params: ShellItems; result: ItemFacts };
-  "shell.measure": { params: StartMeasure; result: Empty };
-  "shell.stopMeasure": { params: StopMeasure; result: Empty };
   "shell.placePreview": { params: PlacePreview; result: Empty };
   "shell.newFileTypes": { params: Empty; result: NewFileTypes };
   "shell.permissions": { params: ShellItem; result: Permissions };
@@ -2698,7 +2687,6 @@ export interface Events {
   "shell.notificationActivated": NotificationActivated;
   "shell.globalShortcutPressed": GlobalShortcutPressed;
   "shell.driveRemoval": DriveRemoval;
-  "shell.measured": Measured;
   "shell.received": Received;
   "ai.statusChanged": AiStatus;
   "ai.progress": AiProgress;

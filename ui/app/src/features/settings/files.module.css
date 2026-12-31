@@ -1,0 +1,7 @@
+/* Closer together than on the other pages. */
+.page {
+  --above: 8px;
+  --between: 12px;
+  --below: 6px;
+  --choice-size: var(--text-size-label);
+}
