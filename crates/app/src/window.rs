@@ -3,6 +3,7 @@
 //! the outbox.
 
 mod frame;
+mod icon;
 mod leaving;
 mod lifetime;
 mod location;
@@ -778,7 +779,7 @@ impl Window {
 
 fn create_window(instance: HINSTANCE, id: u32) -> Result<HWND> {
     // SAFETY: the class is registered; the id fits in the pointer-sized parameter.
-    unsafe {
+    let window = unsafe {
         CreateWindowExW(
             WINDOW_EX_STYLE(0),
             CLASS,
@@ -793,7 +794,9 @@ fn create_window(instance: HINSTANCE, id: u32) -> Result<HWND> {
             Some(instance),
             Some(id as usize as *const c_void),
         )
-    }
+    }?;
+    icon::apply(window);
+    Ok(window)
 }
 
 fn register_class(instance: HINSTANCE, name: PCWSTR, procedure: WndProc) -> Result<()> {
@@ -926,6 +929,7 @@ unsafe extern "system" fn window_procedure(
                 }
             }
             WM_DPICHANGED => {
+                icon::apply(handle);
                 let dpi = w.0 as u32 & 0xFFFF;
                 if window
                     .as_ref()
@@ -1578,6 +1582,8 @@ mod tests {
             let mut client = POINT::default();
             assert!(ClientToScreen(window.handle, &mut client).as_bool());
             assert_eq!(client.y, outer.top);
+            assert!(icon::tests::shown(window.handle, ICON_BIG) >= 32);
+            icon::tests::follow_scaling(window.handle);
             DestroyWindow(window.handle).unwrap();
         }
     }
