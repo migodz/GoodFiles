@@ -1,4 +1,4 @@
-import { Button, Dialog, IconButton, Keys, ScrollArea, tip } from "@goodfiles/kit";
+import { Button, Dialog, IconButton, Keys, ScrollArea, tip, useMoreBelow } from "@goodfiles/kit";
 import { PencilSimple, X } from "@phosphor-icons/react";
 import { Fragment, useEffect, useId, useRef } from "react";
 import { shortcutsOf, useShortcutChanges } from "../../core/commands";
@@ -6,7 +6,6 @@ import { useText } from "../../core/environment";
 import type { CommandGroup } from "../../core/feature";
 import { readGlobalShortcut, useGlobalShortcut } from "../../core/global-shortcut";
 import { showError } from "../../core/notice";
-import { useMoreBelow } from "../settings/more-below";
 import { readSections, type Section, type Texts } from "./items";
 import css from "./sheet.module.css";
 import { closeSheet, customize, useSheet } from "./store";

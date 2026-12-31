@@ -10,7 +10,6 @@ import { X } from "@phosphor-icons/react";
 import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { shortcutOf } from "../../core/commands";
 import { useText } from "../../core/environment";
-import { useMoreBelow } from "./more-below";
 import { Navigation } from "./navigation";
 import { isRecording } from "./recording";
 import { closeSettings, PANEL, sectionTitle, setQuery, useSettingsWindow } from "./store";
