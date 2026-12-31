@@ -1,6 +1,8 @@
 use super::win::{known_folder, own, raw};
 use gf_install::Installation;
+use std::ffi::OsString;
 use std::io::{self, ErrorKind};
+use std::os::windows::process::CommandExt;
 use std::process::Command;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation};
@@ -19,7 +21,11 @@ pub fn start(installation: &Installation) -> io::Result<()> {
     let mut command = if is_elevated()? {
         // The Explorer that already runs for the user takes this over.
         let mut explorer = Command::new(known_folder(&FOLDERID_Windows)?.join("explorer.exe"));
-        explorer.arg(&launcher);
+        // Without quotes, it takes a comma for the end of the path.
+        let mut quoted = OsString::from("\"");
+        quoted.push(&launcher);
+        quoted.push("\"");
+        explorer.raw_arg(quoted);
         explorer
     } else {
         Command::new(&launcher)
