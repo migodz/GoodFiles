@@ -394,6 +394,7 @@ impl Server {
             url: format!("http://127.0.0.1:{port}/health"),
             headers: Vec::new(),
             body: Vec::new(),
+            quiet: None,
         };
         let began = Instant::now();
         while began.elapsed() < START_LIMIT {

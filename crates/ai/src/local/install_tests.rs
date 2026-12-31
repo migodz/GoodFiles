@@ -1,5 +1,6 @@
 use super::super::catalog::{Program, ProgramFile};
 use super::*;
+use crate::http::TIMED_OUT;
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
 use zip::write::{SimpleFileOptions, ZipWriter};
@@ -13,6 +14,8 @@ struct Mirrors {
     files: Vec<(&'static str, Vec<u8>)>,
     /// Host and range of every request.
     asked: Mutex<Vec<(String, Option<String>)>>,
+    /// How long each request waits for a server that says nothing.
+    quiet: Mutex<Vec<Option<Duration>>>,
     first: Mutex<Option<Fault>>,
     /// Ends every answer after so many bytes.
     breaks_after: Mutex<Option<usize>>,
@@ -32,6 +35,23 @@ enum Fault {
     SignInPage,
     PageWithoutLength,
     IgnoresRange,
+    /// Accepts the request and says nothing.
+    NoAnswer,
+    /// Sends this many bytes and then nothing, while the connection stays open.
+    FallsSilent(usize),
+}
+
+/// What Windows does with a request to a server that says nothing.
+fn hear_nothing(quiet: Option<Duration>, cancel: &CancelToken) -> Result<()> {
+    let until = Instant::now() + quiet.unwrap_or(Duration::from_secs(300));
+    while Instant::now() < until {
+        cancel.check()?;
+        thread::sleep(Duration::from_millis(5));
+    }
+    Err(ErrorInfo {
+        os_code: Some(TIMED_OUT),
+        ..ErrorCode::Network.into()
+    })
 }
 
 struct Body {
@@ -39,11 +59,18 @@ struct Body {
     stalls: Option<CancelToken>,
     lingers: Duration,
     brings: usize,
+    /// Falls silent for so long.
+    silent: Option<(Option<Duration>, CancelToken)>,
 }
 
 impl Read for Body {
     fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
         let read = self.bytes.read(buffer)?;
+        if let Some((quiet, cancel)) = self.silent.as_ref().filter(|_| read == 0) {
+            let timed_out = hear_nothing(*quiet, cancel).is_err() && !cancel.is_cancelled();
+            assert!(timed_out);
+            return Err(ErrorKind::TimedOut.into());
+        }
         match &self.stalls {
             Some(cancel) if read == 0 => {
                 while !cancel.is_cancelled() {
@@ -68,6 +95,10 @@ impl Http for Mirrors {
         let range = request.headers.first().map(|(_, value)| value.clone());
         assert!(request.headers.iter().all(|(name, _)| name == "range"));
         lock(&self.asked).push((request.url.clone(), range.clone()));
+        lock(&self.quiet).push(request.quiet);
+        let fault = *lock(&self.first);
+        let fault = fault.filter(|_| request.url.starts_with(FIRST));
+        let falls_silent = matches!(fault, Some(Fault::FallsSilent(_)));
         let answer = |status, headers: &[(&str, &str)], bytes: Vec<u8>| Response {
             status,
             headers: headers
@@ -79,10 +110,9 @@ impl Http for Mirrors {
                 stalls: self.stalls.load(Ordering::SeqCst).then(|| cancel.clone()),
                 lingers: self.lingers,
                 brings: self.brings,
+                silent: falls_silent.then(|| (request.quiet, cancel.clone())),
             }),
         };
-        let fault = *lock(&self.first);
-        let fault = fault.filter(|_| request.url.starts_with(FIRST));
         let name = request.url.rsplit('/').next().unwrap_or_default();
         let file = self.files.iter().find(|(known, _)| *known == name);
         let mut bytes = file.map(|(_, bytes)| bytes.clone()).unwrap_or_default();
@@ -102,11 +132,15 @@ impl Http for Mirrors {
             Some(Fault::PageWithoutLength) => return Ok(answer(200, &[], b"page".into())),
             Some(Fault::WrongBytes) => bytes.iter_mut().for_each(|byte| *byte ^= 1),
             Some(Fault::IgnoresRange) => from = 0,
-            None => {}
+            Some(Fault::NoAnswer) => hear_nothing(request.quiet, cancel)?,
+            Some(Fault::FallsSilent(_)) | None => {}
         }
         let mut rest = bytes.split_off(from);
         let length = rest.len().to_string();
         if let Some(most) = *lock(&self.breaks_after) {
+            rest.truncate(most);
+        }
+        if let Some(Fault::FallsSilent(most)) = fault {
             rest.truncate(most);
         }
         let range = format!("bytes {from}-{}/{total}", total - 1);
@@ -244,8 +278,10 @@ impl Setup {
             root: self.root(),
             free_space,
             patience: Duration::from_millis(1),
+            quiet: Duration::from_millis(100),
             mirror: AtomicUsize::new(0),
             state: Mutex::new(LocalModel::Verifying),
+            telling: Mutex::default(),
             changed: Box::new(move |state| {
                 let failed = matches!(state, LocalModel::Failed { .. });
                 lock(&states).push(state);
@@ -773,6 +809,7 @@ fn turns_to_the_other_mirror() {
         ),
         ("foreign", Fault::Redirect("//other.example/model.gguf")),
         ("circle", Fault::Redirect("/model.gguf")),
+        ("no-answer", Fault::NoAnswer),
     ] {
         let setup = Setup::new(name);
         *lock(&setup.mirrors.first) = Some(fault);
@@ -788,6 +825,32 @@ fn turns_to_the_other_mirror() {
         assert_eq!(first.count(), most, "{name}");
         assert!(asked.iter().all(|(url, _)| url.starts_with("https://")));
     }
+}
+
+#[test]
+fn a_mirror_that_falls_silent_is_left_for_the_other_one() {
+    let setup = Setup::new("silent");
+    *lock(&setup.mirrors.first) = Some(Fault::FallsSilent(100_000));
+    let began = Instant::now();
+    assert_eq!(finish(&setup.installer()), setup.installed());
+    assert!(began.elapsed() < Duration::from_secs(10));
+    let asked = setup.asked();
+    assert!(asked[0].0.starts_with(FIRST));
+    // It goes on where the first one stopped.
+    assert!(asked[1].0.starts_with(SECOND));
+    assert_eq!(asked[1].1.as_deref(), Some("bytes=100000-"));
+}
+
+#[test]
+fn downloads_wait_for_thirty_seconds_and_no_longer() {
+    let setup = Setup::new("quiet");
+    let mirrors = setup.mirrors.clone();
+    let installer = Installer::new(mirrors, setup.catalog, &setup.root(), |_| {});
+    finish(&installer);
+    let quiet = lock(&setup.mirrors.quiet).clone();
+    assert!(!quiet.is_empty());
+    let expected = Some(Duration::from_secs(30));
+    assert!(quiet.iter().all(|quiet| *quiet == expected), "{quiet:?}");
 }
 
 #[test]
