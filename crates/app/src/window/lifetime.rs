@@ -1,19 +1,26 @@
-//! Which windows there are: those of the last run and those that the person opens,
-//! and what is kept when they close.
+//! Which windows there are: those of the last run, those that later starts ask for, and
+//! what is kept when they close.
 
-use super::opening::Opening;
+use super::location::resolve_soon;
+use super::opening::{Hears, Opening};
 use super::{Problem, Window, Windows, show_error, windows};
 use crate::args::{Location, Request};
+use crate::instance;
+use crate::outbox::Outgoing;
 use crate::prefs::Prefs;
 use crate::state::{Saved, SavedWindow};
+use gf_runtime::perf;
 use std::cmp::Reverse;
 use std::rc::Rc;
 use std::time::Duration;
+use windows::Win32::Foundation::LPARAM;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 /// Several changes in a row are stored once.
 const SAVE_DELAY_MS: u32 = 500;
 pub const SAVE_TIMER: usize = 2;
+/// Only for an interface that reads its folder from the address, which cannot change later.
+const ADDRESS_PATIENCE: Duration = Duration::from_millis(300);
 
 /// Opens one more window. Call on the window thread.
 pub fn open_another(path: Option<String>) {
@@ -33,6 +40,29 @@ pub fn set_prefs(prefs: Prefs) {
     }
 }
 
+/// Handles `WM_COPYDATA`: another start of the application hands over its request.
+///
+/// # Safety
+/// `l` must be the parameter of such a message that is being handled.
+pub unsafe fn handed_over(l: LPARAM) -> bool {
+    let Some(windows) = windows().filter(|windows| windows.accepting.get()) else {
+        return false;
+    };
+    // SAFETY: as the caller promises.
+    let Some(request) = (unsafe { instance::received(l) }) else {
+        return false;
+    };
+    if request.quit {
+        // Who starts from now on waits for the end.
+        windows.accepting.set(false);
+    } else {
+        perf::mark("window:wake");
+    }
+    // The other process waits for the answer, so the work comes after it.
+    windows.promise(move |windows| windows.requested(request));
+    true
+}
+
 impl Windows {
     /// The first window, at the place of the last run and, unless the person prefers the home
     /// page, with its tabs. The others follow when it has appeared and the settings are known.
@@ -40,20 +70,40 @@ impl Windows {
         let mut saved = saved.windows.into_iter();
         let first = saved.next().unwrap_or_default();
         self.rest.replace(saved.collect());
+        let mut locations = request.locations;
+        let apart = if request.new_window && locations.len() > 1 {
+            locations.split_off(1)
+        } else {
+            Vec::new()
+        };
         let opened = self.open(Opening {
             saved: first,
             previous_run: true,
-            locations: request.locations,
+            locations,
             quiet: false,
         });
         // Without a window an error follows, and the notice must not appear beside it.
         self.first_wait.take();
+        if opened.is_ok() && !apart.is_empty() {
+            self.promise(move |windows| windows.open_windows(apart));
+        }
         opened.map(drop)
+    }
+
+    /// Runs `task` from the message loop. The application does not end before.
+    fn promise(&self, task: impl FnOnce(&Self) + Send + 'static) {
+        self.promises.set(self.promises.get() + 1);
+        self.outbox
+            .push(Outgoing::Do(Box::new(move || keep_promise(task))));
     }
 
     fn set_prefs(&self, prefs: Prefs) {
         self.prefs.set(Some(prefs));
         self.open_rest();
+    }
+
+    fn prefs(&self) -> Prefs {
+        self.prefs.get().unwrap_or_default()
     }
 
     /// Opens the further windows of the last run, once the settings are known and there is a
@@ -74,6 +124,33 @@ impl Windows {
                 quiet: true,
                 ..Opening::default()
             });
+        }
+    }
+
+    /// Carries out what a later start asked for.
+    fn requested(&self, request: Request) {
+        if request.quit {
+            self.quit();
+        } else {
+            self.show(request.locations, request.new_window);
+        }
+    }
+
+    pub fn show(&self, locations: Vec<Location>, new_window: bool) {
+        // Asked for after the last window went; see `promise`.
+        self.leaving.set(false);
+        self.accepting.set(true);
+        let apart = new_window || self.prefs().folders_in_windows;
+        match self.last_used() {
+            Some(window) if !apart && !locations.is_empty() => {
+                if window.hears() == Hears::Never {
+                    self.instead_of(&window, locations);
+                } else {
+                    window.come_forward();
+                    self.give(&window, locations, true);
+                }
+            }
+            _ => self.open_windows(locations),
         }
     }
 
@@ -103,6 +180,42 @@ impl Windows {
         }
     }
 
+    /// Opens windows for locations that the page of `window` cannot be told about. When that
+    /// window is not visible, the first new one takes its place, with its tabs.
+    pub(super) fn instead_of(&self, window: &Window, locations: Vec<Location>) {
+        let id = window.id;
+        let outbox = self.outbox.clone();
+        self.promises.set(self.promises.get() + 1);
+        std::thread::spawn(move || {
+            let known = locations.into_iter().map(|location| {
+                let open = resolve_soon(location.clone()).recv_timeout(ADDRESS_PATIENCE);
+                open.ok().flatten().map_or(location, Location::from)
+            });
+            let mut known: Vec<_> = known.collect();
+            let task = move |windows: &Self| {
+                let hidden = windows
+                    .get(id)
+                    .filter(|window| !window.contents.shown.get());
+                if let Some(hidden) = hidden {
+                    let opened = windows.open(Opening {
+                        saved: hidden.saved(),
+                        previous_run: hidden.contents.previous_run.get(),
+                        locations: vec![known.remove(0)],
+                        ..Opening::default()
+                    });
+                    if opened.is_ok() {
+                        destroy(&hidden);
+                    }
+                    if known.is_empty() {
+                        return;
+                    }
+                }
+                windows.open_windows(known);
+            };
+            outbox.push(Outgoing::Do(Box::new(move || keep_promise(task))));
+        });
+    }
+
     pub(super) fn last_used(&self) -> Option<Rc<Window>> {
         let windows = self.all().into_iter();
         windows.max_by_key(|window| window.contents.used.get())
@@ -124,10 +237,21 @@ impl Windows {
         destroy(window);
     }
 
-    /// Ends the message loop when nothing is open.
+    /// Ends the application and keeps all windows for the next start.
+    pub fn quit(&self) {
+        self.save();
+        self.leaving.set(true);
+        self.accepting.set(false);
+        for window in self.all() {
+            destroy(&window);
+        }
+    }
+
+    /// Ends the message loop when nothing is open and nothing is promised.
     pub fn end_when_empty(&self) {
-        if self.open.borrow().is_empty() && !self.ended.get() {
+        if self.open.borrow().is_empty() && self.promises.get() == 0 && !self.ended.get() {
             self.leaving.set(true);
+            self.accepting.set(false);
             // SAFETY: posts a message to this thread.
             unsafe { PostQuitMessage(0) };
         }
@@ -165,6 +289,14 @@ impl Windows {
     }
 }
 
+fn keep_promise(task: impl FnOnce(&Windows)) {
+    if let Some(windows) = windows() {
+        task(&windows);
+        windows.promises.set(windows.promises.get() - 1);
+        windows.end_when_empty();
+    }
+}
+
 fn destroy(window: &Window) {
     // SAFETY: a plain call on a window of this thread.
     let _ = unsafe { DestroyWindow(window.handle) };
@@ -182,7 +314,7 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window::tests::TestWindows;
+    use crate::window::tests::{TestWindows, folder};
     use serde_json::{Value, json};
     use windows::Win32::Foundation::WPARAM;
 
@@ -204,6 +336,11 @@ mod tests {
         }
     }
 
+    const APART: Prefs = Prefs {
+        start_home: false,
+        folders_in_windows: true,
+    };
+
     #[test]
     fn a_window_that_was_closed_before_the_others_does_not_return() {
         let test = TestWindows::new("several", Prefs::default());
@@ -220,9 +357,10 @@ mod tests {
         test.windows.used(&first);
         test.windows.save();
         assert_eq!(sessions(&test), numbers(&[1, 2]));
-        // The process may be gone after this, so all of them are kept, as they are now.
+        // Ending the application keeps all of them, as they are now.
         first.contents.session.replace(Some(json!(4)));
-        test.windows.session_ends();
+        test.windows.quit();
+        assert!(test.windows.all().is_empty());
         assert_eq!(sessions(&test), numbers(&[4, 2]));
     }
 
@@ -249,6 +387,78 @@ mod tests {
             .map(|w| w.contents.session.borrow().clone())
             .collect();
         assert_eq!(sessions, numbers(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn a_folder_opens_where_the_person_wants_it() {
+        let test = TestWindows::new("where", Prefs::default());
+        let window = test.open(None);
+        test.start(&window);
+        test.windows
+            .show(vec![folder("D:\\a"), folder("D:\\b")], false);
+        test.settle_until(|| test.heard().iter().any(|event| event == "open D:\\b"));
+        assert_eq!(test.windows.all().len(), 1);
+
+        test.windows.show(vec![folder("D:\\c")], true);
+        assert_eq!(test.windows.all().len(), 2);
+        test.windows.set_prefs(APART);
+        test.windows
+            .show(vec![folder("D:\\d"), folder("D:\\e")], false);
+        let all = test.windows.all();
+        let places: Vec<_> = all.iter().filter_map(|w| w.placement()).collect();
+        assert_eq!(places.len(), 4);
+        assert_ne!(places[2], places[3]);
+        let locations = all[2..]
+            .iter()
+            .map(|w| w.contents.locations.borrow().clone());
+        let expected = [vec![folder("D:\\d")], vec![folder("D:\\e")]];
+        assert!(locations.eq(expected));
+        assert!(!test.heard().iter().any(|event| event == "open D:\\d"));
+    }
+
+    #[test]
+    fn a_first_start_opens_a_window_for_each_folder_when_asked_to() {
+        let test = TestWindows::new("apart", Prefs::default());
+        let request = Request {
+            locations: vec![folder("D:\\a"), folder("D:\\b")],
+            new_window: true,
+            ..Request::default()
+        };
+        test.windows.open_first(saved(&[1]), request).unwrap();
+        test.settle_until(|| test.windows.all().len() == 2);
+        let all = test.windows.all();
+        let locations = all.iter().map(|w| w.contents.locations.borrow().clone());
+        assert!(locations.eq([vec![folder("D:\\a")], vec![folder("D:\\b")]]));
+        assert_eq!(*all[0].contents.session.borrow(), Some(json!(1)));
+        assert_eq!(*all[1].contents.session.borrow(), None);
+        assert_ne!(all[0].placement(), all[1].placement());
+    }
+
+    #[test]
+    fn a_folder_that_was_accepted_opens_although_the_last_window_closes() {
+        let test = TestWindows::new("promise", Prefs::default());
+        let window = test.open(None);
+        let request = Request {
+            locations: vec![folder("D:\\a")],
+            ..Request::default()
+        };
+        test.windows
+            .promise(move |windows| windows.requested(request));
+        test.windows.close(&window);
+        assert!(test.windows.all().is_empty());
+        assert!(!test.ends());
+        test.settle();
+        let [window] = &test.windows.all()[..] else {
+            panic!("the folder has no window")
+        };
+        assert!(test.windows.accepting.get());
+        // What it shows is kept again.
+        window.contents.session.replace(Some(json!(1)));
+        test.windows.save();
+        assert_eq!(sessions(&test), numbers(&[1]));
+        test.windows.close(window);
+        assert!(test.ends());
+        assert!(!test.windows.accepting.get());
     }
 
     #[test]

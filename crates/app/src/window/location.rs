@@ -40,6 +40,15 @@ pub fn resolve_with(location: &Location, is_file: impl Fn(&str) -> bool) -> Opti
     })
 }
 
+impl From<OpenRequested> for Location {
+    fn from(open: OpenRequested) -> Self {
+        Self {
+            path: Some(open.path),
+            select: open.select,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

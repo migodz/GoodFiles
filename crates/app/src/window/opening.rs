@@ -40,6 +40,8 @@ pub struct Contents {
     pub previous_run: Cell<bool>,
     /// What the page has not been told yet, because it has not started.
     pub locations: RefCell<Vec<Location>>,
+    /// The first of `locations` is in the address of the page.
+    in_address: Cell<bool>,
     pub shown: Cell<bool>,
     pub quiet: Cell<bool>,
     maximized: Cell<bool>,
@@ -78,7 +80,9 @@ impl Contents {
 
     /// Folder for the address of the page, for an interface that does not ask for `app.start`.
     pub fn address(&self) -> Option<String> {
-        self.locations.borrow().first()?.path.clone()
+        let path = self.locations.borrow().first()?.path.clone();
+        self.in_address.set(path.is_some());
+        path
     }
 }
 
@@ -162,6 +166,25 @@ fn of(window: NativeWindow) -> Option<(Rc<Windows>, Rc<Window>)> {
 }
 
 impl Windows {
+    /// Shows locations in a window whose page has started or will start. The window does not
+    /// wait for the disk.
+    pub(super) fn give(&self, window: &Window, locations: Vec<Location>, new_tab: bool) {
+        if window.hears() == Hears::Later {
+            window.contents.locations.borrow_mut().extend(locations);
+            return;
+        }
+        let Some(runtime) = self.runtime.get() else {
+            return;
+        };
+        let context = runtime.context().for_window(window.id);
+        std::thread::spawn(move || {
+            for (index, open) in locations.iter().filter_map(resolve).enumerate() {
+                let new_tab = new_tab || index > 0;
+                show_in(&context, OpenRequested { new_tab, ..open });
+            }
+        });
+    }
+
     /// Sends an event to one window, after its page has learned what it starts with.
     pub(super) fn tell(&self, window: &Window, event: impl Event) {
         let id = window.id;
@@ -201,6 +224,18 @@ impl Window {
     /// The page has drawn itself, so its window appears.
     pub fn page_ready(&self) {
         if self.hears() == Hears::Never {
+            let mut locations = self.contents.locations.take();
+            let in_address = self.contents.in_address.take() && !locations.is_empty();
+            if in_address {
+                locations.remove(0);
+            }
+            if let Some(windows) = windows().filter(|_| !locations.is_empty()) {
+                windows.instead_of(self, locations);
+                if !in_address && !self.contents.shown.get() {
+                    // A window that shows the folder takes its place.
+                    return;
+                }
+            }
             self.report_environment();
         }
         if !self.contents.shown.get() {
@@ -242,6 +277,20 @@ impl Window {
         // They must not compete with this one while it starts.
         if let Some(windows) = windows {
             windows.open_rest();
+        }
+    }
+
+    pub fn come_forward(&self) {
+        // One that has not appeared yet comes to the front when it does.
+        if !self.contents.shown.get() {
+            return;
+        }
+        // SAFETY: plain calls on a live window.
+        unsafe {
+            if IsIconic(self.handle).as_bool() {
+                let _ = ShowWindow(self.handle, SW_RESTORE);
+            }
+            let _ = SetForegroundWindow(self.handle);
         }
     }
 
@@ -296,7 +345,10 @@ mod tests {
 
     #[test]
     fn who_starts_with_the_home_page_gets_only_moved_tabs_back() {
-        let home = Prefs { start_home: true };
+        let home = Prefs {
+            start_home: true,
+            ..Prefs::default()
+        };
         let test = TestWindows::new("home", Prefs::default());
         let window = test.open(Some(json!("moved")));
         let session = start(native(&window), home, None).unwrap().session;
@@ -330,6 +382,11 @@ mod tests {
             locations: vec![folder("D:\\a"), folder("D:\\b")],
             ..Opening::default()
         });
+        // While it loads, a later start does not open a second window.
+        test.windows.used(&window);
+        test.windows.show(vec![folder("D:\\c")], false);
+        assert_eq!(test.windows.all().len(), 1);
+
         let answer = test.ask_start(&window);
         assert_eq!(answer.open.unwrap().path, "D:\\a");
         test.windows.tell(
@@ -345,18 +402,19 @@ mod tests {
         assert_eq!(test.heard(), [] as [&str; 0]);
 
         test.windows.started(&window);
-        test.settle_until(|| test.heard().len() >= 4);
+        test.settle_until(|| test.heard().len() >= 5);
         let mut heard = test.heard();
         heard.retain(|event| event.starts_with("open"));
         heard.sort();
-        assert_eq!(heard, ["open D:\\b", "open D:\\d"]);
+        assert_eq!(heard, ["open D:\\b", "open D:\\c", "open D:\\d"]);
         assert!(test.heard().contains(&"state".to_owned()));
 
         // The same page loads again.
         window.contents.started.set(false);
+        test.windows.show(vec![folder("D:\\e")], false);
         window.report_state();
         test.settle();
         assert_eq!(test.heard().len(), heard.len() + 2);
-        assert!(test.ask_start(&window).open.is_none());
+        assert_eq!(test.ask_start(&window).open.unwrap().path, "D:\\e");
     }
 }

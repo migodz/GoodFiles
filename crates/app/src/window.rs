@@ -45,7 +45,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, HSTRING, PCWSTR, Result, w};
 
 const CLASS: PCWSTR = w!("GoodFiles.Window");
-const DISPATCHER_CLASS: PCWSTR = w!("GoodFiles.Dispatcher");
+pub const DISPATCHER_CLASS: PCWSTR = w!("GoodFiles.Dispatcher");
 
 /// First window size, at 100% scaling.
 const FIRST_SIZE: (i32, i32) = (1440, 900);
@@ -116,6 +116,10 @@ pub struct Windows {
     clock: Cell<u32>,
     /// The application is ending; nothing is stored any more.
     leaving: Cell<bool>,
+    /// Later starts can hand over what they were asked for.
+    accepting: Cell<bool>,
+    /// Requests that were accepted and are not carried out yet.
+    promises: Cell<u32>,
     runtime: OnceCell<Arc<Runtime>>,
     environment: RefCell<Option<Environment>>,
     open: RefCell<BTreeMap<u32, Rc<Window>>>,
@@ -147,7 +151,13 @@ struct Window {
 }
 
 impl Windows {
-    pub fn new(outbox: Arc<Outbox>, pages: Pages, store: Store) -> webview2_com::Result<Rc<Self>> {
+    /// `name` is where later starts find this one.
+    pub fn new(
+        outbox: Arc<Outbox>,
+        pages: Pages,
+        store: Store,
+        name: &str,
+    ) -> webview2_com::Result<Rc<Self>> {
         // SAFETY: plain calls that set up this thread and the process, in the required order.
         let instance: HINSTANCE = unsafe {
             // Fails only when a manifest already set it.
@@ -169,7 +179,7 @@ impl Windows {
             CreateWindowExW(
                 WINDOW_EX_STYLE(0),
                 DISPATCHER_CLASS,
-                None,
+                &HSTRING::from(name),
                 WINDOW_STYLE(0),
                 0,
                 0,
@@ -181,6 +191,10 @@ impl Windows {
                 None,
             )
         }?;
+        // A start without administrator rights may hand over to a copy that has them; two
+        // copies with different rights cannot share the data of WebView2.
+        // SAFETY: a plain call on our window.
+        let _ = unsafe { ChangeWindowMessageFilterEx(dispatcher, WM_COPYDATA, MSGFLT_ALLOW, None) };
         outbox.attach(dispatcher);
         let this = Rc::new(Self {
             instance,
@@ -193,6 +207,8 @@ impl Windows {
             rest: RefCell::default(),
             clock: Cell::new(0),
             leaving: Cell::new(false),
+            accepting: Cell::new(true),
+            promises: Cell::new(0),
             runtime: OnceCell::new(),
             environment: RefCell::new(None),
             open: RefCell::new(BTreeMap::new()),
@@ -449,6 +465,8 @@ impl Windows {
                 DispatchMessageW(&message);
             }
             self.end();
+            // A start that comes now waits for this process to end instead of asking it.
+            let _ = DestroyWindow(self.dispatcher);
             *self.environment.borrow_mut() = None;
             OleUninitialize();
         }
@@ -755,6 +773,10 @@ unsafe extern "system" fn dispatcher_procedure(
             windows.save();
         }
         return LRESULT(0);
+    }
+    if message == WM_COPYDATA {
+        // SAFETY: the parameter of this message.
+        return LRESULT(unsafe { lifetime::handed_over(l) }.into());
     }
     // SAFETY: forwards the arguments Windows passed.
     unsafe { DefWindowProcW(handle, message, w, l) }
@@ -1206,6 +1228,8 @@ mod tests {
             rest: RefCell::default(),
             clock: Cell::new(0),
             leaving: Cell::new(false),
+            accepting: Cell::new(true),
+            promises: Cell::new(0),
             runtime: OnceCell::new(),
             environment: RefCell::new(None),
             open: RefCell::default(),
@@ -1312,6 +1336,11 @@ mod tests {
             asking.join().unwrap().unwrap()
         }
 
+        pub(super) fn start(&self, window: &Window) {
+            self.ask_start(window);
+            self.windows.started(window);
+        }
+
         /// Runs what waits for the window thread.
         pub(super) fn settle(&self) {
             let until = Instant::now() + Duration::from_millis(100);
@@ -1337,6 +1366,21 @@ mod tests {
         pub(super) fn stored(&self) -> Vec<SavedWindow> {
             self.windows.store.finish(Duration::from_secs(5));
             crate::state::load(&self.file).saved.windows
+        }
+
+        /// Whether the message loop has been told to end.
+        pub(super) fn ends(&self) -> bool {
+            let mut message = MSG::default();
+            // SAFETY: plain calls; `message` outlives them.
+            unsafe {
+                while PeekMessageW(&mut message, None, 0, 0, PM_REMOVE).as_bool() {
+                    if message.message == WM_QUIT {
+                        return true;
+                    }
+                    DispatchMessageW(&message);
+                }
+            }
+            false
         }
     }
 
