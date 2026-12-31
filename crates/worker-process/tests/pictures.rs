@@ -1,8 +1,8 @@
 //! Addresses and pictures from the commands to the separate process and back.
 
 use gf_contracts::media::{
-    ArchiveQuery, ClearCache, GetArchiveEntries, GetCacheInfo, GetPreview, GetVisuals, Preview,
-    PreviewParams, Previewed, VisualInfo, VisualsParams,
+    ArchiveQuery, Block, ClearCache, GetArchiveEntries, GetCacheInfo, GetPreview, GetVisuals,
+    Preview, PreviewParams, Previewed, VisualInfo, VisualsParams,
 };
 use gf_contracts::settings::{GetSettings, SettingsChanged, SettingsMap};
 use gf_contracts::{Empty, ErrorCode, ItemRef, path_text};
@@ -540,6 +540,25 @@ fn archive_of(files: &[(&str, &[u8])]) -> Vec<u8> {
 fn pictures_inside_of_files_have_addresses() {
     let folder = Scratch::new("inside");
     let runtime = folder.runtime();
+    let shown = preview(&runtime, &sample("../documents/styled.docx"))
+        .unwrap()
+        .preview;
+    let Preview::Document {
+        contents, cover, ..
+    } = shown
+    else {
+        panic!("{shown:?}");
+    };
+    let picture = contents.blocks.into_iter().find_map(|block| match block {
+        Block::Picture { visual, .. } => visual.url,
+        _ => None,
+    });
+    for address in [picture.unwrap(), cover.unwrap().url.unwrap()] {
+        let whole = width(&load(&runtime, &address, None));
+        let small = width(&load(&runtime, &format!("{address}?w=100"), None));
+        assert!((100..=whole).contains(&small), "{small} of {whole}");
+    }
+
     let gif = std::fs::read(sample("moving.gif")).unwrap();
     let raw = std::fs::read(sample("camera.dng")).unwrap();
     let archive = archive_of(&[

@@ -92,7 +92,6 @@ pub enum Token<'a> {
         /// In lower case.
         name: String,
         /// Everything after `<`; see [`attribute`].
-        #[expect(dead_code, reason = "the previews need it")]
         tag: &'a str,
     },
     Close {
@@ -153,7 +152,6 @@ fn name_of(tag: &str) -> String {
 }
 
 /// Value of an attribute of a tag, given in lower case.
-#[cfg_attr(not(test), expect(dead_code, reason = "the previews need it"))]
 pub fn attribute(tag: &str, wanted: &str) -> Option<String> {
     let mut rest = &tag[..tag.len() - after_tag(tag).len()];
     rest = rest.trim_end_matches('>');

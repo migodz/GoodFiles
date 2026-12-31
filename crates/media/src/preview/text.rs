@@ -1,6 +1,8 @@
 //! Plain text and code.
 
 use super::languages;
+use super::rich::{Document, Writer, markdown};
+use super::until_full;
 use crate::source::Source;
 use crate::text::Stop;
 use crate::text::plain::encoding_of;
@@ -12,6 +14,8 @@ use std::time::{Duration, Instant};
 
 /// What is shown of a file.
 const SHOWN: u64 = 1 << 20;
+/// What is read of formatted text. It is shown a part at a time.
+const FORMATTED: u64 = 4 << 20;
 /// The lines of longer files are not counted.
 const COUNTED: u64 = 256 << 20;
 /// Counting must not hold up the preview, for example of a file on a slow connection.
@@ -42,6 +46,21 @@ pub fn read(file: &mut Source, path: &Path) -> Result<Option<(Preview, String)>,
         outline: vec![],
     };
     Ok(Some((preview, text)))
+}
+
+pub fn is_markdown(path: &Path) -> bool {
+    languages::of(path) == Some("markdown")
+}
+
+/// Markdown as it is meant to look.
+pub fn read_markdown(file: &mut Source, alive: &dyn Fn()) -> Result<Document, Stop> {
+    let mut bytes = Vec::new();
+    file.by_ref().take(FORMATTED).read_to_end(&mut bytes)?;
+    let cut = file.len() > FORMATTED;
+    let text = decode(&bytes, encoding_of(&bytes, !cut), cut);
+    let mut writer = Writer::new(alive);
+    until_full(markdown::read(&text, &mut writer))?;
+    Ok(writer.finish(None))
 }
 
 /// With `\n` at the end of every line. A character that is cut off at the end is left out.

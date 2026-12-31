@@ -16,7 +16,6 @@ const LONGEST_STREAM: u64 = 256 << 20;
 type Compound<'a> = CompoundFile<Source<'a>>;
 
 /// Whether this is a document of today with a password.
-#[expect(dead_code, reason = "the previews need it")]
 pub fn is_locked<F: Read + Seek>(file: F) -> bool {
     CompoundFile::open(file).is_ok_and(|compound| compound.is_stream(LOCKED))
 }

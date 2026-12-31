@@ -1,15 +1,16 @@
 //! Opens a file as what it is, and keeps the last ones, because further parts of the same
 //! document are asked for one by one.
 
+use super::rich::{self, Writer};
 use super::system_fonts;
-use super::{archive, font, languages, open_archive, pdf, text};
+use super::{archive, font, languages, open_archive, parts, pdf, sheets, text, until_full};
 use crate::location::{Found, look};
 use crate::pictures::contents::{self, HEAD};
 use crate::pictures::isolated::describe;
 use crate::pictures::{Facts, Version};
 use crate::source::Source;
-use crate::text::Stop;
-use crate::text::zipped::{Container, identify};
+use crate::text::zipped::{Book, Container, identify, reopen};
+use crate::text::{self as documents, Stop};
 use gf_contracts::media::Preview;
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind};
 use std::cell::RefCell;
@@ -27,7 +28,7 @@ const MOST_BYTES: usize = 256 << 20;
 pub enum Format {
     /// Whatever its name is.
     Picture,
-    /// A document or an ordinary archive, of which only the latter is shown yet.
+    /// A document or an ordinary archive.
     Zip,
     /// Office documents from before 2007.
     Compound,
@@ -130,6 +131,9 @@ struct Key {
 #[derive(Clone)]
 pub enum Kept {
     Pdf(Rc<pdf::Document>),
+    Book(Rc<sheets::Book>),
+    /// A text document, a presentation or formatted text.
+    Rich(Rc<rich::Document>),
     Archive(Rc<archive::Listing>),
 }
 
@@ -138,6 +142,8 @@ impl Kept {
     fn size(&self) -> usize {
         match self {
             Self::Pdf(document) => document.size(),
+            Self::Book(book) => book.size(),
+            Self::Rich(document) => document.size(),
             Self::Archive(listing) => listing.size(),
         }
     }
@@ -145,6 +151,16 @@ impl Kept {
     fn show(&self) -> Preview {
         match self {
             Self::Pdf(document) => document.show(),
+            Self::Book(book) => Preview::Sheets {
+                sheets: book.show(),
+            },
+            Self::Rich(document) => Preview::Document {
+                contents: document.part(0),
+                outline: document.outline(),
+                cover: document.cover.clone(),
+                // The application asks Windows.
+                program: false,
+            },
             Self::Archive(listing) => listing.show(),
         }
     }
@@ -195,6 +211,27 @@ impl Library {
         }
         let opened = super::with_file(path, alive, |file| self.open(path, found, file, alive))?;
         Ok(match opened {
+            // Its text is shown as well.
+            Opened::Kept(Kept::Rich(document)) if text::is_markdown(path) => {
+                let read = |mut file: Source| text::read(&mut file, path);
+                match super::with_file(path, alive, read)? {
+                    Some((mut preview, text)) => {
+                        if let Preview::Text {
+                            formatted, outline, ..
+                        } = &mut preview
+                        {
+                            *formatted = Some(document.part(0));
+                            *outline = document.outline();
+                        }
+                        Shown {
+                            text,
+                            ..preview.into()
+                        }
+                    }
+                    // Something else under this name.
+                    None => Kept::Rich(document).show().into(),
+                }
+            }
             Opened::Kept(kept) => kept.show().into(),
             Opened::Other(shown) => *shown,
         })
@@ -246,23 +283,37 @@ impl Library {
                 show_picture(path, alive)?
             }
             Format::Zip => read_archive(path, file, alive)?,
+            Format::Compound if kind_of(path) == FileKind::Spreadsheet => {
+                Opened::Kept(Kept::Book(Rc::new(sheets::Book::read(file, alive)?)))
+            }
+            Format::Compound | Format::Rtf => {
+                drop(file);
+                read_old(path, alive)?
+            }
             Format::Pdf => {
                 let document = pdf::Document::read(file, self.fonts.clone())?;
                 Opened::Kept(Kept::Pdf(Rc::new(document)))
             }
             Format::Font => other(font::read(&mut file)?.into()),
-            Format::Separated | Format::Text | Format::Unknown => {
-                match text::read(&mut file, path)? {
-                    Some((preview, text)) => other(Shown {
-                        text,
-                        ..preview.into()
-                    }),
-                    None => nothing(),
-                }
+            Format::Separated => {
+                let name = path.file_stem().map(|name| name.to_string_lossy());
+                let book = sheets::Book::read_text(file, &name.unwrap_or_default())?;
+                book.map_or_else(nothing, |book| Opened::Kept(Kept::Book(Rc::new(book))))
             }
+            Format::Text | Format::Unknown => match text::read(&mut file, path)? {
+                Some(_) if text::is_markdown(path) => {
+                    file.rewind()?;
+                    let document = text::read_markdown(&mut file, alive)?;
+                    Opened::Kept(Kept::Rich(Rc::new(document)))
+                }
+                Some((preview, text)) => other(Shown {
+                    text,
+                    ..preview.into()
+                }),
+                None => nothing(),
+            },
             Format::Damaged => return Err(ErrorCode::Corrupt.into()),
-            // Documents have no preview of their own yet.
-            Format::Compound | Format::Rtf | Format::Foreign => nothing(),
+            Format::Foreign => nothing(),
         };
         // Without a time, nobody knows whether the file is still the same.
         if let Opened::Kept(kept) = &opened
@@ -279,6 +330,8 @@ impl Library {
         let found = kept.remove(at);
         let item = found.1.clone();
         kept.push(found);
+        // The cells of a workbook that were read since count as well.
+        trim(&mut kept);
         Some(item)
     }
 
@@ -330,14 +383,56 @@ fn show_picture(path: &Path, alive: &dyn Fn()) -> Result<Opened, Stop> {
 
 fn read_archive(path: &Path, file: Source, alive: &dyn Fn()) -> Result<Opened, Stop> {
     let mut archive = open_archive(file)?;
-    let is_archive = matches!(identify(&mut archive)?, Container::Other)
-        && matches!(
-            kind_of(path),
-            FileKind::Archive | FileKind::Other | FileKind::Application
-        );
-    if !is_archive {
+    let mut writer = Writer::new(alive);
+    let kept = |book| Ok(Opened::Kept(Kept::Book(Rc::new(book))));
+    let read = match identify(&mut archive)? {
+        Container::Workbook => return kept(sheets::Book::read_new(archive, alive)?),
+        Container::OpenWorkbook => {
+            return kept(sheets::Book::read_open(reopen(archive)?, alive)?);
+        }
+        Container::Word(main) => rich::word::read(&mut archive, &main, &mut writer),
+        Container::Slides(main) => rich::slides::read(&mut archive, &main, &mut writer),
+        Container::OpenText => rich::open::read(&mut archive, false, &mut writer),
+        Container::OpenSlides => rich::open::read(&mut archive, true, &mut writer),
+        Container::Book => {
+            let book = Book::open(&mut archive)?;
+            rich::book::read(&mut archive, &book, &mut writer)
+        }
+        Container::Other => match kind_of(path) {
+            FileKind::Archive | FileKind::Other | FileKind::Application => {
+                let listing = archive::read_zip(&archive, alive)?;
+                return Ok(Opened::Kept(Kept::Archive(Rc::new(listing))));
+            }
+            // Documents of Apple, which contain a picture of the first page.
+            FileKind::Document | FileKind::Spreadsheet | FileKind::Presentation => Ok(()),
+            _ => return Ok(nothing()),
+        },
+    };
+    until_full(read)?;
+    let mut document = writer.finish(parts::describe_cover(&mut archive));
+    for visual in document.pictures() {
+        parts::number(&archive, visual);
+    }
+    if document.is_empty() && document.cover.is_none() && is_foreign(path) {
         return Ok(nothing());
     }
-    let listing = archive::read_zip(&archive, alive)?;
-    Ok(Opened::Kept(Kept::Archive(Rc::new(listing))))
+    Ok(Opened::Kept(Kept::Rich(Rc::new(document))))
+}
+
+/// Whether the name is one of a format that only its own program reads.
+fn is_foreign(path: &Path) -> bool {
+    matches!(extension_of(path).as_str(), "pages" | "numbers" | "key")
+}
+
+/// The formats of which only the text is read.
+fn read_old(path: &Path, alive: &dyn Fn()) -> Result<Opened, Stop> {
+    let text = match documents::extract(path, alive) {
+        Ok(text) => text,
+        // Installers and messages use the same container.
+        Err(error) if error.code == ErrorCode::Unsupported => return Ok(nothing()),
+        Err(error) => return Err(Stop::Failed(error)),
+    };
+    let mut writer = Writer::new(alive);
+    until_full(rich::plain(&text, &mut writer).map_err(Stop::from))?;
+    Ok(Opened::Kept(Kept::Rich(Rc::new(writer.finish(None)))))
 }

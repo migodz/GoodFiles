@@ -1,16 +1,18 @@
 //! `media.preview` and what belongs to it, on the side of the application.
 
 use super::desks::{Desks, Purpose};
+use super::rich::web_link;
 use super::{
-    DrawPage, EntriesOf, FindText, PageOf, PictureOfPage, ReadArchiveEntries, ReadPageText,
-    ReadPreview, Shown, TextIn, program,
+    BlocksOf, CellsOf, DrawPage, EntriesOf, FindText, PageOf, PictureOfPage, ReadArchiveEntries,
+    ReadPageText, ReadPreview, ReadRichText, ReadSheetCells, Shown, TextIn, program,
 };
 use crate::Media;
 use crate::extract::of_file;
 use crate::pictures::isolated::Encoding;
 use crate::pictures::{Address, Pictures, may_read};
 use gf_contracts::media::{
-    EditedImage, FindInPages, GetArchiveEntries, GetPageText, GetPreview, Preview, Previewed,
+    Block, EditedImage, FindInPages, GetArchiveEntries, GetPageText, GetPreview, GetRichText,
+    GetSheetCells, Preview, Previewed, RichText, Span,
 };
 use gf_contracts::{ErrorCode, ErrorInfo, ItemRef};
 use gf_runtime::{Builder, CancelToken, Context, Result};
@@ -33,6 +35,41 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     builder.command::<GetPreview>(move |context, params| {
         this.requests.run(context, params.request, |cancel| {
             show(&this, context, &params.item, cancel)
+        })
+    });
+    let this = media.clone();
+    builder.command::<GetRichText>(move |context, params| {
+        let part = |file| BlocksOf {
+            file,
+            version: params.version.clone(),
+            from: params.from,
+        };
+        this.requests.run(context, params.request, |cancel| {
+            let previews = &this.previews;
+            let (path, read) =
+                previews.read::<ReadRichText>(context, &params.item, cancel, part)?;
+            let mut text = read.contents;
+            check(&mut text, &|| {
+                this.pictures.address(&path, read.version, None)
+            });
+            Ok(text)
+        })
+    });
+    let this = media.clone();
+    builder.command::<GetSheetCells>(move |context, params| {
+        let part = |file| CellsOf {
+            file,
+            version: params.version.clone(),
+            sheet: params.sheet,
+            first_row: params.first_row,
+            first_column: params.first_column,
+            rows: params.rows,
+            columns: params.columns,
+        };
+        this.requests.run(context, params.request, |cancel| {
+            let previews = &this.previews;
+            let read = previews.read::<ReadSheetCells>(context, &params.item, cancel, part);
+            Ok(read?.1)
         })
     });
     let this = media.clone();
@@ -180,7 +217,7 @@ impl Previews {
 }
 
 /// Puts addresses in the place of numbers. The answer comes from a process that may be under
-/// the control of a malicious file, so no address of it stays.
+/// the control of a malicious file, so links are checked again and no address of it stays.
 /// `None` when it makes no sense, or when the picture is known to be damaged.
 fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Preview> {
     let Shown {
@@ -196,8 +233,19 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
             text, formatted, ..
         } => {
             *text = String::from_utf8(answer.bytes).ok()?;
-            // None is made yet, and its links would have to be checked.
-            *formatted = None;
+            formatted.iter_mut().for_each(|text| check(text, &address));
+        }
+        Preview::Document {
+            contents,
+            cover,
+            program,
+            ..
+        } => {
+            check(contents, &address);
+            cover
+                .iter_mut()
+                .for_each(|cover| locate(&mut cover.url, &address));
+            *program = program::may_show(path);
         }
         Preview::Image {
             url,
@@ -218,11 +266,8 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
         Preview::Font { url, .. } => *url = address()?.file(),
         Preview::None if !folder => preview = shown_by_others(path),
         // Never the answer of this process.
-        Preview::Document { .. }
-        | Preview::Sheets { .. }
-        | Preview::Media { .. }
-        | Preview::Program => return None,
-        Preview::None | Preview::Archive { .. } => {}
+        Preview::Media { .. } | Preview::Program => return None,
+        Preview::None | Preview::Sheets { .. } | Preview::Archive { .. } => {}
     }
     Some(preview)
 }
@@ -231,4 +276,23 @@ fn finish(answer: Answer<Shown>, pictures: &Pictures, path: &Path) -> Option<Pre
 fn locate(url: &mut Option<String>, address: &dyn Fn() -> Option<Address>) {
     let number = url.take().and_then(|number| number.parse().ok());
     *url = number.and_then(|number| Some(address()?.inside(number)));
+}
+
+fn check(text: &mut RichText, address: &dyn Fn() -> Option<Address>) {
+    let links = |spans: &mut Vec<Span>| {
+        for span in spans {
+            span.link = span.link.take().and_then(|link| web_link(&link));
+        }
+    };
+    for block in &mut text.blocks {
+        match block {
+            Block::Heading { text, .. }
+            | Block::Paragraph { text }
+            | Block::ListItem { text, .. }
+            | Block::Quote { text } => links(text),
+            Block::TableRow { cells, .. } => cells.iter_mut().for_each(links),
+            Block::Picture { visual, .. } => locate(&mut visual.url, address),
+            Block::Code { .. } | Block::Rule | Block::Page { .. } => {}
+        }
+    }
 }

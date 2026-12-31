@@ -43,3 +43,10 @@ impl Drop for Scratch {
         let _ = std::fs::remove_file(&self.0);
     }
 }
+
+/// Takes many seconds to read, without being large.
+pub fn slow() -> std::io::Result<Scratch> {
+    let mut contents = b"{\\rtf1 ".to_vec();
+    contents.resize(200 << 20, b'{');
+    Scratch::new("slow.rtf", &contents)
+}

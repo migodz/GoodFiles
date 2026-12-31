@@ -1,7 +1,11 @@
 //! The documents are made by `tests/documents/make.py`.
 
+use super::rich::testing::outline;
 use super::*;
-use gf_contracts::media::{ArchiveEntry, PropertyValue};
+use gf_contracts::media::{
+    ArchiveEntry, Block, Heading, PropertyValue, RichText, Sheet, SheetCell, VisualInfo,
+};
+use std::io::Write;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -20,6 +24,25 @@ fn show(library: &Library, path: &Path) -> Result<library::Shown, ErrorCode> {
     let found = look(path, &alive).map_err(|error| error.code)?;
     let shown = library.preview(path, &found, &alive);
     shown.map_err(|error| error.code)
+}
+
+/// The place of a part, which is its address here.
+fn place(name: &str, part: &str) -> usize {
+    let file = std::fs::File::open(document(name)).unwrap();
+    let archive = ZipArchive::new(file).unwrap();
+    archive.index_for_name(part).unwrap()
+}
+
+fn structure(name: &str) -> (RichText, Option<VisualInfo>) {
+    match read(&document(name)) {
+        Ok((
+            Preview::Document {
+                contents, cover, ..
+            },
+            _,
+        )) => (contents, cover),
+        other => panic!("{name}: {other:?}"),
+    }
 }
 
 /// A file with a name of its own, which is part of what is tested.
@@ -48,28 +71,297 @@ fn read_contents(name: &str, contents: &[u8]) -> Result<(Preview, String), Error
 }
 
 #[test]
+fn reports_keep_their_structure() {
+    let expected = |picture: usize| {
+        format!(
+            "# 产品说明\n# 第一章\n普通，**粗体**，_斜体_，+下划线+，~删除线~。\n## 步骤\n\
+             1. 打开文件夹\n2. 选择文件\n- 图片\n- 照片\n\
+             网站：[帮助](https://example.com/help)本机文件\n\
+             picture {picture} 160x107 两种颜色的图\ntable 名称 | 大小 / 照片 | 3 MB\n"
+        )
+    };
+    let picture = "Pictures/100000000000007800000050C6EAE728.png";
+    for (name, picture) in [
+        ("styled.docx", "word/media/image1.png"),
+        ("styled.odt", picture),
+    ] {
+        let (contents, cover) = structure(name);
+        assert_eq!(outline(&contents), expected(place(name, picture)), "{name}");
+        assert_eq!(contents.next, None);
+        assert!(cover.is_some(), "{name}");
+    }
+    // LibreOffice writes books without headings.
+    let book = outline(&structure("styled.epub").0);
+    assert!(book.starts_with("产品说明\n第一章\n"), "{book}");
+    let picture = place("styled.epub", "OEBPS/images/image0001.png");
+    let picture = format!("picture {picture} 120x80");
+    assert!(book.contains(&picture), "{book}");
+}
+
+#[test]
+fn slides_keep_their_structure() {
+    let picture = "Pictures/100000000000007800000050C6EAE728.png";
+    for (name, picture, header) in [
+        ("styled.pptx", "ppt/media/image1.png", "!"),
+        ("styled.odp", picture, ""),
+    ] {
+        let picture = place(name, picture);
+        let expected = format!(
+            "page 1\n# 计划\n- 第一项\n  - 细节\npage 2\n\
+             picture {picture} 160x107 两种颜色的图\ntable{header} 季度 | 数量 / 一 | 25\n"
+        );
+        assert_eq!(outline(&structure(name).0), expected, "{name}");
+    }
+}
+
+#[test]
+fn old_documents_are_shown_as_paragraphs() {
+    for name in ["report.doc", "report.rtf"] {
+        let shown = outline(&structure(name).0);
+        assert!(
+            shown.contains("\n参见链接文字\n第二页的标题\n名称\n"),
+            "{shown}"
+        );
+    }
+    let slides = outline(&structure("slides.ppt").0);
+    assert!(
+        slides.starts_with("page 1\n封面标题\n要点 1.1\n"),
+        "{slides}"
+    );
+}
+
+#[test]
+fn pictures_within_documents_are_read_by_their_number() {
+    for name in ["styled.docx", "styled.odp", "styled.epub"] {
+        let (contents, cover) = structure(name);
+        let inside = contents.blocks.into_iter().find_map(|block| match block {
+            Block::Picture { visual, .. } => visual.url,
+            _ => None,
+        });
+        let read = |number: usize| {
+            with_file(&document(name), &|| {}, |file| {
+                parts::read(&mut open_archive(file)?, number)
+            })
+        };
+        let number = |url: Option<String>| url.unwrap().parse().unwrap();
+        let (part, picture) = read(number(inside)).unwrap();
+        assert!(part.ends_with(".png") && picture.starts_with(b"\x89PNG"));
+        if let Some(cover) = cover {
+            let (_, cover) = read(number(cover.url)).unwrap();
+            assert!(cover.starts_with(b"\x89PNG") || cover.starts_with(b"\xFF\xD8"));
+        }
+        assert_eq!(read(10_000).unwrap_err().code, ErrorCode::NotFound);
+    }
+}
+
+fn sheets(name: &str) -> Vec<Sheet> {
+    match read(&document(name)) {
+        Ok((Preview::Sheets { sheets }, _)) => sheets,
+        other => panic!("{name}: {other:?}"),
+    }
+}
+
+fn book(library: &Library, path: &Path) -> Rc<sheets::Book> {
+    match library.document(path, None, &|| {}) {
+        Ok((_, Kept::Book(book))) => book,
+        _ => panic!("{path:?} is no workbook"),
+    }
+}
+
+/// From the first row and column on.
+fn cells(book: &sheets::Book, sheet: u32, rows: u32, columns: u32) -> Vec<Vec<SheetCell>> {
+    let area = Area {
+        rows: 0..rows,
+        columns: 0..columns,
+    };
+    book.cells(sheet, &area, &|| {}).ok().unwrap()
+}
+
+#[test]
+fn cells_look_as_in_the_program() {
+    let expected = [
+        ("1,234,567.89", Some(1_234_567.891)),
+        ("25.6%", Some(0.256)),
+        ("2026-03-05", None),
+        ("14:07:09", None),
+        ("2026年3月5日", None),
+        ("(¥1,234.50)", Some(-1234.5)),
+        ("0.3", Some(0.1 + 0.2)),
+        ("1.23E+04", Some(12_345.0)),
+        ("TRUE", None),
+        ("00123", None),
+        ("36:00", None),
+    ];
+    for name in ["formats.xlsx", "formats.xls", "formats.ods"] {
+        let sheets = sheets(name);
+        assert_eq!(sheets[0].name, "格式");
+        assert_eq!((sheets[0].rows, sheets[0].columns), (11, 2), "{name}");
+        assert_eq!((sheets[1].rows, sheets[1].columns), (1000, 2), "{name}");
+        let rows = cells(&book(&Library::default(), &document(name)), 0, 200, 50);
+        assert_eq!(rows.len(), 11);
+        for (row, (text, number)) in rows.iter().zip(expected) {
+            assert_eq!(row[0].text, "");
+            assert_eq!(row[1].text, text, "{name}");
+            assert_eq!(row[1].number.is_some(), number.is_some(), "{name}: {text}");
+            let difference = row[1].number.unwrap_or(0.0) - number.unwrap_or(0.0);
+            assert!(difference.abs() < 1e-9, "{name}: {text}");
+        }
+    }
+    for name in ["sheets.ods", "sheets.xls", "sheets.xlsx"] {
+        let sheets = sheets(name);
+        let names: Vec<_> = sheets.iter().map(|sheet| sheet.name.as_str()).collect();
+        assert_eq!(names, ["销售", "空表", "明细"]);
+        assert_eq!((sheets[1].rows, sheets[1].columns), (0, 0), "{name}");
+    }
+}
+
+#[test]
+fn any_part_of_a_sheet_comes_from_the_workbook_in_memory() {
+    let library = Library::default();
+    for name in ["formats.xlsx", "formats.xls", "formats.ods"] {
+        let path = document(name);
+        show(&library, &path).unwrap();
+        let book = book(&library, &path);
+        assert!(Rc::ptr_eq(&book, &self::book(&library, &path)), "{name}");
+        let part = |sheet, rows, columns| {
+            let rows = book.cells(sheet, &Area { rows, columns }, &|| {}).ok()?;
+            let texts = rows.into_iter().flatten().map(|cell| cell.text);
+            Some(texts.collect::<Vec<_>>())
+        };
+        // The first rows, the last ones, and the first ones again.
+        for _ in 0..2 {
+            assert_eq!(part(1, 1..2, 0..9).unwrap(), ["2", "第 2 行"], "{name}");
+            assert_eq!(
+                part(1, 998..2000, 1..2).unwrap(),
+                ["第 999 行", "第 1000 行"]
+            );
+        }
+        assert_eq!(part(1, 0..1000, 0..1).unwrap().len(), 200);
+        assert!(part(1, 5000..5010, 0..1).unwrap().is_empty());
+        assert!(part(1, u32::MAX..u32::MAX, 0..1).unwrap().is_empty());
+        assert!(part(1, 0..1, 700..750).unwrap().is_empty());
+        assert!(part(2, 0..1, 0..1).is_none());
+    }
+    // The file may be saved again meanwhile.
+    let file = Scratch::new("values.csv", b"a,b\n1,2\n");
+    let first = || cells(&book(&library, &file.0), 0, 2, 1)[1][0].text.clone();
+    assert_eq!(first(), "1");
+    let stamp = || look(&file.0, &|| {}).unwrap().stamp();
+    let old = stamp();
+    std::fs::write(&file.0, b"a,b\n777,2\n").unwrap();
+    assert_eq!(first(), "777");
+    let ask = |stamp: &str| {
+        let kept = library.document(&file.0, Some(stamp), &|| {});
+        kept.map(|_| ()).map_err(|error| error.code)
+    };
+    assert_eq!(ask(&stamp()), Ok(()));
+    assert_eq!(ask(&old), Err(ErrorCode::Changed));
+}
+
+/// Changes a part of a document.
+fn with_part(name: &str, part: &str, change: impl Fn(&str) -> String) -> Vec<u8> {
+    let file = std::fs::File::open(document(name)).unwrap();
+    let mut from = ZipArchive::new(file).unwrap();
+    let mut to = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    for index in 0..from.len() {
+        let mut entry = from.by_index(index).unwrap();
+        let entry_name = entry.name().unwrap().into_owned();
+        let mut contents = vec![];
+        std::io::Read::read_to_end(&mut entry, &mut contents).unwrap();
+        if entry_name == part {
+            contents = change(std::str::from_utf8(&contents).unwrap()).into_bytes();
+        }
+        let options = zip::write::SimpleFileOptions::default();
+        to.start_file(entry_name, options).unwrap();
+        to.write_all(&contents).unwrap();
+    }
+    to.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_sheet_that_does_not_tell_its_size_is_measured() {
+    let changed = with_part("formats.xlsx", "xl/worksheets/sheet2.xml", |sheet| {
+        let start = sheet.find("<dimension").unwrap();
+        let end = start + sheet[start..].find("/>").unwrap() + 2;
+        format!("{}{}", &sheet[..start], &sheet[end..])
+    });
+    let Ok((Preview::Sheets { sheets }, _)) = read_contents("a.xlsx", &changed) else {
+        panic!("no sheets");
+    };
+    assert_eq!((sheets[1].rows, sheets[1].columns), (1000, 2));
+}
+
+#[test]
+fn a_long_sheet_is_read_as_far_as_somebody_looks() {
+    let long = with_part("formats.xlsx", "xl/worksheets/sheet2.xml", |_| {
+        let row = |row| format!(r#"<row r="{row}"><c r="A{row}"><v>{row}</v></c></row>"#);
+        let rows: String = (1..=9000).map(row).collect();
+        // Some programs state the largest possible size.
+        format!(
+            r#"<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><dimension ref="A1:A1048576"/><sheetData>{rows}</sheetData></worksheet>"#
+        )
+    });
+    let file = Scratch::new("long.xlsx", &long);
+    let library = Library::default();
+    let book = book(&library, &file.0);
+    let first = |rows| {
+        let area = Area {
+            rows,
+            columns: 0..1,
+        };
+        let rows = book.cells(1, &area, &|| {}).ok().unwrap();
+        rows.first()
+            .map_or(String::new(), |row| row[0].text.clone())
+    };
+    for row in [0, 999, 1000, 7999, 8000, 8999, 3, 9000] {
+        let expected = match row {
+            9000 => String::new(),
+            _ => (row + 1).to_string(),
+        };
+        assert_eq!(first(row..row + 1), expected);
+    }
+    assert_eq!(first(1_048_575..1_048_576), "");
+}
+
+#[test]
+fn separated_values_are_a_sheet() {
+    let text = "城市;金额\r\n重庆;\"1,5\"\r\n成都;\"多;行\r\n文字\"\r\n";
+    let (gb18030, ..) = encoding_rs::GB18030.encode(text);
+    let file = Scratch::new("销售.csv", &gb18030);
+    let library = Library::default();
+    let sheets = book(&library, &file.0).show();
+    assert_eq!((sheets[0].rows, sheets[0].columns), (3, 2));
+    assert_eq!((sheets.len(), sheets[0].name.as_str()), (1, "销售"));
+    let rows = cells(&book(&library, &file.0), 0, 10, 10);
+    assert_eq!(rows[2][1].text, "多;行\n文字");
+}
+
+#[test]
 fn only_the_last_documents_are_kept() {
     let library = Library::default();
-    let documents: Vec<_> = (0..4)
-        .map(|_| Scratch::new("a.zip", &archive_of(&[])))
-        .collect();
-    let first = || match library.document(&document("outline.pdf"), None, &|| {}) {
-        Ok((_, Kept::Pdf(document))) => document,
-        _ => panic!("no document"),
-    };
-    let open = |some: &[Scratch]| {
-        for file in some {
-            library.document(&file.0, None, &|| {}).unwrap();
-        }
-    };
-    let kept = first();
-    open(&documents[..3]);
+    let first = book(&library, &document("sheets.xlsx"));
+    for name in ["styled.docx", "styled.odt", "outline.pdf"] {
+        library.document(&document(name), None, &|| {}).unwrap();
+    }
     // Using it again makes it the last one.
-    assert!(Rc::ptr_eq(&kept, &first()));
-    open(&documents[1..]);
-    assert!(Rc::ptr_eq(&kept, &first()));
-    open(&documents);
-    assert!(!Rc::ptr_eq(&kept, &first()));
+    assert!(Rc::ptr_eq(
+        &first,
+        &book(&library, &document("sheets.xlsx"))
+    ));
+    for name in ["styled.pptx", "styled.odp", "report.pdf"] {
+        library.document(&document(name), None, &|| {}).unwrap();
+    }
+    assert!(Rc::ptr_eq(
+        &first,
+        &book(&library, &document("sheets.xlsx"))
+    ));
+    for name in ["styled.pptx", "styled.odp", "report.pdf", "sheets.xls"] {
+        library.document(&document(name), None, &|| {}).unwrap();
+    }
+    assert!(!Rc::ptr_eq(
+        &first,
+        &book(&library, &document("sheets.xlsx"))
+    ));
 }
 
 fn pdf(name: &str) -> pdf::Document {
@@ -202,8 +494,21 @@ fn documents_say_what_they_are() {
         };
         found.into_iter().map(text).collect::<Vec<_>>().join(", ")
     };
-    let expected = "Title 目录示例, Author GoodFiles, Pages 3";
-    assert_eq!(all("outline.pdf"), expected);
+    for (name, expected) in [
+        ("styled.docx", "Title 产品说明, Author GoodFiles, Pages 1"),
+        (
+            "styled.odt",
+            "Title 产品说明, Author GoodFiles, Pages 1, Words 60",
+        ),
+        ("styled.epub", "Title 产品说明, Author GoodFiles"),
+        ("styled.odp", "Author GoodFiles, Slides 2"),
+        ("sheets.xlsx", "Author GoodFiles, Sheets 3"),
+        ("report.doc", "Author GoodFiles"),
+        ("sheets.xls", "Author GoodFiles, Sheets 3"),
+        ("outline.pdf", "Title 目录示例, Author GoodFiles, Pages 3"),
+    ] {
+        assert_eq!(all(name), expected, "{name}");
+    }
 }
 
 #[test]
@@ -262,6 +567,32 @@ fn text_is_shown_with_its_encoding_and_lines() {
         );
         assert_eq!((lines, truncated), (Some(2), false), "{name}");
     }
+    let long = "# 标题\n\n文字\n\n".repeat(150);
+    let (preview, _) = read_contents("read.me.md", long.as_bytes()).unwrap();
+    let Preview::Text {
+        formatted: Some(formatted),
+        outline: headings,
+        ..
+    } = preview
+    else {
+        panic!("{preview:?}");
+    };
+    assert!(outline(&formatted).starts_with("# 标题\n文字\n"));
+    // Also of the part that is not shown yet.
+    let last = headings.last().unwrap();
+    assert_eq!((headings.len(), last.block, last.page), (150, 298, None));
+}
+
+#[test]
+fn headings_know_their_page() {
+    let headings = |name: &str| match read(&document(name)) {
+        Ok((Preview::Document { outline, .. }, _)) => outline,
+        other => panic!("{name}: {other:?}"),
+    };
+    let pages = |headings: Vec<Heading>| headings.iter().map(|h| h.page).collect::<Vec<_>>();
+    assert_eq!(pages(headings("styled.pptx")), [Some(1)]);
+    // Nothing in the file tells where its pages end.
+    assert_eq!(pages(headings("styled.odt")), [None; 3]);
 }
 
 fn picture(name: &str) -> PathBuf {
@@ -466,6 +797,19 @@ fn folders_have_no_preview() {
 
 #[test]
 fn files_that_cannot_be_shown_say_why() {
+    let locked = |parts: &[&str]| {
+        let mut file = cfb::CompoundFile::create(std::io::Cursor::new(Vec::new())).unwrap();
+        for part in parts {
+            let mut stream = file.create_stream(part).unwrap();
+            stream.write_all(b"secret").unwrap();
+        }
+        file.into_inner().into_inner()
+    };
+    let locked = locked(&["EncryptedPackage", "EncryptionInfo"]);
+    for name in ["a.xlsx", "a.docx", "a.pptx"] {
+        let error = read_contents(name, &locked).unwrap_err();
+        assert_eq!(error, ErrorCode::PasswordRequired, "{name}");
+    }
     let error = read(&document("locked.pdf")).unwrap_err();
     assert_eq!(error, ErrorCode::PasswordRequired);
     let error = read(&document("missing.pdf")).unwrap_err();
@@ -478,49 +822,70 @@ fn files_that_cannot_be_shown_say_why() {
 
 #[test]
 fn the_contents_decide_and_not_the_name() {
-    let file = std::fs::read(document("outline.pdf")).unwrap();
-    for name in ["a.pdf", "a.docx", "a.dat", "a.txt"] {
-        let (preview, _) = read_contents(name, &file).unwrap();
-        assert!(matches!(preview, Preview::Pages { .. }), "{name}");
-    }
-    let report = std::fs::read(document("report.docx")).unwrap();
-    for name in ["a.docx", "a.zip"] {
+    let report = std::fs::read(document("styled.docx")).unwrap();
+    for name in ["a.zip", "a.docx", "a.dat", "a.txt"] {
         let (preview, _) = read_contents(name, &report).unwrap();
-        assert!(matches!(preview, Preview::None), "{name}");
+        assert!(matches!(preview, Preview::Document { .. }), "{name}");
     }
+    let workbook = std::fs::read(document("sheets.xls")).unwrap();
+    let (preview, _) = read_contents("a.xlsx", &workbook).unwrap();
+    assert!(matches!(preview, Preview::Sheets { .. }));
 }
 
 /// The separate process may end because of a damaged file, but it must not hang.
 #[test]
 fn damaged_files_end_in_an_answer() {
     let mut random = 11_u32;
-    let name = "outline.pdf";
-    let whole = std::fs::read(document(name)).unwrap();
-    for round in 0..16 {
-        let mut contents = whole.clone();
-        let mut next = |below: usize| {
-            random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
-            (random >> 8) as usize % below
-        };
-        if round % 4 == 0 {
-            contents.truncate(next(whole.len()));
-        } else {
-            for _ in 0..round {
-                let at = next(whole.len() - 8) + 8;
-                contents[at] = next(256) as u8;
+    for name in [
+        "styled.docx",
+        "styled.odt",
+        "styled.epub",
+        "styled.pptx",
+        "styled.odp",
+        "formats.xls",
+        "sheets.xlsx",
+        "sheets.ods",
+        "report.doc",
+        "slides.ppt",
+        "outline.pdf",
+    ] {
+        let whole = std::fs::read(document(name)).unwrap();
+        for round in 0..16 {
+            let mut contents = whole.clone();
+            let mut next = |below: usize| {
+                random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (random >> 8) as usize % below
+            };
+            if round % 4 == 0 {
+                contents.truncate(next(whole.len()));
+            } else {
+                for _ in 0..round {
+                    let at = next(whole.len() - 8) + 8;
+                    contents[at] = next(256) as u8;
+                }
             }
+            let file = Scratch::new(name, &contents);
+            let start = std::time::Instant::now();
+            let _ = std::panic::catch_unwind(|| {
+                let library = Library::default();
+                let _ = show(&library, &file.0);
+                let _ = properties(&file.0, &|| {});
+                match library.document(&file.0, None, &|| {}).map(|found| found.1) {
+                    Ok(Kept::Pdf(document)) => {
+                        let _ = (document.draw(1, 300), document.text(1));
+                        document.find("page", 0, &|| {});
+                    }
+                    Ok(Kept::Book(book)) => {
+                        let area = Area {
+                            rows: 0..2000,
+                            columns: 0..50,
+                        };
+                        let _ = book.cells(0, &area, &|| {});
+                    }
+                    _ => {}
+                }
+            });
+            assert!(start.elapsed().as_secs() < 20, "{name} in round {round}");
         }
-        let file = Scratch::new(name, &contents);
-        let start = std::time::Instant::now();
-        let _ = std::panic::catch_unwind(|| {
-            let library = Library::default();
-            let _ = show(&library, &file.0);
-            let _ = properties(&file.0, &|| {});
-            if let Ok((_, Kept::Pdf(document))) = library.document(&file.0, None, &|| {}) {
-                let _ = (document.draw(1, 300), document.text(1));
-                document.find("page", 0, &|| {});
-            }
-        });
-        assert!(start.elapsed().as_secs() < 20, "{name} in round {round}");
     }
 }

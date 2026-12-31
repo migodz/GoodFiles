@@ -259,7 +259,6 @@ pub struct Link {
     /// Path within the archive.
     pub target: String,
     /// Address outside the archive, such as that of a web page.
-    #[expect(dead_code, reason = "the previews need it")]
     pub external: Option<String>,
 }
 
@@ -320,10 +319,8 @@ fn book(archive: &mut Archive, text: &mut Text) -> Result<(), Stop> {
 
 /// What the package file of an electronic book lists, as paths within the archive.
 pub struct Book {
-    #[expect(dead_code, reason = "the previews need it")]
     pub package: String,
     pub chapters: Vec<String>,
-    #[expect(dead_code, reason = "the previews need it")]
     pub cover: Option<String>,
 }
 
