@@ -273,6 +273,19 @@ fn parts_of_documents_are_only_read_when_programs_write_them_so() {
         }
     }
 
+    // The list of the sheets in a binary workbook is not XML.
+    let links = r#"<Relationships><Relationship Id="rId1" Target="xl/workbook.bin"
+        Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"/>
+        </Relationships>"#;
+    let binary = archive(&[("_rels/.rels", links), ("xl/workbook.bin", "none")]);
+    let result = collect_file("a.xlsb", &with_header(&binary, "xl/workbook.bin", locked));
+    assert_eq!(result, Err(ErrorCode::PasswordRequired));
+    for method in [9, 12, 14, 93, 95, 98] {
+        let binary = with_header(&binary, "xl/workbook.bin", packed(method));
+        let result = collect_file("a.xlsb", &binary);
+        assert_eq!(result, Err(ErrorCode::Unsupported), "{method}");
+    }
+
     // AES has a method of its own, and says in another field how the part was packed.
     let mut archive = zip::ZipWriter::new(Cursor::new(vec![]));
     let mut options = zip::write::FullFileOptions::default();

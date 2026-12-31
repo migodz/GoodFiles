@@ -5,7 +5,8 @@
 use super::look::{Look, write_number, write_time};
 use super::office;
 use super::zipped::{
-    Archive, Link, attribute, characters, check, cut, events, main_part, part, reopen, visit,
+    Archive, Link, attribute, characters, check, cut, events, main_part, open_part, part, reopen,
+    visit,
 };
 use super::{Stop, Text};
 use calamine::{
@@ -316,7 +317,8 @@ fn wide_string(bytes: &[u8]) -> Option<String> {
 fn binary_sheet_parts(archive: &mut Archive, main: &str) -> Result<Vec<String>, Stop> {
     const SHEET: u32 = 156;
     let links = office::links(archive, main)?;
-    let (workbook, _) = cut(archive.by_name(main)?, LARGEST_FILE)?;
+    let workbook = open_part(archive, main)?.ok_or(ErrorCode::Corrupt)?;
+    let (workbook, _) = cut(workbook, LARGEST_FILE)?;
     let sheets = records(&workbook).filter(|(kind, _)| *kind == SHEET);
     let part = |(_, sheet): (u32, &[u8])| {
         // Whether it is visible and its number come first.
