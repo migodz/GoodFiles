@@ -32,8 +32,16 @@ const NEXT_MS = 300;
 /** What the keyboard moves to scrolls into view first. That does not take its tooltip away. */
 const ARRIVE_MS = 200;
 
-const isCut = (element: Element) =>
-  [element, ...element.querySelectorAll("*")].some((each) => each.scrollWidth > each.clientWidth);
+/** Their entries stand below each other. */
+const MENUS = "[role='menu'], [role='listbox']:not([aria-orientation='horizontal'])";
+
+/** Whether some of the text in it does not fit. */
+export const isCut = (element: Element) =>
+  [element, ...element.querySelectorAll("*")].some(
+    (each) =>
+      each.scrollWidth > each.clientWidth ||
+      (each.scrollHeight > each.clientHeight && getComputedStyle(each).webkitLineClamp !== "none"),
+  );
 
 /**
  * One element shows the tooltips of the whole window, so that buttons and rows cost nothing.
@@ -60,7 +68,7 @@ export function Tooltips() {
       keys.current.textContent = tipKeys ? keysText(tipKeys) : "";
       element.showPopover();
       // Beside a menu, and not over its next entries.
-      const menu = target.closest("[role='menu'], [role='listbox']");
+      const menu = target.closest(MENUS);
       if (menu && target !== menu) {
         const { left, right } = boxOf(menu);
         const { top, bottom } = boxOf(target);
@@ -99,6 +107,8 @@ export function Tooltips() {
       focusout: () => goTo(null),
       [ASK]: (event) => {
         arrived = performance.now();
+        // Again also for the same one, because the key before took it away.
+        target = null;
         goTo(tipAt(event));
       },
       // The press says enough. It comes back when the pointer has been elsewhere.

@@ -3,8 +3,7 @@ import { defineFeature } from "../../core/feature";
 import { activeTab, placeOf, useNavigation } from "../../core/navigation";
 import { openCommandBar, useCommandBar } from "../command-bar/store";
 import { useFloating } from "../frame/floating-sidebar";
-import { followIndex, useRebuild } from "./index-status";
-import { RebuildDialog } from "./rebuild-dialog";
+import { followIndex, isAsking } from "./index-status";
 import { followTags } from "./tags";
 
 const currentFolder = (): string | null => {
@@ -14,7 +13,7 @@ const currentFolder = (): string | null => {
 
 /** Also while the bar is open already; the floating sidebar gives way. */
 const overDialog = () =>
-  !useRebuild.getState().open && (useCommandBar.getState().open || useFloating.getState().open);
+  !isAsking() && (useCommandBar.getState().open || useFloating.getState().open);
 
 export default defineFeature({
   id: "search",
@@ -26,7 +25,6 @@ export default defineFeature({
     };
     requestIdleCallback(follow, { timeout: 2000 });
   },
-  slots: { overlay: RebuildDialog },
   commands: [
     {
       id: "search.open",

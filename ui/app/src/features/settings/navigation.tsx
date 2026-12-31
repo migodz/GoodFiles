@@ -1,4 +1,4 @@
-import { ignoreHeldKey, ScrollArea, showTip, TextField, tip } from "@goodfiles/kit";
+import { ignoreHeldKey, isCut, ScrollArea, showTip, TextField, tip } from "@goodfiles/kit";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 import {
   Fragment,
@@ -73,7 +73,8 @@ export function Navigation() {
     event.preventDefault();
     const next = (active + by + found.length) % found.length;
     setActive(next);
-    showTip(document.querySelector(`#${CSS.escape(`${list}-${next}`)} [data-where]`));
+    const [name, where] = document.getElementById(`${list}-${next}`)?.children ?? [];
+    showTip((name && isCut(name) ? name : where) ?? null);
   };
   return (
     <div className={css.navigation}>
@@ -220,6 +221,7 @@ function Results({ id, found, active, onChoose }: ResultsProps) {
 }
 
 const SEPARATOR = "\n";
+const NONE: Found["highlights"] = [];
 
 type Text = ReturnType<typeof useText>;
 
@@ -236,16 +238,15 @@ function Where({ result: { section, entry, instead } }: { result: Found }) {
   const line = useRef<HTMLSpanElement>(null);
   const page = t(entry ? sectionTitle(section) : "settings.title");
   const [cut, setCut] = useState<Cut>({ page: page.length, from: 0 });
-  const { text = "", highlights = [] } = instead ?? {};
-  const start = highlights[0]?.start ?? 0;
-  const end = highlights.at(-1)?.end ?? 0;
+  const { text = "", highlights = NONE } = instead ?? {};
   const between = t("settings.searchMatch", { page: SEPARATOR, match: SEPARATOR })
     .split(SEPARATOR)
     .join("");
   useLayoutEffect(() => {
     if (!line.current || !text) return;
-    setCut(cutAround(line.current, { page, between, text, start, end }));
-  }, [page, between, text, start, end]);
+    const next = cutAround(line.current, { page, between, text, matches: highlights });
+    setCut((last) => (last.page === next.page && last.from === next.from ? last : next));
+  }, [page, between, text, highlights]);
   if (!instead) return <span className={css.where}>{page}</span>;
   const shown = highlights
     .map((range) => ({ start: range.start - cut.from, end: range.end - cut.from }))

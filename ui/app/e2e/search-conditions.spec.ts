@@ -346,7 +346,7 @@ for (const lang of ["zh-CN", "en"]) {
     await button("types").focus();
     await page.keyboard.press("ArrowRight");
     await expect(button("modified")).toBeFocused();
-    await expect(page.locator("[popover]:popover-open")).toContainText("2025");
+    await expect(page.locator("[class*=tooltip]:popover-open")).toContainText("2025");
   });
 }
 

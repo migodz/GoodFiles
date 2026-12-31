@@ -53,8 +53,9 @@ export function ScrollArea(props: Props) {
   const update = useCallback(() => {
     const view = scroller.current;
     if (!view || !bar.current || !thumb.current) return;
+    // It has no height while it is hidden.
+    bar.current.hidden = view.scrollHeight <= view.clientHeight;
     const { size, travel, range } = measure();
-    bar.current.hidden = range <= 0;
     thumb.current.style.height = `${size}px`;
     thumb.current.style.transform = `translateY(${range > 0 ? (travel * view.scrollTop) / range : 0}px)`;
   }, [scroller, measure]);

@@ -1,10 +1,9 @@
 import type { IndexedLocation, IndexState, IndexStatus } from "@goodfiles/contracts";
 import { expect, test, vi } from "vitest";
 import { connect } from "../../core/bridge";
-import { useNotice } from "../../core/notice";
+import { useNotices } from "../../core/notice";
 import {
   addToIndex,
-  askRebuild,
   followIndex,
   indexNotice,
   isIndexing,
@@ -160,11 +159,10 @@ function rebuilt(paths: string[], [before, ...states]: States[], more = {}): num
   const both = ([one, other]: States) => [at(c, one), at(d, other)];
   tell(both(before as States));
   let count = 0;
-  const stop = useNotice.subscribe(() => {
+  const stop = useNotices.subscribe(() => {
     count += 1;
   });
-  askRebuild(paths);
-  void rebuild();
+  void rebuild(paths);
   for (const each of states) tell(both(each), more);
   stop();
   return count;
@@ -228,7 +226,7 @@ test("nothing is said when the rebuilding fails, or the location is gone", () =>
     ),
   ).toBe(0);
   const said = vi.fn();
-  const stop = useNotice.subscribe(said);
+  const stop = useNotices.subscribe(said);
   tell([at(d, "ready")]);
   tell([at(c, "ready"), at(d, "ready")]);
   stop();
@@ -238,10 +236,9 @@ test("nothing is said when the rebuilding fails, or the location is gone", () =>
 test("rebuilding again is said once", () => {
   tell([at(c, "failed")]);
   const said = vi.fn();
-  const stop = useNotice.subscribe(said);
+  const stop = useNotices.subscribe(said);
   for (let i = 0; i < 2; i++) {
-    askRebuild([c]);
-    void rebuild();
+    void rebuild([c]);
   }
   tell([at(c, "rebuilding")]);
   tell([at(c, "ready")]);

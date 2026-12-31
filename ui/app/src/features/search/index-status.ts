@@ -2,7 +2,8 @@
 import type { IndexedLocation, IndexState, IndexStatus } from "@goodfiles/contracts";
 import { create } from "zustand";
 import { call, on } from "../../core/bridge";
-import { showError, showNotice } from "../../core/notice";
+import { confirm } from "../../core/confirm";
+import { notify, showError } from "../../core/notice";
 
 /** Something about a search that its reader has to know. */
 export type Notice =
@@ -160,15 +161,22 @@ export async function addToIndex(path: string): Promise<void> {
   }
 }
 
-/** Asks first, see rebuild-dialog.tsx. */
-export const useRebuild = create<{ open: boolean; paths: readonly string[] }>(() => ({
-  open: false,
-  paths: [],
-}));
+let asking = false;
+/** Its question stands above everything else. */
+export const isAsking = (): boolean => asking;
 
-/** Without `paths`, all locations are meant. */
-export const askRebuild = (paths: readonly string[] = []): void =>
-  useRebuild.setState({ open: true, paths });
+/** Asks first. Without `paths`, all locations are meant. */
+export async function askRebuild(paths: readonly string[] = []): Promise<void> {
+  if (asking) return;
+  asking = true;
+  const yes = await confirm({
+    title: "search.rebuildTitle",
+    description: "search.rebuildDescription",
+    confirm: "search.rebuild",
+  });
+  asking = false;
+  if (yes) await rebuild(paths);
+}
 
 let stopWaiting: () => void = () => undefined;
 
@@ -195,15 +203,13 @@ function waitForRebuilt(paths: readonly string[]): () => void {
     if (!left.every(isOver)) return;
     stop();
     if (left.length > 0 && left.every((path) => states.get(path) === "ready")) {
-      showNotice({ kind: "info", text: "search.rebuilt" });
+      notify({ kind: "info", text: "search.rebuilt" });
     }
   });
   return stop;
 }
 
-export async function rebuild(): Promise<void> {
-  const { paths } = useRebuild.getState();
-  useRebuild.setState({ open: false });
+export async function rebuild(paths: readonly string[]): Promise<void> {
   stopWaiting();
   const stop = waitForRebuilt(paths);
   stopWaiting = stop;
@@ -228,7 +234,7 @@ export function remedyOf(
     case "paused":
       return { label: "search.resumeIndexing", run: () => void resumeIndexing() };
     case "failed":
-      return { label: "search.rebuild", run: () => askRebuild(notice.paths) };
+      return { label: "search.rebuild", run: () => void askRebuild(notice.paths) };
     default:
       return null;
   }

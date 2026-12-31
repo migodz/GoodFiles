@@ -2,12 +2,12 @@ import { beforeEach, expect, test, vi } from "vitest";
 import { HostError } from "./bridge";
 import { needsKey, runCommand, shortcutOf } from "./commands";
 import { installFeatures } from "./feature";
-import { closeNotice, useNotice } from "./notice";
+import { useNotices } from "./notice";
 
 const press = (key: string, code: string, held: Partial<KeyboardEvent> = { ctrlKey: true }) =>
   shortcutOf({ key, code, ...held } as KeyboardEvent);
 
-beforeEach(closeNotice);
+beforeEach(() => useNotices.setState({ notices: [] }));
 
 test("letters follow the keyboard layout", () => {
   // AZERTY: the key in the place of W types Z.
@@ -35,6 +35,9 @@ test("what has the keyboard keeps only the keys that it needs", () => {
   expect(needsKey(at("text"), "Esc")).toBe(true);
   expect(needsKey(at("text"), "Ctrl+A")).toBe(true);
   expect(needsKey(at("text"), "Ctrl+K")).toBe(false);
+  expect(needsKey(at("text"), "F6")).toBe(false);
+  expect(needsKey(at("text"), "Shift+F6")).toBe(false);
+  expect(needsKey(at("text"), "Shift+F")).toBe(true);
   expect(needsKey(at("choice"), "Space")).toBe(true);
   expect(needsKey(at("choice"), "Shift+Left")).toBe(true);
   expect(needsKey(at("choice"), "Esc")).toBe(false);
@@ -59,11 +62,14 @@ test("a command that fails says why, and one that does not apply does nothing", 
     },
   ]);
   expect(runCommand("test.off")).toBe(false);
-  expect(useNotice.getState().open).toBe(false);
+  expect(useNotices.getState().notices).toEqual([]);
   for (const id of ["test.later", "test.now"]) {
-    closeNotice();
+    useNotices.setState({ notices: [] });
     expect(runCommand(id)).toBe(true);
-    await vi.waitFor(() => expect(useNotice.getState().open).toBe(true));
-    expect(useNotice.getState().notice).toEqual({ kind: "error", text: "error.offline" });
+    await vi.waitFor(() => expect(useNotices.getState().notices).toHaveLength(1));
+    expect(useNotices.getState().notices[0]).toMatchObject({
+      kind: "error",
+      text: "error.offline",
+    });
   }
 });

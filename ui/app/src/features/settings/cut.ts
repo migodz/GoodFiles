@@ -4,9 +4,8 @@ export interface Parts {
   page: string;
   between: string;
   text: string;
-  /** Of what matches in `text`. */
-  start: number;
-  end: number;
+  /** What matches in `text`, in order. */
+  matches: readonly { start: number; end: number }[];
 }
 
 /** How much of the page name stays, and where the text begins. Its end is cut by the browser. */
@@ -16,14 +15,18 @@ export interface Cut {
 }
 
 /**
- * First what stands around the match gives way, evenly on both sides, and then the name of the
+ * All matches stay when there is room for them, or else those from the first one on. First what stands around the match gives way, evenly on both sides, and then the name of the
  * page. `widthOf` measures a text.
  */
 export function cutFor(parts: Parts, room: number, widthOf: (text: string) => number): Cut {
-  const { page, between, text, start, end } = parts;
+  const { page, between, text, matches } = parts;
   const whole = { page: page.length, from: 0 };
   if (widthOf(page + between + text) <= room) return whole;
   const dots = widthOf("…");
+  const start = matches[0]?.start ?? 0;
+  const most = room - widthOf(page + between) - 2 * dots;
+  const together = matches.findLast((each) => widthOf(text.slice(start, each.end)) <= most);
+  const end = (together ?? matches[0])?.end ?? 0;
   const rest = room - widthOf(page + between + text.slice(start, end));
   const after = widthOf(text.slice(end));
   // What one side does not need is there for the other one.
