@@ -2378,7 +2378,7 @@ verify: boolean,
  */
 onConflict: Resolution | null, };
 
-export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest" } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "failed" };
+export type UpdateStatus = { "state": "idle" } | { "state": "checking" } | { "state": "latest", checkedMs: number, } | { "state": "available", version: string, } | { "state": "downloading", version: string, percent: number, } | { "state": "ready", version: string, } | { "state": "checkFailed" } | { "state": "installFailed", version: string, } | { "state": "managed" };
 
 /**
  * An earlier state of a file or folder, kept by Windows.
@@ -2509,6 +2509,7 @@ export interface Commands {
   "app.setMaximizeButton": { params: MaximizeButton; result: Empty };
   "app.updateStatus": { params: Empty; result: UpdateStatus };
   "app.checkForUpdate": { params: Empty; result: UpdateStatus };
+  "app.downloadUpdate": { params: Empty; result: UpdateStatus };
   "app.installUpdate": { params: Empty; result: Empty };
   "app.recordPerf": { params: PerfMarks; result: Empty };
   "settings.get": { params: Empty; result: SettingsMap };

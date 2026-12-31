@@ -18,8 +18,8 @@ pub enum Look {
     ChineseDate {
         year: bool,
         day: bool,
-        /// Months and days have two digits.
-        padded: bool,
+        /// Digits of the month and of the day, at least.
+        widths: (usize, usize),
     },
     Time,
     /// Hours that go on after 24.
@@ -95,12 +95,21 @@ impl Look {
             Self::Plain
         } else if kept.contains(['y', 'd']) || kept.contains("mmm") {
             let (year, day) = (shown.contains('年'), shown.contains('日'));
+            // Other letters `m` stand for minutes.
+            let width = |mark: char, letter: char| {
+                let before = signs.iter().take_while(|sign| sign.0 != mark);
+                let count = before.fold(0, |count, sign| match *sign == (letter, false) {
+                    true => count + 1,
+                    false => 0,
+                });
+                count.min(2)
+            };
             let is_whole = kept.contains('y') == year && kept.contains('d') == day;
             match shown.contains('月') && (year || day) && is_whole {
                 true => Self::ChineseDate {
                     year,
                     day,
-                    padded: kept.contains("mm"),
+                    widths: (width('月', 'm'), width('日', 'd')),
                 },
                 false => Self::Date,
             }
@@ -118,8 +127,8 @@ impl Look {
     }
 
     /// Of the formats that a file does not describe, by their numbers. Some of them depend on
-    /// the language of the program. These are the Chinese ones, without a sign for the
-    /// currency, which nobody knows.
+    /// the language of the program, which nobody knows: they have no sign for the currency, and
+    /// show the whole date where some languages show a part of it or the time.
     pub fn built_in(number: u16) -> Self {
         Self::of(match number {
             1 => "0",
@@ -128,11 +137,8 @@ impl Look {
             4 | 7 | 8 | 39 | 40 | 43 | 44 => "#,##0.00",
             9 => "0%",
             10 => "0.00%",
-            14..=17 | 22 | 30 => "yyyy-mm-dd",
-            18..=21 | 32..=35 | 45 | 47 | 55 | 56 => "h:mm:ss",
-            27 | 36 | 50 | 52 | 57 => "yyyy年m月",
-            28 | 29 | 51 | 53 | 54 | 58 => "m月d日",
-            31 => "yyyy年m月d日",
+            14..=17 | 22 | 27..=31 | 34..=36 | 50..=58 => "yyyy-mm-dd",
+            18..=21 | 32 | 33 | 45 | 47 => "h:mm:ss",
             46 => "[h]:mm:ss",
             _ => "General",
         })
@@ -237,7 +243,8 @@ impl Digits {
         let exponent: i32 = exponent.parse().unwrap_or(0);
         let digits = digits.bytes().filter(u8::is_ascii_digit).map(|b| b - b'0');
         // Zeros take the place of what is not there, before and after the 15 digits.
-        let point = exponent + 1 + if self.percent { 2 } else { 0 };
+        let is_percent = self.percent && number != 0.0;
+        let point = exponent + 1 + if is_percent { 2 } else { 0 };
         let missing = usize::try_from(1 - point).unwrap_or(0);
         let mut digits: Vec<u8> = std::iter::repeat_n(0, missing).chain(digits).collect();
         let point = usize::try_from(point).unwrap_or(0).max(1);
@@ -305,15 +312,14 @@ pub fn write_time(time: &ExcelDateTime, look: Look, cells: &mut String) {
             Look::ChineseDate {
                 year: has_year,
                 day: has_day,
-                padded,
+                widths: (month_width, day_width),
             } => {
-                let width = if padded { 2 } else { 1 };
                 if has_year {
                     let _ = write!(cells, "{year}年");
                 }
-                let _ = write!(cells, "{month:0width$}月");
+                let _ = write!(cells, "{month:0month_width$}月");
                 if has_day {
-                    let _ = write!(cells, "{day:0width$}日");
+                    let _ = write!(cells, "{day:0day_width$}日");
                 }
                 write!(cells, " ")
             }
@@ -358,6 +364,10 @@ mod tests {
             ),
             (r#"0.0"元""#, 7.25, "7.3元"),
             ("0%", 0.12, "12%"),
+            ("0%", 0.0, "0%"),
+            ("0.0#%", -0.0, "0.0%"),
+            ("0%", 0.001, "0%"),
+            ("0.00%", 0.00005, "0.01%"),
             ("0.00%;[Red]-0.00%", -0.125, "-12.50%"),
             ("00000", 42.0, "00042"),
             ("0.00", -0.001, "0.00"),
@@ -401,6 +411,13 @@ mod tests {
                 "2026年03月05日 12:00",
             ),
             (r#"m"月"d"日";@"#, DAY, "3月5日"),
+            // The second `mm` are minutes.
+            (
+                r#"yyyy"年"m"月"d"日" h"时"mm"分""#,
+                DAY + 0.75,
+                "2026年3月5日 18:00",
+            ),
+            (r#"h:mm m"月"dd"日""#, DAY, "3月05日"),
             (r#"[$-804]mm"月"dd"日""#, DAY, "03月05日"),
             (r#"yyyy"年"m"月";@"#, DAY, "2026年3月"),
             ("[$-804]yyyy/m/d h:mm", DAY + 0.75, "2026-03-05 18:00"),
@@ -425,11 +442,8 @@ mod tests {
             4 | 7 | 8 | 39 | 40 | 43 | 44 => "46,086.50",
             9 => "4608650%",
             10 => "4608650.00%",
-            14..=17 | 22 | 30 => "2026-03-05 12:00",
-            18..=21 | 32..=35 | 45 | 47 | 55 | 56 => "12:00",
-            27 | 36 | 50 | 52 | 57 => "2026年3月 12:00",
-            28 | 29 | 51 | 53 | 54 | 58 => "3月5日 12:00",
-            31 => "2026年3月5日 12:00",
+            14..=17 | 22 | 27..=31 | 34..=36 | 50..=58 => "2026-03-05 12:00",
+            18..=21 | 32 | 33 | 45 | 47 => "12:00",
             46 => "1106076:00:00",
             _ => "46086.5",
         };
@@ -442,7 +456,10 @@ mod tests {
             (9, 0.12, "12%"),
             (10, 0.125, "12.50%"),
             (10, 1.0, "100.00%"),
-            (31, 46_086.0, "2026年3月5日"),
+            (31, 46_086.0, "2026-03-05"),
+            (55, 46_086.0, "2026-03-05"),
+            (9, 0.0, "0%"),
+            (10, 0.0, "0.00%"),
         ] {
             let mut row = Row::default();
             write_number(value, Look::built_in(number), false, &mut row);

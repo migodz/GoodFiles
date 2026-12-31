@@ -51,7 +51,8 @@ fn add_elements(contents: &str, rows: bool, text: &mut Text) -> Result<(), Stop>
     // stand in the middle of words.
     let mut reading = false;
     let mut in_row = false;
-    for token in tokens(contents) {
+    for (count, token) in tokens(contents).enumerate() {
+        text.after(count)?;
         let (name, begins) = match token {
             Token::Text(_) if reading => continue,
             Token::Text(raw) => {

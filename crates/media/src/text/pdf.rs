@@ -24,6 +24,9 @@ use unicode_normalization::UnicodeNormalization;
 
 /// The reader needs the whole file in memory.
 const LARGEST_FILE: u64 = 1 << 30;
+/// Unpacked contents of pages that stay in memory. Those of an ordinary page have a few KB, and
+/// those of a drawing several MB.
+const MOST_KEPT: usize = 64 << 20;
 
 pub fn open(file: &mut Source) -> Result<Pdf, Stop> {
     let bytes = whole(file, LARGEST_FILE)??;
@@ -35,14 +38,38 @@ pub fn open(file: &mut Source) -> Result<Pdf, Stop> {
 
 pub fn read(mut file: Source, text: &mut Text) -> Result<(), Stop> {
     let pdf = open(&mut file)?;
+    read_pages(pdf, MOST_KEPT, text)
+}
+
+/// The library keeps the unpacked contents of every page that was read. When they are longer
+/// than `most`, the document is opened again, which needs no second copy of the file.
+fn read_pages(mut pdf: Pdf, most: usize, text: &mut Text) -> Result<(), Stop> {
+    let mut done = 0;
+    loop {
+        done += read_some(&pdf, done, most, text)?;
+        if done >= pdf.pages().len() {
+            return Ok(());
+        }
+        pdf = Pdf::new(pdf.data().clone()).map_err(|_| ErrorCode::Corrupt)?;
+    }
+}
+
+/// Reads at least one of the pages after those that are done. Returns how many it read.
+fn read_some(pdf: &Pdf, done: usize, most: usize, text: &mut Text) -> Result<usize, Stop> {
     let cache = InterpreterCache::new();
-    for (number, page) in (1..).zip(pdf.pages().iter()) {
+    let (mut count, mut kept) = (0, 0);
+    for (number, page) in (1..).zip(pdf.pages().iter()).skip(done) {
         text.page(number)?;
-        for paragraph in lines::paragraphs(&lines_of(page, &cache, &pdf)) {
+        for paragraph in lines::paragraphs(&lines_of(page, &cache, pdf)) {
             text.add(&paragraph)?;
         }
+        count += 1;
+        kept += page.page_stream().map_or(0, <[u8]>::len);
+        if kept > most {
+            break;
+        }
     }
-    Ok(())
+    Ok(count)
 }
 
 fn read_page<'a>(page: &Page<'a>, cache: &InterpreterCache<'a>, pdf: &'a Pdf, reader: &mut Reader) {
