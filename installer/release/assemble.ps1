@@ -2,7 +2,9 @@
 param(
   # Folder with the built programs.
   [Parameter(Mandatory)][string]$Programs,
-  [Parameter(Mandatory)][string]$Out
+  [Parameter(Mandatory)][string]$Out,
+  # Fails without what the application still lacks, instead of only telling.
+  [switch]$Release
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -16,20 +18,19 @@ Copy-Item "$Programs/goodfiles-launcher.exe" "$Out/launcher/goodfiles.exe"
 Copy-Item "$root/ui/app/dist" "$Out/ui" -Recurse
 Copy-Item "$root/LICENSE" "$Out/LICENSE.txt"
 
-# TODO: without the condition once claude/release-licenses is merged.
-$licenses = "$root/installer/licenses/generate.ts"
-if (Test-Path $licenses) {
-  node $licenses --out $Out --application $Out
-  # The page with the licences reads this one without a connection.
-  Move-Item "$Out/licenses.json" "$Out/ui/licenses.json"
-} else {
-  Write-Output '::warning::The licences of the dependencies are missing from the package.'
-}
+node "$root/installer/licenses/generate.ts" --out $Out --application $Out
+# The page with the licences reads this one without a connection.
+Move-Item "$Out/licenses.json" "$Out/ui/licenses.json"
 
-$needed = @('goodfiles.exe', 'goodfiles-worker.exe', 'ui/index.html')
-if (Test-Path $licenses) { $needed += 'ui/licenses.json', 'THIRD-PARTY-NOTICES.txt' }
+$needed = 'goodfiles.exe', 'goodfiles-worker.exe', 'ui/index.html', 'ui/licenses.json', 'THIRD-PARTY-NOTICES.txt'
 foreach ($file in $needed) {
   if (-not (Test-Path "$Out/$file")) { throw "$file is missing" }
+}
+# TODO: into the list above once it is in main.
+if (-not (Test-Path "$Out/goodfiles-elevated.exe")) {
+  $problem = 'goodfiles-elevated.exe is missing: nothing that needs an administrator would work.'
+  if ($Release) { throw $problem }
+  Write-Output "::warning::$problem"
 }
 # Build servers have the runtime of Visual C++, other computers may not.
 foreach ($file in Get-ChildItem "$Out/*.exe", "$Out/launcher/*.exe", "$Programs/goodfiles-setup.exe") {

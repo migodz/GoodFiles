@@ -1,16 +1,7 @@
-# Signs programs for Windows, and fails unless every one of them has a valid signature then.
+# Signs programs for Windows. The check is in check-signatures.ps1.
 param([Parameter(Mandatory)][string[]]$Files)
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 
-# The command that signs belongs here once the way of signing is decided, see
-# installer/README.md. Until then the check below refuses every program.
-
-foreach ($file in $Files) {
-  $signature = Get-AuthenticodeSignature -LiteralPath $file
-  if ($signature.Status -ne 'Valid') {
-    throw "${file}: $($signature.Status). Programs without a valid signature are not released."
-  }
-  # Without it the signature ends with the certificate.
-  if (-not $signature.TimeStamperCertificate) { throw "${file}: the signature has no time stamp" }
-}
+# TODO: the command that signs $Files, with a time stamp, once the way of signing is decided.
+throw "No way to sign programs is set up, see installer/README.md. Not signed: $Files"
