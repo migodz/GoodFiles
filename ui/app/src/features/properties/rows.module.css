@@ -16,6 +16,17 @@
   width: 138px;
 }
 
+.note {
+  margin: 0 0 6px 104px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  line-height: 20px;
+}
+
+:lang(en) .note {
+  margin-left: 150px;
+}
+
 .value {
   display: flex;
   flex: 1;

@@ -5,7 +5,7 @@ import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { useMeasured } from "../operations/total";
 import css from "./general-tab.module.css";
-import { Line, Row, useMoment } from "./rows";
+import { Line, Note, Row, useMoment } from "./rows";
 import { change, type Subject, useProperties } from "./store";
 
 interface Props {
@@ -21,11 +21,12 @@ export function GeneralTab({ subject, fixed, onError }: Props) {
   const { facts, now } = useProperties();
   const open = useProperties((state) => state.open);
   const measured = useMeasured(open ? subject.items : null);
-  const size = (value: number | undefined) =>
-    value === undefined
-      ? undefined
-      : t("properties.sizeWithBytes", { size: bytes(value), bytes: number(value) });
   const { sum } = measured ?? {};
+  const size = (value: number | undefined) => {
+    if (!sum || value === undefined) return undefined;
+    const size = t("properties.sizeWithBytes", { size: bytes(value), bytes: number(value) });
+    return sum.unreadable > 0 ? t("common.sizeAtLeast", { size }) : size;
+  };
   const several = subject.count > 1;
   // Known from the list at once; `null` where several differ, or Windows does not know.
   const known = !several && subject.modifiedMs > 0 ? moment(subject.modifiedMs) : undefined;
@@ -58,6 +59,9 @@ export function GeneralTab({ subject, fixed, onError }: Props) {
         <Row label={t("properties.contains")}>
           {sum && t("properties.containsValue", { files: sum.files, folders: sum.folders })}
         </Row>
+      )}
+      {sum && sum.unreadable > 0 && (
+        <Note>{t("common.foldersNotCounted", { count: sum.unreadable })}</Note>
       )}
       <Line />
       <Row label={t("properties.created")}>{when(facts?.createdMs)}</Row>

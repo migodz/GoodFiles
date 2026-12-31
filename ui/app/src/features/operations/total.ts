@@ -46,8 +46,8 @@ export function useMeasured(items: ItemRef | readonly ItemRef[] | null): Sum | u
   return found;
 }
 
-/** The size alone, `undefined` until all of it is known. */
-export function useTotal(items: ItemRef | readonly ItemRef[] | null): number | undefined {
+/** `undefined` until all of it is known. */
+export function useTotal(items: ItemRef | readonly ItemRef[] | null): Measured | undefined {
   const found = useMeasured(items);
-  return found?.complete ? found.sum.bytes : undefined;
+  return found?.complete ? found.sum : undefined;
 }

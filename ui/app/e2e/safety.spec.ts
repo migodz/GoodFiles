@@ -288,3 +288,15 @@ test("what was cut is not moved twice, which is said", async ({ page }) => {
   await expect(page.getByText(/^The items you cut are still being moved/)).toBeVisible();
   expect(await started(page)).toHaveLength(1);
 });
+
+test("the total before deleting says when folders could not be read", async ({ page }) => {
+  await openFolder(page, "unreadable");
+  await row(page, "版式设计").click();
+  await page.keyboard.press("Shift+Delete");
+  const totals = dialog(page).getByText("At least 96.4 MB");
+  await expect(totals).toHaveCount(2);
+  await totals.first().hover();
+  await expect(page.locator("[popover][aria-hidden='true']")).toHaveText(
+    "2 subfolders couldn’t be read and aren’t included.",
+  );
+});

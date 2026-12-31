@@ -28,6 +28,11 @@ export function Row({ label, children, action, htmlFor }: Props) {
   );
 }
 
+/** Below the value of the row before it. */
+export const Note = ({ children }: { children: ReactNode }) => (
+  <p className={css.note}>{children}</p>
+);
+
 /** Stands for a value that takes longer than a moment. */
 export const Waiting = () => <span className={css.waiting} />;
 

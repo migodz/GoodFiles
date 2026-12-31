@@ -8,6 +8,7 @@ import { useNameReason } from "../name-reason";
 import { nameProblem } from "../names";
 import { PlaceField } from "../place-field";
 import { shortName } from "../short-name";
+import { Size } from "../size";
 import { useTotal } from "../total";
 import css from "./archive.module.css";
 import { PasswordField } from "./password-field";
@@ -87,9 +88,12 @@ export function CompressDialog(props: Props) {
       onClose={() => answer(false)}
       onSubmit={confirm}
       note={
-        total !== undefined && (
+        total && (
           <span className={css.size}>
-            {t("operations.archive.originalSize", { size: bytes(total) })}
+            <Size
+              of={total}
+              as={(size) => t("operations.archive.originalSize", { size: bytes(size) })}
+            />
           </span>
         )
       }

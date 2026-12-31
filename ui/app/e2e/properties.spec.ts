@@ -363,3 +363,13 @@ test("checksums of another window are not taken for one's own", async ({ page })
   await expect(button(page, "Copy MD5")).toBeVisible();
   await expect(properties(page).getByRole("status")).toContainText("don’t match");
 });
+
+test("a folder with parts that cannot be read shows how much there is at least", async ({
+  page,
+}) => {
+  await openFolder(page, "unreadable");
+  await openOf(page, "版式设计");
+  const note = "2 subfolders couldn’t be read and aren’t included.";
+  await expect(properties(page)).toContainText(`12 files, 0 folders${note}`);
+  await expect(properties(page).getByText("At least 96.4 MB (101,082,726 bytes)")).toHaveCount(2);
+});

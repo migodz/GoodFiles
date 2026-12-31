@@ -478,7 +478,7 @@ export default {
     folders: 0,
     bytes: Math.round(96.4 * 1024 ** 2) * items.length,
     diskBytes: Math.round(96.4 * 1024 ** 2) * items.length,
-    unreadable: 0,
+    unreadable: startParams.state === "unreadable" ? 2 : 0,
   }),
   "browse.stopMeasure": () => ({}),
   "ops.changeTarget": ({ task, target }, host) => {

@@ -9,6 +9,7 @@ import css from "./delete-dialog.module.css";
 import { MiddleName } from "./middle-name";
 import { Picture, type Pictured } from "./pictures";
 import { shortName } from "./short-name";
+import { Size } from "./size";
 import { useTotal } from "./total";
 
 export interface Doomed extends Pictured {
@@ -28,6 +29,8 @@ interface Props {
 }
 
 const SHOWN = 3;
+
+const known = (bytes: number) => ({ bytes, unreadable: 0 });
 
 /** Nothing is deleted for good without it. */
 export function DeleteDialog({ asking, items, count, description, total }: Props) {
@@ -87,10 +90,14 @@ export function RecycleDialog({ asking, items, count, total, onAsk }: RecyclePro
 function Total({ of, open }: { of: Props["total"]; open: boolean }) {
   const { t, bytes } = useText();
   const added = useTotal(open && typeof of !== "number" ? of : null);
-  const size = typeof of === "number" ? of : added;
+  const all = typeof of === "number" ? known(of) : added;
   return (
     <span className={css.total}>
-      {size === undefined ? t("operations.addingUp") : t("operations.total", { size: bytes(size) })}
+      {all ? (
+        <Size of={all} as={(size) => t("operations.total", { size: bytes(size) })} />
+      ) : (
+        t("operations.addingUp")
+      )}
     </span>
   );
 }
@@ -110,16 +117,15 @@ function Rows({ items, count, open }: { items: readonly Doomed[]; count: number;
 }
 
 function Row({ item, open }: { item: Doomed; open: boolean }) {
-  const { bytes } = useText();
-  const own = useTotal(open && item.size === null ? item.item : null);
-  const size = item.size ?? own;
+  const added = useTotal(open && item.size === null ? item.item : null);
+  const own = item.size === null ? added : known(item.size);
   return (
     <li className={css.row}>
       <Picture of={item} width={46} height={34} glyph={28} />
       <span className={css.name}>
         <MiddleName name={item.name} />
       </span>
-      <span className={css.size}>{size !== undefined && bytes(size)}</span>
+      <span className={css.size}>{own && <Size of={own} />}</span>
     </li>
   );
 }
