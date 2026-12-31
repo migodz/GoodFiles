@@ -2243,7 +2243,7 @@ place: ModelPlace, segments: Array<SpokenText>,
 /**
  * Where it ends when the recording was too long to write all of it down.
  */
-until_ms: number | null, };
+untilMs: number | null, };
 
 export type TransferEffect = "copy" | "move" | "link";
 

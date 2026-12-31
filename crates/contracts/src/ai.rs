@@ -401,6 +401,7 @@ pub struct SpokenText {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
 pub struct Transcript {
     /// Where the model ran that wrote it.
     pub place: ModelPlace,
