@@ -35,3 +35,10 @@ test("dates follow the typography of each language", () => {
   expect(en.time(new Date(2026, 11, 28, 18, 30))).toBe("6:30 PM");
   expect(en.time(new Date(2026, 11, 28))).toBe("12:00 AM");
 });
+
+test("a percentage is the one that was reached, and never one more", () => {
+  const { percent } = new Translator("en", {});
+  for (let i = 0; i <= 100; i += 1) expect(percent(i / 100)).toBe(`${i}%`);
+  expect(percent(0.299)).toBe("29%");
+  expect(percent(0.99999)).toBe("99%");
+});

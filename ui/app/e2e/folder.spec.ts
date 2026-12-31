@@ -807,3 +807,11 @@ test("going through the column headings with Tab does not scroll", async ({ page
   await page.waitForTimeout(100);
   expect(await topOf(page)).toBe(4000);
 });
+
+test("English puts a comma between the day and the time", async ({ page }) => {
+  await page.goto(open({ lang: "en", now: "2026-12-30T11:00" }));
+  await expect(page.getByRole("grid")).toBeVisible();
+  const texts = (await page.getByRole("grid").innerText()).match(/(Today|Yesterday).*/g) ?? [];
+  expect(texts.length).toBeGreaterThan(0);
+  for (const text of texts) expect(text).toMatch(/^(Today|Yesterday), /);
+});

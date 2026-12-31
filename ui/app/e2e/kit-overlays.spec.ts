@@ -760,3 +760,94 @@ test("a switch waits for its change", async ({ page }) => {
     "由系统管理员关闭，无法更改",
   );
 });
+
+test("a panel beside a menu has its own keys and gives the keyboard back", async ({ page }) => {
+  const tags = button(page, "标签");
+  const picked = page.getByRole("status", { name: "标签" });
+  await tags.press("Enter");
+  await page.keyboard.press("ArrowDown");
+  await expect(item(page, "新建标签")).toHaveAttribute("aria-haspopup", "dialog");
+  await page.keyboard.press("ArrowRight");
+  const panel = page.getByRole("dialog", { name: "新建标签" });
+  const name = panel.getByRole("textbox", { name: "名称" });
+  await expect(name).toBeFocused();
+  // Letters and arrows are for the field, and not for the menu.
+  await page.keyboard.type("重要");
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("ArrowUp");
+  await expect(name).toHaveValue("重要");
+  await expect(item(page, "新建标签")).toHaveAttribute("data-active");
+  await page.keyboard.press("Tab");
+  await expect(panel.getByRole("button", { name: "返回" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(panel).toHaveCount(0);
+  await expect(menu(page, "标签")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await panel.getByRole("textbox", { name: "名称" }).fill("印刷");
+  await page.keyboard.press("Enter");
+  await expect(menu(page, "标签")).toHaveCount(0);
+  await expect(picked).toHaveText("印刷");
+  await expect(tags).toBeFocused();
+});
+
+test("the mouse opens a panel beside a menu and stays in it", async ({ page }) => {
+  await button(page, "标签").click();
+  await item(page, "新建标签").hover();
+  const panel = page.getByRole("dialog", { name: "新建标签" });
+  await expect(panel).toBeVisible();
+  await panel.getByRole("textbox", { name: "名称" }).click();
+  await page.keyboard.type("印刷");
+  await panel.getByRole("button", { name: "新建" }).click();
+  await expect(page.getByRole("status", { name: "标签" })).toHaveText("印刷");
+});
+
+for (const side of ["below", "above"]) {
+  test(`a panel that grows stays inside the window, ${side} its button`, async ({ page }) => {
+    const opener = button(page, "条件");
+    // Room for the panel as it opens, on one side only.
+    const { top, bottom } = await opener.evaluate(
+      (each, free) => {
+        each.style.position = "fixed";
+        each.style.bottom = `${free}px`;
+        return each.getBoundingClientRect().toJSON();
+      },
+      side === "below" ? 130 : 20,
+    );
+    await opener.click();
+    const panel = page.getByRole("dialog", { name: "条件" });
+    const box = () => panel.evaluate((each) => each.getBoundingClientRect().toJSON());
+    await expect(panel).toBeVisible();
+    if (side === "below") expect((await box()).top).toBeGreaterThan(bottom);
+    else expect((await box()).bottom).toBeLessThan(top);
+    const before = await box();
+    await page.waitForTimeout(250);
+    await panel.getByRole("button", { name: "添加" }).click();
+    // It grows away from its button for as long as there is room.
+    if (side === "above") {
+      await expect.poll(async () => (await box()).height).toBeGreaterThan(before.height);
+      expect(Math.round((await box()).bottom)).toBe(Math.round(top) - 6);
+    }
+    for (let i = 0; i < 20; i += 1) {
+      await panel
+        .getByRole("button", { name: "添加" })
+        .evaluate((element: HTMLElement) => element.click());
+    }
+    await expect
+      .poll(async () => {
+        const { top: first, bottom: end } = await box();
+        return first >= 8 && end <= (page.viewportSize()?.height ?? 0) - 8;
+      })
+      .toBe(true);
+  });
+}
+
+test("a key that is held with the mouse is no sign of the keyboard", async ({ page }) => {
+  await button(page, "新建").click();
+  await page.keyboard.down("Shift");
+  // Closes the menu without a press.
+  await page.setViewportSize({ width: 1200, height: 800 });
+  await expect(menu(page, "新建")).toHaveCount(0);
+  await expect(button(page, "新建")).toBeFocused();
+  expect(await button(page, "新建").evaluate((each) => each.matches(":focus-visible"))).toBe(false);
+  await page.keyboard.up("Shift");
+});

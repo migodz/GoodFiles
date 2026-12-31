@@ -337,3 +337,100 @@ test("F6 leaves out a sidebar that is going", async ({ page }) => {
   await page.keyboard.press("F6");
   expect(await area(page)).toBe("page");
 });
+
+test("a notice can be closed while something is open above the page", async ({ page }) => {
+  await start(page, { ...folder, state: "disk-full" });
+  const notice = page.getByRole("alert");
+  await page.keyboard.press("Control+b");
+  await expect(notice).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const bar = page.getByRole("dialog", { name: "指令栏" });
+  await expect(bar).toBeVisible();
+  await notice.getByRole("button", { name: "关闭通知" }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(bar).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Control+b");
+  await expect(notice).toBeVisible();
+
+  await page.setViewportSize({ width: 960, height: 1040 });
+  await page.keyboard.press("Control+b");
+  const floating = page.getByRole("dialog", { name: "侧栏" });
+  await expect(floating).toBeVisible();
+  await notice.getByRole("button", { name: "关闭通知" }).click();
+  await expect(notice).toHaveCount(0);
+  await expect(floating).toBeVisible();
+});
+
+test("the files have the keyboard again after a notice was answered", async ({ page }) => {
+  await start(page, { ...folder, state: "disk-full" });
+  await page.keyboard.press("Control+b");
+  const close = page.getByRole("alert").getByRole("button", { name: "关闭通知" });
+  await expect(close).toBeVisible();
+  // Whatever had it before is gone.
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await close.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
+test("notices stand in the middle of the content and move with it", async ({ page }) => {
+  await start(page, { ...folder, page: "folder" });
+  await page.route("**/*", (route) => route.abort());
+  await page.keyboard.press("Control+Comma");
+  await expect(page.getByRole("alert")).toBeVisible();
+  const middle = (selector: string) =>
+    page.locator(selector).evaluate((each) => {
+      const { left, width } = each.getBoundingClientRect();
+      return left + width / 2;
+    });
+  const together = async () =>
+    Math.abs((await middle("[role=alert]")) - (await middle("main"))) <= 1;
+  await expect.poll(together).toBe(true);
+  const before = await middle("[role=alert]");
+  const moves = page.getByRole("log").evaluate(async (each) => {
+    for (let i = 0; i < 100; i += 1) {
+      if (each.getAnimations().length > 0) return true;
+      await new Promise(requestAnimationFrame);
+    }
+    return false;
+  });
+  await page.keyboard.press("Control+b");
+  expect(await moves).toBe(true);
+  await expect(sidebar(page)).toBeHidden();
+  await expect.poll(together).toBe(true);
+  expect(before - (await middle("[role=alert]"))).toBeGreaterThan(80);
+});
+
+test("a setting that was not saved is one line in English, too", async ({ page }) => {
+  await start(page, { ...folder, lang: "en", state: "disk-full" });
+  await page.keyboard.press("Control+b");
+  const text = page.getByRole("alert").getByText("setting");
+  await expect(text).toBeVisible();
+  expect(
+    await text.evaluate((each) => each.scrollHeight <= 20 && each.scrollWidth <= each.clientWidth),
+  ).toBe(true);
+  await expect.poll(async () => (await page.getByRole("alert").boundingBox())?.height).toBe(60);
+});
+
+test("the area of the notices costs no layout while there are none", async ({ page }) => {
+  await start(page, { ...folder, rows: "10000" });
+  const client = await page.context().newCDPSession(page);
+  await client.send("Performance.enable");
+  const layouts = async () =>
+    (await client.send("Performance.getMetrics")).metrics.find(({ name }) => name === "LayoutCount")
+      ?.value ?? 0;
+  await page.waitForTimeout(300);
+  const before = await layouts();
+  // Each step changes something and asks for the new size.
+  await page.evaluate(() => {
+    const probe = document.body.appendChild(document.createElement("div"));
+    for (let i = 1; i <= 50; i += 1) {
+      probe.style.width = `${i}px`;
+      probe.getBoundingClientRect();
+    }
+    probe.remove();
+  });
+  expect((await layouts()) - before).toBeLessThan(75);
+});
