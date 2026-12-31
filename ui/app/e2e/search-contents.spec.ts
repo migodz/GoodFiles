@@ -125,7 +125,7 @@ test("the preview shows the page of the passage", async ({ page }) => {
 });
 
 test("in the smallest window, the ways out stay above the keys", async ({ page }) => {
-  await page.setViewportSize({ width: 800, height: 560 });
+  await page.setViewportSize({ width: 720, height: 480 });
   await start(page, { bar: "供应商名称", within: "D:\\工作\\秋季画册项目" });
   await expect(options(page)).toHaveCount(2);
   await page.keyboard.press("ArrowUp");

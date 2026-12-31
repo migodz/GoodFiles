@@ -416,7 +416,7 @@ function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
     if (at >= 0) document.getElementById(optionId(at))?.scrollIntoView({ block: "nearest" });
   }, [at]);
   return (
-    <ScrollArea scroller={scroller} className={css.nothing}>
+    <div className={css.nothing}>
       <span className={css.badge}>
         <MagnifyingGlass size={28} aria-hidden />
       </span>
@@ -433,21 +433,28 @@ function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
               })}
       </p>
       {items.length > 0 && (
-        <div id={LIST} role="listbox" aria-label={t("command-bar.actions")} className={css.actions}>
-          {items.map(
-            (item, index) =>
-              item.kind === "action" && (
-                <Action
-                  key={item.key}
-                  id={optionId(index)}
-                  item={item}
-                  current={item.key === current}
-                />
-              ),
-          )}
-        </div>
+        <ScrollArea scroller={scroller} className={css.ways}>
+          <div
+            id={LIST}
+            role="listbox"
+            aria-label={t("command-bar.actions")}
+            className={css.actions}
+          >
+            {items.map(
+              (item, index) =>
+                item.kind === "action" && (
+                  <Action
+                    key={item.key}
+                    id={optionId(index)}
+                    item={item}
+                    current={item.key === current}
+                  />
+                ),
+            )}
+          </div>
+        </ScrollArea>
       )}
-    </ScrollArea>
+    </div>
   );
 }
 
