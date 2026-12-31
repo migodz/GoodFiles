@@ -43,7 +43,7 @@
   "command-bar.noneMeets": "No items match the filters",
   "command-bar.page": "Page {page}",
   "command-bar.placeholder": "Search files, commands and settings",
-  "command-bar.placeholderContents": "Text to find",
+  "command-bar.placeholderContents": "Enter the text to find",
   "command-bar.results": "Results",
   "command-bar.retry": "Retry",
   "command-bar.searchThis": "Search files, commands and settings for this text.",

@@ -67,7 +67,7 @@ function addressOf(media: Media, page: number): string | null {
   if (media.kind === "image")
     return `${media.url}?w=${pixels(Math.min(PICTURE_WIDTH, media.width))}`;
   if (media.kind !== "pages") return null;
-  return `${media.url}/${Math.min(page, media.count)}?w=${pixels(PAGE_WIDTH)}`;
+  return `${media.url}/${Math.min(page, media.sizes.length)}?w=${pixels(PAGE_WIDTH)}`;
 }
 
 async function measure(item: ItemRef, left: AbortSignal): Promise<Shown["contents"]> {
