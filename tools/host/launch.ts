@@ -12,7 +12,7 @@ export interface RunningApp {
   pid: number;
   /** Folder that this run uses for settings, caches and WebView2 data. */
   data: string;
-  /** Closes the window and waits until the process has ended. */
+  /** Closes all windows and waits until the process has ended. */
   close(): Promise<void>;
 }
 
@@ -120,6 +120,16 @@ export const request = <M extends keyof Commands>(
     [++lastRequest, method, params] as const,
   );
 
+/** Starts the application once more beside a running one, and waits until that start has ended. */
+export function startAgain(exe: string, data: string, args: string[]): Promise<number | null> {
+  const env = { ...process.env, GOODFILES_DATA: data };
+  const app = spawn(exe, args, { stdio: "ignore", timeout: 15_000, env });
+  return new Promise((resolve, reject) => {
+    app.once("error", reject);
+    app.once("exit", (code) => resolve(code));
+  });
+}
+
 export async function launch(options: LaunchOptions): Promise<RunningApp> {
   // Release builds look nowhere else, see `Pages::find` in crates/app.
   const pages = join(dirname(options.exe), "ui");
@@ -163,8 +173,14 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
     pid: app.pid,
     data,
     async close() {
+      const others = page
+        .context()
+        .pages()
+        .some((other) => other !== page);
       // The page can be gone before the answer arrives.
       await request(page, "app.windowAction", { action: "close" }).catch(() => undefined);
+      // Another window keeps the application running.
+      if (others) await startAgain(options.exe, data, ["--quit"]);
       const closed = await Promise.race([ended.then(() => true), pause(5000).then(() => false)]);
       if (!closed) {
         app.kill();

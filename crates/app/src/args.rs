@@ -1,8 +1,10 @@
+use serde::{Deserialize, Serialize};
 use std::ffi::OsString;
 use std::path::Path;
 
 /// Command line:
-/// `goodfiles [--select <item>] [--page <address>] [<path>…]`.
+/// `goodfiles [--new-window] [--select <item>] [--page <address>] [<path>…]`,
+/// or `goodfiles --quit`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub request: Request,
@@ -11,14 +13,20 @@ pub struct Args {
     pub page: Option<String>,
 }
 
-/// What a start asks for.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+/// What a start asks for. The copy that runs already gets it from later ones.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Request {
     pub locations: Vec<Location>,
+    /// Not in a tab of a window that is open.
+    pub new_window: bool,
+    /// End the copy that runs, after it has stored what is open.
+    pub quit: bool,
 }
 
 /// What one tab shows. Whether the path is a file is found out later, because that can take long.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Location {
     /// A folder to show, or a file to select in its folder. Without it, the folder that contains
     /// the first item of `select`.
@@ -55,6 +63,8 @@ impl Args {
             match &*text {
                 "--page" => parsed.page = next().filter(|_| cfg!(debug_assertions)),
                 "--select" => add(&mut select, next().as_deref().unwrap_or_default()),
+                "--new-window" => request.new_window = true,
+                "--quit" => request.quit = true,
                 // Of a later version, or for File Explorer. No path of Windows begins like this.
                 other if other.starts_with("--") || other.starts_with('/') => {}
                 path => add(&mut paths, path),
@@ -127,6 +137,7 @@ mod tests {
         let expected = Args {
             request: Request {
                 locations: vec![folder("D:\\工作")],
+                ..Request::default()
             },
             page: Some(address.into()),
         };
@@ -178,6 +189,9 @@ mod tests {
 
     #[test]
     fn switches_are_not_paths() {
+        let request = parse(&["--new-window", "--quit"]).request;
+        assert!(request.new_window && request.quit);
+        assert!(request.locations.is_empty());
         // Unknown ones, and one with a character across the end of a known one.
         let unknown = ["--help", "--new-windows", "/n,D:\\a", "/e", "/selec工"];
         assert_eq!(parse(&unknown).request, Request::default());

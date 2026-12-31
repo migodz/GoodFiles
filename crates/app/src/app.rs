@@ -2,6 +2,7 @@
 
 use crate::args::Args;
 use crate::environment;
+use crate::instance;
 use crate::outbox::{Outbox, Outgoing};
 use crate::prefs::Prefs;
 use crate::state::{self, Store};
@@ -14,21 +15,36 @@ use gf_contracts::app::{
 use gf_contracts::settings::SettingsChanged;
 use gf_contracts::{Empty, ErrorCode};
 use gf_runtime::{Builder, Context, Module, data_folder, perf};
+use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-pub fn run(args: Args) -> webview2_com::Result<()> {
+pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     if std::env::var_os(PERF_LOG).is_some() {
         perf::keep();
     }
     perf::mark("app:main");
+    // Kept until the end, when everything is stored.
+    let Some(instance) = instance::claim(&args.request) else {
+        return Ok(ExitCode::SUCCESS);
+    };
+    if args.request.quit {
+        // Who replaces the files must know when the other copy has not ended.
+        return Ok(instance.map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS));
+    }
     let outbox = Arc::new(Outbox::default());
     let file = data_folder().join("windows.json");
     // One small file, read before there is a window that could wait for it.
     let loaded = state::load(&file);
-    let store = Store::new(file, &loaded);
+    // The copy in another session, or one that does not answer, may have the file.
+    let reservation = instance.as_ref().and_then(|_| state::reserve(&file));
+    let store = match &reservation {
+        Some(_) => Store::new(file, &loaded),
+        None => Store::nowhere(),
+    };
     let pages = Pages::find(args.page);
-    let windows = Windows::new(outbox.clone(), pages, store.clone())?;
+    let name = instance::name();
+    let windows = Windows::new(outbox.clone(), pages, store.clone(), &name)?;
 
     // Modules read their data while WebView2 starts; both take most of the time.
     windows.open_first(loaded.saved, args.request)?;
@@ -40,7 +56,10 @@ pub fn run(args: Args) -> webview2_com::Result<()> {
     runtime.stop();
     store.finish(Duration::from_secs(3));
     write_perf_log();
-    result
+    // In this order, so that the next copy finds the file free.
+    drop(reservation);
+    drop(instance);
+    result.map(|()| ExitCode::SUCCESS)
 }
 
 /// Every module of the application. Order matters only for `start` and `stop`.

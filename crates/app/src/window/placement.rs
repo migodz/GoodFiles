@@ -106,8 +106,16 @@ impl Window {
         place.maximized = false;
         let work = monitor_of(self.handle).rcWork;
         if place.left + place.width > work.right || place.top + place.height > work.bottom {
-            place.left = work.left;
-            place.top = work.top;
+            let was_at_the_start = place.left - step <= work.left && place.top - step <= work.top;
+            if was_at_the_start {
+                // On a small screen a window can fill all of it. The next one must not cover it
+                // exactly, or it would look as if nothing had opened.
+                place.width = place.width.min(work.right - place.left);
+                place.height = place.height.min(work.bottom - place.top);
+            } else {
+                place.left = work.left;
+                place.top = work.top;
+            }
         }
         Some(place)
     }
@@ -234,6 +242,36 @@ mod tests {
             ..Opening::default()
         };
         assert_eq!(area(&test.windows.open(opening).unwrap()), first);
+    }
+
+    #[test]
+    fn a_window_beside_one_that_fills_the_screen_leaves_part_of_it_in_view() {
+        let test = TestWindows::new("beside", Prefs::default());
+        let window = test.open(None);
+        let work = monitor_of(window.handle).rcWork;
+        let all = Placement {
+            left: work.left,
+            top: work.top,
+            width: work.right - work.left,
+            height: work.bottom - work.top,
+            ..PLACE
+        };
+        assert!(window.place(all));
+        let next = window.next_place().unwrap();
+        let expected = Placement {
+            left: work.left + STEP,
+            top: work.top + STEP,
+            width: all.width - STEP,
+            height: all.height - STEP,
+            ..PLACE
+        };
+        assert_eq!(next, expected);
+
+        // The one after that starts from the corner again.
+        assert!(window.place(next));
+        let after = window.next_place().unwrap();
+        assert_eq!((after.left, after.top), (work.left, work.top));
+        assert_eq!((after.width, after.height), (next.width, next.height));
     }
 
     /// The part of a window that can be seen.
