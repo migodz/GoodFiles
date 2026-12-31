@@ -3,7 +3,7 @@
 //! which things happened.
 
 use crate::changes::Proposal;
-use crate::clients::{Clients, Who};
+use crate::clients::{Clients, Who, place};
 use crate::reach::{Reach, chosen};
 use crate::reads::Searches;
 use crate::service::Service;
@@ -90,8 +90,7 @@ pub struct State {
 /// A request to connect that led to nothing.
 struct Strike {
     who: String,
-    /// The full path. A refusal of a program that only calls itself like another one must not
-    /// silence that one.
+    /// For all applications in the same program.
     program: Option<String>,
     /// The user said no, so this application cannot ask again.
     declined: bool,
@@ -508,13 +507,18 @@ impl Desk {
                 Decided::Stage(Stage::Declined) => return Err(CLOSED.into()),
                 Decided::Stage(_) => return Err(UNDECIDED.into()),
                 Decided::Late => return Err(UNDECIDED.into()),
-                Decided::Cancelled => return Err("Cancelled.".into()),
+                Decided::Cancelled => return Err(CANCELLED.into()),
             }
         }
     }
 
-    pub fn grant(&self, id: &str) -> std::result::Result<Grant, String> {
-        self.state().grant(id).map_err(Into::into)
+    /// The same without asking the user.
+    pub fn known(&self, who: &Who, caller: &Caller) -> std::result::Result<Grant, String> {
+        let mut state = self.state();
+        if state.is_declined(who, caller.connection) {
+            return Err(DECLINED.into());
+        }
+        state.grant(&who.id).map_err(Into::into)
     }
 
     /// After a call that failed.
@@ -563,7 +567,7 @@ impl Desk {
         };
         let message = "Waiting for the user to approve the changes in GoodFiles";
         match self.decision(&id, caller, message) {
-            Decided::Cancelled => Err("Cancelled.".into()),
+            Decided::Cancelled => Err(CANCELLED.into()),
             Decided::Stage(Stage::Declined) => {
                 Err("The user declined the changes. Nothing was changed.".into())
             }
@@ -590,7 +594,7 @@ impl Desk {
         }
         let message = "Waiting for the user to approve the changes in GoodFiles";
         match self.decision(id, caller, message) {
-            Decided::Cancelled => Err("Cancelled.".into()),
+            Decided::Cancelled => Err(CANCELLED.into()),
             _ => self.outcome(&grant.id, id),
         }
     }
@@ -723,21 +727,17 @@ impl Desk {
             let mut client = request.approval.client.clone();
             client.access = access;
             client.folders = folders?;
-            let who = client.id.clone();
             state.clients.change(|clients| {
                 clients.retain(|other| other.id != client.id);
                 clients.push(client);
             })?;
-            // Also those of the same application in another folder.
-            let same = |request: &&mut Request| request.connects() && request.who == who;
-            for request in state.requests.iter_mut().filter(same) {
+            if let Some(request) = state.request_mut(id) {
                 request.stage = Stage::Connected;
-                news.push(News::Closed(
-                    request.approval.id.clone(),
-                    McpClosing::Answered,
-                ));
             }
+            news.push(News::Closed(id.into(), McpClosing::Answered));
             news.push(News::Status);
+            // It may have ended while the user was asked.
+            state.forget_ended(news);
             Ok(())
         })
     }
@@ -938,6 +938,11 @@ impl Desk {
         }
     }
 
+    /// A connection has ended.
+    pub fn disconnected(&self) {
+        self.change(State::forget_ended);
+    }
+
     /// A new connection is to be closed when it stays silent.
     pub fn connected(&self) {
         let _state = self.state();
@@ -974,6 +979,8 @@ impl Desk {
     }
 }
 
+const CANCELLED: &str = "Cancelled.";
+
 const WITHDRAWN: &str = "The request was withdrawn, because the access of this application or one \
     of the files changed. Nothing was changed by it.";
 
@@ -981,9 +988,8 @@ fn folded(path: &str) -> String {
     path.to_lowercase()
 }
 
-/// Windows does not tell upper and lower case apart, and a program could be started with both.
 fn is_same_program(a: &Option<String>, b: &Option<String>) -> bool {
-    a.as_deref().map(folded) == b.as_deref().map(folded)
+    a.as_deref().map(place) == b.as_deref().map(place)
 }
 
 fn unknown(id: &str) -> String {
@@ -1045,7 +1051,6 @@ impl State {
         news: &mut Vec<News>,
         limits: &Limits,
     ) -> Admitted {
-        // A program that only calls itself like an application with access has none.
         if self.is_declined(who, caller.connection) {
             return Admitted::No(DECLINED.into());
         }
@@ -1072,18 +1077,14 @@ impl State {
             Ok(None) => return Admitted::No(OFF.into()),
             Err(_) => return Admitted::No(BROKEN.into()),
         }
-        let same = |request: &&mut Request| {
-            request.connects()
-                && request.who == who.id
-                && request.approval.client.program == who.program
-        };
+        let same = |request: &&mut Request| request.connects() && request.who == who.id;
         if let Some(request) = self.requests.iter_mut().find(same) {
             request.waiting.push(caller.waiter());
             return Admitted::Ask(request.approval.id.clone());
         }
-        let service = self.service.as_ref();
-        if service.is_some_and(|service| !service.is_connected(caller.connection)) {
-            return Admitted::No(CLOSED.into());
+        // Also when the connection has ended. Nobody waits for the answer.
+        if caller.cancel.is_cancelled() {
+            return Admitted::No(CANCELLED.into());
         }
         if let Some(message) = self.silenced(who) {
             return Admitted::No(message.into());
@@ -1116,15 +1117,25 @@ impl State {
         Admitted::Ask(id)
     }
 
+    /// What was given to a program without a path ends with its last connection.
+    fn forget_ended(&mut self, news: &mut Vec<News>) {
+        let service = self.service.as_ref();
+        let is_there = |id: &str| service.is_some_and(|service| service.has_process_of(id));
+        let ended = self.clients.forget_ended(is_there);
+        if !ended.is_empty() {
+            self.withdraw(|who| ended.iter().any(|id| id == who), news);
+            news.push(News::Status);
+        }
+    }
+
     /// Whether the user said no to this program or on this connection.
     fn is_declined(&mut self, who: &Who, connection: u64) -> bool {
         self.strikes.retain(|strike| strike.until > Instant::now());
+        // What the user let in is not meant by a refusal for another of the same name.
+        let is_known = matches!(self.clients.find(&who.id), Ok(Some(_)));
+        let is_meant = |strike: &str| strike == who.id || !is_known && who.is_refused_with(strike);
         let mut strikes = self.strikes.iter();
-        let declined = strikes.any(|strike| {
-            strike.declined
-                && strike.who == who.id
-                && is_same_program(&strike.program, &who.program)
-        });
+        let declined = strikes.any(|strike| strike.declined && is_meant(&strike.who));
         let service = self.service.as_ref();
         declined || service.is_some_and(|service| service.is_declined(connection))
     }
@@ -1135,7 +1146,7 @@ impl State {
             let strikes = self.strikes.iter();
             strikes.filter(|strike| is_same_program(&strike.program, &who.program))
         };
-        let own = || of_program().filter(|strike| strike.who == who.id);
+        let own = || of_program().filter(|strike| who.is_refused_with(&strike.who));
         if own().map(|strike| strike.weight).sum::<u32>() >= TOO_MUCH {
             return Some(TIRED);
         }
@@ -1154,9 +1165,7 @@ impl State {
         let request = self.requests.iter_mut().find(|request| {
             let same = |wish: &Wish| wish.tool == tool && wish.arguments == *arguments;
             let open = request.stage.is_open() || request.stage == Stage::Running;
-            // The user was shown this program and no other.
-            let own = request.who == who.id && request.approval.client.program == who.program;
-            open && own && request.wish.as_ref().is_some_and(same)
+            open && request.who == who.id && request.wish.as_ref().is_some_and(same)
         })?;
         request.waiting.push(caller.waiter());
         Some(request.approval.id.clone())
@@ -1174,6 +1183,9 @@ impl State {
         // It may have changed while the files were looked at.
         if self.grant(&grant.id).ok().as_ref() != Some(grant) {
             return Err(WITHDRAWN.into());
+        }
+        if caller.cancel.is_cancelled() {
+            return Err(CANCELLED.into());
         }
         let open = |request: &&Request| request.stage.is_open() && request.wish.is_some();
         let own = |request: &&Request| request.who == grant.id;

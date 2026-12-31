@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{BufRead, PipeReader, PipeWriter, pipe};
+use std::sync::Weak;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
@@ -9,6 +10,8 @@ struct Fake {
     open: Mutex<HashMap<u64, Sender<Step>>>,
     calls: Mutex<Vec<Call>>,
     cancelled: Mutex<Vec<u64>>,
+    /// Calls do not return, as when the application takes its time to start.
+    stuck: Mutex<()>,
 }
 
 impl Link for Fake {
@@ -18,6 +21,7 @@ impl Link for Fake {
 
     fn call(&self, call: Call) {
         self.calls.lock().unwrap().push(call);
+        drop(self.stuck.lock().unwrap());
     }
 
     fn cancel(&self, id: u64) {
@@ -44,6 +48,8 @@ impl Fake {
 
 struct Client {
     link: Arc<Fake>,
+    /// Would keep the output open otherwise.
+    shared: Weak<Shared>,
     to: Option<PipeWriter>,
     from: BufReader<PipeReader>,
     server: Option<JoinHandle<io::Result<()>>>,
@@ -53,16 +59,19 @@ fn client(beat: Duration) -> Client {
     let (input, to) = pipe().unwrap();
     let (from, output) = pipe().unwrap();
     let link = Arc::new(Fake::default());
+    let shared = Arc::new(Shared {
+        link: link.clone(),
+        beat,
+        output: Mutex::new(Output::new(output)),
+    });
+    let weak = Arc::downgrade(&shared);
     let server = Server {
-        shared: Arc::new(Shared {
-            link: link.clone(),
-            beat,
-            output: Mutex::new(Output::new(output)),
-        }),
+        shared,
         session: None,
     };
     Client {
         link,
+        shared: weak,
         to: Some(to),
         from: BufReader::new(from),
         server: Some(thread::spawn(move || server.serve(input))),
@@ -470,6 +479,89 @@ fn the_id_of_a_cancelled_call_is_free_again() {
 }
 
 #[test]
+fn a_cancelled_call_keeps_its_place_until_its_thread_has_ended() {
+    let mut client = Client::new();
+    let link = client.link.clone();
+    let stuck = link.stuck.lock().unwrap();
+    let ids: Vec<_> = (0..MOST_CALLS).map(|id| id.to_string()).collect();
+    for id in &ids {
+        client.send(search(id.as_str()));
+        client.send(cancel(id));
+    }
+    // Each further one is refused at once.
+    for _ in 0..3 {
+        client.send(search("more"));
+        let answer = client.ask(request("list", "tools/list", json!({})));
+        assert_eq!(answer["id"], "more");
+        assert_eq!(answer["result"]["isError"], true);
+        assert_eq!(client.receive()["id"], "list");
+    }
+    link.call_after(MOST_CALLS - 1);
+    assert_eq!(link.calls.lock().unwrap().len(), MOST_CALLS);
+    drop(stuck);
+    // Nothing answers the cancelled ones, and their places are free again.
+    for _ in 0..500 {
+        client.send(search("again"));
+        client.send(cancel("again"));
+        if client.ask(request("list", "tools/list", json!({})))["id"] == "list" {
+            return;
+        }
+        assert_eq!(client.receive()["id"], "list");
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the places stay taken");
+}
+
+/// <https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions>
+#[test]
+fn a_subscription_is_acknowledged_without_any_notification() {
+    let mut client = Client::new();
+    let listen = |id: &str, notifications: Value| {
+        let params = json!({ "notifications": notifications });
+        request(id, "subscriptions/listen", params)
+    };
+    let acknowledged = |id: &str| {
+        json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/subscriptions/acknowledged",
+            "params": {
+                "_meta": { "io.modelcontextprotocol/subscriptionId": id },
+                "notifications": {}
+            }
+        })
+    };
+    let all = json!({ "toolsListChanged": true, "resourceSubscriptions": ["file:///a"] });
+    assert_eq!(client.ask(listen("s", all)), acknowledged("s"));
+    assert_eq!(client.ask(listen("t", json!({}))), acknowledged("t"));
+    // It stays open: its id is taken until it is cancelled, which has no answer.
+    for other in [listen("s", json!({})), search("s")] {
+        assert_eq!(client.ask(other)["error"]["code"], INVALID_REQUEST);
+    }
+    client.send(cancel("s"));
+    assert_eq!(client.ask(listen("s", json!({}))), acknowledged("s"));
+
+    let answer = client.ask(listen("u", json!([])));
+    assert_eq!(answer["error"]["code"], INVALID_PARAMS);
+    for id in 2..MOST_SUBSCRIPTIONS {
+        let id = id.to_string();
+        assert_eq!(client.ask(listen(&id, json!({}))), acknowledged(&id));
+    }
+    let answer = client.ask(listen("more", json!({})));
+    assert_eq!(answer["error"]["code"], INTERNAL_ERROR);
+    // They take no place of a call.
+    client.send(search("call"));
+    client.link.call_after(0);
+    client.link.step(1, Step::Done(json!({})));
+    assert_eq!(client.receive()["id"], "call");
+    assert_eq!(client.end(), "");
+
+    // Earlier revisions do not have it.
+    let mut client = Client::legacy("2025-11-25");
+    let earlier = json!({ "jsonrpc": "2.0", "id": 1, "method": "subscriptions/listen" });
+    assert_eq!(client.ask(earlier)["error"]["code"], METHOD_NOT_FOUND);
+}
+
+#[test]
 fn a_batch_is_answered_as_a_whole() {
     let mut client = Client::legacy(WITH_BATCHES);
     let ask = |id: u32, method: &str| json!({ "jsonrpc": "2.0", "id": id, "method": method });
@@ -528,7 +620,13 @@ fn a_batch_is_answered_as_a_whole() {
     assert_eq!(answer[0]["error"]["code"], INVALID_REQUEST);
     assert_eq!(client.ask(json!([ask(7, "ping")]))[0]["result"], json!({}));
 
-    // The limit for calls counts all of them.
+    // The limit for calls counts all of them, also cancelled ones that have not ended yet.
+    for _ in 0..500 {
+        if client.shared.upgrade().unwrap().output().threads == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     let calls: Vec<_> = (0..=MOST_CALLS).map(|id| call(&id.to_string())).collect();
     client.send(json!(calls));
     client.send(json!(

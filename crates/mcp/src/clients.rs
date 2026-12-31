@@ -15,48 +15,106 @@ const CONNECTOR: &str = "goodfiles-mcp";
 
 const LONGEST_NAME: usize = 60;
 
-/// Who calls. An application is known again by the name it gives and by the program it runs
-/// in; whoever takes both names is taken for it. The folder of the program does not count, not
-/// even when others can write there, because updates of many applications change it. Requests
-/// show the program that really asks.
+/// Who calls. An application is known again by the name it gives and by the [`place`] of the
+/// program it runs in. From elsewhere it is another application, which the user has to let in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Who {
     pub id: String,
     pub name: String,
     pub program: Option<String>,
+    kind: McpClientKind,
+}
+
+/// Whether this is the program that MCP applications start, going by its name.
+pub fn is_connector(program: &Path) -> bool {
+    let stem = program.file_stem().unwrap_or_default();
+    stem.eq_ignore_ascii_case(CONNECTOR)
+}
+
+/// The path of a program, the same for each of its versions: many applications have a folder
+/// for every version, such as `app-1.2.3`, and the user is not to be asked after each update.
+/// Everything else in the path has to be the same. Versions have a dot; other numbers can mean
+/// something else, such as another edition.
+pub fn place(program: &str) -> String {
+    // Windows does not tell upper and lower case apart. Only for ASCII, because letters that
+    // are the same here may be different ones for Windows.
+    let program = program.to_ascii_lowercase();
+    // The name of another computer can be its address, which looks like a version.
+    if program.starts_with(r"\\") || program.starts_with("//") {
+        return program;
+    }
+    let is_separator = |c| c == '/' || c == '\\';
+    let Some(name) = program.rfind(is_separator) else {
+        return program;
+    };
+    let (folders, name) = program.split_at(name);
+    let folders = folders.split_inclusive(is_separator);
+    folders.map(without_version).collect::<String>() + name
+}
+
+/// Puts `*`, which no name can contain, in the place of versions such as `1.2.3` or `v20.1`.
+fn without_version(folder: &str) -> String {
+    let is_part = |c: char| c.is_ascii_digit() || c == '.';
+    let mut out = String::with_capacity(folder.len());
+    let mut rest = folder;
+    while let Some(start) = rest.find(is_part) {
+        let (before, found) = rest.split_at(start);
+        let end = found.find(|c| !is_part(c)).unwrap_or(found.len());
+        let (number, after) = found.split_at(end);
+        out.push_str(before);
+        let word = out.strip_suffix('v').unwrap_or(&out);
+        let alone =
+            !word.ends_with(char::is_alphanumeric) && !after.starts_with(char::is_alphanumeric);
+        let is_version = number.contains('.') && number.split('.').all(|part| !part.is_empty());
+        out.push_str(if alone && is_version { "*" } else { number });
+        rest = after;
+    }
+    out + rest
 }
 
 impl Who {
+    /// The programs without a path that ask under one name are one for a refusal: another start
+    /// is another process, which could ask again at once.
+    pub fn is_refused_with(&self, id: &str) -> bool {
+        let name = |id: &str| Some(id.split_once('|')?.1.to_owned());
+        let nameless = |id: &str| id.starts_with('#');
+        self.id == id || nameless(&self.id) && nameless(id) && name(&self.id) == name(id)
+    }
+
     /// `None` when neither the application nor Windows gives a name.
     pub fn new(caller: &Caller, peer: &Peer) -> Option<Self> {
-        let connector = |program: &Path| {
-            let stem = program.file_stem().unwrap_or_default().to_string_lossy();
-            stem.eq_ignore_ascii_case(CONNECTOR)
-        };
         let program = match &peer.program {
-            Some(program) if !connector(program) => Some(program),
+            Some(program) if !is_connector(program) => Some(program),
             _ => peer.started_by.as_ref(),
         };
-        let file = |program: &PathBuf| clean(&program.file_name()?.to_string_lossy());
-        let file = program.and_then(file).unwrap_or_default();
         let given = clean(&caller.name).or_else(|| clean(caller.title.as_deref()?));
         let stem = || clean(&program?.file_stem()?.to_string_lossy());
         let given = given.or_else(stem)?;
         let shown = caller.title.as_deref().and_then(clean);
+        // As it is, unlike what is shown: names that only look the same are different.
+        let exact = |program: &PathBuf| match program.to_str() {
+            Some(program) => place(program),
+            None => format!("{program:?}"),
+        };
+        // Nothing tells programs without a path apart but the process, so a permission is for
+        // this one alone. No path begins with this sign.
+        let place = program.map_or_else(|| format!("#{}", peer.process), exact);
+        let given_id = given.to_lowercase();
+        let file = stem().unwrap_or_default().to_lowercase();
         Some(Self {
-            // No file name contains a slash.
-            id: format!("{}/{}", file.to_lowercase(), given.to_lowercase()),
+            // No path contains this sign.
+            id: format!("{place}|{given_id}"),
+            kind: kind(&file, &given_id),
             name: shown.unwrap_or(given),
             program: program.map(|program| visible(&program.to_string_lossy())),
         })
     }
 
     pub fn client(&self, access: McpAccess, folders: Vec<String>) -> McpClient {
-        let (file, name) = self.id.split_once('/').unwrap_or_default();
         McpClient {
             id: self.id.clone(),
             name: self.name.clone(),
-            kind: kind(file, name),
+            kind: self.kind,
             program: self.program.clone(),
             access,
             folders,
@@ -99,7 +157,6 @@ fn kind(file: &str, name: &str) -> McpClientKind {
         "zed",
         "kiro",
     ];
-    let file = file.strip_suffix(".exe").unwrap_or(file);
     if PROGRAMS.contains(&file) || NAMES.iter().any(|editor| name.starts_with(editor)) {
         McpClientKind::CodeEditor
     } else {
@@ -208,8 +265,21 @@ impl Clients {
         }
     }
 
+    /// Forgets programs without a path that have ended, and returns them. Their processes'
+    /// numbers belong to others later.
+    pub fn forget_ended(&mut self, is_there: impl Fn(&str) -> bool) -> Vec<String> {
+        let Some(clients) = &mut self.all else {
+            return vec![];
+        };
+        let has_ended = |client: &mut McpClient| client.program.is_none() && !is_there(&client.id);
+        let ended = clients.extract_if(.., has_ended);
+        ended.map(|client| client.id).collect()
+    }
+
     fn save(&mut self) -> Result<()> {
-        let clients = self.all()?.clone();
+        let mut clients = self.all()?.clone();
+        // The number of a process belongs to another one later.
+        clients.retain(|client| client.program.is_some());
         let bytes = serde_json::to_vec_pretty(&Stored { clients })
             .map_err(|_| gf_contracts::ErrorCode::Internal)?;
         let new = self.file.with_extension("new.json");
@@ -252,14 +322,16 @@ mod tests {
     fn applications_are_told_apart_by_name_and_program() {
         let connector = "/apps/goodfiles-mcp.exe";
         let a = who("Claude", Some("Claude Desktop"), connector, "/a/Claude.exe").unwrap();
-        assert_eq!(a.id, "claude.exe/claude");
         assert_eq!(a.name, "Claude Desktop");
         assert_eq!(a.program.as_deref(), Some("/a/Claude.exe"));
-        // An update moved it, and it calls itself a little different.
-        let b = who("claude", None, connector, "/b/claude.exe").unwrap();
+        // Written a little different.
+        let b = who("claude", None, connector, "/A/claude.exe").unwrap();
         assert_eq!(a.id, b.id);
         for other in [
             who("Claude", None, connector, "/a/other.exe"),
+            who("Claude", None, connector, "/b/Claude.exe"),
+            who("Claude", None, connector, "/a/Claude\u{200B}.exe"),
+            who("Claude", None, connector, ""),
             who("Other", None, connector, "/a/Claude.exe"),
             // It talks to the application without the connector.
             who("Claude", None, "/a/script.exe", "/a/Claude.exe"),
@@ -271,6 +343,77 @@ mod tests {
             "node"
         );
         assert_eq!(who("\u{200B}", None, connector, ""), None);
+    }
+
+    /// Its parent has ended, for example.
+    #[test]
+    fn a_program_without_a_path_is_let_in_only_as_long_as_it_runs() {
+        let caller = Caller {
+            name: "Tool".into(),
+            title: None,
+            version: None,
+        };
+        let unknown = |process| {
+            let peer = Peer {
+                process,
+                program: None,
+                started_by: None,
+            };
+            Who::new(&caller, &peer).unwrap()
+        };
+        assert_eq!(unknown(1), unknown(1));
+        assert_ne!(unknown(1).id, unknown(2).id);
+
+        let folder = std::env::temp_dir().join(format!("gf-mcp-clients-{}", std::process::id()));
+        let file = folder.join("clients.json");
+        let mut clients = Clients::new(file.clone());
+        let known = who("Tool", None, "", "/a/tool.exe").unwrap();
+        for who in [&known, &unknown(1)] {
+            let client = who.client(McpAccess::ReadOnly, vec![]);
+            clients.change(|all| all.push(client)).unwrap();
+        }
+        assert!(clients.find(&unknown(1).id).unwrap().is_some());
+        let mut later = Clients::new(file);
+        assert!(later.find(&known.id).unwrap().is_some());
+        assert_eq!(later.all().unwrap().len(), 1);
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn only_the_version_in_a_path_may_change() {
+        for (a, b) in [
+            (r"C:\a\app-1.2.3\x.exe", r"c:\A\app-1.10.0\X.exe"),
+            (r"C:\a\v20.1.0\x.exe", r"C:\a\v22.0.1\x.exe"),
+            (
+                r"C:\a\x_1.2.3.0_x64__k\x.exe",
+                r"C:\a\x_1.2.4.0_x64__k\x.exe",
+            ),
+            (
+                r"C:\a\k.x-2.1.3-win32\b\x.exe",
+                r"C:\a\k.x-2.2.0-win32\b\x.exe",
+            ),
+            (r"C:\a\241.14494.240\x.exe", r"C:\a\251.1.2\x.exe"),
+        ] {
+            assert_eq!(place(a), place(b));
+        }
+        for (a, b) in [
+            (r"C:\a\app-1.2.3\x.exe", r"C:\b\app-1.2.3\x.exe"),
+            (r"C:\a\app-1.2.3\x.exe", r"C:\a\copy-1.2.3\x.exe"),
+            (r"C:\a\app-1.2.3\x.exe", r"C:\a\app-1.2.3\b\x.exe"),
+            (r"C:\a\app-1.2.3\x.exe", r"C:\a\app\x.exe"),
+            (r"C:\a\app-1.2.3\x.exe", r"C:\a\app-.\x.exe"),
+            (r"C:\a\app-1.2.3\x.exe", r"C:\a\app-1..3\x.exe"),
+            (r"C:\a\app-1.2.3\x.exe", r"C:\a\app-1.2.3beta\x.exe"),
+            (r"C:\a\1.2.3\x.exe", r"C:\a\a1.2.3\x.exe"),
+            (r"C:\a\2024\x.exe", r"C:\a\2025\x.exe"),
+            (r"C:\a\x-1.2.exe", r"C:\a\x-1.3.exe"),
+            (r"D:\x.exe", r"C:\x.exe"),
+            (r"\\192.168.1.5\a\x.exe", r"\\192.168.1.6\a\x.exe"),
+            // Another letter for Windows, though Rust has the same small one for both.
+            ("C:\\kiro\\x.exe", "C:\\\u{212A}iro\\x.exe"),
+        ] {
+            assert_ne!(place(a), place(b));
+        }
     }
 
     #[test]

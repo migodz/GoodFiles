@@ -1,5 +1,6 @@
 //! Starts the application in the background when the user has turned the MCP server on.
 
+use crate::installation::starter;
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::{fs, io};
@@ -9,15 +10,6 @@ const TURNED_OFF: &str = "The MCP server of GoodFiles is turned off. Ask the use
 
 const NOT_RUNNING: &str = "GoodFiles is not running and could not be started from here. Ask the \
     user to open GoodFiles, then try again.";
-
-pub fn program() -> io::Result<PathBuf> {
-    let name = if cfg!(windows) {
-        "goodfiles.exe"
-    } else {
-        "goodfiles"
-    };
-    Ok(std::env::current_exe()?.with_file_name(name))
-}
 
 /// Does not wait until the application is ready.
 pub fn start() -> Result<(), String> {
@@ -33,13 +25,16 @@ pub fn start() -> Result<(), String> {
     if special {
         return Err(NOT_RUNNING.into());
     }
-    program()
-        .and_then(|program| {
-            // Otherwise Windows shows a message about it.
-            fs::metadata(&program)?;
-            system::launch(&program, "--background")
-        })
+    std::env::current_exe()
+        .and_then(|own| system::launch(&program(&own)?, "--background"))
         .map_err(|error| format!("{NOT_RUNNING} ({error})"))
+}
+
+/// Fails when it is not there. Otherwise Windows would show a message about it.
+fn program(own: &Path) -> io::Result<PathBuf> {
+    let program = starter(own);
+    fs::metadata(&program)?;
+    Ok(program)
 }
 
 fn turned_on(folder: &Path) -> bool {
@@ -258,6 +253,21 @@ mod system {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installation::tests::Files;
+
+    #[test]
+    fn the_launcher_starts_the_application() {
+        let version = "versions/1.2.0/goodfiles-mcp.exe";
+        let name = Files::new("name", &[]).app("");
+        let name = name.file_name().unwrap().to_str().unwrap();
+        let files = Files::new(
+            "launch",
+            &[name, version, &format!("versions/1.2.0/{name}")],
+        );
+        assert_eq!(program(&files.path(version)).unwrap(), files.app(""));
+        let missing = Files::new("launch-missing", &[version]);
+        assert!(program(&missing.path(version)).is_err());
+    }
 
     #[test]
     fn only_a_stored_true_turns_it_on() {

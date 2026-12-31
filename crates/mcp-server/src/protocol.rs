@@ -6,7 +6,7 @@ use crate::app::{Call, Link, Step};
 use crate::tools;
 use crate::wire::{self, Caller, Line, read_line};
 use serde_json::{Map, Value, json};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, BufReader, Read, Write};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -29,6 +29,7 @@ const UNSUPPORTED_VERSION: i32 = -32022;
 /// Longest message in bytes. Leaves room for what `wire` adds.
 const LONGEST: usize = wire::LONGEST - 64 * 1024;
 const MOST_CALLS: usize = 32;
+const MOST_SUBSCRIPTIONS: usize = 32;
 /// Messages in a batch.
 const LARGEST_BATCH: usize = 100;
 /// Some applications give up after a minute without progress.
@@ -75,6 +76,11 @@ struct Output {
     /// Calls that wait for their answer, by the id of the request as JSON. What a call writes is
     /// checked against this under the same lock, so nothing follows a cancellation.
     open: HashMap<String, Open>,
+    /// Threads of calls. A cancelled call is not open any more, but its thread can last until
+    /// the application has started or has not.
+    threads: usize,
+    /// Requests that stay open until they are cancelled, by their ids like calls.
+    subscriptions: HashSet<String>,
     batches: HashMap<u64, Batch>,
     /// Number of the last call or batch.
     last: u64,
@@ -238,6 +244,9 @@ impl Server {
             }),
             "tools/list" => json!({ "tools": tools::list() }),
             "tools/call" => return self.call(id, era, caller, params, batch),
+            "subscriptions/listen" if era == Era::Modern => {
+                return self.subscribe(id, params.get("notifications"));
+            }
             "ping" if era != Era::Modern => json!({}),
             _ => {
                 return Err(failure(
@@ -295,10 +304,8 @@ impl Server {
         let key = id.to_string();
         let number = {
             let mut output = self.shared.output();
-            if output.open.contains_key(&key) {
-                return Err(failure(INVALID_REQUEST, "The id is already in use"));
-            }
-            if output.open.len() >= MOST_CALLS {
+            output.is_free(&key)?;
+            if output.threads >= MOST_CALLS {
                 let message = "Too many calls at the same time. Wait until some have ended.";
                 return Ok(Some(era.result(failed(message))));
             }
@@ -330,11 +337,40 @@ impl Server {
             // The caller of this function answers, so the call does not count any more.
             let mut output = self.shared.output();
             output.open.remove(&key);
+            output.threads -= 1;
             if let Some(batch) = batch.and_then(|batch| output.batches.get_mut(&batch)) {
                 batch.waiting -= 1;
             }
             return Err(failure(INTERNAL_ERROR, "No thread is available"));
         }
+        Ok(None)
+    }
+
+    /// Every server has to support subscriptions, also one that has nothing to tell. It leaves
+    /// out of the acknowledgement what it does not support, which here is everything, and the
+    /// request stays open until it is cancelled, without an answer.
+    /// <https://modelcontextprotocol.io/specification/2026-07-28/basic#messages>
+    /// <https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/subscriptions>
+    fn subscribe(&self, id: &Value, wanted: Option<&Value>) -> Result<Option<Value>, Failure> {
+        if wanted.is_some_and(|wanted| !wanted.is_object()) {
+            return Err(failure(INVALID_PARAMS, "`notifications` is not an object"));
+        }
+        let mut output = self.shared.output();
+        let name = id.to_string();
+        output.is_free(&name)?;
+        if output.subscriptions.len() >= MOST_SUBSCRIPTIONS {
+            return Err(failure(INTERNAL_ERROR, "Too many subscriptions"));
+        }
+        output.subscriptions.insert(name);
+        // When the application is gone, the input ends too.
+        let _ = output.write(&json!({
+            "jsonrpc": "2.0",
+            "method": "notifications/subscriptions/acknowledged",
+            "params": {
+                "_meta": { key("subscriptionId"): id },
+                "notifications": {},
+            },
+        }));
         Ok(None)
     }
 }
@@ -450,7 +486,12 @@ impl Shared {
 
     fn cancel(&self, id: Option<&Value>) -> io::Result<()> {
         let Some(id) = id else { return Ok(()) };
-        let open = self.output().open.remove(&id.to_string());
+        let id = id.to_string();
+        let open = {
+            let mut output = self.output();
+            output.subscriptions.remove(&id);
+            output.open.remove(&id)
+        };
         if let Some(open) = open {
             self.link.cancel(open.number);
             self.output().settle(open.batch)?;
@@ -464,6 +505,8 @@ impl Output {
         Self {
             to: Box::new(to),
             open: HashMap::new(),
+            threads: 0,
+            subscriptions: HashSet::new(),
             batches: HashMap::new(),
             last: 0,
         }
@@ -479,10 +522,18 @@ impl Output {
         self.last
     }
 
-    /// Returns the number of the call.
+    fn is_free(&self, id: &str) -> Result<(), Failure> {
+        if self.open.contains_key(id) || self.subscriptions.contains(id) {
+            return Err(failure(INVALID_REQUEST, "The id is already in use"));
+        }
+        Ok(())
+    }
+
+    /// For a call with a thread of its own. Returns the number of the call.
     fn open(&mut self, id: String, batch: Option<u64>) -> u64 {
         self.last += 1;
         let number = self.last;
+        self.threads += 1;
         self.open.insert(id, Open { number, batch });
         if let Some(batch) = batch.and_then(|batch| self.batches.get_mut(&batch)) {
             batch.waiting += 1;
@@ -560,6 +611,8 @@ impl Waiting {
             self.report(progress, &message);
         };
         let mut output = self.shared.output();
+        // Nothing takes time from here on. Whoever reads the answer can call again at once.
+        output.threads -= 1;
         if output.is_open(&self.key, self.number)
             && let Some(open) = output.open.remove(&self.key)
         {

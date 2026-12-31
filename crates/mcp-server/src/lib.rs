@@ -2,6 +2,7 @@
 //! application on the other.
 
 pub mod app;
+pub mod installation;
 mod launch;
 pub mod pipe;
 pub mod protocol;

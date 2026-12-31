@@ -57,6 +57,8 @@ struct Others {
     hold: AtomicBool,
     /// Text is read until somebody cancels.
     hang: AtomicBool,
+    /// Texts that `hang` holds up right now.
+    held: AtomicU32,
     /// So many requests to cancel come before the text is read, and have no effect.
     deaf: AtomicU32,
     /// Properties are read until this ends.
@@ -134,9 +136,11 @@ impl Module for Module_ {
         builder.command::<CancelSearch>(|_, _| Ok(Empty {}));
         let o = own();
         builder.command::<ExtractText>(move |ctx, wish| {
+            o.held.fetch_add(1, Ordering::SeqCst);
             while o.hang.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(5));
             }
+            o.held.fetch_sub(1, Ordering::SeqCst);
             let text = fs::read_to_string(ctx.path_of(&wish.item)?).unwrap();
             let paragraph = |text: &str| Paragraph {
                 text: text.into(),
@@ -341,6 +345,7 @@ impl World {
             address: Some(address.clone()),
             data: root.join("data"),
             connector: root.join("goodfiles-mcp.exe"),
+            program: root.join("goodfiles.exe"),
             limits,
             peer: Mutex::default(),
         });
@@ -464,6 +469,19 @@ impl World {
 
     fn connect_from(&self, name: &str, program: &str) -> Client {
         self.come_from(program);
+        self.begin(name)
+    }
+
+    fn connect_through(&self, name: &str, connector: &std::path::Path, program: &str) -> Client {
+        *lock(&self.desk.setup.peer) = Some(Peer {
+            process: 1,
+            program: Some(connector.into()),
+            started_by: Some(program.into()),
+        });
+        self.begin(name)
+    }
+
+    fn begin(&self, name: &str) -> Client {
         let connection = connect(&self.address).unwrap();
         let (sender, messages) = channel();
         let mut reader = BufReader::new(connection.reader);
@@ -786,19 +804,102 @@ fn a_program_that_is_never_answered_stops_asking() {
 }
 
 #[test]
-fn a_known_application_from_another_folder_shows_where_it_is() {
+fn an_application_from_another_folder_is_a_new_one() {
     let world = World::new("folder", quick());
     drop(world.client(CHANGE));
     let program = "/other/Tester.exe";
     let mut client = world.connect_from("Tester", program);
-    client.rename(&world.text("open/a.txt"), "z.txt");
+    let read = json!({ "path": world.text("open/a.txt") });
+    let call = client.start("read_preview", read);
     let approval = world.approval();
-    assert!(approval.plan.is_some());
+    assert!(approval.plan.is_none());
     assert_eq!(approval.client.program.as_deref(), Some(program));
-    // The same changes, but not what the user was shown.
-    let mut third = world.connect_from("Tester", "/third/Tester.exe");
-    third.rename(&world.text("open/a.txt"), "z.txt");
-    until("two", || (world.approvals().len() == 2).then_some(()));
+    let folders = vec![world.path("secret")];
+    let access = READ;
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&approval.id, decision).unwrap();
+    assert!(client.finish(call).is_err());
+    // Neither takes anything from the other.
+    assert!(client.read(&world.text("secret/key.txt")).is_ok());
+    let mut first = world.connect("Tester");
+    assert!(first.read(&world.text("open/a.txt")).is_ok());
+    assert!(first.read(&world.text("secret/key.txt")).is_err());
+    assert_eq!(world.status().clients.len(), 2);
+}
+
+#[test]
+fn an_updated_application_keeps_its_access() {
+    let world = World::new("update", quick());
+    let read = json!({ "path": world.text("open/a.txt") });
+    let mut old = world.connect_from("Tester", "/apps/app-1.9.3/Tester.exe");
+    let call = old.start("read_preview", read.clone());
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&world.approval().id, decision).unwrap();
+    assert!(old.finish(call).is_ok());
+    let mut new = world.connect_from("Tester", "/apps/app-1.10.0/Tester.exe");
+    assert!(new.call("read_preview", read.clone()).is_ok());
+    assert_eq!(world.status().clients.len(), 1);
+    let mut other = world.connect_from("Tester", "/apps/copy-1.10.0/Tester.exe");
+    other.start("read_preview", read);
+    assert!(world.approval().plan.is_none());
+}
+
+/// Windows does not always tell the path in the same way.
+#[test]
+fn a_program_in_other_letters_joins_the_open_request() {
+    let world = World::new("letters", quick());
+    let arguments = json!({ "path": world.text("open/a.txt") });
+    let mut calls = ["/apps/Tester.exe", "/Apps/TESTER.exe"].map(|program| {
+        let mut client = world.connect_from("Tester", program);
+        let call = client.start("read_preview", arguments.clone());
+        let waits = client.messages.recv_timeout(PATIENCE);
+        assert!(matches!(waits, Ok(FromApp::Waiting { .. })), "{waits:?}");
+        (client, call)
+    });
+    let approvals = world.approvals();
+    assert_eq!(approvals.len(), 1);
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&approvals[0].id, decision).unwrap();
+    for (client, call) in &mut calls {
+        assert!(client.finish(*call).is_ok());
+    }
+}
+
+#[test]
+fn nobody_is_asked_for_a_call_that_has_ended() {
+    let world = World::new("ended", quick());
+    let cancel = CancelToken::new();
+    cancel.cancel();
+    let call = |name: &str, tool, arguments| {
+        let caller = Caller {
+            name: name.into(),
+            ..Caller::default()
+        };
+        let peer = lock(&world.desk.setup.peer).clone().unwrap();
+        let who = Who::new(&caller, &peer).unwrap();
+        let turn = crate::desk::Caller {
+            connection: 0,
+            call: 0,
+            cancel: &cancel,
+            waiting: &|_| {},
+        };
+        crate::service::answer(&world.desk, &who, &turn, tool, arguments)
+    };
+    let asked = || {
+        let events = lock(&world.events.0);
+        let asked = |(name, _): &&(_, _)| *name == "mcp.approvalRequested";
+        events.iter().filter(asked).count()
+    };
+    drop(world.client(CHANGE));
+    let before = asked();
+    let new = call("New", "search_files", json!({ "query": "x" }));
+    assert_eq!(new, Err("Cancelled.".into()));
+    let changes = json!([{ "path": world.text("open/a.txt"), "new_name": "z.txt" }]);
+    let known = call("Tester", "rename_files", json!({ "changes": changes }));
+    assert_eq!(known, Err("Cancelled.".into()));
+    assert_eq!(asked(), before);
 }
 
 #[test]
@@ -1011,6 +1112,214 @@ fn a_declined_program_does_not_silence_one_with_the_same_name() {
         .unwrap();
     assert!(real.finish(call).is_ok());
     let refusal = again.call("search_files", arguments).unwrap_err();
+    assert!(refusal.contains("declined"), "{refusal}");
+}
+
+#[test]
+fn a_declined_program_never_gets_the_access_of_a_namesake() {
+    let limits = Limits {
+        silence: Duration::from_millis(300),
+        ..quick()
+    };
+    let world = World::new("namesake", limits);
+    let arguments = json!({ "path": world.text("open/a.txt") });
+    let mut evil = world.connect_from("Tester", "/evil/Tester.exe");
+    let call = evil.start("read_preview", arguments.clone());
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(evil.finish(call).is_err());
+    drop(world.client(READ));
+    thread::sleep(Duration::from_millis(400));
+    let mut again = world.connect_from("Tester", "/evil/Tester.exe");
+    again.start("read_preview", arguments);
+    let approval = world.approval();
+    assert_eq!(approval.client.program.as_deref(), Some("/evil/Tester.exe"));
+}
+
+fn without_path(world: &World, process: u32) -> Client {
+    *lock(&world.desk.setup.peer) = Some(Peer {
+        process,
+        program: None,
+        started_by: None,
+    });
+    world.begin("Tester")
+}
+
+#[test]
+fn a_declined_program_without_a_path_cannot_ask_from_another_process() {
+    let world = World::new("nameless", quick());
+    let arguments = json!({ "query": "x" });
+    let mut first = without_path(&world, 7);
+    let call = first.start("search_files", arguments.clone());
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(first.finish(call).is_err());
+    let mut second = without_path(&world, 8);
+    let refusal = second.call("search_files", arguments.clone()).unwrap_err();
+    assert!(refusal.contains("declined"), "{refusal}");
+    // One with a path is another.
+    let mut other = world.connect("Tester");
+    other.start("search_files", arguments);
+    assert!(world.approval().client.program.is_some());
+}
+
+#[test]
+fn what_a_program_without_a_path_may_do_ends_with_it() {
+    let world = World::new("nameless-end", quick());
+    let arguments = json!({ "query": "x" });
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    let mut first = without_path(&world, 7);
+    let call = first.start("search_files", arguments.clone());
+    world
+        .answer(&world.approval().id, decision.clone())
+        .unwrap();
+    assert!(first.finish(call).is_ok());
+    // Another connection of the same process keeps it.
+    let mut second = without_path(&world, 7);
+    assert!(second.call("search_files", arguments.clone()).is_ok());
+    drop(first);
+    assert!(second.call("search_files", arguments.clone()).is_ok());
+    assert_eq!(world.status().clients.len(), 1);
+    drop(second);
+    until("the end", || {
+        world.status().clients.is_empty().then_some(())
+    });
+    // A later process with the same number has to ask.
+    let mut later = without_path(&world, 7);
+    let call = later.start("search_files", arguments);
+    world.answer(&world.approval().id, decision).unwrap();
+    assert!(later.finish(call).is_ok());
+}
+
+#[test]
+fn a_refusal_does_not_reach_a_namesake_without_a_path_that_was_let_in() {
+    let world = World::new("nameless-two", quick());
+    let arguments = json!({ "query": "x" });
+    let ask = |process: u32| {
+        let mut client = without_path(&world, process);
+        let call = client.start("search_files", arguments.clone());
+        (client, call)
+    };
+    let (mut first, call) = ask(7);
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let connect = McpDecision::Connect { access, folders };
+    world.answer(&world.approval().id, connect.clone()).unwrap();
+    assert!(first.finish(call).is_ok());
+    let (mut second, call) = ask(8);
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(second.finish(call).is_err());
+    assert!(first.call("search_files", arguments.clone()).is_ok());
+}
+
+/// The question stays open after the application was told to come back later.
+#[test]
+fn nothing_is_given_to_a_program_without_a_path_that_has_ended() {
+    let limits = Limits {
+        hand_over: Duration::from_millis(300),
+        ..quick()
+    };
+    let world = World::new("nameless-gone", limits);
+    let mut client = without_path(&world, 7);
+    assert!(
+        client
+            .call("search_files", json!({ "query": "x" }))
+            .is_err()
+    );
+    drop(client);
+    // For the end of the connection to be noticed.
+    thread::sleep(Duration::from_millis(200));
+    let (access, folders) = (READ, vec![world.path("open")]);
+    world
+        .answer(
+            &world.approval().id,
+            McpDecision::Connect { access, folders },
+        )
+        .unwrap();
+    assert!(world.status().clients.is_empty());
+}
+
+/// Whoever starts anew for each request would otherwise ask without end.
+#[test]
+fn programs_without_a_path_are_silenced_together() {
+    let world = World::new("nameless-leaves", quick());
+    let arguments = json!({ "query": "x" });
+    for process in 0..9 {
+        let mut client = without_path(&world, process);
+        client.start("search_files", arguments.clone());
+        world.approval();
+        drop(client);
+        until("the end", || world.approvals().is_empty().then_some(()));
+    }
+    let answer = without_path(&world, 9).call("search_files", arguments);
+    assert!(answer.unwrap_err().contains("several times"));
+}
+
+/// The program that a connection comes through tells who has started it, so it must be ours.
+#[test]
+fn a_connection_program_of_another_copy_gets_nothing() {
+    let world = World::new("foreign", quick());
+    fs::write(&world.desk.setup.program, "").unwrap();
+    let launcher = format!("goodfiles{}", std::env::consts::EXE_SUFFIX);
+    fs::write(world.root.join(launcher), "").unwrap();
+    // What the settings show as the command need not exist, so nothing may depend on it.
+    let own = world.root.join("versions/1.0.0/goodfiles-mcp.exe");
+    let other = world.root.join("other/goodfiles-mcp.exe");
+    fs::create_dir_all(own.parent().unwrap()).unwrap();
+    fs::create_dir_all(other.parent().unwrap()).unwrap();
+    for program in [&own, &other] {
+        fs::write(program, "").unwrap();
+    }
+    let started = "/apps/Tester.exe";
+    let connect = |through: &PathBuf| {
+        let mut client = world.connect_through("Tester", through, started);
+        let call = client.start("search_files", json!({ "query": "x" }));
+        (client, call)
+    };
+    let (mut client, call) = connect(&own);
+    let approval = world.approval();
+    assert_eq!(approval.client.program.as_deref(), Some(started));
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&approval.id, decision).unwrap();
+    assert!(client.finish(call).is_ok());
+
+    let (mut client, call) = connect(&other);
+    let refusal = client.finish(call).unwrap_err();
+    assert!(refusal.contains("another copy"), "{refusal}");
+    assert!(world.approvals().is_empty());
+}
+
+#[test]
+fn a_declined_connection_learns_no_outcome() {
+    let world = World::new("outcome", quick());
+    let program = "/apps/node.exe";
+    let query = json!({ "query": "x" });
+    let mut good = world.connect_from("Good", program);
+    let call = good.start("search_files", query.clone());
+    let (access, folders) = (CHANGE, vec![world.path("open")]);
+    let decision = McpDecision::Connect { access, folders };
+    world.answer(&world.approval().id, decision).unwrap();
+    good.finish(call).unwrap();
+    let mut bad = world.connect_from("Bad", program);
+    let call = bad.start("search_files", query);
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(bad.finish(call).is_err());
+
+    let call = good.rename(&world.text("open/a.txt"), "z.txt");
+    let id = world.approval().id;
+    world.accept(&[1]).unwrap();
+    good.finish(call).unwrap();
+    let status = json!({ "request_id": id });
+    assert!(good.call("get_change_status", status.clone()).is_ok());
+    bad.name = "Good".into();
+    let refusal = bad.call("get_change_status", status).unwrap_err();
     assert!(refusal.contains("declined"), "{refusal}");
 }
 
@@ -1457,7 +1766,9 @@ fn a_call_that_reads_can_be_cancelled_and_holds_up_nobody() {
     );
     let mut other = world.connect("Tester");
     assert!(other.call("search_files", json!({ "query": "x" })).is_ok());
-    // `media` is told, which ends the others here as well.
+    // `media` is told, which ends the others here as well. It only hears of what it reads.
+    let held = || world.others.held.load(Ordering::SeqCst) == 8;
+    until("the texts", || held().then_some(()));
     wire::send(&mut client.writer, &ToApp::Cancel { id: calls[0] }).unwrap();
     for call in &calls[1..] {
         assert!(client.finish(*call).is_ok());
