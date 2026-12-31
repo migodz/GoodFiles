@@ -309,9 +309,7 @@ fn saving_is_not_tried_again_and_again() {
     many(&folder, "a");
     let mut worker = worker(folder.setup());
     assert_eq!(worker.read(), Step::Follow);
-    // A file where the folder should be.
-    fs::remove_dir_all(folder.0.join("index")).unwrap();
-    fs::write(folder.0.join("index"), "").unwrap();
+    fs::create_dir(worker.unfinished("new")).unwrap();
     let failed = worker.failed_at;
     worker.keep_small_when(true, true);
     assert!(failed.is_none() && worker.failed_at.is_some());
@@ -358,6 +356,165 @@ fn names_are_kept_when_they_cannot_be_saved() {
     assert_eq!(known(&worker.store), on_disk(&folder.files()));
 }
 
+/// The files in the folder of the index.
+fn index_files(folder: &Folder) -> Vec<PathBuf> {
+    let files = fs::read_dir(folder.0.join("index")).unwrap();
+    files.map(|file| file.unwrap().path()).collect()
+}
+
+fn has_name(file: &Path, name: &str) -> bool {
+    let bytes = fs::read(file).unwrap();
+    bytes
+        .windows(name.len())
+        .any(|part| part == name.as_bytes())
+}
+
+#[test]
+fn names_that_were_excluded_are_in_no_file() {
+    let folder = Folder::new();
+    folder.write("a.txt");
+    folder.write("private/secret.txt");
+    // Whether the first file after the choice can be written, and the application ends then.
+    for (fails, starts) in [(false, false), (false, true), (true, false), (true, true)] {
+        let mut old = worker(folder.setup());
+        assert_eq!(old.read(), Step::Follow);
+        old.save();
+        assert!(has_name(&saved(&old.setup.file)[0].1, "secret"));
+        let exclude = |worker: &mut Worker| {
+            let private = join(&worker.setup.path, "private");
+            worker.setup.excluded = Excluded(vec![private]);
+        };
+        let mut worker = if starts {
+            drop(old);
+            worker(folder.setup())
+        } else {
+            old
+        };
+        exclude(&mut worker);
+        let blocked = worker.unfinished("new");
+        if fails {
+            fs::create_dir(&blocked).unwrap();
+        }
+        if starts {
+            // What is left behind is removed, but not a folder.
+            assert!(worker.load());
+        } else {
+            assert!(worker.choose());
+        }
+        assert_eq!(known(&worker.store), ["a.txt Some(4)"]);
+        if fails {
+            assert!(has_name(&saved(&worker.setup.file)[0].1, "secret"));
+            fs::remove_dir(&blocked).unwrap();
+            assert_eq!(worker.read(), Step::Follow);
+        }
+        let files = index_files(&folder);
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(!has_name(&files[0], "secret"), "{fails} {starts}");
+        drop(worker);
+        fs::remove_file(&files[0]).unwrap();
+    }
+}
+
+#[test]
+fn a_folder_that_became_a_file_takes_its_contents_along_when_the_application_ends() {
+    let folder = Folder::new();
+    folder.write("a/b/c.txt");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    fs::remove_dir_all(folder.files().join("a")).unwrap();
+    folder.write("a");
+    let item = disk::read_item(&join(&worker.setup.path, "a"), "a", &mut Name::default());
+    // As when reading is stopped in the middle.
+    worker.write().put(ROOT, &item.unwrap());
+    worker.unsaved = true;
+    worker.save();
+    let store = read(&last_saved(&worker.setup.file)).unwrap();
+    assert_eq!(store.len(), 1);
+    assert!(
+        (1..store.slots())
+            .filter(|&id| !store.is_gone(id))
+            .eq([store.find(&join(store.root(), "a")).unwrap()])
+    );
+}
+
+#[test]
+fn only_much_that_has_changed_is_saved_at_once() {
+    let folder = Folder::new();
+    many(&folder, "a");
+    let mut worker = worker(folder.setup());
+    assert_eq!(worker.read(), Step::Follow);
+    let first = saved(&worker.setup.file);
+    folder.write("a/one more.txt");
+    assert_eq!(
+        worker.apply(vec![Change::Touched(join("a", "one more.txt"))]),
+        None
+    );
+    assert_eq!(saved(&worker.setup.file), first);
+    for number in 0..12 {
+        let name = format!("b{number}");
+        let mut changes = many(&folder, &name);
+        changes.push(Change::Touched(name));
+        assert_eq!(worker.apply(changes), None);
+    }
+    let later = saved(&worker.setup.file);
+    assert!(later.len() == 1 && later[0].0 > first[0].0);
+    assert!(!is_large(&worker.write()));
+    assert_eq!(known(&worker.store), on_disk(&folder.files()));
+}
+
+#[test]
+fn files_belong_to_a_location_whatever_their_ending_is() {
+    let folder = Folder::new();
+    let setup = folder.setup();
+    let index = folder.0.join("index");
+    fs::create_dir(&index).unwrap();
+    let ours = [
+        "files.names",
+        "files.2.names",
+        "files.10.names",
+        "files.9.names",
+        "files.new",
+        "files.3.new",
+        "files.3.part1",
+        "files.3.part2",
+        "files.2.failed",
+    ];
+    let others = [
+        "other.names",
+        "other.1.part1",
+        "other.2.new",
+        "locations.json",
+        "locations.new",
+        "files.txt",
+    ];
+    for name in ours.iter().chain(&others) {
+        fs::write(index.join(name), "").unwrap();
+        let owner = owner(&index.join(name));
+        assert_eq!(
+            owner == Some(setup.file.clone()),
+            ours.contains(name),
+            "{name}"
+        );
+    }
+    let numbers: Vec<u64> = saved(&setup.file)
+        .iter()
+        .map(|(number, _)| *number)
+        .collect();
+    assert_eq!(numbers, [10, 9, 2]);
+    // None of them can be used.
+    let mut worker = worker(setup);
+    assert!(worker.load());
+    let mut left: Vec<PathBuf> = index_files(&folder);
+    left.retain(|path| !others.iter().any(|name| path.ends_with(name)));
+    left.sort();
+    // The next one gets a higher number than those that could not be opened. Another one could not
+    // be read while it was in use.
+    assert_eq!(
+        left,
+        [index.join("files.10.names"), index.join("files.9.names")]
+    );
+}
+
 /// The same random numbers each time.
 struct Random(u64);
 
@@ -385,7 +542,9 @@ fn worker(setup: Setup) -> Worker {
         rebuilding: false,
         identity: None,
         abandoned: Arc::default(),
+        number: next_number(),
         unsaved: false,
+        clean: false,
         saved_at: Instant::now(),
         failed_at: None,
         told_at: None,
@@ -903,6 +1062,49 @@ fn the_user_goes_first() {
     assert_eq!(pace.readers(Duration::ZERO, Some(quiet)), 0);
     pace.battery = Some((true, Instant::now()));
     assert_eq!(pace.readers(Duration::from_secs(1), None), 1);
+}
+
+/// Otherwise a computer with few processors shows late frames while everything is read.
+#[test]
+fn who_never_pauses_shares_little_with_the_index() {
+    let mut pace = Pace::default();
+    let mut used = 0;
+    for waited in (3000..7000).step_by(20) {
+        pace.waiting = Instant::now().checked_sub(Duration::from_millis(waited));
+        used += pace.readers(Duration::ZERO, None);
+    }
+    // A quarter of 200, and a little more or less because time goes on.
+    assert!((40..60).contains(&used), "{used}");
+}
+
+#[test]
+fn other_applications_go_first() {
+    let quiet = Duration::from_secs(1);
+    let mut pace = Pace::default();
+    let mut now = Instant::now();
+    let mut work = Work::default();
+    // Four processors: half of one is an eighth of all.
+    let mut pass = |pace: &mut Pace, ms: u64, others: u64| {
+        now += Duration::from_millis(ms);
+        work.possible += Duration::from_millis(ms * 4);
+        work.others += Duration::from_millis(others);
+        pace.look(now, || Some(work));
+        pace.others.is_some_and(|at| at == now)
+    };
+    assert!(!pass(&mut pace, 0, 5000), "nothing to compare with yet");
+    assert!(!pass(&mut pace, 200, 100));
+    assert!(!pass(&mut pace, 100, 90), "too soon to say");
+    assert!(pass(&mut pace, 100, 90));
+    assert!(!pass(&mut pace, 1000, 100));
+
+    pace.others = Some(Instant::now());
+    assert_eq!(pace.readers(quiet, None), 0);
+    pace.others = Instant::now().checked_sub(Duration::from_millis(400));
+    assert_eq!(pace.readers(quiet, None), share());
+    // Counted from another moment, or not known.
+    pace.look(Instant::now() + quiet * 60, || Some(Work::default()));
+    pace.look(Instant::now() + quiet * 120, || None);
+    assert_eq!(pace.readers(quiet, None), share());
 }
 
 #[test]

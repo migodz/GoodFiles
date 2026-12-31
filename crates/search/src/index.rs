@@ -1,7 +1,7 @@
 //! The locations that are indexed, and what the user has set for them.
 
 use crate::crawl::{Excluded, Job, crawl, lock};
-use crate::location::{Location, Setup, State, Times, first_effort, numbered, share};
+use crate::location::{Location, Setup, State, Times, first_effort, owner, share};
 use crate::paths::{absolute, covers, is_same};
 use crate::store::{ROOT, Store};
 use gf_contracts::search::{
@@ -212,6 +212,7 @@ impl Index {
             let mut locations = self.locations.write().unwrap_or_else(|e| e.into_inner());
             locations.extend(started);
         }
+        self.remove_old_files();
         self.settled.store(true, Ordering::Relaxed);
         Ok(())
     }
@@ -243,12 +244,11 @@ impl Index {
             paused: self.config()?.paused,
         })?;
         self.apply(context, Duration::ZERO)?;
-        self.remove_old_files();
         context.emit(self.status()?);
         Ok(())
     }
 
-    /// Names of folders that are no longer indexed.
+    /// Names of folders that are no longer indexed. Those that a thread still uses go the next time.
     fn remove_old_files(&self) {
         let used: Vec<PathBuf> = self.with(|locations| {
             let files = locations.iter().map(|location| self.file(&location.path));
@@ -256,14 +256,7 @@ impl Index {
         });
         let files = std::fs::read_dir(&self.folder).into_iter().flatten();
         for file in files.flatten().map(|file| file.path()) {
-            const EXTENSIONS: [&str; 5] = ["names", "new", "part1", "part2", "failed"];
-            let extension = file.extension().and_then(|extension| extension.to_str());
-            let ours = extension.is_some_and(|extension| EXTENSIONS.contains(&extension));
-            let numbered = numbered(&file).map(|(usual, _)| usual);
-            let usual = numbered
-                .unwrap_or_else(|| file.clone())
-                .with_extension("names");
-            if ours && !used.contains(&usual) {
+            if owner(&file).is_some_and(|owner| !used.contains(&owner)) {
                 let _ = std::fs::remove_file(file);
             }
         }

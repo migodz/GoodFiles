@@ -164,6 +164,66 @@ fn only_what_changes_takes_memory() {
     assert!((1..40_000).contains(&store.bytes()), "{}", store.bytes());
 }
 
+/// In a very large index, one change must not be a reason to write all of it again.
+#[test]
+fn a_change_of_each_kind_takes_little_in_proportion_to_the_file() {
+    let mut store = Store::new("root");
+    for number in 0..100_000 {
+        store.put(ROOT, &found(&format!("{number}.txt"), false, number));
+    }
+    let file = Temporary::new();
+    let mut store = file.save(&store, false);
+    let id = store.find(&format!("root{MAIN_SEPARATOR}7.txt")).unwrap();
+    store.rename(id, ROOT, "x.txt");
+    store.put(ROOT, &found("x.txt", false, 1));
+    store.put(ROOT, &found("new.txt", false, 1));
+    let (changed, saved) = (store.changed(), store.saved());
+    assert!(changed * 32 < saved, "{changed} {saved}");
+}
+
+#[test]
+fn what_is_unsettled_stays_so_in_another_file() {
+    let mut store = Store::new("root");
+    let folder = store.put(ROOT, &found("a", true, 0)).id;
+    store.put(folder, &found("b.txt", false, 1));
+    store.remove(folder);
+    let file = Temporary::new();
+    let saved = file.save(&store, false);
+    drop(store.replace(saved));
+    store.settle();
+    assert_eq!(store.len(), 0);
+}
+
+/// Saved files have the results. When this fails because they are other ones now, raise
+/// [`FORMAT`] and change the numbers here.
+#[test]
+fn what_is_saved_was_found_out_in_the_same_way() {
+    let mut sum = Sum::new();
+    let mut add = |value: u64| sum.add(&value.to_le_bytes());
+    for c in (0..=0x3_FFFF).filter_map(char::from_u32) {
+        add(lower(c).into());
+        add(Name::new(c.encode_utf8(&mut [0; 4])).fingerprint().0);
+    }
+    for name in ["报告 Final.docx", "IMG_0001.JPG", "É", "重庆 长安"] {
+        add(hash(7, name).into());
+        add(Name::new(name).fingerprint().0);
+    }
+    assert_eq!(
+        (FORMAT, sum.end()),
+        (0x4746_4E41_4D45_0005, 0xAC14_51EC_FFEB_5659)
+    );
+}
+
+#[test]
+fn reading_again_corrects_what_another_version_found_out() {
+    let mut store = Store::new("root");
+    let item = found("报告.txt", false, 1);
+    let id = store.put(ROOT, &item).id;
+    store.fingerprints.set(id as usize, 0);
+    store.put(ROOT, &item);
+    assert_eq!(store.fingerprint(id), item.fingerprint);
+}
+
 /// For drives that may be gone at any time.
 #[test]
 fn a_file_can_be_copied_instead() {

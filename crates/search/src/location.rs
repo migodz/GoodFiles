@@ -1,7 +1,7 @@
 //! Keeps the names below one folder up to date: reads them, saves them, and follows changes.
 
 use crate::crawl::{Effort, Excluded, Job, Outcome, Progress, Quiet, crawl, join, lock};
-use crate::disk::{self, Change, Watch};
+use crate::disk::{self, Change, Watch, Work};
 use crate::map;
 use crate::paths::{below, covers};
 use crate::store::{ROOT, Reading, Store, flags, same_name};
@@ -12,7 +12,7 @@ use gf_runtime::CancelToken;
 use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::{MAIN_SEPARATOR, Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -132,7 +132,7 @@ const MOST: usize = 20_000;
 const PART: usize = 256;
 
 /// With more in the memory of the process, everything is saved, and read in the file from then on.
-const OWN: usize = 4 << 20;
+const OWN: usize = if cfg!(test) { 64 << 10 } else { 4 << 20 };
 /// The same while everything is read for the first time and nothing can be saved for good.
 const OWN_AT_FIRST: usize = if cfg!(test) { 16 << 10 } else { 16 << 20 };
 
@@ -155,6 +155,36 @@ pub fn saved(file: &Path) -> Vec<(u64, PathBuf)> {
     files
 }
 
+/// Endings of files that are written, or that say why one was not used. None of them is loaded.
+const UNFINISHED: [&str; 4] = ["new", "part1", "part2", "failed"];
+
+/// The [`Setup::file`] that a file belongs to, whatever its number and ending are. `None` for
+/// files of others.
+pub fn owner(path: &Path) -> Option<PathBuf> {
+    let extension = path.extension()?.to_str()?;
+    let ours = extension == "names" || UNFINISHED.contains(&extension);
+    let usual = numbered(path).map_or_else(|| path.to_owned(), |(usual, _)| usual);
+    ours.then(|| usual.with_extension("names"))
+}
+
+/// Removes what was left behind when the application ended while it wrote.
+fn remove_unfinished(file: &Path) {
+    let items = file.parent().and_then(|folder| folder.read_dir().ok());
+    for path in items
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|item| item.path())
+    {
+        let ending = path.extension().and_then(|extension| extension.to_str());
+        if ending.is_some_and(|ending| UNFINISHED.contains(&ending))
+            && owner(&path).is_some_and(|owner| owner == file)
+        {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
 /// Whether what is saved can be read where it is: a drive that can be removed, or another computer,
 /// may be gone at any time.
 fn can_map(file: &Path) -> bool {
@@ -166,7 +196,7 @@ fn open(file: &Path) -> std::io::Result<Store> {
 }
 
 /// The [`Setup::file`] and the number that a saved file belongs to.
-pub fn numbered(path: &Path) -> Option<(PathBuf, u64)> {
+fn numbered(path: &Path) -> Option<(PathBuf, u64)> {
     let extension = path.extension()?;
     let name = path.with_extension("");
     let number = name.extension()?.to_str()?.parse().ok()?;
@@ -190,9 +220,34 @@ struct Pace {
     waiting: Option<Instant>,
     /// Whether the computer runs on battery, and when that was looked up.
     battery: Option<(bool, Instant)>,
+    /// What the processors had done, and when that was looked up.
+    work: Option<(Work, Instant)>,
+    /// When others needed the processors the last time.
+    others: Option<Instant>,
 }
 
 impl Pace {
+    /// Finds out whether others have work to do: other applications, and the processes that draw
+    /// the windows of this one, for example while something moves.
+    fn look(&mut self, now: Instant, work: impl FnOnce() -> Option<Work>) {
+        /// The system does not count more exactly than in steps of 16 ms.
+        const LOOK: Duration = Duration::from_millis(200);
+        /// They need one processor of so many.
+        const PART: u32 = 8;
+        if self.work.is_some_and(|(_, at)| now - at < LOOK) {
+            return;
+        }
+        let Some(work) = work() else {
+            return;
+        };
+        if let Some((last, _)) = self.work.replace((work, now))
+            && work.others.saturating_sub(last.others) * PART
+                > work.possible.saturating_sub(last.possible)
+        {
+            self.others = Some(now);
+        }
+    }
+
     /// How many threads may read. `quiet_for` is the time since the last request, and `idle` is
     /// that of [`disk::idle_in_front`]: scrolling sends no request.
     fn readers(&mut self, quiet_for: Duration, idle: Option<Duration>) -> usize {
@@ -201,14 +256,20 @@ impl Pace {
         const PATIENCE: Duration = Duration::from_secs(3);
         /// A shorter break is part of the same work.
         const BREAK: Duration = Duration::from_secs(1);
+        /// Of each period, only the first part is used for that.
+        const PERIOD: u128 = 400;
+        const USED: u128 = 100;
         const LOOK: Duration = Duration::from_secs(10);
-        let quiet_for = idle.map_or(quiet_for, |idle| idle.min(quiet_for));
+        let others = self.others.map(|at| at.elapsed());
+        let times = [idle, others].into_iter().flatten();
+        let quiet_for = times.fold(quiet_for, Duration::min);
         if quiet_for >= BREAK {
             self.waiting = None;
         }
         if quiet_for < QUIET {
-            let since = self.waiting.get_or_insert_with(Instant::now);
-            return usize::from(since.elapsed() >= PATIENCE);
+            let waiting = self.waiting.get_or_insert_with(Instant::now).elapsed();
+            let used = waiting.as_millis() % PERIOD < USED;
+            return usize::from(waiting >= PATIENCE && used);
         }
         let known = self.battery.filter(|(_, at)| at.elapsed() < LOOK);
         let (battery, _) = *self
@@ -250,8 +311,13 @@ struct Worker {
     identity: Option<(u64, u64)>,
     /// Nobody waits for the thread any more, and another one may use the file.
     abandoned: Arc<AtomicBool>,
+    /// Its number among all threads, for the files that it writes: one that was abandoned must not
+    /// use those of the next one.
+    number: u64,
     /// Differs from what is saved.
     unsaved: bool,
+    /// The next file must not have removed entries: the user excluded some of them.
+    clean: bool,
     saved_at: Instant,
     /// When saving did not give back memory.
     failed_at: Option<Instant>,
@@ -282,7 +348,9 @@ impl Location {
             rebuilding: false,
             identity: None,
             abandoned: abandoned.clone(),
+            number: next_number(),
             unsaved: false,
+            clean: false,
             saved_at: Instant::now(),
             failed_at: None,
             told_at: None,
@@ -344,6 +412,11 @@ impl Drop for Location {
     }
 }
 
+fn next_number() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
 /// Whether the user no longer excludes something that was left out.
 fn is_missing(store: &Store, excluded: &Excluded) -> bool {
     let mut left_out = store.left_out.iter();
@@ -394,6 +467,12 @@ pub fn first_effort() -> Effort {
         threads: processors().div_ceil(2).clamp(4, 8),
         quiet: Some(Quiet::Processor),
     }
+}
+
+/// Whether saving gives back much memory. In proportion to the file, which is written as a whole:
+/// a few changes in a very large one are not worth that.
+fn is_large(store: &Store) -> bool {
+    store.changed() > OWN.max(store.saved() / 16)
 }
 
 impl Worker {
@@ -621,6 +700,7 @@ impl Worker {
                 self.tell_reading(progress);
                 small = small && self.keep_small_at_first().is_ok();
             }
+            pace.look(Instant::now(), disk::work);
             let readers = pace.readers((self.setup.quiet_for)(), disk::idle_in_front());
             // Few folders are read so soon that nobody has to wait for them.
             if whole { readers } else { readers.max(1) }
@@ -647,6 +727,7 @@ impl Worker {
         drop(store);
         if removed {
             // The names go from the file too.
+            self.clean = true;
             let _ = self.save_to_file(true);
         }
         true
@@ -701,7 +782,8 @@ impl Worker {
             self.lost();
         }
         let next = self.apply(heard.changes);
-        if saved(&self.setup.file).is_empty() {
+        // Also when that has failed before and names would stay that the user excluded.
+        if self.clean || saved(&self.setup.file).is_empty() {
             self.save();
         }
         self.keep_small();
@@ -994,10 +1076,6 @@ impl Worker {
 
     /// Makes what was saved available. False when the user excluded all of it.
     fn load(&mut self) -> bool {
-        // Left behind when the application ended while it wrote them.
-        self.remove_parts();
-        let _ = std::fs::remove_file(self.setup.file.with_extension("new"));
-        let _ = std::fs::remove_file(map::failure(&self.setup.file));
         // From before the files had numbers.
         let _ = std::fs::remove_file(&self.setup.file);
         let mut store = None;
@@ -1013,6 +1091,7 @@ impl Worker {
                 store = open(&path).ok();
             }
         }
+        remove_unfinished(&self.setup.file);
         let store = store.filter(|store| same_name(store.root(), &self.setup.path));
         // With the same choice nothing is in it that the user excluded. Finding out where links
         // lead now can take long, for example when a drive has to start.
@@ -1035,6 +1114,7 @@ impl Worker {
         drop(known);
         if removed {
             // At once, although everything is read again soon: the names go from the file too.
+            self.clean = true;
             let _ = self.save_to_file(true);
         }
         self.tell(match self.complete {
@@ -1057,7 +1137,7 @@ impl Worker {
     fn keep_small(&mut self) {
         let store = self.store.read().unwrap_or_else(|e| e.into_inner());
         let sparse = store.is_sparse();
-        let large = store.changed() > OWN;
+        let large = is_large(&store);
         drop(store);
         self.keep_small_when(sparse, large);
     }
@@ -1100,8 +1180,14 @@ impl Worker {
         self.use_file(&path)
     }
 
+    /// A file that only this thread uses.
+    fn unfinished(&self, ending: &str) -> PathBuf {
+        let number = self.number;
+        self.setup.file.with_extension(format!("{number}.{ending}"))
+    }
+
     fn parts(&self) -> [PathBuf; 2] {
-        ["part1", "part2"].map(|extension| self.setup.file.with_extension(extension))
+        ["part1", "part2"].map(|ending| self.unfinished(ending))
     }
 
     /// Removes those that are not in use.
@@ -1113,11 +1199,15 @@ impl Worker {
 
     /// Saves everything and gives back the memory for what was not in the last file. False when
     /// another thread may use the files.
-    fn save_to_file(&self, compact: bool) -> std::io::Result<bool> {
+    fn save_to_file(&mut self, compact: bool) -> std::io::Result<bool> {
+        let compact = compact || self.clean;
+        // What is below removed folders is not to come back with the next start.
+        self.write().settle();
         let Some(path) = self.write_file(compact)? else {
             return Ok(false);
         };
         self.use_file(&path)?;
+        self.clean &= !compact;
         for (_, old) in saved(&self.setup.file) {
             if old != path {
                 // Otherwise the next time.
@@ -1147,27 +1237,36 @@ impl Worker {
         if let Some(folder) = file.parent() {
             std::fs::create_dir_all(folder)?;
         }
-        let new = file.with_extension("new");
+        let new = self.unfinished("new");
         self.write_to(&new, compact, true)?;
         if self.abandoned.load(Ordering::Relaxed) {
+            let _ = std::fs::remove_file(new);
             return Ok(None);
         }
         let number = saved(file).first().map_or(1, |(number, _)| number + 1);
         let path = file.with_extension(format!("{number}.names"));
-        std::fs::rename(new, &path)?;
+        if let Err(error) = std::fs::rename(&new, &path) {
+            let _ = std::fs::remove_file(new);
+            return Err(error);
+        }
         Ok(Some(path))
     }
 
     fn write_to(&self, path: &Path, compact: bool, keep: bool) -> std::io::Result<()> {
         let mut file = File::create(path)?;
         let store = self.store.read().unwrap_or_else(|e| e.into_inner());
-        store.write(&mut file, compact)?;
+        let mut written = store.write(&mut file, compact);
         drop(store);
-        if keep {
+        if keep && written.is_ok() {
             // Its name must not be there before its contents, also when the power fails.
-            file.sync_all()?;
+            written = file.sync_all();
         }
-        Ok(())
+        drop(file);
+        if written.is_err() {
+            // The drive may be full.
+            let _ = std::fs::remove_file(path);
+        }
+        written
     }
 }
 

@@ -50,8 +50,7 @@ pub struct Map {
 #[derive(Clone, Copy)]
 struct Line(#[allow(dead_code)] [u8; ALIGNMENT]);
 
-// SAFETY: the memory belongs to the map until it is dropped. It is only read through shared
-// references, and only written through a `View` that nobody else has access to.
+// SAFETY: the memory belongs to the map until it is dropped, and is only read from then on.
 unsafe impl Send for Map {}
 // SAFETY: as above.
 unsafe impl Sync for Map {}
@@ -210,6 +209,28 @@ impl<T: Plain> View<T> {
     /// Bytes of a mapped file.
     pub fn mapped(&self) -> usize {
         self.count * size_of::<T>() - self.bytes()
+    }
+}
+
+/// A part of a map that is valid text. That is found out once: each name is looked at in each search.
+#[derive(Default)]
+pub struct Text(View<u8>);
+
+impl Text {
+    pub fn new(bytes: View<u8>) -> Result<Self> {
+        match str::from_utf8(bytes.slice()) {
+            Ok(_) => Ok(Self(bytes)),
+            Err(_) => Err(ErrorKind::InvalidData.into()),
+        }
+    }
+
+    pub fn text(&self) -> &str {
+        // SAFETY: checked in `new`, and nobody changes the bytes, see `View::slice`.
+        unsafe { str::from_utf8_unchecked(self.0.slice()) }
+    }
+
+    pub fn view(&self) -> &View<u8> {
+        &self.0
     }
 }
 
@@ -431,6 +452,50 @@ mod tests {
         faults::leave_for(start);
         assert!(!failure(&path).exists());
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    /// The memory of the application is counted without them, see docs/architecture/performance.md.
+    #[test]
+    fn pages_of_a_mapped_file_are_not_private() {
+        use windows::Win32::System::ProcessStatus::{
+            PSAPI_WORKING_SET_EX_INFORMATION, QueryWorkingSetEx,
+        };
+        use windows::Win32::System::Threading::GetCurrentProcess;
+        const PAGE: usize = 4096;
+        const COUNT: usize = 256;
+        let path = std::env::temp_dir().join(format!("gf-pages-{}.names", std::process::id()));
+        std::fs::write(&path, vec![7; COUNT * PAGE]).unwrap();
+        let map = Map::file(open(&path).unwrap(), COUNT * PAGE, &path).unwrap();
+        let copy = Map::memory(COUNT * PAGE, |bytes| {
+            bytes.fill(7);
+            Ok(())
+        });
+        // How many are in memory, and how many of them only belong to this process.
+        let count = |map: Map| {
+            let bytes = map.parts().next::<u8>(COUNT * PAGE).unwrap();
+            assert!(bytes.slice().iter().all(|&byte| byte == 7));
+            let start = bytes.slice().as_ptr().cast_mut();
+            let mut pages = [PSAPI_WORKING_SET_EX_INFORMATION::default(); COUNT];
+            for (number, page) in pages.iter_mut().enumerate() {
+                page.VirtualAddress = start.wrapping_add(number * PAGE).cast();
+            }
+            // SAFETY: the structures live until the call returns, which gets their size.
+            unsafe {
+                let size = size_of_val(&pages) as u32;
+                QueryWorkingSetEx(GetCurrentProcess(), pages.as_mut_ptr().cast(), size).unwrap();
+            }
+            // SAFETY: all bits are valid as a number. Bit 0 says whether the page is in memory,
+            // and bit 15 whether other processes can use the same one.
+            let flags = pages.map(|page| unsafe { page.VirtualAttributes.Flags });
+            let there = flags.iter().filter(|&flags| flags & 1 != 0).count();
+            let shared = flags.iter().filter(|&flags| flags & 1 << 15 != 0).count();
+            (there, there - shared)
+        };
+        let (there, private) = count(map);
+        assert!(there > COUNT / 2 && private == 0, "{there} {private}");
+        let (there, private) = count(copy.unwrap());
+        assert!(there > COUNT / 2 && private == there, "{there} {private}");
+        std::fs::remove_file(path).unwrap();
     }
 
     /// Nobody else can change what is mapped.

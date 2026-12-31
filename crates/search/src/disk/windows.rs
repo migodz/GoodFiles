@@ -1,4 +1,4 @@
-use super::{Change, Changes, exact};
+use super::{Change, Changes, Work, exact};
 use crate::store::flags;
 use gf_contracts::path_text;
 use std::ffi::OsString;
@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::thread::JoinHandle;
 use std::time::Duration;
-use windows::Win32::Foundation::{ERROR_NOTIFY_ENUM_DIR, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{ERROR_NOTIFY_ENUM_DIR, FILETIME, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, BusType1394, BusTypeMmc, BusTypeSd, BusTypeUsb, CreateFileW,
     FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OVERLAPPED, FILE_FLAGS_AND_ATTRIBUTES,
@@ -30,8 +30,9 @@ use windows::Win32::System::Ioctl::{
 use windows::Win32::System::Power::{GetSystemPowerStatus, SYSTEM_POWER_STATUS};
 use windows::Win32::System::SystemInformation::GetTickCount;
 use windows::Win32::System::Threading::{
-    CreateEventW, GetCurrentProcessId, GetCurrentThread, INFINITE, SetEvent, SetThreadPriority,
-    THREAD_MODE_BACKGROUND_BEGIN, THREAD_PRIORITY_BELOW_NORMAL, WaitForMultipleObjects,
+    CreateEventW, GetCurrentProcess, GetCurrentProcessId, GetCurrentThread, GetProcessTimes,
+    GetSystemTimes, INFINITE, SetEvent, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
+    THREAD_PRIORITY_BELOW_NORMAL, WaitForMultipleObjects,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -323,6 +324,29 @@ pub fn idle_in_front() -> Option<Duration> {
         let idle = if idle > i32::MAX as u32 { 0 } else { idle };
         Some(Duration::from_millis(idle.into()))
     }
+}
+
+/// What the processors have done.
+pub fn work() -> Option<Work> {
+    let mut times = [FILETIME::default(); 7];
+    let [idle, kernel, user, own_kernel, own_user, created, ended] = &mut times;
+    // SAFETY: the structures live until the calls return, and the handle needs no closing.
+    unsafe {
+        GetSystemTimes(Some(idle), Some(kernel), Some(user)).ok()?;
+        GetProcessTimes(GetCurrentProcess(), created, ended, own_kernel, own_user).ok()?;
+    }
+    let steps =
+        times.map(|time| u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime));
+    let [idle, kernel, user, own_kernel, own_user, ..] = steps;
+    // The time without work counts as work of the system.
+    let possible = kernel + user;
+    let others = possible.saturating_sub(idle + own_kernel + own_user);
+    // In steps of 100 ns.
+    let time = |steps: u64| Duration::from_micros(steps / 10);
+    Some(Work {
+        possible: time(possible),
+        others: time(others),
+    })
 }
 
 pub fn on_battery() -> bool {

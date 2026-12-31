@@ -6,7 +6,7 @@
 
 use crate::column::Column;
 use crate::disk::Found;
-use crate::map::{self, ALIGNMENT, Map, Parts, Plain, View};
+use crate::map::{self, ALIGNMENT, Map, Parts, Plain, Text, View};
 use crate::paths;
 use gf_contracts::{FileKind, TimestampMs};
 use gf_matcher::{Fingerprint, Name};
@@ -56,7 +56,7 @@ pub struct Store {
 /// All names, one after another.
 #[derive(Default)]
 struct Names {
-    base: View<u8>,
+    base: Text,
     /// What comes after `base`.
     tail: String,
 }
@@ -64,15 +64,12 @@ struct Names {
 impl Names {
     /// Nothing for what is damaged.
     fn get(&self, start: usize, length: usize) -> &str {
-        let base = self.base.slice();
-        match start.checked_sub(base.len()) {
-            Some(start) => self.tail.get(start..start + length).unwrap_or(""),
-            // Checked each time: a file can be changed by others in spite of everything.
-            None => base
-                .get(start..start + length)
-                .and_then(|name| str::from_utf8(name).ok())
-                .unwrap_or(""),
-        }
+        let base = self.base.text();
+        let name = match start.checked_sub(base.len()) {
+            Some(start) => self.tail.get(start..start + length),
+            None => base.get(start..start + length),
+        };
+        name.unwrap_or("")
     }
 
     /// Where the name starts.
@@ -81,7 +78,7 @@ impl Names {
             let more = name.len().max(self.tail.len() / 8).max(4096);
             self.tail.reserve_exact(more);
         }
-        let start = self.base.slice().len() + self.tail.len();
+        let start = self.base.text().len() + self.tail.len();
         self.tail.push_str(name);
         start as u32
     }
@@ -484,10 +481,12 @@ impl Store {
         let modified = seconds(found.modified_ms);
         if let Some(id) = known {
             let length = self.facts(id).length();
-            let facts = Facts::new(size, length, self.kind(id), flags);
+            let facts = Facts::new(size, length, kind, flags);
             self.unsettled |= found.folder && (self.flags(id) ^ flags) & flags::QUIET != 0;
             self.set_facts(id, facts);
             self.modified.set(id as usize, modified);
+            // In case it was saved by a version that found out another one.
+            self.fingerprints.set(id as usize, found.fingerprint.0);
             return Put { id, new: false };
         }
         let id = self.push(parent, name, Facts::new(size, 0, kind, flags), modified);
@@ -554,8 +553,11 @@ impl Store {
                 settled.insert(at);
                 let above = self.flags(self.parent(at));
                 let own = self.flags(at);
-                let quiet = above & flags::QUIET != 0
-                    || self.is_quiet(self.parent(at), self.name(at), self.is_folder(at), own);
+                let folder = self.is_folder(at);
+                // The names of files say nothing, and there are many.
+                let name = if folder { self.name(at) } else { "" };
+                let quiet =
+                    above & flags::QUIET != 0 || self.is_quiet(self.parent(at), name, folder, own);
                 let mut now = own & !flags::QUIET | if quiet { flags::QUIET } else { 0 };
                 if above & !own & flags::GONE != 0 {
                     now |= flags::GONE;
@@ -594,7 +596,7 @@ impl Store {
 
     /// Memory of the process in use. What is read in a file is not part of it.
     pub fn bytes(&self) -> usize {
-        self.names.base.bytes()
+        self.names.base.view().bytes()
             + self.names.tail.capacity()
             + self.starts.bytes()
             + self.parents.bytes()
@@ -607,8 +609,17 @@ impl Store {
 
     /// The part of [`Store::bytes`] that saving gives back.
     pub fn changed(&self) -> usize {
+        self.bytes() - self.copied()
+    }
+
+    /// Size of what was saved last, in the file or copied from it.
+    pub fn saved(&self) -> usize {
+        self.mapped() + self.copied()
+    }
+
+    fn copied(&self) -> usize {
         let base = [
-            self.names.base.bytes(),
+            self.names.base.view().bytes(),
             self.starts.base(),
             self.parents.base(),
             self.fingerprints.base(),
@@ -616,12 +627,12 @@ impl Store {
             self.modified.base(),
             self.children.base.bytes(),
         ];
-        self.bytes() - base.iter().sum::<usize>()
+        base.iter().sum()
     }
 
     /// Bytes that are read in a file.
     pub fn mapped(&self) -> usize {
-        self.names.base.mapped()
+        self.names.base.view().mapped()
             + self.starts.mapped()
             + self.parents.mapped()
             + self.fingerprints.mapped()
@@ -633,7 +644,7 @@ impl Store {
     /// The memory of the file.
     #[cfg(target_os = "linux")]
     pub fn place(&self) -> (*const u8, usize) {
-        self.names.base.place()
+        self.names.base.view().place()
     }
 
     /// Writes everything as [`Store::open`] reads it. With `compact`, removed entries are left
@@ -683,7 +694,7 @@ impl Store {
         };
         let (root, left_out, chosen) = (string(1)?, string(2)?, string(3)?);
         let list = |text: &str| text.split_terminator('\0').map(str::to_owned).collect();
-        let base = parts.next(count(4)?)?;
+        let base = Text::new(parts.next(count(4)?)?)?;
         let (entries, gone, places) = (count(5)?, count(6)?, count(7)?);
         if entries == 0 || gone >= entries {
             return Err(damaged());
@@ -859,8 +870,9 @@ fn table_length(entries: usize) -> usize {
 /// Comes before the list, which may be empty.
 const CHOSEN: &str = ":";
 
-/// Raise the last digits when the columns change. On computers that order bytes in another way,
-/// the file does not fit either.
+/// Raise the last digits when the columns change, or anything that decides what is in them: how
+/// names are hashed, letters in lower case, and fingerprints with all readings. On computers that
+/// order bytes in another way, the file does not fit either.
 const FORMAT: u64 = 0x4746_4E41_4D45_0005;
 
 const PIECE: usize = 1 << 16;
