@@ -1,6 +1,6 @@
 //! Application lifecycle and windows.
 
-use crate::{Empty, contract};
+use crate::{Empty, TimestampMs, contract};
 use serde::{Deserialize, Serialize};
 use ts_rs::TS;
 
@@ -81,15 +81,42 @@ pub struct OpenRequested {
     pub new_tab: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, TS)]
-#[serde(tag = "state", rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[serde(
+    tag = "state",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum UpdateStatus {
+    /// Nothing to show: never checked, an automatic update is about to start, or an automatic
+    /// check or download failed and is tried again later. Such failures are not reported.
     Idle,
     Checking,
-    Latest,
-    Downloading { version: String, percent: u8 },
-    Ready { version: String },
-    Failed,
+    Latest {
+        checked_ms: TimestampMs,
+    },
+    /// Waits for `app.downloadUpdate`, because `settings.autoUpdate` is off.
+    Available {
+        version: String,
+    },
+    Downloading {
+        version: String,
+        percent: u8,
+    },
+    /// Installed by the next start of the application, or now with `app.installUpdate`. A
+    /// preview version is withdrawn when the user changes to the stable channel.
+    Ready {
+        version: String,
+    },
+    /// `app.checkForUpdate` tries again.
+    CheckFailed,
+    /// A download that the user asked for failed, or the new version did not start and the one before it came back.
+    /// `app.downloadUpdate` tries again.
+    InstallFailed {
+        version: String,
+    },
+    /// Installed where the user may not write, so an administrator updates it.
+    Managed,
 }
 
 /// What a page shows when it loads: in a new window, and again after WebView2 had to restart.
@@ -225,7 +252,14 @@ contract! {
         MoveTabTo = "app.moveTab" (MoveTab) -> Empty;
         SetMaximizeButton = "app.setMaximizeButton" (MaximizeButton) -> Empty;
         GetUpdateStatus = "app.updateStatus" (Empty) -> UpdateStatus;
+        /// Answers at once with the state at that moment, which may still be the one before the
+        /// request. What follows arrives as `app.updateStatusChanged` and may overtake the answer.
         CheckForUpdate = "app.checkForUpdate" (Empty) -> UpdateStatus;
+        /// Answers at once, like `app.checkForUpdate`.
+        DownloadUpdate = "app.downloadUpdate" (Empty) -> UpdateStatus;
+        /// Saves the session, closes the application and starts the new version. Fails with
+        /// `inUse` while any transfer is unfinished, including paused ones and those that wait
+        /// for a decision or a connection, and with `notFound` when no version is ready.
         InstallUpdate = "app.installUpdate" (Empty) -> Empty;
         RecordPerf = "app.recordPerf" (PerfMarks) -> Empty;
     }
