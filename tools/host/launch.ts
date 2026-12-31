@@ -12,9 +12,18 @@ export interface RunningApp {
   pid: number;
   /** Folder that this run uses for settings, caches and WebView2 data. */
   data: string;
-  /** Closes all windows and waits until the process has ended. */
+  /**
+   * Lets go of all pages, and returns a way to evaluate an expression in the only one there is.
+   * Playwright makes every page that it holds believe that it has the focus. Chromium then
+   * draws the page as if it were on the screen, so it never counts as hidden.
+   */
+  detach(): Promise<Evaluate>;
+  /** Closes the window, ends the application and waits until its process is gone. */
   close(): Promise<void>;
 }
+
+/** Evaluates an expression in a page, waits for its promise and returns the plain value. */
+export type Evaluate = (expression: string) => Promise<unknown>;
 
 export interface LaunchOptions {
   exe: string;
@@ -90,6 +99,48 @@ async function connect(port: number, app: ChildProcess, data: string): Promise<B
   }
 }
 
+/** A connection for one expression, which changes nothing about the page. */
+async function evaluateIn(address: string, expression: string): Promise<unknown> {
+  const socket = new WebSocket(address);
+  try {
+    const answer = await new Promise<string>((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`No answer to ${expression}`)), 10_000);
+      const settle = (use: () => void) => {
+        clearTimeout(timer);
+        use();
+      };
+      socket.addEventListener("open", () => {
+        const params = { expression, awaitPromise: true, returnByValue: true };
+        socket.send(JSON.stringify({ id: 1, method: "Runtime.evaluate", params }));
+      });
+      socket.addEventListener("message", ({ data }) => settle(() => resolve(String(data))));
+      const lost = () => settle(() => reject(new Error("The page is gone")));
+      socket.addEventListener("error", lost);
+      socket.addEventListener("close", lost);
+    });
+    const { result, error } = JSON.parse(answer);
+    if (error || result.exceptionDetails) throw new Error(answer);
+    return result.result.value;
+  } finally {
+    socket.close();
+  }
+}
+
+async function onlyPage(port: number): Promise<Evaluate> {
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    const answer = await fetch(`http://127.0.0.1:${port}/json/list`);
+    const targets: { type: string; webSocketDebuggerUrl: string }[] = await answer.json();
+    const [page, ...others] = targets.filter((target) => target.type === "page");
+    if (page && others.length === 0) {
+      return (expression) => evaluateIn(page.webSocketDebuggerUrl, expression);
+    }
+    // The page of a closed window can stay in the list for a moment.
+    if (Date.now() > deadline) throw new Error(`Not one page: ${JSON.stringify(targets)}`);
+    await pause(50);
+  }
+}
+
 /** The interface numbers its requests from 1; these stay apart. */
 let lastRequest = 1_000_000_000;
 
@@ -155,7 +206,7 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
   const browser = await connect(port, app, data);
   const context = browser.contexts()[0];
   const page = context?.pages()[0] ?? (await context?.waitForEvent("page"));
-  if (!page) throw new Error("The application has no page");
+  if (!context || !page) throw new Error("The application has no page");
   const messages: string[] = [];
   page.on("console", (message) => messages.push(message.text()));
   page.on("pageerror", (error) => messages.push(String(error)));
@@ -168,19 +219,36 @@ export async function launch(options: LaunchOptions): Promise<RunningApp> {
     throw new Error(`The interface did not appear:\n${details.join("\n")}`, { cause });
   }
   if (app.pid === undefined) throw new Error("The application did not start");
+  let detached = false;
+  const closeWindow = async () => {
+    // The application stays in the background with a new page. Versions that do not do so
+    // end here and must not be started again.
+    const others = context.pages().some((other) => other !== page);
+    const stays = others
+      ? Promise.resolve(true)
+      : context.waitForEvent("page", { timeout: 5000 }).then(
+          () => true,
+          () => false,
+        );
+    // The page can be gone before the answer arrives.
+    await request(page, "app.windowAction", { action: "close" }).catch(() => undefined);
+    if (await Promise.race([ended.then(() => false), stays])) {
+      await startAgain(options.exe, data, ["--quit"]);
+    }
+  };
   return {
     page,
     pid: app.pid,
     data,
+    async detach() {
+      detached = true;
+      // This ends the connection, not the application.
+      await browser.close();
+      return onlyPage(port);
+    },
     async close() {
-      const others = page
-        .context()
-        .pages()
-        .some((other) => other !== page);
-      // The page can be gone before the answer arrives.
-      await request(page, "app.windowAction", { action: "close" }).catch(() => undefined);
-      // Another window keeps the application running.
-      if (others) await startAgain(options.exe, data, ["--quit"]);
+      if (detached) await startAgain(options.exe, data, ["--quit"]);
+      else await closeWindow();
       const closed = await Promise.race([ended.then(() => true), pause(5000).then(() => false)]);
       if (!closed) {
         app.kill();

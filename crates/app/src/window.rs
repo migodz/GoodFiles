@@ -100,6 +100,43 @@ fn start_wait(
     Wait::start(patience, starting, reactions)
 }
 
+/// The time before there are windows. It begins with the process: another copy that does not
+/// answer already keeps the person waiting.
+pub struct Start {
+    outbox: Arc<Outbox>,
+    started: Arc<AtomicBool>,
+    wait: Option<Wait>,
+}
+
+impl Start {
+    /// `awaited` when somebody expects a window.
+    pub fn new(outbox: Arc<Outbox>, awaited: bool) -> Self {
+        // Before the first window of the process, which can be the notice. Fails only when a
+        // manifest already set it.
+        // SAFETY: a plain call.
+        let _ =
+            unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
+        let started = Arc::new(AtomicBool::new(false));
+        let wait = awaited.then(|| {
+            let patience = patience_left(perf::now_ms());
+            start_wait(outbox.clone(), started.clone(), FIRST_WINDOW, patience)
+        });
+        let this = Self {
+            outbox,
+            started,
+            wait,
+        };
+        this.reaches("a copy that already runs");
+        this
+    }
+
+    fn reaches(&self, step: &'static str) {
+        if let Some(wait) = &self.wait {
+            wait.reaches(step);
+        }
+    }
+}
+
 pub struct Windows {
     instance: HINSTANCE,
     /// Receives messages for the application as a whole.
@@ -126,7 +163,7 @@ pub struct Windows {
     last: Cell<u32>,
     /// A window has appeared, so an error is no longer one of the start.
     started: Arc<AtomicBool>,
-    /// Begins with the process, long before the first window, which takes it over.
+    /// Taken over from `Start` for the first window. `None` when nobody waits for that one.
     first_wait: RefCell<Option<Wait>>,
     /// The message loop is over; only the box with an error may follow.
     ended: Cell<bool>,
@@ -153,21 +190,22 @@ struct Window {
 impl Windows {
     /// `name` is where later starts find this one.
     pub fn new(
-        outbox: Arc<Outbox>,
+        start: Start,
         pages: Pages,
         store: Store,
         name: &str,
     ) -> webview2_com::Result<Rc<Self>> {
-        // SAFETY: plain calls that set up this thread and the process, in the required order.
+        start.reaches("WebView2");
+        let Start {
+            outbox,
+            started,
+            wait,
+        } = start;
+        // SAFETY: plain calls that set up this thread.
         let instance: HINSTANCE = unsafe {
-            // Fails only when a manifest already set it.
-            let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
             OleInitialize(None)?;
             GetModuleHandleW(None)?.into()
         };
-        let started = Arc::new(AtomicBool::new(false));
-        let patience = patience_left(perf::now_ms());
-        let first_wait = start_wait(outbox.clone(), started.clone(), FIRST_WINDOW, patience);
         for (name, procedure) in [
             (CLASS, window_procedure as WndProc),
             (DISPATCHER_CLASS, dispatcher_procedure),
@@ -214,7 +252,7 @@ impl Windows {
             open: RefCell::new(BTreeMap::new()),
             last: Cell::new(0),
             started,
-            first_wait: RefCell::new(Some(first_wait)),
+            first_wait: RefCell::new(wait),
             ended: Cell::new(false),
             failure: RefCell::new(None),
         });
@@ -259,7 +297,7 @@ impl Windows {
             window.scale_first_size();
         }
         window.apply_theme();
-        if !window.contents.quiet.get() {
+        if !window.contents.quiet.get() && !window.contents.background.get() {
             self.expect(&window);
         }
         self.open.borrow_mut().insert(id, window.clone());
@@ -371,6 +409,17 @@ impl Windows {
         if self.ended.get() || self.leaving.get() {
             return;
         }
+        let windows = self.all();
+        if !windows.is_empty() && windows.iter().all(|w| w.contents.background.get()) {
+            // Nobody has asked for a window, so nobody is told. The next start tries again.
+            keep_error(error.to_string());
+            self.outbox.push(Outgoing::Do(Box::new(|| {
+                if let Some(windows) = self::windows() {
+                    windows.quit();
+                }
+            })));
+            return;
+        }
         self.failure.borrow_mut().get_or_insert(error);
         // SAFETY: posts a message to this thread.
         unsafe { PostQuitMessage(1) };
@@ -380,6 +429,20 @@ impl Windows {
     /// start. Later, only this window closes, after a message.
     fn window_failed(&self, id: WindowId, error: &windows::core::Error) {
         if self.leaving.get() {
+            return;
+        }
+        let hidden = |window: &Window| window.contents.background.get() && !window.ready.get();
+        if self.get(id).is_some_and(|window| hidden(&window)) {
+            let error = error.clone();
+            keep_error(error.to_string());
+            self.outbox.push(Outgoing::Do(Box::new(move || {
+                let Some(windows) = windows() else { return };
+                match windows.get(id) {
+                    Some(window) if hidden(&window) => windows.close(&window),
+                    // Somebody has asked for it in the meantime.
+                    _ => windows.window_failed(id, &error),
+                }
+            })));
             return;
         }
         if !self.started.load(Ordering::Relaxed) {
@@ -661,7 +724,7 @@ impl Window {
 
     /// Its place is stored, but not at every step while the person drags it.
     fn moved(&self) {
-        if !self.contents.moving.get() {
+        if !self.contents.moving.get() && !self.contents.background.get() {
             windows().inspect(|windows| windows.expect_save());
         }
     }
@@ -829,7 +892,7 @@ unsafe extern "system" fn window_procedure(
                         if !minimized {
                             view.resize(window.client());
                         }
-                        view.set_visible(!minimized);
+                        view.set_visible(!minimized && !window.contents.background.get());
                     });
                     window.report_state();
                     window.moved();
@@ -952,6 +1015,15 @@ fn log_wait(step: &'static str) {
     }
 }
 
+/// Keeps an error that nobody is told about, without waiting for the disk.
+fn keep_error(text: String) {
+    std::thread::spawn(move || {
+        let mut failed = failed();
+        *failed = true;
+        write_error_log(&text);
+    });
+}
+
 fn write_error_log(text: &str) {
     let data = gf_runtime::data_folder();
     let _ = std::fs::create_dir_all(&data);
@@ -1034,7 +1106,10 @@ mod tests {
             .insert(window.id.0, window.clone());
         windows.last.set(window.id.0);
         windows.started.store(started, Ordering::Relaxed);
-        windows.prefs.set(Some(Prefs::default()));
+        windows.prefs.set(Some(Prefs {
+            background: false,
+            ..Prefs::default()
+        }));
         windows
     }
 
@@ -1172,6 +1247,26 @@ mod tests {
         (!found.is_invalid()).then_some(found)
     }
 
+    /// Runs a test in a process that ends in good order before the test does. Answers its output
+    /// and `error.log`.
+    fn run_as_application(test: &str, mark: &str) -> (String, std::io::Result<String>) {
+        let id = std::process::id();
+        let data = std::env::temp_dir().join(format!("{}-{id}", mark.to_lowercase()));
+        let ended = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", test])
+            .env(mark, "1")
+            .env("GOODFILES_DATA", &data)
+            .output()
+            .unwrap();
+        let log = std::fs::read_to_string(data.join("error.log"));
+        let _ = std::fs::remove_dir_all(&data);
+        let output = String::from_utf8_lossy(&ended.stdout).into_owned();
+        assert!(ended.status.success(), "{output}");
+        // The test runner itself did not come to its end.
+        assert!(!output.contains("test result"), "{output}");
+        (output, log)
+    }
+
     /// Runs the test itself as the application that is closed while it starts.
     #[test]
     fn closing_the_notice_of_the_start_ends_the_application_at_once() {
@@ -1189,21 +1284,45 @@ mod tests {
             std::thread::sleep(Duration::from_secs(30));
             panic!("the application goes on");
         }
-        let data = std::env::temp_dir().join(format!("goodfiles-start-{}", std::process::id()));
         let test = "window::tests::closing_the_notice_of_the_start_ends_the_application_at_once";
-        let ended = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", test])
-            .env(STARTING, "1")
-            .env("GOODFILES_DATA", &data)
-            .output()
-            .unwrap();
-        let log = std::fs::read_to_string(data.join("error.log"));
-        let _ = std::fs::remove_dir_all(&data);
-        let output = String::from_utf8_lossy(&ended.stdout);
-        assert!(ended.status.success(), "{output}");
-        // The test runner itself did not come to its end.
-        assert!(!output.contains("test result"), "{output}");
-        assert!(log.unwrap().contains("it waits for WebView2"));
+        let (output, log) = run_as_application(test, STARTING);
+        assert!(log.unwrap().contains("it waits for WebView2"), "{output}");
+    }
+
+    /// As above, with another copy that holds the name and does not answer.
+    #[test]
+    fn a_copy_that_does_not_answer_is_not_waited_for_in_silence() {
+        const BLOCKED: &str = "GOODFILES_TEST_BLOCKED";
+        if std::env::var_os(BLOCKED).is_some() {
+            let _other = crate::instance::tests::held();
+            let start = Instant::now();
+            std::thread::spawn(|| {
+                let own = std::process::id();
+                let notice = notice::tests::until(|| {
+                    let mut process = 0;
+                    // SAFETY: plain calls; `process` outlives them.
+                    unsafe {
+                        let notice = FindWindowW(w!("GoodFiles.Notice"), None).ok()?;
+                        GetWindowThreadProcessId(notice, Some(&mut process));
+                        (process == own && IsWindowVisible(notice).as_bool())
+                            .then_some(notice.0 as usize)
+                    }
+                });
+                // SAFETY: a plain call.
+                unsafe {
+                    let notice = HWND(notice as *mut c_void);
+                    PostMessageW(Some(notice), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap();
+                }
+            });
+            let _ = crate::app::run(crate::args::Args::default());
+            panic!("nobody closed the notice in {:?}", start.elapsed());
+        }
+        let test = "window::tests::a_copy_that_does_not_answer_is_not_waited_for_in_silence";
+        let (output, log) = run_as_application(test, BLOCKED);
+        assert!(
+            log.unwrap().contains("a copy that already runs"),
+            "{output}"
+        );
     }
 
     fn instance() -> HINSTANCE {
@@ -1241,6 +1360,11 @@ mod tests {
         });
         assert!(WINDOWS.with(|cell| cell.set(windows.clone())).is_ok());
         windows
+    }
+
+    pub(super) fn visible(window: &Window) -> bool {
+        // SAFETY: a plain call.
+        unsafe { IsWindowVisible(window.handle) }.as_bool()
     }
 
     pub(super) fn native(window: &Window) -> NativeWindow {
@@ -1325,6 +1449,11 @@ mod tests {
         /// As after the first drawing of the page.
         pub(super) fn ready(&self, window: &Window) {
             act(native(window), WindowAction::Ready);
+        }
+
+        pub(super) fn hide(&self, window: &Window) {
+            // SAFETY: a plain call.
+            let _ = unsafe { ShowWindow(window.handle, SW_HIDE) };
         }
 
         /// The page asks for `app.start`; `started` has to follow.

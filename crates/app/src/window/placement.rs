@@ -191,7 +191,7 @@ mod tests {
     use crate::prefs::Prefs;
     use crate::state::SavedWindow;
     use crate::window::opening::Opening;
-    use crate::window::tests::TestWindows;
+    use crate::window::tests::{TestWindows, visible};
     use windows::Win32::Foundation::LPARAM;
 
     const PLACE: Placement = Placement {
@@ -320,6 +320,14 @@ mod tests {
                 "{seen:?}"
             );
         }
+        // The monitor can also go while the window waits in the background.
+        // SAFETY: a plain call on a live window.
+        unsafe { SetWindowPos(window.handle, None, 20_000, 100, 0, 0, SWP_NOSIZE) }.unwrap();
+        window.contents.background.set(true);
+        test.windows.show(Vec::new(), false);
+        assert!(visible(&window));
+        assert!(seen(&window).right <= work.right);
+
         // At the edges only the invisible borders are outside.
         let (side, below) = borders(96);
         let snapped = Placement {

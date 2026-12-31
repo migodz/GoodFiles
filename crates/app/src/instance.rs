@@ -130,9 +130,14 @@ pub unsafe fn received(l: LPARAM) -> Option<Request> {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use crate::args::Location;
+
+    /// As when another copy runs.
+    pub fn held() -> Instance {
+        take(&HSTRING::from(name())).unwrap()
+    }
 
     #[test]
     fn the_name_stays_the_same_in_later_versions() {
