@@ -552,7 +552,13 @@ function NewTag({ onBack, onDone }: { onBack: () => void; onDone: (name: string)
   const [name, setName] = useState("");
   return (
     <div className={css.panel}>
-      <TextField label={t.name} value={name} onChange={setName} onSubmit={() => onDone(name)} />
+      <TextField
+        label={t.name}
+        value={name}
+        onChange={setName}
+        onSubmit={() => onDone(name)}
+        onKeyDown={(event) => event.key === "Escape" && onBack()}
+      />
       <Line>
         <Button onClick={onBack}>{t.back}</Button>
         <Button variant="primary" onClick={() => onDone(name)}>

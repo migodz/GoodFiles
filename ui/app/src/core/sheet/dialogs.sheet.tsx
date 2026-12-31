@@ -1,5 +1,5 @@
 import { Button, Dialog, RadioGroup, TextField } from "@goodfiles/kit";
-import { Copy } from "@phosphor-icons/react";
+import { Copy, Trash } from "@phosphor-icons/react";
 import { useEffect, useState } from "react";
 import { HostError } from "../bridge";
 import { confirm, Questions } from "../confirm";
@@ -304,10 +304,16 @@ export default function Dialogs() {
 }
 
 const askToRemove = (t: Texts) =>
-  confirm({ title: t.removeTitle, description: t.removeText, confirm: t.remove, danger: true });
+  confirm({
+    title: t.removeTitle,
+    description: t.removeText,
+    confirm: t.remove,
+    icon: Trash,
+    danger: true,
+  });
 
 const askToStop = (t: Texts) =>
-  confirm({ title: t.stopTitle, description: t.stopText, confirm: t.stop });
+  confirm({ title: t.stopTitle, description: t.stopText, confirm: t.stop, cancel: t.keep });
 
 interface FormProps {
   open: boolean;
