@@ -494,9 +494,11 @@ fn a_translation_has_a_limited_number_of_questions() {
         });
         world.model.room = 6_000;
         world.model.parallel = parallel;
-        let paragraphs: Vec<_> = (0..2_000)
+        // Not so long that some of it would be left out for its length.
+        let paragraphs: Vec<_> = (0..1_200)
             .map(|n| format!("Part {n} {}", "of the text ".repeat(20)) + &(n % 10).to_string())
             .collect();
+        assert!(paragraphs.iter().map(String::len).sum::<usize>() / 3 < MOST_TRANSLATED - 2_000);
         let long: Vec<_> = paragraphs.iter().map(|text| (&**text, None)).collect();
         let item = world.document("a.txt", &long);
         let (result, updates) = world.run(&[CONTENTS], |job| translate(job, &item, Some("de")));
