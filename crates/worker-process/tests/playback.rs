@@ -452,3 +452,46 @@ fn key_frames_have_addresses_and_come_from_the_cache() {
     let cover = setup.load(&cover.url.unwrap(), None);
     assert_eq!(cover.status, 200);
 }
+
+/// `Media::picture`, which `ai` will ask for.
+#[test]
+fn a_model_gets_a_picture_or_a_reason() {
+    let setup = Setup::new("model");
+    let picture = |path: &Path, size, cancel: &CancelToken| {
+        let context = setup.runtime.context();
+        let found = setup.media.picture(context, path, size, cancel);
+        found.map_err(|error| {
+            assert!(error.code == ErrorCode::InvalidRequest || error.path.is_some());
+            error.code
+        })
+    };
+    let alive = CancelToken::new();
+    for (name, kind) in [("photo.jpg", "image/jpeg"), ("photo.png", "image/png")] {
+        let found = picture(&sample(name), 4000, &alive);
+        let found = found.map(|found| (found.kind, found.bytes.is_empty()));
+        assert_eq!(found, Ok((kind, false)), "{name}");
+    }
+    let text = setup.folder.join("a.txt");
+    std::fs::write(&text, "text").unwrap();
+    for (path, size, code) in [
+        (sample("photo.jpg"), 0, ErrorCode::InvalidRequest),
+        (sample("missing.jpg"), 512, ErrorCode::NotFound),
+        (text, 512, ErrorCode::Unsupported),
+    ] {
+        assert_eq!(picture(&path, size, &alive).err(), Some(code));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Stands for contents that are only in the cloud.
+        let path = setup.copy("photo.jpg", "cloud.jpg");
+        let mode = std::fs::Permissions::from_mode(0o1000);
+        std::fs::set_permissions(&path, mode).unwrap();
+        let found = picture(&path, 512, &alive);
+        assert_eq!(found.err(), Some(ErrorCode::OnlyInCloud));
+    }
+    let given_up = CancelToken::new();
+    given_up.cancel();
+    let found = picture(&sample("photo.jpg"), 512, &given_up);
+    assert_eq!(found.err(), Some(ErrorCode::Cancelled));
+}

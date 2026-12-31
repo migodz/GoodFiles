@@ -19,6 +19,7 @@ pub mod contents;
 mod facts;
 pub mod isolated;
 mod playable;
+mod reduced;
 mod released;
 #[cfg(test)]
 mod scrolling;
@@ -38,6 +39,7 @@ use gf_contracts::{Empty, ErrorCode, ErrorInfo, FileKind, ItemRef};
 use gf_runtime::{Builder, CancelToken, Context, Result};
 use gf_worker::{Answer, Failure, FilePath, Profile, Services, Workers};
 use isolated::{Measure, Measured};
+pub use reduced::Reduced;
 pub use serve::Missing;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
