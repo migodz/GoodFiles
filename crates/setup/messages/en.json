@@ -22,7 +22,7 @@
   "repair.action": "&Repair",
 
   "newer.title": "A newer version is installed",
-  "newer.text": "Version {installed} is installed. To install version {version} from this setup, uninstall the current one first.",
+  "newer.text": "Version {installed} is installed. To install version {version}, uninstall version {installed} first.",
 
   "notice.running": "GoodFiles is running. Continuing will close it.",
 
@@ -46,14 +46,14 @@
   "done.repair": "Repair complete",
   "done.repairText": "The program files were reinstalled.",
   "done.uninstall": "Uninstall complete",
-  "done.uninstallText": "Your settings and data were kept for the next time you install it.",
-  "done.uninstallAllText": "Your settings and data were deleted too.",
-  "done.uninstallKeptText": "This folder may not belong to GoodFiles, so it was kept. Delete it yourself if you don’t need it.",
+  "done.uninstallText": "Your settings and data were kept and will be available if you reinstall GoodFiles.",
+  "done.uninstallAllText": "Your settings and data were also deleted.",
+  "done.uninstallKeptText": "This folder may not belong to GoodFiles, so it was kept. Delete it manually if you don’t need it.",
   "done.open": "&Open GoodFiles",
 
   "uninstall.title": "Uninstall GoodFiles?",
   "uninstall.text": "This removes GoodFiles and its shortcuts from this PC.",
-  "uninstall.data": "&Delete settings, tags, notes, history and cache",
+  "uninstall.data": "Also &delete settings, tags, notes, history and cache",
   "uninstall.dataText": "This can’t be undone. Your files aren’t affected.",
   "uninstall.action": "&Uninstall",
 
@@ -86,7 +86,7 @@
   "failed.install": "Can’t install GoodFiles",
   "failed.uninstall": "Can’t uninstall GoodFiles",
   "failed.data": "Can’t delete settings and data",
-  "failed.dataText": "GoodFiles was uninstalled, but this folder couldn’t be deleted completely. Delete it yourself.",
+  "failed.dataText": "GoodFiles was uninstalled, but this folder couldn’t be deleted completely. Delete it manually.",
   "failed.dataNeededText": "This copy was uninstalled. GoodFiles is also installed in this folder, so its settings and data were kept.",
   "failed.open": "Can’t open GoodFiles",
   "failed.openText": "The program didn’t start. Try again. If that doesn’t help, reinstall it.",

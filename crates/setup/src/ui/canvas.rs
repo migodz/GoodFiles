@@ -91,6 +91,7 @@ pub enum Icon {
     Close,
     Check,
     Warning,
+    Copy,
 }
 
 pub struct Canvas<'a> {
@@ -322,6 +323,14 @@ impl<'a> Canvas<'a> {
             Icon::Warning => {
                 lines(&[(128.0, 80.0), (128.0, 136.0)], 18.0, color)?;
                 self.circle((x + 128.0 * unit, y + 172.0 * unit), 12.0 * unit, color)
+            }
+            Icon::Copy => {
+                let front = [(40.0, 88.0), (168.0, 88.0), (168.0, 216.0), (40.0, 216.0)];
+                lines(&front, 16.0, color)?;
+                lines(&[front[3], front[0]], 16.0, color)?;
+                let behind = [(168.0, 168.0), (216.0, 168.0), (216.0, 40.0), (88.0, 40.0)];
+                lines(&behind, 16.0, color)?;
+                lines(&[behind[3], (88.0, 88.0)], 16.0, color)
             }
         }
     }
