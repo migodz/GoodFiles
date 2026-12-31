@@ -629,16 +629,21 @@ mod tests {
     #[test]
     fn a_request_can_wait_for_less_time_than_a_model_needs() {
         let hasty = |url| Request {
-            quiet: Some(Duration::from_millis(300)),
+            quiet: Some(Duration::from_secs(2)),
             ..post(url)
         };
+        // Windows needs some time for the first request of all, which is none of the service.
+        let http = WinHttp::default();
+        let (url, server) = serve(|stream| stream.write_all(b"HTTP/1.1 204 No\r\n\r\n").unwrap());
+        http.send(&post(url), &CancelToken::new()).unwrap();
+        server.join().unwrap();
         let began = Instant::now();
         let (url, _stop) = waiting("");
-        let error = WinHttp::default().send(&hasty(url), &CancelToken::new());
+        let error = http.send(&hasty(url), &CancelToken::new());
         assert_eq!(error.err().unwrap().os_code, Some(TIMED_OUT));
 
         let (url, _stop) = waiting("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc");
-        let response = WinHttp::default().send(&hasty(url), &CancelToken::new());
+        let response = http.send(&hasty(url), &CancelToken::new());
         let mut body = response.unwrap().body;
         let mut buffer = [0; 100];
         assert_eq!(body.read(&mut buffer).unwrap(), 3);

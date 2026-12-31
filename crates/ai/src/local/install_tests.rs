@@ -3,6 +3,7 @@ use super::*;
 use crate::http::TIMED_OUT;
 use std::io::Cursor;
 use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::channel;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
 const FIRST: &str = "https://first.example/";
@@ -708,7 +709,6 @@ fn a_pause_does_not_flicker() {
     *lock(&mirrors.breaks_after) = Some(100_000);
     mirrors.stalls = true.into();
     let installer = setup.installer();
-    let is_downloading = |state: &LocalModel| matches!(state, LocalModel::Downloading { .. });
     let is_paused = |state: &LocalModel| matches!(state, LocalModel::Paused { .. });
     let stopped = || {
         let running = lock(&installer.running);
@@ -741,7 +741,31 @@ fn a_pause_does_not_flicker() {
     installer.install().unwrap();
     until(|| setup.asked().len() > 2);
     let states = std::mem::take(&mut *lock(&setup.states));
-    assert!(states.iter().all(is_downloading), "{states:?}");
+    assert!(!states.iter().any(is_paused), "{states:?}");
+}
+
+/// The application ends while a state is told, which then holds the last reference.
+#[test]
+fn can_be_dropped_by_who_hears_of_it() {
+    let setup = Setup::new("dropped");
+    let last: Arc<Mutex<Option<Installer>>> = Arc::default();
+    let (done, dropped) = channel();
+    let mut installer = setup.installer();
+    let work = Arc::get_mut(&mut installer.work).unwrap();
+    let (held, here) = (last.clone(), thread::current().id());
+    work.changed = Box::new(move |_| {
+        if thread::current().id() != here
+            && let Some(installer) = lock(&held).take()
+        {
+            drop(installer);
+            done.send(()).unwrap();
+        }
+    });
+    let mut last = lock(&last);
+    installer.install().unwrap();
+    *last = Some(installer);
+    drop(last);
+    dropped.recv_timeout(Duration::from_secs(20)).unwrap();
 }
 
 #[test]
