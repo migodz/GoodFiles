@@ -3,15 +3,13 @@
 use crate::args::Args;
 use crate::environment;
 use crate::outbox::{Outbox, Outgoing};
+use crate::update::{Host, Updates};
 use crate::webview::Pages;
 use crate::window::Windows;
-use gf_contracts::app::{
-    CheckForUpdate, GetInfo, GetUpdateStatus, OpenWindow, PerformWindowAction, RecordPerf,
-    UpdateStatus, WindowAction,
-};
-use gf_contracts::{Empty, ErrorCode};
+use gf_contracts::Empty;
+use gf_contracts::app::{GetInfo, OpenWindow, PerformWindowAction, RecordPerf, WindowAction};
 use gf_runtime::{Builder, Module, data_folder, perf};
-use std::sync::Arc;
+use std::sync::{Arc, mpsc};
 
 pub fn run(args: Args) -> webview2_com::Result<()> {
     if std::env::var_os(PERF_LOG).is_some() {
@@ -35,10 +33,15 @@ pub fn run(args: Args) -> webview2_com::Result<()> {
 
 /// Every module of the application. Order matters only for `start` and `stop`.
 fn modules(outbox: &Arc<Outbox>) -> Builder {
+    let updates = Updates::new(Running {
+        outbox: outbox.clone(),
+    });
     Builder::new()
         .module(App {
             outbox: outbox.clone(),
+            updates: updates.clone(),
         })
+        .module(updates)
         .module(gf_settings::Settings::new(
             data_folder().join("settings.json"),
         ))
@@ -64,9 +67,31 @@ fn write_perf_log() {
     }
 }
 
-/// Windows, version and updates.
+/// For the update that wants to end the application.
+struct Running {
+    outbox: Arc<Outbox>,
+}
+
+impl Host for Running {
+    /// This build has no file operations yet.
+    fn is_busy(&self) -> bool {
+        false
+    }
+
+    fn quit(&self) -> bool {
+        let (done, result) = mpsc::sync_channel(1);
+        self.outbox.push(Outgoing::Do(Box::new(move || {
+            crate::window::quit();
+            let _ = done.send(true);
+        })));
+        result.recv().unwrap_or(false)
+    }
+}
+
+/// Windows and version.
 struct App {
     outbox: Arc<Outbox>,
+    updates: Updates,
 }
 
 impl Module for App {
@@ -77,11 +102,16 @@ impl Module for App {
     fn register(self: Arc<Self>, builder: &mut Builder) {
         builder.command::<GetInfo>(|_, _| Ok(environment::info()));
 
-        builder.command::<PerformWindowAction>(|context, params| {
-            if params.action == WindowAction::Ready {
+        let updates = self.updates.clone();
+        builder.command::<PerformWindowAction>(move |context, params| {
+            let is_ready = params.action == WindowAction::Ready;
+            if is_ready {
                 perf::mark("app:ready");
             }
             context.on_window_thread(move |window| crate::window::act(window, params.action))?;
+            if is_ready {
+                updates.begin(context);
+            }
             Ok(Empty {})
         });
 
@@ -103,9 +133,60 @@ impl Module for App {
             }
             Ok(Empty {})
         });
+    }
+}
 
-        // Updates are not part of this build yet.
-        builder.command::<GetUpdateStatus>(|_, _| Ok(UpdateStatus::Idle));
-        builder.command::<CheckForUpdate>(|_, _| Err(ErrorCode::Unavailable.into()));
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gf_contracts::app::WindowActionParams;
+    use gf_runtime::{EventData, Sink, WindowId, WindowTask};
+
+    struct Page;
+
+    impl Sink for Page {
+        fn event(&self, _to: Option<WindowId>, _name: &'static str, _data: EventData) {}
+        fn frame(&self, _to: WindowId, _bytes: Vec<u8>) {}
+        fn run(&self, _on: WindowId, task: WindowTask) {
+            task(0);
+        }
+    }
+
+    #[test]
+    fn updates_begin_after_the_first_drawing() {
+        let outbox = Arc::new(Outbox::default());
+        let updates = Updates::new(Running {
+            outbox: outbox.clone(),
+        });
+        let app = App {
+            outbox,
+            updates: updates.clone(),
+        };
+        let runtime = Builder::new().module(app).build(Arc::new(Page));
+        let act = |action| {
+            let params = WindowActionParams { action };
+            let context = runtime.context();
+            context.call::<PerformWindowAction>(params).unwrap();
+        };
+        act(WindowAction::Minimize);
+        assert!(!updates.has_begun());
+        act(WindowAction::Ready);
+        assert!(updates.has_begun());
+    }
+
+    #[test]
+    fn the_window_thread_ends_the_application_for_an_update() {
+        let outbox = Arc::new(Outbox::default());
+        let running = Running {
+            outbox: outbox.clone(),
+        };
+        let request = std::thread::spawn(move || running.quit());
+        let task = std::iter::repeat_with(|| outbox.next()).flatten().next();
+        assert!(!request.is_finished());
+        let Some(Outgoing::Do(task)) = task else {
+            panic!("nothing for the window thread");
+        };
+        task();
+        assert!(request.join().unwrap());
     }
 }

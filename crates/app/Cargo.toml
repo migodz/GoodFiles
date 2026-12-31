@@ -16,6 +16,7 @@ path = "src/main.rs"
 gf-ai.workspace = true
 gf-browse.workspace = true
 gf-contracts.workspace = true
+gf-install.workspace = true
 gf-library.workspace = true
 gf-mcp.workspace = true
 gf-media.workspace = true
@@ -24,6 +25,7 @@ gf-runtime.workspace = true
 gf-search.workspace = true
 gf-settings.workspace = true
 gf-shell.workspace = true
+gf-updater.workspace = true
 serde_json.workspace = true
 
 [target.'cfg(windows)'.dependencies]
@@ -45,6 +47,9 @@ windows = { workspace = true, features = [
   "Win32_UI_Shell",
   "Win32_UI_WindowsAndMessaging",
 ] }
+
+[dev-dependencies]
+semver.workspace = true
 
 [lints]
 workspace = true

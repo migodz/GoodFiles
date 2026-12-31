@@ -416,6 +416,14 @@ fn await_start(passed: f64) -> Wait {
     )
 }
 
+/// Closes every window, which ends the application. Call on the window thread.
+pub fn quit() {
+    for window in windows().iter().flat_map(|windows| windows.all()) {
+        // SAFETY: a plain call on a window of this thread.
+        let _ = unsafe { DestroyWindow(window.handle) };
+    }
+}
+
 /// Opens one more window. Call on the window thread.
 pub fn open_another(folder: Option<&str>) {
     if let Some(windows) = windows()
@@ -998,6 +1006,16 @@ mod tests {
         // SAFETY: a plain call on a window of this thread.
         unsafe { DestroyWindow(window.handle) }.unwrap();
         assert!(window.wait.borrow().is_none());
+    }
+
+    #[test]
+    fn an_update_closes_all_windows() {
+        let first = Rc::new(window());
+        let windows = windows_with(&first, true);
+        windows.open(None).unwrap();
+        quit();
+        assert!(windows.all().is_empty());
+        assert!(windows.run().is_ok());
     }
 
     /// The box with the error runs a message loop, in which a window that is still there would

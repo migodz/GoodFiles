@@ -8,6 +8,8 @@ mod app;
 mod environment;
 #[cfg(windows)]
 mod outbox;
+#[cfg(any(windows, test))]
+mod update;
 #[cfg(windows)]
 mod webview;
 #[cfg(windows)]
