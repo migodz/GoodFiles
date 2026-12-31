@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { create } from "zustand";
 import { call, HostError } from "../../core/bridge";
 import { useText } from "../../core/environment";
-import { showError, showNotice } from "../../core/notice";
+import { notify, showError } from "../../core/notice";
 import css from "./global-shortcut.module.css";
 import { Recorder } from "./recorder";
 import type { Problem } from "./recording";
@@ -130,7 +130,7 @@ export function GlobalShortcut({ name }: { name: string }) {
                 else stop(row.current?.contains(document.activeElement) ?? false);
               }
               // Somebody has gone on, and no longer looks here.
-              else if (refused) showNotice({ kind: "error", text: messages[refused] });
+              else if (refused) notify({ kind: "error", text: messages[refused] });
               return refused;
             }}
           />

@@ -1,15 +1,23 @@
 // What the host knows about single files and folders, shared by the pages that show cards.
 import type { ErrorCode, FolderSummary, ItemDetails, VisualInfo } from "@goodfiles/contracts";
 import { call, HostError } from "../../core/bridge";
+import { askUntil } from "../../core/requests";
 import { createLookup } from "./lookup";
 import { pathKey, rootOf } from "./paths";
 
 /** The picture of a file. Without one, its type icon stays. */
 export const visuals = createLookup<VisualInfo>({
   group: rootOf,
-  ask: async (paths) =>
-    (await call("media.visuals", { items: paths.map((path) => ({ kind: "path", path })) })).items,
-  failed: () => ({ url: null, width: 0, height: 0, durationMs: null }),
+  ask: async (paths, left) => {
+    const items = paths.map((path) => ({ kind: "path" as const, path }));
+    const found = await askUntil(
+      left,
+      (request) => call("media.visuals", { items, request }),
+      (request) => call("media.cancelPreview", { request }),
+    );
+    return found.items;
+  },
+  failed: () => ({ url: null, width: 0, height: 0, durationMs: null, approximate: false }),
 });
 
 /** Whether a file is still there. Unknown when that cannot be found out. */

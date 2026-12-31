@@ -126,7 +126,7 @@ test("Delete removes only the records, and they can be brought back", async ({ p
   await expect(heading(page, "今天")).toContainText("1");
   await expect(page.getByText("41 个项目")).toHaveCount(0);
   await expect(page.getByText("40 个项目，过去 30 天")).toBeVisible();
-  await page.getByRole("button", { name: "撤销" }).click();
+  await page.getByRole("button", { name: "撤销" }).last().click();
   await expect(row(page, "会议纪要")).toContainText("09:12");
   await expect(page.getByText("已将 1 个项目恢复到列表")).toBeAttached();
   await expect(grid(page)).toBeFocused();

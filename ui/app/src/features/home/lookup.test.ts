@@ -5,7 +5,9 @@ beforeEach(() => void vi.useFakeTimers());
 afterEach(() => void vi.useRealTimers());
 
 const setup = () => {
-  const ask = vi.fn(async (paths: readonly string[]) => paths.map((path) => path.length));
+  const ask = vi.fn(async (paths: readonly string[], _left: AbortSignal) =>
+    paths.map((path) => path.length),
+  );
   return { ask, lookup: createLookup({ ask, group: (path) => path[0] ?? "" }) };
 };
 
@@ -13,7 +15,7 @@ test("what is wanted together is asked for together, divided by place", async ()
   const { ask, lookup } = setup();
   for (const path of ["C1", "C22", "D1", "C1"]) lookup.want(path);
   await vi.runAllTimersAsync();
-  expect(ask.mock.calls).toEqual([[["C1", "C22"]], [["D1"]]]);
+  expect(ask.mock.calls.map(([paths]) => paths)).toEqual([["C1", "C22"], ["D1"]]);
   expect(lookup.answers.getState().C22).toBe(3);
 });
 
@@ -26,7 +28,7 @@ test("what was only scrolled past is not asked for", async () => {
   await vi.advanceTimersByTimeAsync(50);
   leave();
   await vi.runAllTimersAsync();
-  expect(ask.mock.calls).toEqual([[["C1"]], [["C3"]]]);
+  expect(ask.mock.calls.map(([paths]) => paths)).toEqual([["C1"], ["C3"]]);
 });
 
 test("an answer is used until it is renewed, and stays meanwhile", async () => {
@@ -37,6 +39,7 @@ test("an answer is used until it is renewed, and stays meanwhile", async () => {
   await vi.runAllTimersAsync();
   expect(ask).toHaveBeenCalledTimes(1);
   lookup.renew();
+  expect(ask.mock.calls[0]?.[1].aborted).toBe(true);
   expect(lookup.answers.getState().C1).toBe(2);
   lookup.want("C1");
   await vi.runAllTimersAsync();

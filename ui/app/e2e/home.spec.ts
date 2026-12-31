@@ -11,7 +11,7 @@ const files = (page: Page) => page.getByRole("listbox", { name: "最近使用" }
 const folders = (page: Page) =>
   page.getByRole("listbox", { name: "常用文件夹" }).getByRole("option");
 const locations = (page: Page) => page.getByRole("listbox", { name: "位置" }).getByRole("option");
-const notice = (page: Page) => page.getByRole("status").filter({ hasText: "已从列表中移除" });
+const notice = (page: Page) => page.getByRole("log").filter({ hasText: "已从列表中移除" });
 const title = (page: Page, name: string) => page.getByRole("heading", { level: 1, name });
 const scrollTop = (page: Page) =>
   page.evaluate(() => document.querySelector("main [data-scroll-area]")?.scrollTop ?? 0);

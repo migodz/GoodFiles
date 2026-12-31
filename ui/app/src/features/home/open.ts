@@ -1,7 +1,7 @@
 // What can be done with files and folders that stand on a page outside of their own folder.
 import { call } from "../../core/bridge";
 import { folderName, navigate, useNavigation } from "../../core/navigation";
-import { showNotice } from "../../core/notice";
+import { notify } from "../../core/notice";
 import { parentFolder } from "../command-bar/place-text";
 import { select, useFolder } from "../folder/store";
 import { announce } from "./announcer";
@@ -68,10 +68,10 @@ export async function forget(paths: readonly string[]): Promise<void> {
     await call("library.restoreRecent", { forgotten });
     announce("home.restored", { count });
   };
-  showNotice({
+  notify({
     kind: "success",
     text: "home.removed",
     values: { count },
-    ...(forgotten !== null && { action: { label: "home.undo", run: restore } }),
+    ...(forgotten !== null && { action: { text: "home.undo", run: restore } }),
   });
 }

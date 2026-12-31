@@ -519,6 +519,46 @@ test("the keyboard keeps its place until the pointer is really moved", async ({ 
   await expect(menu(page, "打开方式")).toHaveCount(0);
 });
 
+test("a tremor after a key changes nothing, in the menu or at its edge", async ({ page }) => {
+  await button(page, "新建").click();
+  const { x, y } = await centre(page, "文本文档");
+  await page.mouse.move(x, y, { steps: 3 });
+  await expect(item(page, "文本文档")).toHaveAttribute("data-active");
+  await page.keyboard.press("ArrowUp");
+  const above = item(page, "文件夹");
+  await expect(above).toHaveAttribute("data-active");
+  await page.mouse.move(x + 3, y);
+  await expect(above).toHaveAttribute("data-active");
+  await page.mouse.move(x + 8, y);
+  await expect(item(page, "文本文档")).toHaveAttribute("data-active");
+
+  const box = await menu(page, "新建").boundingBox();
+  if (!box) throw new Error("No menu");
+  await page.mouse.move(box.x + box.width - 2, y);
+  await page.keyboard.press("ArrowUp");
+  await page.mouse.move(box.x + box.width + 1, y);
+  await expect(above).toHaveAttribute("data-active");
+  await page.mouse.move(box.x + box.width + 20, y);
+  await expect(menu(page, "新建").locator("[data-active]")).toHaveCount(1);
+});
+
+test("a key that is only held down does not take over from the mouse", async ({ page }) => {
+  await button(page, "新建").click();
+  const { x, y } = await centre(page, "文本文档");
+  await page.mouse.move(x, y, { steps: 3 });
+  for (const key of ["Shift", "Control", "Alt"]) await page.keyboard.press(key);
+  const active = item(page, "文本文档");
+  await expect(active).toHaveAttribute("data-active");
+  await expect(active).not.toHaveAttribute("data-ring");
+  await page.mouse.click(700, 600);
+  await expect(menu(page, "新建")).toHaveCount(0);
+  // Nor does it count as the last thing that was done.
+  await page.keyboard.down("Shift");
+  await button(page, "新建").dispatchEvent("click");
+  await page.keyboard.up("Shift");
+  await expect(menu(page, "新建").locator("[data-active]")).toHaveCount(0);
+});
+
 test("both arrows open a list", async ({ page }) => {
   const list = page.getByRole("listbox", { name: "语言" });
   for (const key of ["ArrowUp", "Alt+ArrowDown"]) {

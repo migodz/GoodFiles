@@ -21,6 +21,7 @@ const photograph = (name: string): VisualInfo => ({
   width: 600,
   height: 400,
   durationMs: null,
+  approximate: false,
 });
 
 /** What is added to the address is not part of the picture. */
@@ -31,6 +32,7 @@ const drawing = (width: number, height: number, content: string): VisualInfo => 
   width,
   height,
   durationMs: null,
+  approximate: false,
 });
 
 function pageOf(title: string, lines: readonly string[]): VisualInfo {
@@ -302,7 +304,7 @@ const handlers = {
   "media.visuals": ({ items }) => {
     const known = items.map((item) => (item.kind === "path" ? sampleOf(item.path) : undefined));
     if (known.some((sample) => !sample) && rows === 0) return undefined;
-    const none = { url: null, width: 0, height: 0, durationMs: null };
+    const none = { url: null, width: 0, height: 0, durationMs: null, approximate: false };
     return { items: known.map((sample) => sample?.visual ?? none) };
   },
   "shell.open": ({ items: [item] }) => {

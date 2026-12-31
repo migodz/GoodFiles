@@ -11,8 +11,11 @@ const MOST_AT_ONCE = 60;
 const KEPT = 500;
 
 interface Options<T> {
-  /** Same order as `paths`. Rejected when nothing could be found out. */
-  ask: (paths: readonly string[]) => Promise<readonly T[]>;
+  /**
+   * Same order as `paths`. Rejected when nothing could be found out. After `left`, nobody
+   * waits for it any more.
+   */
+  ask: (paths: readonly string[], left: AbortSignal) => Promise<readonly T[]>;
   /** Paths with the same group are asked for together, so one slow place delays only its own. */
   group: (path: string) => string;
   /** Stands for an answer that failed. Without it, there is none. */
@@ -33,13 +36,14 @@ export function createLookup<T>({ ask, group, failed }: Options<T>): Lookup<T> {
   /** How many on screen wait for a path. */
   const waiting = new Map<string, number>();
   let asked = new Set<string>();
+  let leave = new AbortController();
   let planned = false;
   let last = Number.NEGATIVE_INFINITY;
 
   const send = async (paths: readonly string[], round: Set<string>) => {
     let answers: readonly T[] = [];
     try {
-      answers = await ask(paths);
+      answers = await ask(paths, leave.signal);
     } catch (error) {
       if (failed) answers = paths.map(() => failed(error));
     }
@@ -78,6 +82,8 @@ export function createLookup<T>({ ask, group, failed }: Options<T>): Lookup<T> {
     want,
     renew() {
       asked = new Set();
+      leave.abort();
+      leave = new AbortController();
       if (Object.keys(store.getState()).length > KEPT) store.setState({}, true);
     },
   };
