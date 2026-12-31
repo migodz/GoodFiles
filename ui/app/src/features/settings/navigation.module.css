@@ -1,0 +1,146 @@
+.navigation {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 228px;
+  padding: 18px 12px;
+  border-right: 1px solid var(--line);
+  background: var(--surface-sidebar);
+}
+
+.title {
+  flex: none;
+  margin: 0;
+  padding: 0 8px;
+  font-size: var(--text-size-heading);
+  font-weight: 600;
+  line-height: 20px;
+}
+
+.search {
+  flex: none;
+  margin: 13px 0;
+}
+
+.empty {
+  flex: none;
+  margin: 0;
+  padding: 0 8px;
+  overflow-wrap: anywhere;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+/* Room for the rings around what has the keyboard. */
+.scroll {
+  margin: -4px;
+  padding: 4px;
+  height: calc(100% + 8px);
+}
+
+.list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.item {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 32px;
+  padding: 0 8px;
+  gap: 9px;
+  border-radius: var(--radius-row);
+  color: var(--text-secondary);
+  font-weight: 500;
+  text-align: start;
+}
+
+.item:hover {
+  background: var(--surface-hover);
+}
+
+.item:active,
+.item[aria-selected="true"] {
+  background: var(--surface-selected);
+}
+
+.item[aria-selected="true"] {
+  color: var(--text-primary);
+  font-weight: 600;
+}
+
+.item svg {
+  flex: none;
+}
+
+.label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.gap {
+  flex: none;
+  height: 14px;
+}
+
+.result {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  justify-content: center;
+  height: 52px;
+  padding: 0 8px;
+  border-radius: var(--radius-row);
+  font-weight: 500;
+}
+
+.result:hover {
+  background: var(--surface-hover);
+}
+
+.result[aria-selected="true"] {
+  background: var(--surface-selected);
+}
+
+.result mark {
+  border-radius: var(--radius-marquee);
+  background: var(--match);
+  color: var(--match-text);
+}
+
+.where {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-weight: 400;
+  line-height: 18px;
+}
+
+.version {
+  flex: none;
+  margin: 0;
+  padding: 8px 8px 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+@media (max-height: 799px) {
+  .item {
+    height: 29px;
+  }
+}
+
+/* The colours there keep the transparency from above, which nobody could read. */
+@media (forced-colors: active) {
+  .result mark {
+    background: Highlight;
+    color: HighlightText;
+    forced-color-adjust: none;
+  }
+}

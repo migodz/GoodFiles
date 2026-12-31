@@ -1,0 +1,94 @@
+.picture {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: hidden;
+  border-radius: inherit;
+  background: var(--surface-content);
+  /* Where the colours show something, high contrast must not replace them. */
+  forced-color-adjust: none;
+}
+
+/* The lighter half ends below the darker one, so that it does not shine out at the corners. */
+.picture[data-half="light"] {
+  clip-path: polygon(0 0, 60% 0, 44% 100%, 0 100%);
+}
+
+.picture[data-half="dark"] {
+  clip-path: polygon(58% 0, 100% 0, 100% 100%, 42% 100%);
+}
+
+.sidebar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: 26%;
+  padding: 12px 0 0 10px;
+  gap: 8px;
+  overflow: hidden;
+  background: var(--surface-sidebar);
+}
+
+.line {
+  flex: none;
+  height: 3.5px;
+  border-radius: 2px;
+  background: var(--text-tertiary);
+  opacity: 0.45;
+}
+
+.content {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  padding: 14px 0 0 14px;
+  gap: 7px;
+  overflow: hidden;
+}
+
+.content .line {
+  opacity: 0.5;
+}
+
+.title {
+  flex: none;
+  width: 52px;
+  height: 8px;
+  margin-bottom: 10px;
+  border-radius: 3px;
+  background: var(--text-primary);
+}
+
+.file {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.icon {
+  flex: none;
+  width: 7px;
+  height: 8px;
+  border-radius: 2px;
+  background: var(--folder-icon-back-top);
+}
+
+.preview {
+  flex: none;
+  width: 29%;
+  margin: 9px 7px 7px 0;
+  padding: 6px;
+  border-radius: 7px;
+  background: var(--surface-raised);
+  box-shadow:
+    0 0 0 1px var(--ring),
+    0 4px 10px rgb(0 0 0 / 12%);
+}
+
+.preview img {
+  display: block;
+  width: 100%;
+  height: 36px;
+  border-radius: 4px;
+  object-fit: cover;
+}
