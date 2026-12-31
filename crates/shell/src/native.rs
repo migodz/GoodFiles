@@ -1,12 +1,16 @@
 //! Small helpers around the text and the handles of Windows.
 
 use std::ffi::OsString;
+use std::fs::File;
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
+use std::os::windows::io::AsRawHandle;
 use std::path::{Component, Path, PathBuf, Prefix};
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
 use windows::Win32::Storage::FileSystem::{
-    CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE,
-    OPEN_EXISTING,
+    BY_HANDLE_FILE_INFORMATION, CreateFileW, FILE_ATTRIBUTE_OFFLINE,
+    FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS, FILE_ATTRIBUTE_RECALL_ON_OPEN, FILE_FLAGS_AND_ATTRIBUTES,
+    FILE_ID_INFO, FILE_SHARE_DELETE, FILE_SHARE_READ, FILE_SHARE_WRITE, FileIdInfo,
+    GetFileInformationByHandle, GetFileInformationByHandleEx, OPEN_EXISTING,
 };
 use windows::core::HSTRING;
 
@@ -35,6 +39,63 @@ impl Handle {
         let share = FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE;
         // SAFETY: the text lives until the call returns.
         unsafe { CreateFileW(path, access, share, None, OPEN_EXISTING, flags, None) }.map(Self)
+    }
+}
+
+/// Tells a file or folder from all others, whatever its name is. It stays while the file is
+/// renamed on its volume; drives with FAT give a new one by that.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+pub struct Identity {
+    pub volume: u64,
+    /// 0 where the file system does not say.
+    pub file: u128,
+}
+
+impl Identity {
+    pub fn of(file: &File) -> Self {
+        let handle = HANDLE(file.as_raw_handle());
+        let mut info = FILE_ID_INFO::default();
+        // SAFETY: `info` lives until the call returns, and its size is passed.
+        let asked = unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileIdInfo,
+                (&raw mut info).cast(),
+                size_of::<FILE_ID_INFO>() as u32,
+            )
+        };
+        if asked.is_ok() {
+            return Self {
+                volume: info.VolumeSerialNumber,
+                file: u128::from_le_bytes(info.FileId.Identifier),
+            };
+        }
+        // FAT and most servers know only the short form.
+        let mut info = BY_HANDLE_FILE_INFORMATION::default();
+        // SAFETY: `info` lives until the call returns.
+        if unsafe { GetFileInformationByHandle(handle, &mut info) }.is_err() {
+            return Self::default();
+        }
+        Self {
+            volume: info.dwVolumeSerialNumber.into(),
+            file: u128::from(info.nFileIndexHigh) << 32 | u128::from(info.nFileIndexLow),
+        }
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.file != 0
+    }
+
+    pub fn write(&self) -> String {
+        format!("{:x} {:x}", self.volume, self.file)
+    }
+
+    pub fn read(text: &str) -> Option<Self> {
+        let (volume, file) = text.split_once(' ')?;
+        Some(Self {
+            volume: u64::from_str_radix(volume, 16).ok()?,
+            file: u128::from_str_radix(file, 16).ok()?,
+        })
     }
 }
 
@@ -96,6 +157,14 @@ pub fn whole_drive(path: &Path) -> Option<char> {
 pub fn path(buffer: &[u16]) -> PathBuf {
     let end = buffer.iter().position(|&unit| unit == 0);
     OsString::from_wide(&buffer[..end.unwrap_or(buffer.len())]).into()
+}
+
+/// Reading such a file would download it first.
+pub fn only_online(attributes: u32) -> bool {
+    let online = FILE_ATTRIBUTE_OFFLINE
+        | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+        | FILE_ATTRIBUTE_RECALL_ON_OPEN;
+    attributes & online.0 != 0
 }
 
 #[cfg(test)]

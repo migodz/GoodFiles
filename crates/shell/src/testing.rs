@@ -73,6 +73,16 @@ pub fn windows_only(what: &str) -> bool {
     !on_wine()
 }
 
+/// A link to a folder, for which nobody needs special rights.
+pub fn junction(link: &Path, target: &Path) {
+    let made = std::process::Command::new("cmd")
+        .args(["/c", "mklink", "/J"])
+        .args([link, target])
+        .output()
+        .unwrap();
+    assert!(made.status.success(), "{made:?}");
+}
+
 impl Drop for Folder {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
