@@ -14,6 +14,7 @@ use super::mailbox::{Mailbox, WM_NEWS};
 use super::messages::{Language, Messages};
 use super::model::{Action, Model, Screen};
 use super::pixels::direct2d;
+use super::reached;
 use super::scene::{Around, Scene, Spot, close_button, minimize_button};
 use super::state::{Hint, State};
 use super::surface::Surface;
@@ -110,6 +111,7 @@ pub fn run(work: Arc<dyn Work>, arguments: &Arguments) -> Result<u8> {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         OleInitialize(None)?;
     }
+    reached("com");
     let window = Window::open(work, arguments)?;
     window.show();
     window.run();
@@ -182,6 +184,7 @@ impl Window {
             "window.install"
         });
         let (instance, handle) = create(title)?;
+        reached("window");
         let mailbox = Mailbox::new(handle);
         // Both go on while this thread prepares the rest.
         {
@@ -190,6 +193,7 @@ impl Window {
             std::thread::spawn(move || {
                 let start = catch_unwind(AssertUnwindSafe(|| work.start()));
                 let start = start.unwrap_or_else(|_| Err(unexpected()));
+                reached("state");
                 let folder = wanted.map(|folder| work.folder_in(&folder));
                 mailbox.put(|inbox| {
                     inbox.started = Some(start);
@@ -206,14 +210,19 @@ impl Window {
             theme,
         );
 
+        reached("theme");
         let fonts = Fonts::new(language)?;
+        reached("fonts");
         let view = model.view();
         let layout = Layout::new(&view, &fonts)?;
         let state = State::new(model, view, layout, Some(theme));
+        reached("layout");
+        let direct2d = direct2d()?;
+        reached("direct2d");
         let window = Rc::new(Self {
             handle,
             folder: RefCell::new(folder),
-            direct2d: direct2d()?,
+            direct2d,
             fonts,
             work,
             mailbox,
@@ -251,6 +260,7 @@ impl Window {
             .collect::<Result<Vec<_>>>()?;
         window.announce(&controls);
         *window.controls.borrow_mut() = controls;
+        reached("controls");
         super::icon::set(handle, instance);
         window.apply_theme();
         window.place(None);
@@ -267,13 +277,16 @@ impl Window {
     }
 
     fn show(&self) {
+        reached("window complete");
         self.wait_for_page();
+        reached("page");
         // SAFETY: plain calls on the window of this thread.
         unsafe {
             // It appears together with its picture, not empty.
             self.attribute(DWMWA_CLOAK, &BOOL(1));
             let _ = ShowWindow(self.handle, SW_SHOWNORMAL);
             self.draw_now();
+            reached("picture");
             self.attribute(DWMWA_CLOAK, &BOOL(0));
             let _ = SetForegroundWindow(self.handle);
         }
@@ -1304,6 +1317,7 @@ fn paint(folder: &mut Folder, mailbox: &Mailbox, scale: f32, theme: Theme) {
     std::thread::spawn(move || {
         // Without the picture the window still works.
         if let Ok(layers) = Layers::paint(scale, &theme) {
+            reached("folder");
             mailbox.put(|inbox| inbox.layers = Some(layers));
         }
     });

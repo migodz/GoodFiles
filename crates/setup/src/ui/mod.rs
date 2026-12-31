@@ -52,3 +52,14 @@ mod window;
 
 #[cfg(windows)]
 pub use window::run;
+
+/// For `--measure`: `step` of the start is over, on any thread.
+#[cfg(windows)]
+#[cfg_attr(
+    not(any(debug_assertions, feature = "simulate")),
+    expect(unused_variables, reason = "nothing measures")
+)]
+pub fn reached(step: &'static str) {
+    #[cfg(any(debug_assertions, feature = "simulate"))]
+    measure::reached(step);
+}

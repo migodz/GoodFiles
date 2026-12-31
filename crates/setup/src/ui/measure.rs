@@ -3,6 +3,7 @@
 
 use serde_json::{Value, json};
 use std::path::PathBuf;
+use std::sync::{Mutex, PoisonError};
 use windows::Win32::Foundation::{FILETIME, HWND};
 use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, VREFRESH};
 use windows::Win32::System::SystemInformation::GetSystemTimePreciseAsFileTime;
@@ -10,6 +11,18 @@ use windows::Win32::System::Threading::{GetCurrentProcess, GetProcessTimes};
 
 /// An animation of a page is over by then.
 const TURN: f64 = 400.0;
+
+/// What the start of the window consists of, with the time when each step was over.
+static STEPS: Mutex<Vec<(&str, f64)>> = Mutex::new(Vec::new());
+
+/// `step` of the start is over, on any thread.
+pub fn reached(step: &'static str) {
+    let now = since_start();
+    let mut steps = STEPS.lock().unwrap_or_else(PoisonError::into_inner);
+    if steps.iter().all(|(known, _)| *known != step) {
+        steps.push((step, now));
+    }
+}
 
 pub struct Measure {
     file: PathBuf,
@@ -25,6 +38,8 @@ struct Picture {
     /// While one page follows another, not only the progress.
     turns: bool,
     drawing: f64,
+    /// For Windows to show it.
+    waiting: f64,
     /// Since the picture before.
     interval: Option<f64>,
 }
@@ -55,6 +70,7 @@ impl Measure {
         self.pictures.push(Picture {
             turns: start - turned < TURN,
             drawing: drawn - start,
+            waiting: end - drawn,
             interval: self.last.map(|last| end - last),
         });
         self.last = Some(end);
@@ -73,12 +89,18 @@ impl Measure {
             ReleaseDC(Some(window), screen);
             refresh
         };
+        let steps = STEPS.lock().unwrap_or_else(PoisonError::into_inner);
+        let steps: Vec<_> = steps
+            .iter()
+            .map(|(step, at)| json!({ "step": step, "ms": round(*at) }))
+            .collect();
         let result = json!({
             "optimized": !cfg!(debug_assertions),
             "scale": scale,
             "refreshHz": refresh,
             "startToFirstFrameMs": round(self.first_frame),
             "startToFirstPageMs": self.first_page.map(round),
+            "start": steps,
             "turns": self.summary(|picture| picture.turns),
             "progress": self.summary(|picture| !picture.turns),
         });
@@ -99,6 +121,7 @@ impl Measure {
         json!({
             "intervalMs": of(|picture| picture.interval),
             "drawingMs": of(|picture| Some(picture.drawing)),
+            "waitingMs": of(|picture| Some(picture.waiting)),
         })
     }
 }

@@ -26,6 +26,7 @@ fn run(mut args: Vec<OsString>) -> u8 {
     use ui::arguments::Arguments;
     use ui::work::Work;
 
+    ui::reached("main");
     if only_system_libraries().is_err() {
         return FAILURE;
     }
