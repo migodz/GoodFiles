@@ -867,6 +867,17 @@ fn a_late_answer_is_not_asked_for_again() {
         ErrorCode::Network
     );
     assert_eq!(*http.0.lock().unwrap(), 1);
+
+    // Neither is a recording sent again, which may cost as much again.
+    let mut service = connect(&setup_of("openai"), http.clone()).unwrap();
+    service.pause = Duration::from_millis(1);
+    let sound = crate::model::Sound {
+        wav: b"wav",
+        base64: "d2F2",
+    };
+    let heard = service.listen(&sound, &CancelToken::new());
+    assert_eq!(heard.unwrap_err().code, ErrorCode::Network);
+    assert_eq!(*http.0.lock().unwrap(), 2);
 }
 
 /// <https://ai.google.dev/gemini-api/docs/api-errors> and

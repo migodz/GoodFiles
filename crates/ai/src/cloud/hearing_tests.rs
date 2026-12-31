@@ -137,6 +137,11 @@ fn every_form_of_times_is_read() {
     ]});
     assert_eq!(answer("gemini", steps), [at(100.0, 400.0, "Yes. No")]);
 
+    // Empty lists say nothing.
+    let segments = json!({"text": "a", "words": [], "segments": [
+        {"start": 1, "end": 2, "text": "a"},
+    ]});
+    assert_eq!(answer("mistral", segments), [at(1_000.0, 2_000.0, "a")]);
     // No times at all.
     for body in [
         json!({"text": "a"}),

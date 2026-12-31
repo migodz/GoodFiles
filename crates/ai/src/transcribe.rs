@@ -5,7 +5,7 @@
 //! repetitions are cut.
 
 use crate::asking::line;
-use crate::job::Job;
+use crate::job::{Item, Job};
 use crate::model::{Heard, Sound};
 use crate::transcripts::{Recording, Transcripts};
 use gf_contracts::ai::{AiUpdate, ModelPlace, SpokenText, Transcript};
@@ -52,13 +52,58 @@ pub fn transcribe(
         job.wait(move |_: &Context| Recording::at(&path, &closed), || {})
     };
     let recording = look()?;
-    let mut segments: Vec<SpokenText> = vec![];
-    let mut start = 0.0;
-    let truncated = loop {
-        let sound = job.sound(&item, start, PART_MS)?;
-        if look()? != recording {
-            return Err(ErrorCode::Changed.into());
+    // What an attempt that failed has paid for already.
+    let mut begun = kept.begun(&recording, place).unwrap_or_default();
+    if !begun.segments.is_empty() {
+        let segments = begun.segments.clone();
+        (job.report)(AiUpdate::Transcript { segments });
+    }
+    let unchanged = || {
+        let same = look()? == recording;
+        if same {
+            Ok(())
+        } else {
+            Err(ErrorCode::Changed.into())
         }
+    };
+    let truncated = match go_on(job, &item, &unchanged, &mut begun) {
+        Ok(truncated) => truncated,
+        Err(error) => {
+            use ErrorCode::{Network, QuotaExceeded, RateLimited, Unauthorized};
+            if [Network, QuotaExceeded, RateLimited, Unauthorized].contains(&error.code) {
+                kept.remember(recording, place, begun);
+            }
+            return Err(error);
+        }
+    };
+    let transcript = Transcript {
+        place,
+        segments: begun.segments,
+        until_ms: truncated.then_some(begun.start),
+    };
+    let kept = kept.clone();
+    job.wait(move |_| kept.keep(&recording, &transcript), || {})?;
+    Ok(truncated)
+}
+
+/// What is written down of a recording, up to `start`.
+#[derive(Default)]
+pub struct Begun {
+    segments: Vec<SpokenText>,
+    start: f64,
+}
+
+/// Returns whether the recording is longer than what was written down.
+fn go_on(
+    job: &Job,
+    item: &Item,
+    unchanged: &dyn Fn() -> Result<()>,
+    begun: &mut Begun,
+) -> Result<bool> {
+    loop {
+        let start = begun.start;
+        let sound = job.sound(item, start, PART_MS)?;
+        unchanged()?;
         let end = sound.end_ms;
         // `>` is false for what is no number.
         if !(end > start && end <= start + PART_MS + 1.0 && sound.total_ms >= end) {
@@ -71,31 +116,24 @@ pub fn transcribe(
                 wav: &wav,
                 base64: &sound.data,
             })?;
-            let new = arrange(heard, start, end, &loud, &segments);
+            let new = arrange(heard, start, end, &loud, &begun.segments);
             if !new.is_empty() {
-                segments.extend_from_slice(&new);
+                begun.segments.extend_from_slice(&new);
                 (job.report)(AiUpdate::Transcript { segments: new });
             }
         }
-        start = end;
-        if start >= sound.total_ms {
-            break false;
+        begun.start = end;
+        if end >= sound.total_ms {
+            return Ok(false);
         }
-        if start >= LONGEST_MS {
-            break true;
+        if end >= LONGEST_MS {
+            return Ok(true);
         }
-    };
-    let transcript = Transcript {
-        place,
-        segments,
-        until_ms: truncated.then_some(start),
-    };
-    let kept = kept.clone();
-    job.wait(move |_| kept.keep(&recording, &transcript), || {})?;
-    Ok(truncated)
+    }
 }
 
-/// Puts what was heard between `start` and `end` in order, so that nothing overlaps. `before` is what was said until then.
+/// Puts what was heard between `start` and `end` in order, so that nothing overlaps. `before` is
+/// what was said until then.
 fn arrange(
     heard: Vec<Heard>,
     start: f64,

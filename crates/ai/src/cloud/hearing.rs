@@ -215,7 +215,7 @@ fn read(body: &Value) -> Option<Vec<Heard>> {
         return (body["status"] == "completed").then(|| heard.collect());
     }
     let text = body["text"].as_str()?;
-    if let Some(words) = body["words"].as_array() {
+    if let Some(words) = body["words"].as_array().filter(|words| !words.is_empty()) {
         return Some(divide(text, words.iter(), ["start", "end"]));
     }
     let segments = body["segments"].as_array().into_iter().flatten();

@@ -3,10 +3,10 @@
 use super::aloud::Aloud;
 use super::failure::{self, Failure};
 use super::hearing::Ears;
-use crate::http::{Http, Method, Request};
+use crate::http::{Http, Method, Request, TIMED_OUT};
 use crate::model::{Answer, Heard, Model, Part, Prompt, Sound};
 use crate::{schema, sse};
-use gf_contracts::ErrorCode;
+use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::{CancelToken, Result};
 use serde_json::Value;
 use std::io::{ErrorKind, Read};
@@ -361,6 +361,12 @@ pub fn read_all(mut body: impl Read, most: usize, cancel: &CancelToken) -> Resul
         match count {
             Ok(0) => return Ok(all),
             Ok(count) if all.len() + count <= most => all.extend_from_slice(&piece[..count]),
+            Err(error) if error.kind() == ErrorKind::TimedOut => {
+                return Err(ErrorInfo {
+                    os_code: Some(TIMED_OUT),
+                    ..ErrorCode::Network.into()
+                });
+            }
             _ => return Err(ErrorCode::Network.into()),
         }
     }

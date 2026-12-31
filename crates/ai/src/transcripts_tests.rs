@@ -26,13 +26,14 @@ fn get(world: &World, item: &ItemRef) -> Result<Option<Transcript>> {
     stored.map(|stored| stored.transcript)
 }
 
-/// Files of the store.
+/// Transcripts of the store.
 fn kept(world: &World) -> Vec<PathBuf> {
     let files = fs::read_dir(world.folder.join("data/transcripts"));
     files
         .into_iter()
         .flatten()
         .map(|file| file.unwrap().path())
+        .filter(|file| !file.ends_with("excluded"))
         .collect()
 }
 
@@ -187,6 +188,76 @@ fn closing_a_folder_removes_its_transcripts() {
     lock(&world.files.excluded).clear();
     assert!(get(&world, &inside).unwrap().is_none());
     assert!(get(&world, &open).unwrap().is_some());
+}
+
+#[test]
+fn a_recording_that_was_moved_into_a_closed_folder_loses_its_transcript() {
+    let world = hearing();
+    let sound = [(5_000, LOUD)];
+    let moved = world.recording("a.m4a", &sound);
+    let staying = world.recording("b.m4a", &sound);
+    let elsewhere = world.recording("c.m4a", &sound);
+    for item in [&moved, &staying, &elsewhere] {
+        heard(&world, item);
+    }
+    fs::create_dir_all(world.folder.join("private")).unwrap();
+    fs::rename(world.path("a.m4a"), world.path("private/a.m4a")).unwrap();
+    exclude(&world, "private");
+    world.until(|| kept(&world).len() == 2);
+
+    // A new start, and folders that were closed already, are no reason to look again.
+    fs::rename(world.path("c.m4a"), world.path("d.m4a")).unwrap();
+    let at = |name: &str| Recording::at(&world.folder.join(name), &Default::default()).unwrap();
+    let private = path_text(world.folder.join("private"));
+    let started = |closed: &[&str]| {
+        let store = Arc::new(Transcripts::new(world.folder.join("data/transcripts")));
+        store.close(
+            &closed
+                .iter()
+                .map(|folder| folder.to_string())
+                .collect::<Vec<_>>(),
+        );
+        store
+    };
+    world.until(|| world.folder.join("data/transcripts/excluded").exists());
+    let store = started(&[&private]);
+    assert!(store.get(&at("d.m4a")).is_some() && store.get(&at("b.m4a")).is_some());
+    // Opened and closed again while the application did not run.
+    assert!(started(&[]).get(&at("d.m4a")).is_some());
+    let store = started(&[&private]);
+    assert!(store.get(&at("b.m4a")).is_some() && store.get(&at("d.m4a")).is_none());
+}
+
+/// Nothing that was paid for is asked for again.
+#[test]
+fn another_attempt_goes_on_where_the_last_one_failed() {
+    let world = hearing();
+    let item = world.recording("a.m4a", &[(150_000, LOUD)]);
+    let count = Arc::new(AtomicUsize::new(0));
+    let hears = |fails: usize| {
+        let count = count.clone();
+        *lock(&world.net.hears) = Some(Box::new(move |_| {
+            let part = count.fetch_add(1, Ordering::SeqCst);
+            if part == fails {
+                return json!({"error": {"code": "insufficient_quota"}});
+            }
+            let text = format!("Part {part}.");
+            json!({"text": text, "segments": [{"start": 0.5, "end": 3.0, "text": text}]})
+        }));
+    };
+    hears(1);
+    let task = world.ask(transcribe(&item), &[]).unwrap();
+    assert_eq!(failed(&world.end(task)), "quotaExceeded");
+    // What is not complete is not stored.
+    assert!(get(&world, &item).unwrap().is_none() && kept(&world).is_empty());
+    let transcript = heard(&world, &item);
+    let texts: Vec<_> = transcript.segments.iter().map(|s| &*s.text).collect();
+    assert_eq!(texts, ["Part 0.", "Part 2.", "Part 3."]);
+    assert_eq!(transcript.segments[1].start_ms, 59_500.0);
+    assert_eq!(count.load(Ordering::SeqCst), 4);
+    // The next one is a new one.
+    assert_eq!(heard(&world, &item).segments.len(), 3);
+    assert_eq!(count.load(Ordering::SeqCst), 7);
 }
 
 /// What the module learns first may be old, and is no reason to read anything.

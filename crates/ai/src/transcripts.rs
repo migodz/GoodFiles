@@ -5,8 +5,9 @@
 
 use crate::lock;
 use crate::plans::identity::{Identity, nanoseconds};
+use crate::transcribe::Begun;
 use gf_access::Closed;
-use gf_contracts::ai::Transcript;
+use gf_contracts::ai::{ModelPlace, Transcript};
 use gf_contracts::path::path_from_text;
 use gf_contracts::path::path_text;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -21,19 +22,23 @@ use std::sync::{Arc, Mutex};
 const MOST: u64 = 20 << 20;
 /// No transcript gets this long. Whatever does was not written here.
 const LONGEST: u64 = 8 << 20;
+/// Name of the file with the folders that were closed when the others were looked through.
+const SEEN: &str = "excluded";
 
 pub struct Transcripts {
     folder: PathBuf,
     /// Held while files are written or removed.
     files: Mutex<()>,
     closed: Mutex<Excluded>,
+    /// The attempt that failed last. Only in memory: what is not complete is not stored.
+    begun: Mutex<Option<(Recording, ModelPlace, Begun)>>,
 }
 
 #[derive(Default)]
 struct Excluded {
     /// `None` until somebody told.
     folders: Option<Vec<String>>,
-    /// Transcripts of files in these folders may still be there.
+    /// They changed, so transcripts of files in them may still be there.
     left: bool,
 }
 
@@ -86,6 +91,7 @@ impl Transcripts {
             folder,
             files: Mutex::default(),
             closed: Mutex::default(),
+            begun: Mutex::default(),
         }
     }
 
@@ -100,8 +106,23 @@ impl Transcripts {
         serde_json::from_reader(lines).ok()
     }
 
+    /// Of the last attempt, when it was for this recording and at the same place.
+    pub fn begun(&self, recording: &Recording, place: ModelPlace) -> Option<Begun> {
+        let mut begun = lock(&self.begun);
+        let same =
+            |(of, at, _): &mut (Recording, ModelPlace, Begun)| of == recording && *at == place;
+        begun.take_if(same).map(|(.., begun)| begun)
+    }
+
+    pub fn remember(&self, recording: Recording, place: ModelPlace, begun: Begun) {
+        *lock(&self.begun) = Some((recording, place, begun));
+    }
+
     /// In place of what was kept for an earlier state of the file.
     pub fn keep(&self, recording: &Recording, transcript: &Transcript) -> Result<()> {
+        if lock(&self.closed).left {
+            self.sweep();
+        }
         let _files = lock(&self.files);
         let folders = lock(&self.closed).folders.clone().unwrap_or_default();
         let closed = Closed::new(folders.iter().map(|folder| path_from_text(folder)));
@@ -140,7 +161,8 @@ impl Transcripts {
 
     fn all(&self) -> impl Iterator<Item = PathBuf> {
         let entries = fs::read_dir(&self.folder).into_iter().flatten().flatten();
-        entries.map(|entry| entry.path())
+        let paths = entries.map(|entry| entry.path());
+        paths.filter(|path| !path.ends_with(SEEN))
     }
 
     /// Removes other states of the item `item`, and the oldest files when there are too many.
@@ -174,13 +196,14 @@ impl Transcripts {
     /// Then nothing is read yet: the first one who asks for a transcript does the rest.
     pub fn close(self: &Arc<Self>, folders: &[String]) {
         let mut closed = lock(&self.closed);
-        let new = match &closed.folders {
-            None => !folders.is_empty(),
-            Some(before) => folders.iter().any(|folder| !before.contains(folder)),
-        };
-        let known = closed.folders.replace(folders.into()).is_some();
-        closed.left |= new;
-        if new && known {
+        let before = closed.folders.replace(folders.into());
+        let known = before.is_some();
+        if before.is_some_and(|before| before == folders) {
+            return;
+        }
+        closed.left = true;
+        *lock(&self.begun) = None;
+        if known {
             let this = self.clone();
             let _ = std::thread::Builder::new()
                 .name("ai transcripts".into())
@@ -188,7 +211,7 @@ impl Transcripts {
         }
     }
 
-    /// Removes the transcripts of files in closed folders.
+    /// Removes the transcripts of files in folders that were closed since the last time.
     fn sweep(&self) {
         let _files = lock(&self.files);
         let folders = {
@@ -196,16 +219,44 @@ impl Transcripts {
             closed.left = false;
             closed.folders.clone().unwrap_or_default()
         };
-        let closed = Closed::new(folders.iter().map(|folder| path_from_text(folder)));
-        for file in self.all() {
-            let inside = head(&file).is_none_or(|head| {
-                let mut paths = [&head.path, &head.real].into_iter();
-                paths.any(|path| closed.contain(&path_from_text(path)))
-            });
-            if inside {
-                let _ = fs::remove_file(file);
+        let list = self.folder.join(SEEN);
+        let seen = fs::read(&list).ok();
+        let seen: Vec<String> = seen
+            .and_then(|seen| serde_json::from_slice(&seen).ok())
+            .unwrap_or_default();
+        if seen == folders {
+            return;
+        }
+        if folders.iter().any(|folder| !seen.contains(folder)) {
+            let closed = Closed::new(folders.iter().map(|folder| path_from_text(folder)));
+            for file in self.all() {
+                if !is_outside(&file, &closed) && fs::remove_file(&file).is_err() && file.exists() {
+                    // The next start tries again.
+                    return;
+                }
             }
         }
+        if let Ok(text) = serde_json::to_vec(&folders) {
+            let _ = fs::create_dir_all(&self.folder).and_then(|()| fs::write(list, text));
+        }
+    }
+}
+
+/// Whether the recording of a transcript is certainly in no closed folder. One that was moved
+/// could be anywhere on its drive.
+fn is_outside(file: &Path, closed: &Closed) -> bool {
+    let Some(head) = head(file) else {
+        return false;
+    };
+    let [path, real] = [&head.path, &head.real].map(|path| path_from_text(path));
+    if closed.contain(&path) || closed.contain(&real) {
+        return false;
+    }
+    let name = file.file_name().unwrap_or_default().to_string_lossy();
+    match Identity::of(&real) {
+        Ok(now) => name.starts_with(&format!("{}-", now.name(&real))),
+        // A drive that is not connected.
+        Err(_) => real.ancestors().last().is_some_and(|root| !root.exists()),
     }
 }
 
