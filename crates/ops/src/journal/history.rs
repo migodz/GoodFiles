@@ -24,46 +24,50 @@ impl Journal {
             JournalPart::Automated => "o.empty = 0 AND o.automated = 1",
             JournalPart::Transfers => "o.transfer = 1 AND o.hidden = 0",
         };
-        let entries = select(
-            &self.0.lock(),
-            &format!(
-                "SELECT o.id, o.at_ms, o.summary, o.items, o.undone,
+        let entries = self.0.read(|db| {
+            select(
+                db,
+                &format!(
+                    "SELECT o.id, o.at_ms, o.summary, o.items, o.undone,
                  o.undone = 0 AND o.passed = 0 AND o.binless = 0 AND {SETTLED} AND {HAS_EFFECTS},
                  o.outcome, o.verified, o.bytes, o.skipped
                  FROM operations o WHERE o.step = 0 AND o.state != 0 AND o.id < ?1 AND {part}
                  ORDER BY o.id DESC LIMIT ?2"
-            ),
-            params![before, query.limit.min(PAGE)],
-            |row| {
-                let items = row.get(3)?;
-                Ok(JournalEntry {
-                    id: row.get::<_, i64>(0)?.to_string(),
-                    at_ms: row.get(1)?,
-                    operation: summary(row.get_ref(2)?.as_str()?)?,
-                    state: state(row.get(6)?, items),
-                    verified: row.get(7)?,
-                    bytes: row.get::<_, i64>(8)? as f64,
-                    items,
-                    skipped_items: row.get(9)?,
-                    undone: row.get(4)?,
-                    can_undo: row.get(5)?,
-                })
-            },
-        )?;
+                ),
+                params![before, query.limit.min(PAGE)],
+                |row| {
+                    let items = row.get(3)?;
+                    Ok(JournalEntry {
+                        id: row.get::<_, i64>(0)?.to_string(),
+                        at_ms: row.get(1)?,
+                        operation: summary(row.get_ref(2)?.as_str()?)?,
+                        state: state(row.get(6)?, items),
+                        verified: row.get(7)?,
+                        bytes: row.get::<_, i64>(8)? as f64,
+                        items,
+                        skipped_items: row.get(9)?,
+                        undone: row.get(4)?,
+                        can_undo: row.get(5)?,
+                    })
+                },
+            )
+        })?;
         Ok(Entries { entries })
     }
 
     /// What an entry did when it was made, item by item.
     pub fn changes(&self, query: &JournalChangesQuery) -> Result<JournalChanges> {
-        let changes = select(
-            &self.0.lock(),
-            &format!(
-                "SELECT {COLUMNS} FROM effects e WHERE e.operation = ?1 AND e.settled = 1
+        let changes = self.0.read(|db| {
+            select(
+                db,
+                &format!(
+                    "SELECT {COLUMNS} FROM effects e WHERE e.operation = ?1 AND e.settled = 1
                  ORDER BY e.id LIMIT ?2 OFFSET ?3"
-            ),
-            params![number(&query.entry)?, query.limit.min(PAGE), query.offset],
-            |row| store::effect(row, 0),
-        )?;
+                ),
+                params![number(&query.entry)?, query.limit.min(PAGE), query.offset],
+                |row| store::effect(row, 0),
+            )
+        })?;
         let change = |before: Option<&PathBuf>, after: Option<&PathBuf>| JournalChange {
             before: before.map(|path| paths::shown(path)),
             after: after.map(|path| paths::shown(path)),

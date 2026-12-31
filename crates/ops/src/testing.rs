@@ -433,7 +433,7 @@ fn carry_out(
     });
     room.close();
     notes.skipped.store(control.skipped(), Ordering::Relaxed);
-    if !disk.crashed() {
+    if !disk.crashed() && journal.writes_left() > 0 {
         if result.is_ok() && !disk.reached() {
             let total = notes.total.load(Ordering::Relaxed);
             assert_eq!(control.items() as i64, total, "progress");

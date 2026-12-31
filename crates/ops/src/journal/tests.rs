@@ -991,3 +991,75 @@ fn items_are_recognised_with_the_disk_of_the_operation() {
     assert_eq!(f.journal.recover().unwrap(), recovered(1, 0));
     assert_eq!(f.left(), [recycled]);
 }
+
+/// While thousands of changes are written, others can begin and end their operations, and read.
+#[test]
+fn a_long_change_lets_others_write_in_between() {
+    let place = crate::testing::Place::new();
+    let journal = place.journal(place.disk());
+    let changes: Vec<_> = (0..40_000)
+        .map(|number| {
+            let path = place.at(&format!("missing/{number}"));
+            let to = path.with_extension("new");
+            let stamp = Stamp::default();
+            (
+                Effect::Moved {
+                    from: path,
+                    to,
+                    stamp,
+                },
+                None,
+            )
+        })
+        .collect();
+    let summary = OperationSummary {
+        kind: OperationKind::Rename,
+        origin: Origin::User,
+        source: None,
+        target: None,
+        chosen_items: 1,
+        sample: None,
+        sample_kind: None,
+    };
+    let long = journal.begin(&summary, Step::Do).unwrap();
+    let ids = long.announce(&changes).unwrap();
+    let results: Vec<_> = ids.into_iter().zip(changes).collect();
+    let results: Vec<_> = results
+        .into_iter()
+        .map(|(id, (e, _))| (id, Some(e)))
+        .collect();
+    // Small ones, so that speed does not matter.
+    journal.limit(20, usize::MAX);
+    let ended = AtomicBool::new(false);
+    let others = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            long.settle(&results).unwrap();
+            ended.store(true, Ordering::Relaxed);
+        });
+        let mut others = 0;
+        while !ended.load(Ordering::Relaxed) {
+            let other = journal.begin(&summary, Step::Do).unwrap();
+            other.finish(End::Done, 1).unwrap();
+            assert!(journal.undoable().unwrap().is_none());
+            others += 1;
+        }
+        others
+    });
+    // One waits for the other in turn: three times for each, and for one part each time.
+    assert!(others >= 50, "{others}");
+}
+
+#[test]
+fn a_part_of_a_change_ends_when_it_takes_long() {
+    let place = crate::testing::Place::new();
+    let journal = place.journal(place.disk());
+    let items: Vec<u32> = (0..320).collect();
+    let before = journal.writes_left();
+    let (results, result) = journal.0.write_parts(&items, |_, item| {
+        std::thread::sleep(Duration::from_millis(1));
+        Ok(*item)
+    });
+    result.unwrap();
+    assert_eq!(results, items);
+    assert_eq!(before - journal.writes_left(), 5);
+}

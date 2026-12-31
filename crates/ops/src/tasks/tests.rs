@@ -9,6 +9,7 @@ use std::sync::mpsc;
 use std::time::Instant;
 
 mod changed;
+mod later;
 
 /// Work that ends when the test says so.
 struct Steps {
@@ -839,7 +840,11 @@ fn changes_that_follow_from_each_other_are_told_one_after_another() {
     assert_eq!(groups[0].moved.len(), 2);
     assert_eq!(size(&groups[0]), 2);
     assert_eq!(groups[1].moved.len(), 1);
-    assert!(groups.iter().all(|group| size(group) <= 5000));
+    assert!(
+        groups
+            .iter()
+            .all(|group| size(group) <= 200 && !group.continues)
+    );
     assert_eq!(groups.iter().map(size).sum::<usize>(), 12_005);
     assert_eq!(groups.last().unwrap().removed.len(), 1);
 }

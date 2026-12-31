@@ -2,9 +2,10 @@
 //! different kinds.
 
 use super::Step;
+use crate::arrange::{Arrange, Relocation};
 use crate::disk::faulty::Fault;
 use crate::disk::{Disk, Facts};
-use crate::testing::{Place, Transferring, attempt, side_by_side};
+use crate::testing::{Place, Transferring, attempt, reversal, side_by_side};
 use crate::transfer::{Entry, Mode};
 use gf_contracts::ops::Resolution;
 use gf_runtime::Result;
@@ -183,4 +184,71 @@ fn after_a_crash_everything_is_recorded_whatever_the_drive_tells() {
     side_by_side(all, |(case, (created, ids))| {
         crash_at_each_step(case, created, ids);
     });
+}
+
+/// A long change is written in parts. Whichever of them is the last one before a power failure,
+/// nothing is lost and everything can be undone.
+#[test]
+fn a_crash_between_the_parts_of_a_change_loses_nothing() {
+    let files = [
+        "a/1", "a/2", "a/3", "a/4", "a/5", "a/g/x", "a/g/y", "b/1", "c/",
+    ];
+    let moves = [
+        // An exchange, a chain, and a folder with items that leave it and come into it.
+        ("a/1", "a/2"),
+        ("a/2", "a/1"),
+        ("a/3", "a/4"),
+        ("a/4", "a/5"),
+        ("a/5", "new/5"),
+        ("a/g", "c/g"),
+        ("a/g/x", "a/3"),
+        ("b/1", "c/g/1"),
+    ];
+    let crash = |part: usize, undoing: bool| {
+        for writes in 1.. {
+            let place = Place::new();
+            place.put(&files);
+            let (before, contents) = (place.tree(), place.contents());
+            let disk = place.disk();
+            let journal = place.journal_unrecovered(disk.clone());
+            let relocations = moves.iter().map(|(from, to)| Relocation {
+                from: place.at(from),
+                to: place.at(to),
+            });
+            let folders = vec![place.at("new")];
+            let mut work = Arrange::new(folders, relocations.collect(), false);
+            if !undoing {
+                journal.limit(part, writes);
+            }
+            let (result, _) = attempt(&mut work, &disk, &journal, Step::Do, None);
+            if undoing {
+                assert_eq!(result, Ok(vec![]));
+                let next = journal.undoable().unwrap().unwrap();
+                let step = Step::Undo(next.entry);
+                let mut work = reversal(next, false).1;
+                journal.limit(part, writes);
+                let _ = attempt(&mut work, &disk, &journal, step, None);
+            }
+            let ended = journal.writes_left() > 0;
+            drop(journal);
+
+            let what = format!("parts of {part}, undoing {undoing}, after {writes}");
+            drop(place.journal(place.disk()));
+            assert_eq!(place.contents(), contents, "{what}");
+            let hidden = place.tree().keys().any(|path| path.contains("~gf-"));
+            assert!(!hidden, "{what}: {:#?}", place.tree());
+            place.undo(&what);
+            assert_eq!(place.tree(), before, "{what}");
+            if ended {
+                assert!(writes > 8, "{what}");
+                break;
+            }
+        }
+    };
+    side_by_side(
+        [(1, false), (1, true), (3, false), (3, true)],
+        |(part, undoing)| {
+            crash(part, undoing);
+        },
+    );
 }

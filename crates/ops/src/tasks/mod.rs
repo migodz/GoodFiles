@@ -3,6 +3,7 @@
 //! Each operation has a thread of its own. Those that read or write much data wait for one of a
 //! few places; an operation that is paused or waits for a decision gives its place away.
 
+mod later;
 mod report;
 mod run;
 #[cfg(test)]
@@ -23,11 +24,12 @@ use gf_contracts::ops::{
 };
 use gf_contracts::{ErrorCode, TaskId, TimestampMs};
 use gf_runtime::Result;
+use later::Later;
 use report::{Attempt, SHOWN, is_end};
 use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// Operations with much data that run at the same time.
 const PLACES: usize = 3;
@@ -67,6 +69,8 @@ pub enum Out {
     Checksums(Checksums),
     Differences(Differences),
 }
+
+pub use later::Wanted;
 
 pub struct Tasks(Arc<Shared>);
 
@@ -122,8 +126,12 @@ struct Inner {
     /// When the latest attempt began to work.
     started_ms: TimestampMs,
     destination: Option<String>,
-    /// Its number in the journal.
+    /// Its number in the journal, once an attempt has ended.
     entry: Option<u64>,
+    /// The same as soon as it has one.
+    makes: Option<u64>,
+    /// When it ended for good.
+    ended: Option<Instant>,
     /// Items that were left alone by the attempts before this one, and those that were given up.
     skipped: u32,
     given_up: u32,
@@ -150,6 +158,8 @@ struct Part {
 /// One attempt.
 struct Turn {
     parts: Vec<Part>,
+    /// The parts are found out first.
+    later: Option<Later>,
     elevated: Option<Arc<Elevated>>,
 }
 
@@ -171,6 +181,10 @@ impl Tasks {
     }
 
     pub fn start(&self, plan: Plan) -> Result<TaskId> {
+        self.begin(plan, None)
+    }
+
+    fn begin(&self, plan: Plan, later: Option<Later>) -> Result<TaskId> {
         let mut state = self.0.lock();
         if state.stopping {
             return Err(ErrorCode::Unavailable.into());
@@ -193,7 +207,10 @@ impl Tasks {
                 sample: plan.sample,
                 verified: plan.verified,
                 failed: vec![],
-                turns: VecDeque::from([Turn::first(plan.work)]),
+                turns: VecDeque::from([Turn {
+                    later,
+                    ..Turn::first(plan.work)
+                }]),
                 next: plan.step,
                 begun: false,
                 request: plan.request,
@@ -201,6 +218,8 @@ impl Tasks {
                 started_ms: 0,
                 destination: plan.destination,
                 entry: None,
+                makes: None,
+                ended: None,
                 skipped: 0,
                 given_up: 0,
                 broken_off: false,
@@ -215,9 +234,15 @@ impl Tasks {
             recycled: Contents::default(),
         });
         state.tasks.insert(id, task.clone());
-        let ended = |task: &&Arc<Task>| is_end(task.lock().attempt.state());
-        let old: Vec<u32> = state.tasks.values().filter(ended).map(|t| t.id).collect();
-        for id in old.iter().take(old.len().saturating_sub(KEPT)) {
+        let ended = |task: &Arc<Task>| {
+            let inner = task.lock();
+            let ended = is_end(inner.attempt.state());
+            ended.then_some((inner.ended, task.id))
+        };
+        // A long one can have begun before all others, and ended just now.
+        let mut old: Vec<_> = state.tasks.values().filter_map(ended).collect();
+        old.sort_unstable();
+        for (_, id) in old.iter().take(old.len().saturating_sub(KEPT)) {
             state.tasks.remove(id);
         }
         drop(state);
@@ -295,6 +320,7 @@ impl Tasks {
             }
             let turn = Turn {
                 parts: inner.take(chosen, true),
+                later: None,
                 elevated: elevated.map(Arc::new),
             };
             let ended = is_end(inner.attempt.state());
@@ -429,26 +455,6 @@ impl Tasks {
         })
     }
 
-    /// Waits until quick changes and other undoing are over, because the latest change is not
-    /// known before. Fails with `inUse` when that takes too long.
-    pub fn wait_for_quick(&self, limit: Duration) -> Result<()> {
-        let quick = |state: &mut State| {
-            state.tasks.values().any(|task| {
-                let quick = task.recorded && (!task.heavy || task.step != OperationStep::Do);
-                quick && !is_end(task.lock().attempt.state())
-            })
-        };
-        let (_state, wait) = self
-            .0
-            .ended
-            .wait_timeout_while(self.0.lock(), limit, quick)
-            .unwrap_or_else(|e| e.into_inner());
-        if wait.timed_out() {
-            return Err(ErrorCode::InUse.into());
-        }
-        Ok(())
-    }
-
     /// Cancels everything and waits a short time for the end. What takes longer is brought in
     /// order at the next start.
     pub fn stop(&self, limit: Duration) {
@@ -490,6 +496,7 @@ impl Turn {
                 work: Some(work),
                 failures: vec![],
             }],
+            later: None,
             elevated: None,
         }
     }

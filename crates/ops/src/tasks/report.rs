@@ -24,10 +24,8 @@ const TICK: Duration = Duration::from_millis(100);
 /// The speed is the average of this time.
 const SPEED_OVER: Duration = Duration::from_secs(3);
 
-/// Paths that are sent together at most.
-const GROUP: usize = 5000;
-/// Results that are sent together at most.
-const FOUND: usize = 200;
+/// Changes, or results, in one event at most, see `ItemsChanged::continues`.
+pub(super) const GROUP: usize = 200;
 
 /// Points of the speed that `ops.speedHistory` returns at most.
 const POINTS: usize = 200;
@@ -279,10 +277,21 @@ struct Group {
     restored: Vec<RestoredItem>,
     /// What was replaced, by the key of its path, until its successor is told.
     replaced: HashMap<Vec<u16>, String>,
-    together: bool,
+    /// What comes now belongs to one change until [`Watch::together`] ends it. Holds what was
+    /// there before, which does not belong to it.
+    together: Option<Lengths>,
     algorithm: Option<ChecksumAlgorithm>,
     checksums: Vec<FileChecksum>,
     differences: Vec<Difference>,
+}
+
+/// How much of each kind is in a group.
+#[derive(Clone, Copy, Default)]
+struct Lengths {
+    created: usize,
+    moved: usize,
+    removed: usize,
+    restored: usize,
 }
 
 impl<'a> Reporter<'a> {
@@ -359,61 +368,97 @@ impl<'a> Reporter<'a> {
         self.attempt.changed.store(true, Ordering::Relaxed);
     }
 
-    /// Adds changes to the group. All of one group count at the same time, so one that follows
-    /// from another begins a new group.
-    fn add(&self, add: impl FnOnce(&mut Group), follows: impl FnOnce(&Group) -> bool) {
+    /// Adds changes to the group, one and what it replaces. All of one group count at the same
+    /// time, so one that follows from another begins a new group.
+    fn add(&self, add: impl FnOnce(&mut Group), follows: impl Fn(&Group) -> bool) {
         // Also what is deleted for good, without a record.
         self.changes();
         self.attempt.told.store(true, Ordering::Relaxed);
         let mut group = self.lock();
-        if !group.together && (group.len() >= GROUP || follows(&group)) {
+        loop {
+            let is_full = group.len() + 2 > GROUP;
+            let ends = match group.together {
+                // It will not fit into one event, so it gets its own.
+                Some(before) => is_full && before.sum() > 0,
+                None => is_full || follows(&group),
+            };
+            if !ends || group.len() == 0 {
+                break;
+            }
             drop(group);
-            self.send(false);
+            self.send_before();
             group = self.lock();
         }
         add(&mut group);
     }
 
+    /// Sends the changes, except for those that belong together with others that are still to come.
+    fn send_before(&self) {
+        let _order = self.sending.lock().unwrap_or_else(|e| e.into_inner());
+        let ready = self.lock().take_before();
+        self.send_items(ready);
+    }
+
     fn send(&self, all: bool) {
+        self.send_before();
         let _order = self.sending.lock().unwrap_or_else(|e| e.into_inner());
         let mut group = self.lock();
-        if group.together && !all {
-            return;
-        }
-        let mut ready = std::mem::take(&mut *group);
-        if all {
-            ready
-                .removed
-                .extend(ready.replaced.drain().map(|(_, path)| path));
-        } else {
-            group.replaced = std::mem::take(&mut ready.replaced);
-        }
-        drop(group);
         let task = TaskId(self.task.id);
-        if ready.len() > 0 {
-            self.shared.send(Out::Items(ItemsChanged {
-                task,
+        let algorithm = group.algorithm.take();
+        let checksums = std::mem::take(&mut group.checksums);
+        let differences = std::mem::take(&mut group.differences);
+        let mut last = if all {
+            std::mem::take(&mut *group)
+        } else {
+            Group::default()
+        };
+        drop(group);
+        // What was lost to something that did not come. It has nothing to do with the others.
+        let lost = std::mem::take(&mut last.replaced).into_values().collect();
+        // An exchange that broke off.
+        self.send_items(last);
+        for removed in parts(lost) {
+            self.send_items(Group {
+                removed,
+                ..Group::default()
+            });
+        }
+        if let Some(algorithm) = algorithm {
+            for items in parts(checksums) {
+                self.shared.send(Out::Checksums(Checksums {
+                    task,
+                    algorithm,
+                    items,
+                }));
+            }
+        }
+        for items in parts(differences) {
+            self.shared
+                .send(Out::Differences(Differences { task, items }));
+        }
+    }
+
+    /// Sends changes that happened at once, in as many events as they need.
+    fn send_items(&self, ready: Group) {
+        let mut left = ready.len();
+        let mut created = ready.created.into_iter();
+        let mut moved = ready.moved.into_iter();
+        let mut removed = ready.removed.into_iter();
+        let mut restored = ready.restored.into_iter();
+        while left > 0 {
+            let mut room = GROUP;
+            let event = ItemsChanged {
+                task: TaskId(self.task.id),
                 started_ms: self.started_ms,
                 destination: self.destination.clone(),
-                restored: ready.restored,
-                created: ready.created,
-                moved: ready.moved,
-                removed: ready.removed,
-                continues: false,
-            }));
-        }
-        if let Some(algorithm) = ready.algorithm {
-            self.shared.send(Out::Checksums(Checksums {
-                task,
-                algorithm,
-                items: ready.checksums,
-            }));
-        }
-        if !ready.differences.is_empty() {
-            self.shared.send(Out::Differences(Differences {
-                task,
-                items: ready.differences,
-            }));
+                created: next(&mut created, &mut room),
+                moved: next(&mut moved, &mut room),
+                removed: next(&mut removed, &mut room),
+                restored: next(&mut restored, &mut room),
+                continues: left > GROUP,
+            };
+            left = left.saturating_sub(GROUP);
+            self.shared.send(Out::Items(event));
         }
     }
 
@@ -422,9 +467,56 @@ impl<'a> Reporter<'a> {
     }
 }
 
+/// The next ones, as many as there is room for.
+fn next<T>(all: &mut std::vec::IntoIter<T>, room: &mut usize) -> Vec<T> {
+    let next: Vec<T> = all.take(*room).collect();
+    *room -= next.len();
+    next
+}
+
+fn parts<T>(all: Vec<T>) -> impl Iterator<Item = Vec<T>> {
+    let mut all = all.into_iter();
+    std::iter::from_fn(move || Some(next(&mut all, &mut { GROUP })).filter(|part| !part.is_empty()))
+}
+
+impl Lengths {
+    fn sum(self) -> usize {
+        self.created + self.moved + self.removed + self.restored
+    }
+}
+
 impl Group {
     fn len(&self) -> usize {
-        self.created.len() + self.restored.len() + self.moved.len() + self.removed.len()
+        self.lengths().sum()
+    }
+
+    fn lengths(&self) -> Lengths {
+        Lengths {
+            created: self.created.len(),
+            moved: self.moved.len(),
+            removed: self.removed.len(),
+            restored: self.restored.len(),
+        }
+    }
+
+    /// Takes the changes, except for those that belong together with others that are still to come.
+    fn take_before(&mut self) -> Self {
+        let mut part = Self::default();
+        if let Some(before) = &mut self.together {
+            let count = std::mem::take(before);
+            part.created = self.created.drain(..count.created).collect();
+            part.moved = self.moved.drain(..count.moved).collect();
+            part.removed = self.removed.drain(..count.removed).collect();
+            part.restored = self.restored.drain(..count.restored).collect();
+        } else {
+            part.created = std::mem::take(&mut self.created);
+            part.moved = std::mem::take(&mut self.moved);
+            part.removed = std::mem::take(&mut self.removed);
+            part.restored = std::mem::take(&mut self.restored);
+            self.now.clear();
+            self.before.clear();
+        }
+        part
     }
 
     /// An item gets this path. What it replaces is told in the same group.
@@ -528,7 +620,14 @@ impl Watch for Reporter<'_> {
     }
 
     fn together(&self, open: bool) {
-        self.lock().together = open;
+        let mut group = self.lock();
+        if open {
+            // Called again and again while it lasts.
+            let before = group.together.unwrap_or_else(|| group.lengths());
+            group.together = Some(before);
+        } else {
+            group.together = None;
+        }
     }
 
     fn removed(&self, path: &Path) {
@@ -551,7 +650,7 @@ impl Watch for Reporter<'_> {
             }
             Found::Difference(difference) => group.differences.push(difference),
         }
-        let full = group.checksums.len() + group.differences.len() >= FOUND;
+        let full = group.checksums.len() + group.differences.len() >= GROUP;
         drop(group);
         if full {
             self.send(false);

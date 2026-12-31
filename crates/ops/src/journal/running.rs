@@ -192,62 +192,71 @@ impl Recorder for Running {
             .iter()
             .map(|(effect, through)| self.row(effect, through.as_deref()))
             .collect::<Result<Vec<_>>>()?;
-        self.journal.write(|db| {
-            let mut insert = db
-                .prepare_cached(
-                    "INSERT INTO effects (operation, kind, path, other, a, b, digest, through,
+        // Nothing happens before all are stored. What a crash leaves of them did not happen.
+        let (ids, result) = self.journal.write_parts(&rows, |db, row| {
+            let known = row.item.as_ref().map(Known::of);
+            let id = known.and_then(|known| known.id);
+            db.prepare_cached(
+                "INSERT INTO effects (operation, kind, path, other, a, b, digest, through,
                      complete, taken, volume, file, folder, size, date)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-                )
-                .map_err(fail)?;
-            rows.iter()
-                .map(|row| {
-                    let known = row.item.as_ref().map(Known::of);
-                    let id = known.and_then(|known| known.id);
-                    insert
-                        .insert(params![
-                            self.id,
-                            row.effect.kind,
-                            row.effect.path,
-                            row.effect.other,
-                            row.effect.a,
-                            row.effect.b,
-                            row.effect.digest,
-                            row.through.map(store::to_blob),
-                            row.complete,
-                            row.taken,
-                            row.volume.map(u64::cast_signed),
-                            id.map(|id| id.file.to_le_bytes()),
-                            known.map(|known| known.folder),
-                            known.map(|known| known.size.cast_signed()),
-                            known.map(|known| known.date),
-                        ])
-                        .map(i64::cast_unsigned)
-                        .map_err(fail)
-                })
-                .collect()
-        })
+            )
+            .and_then(|mut insert| {
+                insert.insert(params![
+                    self.id,
+                    row.effect.kind,
+                    row.effect.path,
+                    row.effect.other,
+                    row.effect.a,
+                    row.effect.b,
+                    row.effect.digest,
+                    row.through.map(store::to_blob),
+                    row.complete,
+                    row.taken,
+                    row.volume.map(u64::cast_signed),
+                    id.map(|id| id.file.to_le_bytes()),
+                    known.map(|known| known.folder),
+                    known.map(|known| known.size.cast_signed()),
+                    known.map(|known| known.date),
+                ])
+            })
+            .map(i64::cast_unsigned)
+            .map_err(fail)
+        });
+        if result.is_err() {
+            // None of them will happen. Should this fail, too, the next recovery finds that out.
+            let _ = self.journal.write_parts(&ids, |db, id| {
+                db.prepare_cached("DELETE FROM effects WHERE id = ?1")
+                    .and_then(|mut delete| delete.execute([id.cast_signed()]))
+                    .map_err(fail)
+            });
+        }
+        result.map(|()| ids)
     }
 
     fn settle(&self, results: &[(u64, Option<Effect>)]) -> Result<()> {
-        self.journal.write(|db| {
-            for (id, effect) in results {
-                settle(db, self.entry, self.step, id.cast_signed(), effect.as_ref())
-                    .map_err(fail)?;
-            }
-            Ok(())
-        })
+        // The disk is changed already. Those that a crash leaves are compared with it like all
+        // others that were not settled.
+        let (_, result) = self.journal.write_parts(results, |db, (id, effect)| {
+            settle(db, self.entry, self.step, id.cast_signed(), effect.as_ref()).map_err(fail)
+        });
+        result
     }
 
     fn reversed(&self, effects: &[u64]) -> Result<()> {
-        self.journal.write(|db| {
-            for effect in effects {
-                db.prepare_cached("UPDATE effects SET reversed = 1 WHERE id = ?1")
-                    .and_then(|mut mark| mark.execute([effect.cast_signed()]))
-                    .map_err(fail)?;
+        if effects.is_empty() {
+            return self.journal.write(|db| self.has_changed(db));
+        }
+        let mut first = true;
+        let (_, result) = self.journal.write_parts(effects, |db, effect| {
+            if std::mem::take(&mut first) {
+                self.has_changed(db)?;
             }
-            self.has_changed(db)
-        })
+            db.prepare_cached("UPDATE effects SET reversed = 1 WHERE id = ?1")
+                .and_then(|mut mark| mark.execute([effect.cast_signed()]))
+                .map_err(fail)
+        });
+        result
     }
 
     fn kept(&self, effect: u64, stamp: Stamp) -> Result<()> {

@@ -1,5 +1,6 @@
 //! Measures renaming many files at once and undoing it, as a chain (each takes the name of the
-//! next one) and in pairs that exchange their names:
+//! next one) and in pairs that exchange their names. Also how long new folders and the journal wait
+//! for it that somebody asks for meanwhile:
 //! `cargo run --release -p gf-ops --example rename_speed -- <new folder> <files>`
 //!
 //! `GOODFILES_DATA` says where the journal goes, which should be a new folder as well.
@@ -12,13 +13,15 @@
 )]
 
 use gf_contracts::ops::{
-    ListOperations, Operation, OperationState, Origin, RenameChange, Start, StartOperation, Undo,
+    GetJournal, JournalEntryParams, JournalPart, JournalQuery, ListOperations, Operation,
+    OperationKind, OperationState, Origin, RenameChange, Start, StartOperation, UndoEntry,
 };
 use gf_contracts::{Empty, ItemRef, TaskId};
 use gf_runtime::{Builder, Context, EventData, Sink, WindowId, WindowTask};
 use std::fs;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 struct Nobody;
@@ -46,9 +49,58 @@ fn main() {
         ("chain", (|number| number + 1) as fn(usize) -> usize),
         ("pairs", |number| number ^ 1),
     ] {
-        let [done, undone] = measure(context, folder, files, new).map(|time| time.as_secs_f64());
-        println!("{what} of {files} files: renamed in {done:.2} s, undone in {undone:.2} s");
+        let busy = AtomicBool::new(true);
+        std::thread::scope(|scope| {
+            let others =
+                scope.spawn(|| meanwhile(context, &folder.with_extension("others"), &busy));
+            let times = measure(context, folder, files, new).map(|time| time.as_secs_f64());
+            busy.store(false, Ordering::Relaxed);
+            let [done, undone] = times;
+            println!("{what} of {files} files: renamed in {done:.2} s, undone in {undone:.2} s");
+            for (what, mut times) in others.join().unwrap() {
+                times.sort();
+                let at = |part: usize| times[(times.len() - 1) * part / 100].as_millis();
+                let (count, half, most, all) = (times.len(), at(50), at(95), at(100));
+                println!("  {what}, {count} times: P50 {half} ms, P95 {most} ms, longest {all} ms");
+            }
+        });
     }
+}
+
+/// How long small operations and reading the journal take while the files are renamed.
+fn meanwhile(
+    context: &Context,
+    folder: &Path,
+    busy: &AtomicBool,
+) -> [(&'static str, Vec<Duration>); 2] {
+    fs::create_dir(folder).expect("a new folder");
+    let (mut created, mut read) = (vec![], vec![]);
+    while busy.load(Ordering::Relaxed) {
+        let operation = Operation::CreateFolder {
+            parent: folder.to_str().unwrap().into(),
+            name: format!("new {}", created.len()),
+            items: vec![],
+            copy: false,
+        };
+        created.push(time(context, || {
+            let start = StartOperation {
+                operation,
+                origin: Origin::User,
+            };
+            context.call::<Start>(start).unwrap().task
+        }));
+        let begin = Instant::now();
+        let query = JournalQuery {
+            part: JournalPart::All,
+            before: None,
+            limit: 50,
+        };
+        context.call::<GetJournal>(query).unwrap();
+        read.push(begin.elapsed());
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    fs::remove_dir_all(folder).unwrap();
+    [("new folders", created), ("the journal", read)]
 }
 
 /// Times for renaming all files and for undoing it.
@@ -79,7 +131,16 @@ fn measure(
         context.call::<Start>(start).unwrap().task
     });
     check(folder, files, new);
-    let undone = time(context, || context.call::<Undo>(Empty {}).unwrap().task);
+    let list = context.call::<ListOperations>(Empty {}).unwrap().items;
+    let done_last = list
+        .into_iter()
+        .rev()
+        .find(|s| s.operation.kind == OperationKind::Rename);
+    let entry = done_last.unwrap().entry.unwrap();
+    let undone = time(context, || {
+        let params = JournalEntryParams { entry };
+        context.call::<UndoEntry>(params).unwrap().task
+    });
     check(folder, files, |number| number);
     fs::remove_dir_all(folder).unwrap();
     [done, undone]
