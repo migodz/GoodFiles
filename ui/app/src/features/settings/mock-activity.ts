@@ -61,17 +61,29 @@ const soon = (ms = 40) => new Promise((done) => setTimeout(done, ms));
 let failures = state === "history-fails" ? 1 : 0;
 let task = 7000;
 
-const clears = async () => {
-  await soon();
-  if (state === "history-in-use") throw new HostError({ code: "inUse" });
+const refused = new Set<string>();
+/** `name` is what is cleared. */
+const clears = async (name: string) => {
+  await soon(state === "history-clear-slow" ? 300 : 40);
+  const first = state === "history-in-use-once" && !refused.has(name);
+  refused.add(name);
+  if (first || (state === "history-in-use" && LOCKED.has(name))) {
+    throw new HostError({ code: "inUse" });
+  }
   return {};
 };
+const LOCKED: ReadonlySet<string> = new Set(["journal", "folders"]);
+
+/** Whether an assistant has been asked about before. */
+let asked = false;
 
 /**
  * `history-empty`, `history-long`, `history-slow`, `history-fails` (reads on the second try),
  * `history-breaks` (the second part cannot be read the first time), `history-changed` (nothing
- * can be undone), `history-in-use` (some of it cannot be cleared), `apps-connected` and
- * `apps-cloud` (with a model that is not on this device).
+ * can be undone), `history-undo-slow`, `history-in-use` (some of it cannot be cleared),
+ * `history-in-use-once` (nothing can be cleared the first time), `history-clear-slow`,
+ * `apps-connected`, `apps-cloud` (with a model that is not on this device) and `apps-unknown`
+ * (the same, but that can be read only on the second try).
  */
 export const activityHandlers: MockHandlers = {
   "ops.journal": async ({ limit, before }) => {
@@ -90,45 +102,42 @@ export const activityHandlers: MockHandlers = {
     if (state === "history-changed") throw new HostError({ code: "superseded" });
     task += 1;
     const own = task;
-    setTimeout(() => {
-      journal = journal.map((each) =>
-        each.id === entry ? { ...each, undone: true, canUndo: false } : each,
-      );
-      host.emit("ops.statusChanged", {
-        task: own,
-        operation: found.operation,
-        step: "undo",
-        state: "done",
-        doneItems: found.items,
-        totalItems: found.items,
-        doneBytes: 0,
-        totalBytes: 0,
-        bytesPerSecond: 0,
-        remainingMs: null,
-        current: null,
-        conflicts: [],
-        failedItems: 0,
-        failures: [],
-        canUndo: false,
-      });
-    }, 60);
+    setTimeout(
+      () => {
+        journal = journal.map((each) =>
+          each.id === entry ? { ...each, undone: true, canUndo: false } : each,
+        );
+        host.emit("ops.statusChanged", {
+          task: own,
+          operation: found.operation,
+          step: "undo",
+          state: "done",
+          doneItems: found.items,
+          totalItems: found.items,
+          doneBytes: 0,
+          totalBytes: 0,
+          bytesPerSecond: 0,
+          remainingMs: null,
+          current: null,
+          conflicts: [],
+          failedItems: 0,
+          failures: [],
+          canUndo: false,
+        });
+      },
+      state === "history-undo-slow" ? 1200 : 60,
+    );
     return { task: own };
   },
   "ops.clearJournal": async () => {
-    await clears();
+    await clears("journal");
     journal = [];
     return {};
   },
-  "library.clearRecent": async () => {
-    await soon();
-    return {};
-  },
-  "library.clearTagChanges": async () => {
-    await soon();
-    return {};
-  },
-  "browse.clearCached": clears,
-  ...((state === "apps-connected" || state === "apps-cloud") && {
+  "library.clearRecent": () => clears("recent"),
+  "library.clearTagChanges": () => clears("tags"),
+  "browse.clearCached": () => clears("folders"),
+  ...((state === "apps-connected" || state === "apps-cloud" || state === "apps-unknown") && {
     "mcp.status": () => ({
       enabled: true,
       connectCommand: "goodfiles mcp",
@@ -141,12 +150,18 @@ export const activityHandlers: MockHandlers = {
       })),
     }),
   }),
-  ...(state === "apps-cloud" && {
-    "ai.status": () => ({
-      enabled: true,
-      activeModel: "Sample model",
-      local: { state: "notInstalled" as const, downloadBytes: 0 },
-      cloudConfigured: true,
-    }),
+  ...((state === "apps-cloud" || state === "apps-unknown") && {
+    "ai.status": () => {
+      if (state === "apps-unknown" && !asked) {
+        asked = true;
+        throw new HostError({ code: "internal" });
+      }
+      return {
+        enabled: true,
+        activeModel: "Sample model",
+        local: { state: "notInstalled" as const, downloadBytes: 0 },
+        cloudConfigured: true,
+      };
+    },
   }),
 };
