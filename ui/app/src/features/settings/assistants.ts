@@ -45,4 +45,7 @@ export const usesCloud = ({ enabled, place, cloud }: AiStatus): boolean =>
 
 /** How many applications can see files now. */
 export const connectedApps = (status: McpStatus): number =>
-  status.enabled ? status.clients.length : 0;
+  status.enabled
+    ? status.clients.filter(({ access, folders }) => access !== "disabled" && folders.length > 0)
+        .length
+    : 0;
