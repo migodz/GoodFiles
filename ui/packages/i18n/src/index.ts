@@ -18,6 +18,25 @@ export function resolveLocale(preferred: readonly string[]): Locale {
 
 const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
 
+const LATIN_EDGE = /^[A-Za-z\d]|[A-Za-z\d]$/;
+/** Stands where a value begins or ends. No text has it: it is from the private use area. */
+const EDGE = "\uE000";
+const MISSING_SPACE =
+  /(?<=\p{Script=Han})\uE000(?=[A-Za-z\d])|(?<=[A-Za-z\d])\uE000(?=\p{Script=Han})/gu;
+
+/**
+ * Puts the space between Chinese and Latin text where a message cannot know that it is needed:
+ * `{time}使用` becomes `昨天 16:20 使用` as well as `5 分钟前使用`.
+ */
+function spaced(format: IntlMessageFormat, values: MessageValues): string {
+  const marked = Object.entries(values).map(([name, value]) => [
+    name,
+    typeof value === "string" && LATIN_EDGE.test(value) ? EDGE + value + EDGE : value,
+  ]);
+  const text = String(format.format(Object.fromEntries(marked)));
+  return text.replace(MISSING_SPACE, " ").replaceAll(EDGE, "");
+}
+
 /** Formats are kept, because lists call them for every row. Methods can be taken apart. */
 export class Translator {
   readonly locale: Locale;
@@ -59,6 +78,7 @@ export class Translator {
       format = new IntlMessageFormat(message, this.locale, undefined, { ignoreTag: true });
       this.#formats.set(key, format);
     }
+    if (values && this.locale === "zh-CN") return spaced(format, values);
     return String(format.format(values));
   };
 

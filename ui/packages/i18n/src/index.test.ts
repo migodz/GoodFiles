@@ -35,3 +35,18 @@ test("dates follow the typography of each language", () => {
   expect(en.time(new Date(2026, 11, 28, 18, 30))).toBe("6:30 PM");
   expect(en.time(new Date(2026, 11, 28))).toBe("12:00 AM");
 });
+
+test("Chinese text keeps a space to Latin letters and digits in values, and adds no other", () => {
+  const used = "{time}使用，可访问 {path}，由“{app}”添加";
+  const values = { path: "D:\\工作", app: "Code" };
+  const zh = new Translator("zh-CN", { used });
+  expect(zh.t("used", { ...values, time: "昨天 16:20" })).toBe(
+    "昨天 16:20 使用，可访问 D:\\工作，由“Code”添加",
+  );
+  expect(zh.t("used", { ...values, time: "5 分钟前" })).toBe(
+    "5 分钟前使用，可访问 D:\\工作，由“Code”添加",
+  );
+  const before = new Translator("zh-CN", { named: "移到{name}中" });
+  expect(before.t("named", { name: "Work" })).toBe("移到 Work 中");
+  expect(before.t("named", { name: "工作 2" })).toBe("移到工作 2 中");
+});
