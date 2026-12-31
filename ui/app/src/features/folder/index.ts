@@ -1,6 +1,7 @@
 import {
   ArrowClockwise,
   ArrowUp,
+  List,
   SelectionAll,
   SelectionSlash,
   SortAscending,
@@ -8,6 +9,7 @@ import {
 } from "@phosphor-icons/react";
 import { defineFeature } from "../../core/feature";
 import { FolderPage } from "./folder-page";
+import { ListView } from "./list-view";
 import {
   clearSelection,
   isReading,
@@ -20,6 +22,7 @@ import {
   stopReading,
   useFolder,
 } from "./store";
+import { viewCommand } from "./views";
 
 const isOpen = () => useFolder.getState().listing !== null;
 
@@ -27,7 +30,10 @@ export default defineFeature({
   id: "folder",
   setup,
   pages: { folder: FolderPage },
+  folderViews: [{ id: "folder.list", icon: List, order: 1, component: ListView }],
+  settings: { "folder.defaultView": "list" },
   commands: [
+    viewCommand("folder.showAsList", "folder.list", List, "Ctrl+1"),
     {
       id: "folder.refresh",
       icon: ArrowClockwise,

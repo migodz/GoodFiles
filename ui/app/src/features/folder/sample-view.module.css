@@ -1,0 +1,33 @@
+.tiles:focus-visible {
+  outline: none;
+}
+
+.line {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  height: 120px;
+}
+
+.tile {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  min-width: 0;
+  padding: 0 12px;
+  border-radius: var(--radius-preview);
+  gap: 8px;
+}
+
+.tile[aria-selected="true"] {
+  background: var(--surface-selected);
+}
+
+.tile[data-current] {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.tile [data-file-name] {
+  max-width: 100%;
+}
