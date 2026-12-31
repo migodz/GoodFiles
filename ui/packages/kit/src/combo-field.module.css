@@ -1,0 +1,26 @@
+.list {
+  max-height: calc(8 * var(--size-menu-item) + 12px);
+  padding: 6px;
+}
+
+/* The end of a field is 4 px from its edge, and this button 5. */
+.toggle {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: var(--size-icon-button);
+  height: var(--size-icon-button);
+  margin-right: 1px;
+  border-radius: var(--radius-icon-button);
+  color: var(--text-tertiary);
+}
+
+.toggle:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.toggle:active,
+.toggle[data-open] {
+  background: var(--surface-selected);
+}
