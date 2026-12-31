@@ -22,6 +22,7 @@ const pages = {
   index: "搜索与索引",
   preview: "预览",
   privacy: "隐私与权限",
+  about: "关于",
 };
 const names = Object.values(pages);
 
@@ -40,16 +41,16 @@ test("the arrow keys go through the pages, and each starts at its top", async ({
     expect(await view.evaluate((element) => element.scrollTop)).toBe(0);
   }
   await page.keyboard.press("End");
-  await expect(heading).toHaveText("隐私与权限");
+  await expect(heading).toHaveText("关于");
   await page.keyboard.press("Home");
   await expect(heading).toHaveText("常规");
   await page.keyboard.press("ArrowUp");
-  await expect(heading).toHaveText("隐私与权限");
+  await expect(heading).toHaveText("关于");
   // They open again where they were.
   await page.keyboard.press("Escape");
   await expect(dialog(page)).toBeHidden();
   await page.keyboard.press("Control+,");
-  await expect(heading).toHaveText("隐私与权限");
+  await expect(heading).toHaveText("关于");
 });
 
 test("the first time, the settings open with the general ones", async ({ page }) => {
@@ -76,7 +77,7 @@ for (const [section, name] of Object.entries(pages)) {
     const rows = await page.locator(`#settings-panel :is(${found})`).evaluateAll((elements) =>
       elements
         // Controls and explanations belong to their rows.
-        .filter(({ id }) => !/\.(switch|note|title)$/.test(id))
+        .filter(({ id }) => !/\.(switch|note|title|name)$/.test(id))
         // The title of a group leads to its settings, see below.
         .filter((element) => !element.querySelector("h3"))
         .map((element) => {

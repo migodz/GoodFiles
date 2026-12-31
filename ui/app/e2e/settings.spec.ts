@@ -191,6 +191,7 @@ test("the search finds a setting by its first letters and leads to it", async ({
   await expect(page.getByRole("option")).toHaveText([
     "启动时显示常规",
     "减少动态效果外观",
+    "自动更新关于",
     "设为默认文件管理器常规 · 启动",
     "登录 Windows 后在后台运行常规 · 启动",
     "全局搜索快捷键常规 · 启动",
@@ -220,7 +221,7 @@ test("the result for a page shows its beginning", async ({ page }) => {
   await start(page, appearance);
   await view(page).evaluate((element) => element.scrollTo(0, element.scrollHeight));
   await search(page).fill("外观");
-  await expect(page.getByRole("option")).toHaveText(["外观设置"]);
+  await expect(page.getByRole("option")).toHaveText(["外观设置", /^备份与迁移关于 · 包括外观/]);
   await page.keyboard.press("Enter");
   expect(await view(page).evaluate((element) => element.scrollTop)).toBe(0);
   await expect(dialog(page).getByRole("radio", { name: "跟随系统" })).toBeFocused();
@@ -507,7 +508,7 @@ for (const look of ["light", "dark"] as const) {
   test(`the search in pictures, ${look}`, async ({ page }) => {
     await start(page, { ...appearance, theme: look });
     await search(page).fill("动");
-    await expect(page.getByRole("option")).toHaveCount(8);
+    await expect(page.getByRole("option")).toHaveCount(9);
     await picture(page, `settings-search-${look}`);
     await page.keyboard.press("Enter");
     await picture(page, `settings-found-${look}`);
