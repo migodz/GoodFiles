@@ -377,12 +377,13 @@
 | “选中音频或视频时”（`settings.preview.autoplay.title`） | 分段控件 | “不自动播放”（`settings.preview.autoplay.off`）、“静音播放”（`settings.preview.autoplay.muted`）、“播放”（`settings.preview.autoplay.on`） | 不自动播放 | 下次选中文件 | “音频和视频”关闭时不可用 | — |
 | “网络位置中的文件”（`settings.preview.networkLimit.title`） | 下拉列表 | 10 MB、50 MB、100 MB、500 MB、1 GB、“不限”（`settings.preview.networkLimit.none`） | 100 MB | 下次选中文件 | 仅用于网络位置和仅在线的文件 | — |
 | “缩略图缓存”（`settings.preview.cache.title`） | 按钮 | 上限 1 GB，不可更改 | — | 立即 | 用量为 0 时按钮不可用 | `media.clearCache` |
-| “保留的原图”（`settings.preview.originals.title`） | 按钮 | 没有上限，不自动清除 | — | 确认后立即 | 读取用量完成前、读取失败时或没有保留的原图时，按钮不可用 | 见 [data.md](data.md#设置与快捷键) |
+| “保留的原图”（`settings.preview.originals.title`） | 按钮 | 没有上限，编辑后的图片存在时不自动清除 | — | 确认后立即 | 读取用量完成前、读取失败时或没有保留的原图时，按钮不可用 | 见 [data.md](data.md#设置与快捷键) |
 
 ### 数据
 
 - 文件类型的说明列出该类文件的预览内容，不随文件变化。
 - 保留的原图的数量与用量在进入本页时读取，格式为“{count} 张，{size}”（`settings.preview.originals.usage`），读取完成前不显示，没有原图时同样不显示。读取失败时显示“无法读取用量”（`settings.preview.originals.usageFailed`），重新进入本页时再次读取。
+- 在应用中永久删除图片或从回收站清除图片时，一并删除其保留的原图，仍有副本使用同一份原图时除外。移到回收站的图片保留原图。由其他应用删除的图片，其原图继续保留，可以在此清除。
 - 缓存用量来自 `media.cacheInfo`，进入本页时读取，格式为“{used}，上限 {limit}”（`settings.preview.cache.usage`）。读取完成前不显示用量，容量条只显示底轨。
 
 ### 状态与操作
@@ -513,6 +514,7 @@
 - 连接后尚未使用的应用，状态为“从未使用”（`settings.mcp.neverUsed`），可访问的文件夹在提示中列出，排在已使用的应用之后。
 - 没有可访问的文件夹时，状态为“没有可访问的文件夹”（`settings.mcp.noFolders`）。
 - 应用按最近使用时间排列。图标由 `McpClient.kind` 决定。
+- 应用以程序的完整路径与名称区分。程序位于其他位置的同名应用为不同的应用，单独列出，须重新请求连接；仅路径中的版本号不同时视为同一应用。名称的工具提示显示程序的完整路径，无法确定程序时为 `mcp.unknownProgram`。
 
 ### 状态
 
