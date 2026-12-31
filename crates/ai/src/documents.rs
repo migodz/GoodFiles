@@ -435,15 +435,18 @@ fn translate_text(job: &Job, text: &Text, target: &str) -> Result<bool> {
     Ok(whole)
 }
 
-/// One result for each piece, with the level of a heading or 0. `None` for what the model did
+/// A translation with the level of a heading or 0.
+type Block = Option<(u8, String)>;
+
+/// One result for each piece. `None` for what the model did
 /// not translate, also when asked again. Nothing at all when there are not enough questions.
 fn translate_pieces(
     job: &Job,
     questions: &Questions,
     language: &str,
     pieces: &[&str],
-) -> Result<Option<Vec<Option<(u8, String)>>>> {
-    let mut results: Vec<Option<(u8, String)>> = vec![None; pieces.len()];
+) -> Result<Option<Vec<Block>>> {
+    let mut results: Vec<Block> = vec![None; pieces.len()];
     for again in [false, true] {
         let missing: Vec<usize> = (0..pieces.len())
             .filter(|&i| results[i].is_none())
