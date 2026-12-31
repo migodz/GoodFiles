@@ -1,30 +1,33 @@
 //! The side of the separate process: everything that reads the contents of pictures.
 
-mod headers;
+pub mod headers;
 mod photoshop;
 #[cfg_attr(
     not(any(windows, test)),
     expect(dead_code, reason = "only the decoders of Windows need all of it")
 )]
-mod pixels;
+pub mod pixels;
 #[cfg(not(windows))]
 #[path = "other.rs"]
 mod platform;
 #[cfg(windows)]
 #[path = "windows.rs"]
 mod platform;
-mod raw;
+pub mod raw;
 
 use super::contents::{Format, HEAD};
 use super::facts::{Facts, State};
-use crate::source::{Source, Trouble, whole};
+use crate::source::{self, Source, Trouble, whole};
+use gf_contracts::media::Layers;
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind};
 use gf_worker::{Answer, Call, FilePath, Services};
 use headers::Header;
+use pixels::Pixels;
 use raw::Raw;
 use serde::{Deserialize, Serialize};
 use std::io::{Read, Seek};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Longer files are not read. Pictures of this length are scans of whole walls.
 const LONGEST_FILE: u64 = 512 << 20;
@@ -121,6 +124,117 @@ pub fn register(services: &mut Services) {
     });
 }
 
+/// What `Preview::Image` says about a file.
+pub struct Described {
+    pub facts: Facts,
+    pub animated: bool,
+    /// See `Preview::Image`.
+    pub replaceable: bool,
+    pub layers: Option<Layers>,
+}
+
+/// Fails with `unsupported` when the file is not a picture, or one for which a decoder is
+/// missing.
+pub fn describe(path: &Path, alive: &dyn Fn()) -> Result<Described, ErrorInfo> {
+    with_file(path, alive, |file| {
+        if !file.is_picture() {
+            return Err(ErrorCode::Unsupported.into());
+        }
+        let facts = file.facts()?;
+        let animated = file
+            .format
+            .is_some_and(|format| headers::moves(format, &mut file.source));
+        Ok(Described {
+            facts,
+            animated,
+            replaceable: match file.format {
+                Some(Format::Jpeg) => true,
+                Some(Format::Png) => !animated,
+                Some(Format::Tiff) => !file.is_raw() && !raw::has_more(&mut file.source),
+                _ => false,
+            },
+            layers: match file.format {
+                Some(Format::Photoshop) => photoshop::layers(&mut file.source),
+                _ => None,
+            },
+        })
+    })
+}
+
+/// How large a picture inside a document or an archive is needed.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum Size {
+    /// At least so many pixels wide, if it has them.
+    Wide(u32),
+    /// As it is, if WebView2 can show that.
+    Full,
+}
+
+/// Makes a picture from the contents of a file that lies inside another one. `None` together
+/// with these contents when WebView2 shows them as they are.
+pub fn decode(
+    name: &str,
+    contents: Vec<u8>,
+    size: Size,
+    alive: &dyn Fn(),
+) -> Result<(Option<Encoding>, Vec<u8>), ErrorInfo> {
+    let format = Format::of(&contents[..contents.len().min(HEAD)]);
+    let shown_as_it_is = format.and_then(Format::media_type).is_some();
+    // A drawing is sharp at every size.
+    if shown_as_it_is && (matches!(size, Size::Full) || format == Some(Format::Svg)) {
+        return Ok((None, contents));
+    }
+    let contents = Arc::new(contents);
+    let memory = contents.clone();
+    let open = move || {
+        Ok(source::Opened {
+            length: memory.len() as u64,
+            modified: None,
+            read: Box::new(move |block, start, length| {
+                let start = usize::try_from(start)
+                    .unwrap_or(usize::MAX)
+                    .min(memory.len());
+                let end = start.saturating_add(length).min(memory.len());
+                block.extend_from_slice(&memory[start..end]);
+                Ok(())
+            }),
+        })
+    };
+    let trouble = Trouble::default();
+    let source = Source::start(open, source::PATIENCE, alive, trouble.clone())?;
+    let decoded = with_source(Path::new(name), source, &trouble, |file| {
+        if !file.is_picture() {
+            return Err(ErrorCode::Unsupported.into());
+        }
+        let (width, height) = file.size()?.shown();
+        let longer = width.max(height).min(super::LARGEST);
+        let step = match size {
+            Size::Full => longer,
+            Size::Wide(wanted) => {
+                let needed = u64::from(wanted) * u64::from(width.max(height));
+                let needed = needed.div_ceil(width.max(1).into());
+                u32::try_from(needed).map_or(longer, |needed| needed.clamp(1, longer))
+            }
+        };
+        file.decode(step)
+    });
+    match decoded {
+        Ok(picture) => Ok((Some(picture.encoding), picture.bytes)),
+        // A codec is missing that WebView2 has.
+        Err(error) if error.code == ErrorCode::Unsupported && shown_as_it_is => {
+            Ok((None, Arc::unwrap_or_clone(contents)))
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// A drawn page: its size and four bytes for each pixel, red, green, blue and one that says
+/// nothing.
+pub fn encode_page(width: u32, height: u32, drawn: &[u8]) -> Result<Encoded, ErrorInfo> {
+    let pixels = Pixels::of_page(width, height, drawn);
+    platform::encode(&pixels, pixels.is_plain())
+}
+
 /// A file that has begun to answer.
 struct Opened<'a> {
     path: &'a Path,
@@ -136,7 +250,16 @@ fn with_file<T>(
     work: impl FnOnce(&mut Opened) -> Result<T, ErrorInfo>,
 ) -> Result<T, ErrorInfo> {
     let trouble = Trouble::default();
-    let mut source = Source::open(path, alive, trouble.clone())?;
+    let source = Source::open(path, alive, trouble.clone())?;
+    with_source(path, source, &trouble, work)
+}
+
+fn with_source<T>(
+    path: &Path,
+    mut source: Source,
+    trouble: &Trouble,
+    work: impl FnOnce(&mut Opened) -> Result<T, ErrorInfo>,
+) -> Result<T, ErrorInfo> {
     let mut head = Vec::with_capacity(HEAD);
     let read = source.by_ref().take(HEAD as u64).read_to_end(&mut head);
     let result = match read {
@@ -254,7 +377,7 @@ impl Opened<'_> {
         }
         if self.format == Some(Format::Photoshop) {
             let merged = photoshop::merged(&mut self.source, step)?;
-            return platform::encode(&merged);
+            return platform::encode(&merged, false);
         }
         let Some(raw) = self.raw() else {
             let header = self.header();

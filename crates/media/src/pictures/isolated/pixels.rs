@@ -11,6 +11,32 @@ pub struct Pixels {
 }
 
 impl Pixels {
+    /// From the four channels of a drawn page, of which the last one says nothing.
+    pub fn of_page(width: u32, height: u32, drawn: &[u8]) -> Self {
+        let (pixels, _) = drawn.as_chunks::<4>();
+        let colors = pixels
+            .iter()
+            .flat_map(|&[red, green, blue, _]| [blue, green, red]);
+        Self {
+            width,
+            height,
+            channels: 3,
+            data: colors.collect(),
+        }
+    }
+
+    /// Whether most pixels look like the one before, as on a page of text and unlike in a photo.
+    pub fn is_plain(&self) -> bool {
+        let pairs = self.data.chunks_exact(self.channels.max(1));
+        let pairs = pairs.clone().zip(pairs.skip(1)).step_by(7);
+        let (mut all, mut equal) = (0_usize, 0);
+        for (one, next) in pairs {
+            all += 1;
+            equal += usize::from(one == next);
+        }
+        equal * 4 >= all * 3
+    }
+
     /// The picture as it is meant to be shown. The number is that of EXIF.
     pub fn turned(self, orientation: u8) -> Self {
         if !(2..=8).contains(&orientation) {
@@ -149,6 +175,17 @@ mod tests {
         let opaque = picture(255).without_needless_alpha();
         assert_eq!((opaque.channels, opaque.data), (3, vec![1, 2, 3, 4, 5, 6]));
         assert_eq!(picture(254).without_needless_alpha(), picture(254));
+    }
+
+    #[test]
+    fn a_page_of_text_is_told_from_a_photo() {
+        let page = |pixel: fn(usize) -> u8| {
+            let drawn: Vec<u8> = (0..10_000).flat_map(|at| [pixel(at), 2, 3, 255]).collect();
+            Pixels::of_page(100, 100, &drawn)
+        };
+        assert_eq!(page(|_| 1).data[..3], [3, 2, 1]);
+        assert!(page(|at| if at % 20 == 0 { 0 } else { 255 }).is_plain());
+        assert!(!page(|at| (at * at % 251) as u8).is_plain());
     }
 
     #[test]

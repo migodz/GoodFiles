@@ -1,6 +1,9 @@
 //! Addresses and pictures from the commands to the separate process and back.
 
-use gf_contracts::media::{ClearCache, GetCacheInfo, GetVisuals, VisualInfo, VisualsParams};
+use gf_contracts::media::{
+    ArchiveQuery, ClearCache, GetArchiveEntries, GetCacheInfo, GetPreview, GetVisuals, Preview,
+    PreviewParams, Previewed, VisualInfo, VisualsParams,
+};
 use gf_contracts::settings::{GetSettings, SettingsChanged, SettingsMap};
 use gf_contracts::{Empty, ErrorCode, ItemRef, path_text};
 use gf_media::Media;
@@ -269,6 +272,9 @@ mod in_the_cloud {
             let answer = load(&runtime, &format!("{address}{query}"), None);
             assert_eq!((answer.status, &answer.body), (200, &thumbnail), "{query}");
         }
+        // Nothing but the picture: the file itself stays where it is.
+        assert_eq!(load(&runtime, &format!("{address}/file"), None).status, 415);
+
         // As soon as it is here, it is shown as it is, and the browser has not kept the other.
         let larger = format!("{address}?w=5000");
         let kept = load(&runtime, &larger, None);
@@ -324,10 +330,12 @@ mod in_the_cloud {
         let address = url(&runtime, &path);
         put(&path, true).unwrap();
         // Given out before, with nothing at hand.
-        for query in ["", "?w=100"] {
+        for query in ["", "?w=100", "/file"] {
             let answer = load(&runtime, &format!("{address}{query}"), None);
             assert_eq!(answer.status, 415, "{query}");
         }
+        let error = preview(&runtime, &path).err().map(|error| error.code);
+        assert_eq!(error, Some(ErrorCode::OnlyInCloud));
     }
 }
 
@@ -398,9 +406,201 @@ fn wrong_addresses_are_not_answered() {
         assert_eq!(load(&runtime, &wrong, None).status, 404, "{wrong}");
     }
     for query in ["w=none", "w=0", "edit=%7B%7D"] {
-        let wrong = format!("{address}?{query}");
-        assert_eq!(load(&runtime, &wrong, None).status, 400, "{wrong}");
+        for part in ["", "/inside/1", "/page/1"] {
+            let wrong = format!("{address}{part}?{query}");
+            assert_eq!(load(&runtime, &wrong, None).status, 400, "{wrong}");
+        }
     }
+    // A picture is neither a font nor an archive nor a document.
+    for part in ["file", "inside/0", "page/1"] {
+        let wrong = format!("{address}/{part}");
+        assert_eq!(load(&runtime, &wrong, None).status, 415, "{wrong}");
+    }
+}
+
+fn preview(runtime: &Runtime, path: &Path) -> gf_runtime::Result<Previewed> {
+    let params = items(&[path.to_owned()]);
+    let params = PreviewParams {
+        item: params.items[0].clone(),
+        request: params.request,
+    };
+    runtime.context().call::<GetPreview>(params)
+}
+
+/// Width of a PNG or JPEG file, 0 for anything else.
+fn width(answer: &Resource) -> u32 {
+    let number = |at: usize| {
+        let bytes = answer.body.get(at..).and_then(<[u8]>::first_chunk);
+        bytes.map_or(0, |bytes| u16::from_be_bytes(*bytes))
+    };
+    match header(answer, "Content-Type") {
+        // Two halves, of which the first is 0 for a usual picture.
+        Some("image/png") if number(16) == 0 => number(18).into(),
+        Some("image/jpeg") => {
+            let mut at = 2;
+            while matches!(number(at), 0xFF01..) && !matches!(number(at), 0xFFC0..=0xFFC2) {
+                at += 2 + usize::from(number(at + 2));
+            }
+            number(at + 7).into()
+        }
+        _ => 0,
+    }
+}
+
+#[test]
+fn pages_are_drawn_once() {
+    let folder = Scratch::new("pages");
+    let runtime = folder.runtime();
+    let pdf = sample("../documents/outline.pdf");
+    let Preview::Pages { url: pages, .. } = preview(&runtime, &pdf).unwrap().preview else {
+        panic!("no pages");
+    };
+    let page = |rest: &str| load(&runtime, &format!("{pages}/{rest}"), None);
+    let first = page("1?w=300");
+    assert_eq!((first.status, width(&first)), (200, 512));
+    assert_eq!(width(&page("3")), 2048);
+    assert_eq!([page("0"), page("4")].map(|one| one.status), [404, 404]);
+    let whole = pages.replace("/page", "/file");
+    assert_eq!(load(&runtime, &whole, None).status, 415);
+    runtime.stop();
+    drop(runtime);
+
+    let runtime = folder.runtime_without_worker();
+    let address = url(&runtime, &pdf);
+    let page = |rest: &str| load(&runtime, &format!("{address}/page/{rest}"), None);
+    // Another width with the same step.
+    assert_eq!(page("1?w=500").body, first.body);
+    assert_eq!(page("2?w=500").status, 503);
+}
+
+#[test]
+fn a_font_is_answered_as_it_is() {
+    let folder = Scratch::new("font");
+    let runtime = folder.runtime();
+    // Only a name, which is all that is needed to describe it.
+    let name: Vec<u8> = "Sample".encode_utf16().flat_map(u16::to_be_bytes).collect();
+    let short = |numbers: &[u16]| -> Vec<u8> {
+        let numbers = numbers.iter();
+        numbers.flat_map(|number| number.to_be_bytes()).collect()
+    };
+    let record = short(&[0, 1, 18, 3, 1, 0x409, 1, name.len() as u16, 0]);
+    let mut font = short(&[1, 0, 1, 16, 0, 0]);
+    font.extend(b"name\0\0\0\0");
+    font.extend(28_u32.to_be_bytes());
+    font.extend(((record.len() + name.len()) as u32).to_be_bytes());
+    font.extend([record, name].concat());
+    let path = folder.write("sample.ttf", &font, 0).unwrap();
+    let shown = preview(&runtime, &path).unwrap().preview;
+    let Preview::Font { url, family, .. } = shown else {
+        panic!("{shown:?}");
+    };
+    assert_eq!(family, "Sample");
+    let answer = load(&runtime, &url, None);
+    assert_eq!(header(&answer, "Content-Type"), Some("font/ttf"));
+    assert_eq!(answer.body, font);
+    let part = load(&runtime, &url, Some("bytes=4-9"));
+    assert_eq!((part.status, part.body.as_slice()), (206, &font[4..10]));
+}
+
+/// An archive without compression.
+fn archive_of(files: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut contents = Vec::new();
+    let mut directory = Vec::new();
+    for (name, file) in files {
+        let mut check = u32::MAX;
+        for byte in *file {
+            check ^= u32::from(*byte);
+            for _ in 0..8 {
+                check = (check >> 1) ^ (0xEDB8_8320 * (check & 1));
+            }
+        }
+        let length = (file.len() as u32).to_le_bytes();
+        let mut common = vec![20, 0, 0, 0, 0, 0, 0, 0, 0x21, 0];
+        common.extend([(!check).to_le_bytes(), length, length].concat());
+        common.extend([name.len() as u8, 0, 0, 0]);
+        directory.extend(b"PK\x01\x02\x14\0");
+        directory.extend(&common);
+        directory.extend([0; 10]);
+        directory.extend((contents.len() as u32).to_le_bytes());
+        directory.extend(name.as_bytes());
+        contents.extend(b"PK\x03\x04");
+        contents.extend(&common);
+        contents.extend(name.as_bytes());
+        contents.extend(*file);
+    }
+    let (start, count) = (contents.len() as u32, files.len() as u8);
+    contents.extend(&directory);
+    contents.extend([b'P', b'K', 5, 6, 0, 0, 0, 0, count, 0, count, 0]);
+    contents.extend([(directory.len() as u32).to_le_bytes(), start.to_le_bytes()].concat());
+    contents.extend([0, 0]);
+    contents
+}
+
+#[test]
+fn pictures_inside_of_files_have_addresses() {
+    let folder = Scratch::new("inside");
+    let runtime = folder.runtime();
+    let gif = std::fs::read(sample("moving.gif")).unwrap();
+    let raw = std::fs::read(sample("camera.dng")).unwrap();
+    let archive = archive_of(&[
+        ("a/moving.gif", &gif),
+        ("a/photo.dng", &raw),
+        ("a/text.jpg", b"only text"),
+        ("a/text.txt", b"only text"),
+    ]);
+    let archive = folder.write("a.zip", &archive, 0).unwrap();
+    let version = preview(&runtime, &archive).unwrap().version;
+    let open = |version: String| {
+        let params = items(std::slice::from_ref(&archive));
+        runtime.context().call::<GetArchiveEntries>(ArchiveQuery {
+            item: params.items[0].clone(),
+            version,
+            folder: "a".into(),
+            offset: 0,
+            limit: 10,
+            password: None,
+            request: params.request,
+        })
+    };
+    let urls = open(version.clone()).unwrap().entries.into_iter();
+    let urls: Vec<_> = urls.map(|entry| entry.url).collect();
+    let [Some(moving), Some(photo), Some(text), None] = urls.as_slice() else {
+        panic!("{urls:?}");
+    };
+    let whole = load(&runtime, moving, None);
+    assert_eq!(header(&whole, "Content-Type"), Some("image/gif"));
+    assert_eq!(whole.body, gif);
+    // A format that the interface cannot show.
+    assert!(width(&load(&runtime, photo, None)) > 1000);
+    assert!(width(&load(&runtime, &format!("{photo}?w=200"), None)) >= 200);
+    for _ in 0..2 {
+        assert_eq!(load(&runtime, text, None).status, 415);
+    }
+    let beyond = moving.replace("/inside/0", "/inside/9");
+    assert_eq!(load(&runtime, &beyond, None).status, 404);
+
+    folder.write("a.zip", &archive_of(&[]), 9).unwrap();
+    assert_eq!(load(&runtime, moving, None).status, 404);
+    assert_eq!(open(version).unwrap_err().code, ErrorCode::Changed);
+}
+
+#[test]
+fn a_picture_has_one_address_in_folders_and_large() {
+    let folder = Scratch::new("large");
+    let runtime = folder.runtime();
+    let shown = preview(&runtime, &sample("moving.gif")).unwrap().preview;
+    let Preview::Image { url, animated, .. } = shown else {
+        panic!("{shown:?}");
+    };
+    assert!(animated);
+    assert_eq!(self::url(&runtime, &sample("moving.gif")), url);
+    assert_eq!(load(&runtime, &url, None).status, 200);
+    let layers = preview(&runtime, &sample("layers.psd")).unwrap().preview;
+    let Preview::Image { url, layers, .. } = layers else {
+        panic!("{layers:?}");
+    };
+    assert!(layers.is_some());
+    assert!(width(&load(&runtime, &url, None)) > 0);
 }
 
 /// Stands in for the settings module, with a limit of 50 MB.

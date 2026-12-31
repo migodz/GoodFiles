@@ -1,13 +1,17 @@
-//! Photoshop files (PSD and PSB): the picture of all layers together that Photoshop
-//! stores for other programs. Windows has no decoder for them.
+//! Photoshop files (PSD and PSB): their layers, and the picture of all layers together that
+//! Photoshop stores for other programs. Windows has no decoder for them.
 
 use super::headers::{Header, bytes};
 use super::pixels::{Pixels, fit};
+use crate::text::plain::encoding_of;
 use gf_contracts::ErrorCode;
+use gf_contracts::media::{Layer, LayerKind, Layers};
 use std::io::{Read, Seek, SeekFrom};
 
+const MOST_LAYERS: usize = 200;
 /// Longest side that the format allows.
 const LONGEST_SIDE: u32 = 300_000;
+const LONGEST_NAME: usize = 255;
 
 /// The beginning of a file, and where its parts are.
 struct Layout {
@@ -95,6 +99,181 @@ pub fn size(file: &mut (impl Read + Seek)) -> Option<Header> {
         height: layout.height,
         orientation: 1,
     })
+}
+
+/// `None` when there are none.
+pub fn layers(file: &mut (impl Read + Seek)) -> Option<Layers> {
+    let layout = Layout::read(file)?;
+    let start = find_layers(file, &layout)?;
+    go_to(file, start)?;
+    // A negative number says something about transparency.
+    let count = two(file)?.cast_signed().unsigned_abs();
+    let mut all = Vec::new();
+    for _ in 0..count {
+        let Some(layer) = layer(file, layout.big) else {
+            break;
+        };
+        all.extend(layer);
+    }
+    let total = u32::try_from(all.len()).ok().filter(|&total| total > 0)?;
+    // The file begins with the lowest one. A group is stored above what is inside it.
+    all.reverse();
+    all.truncate(MOST_LAYERS);
+    Some(Layers { items: all, total })
+}
+
+/// Where the number of layers stands. With more than 8 bits for each color it is in a block
+/// of its own behind an empty list.
+fn find_layers(file: &mut (impl Read + Seek), layout: &Layout) -> Option<u64> {
+    let (start, end) = layout.layers;
+    go_to(file, start)?;
+    let (start, after) = part(file, layout.big)?;
+    if after > start {
+        return Some(start);
+    }
+    // Something about masks.
+    part(file, false)?;
+    while file.stream_position().ok()? + 12 <= end {
+        let (key, start, _) = block(file, layout.big)?;
+        if matches!(&key, b"Lr16" | b"Lr32" | b"Layr") {
+            return Some(start);
+        }
+    }
+    None
+}
+
+/// Name, start and end of a block with further information, and passes over it.
+fn block(file: &mut (impl Read + Seek), big: bool) -> Option<([u8; 4], u64, u64)> {
+    let (b"8BIM" | b"8B64") = &bytes(file)? else {
+        return None;
+    };
+    let key: [u8; 4] = bytes(file)?;
+    let long = [
+        b"LMsk", b"Lr16", b"Lr32", b"Layr", b"Mt16", b"Mt32", b"Mtrn", b"Alph", b"FMsk", b"lnk2",
+        b"FEid", b"FXid", b"PxSD",
+    ];
+    let (start, end) = part(file, big && long.contains(&&key))?;
+    if end % 2 == 1 {
+        go_to(file, end + 1)?;
+    }
+    Some((key, start, end))
+}
+
+/// Reads one layer, or nothing for the mark at the lower end of a group. Fails when the file
+/// is damaged here.
+fn layer(file: &mut (impl Read + Seek), big: bool) -> Option<Option<Layer>> {
+    let _: [u8; 16] = bytes(file)?;
+    let channels = two(file)?;
+    let each = if big { 10 } else { 6 };
+    file.seek_relative(i64::from(channels) * each).ok()?;
+    let [b'8', b'B', b'I', b'M', ..] = bytes::<12>(file)? else {
+        return None;
+    };
+    let length = length(file, false)?;
+    let end = file.stream_position().ok()?.checked_add(length)?;
+    // A mask, and how the layer mixes with the others.
+    part(file, false)?;
+    part(file, false)?;
+    let [name_length] = bytes(file)?;
+    let mut name = vec![0; name_length.into()];
+    file.read_exact(&mut name).ok()?;
+    // Together with its length, the name fills groups of four bytes.
+    file.seek_relative(3 - i64::from(name_length % 4)).ok()?;
+    let mut name = encoding_of(&name, true)
+        .decode_without_bom_handling(&name)
+        .0
+        .into_owned();
+    let mut found = Marks::default();
+    while file.stream_position().ok()? + 12 <= end {
+        // Whatever is wrong in here concerns only this layer.
+        let Some((key, start, block_end)) = block(file, big) else {
+            break;
+        };
+        let after = file.stream_position().ok()?;
+        go_to(file, start)?;
+        match &key {
+            b"luni" => name = long_name(file, block_end - start).unwrap_or(name),
+            b"lsct" | b"lsdk" => match four(file)? {
+                1 | 2 => found.group = true,
+                3 => found.end = true,
+                _ => {}
+            },
+            key => found.see(key),
+        }
+        go_to(file, after)?;
+    }
+    go_to(file, end)?;
+    if found.end {
+        return Some(None);
+    }
+    let clean = |c: char| if c.is_control() { ' ' } else { c };
+    Some(Some(Layer {
+        name: name.chars().map(clean).take(LONGEST_NAME).collect(),
+        kind: found.kind(),
+    }))
+}
+
+fn long_name(file: &mut impl Read, room: u64) -> Option<String> {
+    let units = u64::from(four(file)?).min(room / 2);
+    let mut name = Vec::new();
+    // A longer one is cut anyway.
+    let most = units.min(LONGEST_NAME as u64) * 2;
+    file.take(most).read_to_end(&mut name).ok()?;
+    let units = name
+        .as_chunks()
+        .0
+        .iter()
+        .map(|&unit| u16::from_be_bytes(unit));
+    let name = char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER));
+    // Some programs count the zero at the end.
+    let name: String = name.take_while(|&c| c != '\0').collect();
+    Some(name)
+}
+
+/// What the blocks of a layer tell about its kind.
+#[derive(Default)]
+struct Marks {
+    group: bool,
+    end: bool,
+    text: bool,
+    object: bool,
+    adjustment: bool,
+    fill: bool,
+    path: bool,
+    drawn: bool,
+}
+
+impl Marks {
+    fn see(&mut self, key: &[u8; 4]) {
+        match key {
+            b"TySh" | b"tySh" => self.text = true,
+            b"SoLd" | b"SoLE" | b"PlLd" | b"plLd" => self.object = true,
+            b"vmsk" | b"vsms" => self.path = true,
+            b"vscg" | b"vstk" | b"vogk" => self.drawn = true,
+            b"SoCo" | b"GdFl" | b"PtFl" => self.fill = true,
+            b"brit" | b"CgEd" | b"levl" | b"curv" | b"expA" | b"vibA" | b"hue " | b"hue2"
+            | b"blnc" | b"blwh" | b"phfl" | b"mixr" | b"clrL" | b"nvrt" | b"post" | b"thrs"
+            | b"grdm" | b"selc" => self.adjustment = true,
+            _ => {}
+        }
+    }
+
+    fn kind(&self) -> LayerKind {
+        if self.group {
+            LayerKind::Group
+        } else if self.text {
+            LayerKind::Text
+        } else if self.object {
+            LayerKind::SmartObject
+        } else if self.path && (self.drawn || self.fill) {
+            LayerKind::Shape
+        } else if self.adjustment || self.fill {
+            // Photoshop has both in one menu.
+            LayerKind::Adjustment
+        } else {
+            LayerKind::Picture
+        }
+    }
 }
 
 /// The picture of all layers together. It is made smaller line by line, because such files are
@@ -343,6 +522,31 @@ mod tests {
     }
 
     #[test]
+    fn layers_come_from_the_top_with_their_kinds() {
+        for name in ["layers.psd", "layers.psb"] {
+            let found = layers(&mut Cursor::new(picture(name))).unwrap();
+            let kinds: Vec<_> = found
+                .items
+                .iter()
+                .map(|layer| (layer.name.as_str(), layer.kind))
+                .collect();
+            assert_eq!(
+                kinds,
+                [
+                    ("嵌入", LayerKind::SmartObject),
+                    ("曲线", LayerKind::Adjustment),
+                    ("分组", LayerKind::Group),
+                    ("标题", LayerKind::Text),
+                    ("形状", LayerKind::Shape),
+                    ("Background", LayerKind::Picture),
+                ],
+                "{name}"
+            );
+            assert_eq!(found.total, 6);
+        }
+    }
+
+    #[test]
     fn the_merged_picture_is_shown_at_every_size() {
         for name in ["layers.psd", "layers.psb"] {
             let file = picture(name);
@@ -394,19 +598,40 @@ mod tests {
     }
 
     #[test]
+    fn only_the_upper_layers_of_many_are_named() {
+        let mut file = b"8BPS\0\x01\0\0\0\0\0\0\0\x03\0\0\0\x01\0\0\0\x01\0\x08\0\x03".to_vec();
+        file.extend([0; 8]);
+        let mut records = (-300_i16).to_be_bytes().to_vec();
+        for number in 0..300 {
+            records.extend([0; 18]);
+            records.extend(b"8BIMnorm\xFF\0\0\0");
+            records.extend([0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0]);
+            records.extend(format!("\x03{number:03}").as_bytes());
+        }
+        file.extend((records.len() as u32 + 8).to_be_bytes());
+        file.extend((records.len() as u32).to_be_bytes());
+        file.extend(records);
+        file.extend([0; 4]);
+        let found = layers(&mut Cursor::new(file)).unwrap();
+        assert_eq!((found.items.len(), found.total), (200, 300));
+        assert_eq!(found.items[0].name, "299");
+        assert_eq!(found.items[199].name, "100");
+    }
+
+    #[test]
     fn damaged_files_end_in_an_answer() {
         for name in ["layers.psd", "layers.psb"] {
             let whole = picture(name);
             for end in 0..whole.len().min(1300) {
                 let mut file = Cursor::new(&whole[..end]);
-                let _ = (size(&mut file), merged(&mut file, 20));
+                let _ = (layers(&mut file), merged(&mut file, 20));
             }
             for at in 0..whole.len().min(1300) {
                 for value in [0, 1, 0x7F, 0xFF] {
                     let mut changed = whole.clone();
                     changed[at] = value;
                     let mut file = Cursor::new(changed);
-                    let _ = size(&mut file);
+                    let _ = (size(&mut file), layers(&mut file));
                     // Its size may be anything now, so the picture is not made.
                     if at > 26 {
                         let _ = merged(&mut file, 20);

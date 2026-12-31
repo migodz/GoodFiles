@@ -4,7 +4,10 @@
 //!
 //! - `media.visuals` gives out addresses together with the size of each picture. Both come
 //!   from memory or from the cache on the disk; only unknown files go to the separate process.
-//! - An address is answered from the cache, with the file itself, or by decoding. This process
+//! - An address is `/<token>` for the picture of a file, `/<token>/file` for the file as it is,
+//!   `/<token>/page/<n>` for a page of a document and `/<token>/inside/<n>` for a picture that
+//!   lies inside a document or an archive.
+//! - It is answered from the cache, with the file itself, or by decoding. This process
 //!   passes bytes on and looks at the first few to tell formats apart, but never parses them.
 //! - Only `isolated` reads the contents. It runs in the separate process.
 //! - Nothing downloads a file. One whose contents are in the cloud shows what is in the cache or
@@ -12,19 +15,20 @@
 //!   cache.
 
 mod cache;
-mod contents;
+pub mod contents;
 mod facts;
-mod isolated;
+pub mod isolated;
 mod released;
 #[cfg(test)]
 mod scrolling;
 mod serve;
 mod tokens;
-mod turns;
+pub mod turns;
 
 use crate::Media;
-use cache::{Cache, Key, Stored, key_of, key_of_part};
-use facts::{Facts, State, Version};
+use cache::{Cache, key_of_part};
+pub use cache::{Key, Stored, key_of};
+pub use facts::{Facts, State, Version};
 use gf_contracts::media::{
     CacheInfo, ClearCache, GetCacheInfo, GetVisuals, PICTURE_HOST, Release, VisualInfo, Visuals,
 };
@@ -54,12 +58,17 @@ const LOOKERS: usize = 4;
 const LOOK: Duration = Duration::from_millis(50);
 /// Longer side of the largest picture that is ever decoded.
 const LARGEST: u32 = 8192;
+/// Pages that are drawn at the same time. The pages of one document are drawn one after the
+/// other, and the latest should not wait behind more than one that is not visible any more.
+const PAGES: usize = 2;
 /// Bytes. Without it, the limit is 1 GB.
 const LIMIT_SETTING: &str = "settings.thumbnailCacheLimit";
 
 pub struct Pictures {
     workers: Workers,
     turns: turns::Turns,
+    /// For pages of documents, which wait for the process that has the document.
+    drawing: turns::Turns,
     decoding: turns::Flights<(Key, u32), serve::Decoded>,
     tokens: tokens::Tokens,
     released: released::Released,
@@ -67,6 +76,30 @@ pub struct Pictures {
     data: Option<PathBuf>,
     /// Opened when it is first needed.
     cache: OnceLock<Cache>,
+}
+
+/// Where the interface loads what belongs to one version of a file.
+pub struct Address(String);
+
+impl Address {
+    pub fn picture(&self) -> String {
+        self.0.clone()
+    }
+
+    /// The file as it is.
+    pub fn file(&self) -> String {
+        format!("{}/file", self.0)
+    }
+
+    /// `/<page>` is added to it, from 1.
+    pub fn pages(&self) -> String {
+        format!("{}/page", self.0)
+    }
+
+    /// A picture inside the file, by its number there.
+    pub fn inside(&self, number: u32) -> String {
+        format!("{}/inside/{number}", self.0)
+    }
 }
 
 /// Where the contents of a file are.
@@ -124,6 +157,7 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
         let pictures = &this.pictures;
         pictures.released.add(&params.urls, context.arrived_ms());
         pictures.turns.look();
+        pictures.drawing.look();
         Ok(Empty {})
     });
     let this = media.clone();
@@ -146,7 +180,7 @@ pub fn register(media: &Arc<Media>, builder: &mut Builder) {
     });
     let this = media.clone();
     builder.resources(PICTURE_HOST, move |context, request| {
-        this.pictures.answer(context, request)
+        this.pictures.answer(context, &this.previews, request)
     });
 }
 
@@ -174,7 +208,7 @@ fn limit_in(settings: &BTreeMap<String, gf_runtime::EventData>) -> Option<u64> {
 /// The one place that decides whether pictures of a file may be shown, for the folders that
 /// the user excludes from search and preview (12.12). They are kept by the search module; as
 /// long as it does not offer them, everything may be read.
-fn may_read(_path: &Path) -> bool {
+pub fn may_read(_path: &Path) -> bool {
     true
 }
 
@@ -189,6 +223,7 @@ impl Pictures {
                 None => workers,
             },
             turns: turns::Turns::new(processes),
+            drawing: turns::Turns::new(PAGES),
             decoding: turns::Flights::default(),
             tokens: tokens::Tokens::default(),
             released: released::Released::default(),
@@ -213,6 +248,34 @@ impl Pictures {
             }
             cache
         })
+    }
+
+    /// Address of a file for a preview, which has read its `facts` if it is a picture. `None`
+    /// without a source of random numbers.
+    pub fn address(&self, path: &Path, version: Version, facts: Option<Facts>) -> Option<Address> {
+        let token = match (self.tokens.known(path, version), facts) {
+            // Decoding has told more, or nothing is asked about the picture.
+            (Some((token, known)), facts)
+                if facts.is_none()
+                    || !matches!(
+                        known.state,
+                        State::Unknown | State::Nothing | State::Thumbnail
+                    ) =>
+            {
+                token
+            }
+            (_, facts) => {
+                let facts = facts.unwrap_or(Facts::without_picture(State::Unknown));
+                self.tokens.give(path, version, facts)?
+            }
+        };
+        Some(Address(format!("{ORIGIN}/{token}")))
+    }
+
+    /// Whether decoding the picture of a file has failed before.
+    pub fn is_damaged(&self, path: &Path, version: Version) -> bool {
+        let known = self.tokens.known(path, version);
+        known.is_some_and(|(_, facts)| facts.state == State::Damaged)
     }
 
     /// Address and size of the pictures of some files, in the same order. An empty path or a
