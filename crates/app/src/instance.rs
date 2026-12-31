@@ -134,6 +134,17 @@ pub mod tests {
     use super::*;
     use crate::args::Location;
 
+    /// The parameter of a message that hands over this request.
+    pub fn handing_over<T>(request: &Request, handle: impl FnOnce(LPARAM) -> T) -> T {
+        let mut bytes = serde_json::to_vec(request).unwrap();
+        let data = COPYDATASTRUCT {
+            dwData: FORMAT,
+            cbData: bytes.len() as u32,
+            lpData: bytes.as_mut_ptr().cast(),
+        };
+        handle(LPARAM((&raw const data) as isize))
+    }
+
     /// As when another copy runs.
     pub fn held() -> Instance {
         take(&HSTRING::from(name())).unwrap()

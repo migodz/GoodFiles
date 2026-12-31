@@ -6,24 +6,39 @@ use crate::instance;
 use crate::outbox::{Outbox, Outgoing};
 use crate::prefs::Prefs;
 use crate::state::{self, Store};
+use crate::transfers::Transfers;
 use crate::webview::Pages;
-use crate::window::{self, Start, Windows};
+use crate::window::{self, Kept, Start, Windows};
 use gf_contracts::app::{
     CheckForUpdate, GetInfo, GetStart, GetUpdateStatus, OpenWindow, PerformWindowAction,
     RecordPerf, SaveSession, SetMaximizeButton, UpdateStatus, WindowAction,
 };
+use gf_contracts::ops::OperationStatus;
 use gf_contracts::settings::SettingsChanged;
 use gf_contracts::{Empty, ErrorCode};
 use gf_runtime::{Builder, Context, Module, data_folder, perf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
+use windows::Win32::UI::Shell::SetCurrentProcessExplicitAppUserModelID;
+use windows::core::{PCWSTR, w};
+
+/// How Windows knows the application: for the taskbar, notifications and the jump list. The
+/// shortcut in the Start menu must have the same.
+const APP_ID: PCWSTR = w!("GoodFiles.GoodFiles");
 
 pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     if std::env::var_os(PERF_LOG).is_some() {
         perf::keep();
     }
     perf::mark("app:main");
+    if args.remove_integration {
+        return Ok(remove_integration(undo_integration));
+    }
+    // Before there is a window. Without it, Windows groups windows by the path of the program,
+    // which changes with every version.
+    // SAFETY: a plain call.
+    let _ = unsafe { SetCurrentProcessExplicitAppUserModelID(APP_ID) };
     let outbox = Arc::new(Outbox::default());
     let awaited = !args.request.background && !args.request.quit;
     let start = Start::new(outbox.clone(), awaited);
@@ -35,6 +50,7 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
         // Who replaces the files must know when the other copy has not ended.
         return Ok(instance.map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS));
     }
+    let transfers = Transfers::default();
     let file = data_folder().join("windows.json");
     // One small file, read before there is a window that could wait for it.
     let loaded = state::load(&file);
@@ -46,11 +62,15 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     };
     let pages = Pages::find(args.page);
     let name = instance::name();
-    let windows = Windows::new(start, pages, store.clone(), &name)?;
+    let kept = Kept {
+        store: store.clone(),
+        transfers: transfers.clone(),
+    };
+    let windows = Windows::new(start, pages, kept, &name)?;
 
     // Modules read their data while WebView2 starts; both take most of the time.
     windows.open_first(loaded.saved, args.request)?;
-    let runtime = Arc::new(modules(&outbox).build(outbox.clone()));
+    let runtime = Arc::new(modules(&outbox, transfers).build(outbox.clone()));
     perf::mark("app:modules");
     windows.attach(runtime.clone());
 
@@ -61,14 +81,39 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     // In this order, so that the next copy finds the file free.
     drop(reservation);
     drop(instance);
-    result.map(|()| ExitCode::SUCCESS)
+    result.map(|()| match windows.start_failed() {
+        true => ExitCode::FAILURE,
+        false => ExitCode::SUCCESS,
+    })
+}
+
+/// Without a window. The uninstaller calls this when no copy runs any more, and goes by the exit
+/// code.
+fn remove_integration(undo: impl FnOnce() -> gf_runtime::Result<()>) -> ExitCode {
+    match undo() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(_) => ExitCode::FAILURE,
+    }
+}
+
+/// Nothing is registered in Windows yet; what the shell module will register is taken back here.
+fn undo_integration() -> gf_runtime::Result<()> {
+    Ok(())
+}
+
+/// The first window has drawn its page, visible or in the background: this version works. The
+/// launcher goes back to the one before when it does not hear of this in time; it is told here,
+/// once it can be. Runs on the window thread, so it must not wait for the disk.
+pub fn confirm_start() {
+    perf::mark("app:confirmed");
 }
 
 /// Every module of the application. Order matters only for `start` and `stop`.
-fn modules(outbox: &Arc<Outbox>) -> Builder {
+fn modules(outbox: &Arc<Outbox>, transfers: Transfers) -> Builder {
     Builder::new()
         .module(App {
             outbox: outbox.clone(),
+            transfers,
         })
         .module(gf_settings::Settings::new(
             data_folder().join("settings.json"),
@@ -98,6 +143,7 @@ fn write_perf_log() {
 /// Windows, version and updates.
 struct App {
     outbox: Arc<Outbox>,
+    transfers: Transfers,
 }
 
 impl Module for App {
@@ -132,6 +178,13 @@ impl Module for App {
         builder.command::<OpenWindow>(move |_, params| {
             outbox.push(Outgoing::Do(Box::new(|| window::open_another(params.path))));
             Ok(Empty {})
+        });
+
+        let (outbox, transfers) = (self.outbox.clone(), self.transfers.clone());
+        builder.on::<OperationStatus>(move |_, status| {
+            if transfers.note(&status) {
+                outbox.push(Outgoing::Do(Box::new(window::transfers_finished)));
+            }
         });
 
         builder.on::<SettingsChanged>(move |context, _| self.apply_settings(context));
@@ -172,6 +225,7 @@ impl Module for App {
     fn start(&self, context: &Context) {
         let app = Self {
             outbox: self.outbox.clone(),
+            transfers: self.transfers.clone(),
         };
         let context = context.clone();
         // The settings are read from the disk.
@@ -184,5 +238,45 @@ impl App {
         let prefs = Prefs::read(context);
         self.outbox
             .push(Outgoing::Do(Box::new(move || window::set_prefs(prefs))));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transfers::tests::status;
+
+    #[test]
+    fn the_window_thread_hears_of_the_end_of_the_last_file_operation() {
+        let outbox = Arc::new(Outbox::default());
+        let transfers = Transfers::default();
+        let app = App {
+            outbox: outbox.clone(),
+            transfers: transfers.clone(),
+        };
+        let runtime = Builder::new().module(app).build(outbox.clone());
+        let tasks = || {
+            let items = std::iter::from_fn(|| outbox.next());
+            items.filter(|it| matches!(it, Outgoing::Do(_))).count()
+        };
+        // The settings come first, from a thread of their own.
+        let settings = (0..500).any(|_| {
+            std::thread::sleep(Duration::from_millis(10));
+            tasks() == 1
+        });
+        assert!(settings);
+        runtime.context().emit(status(1, "copy", "running"));
+        assert!(transfers.unfinished());
+        assert_eq!(tasks(), 0);
+        runtime.context().emit(status(1, "copy", "done"));
+        assert_eq!(tasks(), 1);
+    }
+
+    #[test]
+    fn the_uninstaller_learns_whether_everything_was_taken_back() {
+        let code = |result| format!("{:?}", remove_integration(|| result));
+        assert_eq!(code(Ok(())), format!("{:?}", ExitCode::SUCCESS));
+        let failed = code(Err(ErrorCode::AccessDenied.into()));
+        assert_eq!(failed, format!("{:?}", ExitCode::FAILURE));
     }
 }

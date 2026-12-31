@@ -4,10 +4,12 @@ use std::path::Path;
 
 /// Command line:
 /// `goodfiles [--new-window] [--background] [--select <item>] [--page <address>] [<path>…]`,
-/// or `goodfiles --quit`.
+/// `goodfiles --quit`, or `goodfiles --remove-integration`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
     pub request: Request,
+    /// Takes back what the application has registered in Windows, for the uninstaller.
+    pub remove_integration: bool,
     /// Loads the interface from here instead of the installed files. Development builds only:
     /// the page can use every command.
     pub page: Option<String>,
@@ -68,6 +70,9 @@ impl Args {
                 "--new-window" => request.new_window = true,
                 "--background" => request.background = true,
                 "--quit" => request.quit = true,
+                "--remove-integration" => parsed.remove_integration = true,
+                // Windows adds it when it starts the application for a notification.
+                other if other.eq_ignore_ascii_case("-embedding") => {}
                 // Of a later version, or for File Explorer. No path of Windows begins like this.
                 other if other.starts_with("--") || other.starts_with('/') => {}
                 path => add(&mut paths, path),
@@ -143,6 +148,7 @@ mod tests {
                 ..Request::default()
             },
             page: Some(address.into()),
+            ..Args::default()
         };
         assert_eq!(parse(&["--page", address, "D:\\工作"]), expected);
         assert_eq!(parse(&["D:\\工作", "--page", address]), expected);
@@ -195,8 +201,16 @@ mod tests {
         let request = parse(&["--new-window", "--background", "--quit"]).request;
         assert!(request.new_window && request.background && request.quit);
         assert!(request.locations.is_empty());
+        assert!(parse(&["--remove-integration"]).remove_integration);
         // Unknown ones, and one with a character across the end of a known one.
-        let unknown = ["--help", "--new-windows", "/n,D:\\a", "/e", "/selec工"];
+        let unknown = [
+            "-Embedding",
+            "--help",
+            "--new-windows",
+            "/n,D:\\a",
+            "/e",
+            "/selec工",
+        ];
         assert_eq!(parse(&unknown).request, Request::default());
     }
 

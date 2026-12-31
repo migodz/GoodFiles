@@ -15,6 +15,8 @@ mod prefs;
 #[cfg(windows)]
 mod state;
 #[cfg(windows)]
+mod transfers;
+#[cfg(windows)]
 mod webview;
 #[cfg(windows)]
 mod window;
