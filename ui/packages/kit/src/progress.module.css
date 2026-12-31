@@ -75,7 +75,7 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
+:global(:root[data-motion="reduced"]) {
   .bar[data-unknown] .fill {
     width: 40%;
   }

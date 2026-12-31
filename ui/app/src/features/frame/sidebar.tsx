@@ -1,9 +1,9 @@
-import { ignoreHeldKey, Keys } from "@goodfiles/kit";
+import { ignoreHeldKey } from "@goodfiles/kit";
 import { ArrowClockwise, type Icon } from "@phosphor-icons/react";
 import { useEffect } from "react";
 import { SlotContent } from "../../core/app";
-import { CommandButton } from "../../core/command-items";
-import { findCommand, shortcutsOf } from "../../core/commands";
+import { CommandButton, commandTip } from "../../core/command-items";
+import { findCommand, runCommand } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { pageOf } from "../../core/feature";
 import { focusPage, keepFocus, usesKeyboard } from "../../core/focus";
@@ -66,7 +66,7 @@ export function Sidebar() {
       )}
       <div className={css.gap} />
       <PageEntry kind="recycleBin" />
-      <PageEntry kind="settings" command="settings.open" />
+      <CommandEntry id="settings.open" label={t("frame.settings")} />
     </nav>
   );
 }
@@ -88,22 +88,32 @@ function Retry() {
   );
 }
 
-/** Shown only when a feature provides the page, with the shortcut of the command if any. */
-function PageEntry(props: {
-  kind: Exclude<PlaceKind, "folder" | "tag" | "search">;
-  command?: string;
-}) {
+/** Shown only when a feature provides the page. */
+function PageEntry({ kind }: { kind: Exclude<PlaceKind, "folder" | "tag" | "search"> }) {
   const { t } = useText();
-  const { kind } = props;
   if (!pageOf(kind)) return null;
-  const command = props.command ? findCommand(props.command) : undefined;
+  return <Entry icon={placeIcons[kind]} place={{ kind }} label={t(`frame.${kind}`)} />;
+}
+
+/** Opens something above the page. Shown only when a feature provides the command. */
+function CommandEntry({ id, label }: { id: string; label: string }) {
+  const { t } = useText();
+  const Glyph = findCommand(id)?.icon;
+  if (!Glyph) return null;
   return (
-    <Entry
-      icon={placeIcons[kind]}
-      place={{ kind }}
-      label={t(`frame.${kind}`)}
-      shortcut={command && shortcutsOf(command)[0]}
-    />
+    <button
+      type="button"
+      className={css.entry}
+      onKeyDown={ignoreHeldKey}
+      onClick={() => {
+        closeFloating();
+        runCommand(id);
+      }}
+      {...commandTip(id, t)}
+    >
+      <Glyph size={18} aria-hidden />
+      <span className={css.label}>{label}</span>
+    </button>
   );
 }
 
@@ -112,12 +122,11 @@ interface EntryProps {
   place: Place;
   label: string;
   detail?: string | null;
-  shortcut?: string | undefined;
   /** The folder on screen is somewhere below this place. */
   inside?: boolean;
 }
 
-function Entry({ icon: Glyph, place, label, detail, shortcut, inside }: EntryProps) {
+function Entry({ icon: Glyph, place, label, detail, inside }: EntryProps) {
   const active = placeOf(useActiveTab());
   const current = JSON.stringify(active) === JSON.stringify(place);
   return (
@@ -134,7 +143,6 @@ function Entry({ icon: Glyph, place, label, detail, shortcut, inside }: EntryPro
       <Glyph size={18} aria-hidden />
       <span className={css.label}>{label}</span>
       {detail && <span className={css.detail}>{detail}</span>}
-      {shortcut && <Keys shortcut={shortcut} />}
     </button>
   );
 }

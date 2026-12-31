@@ -63,8 +63,29 @@ rusqlite = { version = "0.44", default-features = false, features = ["bundled", 
 semver = { version = "1", features = ["serde"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Stand in for the decoders of Windows, so that saving pictures can be tested elsewhere. Never
+# part of the application: only with `cfg(not(windows))`. The first two are also used by hayro.
+jpeg-encoder = { version = "0.7", features = ["simd"] }
+png = "0.18"
+zune-jpeg = "0.5"
 # The version is that of hayro.
 skrifa = "0.50"
+# Decodes sound for waveforms. Everything about tags is read by gf-media itself.
+symphonia = { version = "0.6", default-features = false, features = [
+  "aac",
+  "adpcm",
+  "aiff",
+  "alac",
+  "flac",
+  "isomp4",
+  "mkv",
+  "mpa",
+  "ogg",
+  "opt-simd",
+  "pcm",
+  "vorbis",
+  "wav",
+] }
 ts-rs = "12"
 unicode-normalization = "0.1"
 

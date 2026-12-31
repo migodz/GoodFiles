@@ -13,11 +13,13 @@ name = "goodfiles-worker"
 path = "src/main.rs"
 
 [dependencies]
+gf-media.workspace = true
 gf-worker.workspace = true
 
 [dev-dependencies]
 gf-contracts.workspace = true
 gf-runtime.workspace = true
+serde_json.workspace = true
 
 [lints]
 workspace = true

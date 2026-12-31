@@ -1,0 +1,16 @@
+.page {
+  --select: 200px;
+}
+
+.size {
+  display: flex;
+  flex: none;
+  align-items: center;
+  width: 220px;
+  gap: 12px;
+  color: var(--text-tertiary);
+}
+
+.small {
+  font-size: var(--text-size-caption);
+}
