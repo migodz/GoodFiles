@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { call, HostError } from "../../core/bridge";
+import { nextRequest } from "../../core/requests";
 import { oneAtATime } from "./one-at-a-time";
 
 /** How many items a folder has. `missing` is one that cannot be found now. */
@@ -9,8 +10,6 @@ type Counted = { items: number } | "missing";
 const known = new Map<string, Counted>();
 /** The disk has to read all of a folder for this. */
 const next = oneAtATime();
-/** Other parts of the window number their own from 1. */
-let last = 1_000_000;
 
 async function count(path: string, measure: number): Promise<Counted | undefined> {
   try {
@@ -31,8 +30,7 @@ export function useItemCount(path: string): Counted | undefined {
     let gone = false;
     void next(async () => {
       if (gone) return;
-      last += 1;
-      measure = last;
+      measure = nextRequest();
       const found = await count(path, measure);
       measure = null;
       if (gone || !found) return;
