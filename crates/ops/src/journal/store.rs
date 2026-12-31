@@ -5,7 +5,7 @@ use crate::disk::FileId;
 use crate::effects::{Effect, Stamp};
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
-use rusqlite::{Connection, ErrorCode as Sqlite, Row, TransactionBehavior};
+use rusqlite::{Connection, ErrorCode as Sqlite, OpenFlags, Row, TransactionBehavior};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -230,6 +230,16 @@ fn connect(file: &Path) -> Result<Connection> {
         .and_then(|()| db.pragma_update(None, "foreign_keys", true))
         .and_then(|()| migrate(&mut db))
         .map_err(fail)?;
+    Ok(db)
+}
+
+/// Another connection to a file that [`open`] has opened, which reads while that one writes.
+pub fn open_reader(file: &Path) -> Result<Connection> {
+    let fail = |error| database(&error);
+    let flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let db = Connection::open_with_flags(file, flags).map_err(fail)?;
+    db.busy_timeout(PATIENCE).map_err(fail)?;
+    db.pragma_update(None, "query_only", true).map_err(fail)?;
     Ok(db)
 }
 

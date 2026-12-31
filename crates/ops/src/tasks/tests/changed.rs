@@ -2,9 +2,11 @@
 
 use super::*;
 use crate::journal::now_ms;
+use crate::transfer::Found;
 use gf_contracts::ItemRef;
 use gf_contracts::ops::{
-    ItemsChanged, JournalPart, JournalQuery, RenameChange, RestoredItem, TransferOptions,
+    ChecksumAlgorithm, FileChecksum, ItemsChanged, JournalPart, JournalQuery, RenameChange,
+    RestoredItem, TransferOptions,
 };
 
 type Test = Asked<Faulty<Real>>;
@@ -329,4 +331,197 @@ fn trying_again_does_not_make_room_in_the_recycle_bin() {
     }
     f.turn(false);
     assert_eq!(f.place.tree().len(), 2);
+}
+
+/// Puts the parts of each change together, after a look at whether they are what they should be.
+fn whole(told: Vec<ItemsChanged>) -> Vec<ItemsChanged> {
+    let mut whole: Vec<ItemsChanged> = vec![];
+    for part in told {
+        let size = part.created.len() + part.moved.len() + part.removed.len() + part.restored.len();
+        assert!((1..=200).contains(&size), "{size}");
+        assert!(size == 200 || !part.continues, "{size}");
+        match whole.last_mut().filter(|last| last.continues) {
+            Some(last) => {
+                assert_eq!(last.started_ms, part.started_ms);
+                assert_eq!(last.destination, part.destination);
+                last.created.extend(part.created);
+                last.moved.extend(part.moved);
+                last.removed.extend(part.removed);
+                last.restored.extend(part.restored);
+                last.continues = part.continues;
+            }
+            None => whole.push(part),
+        }
+    }
+    assert!(whole.iter().all(|change| !change.continues));
+    whole
+}
+
+/// What is told about this work until it ends in a state.
+fn told_by(
+    work: impl FnMut(&Tools<'_>) -> Result<Vec<ErrorInfo>> + Send + Clone + 'static,
+    state: OperationState,
+) -> Vec<Out> {
+    let f = Fixture::new();
+    let mut plan = Fixture::plan_of(false, Doing(work));
+    plan.destination = Some("there".into());
+    let task = f.tasks.start(plan).unwrap();
+    f.wait(task, state);
+    f.out.try_iter().collect()
+}
+
+fn changes_of(told: Vec<Out>) -> Vec<ItemsChanged> {
+    let changes = told.into_iter().filter_map(|out| match out {
+        Out::Items(items) => Some(items),
+        _ => None,
+    });
+    changes.collect()
+}
+
+fn numbered(number: usize) -> PathBuf {
+    PathBuf::from(format!("/{number}"))
+}
+
+/// Each item gets the name of the next one, up to `end` of `count`.
+fn exchange(tools: &Tools<'_>, count: usize, end: usize) {
+    tools.watch.together(true);
+    for number in 0..end {
+        let next = numbered((number + 1) % count);
+        tools.watch.moved(&numbered(number), &next);
+        tools.watch.together(number + 1 < count);
+    }
+}
+
+#[test]
+fn an_exchange_of_many_names_is_told_in_parts() {
+    let work = |tools: &Tools<'_>| {
+        for number in 0..150 {
+            tools
+                .watch
+                .created(&PathBuf::from(format!("/before {number}")));
+        }
+        exchange(tools, 100_000, 100_000);
+        for number in 0..500 {
+            tools
+                .watch
+                .created(&PathBuf::from(format!("/after {number}")));
+        }
+        Ok(vec![])
+    };
+    let told = whole(changes_of(told_by(work, OperationState::Done)));
+    let exchanged = told.iter().position(|change| !change.moved.is_empty());
+    let exchanged = exchanged.unwrap();
+    assert_eq!(told[exchanged].moved.len(), 100_000);
+    // What came before and after has nothing to do with it.
+    assert!(told[exchanged].created.is_empty());
+    assert_eq!(told[exchanged].destination.as_deref(), Some("there"));
+    let created = |told: &[ItemsChanged]| told.iter().map(|t| t.created.len()).sum::<usize>();
+    assert_eq!(created(&told[..exchanged]), 150);
+    assert_eq!(created(&told[exchanged..]), 500);
+    let others = told.iter().filter(|change| !change.created.is_empty());
+    assert!(others.clone().all(|change| change.created.len() <= 200));
+}
+
+#[test]
+fn many_small_exchanges_share_events() {
+    let work = |tools: &Tools<'_>| {
+        for pair in 0..5_000 {
+            let (one, other) = (numbered(2 * pair), numbered(2 * pair + 1));
+            tools.watch.together(true);
+            tools.watch.moved(&one, &other);
+            tools.watch.moved(&other, &one);
+            tools.watch.together(false);
+        }
+        Ok(vec![])
+    };
+    let told = changes_of(told_by(work, OperationState::Done));
+    assert!(told.iter().all(|change| !change.continues));
+    let whole = whole(told);
+    assert_eq!(whole.iter().map(|t| t.moved.len()).sum::<usize>(), 10_000);
+    // Both halves of an exchange are always in the same one.
+    assert!(whole.iter().all(|change| change.moved.len() % 2 == 0));
+    // More only when time passes, see `groups_of_changes_keep_a_distance`.
+    assert!(whole.len() < 200, "{}", whole.len());
+}
+
+#[test]
+fn an_exchange_that_breaks_off_is_told_to_its_end() {
+    let cancelled = |tools: &Tools<'_>| {
+        exchange(tools, 5_000, 1_234);
+        Err(ErrorCode::Cancelled.into())
+    };
+    let failed = |tools: &Tools<'_>| {
+        exchange(tools, 5_000, 1_234);
+        tools.watch.replaced(&PathBuf::from("/lost"));
+        Err(ErrorCode::DiskFull.into())
+    };
+    let panics = |tools: &Tools<'_>| {
+        exchange(tools, 5_000, 1_234);
+        panic!("in the middle");
+    };
+    let told = [
+        told_by(cancelled, OperationState::Cancelled),
+        told_by(failed, OperationState::Failed),
+        told_by(panics, OperationState::Failed),
+    ];
+    for told in told {
+        let told = whole(changes_of(told));
+        assert_eq!(told[0].moved.len(), 1_234);
+    }
+}
+
+#[test]
+fn results_come_in_events_of_limited_size() {
+    let work = |tools: &Tools<'_>| {
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    for number in 0..5_000 {
+                        let path = number.to_string();
+                        let checksum = FileChecksum {
+                            path: path.clone(),
+                            value: String::new(),
+                        };
+                        let algorithm = ChecksumAlgorithm::Sha256;
+                        tools.watch.found(Found::Checksum(algorithm, checksum));
+                    }
+                });
+            }
+        });
+        Ok(vec![])
+    };
+    let told = told_by(work, OperationState::Done).into_iter();
+    let sizes: Vec<usize> = told
+        .filter_map(|out| match out {
+            Out::Checksums(checksums) => Some(checksums.items.len()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(sizes.iter().sum::<usize>(), 20_000);
+    assert!(sizes.iter().all(|size| (1..=200).contains(size)));
+}
+
+/// The same with files, and when it is undone.
+#[test]
+fn renaming_many_files_in_a_circle_is_one_change() {
+    const COUNT: usize = 1_000;
+    let place = Place::new();
+    for number in 0..COUNT {
+        place.put(&[&format!("{number}")]);
+    }
+    let disk = with_bin(&place);
+    let f = Asked::new(place, Arc::new(disk));
+    let changes = (0..COUNT).map(|number| RenameChange {
+        item: f.item(&number.to_string()),
+        new_name: ((number + 1) % COUNT).to_string(),
+    });
+    let rename = Operation::Rename {
+        changes: changes.collect(),
+    };
+    for told in [f.done(rename), f.turn(false)] {
+        assert!(told.len() >= COUNT / 200);
+        let told = whole(told);
+        assert_eq!(told.len(), 1);
+        assert_eq!(told[0].moved.len(), COUNT);
+    }
 }

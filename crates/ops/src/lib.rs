@@ -40,7 +40,7 @@ mod works;
 #[cfg(windows)]
 pub use elevated::{is_signed, run_helper};
 
-use commands::{plan, renames, resolve, reversal, taken, with_target};
+use commands::{plan, renames, resolve, taken, with_target};
 use control::Speed;
 use disk::Disk;
 use elevated::Elevated;
@@ -54,19 +54,16 @@ use gf_contracts::ops::{
 use gf_contracts::settings::{GetSettings, SettingsChanged};
 use gf_contracts::{Empty, ErrorCode, ErrorInfo};
 use gf_runtime::{Builder, Context, Module, Result, data_folder};
-use journal::{Journal, Step};
+use journal::Journal;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
-use tasks::{Out, Tasks};
+use tasks::{Out, Tasks, Wanted};
 use transfer::Rest;
 
 /// Changes and what takes them back run in the order in which the user asked for them.
 const LANE: &str = "ops.change";
-
-/// How long undoing waits for quick changes that still run.
-const PATIENCE: Duration = Duration::from_secs(5);
 
 /// How often old entries of the journal are looked for. The application can run for weeks.
 const FORGET: Duration = if cfg!(test) {
@@ -144,22 +141,8 @@ impl Parts {
         Ok(new)
     }
 
-    fn undo(&self, context: &Context, step: Undoing) -> Result<TaskParams> {
-        let ready = self.ready(context)?;
-        ready.tasks.wait_for_quick(PATIENCE)?;
-        let found = match &step {
-            Undoing::Latest => ready.journal.undoable()?,
-            Undoing::Entry(entry) => Some(ready.journal.undoable_entry(entry)?),
-            Undoing::Redo => ready.journal.redoable()?,
-        };
-        let found = found.ok_or(ErrorCode::NotFound)?;
-        let entry = found.entry;
-        let (step, passes) = match step {
-            Undoing::Latest => (Step::Undo(entry), true),
-            Undoing::Entry(_) => (Step::Undo(entry), false),
-            Undoing::Redo => (Step::Redo(entry), true),
-        };
-        let task = ready.tasks.start(reversal(step, found, passes))?;
+    fn undo(&self, context: &Context, wanted: Wanted) -> Result<TaskParams> {
+        let task = self.ready(context)?.tasks.turn_back(wanted)?;
         Ok(TaskParams { task })
     }
 
@@ -186,12 +169,6 @@ impl Parts {
     }
 }
 
-enum Undoing {
-    Latest,
-    Entry(String),
-    Redo,
-}
-
 impl Module for Ops {
     fn name(&self) -> &'static str {
         "ops"
@@ -214,19 +191,19 @@ impl Module for Ops {
         builder.ordered::<Undo>(
             LANE,
             |_| 0,
-            move |context, _| this.undo(context, Undoing::Latest),
+            move |context, _| this.undo(context, Wanted::Latest),
         );
         let this = self.0.clone();
         builder.ordered::<UndoEntry>(
             LANE,
             |_| 0,
-            move |context, params| this.undo(context, Undoing::Entry(params.entry)),
+            move |context, params| this.undo(context, Wanted::Entry(params.entry)),
         );
         let this = self.0.clone();
         builder.ordered::<Redo>(
             LANE,
             |_| 0,
-            move |context, _| this.undo(context, Undoing::Redo),
+            move |context, _| this.undo(context, Wanted::Redo),
         );
         self.0.clone().register_steering(builder);
         self.0.clone().register_reading(builder);

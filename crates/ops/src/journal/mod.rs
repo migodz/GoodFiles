@@ -27,7 +27,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use store::{COLUMNS, database};
 
 pub use running::Running;
@@ -35,8 +35,18 @@ pub use running::Running;
 #[derive(Clone)]
 pub struct Journal(Arc<Inner>);
 
+/// How long one part of a long change keeps others from writing.
+const PART: Duration = Duration::from_millis(20);
+
+/// Connections for reading that are kept.
+const READERS: usize = 2;
+
 struct Inner {
     db: Mutex<Connection>,
+    /// Whose turn it is to have `db` next, see [`Inner::lock`].
+    turn: Mutex<()>,
+    /// Those that read see everything that was written, and wait for nobody who writes.
+    readers: Mutex<Vec<Connection>>,
     disk: Arc<dyn Disk>,
     file: PathBuf,
     /// Names this running copy of the application in the table of operations. Its lock on the
@@ -45,6 +55,32 @@ struct Inner {
     lock: File,
     /// Operations that ended here while the database could not be written.
     dropped: Mutex<Vec<i64>>,
+    #[cfg(test)]
+    trial: Trial,
+}
+
+/// Lets tests end the journal between two parts of a change.
+#[cfg(test)]
+struct Trial {
+    /// Items in one part at most.
+    part: std::sync::atomic::AtomicUsize,
+    /// How often it can still be written.
+    writes: std::sync::atomic::AtomicUsize,
+}
+
+/// The entries that a user knew who asks for something that is done later.
+pub struct Until {
+    /// The latest one then.
+    pub last: u64,
+    /// Newer ones of operations that were begun before.
+    pub also: HashSet<u64>,
+}
+
+impl Until {
+    fn knows(&self, entry: i64) -> bool {
+        let entry = entry.cast_unsigned();
+        entry <= self.last || self.also.contains(&entry)
+    }
 }
 
 /// How to recognise an item that was announced, whatever its name is. Two files of the same size
@@ -157,6 +193,23 @@ impl Journal {
         Self::with(store::open_quick(file)?, file, disk)
     }
 
+    /// For tests: writes changes in parts of `part` items, and fails after `writes` of them.
+    #[cfg(test)]
+    pub fn limit(&self, part: usize, writes: usize) {
+        use std::sync::atomic::Ordering::Relaxed;
+        self.0.trial.part.store(part, Relaxed);
+        self.0.trial.writes.store(writes, Relaxed);
+    }
+
+    /// For tests: how often it could still be written.
+    #[cfg(test)]
+    pub fn writes_left(&self) -> usize {
+        self.0
+            .trial
+            .writes
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     fn with(db: Connection, file: &Path, disk: Arc<dyn Disk>) -> Result<Self> {
         let owner: String = db
             .query_row("SELECT lower(hex(randomblob(8)))", [], |row| row.get(0))
@@ -168,11 +221,18 @@ impl Journal {
             .map_err(|_| ErrorInfo::new(ErrorCode::InUse).at(paths::shown(&path)))?;
         Ok(Self(Arc::new(Inner {
             db: Mutex::new(db),
+            turn: Mutex::default(),
+            readers: Mutex::default(),
             disk,
             file: file.to_owned(),
             owner,
             lock,
             dropped: Mutex::default(),
+            #[cfg(test)]
+            trial: Trial {
+                part: usize::MAX.into(),
+                writes: usize::MAX.into(),
+            },
         })))
     }
 
@@ -236,7 +296,7 @@ impl Journal {
 
     /// Whether an entry is there.
     pub fn has(&self, entry: u64) -> bool {
-        self.exists(&self.0.lock(), entry).unwrap_or_default()
+        self.0.read(|db| self.exists(db, entry)).unwrap_or_default()
     }
 
     fn exists(&self, db: &Connection, entry: u64) -> Result<bool> {
@@ -292,79 +352,68 @@ impl Journal {
 
     /// The latest change that can be undone. Changes that were passed over, and earlier ones
     /// that concern the same files as those, are left out.
-    pub fn undoable(&self) -> Result<Option<Reversal>> {
-        let db = self.0.lock();
-        let entries: Vec<i64> = select(
-            &db,
-            &format!(
-                "SELECT o.id FROM operations o WHERE o.step = 0 AND o.undone = 0 AND o.passed = 0
-                 AND {SETTLED} AND {HAS_EFFECTS} ORDER BY o.latest DESC"
-            ),
-            [],
-            |row| row.get(0),
-        )?;
-        for entry in entries {
-            match reversal(&db, entry, false) {
-                Err(error) if error.code == ErrorCode::Superseded => {}
-                result => return result.map(Some),
-            }
-        }
-        Ok(None)
+    ///
+    /// With `until`, what is newer is left out too. When that concerns the same files as the
+    /// latest change that the user meant, it fails with `superseded`.
+    pub fn undoable_until(&self, until: Option<&Until>) -> Result<Option<Reversal>> {
+        self.0.read(|db| undoable(db, until))
     }
 
-    /// The change that was undone last. `None` once a new change was made after that.
+    #[cfg(test)]
+    pub fn undoable(&self) -> Result<Option<Reversal>> {
+        self.undoable_until(None)
+    }
+
+    /// The change that was undone last. `None` once a new change was made after that. With `until`,
+    /// what is newer is left out.
+    pub fn redoable_until(&self, until: Option<&Until>) -> Result<Option<Reversal>> {
+        self.0.read(|db| redoable(db, until))
+    }
+
+    #[cfg(test)]
     pub fn redoable(&self) -> Result<Option<Reversal>> {
-        let db = self.0.lock();
-        let entry: Option<i64> = db
-            .query_row(
-                &format!(
-                    "SELECT o.id FROM operations o WHERE o.step = 0 AND o.undone = 1
-                     AND o.passed = 0 AND {SETTLED} AND o.latest > (
-                         SELECT coalesce(max(n.id), 0) FROM operations n WHERE n.step = 0
-                         AND EXISTS (SELECT 1 FROM effects WHERE operation = n.id))
-                     ORDER BY o.latest DESC LIMIT 1"
-                ),
-                [],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(fail)?;
-        entry.map(|entry| reversal(&db, entry, true)).transpose()
+        self.redoable_until(None)
+    }
+
+    /// The latest entry, or 0.
+    pub fn last(&self) -> Result<u64> {
+        let last = "SELECT coalesce(max(id), 0) FROM operations";
+        let last = |db: &Connection| db.query_row(last, [], |row| row.get(0));
+        self.0
+            .read(|db| last(db).map_err(fail))
+            .map(i64::cast_unsigned)
+    }
+
+    /// What an entry is about. Fails with `notFound` when it is not there.
+    pub fn summary(&self, entry: &str) -> Result<OperationSummary> {
+        let id = number(entry)?;
+        self.0.read(|db| summary_of(db, id))
     }
 
     /// One change, whenever it was made. Fails with `superseded` when a later one that is not
     /// undone concerns the same files, and with `notFound` when there is nothing to undo.
     pub fn undoable_entry(&self, entry: &str) -> Result<Reversal> {
         let id = number(entry)?;
-        let db = self.0.lock();
-        let found: Option<i64> = db
-            .query_row(
-                &format!(
-                    "SELECT o.id FROM operations o WHERE o.id = ?1 AND o.step = 0
-                     AND o.undone = 0 AND {SETTLED} AND {HAS_EFFECTS}"
-                ),
-                [id],
-                |row| row.get(0),
-            )
-            .optional()
-            .map_err(fail)?;
-        reversal(&db, found.ok_or(ErrorCode::NotFound)?, false)
+        self.0.read(|db| undoable_entry(db, id))
     }
 
     /// Whether undoing an entry can succeed, as far as the journal knows.
     pub fn can_undo(&self, entry: u64) -> bool {
-        let has_bin = || {
-            self.0.lock().query_row(
+        let entry = entry.cast_signed();
+        let can = self.0.read(|db| {
+            undoable_entry(db, entry)?;
+            db.query_row(
                 "SELECT binless = 0 FROM operations WHERE id = ?1",
-                [entry.cast_signed()],
+                [entry],
                 |row| row.get(0),
             )
-        };
-        self.undoable_entry(&entry.to_string()).is_ok() && has_bin().unwrap_or_default()
+            .map_err(fail)
+        });
+        can.unwrap_or_default()
     }
 
-    /// Leaves an entry out of [`Journal::undoable`] and [`Journal::redoable`], after its files
-    /// turned out to be changed.
+    /// Leaves an entry out of [`Journal::undoable_until`] and [`Journal::redoable_until`], after
+    /// its files turned out to be changed.
     pub fn pass_over(&self, entry: u64) -> Result<()> {
         self.0.write(|db| {
             db.execute(
@@ -414,6 +463,7 @@ impl Journal {
         self.forget(i64::MAX)?;
         store::forget_damaged(&self.0.file);
         let db = self.0.lock();
+        self.0.readers().clear();
         // Deleted rows would stay readable in the file. While another process reads, this waits
         // for its next occasion: the last one to close the file.
         let _ = db.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);");
@@ -426,16 +476,19 @@ impl Journal {
     }
 
     fn forget(&self, before_ms: i64) -> Result<()> {
-        self.0.write(|db| {
-            db.execute(
-                &format!(
-                    "DELETE FROM operations AS o WHERE o.step = 0 AND o.at_ms < ?1 AND {SETTLED}"
-                ),
-                [before_ms],
-            )
-            .map_err(fail)
-            .map(drop)
-        })
+        let old: Vec<i64> = self.0.read(|db| {
+            let old = format!(
+                "SELECT o.id FROM operations o WHERE o.step = 0 AND o.at_ms < ?1 AND {SETTLED}"
+            );
+            select(db, &old, [before_ms], |row| row.get(0))
+        })?;
+        let forget = format!("DELETE FROM operations AS o WHERE o.id = ?1 AND {SETTLED}");
+        let (_, result) = self.0.write_parts(&old, |db, entry| {
+            db.prepare_cached(&forget)
+                .and_then(|mut forget| forget.execute([entry]))
+                .map_err(fail)
+        });
+        result
     }
 }
 
@@ -458,12 +511,14 @@ impl Inner {
     /// there. Leaves out folders that are not `there`, on a drive that was removed.
     fn is_binless(&self, operation: i64, disk: &dyn Disk, there: impl Fn(&Path) -> bool) -> bool {
         let (_, _, empty) = store::stamp(Stamp::empty_folder());
-        let created = select(
-            &self.lock(),
-            "SELECT path FROM effects WHERE operation = ?1 AND +kind = ?2 AND digest != ?3",
-            params![operation, store::CREATED, empty],
-            |row| Ok(store::from_blob(&row.get::<_, Vec<u8>>(0)?)),
-        );
+        let created = self.read(|db| {
+            select(
+                db,
+                "SELECT path FROM effects WHERE operation = ?1 AND +kind = ?2 AND digest != ?3",
+                params![operation, store::CREATED, empty],
+                |row| Ok(store::from_blob(&row.get::<_, Vec<u8>>(0)?)),
+            )
+        });
         // What it made inside of its own folders is on the same drive.
         let mut folders = HashSet::new();
         created.unwrap_or_default().iter().any(|path| {
@@ -475,12 +530,36 @@ impl Inner {
         })
     }
 
+    /// Everyone gets it in turn, also beside somebody who wants it again and again, as
+    /// [`Inner::write_parts`] does.
     fn lock(&self) -> MutexGuard<'_, Connection> {
+        let _turn = self.turn.lock().unwrap_or_else(|e| e.into_inner());
         self.db.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn readers(&self) -> MutexGuard<'_, Vec<Connection>> {
+        self.readers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Reads one state of the database.
+    fn read<T>(&self, read: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+        let kept = self.readers().pop();
+        let mut db = kept.map_or_else(|| store::open_reader(&self.file), Ok)?;
+        let result = {
+            let state = db.transaction().map_err(fail)?;
+            read(&state)?
+        };
+        let mut readers = self.readers();
+        if readers.len() < READERS {
+            readers.push(db);
+        }
+        Ok(result)
     }
 
     /// Runs `change` in one transaction, which is stored durably when this returns.
     fn write<T>(&self, change: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        #[cfg(test)]
+        self.trial_write()?;
         let mut db = self.lock();
         let transaction = db
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -488,6 +567,47 @@ impl Inner {
         let result = change(&transaction)?;
         transaction.commit().map_err(fail)?;
         Ok(result)
+    }
+
+    /// Does the same with many items, in as many transactions as it takes to let others write in
+    /// between. Each part is stored durably before the next begins. Returns what came of the items
+    /// before the part that failed.
+    fn write_parts<I, T>(
+        &self,
+        items: &[I],
+        mut change: impl FnMut(&Connection, &I) -> Result<T>,
+    ) -> (Vec<T>, Result<()>) {
+        let mut results = Vec::with_capacity(items.len());
+        while results.len() < items.len() {
+            let part = self.write(|db| {
+                let begin = Instant::now();
+                let mut part = vec![];
+                for item in &items[results.len()..] {
+                    part.push(change(db, item)?);
+                    if part.len() % 64 == 0 && begin.elapsed() > PART {
+                        break;
+                    }
+                    #[cfg(test)]
+                    if part.len() >= self.trial.part.load(std::sync::atomic::Ordering::Relaxed) {
+                        break;
+                    }
+                }
+                Ok(part)
+            });
+            match part {
+                Ok(part) => results.extend(part),
+                Err(error) => return (results, Err(error)),
+            }
+        }
+        (results, Ok(()))
+    }
+
+    #[cfg(test)]
+    fn trial_write(&self) -> Result<()> {
+        use std::sync::atomic::Ordering::Relaxed;
+        let left = |left: usize| left.checked_sub(1);
+        let done = self.trial.writes.try_update(Relaxed, Relaxed, left);
+        done.map(drop).map_err(|_| ErrorCode::DiskFull.into())
     }
 
     /// Leaves an operation to the next recovery, also to one while this process runs.
@@ -525,14 +645,94 @@ const SETTLED: &str =
 const HAS_EFFECTS: &str = "EXISTS (SELECT 1 FROM operations p JOIN effects e ON e.operation = p.id
     WHERE p.entry = o.id AND p.step != 1 AND e.reversed = 0 AND +e.kind != 5)";
 
-fn reversal(db: &Connection, entry: i64, undone: bool) -> Result<Reversal> {
-    let summary = db
-        .query_row(
-            "SELECT summary FROM operations WHERE id = ?1",
-            [entry],
-            |row| summary(row.get_ref(0)?.as_str()?),
+/// See [`Journal::undoable_until`].
+fn undoable(db: &Connection, until: Option<&Until>) -> Result<Option<Reversal>> {
+    let entries: Vec<i64> = select(
+        db,
+        &format!(
+            "SELECT o.id FROM operations o WHERE o.step = 0 AND o.undone = 0 AND o.passed = 0
+             AND {SETTLED} AND {HAS_EFFECTS} ORDER BY o.latest DESC"
+        ),
+        [],
+        |row| row.get(0),
+    )?;
+    for entry in entries {
+        if until.is_some_and(|until| !until.knows(entry)) {
+            continue;
+        }
+        let (reversal, first) = load(db, entry, false)?;
+        if !is_superseded(db, first, &reversal, None)? {
+            return Ok(Some(reversal));
+        }
+        if until.is_some() && !is_superseded(db, first, &reversal, until)? {
+            // This is the one that was meant.
+            return Err(ErrorCode::Superseded.into());
+        }
+    }
+    Ok(None)
+}
+
+/// See [`Journal::redoable_until`].
+fn redoable(db: &Connection, until: Option<&Until>) -> Result<Option<Reversal>> {
+    let newer = until.map_or_else(String::new, |until| {
+        let also: Vec<String> = until.also.iter().map(u64::to_string).collect();
+        format!(
+            "AND (n.id <= {} OR n.id IN ({}))",
+            until.last,
+            also.join(", ")
         )
+    });
+    let entry: Option<i64> = db
+        .query_row(
+            &format!(
+                "SELECT o.id FROM operations o WHERE o.step = 0 AND o.undone = 1
+                 AND o.passed = 0 AND {SETTLED} AND o.latest > (
+                     SELECT coalesce(max(n.id), 0) FROM operations n WHERE n.step = 0 {newer}
+                     AND EXISTS (SELECT 1 FROM effects WHERE operation = n.id))
+                 ORDER BY o.latest DESC LIMIT 1"
+            ),
+            [],
+            |row| row.get(0),
+        )
+        .optional()
         .map_err(fail)?;
+    let load = |entry| load(db, entry, true).map(|(reversal, _)| reversal);
+    entry.map(load).transpose()
+}
+
+/// See [`Journal::undoable_entry`].
+fn undoable_entry(db: &Connection, id: i64) -> Result<Reversal> {
+    let found: Option<i64> = db
+        .query_row(
+            &format!(
+                "SELECT o.id FROM operations o WHERE o.id = ?1 AND o.step = 0
+                 AND o.undone = 0 AND {SETTLED} AND {HAS_EFFECTS}"
+            ),
+            [id],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(fail)?;
+    let (reversal, first) = load(db, found.ok_or(ErrorCode::NotFound)?, false)?;
+    if is_superseded(db, first, &reversal, None)? {
+        return Err(ErrorCode::Superseded.into());
+    }
+    Ok(reversal)
+}
+
+/// See [`Journal::summary`].
+fn summary_of(db: &Connection, entry: i64) -> Result<OperationSummary> {
+    db.query_row(
+        "SELECT summary FROM operations WHERE id = ?1 AND step = 0",
+        [entry],
+        |row| summary(row.get_ref(0)?.as_str()?),
+    )
+    .map_err(fail)
+}
+
+/// What is to be reversed of an entry, and its first operation that did something of that.
+fn load(db: &Connection, entry: i64, undone: bool) -> Result<(Reversal, i64)> {
+    let summary = summary_of(db, entry)?;
     let mut first = i64::MAX;
     let effects = select(
         db,
@@ -550,24 +750,23 @@ fn reversal(db: &Connection, entry: i64, undone: bool) -> Result<Reversal> {
             ))
         },
     )?;
-    if !undone && is_superseded(db, entry, first, &effects)? {
-        return Err(ErrorCode::Superseded.into());
-    }
-    Ok(Reversal {
+    let reversal = Reversal {
         entry: entry.cast_unsigned(),
         summary,
         effects,
-    })
+    };
+    Ok((reversal, first))
 }
 
 /// Whether other entries changed the same items, or folders above or below them, after the
-/// operation `first`.
+/// operation `first`. Those that are newer than `until` do not count.
 fn is_superseded(
     db: &Connection,
-    entry: i64,
     first: i64,
-    effects: &[(u64, Effect)],
+    reversal: &Reversal,
+    until: Option<&Until>,
 ) -> Result<bool> {
+    let (entry, effects) = (reversal.entry.cast_signed(), &reversal.effects);
     // Paths of the entry, and whether the change concerns what is below them, too.
     let mut own: HashMap<Vec<u16>, bool> = HashMap::new();
     let mut above = HashSet::new();
@@ -583,12 +782,16 @@ fn is_superseded(
     }
     let mut later = db
         .prepare_cached(&format!(
-            "SELECT {COLUMNS} FROM operations o JOIN effects e ON e.operation = o.id
+            "SELECT {COLUMNS}, o.entry FROM operations o JOIN effects e ON e.operation = o.id
              WHERE o.id > ?1 AND o.entry != ?2 AND o.step != 1 AND e.reversed = 0"
         ))
         .map_err(fail)?;
     let mut rows = later.query([first, entry]).map_err(fail)?;
     while let Some(row) = rows.next().map_err(fail)? {
+        let by = row.get(6).map_err(fail)?;
+        if until.is_some_and(|until| !until.knows(by)) {
+            continue;
+        }
         let effect = store::effect(row, 0).map_err(fail)?;
         // Nothing can go back into a folder that is gone.
         let gone = matches!(effect, Effect::FolderRemoved { .. });

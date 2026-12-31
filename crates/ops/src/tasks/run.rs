@@ -17,7 +17,7 @@ use gf_runtime::Result;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How an attempt ended.
 #[derive(Default)]
@@ -212,7 +212,23 @@ impl Shared {
         turn: Turn,
         reporter: &Reporter<'_>,
     ) -> OperationState {
-        let Turn { parts, elevated } = turn;
+        let turn = match &turn.later {
+            Some(later) => self.find(task, later),
+            None => Ok(turn),
+        };
+        let Turn {
+            parts, elevated, ..
+        } = match turn {
+            Ok(turn) => turn,
+            Err(error) if error.code == ErrorCode::Cancelled => {
+                let cancelled = true;
+                return task.lock().absorb(Ended {
+                    cancelled,
+                    ..Ended::default()
+                });
+            }
+            Err(error) => return task.lock().absorb(Ended::broken(error)),
+        };
         let mut disk = self.disk.clone();
         if let Some(elevated) = &elevated {
             disk = elevated.clone();
@@ -231,7 +247,10 @@ impl Shared {
         }
         let running = if task.recorded {
             match self.journal.begin_on(&summary, step, disk.clone()) {
-                Ok(running) => Some(running),
+                Ok(running) => {
+                    task.lock().makes = Some(running.entry());
+                    Some(running)
+                }
                 Err(error) => {
                     let mut ended = Ended {
                         whole: Some(error.clone()),
@@ -453,6 +472,7 @@ impl Shared {
     }
 
     fn ended(self: &Arc<Self>, task: &Task) {
+        task.lock().ended = Some(Instant::now());
         self.tell(task);
         // Under the lock, so that nobody misses it who has just looked.
         let state = self.lock();

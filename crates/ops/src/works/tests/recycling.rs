@@ -131,6 +131,107 @@ fn restoring_makes_room_before_it_replaces() {
     assert_eq!(all(&place), wanted);
 }
 
+/// All of them leave the bin before the first one that they replace goes there.
+#[test]
+fn what_is_not_restored_in_the_end_goes_back_to_the_bin() {
+    enum Ending {
+        Cancelled(usize),
+        Failed(usize),
+        Skipped,
+    }
+    /// Whether the end was not reached before.
+    fn restore(ending: &Ending) -> bool {
+        let place = Place::new();
+        for number in 0..3 {
+            place.put(
+                &format!("bin/{number}-f%{number}"),
+                &format!("back {number}"),
+            );
+            place.put(&format!("f/{number}"), &format!("now {number}"));
+        }
+        let (at, fault) = match ending {
+            Ending::Failed(at) => (*at, Fault::Error(ErrorKind::PermissionDenied)),
+            _ => (0, Fault::Call),
+        };
+        #[cfg(windows)]
+        let real = crate::disk::windows::WindowsDisk;
+        #[cfg(not(windows))]
+        let real = Real::new(None);
+        let disk = Faulty::new(real, at, fault).quick();
+        let disk = disk.with_bin(Some(place.at("bin"))).with_purging_bin(100);
+        let control = Arc::new(Control::new(Arc::default()));
+        if let Ending::Cancelled(at) = ending {
+            let cancel = control.clone();
+            disk.at_step(*at, move || cancel.cancel());
+        }
+        let conflicts = match ending {
+            Ending::Skipped => Conflicts::new(None).asking_first(),
+            _ => Conflicts::new(Some(Resolution::Replace)),
+        };
+        let running = place.journal().begin(&summary(), Step::Do).unwrap();
+        let contents = Contents::default();
+        let room = Room::new(&disk, &running, &control, &contents);
+        std::thread::scope(|scope| {
+            if matches!(ending, Ending::Skipped) {
+                scope.spawn(|| {
+                    while conflicts.count() < 3 {
+                        std::thread::sleep(std::time::Duration::from_millis(1));
+                    }
+                    for conflict in conflicts.open(9) {
+                        let last = conflict.existing.path.ends_with('2');
+                        let resolution = if last {
+                            Resolution::Replace
+                        } else {
+                            Resolution::Skip
+                        };
+                        let conflict = conflict.id;
+                        let decision = ConflictDecision {
+                            conflict,
+                            resolution,
+                        };
+                        conflicts.decide(&[decision], None).unwrap();
+                    }
+                });
+            }
+            let places = (0..3).map(|number| place.at(&format!("bin/{number}-f%{number}")));
+            let _ = Restore::of(places.collect(), original).run(&Tools {
+                disk: &room,
+                control: &control,
+                recorder: &running,
+                watch: &Notes::default(),
+                conflicts: &conflicts,
+            });
+        });
+        room.close();
+        if running.finish(End::Done, 0).is_err() {
+            assert_eq!(place.journal().recover().unwrap().waiting, 0);
+        }
+        let bin = place.tree("bin");
+        for number in 0..3 {
+            let (old, back) = (format!("{number}-f%{number}"), format!("back {number}"));
+            let restored = place.text(&format!("f/{number}")) == back;
+            // Under its own name, where Windows and the interface find it.
+            assert_eq!(bin.contains(&old), !restored, "{number}: {bin:?}");
+            assert!(restored || place.text(&format!("bin/{old}")) == back);
+        }
+        assert!(!bin.iter().any(|name| name.contains("~gf-")), "{bin:?}");
+        match ending {
+            Ending::Skipped => {
+                assert_eq!(place.text("f/0"), "now 0");
+                assert_eq!(place.text("f/2"), "back 2");
+                true
+            }
+            Ending::Cancelled(_) => disk.happened(),
+            Ending::Failed(_) => disk.reached(),
+        }
+    }
+    assert!(restore(&Ending::Skipped));
+    for ending in [Ending::Cancelled as fn(usize) -> Ending, Ending::Failed] {
+        let steps = (1..).take_while(|step| restore(&ending(*step))).count();
+        assert!(steps > 8, "{steps}");
+    }
+}
+
 #[test]
 fn restoring_creates_missing_folders_and_asks_about_taken_names() {
     let place = Place::new();
@@ -154,7 +255,7 @@ fn restoring_creates_missing_folders_and_asks_about_taken_names() {
                     conflicts.decide(&[decision], None).unwrap();
                     return conflict.incoming.path.clone();
                 }
-                std::thread::sleep(Duration::from_millis(5));
+                std::thread::sleep(std::time::Duration::from_millis(5));
             }
         });
         let done = place.run_on(&place.disk(), &mut work, &conflicts);
