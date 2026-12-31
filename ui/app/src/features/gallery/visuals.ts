@@ -123,10 +123,8 @@ export class Visuals {
   /** `version` of the folder for which everything is known. */
   #complete = -1;
   #closed = true;
-  /** When many rows passed at once for the last time. */
-  #jumped = Number.NEGATIVE_INFINITY;
-  /** Passing rows are counted from this one, since then. */
-  #start = { row: 0, time: Number.NEGATIVE_INFINITY };
+  /** Where the visible rows were when `AHEAD` rows had passed for the last time, and when. */
+  #passed = { row: 0, time: Number.NEGATIVE_INFINITY };
   /** Goes on asking. */
   #later: ReturnType<typeof setTimeout> | undefined;
 
@@ -174,8 +172,10 @@ export class Visuals {
     this.#recalls = !listing.complete;
     this.#large ||= listing.rows > ALL;
     const { names } = this.#visit;
-    if (this.#large || !listing.complete) this.#recallSpans();
-    if (this.#large || names.size === 0) return;
+    if (this.#large) {
+      this.#recallSpans();
+      return;
+    }
     for (const id of listing.find(new Set(names.keys()))) {
       this.#recallRatio(id, names.get(listing.entry(id)?.name ?? "") ?? 0);
     }
@@ -208,7 +208,6 @@ export class Visuals {
     const { listing } = this.#options;
     const { names } = this.#visit;
     this.#large ||= listing.rows > ALL;
-    if (this.#large) names.clear();
     const changed = new Set<number>();
     const ids = rows ? rows.map((row) => listing.idAt(row)) : [...this.#withheld];
     for (const id of ids) {
@@ -252,15 +251,12 @@ export class Visuals {
 
   /** The rows that are visible now. `folders` rows at the beginning are folders. */
   want(from: number, to: number, version: number, folders: number): void {
-    const now = performance.now();
-    if (Math.abs(from - this.#start.row) >= AHEAD) {
-      const calm = now - this.#jumped >= CALM_MS;
-      this.#jumped = now;
-      this.#start = { row: from, time: now };
+    if (Math.abs(from - this.#passed.row) >= AHEAD) {
+      const time = performance.now();
+      const calm = time - this.#passed.time >= CALM_MS;
+      this.#passed = { row: from, time };
       clearTimeout(this.#later);
       this.#later = calm ? undefined : this.#after(CALM_MS);
-    } else if (now - this.#start.time >= CALM_MS) {
-      this.#start = { row: from, time: now };
     }
     this.#from = from;
     this.#to = to;

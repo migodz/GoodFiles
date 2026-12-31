@@ -52,16 +52,19 @@ const image = (i: number, more: Partial<SampleEntry> = {}): SampleEntry => ({
 });
 
 let number = 0;
-function folder(entries: SampleEntry[], options: { path?: string; slow?: boolean } = {}) {
+function folder(
+  entries: SampleEntry[],
+  options: { path?: string; slow?: boolean; complete?: boolean } = {},
+) {
   const id = ++number;
   const listing = new Listing(id);
   const order = (count: number, rows: number[], revision: number, complete = true) =>
     listing.apply(decodeFrame(encodeOrder(id, revision, count, Uint32Array.from(rows), complete)));
-  const apply = (all: SampleEntry[], revision: number) => {
+  const apply = (all: SampleEntry[], revision: number, complete = true) => {
     listing.apply(decodeFrame(encodeEntries(id, revision, 0, all)));
-    order(all.length, [...all.keys()], revision);
+    order(all.length, [...all.keys()], revision, complete);
   };
-  apply(entries, 1);
+  apply(entries, 1, options.complete);
   const arrived: number[][] = [];
   const visuals = new Visuals({
     listing,
@@ -272,6 +275,28 @@ test("a few changes in a folder are asked for together", async () => {
   expect(requests).toEqual([100]);
 });
 
+test("a change that is seen is asked for at once", async () => {
+  const { visuals, apply } = folder(images(5000));
+  visuals.want(0, 20, 1, 0);
+  await answerAll();
+  apply([image(0, { modifiedMs: 2 }), ...images(5000).slice(1)], 2);
+  visuals.want(0, 20, 2, 0);
+  expect(open().map(({ rows }) => rows)).toEqual([[0]]);
+});
+
+test("a request that was given up is no failure", async () => {
+  const { visuals } = folder(images(4000), { slow: true });
+  visuals.want(0, 20, 1, 0);
+  visuals.want(3000, 3020, 1, 0);
+  // The host says that both were cancelled.
+  await answer(false);
+  await answer(false);
+  await answerAll();
+  await new Promise((resolve) => setTimeout(resolve, 110));
+  visuals.want(0, 20, 1, 0);
+  expect(open()[0]?.rows[0]).toBe(0);
+});
+
 test("an answer that comes too late does not replace a newer one", async () => {
   const { visuals, apply } = folder(images(4000), { slow: true });
   visuals.want(0, 20, 1, 0);
@@ -447,17 +472,22 @@ test("numbers that belong to other files now are not used", async () => {
 
 test("sizes are remembered while a large folder arrives in parts", async () => {
   await seenBefore("parts");
-  const all = [...Array(LARGE).keys()];
   for (let visit = 0; visit < 2; visit++) {
-    const { visuals, order } = folder(images(LARGE), { path: "parts", slow: true });
-    order(LARGE, all.slice(0, 1000), 2, false);
+    const options = { path: "parts", slow: true, complete: false };
+    const { visuals, apply, order } = folder(images(1000), options);
     visuals.recall();
-    visuals.want(0, 20, 2, 0);
+    visuals.want(0, 20, 1, 0);
     await answerAll();
     visuals.use();
-    order(LARGE, all, 3);
+    apply(images(LARGE), 2, false);
+    // Two of those seen before are read again before the others are back.
+    order(LARGE, [4010, 4011], 3, false);
+    visuals.want(0, 2, 3, 0);
+    await answerAll();
+    visuals.use();
+    apply(images(LARGE), 4);
     visuals.recall();
-    expect(visuals.ratioOf(4010)).toBe(3);
+    expect(visuals.ratioOf(4050)).toBe(3);
     visuals.close();
   }
 });
@@ -477,17 +507,15 @@ test("sizes that were read before the last part has arrived are remembered", asy
 });
 
 test("a small folder that arrives in parts gets all its sizes back", async () => {
-  const visit = () => folder(images(300), { path: "small parts" });
-  const first = visit();
+  const first = folder(images(300), { path: "small parts" });
   first.visuals.want(0, 20, 1, 0);
   await answerAll();
   first.visuals.use();
   first.visuals.close();
-  const { visuals, order } = visit();
-  order(300, [0, 1], 2, false);
+  const { visuals, apply } = folder(images(50), { path: "small parts", complete: false });
   visuals.recall();
-  expect(visuals.ratioOf(1)).toBe(3);
-  order(300, [...Array(300).keys()], 3);
+  expect(visuals.ratioOf(49)).toBe(3);
+  apply(images(300), 2);
   visuals.recall();
   expect(visuals.ratioOf(299)).toBe(3);
 });
