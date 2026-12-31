@@ -190,6 +190,13 @@
     forced-color-adjust: none;
   }
 
+  .danger {
+    border-color: ButtonText;
+    background: ButtonText;
+    color: ButtonFace;
+    forced-color-adjust: none;
+  }
+
   .button[aria-expanded="true"],
   .icon[aria-expanded="true"] {
     outline: 1px solid ButtonText;

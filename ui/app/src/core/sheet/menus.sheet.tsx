@@ -111,6 +111,10 @@ const texts = {
     search: "搜索设置",
     fixed: "固定名称",
     submitted: "提交次数",
+    newTag: "新建标签",
+    back: "返回",
+    conditions: "条件",
+    add: "添加",
   },
   en: {
     menus: "Menus",
@@ -182,6 +186,10 @@ const texts = {
     search: "Search settings",
     fixed: "Fixed name",
     submitted: "Submitted",
+    newTag: "New tag",
+    back: "Back",
+    conditions: "Conditions",
+    add: "Add",
   },
 };
 
@@ -422,6 +430,7 @@ function Panels() {
   const t = useSample(texts);
   const [language, setLanguage] = useState("0");
   const [days, setDays] = useState(1);
+  const { last, did } = useMenus();
   const languages = t.languages.map((label, at) => ({ value: String(at), label }));
   return (
     <Section title={t.panels}>
@@ -487,6 +496,45 @@ function Panels() {
         >
           {(trigger) => <IconButton icon={FunnelSimple} label={t.filter} marked {...trigger} />}
         </Opener>
+        <MenuButton
+          label={t.tags}
+          entries={[
+            { id: "tag", icon: Tag, ...did(t.tagNames[0] ?? "") },
+            {
+              id: "new",
+              icon: Plus,
+              label: t.newTag,
+              panel: ({ onBack, onClose }) => (
+                <NewTag
+                  onBack={onBack}
+                  onDone={(name) => {
+                    did(name).onSelect();
+                    onClose();
+                  }}
+                />
+              ),
+            },
+          ]}
+        >
+          {(trigger) => <Button {...trigger}>{t.tags}</Button>}
+        </MenuButton>
+        <Opener
+          kind="dialog"
+          content={({ anchor, byKey, onClose }) => (
+            <Popover
+              label={t.conditions}
+              anchor={anchor}
+              byKey={byKey}
+              width={240}
+              onClose={onClose}
+            >
+              {() => <Conditions />}
+            </Popover>
+          )}
+        >
+          {(trigger) => <Button {...trigger}>{t.conditions}</Button>}
+        </Opener>
+        <output aria-label={t.tags}>{last}</output>
       </Line>
       <Line name={t.tips}>
         <IconButton icon={FolderPlus} label={t.folder} shortcut="Ctrl+Shift+N" />
@@ -495,6 +543,46 @@ function Panels() {
         <IconButton icon={File} label={t.path} />
       </Line>
     </Section>
+  );
+}
+
+/** Controls in the place of a second menu. */
+function NewTag({ onBack, onDone }: { onBack: () => void; onDone: (name: string) => void }) {
+  const t = useSample(texts);
+  const [name, setName] = useState("");
+  return (
+    <div className={css.panel}>
+      <TextField
+        label={t.name}
+        value={name}
+        onChange={setName}
+        onSubmit={() => onDone(name)}
+        onKeyDown={(event) => event.key === "Escape" && onBack()}
+      />
+      <Line>
+        <Button onClick={onBack}>{t.back}</Button>
+        <Button variant="primary" onClick={() => onDone(name)}>
+          {t.create}
+        </Button>
+      </Line>
+    </div>
+  );
+}
+
+/** Grows while it is open. */
+function Conditions() {
+  const t = useSample(texts);
+  const [count, setCount] = useState(1);
+  return (
+    <div className={css.panel}>
+      <Button onClick={() => setCount(count + 1)}>{t.add}</Button>
+      {Array.from({ length: count }, (_, at) => (
+        // biome-ignore lint/suspicious/noArrayIndexKey: they are all the same
+        <Line key={at} name={t.type}>
+          {t.kinds[at % t.kinds.length]}
+        </Line>
+      ))}
+    </div>
   );
 }
 

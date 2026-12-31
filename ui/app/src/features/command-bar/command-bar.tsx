@@ -1,4 +1,4 @@
-import { Banner, Button, Keys, ScrollArea, Spinner } from "@goodfiles/kit";
+import { Banner, Button, Keys, openOnTop, ScrollArea, Spinner } from "@goodfiles/kit";
 import tokens from "@goodfiles/tokens/tokens.json";
 import { Info, MagnifyingGlass, WarningCircle } from "@phosphor-icons/react";
 import {
@@ -51,6 +51,7 @@ export function CommandBar() {
   const calls = useCommandBar((bar) => bar.calls);
   const dialog = useRef<HTMLDialogElement>(null);
   const input = useRef<HTMLInputElement>(null);
+  const close = useRef<() => void>(undefined);
   /** Whether the last press began beside the dialog, and not in it. */
   const pressedOutside = useRef(false);
 
@@ -60,15 +61,16 @@ export function CommandBar() {
     const element = dialog.current;
     const field = input.current;
     if (!open) {
-      element?.close();
+      close.current?.();
+      close.current = undefined;
       // When what had the keyboard before is gone, such as the floating sidebar, the field keeps
       // it for as long as it can be seen.
       field?.blur();
     }
     // Asked for again while it is open: the text is marked, ready to be replaced.
     else if (element?.open) field?.select();
-    else {
-      element?.showModal();
+    else if (element) {
+      close.current = openOnTop(element);
       field?.setSelectionRange(field.value.length, field.value.length);
     }
   }, [open, calls]);

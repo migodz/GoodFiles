@@ -8,6 +8,7 @@ import {
 } from "react";
 import { lastInput } from "./last-input";
 import { play } from "./motion";
+import { WRITTEN } from "./tab-order";
 
 /** What something floats beside. A point is where the mouse was. */
 export type Anchor = Element | { x: number; y: number };
@@ -109,18 +110,26 @@ export function closeAt(anchor: Anchor): boolean {
 export const hasClosed = (press: Event, anchor: Anchor): boolean =>
   closedWith.get(anchor) === press.timeStamp;
 
-const WRITTEN = "input:is([type='text'], [type='search'], :not([type])), textarea";
-
-/** The browser would show the ring of the keyboard also after the mouse was used. */
-function giveBack(element: HTMLElement): void {
+/**
+ * Gives the keyboard back to where it was. The browser would show its ring also after the mouse
+ * was used.
+ */
+export function giveBack(element: HTMLElement): void {
   // A text field always shows that it has the keyboard.
   const ring = lastInput.byKey || element.matches(WRITTEN);
   element.focus({ preventScroll: true, ...(!ring && { focusVisible: false }) });
 }
 
-/** Moves it up when its content grows beyond the window. Returns how to stop that. */
+/** Moves it when its content grows beyond the window. Returns how to stop that. */
 export function keepInside(element: HTMLElement): () => void {
   const observer = new ResizeObserver(() => {
+    const { bottom } = element.style;
+    // One that opened upwards grows upwards, and down again only when there is no more room.
+    if (bottom && element.offsetTop < EDGE) {
+      const down = Number.parseFloat(bottom) - (EDGE - element.offsetTop);
+      element.style.bottom = `${Math.max(EDGE, down)}px`;
+      return;
+    }
     const over = element.offsetTop + element.offsetHeight - (innerHeight - EDGE);
     if (over > 0) element.style.top = `${Math.max(EDGE, element.offsetTop - over)}px`;
   });
