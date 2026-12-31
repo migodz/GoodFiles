@@ -26,6 +26,7 @@ gf-runtime = { path = "crates/runtime" }
 gf-search = { path = "crates/search" }
 gf-settings = { path = "crates/settings" }
 gf-shell = { path = "crates/shell" }
+gf-updater = { path = "crates/updater" }
 gf-worker = { path = "crates/worker" }
 
 # Signatures and checksums of packages.

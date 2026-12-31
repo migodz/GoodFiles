@@ -3,15 +3,12 @@
 //!
 //! Whatever goes wrong with the update, a version that has worked before must start.
 
+pub use gf_install::AFTER_EXIT;
 use gf_install::{Attempt, Installation, State};
 use std::ffi::OsString;
 use std::io::{self, ErrorKind};
 use std::process::{Child, Command};
 use std::time::Duration;
-
-/// First argument when the application starts the launcher to install an update: waits until
-/// the application has closed.
-pub const AFTER_EXIT: &str = "--after-exit";
 
 #[derive(Debug, Clone, Copy)]
 pub struct Patience {

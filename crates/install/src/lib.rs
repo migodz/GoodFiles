@@ -21,3 +21,7 @@ pub const PROGRAM: &str = if cfg!(windows) {
 } else {
     "goodfiles"
 };
+
+/// First argument when the application starts the launcher to install an update: waits until
+/// the application has closed.
+pub const AFTER_EXIT: &str = "--after-exit";
