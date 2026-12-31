@@ -1,8 +1,10 @@
-//! Packs and signs a version. See installer/README.md.
+//! Packs and signs a version, and puts it into the installer. See installer/README.md.
 
 mod pack;
 
-use gf_install::{ARCHITECTURE, Installation, PublicKey, Release, Source, hex};
+use gf_install::{
+    ARCHITECTURE, Bundle, Installation, LAUNCHER, PublicKey, Release, Source, hex, write_bundle,
+};
 use std::error;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
@@ -17,6 +19,7 @@ usage:
   goodfiles-release pack --version <version> --folder <application> --out <folder> [--notes <address>]
   goodfiles-release sign --manifest <file> --out <release>
   goodfiles-release verify --release <release> --package <file> --key <public key>
+  goodfiles-release bundle --setup <program> --release <release> --package <file> --key <public key> --out <installer>
   goodfiles-release keygen
 
 `sign` reads the private key from the environment variable GOODFILES_SIGNING_KEY.";
@@ -65,6 +68,19 @@ fn run(args: &[String]) -> Result<(), Error> {
         "verify" => {
             let [release, package, key] = values(options, ["--release", "--package", "--key"])?;
             verify(needed(release)?, needed(package)?, needed(key)?)
+        }
+        "bundle" => {
+            let [setup, release, package, key, out] = values(
+                options,
+                ["--setup", "--release", "--package", "--key", "--out"],
+            )?;
+            bundle(
+                needed(setup)?,
+                needed(release)?,
+                needed(package)?,
+                needed(key)?,
+                needed(out)?,
+            )
         }
         "keygen" => {
             values(options, [])?;
@@ -148,19 +164,24 @@ fn sign(manifest: &str, out: &str) -> Result<(), Error> {
     Ok(())
 }
 
-/// Installs the package into a temporary folder, exactly as every computer will.
 fn verify(release: &str, package: &str, key: &str) -> Result<(), Error> {
     let release = Release::open(&read(release)?, &[key.parse()?])?;
+    let package = open(package)?;
+    let length = package.metadata()?.len();
+    install(&release, &mut Package(package), length)
+}
+
+/// Installs the package into a temporary folder, exactly as every computer will.
+fn install(release: &Release, package: &mut dyn Source, length: u64) -> Result<(), Error> {
     let manifest = release.manifest();
-    let mut package = Package(File::open(package).map_err(|error| format!("{package}: {error}"))?);
     let packed: u64 = manifest.files.iter().map(|file| file.packed).sum();
-    if package.0.metadata()?.len() != packed {
+    if length != packed {
         return Err("the package has another length than the release says".into());
     }
     let folder = std::env::temp_dir().join(format!("goodfiles-release-{}", std::process::id()));
     fs::create_dir(&folder)?;
-    let prepared = Installation::at(&folder)
-        .prepare(&release, &mut package, &mut |_| ControlFlow::Continue(()));
+    let prepared =
+        Installation::at(&folder).prepare(release, package, &mut |_| ControlFlow::Continue(()));
     let removed = fs::remove_dir_all(&folder);
     let name = prepared?;
     removed?;
@@ -170,6 +191,65 @@ fn verify(release: &str, package: &str, key: &str) -> Result<(), Error> {
         manifest.files.len()
     );
     Ok(())
+}
+
+/// Puts the release and its package behind the setup program. Whatever would make the installer
+/// fail on every computer fails here, and then `out` stays as it was.
+fn bundle(setup: &str, release: &str, package: &str, key: &str, out: &str) -> Result<(), Error> {
+    if let Ok(existing) = fs::canonicalize(out) {
+        for input in [setup, release, package] {
+            if fs::canonicalize(input).is_ok_and(|input| input == existing) {
+                return Err(format!("--out would replace {input}").into());
+            }
+        }
+    }
+    let program = read(setup)?;
+    let trusted: PublicKey = key.parse()?;
+    if !contains(&program, trusted.to_string().as_bytes()) {
+        return Err(format!("{setup} was not built with this key in GOODFILES_PUBLIC_KEY").into());
+    }
+    let envelope = read(release)?;
+    let files = Release::open(&envelope, &[trusted])?
+        .manifest()
+        .files
+        .clone();
+    if !files.iter().any(|file| file.path == LAUNCHER) {
+        return Err(format!("the release has no {LAUNCHER}").into());
+    }
+    let unfinished = format!("{out}.{}.new", std::process::id());
+    let written = write_installer(&program, &envelope, package, &trusted, &unfinished)
+        .and_then(|()| Ok(fs::rename(&unfinished, out)?));
+    if let Err(error) = written {
+        let _ = fs::remove_file(&unfinished);
+        return Err(format!("{out}: {error}").into());
+    }
+    let line = format!("{out}: {} bytes", fs::metadata(out)?.len());
+    println!("{}", without_keys(&line));
+    Ok(())
+}
+
+/// Writes it, reads it again and installs it once.
+fn write_installer(
+    program: &[u8],
+    envelope: &[u8],
+    package: &str,
+    trusted: &PublicKey,
+    to: &str,
+) -> Result<(), Error> {
+    let mut package = open(package)?;
+    write_bundle(program, envelope, &mut package, &mut File::create_new(to)?)?;
+    let mut bundle = Bundle::open(Path::new(to))?.ok_or("the installer is not complete")?;
+    let release = Release::open(&bundle.release()?, &[*trusted])?;
+    let length = bundle.package_size();
+    install(&release, &mut bundle, length)
+}
+
+fn contains(program: &[u8], text: &[u8]) -> bool {
+    program.windows(text.len()).any(|part| part == text)
+}
+
+fn open(path: &str) -> Result<File, Error> {
+    File::open(path).map_err(|error| format!("{path}: {error}").into())
 }
 
 struct Package(File);

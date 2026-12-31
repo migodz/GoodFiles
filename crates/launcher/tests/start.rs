@@ -3,7 +3,7 @@
 // Clippy recognises tests by `#[test]`, which a program with its own `main` does not have.
 #![allow(clippy::unwrap_used, clippy::panic)]
 
-use gf_install::{Installation, PROGRAM, State, Trial};
+use gf_install::{ARCHITECTURE, Installation, PROGRAM, Release, State, Trial};
 use gf_launcher::{AFTER_EXIT, Patience};
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -194,6 +194,18 @@ impl Folder {
         fs::copy(std::env::current_exe().unwrap(), program).unwrap();
         let file = self.installation.version(version).join("behaviour");
         fs::write(file, behaviour).unwrap();
+        // Shows that the folder belongs to the application, so that it can be removed.
+        let hash = "0".repeat(64);
+        let manifest = format!(
+            r#"{{"version":"{version}","architecture":"{ARCHITECTURE}","files":[
+                {{"path":"{PROGRAM}","size":1,"sha256":"{hash}","offset":0,"packed":1}}]}}"#
+        );
+        let release = Release::sign(&manifest, &[1; 32]).unwrap();
+        fs::write(
+            self.installation.version(version).join("release.json"),
+            release,
+        )
+        .unwrap();
     }
 
     fn set(&self, current: &str, next: Option<&str>) {

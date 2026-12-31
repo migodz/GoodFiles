@@ -1,7 +1,10 @@
-use crate::{Attempt, Failure, Installation, PROGRAM, State, Trial};
+use crate::{
+    ARCHITECTURE, Attempt, Failure, Installation, PROGRAM, Release, State, Trial, version_of,
+};
 use std::fs;
 use std::path::PathBuf;
 
+mod bundle;
 mod manifest;
 mod package;
 
@@ -16,6 +19,10 @@ impl Folder {
         for version in versions {
             fs::create_dir_all(installation.version(version)).unwrap();
             fs::write(installation.program(version), "program").unwrap();
+            if let Some(number) = version_of(version.trim_start_matches('~')) {
+                let release = installation.version(version).join("release.json");
+                fs::write(release, envelope(&number.to_string())).unwrap();
+            }
         }
         fs::create_dir_all(installation.versions()).unwrap();
         Self(installation)
@@ -35,6 +42,16 @@ impl Drop for Folder {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(self.0.root());
     }
+}
+
+/// What every version of the application has in its folder.
+fn envelope(version: &str) -> Vec<u8> {
+    let hash = "0".repeat(64);
+    let manifest = format!(
+        r#"{{"version":"{version}","architecture":"{ARCHITECTURE}","files":[
+            {{"path":"{PROGRAM}","size":7,"sha256":"{hash}","offset":0,"packed":1}}]}}"#
+    );
+    Release::sign(&manifest, &[1; 32]).unwrap()
 }
 
 fn updating(current: &str, next: &str) -> State {
@@ -237,6 +254,29 @@ fn unused_versions_are_removed() {
     folder.0.set(&state).unwrap();
     folder.0.tidy().unwrap();
     assert_eq!(folder.versions(), versions);
+}
+
+/// Other programs keep their versions in such folders as well, and users their backups.
+#[test]
+fn versions_of_others_stay() {
+    let folder = Folder::new("others", &["1.0.0", "1.1.0"]);
+    let file = |name: &str| folder.0.version(name).join("mine.txt");
+    for name in ["3.11.4", "~3.12.0", "1.1.0-backup"] {
+        fs::create_dir(folder.0.version(name)).unwrap();
+        fs::write(file(name), "mine").unwrap();
+    }
+    // One that looks more like ours, and a copy of ours under another name.
+    fs::write(folder.0.program("3.11.4"), "").unwrap();
+    fs::write(folder.0.version("3.11.4").join("release.json"), "{}").unwrap();
+    let copied = folder.0.version("1.1.0-backup").join("release.json");
+    fs::write(copied, envelope("1.1.0")).unwrap();
+    folder.0.set(&State::new("1.0.0".into())).unwrap();
+    folder.0.tidy().unwrap();
+    let left = ["1.0.0", "1.1.0-backup", "3.11.4", "~3.12.0"];
+    assert_eq!(folder.versions(), left);
+    for name in &left[1..] {
+        assert_eq!(fs::read(file(name)).unwrap(), b"mine");
+    }
 }
 
 #[cfg(unix)]

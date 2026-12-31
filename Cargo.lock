@@ -648,6 +648,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "gf-setup"
+version = "0.1.0"
+dependencies = [
+ "gf-install",
+ "gf-launcher",
+ "lzma-rust2",
+ "semver",
+ "serde_json",
+ "sha2",
+ "windows",
+]
+
+[[package]]
 name = "gf-shell"
 version = "0.1.0"
 dependencies = [

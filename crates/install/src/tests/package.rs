@@ -493,6 +493,65 @@ fn what_was_interrupted_is_replaced() {
     assert_eq!(content(&folder.0.version("1.0.0")), expected(&files));
 }
 
+/// The first file was not complete when the computer lost power. Nothing else can be there then,
+/// so with other files the folder may be somebody else's.
+#[test]
+fn an_incomplete_release_is_replaced_when_it_is_alone() {
+    let files = [(PROGRAM, &b"new"[..])];
+    let whole = super::envelope("1.0.0");
+    let foreign = br#"{"tag_name": "1.0.0"}"#;
+    for (content, is_ours) in [
+        (&[][..], true),
+        (&[0; 100], true),
+        (&whole[..whole.len() / 2], true),
+        (foreign, false),
+    ] {
+        for is_alone in [true, false] {
+            let folder = Folder::new("incomplete", &[]);
+            let unfinished = folder.0.version("~1.0.0");
+            fs::create_dir(&unfinished).unwrap();
+            fs::write(unfinished.join("release.json"), content).unwrap();
+            if !is_alone {
+                fs::write(unfinished.join("mine.txt"), "mine").unwrap();
+            }
+            Package::new("1.0.0", &files).prepare(&folder).unwrap();
+            let expected: &[_] = match is_ours && is_alone {
+                true => &["1.0.0"],
+                false => &["1.0.0+2", "~1.0.0"],
+            };
+            assert_eq!(folder.versions(), expected, "{content:?} {is_alone}");
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_version_of_others_stays() {
+    let folder = Folder::new("unfinished", &[]);
+    let mine = folder.0.version("~1.0.0").join("mine.txt");
+    fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    fs::write(&mine, "mine").unwrap();
+    let files = [(PROGRAM, &b"new"[..])];
+    let name = Package::new("1.0.0", &files).prepare(&folder).unwrap();
+    assert_eq!(content(&folder.0.version(&name)), expected(&files));
+    assert_eq!(fs::read(mine).unwrap(), b"mine");
+}
+
+/// The computer may lose power at any moment, and the next installation removes what is left.
+#[test]
+fn an_unfinished_version_says_whose_it_is() {
+    let folder = Folder::new("marked", &[]);
+    let mut package = Package::new("1.0.0", &[(PROGRAM, b"program")]);
+    let release = package.release();
+    let mut source = Meanwhile(&mut package, || {
+        let marked = fs::read(folder.0.version("~1.0.0").join("release.json"));
+        assert!(marked.unwrap() == release.envelope());
+    });
+    folder
+        .0
+        .prepare(&release, &mut source, &mut |_| ControlFlow::Continue(()))
+        .unwrap();
+}
+
 #[test]
 fn nothing_goes_back_to_an_older_version() {
     let folder = Folder::new("older", &["1.0.0", "1.1.0+2", "1.2.0"]);
