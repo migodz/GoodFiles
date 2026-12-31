@@ -155,7 +155,8 @@ let failures = startParams.state === "search-fails" ? 1 : 0;
 /**
  * States, given as `state` in the address: `search-fails` (works on the second try),
  * `search-slow` (each answer takes a second), `no-history`,
- * `nothing-yet` (neither history nor recent files), `preview-slow`, `not-indexed`.
+ * `nothing-yet` (neither history nor recent files), `preview-slow`, `not-indexed`,
+ * `match-slow` (commands and settings are found after 200 ms).
  */
 export default {
   "search.query": async ({ id, text, filters, offset, limit }) => {
@@ -177,12 +178,15 @@ export default {
     return results;
   },
   "search.cancel": () => ({}),
-  "search.matchTexts": ({ text, candidates }) => ({
-    matches: candidates.flatMap((name, candidate) => {
-      const match = sampleMatch(name, text);
-      return match ? [{ candidate, ...match }] : [];
-    }),
-  }),
+  "search.matchTexts": async ({ text, candidates }) => {
+    if (startParams.state === "match-slow") await pause(200);
+    return {
+      matches: candidates.flatMap((name, candidate) => {
+        const match = sampleMatch(name, text);
+        return match ? [{ candidate, ...match }] : [];
+      }),
+    };
+  },
   "library.tags": () => ({ tags: [...tags] }),
   "library.searchHistory": ({ limit }) => ({ texts: history.slice(0, limit) }),
   "library.recordSearch": ({ text }, host) => {

@@ -107,6 +107,21 @@ test("a command in the list also runs with its shortcut", async ({ page }) => {
   await expect(page.getByRole("tab")).toHaveCount(2);
 });
 
+test("a setting is found and opens the settings there", async ({ page }) => {
+  await start(page);
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("jsdt");
+  await expect(current(page)).toContainText("减少动态效果");
+  await expect(current(page)).toContainText("外观");
+  await page.keyboard.press("Enter");
+  await expect(dialog(page)).toBeHidden();
+  const settings = page.getByRole("dialog", { name: "设置" });
+  await expect(settings.getByRole("combobox", { name: "减少动态效果" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(settings).toBeHidden();
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
 test("a shortcut that is not in the list does not reach the page behind", async ({ page }) => {
   await start(page, { bar: "xmjh" });
   await expect(page.getByRole("option")).toHaveCount(8);

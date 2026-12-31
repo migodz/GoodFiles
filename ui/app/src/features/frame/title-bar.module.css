@@ -36,10 +36,8 @@
 }
 
 /* The rule for reduced motion ends animations at once, and this one would then always fade. */
-@media (prefers-reduced-motion: reduce) {
-  .tabs {
-    animation: none;
-  }
+:global(:root[data-motion="reduced"]) .tabs {
+  animation: none;
 }
 
 @property --fade-start {
