@@ -29,6 +29,8 @@ mod items;
 #[cfg(windows)]
 mod native;
 #[cfg(windows)]
+mod network;
+#[cfg(windows)]
 mod new_types;
 #[cfg(windows)]
 mod open;
@@ -43,7 +45,11 @@ mod program;
 #[cfg(windows)]
 mod properties;
 #[cfg(windows)]
+mod quick_access;
+#[cfg(windows)]
 mod registry;
+#[cfg(windows)]
+mod removal;
 #[cfg(windows)]
 mod replace;
 #[cfg(windows)]
@@ -66,6 +72,8 @@ mod testing;
 mod tests;
 #[cfg(windows)]
 mod versions;
+#[cfg(windows)]
+mod volume_name;
 
 use gf_runtime::{Builder, Context, Module, WindowId};
 use std::sync::Arc;
@@ -74,6 +82,8 @@ use std::sync::Arc;
 pub struct Shell {
     #[cfg(windows)]
     asked: asked::Asked,
+    #[cfg(windows)]
+    removals: Arc<removal::Removals>,
     #[cfg(windows)]
     replacer: replace::Replacer,
 }
@@ -92,14 +102,17 @@ impl Module for Shell {
             details::register(builder, &self.asked, &self.replacer);
             explorer::register(builder);
             facts::register(builder, &self.asked);
+            network::register(builder, &self.removals);
             new_types::register(builder);
             open::register(builder);
             permissions::register(builder, &self.asked);
             pick::register(builder);
             properties::register(builder);
+            quick_access::register(builder);
             share::register(builder);
             shortcut::register(builder, &self.replacer);
             versions::register(builder, &self.asked);
+            volume_name::register(builder);
         }
     }
 
@@ -123,6 +136,7 @@ impl Module for Shell {
     fn stop(&self) {
         #[cfg(windows)]
         {
+            self.removals.stop();
             images::wait_for_formats();
         }
     }
