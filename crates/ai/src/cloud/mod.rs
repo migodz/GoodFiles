@@ -8,6 +8,7 @@ mod anthropic;
 mod chat;
 mod failure;
 mod gemini;
+mod hearing;
 mod responses;
 mod service;
 #[cfg(test)]
@@ -155,7 +156,11 @@ pub fn connect(setup: &CloudSetup, http: Arc<dyn Http>) -> Result<Service> {
         Speaks::Anthropic => Box::new(anthropic::Messages { model }),
         Speaks::Responses => Box::new(responses::Responses { model }),
         Speaks::Gemini => Box::new(gemini::Interactions { model }),
-        Speaks::Chat => return Ok(chat_model(provider, setup)?.over(http)),
+        Speaks::Chat => {
+            let mut service = chat_model(provider, setup)?.over(http);
+            service.ears = hearing::ears(setup);
+            return Ok(service);
+        }
     };
     Ok(Service {
         name: setup.model.clone(),
@@ -168,6 +173,7 @@ pub fn connect(setup: &CloudSetup, http: Arc<dyn Http>) -> Result<Service> {
         formats: SCHEMA_OR_TEXT,
         pause: Duration::from_secs(1),
         known: Known::default(),
+        ears: hearing::ears(setup),
     })
 }
 

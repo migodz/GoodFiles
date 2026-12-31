@@ -174,6 +174,35 @@ pub struct Picture {
     pub data: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct SoundParams {
+    pub item: ItemRef,
+    /// Where the part begins: 0, or `Sound::end_ms` of the part before.
+    pub start_ms: f64,
+    /// The part is at most this long. More than five minutes count as five minutes, and what is
+    /// not greater than 0 fails with `invalidRequest`.
+    pub longest_ms: f64,
+    /// As for `media.extractText`, and unique together with those.
+    pub extraction: u32,
+}
+
+/// A part of the sound of a recording or video, reduced to what is needed to understand speech.
+#[derive(Debug, Clone, Serialize, Deserialize, TS)]
+#[serde(rename_all = "camelCase")]
+pub struct Sound {
+    /// A complete WAV file in base64, without line breaks: 16,000 samples of 16 bits per second
+    /// and one channel. All channels of the original are mixed.
+    pub data: String,
+    /// Where the part ends. Unless it is the last one, that is the quietest moment of its last
+    /// fifteen seconds, so that no word is cut. A part that is shorter than 30 seconds can end
+    /// anywhere.
+    pub end_ms: f64,
+    /// Whether nothing comes after it. The length that a file tells can be wrong or missing, so
+    /// it is not told here.
+    pub last: bool,
+}
+
 /// `Property::key` of the time when a picture or video was taken. The value is a `Time`.
 pub const TAKEN: &str = "taken";
 
@@ -317,6 +346,14 @@ contract! {
         /// it to a model; pages use `media.visuals`. Fails with `unsupported` when the item has
         /// no picture, and with `onlyInCloud` instead of downloading a file.
         GetPicture = "media.picture" (PictureParams) -> Picture;
+        /// The sound for `ai`, which gives it to a model part by part. Not for pages: five minutes
+        /// have about 13 MB. A part that begins late can take some seconds;
+        /// `media.cancelExtraction` ends it. Fails with `unsupported` when the item has no sound,
+        /// also when its length is zero, or its format cannot be read, which can depend on the
+        /// decoders of Windows; with `corrupt`, also when the contents made the reader crash or
+        /// get stuck; with `invalidRequest` when `start_ms` is not before the end; and with
+        /// `onlyInCloud` instead of downloading a file.
+        GetSound = "media.sound" (SoundParams) -> Sound;
         GetProperties = "media.properties" (ItemParams) -> Properties;
         ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;
         /// Keeps the pictures that are already saved.

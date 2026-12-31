@@ -1,12 +1,12 @@
 //! What one task works with.
 
-use crate::model::{Answer, Model, Part, Prompt, fitting, tokens};
+use crate::model::{Answer, Heard, Model, Part, Prompt, Sound, fitting, tokens};
 use crate::searches::Searches;
 use gf_access::Closed;
 use gf_contracts::ai::{AiUpdate, ReadCategory};
 use gf_contracts::media::{
-    CancelExtraction, ExtractText, ExtractTextParams, ExtractedText, Extraction, GetPicture,
-    GetProperties, ItemParams, Picture, PictureParams, PropertyValue, TAKEN,
+    self, CancelExtraction, ExtractText, ExtractTextParams, ExtractedText, Extraction, GetPicture,
+    GetProperties, GetSound, ItemParams, Picture, PictureParams, PropertyValue, SoundParams, TAKEN,
 };
 use gf_contracts::path::path_text;
 use gf_contracts::{ErrorCode, ErrorInfo, FileKind, ItemRef, TimestampMs};
@@ -48,6 +48,12 @@ impl Job<'_> {
     pub fn ask(&self, prompt: &Prompt, written: &mut dyn FnMut(&str)) -> Result<Answer> {
         self.task.check()?;
         self.model.ask(prompt, self.cancel, written)
+    }
+
+    /// The same for recordings.
+    pub fn hear(&self, sound: &Sound) -> Result<Vec<Heard>> {
+        self.task.check()?;
+        self.model.hear(sound, self.cancel)
     }
 
     pub fn may_read(&self, category: ReadCategory) -> bool {
@@ -131,22 +137,42 @@ impl Job<'_> {
     }
 
     pub fn text(&self, item: &Item) -> Result<ExtractedText> {
+        self.extract(|extraction| {
+            let params = ExtractTextParams {
+                item: item.reference(),
+                extraction,
+            };
+            move |ctx: &Context| ctx.call::<ExtractText>(params)
+        })
+    }
+
+    /// The part of a recording from `start_ms` on.
+    pub fn sound(&self, item: &Item, start_ms: f64, longest_ms: f64) -> Result<media::Sound> {
+        self.extract(|extraction| {
+            let params = SoundParams {
+                item: item.reference(),
+                start_ms,
+                longest_ms,
+                extraction,
+            };
+            move |ctx: &Context| ctx.call::<GetSound>(params)
+        })
+    }
+
+    /// Reads the contents of a file. `ask` gets the number by which this can be cancelled.
+    fn extract<T: Send + 'static, A>(&self, ask: impl FnOnce(u32) -> A) -> Result<T>
+    where
+        A: FnOnce(&Context) -> Result<T> + Send + 'static,
+    {
         static NEXT: AtomicU32 = AtomicU32::new(0);
         if !self.may_read(ReadCategory::Contents) {
             return Err(ErrorCode::ConsentRequired.into());
         }
         // Other modules count from 0, this one from the middle.
         let extraction = (1 << 31) | NEXT.fetch_add(1, Ordering::Relaxed);
-        let params = ExtractTextParams {
-            item: item.reference(),
-            extraction,
-        };
-        self.wait(
-            move |ctx| ctx.call::<ExtractText>(params),
-            || {
-                let _ = self.ctx.call::<CancelExtraction>(Extraction { extraction });
-            },
-        )
+        self.wait(ask(extraction), || {
+            let _ = self.ctx.call::<CancelExtraction>(Extraction { extraction });
+        })
     }
 
     /// When the picture was taken, as the file tells.

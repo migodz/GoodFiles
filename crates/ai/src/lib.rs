@@ -28,6 +28,8 @@ mod tasks;
 pub mod testing;
 #[cfg(test)]
 mod tests;
+mod transcribe;
+mod transcripts;
 #[cfg(windows)]
 mod winhttp;
 
@@ -59,6 +61,7 @@ use searches::Searches;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use tasks::{Basis, Listed, Report, Tasks};
+use transcripts::{Recording, Transcripts};
 
 /// Changes of the model wait for each other.
 const LANE: &str = "ai";
@@ -75,6 +78,7 @@ pub struct Ai {
     tasks: Arc<Tasks>,
     plans: Plans,
     saves: Saves,
+    transcripts: Arc<Transcripts>,
     searches: Arc<Searches>,
     context: OnceLock<WeakContext>,
     /// Held from reading `ai.enabled` until it has its effect, so that an older value never
@@ -110,6 +114,7 @@ impl Ai {
             tasks: Arc::default(),
             plans: Plans::default(),
             saves: Saves::new(folder.join("saving")),
+            transcripts: Arc::new(Transcripts::new(folder.join("transcripts"))),
             searches: Arc::default(),
             context: OnceLock::new(),
             switching: Mutex::default(),
@@ -359,19 +364,21 @@ impl Ai {
             let extension = path.extension().unwrap_or_default();
             FileKind::of_extension(&extension.to_string_lossy())
         });
-        let granted = settings.grant(&consent::uses(&request, kind), &once)?;
-        if matches!(request, AiRequest::Transcribe { .. }) {
+        // Before the user is asked for a permission that would not help.
+        if matches!(request, AiRequest::Transcribe { .. }) && !model.hears() {
             return Err(ErrorCode::ModelUnsupported.into());
         }
+        let granted = settings.grant(&consent::uses(&request, kind), &once)?;
 
         let allowed = granted.iter().map(|granted| granted.category).collect();
         let basis = Basis::new(settings.place, granted);
-        let (this, seen) = (self.clone(), basis.clone());
+        let (this, seen, kept) = (self.clone(), basis.clone(), self.transcripts.clone());
         let of_job = language.clone();
         let work = move |ctx: &Context, cancel: &CancelToken, report: Report| {
             let close = move |ctx: &Context| {
                 // Before the folders are looked up, so that none is closed unnoticed in between.
                 let status = ctx.call::<GetIndexStatus>(Empty {})?;
+                kept.close(&status.excluded);
                 let _ = seen.excluded.set(status.excluded);
                 Folders::closed(ctx)
             };
@@ -388,7 +395,7 @@ impl Ai {
                 blind: Arc::default(),
                 searches: &this.searches,
             };
-            this.work(&job, request)
+            this.work(&job, request, settings.place)
         };
         let listed = self.list(ctx, basis.clone())?;
         // Withdrawn after the settings were read and before the task was in the list, where it
@@ -430,7 +437,7 @@ impl Ai {
         Ok(AiTask { task })
     }
 
-    fn work(&self, job: &Job, request: AiRequest) -> Result<bool> {
+    fn work(&self, job: &Job, request: AiRequest, place: ModelPlace) -> Result<bool> {
         match request {
             AiRequest::Rename {
                 items,
@@ -457,8 +464,18 @@ impl Ai {
             AiRequest::Interpret { description, items } => {
                 interpret::interpret(job, &description, &items)
             }
-            AiRequest::Transcribe { .. } => Err(ErrorCode::ModelUnsupported.into()),
+            AiRequest::Transcribe { item } => {
+                transcribe::transcribe(job, &item, place, &self.transcripts)
+            }
         }
+    }
+
+    /// The path of the item, and what is kept for it. Never of a file in a closed folder.
+    fn transcript(&self, ctx: &Context, item: &ItemRef) -> Result<(PathBuf, Option<Transcript>)> {
+        let path = ctx.path_of(item)?;
+        let recording = Recording::at(&path, &Folders::closed(ctx)?);
+        let recording = recording.map_err(|error| error.at(path_text(&path)))?;
+        Ok((path, self.transcripts.get(&recording)))
     }
 
     /// The model that is chosen, when it is the one that the user saw, and the server that gets
@@ -503,7 +520,10 @@ impl Module for Ai {
         let ai = self.clone();
         builder.on(move |_, status: OperationStatus| ai.saves.operation_changed(&status));
         let ai = self.clone();
-        builder.on(move |_, status: IndexStatus| ai.tasks.close(&status.excluded));
+        builder.on(move |_, status: IndexStatus| {
+            ai.tasks.close(&status.excluded);
+            ai.transcripts.close(&status.excluded);
+        });
 
         self.searches.listen(builder);
 
@@ -540,10 +560,18 @@ impl Module for Ai {
         builder.command::<Arrange>(move |ctx, params| ai.plans.arrange(ctx, params));
         let ai = self.clone();
         builder.command::<Apply>(move |ctx, params| ai.plans.apply(ctx, params));
-        builder.command::<SaveResult>(move |ctx, params| self.saves.save(ctx, params.task));
-        // Nothing writes transcripts yet.
-        builder.command::<GetTranscript>(|_, _| Ok(StoredTranscript { transcript: None }));
-        builder.command::<SaveTranscript>(|_, _| Err(ErrorCode::NotFound.into()));
+        let ai = self.clone();
+        builder.command::<SaveResult>(move |ctx, params| ai.saves.save(ctx, params.task));
+        let ai = self.clone();
+        builder.command::<GetTranscript>(move |ctx, AiItem { item }| {
+            let (_, transcript) = ai.transcript(ctx, &item)?;
+            Ok(StoredTranscript { transcript })
+        });
+        builder.command::<SaveTranscript>(move |ctx, AiItem { item }| {
+            let (path, transcript) = self.transcript(ctx, &item)?;
+            let transcript = transcript.ok_or(ErrorCode::NotFound)?;
+            self.saves.save_transcript(ctx, &path, &transcript)
+        });
     }
 
     fn start(&self, context: &Context) {

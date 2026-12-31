@@ -4,7 +4,7 @@ use gf_contracts::ErrorInfo;
 use gf_runtime::Result;
 use std::fs::{self, Metadata};
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Of the item itself, also when it is a link. Stays the same when a file is edited, except by
 /// applications that replace it.
@@ -30,6 +30,26 @@ impl Identity {
             contents: contents.then(|| (info.len(), info.modified().ok())),
         })
     }
+
+    /// Which item it is, for the name of a file. Never of two items at the same time, except on
+    /// drives without numbers, where `path` tells them apart.
+    pub fn name(&self, path: &Path) -> String {
+        let (volume, item) = self.number.unwrap_or_else(|| {
+            // FNV-1a, which stays the same in every version.
+            let bytes = path.as_os_str().as_encoded_bytes().iter();
+            let hash = bytes.fold(0xcbf2_9ce4_8422_2325_u64, |hash, byte| {
+                (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+            });
+            (0, hash.into())
+        });
+        format!("{volume:x}-{item:x}-{:x}", nanoseconds(self.created))
+    }
+}
+
+/// 0 for a time that is not known.
+pub fn nanoseconds(time: Option<SystemTime>) -> u128 {
+    let since = time.and_then(|time| time.duration_since(UNIX_EPOCH).ok());
+    since.unwrap_or_default().as_nanos()
 }
 
 #[cfg(unix)]

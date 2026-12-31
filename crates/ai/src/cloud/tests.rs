@@ -8,13 +8,13 @@ use std::collections::VecDeque;
 use std::io::{self, Read};
 use std::sync::Mutex;
 
-const KEY: &str = "sk-very-secret";
+pub(super) const KEY: &str = "sk-very-secret";
 
-type Reply = Result<(u16, &'static str, String)>;
+pub(super) type Reply = Result<(u16, &'static str, String)>;
 
 /// Answers one request after the other and remembers them.
 #[derive(Default)]
-struct Fake {
+pub(super) struct Fake {
     replies: Mutex<VecDeque<Reply>>,
     requests: Mutex<Vec<Request>>,
 }
@@ -45,14 +45,14 @@ impl Http for Fake {
 }
 
 impl Fake {
-    fn with(replies: impl IntoIterator<Item = Reply>) -> Arc<Self> {
+    pub(super) fn with(replies: impl IntoIterator<Item = Reply>) -> Arc<Self> {
         Arc::new(Self {
             replies: Mutex::new(replies.into_iter().collect()),
             requests: Mutex::default(),
         })
     }
 
-    fn requests(&self) -> Vec<Request> {
+    pub(super) fn requests(&self) -> Vec<Request> {
         let requests = std::mem::take(&mut *self.requests.lock().unwrap());
         assert!(
             self.replies.lock().unwrap().is_empty(),
@@ -61,7 +61,7 @@ impl Fake {
         requests
     }
 
-    fn bodies(&self) -> Vec<Value> {
+    pub(super) fn bodies(&self) -> Vec<Value> {
         let requests = self.requests();
         let body = |request: &Request| serde_json::from_slice(&request.body).unwrap();
         requests.iter().map(body).collect()
@@ -75,7 +75,7 @@ fn stream(events: &[Value]) -> Reply {
     Ok((200, "", events.collect()))
 }
 
-fn error(status: u16, body: Value) -> Reply {
+pub(super) fn error(status: u16, body: Value) -> Reply {
     Ok((status, "", body.to_string()))
 }
 
@@ -89,7 +89,7 @@ fn chat(text: &str) -> Reply {
     ])
 }
 
-fn setup_of(provider: &str) -> CloudSetup {
+pub(super) fn setup_of(provider: &str) -> CloudSetup {
     let entry = find(provider).unwrap();
     let url = match entry.base_url {
         "" => "https://ai.example.com/v1",
@@ -104,7 +104,7 @@ fn setup_of(provider: &str) -> CloudSetup {
     setup::check(entered, None).unwrap()
 }
 
-fn service(provider: &str, http: &Arc<Fake>) -> Service {
+pub(super) fn service(provider: &str, http: &Arc<Fake>) -> Service {
     let mut service = connect(&setup_of(provider), http.clone()).unwrap();
     service.pause = Duration::from_millis(1);
     service
@@ -867,6 +867,17 @@ fn a_late_answer_is_not_asked_for_again() {
         ErrorCode::Network
     );
     assert_eq!(*http.0.lock().unwrap(), 1);
+
+    // Neither is a recording sent again, which may cost as much again.
+    let mut service = connect(&setup_of("openai"), http.clone()).unwrap();
+    service.pause = Duration::from_millis(1);
+    let sound = crate::model::Sound {
+        wav: b"wav",
+        base64: "d2F2",
+    };
+    let heard = service.listen(&sound, &CancelToken::new());
+    assert_eq!(heard.unwrap_err().code, ErrorCode::Network);
+    assert_eq!(*http.0.lock().unwrap(), 2);
 }
 
 /// <https://ai.google.dev/gemini-api/docs/api-errors> and

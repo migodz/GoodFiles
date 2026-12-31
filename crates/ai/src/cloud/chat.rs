@@ -46,6 +46,7 @@ impl ChatModel {
             formats: self.formats,
             pause: Duration::from_secs(1),
             known: Known::default(),
+            ears: None,
         }
     }
 }
