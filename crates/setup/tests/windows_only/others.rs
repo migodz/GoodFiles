@@ -3,8 +3,8 @@
 
 use super::install::{Real, Small, end_application, names};
 use super::stand_ins::Behaviour;
-use super::{Folder, Running, copy_self, entries, is_wine, junction, within_seconds};
-use gf_install::{Installation, State};
+use super::{Folder, Running, copy_self, entries, is_wine, junction, mark, within_seconds};
+use gf_install::{Installation, PROGRAM, PackageError, State};
 use gf_setup::system::*;
 use std::fs::{self, OpenOptions};
 use std::ops::ControlFlow;
@@ -74,9 +74,23 @@ pub fn chosen_folders(folder: &Folder) {
     assert_eq!(folder_for(verbatim.as_ref()), new);
 
     let user = PathBuf::from(std::env::var_os("USERPROFILE").unwrap());
-    for shared in ["Documents", "Saved Games", "Desktop"] {
+    for shared in [
+        "Contacts",
+        "Desktop",
+        "Documents",
+        "Downloads",
+        "Favorites",
+        "Links",
+        "Music",
+        "Pictures",
+        "Saved Games",
+        "Searches",
+        "Videos",
+    ] {
         let shared = user.join(shared);
         assert_eq!(folder_for(&shared), shared.join(NAME));
+        // Most of them are empty, or not there, on a computer for tests.
+        assert!(!is_usable(&shared, &folder.registration()), "{shared:?}");
     }
 }
 
@@ -132,6 +146,125 @@ pub fn copied_uninstaller(folder: &Folder) {
         "{result:?}"
     );
     other.is_intact();
+}
+
+/// Somebody keeps a copy of a version, such as from a backup, where another program is.
+pub fn beside_a_copy(folder: &Folder) {
+    let own = [
+        (UNINSTALLER, "uninstalls something else"),
+        (PROGRAM, "another program"),
+        ("state.json", r#"{"volume": 3}"#),
+        ("state.lock", "locked by another program"),
+    ];
+    for (index, (name, content)) in own.into_iter().enumerate() {
+        let installation = Installation::at(folder.path.join(format!("Tools-{index}")));
+        let root = installation.root();
+        mark(&installation.version("1.0.0"), "1.0.0");
+        fs::write(root.join(name), content).unwrap();
+        let intact = || assert_eq!(fs::read_to_string(root.join(name)).unwrap(), content);
+
+        assert_eq!(folder_for(root), root.join(NAME), "{name}");
+        let result = Small::new(folder, "1.0.0").install_until(folder, &installation, usize::MAX);
+        assert!(matches!(result, Err(InstallError::Taken)), "{name}");
+        intact();
+        let removal = folder.uninstall(&installation).unwrap();
+        assert!(removal.is_complete, "{removal:?}");
+        assert_eq!(removal.kept, [root.join(name)]);
+        assert!(!installation.versions().exists());
+        intact();
+    }
+}
+
+/// Whether it is ours cannot be told, so nobody may say that everything is gone.
+pub fn unknown_version(folder: &Folder) {
+    let data = UserData::inside(&folder.path, "test-unknown/");
+    let settings = data.folder().join("settings.json");
+    fs::create_dir(data.folder()).unwrap();
+    fs::write(&settings, "mine").unwrap();
+    let installation = folder.install("one", Behaviour::Closes);
+    let version = installation.version("1.0.0");
+    let release = version.join("release.json");
+    let content = fs::read(&release).unwrap();
+    let stays = |when: &str| {
+        let removal = folder.uninstall_with(&installation, Some(&data)).unwrap();
+        assert!(!removal.is_complete, "{when}: {removal:?}");
+        let left: Vec<_> = removal.left.iter().map(|(path, _)| path).collect();
+        assert_eq!(left, [&version], "{when}");
+        assert!(removal.kept.is_empty() && removal.data.is_none(), "{when}");
+        assert!(folder.registration().belongs_to(&installation));
+        assert_eq!(folder.text("DisplayName").as_deref(), Some(NAME));
+        assert!(installation.root().join(UNINSTALLER).exists());
+        assert!(settings.exists() && version.join("ui/index.html").exists());
+    };
+    let open = open_alone(&release, 0);
+    stays("in use");
+    drop(open);
+    for (when, damaged) in [
+        ("empty", &[][..]),
+        ("zeros", &[0; 100]),
+        ("cut", &content[..content.len() / 2]),
+    ] {
+        fs::write(&release, damaged).unwrap();
+        stays(when);
+    }
+    fs::write(&release, content).unwrap();
+    let removal = folder.uninstall_with(&installation, Some(&data)).unwrap();
+    assert!(removal.is_complete, "{removal:?}");
+    assert!(!installation.root().exists() && !settings.exists());
+}
+
+/// What the uninstaller could not remove, or a loss of power has left, is no reason to install
+/// into a folder in it.
+pub fn leftovers(folder: &Folder) {
+    let again = |installation: &Installation, when: &str| {
+        let root = installation.root();
+        assert_eq!(folder_for(root), root, "{when}");
+        assert!(is_usable(root, &folder.registration()), "{when}");
+        Small::new(folder, "1.0.0").install(folder, installation);
+        assert_eq!(names(&installation.versions()), ["1.0.0"], "{when}");
+        let removal = folder.uninstall(installation).unwrap();
+        assert!(removal.is_complete, "{when}: {removal:?}");
+        assert!(!root.exists(), "{when}");
+    };
+    let without_uninstaller = |installation: &Installation| {
+        let open = open_alone(&installation.root().join(UNINSTALLER), 1);
+        let removal = folder.uninstall(installation).unwrap();
+        assert!(!removal.is_complete, "{removal:?}");
+        assert_eq!(names(installation.root()), [UNINSTALLER]);
+        drop(open);
+    };
+    let installation = folder.install("one", Behaviour::Closes);
+    without_uninstaller(&installation);
+    again(&installation, "only the uninstaller");
+
+    // Also of a copy that Windows does not know of.
+    let copy = folder.install("copy", Behaviour::Closes);
+    let other = folder.install("other", Behaviour::Closes);
+    without_uninstaller(&copy);
+    assert!(folder.uninstall(&copy).unwrap().is_complete);
+    assert!(!copy.root().exists());
+    assert!(folder.registration().belongs_to(&other));
+
+    let installation = Installation::at(folder.path.join("app"));
+    let unfinished = installation.version("~1.0.0");
+    let release = unfinished.join("release.json");
+    mark(&unfinished, "1.0.0");
+    let whole = fs::read(&release).unwrap();
+    for (when, content) in [
+        ("no release", None),
+        ("empty", Some(&[][..])),
+        ("zeros", Some(&[0; 100])),
+        ("cut", Some(&whole[..whole.len() / 2])),
+        ("whole", Some(&whole)),
+    ] {
+        fs::create_dir_all(&unfinished).unwrap();
+        fs::write(installation.root().join("prepare.lock"), "").unwrap();
+        match content {
+            Some(content) => fs::write(&release, content).unwrap(),
+            None => fs::remove_file(&release).unwrap(),
+        }
+        again(&installation, when);
+    }
 }
 
 /// Another program in the same folder, with a shortcut and a command that opens folders.
@@ -214,14 +347,72 @@ pub fn two_installers(folder: &Folder) {
     }
 }
 
+/// While somebody installs, the other installer can be canceled, and the uninstaller waits.
+pub fn waiting(folder: &Folder) {
+    let installation = Installation::at(folder.path.join("app"));
+    Small::new(folder, "1.0.0").install(folder, &installation);
+    let mut first = Small::new(folder, "1.1.0");
+    let mut second = Some(Small::new(folder, "1.1.0"));
+    let start_menu = folder.shortcuts.start_menu.join("GoodFiles.lnk");
+    std::thread::scope(|scope| {
+        let installation = &installation;
+        let mut removal = None;
+        first
+            .install_with(folder, installation, &mut |_| {
+                if let Some(mut second) = second.take() {
+                    let canceled =
+                        scope.spawn(move || second.install_until(folder, installation, 0));
+                    within_seconds(20, || canceled.is_finished());
+                    let canceled = canceled.join().unwrap();
+                    assert!(
+                        matches!(
+                            canceled,
+                            Err(InstallError::Package(PackageError::Cancelled))
+                        ),
+                        "{canceled:?}"
+                    );
+
+                    let started = scope.spawn(|| folder.uninstall(installation));
+                    std::thread::sleep(Duration::from_secs(2));
+                    assert!(!started.is_finished());
+                    assert!(start_menu.exists() && installation.launcher().exists());
+                    removal = Some(started);
+                }
+                ControlFlow::Continue(())
+            })
+            .unwrap();
+        let removal = removal.unwrap().join().unwrap().unwrap();
+        assert!(removal.is_complete, "{removal:?}");
+    });
+    assert!(!installation.root().exists() && !start_menu.exists());
+    assert!(folder.registration().folder().is_none());
+}
+
+/// The application prepares an update by itself while the installer is open.
+pub fn update_meanwhile(folder: &Folder) {
+    let installation = Installation::at(folder.path.join("app"));
+    Small::new(folder, "1.0.0").install(folder, &installation);
+    let result = Small::new(folder, "1.2.0").install_with(folder, &installation, &mut |_| {
+        if !installation.has("1.2.0") {
+            return ControlFlow::Continue(());
+        }
+        mark(&installation.version("1.1.0"), "1.1.0");
+        fs::write(installation.program("1.1.0"), "program").unwrap();
+        ControlFlow::Break(())
+    });
+    assert!(result.is_err(), "{result:?}");
+    assert_eq!(names(&installation.versions()), ["1.0.0", "1.1.0"]);
+}
+
 /// Something else has the file open for longer than a moment.
 pub fn unreadable_state(folder: &Folder) {
     let installation = Installation::at(folder.path.join("app"));
     let mut setup = Small::new(folder, "1.0.0");
     setup.install(folder, &installation);
     let open = open_alone(&installation.root().join("state.json"), 0);
+    assert!(installed_version(&installation).is_err());
     let result = setup.install_until(folder, &installation, usize::MAX);
-    assert!(result.is_err());
+    assert!(matches!(result, Err(InstallError::Failed(_))), "{result:?}");
     drop(open);
     assert!(folder.registration().belongs_to(&installation));
     for place in [Place::StartMenu, Place::Desktop] {
@@ -235,7 +426,17 @@ pub fn interrupted(folder: &Folder) {
     let installation = Installation::at(folder.path.join("app"));
     let mut setup = Small::new(folder, "1.0.0");
     // From its beginning, the next installation can find the folder, and Windows does not show
-    // it.
+    // it, whatever was there before.
+    let key = format!(r"HKCU\{}\{NAME}", folder.key);
+    let args = ["add", &key, "/f", "/v", "DisplayName", "/d", "old"];
+    assert!(
+        Command::new("reg")
+            .args(args)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    );
     let check = &mut |_| {
         assert!(folder.registration().belongs_to(&installation));
         assert_eq!(folder.text("DisplayName"), None);
@@ -271,12 +472,15 @@ pub fn interrupted(folder: &Folder) {
 
 /// On Windows, tests run as an administrator, so this goes through the Explorer.
 pub fn opened(folder: &Folder) {
-    let installation = folder.install("有 空格, 与逗号", Behaviour::Closes);
-    start(&installation).unwrap();
-    within_seconds(30, || !running(&installation).unwrap().is_empty());
-    end_application(&installation);
-    fs::remove_file(installation.launcher()).unwrap();
-    assert!(start(&installation).is_err());
+    // The Explorer takes a comma for the end of a path unless there are quotes around it.
+    for name in ["有 空格, 与逗号", "无空格,有逗号"] {
+        let installation = folder.install(name, Behaviour::Closes);
+        start(&installation).unwrap();
+        within_seconds(30, || !running(&installation).unwrap().is_empty());
+        end_application(&installation);
+        fs::remove_file(installation.launcher()).unwrap();
+        assert!(start(&installation).is_err());
+    }
 }
 
 fn open_alone(path: &Path, share: u32) -> fs::File {
@@ -303,6 +507,9 @@ pub fn retry(folder: &Folder) {
         let removal = folder.uninstall_with(&installation, Some(&data)).unwrap();
         drop(open);
         assert!(!removal.is_complete, "{file:?}: {removal:?}");
+        // Tells whose the folder is until nothing else is left.
+        let release = installation.version("1.0.0").join("release.json");
+        assert_eq!(release.exists(), !file.ends_with(UNINSTALLER), "{file:?}");
         assert_eq!(
             folder.text("DisplayName").as_deref(),
             Some(NAME),
@@ -376,6 +583,22 @@ pub fn moved_parent(folder: &Folder) {
     assert!(!installation.root().exists());
     assert!(fs::symlink_metadata(&made).is_ok());
     assert!(elsewhere.exists());
+}
+
+/// An update of a copy that Windows did not know of takes over the entry, but not what the entry
+/// says about the folders around the other installation.
+pub fn made_folders(folder: &Folder) {
+    let mine = folder.path.join("mine");
+    let copy = Installation::at(mine.join("copy"));
+    fs::create_dir(&mine).unwrap();
+    Small::new(folder, "1.0.0").install(folder, &copy);
+    let installation = Installation::at(folder.path.join(r"made\app"));
+    Small::new(folder, "1.0.0").install(folder, &installation);
+    Small::new(folder, "1.1.0").install(folder, &copy);
+    assert!(folder.registration().belongs_to(&copy));
+    assert!(folder.uninstall(&copy).unwrap().is_complete);
+    assert!(!copy.root().exists());
+    assert!(mine.exists());
 }
 
 /// `--folder` with the real programs, as a script gives it.

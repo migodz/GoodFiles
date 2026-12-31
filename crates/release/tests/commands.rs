@@ -321,9 +321,10 @@ fn an_installer_is_bundled_only_when_it_can_work() {
     damaged[middle] ^= 1;
     let package = path("damaged.pkg");
     fs::write(&package, damaged).unwrap();
+    let left = fs::read_dir(&folder.0).unwrap().count();
     fails(bundle(&(complete.0.clone(), package), &public));
     assert!(fs::read(&out).unwrap() == earlier);
-    let left = fs::read_dir(&folder.0).unwrap().count();
+    assert_eq!(fs::read_dir(&folder.0).unwrap().count(), left);
     fails(bundle(&without_launcher, &public));
     assert_eq!(fs::read_dir(&folder.0).unwrap().count(), left);
 }

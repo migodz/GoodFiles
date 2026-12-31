@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::ops::ControlFlow;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode};
@@ -29,7 +30,7 @@ pub fn main() -> ExitCode {
     if let Some(code) = stand_ins::run() {
         return code;
     }
-    let tests: [(&str, Test); 47] = [
+    let tests: [(&str, Test); 53] = [
         ("an installation gets a folder of its own", own_folder),
         ("folders that cannot be used have a reason", problems),
         ("the entry in Windows comes, changes and goes", registration),
@@ -90,8 +91,19 @@ pub fn main() -> ExitCode {
             "a copied uninstaller removes nothing",
             others::copied_uninstaller,
         ),
+        ("files beside a copied version stay", others::beside_a_copy),
+        (
+            "a version that cannot be recognized keeps the uninstaller",
+            others::unknown_version,
+        ),
+        ("leftovers are used again", others::leftovers),
         ("programs in the same folder stay", others::neighbours),
         ("two installers take turns", others::two_installers),
+        ("waiting for others can be canceled", others::waiting),
+        (
+            "an update of the application meanwhile stays",
+            others::update_meanwhile,
+        ),
         (
             "a state that cannot be read changes nothing",
             others::unreadable_state,
@@ -108,6 +120,10 @@ pub fn main() -> ExitCode {
         ),
         ("work with more rights is waited for", others::elevated),
         ("a folder that became a link stays", others::moved_parent),
+        (
+            "only folders of this installation go with it",
+            others::made_folders,
+        ),
         ("the real programs beside others", others::real),
         (
             "libraries beside the program are not used",
@@ -750,7 +766,6 @@ fn application_runs(folder: &Folder) {
 }
 
 fn files_in_use(folder: &Folder) {
-    use std::os::windows::fs::OpenOptionsExt;
     let installation = folder.install("one", Behaviour::Closes);
     let path = installation.version("1.0.0").join("ui/index.html");
     let open = fs::OpenOptions::new()
@@ -804,6 +819,22 @@ fn removes_itself_late(folder: &Folder) {
     // The copy lets the uninstaller end without an answer.
     let copy = uninstall_as_windows_does(folder, &installation, 0).unwrap();
     assert!(folder.text("DisplayName").is_none());
+    within_seconds(10, || !installation.root().exists());
+    within_seconds(10, || fs::remove_dir_all(&copy).is_ok());
+
+    // Whoever has started it still learns that data is left.
+    let installation = folder.install("one", Behaviour::CannotMove);
+    let settings = folder.path.join(NAME).join("settings.json");
+    fs::create_dir(settings.parent().unwrap()).unwrap();
+    fs::write(&settings, "mine").unwrap();
+    let open = fs::File::options()
+        .read(true)
+        .share_mode(1)
+        .open(&settings)
+        .unwrap();
+    let copy = uninstall_as_windows_does(folder, &installation, 18).unwrap();
+    drop(open);
+    assert!(settings.exists());
     within_seconds(10, || !installation.root().exists());
     within_seconds(10, || fs::remove_dir_all(&copy).is_ok());
 }

@@ -245,12 +245,15 @@ fn uninstaller(mut args: Vec<OsString>) -> ExitCode {
     if Behaviour::CannotMove.is_set(folder) {
         fs::create_dir(own_folder.join("moved.exe")).unwrap();
     }
+    // Only some tests put it there.
+    let data = UserData::inside(folder, "test-uninstaller/");
+    let data = data.folder().exists().then_some(&data);
     let removal = Uninstall {
         installation,
         registration: &Registration::under(&std::env::var("GF_KEY").unwrap()),
         shortcuts: &shortcuts(folder),
         entries: &Entries::under(&format!(r"{}\user", std::env::var("GF_KEY").unwrap())),
-        data: None,
+        data,
         original: Some(&original),
         integration_time: Duration::from_secs(10),
     }
