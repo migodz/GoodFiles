@@ -40,7 +40,10 @@ test("the keyboard reaches everything, and the models are one stop", async ({ pa
   await expect(action(page, "删除模型")).toBeFocused();
   await expect(action(page, "删除模型")).toHaveAccessibleDescription("本地模型");
   await page.keyboard.press("Tab");
+  await expect(action(page, "配置…")).toBeFocused();
+  await page.keyboard.press("Tab");
   await expect(allowed(page, "readNames", "允许")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("Shift+Tab");
   await page.keyboard.press("ArrowRight");
@@ -66,14 +69,20 @@ test("what may be read is asked again before anything leaves the device", async 
   });
 });
 
-test("a cloud model that is not set up stays unchosen", async ({ page }) => {
+test("a cloud model that is not set up stays unchosen without a setup", async ({ page }) => {
   await start(page);
-  await expect(models(page).getByRole("button")).toHaveText(["删除模型"]);
+  const setup = page.getByRole("dialog", { name: "云端模型", exact: true });
+  await expect(models(page).getByRole("button")).toHaveText(["删除模型", "配置…"]);
+  await expect(action(page, "配置…")).toHaveAccessibleDescription("云端模型");
   await model(page, "云端模型").click();
+  await setup.getByRole("button", { name: "取消" }).click();
   await expect(model(page, "本地模型")).toBeChecked();
   await expect(model(page, "云端模型")).not.toBeChecked();
   await model(page, "本地模型").focus();
   await page.keyboard.press("ArrowRight");
+  await expect(setup).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(setup).toBeHidden();
   await expect(model(page, "本地模型")).toBeChecked();
   expect(await stored(page)).toEqual({});
 });
@@ -204,7 +213,7 @@ test("a download stops when AI is turned off", async ({ page }) => {
 
 test("the service that gets the data is named", async ({ page }) => {
   await start(page, "cloud");
-  await expect(models(page)).toContainText("已配置，Sample Cloud");
+  await expect(models(page)).toContainText("已配置，Anthropic");
   await expect(model(page, "云端模型")).toBeChecked();
   // It needs nothing on this device.
   await expect(allowed(page, "readNames", "不允许")).toBeEnabled();

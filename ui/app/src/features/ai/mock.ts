@@ -1,8 +1,9 @@
-import type { AiStatus, LocalModel } from "@goodfiles/contracts";
+import type { AiStatus, CloudSetup, ErrorCode, LocalModel } from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
 import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
 import { sampleSettings } from "../settings/mock";
+import { openFirst, sampleRequests } from "./mock-ask";
 
 const GB = 1024 ** 3;
 const totalBytes = 4.2 * GB;
@@ -19,6 +20,12 @@ const failed = (code: "network" | "diskFull" | "corrupt", done = doneBytes): Loc
 
 const providers: AiStatus["providers"] = [
   {
+    id: "anthropic",
+    name: "Anthropic",
+    baseUrl: "https://api.anthropic.com",
+    models: ["claude-sonnet-5-6", "claude-opus-5-6", "claude-haiku-5-5"],
+  },
+  {
     id: "sample",
     name: "Sample Cloud",
     baseUrl: "https://api.example.com/v1",
@@ -27,10 +34,10 @@ const providers: AiStatus["providers"] = [
   { id: "other", name: "", baseUrl: "", models: [] },
 ];
 const cloud: AiStatus["cloud"] = {
-  provider: "sample",
-  providerName: "Sample Cloud",
-  baseUrl: "https://api.example.com/v1",
-  model: "sample-large",
+  provider: "anthropic",
+  providerName: "Anthropic",
+  baseUrl: "https://api.anthropic.com",
+  model: "claude-sonnet-5-6",
 };
 
 interface Sample {
@@ -60,14 +67,23 @@ const samples: Record<string, Sample> = {
     cloud,
     settings: { ...on, "ai.readContents": "allow", "ai.readImages": "allow" },
   },
+  /** The same with the cloud model. */
+  "ai-cloud-allowed": {
+    local: installed,
+    cloud,
+    settings: { ...byCloud, "ai.readContents": "allow", "ai.readImages": "allow" },
+  },
   "ai-unavailable": { settings: on },
   "ai-refuses": { local: installed, settings: on },
   "apps-cloud": { cloud, settings: byCloud },
 };
-const { state } = startParams;
-const sample = samples[state ?? ""] ?? {};
+// `ai-cloud_find` shows a dialog on top of `ai-cloud`.
+const [state = "", first] = (startParams.state ?? "").split("_");
+const sample = samples[state] ?? {};
+if (first) openFirst(first);
 sampleSettings.add(sample.settings ?? {});
 
+let setUp = sample.cloud ?? null;
 let local = sample.local ?? missing;
 /** What a cancelled download goes back to. */
 let before = local.state === "outdated" ? local : missing;
@@ -77,7 +93,7 @@ const status = (): AiStatus => ({
   enabled: sampleSettings.read("ai.enabled") === true,
   place: sampleSettings.read("ai.model") === "cloud" ? "cloud" : "local",
   local,
-  cloud: sample.cloud ?? null,
+  cloud: setUp,
   providers,
 });
 const change = (host: MockHost, next: LocalModel): Record<string, never> => {
@@ -100,7 +116,42 @@ sampleSettings.follow((_, host) => {
 /** What is downloaded in a tenth of a second. */
 const STEP = totalBytes / 30;
 
+const originOf = (address: string) => URL.parse(address)?.origin;
+/** Fails for some addresses and keys. The key itself is not kept. */
+const check = ({ provider, baseUrl, apiKey }: CloudSetup) => {
+  const isStored = setUp?.provider === provider && originOf(setUp.baseUrl) === originOf(baseUrl);
+  if (apiKey === "wrong" || (apiKey === null && !isStored)) {
+    throw new HostError({ code: "unauthorized" });
+  }
+  const [, code] = /\/\/(network|rateLimited|quotaExceeded|internal)\./.exec(baseUrl) ?? [];
+  if (code) throw new HostError({ code: code as ErrorCode });
+};
+
+sampleRequests.follow(status);
+
 export default {
+  ...sampleRequests.handlers,
+  "ai.testCloud": async (setup) => {
+    // Never ends: that is for looking at it.
+    if (setup.baseUrl.includes("//slow.")) await new Promise(() => undefined);
+    check(setup);
+    const known = providers.find(({ id }) => id === setup.provider);
+    return { models: known?.models.length ? [...known.models, `${setup.provider}-next`] : [] };
+  },
+  "ai.setCloud": (setup, host) => {
+    check(setup);
+    const { provider, baseUrl, model } = setup;
+    const name = providers.find(({ id }) => id === provider)?.name;
+    setUp = { provider, providerName: name || new URL(baseUrl).host, baseUrl, model };
+    host.emit("ai.statusChanged", status());
+    return status();
+  },
+  "ai.removeCloud": (_, host) => {
+    refuses();
+    setUp = null;
+    host.emit("ai.statusChanged", status());
+    return status();
+  },
   "ai.status": () => {
     if (state === "ai-unavailable") throw new HostError({ code: "internal" });
     return status();

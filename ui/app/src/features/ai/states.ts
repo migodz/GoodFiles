@@ -19,8 +19,26 @@ const shown = {
   unavailable: "error.internal",
 };
 
-export default Object.entries(shown).map(([state, message]) => ({
-  name: `ai-settings-${state}`,
-  query: { ...query, state: `ai-${state}` },
-  shows: { message },
-})) satisfies ScreenState[];
+/** The dialogs, each with a message that only it shows. */
+const dialogs = {
+  "ask-images": { state: "ai-cloud_images", message: "ai.consent.cloud" },
+  "ask-contents": { state: "ai-ready_contents", message: "ai.consent.contents" },
+  "ask-mixed": { state: "ai-ready_mixed", message: "ai.consent.scope" },
+  "ask-folder": { state: "ai-ready_folder", message: "ai.consent.scope" },
+  "ask-search": { state: "ai-ready_search", message: "ai.consent.searchScope" },
+  setup: { state: "ai-cloud_setup", message: "ai.cloud.testHint" },
+  "setup-new": { state: "ai-cloud-missing_setup", message: "ai.cloud.testHint" },
+};
+
+export default [
+  ...Object.entries(shown).map(([state, message]) => ({
+    name: `ai-settings-${state}`,
+    query: { ...query, state: `ai-${state}` },
+    shows: { message },
+  })),
+  ...Object.entries(dialogs).map(([name, { state, message }]) => ({
+    name: `ai-${name}`,
+    query: { page: query.page, path: query.path, state },
+    shows: { role: "dialog", message },
+  })),
+] satisfies ScreenState[];
