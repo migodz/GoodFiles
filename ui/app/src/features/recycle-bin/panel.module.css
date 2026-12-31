@@ -111,7 +111,6 @@
   text-overflow: ellipsis;
 }
 
-/* Between the two dates, and not within one. */
 .facts dd[data-wrap] {
   white-space: normal;
   word-break: keep-all;

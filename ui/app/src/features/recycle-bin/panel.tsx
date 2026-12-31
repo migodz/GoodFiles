@@ -137,6 +137,9 @@ function Note({ icon: Glyph, children }: { icon: Icon; children: ReactNode }) {
   );
 }
 
+/** Where a line is too short, it is broken beside a date or a time and not within. */
+const unbroken = (text: string) => text.replaceAll(" ", "\u00a0");
+
 /** Today and yesterday by name, then the whole date. */
 function useDeletedAt(): (ms: number) => string {
   const { t, day, time } = useText();
@@ -147,7 +150,7 @@ function useDeletedAt(): (ms: number) => string {
     );
     if (days === 0) return t("operations.todayAt", { time: time(date) });
     if (days === 1) return t("operations.yesterdayAt", { time: time(date) });
-    return t("operations.dateTime", { day: day(date, true), time: time(date) });
+    return t("operations.dateTime", { day: unbroken(day(date, true)), time: unbroken(time(date)) });
   };
 }
 
@@ -184,7 +187,7 @@ function One({ item }: { item: RecycledItem }) {
           <Fact icon={FolderSimple} label={t("recycle-bin.originalPath")}>
             <PathText path={parentPath(originalPath)} short />
           </Fact>
-          <Fact icon={Trash} label={t("recycle-bin.deleted")}>
+          <Fact icon={Trash} label={t("recycle-bin.deleted")} wrap>
             {deletedAt(item.deletedMs)}
           </Fact>
         </dl>
@@ -220,8 +223,7 @@ function Many({ items }: { items: readonly RecycledItem[] }) {
   const typeName = useTypeName();
   const about = useSummary(items);
   const [from, to] = about
-    ? // Only the whole range is broken into lines.
-      [about.from, about.to].map((ms) => day(new Date(ms), true).replaceAll(" ", "\u00a0"))
+    ? [about.from, about.to].map((ms) => unbroken(day(new Date(ms), true)))
     : [undefined, undefined];
   return (
     <>

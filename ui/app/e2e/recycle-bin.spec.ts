@@ -217,12 +217,18 @@ test("Enter shows the properties, in which nothing can be changed", async ({ pag
 });
 
 test("while everything is being restored, the bin cannot be emptied", async ({ page }) => {
-  await open(page, "slow-operations");
+  await open(page, "long");
   await page.getByRole("button", { name: "Restore all" }).click();
   await expect(page.getByRole("status").filter({ hasText: "Restoring all items" })).toBeVisible();
   for (const name of ["Restore all", "Empty Recycle Bin…"]) {
     await expect(page.getByRole("button", { name })).toHaveAttribute("aria-disabled", "true");
   }
+  expect(await started(page)).toHaveLength(1);
+});
+
+test("when everything was restored, the bin is empty", async ({ page }) => {
+  await open(page, "slow-operations");
+  await page.getByRole("button", { name: "Restore all" }).click();
   await expect(page.getByText("The Recycle Bin is empty")).toBeVisible();
   expect(await started(page)).toHaveLength(1);
 });
@@ -310,4 +316,13 @@ test("more types than there is room for are cut with an ellipsis, and told in fu
   await types.hover();
   const told = page.locator("[popover][aria-hidden='true']");
   await expect(told).toHaveText((await types.textContent()) ?? "");
+});
+
+test("a date that is too long for its line goes on in the next one", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await open(page);
+  await row(page, "展览场地平面图_旧.pdf").click();
+  const date = panel(page).getByText(/^Dec\s14,\s2026,/);
+  await expect(date).toHaveText(/\s(AM|PM)$/);
+  expect(await date.evaluate((each) => each.scrollWidth > each.clientWidth)).toBe(false);
 });
