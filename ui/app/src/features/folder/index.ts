@@ -31,7 +31,6 @@ export default defineFeature({
   setup,
   pages: { folder: FolderPage },
   folderViews: [{ id: "folder.list", icon: List, order: 1, component: ListView }],
-  settings: { "folder.defaultView": "list" },
   commands: [
     viewCommand("folder.showAsList", "folder.list", List, "Ctrl+1"),
     {
