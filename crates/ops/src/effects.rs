@@ -80,8 +80,9 @@ pub trait Recorder: Send + Sync {
     /// - The temporary name holds a copy that is complete and flushed. After a crash it gets
     ///   its final name if the item that it replaces is gone already, and is deleted otherwise.
     /// - A place in the recycle bin works in the same way, but nothing is deleted from there.
-    /// - The temporary name does not exist yet. The item itself will wait there, as when two
-    ///   files exchange their names. After a crash it goes back to where it was.
+    /// - The item itself will wait under the temporary name, as when two files exchange their
+    ///   names. That name does not exist yet, or comes from `names::waiting` and has the item
+    ///   already. After a crash the item goes back to where it was.
     fn announce(&self, changes: &[(Effect, Option<PathBuf>)]) -> Result<Vec<u64>>;
 
     /// Settles announced changes: the final effect, or `None` when it did not happen.

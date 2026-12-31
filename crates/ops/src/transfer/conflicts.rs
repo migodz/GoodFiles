@@ -54,6 +54,9 @@ impl From<Resolution> for Rest {
 struct State {
     last: u32,
     open: Vec<Held>,
+    /// How many of these, from the first one on, need not be compared any more. Looking through
+    /// all of them for each next one would take longer than comparing.
+    compared: usize,
     /// Hashes of the names for keeping both, of all open conflicts.
     promised: HashSet<u64>,
     decided: Vec<Item>,
@@ -186,6 +189,22 @@ impl Conflicts {
         }
     }
 
+    /// Frees what only another attempt would need.
+    pub fn forget(&self) {
+        let mut state = self.lock();
+        state.own = HashMap::new();
+        state.told = HashMap::new();
+        state.decided = vec![];
+        if state.open.is_empty() {
+            (state.open, state.promised) = (vec![], HashSet::new());
+        }
+    }
+
+    #[cfg(test)]
+    pub fn remembers(&self) -> usize {
+        self.lock().own.len()
+    }
+
     /// The first open conflicts, oldest first.
     pub fn open(&self, limit: usize) -> Vec<Conflict> {
         let state = self.lock();
@@ -217,6 +236,7 @@ impl Conflicts {
         if rest.is_some() {
             state.rest = rest;
         }
+        state.compared = 0;
         for mut held in std::mem::take(&mut state.open) {
             let own = chosen(&held);
             let by_rest = rest
@@ -380,6 +400,7 @@ impl Conflicts {
             let gone = source.as_ref().is_err_and(is_gone);
             if gone || target.as_ref().is_err_and(is_gone) {
                 let mut item = state.open.remove(at).item;
+                state.compared -= usize::from(at < state.compared);
                 state.promised.remove(&hash_of(&both));
                 item.gone = gone;
                 // Whatever has the name after this is another item than the one from before.
@@ -410,6 +431,7 @@ impl Conflicts {
                 held.id = new;
                 held.item.alone = true;
                 state.last = new;
+                state.compared = state.compared.min(at);
                 result.changed = true;
             }
             if is_taken {
@@ -498,17 +520,26 @@ impl Conflicts {
 
     /// Two files of which it is not known whether they have the same contents.
     pub(super) fn uncompared(&self) -> Option<(u32, PathBuf, PathBuf)> {
-        let state = self.lock();
-        let held = state.open.iter().find(|held| {
+        let mut state = self.lock();
+        let next = state.open.iter().skip(state.compared).position(|held| {
             let files = [held.item.facts.kind, held.existing.facts.kind] == [ItemKind::File; 2];
             files && held.identical.is_none()
-        })?;
+        });
+        state.compared = next.map_or(state.open.len(), |next| state.compared + next);
+        let held = state.open.get(state.compared)?;
         Some((held.id, held.item.source.clone(), held.item.target.clone()))
     }
 
     pub(super) fn set_identical(&self, id: u32, identical: bool) {
-        if let Some(held) = self.lock().open.iter_mut().find(|held| held.id == id) {
-            held.identical = Some(identical);
+        let mut state = self.lock();
+        // Mostly the one that was found last.
+        let next = state.compared;
+        let at = match state.open.get(next) {
+            Some(held) if held.id == id => Some(next),
+            _ => state.open.iter().position(|held| held.id == id),
+        };
+        if let Some(at) = at {
+            state.open[at].identical = Some(identical);
         }
     }
 

@@ -36,6 +36,7 @@ impl Round<'_, '_> {
         self.track.begin(
             HashMap::from([(now.to_owned(), to.to_owned())]),
             HashSet::new(),
+            HashSet::new(),
         );
         let recorder = Tracking {
             tools: self.tools,

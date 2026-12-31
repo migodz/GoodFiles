@@ -3,7 +3,7 @@ use crate::disk::faulty::{Fault, Faulty};
 #[cfg(not(windows))]
 use crate::disk::portable::Portable;
 use crate::stamp::stamp_of;
-use gf_contracts::ops::ConflictDecision;
+use gf_contracts::ops::{Conflict, ConflictDecision};
 use gf_runtime::Result;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -11,8 +11,11 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 mod aliases;
+mod brought;
 mod changing;
+mod coming_back;
 mod interruption;
+mod many;
 mod nested;
 mod same_names;
 mod telling;

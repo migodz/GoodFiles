@@ -35,12 +35,16 @@ struct State {
     entries: HashMap<PathBuf, PathBuf>,
     /// Folders that will be moved later. What arrives in them is tracked.
     later: HashSet<PathBuf>,
+    /// Items that are to get another place later, also after they went with a folder.
+    awaited: HashSet<PathBuf>,
     /// Where the entries went, or the folders into which their contents went.
     went: HashMap<PathBuf, PathBuf>,
     /// Everything that was moved, from path to path as they were at that moment.
     moved: HashMap<PathBuf, PathBuf>,
     /// Folders that were moved as a whole, from their new to their old paths.
     homes: HashMap<PathBuf, PathBuf>,
+    /// Old paths of items that moved, and of folders that were deleted.
+    left: HashSet<PathBuf>,
     /// Effects that were announced in place of others, which are open as long as they are, with
     /// the others and the places in them.
     instead: HashMap<u64, Vec<(u64, PathBuf)>>,
@@ -82,6 +86,7 @@ impl Track {
         if let Effect::Moved { from, .. } = &mut effect {
             let before = state.before(from, Meant::AtFirst);
             results.extend(state.leave(from, Meant::AtFirst));
+            state.left.insert(before.clone());
             *from = before;
         }
         state.insert_fresh(Tracked {
@@ -156,11 +161,18 @@ impl Track {
         self.lock().homes.insert(to.to_owned(), from.to_owned());
     }
 
-    /// `entries` are sources and targets of the next transfer, `later` the sources after that.
-    pub fn begin(&self, entries: HashMap<PathBuf, PathBuf>, later: HashSet<PathBuf>) {
+    /// `entries` are sources and targets of the next transfer, `later` the sources after that,
+    /// and `awaited` those of moves that have to wait for it.
+    pub fn begin(
+        &self,
+        entries: HashMap<PathBuf, PathBuf>,
+        later: HashSet<PathBuf>,
+        awaited: HashSet<PathBuf>,
+    ) {
         let mut state = self.lock();
         state.entries = entries;
         state.later = later;
+        state.awaited = awaited;
         state.went.clear();
         state.moved.clear();
     }
@@ -199,6 +211,7 @@ impl Track {
         let items = std::mem::take(&mut state.items);
         *state = State {
             homes: std::mem::take(&mut state.homes),
+            left: std::mem::take(&mut state.left),
             instead: std::mem::take(&mut state.instead),
             ..State::default()
         };
@@ -359,8 +372,19 @@ impl State {
                     };
                 }
                 results.extend(self.leave(&from, meant));
+                if let Effect::Moved { from, to, .. } = &arrived.effect {
+                    if meant == Meant::Now && self.is_home(from, to) {
+                        // It never left, as far as anybody can tell.
+                        results.push((id, None));
+                        self.left.remove(from);
+                        return;
+                    }
+                    self.left.insert(from.clone());
+                }
                 results.extend(arrived.id.map(|id| (id, Some(arrived.effect.clone()))));
-                if !self.later.is_empty() && self.is_moved_later(&to) {
+                if meant == Meant::Now && self.awaited.contains(&from)
+                    || !self.later.is_empty() && self.is_moved_later(&to)
+                {
                     match meant {
                         Meant::Now => self.insert(arrived),
                         Meant::AtFirst => self.insert_fresh(arrived),
@@ -378,6 +402,7 @@ impl State {
                 }
                 let before = self.before(&path, meant);
                 results.extend(self.leave(&path, meant));
+                self.left.insert(before.clone());
                 Effect::FolderRemoved {
                     path: before,
                     attributes,
@@ -414,6 +439,13 @@ impl State {
             | Effect::Replaced { .. }) => other,
         };
         results.push((id, Some(effect)));
+    }
+
+    /// Whether an item has its old path again, in the same folder as before. Another folder can
+    /// have that name now.
+    fn is_home(&self, from: &Path, to: &Path) -> bool {
+        let mut above = from.ancestors().skip(1);
+        from == to && !above.any(|above| self.left.contains(above))
     }
 
     /// Whether this operation created the folder.

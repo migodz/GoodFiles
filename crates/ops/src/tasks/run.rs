@@ -472,7 +472,13 @@ impl Shared {
     }
 
     fn ended(self: &Arc<Self>, task: &Task) {
-        task.lock().ended = Some(Instant::now());
+        let mut inner = task.lock();
+        inner.ended = Some(Instant::now());
+        if inner.failed.is_empty() {
+            // It cannot be tried again, but stays in the list.
+            inner.attempt.conflicts.forget();
+        }
+        drop(inner);
         self.tell(task);
         // Under the lock, so that nobody misses it who has just looked.
         let state = self.lock();
