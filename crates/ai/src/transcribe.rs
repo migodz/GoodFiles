@@ -78,7 +78,8 @@ pub fn transcribe(
     });
     if let Err(error) = &done {
         use ErrorCode::{Cancelled, Changed, Excluded};
-        if ![Cancelled, Changed, Excluded].contains(&error.code) {
+        // One that did not get anywhere must not take the place of another.
+        if begun.start > 0.0 && ![Cancelled, Changed, Excluded].contains(&error.code) {
             kept.remember(recording, place, begun);
         }
     }

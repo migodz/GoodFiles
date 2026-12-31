@@ -290,6 +290,9 @@ fn another_attempt_goes_on_where_the_last_one_failed() {
     assert_eq!(failed(&world.end(task)), "quotaExceeded");
     // What is not complete is not stored.
     assert!(get(&world, &item).unwrap().is_none() && kept(&world).is_empty());
+    // Another file, of which nothing can be heard, does not replace it.
+    let task = world.ask(transcribe(&world.file("b.m4a")), &[]).unwrap();
+    failed(&world.end(task));
     let transcript = heard(&world, &item);
     let texts: Vec<_> = transcript.segments.iter().map(|s| &*s.text).collect();
     assert_eq!(texts, ["Part 0.", "Part 2.", "Part 3."]);
