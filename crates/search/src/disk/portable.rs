@@ -1,6 +1,6 @@
 //! Enough to develop and test on systems other than Windows. Nothing reports changes here.
 
-use super::Change;
+use super::{Change, Work};
 use crate::store::flags;
 use std::fs::Metadata;
 use std::io::{ErrorKind, Result};
@@ -36,6 +36,11 @@ pub fn identity(path: &str) -> Option<(u64, u64)> {
 /// For how long there was no key and no movement of the mouse, if a window of the application is
 /// in front.
 pub fn idle_in_front() -> Option<Duration> {
+    None
+}
+
+/// What the processors have done.
+pub fn work() -> Option<Work> {
     None
 }
 

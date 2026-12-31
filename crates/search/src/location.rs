@@ -1,7 +1,7 @@
 //! Keeps the names below one folder up to date: reads them, saves them, and follows changes.
 
 use crate::crawl::{Effort, Excluded, Job, Outcome, Progress, Quiet, crawl, join, lock};
-use crate::disk::{self, Change, Watch};
+use crate::disk::{self, Change, Watch, Work};
 use crate::paths::{below, covers};
 use crate::store::{ROOT, Reading, Store, flags, same_name};
 use gf_contracts::search::IndexState;
@@ -148,9 +148,34 @@ struct Pace {
     waiting: Option<Instant>,
     /// Whether the computer runs on battery, and when that was looked up.
     battery: Option<(bool, Instant)>,
+    /// What the processors had done, and when that was looked up.
+    work: Option<(Work, Instant)>,
+    /// When others needed the processors the last time.
+    others: Option<Instant>,
 }
 
 impl Pace {
+    /// Finds out whether others have work to do: other applications, and the processes that draw
+    /// the windows of this one, for example while something moves.
+    fn look(&mut self, now: Instant, work: impl FnOnce() -> Option<Work>) {
+        /// The system does not count more exactly than in steps of 16 ms.
+        const LOOK: Duration = Duration::from_millis(200);
+        /// They need one processor of so many.
+        const PART: u32 = 8;
+        if self.work.is_some_and(|(_, at)| now - at < LOOK) {
+            return;
+        }
+        let Some(work) = work() else {
+            return;
+        };
+        if let Some((last, _)) = self.work.replace((work, now))
+            && work.others.saturating_sub(last.others) * PART
+                > work.possible.saturating_sub(last.possible)
+        {
+            self.others = Some(now);
+        }
+    }
+
     /// How many threads may read. `quiet_for` is the time since the last request, and `idle` is
     /// that of [`disk::idle_in_front`]: scrolling sends no request.
     fn readers(&mut self, quiet_for: Duration, idle: Option<Duration>) -> usize {
@@ -159,14 +184,20 @@ impl Pace {
         const PATIENCE: Duration = Duration::from_secs(3);
         /// A shorter break is part of the same work.
         const BREAK: Duration = Duration::from_secs(1);
+        /// Of each period, only the first part is used for that.
+        const PERIOD: u128 = 400;
+        const USED: u128 = 100;
         const LOOK: Duration = Duration::from_secs(10);
-        let quiet_for = idle.map_or(quiet_for, |idle| idle.min(quiet_for));
+        let others = self.others.map(|at| at.elapsed());
+        let times = [idle, others].into_iter().flatten();
+        let quiet_for = times.fold(quiet_for, Duration::min);
         if quiet_for >= BREAK {
             self.waiting = None;
         }
         if quiet_for < QUIET {
-            let since = self.waiting.get_or_insert_with(Instant::now);
-            return usize::from(since.elapsed() >= PATIENCE);
+            let waiting = self.waiting.get_or_insert_with(Instant::now).elapsed();
+            let used = waiting.as_millis() % PERIOD < USED;
+            return usize::from(waiting >= PATIENCE && used);
         }
         let known = self.battery.filter(|(_, at)| at.elapsed() < LOOK);
         let (battery, _) = *self
@@ -573,6 +604,7 @@ impl Worker {
             if whole {
                 self.tell_reading(progress);
             }
+            pace.look(Instant::now(), disk::work);
             let readers = pace.readers((self.setup.quiet_for)(), disk::idle_in_front());
             // Few folders are read so soon that nobody has to wait for them.
             if whole { readers } else { readers.max(1) }

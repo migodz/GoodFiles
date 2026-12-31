@@ -774,6 +774,49 @@ fn the_user_goes_first() {
     assert_eq!(pace.readers(Duration::from_secs(1), None), 1);
 }
 
+/// Otherwise a computer with few processors shows late frames while everything is read.
+#[test]
+fn who_never_pauses_shares_little_with_the_index() {
+    let mut pace = Pace::default();
+    let mut used = 0;
+    for waited in (3000..7000).step_by(20) {
+        pace.waiting = Instant::now().checked_sub(Duration::from_millis(waited));
+        used += pace.readers(Duration::ZERO, None);
+    }
+    // A quarter of 200, and a little more or less because time goes on.
+    assert!((40..60).contains(&used), "{used}");
+}
+
+#[test]
+fn other_applications_go_first() {
+    let quiet = Duration::from_secs(1);
+    let mut pace = Pace::default();
+    let mut now = Instant::now();
+    let mut work = Work::default();
+    // Four processors: half of one is an eighth of all.
+    let mut pass = |pace: &mut Pace, ms: u64, others: u64| {
+        now += Duration::from_millis(ms);
+        work.possible += Duration::from_millis(ms * 4);
+        work.others += Duration::from_millis(others);
+        pace.look(now, || Some(work));
+        pace.others.is_some_and(|at| at == now)
+    };
+    assert!(!pass(&mut pace, 0, 5000), "nothing to compare with yet");
+    assert!(!pass(&mut pace, 200, 100));
+    assert!(!pass(&mut pace, 100, 90), "too soon to say");
+    assert!(pass(&mut pace, 100, 90));
+    assert!(!pass(&mut pace, 1000, 100));
+
+    pace.others = Some(Instant::now());
+    assert_eq!(pace.readers(quiet, None), 0);
+    pace.others = Instant::now().checked_sub(Duration::from_millis(400));
+    assert_eq!(pace.readers(quiet, None), share());
+    // Counted from another moment, or not known.
+    pace.look(Instant::now() + quiet * 60, || Some(Work::default()));
+    pace.look(Instant::now() + quiet * 120, || None);
+    assert_eq!(pace.readers(quiet, None), share());
+}
+
 #[test]
 fn nothing_is_read_while_the_user_works_and_waiting_can_be_ended() {
     let folder = Folder::new();

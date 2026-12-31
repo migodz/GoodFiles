@@ -12,7 +12,8 @@ use portable as system;
 use windows as system;
 
 pub use system::{
-    Watch, can_watch, default_folders, identity, idle_in_front, is_remote, on_battery, work_quietly,
+    Watch, can_watch, default_folders, identity, idle_in_front, is_remote, on_battery, work,
+    work_quietly,
 };
 
 use crate::paths;
@@ -22,7 +23,7 @@ use gf_matcher::{Fingerprint, Name};
 use std::fs::Metadata;
 use std::io::Result;
 use std::path::PathBuf;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// An item as it was found in a folder.
 #[derive(Debug, Clone)]
@@ -34,6 +35,15 @@ pub struct Found {
     pub flags: u8,
     pub size: u64,
     pub modified_ms: Option<TimestampMs>,
+}
+
+/// What all processors together have done since some moment.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Work {
+    /// If there had been something to do all the time.
+    pub possible: Duration,
+    /// For other processes than this one.
+    pub others: Duration,
 }
 
 /// Paths are relative to the watched folder.
@@ -219,6 +229,23 @@ mod tests {
                 gone("e"),
                 touched("f"),
             ]
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn own_work_is_not_that_of_others() {
+        let before = work().unwrap();
+        let until = std::time::Instant::now() + Duration::from_millis(500);
+        while std::time::Instant::now() < until {}
+        let after = work().unwrap();
+        let possible = after.possible - before.possible;
+        assert!(possible > Duration::from_millis(300), "{possible:?}");
+        // At least most of one processor was busy here.
+        let others = after.others.saturating_sub(before.others);
+        assert!(
+            others + Duration::from_millis(300) < possible,
+            "{others:?} {possible:?}"
         );
     }
 
