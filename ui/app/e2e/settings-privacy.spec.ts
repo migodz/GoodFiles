@@ -216,11 +216,13 @@ test.describe("the activity", () => {
     await dialog(page).getByRole("tab", { name: "隐私与权限" }).click();
     await expect(heading(page)).toHaveText("隐私与权限");
     await open(page).click();
+    await expect(back(page)).toBeFocused();
     await search(page).fill("最近使用的文件");
     await page.keyboard.press("Enter");
     await expect(heading(page)).toHaveText("隐私与权限");
     await expect(dialog(page).getByRole("switch", { name: "最近使用的文件" })).toBeFocused();
     await open(page).click();
+    await expect(back(page)).toBeFocused();
     await search(page).fill("重建");
     await expect(heading(page)).toHaveText("操作记录");
     // One press closes one thing.
