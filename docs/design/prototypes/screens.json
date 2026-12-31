@@ -14,6 +14,7 @@
   {"id": "image-crop", "title": "图片裁剪", "group": "images", "size": [1440, 900], "board": "10-Crop", "titleEn": "Crop image"},
   {"id": "image-adjust", "title": "图片调整", "group": "images", "size": [1440, 900], "board": "10-Adjust", "titleEn": "Adjust image"},
   {"id": "preview-types", "title": "各类文件预览", "group": "images", "size": [2512, 900], "board": "2-Types", "titleEn": "File previews"},
+  {"id": "preview-documents", "title": "文档的显示方式", "group": "images", "size": [1932, 900], "board": "15-Documents", "titleEn": "Document display"},
   {"id": "search-pinyin", "title": "拼音搜索", "group": "search", "size": [1440, 900], "board": "3-Search", "titleEn": "Pinyin search"},
   {"id": "palette", "title": "指令栏", "group": "search", "size": [1440, 900], "board": "3-Palette", "titleEn": "Command bar"},
   {"id": "palette-command", "title": "以拼音执行命令", "group": "search", "size": [1440, 900], "board": "3-Command", "titleEn": "Run a command by Pinyin"},
