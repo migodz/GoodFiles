@@ -4,19 +4,25 @@ use super::pack::{Item, Job, Output, Source, Stat, kept};
 use super::system;
 use super::threads::Plan;
 use super::{
-    ENOUGH, Entry, INDEX, Kind, MEMORY, MOST_ENTRIES, Side, Summed, Visit, copy, damaged, discard,
-    safe,
+    ENOUGH, Entry, INDEX, Input, Kind, MEMORY, MOST_ENTRIES, Side, Summed, Visit, copy, damaged,
+    discard, safe,
 };
 use crate::control::Control;
 use gf_contracts::ops::CompressionLevel;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
+use lzma_rust2::{lzma_get_memory_usage_by_props, lzma2_get_memory_usage};
 use sevenz_rust2::encoder_options::{AesEncoderOptions, Lzma2Options};
 use sevenz_rust2::{
-    Archive, ArchiveEntry, ArchiveWriter, BlockDecoder, EncoderConfiguration, EncoderMethod, Error,
-    NtTime, Password, SourceReader,
+    Archive, ArchiveEntry, ArchiveWriter, Block, BlockDecoder, EncoderConfiguration, EncoderMethod,
+    Error, NtTime, Password, SourceReader,
 };
-use std::io::{self, Read, Seek, SeekFrom};
+use std::cell::Cell;
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom};
+
+/// A decoder does not get so far with data that was decrypted with a wrong password: of 200,000
+/// attempts with random data, the best one reached 1.7 KB.
+const FAR: u64 = 16 << 10;
 
 /// Unpacking one file means unpacking its block up to there.
 const BLOCK: u64 = 256 << 20;
@@ -24,32 +30,32 @@ const BLOCK: u64 = 256 << 20;
 /// 7-Zip uses 2^19 rounds too. The library's own default of 2^8 hardly slows down guessing.
 const KEY_ROUNDS: u8 = 19;
 
-pub fn read(
-    mut file: impl Read + Seek,
+pub fn read<'a>(
+    open: &dyn Fn() -> Result<Input<'a>>,
     password: Option<&str>,
     control: &Control,
     visit: &mut dyn Visit,
 ) -> Result<()> {
-    let [memory, index] = [MEMORY, INDEX].map(|m| usize::try_from(m >> 10).unwrap_or(usize::MAX));
+    let index = usize::try_from(INDEX >> 10).unwrap_or(usize::MAX);
+    let mut file = open()?;
     let mut key = Password::empty();
-    // Once something was decrypted correctly, later errors are damage and not a wrong password.
-    let mut proven = false;
+    let mut named = false;
     let mut archive = match Archive::read_with_memory_limit(&mut file, &key, index) {
         Err(Error::PasswordRequired) => {
             // Even the names are encrypted.
             key = Password::from(password.ok_or(ErrorCode::PasswordRequired)?);
-            proven = true;
+            named = true;
             file.seek(SeekFrom::Start(0)).map_err(|e| damaged(&e))?;
             Archive::read_with_memory_limit(&mut file, &key, index).map_err(|e| {
-                match failed(&e, false).code {
+                match failed(&e).code {
                     ErrorCode::Corrupt => ErrorCode::PasswordRequired.into(),
-                    _ => failed(&e, false),
+                    _ => failed(&e),
                 }
             })?
         }
         result => {
             key = password.map_or(key, Password::from);
-            result.map_err(|e| failed(&e, false))?
+            result.map_err(|e| failed(&e))?
         }
     };
     if archive.files.len() > MOST_ENTRIES {
@@ -63,27 +69,35 @@ pub fn read(
         .iter_mut()
         .map(|file| std::mem::take(&mut file.has_crc).then_some(file.crc))
         .collect();
+    let lock = Lock {
+        open,
+        archive: &archive,
+        key: &key,
+        sums: &sums,
+        opened: (0..archive.blocks.len())
+            .map(|_| Cell::new(false))
+            .collect(),
+        proven: Cell::new(named),
+    };
 
     let wanted = |entry: &Entry, visit: &dyn Visit| entry.kind == Kind::File && visit.wants(entry);
-    if !proven {
-        let locked = (0..archive.blocks.len()).find(|index| {
-            let entries = entries(&archive, *index);
-            is_encrypted(&archive, *index) && entries.iter().any(|entry| wanted(entry, visit))
-        });
-        if let Some(index) = locked {
-            let decoder =
-                BlockDecoder::new_with_memory_limit(1, memory, index, &archive, &key, &mut file);
-            let first = archive.stream_map.block_first_file_index[index];
-            proven = check(decoder, &sums[first..], decodes_strictly(&archive, index))?;
+    for index in 0..archive.blocks.len() {
+        if !is_encrypted(&archive, index) {
+            continue;
+        }
+        let entries = entries(&archive, index);
+        if entries.iter().any(|entry| wanted(entry, visit)) {
+            control.check()?;
+            lock.check(index, &mut file)?;
+            if !visit.checks_only() {
+                break;
+            }
         }
     }
 
     for index in 0..archive.blocks.len() {
-        let encrypted = is_encrypted(&archive, index);
-        let decoder =
-            BlockDecoder::new_with_memory_limit(1, memory, index, &archive, &key, &mut file);
-        let first = archive.stream_map.block_first_file_index[index];
         let entries = entries(&archive, index);
+        let first = archive.stream_map.block_first_file_index[index];
         let needed = entries.iter().rposition(|entry| wanted(entry, visit));
         let needed = needed.map_or(0, |last| last + 1);
 
@@ -91,21 +105,31 @@ pub fn read(
         let mut stop = None;
         // The rest of a block is lost when it cannot be decoded.
         let mut lost = ErrorInfo::new(ErrorCode::Corrupt);
-        if needed > 0 {
+        let memory = memory(&archive.blocks[index]);
+        if needed > 0 && memory.is_none() {
+            lost = ErrorCode::TooLarge.into();
+        }
+        if needed > 0
+            && let Some(memory) = memory
+        {
+            let decoder =
+                BlockDecoder::new_with_memory_limit(1, memory, index, &archive, &key, &mut file);
             let result = decoder.for_each_entries(&mut |_, content| {
                 let visited = visit.entry(&entries[done], &mut |to| {
                     let mut content = Summed::new(content);
                     match copy(&mut content, to) {
                         Ok(_) => match sums[first + done] {
                             Some(sum) if sum != u64::from(content.crc.sum()) => {
-                                Err(wrong(encrypted && !proven))
+                                Err(lock.blame(index, ErrorCode::Corrupt.into()))
                             }
                             sum => {
-                                proven |= encrypted && sum.is_some();
+                                if sum.is_some() {
+                                    lock.opens(index);
+                                }
                                 Ok(())
                             }
                         },
-                        Err(Side::From(e)) => Err(failed(&e.into(), encrypted && !proven)),
+                        Err(Side::From(e)) => Err(lock.blame(index, failed(&e.into()))),
                         Err(Side::To(e)) => Err(damaged(&e)),
                     }
                 });
@@ -131,7 +155,7 @@ pub fn read(
                 return Err(error);
             }
             if let Err(error) = result {
-                lost = failed(&error, encrypted && !proven);
+                lost = lock.blame(index, failed(&error));
             }
         }
         for entry in &entries[done..] {
@@ -150,6 +174,121 @@ pub fn read(
         }
     }
     Ok(())
+}
+
+/// Tells wrong passwords from damage. Every block can have a password of its own, and nothing in
+/// the archive says whether one is right: only the content makes sense or not.
+struct Lock<'k, 'a> {
+    open: &'k dyn Fn() -> Result<Input<'a>>,
+    archive: &'k Archive,
+    key: &'k Password,
+    sums: &'k [Option<u64>],
+    /// The blocks for which the password is right: later errors are damage.
+    opened: Vec<Cell<bool>>,
+    /// The password is right for something.
+    proven: Cell<bool>,
+}
+
+impl Lock<'_, '_> {
+    fn opens(&self, block: usize) {
+        if is_encrypted(self.archive, block) {
+            self.opened[block].set(true);
+            self.proven.set(true);
+        }
+    }
+
+    /// Decodes the start of an encrypted block, and fails when the password is wrong for it.
+    fn check(&self, block: usize, file: &mut (impl Read + Seek)) -> Result<()> {
+        // Reported where it belongs to a file.
+        let Some(memory) = memory(&self.archive.blocks[block]) else {
+            return Ok(());
+        };
+        let (archive, key) = (self.archive, self.key);
+        let decoder = BlockDecoder::new_with_memory_limit(1, memory, block, archive, key, file);
+        let first = archive.stream_map.block_first_file_index[block];
+        if check(
+            decoder,
+            &self.sums[first..],
+            decodes_strictly(archive, block),
+        )? {
+            self.opens(block);
+        }
+        Ok(())
+    }
+
+    /// The error for a part of this block that makes no sense.
+    fn blame(&self, block: usize, error: ErrorInfo) -> ErrorInfo {
+        if error.code != ErrorCode::Corrupt
+            || !is_encrypted(self.archive, block)
+            || self.opened[block].get()
+        {
+            return error;
+        }
+        let checked = (self.open)().and_then(|mut file| self.check(block, &mut file));
+        match checked {
+            Err(wrong) if wrong.code == ErrorCode::PasswordRequired => wrong,
+            // A large file that is not compressed has nothing but the checksum at its end.
+            _ if self.proven.get() => {
+                self.opens(block);
+                error
+            }
+            _ => ErrorCode::PasswordRequired.into(),
+        }
+    }
+}
+
+/// How much memory each decoder of the block may use, in units of 1 KB. `None` when all of them
+/// together need more than [`MEMORY`]: the library itself only limits every single one.
+fn memory(block: &Block) -> Option<usize> {
+    /// More than a decoder without a dictionary takes up.
+    const OTHER: u64 = 4 << 10;
+    let most = MEMORY >> 10;
+    let mut sum = 0;
+    let mut largest = 0;
+    // Only their data says how much they need.
+    let mut unknown = 0;
+    for (number, coder) in block.coders.iter().enumerate() {
+        let properties = coder.properties();
+        let size = block.get_unpack_size_at_index(number);
+        // Like the library, which takes no more memory than there is content.
+        let used = |dictionary: u32| {
+            let dictionary = u64::from(dictionary).min(size);
+            u32::try_from(dictionary).unwrap_or(u32::MAX).max(4096)
+        };
+        let number = |bytes: &[u8]| bytes.first_chunk().map_or(0, |b| u32::from_le_bytes(*b));
+        let needed = match coder.encoder_method_id() {
+            EncoderMethod::ID_LZMA => match properties {
+                [properties, dictionary @ ..] => {
+                    let dictionary = used(number(dictionary));
+                    lzma_get_memory_usage_by_props(dictionary, *properties).map_or(0, u64::from)
+                }
+                [] => 0,
+            },
+            EncoderMethod::ID_LZMA2 => {
+                let dictionary = match properties.first() {
+                    Some(40..) => u32::MAX,
+                    Some(size) => (2 | u32::from(size & 1)) << (size / 2 + 11),
+                    None => 0,
+                };
+                u64::from(lzma2_get_memory_usage(used(dictionary)))
+            }
+            EncoderMethod::ID_PPMD => match properties {
+                [_, size @ ..] => u64::from(number(size)) >> 10,
+                [] => 0,
+            },
+            EncoderMethod::ID_ZSTD => {
+                unknown += 1;
+                continue;
+            }
+            _ => OTHER,
+        };
+        largest = largest.max(needed);
+        sum += needed;
+    }
+    let left = most.checked_sub(sum)?;
+    // Whatever the largest one may have, the others may have too.
+    let each = left.checked_div(unknown).unwrap_or(most);
+    (largest <= each).then(|| usize::try_from(each).unwrap_or(usize::MAX))
 }
 
 fn has_method(archive: &Archive, block: usize, methods: &[&[u8]]) -> bool {
@@ -186,40 +325,48 @@ fn entries(archive: &Archive, block: usize) -> Vec<Entry> {
 
 /// Decodes the start of an encrypted block. Fails when the password is wrong, and returns whether
 /// it is certainly right. One file with the right checksum proves that, also after damaged ones.
+/// So does a `strict` decoder that gets far, whatever comes after that.
 fn check<R: Read + Seek>(
     decoder: BlockDecoder<'_, R>,
     sums: &[Option<u64>],
     strict: bool,
 ) -> Result<bool> {
-    let mut left = ENOUGH;
-    let mut doubt = None;
+    let mut left = if strict { FAR } else { ENOUGH };
+    let mut doubt = false;
     let mut right = false;
     let mut done = 0;
     let result = decoder.for_each_entries(&mut |_, content| {
         let mut content = Summed::new(content);
-        match copy(&mut (&mut content).take(left), &mut io::sink()) {
-            Ok(length) => left -= length,
-            Err(Side::From(e) | Side::To(e)) => return Err(e.into()),
-        }
-        if left == 0 {
-            right = strict && doubt.is_none();
-            return Ok(false);
+        // Little at a time: what was decoded before an error is lost.
+        let mut buffer = [0; 1 << 10];
+        loop {
+            match content.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(length) => left = left.saturating_sub(length as u64),
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(e) => return Err(e.into()),
+            }
+            if left == 0 {
+                right = strict;
+                return Ok(false);
+            }
         }
         match sums.get(done).copied().flatten() {
-            Some(sum) if sum != u64::from(content.crc.sum()) => doubt = Some(wrong(true)),
+            Some(sum) if sum != u64::from(content.crc.sum()) => doubt = true,
             sum => right |= sum.is_some(),
         }
         done += 1;
         Ok(!right)
     });
     if let Err(error) = result {
-        doubt = Some(failed(&error, true));
-    }
-    match doubt {
         // Anything else is found again where it belongs to a file.
-        Some(error) if !right && error.code == ErrorCode::PasswordRequired => Err(error),
-        _ => Ok(right),
+        let error = failed(&error).code;
+        doubt |= matches!(error, ErrorCode::Corrupt | ErrorCode::PasswordRequired);
     }
+    if doubt && !right {
+        return Err(ErrorCode::PasswordRequired.into());
+    }
+    Ok(right)
 }
 
 fn entry(file: &ArchiveEntry, encrypted: bool) -> Entry {
@@ -256,7 +403,7 @@ fn entry(file: &ArchiveEntry, encrypted: bool) -> Entry {
     }
 }
 
-fn failed(error: &Error, maybe_password: bool) -> ErrorInfo {
+fn failed(error: &Error) -> ErrorInfo {
     match error {
         Error::PasswordRequired => ErrorCode::PasswordRequired.into(),
         Error::Unsupported(_)
@@ -266,19 +413,9 @@ fn failed(error: &Error, maybe_password: bool) -> ErrorInfo {
         Error::MaxMemLimited { .. }
         | Error::EntryLimitExceeded { .. }
         | Error::TotalSizeLimitExceeded { .. } => ErrorCode::TooLarge.into(),
-        Error::Io(e, _) | Error::MaybeBadPassword(e) if e.raw_os_error().is_some() => {
-            ErrorInfo::from_io(e)
-        }
-        _ => wrong(maybe_password),
-    }
-}
-
-/// The content makes no sense.
-fn wrong(maybe_password: bool) -> ErrorInfo {
-    if maybe_password {
-        ErrorCode::PasswordRequired.into()
-    } else {
-        ErrorCode::Corrupt.into()
+        Error::Io(e, _) | Error::MaybeBadPassword(e) => damaged(e),
+        // The content makes no sense.
+        _ => ErrorCode::Corrupt.into(),
     }
 }
 

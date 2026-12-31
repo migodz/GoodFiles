@@ -1105,9 +1105,12 @@ fn marked_names_in_a_zip_are_taken_as_they_are() {
     assert_eq!(listing.entries[0].path, "é.txt");
 }
 
-/// A 7z archive with one block and one file. Its decoders follow each other: method, properties and
-/// the size that is said to come out. The data makes no sense.
-fn sevenz_with(coders: &[(&[u8], &[u8], u64)]) -> Vec<u8> {
+/// Method, properties, and the size that is said to come out.
+type Coder<'a> = (&'a [u8], &'a [u8], u64);
+
+/// A 7z archive with one block and one file, whose decoders follow each other. The data makes no
+/// sense.
+fn sevenz_with(coders: &[Coder<'_>]) -> Vec<u8> {
     fn number(value: u64) -> Vec<u8> {
         if value < 0x80 {
             return vec![u8::try_from(value).unwrap()];
@@ -1158,7 +1161,7 @@ fn a_7z_cannot_ask_for_any_amount_of_memory_with_several_decoders() {
     let [large, half, huge] = [36_u8, 34, 40].map(|size| [size]);
     let lzma = [&[0x5D][..], &(1_u32 << 30).to_le_bytes()].concat();
     let ppmd = [&[6][..], &(1_u32 << 30).to_le_bytes()].concat();
-    let cases: [(&[(&[u8], &[u8], u64)], bool); 9] = [
+    let cases: [(&[Coder<'_>], bool); 9] = [
         (&[(LZMA2, &large, GB)], true),
         (&[(LZMA2, &half, GB), (LZMA2, &half, GB)], true),
         // More than the size is not used.

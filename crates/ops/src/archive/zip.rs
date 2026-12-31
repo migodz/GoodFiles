@@ -13,14 +13,17 @@ use gf_contracts::ops::CompressionLevel;
 use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use std::collections::{HashMap, HashSet};
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{self, ErrorKind, Read, Seek, SeekFrom, Write};
+use std::num::NonZero;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::thread;
 use std::time::SystemTime;
 
 /// Bits that wrong passwords have to pass before a password is believed to be right.
 const CERTAIN: u32 = 24;
 
 pub fn read<'a>(
-    open: &dyn Fn() -> Result<Input<'a>>,
+    open: Open<'_, 'a>,
     password: Option<&str>,
     control: &Control,
     visit: &mut dyn Visit,
@@ -29,7 +32,7 @@ pub fn read<'a>(
 }
 
 pub fn read_with<'a>(
-    open: &dyn Fn() -> Result<Input<'a>>,
+    open: Open<'_, 'a>,
     password: Option<&str>,
     language: Option<&'static [u8]>,
     control: &Control,
@@ -37,11 +40,13 @@ pub fn read_with<'a>(
 ) -> Result<()> {
     // Cancelling ends the reading. What the library does afterwards cannot be interrupted, and takes
     // about half a second for 900,000 entries.
-    let archive = ZipArchive::new(open()?).map_err(failed)?;
+    let file = Some(open()?);
+    let archive = ZipArchive::new(Reopened { open, file }).map_err(failed)?;
     if archive.len() > MOST_ENTRIES {
         return Err(ErrorCode::TooLarge.into());
     }
-    let index = Index::read(&mut open()?, archive.central_directory_start());
+    let mut index = Index::read(&mut open()?, archive.central_directory_start());
+    index.find_repeated(&mut open()?, &archive);
     // The index is in memory now, so nothing else notices that the operation was cancelled.
     let goes_on = |number: usize| !number.is_multiple_of(4096) || !control.is_cancelled();
     let numbers = (0..archive.len()).take_while(|number| goes_on(*number));
@@ -61,6 +66,9 @@ pub fn read_with<'a>(
         relabelled: None,
     };
     files.check_password(control, visit)?;
+    if visit.checks_only() {
+        files.check_others(control, visit)?;
+    }
     for number in 0..files.archive.len() {
         if !goes_on(number) {
             return Err(ErrorCode::Cancelled.into());
@@ -82,9 +90,49 @@ pub fn read_with<'a>(
     Ok(())
 }
 
+type Open<'o, 'a> = &'o (dyn Fn() -> Result<Input<'a>> + Sync);
+
+/// The file of the archive, which every copy opens again when it is needed. So threads can share
+/// what the library knows about the archive.
+struct Reopened<'o, 'a> {
+    open: Open<'o, 'a>,
+    file: Option<Input<'a>>,
+}
+
+impl<'a> Reopened<'_, 'a> {
+    fn file(&mut self) -> io::Result<&mut Input<'a>> {
+        if self.file.is_none() {
+            let file = (self.open)();
+            self.file = Some(file.map_err(|error| io::Error::other(format!("{:?}", error.code)))?);
+        }
+        self.file.as_mut().ok_or_else(|| ErrorKind::Other.into())
+    }
+}
+
+impl Clone for Reopened<'_, '_> {
+    fn clone(&self) -> Self {
+        Self {
+            open: self.open,
+            file: None,
+        }
+    }
+}
+
+impl Read for Reopened<'_, '_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        self.file()?.read(buffer)
+    }
+}
+
+impl Seek for Reopened<'_, '_> {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.file()?.seek(position)
+    }
+}
+
 struct Files<'o, 'a> {
-    open: &'o dyn Fn() -> Result<Input<'a>>,
-    archive: ZipArchive<Input<'a>>,
+    open: Open<'o, 'a>,
+    archive: ZipArchive<Reopened<'o, 'a>>,
     index: Index,
     names: Names,
     password: Option<&'o [u8]>,
@@ -157,6 +205,55 @@ impl Files<'_, '_> {
         // A decoder does not get so far with data that makes no sense.
         let file = self.archive.by_index_data(number).map_err(failed)?;
         self.proven |= read > ENOUGH && file.compression() != CompressionMethod::Stored;
+        Ok(())
+    }
+
+    /// Every file can have a password of its own. The first check of a file finds nearly all wrong
+    /// ones; with the newer encryption it takes about a millisecond, so several threads do it.
+    fn check_others(&self, control: &Control, visit: &dyn Visit) -> Result<()> {
+        /// Fewer are not worth another thread.
+        const SHARE: usize = 32;
+        let Some(password) = self.password else {
+            return Ok(());
+        };
+        let mut numbers = Vec::new();
+        for number in 0..self.archive.len() {
+            let file = self.archive.by_index_data(number).map_err(failed)?;
+            if !file.encrypted() {
+                continue;
+            }
+            let entry = self.entry(number)?;
+            if entry.kind == Kind::File && visit.wants(&entry) {
+                numbers.push(number);
+            }
+        }
+        let cores = thread::available_parallelism().map_or(1, NonZero::get);
+        let threads = cores.min(numbers.len().div_ceil(SHARE)).max(1);
+        let next = AtomicUsize::new(0);
+        let wrong = AtomicBool::new(false);
+        let check = |mut archive: ZipArchive<Reopened<'_, '_>>| {
+            while let Some(number) = numbers.get(next.fetch_add(1, Ordering::Relaxed)) {
+                if control.is_cancelled() || wrong.load(Ordering::Relaxed) {
+                    return;
+                }
+                // Other errors are found again where they belong to the file.
+                if let Err(ZipError::InvalidPassword) = archive.by_index_decrypt(*number, password)
+                {
+                    wrong.store(true, Ordering::Relaxed);
+                }
+            }
+        };
+        thread::scope(|scope| {
+            for _ in 1..threads {
+                let archive = self.archive.clone();
+                scope.spawn(|| check(archive));
+            }
+            check(self.archive.clone());
+        });
+        control.check()?;
+        if wrong.into_inner() {
+            return Err(ErrorCode::PasswordRequired.into());
+        }
         Ok(())
     }
 
@@ -248,8 +345,8 @@ impl Files<'_, '_> {
 struct Index {
     /// By the position of the entry in the index of the archive.
     more: HashMap<u64, More>,
-    /// Names that occur more than once. The library only knows the last file with such a name;
-    /// the others are reported as failed.
+    /// Names of the files that the library leaves out, because a later one has the same name. They
+    /// are reported as failed.
     repeated: Vec<Vec<u8>>,
     /// For [`Relabelled`]: encrypted files with a dictionary are not compressed, and so large that
     /// this does not matter.
@@ -287,9 +384,35 @@ impl Index {
         index
     }
 
+    /// The names decide in the library, which can also be in an additional field. So it is asked
+    /// which entries it has.
+    fn find_repeated<R: Read + Seek>(
+        &mut self,
+        file: &mut (impl Read + Seek),
+        archive: &ZipArchive<R>,
+    ) {
+        if self.more.len() <= archive.len() {
+            return;
+        }
+        let known = (0..archive.len()).filter_map(|number| archive.by_index_data(number).ok());
+        let known: HashSet<u64> = known.map(|file| file.central_header_start()).collect();
+        let places = self.more.keys().copied();
+        let mut places: Vec<u64> = places.filter(|at| !known.contains(at)).collect();
+        places.sort_unstable();
+        let mut name = |at: u64| -> io::Result<Vec<u8>> {
+            let mut head = [0; 46];
+            file.seek(SeekFrom::Start(at))?;
+            file.read_exact(&mut head)?;
+            let mut name = vec![0; usize::from(u16::from_le_bytes([head[28], head[29]]))];
+            file.read_exact(&mut name)?;
+            Ok(name)
+        };
+        let names = places.into_iter().map(|at| name(at).unwrap_or_default());
+        self.repeated = names.collect();
+    }
+
     fn fill(&mut self, file: &mut (impl Read + Seek), mut at: u64) -> io::Result<()> {
         file.seek(SeekFrom::Start(at))?;
-        let mut seen = HashSet::new();
         loop {
             let mut head = [0; 46];
             file.read_exact(&mut head)?;
@@ -300,16 +423,13 @@ impl Index {
             let (name, extra, comment) = (length(28), length(30), length(32));
             let mut data = vec![0; usize::from(name) + usize::from(extra) + usize::from(comment)];
             file.read_exact(&mut data)?;
-            let (name, rest) = data.split_at(name.into());
+            let (_, rest) = data.split_at(name.into());
             let mut more = More::parse(&rest[..extra.into()]);
             more.utf8 = length(8) & 0x800 != 0;
             if length(8) & 1 != 0 {
                 self.relabel(at, &head, rest, &more);
             }
             self.more.insert(at, more);
-            if !seen.insert(name.to_owned()) {
-                self.repeated.push(name.to_owned());
-            }
             at += (head.len() + data.len()) as u64;
         }
     }
