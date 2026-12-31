@@ -10,7 +10,7 @@ use crate::{apps, images, items, print, program, properties, registry, sta, term
 use gf_contracts::shell::{
     ActionDone, GetSystemActions, PerformSystemAction, SystemAction, SystemActions,
 };
-use gf_contracts::{ErrorCode, ErrorInfo};
+use gf_contracts::{ErrorCode, ErrorInfo, path_text};
 use gf_runtime::{Builder, NativeWindow, Result};
 use std::collections::HashMap;
 use std::os::windows::fs::MetadataExt;
@@ -176,7 +176,7 @@ fn actions(subjects: &[Subject], offers: Offers) -> SystemActions {
 
 /// Asks Windows once for the `verbs` of each type.
 fn subject(path: &Path, verbs: &mut HashMap<String, Offered>) -> Result<Subject> {
-    let not_there = |error| Err(ErrorInfo::from_io(&error).at(path.to_string_lossy()));
+    let not_there = |error| Err(ErrorInfo::from_io(&error).at(path_text(path)));
     if let Some(drive) = Drive::of(path) {
         return match drive.kind {
             Kind::Missing => not_there(std::io::ErrorKind::NotFound.into()),
