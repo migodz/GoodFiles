@@ -1,0 +1,166 @@
+.window {
+  --edge: 72px;
+  display: flex;
+  flex-direction: column;
+  width: min(880px, 100vw);
+  height: min(600px, 100vh);
+  border-radius: var(--radius-panel);
+  background: var(--surface-content);
+  box-shadow: var(--shadow-overlay);
+}
+
+.window :is(button, input, label),
+.page,
+.footer {
+  app-region: no-drag;
+}
+
+.bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  height: 44px;
+  app-region: drag;
+}
+
+.bar [aria-disabled] {
+  background: none;
+  opacity: 0.4;
+}
+
+.page {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-top: 14px;
+  /* Only read by `play`: a step comes from the side that it lies on. */
+  transition: translate var(--motion-normal) var(--motion-ease-out);
+}
+
+.title {
+  margin: 0 var(--edge);
+  font-size: var(--text-size-welcome);
+  font-weight: 700;
+  line-height: 38px;
+}
+
+.description {
+  margin: 6px var(--edge) 0;
+  color: var(--text-secondary);
+  line-height: 22px;
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--edge);
+  overflow-x: hidden;
+  /* What gets the keyboard does not stop under the fade. */
+  scroll-padding-block: 8px 40px;
+  container-type: scroll-state;
+}
+
+.content > * {
+  flex: none;
+}
+
+/* Says that the content goes on below. */
+.fade {
+  position: sticky;
+  bottom: 0;
+  height: 24px;
+  margin: -24px calc(-1 * var(--edge)) 0;
+  background: linear-gradient(transparent, var(--surface-content));
+  opacity: 0;
+  pointer-events: none;
+}
+
+@container scroll-state(scrollable: bottom) {
+  .fade {
+    opacity: 1;
+  }
+}
+
+.footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  padding: 16px var(--edge) 40px;
+  gap: 10px;
+}
+
+.position {
+  display: flex;
+  flex: 1;
+  gap: 6px;
+}
+
+.dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-track);
+}
+
+.dot[data-current] {
+  width: 20px;
+  background: var(--text-primary);
+}
+
+.skip {
+  height: var(--size-button);
+  padding: 0 12px;
+  border-radius: var(--radius-control);
+  color: var(--text-secondary);
+  font-weight: 500;
+}
+
+.skip:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.skip:active {
+  background: var(--surface-selected);
+}
+
+/* The window itself is this large. Windows gives it its corners and its shadow. */
+@media (width <= 880px), (height <= 600px) {
+  .window {
+    border-radius: 0;
+    box-shadow: none;
+  }
+}
+
+@media (width < 880px) {
+  .window {
+    --edge: 32px;
+  }
+}
+
+@media (forced-colors: active) {
+  .window {
+    outline: 1px solid CanvasText;
+  }
+
+  .dot {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  .dot[data-current] {
+    background: CanvasText;
+    forced-color-adjust: none;
+  }
+
+  .skip {
+    border: 1px solid ButtonBorder;
+  }
+
+  .bar [aria-disabled] {
+    color: GrayText;
+    opacity: 1;
+  }
+}

@@ -1,0 +1,99 @@
+.locations {
+  display: flex;
+  position: relative;
+  flex-direction: column;
+  /* Three of them. More scroll. */
+  max-height: 178px;
+  /* The focus ring and the scroll bar stand beside the rows. */
+  margin: 20px -20px 0;
+  padding-top: 1px;
+}
+
+.locations::before {
+  position: absolute;
+  inset: 0 20px auto;
+  border-top: 1px solid var(--line);
+  content: "";
+}
+
+.list {
+  padding: 0 20px;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  height: 59px;
+  gap: 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.icon {
+  flex: none;
+  color: var(--text-secondary);
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.title {
+  overflow: hidden;
+  font-weight: 500;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.note {
+  min-height: 20px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.failed {
+  display: flex;
+  align-items: center;
+  min-height: 60px;
+  margin-top: 20px;
+  gap: 16px;
+  border: solid var(--line);
+  border-width: 1px 0;
+  color: var(--text-secondary);
+}
+
+.options {
+  margin-top: 20px;
+  padding: 0 18px;
+  border-radius: var(--radius-menu);
+  background: var(--surface-well);
+}
+
+.options .row {
+  height: 63px;
+  gap: 16px;
+}
+
+.options .row:last-child {
+  height: 62px;
+  border-bottom: 0;
+}
+
+.options .note {
+  font-size: var(--text-size-label);
+}
+
+/* All of the content scrolls there. */
+@media (height < 600px) {
+  .locations {
+    max-height: none;
+  }
+}
+
+@media (forced-colors: active) {
+  .options {
+    border: 1px solid CanvasText;
+  }
+}

@@ -1,0 +1,34 @@
+.cover {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: var(--surface-app);
+  color: inherit;
+  opacity: 0;
+  transition:
+    opacity var(--motion-fast) var(--motion-ease-out),
+    display var(--motion-fast) allow-discrete,
+    overlay var(--motion-fast) allow-discrete;
+  app-region: drag;
+}
+
+.cover[open] {
+  display: grid;
+  place-items: center;
+  opacity: 1;
+}
+
+.cover:not([open]) {
+  pointer-events: none;
+}
+
+.cover::backdrop {
+  display: none;
+}
