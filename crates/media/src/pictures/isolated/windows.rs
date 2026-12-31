@@ -747,6 +747,8 @@ mod tests {
             ("turned.tif", 128, (40, 60)),
             // The preview of the camera, not the data of the sensor.
             ("camera.dng", 512, (341, 512)),
+            // Windows cannot develop that data, and finds only the tiny picture.
+            ("camera.dng", 2048, (800, 1200)),
         ] {
             let (_, pixels) = shown(name, step);
             assert_eq!((pixels.width, pixels.height), size, "{name}");

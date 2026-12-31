@@ -23,7 +23,7 @@ use gf_worker::{Answer, Call, FilePath, Services};
 use headers::Header;
 use raw::Raw;
 use serde::{Deserialize, Serialize};
-use std::io::{Read, Seek};
+use std::io::{Cursor, Read, Seek};
 use std::path::Path;
 
 /// Longer files are not read. Pictures of this length are scans of whole walls.
@@ -83,6 +83,13 @@ pub enum Encoding {
 pub struct Encoded {
     pub encoding: Encoding,
     pub bytes: Vec<u8>,
+}
+
+impl Encoded {
+    fn size(&self) -> Option<Header> {
+        let format = Format::of(&self.bytes)?;
+        headers::read(format, &mut Cursor::new(&self.bytes))
+    }
 }
 
 pub fn register(services: &mut Services) {
@@ -269,7 +276,9 @@ impl Opened<'_> {
         // Developing the sensor's data takes seconds: only when the camera's picture is small.
         if largest < step.min(raw.full.map_or(0, longer)) {
             let developed = platform::decode(&self.whole()?, raw.full, None, step);
-            if developed.is_ok() || raw.embedded.is_none() {
+            // Some decoders find only the smallest picture of the file.
+            let larger = |developed: &Encoded| developed.size().map_or(0, longer) > largest;
+            if raw.embedded.is_none() || developed.as_ref().is_ok_and(larger) {
                 return developed;
             }
         }
