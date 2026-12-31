@@ -10,6 +10,7 @@ use gf_runtime::{CancelToken, Result};
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::io::{self, Read};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Networking::WinHttp::*;
@@ -130,9 +131,10 @@ impl Http for WinHttp {
             )
         }
         .map_err(failed)?;
+        // Windows may end this step only when the answer begins, so its end does not tell
+        // whether the service knows the request.
         call.wait(cancel).map_err(|error| match error.os_code {
-            // The service does not know the request yet.
-            Some(TIMED_OUT) => ErrorInfo {
+            Some(TIMED_OUT) if !call.shared.sent.load(Ordering::Relaxed) => ErrorInfo {
                 os_code: Some(CANNOT_CONNECT),
                 ..error
             },
@@ -197,6 +199,8 @@ struct Shared {
     /// Belongs to WinHTTP between the start of a read and its end.
     buffer: UnsafeCell<[u8; BUFFER]>,
     ended: Mutex<Option<Ended>>,
+    /// Whether at least a part of the request has left.
+    sent: AtomicBool,
     changed: Condvar,
 }
 
@@ -231,6 +235,7 @@ impl Call {
             body: request.body.clone(),
             buffer: UnsafeCell::new([0; BUFFER]),
             ended: Mutex::new(None),
+            sent: AtomicBool::new(false),
             changed: Condvar::new(),
         });
         let verb = match request.method {
@@ -263,7 +268,8 @@ impl Call {
             WINHTTP_DISABLE_REDIRECTS | WINHTTP_DISABLE_COOKIES | WINHTTP_DISABLE_AUTHENTICATION,
         )?;
 
-        let events = WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
+        let events = WINHTTP_CALLBACK_STATUS_REQUEST_SENT
+            | WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
             | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE
             | WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE
             | WINHTTP_CALLBACK_STATUS_READ_COMPLETE
@@ -448,6 +454,10 @@ unsafe extern "system" fn progress(
     // SAFETY: That reference lives until the call above.
     let shared = unsafe { &*context };
     let result = match status {
+        WINHTTP_CALLBACK_STATUS_REQUEST_SENT => {
+            shared.sent.store(true, Ordering::Relaxed);
+            return;
+        }
         WINHTTP_CALLBACK_STATUS_SENDREQUEST_COMPLETE
         | WINHTTP_CALLBACK_STATUS_HEADERS_AVAILABLE => Ok(0),
         WINHTTP_CALLBACK_STATUS_DATA_AVAILABLE => {
@@ -632,15 +642,17 @@ mod tests {
             quiet: Some(Duration::from_secs(2)),
             ..post(url)
         };
-        // Windows needs some time for the first request of all, which is none of the service.
         let http = WinHttp::default();
-        let (url, server) = serve(|stream| stream.write_all(b"HTTP/1.1 204 No\r\n\r\n").unwrap());
-        http.send(&post(url), &CancelToken::new()).unwrap();
-        server.join().unwrap();
         let began = Instant::now();
         let (url, _stop) = waiting("");
         let error = http.send(&hasty(url), &CancelToken::new());
         assert_eq!(error.err().unwrap().os_code, Some(TIMED_OUT));
+
+        // Nobody answers the greeting that comes before a protected request.
+        let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("https://{}/a", silent.local_addr().unwrap());
+        let error = http.send(&hasty(url), &CancelToken::new());
+        assert_eq!(error.err().unwrap().os_code, Some(CANNOT_CONNECT));
 
         let (url, _stop) = waiting("HTTP/1.1 200 OK\r\nContent-Length: 9\r\n\r\nabc");
         let response = http.send(&hasty(url), &CancelToken::new());
