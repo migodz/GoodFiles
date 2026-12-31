@@ -1,0 +1,125 @@
+.page {
+  display: flex;
+  flex-direction: column;
+}
+
+.group + .group {
+  margin-top: var(--group-gap);
+}
+
+.group:first-child {
+  margin-top: 8px;
+}
+
+.group.bare:first-child {
+  margin-top: 0;
+}
+
+/* None of its settings is there, because the features are missing that use them. */
+.group:empty,
+.group:has(> .rows:empty) {
+  display: none;
+}
+
+.head {
+  --found: -4px;
+}
+
+.heading {
+  margin: 0;
+  font-size: var(--text-size-heading);
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.rows {
+  margin-top: 4px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: center;
+  min-height: calc(var(--row) - 1px);
+  padding: max(4px, (var(--row) - 41px) / 2) 0;
+  gap: 8px 20px;
+}
+
+.row:not(:last-child) {
+  min-height: var(--row);
+  border-bottom: 1px solid var(--line);
+}
+
+/* With less room than this the control goes below. */
+.text {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.title {
+  font-weight: 500;
+}
+
+.beside {
+  margin-left: 10px;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  font-weight: 400;
+}
+
+.description {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  line-height: 19px;
+}
+
+.description[data-tone="warning"] {
+  color: var(--tag-amber);
+}
+
+.description[data-tone="danger"] {
+  color: var(--danger);
+}
+
+.head > .description {
+  display: block;
+  line-height: 20px;
+}
+
+.row[data-disabled] .title {
+  color: var(--text-tertiary);
+}
+
+/* As wide as its text, but not narrower than the others on the page. */
+.select {
+  display: grid;
+  flex: none;
+  min-width: var(--select, 132px);
+  max-width: 100%;
+  font-size: var(--text-size-label);
+}
+
+.select > button {
+  width: auto;
+}
+
+/* The usual space to a control is smaller here. */
+.keys {
+  flex: none;
+  margin-right: -6px;
+}
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}

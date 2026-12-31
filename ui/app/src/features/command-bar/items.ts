@@ -21,6 +21,8 @@ export interface CommandItem extends Base {
 export interface SettingItem extends Base {
   kind: "setting";
   section: string;
+  /** `null` for the page itself. */
+  entry: string | null;
   icon: Icon;
   title: string;
   /** Name of the page that it is on, `null` for the page itself. */
