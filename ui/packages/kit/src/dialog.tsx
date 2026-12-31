@@ -56,6 +56,8 @@ export interface DialogProps {
   height?: number;
   /** The content stands alone, without a title above it. The title is still read out. */
   bare?: boolean;
+  /** `id` of what is read out after the title, for one that is `bare`. */
+  describedBy?: string;
   /** Asked for by Esc or the scrim. The dialog stays until `open` is false. */
   onClose: () => void;
   /** Also closes with a press beside it. Not for a question that needs an answer. */
@@ -144,7 +146,7 @@ function Shown(props: DialogProps & { onGone: () => void }) {
       style={{ "--width": `${width}px`, height }}
       aria-label={bare ? title : undefined}
       aria-labelledby={bare ? undefined : `${id}-title`}
-      aria-describedby={description ? `${id}-description` : undefined}
+      aria-describedby={props.describedBy ?? (description ? `${id}-description` : undefined)}
       onKeyDown={onKeyDown}
       onCancel={(event) => {
         // Not the one of a file input inside.
@@ -204,7 +206,7 @@ function isBeside(event: MouseEvent<HTMLDialogElement>): boolean {
 }
 
 interface ConfirmProps
-  extends Omit<DialogProps, "footer" | "onSubmit" | "bare" | "width" | "height"> {
+  extends Omit<DialogProps, "footer" | "onSubmit" | "bare" | "describedBy" | "width" | "height"> {
   width?: number;
   /** A verb, such as `Delete`. */
   confirm: string;

@@ -87,6 +87,8 @@ export function SettingsWindow() {
       ref={dialog}
       className={css.window}
       aria-label={t("settings.title")}
+      // Requests of other applications can open above it, see features/mcp/request-host.tsx.
+      data-below-requests
       onClose={(event) => outside(event) && closeSettings()}
       onKeyDown={onKeyDown}
       // A press that starts inside, such as one that marks text, does not close it.

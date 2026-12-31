@@ -87,9 +87,8 @@ function Item({ notice, held }: { notice: ShownNotice; held: boolean }) {
     void Promise.allSettled(fading).then(() => dropNotice(id));
   }, [leaving, id]);
 
-  const Glyph = { success: CheckCircle, info: notice.icon ?? Info, error: WarningCircle }[
-    kind === "progress" ? "info" : kind
-  ];
+  const Glyph =
+    { success: CheckCircle, error: WarningCircle }[kind as string] ?? notice.icon ?? Info;
   const working = kind === "progress";
   const text = t(notice.text, notice.values);
   const detail = notice.detail && t(notice.detail, notice.detailValues);
@@ -104,7 +103,7 @@ function Item({ notice, held }: { notice: ShownNotice; held: boolean }) {
       data-kind={kind}
       data-leaving={leaving || undefined}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.repeat) return;
+        if (event.key !== "Escape" || event.repeat || kind === "request") return;
         event.preventDefault();
         event.stopPropagation();
         closeNotice(id);

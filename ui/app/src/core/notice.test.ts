@@ -45,6 +45,17 @@ test("there are never more than three, and errors stay the longest", () => {
   expect(shown().map(({ text }) => text)).toEqual(["read", "copying", "c"]);
 });
 
+test("a request stays until it is taken away by its own id", () => {
+  notify({ id: "asks", kind: "request", text: "asks" });
+  for (const text of ["a", "b"]) notify({ kind: "progress", text });
+  notify({ kind: "error", text: "c" });
+  expect(shown().map(({ text }) => text)).toEqual(["asks", "b", "c"]);
+  closeNotice();
+  expect(shown().map(({ text }) => text)).toEqual(["asks"]);
+  closeNotice("asks");
+  expect(shown()).toEqual([]);
+});
+
 test("the same error again is not a second one", () => {
   for (let i = 0; i < 2; i += 1) showError(new HostError({ code: "offline" }));
   expect(shown()).toHaveLength(1);

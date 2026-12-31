@@ -18,16 +18,17 @@ export interface Notice {
   id?: string;
   /**
    * `success` stays for 6 seconds, `info` for 3. An `error` stays until it is closed, and
-   * `progress` until another kind takes its place.
+   * `progress` until another kind takes its place. A `request` of another application waits for
+   * an answer: only who shows it takes it away, and there is one at a time.
    */
-  kind: "success" | "info" | "error" | "progress";
+  kind: "success" | "info" | "error" | "progress" | "request";
   /** Message key. */
   text: string;
   values?: MessageValues;
   /** Message key of the reason, below the text. */
   detail?: string;
   detailValues?: MessageValues;
-  /** For `info`: what was done. */
+  /** For `info`: what was done. For `request`: what it is about. */
   icon?: Icon;
   /** From 0 to 1, or null while the amount is unknown. */
   progress?: number | null;
@@ -89,17 +90,19 @@ export function notify(notice: Notice): string {
     const given =
       staying.find((each) => each.kind === notice.kind) ??
       staying.find((each) => each.kind === "success" || each.kind === "info") ??
-      staying[0];
+      staying.find((each) => each.kind !== "request");
     if (given) closeNotice(given.id);
   }
   return id;
 }
 
-/** All of them without an id. They fade out first. */
+/** All of them without an id, except for a request. They fade out first. */
 export function closeNotice(id?: string): void {
   useNotices.setState(({ notices }) => ({
     notices: notices.map((each) =>
-      id === undefined || each.id === id ? { ...each, leaving: true } : each,
+      (id === undefined ? each.kind !== "request" : each.id === id)
+        ? { ...each, leaving: true }
+        : each,
     ),
   }));
 }

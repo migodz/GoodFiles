@@ -34,6 +34,12 @@ interface CheckboxProps {
   /** The text beside it, or `label` when there is none. */
   children?: ReactNode;
   label?: string;
+  /** `id` of a text elsewhere that names it, in place of `label`. */
+  labelledBy?: string;
+  /** `id` of an explanation beside it. */
+  describedBy?: string;
+  /** -1 in a list that is one stop for Tab, for all but one of them. */
+  tabIndex?: number;
 }
 
 export function Checkbox({
@@ -43,6 +49,9 @@ export function Checkbox({
   disabled,
   children,
   label,
+  labelledBy,
+  describedBy,
+  tabIndex,
 }: CheckboxProps) {
   const glyph = mixed ? MinusSquare : checked ? CheckSquare : Square;
   return (
@@ -53,6 +62,9 @@ export function Checkbox({
         checked={checked && !mixed}
         aria-disabled={disabled || undefined}
         aria-label={label}
+        aria-labelledby={labelledBy}
+        aria-describedby={describedBy}
+        tabIndex={tabIndex}
         ref={(element) => {
           if (element) element.indeterminate = mixed;
         }}
