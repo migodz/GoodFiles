@@ -196,7 +196,9 @@ function useTarget(): void {
       }
       // The title of a group leads to the first of its settings.
       const field = firstField(element) ?? firstField(element.closest("section") ?? panel);
-      field?.focus({ preventScroll: true });
+      // Where nothing can be changed, it is the text that is read out.
+      if (!field) element.tabIndex = -1;
+      (field ?? element).focus({ preventScroll: true });
     };
     // A page may have to ask for something before it can draw its rows.
     const waiting = new MutationObserver(show);

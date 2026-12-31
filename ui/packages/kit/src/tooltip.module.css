@@ -13,6 +13,8 @@
   font-weight: 500;
   line-height: 20px;
   overflow-wrap: anywhere;
+  /* Some list several things, one in each line. */
+  white-space: pre-line;
   pointer-events: none;
   /* Only read by the script that shows it. */
   transition: opacity var(--motion-fast) var(--motion-ease-out);

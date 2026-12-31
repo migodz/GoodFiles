@@ -139,6 +139,11 @@
   isolation: isolate;
 }
 
+/* One without a control has the keyboard itself, and is marked already. */
+.content [data-found]:focus {
+  outline: none;
+}
+
 .content [data-found]::before {
   position: absolute;
   z-index: -1;

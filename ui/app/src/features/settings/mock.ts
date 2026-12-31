@@ -1,7 +1,7 @@
 import type { Integration } from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
 import { shortcutOf } from "../../core/commands";
-import type { MockHandlers } from "../../core/mock";
+import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
 import { activityHandlers } from "./mock-activity";
 import { indexHandlers } from "./mock-index";
@@ -63,21 +63,38 @@ addEventListener(
 );
 
 /** States in which no page is left out. */
-const EVERY = /^(every-setting|cache-in-use|(index|history|apps)-.*)$/;
+const EVERY = /^(every-setting|cache-in-use|(index|history|apps|ai|mcp)-.*)$/;
 const STORED = "settings";
 const stored = (): Record<string, unknown> => JSON.parse(sessionStorage.getItem(STORED) ?? "{}");
+
+/** What other features have stored in the state that is shown. Their `mock.ts` adds it. */
+const samples: Record<string, unknown> = {};
+const followers: ((values: Record<string, unknown>, host: MockHost) => void)[] = [];
+
+/** For a feature whose sample data depends on its settings. */
+export const sampleSettings = {
+  add: (values: Record<string, unknown>): void => void Object.assign(samples, values),
+  read: (key: string): unknown => ({ ...samples, ...stored() })[key],
+  /** Like a module of the host, which hears of every change. */
+  follow: (changed: (typeof followers)[number]): void => void followers.push(changed),
+};
 
 export default {
   ...indexHandlers,
   ...activityHandlers,
   "settings.get": () => ({
-    values: { ...(EVERY.test(startParams.state ?? "") && everySetting), ...stored() },
+    values: {
+      ...(EVERY.test(startParams.state ?? "") && everySetting),
+      ...samples,
+      ...stored(),
+    },
   }),
   // Kept until the tab of the browser is closed, so that a reload works like a new start.
-  "settings.set": ({ values }) => {
+  "settings.set": ({ values }, host) => {
     failsWhenFull();
     if (startParams.state === "settings-full") throw new HostError({ code: "diskFull" });
     sessionStorage.setItem(STORED, JSON.stringify({ ...stored(), ...values }));
+    for (const follow of followers) follow(values, host);
     return {};
   },
   "shell.integration": () => integration,

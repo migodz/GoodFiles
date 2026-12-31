@@ -1,0 +1,53 @@
+.button {
+  position: relative;
+  flex: none;
+  isolation: isolate;
+  border-radius: var(--radius-key);
+  color: var(--text-primary);
+  font-weight: 500;
+  line-height: inherit;
+  white-space: nowrap;
+}
+
+/* It can be pressed in more than the height of the text. */
+.button::before {
+  position: absolute;
+  z-index: -1;
+  inset: -4px -6px;
+  border-radius: var(--radius-tag);
+  content: "";
+  transition: background-color var(--motion-fast) var(--motion-ease-out);
+}
+
+.button:hover::before {
+  background: var(--surface-hover);
+  transition: none;
+}
+
+.button:active::before {
+  background: var(--surface-selected);
+}
+
+.button:focus-visible {
+  outline-offset: 2px;
+}
+
+.button[aria-disabled] {
+  color: var(--text-tertiary);
+  opacity: 0.7;
+}
+
+.button[aria-disabled]::before {
+  background: none;
+}
+
+@media (forced-colors: active) {
+  .button {
+    text-decoration: underline;
+  }
+
+  .button[aria-disabled] {
+    color: GrayText;
+    opacity: 1;
+  }
+}

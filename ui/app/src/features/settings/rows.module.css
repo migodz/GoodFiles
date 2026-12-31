@@ -46,7 +46,8 @@
   gap: 8px 20px;
 }
 
-.row:not(:last-child) {
+.row:not(:last-child),
+.group[data-closed] .row {
   min-height: var(--row);
   border-bottom: 1px solid var(--line);
 }

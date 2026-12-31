@@ -24,22 +24,30 @@ export function SettingsPage({ row, gap, children }: PageProps) {
 }
 
 interface GroupProps {
-  /**
-   * Message with the title. It is also the `id` that a search result leads to. Without one the
-   * rows stand alone.
-   */
+  /** Message with the title. Without one the rows stand alone. */
   title?: string;
+  /** Where a search result leads to, if that is not `title`. */
+  id?: string;
   /** Message with the explanation of the whole group. */
   description?: string;
+  /** The last row has a line below it as well. */
+  closed?: boolean;
   children: ReactNode;
 }
 
-export function SettingsGroup({ title, description, children }: GroupProps) {
+export function SettingsGroup({ title, id = title, description, closed, children }: GroupProps) {
   const { t } = useText();
-  if (!title) return <div className={`${css.group} ${css.bare}`}>{children}</div>;
+  const line = { "data-closed": closed || undefined };
+  if (!title) {
+    return (
+      <div className={`${css.group} ${css.bare}`} {...line}>
+        {children}
+      </div>
+    );
+  }
   return (
-    <section className={css.group} aria-labelledby={`${title}.title`}>
-      <div id={title} className={css.head}>
+    <section className={css.group} aria-labelledby={`${title}.title`} {...line}>
+      <div id={id} className={css.head}>
         <h3 id={`${title}.title`} className={css.heading}>
           {t(title)}
         </h3>
