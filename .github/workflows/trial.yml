@@ -1,0 +1,58 @@
+name: Trial
+
+# Puts the current state together for people to try, without installing anything. The result is
+# an artifact of this run; nothing is published. See installer/trial/README.md.
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/trial.yml
+      - installer/trial/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: trial-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  trial:
+    name: Trial for Windows
+    runs-on: windows-latest
+    timeout-minutes: 35
+    env:
+      # Windows does not come with the runtime of Visual C++.
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@ea17c68df8912ef543352723c149a84f56e3d413 # v6.1.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: pnpm
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: cargo build --release --locked -p gf-app -p gf-worker-process
+      - run: installer/trial/assemble.ps1 -Programs target/release -Out trial/GoodFiles
+      - name: Test it as on a computer without the runtime of Visual C++
+        run: installer/trial/test.ps1 -Application trial/GoodFiles
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: GoodFiles-trial-x64
+          path: trial/
+          if-no-files-found: error
+          retention-days: 30
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: trial-results
+          path: test-results/
+          if-no-files-found: ignore
+          retention-days: 7
