@@ -2,10 +2,10 @@ import { beforeEach, expect, test } from "vitest";
 import { connect, type Transport } from "./bridge";
 import { installFeatures } from "./feature";
 import { useNotices } from "./notice";
-import { loadSettings, setSetting, useSettings } from "./settings";
+import { loadSettings, setSetting, setSettings, useSettings } from "./settings";
 
 /** Answers only when it is told to, as a slow disk does. */
-let requests: { id: number; method: string }[];
+let requests: { id: number; method: string; params?: unknown }[];
 let receive: Parameters<Transport["start"]>[0];
 const answer = (ok: boolean) => {
   const { id } = requests.shift() ?? {};
@@ -18,7 +18,7 @@ const settled = () => new Promise((resolve) => setTimeout(resolve));
 
 beforeEach(async () => {
   requests = [];
-  installFeatures([{ id: "test", settings: { "test.color": "red" } }]);
+  installFeatures([{ id: "test", settings: { "test.color": "red", "test.size": 1 } }]);
   connect({
     start: (to) => {
       receive = to;
@@ -72,4 +72,24 @@ test("changes in other windows arrive here", () => {
   expect(color()).toBe("green");
   changed({}, ["test.color"]);
   expect(color()).toBe("red");
+});
+
+test("changes that belong together are stored with one request, and return together", async () => {
+  const both = () => {
+    const { "test.color": first, "test.size": second } = useSettings.getState();
+    return [first, second];
+  };
+  const values = { "test.color": "green", "test.size": 2 };
+  void setSettings(values);
+  expect(requests).toMatchObject([{ method: "settings.set", params: { values } }]);
+  expect(both()).toEqual(["green", 2]);
+  // One of them is changed again in the meantime.
+  void setSetting("test.size", 3);
+  answer(false);
+  await settled();
+  expect(both()).toEqual(["red", 3]);
+  answer(false);
+  await settled();
+  expect(both()).toEqual(["red", 1]);
+  expect(useNotices.getState().notices).toHaveLength(1);
 });

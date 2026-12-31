@@ -38,26 +38,38 @@ export function useSetting<T>(key: string): T {
  * Shows the new value at once and stores it. If that fails, the stored value returns, and so
  * does `false`.
  */
-export async function setSetting(key: string, value: unknown): Promise<boolean> {
-  const stored = useSettings.getState()[key];
-  const change = saving.get(key) ?? { stored, waiting: 0, newest: 0 };
-  saving.set(key, change);
-  change.newest += 1;
-  change.waiting += 1;
-  const own = change.newest;
+export const setSetting = (key: string, value: unknown): Promise<boolean> =>
+  setSettings({ [key]: value });
+
+/** Changes that belong together: either all of them are stored or none. */
+export async function setSettings(values: Record<string, unknown>): Promise<boolean> {
+  const before = useSettings.getState();
+  const changes = Object.entries(values).map(([key, value]) => {
+    const change = saving.get(key) ?? { stored: before[key], waiting: 0, newest: 0 };
+    saving.set(key, change);
+    change.newest += 1;
+    change.waiting += 1;
+    return { key, value, change, own: change.newest };
+  });
   let stores = true;
-  useSettings.setState({ [key]: value });
+  useSettings.setState(values);
   try {
-    await call("settings.set", { values: { [key]: value } });
-    change.stored = value;
+    await call("settings.set", { values });
+    for (const { change, value } of changes) change.stored = value;
   } catch (error) {
     stores = false;
     // A newer change decides by itself what is on screen in the end.
-    if (own === change.newest) showError(error, "notice.settingNotSaved");
+    if (changes.some(({ change, own }) => own === change.newest)) {
+      showError(error, "notice.settingNotSaved");
+    }
   }
-  change.waiting -= 1;
-  if (change.waiting > 0) return stores;
-  saving.delete(key);
-  useSettings.setState({ [key]: change.stored });
+  const settled: Record<string, unknown> = {};
+  for (const { key, change } of changes) {
+    change.waiting -= 1;
+    if (change.waiting > 0) continue;
+    saving.delete(key);
+    settled[key] = change.stored;
+  }
+  useSettings.setState(settled);
   return stores;
 }
