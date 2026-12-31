@@ -58,6 +58,8 @@ pub struct View {
     pub version: String,
     pub title: String,
     pub text: String,
+    /// The text says what a notice would.
+    pub warns: bool,
     /// Shown before closing the running application.
     pub notice: Option<String>,
     pub middle: Middle,
@@ -146,10 +148,17 @@ impl FolderPose {
         sheets: [0.0; 3],
     };
 
-    /// `done` is the part of the work that each sheet stands for.
+    /// `done` is the part of the installation that is over.
     fn after(done: f32) -> Self {
         // The first is there from the beginning, so that none has to leave the folder first.
         let sheets = [0.0, 0.36, 0.72].map(|at| f32::from(u8::from(done >= at)));
+        Self { lift: 0.0, sheets }
+    }
+
+    /// `done` is the part of the uninstallation that is over.
+    fn without(done: f32) -> Self {
+        // The last one leaves early enough to be gone when the page that says so comes.
+        let sheets = [0.9, 0.6, 0.3].map(|at| f32::from(u8::from(done < at)));
         Self { lift: 0.0, sheets }
     }
 }
@@ -323,6 +332,7 @@ impl Model {
                 .unwrap_or_default(),
             title: String::new(),
             text: String::new(),
+            warns: false,
             notice: None,
             middle: Middle::None,
             buttons: Vec::new(),
@@ -377,7 +387,7 @@ impl Model {
                 };
                 view.folder = match (step, *done) {
                     (Step::Remove, None) => FolderPose::EMPTY,
-                    (Step::Remove, Some(done)) => FolderPose::after(1.0 - done),
+                    (Step::Remove, Some(done)) => FolderPose::without(done),
                     (Step::Files, Some(done)) => FolderPose::after(done),
                     (Step::Files, None) | (Step::WebView, _) => FolderPose::after(0.0),
                 };
@@ -428,6 +438,7 @@ impl Model {
             Installed::No => {
                 view.title = self.text("install.title");
                 // This page has no room for a notice besides the choices.
+                view.warns = view.notice.is_some();
                 view.text = view
                     .notice
                     .take()
@@ -684,6 +695,13 @@ impl Model {
     }
 }
 
+impl Footer {
+    /// Does something here; the other link leads out of the window.
+    pub fn has_icon(&self) -> bool {
+        self.action == Action::CopyDetails
+    }
+}
+
 impl View {
     /// Every label on the window, for its keys.
     pub fn labels(&self) -> Vec<(Action, &Label)> {
@@ -781,6 +799,17 @@ mod tests {
         let can_choose = |model: Model| matches!(model.view().middle, Middle::Install { .. });
         assert!(can_choose(install(Installed::No)));
         assert!(!can_choose(install(Installed::Same)));
+    }
+
+    #[test]
+    fn a_running_application_is_a_warning_on_every_page() {
+        for installed in [Installed::No, Installed::Same] {
+            let mut model = install(installed);
+            let warns = |model: &Model| model.view().warns || model.view().notice.is_some();
+            assert!(!warns(&model));
+            model.start.as_mut().unwrap().running = true;
+            assert!(warns(&model));
+        }
     }
 
     #[test]

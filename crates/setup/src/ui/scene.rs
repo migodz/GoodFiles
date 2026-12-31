@@ -3,8 +3,8 @@
 use super::canvas::{Canvas, Icon, Rect};
 use super::folder::Folder;
 use super::layout::{
-    BRAND, Block, CAPTION, Layout, NAME, NOTE, PERCENT, Placed, SMALL_NAME, TITLE_BAR, Tip, WIDTH,
-    is_filled,
+    BRAND, Block, Layout, NAME, NOTE, PERCENT, Placed, SMALL_NAME, TITLE_BAR, Tip, WIDTH,
+    is_filled, link_style,
 };
 use super::messages::Label;
 use super::model::{Action, Badge, Button, FolderPose, Look, Middle, View};
@@ -159,7 +159,12 @@ impl Scene<'_> {
         let write =
             |placed: &Placed, color| canvas.text(&placed.text, placed.rect.x, placed.rect.y, color);
         write(&self.layout.title, colors.text)?;
-        write(&self.layout.text, colors.text_secondary)?;
+        let text = if self.view.warns {
+            colors.warning
+        } else {
+            colors.text_secondary
+        };
+        write(&self.layout.text, text)?;
         if let Some(notice) = &self.layout.notice {
             canvas.fill(notice.rect, radius::PREVIEW, colors.warning_soft)?;
             if self.theme.high_contrast {
@@ -183,21 +188,28 @@ impl Scene<'_> {
             if let Some(note) = &place.note {
                 write(note, colors.text_tertiary)?;
             }
-            let color = mix(
-                colors.text_tertiary,
-                colors.text,
-                moment.hover(Spot::Control(footer.action)),
-            );
+            let (color, icon) = match place.icon {
+                Some(icon) => (colors.text_secondary, Some(icon)),
+                None => (colors.text_tertiary, None),
+            };
+            let hover = moment.hover(Spot::Control(footer.action));
+            let color = mix(color, colors.text, hover);
+            if let Some(icon) = icon {
+                let at = canvas.snap(icon);
+                canvas.icon(Icon::Copy, (at.x, at.y), icon.w, color)?;
+            }
             let (shown, underline) = self.shown(&footer.link);
-            let text = self.fonts.text(shown, CAPTION, None, Align::Left)?;
+            let text = self
+                .fonts
+                .text(shown, link_style(footer), None, Align::Left)?;
             match underline {
                 Some(at) => text.underline(at)?,
                 // Leads out of the window, as links do.
-                None if footer.action == Action::License => text.underline_all()?,
+                None if icon.is_none() => text.underline_all()?,
                 None => {}
             }
-            let (x, y) = place.link.center();
-            canvas.text(&text, x - text.width / 2.0, y - text.height / 2.0, color)?;
+            let y = place.link.center().1 - text.height / 2.0;
+            canvas.text(&text, place.start, y, color)?;
             self.focus(canvas, footer.action, place.link, radius::TAG, 0.0)?;
         }
         Ok(())

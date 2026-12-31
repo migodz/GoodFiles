@@ -25,7 +25,7 @@ const BAR_WIDTH: f32 = 280.0;
 
 /// Where the folder is, unless the page would be too low then. Working and what comes after it
 /// have room below, so nothing moves between them.
-const FOLDER: f32 = 112.0;
+const FOLDER: f32 = 120.0;
 /// How much lower than its middle a page may be. The title bar is nearly empty, so the page
 /// looks higher than it is.
 const LOWER: f32 = 9.0;
@@ -40,6 +40,12 @@ const BUTTONS_GAP: f32 = 22.0;
 const TEXT_BUTTONS_GAP: f32 = 28.0;
 const FOOTER_GAP: f32 = 11.0;
 const FOOTER: f32 = 24.0;
+/// Between the code of a failure and the link that copies its details.
+const NOTE_GAP: f32 = 16.0;
+/// Of a link in the footer, with the gap to its text.
+pub const LINK_ICON: f32 = 14.0;
+const LINK_ICON_GAP: f32 = 5.0;
+const LINK_PADDING: f32 = 6.0;
 const ROW: f32 = 44.0;
 pub const BOX: f32 = 20.0;
 pub const SWITCH: (f32, f32) = (36.0, 22.0);
@@ -84,7 +90,11 @@ pub struct Layout {
 
 pub struct Footer {
     pub note: Option<Placed>,
+    /// Where the link reacts.
     pub link: Rect,
+    pub icon: Option<Rect>,
+    /// Where the text of the link begins.
+    pub start: f32,
 }
 
 /// The full text of what is cut off, or why a control does nothing now.
@@ -238,7 +248,7 @@ impl Layout {
                     Ok(fonts.text(text, SMALL_NAME, None, Align::Left)?.width)
                 };
                 // The marked letter may appear later; then it takes some of the padding.
-                let width = (width(&change.text)? + 22.0).max(width(&change.with_key)? + 12.0);
+                let width = (width(&change.text)? + 22.0).max(width(&change.with_key)? + 20.0);
                 let button = Rect::new(
                     card.right() - PADDING - width,
                     card.y + (ROW - 28.0) / 2.0,
@@ -287,7 +297,8 @@ impl Layout {
             }
             Middle::Uninstall { data, text, .. } => {
                 let start = PADDING - 1.0 + BOX + 9.0;
-                let room = COLUMN - start - PADDING;
+                // Lines end unevenly on the right, so the longest may come closer to the edge.
+                let room = COLUMN - start - 8.0;
                 let name = fonts.text(&data.text, NAME, Some(room), Align::Left)?;
                 let text = fonts.text(text, NOTE, Some(room), Align::Left)?;
                 let padding = 12.0;
@@ -339,30 +350,45 @@ impl Layout {
             None => None,
             Some(footer) => {
                 let y = above + size::BUTTON + FOOTER_GAP;
-                // The marked letter may appear later, as in a button.
-                let link = fonts.text(&footer.link.with_key, CAPTION, None, Align::Left)?;
-                let link = link.width + 16.0;
-                Some(match &footer.note {
-                    None => Footer {
-                        note: None,
-                        link: at(y, link, FOOTER),
-                    },
-                    Some(note) => {
-                        let note = fonts.text(note, CAPTION, None, Align::Left)?;
-                        let all = at(y, note.width + 4.0 + link, FOOTER);
-                        Footer {
-                            link: Rect::new(all.right() - link, y, link, FOOTER),
-                            note: Some(Placed {
-                                rect: Rect::new(
-                                    all.x,
-                                    y + (FOOTER - note.height) / 2.0,
-                                    note.width,
-                                    note.height,
-                                ),
-                                text: note,
-                            }),
-                        }
-                    }
+                let style = link_style(footer);
+                let width =
+                    |text| -> Result<f32> { Ok(fonts.text(text, style, None, Align::Left)?.width) };
+                // What is visible is in the middle. The marked letter, which may appear later,
+                // only makes the link longer.
+                let (shown, with_key) = (width(&footer.link.text)?, width(&footer.link.with_key)?);
+                let icon = if footer.has_icon() {
+                    LINK_ICON + LINK_ICON_GAP
+                } else {
+                    0.0
+                };
+                let note = match &footer.note {
+                    Some(note) => Some(fonts.text(note, NOTE, None, Align::Left)?),
+                    None => None,
+                };
+                let before = note.as_ref().map_or(0.0, |note| note.width + NOTE_GAP);
+                let all = at(y, before + icon + shown, FOOTER);
+                let start = all.x + before;
+                Some(Footer {
+                    link: Rect::new(
+                        start - LINK_PADDING,
+                        y,
+                        icon + with_key + LINK_PADDING * 2.0,
+                        FOOTER,
+                    ),
+                    icon: footer.has_icon().then(|| {
+                        let y = y + (FOOTER - LINK_ICON) / 2.0;
+                        Rect::new(start, y, LINK_ICON, LINK_ICON)
+                    }),
+                    start: start + icon,
+                    note: note.map(|note| Placed {
+                        rect: Rect::new(
+                            all.x,
+                            y + (FOOTER - note.height) / 2.0,
+                            note.width,
+                            note.height,
+                        ),
+                        text: note,
+                    }),
                 })
             }
         };
@@ -479,6 +505,11 @@ fn centred(column: Rect, text: &Text) -> Rect {
     )
 }
 
+/// A link to a page is smaller than one that does something here.
+pub fn link_style(footer: &super::model::Footer) -> Style {
+    if footer.has_icon() { NOTE } else { CAPTION }
+}
+
 /// How a button of this look is filled: with colour, or only on hover.
 pub fn is_filled(look: Look) -> bool {
     matches!(look, Look::Primary | Look::Danger)
@@ -545,7 +576,7 @@ mod tests {
                 inside(*change, *card, "change");
                 assert!(taken(title).right() + 12.0 <= folder.rect.x, "{name}");
                 assert!(taken(folder).right() + 8.0 <= change.x, "{name}");
-                assert!(width(label, SMALL_NAME) + 8.0 <= change.w, "{name}");
+                assert!(width(label, SMALL_NAME) + 20.0 <= change.w, "{name}");
                 let name_end = shortcut_name.rect.x + width(shortcut, NAME);
                 assert!(name_end + 8.0 <= shortcut_switch.x, "{name}");
             }
@@ -560,6 +591,7 @@ mod tests {
             ) => {
                 inside(*card, page, "card");
                 inside(taken(title), *card, "name");
+                assert_eq!(title.text.lines, 1, "{name}");
                 inside(taken(text), *card, "explanation");
                 assert!(taken(title).bottom() <= text.rect.y + 0.5, "{name}");
             }
@@ -572,6 +604,19 @@ mod tests {
         let end = match &layout.footer {
             Some(footer) => {
                 inside(footer.link, page, "footer");
+                let shown = view.footer.as_ref().unwrap();
+                let style = link_style(shown);
+                let link = fonts.text(&shown.link.text, style, None, Align::Left);
+                let right = footer.start + link.unwrap().width;
+                let first = footer.icon.map_or(footer.start, |icon| icon.x);
+                let mut left = first;
+                if let Some(note) = &footer.note {
+                    left = note.rect.x;
+                    assert!((first - note.rect.right() - 16.0).abs() < 0.5, "{name}");
+                }
+                assert!(((left + right) / 2.0 - WIDTH / 2.0).abs() < 0.5, "{name}");
+                let end = footer.start + width(&shown.link, style);
+                assert!(footer.link.x < first && end < footer.link.right(), "{name}");
                 footer.link.y
             }
             None => HEIGHT - 16.0,
@@ -648,6 +693,7 @@ mod tests {
                 "webview",
                 "canceling",
                 "updated",
+                "uninstalled",
                 "disk-full",
                 "update",
             ] {

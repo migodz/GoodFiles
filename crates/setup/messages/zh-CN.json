@@ -22,7 +22,7 @@
   "repair.action": "修复(&R)",
 
   "newer.title": "已安装更高版本",
-  "newer.text": "已安装的版本为 {installed}，高于此安装程序的 {version}。如需安装此版本，请先卸载当前版本。",
+  "newer.text": "已安装的版本为 {installed}。如需安装版本 {version}，请先卸载版本 {installed}。",
 
   "notice.running": "GoodFiles 正在运行，继续后将自动关闭。",
 
