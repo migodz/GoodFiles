@@ -58,6 +58,18 @@ test("the interface begins at the top of the window, without a title bar of Wind
   expect(windowState(app.pid).titleBar).toBe(0);
 });
 
+test("the command bar finds files by their pinyin", async () => {
+  const { page } = app;
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("xmjhs");
+  const found = page.getByRole("option", { name: /项目计划书\.docx/ });
+  await expect(found).toBeVisible();
+  await page.screenshot({ path: `${OUT}/search.png` });
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("grid")).toBeFocused();
+});
+
 test("a file in place of a folder says why", async () => {
   const code = await request(app.page, "browse.open", {
     path: join(folder, "README"),

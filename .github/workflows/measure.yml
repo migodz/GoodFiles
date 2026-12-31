@@ -24,9 +24,11 @@ jobs:
           pnpm install --frozen-lockfile
           cargo build --release --locked --workspace --bins
           pnpm build
-          mkdir -p ../candidate ../base
-          cp target/release/goodfiles*.exe ../candidate; cp target/release/goodfiles*.exe ../base
-          cp -r ui/app/dist ../candidate/ui
-          git worktree add ../main 712c896
-          (cd ../main && pnpm install --frozen-lockfile && pnpm build && cp -r ui/app/dist ../base/ui)
-          node tools/perf/after-start.ts "$(cygpath -w "$PWD/../base/goodfiles.exe")" "$(cygpath -w "$PWD/../candidate/goodfiles.exe")"
+          cp -r ui/app/dist target/release/ui
+          pnpm exec playwright install ffmpeg
+          pnpm test:host
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: host
+          path: test-results/
