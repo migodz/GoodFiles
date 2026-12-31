@@ -281,7 +281,8 @@ models: Array<string>, };
 export type CloudSetup = { provider: string, baseUrl: string, model: string, 
 /**
  * `null` keeps the stored key. That is possible only for the provider and server that it
- * was entered for; otherwise the request fails with `unauthorized`.
+ * was entered for; otherwise the request fails with `unauthorized`. An empty text is for a
+ * service that needs none.
  */
 apiKey: Secret | null, };
 
@@ -2038,6 +2039,42 @@ export type SizeRange = "small" | "medium" | "large" | "huge" | "unknown";
 export type SortKey = "name" | "modified" | "created" | "size" | "kind" | "tag";
 
 /**
+ * A part of the sound of a recording or video, reduced to what is needed to understand speech.
+ */
+export type Sound = { 
+/**
+ * A complete WAV file in base64, without line breaks: 16,000 samples of 16 bits per second
+ * and one channel. All channels of the original are mixed.
+ */
+data: string, 
+/**
+ * Where the part ends. Unless it is the last one, that is the quietest moment of its last
+ * fifteen seconds, so that no word is cut. A part that is shorter than 30 seconds can end
+ * anywhere.
+ */
+endMs: number, 
+/**
+ * Whether nothing comes after it. The length that a file tells can be wrong or missing, so
+ * it is not told here.
+ */
+last: boolean, };
+
+export type SoundParams = { item: ItemRef, 
+/**
+ * Where the part begins: 0, or `Sound::end_ms` of the part before.
+ */
+startMs: number, 
+/**
+ * The part is at most this long. More than five minutes count as five minutes, and what is
+ * not greater than 0 fails with `invalidRequest`.
+ */
+longestMs: number, 
+/**
+ * As for `media.extractText`, and unique together with those.
+ */
+extraction: number, };
+
+/**
  * One limit for all transfers together, kept until it is changed.
  */
 export type SpeedLimit = { 
@@ -2208,7 +2245,11 @@ export type Transcript = {
 /**
  * Where the model ran that wrote it.
  */
-place: ModelPlace, segments: Array<SpokenText>, };
+place: ModelPlace, segments: Array<SpokenText>, 
+/**
+ * Where it ends when the recording was too long to write all of it down.
+ */
+untilMs: number | null, };
 
 export type TransferEffect = "copy" | "move" | "link";
 
@@ -2401,6 +2442,7 @@ export interface Commands {
   "media.extractText": { params: ExtractTextParams; result: ExtractedText };
   "media.cancelExtraction": { params: Extraction; result: Empty };
   "media.picture": { params: PictureParams; result: Picture };
+  "media.sound": { params: SoundParams; result: Sound };
   "media.properties": { params: ItemParams; result: Properties };
   "media.applyEdit": { params: ApplyImageEdit; result: EditTask };
   "media.cancelEdit": { params: EditTask; result: Empty };
