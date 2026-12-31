@@ -6,7 +6,7 @@ use gf_contracts::ops::PauseReason;
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
-fn until(what: &dyn Fn() -> bool) {
+pub(super) fn until(what: &dyn Fn() -> bool) {
     let start = Instant::now();
     while !what() {
         if start.elapsed() > PATIENCE {
@@ -18,7 +18,7 @@ fn until(what: &dyn Fn() -> bool) {
 }
 
 /// Runs a transfer that asks first, and what somebody does meanwhile.
-fn beside(
+pub(super) fn beside(
     disk: &dyn Disk,
     way: Way,
     entries: Vec<Entry>,
@@ -52,7 +52,7 @@ fn beside(
     (outcome, notes)
 }
 
-fn asking() -> Conflicts {
+pub(super) fn asking() -> Conflicts {
     Conflicts::new(None).asking_first()
 }
 
@@ -822,7 +822,7 @@ fn a_file_that_no_bin_can_take_is_replaced_for_good() {
     }
 }
 
-fn for_good(conflicts: &Conflicts, resolution: Resolution) {
+pub(super) fn for_good(conflicts: &Conflicts, resolution: Resolution) {
     let for_good = true;
     let rest = Rest {
         resolution,

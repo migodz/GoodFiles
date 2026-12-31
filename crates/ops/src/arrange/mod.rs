@@ -266,6 +266,31 @@ impl Arrange {
             return Err(error);
         }
         let mut opened = std::mem::take(&mut self.opened);
+        // Such a folder has to go before the item that leaves it gets its name, and not when all
+        // moves were made.
+        let successors: Vec<&Path> = todo
+            .moves
+            .iter()
+            .filter(|relocation| relocation.from.starts_with(&relocation.to))
+            .map(|relocation| &*relocation.to)
+            .collect();
+        let has_successor = |folder: &mut Opened| {
+            let mut above = successors.iter();
+            above.any(|above| folder.source().starts_with(above))
+        };
+        let mut ready: Vec<Opened> = match successors.is_empty() {
+            true => vec![],
+            false => opened.extract_if(.., has_successor).collect(),
+        };
+        // Some are moved again, and deleted with that.
+        let moving: HashSet<&Path> = todo.moves.iter().map(|r| &*r.from).collect();
+        let is_moved = |folder: &Opened| {
+            let mut above = folder.source().ancestors();
+            above.any(|above| moving.contains(above))
+        };
+        ready.retain(|folder| !is_moved(folder));
+        let ready = ready.iter().map(|folder| folder.source().to_owned());
+        todo.removals.extend(ready);
         tools.watch.total(todo.len() as i64, 0);
         // Names that nobody can get for now, because their items could not leave.
         let of_folder = |folder: &Opened| key(folder.source().as_os_str());

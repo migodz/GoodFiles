@@ -4,6 +4,7 @@ use super::conflicts::{Action, Existing, hash_of};
 use super::{Item, Mode, NUMBERS, Run, lock};
 use crate::disk::{Facts, ItemKind};
 use crate::effects::{Effect, Stamp};
+use crate::names::key;
 use crate::paths::{failed, shown};
 use crate::stamp::stamp_of;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -53,8 +54,6 @@ struct Placed {
     cleared: Option<Cleared>,
     /// The replaced file could not be kept.
     lost: bool,
-    /// This operation had brought the replaced item, too.
-    own: bool,
 }
 
 impl Placed {
@@ -199,6 +198,11 @@ impl Run<'_> {
         let mut bad = vec![];
         for (mut copied, written) in group.into_iter().zip(written) {
             match written.and_then(|()| self.check(&copied)) {
+                Ok(_) if self.replaces_itself(&copied) => {
+                    self.remove_temporary(&copied.temporary);
+                    self.copied(&copied.item, -copied.bytes.cast_signed());
+                    self.leave(copied.item);
+                }
                 Ok(facts) => {
                     copied.copy = facts;
                     good.push(copied);
@@ -263,6 +267,22 @@ impl Run<'_> {
         }
     }
 
+    /// Whether a file would be moved over itself, because another path leads to it. Where items have
+    /// numbers, those tell that the source is gone then, and the copy is not taken for it. Elsewhere
+    /// the copy shows in the folder of the source, if that is the one in which it was made.
+    fn replaces_itself(&self, copied: &Copied) -> bool {
+        let (source, target) = (&copied.item.source, &copied.item.target);
+        let name = |path: &Path| path.file_name().map(key);
+        self.with.moving()
+            && matches!(copied.action, Some(Action::Replace(_)))
+            && copied.expected.id.is_none()
+            && name(source) == name(target)
+            && copied.temporary.file_name().is_some_and(|temporary| {
+                let same = source.with_file_name(temporary);
+                self.with.disk.facts(&same).is_ok()
+            })
+    }
+
     /// Deletes a source once its copy, whose name is `durable` or could not be flushed, is.
     fn remove_source(&self, copied: &mut Copied, copy: &Path, durable: Result<()>) -> Result<()> {
         let disk = self.with.disk;
@@ -296,11 +316,7 @@ impl Run<'_> {
     ) {
         let with = self.with;
         let source = &copied.item.source;
-        let gone = || {
-            let facts = with.disk.facts(source);
-            facts.is_err_and(|e| e.kind() == ErrorKind::NotFound)
-        };
-        let moved = with.moving() && (removed.is_ok() || gone());
+        let moved = with.moving() && (removed.is_ok() || with.is_gone(source));
         let kept = moved || !with.moving() || !self.take_back(&copied, &mut placed);
         if kept {
             if let Some(root) = &copied.item.root {
@@ -342,9 +358,7 @@ impl Run<'_> {
         {
             return false;
         }
-        if !placed.own {
-            self.with.conflicts.withdrew(&placed.to);
-        }
+        self.with.conflicts.withdrew(&placed.to);
         if let Some(cleared) = &mut placed.cleared {
             cleared.put_back(self, &copied.item.target);
         }
@@ -564,9 +578,11 @@ impl Run<'_> {
                     effect,
                     cleared,
                     lost: lost.is_some(),
-                    own: clear.is_some_and(|(_, existing)| existing.own),
                 });
             };
+            if place.record.is_some() {
+                self.with.conflicts.withdrew(&place.to);
+            }
             let withdrawn = effect.into_iter().chain(lost.take());
             self.settle(withdrawn.map(|id| (id, None)).collect());
             let error = match e.kind() {
@@ -587,11 +603,6 @@ impl Run<'_> {
                 ErrorKind::CrossesDevices => NotPlaced::OtherDrive,
                 _ => NotPlaced::Failed(failed(&e, &place.to)),
             };
-            // When the name is taken, that may be by another item of this operation.
-            let taken = matches!(error, NotPlaced::Taken);
-            if !taken && clear.is_some_and(|(_, existing)| !existing.own) {
-                self.with.conflicts.withdrew(wanted);
-            }
             self.restore(cleared, wanted);
             return Err(error);
         }
@@ -685,8 +696,8 @@ impl Run<'_> {
     }
 
     /// Whether a file may be replaced for good after the recycle bin has refused it. Only where
-    /// that was to be expected, and not when this operation brought it, because its source may be
-    /// gone. Prepared items can be prepared again.
+    /// that was to be expected. One that this operation brought is only replaced when the user
+    /// chose that for this very file, or when it was prepared and can be again.
     fn may_be_lost(&self, path: &Path, existing: &Existing) -> bool {
         let disk = self.with.disk;
         let again = existing.own && self.with.mode == Mode::Place;
@@ -694,10 +705,8 @@ impl Run<'_> {
             let limit = disk.bin_limit(path);
             existing.promised || !again && limit.is_some_and(|limit| now.size <= limit)
         };
-        (!existing.own || again)
-            && disk.facts(path).is_ok_and(|now| {
-                !now.is_folder() && self.is_still(path, &now, existing) && !fits(&now)
-            })
+        disk.facts(path)
+            .is_ok_and(|now| !now.is_folder() && self.is_still(path, &now, existing) && !fits(&now))
     }
 
     /// Frees the name of a folder or file that a new folder replaces. Needs a [`Claim`].

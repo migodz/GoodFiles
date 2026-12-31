@@ -7,7 +7,7 @@ use crate::paths::shown;
 use gf_contracts::ops::{Conflict, ConflictDecision, FileFacts, Resolution};
 use gf_contracts::{ErrorCode, FileKind, path_text};
 use gf_runtime::Result;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -59,8 +59,11 @@ struct State {
     decided: Vec<Item>,
     rest: Option<Rest>,
     /// Hashes of the paths that this operation gave to an item, as far as they are not inside
-    /// one of them. Two that are the same by chance only mean that nothing is replaced.
-    own: HashSet<u64>,
+    /// one of them, and how often. Two that are the same by chance only mean that nothing is
+    /// replaced.
+    own: HashMap<u64, u32>,
+    /// The names for keeping both that the user was told before the transfer of these sources.
+    told: HashMap<PathBuf, PathBuf>,
     /// Names are compared with the target before anything is written, and the work waits until
     /// the user has decided about all that are taken.
     first: bool,
@@ -88,6 +91,16 @@ pub(super) struct Renewed {
     pub changed: bool,
     /// The sources have so many more bytes to copy.
     pub bytes: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Next {
+    /// Some are decided, and nobody has carried that out yet.
+    Decided,
+    /// Only the user can go on.
+    Open,
+    /// None is left.
+    Settled,
 }
 
 /// What to do with an item whose name is taken.
@@ -422,20 +435,50 @@ impl Conflicts {
 
     /// Remembers that this operation gives this name to an item.
     pub(super) fn brought(&self, path: &Path) {
-        self.lock().own.insert(hash_of(path));
+        *self.lock().own.entry(hash_of(path)).or_default() += 1;
     }
 
-    /// The item has gone again, or left the name to the one from before.
+    /// The item has gone again or did not get the name. Another one that this operation brought
+    /// may still have it.
     pub(super) fn withdrew(&self, path: &Path) {
-        self.lock().own.remove(&hash_of(path));
+        let mut state = self.lock();
+        let name = hash_of(path);
+        if let Some(count) = state.own.get_mut(&name) {
+            *count -= 1;
+            if *count == 0 {
+                state.own.remove(&name);
+            }
+        }
+    }
+
+    /// Remembers for the transfer which name an item gets when both are kept.
+    pub(super) fn tell(&self, source: &Path, both: PathBuf) {
+        self.lock().told.insert(source.to_owned(), both);
+    }
+
+    pub(super) fn told(&self, source: &Path) -> Option<PathBuf> {
+        let mut state = self.lock();
+        if state.told.is_empty() {
+            return None;
+        }
+        state.told.remove(source)
     }
 
     pub(super) fn has_brought(&self, path: &Path) -> bool {
         self.lock().has_brought(path)
     }
 
-    pub(super) fn is_open(&self) -> bool {
-        !self.lock().open.is_empty()
+    /// What there is to do about conflicts, seen at one moment: a decision that comes between
+    /// two questions would get lost.
+    pub(super) fn next(&self) -> Next {
+        let state = self.lock();
+        if !state.decided.is_empty() {
+            Next::Decided
+        } else if state.open.is_empty() {
+            Next::Settled
+        } else {
+            Next::Open
+        }
     }
 
     pub(super) fn has_decided(&self) -> bool {
@@ -482,6 +525,7 @@ impl State {
         kept: Option<bool>,
     ) -> std::result::Result<(Item, Action), Box<Item>> {
         let own = self.has_brought(&item.target);
+        let spares = own || item.meets_source;
         let mut existing = Existing {
             facts: *existing,
             own,
@@ -496,7 +540,7 @@ impl State {
         }
         existing.promised = item.decision.is_some_and(|d| d.promised);
         let chosen = item.decision.filter(|d| !d.for_all).and_then(|decision| {
-            if own && decision.about.is_none() {
+            if spares && decision.about.is_none() {
                 spare(decision.resolution, &item.facts, &existing)
             } else {
                 action(decision.resolution, true, &item.facts, &existing)
@@ -506,7 +550,7 @@ impl State {
             return Ok((item, action));
         }
         let by = |resolution, existing: &Existing| {
-            if own {
+            if spares {
                 spare(resolution, &item.facts, existing)
             } else {
                 action(resolution, false, &item.facts, existing)
@@ -543,8 +587,8 @@ impl State {
             return false;
         }
         let path = key(path.as_os_str());
-        self.own.contains(&hash(&path))
-            || folders(&path).any(|above| self.own.contains(&hash(above)))
+        self.own.contains_key(&hash(&path))
+            || folders(&path).any(|above| self.own.contains_key(&hash(above)))
     }
 }
 
@@ -632,11 +676,18 @@ fn action(
     })
 }
 
-/// As [`action`], for an item that this operation brought itself. A decision that was made
-/// without knowing about it must not cost one of two sources with the same name.
+/// As [`action`], for an item that this operation brought itself, or still has to transfer. A
+/// decision that was made without knowing about it must not cost one of two sources with the same
+/// name.
 fn spare(resolution: Resolution, incoming: &Facts, existing: &Existing) -> Option<Action> {
     let folders = incoming.is_folder() && existing.facts.is_folder();
     let resolution = match resolution {
+        // Asked about like any other two of which one is a folder.
+        Resolution::Replace | Resolution::KeepNewer
+            if incoming.is_folder() != existing.facts.is_folder() =>
+        {
+            return None;
+        }
         Resolution::Replace | Resolution::KeepNewer if !folders => Resolution::KeepBoth,
         other => other,
     };

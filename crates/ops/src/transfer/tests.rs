@@ -10,8 +10,10 @@ use std::io::{ErrorKind, Write};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
+mod aliases;
 mod changing;
 mod interruption;
+mod nested;
 mod same_names;
 mod telling;
 mod waiting;

@@ -6,7 +6,7 @@ use super::plan::{Keys, Plan, Step};
 use super::track::{Track, Tracking, join};
 use super::{Decisions, List, Relocation, unfinished};
 use crate::disk::{Disk, Facts};
-use crate::effects::{Effect, Recorder, Stamp};
+use crate::effects::{Effect, Stamp};
 use crate::names::{self, key};
 use crate::paths::{failed, shown};
 use crate::transfer::{Decision, Entry, Mode, Opened, Phase, Transfer};
@@ -18,6 +18,7 @@ use gf_runtime::Result;
 use std::collections::{HashMap, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 pub(super) struct Round<'a, 't> {
     tools: &'a Tools<'t>,
@@ -45,6 +46,8 @@ pub(super) struct Round<'a, 't> {
     places: HashMap<usize, Goal>,
     /// How many items have a hidden name now.
     hidden: usize,
+    /// When that was noticed during an exchange of names.
+    cancelled: Option<Instant>,
     /// Why nothing more can be recorded.
     broken: Option<ErrorInfo>,
     done: Done,
@@ -174,6 +177,7 @@ impl<'a, 't> Round<'a, 't> {
             arriving: HashMap::new(),
             places: HashMap::new(),
             hidden: 0,
+            cancelled: None,
             broken: None,
             done: Done::default(),
         };
@@ -194,8 +198,9 @@ impl<'a, 't> Round<'a, 't> {
                 result = Err(error);
                 break;
             }
-            // An exchange of names is brought to its end.
-            if self.hidden == 0 {
+            // An exchange of names is brought to its end, but a long one only for a moment once it
+            // is cancelled.
+            if self.hidden == 0 || self.has_waited_enough() {
                 result = self.tools.control.check();
                 if result.is_err() {
                     break;
@@ -210,13 +215,21 @@ impl<'a, 't> Round<'a, 't> {
             }
             self.tools.watch.together(self.hidden > 0);
         }
-        // Items that wait under a visible name when it was cancelled.
+        // Items that wait when it was cancelled. Where the old name is taken by now, they get one
+        // like it.
         for index in 0..self.moves.len() {
             if self.moves[index].waits.is_some() {
                 self.put_back(index, Cause::Blocked(ErrorCode::Cancelled));
             }
         }
+        self.tools.watch.together(false);
         result
+    }
+
+    /// Whether it was cancelled some time ago.
+    fn has_waited_enough(&mut self) -> bool {
+        self.tools.control.is_cancelled()
+            && self.cancelled.get_or_insert_with(Instant::now).elapsed() >= EXCHANGE
     }
 
     /// Settles everything that was announced.
@@ -263,11 +276,8 @@ impl<'a, 't> Round<'a, 't> {
             .extend(self.folders.drain().map(|(_, effect)| (effect, None)));
         if !self.settled.is_empty() {
             // The disk is changed already. What is not settled now is after a restart.
-            let recorder = Tracking {
-                tools: self.tools,
-                track: self.track,
-            };
-            let _ = recorder.settle(&self.settled);
+            let settled = self.track.settle_round(&self.settled);
+            let _ = self.tools.recorder.settle(&settled);
         }
         self.track.end_round();
         self.done
@@ -353,6 +363,9 @@ impl<'a, 't> Round<'a, 't> {
         if let Some(cause) = self.blocked(index) {
             return self.fail(index, cause);
         }
+        if self.is_left_out(index) {
+            return self.fail(index, Cause::Taken);
+        }
         let goal = self.goal(index);
         if *from == goal.path {
             self.settle(index, None);
@@ -414,6 +427,9 @@ impl<'a, 't> Round<'a, 't> {
         let leave = self.plan.leave(index);
         if let Some(code) = self.failed_before(leave) {
             return self.fail(index, Cause::Blocked(code));
+        }
+        if self.is_left_out(index) {
+            return self.fail(index, Cause::Taken);
         }
         let result = match self.moves[index].hidden.take() {
             Some(hidden) => {
@@ -906,6 +922,14 @@ impl<'a, 't> Round<'a, 't> {
         });
     }
 
+    /// Whether the user chose to leave an item where it is, because of another one that had the
+    /// name. That may be gone by now. The transfer engine counts it.
+    fn is_left_out(&self, index: usize) -> bool {
+        let Relocation { from, to } = &self.list.moves[index];
+        let decision = self.decision(from, to);
+        decision.is_some_and(|decision| decision.resolution == Resolution::Skip)
+    }
+
     /// What the user decided in an earlier attempt.
     fn decision(&self, now: &Path, to: &Path) -> Option<Decision> {
         if self.decisions.is_empty() {
@@ -956,6 +980,9 @@ impl<'a, 't> Round<'a, 't> {
 }
 
 const DIRECTORY: u32 = 0x10;
+/// How long an exchange of names goes on after it was cancelled. Most have ended by then, so that
+/// no item has to get a third name.
+const EXCHANGE: Duration = Duration::from_millis(100);
 /// Flushing takes milliseconds for each item.
 const FLUSHED: usize = 256;
 

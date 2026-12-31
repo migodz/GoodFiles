@@ -2,12 +2,14 @@ use super::{Arrange, Relocation};
 use crate::disk::faulty::Fault;
 use crate::effects::Effect;
 use crate::journal::Step;
-use crate::testing::{Place, attempt, cancelled, cancelled_at, side_by_side};
+use crate::testing::{Place, attempt, attempt_deciding, cancelled, cancelled_at, side_by_side};
+use crate::transfer::Conflicts;
 use gf_contracts::ErrorCode;
-use gf_contracts::ops::Resolution;
+use gf_contracts::ops::{ConflictDecision, Resolution};
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::path::Path;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 type Moves = &'static [(&'static str, &'static str)];
@@ -148,7 +150,9 @@ fn a_name_that_another_item_keeps_is_a_conflict_and_others_wait_for_it() {
 
 #[test]
 fn an_impossible_plan_changes_nothing_and_names_the_items_at_fault() {
-    use ErrorCode::{AlreadyExists, InvalidName, InvalidRequest, NotFound, Unsupported};
+    use ErrorCode::{
+        AlreadyExists, InvalidName, InvalidRequest, NotAFolder, NotFound, Unsupported,
+    };
     type Errors = &'static [(ErrorCode, &'static str)];
     let cases: &[(&[&str], Moves, Errors)] = &[
         (&[], &[("f", "f/sub/f"), ("1", "a")], &[(Unsupported, "f")]),
@@ -165,6 +169,12 @@ fn an_impossible_plan_changes_nothing_and_names_the_items_at_fault() {
             &[(AlreadyExists, "1"), (AlreadyExists, "2")],
         ),
         (&["new"], &[("1", "new")], &[(AlreadyExists, "1")]),
+        // A file will have the name of the folder.
+        (
+            &["f/new"],
+            &[("1", "f"), ("f", "h"), ("2", "f/2"), ("g/x", "h/y")],
+            &[(NotAFolder, "2"), (NotAFolder, "f/new")],
+        ),
         (
             &["new?"],
             &[("1", "a:b"), ("3", "4")],
@@ -389,6 +399,15 @@ fn after_an_error_at_any_step_another_attempt_completes_the_work() {
             None,
         ),
         (
+            // A file takes the name of its folder, which goes to another drive. Not there, it can be
+            // for a while where another file was before.
+            &["b/g/y", "b/y", "a/"],
+            &[],
+            &[("b/g", "a/g"), ("b/g/y", "b/g"), ("b/y", "b/h")],
+            true,
+            None,
+        ),
+        (
             &["a/1", "b/2", "b/f/x", "a/3"],
             &["b/new"],
             &[
@@ -488,6 +507,103 @@ fn cancelling_leaves_no_hidden_names_and_the_rest_can_go_on() {
     assert_eq!(result, Ok(vec![]));
     let wanted = [("1", "2"), ("2", "1"), ("3", "4"), ("4", "3"), ("6", "5")];
     assert_eq!(found(&place), files(&wanted));
+}
+
+/// Names that go round in one large circle.
+#[test]
+fn cancelling_a_long_exchange_does_not_wait_for_its_end() {
+    const COUNT: usize = 300;
+    let place = Place::new();
+    let names: Vec<String> = (0..COUNT).map(|number| format!("{number:03}")).collect();
+    let items: Vec<&str> = names.iter().map(|name| &**name).collect();
+    place.put(&items);
+    let before = place.tree();
+    let moves: Vec<_> = (0..COUNT)
+        .map(|number| (items[number], items[(number + 1) % COUNT]))
+        .collect();
+    let mut work = arrange(&place, &[], &moves);
+    // It would take 3 seconds.
+    let disk = place.slow(Duration::from_millis(10));
+    let journal = place.journal(disk.clone());
+    let start = Instant::now();
+    let notes = cancelled(&mut work, &disk, &journal);
+    let time = start.elapsed();
+    assert!(time < Duration::from_millis(900), "{time:?}");
+    let tree = place.tree();
+    assert_eq!(tree.len(), COUNT);
+    assert!(!tree.keys().any(|path| path.contains("~gf-")), "{tree:?}");
+    assert!(notes.moved.lock().unwrap().len() < COUNT / 2);
+    let quick = place.disk();
+    let again = Step::Again(notes.entry.parse().unwrap());
+    let (result, _) = attempt(&mut work, &quick, &journal, again, None);
+    assert_eq!(result, Ok(vec![]));
+    let wanted: Vec<_> = moves.iter().map(|(from, to)| (*to, *from)).collect();
+    assert_eq!(found(&place), files(&wanted));
+    drop(journal);
+    place.undo("circle");
+    assert_eq!(place.tree(), before);
+}
+
+#[test]
+fn an_item_that_was_left_out_stays_when_the_other_one_disappears() {
+    // Alone, or in a circle with others that go on.
+    let cases: [(&[&str], Moves); 3] = [
+        (
+            &["a/1", "a/2", "b/1", "b/2"],
+            &[("a/1", "b/1"), ("a/2", "b/2")],
+        ),
+        (
+            &["a/1", "a/2", "a/3", "b/1", "b/2"],
+            &[("a/1", "b/1"), ("a/2", "b/2"), ("a/3", "a/1")],
+        ),
+        (
+            &["a/f/1", "a/2", "b/1", "b/2"],
+            &[("a/f", "b/1"), ("a/2", "b/2"), ("a/f/1", "b/1/3")],
+        ),
+    ];
+    for (items, moves) in cases {
+        let place = Place::new();
+        place.put(items);
+        let disk = place.disk();
+        let journal = place.journal(disk.clone());
+        let conflicts = Conflicts::new(None).asking_first();
+        let mut work = arrange(&place, &[], moves);
+        let (result, notes) = std::thread::scope(|scope| {
+            let running = scope.spawn(|| attempt_deciding(&mut work, &disk, &journal, &conflicts));
+            let wait = |count| {
+                while conflicts.count() != count && !running.is_finished() {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+            };
+            let skip = |name: &str| {
+                let open = conflicts.open(9);
+                let wanted = open.iter().find(|c| c.existing.path.ends_with(name));
+                let decision = ConflictDecision {
+                    conflict: wanted.unwrap().id,
+                    resolution: Resolution::Skip,
+                };
+                conflicts.decide(&[decision], None).unwrap();
+            };
+            wait(2);
+            skip("1");
+            std::fs::remove_file(place.at("b/1")).unwrap();
+            skip("2");
+            // Somebody wants the name of the first one, which stays.
+            while !running.is_finished() {
+                if conflicts.count() > 0 {
+                    skip("1");
+                }
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            running.join().unwrap()
+        });
+        let left = found(&place);
+        assert!(!left.keys().any(|path| path.starts_with("b/1")), "{left:?}");
+        assert_eq!(left["b/2"], "contents of b/2");
+        assert_eq!(left.len(), items.len() - 1, "{left:?}");
+        let skipped = notes.skipped.load(Ordering::Relaxed) as usize;
+        assert_eq!(skipped, if items.len() == 5 { 3 } else { 2 }, "{result:?}");
+    }
 }
 
 #[test]

@@ -25,6 +25,10 @@ impl Clone for Track {
 struct State {
     /// By their paths now.
     items: HashMap<PathBuf, Tracked>,
+    /// Items that got their places in the current round, all of whose moves take effect together.
+    /// So their folders have not moved since, and another item of the round can have had the
+    /// name before: old paths of the round do not mean these.
+    fresh: HashMap<PathBuf, Tracked>,
     /// Folders around these, and some around which there is nothing any more.
     above: HashSet<PathBuf>,
     /// Sources that the transfer engine works on, with the targets.
@@ -51,9 +55,15 @@ struct Tracked {
     settled: bool,
     /// From an earlier attempt. The journal itself joins what follows to it.
     earlier: bool,
-    /// Got its place in the current round, all of whose moves take effect together. So its
-    /// folder has not moved since.
-    fresh: bool,
+}
+
+/// What a path means.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Meant {
+    /// What is there now.
+    Now,
+    /// What was there when the current round began.
+    AtFirst,
 }
 
 enum Again {
@@ -70,16 +80,15 @@ impl Track {
         let mut state = self.lock();
         let mut results = vec![];
         if let Effect::Moved { from, .. } = &mut effect {
-            let before = state.before(from);
-            results.extend(state.leave(from));
+            let before = state.before(from, Meant::AtFirst);
+            results.extend(state.leave(from, Meant::AtFirst));
             *from = before;
         }
-        state.insert(Tracked {
+        state.insert_fresh(Tracked {
             id,
             effect,
             settled: id.is_none(),
             earlier: false,
-            fresh: true,
         });
         results
     }
@@ -87,7 +96,7 @@ impl Track {
     /// An item without an effect of its own followed its folder from one path to another.
     pub fn followed(&self, from: &Path, now: &Path) {
         let mut state = self.lock();
-        if state.before(now) == now {
+        if state.before(now, Meant::Now) == now {
             state.insert(Tracked {
                 id: None,
                 effect: Effect::Moved {
@@ -97,7 +106,6 @@ impl Track {
                 },
                 settled: true,
                 earlier: false,
-                fresh: false,
             });
         }
     }
@@ -118,7 +126,7 @@ impl Track {
             return None;
         };
         let state = self.lock();
-        let item = state.items.get(from).filter(|item| !item.settled)?;
+        let item = state.get(from, Meant::Now).filter(|item| !item.settled)?;
         let earlier = state.instead.get(&item.id?).into_iter().flatten();
         let mut same = earlier.filter(|(_, place)| place == to);
         if let Some((id, _)) = same.next() {
@@ -132,12 +140,14 @@ impl Track {
     /// Ends a round.
     pub fn end_round(&self) {
         let mut state = self.lock();
-        state.items.values_mut().for_each(|item| item.fresh = false);
+        for item in std::mem::take(&mut state.fresh).into_values() {
+            state.insert(item);
+        }
     }
 
     /// Forgets an item, and returns its effect if that is not settled.
     pub fn take(&self, now: &Path) -> Option<u64> {
-        let tracked = self.lock().items.remove(now)?;
+        let tracked = self.lock().remove(now, Meant::Now)?;
         tracked.id.filter(|_| !tracked.settled)
     }
 
@@ -172,6 +182,7 @@ impl Track {
     /// Settles what is still open, and keeps only items for which `again` says that something
     /// may happen to them in another attempt.
     pub fn close(&self, recorder: &dyn Recorder, again: impl Fn(&Path) -> bool) {
+        self.end_round();
         let mut state = self.lock();
         let open = state.items.values_mut().filter(|item| !item.settled);
         let mut settled: Results = open
@@ -202,11 +213,20 @@ impl Track {
     /// Translates results that say what happened from one name to the next one into what they
     /// mean for the operation.
     pub fn settle(&self, results: &[(u64, Option<Effect>)]) -> Results {
+        self.translate(results, Meant::Now)
+    }
+
+    /// As [`Track::settle`], for the moves of a round itself, which take effect together.
+    pub fn settle_round(&self, results: &[(u64, Option<Effect>)]) -> Results {
+        self.translate(results, Meant::AtFirst)
+    }
+
+    fn translate(&self, results: &[(u64, Option<Effect>)], meant: Meant) -> Results {
         let mut state = self.lock();
         let mut all = Vec::with_capacity(results.len());
         for (id, effect) in results {
             match effect {
-                Some(effect) => state.settle(*id, effect.clone(), &mut all),
+                Some(effect) => state.settle(*id, effect.clone(), meant, &mut all),
                 None => all.push((*id, None)),
             }
         }
@@ -238,6 +258,24 @@ impl State {
         }
     }
 
+    /// The item with this path.
+    fn get(&self, path: &Path, meant: Meant) -> Option<&Tracked> {
+        let fresh = self.fresh.get(path).filter(|_| meant == Meant::Now);
+        fresh.or_else(|| self.items.get(path))
+    }
+
+    fn remove(&mut self, path: &Path, meant: Meant) -> Option<Tracked> {
+        let fresh = match meant {
+            Meant::Now => self.fresh.remove(path),
+            Meant::AtFirst => None,
+        };
+        fresh.or_else(|| self.items.remove(path))
+    }
+
+    fn insert_fresh(&mut self, item: Tracked) {
+        self.fresh.insert(place(&item.effect).to_owned(), item);
+    }
+
     fn insert(&mut self, item: Tracked) {
         let now = place(&item.effect).to_owned();
         for folder in now.ancestors().skip(1) {
@@ -250,12 +288,12 @@ impl State {
 
     /// Where an item was before the operation, or, if an earlier attempt gave it its name, before
     /// this one.
-    fn before(&self, now: &Path) -> PathBuf {
-        if self.items.is_empty() {
+    fn before(&self, now: &Path, meant: Meant) -> PathBuf {
+        if self.items.is_empty() && self.fresh.is_empty() {
             return now.to_owned();
         }
         let found = now.ancestors().find_map(|above| {
-            let item = self.items.get(above)?;
+            let item = self.get(above, meant)?;
             match &item.effect {
                 Effect::Moved { .. } if item.earlier && above == now => Some(now.to_owned()),
                 Effect::Moved { from, .. } => {
@@ -269,8 +307,8 @@ impl State {
 
     /// An item gets another name than the one it was tracked with, so that its effect until
     /// then is part of another one.
-    fn leave(&mut self, now: &Path) -> Option<(u64, Option<Effect>)> {
-        let item = self.items.remove(now)?;
+    fn leave(&mut self, now: &Path, meant: Meant) -> Option<(u64, Option<Effect>)> {
+        let item = self.remove(now, meant)?;
         item.id.filter(|_| !item.earlier).map(|id| (id, None))
     }
 
@@ -290,27 +328,27 @@ impl State {
         }
     }
 
-    fn settle(&mut self, id: u64, effect: Effect, results: &mut Results) {
+    fn settle(&mut self, id: u64, effect: Effect, meant: Meant, results: &mut Results) {
         let effect = match effect {
             Effect::Moved { from, to, stamp } => {
                 self.note(&from, Some(&to));
                 self.moved.insert(from.clone(), to.clone());
                 if stamp.items != 1 || stamp == Stamp::empty_folder() {
-                    self.homes.insert(to.clone(), self.before(&from));
+                    let before = self.before(&from, meant);
+                    self.homes.insert(to.clone(), before);
                 }
                 let mut arrived = Tracked {
                     id: Some(id),
                     effect: Effect::Moved {
-                        from: self.before(&from),
+                        from: self.before(&from, meant),
                         to: to.clone(),
                         stamp,
                     },
                     settled: true,
                     earlier: false,
-                    fresh: false,
                 };
-                if self.is_new(&from)
-                    && let Some(mut new) = self.items.remove(&from)
+                if self.is_new(&from, meant)
+                    && let Some(mut new) = self.remove(&from, meant)
                 {
                     // Still new, whatever its name was in between.
                     results.push((id, None));
@@ -320,23 +358,26 @@ impl State {
                         ..new
                     };
                 }
-                results.extend(self.leave(&from));
+                results.extend(self.leave(&from, meant));
                 results.extend(arrived.id.map(|id| (id, Some(arrived.effect.clone()))));
                 if !self.later.is_empty() && self.is_moved_later(&to) {
-                    self.insert(arrived);
+                    match meant {
+                        Meant::Now => self.insert(arrived),
+                        Meant::AtFirst => self.insert_fresh(arrived),
+                    }
                 }
                 return;
             }
             Effect::FolderRemoved { path, attributes } => {
                 // Its contents went one by one.
                 self.note(&path, None);
-                if self.is_new(&path) {
-                    let new = self.items.remove(&path).and_then(|new| new.id);
+                if self.is_new(&path, meant) {
+                    let new = self.remove(&path, meant).and_then(|new| new.id);
                     results.extend([Some(id), new].into_iter().flatten().map(|id| (id, None)));
                     return;
                 }
-                let before = self.before(&path);
-                results.extend(self.leave(&path));
+                let before = self.before(&path, meant);
+                results.extend(self.leave(&path, meant));
                 Effect::FolderRemoved {
                     path: before,
                     attributes,
@@ -349,7 +390,7 @@ impl State {
             } => {
                 // The original could not be deleted.
                 self.note(&source, Some(&path));
-                let source = Some(self.before(&source));
+                let source = Some(self.before(&source, meant));
                 Effect::Created {
                     path,
                     source,
@@ -358,7 +399,7 @@ impl State {
             }
             // Something that was in the way.
             Effect::Recycled { path, bin } => {
-                let mut before = self.before(&path);
+                let mut before = self.before(&path, meant);
                 if before == path {
                     let home = path.ancestors().skip(1).find_map(|above| {
                         let home = self.homes.get(above)?;
@@ -376,8 +417,8 @@ impl State {
     }
 
     /// Whether this operation created the folder.
-    fn is_new(&self, now: &Path) -> bool {
-        let item = self.items.get(now);
+    fn is_new(&self, now: &Path, meant: Meant) -> bool {
+        let item = self.get(now, meant);
         item.is_some_and(|item| matches!(item.effect, Effect::Created { .. }))
     }
 
@@ -387,9 +428,9 @@ impl State {
         }
         let inside: Vec<PathBuf> = self
             .items
-            .iter()
-            .filter(|(now, item)| !item.fresh && *now != from && now.starts_with(from))
-            .map(|(now, _)| now.clone())
+            .keys()
+            .filter(|now| *now != from && now.starts_with(from))
+            .cloned()
             .collect();
         for now in inside {
             let (Some(mut item), Ok(below)) = (self.items.remove(&now), now.strip_prefix(from))

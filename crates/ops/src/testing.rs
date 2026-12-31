@@ -22,6 +22,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 /// A folder of its own for each test, with a recycle bin and a journal beside it.
 pub struct Place {
@@ -76,6 +77,15 @@ impl Place {
 
     pub fn disk(&self) -> Arc<Faulty<Real>> {
         self.failing(0, Fault::Crash)
+    }
+
+    /// One that needs that long to rename something.
+    pub fn slow(&self, delay: Duration) -> Arc<Faulty<Real>> {
+        Arc::new(
+            Faulty::new(self.real(), 0, Fault::Crash)
+                .quick()
+                .slow(delay),
+        )
     }
 
     /// One that can fill up or disappear.
@@ -314,7 +324,7 @@ pub fn attempt(
         disk,
         journal,
         step,
-        asking(step, rest),
+        &asking(step, rest),
         &control,
         None,
     )
@@ -329,6 +339,17 @@ pub fn attempt_agreed(
 ) -> (Result<Vec<ErrorInfo>>, Notes) {
     let control = Arc::new(Control::new(Arc::default()));
     let conflicts = asking(Step::Do, Some(Resolution::Replace)).agreed();
+    carry_out(work, disk, journal, Step::Do, &conflicts, &control, None)
+}
+
+/// Carries something out while a test decides about the conflicts.
+pub fn attempt_deciding(
+    work: &mut dyn Work,
+    disk: &Faulty<Real>,
+    journal: &Journal,
+    conflicts: &Conflicts,
+) -> (Result<Vec<ErrorInfo>>, Notes) {
+    let control = Arc::new(Control::new(Arc::default()));
     carry_out(work, disk, journal, Step::Do, conflicts, &control, None)
 }
 
@@ -345,7 +366,7 @@ pub fn cancelled(work: &mut dyn Work, disk: &Faulty<Real>, journal: &Journal) ->
     let control = Arc::new(Control::new(Arc::default()));
     let cancel = Some(control.clone());
     let conflicts = asking(Step::Do, None);
-    let (result, notes) = carry_out(work, disk, journal, Step::Do, conflicts, &control, cancel);
+    let (result, notes) = carry_out(work, disk, journal, Step::Do, &conflicts, &control, cancel);
     assert_eq!(result.unwrap_err().code, ErrorCode::Cancelled);
     notes
 }
@@ -367,7 +388,7 @@ pub fn cancelled_at(
         disk,
         journal,
         step,
-        asking(step, rest),
+        &asking(step, rest),
         &control,
         None,
     )
@@ -378,7 +399,7 @@ fn carry_out(
     disk: &Faulty<Real>,
     journal: &Journal,
     step: Step,
-    conflicts: Conflicts,
+    conflicts: &Conflicts,
     control: &Control,
     cancel: Option<Arc<Control>>,
 ) -> (Result<Vec<ErrorInfo>>, Notes) {
@@ -408,7 +429,7 @@ fn carry_out(
         control,
         recorder: &recorder,
         watch: &notes,
-        conflicts: &conflicts,
+        conflicts,
     });
     room.close();
     notes.skipped.store(control.skipped(), Ordering::Relaxed);

@@ -30,6 +30,8 @@ use gf_contracts::{ErrorCode, ErrorInfo};
 use gf_runtime::Result;
 use queue::Queue;
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -229,6 +231,10 @@ struct Item {
     both: Option<PathBuf>,
     /// The source was deleted while the user was asked.
     gone: bool,
+    /// The name belongs to another source, which stays.
+    meets_source: bool,
+    /// Until everything else was done, so that such a source could leave.
+    waited: bool,
     /// Items and bytes for which it stands, once they are counted.
     weight: Option<(i64, i64)>,
     share: Share,
@@ -253,6 +259,8 @@ impl Item {
             repeats: 0,
             both: None,
             gone: false,
+            meets_source: false,
+            waited: false,
             weight: None,
             share: Share::default(),
         }
@@ -302,6 +310,9 @@ struct Run<'a> {
     /// Hashes of the names whose items are being replaced.
     replacing: Mutex<HashSet<u64>>,
     replaced: Condvar,
+    /// What was added to the work that is known.
+    items: AtomicI64,
+    bytes: AtomicI64,
     over: AtomicBool,
     /// Only finds out what the user decides. What fails then, or has nothing to do, gets its turn
     /// later, and counts then.
@@ -358,6 +369,21 @@ impl<'a> Transfer<'a> {
         paths.find_map(|path| deleted.get(path).copied())
     }
 
+    /// Whether a name belongs to a copy that this operation has not completed.
+    fn is_temporary(&self, name: &OsStr) -> bool {
+        name.to_string_lossy().starts_with(self.recorder.prefix())
+    }
+
+    /// Whether an item is not there any more. A drive that is gone tells nothing about its items.
+    fn is_gone(&self, path: &Path) -> bool {
+        let folder = path.parent().unwrap_or(path);
+        let gone = |path| {
+            let facts = self.disk.facts(path);
+            facts.is_err_and(|e| e.kind() == ErrorKind::NotFound)
+        };
+        gone(path) && self.disk.facts(folder).is_ok()
+    }
+
     /// Whether the sources go away.
     fn moving(&self) -> bool {
         self.mode != Mode::Copy
@@ -401,6 +427,11 @@ impl<'a> Transfer<'a> {
     /// whose failures are tried again.
     pub fn run(&self, entries: Vec<Entry>, folders: Vec<Opened>) -> Outcome {
         let run = Run::new(self);
+        let done = || {
+            let control = self.control;
+            (control.items() as i64, control.bytes() as i64)
+        };
+        let before = done();
         let folders = std::thread::scope(|scope| {
             // Lets the threads end, also when this one panics.
             let closing = Closing(&run);
@@ -413,6 +444,9 @@ impl<'a> Transfer<'a> {
             walk.clear_the_way();
             walk.go();
             drop(closing);
+            // The copies are complete now, and every folder was counted when it was opened.
+            let now = done();
+            walk.count_again(now.0 - before.0, now.1 - before.1);
             walk.finish()
         });
         Outcome {
@@ -474,6 +508,8 @@ impl<'a> Run<'a> {
             large: Mutex::default(),
             replacing: Mutex::default(),
             replaced: Condvar::new(),
+            items: AtomicI64::new(0),
+            bytes: AtomicI64::new(0),
             over: AtomicBool::new(false),
             only_asks: false,
         }
@@ -482,6 +518,12 @@ impl<'a> Run<'a> {
     /// Adds to the work that is known, see [`Watch::total`].
     fn total(&self, item: &Item, items: i64, bytes: i64) {
         item.share.fetch_add(bytes, Ordering::Relaxed);
+        self.count(items, bytes);
+    }
+
+    fn count(&self, items: i64, bytes: i64) {
+        self.items.fetch_add(items, Ordering::Relaxed);
+        self.bytes.fetch_add(bytes, Ordering::Relaxed);
         self.with.watch.total(items, bytes);
     }
 
@@ -500,7 +542,7 @@ impl<'a> Run<'a> {
             let free = |wanted: &Path, folder: bool| self.free_name(wanted, folder, &mut 2);
             let renewed = with.conflicts.renew(with.disk, free);
             if renewed.bytes != 0 {
-                with.watch.total(0, renewed.bytes);
+                self.count(0, renewed.bytes);
             }
             if renewed.changed {
                 with.watch.conflicts();
@@ -580,6 +622,9 @@ impl<'a> Run<'a> {
             }
             // What cannot be read is reported when its turn comes.
             for (name, facts) in self.with.disk.list(&folder).unwrap_or_default() {
+                if self.with.is_temporary(&name) {
+                    continue;
+                }
                 sum = (sum.0 + 1, sum.1 + bytes(&facts));
                 if facts.is_folder() {
                     folders.push(folder.join(name));
@@ -643,8 +688,19 @@ impl<'a> Run<'a> {
 
     /// The name was free a moment ago and is taken now.
     fn look_again(&self, mut item: Item) {
+        let with = self.with;
         item.tries += 1;
         item.probe = true;
+        if item.tries > 3
+            && with.exact.is_none()
+            && !with.conflicts.is_silent()
+            && with.disk.facts(&item.target).is_ok()
+        {
+            // Another item each time, about which only the user can decide.
+            item.tries = 0;
+            item.decision = None;
+            item.alone = true;
+        }
         if item.tries > 3 {
             let error = ErrorInfo::new(ErrorCode::AlreadyExists).at(shown(&item.target));
             self.fail(item, error);

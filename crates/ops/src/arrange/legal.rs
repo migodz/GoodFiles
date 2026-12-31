@@ -1,7 +1,7 @@
 //! Finds plans that cannot be carried out, before anything is changed.
 
 use super::{List, Relocation};
-use crate::disk::Disk;
+use crate::disk::{Disk, ItemKind};
 use crate::names::{self, folders, key};
 use crate::paths::shown;
 use gf_contracts::{ErrorCode, ErrorInfo};
@@ -30,8 +30,41 @@ pub(super) fn problems(disk: &dyn Disk, list: &List) -> Vec<ErrorInfo> {
             errors.push(error.at(shown(from)));
         }
     }
+    errors.extend(below_files(disk, list));
     let folders: Vec<&Path> = list.folders.iter().map(|(path, _)| &**path).collect();
     errors.extend(contradictions(&folders, &list.moves));
+    errors
+}
+
+/// New places in something that will be a file. An item in the place itself may be a folder, but
+/// not the one that takes its name.
+fn below_files(disk: &dyn Disk, list: &List) -> Vec<ErrorInfo> {
+    let path_key = |path: &Path| key(path.as_os_str());
+    let arriving = list.moves.iter().map(|m| (path_key(&m.to), &*m.from));
+    let arriving: HashMap<Vec<u16>, &Path> = arriving.collect();
+    // By folder, whether that is or is in a file.
+    let mut known: HashMap<Vec<u16>, bool> = HashMap::new();
+    let mut in_file = |place: &Path| {
+        let place = path_key(place);
+        let mut above = folders(&place).peekable();
+        let Some(folder) = above.peek().map(|folder| folder.to_vec()) else {
+            return false;
+        };
+        *known.entry(folder).or_insert_with(|| {
+            // The innermost one that is new decides.
+            let from = above.find_map(|folder| arriving.get(folder));
+            let facts = from.and_then(|from| disk.facts(from).ok());
+            facts.is_some_and(|facts| facts.kind == ItemKind::File)
+        })
+    };
+    let refuse = |path: &Path| ErrorInfo::new(ErrorCode::NotAFolder).at(shown(path));
+    let mut errors = vec![];
+    for Relocation { from, to } in &list.moves {
+        errors.extend(in_file(to).then(|| refuse(from)));
+    }
+    for (path, _) in &list.folders {
+        errors.extend(in_file(path).then(|| refuse(path)));
+    }
     errors
 }
 

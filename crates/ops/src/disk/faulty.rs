@@ -9,6 +9,7 @@ use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 /// What happens at one step.
 #[derive(Clone, Copy)]
@@ -38,6 +39,8 @@ pub struct Faulty<D> {
     unnumbered: bool,
     /// Flushes are only noted.
     quick: bool,
+    /// How long it takes to rename something.
+    delay: Option<Duration>,
     /// Files in here cannot be deleted.
     kept: Option<PathBuf>,
     /// Nothing can be renamed to a name in here, except for temporary ones.
@@ -117,6 +120,7 @@ impl<D: Disk> Faulty<D> {
             purges: false,
             unnumbered: false,
             quick: false,
+            delay: None,
             kept: None,
             closed: None,
             poor: None,
@@ -165,6 +169,11 @@ impl<D: Disk> Faulty<D> {
     /// Does not wait for the real drive, whose memory survives a crash that is only pretended.
     pub fn quick(mut self) -> Self {
         self.quick = true;
+        self
+    }
+
+    pub fn slow(mut self, delay: Duration) -> Self {
+        self.delay = Some(delay);
         self
     }
 
@@ -416,6 +425,9 @@ impl<D: Disk> Disk for Faulty<D> {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.step()?;
+        if let Some(delay) = self.delay {
+            std::thread::sleep(delay);
+        }
         self.same_drive(from, to)?;
         let temporary = to.file_name().is_some_and(crate::names::is_temporary);
         if self.closed.as_deref() == to.parent() && self.closed.is_some() && !temporary {
