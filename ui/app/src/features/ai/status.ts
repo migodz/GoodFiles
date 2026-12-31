@@ -12,20 +12,21 @@ interface State {
 export const useAi = create<State>(() => ({ status: null, unavailable: false }));
 
 let news = 0;
-const receive = (status: AiStatus): void => {
+/** Also for the answers of commands that change it. */
+export const receiveAiStatus = (status: AiStatus): void => {
   news += 1;
   useAi.setState({ status, unavailable: false });
 };
 
-// For as long as the application runs, once a page has needed it.
-on("ai.statusChanged", receive);
+// For as long as the application runs.
+on("ai.statusChanged", receiveAiStatus);
 
 export async function readAiStatus(): Promise<void> {
   const before = news;
   try {
     const status = await call("ai.status");
     // What has arrived in the meantime is newer.
-    if (news === before) receive(status);
+    if (news === before) receiveAiStatus(status);
   } catch (error) {
     // What was known before is still the best answer.
     if (useAi.getState().status) return;

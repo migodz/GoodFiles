@@ -1,14 +1,16 @@
 import type { AiStatus, CloudModel, LocalModel } from "@goodfiles/contracts";
 import { Translator } from "@goodfiles/i18n";
-import { beforeEach, expect, test } from "vitest";
+import { beforeEach, expect, test, vi } from "vitest";
 import { connect, type Transport } from "../../core/bridge";
 import { installFeatures } from "../../core/feature";
 import { useNotices } from "../../core/notice";
 import { loadSettings, useSettings } from "../../core/settings";
+import { useDialogs } from "./dialogs";
 import feature from "./index";
 import en from "./messages/en.json";
 import zh from "./messages/zh-CN.json";
-import { chooseModel, failureOf, localText, serviceName } from "./model";
+import { chooseModel, failureOf, localText } from "./model";
+import { serviceName } from "./service";
 import { useAi } from "./status";
 
 const chinese = new Translator("zh-CN", zh);
@@ -146,11 +148,23 @@ test("nothing is said when nothing had to be asked again", async () => {
   expect(notices()).toEqual([]);
 });
 
-test("a cloud model that is not set up cannot be chosen", async () => {
+test("a cloud model that is not set up is chosen once it has been", async () => {
   await start({ "ai.model": "local" }, status({}));
-  await chooseModel("cloud");
+  const answered = async (saved: boolean) => {
+    const chosen = chooseModel("cloud");
+    await vi.waitFor(() => expect(useDialogs.getState().setup).not.toBeNull());
+    expect(requests).toEqual([]);
+    if (saved) useAi.setState({ status: status({ cloud }) });
+    useDialogs.getState().setup?.close(saved);
+    await settled();
+    return chosen;
+  };
+  await answered(false);
   expect(requests).toEqual([]);
   expect(useSettings.getState()["ai.model"]).toBe("local");
+  void answered(true);
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]?.params).toEqual({ values: { "ai.model": "cloud" } });
 });
 
 test("going back to the local model keeps the permissions", async () => {

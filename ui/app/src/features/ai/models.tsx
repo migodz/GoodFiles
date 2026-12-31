@@ -10,9 +10,10 @@ import { useSetting } from "../../core/settings";
 import { SettingsGroup } from "../settings/rows";
 import { useSuccessor } from "../settings/successor";
 import { TextButton } from "../settings/text-button";
-import { openCloudSetup } from "./cloud-setup";
-import { chooseModel, failureOf, localText, serviceName } from "./model";
+import { openCloudSetup } from "./dialogs";
+import { chooseModel, failureOf, localText } from "./model";
 import css from "./models.module.css";
+import { serviceName } from "./service";
 import { readAiStatus, useAi } from "./status";
 
 export function Models() {
@@ -61,7 +62,7 @@ function Card({ place, icon: Glyph, status, actions, children }: CardProps) {
         name="ai.model"
         className={css.input}
         checked={chosen}
-        onChange={() => enabled && void chooseModel(place)}
+        onChange={() => enabled && void chooseModel(place).catch(showError)}
         aria-labelledby={`${name}.name`}
         aria-describedby={enabled ? `${name}.note ${name}.status` : undefined}
         aria-disabled={!enabled || undefined}
@@ -197,15 +198,15 @@ function CloudStatus() {
 
 function CloudActions() {
   const { t } = useText();
+  const known = useAi(({ status }) => status !== null);
   const enabled = useSetting<boolean>("ai.enabled");
-  if (!openCloudSetup) return null;
-  const open = openCloudSetup;
+  if (!known) return null;
   return (
     <span className={css.actions}>
       <TextButton
         reason={enabled ? undefined : t("ai.unavailable.off")}
         describedBy="ai.cloud.name"
-        onClick={() => void open().catch(showError)}
+        onClick={() => void openCloudSetup().catch(showError)}
       >
         {t("ai.cloud.setUp")}
       </TextButton>
