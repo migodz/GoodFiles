@@ -67,7 +67,11 @@ const stored = (): Record<string, unknown> => JSON.parse(sessionStorage.getItem(
 
 export default {
   "settings.get": () => ({
-    values: { ...(EVERY.includes(startParams.state ?? "") && everySetting), ...stored() },
+    values: {
+      ...(!startParams.onboarding && { "onboarding.done": true }),
+      ...(EVERY.includes(startParams.state ?? "") && everySetting),
+      ...stored(),
+    },
   }),
   // Kept until the tab of the browser is closed, so that a reload works like a new start.
   "settings.set": ({ values }) => {

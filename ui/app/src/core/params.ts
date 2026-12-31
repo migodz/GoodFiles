@@ -26,6 +26,8 @@ export const startParams = {
   place: placeIn(params),
   /** Opens the settings at a section, for example `settings.appearance`. */
   settings: params.get("settings"),
+  /** Shows the first use, from this step on. Only with sample data. */
+  onboarding: Number(params.get("onboarding") ?? 0),
   /** Read by the sample data of each feature, for example `loading`, `empty` or `error`. */
   state: params.get("state"),
   /** Number of rows in the sample folder. */

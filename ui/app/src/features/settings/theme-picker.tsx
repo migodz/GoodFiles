@@ -54,7 +54,7 @@ const PLACES = [26, 20, 30, 22, 26];
 const FILES = [46, 34, 52, 28];
 
 /** The window in small, in the colours of that theme. */
-function Picture({ theme, half }: { theme: "light" | "dark"; half?: boolean }) {
+export function Picture({ theme, half }: { theme: "light" | "dark"; half?: boolean }) {
   return (
     <span className={css.picture} data-half={half && theme} style={paint(theme)} aria-hidden="true">
       <span className={css.sidebar}>

@@ -6,6 +6,10 @@ import { showError } from "./notice";
 /** Default values of every feature, overlaid with what is stored. */
 export const useSettings = create<Record<string, unknown>>(() => ({}));
 
+let empty = false;
+/** Whether nothing at all was stored when the application started, as the first time. */
+export const nothingStored = (): boolean => empty;
+
 /** Settings with changes that have not been answered: what is stored, as far as is known. */
 const saving = new Map<string, { stored: unknown; waiting: number; newest: number }>();
 
@@ -26,6 +30,7 @@ export async function loadSettings(): Promise<void> {
     follow({ ...values, ...Object.fromEntries(reset.map((key) => [key, defaults[key]])) }),
   );
   const { values } = await call("settings.get");
+  empty = Object.keys(values).length === 0;
   useSettings.setState(values);
 }
 
