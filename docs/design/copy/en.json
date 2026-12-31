@@ -1930,7 +1930,7 @@
   "error.imageChanged": "Can’t save “{name}”. The file changed. Reloading discards your edits.",
   "error.imageChangedAction": "Reload",
   "dialog.clearOriginals.title": "Clear original images?",
-  "dialog.clearOriginals.description": "{count, plural, one {# original image} other {# original images}} will be permanently deleted, freeing up {size}. Your edited images aren’t affected, but you can no longer revert them.",
+  "dialog.clearOriginals.description": "{count, plural, one {# original image} other {# original images}} will be permanently deleted, freeing up {size}. Your edited images aren’t affected, but you can no longer revert them or undo earlier image edits.",
   "dialog.clearOriginals.confirm": "Clear originals",
   "settings.preview.originals.title": "Original images",
   "settings.preview.originals.description": "Lets you revert edited images at any time. The last 20 image edits can be undone until the app closes.",
@@ -1941,8 +1941,12 @@
   "error.imageRevertFailed": "Can’t revert “{name}” to the original. Check whether the file is read-only or open in another app.",
   "error.originalSaveFailed": "Can’t save the original as a copy. Check the disk space and your access to the folder.",
   "error.originalCleared": "Can’t save this edit. The original image was cleared. Reload to start from the current image.",
-  "image.rotateUnavailable": "Images in this format can’t be changed directly. Rotate it in Crop, then save a copy.",
+  "image.rotateUnavailable": "This image format can’t be changed directly. Rotate the image in Crop, then save a copy.",
   "toast.imagesNotRotated": "{count, plural, one {# image} other {# images}} not rotated. Images in this format can’t be changed directly.",
   "settings.preview.originals.usageFailed": "Can’t read the size",
-  "common.unreadable": "Can’t be read"
+  "common.unreadable": "Can’t be read",
+  "error.imageMissing": "Can’t save “{name}”. It was moved or deleted.",
+  "undo.imageLabel": "Undo image edit",
+  "undo.imageUndone": "Undid edit of {count, plural, one {# image} other {# images}}",
+  "undo.imageRedone": "Redid edit of {count, plural, one {# image} other {# images}}"
 }

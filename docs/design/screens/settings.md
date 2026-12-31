@@ -120,7 +120,7 @@
 | 索引位置的开关 | 该位置包含在另一个已启用的位置中 | “此文件夹随“{location}”编入索引。”（`settings.unavailable.indexedWithin`） |
 | “重建索引” | 没有已启用并且已连接的位置 | “需要先启用并连接索引位置。”（`settings.unavailable.noIndexLocation`） |
 | “清除缓存” | 缓存用量为 0 | “没有可清除的缓存。”（`settings.unavailable.cacheEmpty`） |
-| “保留的原图”的“清除…” | 没有保留的原图 | “没有可清除的原图。”（`settings.unavailable.originalsEmpty`） |
+| “保留的原图”的“清除…” | 没有保留的原图，或读取用量失败。读取完成前不显示工具提示 | “没有可清除的原图。”（`settings.unavailable.originalsEmpty`），读取失败时为“无法读取用量”（`settings.preview.originals.usageFailed`） |
 | “键盘快捷键”页的“恢复默认” | 当前为默认方案，且没有自定义内容 | “快捷键均为默认设置。”（`settings.unavailable.shortcutsDefault`） |
 | “自动更新”“更新渠道”“检查更新” | 更新由组织的管理员管理 | “更新由系统管理员管理。”（`settings.unavailable.managedUpdates`） |
 
@@ -381,7 +381,7 @@
 ### 数据
 
 - 文件类型的说明列出该类文件的预览内容，不随文件变化。
-- 保留的原图的数量与用量在进入本页时读取，格式为“{count} 张，{size}”（`settings.preview.originals.usage`），读取完成前不显示，没有原图时同样不显示。读取失败时显示“无法读取用量”（`settings.preview.originals.usageFailed`）。
+- 保留的原图的数量与用量在进入本页时读取，格式为“{count} 张，{size}”（`settings.preview.originals.usage`），读取完成前不显示，没有原图时同样不显示。读取失败时显示“无法读取用量”（`settings.preview.originals.usageFailed`），重新进入本页时再次读取。
 - 缓存用量来自 `media.cacheInfo`，进入本页时读取，格式为“{used}，上限 {limit}”（`settings.preview.cache.usage`）。读取完成前不显示用量，容量条只显示底轨。
 
 ### 状态与操作

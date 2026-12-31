@@ -1930,7 +1930,7 @@
   "error.imageChanged": "“{name}”已被更改，编辑未保存。重新载入将放弃当前的编辑。",
   "error.imageChangedAction": "重新载入",
   "dialog.clearOriginals.title": "清除保留的原图？",
-  "dialog.clearOriginals.description": "{count} 张原图将永久删除，释放 {size} 空间。编辑后的图片不受影响，但删除后无法还原为原图。",
+  "dialog.clearOriginals.description": "{count} 张原图将永久删除，释放 {size} 空间。编辑后的图片不受影响，但删除后无法还原为原图，也不能撤销此前的图片编辑。",
   "dialog.clearOriginals.confirm": "清除原图",
   "settings.preview.originals.title": "保留的原图",
   "settings.preview.originals.description": "可随时将编辑后的图片还原为原图。图片编辑可撤销最近 20 次，撤销记录在应用退出后清除。",
@@ -1944,5 +1944,9 @@
   "image.rotateUnavailable": "不能直接更改此格式的图片。可在“裁剪”中旋转，然后另存为副本。",
   "toast.imagesNotRotated": "{count} 张图片未旋转，不能直接更改此类格式的图片。",
   "settings.preview.originals.usageFailed": "无法读取用量",
-  "common.unreadable": "无法读取"
+  "common.unreadable": "无法读取",
+  "error.imageMissing": "“{name}”已被移动或删除，编辑无法保存。",
+  "undo.imageLabel": "撤销图片编辑",
+  "undo.imageUndone": "已撤销对 {count} 张图片的编辑",
+  "undo.imageRedone": "已重做对 {count} 张图片的编辑"
 }
