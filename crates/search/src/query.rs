@@ -860,6 +860,11 @@ mod tests {
             assert!(!rest.contains(&"d.txt".into()) && rest.contains(&"a.txt".into()));
             assert_eq!(search("标签:重要、紧急"), ["a.txt"]);
         }
+        // The folder can also be in another store, and the items of a tag nowhere.
+        let other = store_of(&full("其他"), &["深圳/s.txt"]);
+        let both = |text| found(&[&store, &other], text, &SearchFilters::default());
+        assert_eq!(both("位置：深圳、旧版"), ["s.txt"]);
+        assert_eq!(search("标签：待审核、旧版"), Vec::<String>::new());
         // Names, because there is no such tag or folder.
         assert_eq!(search("标签：甲、乙"), ["标签：甲、乙.txt"]);
         let names = ["位置：天津、重庆 2.txt", "位置：天津、重庆.txt"];

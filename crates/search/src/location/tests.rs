@@ -751,7 +751,7 @@ fn the_first_moments_belong_to_the_user_but_not_for_ever() {
 
 #[test]
 fn the_user_goes_first() {
-    let share = (processors() / 4).max(1);
+    let share = share();
     let mut pace = Pace::default();
     assert_eq!(pace.readers(Duration::from_secs(1), None), share);
     assert_eq!(pace.readers(Duration::ZERO, None), 0);

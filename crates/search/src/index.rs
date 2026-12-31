@@ -1,7 +1,7 @@
 //! The locations that are indexed, and what the user has set for them.
 
 use crate::crawl::{Excluded, Job, crawl, lock};
-use crate::location::{Location, Setup, State, Times, first_effort};
+use crate::location::{Location, Setup, State, Times, first_effort, share};
 use crate::paths::{absolute, covers, is_same};
 use crate::store::{ROOT, Store};
 use gf_contracts::search::{
@@ -417,7 +417,8 @@ fn minutes(path: &str, excluded: &Excluded, cancel: &CancelToken) -> Option<u32>
         if cancel.is_cancelled() || began.elapsed() >= TIME {
             enough.cancel();
         }
-        usize::MAX
+        // As when it is read later, or else the time would be wrong.
+        share()
     });
     if outcome.error.is_some() {
         return None;

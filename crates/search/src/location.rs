@@ -172,12 +172,7 @@ impl Pace {
         let (battery, _) = *self
             .battery
             .insert(known.unwrap_or_else(|| (disk::on_battery(), Instant::now())));
-        if battery {
-            1
-        } else {
-            // Not everything that keeps a window busy is known here.
-            (processors() / 4).max(1)
-        }
+        if battery { 1 } else { share() }
     }
 }
 
@@ -339,6 +334,12 @@ fn split(path: &str) -> (&str, &str) {
 
 fn processors() -> usize {
     std::thread::available_parallelism().map_or(4, Into::into)
+}
+
+/// How many threads may read while the user does nothing. Not everything that keeps a window busy
+/// is known here.
+pub fn share() -> usize {
+    (processors() / 4).max(1)
 }
 
 /// How a location is read of which nothing is known yet.
