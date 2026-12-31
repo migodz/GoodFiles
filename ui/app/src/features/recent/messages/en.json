@@ -26,7 +26,7 @@
   "recent.earlierThisYear": "Earlier this year",
   "recent.empty": "No recent files",
   "recent.emptyHint": "Files you open or edit will appear here.",
-  "recent.failed": "The recent files could not be read",
+  "recent.failed": "Can’t read recent files",
   "recent.failedHint": "Try again. If the problem remains, restart GoodFiles.",
   "recent.filesSummary": "Files, {count, plural, one {# item} other {# items}}",
   "recent.filter": "Filter",
