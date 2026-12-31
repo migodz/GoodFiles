@@ -401,6 +401,30 @@ fn unknown_files_are_read_when_they_are_text() {
     assert_eq!(collect_file("a.eml", mail), Ok(on(0, &["one", "two"])));
 }
 
+/// Whoever converts an old page to UTF-8 often leaves what it says about itself.
+#[test]
+fn a_mark_tells_more_about_the_encoding_than_the_page() {
+    let page = r#"<html><meta charset="gb2312"><table><tr><td>姓名</td><td>张三</td></tr>
+        </table></html>"#;
+    let mhtml = format!(
+        "MIME-Version: 1.0\r\nContent-Type: text/html; charset=\"gbk\"\r\n\r\n\u{FEFF}{page}"
+    );
+    let marked = format!("\u{FEFF}{page}");
+    let wide = |bytes: fn(u16) -> [u8; 2]| marked.encode_utf16().flat_map(bytes).collect();
+    let (little, big): (Vec<u8>, Vec<u8>) = (wide(u16::to_le_bytes), wide(u16::to_be_bytes));
+    for (name, contents) in [
+        ("a.html", marked.as_bytes()),
+        ("a.html", &little),
+        ("a.html", &big),
+        ("a.xls", marked.as_bytes()),
+        ("a.mht", mhtml.as_bytes()),
+    ] {
+        let found = collect_file(name, contents).unwrap();
+        let found: Vec<&str> = found.iter().map(|(text, _)| &**text).collect();
+        assert_eq!(found.join(" "), "姓名 张三", "{name}");
+    }
+}
+
 #[test]
 fn a_mail_without_the_line_that_says_so_is_recognised_by_its_name() {
     let mail = "From: a@example.com\r\nSubject: =?utf-8?B?5a2j5bqm?=\r\n\r\nPrices: 5\r\n";

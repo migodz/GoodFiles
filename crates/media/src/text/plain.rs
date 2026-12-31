@@ -46,10 +46,12 @@ fn decode_part(bytes: &[u8], known: Option<&'static Encoding>, is_end: bool) -> 
     {
         return contents;
     }
-    let encoding = known.unwrap_or_else(|| guess(bytes, SAMPLE, is_end));
-    // Follows a byte order mark if there is one.
+    // A mark tells more than what the format says, as in every browser.
+    let marked = Encoding::for_bom(bytes).map(|(encoding, _)| encoding);
+    let encoding = marked.or(known);
+    let encoding = encoding.unwrap_or_else(|| guess(bytes, SAMPLE, is_end));
     if encoding == GBK {
-        return Chinese::new().decode(bytes);
+        return Chinese::get().decode(bytes);
     }
     encoding.decode(bytes).0.into_owned()
 }
@@ -90,7 +92,7 @@ fn guess(bytes: &[u8], sample: usize, is_end: bool) -> &'static Encoding {
     }
     let sample = &bytes[first..bytes.len().min(first + sample)];
     // A few words are not enough for the detector, and one broken byte is too much for it.
-    if Chinese::new().is(sample) {
+    if Chinese::get().is(sample) {
         return GBK;
     }
     // The last line may end in the middle of a character.
@@ -262,6 +264,9 @@ mod tests {
         for (encoding, text) in [
             (EUC_KR, "파일 관리자는 검색을 지원합니다."),
             (EUC_KR, "새 폴더를 만들었습니다"),
+            (EUC_KR, "없음"),
+            (EUC_KR, "글자"),
+            (EUC_KR, "서울에서"),
             (WINDOWS_1251, "УДАЛЕННЫЕ ФАЙЛЫ"),
             (WINDOWS_1251, "Файл не найден"),
             (WINDOWS_1253, "ΔΙΑΧΕΙΡΙΣΗ ΑΡΧΕΙΩΝ"),
@@ -278,6 +283,15 @@ mod tests {
             "张伟的简历",
             "说明：请勿删除",
             "照片 (2)",
+            // Names, and words that have less common characters.
+            "王玲",
+            "李娜",
+            "张磊",
+            "刘丽华",
+            "陈浩宇",
+            "汉堡包",
+            "流畅",
+            "食堂",
         ] {
             assert_eq!(lines(&GBK.encode(text).0), [text]);
         }
