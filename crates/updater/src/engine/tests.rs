@@ -35,6 +35,8 @@ struct Server {
     requests: Mutex<Vec<(String, Instant)>>,
     /// Whether the thread was in background mode, for each request.
     modes: Mutex<Vec<bool>>,
+    /// The same, for the last part of a package that was read.
+    last_mode: Mutex<Option<bool>>,
 }
 
 impl Server {
@@ -153,7 +155,16 @@ impl Source for Package<'_> {
     fn read(&mut self, offset: u64, length: u64) -> io::Result<Box<dyn Read + '_>> {
         let package = self.0.answer(&self.1)?;
         let part = package[offset as usize..][..length as usize].to_vec();
-        Ok(Box::new(io::Cursor::new(part)))
+        Ok(Box::new(Part(&self.0.0, io::Cursor::new(part))))
+    }
+}
+
+struct Part<'a>(&'a Server, io::Cursor<Vec<u8>>);
+
+impl Read for Part<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        *self.0.last_mode.lock().unwrap() = Some(priority::is_background());
+        self.1.read(buffer)
     }
 }
 
@@ -520,6 +531,57 @@ fn a_cancelled_version_is_not_downloaded_by_itself_for_a_day() {
 
     session.updater.configure(settings(false));
     session.updater.configure(settings(true));
+    eventually(|| session.updater.status() == ready("1.1.0"));
+}
+
+#[test]
+fn every_cancelled_version_is_remembered() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    computer.server.release("1.2.0-preview.1", &KEY);
+    *computer.server.silent.lock().unwrap() = ".pkg";
+    let session = computer.start(true, SOON);
+    computer.server.wait_for("GoodFiles-1.1.0-");
+    session.updater.cancel();
+    assert_eq!(session.last(), available("1.1.0"));
+    session.updater.configure(preview(true));
+    computer.server.wait_for("GoodFiles-1.2.0-preview.1-");
+    session.updater.cancel();
+    eventually(|| session.updater.status() == available("1.2.0-preview.1"));
+
+    *computer.server.silent.lock().unwrap() = "";
+    session.updater.configure(settings(true));
+    eventually(|| session.updater.status() == available("1.1.0"));
+    assert!(session.reports.try_iter().count() > 0 && session.is_quiet());
+    assert_eq!(computer.server.downloads(), 2);
+    assert_eq!(computer.next(), None);
+
+    // Also after the user has changed their mind about the other one.
+    session.updater.configure(preview(true));
+    eventually(|| session.updater.status() == available("1.2.0-preview.1"));
+    session.updater.download();
+    eventually(|| session.updater.status() == ready("1.2.0-preview.1"));
+    session.updater.configure(settings(true));
+    eventually(|| session.updater.status() == available("1.1.0"));
+    assert_eq!(computer.server.downloads(), 3);
+}
+
+#[test]
+fn a_cancelled_version_that_is_asked_for_again_is_tried_again() {
+    let computer = Computer::new();
+    computer.server.release("1.1.0", &KEY);
+    *computer.server.silent.lock().unwrap() = ".pkg";
+    let retry = MOMENT;
+    let session = computer.start(true, Timing { retry, ..SOON });
+    computer.server.wait_for(".pkg");
+    session.updater.cancel();
+    assert_eq!(session.last(), available("1.1.0"));
+
+    *computer.server.offline.lock().unwrap() = ".pkg";
+    *computer.server.silent.lock().unwrap() = "";
+    let status = session.download();
+    assert!(matches!(status, Status::InstallFailed { .. }), "{status:?}");
+    *computer.server.offline.lock().unwrap() = "";
     eventually(|| session.updater.status() == ready("1.1.0"));
 }
 
@@ -1097,6 +1159,28 @@ fn only_an_automatic_preparation_runs_in_the_background() {
         }
         let modes = computer.server.modes.lock().unwrap().clone();
         assert_eq!(modes, [false, automatic], "the release, the package");
+    }
+}
+
+#[test]
+fn a_download_that_the_user_asks_for_meanwhile_leaves_the_background() {
+    if !priority::is_supported() {
+        return;
+    }
+    for is_asked in [false, true] {
+        let computer = Computer::new();
+        computer.server.release("1.1.0", &KEY);
+        *computer.server.silent.lock().unwrap() = ".pkg";
+        let session = computer.start(true, SOON);
+        computer.server.wait_for(".pkg");
+        if is_asked {
+            session.updater.download();
+        }
+        *computer.server.silent.lock().unwrap() = "";
+        eventually(|| session.updater.status() == ready("1.1.0"));
+        let last = *computer.server.last_mode.lock().unwrap();
+        assert_eq!(last, Some(!is_asked));
+        assert_eq!(computer.server.downloads(), 1, "the same download");
     }
 }
 
