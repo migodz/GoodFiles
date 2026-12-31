@@ -1,23 +1,15 @@
 //! Starts the application in the background when the user has turned the MCP server on.
 
+use crate::installation::starter;
 use serde_json::Value;
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::{fs, io};
 
 const TURNED_OFF: &str = "The MCP server of GoodFiles is turned off. Ask the user to turn it on in \
     GoodFiles under Settings > MCP server, then try again.";
 
 const NOT_RUNNING: &str = "GoodFiles is not running and could not be started from here. Ask the \
     user to open GoodFiles, then try again.";
-
-pub fn program() -> io::Result<PathBuf> {
-    let name = if cfg!(windows) {
-        "goodfiles.exe"
-    } else {
-        "goodfiles"
-    };
-    Ok(std::env::current_exe()?.with_file_name(name))
-}
 
 /// Does not wait until the application is ready.
 pub fn start() -> Result<(), String> {
@@ -33,8 +25,9 @@ pub fn start() -> Result<(), String> {
     if special {
         return Err(NOT_RUNNING.into());
     }
-    program()
-        .and_then(|program| {
+    std::env::current_exe()
+        .and_then(|own| {
+            let program = starter(&own);
             // Otherwise Windows shows a message about it.
             fs::metadata(&program)?;
             system::launch(&program, "--background")

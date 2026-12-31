@@ -1,5 +1,6 @@
 use super::*;
 use std::io::{BufRead, PipeReader, PipeWriter, pipe};
+use std::sync::Weak;
 use std::sync::mpsc::Sender;
 use std::thread::JoinHandle;
 
@@ -47,6 +48,8 @@ impl Fake {
 
 struct Client {
     link: Arc<Fake>,
+    /// Would keep the output open otherwise.
+    shared: Weak<Shared>,
     to: Option<PipeWriter>,
     from: BufReader<PipeReader>,
     server: Option<JoinHandle<io::Result<()>>>,
@@ -56,16 +59,19 @@ fn client(beat: Duration) -> Client {
     let (input, to) = pipe().unwrap();
     let (from, output) = pipe().unwrap();
     let link = Arc::new(Fake::default());
+    let shared = Arc::new(Shared {
+        link: link.clone(),
+        beat,
+        output: Mutex::new(Output::new(output)),
+    });
+    let weak = Arc::downgrade(&shared);
     let server = Server {
-        shared: Arc::new(Shared {
-            link: link.clone(),
-            beat,
-            output: Mutex::new(Output::new(output)),
-        }),
+        shared,
         session: None,
     };
     Client {
         link,
+        shared: weak,
         to: Some(to),
         from: BufReader::new(from),
         server: Some(thread::spawn(move || server.serve(input))),
@@ -614,7 +620,13 @@ fn a_batch_is_answered_as_a_whole() {
     assert_eq!(answer[0]["error"]["code"], INVALID_REQUEST);
     assert_eq!(client.ask(json!([ask(7, "ping")]))[0]["result"], json!({}));
 
-    // The limit for calls counts all of them.
+    // The limit for calls counts all of them, also cancelled ones that have not ended yet.
+    for _ in 0..500 {
+        if client.shared.upgrade().unwrap().output().threads == 0 {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
     let calls: Vec<_> = (0..=MOST_CALLS).map(|id| call(&id.to_string())).collect();
     client.send(json!(calls));
     client.send(json!(

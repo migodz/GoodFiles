@@ -1,5 +1,6 @@
 //! The connection to the running application, which starts it when necessary.
 
+use crate::installation::is_app_of;
 use crate::launch;
 use crate::pipe::{Address, Closer, Connection, Peer, Reader, Writer, connect};
 use crate::wire::{self, Caller, FromApp, ToApp, VERSION};
@@ -48,8 +49,9 @@ type Start = Box<dyn Fn() -> Result<(), String> + Send + Sync>;
 
 pub struct App {
     address: Address,
-    /// The only program that may answer; `None` accepts every program of the user.
-    program: Option<PathBuf>,
+    /// This program, whose application alone may answer; `None` accepts every program of the
+    /// user.
+    own: Option<PathBuf>,
     /// Makes sure that somebody will listen, or tells why not.
     start: Start,
     patience: Duration,
@@ -87,7 +89,7 @@ impl App {
         let mut app = Self::new(Address::of_app()?, Box::new(launch::start));
         // Tests put another program in its place.
         if !cfg!(debug_assertions) {
-            app.program = Some(launch::program()?);
+            app.own = Some(std::env::current_exe()?);
         }
         Ok(app)
     }
@@ -95,7 +97,7 @@ impl App {
     fn new(address: Address, start: Start) -> Self {
         Self {
             address,
-            program: None,
+            own: None,
             start,
             patience: STARTING,
             current: Mutex::default(),
@@ -186,7 +188,7 @@ impl App {
 
     /// Only for a program that is known to be GoodFiles.
     fn recognise(&self, peer: &Peer) -> Result<(), String> {
-        let Some(expected) = &self.program else {
+        let Some(own) = &self.own else {
             return Ok(());
         };
         let Some(actual) = &peer.program else {
@@ -196,16 +198,14 @@ impl App {
                     .into(),
             );
         };
-        // One of them may go through a link or a short name.
-        match (expected.canonicalize(), actual.canonicalize()) {
-            (Ok(expected), Ok(actual)) if expected == actual => Ok(()),
-            _ => Err(
-                "Another copy of GoodFiles is running. Ask the user to close it, or to connect \
-                 this application with the command that GoodFiles shows under Settings > MCP \
-                 server."
-                    .into(),
-            ),
+        if is_app_of(own, actual) {
+            return Ok(());
         }
+        Err(
+            "Another copy of GoodFiles is running. Ask the user to close it, or to connect this \
+             application with the command that GoodFiles shows under Settings > MCP server."
+                .into(),
+        )
     }
 
     fn greet(&self, mut connection: Connection) -> Result<Arc<Session>, String> {
@@ -318,6 +318,7 @@ impl Link for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::installation::tests::Files;
     use crate::pipe::Listener;
     use serde_json::json;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -542,17 +543,21 @@ mod tests {
     }
 
     #[test]
-    fn only_the_program_beside_this_one_may_answer() {
-        let own = std::env::current_exe().unwrap();
+    fn only_the_application_of_this_program_may_answer() {
+        let files = Files::new("answer", &["a/goodfiles-mcp.exe", "b/x"]);
+        for folder in ["a", "b"] {
+            std::fs::write(files.app(folder), "").unwrap();
+        }
         let mut app = App::new(address(), off());
         let peer = |program: Option<PathBuf>| Peer {
             program,
             ..Peer::default()
         };
-        assert!(app.recognise(&peer(Some(own.clone()))).is_ok());
-        app.program = Some(own.clone());
-        assert!(app.recognise(&peer(Some(own.clone()))).is_ok());
-        for other in [own.with_file_name("other"), own.with_file_name("")] {
+        assert!(app.recognise(&peer(Some(files.app("b")))).is_ok());
+        let own = files.path("a/goodfiles-mcp.exe");
+        app.own = Some(own.clone());
+        assert!(app.recognise(&peer(Some(files.app("a")))).is_ok());
+        for other in [own, files.app("b"), files.app("missing")] {
             let error = app.recognise(&peer(Some(other))).unwrap_err();
             assert!(error.contains("Another copy"), "{error}");
         }
