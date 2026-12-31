@@ -274,7 +274,7 @@ test("Tab goes around the field and the buttons, and typing is never lost", asyn
   await page.keyboard.press("Escape");
   const clear = page.getByRole("button", { name: "清除搜索记录" });
   await expect(clear).toBeVisible();
-  const conditions = page.getByRole("button", { name: "全部位置" });
+  const conditions = page.getByRole("button", { name: "范围：全部位置" });
   const stops = [field(page), conditions, clear, field(page)];
   for (const stop of stops.slice(1)) {
     await page.keyboard.press("Tab");
@@ -432,4 +432,20 @@ test("a long name keeps its end in the title", async ({ page }) => {
   await page.setViewportSize({ width: 1300, height: 800 });
   await expect(title).not.toHaveText(short ?? "");
   expect(await hidden()).toBe(0);
+});
+
+test("keys that come with the first drawing of the bar are not lost", async ({ page }) => {
+  await page.addInitScript(() => {
+    const type = ({ target: field }: Event) => {
+      if (!(field instanceof HTMLInputElement) || field.role !== "combobox") return;
+      removeEventListener("focusin", type);
+      // As soon as the drawing is done that opens the bar.
+      queueMicrotask(() => {
+        for (const letter of "xm") document.execCommand("insertText", false, letter);
+      });
+    };
+    addEventListener("focusin", type);
+  });
+  await page.goto(`/?${new URLSearchParams({ page: "folder", path: "D:\\工作", bar: "" })}`);
+  await expect(page.getByRole("combobox")).toHaveValue("xm");
 });

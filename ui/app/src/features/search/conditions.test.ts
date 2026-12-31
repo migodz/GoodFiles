@@ -23,6 +23,17 @@ test("every kind of file belongs to one type", () => {
   expect(new Set(kinds).size).toBe(16);
 });
 
+test("each type finds what its name says", () => {
+  const kindsOf = (type: (typeof TYPES)[number]) =>
+    filtersOf({ ...noConditions, types: [type] }).kinds;
+  expect(kindsOf("folders")).toEqual(["folder"]);
+  expect(kindsOf("documents")).toEqual(["document", "spreadsheet", "presentation", "pdf", "text"]);
+  expect(kindsOf("images")).toEqual(["image"]);
+  expect(kindsOf("media")).toEqual(["audio", "video"]);
+  expect(kindsOf("archives")).toEqual(["archive"]);
+  expect(kindsOf("code")).toEqual(["code"]);
+});
+
 test("periods end today and begin with a whole day", () => {
   const since = (modified: "today" | "last7Days" | "last30Days") =>
     filtersOf({ ...noConditions, modified }).modifiedAfterMs;

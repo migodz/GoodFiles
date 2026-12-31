@@ -1,11 +1,9 @@
 import {
-  Button,
   Chip,
   MenuButton,
   type MenuEntry,
   Popover,
   TagDot,
-  TextField,
   type Trigger,
   tip,
 } from "@goodfiles/kit";
@@ -16,14 +14,7 @@ import {
   type Icon,
   Tag as TagIcon,
 } from "@phosphor-icons/react";
-import {
-  type ComponentProps,
-  type FocusEvent,
-  type KeyboardEvent,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type FocusEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { call } from "../../core/bridge";
 import { useText } from "../../core/environment";
 import { usesKeyboard } from "../../core/focus";
@@ -31,17 +22,9 @@ import { locationAt, useLocations } from "../../core/locations";
 import { folderName, placeOf, useActiveTab } from "../../core/navigation";
 import { showError } from "../../core/notice";
 import { now } from "../../core/params";
-import {
-  type Between,
-  type Conditions,
-  daysOf,
-  isReversed,
-  isSet,
-  noConditions,
-  PERIODS,
-  TYPES,
-} from "./conditions";
+import { type Conditions, daysOf, isSet, noConditions, PERIODS, TYPES } from "./conditions";
 import css from "./conditions-row.module.css";
+import { Days } from "./days";
 import { followTags, useTags } from "./tags";
 
 /** A condition, `opened` for the choices of one, `null` for neither. */
@@ -53,7 +36,7 @@ interface Props {
   /** What has the keyboard now. */
   onFocused?: (focused: Focused) => void;
   /** The choices were opened with a press and are closed, so the keyboard belongs elsewhere. */
-  onLeft?: () => void;
+  onLeft?: (() => void) | undefined;
 }
 
 /** One stop for Tab. The arrow keys go from one to the next, and Delete removes one. */
@@ -93,6 +76,7 @@ export function ConditionsRow({ conditions, onChange, onFocused, onLeft }: Props
     if (leaves) keyboard.current = { own: false, opened: false };
   };
   const place = (index: number) => ({
+    onLeft,
     // Without tags there is one chip less.
     tabIndex: index === Math.min(at, hasTags ? 3 : 2) ? 0 : -1,
     onFocus: () => setAt(index),
@@ -117,7 +101,7 @@ export function ConditionsRow({ conditions, onChange, onFocused, onLeft }: Props
   );
 }
 
-interface Place {
+interface Place extends Pick<Props, "onLeft"> {
   tabIndex: number;
   onFocus: () => void;
 }
@@ -131,13 +115,17 @@ interface ConditionProps extends Place {
   value: string | null;
   /** Shown when nothing was chosen, instead of the name. */
   otherwise?: string;
+  /** What the value leaves out, for its tooltip. Otherwise the value, when it is cut off. */
+  detail?: string | null;
   entries: readonly MenuEntry[];
   onChange: Props["onChange"];
 }
 
 function Condition(props: ConditionProps) {
-  const { id, icon: Glyph, name, value, otherwise = name, entries, onChange, ...place } = props;
+  const { id, icon: Glyph, name, value, otherwise = name, detail, ...more } = props;
+  const { entries, onChange, onLeft, ...place } = more;
   const { t } = useText();
+  const shown = value ?? otherwise;
   return (
     <MenuButton label={name} entries={entries} align="start">
       {(trigger: Trigger) => (
@@ -146,14 +134,16 @@ function Condition(props: ConditionProps) {
             kind="filter"
             selected={value !== null}
             data-condition={id}
-            aria-label={value === null ? undefined : t("search.conditionIs", { name, value })}
+            aria-label={
+              shown === name ? undefined : t("search.conditionIs", { name, value: shown })
+            }
             aria-keyshortcuts={value === null ? undefined : "Delete"}
-            {...tip(value ?? undefined, { cut: true })}
+            {...(detail ? tip(detail) : tip(value ?? undefined, { cut: true }))}
             {...place}
             {...trigger}
           >
             <Glyph size={15} aria-hidden />
-            <span className={css.value}>{value ?? otherwise}</span>
+            <span className={css.value}>{shown}</span>
           </Chip>
           {value !== null && (
             // Over the cross of the chip. With the keyboard, Delete does the same.
@@ -161,10 +151,13 @@ function Condition(props: ConditionProps) {
             // biome-ignore lint/a11y/useKeyWithClickEvents: see above
             <span
               className={css.cross}
-              {...tip(t("search.removeCondition"))}
-              // The keyboard stays where it is.
+              // Not over the first choice.
+              {...tip(trigger["aria-expanded"] ? undefined : t("search.removeCondition"))}
               onMouseDown={(event) => event.preventDefault()}
-              onClick={() => onChange({ [id]: noConditions[id] })}
+              onClick={() => {
+                onChange({ [id]: noConditions[id] });
+                onLeft?.();
+              }}
             />
           )}
         </span>
@@ -237,6 +230,7 @@ function Within({ value, onChange, ...place }: Of<"within">) {
       icon={FolderSimple}
       name={t("search.scope")}
       value={value && labelOf(value)}
+      detail={value}
       otherwise={t("search.scopeAll")}
       entries={entries}
       onChange={onChange}
@@ -298,24 +292,28 @@ function Tags({ value, onChange, ...place }: Of<"tags">) {
   );
 }
 
-const ANY_DAY: Between = { from: "", to: "" };
-
 function Modified({ value, onChange, ...place }: Of<"modified">) {
   const { t, day } = useText();
   /** Where the days are set, beside the chip. */
   const [days, setDays] = useState<{ anchor: Element; byKey: boolean } | null>(null);
   const box = useRef<HTMLSpanElement>(null);
   const between = typeof value === "object" ? value : null;
-  const dayText = (date: Date) => day(date, date.getFullYear() !== now().getFullYear());
   const text = () => {
     if (typeof value === "string") return t(`search.modified.${value}`);
     const { from, to } = daysOf(value);
+    const today = now();
+    // The end of a year that is not named could be taken for one in the year of the start.
+    const hasYears = [from, to].some((date) => date && date.getFullYear() !== today.getFullYear());
+    const dayText = (date: Date) => day(date, hasYears);
     if (from && to) {
       return from.getTime() === to.getTime()
         ? dayText(from)
         : t("search.modified.between", { from: dayText(from), to: dayText(to) });
     }
-    if (from) return t("search.modified.since", { day: dayText(from) });
+    if (from) {
+      const key = from > today ? "search.modified.starting" : "search.modified.since";
+      return t(key, { day: dayText(from) });
+    }
     return to && t("search.modified.until", { day: dayText(to) });
   };
   const askDays = () => {
@@ -358,7 +356,7 @@ function Modified({ value, onChange, ...place }: Of<"modified">) {
         >
           {(close) => (
             <Days
-              value={between ?? ANY_DAY}
+              value={between ?? { from: "", to: "" }}
               onChange={(modified) => onChange({ modified })}
               onDone={close}
             />
@@ -366,46 +364,5 @@ function Modified({ value, onChange, ...place }: Of<"modified">) {
         </Popover>
       )}
     </span>
-  );
-}
-
-function Days(props: {
-  value: Between;
-  onChange: (value: Between | null) => void;
-  onDone: () => void;
-}) {
-  const { value, onChange, onDone } = props;
-  const { t } = useText();
-  const reversed = isReversed(value);
-  const finish = () => !reversed && onDone();
-  const field = (part: keyof Between): ComponentProps<typeof TextField> => ({
-    type: "date",
-    size: "compact",
-    label: t(`search.modified.${part}`),
-    value: value[part],
-    onChange: (day) => onChange({ ...value, [part]: day }),
-    // Without it, a year can have six digits, and typing never gets to the month.
-    max: "9999-12-31",
-    onSubmit: finish,
-  });
-  return (
-    <div className={css.days}>
-      <TextField {...field("from")} />
-      {/* What is wrong stands below both. */}
-      <TextField {...field("to")} error={reversed ? "" : undefined} />
-      {reversed && (
-        <p role="alert" className={css.reversed}>
-          {t("search.modified.reversed")}
-        </p>
-      )}
-      <div className={css.buttons}>
-        <Button variant="ghost" size="compact" onClick={() => onChange(null)}>
-          {t("search.modified.clear")}
-        </Button>
-        <Button variant="primary" size="compact" onClick={finish}>
-          {t("search.modified.done")}
-        </Button>
-      </div>
-    </div>
   );
 }

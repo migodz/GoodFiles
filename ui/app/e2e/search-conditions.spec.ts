@@ -15,7 +15,7 @@ const menuGone = (page: Page) => expect(page.getByRole("menu")).toHaveCount(0);
 test("all conditions can be set and removed with the keyboard", async ({ page }) => {
   await start(page);
   await page.keyboard.press("Tab");
-  await expect(chip(page, "全部位置")).toBeFocused();
+  await expect(chip(page, "范围：全部位置")).toBeFocused();
   await page.keyboard.press("ArrowRight");
   await expect(chip(page, "类型")).toBeFocused();
   await page.keyboard.press("Enter");
@@ -56,7 +56,7 @@ test("the arrow keys go around the conditions", async ({ page }) => {
   await page.keyboard.press("ArrowLeft");
   await expect(chip(page, "标签")).toBeFocused();
   await page.keyboard.press("ArrowRight");
-  await expect(chip(page, "全部位置")).toBeFocused();
+  await expect(chip(page, "范围：全部位置")).toBeFocused();
 });
 
 test("whoever goes on typing types in the field", async ({ page }) => {
@@ -97,7 +97,7 @@ test("with a press, the menu opens, and the cross removes the condition", async 
 
 test("the scope is a location, the folder behind or any other folder", async ({ page }) => {
   await start(page, { bar: "xmjh" });
-  await chip(page, "全部位置").click();
+  await chip(page, "范围：全部位置").click();
   const entries = page.getByRole("menuitemradio");
   await expect(entries).toHaveText(["全部位置", "工作", "Windows (C:)", "Data (D:)", "Studio NAS"]);
   await entries.nth(1).click();
@@ -126,9 +126,40 @@ test("days can be chosen, and an end before the start is not used", async ({ pag
   await expect(chip(page, "修改日期")).toHaveAttribute("aria-pressed", "false");
   await page.getByLabel("结束日期").fill("2026-08-31");
   await page.keyboard.press("Enter");
-  await expect(chip(page, "修改日期：8 月 1 日至 8 月 31 日")).toBeFocused();
+  await expect(chip(page, "修改日期：8 月 1 日 至 8 月 31 日")).toBeFocused();
   await expect(options(page)).toHaveCount(1);
   await expect(options(page)).toContainText("新媒介画册.pdf");
+});
+
+const setDays = async (page: Page, from: string, to: string) => {
+  await chip(page, "修改日期").click({ position: { x: 20, y: 14 } });
+  await menuItem(page, "自定义…").click();
+  await page.getByLabel("开始日期").fill(from);
+  await page.getByLabel("结束日期").fill(to);
+};
+
+test("days in different years both say theirs, and can be cleared", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await setDays(page, "2025-08-01", "2026-08-31");
+  await expect(chip(page, "修改日期：2025 年 8 月 1 日 至 2026 年 8 月 31 日")).toBeVisible();
+  await page.getByRole("button", { name: "清除", exact: true }).click();
+  await expect(page.getByLabel("开始日期")).toHaveValue("");
+  await expect(chip(page, "修改日期")).toHaveAttribute("aria-pressed", "false");
+  await page.keyboard.press("Escape");
+  await setDays(page, "2027-01-05", "");
+  await expect(chip(page, "修改日期：2027 年 1 月 5 日起")).toBeVisible();
+});
+
+test("after a press on the cross, the field has the keyboard", async ({ page }) => {
+  await start(page, { bar: "xmjh", within: "D:\\工作", state: "search-fails" });
+  await expect(page.getByRole("button", { name: "重试" })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "重试" })).toBeFocused();
+  const width = (await chip(page, "范围：工作").boundingBox())?.width ?? 0;
+  await chip(page, "范围：工作").click({ position: { x: width - 8, y: 14 }, force: true });
+  await expect(options(page)).toHaveCount(8);
+  await expect(field(page)).toBeFocused();
 });
 
 test("Esc closes only the menu or the days", async ({ page }) => {
@@ -153,7 +184,7 @@ test("nothing found in a folder leads to all locations", async ({ page }) => {
   await page.keyboard.press("ArrowDown");
   await expect(all).toHaveAttribute("aria-selected", "true");
   await page.keyboard.press("Control+Enter");
-  await expect(chip(page, "全部位置")).toBeVisible();
+  await expect(chip(page, "范围：全部位置")).toBeVisible();
   await expect(options(page).first()).toContainText("厦门");
   await expect(field(page)).toHaveValue("xiamen");
 });
@@ -181,18 +212,39 @@ test("the current folder can be searched with a command", async ({ page }) => {
   await expect(field(page)).toBeFocused();
 });
 
-test("a date can be typed in one go, and a year has four digits", async ({ page }) => {
+test("a date is used while it is typed, and completed when it is left", async ({ page }) => {
   await start(page, { bar: "xmjh" });
-  await chip(page, "修改日期").click();
-  await menuItem(page, "自定义…").click();
-  const from = page.getByLabel("开始日期");
+  for (const key of ["Tab", "ArrowRight", "ArrowRight", "Enter", "End", "Enter"]) {
+    await page.keyboard.press(key);
+  }
+  const [from, to] = [page.getByLabel("开始日期"), page.getByLabel("结束日期")];
   await expect(from).toBeFocused();
-  // The language of the browser gives the order: here it is month, day, year.
-  await page.keyboard.type("0801202612");
-  await expect(from).toHaveValue(/^\d{4}-08-01$/);
-  await expect(row(page)).toBeVisible();
-  await from.fill("2026-08-01");
+  await expect(from).toHaveAttribute("placeholder", "2026/1/31");
+  await page.keyboard.type("20260801");
   await expect(chip(page, "修改日期：8 月 1 日至今")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(from).toHaveValue("2026/8/1");
+  await expect(to).toBeFocused();
+  await page.keyboard.type("8-31");
+  await page.keyboard.press("Enter");
+  await expect(to).toHaveCount(0);
+  await expect(chip(page, "修改日期：8 月 1 日 至 8 月 31 日")).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("End");
+  await page.keyboard.press("Enter");
+  await expect(to).toHaveValue("2026/8/31");
+});
+
+test("what is no date is said once the field is left", async ({ page }) => {
+  await start(page, { bar: "xmjh" });
+  await setDays(page, "2026/2/30", "");
+  await expect(page.getByRole("alert")).toHaveText("请输入有效的日期。");
+  const from = page.getByLabel("开始日期");
+  await expect(from).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByRole("button", { name: "完成" })).toHaveAttribute("aria-disabled", "true");
+  await from.fill("2026/2/28");
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await expect(chip(page, "修改日期：2 月 28 日至今")).toBeVisible();
 });
 
 test("days in the wrong order stay open to be corrected", async ({ page }) => {
@@ -206,13 +258,15 @@ test("days in the wrong order stay open to be corrected", async ({ page }) => {
   await expect(to).toBeFocused();
   await expect(to).toHaveAttribute("aria-invalid", "true");
   const done = page.getByRole("button", { name: "完成" });
-  await done.click();
+  // It says why it is not available, and keeps the days open.
+  await done.click({ force: true });
+  await expect(done).toHaveAttribute("aria-disabled", "true");
   await done.press("Enter");
   await expect(to).toBeVisible();
   await to.fill("2026-08-20");
   await done.click();
   await expect(to).toHaveCount(0);
-  await expect(chip(page, "修改日期：8 月 10 日至 8 月 20 日")).toBeVisible();
+  await expect(chip(page, "修改日期：8 月 10 日 至 8 月 20 日")).toBeVisible();
 });
 
 for (const lang of ["zh-CN", "en"]) {
@@ -230,8 +284,8 @@ for (const lang of ["zh-CN", "en"]) {
     }
     await button("modified").focus();
     for (const key of ["Enter", "End", "Enter"]) await page.keyboard.press(key);
-    await page.locator("input[type='date']").nth(0).fill("2024-11-22");
-    await page.locator("input[type='date']").nth(1).fill("2025-12-28");
+    await page.getByLabel(/开始日期|Start date/).fill("2024-11-22");
+    await page.getByLabel(/结束日期|End date/).fill("2025-12-28");
     await page.keyboard.press("Escape");
     const box = await page.getByRole("toolbar").boundingBox();
     const last = await button("tags").boundingBox();
@@ -251,7 +305,7 @@ test("long days are shown in full when there is room", async ({ page }) => {
   await menuItem(page, "自定义…").click();
   await page.getByLabel("开始日期").fill("2024-11-22");
   await page.getByLabel("结束日期").fill("2025-12-28");
-  const text = chip(page, "修改日期：2024 年 11 月 22 日至 2025 年 12 月 28 日").locator("span");
+  const text = chip(page, "修改日期：2024 年 11 月 22 日 至 2025 年 12 月 28 日").locator("span");
   expect(await text.evaluate((each) => each.scrollWidth <= each.clientWidth)).toBe(true);
 });
 

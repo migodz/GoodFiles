@@ -1,7 +1,7 @@
 {
   "command-bar.action.searchAll": "搜索全部位置",
   "command-bar.action.searchAllText": "包括所有磁盘和已编入索引的网络位置",
-  "command-bar.actions": "其他搜索方式",
+  "command-bar.actions": "可用操作",
   "command-bar.clearHistory": "清除搜索记录",
   "command-bar.contents": "内容",
   "command-bar.count": "{count} 项结果",

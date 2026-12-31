@@ -9,6 +9,7 @@ import {
   useLayoutEffect,
   useMemo,
   useRef,
+  useState,
   useSyncExternalStore,
 } from "react";
 import { useShallow } from "zustand/react/shallow";
@@ -201,6 +202,10 @@ function Field({ input }: { input: RefObject<HTMLInputElement | null> }) {
   const groups = useCommandBar((bar) => bar.groups);
   const current = useCommandBar((bar) => bar.current);
   const at = itemsOf(groups).findIndex(({ key }) => key === current);
+  // While the window starts, `useCommandBar` begins to listen only a while after drawing. A key
+  // that comes before would be lost, as React puts back the text that it has drawn.
+  const [, hear] = useState(false);
+  useLayoutEffect(() => useCommandBar.subscribe(() => hear(true)), []);
   return (
     <div className={css.field}>
       <MagnifyingGlass size={20} aria-hidden />
@@ -400,19 +405,21 @@ function Nothing({ asked, incomplete }: { asked: Asked; incomplete: boolean }) {
                 folder: locationAt(within, locations)?.label ?? folderName(within),
               })}
       </p>
-      <div id={LIST} role="listbox" aria-label={t("command-bar.actions")} className={css.actions}>
-        {itemsOf(groups).map(
-          (item, index) =>
-            item.kind === "action" && (
-              <Action
-                key={item.key}
-                id={optionId(index)}
-                item={item}
-                current={item.key === current}
-              />
-            ),
-        )}
-      </div>
+      {groups.length > 0 && (
+        <div id={LIST} role="listbox" aria-label={t("command-bar.actions")} className={css.actions}>
+          {itemsOf(groups).map(
+            (item, index) =>
+              item.kind === "action" && (
+                <Action
+                  key={item.key}
+                  id={optionId(index)}
+                  item={item}
+                  current={item.key === current}
+                />
+              ),
+          )}
+        </div>
+      )}
     </div>
   );
 }

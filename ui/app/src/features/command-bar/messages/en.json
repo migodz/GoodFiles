@@ -1,7 +1,7 @@
 {
   "command-bar.action.searchAll": "Search all locations",
   "command-bar.action.searchAllText": "All drives and indexed network locations",
-  "command-bar.actions": "Other ways to search",
+  "command-bar.actions": "Available actions",
   "command-bar.clearHistory": "Clear recent searches",
   "command-bar.contents": "Contents",
   "command-bar.count": "{count, plural, one {# result} other {# results}}",

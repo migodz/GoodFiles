@@ -24,15 +24,12 @@
   min-width: 72px;
 }
 
-/* The first part of a path or of days says more than that of a type. */
-.condition[data-set][data-id="within"],
-.condition[data-set][data-id="modified"] {
-  flex-shrink: 4;
+/* A folder is known by the beginning of its name. */
+.condition[data-set][data-id="within"] {
+  flex-shrink: 2;
 }
 
-/* Names of tags are short: next to the others they would lose most of what they say. */
 .condition[data-set][data-id="tags"] {
-  flex-shrink: 0;
   max-width: 240px;
 }
 
@@ -66,43 +63,4 @@
 .value {
   overflow: hidden;
   text-overflow: ellipsis;
-}
-
-.days {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  padding: 10px;
-  gap: 12px 10px;
-}
-
-/* The same icon as on the chip. */
-.days ::-webkit-calendar-picker-indicator {
-  width: 15px;
-  height: 15px;
-  padding: 0;
-  background: var(--text-secondary);
-  mask:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Cpath d='M208,32H184V24a8,8,0,0,0-16,0v8H88V24a8,8,0,0,0-16,0v8H48A16,16,0,0,0,32,48V208a16,16,0,0,0,16,16H208a16,16,0,0,0,16-16V48A16,16,0,0,0,208,32ZM72,48v8a8,8,0,0,0,16,0V48h80v8a8,8,0,0,0,16,0V48h24V80H48V48ZM208,208H48V96H208V208Z'/%3E%3C/svg%3E")
-    center / 15px no-repeat;
-}
-
-@media (forced-colors: active) {
-  .days ::-webkit-calendar-picker-indicator {
-    background: CanvasText;
-    forced-color-adjust: none;
-  }
-}
-
-.reversed {
-  grid-column: 1 / -1;
-  margin: 0;
-  color: var(--danger);
-  font-size: var(--text-size-caption);
-}
-
-.buttons {
-  display: flex;
-  grid-column: 1 / -1;
-  justify-content: flex-end;
-  gap: 6px;
 }
