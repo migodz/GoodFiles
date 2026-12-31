@@ -1,5 +1,5 @@
-// How the application starts, and what it keeps, in the real application.
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+// How the application starts, what it keeps, and how it stays ready, in the real application.
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, type Page, test } from "@playwright/test";
@@ -7,6 +7,12 @@ import { appPath, launch, newDataFolder, type RunningApp, request, startAgain } 
 import { appWindows, moveWindow } from "./windows";
 
 const exe = appPath();
+/**
+ * Finds a window that is not ready and has to load its page first. The budget of 50 ms is
+ * stricter, but only a measurement on the reference computer can judge it: how busy a shared
+ * runner is changes from one run to the next.
+ */
+const WAKE_LIMIT_MS = 250;
 let data: string;
 let folder: string;
 let app: RunningApp | undefined;
@@ -97,6 +103,77 @@ test("windows come back at their place with their tabs", async () => {
     .toMatchObject({ left: 60, top: 40, width: 900, height: 620 });
 });
 
+test("after the last window closes, the next one appears from the background", async () => {
+  const log = join(data, "perf.json");
+  app = await launch({ exe, data, env: { GOODFILES_PERF_LOG: log } });
+  const { page, pid } = app;
+  const next = page.context().waitForEvent("page");
+  await request(page, "app.windowAction", { action: "close" }).catch(() => undefined);
+  const prepared = await next;
+  await prepared.getByRole("main").waitFor({ state: "attached" });
+  await expect.poll(() => appWindows(pid).map((window) => window.visible)).toEqual([false]);
+
+  // The first frame that the page draws after it was hidden.
+  await prepared.evaluate(() => {
+    const scope = globalThis as unknown as { drawn: Promise<number> };
+    scope.drawn = new Promise((resolve) => {
+      document.addEventListener("visibilitychange", () => {
+        if (document.visibilityState !== "visible") return;
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve(Date.now())));
+      });
+    });
+  });
+  const evaluate = await app.detach();
+  await expect.poll(() => evaluate("document.visibilityState")).toBe("hidden");
+  // It draws nothing while it waits.
+  const frames = `new Promise((resolve) => {
+    let count = 0;
+    const draw = () => { count += 1; requestAnimationFrame(draw); };
+    requestAnimationFrame(draw);
+    setTimeout(() => resolve(count), 500);
+  })`;
+  expect(await evaluate(frames)).toBe(0);
+
+  const asked = Date.now();
+  expect(await startAgain(exe, data, [])).toBe(0);
+  const total = Number(await evaluate("globalThis.drawn")) - asked;
+  await expect.poll(() => visible(pid)).toHaveLength(1);
+  expect(await evaluate("document.visibilityState")).toBe("visible");
+  expect(await startAgain(exe, data, ["--quit"])).toBe(0);
+  app = undefined;
+
+  const marks: { name: string; atMs: number }[] = JSON.parse(readFileSync(log, "utf8"));
+  const at = (name: string, from = 0) =>
+    marks.find((mark) => mark.name === name && mark.atMs >= from)?.atMs ?? Number.NaN;
+  // WebView2 has confirmed that the page is hidden and that it lets go of memory.
+  const wake = at("window:wake");
+  expect(at("window:resting")).toBeLessThan(wake);
+  const inside = Math.round(at("window:shown", wake) - wake);
+  expect(inside).toBeLessThan(WAKE_LIMIT_MS);
+  process.stdout.write(
+    `from the background: ${inside} ms from the request to the window, ` +
+      `${total} ms from the start of the second process to its first frame\n`,
+  );
+});
+
+test("a folder opened from the background keeps the tabs of the last window", async () => {
+  app = await launch({ exe, data });
+  const { page, pid } = app;
+  const session = { tabs: [{ location: folder }] };
+  await request(page, "app.saveSession", { session });
+  const next = page.context().waitForEvent("page");
+  await request(page, "app.windowAction", { action: "close" }).catch(() => undefined);
+  await next;
+
+  expect(await startAgain(exe, data, [join(folder, "资料")])).toBe(0);
+  await expect.poll(() => appWindows(pid).map((window) => window.visible)).toEqual([true]);
+  expect(await startAgain(exe, data, ["--quit"])).toBe(0);
+  app = undefined;
+  const saved = JSON.parse(readFileSync(join(data, "windows.json"), "utf8"));
+  expect(saved.windows).toHaveLength(1);
+  expect(saved.windows[0].session).toEqual(session);
+});
+
 test("the setting opens folders in windows, and a switch does so once", async () => {
   app = await launch({ exe, data });
   const { page, pid } = app;
@@ -106,4 +183,21 @@ test("the setting opens folders in windows, and a switch does so once", async ()
   await request(page, "settings.set", { values: { "settings.openFoldersIn": "window" } });
   expect(await startAgain(exe, data, [folder])).toBe(0);
   await expect.poll(() => visible(pid)).toHaveLength(3);
+});
+
+test("without the background, closing the last window ends the application", async () => {
+  writeFileSync(join(data, "settings.json"), '{"values":{"settings.runInBackground":false}}');
+  app = await launch({ exe, data });
+  const { page, pid } = app;
+  await request(page, "app.windowAction", { action: "close" }).catch(() => undefined);
+  await expect.poll(() => appWindows(pid)).toHaveLength(0);
+  const running = () => {
+    try {
+      return process.kill(pid, 0);
+    } catch {
+      return false;
+    }
+  };
+  await expect.poll(running).toBe(false);
+  app = undefined;
 });

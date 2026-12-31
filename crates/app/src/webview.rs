@@ -395,6 +395,38 @@ impl WebView {
         let _ = unsafe { self.controller.SetIsVisible(visible) };
     }
 
+    /// Hides the page and lets go of memory that it does not need for that. Showing it again
+    /// takes no new loading.
+    ///
+    /// The page keeps running, so it hears about folders to open and about changed settings.
+    /// `TrySuspend` would stop that, and WebView2 advises against using both.
+    pub fn set_resting(&self, resting: bool) {
+        self.set_visible(!resting);
+        let level = if resting {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW
+        } else {
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL
+        };
+        // SAFETY: as above. Older runtimes do not know it and keep their memory.
+        let _ = self
+            .core
+            .cast::<ICoreWebView2_19>()
+            .and_then(|core| unsafe { core.SetMemoryUsageTargetLevel(level) });
+    }
+
+    /// Whether WebView2 has taken over what [`Self::set_resting`] asked for.
+    pub fn is_resting(&self) -> Result<bool> {
+        let mut visible = BOOL::default();
+        let mut level = COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL;
+        // SAFETY: as above; both places live until the calls return.
+        unsafe {
+            self.controller.IsVisible(&mut visible)?;
+            let core = self.core.cast::<ICoreWebView2_19>()?;
+            core.MemoryUsageTargetLevel(&mut level)?;
+        }
+        Ok(!visible.as_bool() && level == COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW)
+    }
+
     pub fn send(&self, json: &str) {
         let text = CoTaskMemPWSTR::from(json);
         // SAFETY: `text` lives until the call returns, which copies it.

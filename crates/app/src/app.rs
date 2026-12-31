@@ -7,7 +7,7 @@ use crate::outbox::{Outbox, Outgoing};
 use crate::prefs::Prefs;
 use crate::state::{self, Store};
 use crate::webview::Pages;
-use crate::window::{self, Windows};
+use crate::window::{self, Start, Windows};
 use gf_contracts::app::{
     CheckForUpdate, GetInfo, GetStart, GetUpdateStatus, OpenWindow, PerformWindowAction,
     RecordPerf, SaveSession, UpdateStatus, WindowAction,
@@ -24,6 +24,9 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
         perf::keep();
     }
     perf::mark("app:main");
+    let outbox = Arc::new(Outbox::default());
+    let awaited = !args.request.background && !args.request.quit;
+    let start = Start::new(outbox.clone(), awaited);
     // Kept until the end, when everything is stored.
     let Some(instance) = instance::claim(&args.request) else {
         return Ok(ExitCode::SUCCESS);
@@ -32,7 +35,6 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
         // Who replaces the files must know when the other copy has not ended.
         return Ok(instance.map_or(ExitCode::FAILURE, |_| ExitCode::SUCCESS));
     }
-    let outbox = Arc::new(Outbox::default());
     let file = data_folder().join("windows.json");
     // One small file, read before there is a window that could wait for it.
     let loaded = state::load(&file);
@@ -44,7 +46,7 @@ pub fn run(args: Args) -> webview2_com::Result<ExitCode> {
     };
     let pages = Pages::find(args.page);
     let name = instance::name();
-    let windows = Windows::new(outbox.clone(), pages, store.clone(), &name)?;
+    let windows = Windows::new(start, pages, store.clone(), &name)?;
 
     // Modules read their data while WebView2 starts; both take most of the time.
     windows.open_first(loaded.saved, args.request)?;

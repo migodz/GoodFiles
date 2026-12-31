@@ -26,6 +26,8 @@ pub struct Opening {
     /// `saved` is from the previous run, so the person can choose not to see its tabs.
     pub previous_run: bool,
     pub locations: Vec<Location>,
+    /// Stay hidden until somebody asks for a window.
+    pub background: bool,
     /// Appear without taking the keyboard from another window.
     pub quiet: bool,
 }
@@ -42,6 +44,7 @@ pub struct Contents {
     pub locations: RefCell<Vec<Location>>,
     /// The first of `locations` is in the address of the page.
     in_address: Cell<bool>,
+    pub background: Cell<bool>,
     pub shown: Cell<bool>,
     pub quiet: Cell<bool>,
     maximized: Cell<bool>,
@@ -72,6 +75,7 @@ impl Contents {
             session: RefCell::new(opening.saved.session),
             previous_run: Cell::new(opening.previous_run),
             locations: RefCell::new(opening.locations),
+            background: Cell::new(opening.background),
             quiet: Cell::new(opening.quiet),
             maximized: Cell::new(opening.saved.placement.is_some_and(|p| p.maximized)),
             ..Self::default()
@@ -221,7 +225,7 @@ impl Window {
         }
     }
 
-    /// The page has drawn itself, so its window appears.
+    /// The page has drawn itself. A window in the background waits; any other one appears.
     pub fn page_ready(&self) {
         if self.hears() == Hears::Never {
             let mut locations = self.contents.locations.take();
@@ -238,7 +242,14 @@ impl Window {
             }
             self.report_environment();
         }
-        if !self.contents.shown.get() {
+        if self.contents.background.get() {
+            self.with_view(|view| {
+                view.set_resting(true);
+                if view.is_resting() == Ok(true) {
+                    perf::mark("window:resting");
+                }
+            });
+        } else if !self.contents.shown.get() {
             self.appear();
         }
     }
@@ -338,7 +349,7 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window::tests::{TestWindows, folder, native};
+    use crate::window::tests::{TestWindows, folder, native, visible};
     use gf_contracts::Command;
     use gf_contracts::app::GetStart;
     use serde_json::json;
@@ -416,5 +427,20 @@ mod tests {
         test.settle();
         assert_eq!(test.heard().len(), heard.len() + 2);
         assert_eq!(test.ask_start(&window).open.unwrap().path, "D:\\e");
+    }
+
+    #[test]
+    fn a_window_that_waits_for_a_slow_disk_is_there_at_once() {
+        let test = TestWindows::new("slow", Prefs::default());
+        let window = test.open(None);
+        test.ask_start(&window);
+        test.windows.started(&window);
+        window.contents.background.set(true);
+        test.hide(&window);
+        // Nothing here has looked at the disk when this returns.
+        test.windows
+            .show(vec![folder("\\\\no-such-server\\share\\说明.txt")], false);
+        assert!(visible(&window));
+        assert_eq!(test.windows.all().len(), 1);
     }
 }

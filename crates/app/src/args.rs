@@ -3,7 +3,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 /// Command line:
-/// `goodfiles [--new-window] [--select <item>] [--page <address>] [<path>…]`,
+/// `goodfiles [--new-window] [--background] [--select <item>] [--page <address>] [<path>…]`,
 /// or `goodfiles --quit`.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Args {
@@ -20,6 +20,8 @@ pub struct Request {
     pub locations: Vec<Location>,
     /// Not in a tab of a window that is open.
     pub new_window: bool,
+    /// Only prepare a window, so that the next start shows it at once.
+    pub background: bool,
     /// End the copy that runs, after it has stored what is open.
     pub quit: bool,
 }
@@ -64,6 +66,7 @@ impl Args {
                 "--page" => parsed.page = next().filter(|_| cfg!(debug_assertions)),
                 "--select" => add(&mut select, next().as_deref().unwrap_or_default()),
                 "--new-window" => request.new_window = true,
+                "--background" => request.background = true,
                 "--quit" => request.quit = true,
                 // Of a later version, or for File Explorer. No path of Windows begins like this.
                 other if other.starts_with("--") || other.starts_with('/') => {}
@@ -189,8 +192,8 @@ mod tests {
 
     #[test]
     fn switches_are_not_paths() {
-        let request = parse(&["--new-window", "--quit"]).request;
-        assert!(request.new_window && request.quit);
+        let request = parse(&["--new-window", "--background", "--quit"]).request;
+        assert!(request.new_window && request.background && request.quit);
         assert!(request.locations.is_empty());
         // Unknown ones, and one with a character across the end of a known one.
         let unknown = ["--help", "--new-windows", "/n,D:\\a", "/e", "/selec工"];

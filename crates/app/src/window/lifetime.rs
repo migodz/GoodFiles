@@ -1,5 +1,5 @@
-//! Which windows there are: those of the last run, those that later starts ask for, and
-//! what is kept when they close.
+//! Which windows there are: those of the last run, those that later starts ask for, the one that
+//! stays ready in the background, and what is kept when they close.
 
 use super::location::resolve_soon;
 use super::opening::{Hears, Opening};
@@ -55,7 +55,7 @@ pub unsafe fn handed_over(l: LPARAM) -> bool {
     if request.quit {
         // Who starts from now on waits for the end.
         windows.accepting.set(false);
-    } else {
+    } else if !request.background {
         perf::mark("window:wake");
     }
     // The other process waits for the answer, so the work comes after it.
@@ -70,7 +70,10 @@ impl Windows {
         let mut saved = saved.windows.into_iter();
         let first = saved.next().unwrap_or_default();
         self.rest.replace(saved.collect());
-        let mut locations = request.locations;
+        let mut locations = match request.background {
+            true => Vec::new(),
+            false => request.locations,
+        };
         let apart = if request.new_window && locations.len() > 1 {
             locations.split_off(1)
         } else {
@@ -80,6 +83,7 @@ impl Windows {
             saved: first,
             previous_run: true,
             locations,
+            background: request.background,
             quiet: false,
         });
         // Without a window an error follows, and the notice must not appear beside it.
@@ -99,7 +103,13 @@ impl Windows {
 
     fn set_prefs(&self, prefs: Prefs) {
         self.prefs.set(Some(prefs));
-        self.open_rest();
+        let windows = self.all();
+        let hidden = windows.iter().all(|it| it.contents.background.get());
+        if !prefs.background && hidden && !windows.is_empty() {
+            self.quit();
+        } else {
+            self.open_rest();
+        }
     }
 
     fn prefs(&self) -> Prefs {
@@ -131,16 +141,27 @@ impl Windows {
     fn requested(&self, request: Request) {
         if request.quit {
             self.quit();
-        } else {
+        } else if !request.background {
             self.show(request.locations, request.new_window);
         }
     }
 
-    pub fn show(&self, locations: Vec<Location>, new_window: bool) {
+    pub fn show(&self, mut locations: Vec<Location>, new_window: bool) {
         // Asked for after the last window went; see `promise`.
         self.leaving.set(false);
         self.accepting.set(true);
         let apart = new_window || self.prefs().folders_in_windows;
+        if let Some(window) = self.background_window() {
+            let rest = match apart && locations.len() > 1 {
+                true => locations.split_off(1),
+                false => Vec::new(),
+            };
+            self.wake(&window, locations);
+            if !rest.is_empty() {
+                self.open_windows(rest);
+            }
+            return;
+        }
         match self.last_used() {
             Some(window) if !apart && !locations.is_empty() => {
                 if window.hears() == Hears::Never {
@@ -216,9 +237,15 @@ impl Windows {
         });
     }
 
+    pub(super) fn background_window(&self) -> Option<Rc<Window>> {
+        self.all().into_iter().find(|w| w.contents.background.get())
+    }
+
     pub(super) fn last_used(&self) -> Option<Rc<Window>> {
         let windows = self.all().into_iter();
-        windows.max_by_key(|window| window.contents.used.get())
+        windows
+            .filter(|window| !window.contents.background.get())
+            .max_by_key(|window| window.contents.used.get())
     }
 
     pub(super) fn used(&self, window: &Window) {
@@ -227,12 +254,50 @@ impl Windows {
         window.contents.used.set(now);
     }
 
-    /// Closes a window. The last one is kept for the next start.
+    /// Shows the window that is ready in the background.
+    fn wake(&self, window: &Window, locations: Vec<Location>) {
+        if !locations.is_empty() && window.hears() == Hears::Never {
+            self.instead_of(window, locations);
+            return;
+        }
+        window.contents.background.set(false);
+        self.used(window);
+        window.keep_in_view();
+        window.with_view(|view| view.set_resting(false));
+        if window.ready.get() {
+            window.appear();
+        } else {
+            // It appears when its page is ready. From now on somebody waits for that.
+            self.expect(window);
+        }
+        if !locations.is_empty() {
+            let restored = window.contents.session.borrow().is_some();
+            self.give(window, locations, restored && !self.prefs().start_home);
+        }
+        self.expect_save();
+    }
+
+    /// Closes a window. When it is the last one, another one gets ready in the background, so
+    /// that the next start shows it at once. A new page begins without what the old one had
+    /// collected in memory.
     pub(super) fn close(&self, window: &Window) {
-        if self.all().iter().all(|other| other.id == window.id) {
+        // Who asks the hidden window to close wants the application to end.
+        let last = !window.contents.background.get()
+            && self.all().iter().all(|other| other.id == window.id);
+        if last {
             self.save();
         } else {
             self.expect_save();
+        }
+        if last && window.ready.get() && self.prefs().background {
+            // SAFETY: a plain call on a live window.
+            let _ = unsafe { ShowWindow(window.handle, SW_HIDE) };
+            let _ = self.open(Opening {
+                saved: window.saved(),
+                previous_run: true,
+                background: true,
+                ..Opening::default()
+            });
         }
         destroy(window);
     }
@@ -273,8 +338,10 @@ impl Windows {
             return;
         }
         let mut open = self.all();
+        open.retain(|window| !window.contents.background.get());
         open.sort_by_key(|window| Reverse(window.contents.used.get()));
-        // Without a window, the ones that were there last are still the ones to restore.
+        // Without a window, the ones that were there last are still the ones to restore. That is
+        // also so while only a hidden one is there: it has the tabs of the last one.
         if !open.is_empty() {
             let mut saved: Vec<_> = open.iter().map(|window| window.saved()).collect();
             saved.extend(self.rest.borrow().iter().cloned());
@@ -314,7 +381,7 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::window::tests::{TestWindows, folder};
+    use crate::window::tests::{TestWindows, exists, folder, visible};
     use serde_json::{Value, json};
     use windows::Win32::Foundation::WPARAM;
 
@@ -338,8 +405,60 @@ mod tests {
 
     const APART: Prefs = Prefs {
         start_home: false,
+        background: true,
         folders_in_windows: true,
     };
+
+    /// Closes the only window and answers the one that takes over in the background.
+    fn closed_with(test: &TestWindows, session: Value) -> Rc<Window> {
+        let window = test.open(Some(session));
+        test.windows.close(&window);
+        assert!(!exists(&window));
+        test.windows.background_window().unwrap()
+    }
+
+    #[test]
+    fn the_last_window_leaves_one_with_its_tabs_in_the_background() {
+        let test = TestWindows::new("background", Prefs::default());
+        let prepared = closed_with(&test, json!("tabs"));
+        assert_eq!(test.windows.all().len(), 1);
+        test.ready(&prepared);
+        assert!(!visible(&prepared));
+        assert_eq!(sessions(&test), [Some(json!("tabs"))]);
+        assert_eq!(test.ask_start(&prepared).session, Some(json!("tabs")));
+
+        test.windows.show(Vec::new(), false);
+        assert!(visible(&prepared));
+        assert_eq!(test.windows.all().len(), 1);
+        assert!(test.windows.background_window().is_none());
+
+        // Something that asks the hidden window to close wants the application to end.
+        test.windows.close(&prepared);
+        let prepared = test.windows.background_window().unwrap();
+        test.windows.close(&prepared);
+        assert!(test.windows.all().is_empty());
+        assert!(test.ends());
+    }
+
+    #[test]
+    fn without_the_background_nothing_stays() {
+        let prefs = Prefs {
+            background: false,
+            ..Prefs::default()
+        };
+        let test = TestWindows::new("nothing", prefs);
+        test.windows.close(&test.open(None));
+        assert!(test.windows.all().is_empty());
+
+        // The setting can also change while only the hidden window is there.
+        assert!(test.ends());
+        test.windows.leaving.set(false);
+        test.windows.set_prefs(Prefs::default());
+        closed_with(&test, json!(1));
+        test.windows.set_prefs(prefs);
+        assert!(test.windows.all().is_empty());
+        assert!(test.ends());
+    }
 
     #[test]
     fn a_window_that_was_closed_before_the_others_does_not_return() {
@@ -353,6 +472,7 @@ mod tests {
         assert_eq!(sessions(&test), numbers(&[1, 3, 2]));
 
         test.windows.close(&third);
+        assert!(test.windows.background_window().is_none());
         // Windows may have activated either of them.
         test.windows.used(&first);
         test.windows.save();
@@ -387,6 +507,30 @@ mod tests {
             .map(|w| w.contents.session.borrow().clone())
             .collect();
         assert_eq!(sessions, numbers(&[1, 2, 3]));
+    }
+
+    #[test]
+    fn only_one_window_comes_back_when_the_home_page_is_preferred() {
+        let home = Prefs {
+            start_home: true,
+            ..Prefs::default()
+        };
+        let test = TestWindows::new("only-one", home);
+        test.windows.prefs.set(None);
+        let request = Request {
+            background: true,
+            ..Request::default()
+        };
+        test.windows.open_first(saved(&[1, 2, 3]), request).unwrap();
+        let first = test.windows.all().remove(0);
+        test.ready(&first);
+        assert!(!visible(&first));
+        // Somebody asks for the window before the settings are read.
+        test.windows.show(Vec::new(), false);
+        assert!(visible(&first));
+        assert_eq!(test.windows.all().len(), 1);
+        test.windows.set_prefs(home);
+        assert_eq!(test.windows.all().len(), 1);
     }
 
     #[test]
@@ -435,8 +579,54 @@ mod tests {
     }
 
     #[test]
+    fn tabs_stay_when_a_folder_comes_before_the_hidden_page_has_started() {
+        let test = TestWindows::new("tabs", Prefs::default());
+        let prepared = closed_with(&test, json!("many tabs"));
+        test.windows.show(vec![folder("D:\\a")], false);
+        assert_eq!(test.windows.all().len(), 1);
+        test.windows.save();
+        assert_eq!(sessions(&test), [Some(json!("many tabs"))]);
+        let answer = test.ask_start(&prepared);
+        assert_eq!(answer.session, Some(json!("many tabs")));
+        assert_eq!(answer.open.unwrap().path, "D:\\a");
+        test.ready(&prepared);
+        assert!(visible(&prepared));
+    }
+
+    /// Until the interface asks for `app.start`.
+    #[test]
+    fn tabs_stay_when_the_hidden_page_cannot_be_told_about_a_folder() {
+        let test = TestWindows::new("old-page", Prefs::default());
+        let window = test.open(Some(json!("many tabs")));
+        let place = window.placement();
+        test.windows.close(&window);
+        let prepared = test.windows.background_window().unwrap();
+        test.ready(&prepared);
+        test.windows.show(vec![folder("D:\\a")], false);
+        test.settle_until(|| !exists(&prepared));
+        let [window] = &test.windows.all()[..] else {
+            panic!("one window takes the place of the other")
+        };
+        assert!(!window.contents.background.get());
+        assert_eq!(window.contents.address().as_deref(), Some("D:\\a"));
+        test.windows.save();
+        assert_eq!(sessions(&test), [Some(json!("many tabs"))]);
+        assert_eq!(test.stored()[0].placement, place);
+
+        // Its page shows the folder of the address. Others get windows of their own.
+        test.windows.show(vec![folder("D:\\b")], false);
+        test.ready(window);
+        assert!(visible(window));
+        test.settle_until(|| test.windows.all().len() == 2);
+    }
+
+    #[test]
     fn a_folder_that_was_accepted_opens_although_the_last_window_closes() {
-        let test = TestWindows::new("promise", Prefs::default());
+        let prefs = Prefs {
+            background: false,
+            ..Prefs::default()
+        };
+        let test = TestWindows::new("promise", prefs);
         let window = test.open(None);
         let request = Request {
             locations: vec![folder("D:\\a")],
@@ -470,6 +660,29 @@ mod tests {
         // Already on the disk: the process may be gone now.
         let saved = crate::state::load(&test.file).saved;
         assert_eq!(saved.windows[0].session, Some(json!(1)));
+    }
+
+    #[test]
+    fn a_hidden_window_that_fails_says_nothing() {
+        let test = TestWindows::new("hidden", Prefs::default());
+        let prepared = closed_with(&test, json!(1));
+        test.windows
+            .window_failed(prepared.id, &windows::Win32::Foundation::E_FAIL.into());
+        test.settle();
+        assert!(!exists(&prepared));
+        assert!(test.ends());
+        assert!(test.windows.failure.borrow().is_none());
+    }
+
+    #[test]
+    fn only_windows_that_somebody_waits_for_ask_for_patience() {
+        let test = TestWindows::new("patience", Prefs::default());
+        let prepared = closed_with(&test, json!(1));
+        assert!(prepared.wait.borrow().is_none());
+        test.windows.show(Vec::new(), false);
+        assert!(prepared.wait.borrow().is_some());
+        test.ready(&prepared);
+        assert!(prepared.wait.borrow().is_none());
     }
 
     #[test]

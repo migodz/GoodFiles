@@ -11,6 +11,8 @@ use std::collections::BTreeMap;
 pub struct Prefs {
     /// Start with the home page instead of the tabs of the last run.
     pub start_home: bool,
+    /// Stay ready when the last window closes.
+    pub background: bool,
     /// Folders that other applications open get a window instead of a tab.
     pub folders_in_windows: bool,
 }
@@ -26,6 +28,7 @@ impl Prefs {
         let is = |key: &str, value: Value| values.get(key) == Some(&value);
         Self {
             start_home: is("settings.startWith", "home".into()),
+            background: !is("settings.runInBackground", false.into()),
             folders_in_windows: is("settings.openFoldersIn", "window".into()),
         }
     }
@@ -45,15 +48,18 @@ mod tests {
     fn values_that_differ_from_the_defaults_count() {
         let expected = Prefs {
             start_home: false,
+            background: true,
             folders_in_windows: false,
         };
         assert_eq!(Prefs::default(), expected);
         let values = [
             ("settings.startWith", "home".into()),
+            ("settings.runInBackground", false.into()),
             ("settings.openFoldersIn", "window".into()),
         ];
         let changed = Prefs {
             start_home: true,
+            background: false,
             folders_in_windows: true,
         };
         assert_eq!(
@@ -61,7 +67,7 @@ mod tests {
             changed
         );
         // A value of the wrong kind is like none.
-        let broken = [("settings.startWith".to_owned(), Value::from(1))];
+        let broken = [("settings.runInBackground".to_owned(), Value::from("no"))];
         assert_eq!(Prefs::of(&broken.into()), expected);
     }
 }
