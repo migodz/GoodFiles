@@ -14,10 +14,18 @@ use serde::Deserialize;
 use serde_json::json;
 use std::time::{Duration, Instant};
 
-/// More of a document is not worth the wait and the cost; the rest is reported as left out.
-const MOST_SUMMARISED: usize = 400_000;
-const MOST_TRANSLATED: usize = 120_000;
-const MOST_SEARCHED_FOR_TABLES: usize = 60_000;
+/// How much of a document is searched for tables, as [`Text::limit`] counts it: 60,000 Chinese
+/// characters or 180,000 letters and digits. The rest is reported as left out. The model on this
+/// computer answers one question at a time and has to write down again what is in a table. This
+/// is about 30 questions for running text and 90 for nothing but numbers, which show their first
+/// results early; more is not worth the wait and the cost.
+///
+/// The other tasks read a multiple of it.
+const MOST: usize = 60_000;
+/// Numbers alone are not translated.
+const MOST_TRANSLATED: usize = 2 * MOST;
+/// Each question reads much more and has a short answer.
+const MOST_SUMMARISED: usize = 7 * MOST;
 
 const REPORT_EVERY: Duration = Duration::from_millis(100);
 
@@ -450,7 +458,7 @@ pub fn tables(job: &Job, item: &ItemRef) -> Result<bool> {
         return Ok(truncated);
     }
     let mut text = read(job, &item)?;
-    text.limit(MOST_SEARCHED_FOR_TABLES);
+    text.limit(MOST);
     let parts = chunks(&text.paragraphs, room(job, 2_000));
     let mut found = Tables::default();
     in_order(

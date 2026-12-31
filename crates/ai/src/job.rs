@@ -1,6 +1,6 @@
 //! What one task works with.
 
-use crate::model::{Answer, Model, Part, Prompt, tokens};
+use crate::model::{Answer, Model, Part, Prompt, fitting, tokens};
 use crate::searches::Searches;
 use gf_access::Closed;
 use gf_contracts::ai::{AiUpdate, ReadCategory};
@@ -212,10 +212,10 @@ fn beginning(text: &ExtractedText, longest: usize) -> String {
     let mut beginning = String::new();
     let mut left = longest;
     for paragraph in &text.paragraphs {
-        let size = tokens(&paragraph.text);
+        // With the end of the line.
+        let size = tokens(&paragraph.text) + 1;
         if size > left {
-            // Never more tokens than characters.
-            beginning.extend(paragraph.text.chars().take(left));
+            beginning.push_str(&paragraph.text[..fitting(&paragraph.text, left)]);
             break;
         }
         left -= size;
