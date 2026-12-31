@@ -1,4 +1,4 @@
-import type { FileKind, ItemRef, SearchHit, SearchResults } from "@goodfiles/contracts";
+import type { FileKind, ItemRef, Preview, SearchHit, SearchResults } from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
 import type { MockHandlers } from "../../core/mock";
 import { now, startParams } from "../../core/params";
@@ -57,6 +57,17 @@ const files: readonly SampleFile[] = [
 const fileAt = (item: ItemRef): SampleFile | undefined =>
   item.kind === "path" ? files.find(({ path }) => path === item.path) : undefined;
 
+function previewOf(found: SampleFile | undefined): Preview {
+  if (found?.kind === "document") {
+    const sizes = Array.from({ length: 6 }, (): [number, number] => [595, 842]);
+    return { kind: "pages", url: page(), sizes, outline: [] };
+  }
+  const url = found?.picture && pictureNamed(found.picture);
+  if (!url) return { kind: "none" };
+  const picture = { url, width: 600, height: 400, animated: false };
+  return { kind: "image", ...picture, edited: null, replaceable: true, layers: null };
+}
+
 const nameOf = (path: string) => path.split("\\").at(-1) ?? path;
 
 function find(text: string): SearchHit[] {
@@ -107,7 +118,8 @@ let failures = startParams.state === "search-fails" ? 1 : 0;
 /**
  * States, given as `state` in the address: `search-fails` (works on the second try),
  * `search-slow` (each answer takes a second), `no-history`,
- * `nothing-yet` (neither history nor recent files), `preview-slow`, `not-indexed`.
+ * `nothing-yet` (neither history nor recent files), `preview-slow`, `not-indexed`,
+ * `match-slow` (commands and settings are found after 200 ms).
  */
 export default {
   "search.query": async ({ id, text, offset, limit }) => {
@@ -129,12 +141,15 @@ export default {
     return results;
   },
   "search.cancel": () => ({}),
-  "search.matchTexts": ({ text, candidates }) => ({
-    matches: candidates.flatMap((name, candidate) => {
-      const match = sampleMatch(name, text);
-      return match ? [{ candidate, ...match }] : [];
-    }),
-  }),
+  "search.matchTexts": async ({ text, candidates }) => {
+    if (startParams.state === "match-slow") await pause(200);
+    return {
+      matches: candidates.flatMap((name, candidate) => {
+        const match = sampleMatch(name, text);
+        return match ? [{ candidate, ...match }] : [];
+      }),
+    };
+  },
   "library.searchHistory": ({ limit }) => ({ texts: history.slice(0, limit) }),
   "library.recordSearch": ({ text }, host) => {
     history = [text, ...history.filter((item) => item !== text)];
@@ -164,19 +179,19 @@ export default {
     items: items.map((item) => {
       const { picture } = fileAt(item) ?? {};
       const url = picture ? pictureNamed(picture) : null;
-      return { url, width: 600, height: 400, durationMs: null };
+      return { url, width: 600, height: 400, durationMs: null, approximate: false };
     }),
   }),
   "media.release": () => ({}),
   "media.preview": async ({ item }) => {
     if (startParams.state === "preview-slow") await pause(600);
-    const found = fileAt(item);
-    if (!found) return { kind: "none" };
-    if (found.kind === "folder") return { kind: "folder", items: 24, bytes: 380 * MB };
-    if (found.kind === "document") return { kind: "pages", url: page(), count: 6, outline: [] };
-    const url = found.picture && pictureNamed(found.picture);
-    return url
-      ? { kind: "image", url, width: 600, height: 400, histogram: null }
-      : { kind: "none" };
+    return { version: "1", preview: previewOf(fileAt(item)) };
   },
+  "media.cancelPreview": () => ({}),
+  "browse.measure": async ({ measure }) => {
+    if (startParams.state === "preview-slow") await pause(600);
+    const sums = { files: 21, folders: 3, bytes: 380 * MB, diskBytes: 380 * MB, unreadable: 0 };
+    return { measure, ...sums };
+  },
+  "browse.stopMeasure": () => ({}),
 } satisfies MockHandlers;
