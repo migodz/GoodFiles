@@ -6,7 +6,10 @@ export type Arrangement = "rows" | "masonry" | "grid" | "files";
 
 export interface Plan {
   arrangement: Arrangement;
+  /** Whole pixels are used, so that nothing reaches beyond the page. */
   width: number;
+  /** The window is lower than 800 px. */
+  low: boolean;
   /** 0 to 4. */
   size: number;
   /** This many rows at the beginning are folders, which stand before everything else. */
@@ -28,11 +31,14 @@ const MIN_WIDTH = [120, 150, 180, 240, 320];
 const ROW_HEIGHT = [110, 150, 196, 250, 320];
 const WELL_HEIGHT = [92, 115, 138, 184, 245];
 
-/** The line with the name below a folder or a file, with the space above it. */
-export const NAME_HEIGHT = 29;
 export const FOLDER_HEIGHT = 150;
+/** The line with the name below a file, with the space above it. */
+export const NAME_HEIGHT = 29;
+/** The same below a folder. */
+export const folderNameHeight = (low: boolean): number => (low ? 27 : 30);
 
 const LINE_GAP = 20;
+const ROW_GAP = 10;
 const FOLDERS_GAP = 22;
 /** Stands in for a picture whose size is not known, or cannot be read. */
 const USUAL = 1.5;
@@ -51,7 +57,50 @@ const at = (values: readonly number[], size: number) => values[size] ?? 0;
 /** How many fit beside each other, and the exact width of each. */
 function columnsOf(width: number, least: number, gap: number, most = Number.MAX_SAFE_INTEGER) {
   const count = Math.min(Math.max(Math.floor((width + gap) / (least + gap)), 1), most);
-  return { count, each: (width - gap * (count - 1)) / count };
+  return { count, each: (width - gap * (count - 1)) / count, gap };
+}
+type Columns = ReturnType<typeof columnsOf>;
+
+const NOWHERE: Box = { x: 0, y: 0, width: 0, height: 0 };
+
+/** Whole pixels, or the edges of pictures become soft. */
+const across = (x: number, right: number) => ({
+  x: Math.round(x),
+  width: Math.round(right) - Math.round(x),
+});
+
+/** Items below each other, numbered from 0. No one begins above the one before it. */
+interface Placed {
+  readonly height: number;
+  /** Of its items. */
+  readonly highest: number;
+  y(i: number): number;
+  at(i: number): Box;
+}
+
+/** Items of the same size. Where they stand is worked out when it is asked for. */
+class Grid implements Placed {
+  readonly height: number;
+  readonly highest: number;
+  readonly #columns: Columns;
+  readonly #line: number;
+
+  constructor(count: number, columns: Columns, item: number, lineGap: number) {
+    this.#columns = columns;
+    this.highest = item;
+    this.#line = item + lineGap;
+    this.height = Math.max(Math.ceil(count / columns.count) * this.#line - lineGap, 0);
+  }
+
+  y(i: number): number {
+    return Math.floor(i / this.#columns.count) * this.#line;
+  }
+
+  at(i: number): Box {
+    const { count, each, gap } = this.#columns;
+    const x = (i % count) * (each + gap);
+    return { ...across(x, x + each), y: this.y(i), height: this.highest };
+  }
 }
 
 /**
@@ -74,8 +123,6 @@ function breakRows(
     for (let start = end - 1; start >= 0; start--) {
       sum += ratios[start] ?? USUAL;
       const own = (width - gap * (end - start - 1)) / sum;
-      // One that is wider than the page has to stand alone.
-      if (own < height / 2 && start < end - 1) break;
       const off = own / height - 1;
       const short = open && end === count && off > 0;
       const total = (cost[start] ?? 0) + (short ? 0 : off * off);
@@ -83,6 +130,8 @@ function breakRows(
         cost[end] = total;
         from[end] = start;
       }
+      // More of them only make it lower. Two are always compared with one that stands alone.
+      if (own < height / 2 && start < end - 1) break;
     }
   }
   const ends: number[] = [];
@@ -90,159 +139,214 @@ function breakRows(
   return ends.reverse();
 }
 
-/** Pictures that were divided into rows together. */
-interface Part {
-  ratios: Float64Array;
-  /** Where each row ends. */
-  ends: number[];
-  /** Its last row may be shorter. */
-  open: boolean;
+/** The first picture from which on these ratios differ. */
+function firstChange(a: Float64Array, b: Float64Array): number {
+  const count = Math.min(a.length, b.length);
+  for (let i = 0; i < count; i++) if (a[i] !== b[i]) return i;
+  return count;
 }
 
-function isSame(a: Float64Array, b: Float64Array): boolean {
-  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
-  return a.length === b.length;
+/** Each picture goes to the shortest column, so what follows a change moves too. */
+class Masonry implements Placed {
+  readonly height: number;
+  readonly highest: number;
+  readonly #columns: Columns;
+  readonly #ratios: Float64Array;
+  readonly #y: Float64Array;
+  readonly #column: Uint16Array;
+  /** Where the columns end above each part. */
+  readonly #free: Float64Array;
+  /** Highest picture up to each part. */
+  readonly #highest: Float64Array;
+
+  constructor(ratios: Float64Array, columns: Columns, before?: Masonry) {
+    const { count, gap } = columns;
+    const parts = Math.ceil(ratios.length / PART);
+    this.#columns = columns;
+    this.#ratios = ratios;
+    this.#y = new Float64Array(ratios.length);
+    this.#column = new Uint16Array(ratios.length);
+    this.#free = new Float64Array(parts * count);
+    this.#highest = new Float64Array(parts);
+    const free = new Float64Array(count);
+    let highest = 0;
+    let first = 0;
+    if (before) {
+      const same = Math.floor(firstChange(ratios, before.#ratios) / PART);
+      // The part that has changed, or the last one, is placed again.
+      const part = Math.min(same, parts - 1, before.#highest.length - 1);
+      first = part * PART;
+      this.#y.set(before.#y.subarray(0, first));
+      this.#column.set(before.#column.subarray(0, first));
+      this.#free.set(before.#free.subarray(0, part * count));
+      this.#highest.set(before.#highest.subarray(0, part));
+      free.set(before.#free.subarray(part * count, (part + 1) * count));
+      highest = before.#highest[part] ?? 0;
+    }
+    for (let i = first; i < ratios.length; i++) {
+      if (i % PART === 0) {
+        this.#free.set(free, (i / PART) * count);
+        this.#highest[i / PART] = highest;
+      }
+      let column = 0;
+      for (let k = 1; k < count; k++) if ((free[k] ?? 0) < (free[column] ?? 0)) column = k;
+      const y = free[column] ?? 0;
+      const height = this.#heightOf(i);
+      this.#y[i] = y;
+      this.#column[i] = column;
+      free[column] = y + height + gap;
+      if (height > highest) highest = height;
+    }
+    this.highest = highest;
+    this.height = Math.max(...free) - gap;
+  }
+
+  #heightOf(i: number): number {
+    return Math.round(this.#columns.each / (this.#ratios[i] ?? USUAL));
+  }
+
+  y(i: number): number {
+    return this.#y[i] ?? 0;
+  }
+
+  at(i: number): Box {
+    const { each, gap } = this.#columns;
+    const x = (this.#column[i] ?? 0) * (each + gap);
+    return { ...across(x, x + each), y: this.y(i), height: this.#heightOf(i) };
+  }
+}
+
+/** `PART` pictures that were divided into rows together. */
+interface Part {
+  /** The last row may be shorter. */
+  open: boolean;
+  count: number;
+  /** Four numbers for each picture: x, y from the beginning of the part, width and height. */
+  boxes: Float64Array;
+  /** With the gap below. */
+  height: number;
+  highest: number;
+}
+
+function inRows(ratios: Float64Array, open: boolean, width: number, height: number): Part {
+  const count = ratios.length;
+  const boxes = new Float64Array(count * 4);
+  let highest = 0;
+  let y = 0;
+  let start = 0;
+  for (const end of breakRows(ratios, width, ROW_GAP, height, open)) {
+    let sum = 0;
+    for (let i = start; i < end; i++) sum += ratios[i] ?? USUAL;
+    const full = (width - ROW_GAP * (end - start - 1)) / sum;
+    const own = open && end === count ? Math.min(height, full) : full;
+    const line = Math.round(own);
+    let left = 0;
+    for (let i = start; i < end; i++) {
+      const right = left + (ratios[i] ?? USUAL) * own;
+      const { x, width } = across(left, right);
+      boxes.set([x, y, width, line], i * 4);
+      left = right + ROW_GAP;
+    }
+    highest = Math.max(highest, line);
+    y += line + ROW_GAP;
+    start = end;
+  }
+  return { open, count, boxes, height: y, highest };
+}
+
+/** Rows that fill the width. A change stays within its part, and moves the others as a whole. */
+class Rows implements Placed {
+  readonly height: number;
+  readonly highest: number;
+  readonly #ratios: Float64Array;
+  readonly #parts: Part[] = [];
+  /** Where each part begins. */
+  readonly #tops: Float64Array;
+
+  constructor(ratios: Float64Array, width: number, height: number, before?: Rows) {
+    this.#ratios = ratios;
+    const parts = Math.ceil(ratios.length / PART);
+    this.#tops = new Float64Array(parts);
+    let y = 0;
+    let highest = 0;
+    for (let i = 0; i < parts; i++) {
+      const own = ratios.subarray(i * PART, (i + 1) * PART);
+      const open = i === parts - 1;
+      const old = before ? before.#parts[i] : undefined;
+      const same =
+        before &&
+        old?.open === open &&
+        old.count === own.length &&
+        firstChange(own, before.#ratios.subarray(i * PART)) === own.length;
+      const part = same ? old : inRows(own, open, width, height);
+      this.#parts.push(part);
+      this.#tops[i] = y;
+      y += part.height;
+      highest = Math.max(highest, part.highest);
+    }
+    this.height = y - ROW_GAP;
+    this.highest = highest;
+  }
+
+  y(i: number): number {
+    const part = Math.floor(i / PART);
+    return (this.#tops[part] ?? 0) + (this.#parts[part]?.boxes[(i % PART) * 4 + 1] ?? 0);
+  }
+
+  at(i: number): Box {
+    const boxes = this.#parts[Math.floor(i / PART)]?.boxes;
+    const k = (i % PART) * 4;
+    return {
+      x: boxes?.[k] ?? 0,
+      y: this.y(i),
+      width: boxes?.[k + 2] ?? 0,
+      height: boxes?.[k + 3] ?? 0,
+    };
+  }
 }
 
 export class Layout {
   readonly rows: number;
-  height = 0;
+  readonly height: number;
   /** Of all items. */
-  #highest = 0;
-  readonly #x: Float64Array;
-  readonly #y: Float64Array;
-  readonly #width: Float64Array;
-  readonly #height: Float64Array;
-  readonly #columnsFrom: number;
+  readonly #highest: number;
   readonly #plan: Plan;
-  readonly #parts: Part[] = [];
+  readonly #folders: Grid;
+  readonly #items: Placed;
+  /** Where the items that follow the folders begin. */
+  readonly #top: number;
 
-  /** With the layout `before`, only what has changed since is divided again. */
+  /** With the layout `before`, only what has changed since is placed again. */
   constructor(plan: Plan, before?: Layout | null) {
-    const { arrangement, width, size, folders, rows, ratioOf } = plan;
+    const { rows, folders } = plan;
     this.#plan = plan;
     this.rows = rows;
-    this.#x = new Float64Array(rows);
-    this.#y = new Float64Array(rows);
-    this.#width = new Float64Array(rows);
-    this.#height = new Float64Array(rows);
-    this.#columnsFrom = arrangement === "masonry" ? folders : rows;
-    const ratio = (row: number) => Math.min(Math.max(ratioOf(row) ?? USUAL, NARROWEST), WIDEST);
-
-    if (folders > 0) {
-      const columns = columnsOf(width, FOLDER_HEIGHT, 18, 4);
-      this.#grid(0, folders, columns, 18, FOLDER_HEIGHT + NAME_HEIGHT, LINE_GAP);
-      if (rows > folders) this.height += FOLDERS_GAP;
-    }
-    if (rows <= folders) return;
-    const least = at(MIN_WIDTH, size);
-    if (arrangement === "files") {
-      const height = at(WELL_HEIGHT, size) + NAME_HEIGHT;
-      this.#grid(folders, rows, columnsOf(width, least, 18), 18, height, LINE_GAP);
-    } else if (arrangement === "grid") {
-      const columns = columnsOf(width, least, 18);
-      this.#grid(folders, rows, columns, 18, Math.round((columns.each * 2) / 3), 18);
-    } else if (arrangement === "masonry") {
-      this.#masonry(folders, columnsOf(width, least, 14), 14, ratio);
-    } else {
-      const fits = before && before.#plan.width === width && before.#plan.size === size;
-      const parts = fits ? before.#parts : undefined;
-      this.#rows(folders, width, at(ROW_HEIGHT, size), 10, ratio, parts);
-    }
+    const name = folderNameHeight(plan.low);
+    const four = columnsOf(Math.floor(plan.width), FOLDER_HEIGHT, 18, 4);
+    this.#folders = new Grid(folders, four, FOLDER_HEIGHT + name, LINE_GAP);
+    this.#top = this.#folders.height + (folders > 0 && rows > folders ? FOLDERS_GAP : 0);
+    this.#items = itemsOf(plan, before?.fits(plan) ? before.#items : undefined);
+    this.height = this.#top + (rows > folders ? this.#items.height : 0);
+    this.#highest = Math.max(this.#folders.highest, this.#items.highest);
   }
 
-  #put(row: number, x: number, y: number, right: number, height: number): void {
-    // Whole pixels, or the edges of pictures become soft.
-    this.#x[row] = Math.round(x);
-    this.#y[row] = y;
-    this.#width[row] = Math.round(right) - Math.round(x);
-    this.#height[row] = height;
-    this.#highest = Math.max(this.#highest, height);
+  /** Items that are the same as before have the same sizes in this plan. */
+  fits({ width, size }: Plan): boolean {
+    return this.#plan.width === width && this.#plan.size === size;
   }
 
-  #grid(
-    first: number,
-    end: number,
-    { count, each }: ReturnType<typeof columnsOf>,
-    gap: number,
-    height: number,
-    lineGap: number,
-  ): void {
-    const top = this.height;
-    for (let row = first; row < end; row++) {
-      const x = ((row - first) % count) * (each + gap);
-      const line = Math.floor((row - first) / count);
-      this.#put(row, x, top + line * (height + lineGap), x + each, height);
-    }
-    this.height = top + Math.ceil((end - first) / count) * (height + lineGap) - lineGap;
-  }
-
-  #masonry(
-    first: number,
-    { count, each }: ReturnType<typeof columnsOf>,
-    gap: number,
-    ratio: (row: number) => number,
-  ): void {
-    const free = new Float64Array(count).fill(this.height);
-    for (let row = first; row < this.rows; row++) {
-      let column = 0;
-      for (let i = 1; i < count; i++) {
-        if ((free[i] ?? 0) < (free[column] ?? 0)) column = i;
-      }
-      const x = column * (each + gap);
-      const y = free[column] ?? 0;
-      const height = Math.round(each / ratio(row));
-      this.#put(row, x, y, x + each, height);
-      free[column] = y + height + gap;
-    }
-    this.height = Math.max(...free) - gap;
-  }
-
-  #rows(
-    first: number,
-    width: number,
-    height: number,
-    gap: number,
-    ratio: (row: number) => number,
-    before: readonly Part[] = [],
-  ): void {
-    let y = this.height;
-    for (let part = first; part < this.rows; part += PART) {
-      const last = Math.min(part + PART, this.rows);
-      const ratios = new Float64Array(last - part);
-      for (let i = 0; i < ratios.length; i++) ratios[i] = ratio(part + i);
-      const open = last === this.rows;
-      const old = before[this.#parts.length];
-      const same = old?.open === open && isSame(old.ratios, ratios);
-      const ends = same ? old.ends : breakRows(ratios, width, gap, height, open);
-      this.#parts.push({ ratios, ends, open });
-      let start = 0;
-      for (const end of ends) {
-        let sum = 0;
-        for (let i = start; i < end; i++) sum += ratios[i] ?? USUAL;
-        const full = (width - gap * (end - start - 1)) / sum;
-        const own = open && end === ratios.length ? Math.min(height, full) : full;
-        const line = Math.round(own);
-        let x = 0;
-        for (let i = start; i < end; i++) {
-          const right = x + (ratios[i] ?? USUAL) * own;
-          this.#put(part + i, x, y, right, line);
-          x = right + gap;
-        }
-        y += line + gap;
-        start = end;
-      }
-    }
-    this.height = y - gap;
+  #y(row: number): number {
+    const i = row - this.#plan.folders;
+    return i < 0 ? this.#folders.y(row) : this.#top + this.#items.y(i);
   }
 
   at(row: number): Box {
-    return {
-      x: this.#x[row] ?? 0,
-      y: this.#y[row] ?? 0,
-      width: this.#width[row] ?? 0,
-      height: this.#height[row] ?? 0,
-    };
+    if (row < 0 || row >= this.rows) return NOWHERE;
+    const i = row - this.#plan.folders;
+    if (i < 0) return this.#folders.at(row);
+    const box = this.#items.at(i);
+    box.y += this.#top;
+    return box;
   }
 
   /** The rows that can be seen between two heights. */
@@ -250,9 +354,9 @@ export class Layout {
     const found: number[] = [];
     // No item begins above the one before it, also in the masonry: the shortest column only grows.
     for (let row = this.#firstFrom(top - this.#highest); row < this.rows; row++) {
-      const y = this.#y[row] ?? 0;
+      const { y, height } = this.at(row);
       if (y >= bottom) break;
-      if (y + (this.#height[row] ?? 0) > top) found.push(row);
+      if (y + height > top) found.push(row);
     }
     return found;
   }
@@ -262,7 +366,7 @@ export class Layout {
     let [from, to] = [0, this.rows];
     while (from < to) {
       const middle = (from + to) >> 1;
-      if ((this.#y[middle] ?? 0) < y) from = middle + 1;
+      if (this.#y(middle) < y) from = middle + 1;
       else to = middle;
     }
     return from;
@@ -289,7 +393,8 @@ export class Layout {
   #next(from: number, by: 1 | -1): number {
     const { x, y, width } = this.at(from);
     const middle = x + width / 2;
-    const inColumn = (row: number) => row >= this.#columnsFrom;
+    const { arrangement, folders } = this.#plan;
+    const inColumn = (row: number) => arrangement === "masonry" && row >= folders;
     let nearest = from;
     let distance = Number.POSITIVE_INFINITY;
     let line: number | null = null;
@@ -303,13 +408,39 @@ export class Layout {
       line ??= box.y;
       if (box.y !== line) break;
       const off = Math.abs(box.x + box.width / 2 - middle);
-      if (off < distance) {
+      // Of two that are equally near, the left one.
+      if (off < distance || (off === distance && by < 0)) {
         nearest = row;
         distance = off;
       }
     }
     return nearest;
   }
+}
+
+function itemsOf(plan: Plan, before?: Placed): Placed {
+  const { arrangement, size, folders, rows, ratioOf } = plan;
+  const width = Math.floor(plan.width);
+  const count = rows - folders;
+  const least = at(MIN_WIDTH, size);
+  if (arrangement === "files" || count <= 0) {
+    const item = at(WELL_HEIGHT, size) + NAME_HEIGHT;
+    return new Grid(count, columnsOf(width, least, 18), item, LINE_GAP);
+  }
+  if (arrangement === "grid") {
+    const columns = columnsOf(width, least, 18);
+    return new Grid(count, columns, Math.round((columns.each * 2) / 3), 18);
+  }
+  const ratios = new Float64Array(count);
+  for (let i = 0; i < count; i++) {
+    ratios[i] = Math.min(Math.max(ratioOf(folders + i) ?? USUAL, NARROWEST), WIDEST);
+  }
+  if (arrangement === "masonry") {
+    const old = before instanceof Masonry ? before : undefined;
+    return new Masonry(ratios, columnsOf(width, least, 14), old);
+  }
+  const old = before instanceof Rows ? before : undefined;
+  return new Rows(ratios, width, at(ROW_HEIGHT, size), old);
 }
 
 export const layOut = (plan: Plan, before?: Layout | null): Layout => new Layout(plan, before);

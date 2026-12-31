@@ -55,6 +55,8 @@ interface Props {
   size: number;
   /** This many rows at the beginning are folders. */
   folders: number;
+  /** The window is lower than 800 px. */
+  low: boolean;
   reveal: Reveal | null;
   slow: boolean;
   /** Receives the layout, for the keys. */
@@ -79,7 +81,7 @@ export function assign(before: readonly number[], rows: readonly number[]): numb
 }
 
 export function Stage(props: Props) {
-  const { listing, path, version, arrangement, size, folders, reveal, slow } = props;
+  const { listing, path, version, arrangement, size, folders, low, reveal, slow } = props;
   const { layoutRef, holds } = props;
   const box = useRef<HTMLDivElement>(null);
   const current = useFolder((folder) => folder.current);
@@ -101,10 +103,10 @@ export function Stage(props: Props) {
   const layout = useMemo(() => {
     if (width === 0) return null;
     const { rows } = listing;
-    visuals.recall(version);
-    const plan = { arrangement, width, size, folders, rows, ratioOf: visuals.ratioOf };
+    visuals.recall();
+    const plan = { arrangement, width, low, size, folders, rows, ratioOf: visuals.ratioOf };
     return layOut(plan, layoutRef.current);
-  }, [listing, version, arrangement, width, size, folders, sizes, visuals, layoutRef]);
+  }, [listing, version, arrangement, width, low, size, folders, sizes, visuals, layoutRef]);
 
   const latest = useRef(drawn);
   /** The page has just set the position itself. */

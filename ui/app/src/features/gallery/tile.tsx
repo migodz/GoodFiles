@@ -42,7 +42,8 @@ export const Tile = memo(function Tile(props: Props) {
   const entry = listing.entryAt(row);
   if (!entry) return null;
   const { id, name, extension, kind } = entry;
-  const plate = look === "picture" ? height : height - NAME_HEIGHT;
+  const plate =
+    look === "picture" ? height : look === "folder" ? FOLDER_HEIGHT : height - NAME_HEIGHT;
   // Folders among the files look like them.
   const folder = kind === "folder" && look === "folder";
   return (

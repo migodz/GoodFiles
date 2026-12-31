@@ -1,6 +1,7 @@
 // Shows the items of a folder as pictures: photographs up to their edges in one of three
 // arrangements, and folders with other files as plates with their names.
-import { useEffect, useRef } from "react";
+import tokens from "@goodfiles/tokens/tokens.json";
+import { useEffect, useRef, useSyncExternalStore } from "react";
 import type { FolderViewProps } from "../../core/feature";
 import { useSettings } from "../../core/settings";
 import { itemId, itemKeys, useItemFocus } from "../folder/items";
@@ -10,12 +11,19 @@ import type { Layout } from "./layout";
 import { type Held, heldAt, Stage } from "./stage";
 import { SIZE, setSize, sizeNow, useArrangement, useContents, validSize } from "./store";
 
+const lowQuery = matchMedia(`(max-height: ${tokens.layout.compactHeight - 1}px)`);
+const watchLow = (changed: () => void) => {
+  lowQuery.addEventListener("change", changed);
+  return () => lowQuery.removeEventListener("change", changed);
+};
+
 /** Turning the wheel this far changes the size by one step. Touchpads send many small parts. */
 const WHEEL_STEP = 60;
 
 export function GalleryView({ title, scroller }: FolderViewProps) {
   const { listing, version, current, reveal, keyboard, opened, path } = useFolder();
   const size = validSize(useSettings((all) => all[SIZE]));
+  const low = useSyncExternalStore(watchLow, () => lowQuery.matches);
   const chosen = useArrangement();
   const box = useRef<HTMLDivElement>(null);
   const layoutRef = useRef<Layout | null>(null);
@@ -88,6 +96,7 @@ export function GalleryView({ title, scroller }: FolderViewProps) {
         arrangement={pictures ? chosen : "files"}
         size={size}
         folders={folders}
+        low={low}
         reveal={reveal}
         slow={opened?.capabilities.isNetwork ?? false}
         layoutRef={layoutRef}
