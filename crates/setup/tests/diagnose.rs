@@ -81,6 +81,138 @@ fn timing() -> DWM_TIMING_INFO {
     info
 }
 
+/// The times at which the desktop really changed.
+fn presents(
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+) -> windows::core::Result<Vec<i64>> {
+    use windows::Win32::Graphics::Direct3D::*;
+    use windows::Win32::Graphics::Direct3D11::*;
+    use windows::Win32::Graphics::Dxgi::*;
+    use windows::core::Interface;
+    unsafe {
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        let mut found = None;
+        for a in 0..8 {
+            let Ok(adapter) = factory.EnumAdapters1(a) else {
+                break;
+            };
+            say!(
+                "DIAG adapter {a} {}",
+                String::from_utf16_lossy(&adapter.GetDesc1()?.Description).trim_end_matches('\0')
+            );
+            if let Ok(output) = adapter.EnumOutputs(0) {
+                found = Some((adapter, output));
+                break;
+            }
+        }
+        let (adapter, output) = found.ok_or(windows::core::Error::from(DXGI_ERROR_NOT_FOUND))?;
+        let mut device = None;
+        D3D11CreateDevice(
+            &adapter,
+            D3D_DRIVER_TYPE_UNKNOWN,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT,
+            None,
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )?;
+        let device = device.unwrap();
+        let output: IDXGIOutput1 = output.cast()?;
+        let duplicate = output.DuplicateOutput(&device)?;
+        let mut times = Vec::new();
+        while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
+            let mut resource = None;
+            if duplicate
+                .AcquireNextFrame(50, &mut info, &mut resource)
+                .is_ok()
+            {
+                if info.LastPresentTime != 0 {
+                    times.push(info.LastPresentTime);
+                    if info.AccumulatedFrames > 1 {
+                        for _ in 1..info.AccumulatedFrames {
+                            times.push(info.LastPresentTime);
+                        }
+                    }
+                }
+                let _ = duplicate.ReleaseFrame();
+            }
+        }
+        Ok(times)
+    }
+}
+
+fn until_next() -> Duration {
+    let info = timing();
+    let now = Instant::now();
+    let mut count = 0;
+    unsafe {
+        let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut count);
+    }
+    let period = { info.qpcRefreshPeriod } as i64;
+    let left = period - (count - { info.qpcVBlank } as i64).rem_euclid(period);
+    let _ = now;
+    Duration::from_nanos(left as u64 * 100)
+}
+
+fn compare(window: HWND, busy: f64, timer: bool) {
+    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let thread = {
+        let stop = stop.clone();
+        std::thread::spawn(move || presents(stop))
+    };
+    std::thread::sleep(Duration::from_millis(800));
+    let mut intervals = Vec::new();
+    let mut last = Instant::now();
+    let begin = Instant::now();
+    for index in 0..200u32 {
+        unsafe {
+            let since = Instant::now();
+            while since.elapsed().as_secs_f64() * 1000.0 < busy {}
+            let dc = GetDC(Some(window));
+            let brush = CreateSolidBrush(COLORREF(index * 0x010101 & 0xffffff));
+            FillRect(
+                dc,
+                &RECT {
+                    left: 0,
+                    top: 0,
+                    right: 520,
+                    bottom: 500,
+                },
+                brush,
+            );
+            let _ = DeleteObject(brush.into());
+            ReleaseDC(Some(window), dc);
+            let _ = GdiFlush();
+            if timer {
+                std::thread::sleep(until_next());
+            } else {
+                let _ = DwmFlush();
+            }
+        }
+        intervals.push(last.elapsed().as_secs_f64() * 1000.0);
+        last = Instant::now();
+    }
+    let total = begin.elapsed().as_millis();
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let name = format!("busy {busy} timer {timer} ({total} ms)");
+    sum(&format!("{name} loop"), intervals);
+    match thread.join().unwrap() {
+        Ok(times) if times.len() > 1 => sum(
+            &format!("{name} SCREEN"),
+            times
+                .windows(2)
+                .map(|p| (p[1] - p[0]) as f64 / 10_000.0)
+                .collect(),
+        ),
+        other => {
+            say!("DIAG {name} screen: {other:?}");
+        }
+    }
+}
+
 fn frames(name: &str, window: Option<HWND>, busy: f64, flush: bool) {
     let before = timing();
     let begin = Instant::now();
@@ -180,13 +312,13 @@ fn diagnose() {
         let status = child.wait().unwrap();
         let text = std::fs::read_to_string(&file).unwrap_or_default();
         let text: String = text.split_whitespace().collect();
+        let text = text
+            .split("\"slow\"")
+            .map(|part| part.split_once("],\"start").map_or(part, |(_, rest)| rest))
+            .collect::<String>();
         say!("DIAG run {round} cold {cold} spawn {spawned} {status}: {text}");
     }
     unsafe {
-        let (mut a, mut b, mut c) = (0, 0, 0);
-        NtQueryTimerResolution(&mut a, &mut b, &mut c);
-        say!("DIAG timer {a} {b} {c}");
-        frames("nothing", None, 0.0, false);
         let class = w!("diag");
         RegisterClassExW(&WNDCLASSEXW {
             cbSize: size_of::<WNDCLASSEXW>() as u32,
@@ -209,19 +341,21 @@ fn diagnose() {
             None,
         )
         .unwrap();
-        frames("still window", None, 0.0, false);
-        frames("fill", Some(window), 0.0, false);
-        frames("fill+flush", Some(window), 0.0, true);
-        frames("fill+4ms", Some(window), 4.0, false);
-        frames("fill+8ms", Some(window), 8.0, false);
-        frames("4ms only", None, 4.0, false);
-        timeBeginPeriod(1);
-        NtQueryTimerResolution(&mut a, &mut b, &mut c);
-        say!("DIAG timer {a} {b} {c}");
-        frames("nothing, 1 ms", None, 0.0, false);
-        frames("fill, 1 ms", Some(window), 0.0, false);
-        frames("fill+4ms, 1 ms", Some(window), 4.0, false);
-        timeEndPeriod(1);
+        let info = timing();
+        say!(
+            "DIAG timing vblank {} period {} rate {}/{}",
+            { info.qpcVBlank },
+            { info.qpcRefreshPeriod },
+            { info.rateRefresh.uiNumerator },
+            { info.rateRefresh.uiDenominator }
+        );
+        for _ in 0..2 {
+            for busy in [2.0, 5.0, 8.0] {
+                for timer in [false, true] {
+                    compare(window, busy, timer);
+                }
+            }
+        }
         let _ = DestroyWindow(window);
     }
 }
