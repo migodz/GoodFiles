@@ -42,7 +42,9 @@
 //! is the same as a crash: call [`Elevated::end`], and only when the helper has ended drop the
 //! running operation without finishing it and call `recover`, which looks at the disk. A step on a
 //! network drive that does not answer can keep the helper for long; [`Elevated::wait`] waits for
-//! that. What recovery must clean up may need administrator rights as well; it then waits until it
+//! that. When the application itself is gone, the helper does not finish such a step but ends
+//! within about a second, before a new application begins to recover. Only a request that a
+//! driver does not give up can keep it longer. What recovery must clean up may need administrator rights as well; it then waits until it
 //! can be reached, see `Journal::recover`.
 
 #[cfg(windows)]
@@ -454,8 +456,23 @@ impl Disk for Elevated {
     }
 
     fn flush(&self, files: &[&Path]) -> io::Result<()> {
-        let files = files.iter().map(|file| there(file)).collect();
-        done(self.simple(&Request::Flush(files))?)
+        let mut files = files.iter().map(|file| there(file)).peekable();
+        while files.peek().is_some() {
+            // Usually all of them. A request that is too large would break the connection.
+            let mut room = protocol::PATHS;
+            let part = std::iter::from_fn(|| {
+                let size = protocol::size_of_path(files.peek()?);
+                // Never none: one path fits in any case.
+                if size > room && room < protocol::PATHS {
+                    return None;
+                }
+                room = room.saturating_sub(size);
+                files.next()
+            });
+            let part = part.collect();
+            done(self.simple(&Request::Flush(part))?)?;
+        }
+        Ok(())
     }
 
     fn keeps_all(&self, original: &Path, copy: &Path) -> io::Result<bool> {

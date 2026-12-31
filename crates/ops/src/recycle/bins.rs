@@ -132,11 +132,15 @@ impl Bins {
         let mut known = lock(&self.known);
         let mut found = vec![];
         for root in roots {
+            let before = known.get(root);
+            if let Some(known) = before.filter(|_| old) {
+                found.push((root.clone(), known.contents.items.clone()));
+                continue;
+            }
             // Before reading, so that what changes meanwhile is found the next time.
             let (stamp, changes) = (records::stamp(root), self.watch.changes(root));
-            let before = known.get(root);
             let same = |known: &&Known| {
-                old || (changes.is_some() && known.changes == changes && known.stamp == stamp)
+                changes.is_some() && known.changes == changes && known.stamp == stamp
             };
             let contents = match before.filter(same) {
                 Some(known) => known.contents.clone(),

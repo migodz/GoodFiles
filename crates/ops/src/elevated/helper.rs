@@ -1,6 +1,7 @@
 //! The helper itself: a program without a window that ends with its operation.
 
 use super::pipe::{NAME, application, beside, open};
+use super::process::Peer;
 use super::serve::{Busy, Serve};
 use super::{CONNECTIONS, folder};
 use crate::disk::windows::WindowsDisk;
@@ -43,6 +44,18 @@ pub fn run() -> ExitCode {
     }
 }
 
+/// Ends this process soon after the application, also in the middle of a step that does not come
+/// back, such as one on a network drive that does not answer. The application would begin to look
+/// what happened when it is started again.
+pub fn end_after(peer: Peer) {
+    std::thread::spawn(move || {
+        peer.wait();
+        // Steps usually end by themselves when nobody hears their answers.
+        std::thread::sleep(Duration::from_secs(1));
+        std::process::exit(0);
+    });
+}
+
 /// Returns when the application has closed all connections. Obeys nobody but a process that runs
 /// the program `expected`, see `trust`.
 pub fn serve(name: &str, expected: &Path) -> io::Result<()> {
@@ -55,13 +68,14 @@ pub fn serve(name: &str, expected: &Path) -> io::Result<()> {
         .collect::<io::Result<Vec<_>>>()?;
     // `trust` holds the file until the end.
     let (peer, _file) = application(&pipes, expected)?;
+    end_after(peer);
     let busy = Arc::new(Busy::new());
     let watched = busy.clone();
     std::thread::spawn(move || {
         loop {
             std::thread::sleep(Duration::from_secs(60));
             let idle = watched.idle_since();
-            if !peer.is_running() || idle.is_some_and(|since| since.elapsed() > IDLE) {
+            if idle.is_some_and(|since| since.elapsed() > IDLE) {
                 std::process::exit(0);
             }
         }

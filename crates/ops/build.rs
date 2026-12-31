@@ -21,6 +21,11 @@ fn main() {
         "/DEFAULTLIB:libcmt.lib",
         "/DEFAULTLIB:libvcruntime.lib",
         "/DEFAULTLIB:ucrt.lib",
+        // Without a manifest inside, Windows takes one that lies beside the program, or a folder
+        // `goodfiles-elevated.exe.local`. Both can lead to other libraries, whatever the flags
+        // above say.
+        "/MANIFEST:EMBED",
+        "/MANIFESTUAC:level='asInvoker' uiAccess='false'",
     ] {
         println!("cargo:rustc-link-arg-bin=goodfiles-elevated={argument}");
     }

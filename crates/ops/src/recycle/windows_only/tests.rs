@@ -5,6 +5,7 @@ use crate::disk::windows::WindowsDisk;
 use crate::recycle::Recycled;
 use crate::recycle::records::{Check, listed, read_listed};
 use std::process::Command;
+use std::sync::Mutex;
 
 struct Folder(PathBuf);
 
@@ -293,6 +294,152 @@ fn run(program: &str, arguments: &[&str]) {
     assert!(done.status.success(), "{program} {arguments:?}: {done:?}");
 }
 
+/// A new drive in a file, gone when this is dropped. In CI only.
+struct Drive {
+    disk: String,
+    script: String,
+    letter: char,
+}
+
+impl Drive {
+    fn new(folder: &Folder, format: &str) -> Self {
+        /// Two tests would take the same letter.
+        static ONE: Mutex<()> = Mutex::new(());
+        let _alone = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        let free = |letter: &char| !Path::new(&format!("{letter}:\\")).exists();
+        let drive = Self {
+            disk: shown(&folder.0.join(format!("{format}.vhdx"))),
+            script: shown(&folder.0.join(format!("{format}.txt"))),
+            letter: ('H'..='Y').find(free).unwrap(),
+        };
+        let (disk, letter) = (&drive.disk, drive.letter);
+        drive.run(&format!(
+            "create vdisk file=\"{disk}\" maximum=300 type=expandable\n\
+             select vdisk file=\"{disk}\"\nattach vdisk\ncreate partition primary\n\
+             format fs={format} quick\nassign letter={letter}\n"
+        ));
+        drive
+    }
+
+    fn run(&self, script: &str) {
+        std::fs::write(&self.script, script).unwrap();
+        run("diskpart", &["/s", &self.script]);
+    }
+
+    fn root(&self) -> PathBuf {
+        exact(Path::new(&format!("{}:\\", self.letter))).unwrap()
+    }
+}
+
+impl Drop for Drive {
+    fn drop(&mut self) {
+        let script = format!("select vdisk file=\"{}\"\ndetach vdisk\n", self.disk);
+        let _ = std::fs::write(&self.script, script);
+        let _ = Command::new("diskpart").args(["/s", &self.script]).output();
+    }
+}
+
+/// These drives neither number their files nor store alternate data, and their folders keep
+/// their dates when something is put into them.
+#[test]
+fn drives_with_fat_are_used_safely() {
+    use crate::disk::Disk;
+    use gf_contracts::ops::{RecycleScope, RecycledQuery, RecycledSortKey};
+
+    struct Only(PathBuf);
+    impl bins::Drives for Only {
+        fn roots(&self) -> Vec<PathBuf> {
+            vec![self.0.clone()]
+        }
+        fn settings(&self, root: &Path) -> Settings {
+            drives::settings(root)
+        }
+    }
+    if std::env::var_os("CI").is_none() {
+        return;
+    }
+    let folder = Folder::new("fat");
+    assert!(drives::keeps_dates(&root_of(&folder.0).unwrap()));
+    for format in ["exfat", "fat32"] {
+        let drive = Drive::new(&folder, format);
+        let root = drive.root();
+        assert!(!drives::keeps_dates(&root), "{format}");
+
+        // What the drive cannot store is told before the original is deleted.
+        let original = folder.file(&format!("{format}-original"));
+        let copy = root.join("copy");
+        WindowsDisk.copy(&original, &copy, &mut |_| Ok(())).unwrap();
+        assert!(WindowsDisk.keeps_all(&original, &copy).unwrap(), "{format}");
+        let mut note = original.clone().into_os_string();
+        note.push(":note");
+        std::fs::write(note, "keep").unwrap();
+        assert!(
+            !WindowsDisk.keeps_all(&original, &copy).unwrap(),
+            "{format}"
+        );
+        let facts = WindowsDisk.facts(&copy).unwrap();
+        assert_eq!(facts.id, None, "{format}");
+        assert!(WindowsDisk.volume(&copy).is_some(), "{format}");
+
+        // A stopped copy leaves nothing, also without a number to know it by.
+        let large = folder.0.join(format!("{format}-large"));
+        std::fs::write(&large, vec![1; 8 << 20]).unwrap();
+        let mut seen = 0;
+        let stopped = WindowsDisk.copy(&large, &root.join("large"), &mut |step| {
+            seen += step;
+            match seen {
+                0..0x20_0000 => Ok(()),
+                _ => Err(ErrorCode::Cancelled.into()),
+            }
+        });
+        assert_eq!(stopped.unwrap_err().code, ErrorCode::Cancelled);
+        assert!(!exists(&root.join("large")), "{format}");
+
+        // A read-only file is deleted, but not when it is another one than expected.
+        let mut other = facts;
+        other.size += 1;
+        let refused = WindowsDisk.remove_file(&copy, &other).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Changed);
+        WindowsDisk
+            .set_attributes(&copy, facts.attributes | 1)
+            .unwrap();
+        let facts = WindowsDisk.facts(&copy).unwrap();
+        WindowsDisk.remove_file(&copy, &facts).unwrap();
+        assert!(!exists(&copy), "{format}");
+
+        // The bin is read again after each change.
+        let bins = Bins::new(Box::new(Only(root.clone())));
+        let names = || {
+            let query = RecycledQuery {
+                scope: RecycleScope::All {},
+                sort: RecycledSortKey::Name,
+                descending: false,
+                collation: gf_contracts::browse::ChineseCollation::Pinyin,
+                filter: String::new(),
+                kinds: vec![],
+                deleted_after_ms: None,
+                deleted_before_ms: None,
+                limit: 200,
+                after: None,
+            };
+            let page = bins.page(&query, &|| Ok(()), |_| {}).unwrap();
+            let names = page.items.into_iter().map(|item| item.name);
+            names.collect::<Vec<_>>()
+        };
+        assert!(names().is_empty(), "{format}");
+        let mut expected = vec![];
+        for name in ["a", "b", "c"] {
+            let file = root.join(name);
+            std::fs::write(&file, "1").unwrap();
+            let result = recycle_in_child(&file);
+            assert!(result.starts_with("Ok("), "{format}: {result}");
+            expected.push(name.to_owned());
+            assert_eq!(names(), expected, "{format}");
+        }
+        bins.stop();
+    }
+}
+
 /// Changes settings and drives of the computer, so it runs in CI only: there on a drive that
 /// it creates, and on a network path to this computer.
 #[test]
@@ -301,20 +448,8 @@ fn what_does_not_fit_or_has_no_bin_is_never_deleted() {
         return;
     }
     let folder = Folder::new("limits");
-    let disk = shown(&folder.0.join("disk.vhdx"));
-    let letter = ('H'..='Y')
-        .find(|letter| !Path::new(&format!("{letter}:\\")).exists())
-        .unwrap();
-    let script = |text: &str| {
-        let file = shown(&folder.0.join("diskpart.txt"));
-        std::fs::write(&file, text).unwrap();
-        run("diskpart", &["/s", &file]);
-    };
-    script(&format!(
-        "create vdisk file=\"{disk}\" maximum=300 type=expandable\nselect vdisk file=\"{disk}\"\n\
-         attach vdisk\ncreate partition primary\nformat fs=ntfs quick\nassign letter={letter}\n"
-    ));
-    let root = exact(Path::new(&format!("{letter}:\\"))).unwrap();
+    let drive = Drive::new(&folder, "ntfs");
+    let (root, letter) = (drive.root(), drive.letter);
     let mut volume = [0; 64];
     let name = com::wide(&format!("{letter}:\\"));
     // SAFETY: The name ends with a zero; the buffer is passed with its length.
@@ -399,7 +534,7 @@ fn what_does_not_fit_or_has_no_bin_is_never_deleted() {
     let all_inside = inside.iter().chain([&inside_off]).all(|path| exists(path));
 
     let _ = Command::new("reg").args(["delete", &key, "/f"]).output();
-    script(&format!("select vdisk file=\"{disk}\"\ndetach vdisk\n"));
+    drop(drive);
 
     let results = [
         small_result,

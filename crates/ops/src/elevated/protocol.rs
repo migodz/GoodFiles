@@ -20,6 +20,15 @@ pub const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), " 2");
 /// Largest message: enough for a group of files with the longest paths.
 const LARGEST: usize = 8 << 20;
 
+/// Room for paths in one request, see [`size_of_path`].
+pub const PATHS: usize = LARGEST / 2;
+
+/// The largest number of bytes that a path takes in a message.
+pub fn size_of_path(path: &Path) -> usize {
+    // Units of two bytes, of which there are no more than bytes in the text, and their number.
+    path.as_os_str().len() * 2 + 4
+}
+
 /// Entries of a folder that are sent together.
 pub const PART: usize = 4096;
 

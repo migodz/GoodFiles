@@ -84,7 +84,7 @@ impl Disk for WindowsDisk {
 
     fn volume(&self, path: &Path) -> Option<u64> {
         let file = open(path, FILE_READ_ATTRIBUTES.0).ok()?;
-        Some(number_of(handle(&file))?.volume)
+        serial_of(handle(&file))
     }
 
     fn list(&self, folder: &Path) -> io::Result<Vec<(OsString, Facts)>> {
@@ -173,11 +173,7 @@ impl Disk for WindowsDisk {
 
     fn keeps_all(&self, original: &Path, copy: &Path) -> io::Result<bool> {
         let copy = open(copy, FILE_READ_ATTRIBUTES.0)?;
-        if volume_of(handle(&copy)).is_none_or(|(_, volume)| volume.streams) {
-            return Ok(true);
-        }
-        let origin = |name: &OsString| name.eq_ignore_ascii_case(":Zone.Identifier:$DATA");
-        Ok(streams(original)?.iter().all(origin))
+        keeps_streams(ask_volume(handle(&copy)), original)
     }
 
     fn same_contents(
@@ -216,15 +212,17 @@ impl Disk for WindowsDisk {
             return Ok(false);
         }
         let (mut a_block, mut b_block) = (Block::new(), Block::new());
+        let mut left = a_size;
         loop {
-            let a_part = a_block.fill(&mut a_file).map_err(|e| failed(&e, a))?;
-            let b_part = b_block.fill(&mut b_file).map_err(|e| failed(&e, b))?;
+            let a_part = a_block.fill(&mut a_file, left).map_err(|e| failed(&e, a))?;
+            let b_part = b_block.fill(&mut b_file, left).map_err(|e| failed(&e, b))?;
             if a_part != b_part {
                 return Ok(false);
             }
             if a_part.is_empty() {
                 return Ok(true);
             }
+            left = left.saturating_sub(a_part.len() as u64);
             step(a_part.len() as u64)?;
         }
     }
@@ -346,6 +344,10 @@ impl WindowsDisk {
     }
 }
 
+/// How exactly FAT32 and exFAT store when a file was created, in units of 100 ns: twice their
+/// steps of 10 ms.
+const COARSE: u64 = 20 * 10_000;
+
 fn copy_file(
     from: &Path,
     to: &Path,
@@ -358,6 +360,7 @@ fn copy_file(
         seen: 0,
         started: false,
         copy: None,
+        created: None,
         stopped: None,
     };
     let (source, target) = (wide(from), wide(to));
@@ -377,6 +380,7 @@ fn copy_file(
             flags,
         )
     };
+    let copied_whole = copied.is_ok();
     let result = match (progress.stopped.take(), copied.map_err(error)) {
         (Some(stopped), _) => Err(stopped),
         (None, Err(error)) => {
@@ -403,7 +407,13 @@ fn copy_file(
     };
     if result.is_err() && progress.started {
         // Windows does this itself in most cases, and then somebody else can have the name.
-        let own = |facts: &Facts| facts.id == progress.copy || progress.copy.is_none();
+        let own = |facts: &Facts| match (progress.copy, progress.created) {
+            (Some(copy), _) => facts.id == Some(copy),
+            // Drives without numbers. The date is as coarse as the drive stores it.
+            (None, Some(created)) => facts.created.abs_diff(created) <= COARSE,
+            // The copy was complete before Windows told anything about it.
+            (None, None) => copied_whole,
+        };
         if let Some(facts) = WindowsDisk.facts(to).ok().filter(own) {
             let _ = WindowsDisk.remove_file(to, &facts);
         }
@@ -418,6 +428,8 @@ struct Progress<'a> {
     /// The copy exists.
     started: bool,
     copy: Option<FileId>,
+    /// When the copy was created, which tells it from others on drives that do not number files.
+    created: Option<i64>,
     stopped: Option<ErrorInfo>,
 }
 
@@ -437,6 +449,9 @@ unsafe extern "system" fn on_progress(
     let progress = unsafe { &mut *progress.cast_mut().cast::<Progress<'_>>() };
     if !std::mem::replace(&mut progress.started, true) {
         progress.copy = id_of(to);
+        let mut dates = FILE_BASIC_INFO::default();
+        let known = ask(to, FileBasicInfo, &mut dates);
+        progress.created = known.is_ok().then_some(dates.CreationTime);
     }
     // Alternate data is not part of the size that the user sees.
     let done = done
@@ -548,10 +563,20 @@ fn leads_to(path: &Path) -> io::Result<(u32, OsString)> {
     Ok((tag, target))
 }
 
+/// Whether nothing but the note about the origin gets lost when an item is copied to such a drive.
+/// Where nobody says what the drive can do, only an item without alternate data is safe.
+fn keeps_streams(copy: Option<Volume>, original: &Path) -> io::Result<bool> {
+    if copy.is_some_and(|volume| volume.streams) {
+        return Ok(true);
+    }
+    let origin = |name: &OsString| name.eq_ignore_ascii_case(":Zone.Identifier:$DATA");
+    Ok(streams(original)?.iter().all(origin))
+}
+
 /// Copies the alternate data of a folder, where the drive of the new one can store any.
 fn copy_streams(from: &Path, to: &Path) -> io::Result<()> {
     let new = open(to, FILE_READ_ATTRIBUTES.0)?;
-    if volume_of(handle(&new)).is_some_and(|(_, volume)| !volume.streams) {
+    if ask_volume(handle(&new)).is_some_and(|volume| !volume.streams) {
         return Ok(());
     }
     for name in streams(from)? {
@@ -906,7 +931,19 @@ fn id_of(file: HANDLE) -> Option<FileId> {
     volume(file, number.volume)?.numbers.then_some(number)
 }
 
+/// `None` also when the answer is the same for every file, as on some network drives: different
+/// files would be taken for one.
 fn number_of(file: HANDLE) -> Option<FileId> {
+    Some(numbers_of(file)?).filter(|id| id.volume != 0 && !matches!(id.file, 0 | u128::MAX))
+}
+
+/// The number of a drive, also where that of the file is not known.
+fn serial_of(file: HANDLE) -> Option<u64> {
+    Some(numbers_of(file)?.volume).filter(|serial| *serial != 0)
+}
+
+/// What Windows says, which can be 0.
+fn numbers_of(file: HANDLE) -> Option<FileId> {
     let mut id = FILE_ID_INFO::default();
     if ask(file, FileIdInfo, &mut id).is_ok() {
         return Some(FileId {
@@ -918,10 +955,9 @@ fn number_of(file: HANDLE) -> Option<FileId> {
     let mut all = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is open and `all` receives the answer.
     unsafe { GetFileInformationByHandle(file, &mut all) }.ok()?;
-    let file = u128::from(all.nFileIndexHigh) << 32 | u128::from(all.nFileIndexLow);
-    (file != 0).then_some(FileId {
+    Some(FileId {
         volume: all.dwVolumeSerialNumber.into(),
-        file,
+        file: u128::from(all.nFileIndexHigh) << 32 | u128::from(all.nFileIndexLow),
     })
 }
 
@@ -941,12 +977,21 @@ fn volume_of(file: HANDLE) -> Option<(u64, Volume)> {
     Some((number, volume(file, number)?))
 }
 
+/// Remembers the answer, because this is asked for every file. Drives with the same number are
+/// copies of each other and can do the same; those without one do not come here.
 fn volume(file: HANDLE, number: u64) -> Option<Volume> {
     static KNOWN: Mutex<Vec<(u64, Volume)>> = Mutex::new(vec![]);
     let known = || KNOWN.lock().unwrap_or_else(|e| e.into_inner());
     if let Some((_, found)) = known().iter().find(|(other, _)| *other == number) {
         return Some(*found);
     }
+    let volume = ask_volume(file)?;
+    known().push((number, volume));
+    Some(volume)
+}
+
+/// What the drive of a file can do, whether or not it has a number.
+fn ask_volume(file: HANDLE) -> Option<Volume> {
     let mut name = [0; 32];
     let mut flags = 0;
     // SAFETY: the handle is open, and the buffers live until the call returns.
@@ -956,14 +1001,12 @@ fn volume(file: HANDLE, number: u64) -> Option<Volume> {
     .ok()?;
     let end = name.iter().position(|unit| *unit == 0)?;
     let name = String::from_utf16_lossy(&name[..end]).to_ascii_uppercase();
-    let volume = Volume {
+    Some(Volume {
         // FAT32 and exFAT make them up from the position of the entry in its folder.
         numbers: !name.contains("FAT"),
         journal: name == "NTFS" || name == "REFS",
         streams: flags & FILE_NAMED_STREAMS != 0,
-    };
-    known().push((number, volume));
-    Some(volume)
+    })
 }
 
 /// A server reports the file system of its drive, and flushes only the file that it is told.
@@ -1058,11 +1101,18 @@ impl Block {
         Self { memory, start }
     }
 
-    /// The next part of the file; empty at its end.
-    fn fill(&mut self, file: &mut File) -> io::Result<&[u8]> {
+    /// The next part of a file that should have `left` more bytes; empty at its end. It is as
+    /// large as possible, because servers can answer with less than was asked for.
+    fn fill(&mut self, file: &mut impl Read, left: u64) -> io::Result<&[u8]> {
         let block = &mut self.memory[self.start..self.start + Self::SIZE];
-        let length = file.read(block)?;
-        Ok(&block[..length])
+        let mut length = 0;
+        loop {
+            let read = file.read(&mut block[length..])?;
+            length += read;
+            if read == 0 || length == Self::SIZE || length as u64 >= left {
+                return Ok(&block[..length]);
+            }
+        }
     }
 }
 
@@ -1403,6 +1453,48 @@ pub mod tests {
         assert!(!compare(&last).unwrap());
         assert!(!compare(&longer).unwrap());
         assert!(bytes >= (2 << 20) + 5);
+    }
+
+    #[test]
+    fn a_block_is_filled_also_by_short_answers() {
+        struct Slow(Vec<u8>);
+        impl Read for Slow {
+            fn read(&mut self, block: &mut [u8]) -> io::Result<usize> {
+                let length = self.0.len().min(block.len()).min(1000);
+                block[..length].copy_from_slice(&self.0[..length]);
+                self.0.drain(..length);
+                Ok(length)
+            }
+        }
+        let mut file = Slow((0..Block::SIZE + 5000).map(|n| n as u8).collect());
+        let all = file.0.clone();
+        let mut block = Block::new();
+        let first = block.fill(&mut file, all.len() as u64).unwrap();
+        assert!(first == &all[..Block::SIZE]);
+        let rest = block.fill(&mut file, 5000).unwrap();
+        assert!(rest == &all[Block::SIZE..]);
+        assert!(block.fill(&mut file, 0).unwrap().is_empty());
+        // One that grew meanwhile.
+        file.0 = vec![1];
+        assert_eq!(block.fill(&mut file, 0).unwrap(), [1]);
+    }
+
+    /// Network drives such as WebDAV may not say what they can do.
+    #[test]
+    fn alternate_data_is_not_given_up_where_nothing_is_known_about_the_drive() {
+        let folder = Folder::new("unknown");
+        let file = folder.file("a", "1");
+        assert!(keeps_streams(None, &file).unwrap());
+        // Wine does not list alternate data.
+        if std::env::var_os("CI").is_none() {
+            return;
+        }
+        assert!(keeps_streams(None, &folder.0.join("missing")).is_err());
+        fs::write(stream(&file, "Zone.Identifier"), "[ZoneTransfer]").unwrap();
+        assert!(keeps_streams(None, &file).unwrap());
+        fs::write(stream(&file, "note"), "keep").unwrap();
+        assert!(!keeps_streams(None, &file).unwrap());
+        assert!(WindowsDisk.keeps_all(&file, &file).unwrap());
     }
 
     #[test]

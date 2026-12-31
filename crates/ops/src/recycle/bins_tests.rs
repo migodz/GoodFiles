@@ -516,6 +516,35 @@ fn changes_are_told_at_most_once_a_second_until_the_end() {
     assert!(silent.is_err(), "{silent:?}");
 }
 
+/// FAT32 and exFAT do not change the date of a folder when something is put into it. See
+/// `windows_only` for such drives themselves.
+#[cfg(not(windows))]
+#[test]
+fn changes_are_noticed_where_folders_keep_their_date() {
+    let folder = Folder::new();
+    let root = folder.drive("C");
+    let first = put(&root, "a", &root.join("a"), start());
+    let bins = bins(&folder);
+    let changes = listen(&bins);
+    assert_eq!(names(&bins, &query()), ["a"]);
+
+    let bin = first.parent().unwrap();
+    let date = fs::metadata(bin).unwrap().modified().unwrap();
+    let unseen = |change: &dyn Fn()| {
+        change();
+        fs::File::open(bin).unwrap().set_modified(date).unwrap();
+    };
+    unseen(&|| {
+        put(&root, "b", &root.join("b"), start());
+    });
+    assert_eq!(names(&bins, &query()).len(), 2);
+    let (_, change) = changes.recv_timeout(Duration::from_secs(20)).unwrap();
+    assert_eq!(change.drives, [shown(&root)]);
+    unseen(&|| fs::remove_file(&first).unwrap());
+    assert_eq!(names(&bins, &query()), ["b"]);
+    changes.recv_timeout(Duration::from_secs(20)).unwrap();
+}
+
 #[test]
 fn what_is_in_a_bin_is_recognised_whatever_the_path() {
     let inside = [
