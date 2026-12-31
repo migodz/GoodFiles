@@ -22,6 +22,7 @@ const HELPER: &str = "GF_TEST_HELPER";
 const TASK: &str = "GF_TEST_TASK";
 const FOLDER: &str = "GF_TEST_FOLDER";
 const SLEEP: &str = "GF_TEST_SLEEP";
+const STUCK: &str = "GF_TEST_STUCK";
 
 const LONG: Duration = Duration::from_secs(30);
 
@@ -208,6 +209,27 @@ fn the_helper_ends_when_the_application_is_killed() {
             });
         }
     });
+}
+
+/// Plays a helper whose step does not come back.
+#[test]
+fn as_stuck_helper() {
+    if let Ok(application) = std::env::var(STUCK) {
+        helper::end_after(Peer::open(application.parse().unwrap()).unwrap());
+        std::thread::sleep(Duration::from_secs(120));
+    }
+}
+
+#[test]
+fn a_helper_that_is_stuck_ends_soon_after_the_application() {
+    let own = std::env::current_exe().unwrap();
+    let application = sleeper();
+    let id = application.0.id().to_string();
+    let helper = role(&own, "as_stuck_helper").env(STUCK, id).spawn();
+    let helper = Sleeper(helper.unwrap());
+    assert!(!ends(&helper.handle(), Duration::from_secs(2)));
+    drop(application);
+    assert!(ends(&helper.handle(), Duration::from_secs(15)));
 }
 
 #[test]

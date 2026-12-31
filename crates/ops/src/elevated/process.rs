@@ -12,9 +12,9 @@ use windows::Win32::Security::{
     TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_PRIVILEGES_ATTRIBUTES,
 };
 use windows::Win32::System::Threading::{
-    GetCurrentProcess, GetProcessTimes, OpenProcess, OpenProcessToken, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE, QueryFullProcessImageNameW,
-    WaitForSingleObject,
+    GetCurrentProcess, GetProcessTimes, INFINITE, OpenProcess, OpenProcessToken,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    QueryFullProcessImageNameW, WaitForSingleObject,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -64,6 +64,12 @@ impl Peer {
     pub fn is_running(&self) -> bool {
         // SAFETY: The handle is open.
         unsafe { WaitForSingleObject(handle(&self.0), 0) == WAIT_TIMEOUT }
+    }
+
+    /// Returns when it has ended.
+    pub fn wait(&self) {
+        // SAFETY: The handle is open.
+        unsafe { WaitForSingleObject(handle(&self.0), INFINITE) };
     }
 
     /// Whether it began before this process. A process that began later cannot have started this

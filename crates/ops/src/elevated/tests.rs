@@ -389,6 +389,25 @@ fn a_large_folder_arrives_in_parts() {
 }
 
 #[test]
+fn many_files_with_long_paths_are_flushed() {
+    let place = Place::new();
+    let mut folder = place.0.clone();
+    while folder.as_os_str().len() < 3500 {
+        folder.push("a".repeat(200));
+    }
+    fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("file");
+    fs::write(&file, "1").unwrap();
+    // More than fits into one message.
+    let files = vec![&*file; 3000];
+    let elevated = connected();
+    elevated.flush(&files).unwrap();
+    elevated.flush(&[]).unwrap();
+    assert!(elevated.flush(&[&file, &folder.join("missing")]).is_err());
+    assert!(!elevated.is_broken());
+}
+
+#[test]
 fn a_stopped_copy_leaves_nothing_and_keeps_its_reason() {
     let place = Place::new();
     let from = place.file("from", vec![1; 8 << 20]);

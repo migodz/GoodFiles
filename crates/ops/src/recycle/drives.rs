@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::Storage::FileSystem::{
     FILE_SHARE_READ, FILE_SHARE_WRITE, FindFirstVolumeW, FindNextVolumeW, FindVolumeClose,
-    GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeNameForVolumeMountPointW,
+    GetDiskFreeSpaceExW, GetDriveTypeW, GetVolumeInformationW, GetVolumeNameForVolumeMountPointW,
     GetVolumePathNamesForVolumeNameW,
 };
 use windows::Win32::System::IO::DeviceIoControl;
@@ -62,6 +62,30 @@ fn usual_capacity(root: &Path) -> Option<u64> {
     let first = size.min(40 << 30);
     // In whole megabytes, as it writes it into its settings.
     Some((first / 10 + (size - first) / 20) >> 20 << 20)
+}
+
+/// Whether the file system changes the date of a folder when something is put into it or taken
+/// out. `false` also when that is not known.
+pub fn keeps_dates(root: &Path) -> bool {
+    let mut name = [0; 32];
+    // SAFETY: The path ends with a zero; the buffer is passed with its length.
+    let asked = unsafe {
+        let root = slashed(root);
+        GetVolumeInformationW(
+            PCWSTR(root.as_ptr()),
+            None,
+            None,
+            None,
+            None,
+            Some(&mut name),
+        )
+    };
+    let end = name.iter().position(|unit| *unit == 0).unwrap_or(0);
+    let name = String::from_utf16_lossy(&name[..end]);
+    asked.is_ok()
+        && ["NTFS", "ReFS"]
+            .iter()
+            .any(|known| name.eq_ignore_ascii_case(known))
 }
 
 /// The path of a drive in the form that ends with a slash.

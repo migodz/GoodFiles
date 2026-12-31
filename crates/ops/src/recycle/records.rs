@@ -7,6 +7,7 @@ use crate::paths::{exact, failed};
 use gf_contracts::ErrorCode;
 use gf_runtime::Result;
 use std::collections::HashMap;
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -24,13 +25,46 @@ pub fn folders(root: &Path) -> Vec<PathBuf> {
     own.into_iter().chain([bin]).collect()
 }
 
-/// Changes when an item is put into the bin or taken out. Drives that do not tell the date of
-/// the last change of a folder always say the same.
-pub type Stamp = Vec<Option<SystemTime>>;
+/// Changes when an item is put into the bin or taken out.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Stamp {
+    folders: Vec<Option<SystemTime>>,
+    /// Says what the folders list. `None` where their dates are enough.
+    entries: Option<u64>,
+}
 
 pub fn stamp(root: &Path) -> Stamp {
-    let changed = |folder: PathBuf| std::fs::metadata(folder).ok()?.modified().ok();
-    folders(root).into_iter().map(changed).collect()
+    let folders = folders(root);
+    let changed = |folder: &PathBuf| std::fs::metadata(folder).ok()?.modified().ok();
+    Stamp {
+        entries: (!keeps_dates(root)).then(|| entries(&folders)),
+        folders: folders.iter().map(changed).collect(),
+    }
+}
+
+/// The names and dates of everything in these folders as one number. No file is opened.
+fn entries(folders: &[PathBuf]) -> u64 {
+    let mut hash = DefaultHasher::new();
+    for folder in folders {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let written = entry.metadata().and_then(|facts| facts.modified()).ok();
+            (entry.file_name(), written).hash(&mut hash);
+        }
+        // Where the next folder begins.
+        hash.write_u8(0);
+    }
+    hash.finish()
+}
+
+/// Whether a folder of this drive has a new date when something is put into it or taken out.
+/// FAT32 and exFAT leave it as it is.
+#[cfg(windows)]
+use super::drives::keeps_dates;
+
+/// For development and tests: as if every drive were such a memory stick.
+#[cfg(not(windows))]
+fn keeps_dates(_: &Path) -> bool {
+    false
 }
 
 /// An `$I…` file whose item is there.
