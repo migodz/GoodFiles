@@ -166,6 +166,25 @@ fn an_archive_with_a_wrong_password_is_left_out_as_a_whole() {
     }
 }
 
+/// No password helps there, so nobody is asked for one.
+#[test]
+fn an_encrypted_rar_is_not_supported_with_and_without_a_password() {
+    let place = Place::new();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/archive/testdata");
+    let archive = place.at("a.rar");
+    fs::copy(data.join("rar5_encrypted.rar"), &archive).unwrap();
+    fs::create_dir(place.at("to")).unwrap();
+    for password in [None, Some(Secret("geheim".into()))] {
+        for own_folder in [true, false] {
+            let archives = vec![archive.clone()];
+            let password = password.clone();
+            let mut work = Extract::new(archives, &place.at("to"), vec![], own_folder, password);
+            quietly(&place, &mut work, &[ErrorCode::Unsupported]);
+            assert!(place.tree("to").is_empty());
+        }
+    }
+}
+
 #[test]
 fn names_of_archives_become_names_of_folders() {
     for (name, folder) in [

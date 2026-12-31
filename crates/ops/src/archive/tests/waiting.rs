@@ -3,10 +3,13 @@
 use super::*;
 use std::time::Instant;
 
-/// Several threads compress blocks of 16 MB, for which the thread that reads the files waits.
+/// 7z and XZ: several threads compress blocks of 16 MB, for which the thread that reads the files
+/// waits. The others read and compress in turn. A limit for them makes sure that they are not done
+/// before they are cancelled, however fast the machine and the build are.
 #[test]
 fn packing_ends_soon_after_it_is_cancelled() {
     const BLOCK: usize = 16 << 20;
+    const LIMIT: f64 = 40e6;
     let place = Place::new();
     let block = noise(BLOCK);
     let cores = thread::available_parallelism().map_or(1, |cores| cores.get());
@@ -30,16 +33,22 @@ fn packing_ends_soon_after_it_is_cancelled() {
         } else {
             Duration::ZERO
         };
-        let control = control();
+        let in_turn = !matches!(format, Format::SevenZip | Format::Tar(Some(Filter::Xz)));
+        let speed = Speed::default();
+        speed.set_limit(in_turn.then_some(LIMIT));
+        let control = Control::new(Arc::new(speed));
         let (result, waited) = thread::scope(|scope| {
             let packing = scope.spawn(|| {
                 let result = pack(&items, &archive, format, Normal, None, &control, None);
                 (result, Instant::now())
             });
-            // Until all blocks are taken, or for long enough.
+            // Until all blocks are taken, or in the middle, or for long enough.
             let start = Instant::now();
             let mut last = (0, start);
             while start.elapsed() < Duration::from_secs(3) {
+                if in_turn && control.bytes() >= BLOCK as u64 {
+                    break;
+                }
                 if control.bytes() != last.0 {
                     last = (control.bytes(), Instant::now());
                 } else if last.0 > 0 && last.1.elapsed() > Duration::from_millis(300) {
