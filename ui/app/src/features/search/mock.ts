@@ -1,4 +1,4 @@
-import type { FileKind, ItemRef, SearchHit, SearchResults } from "@goodfiles/contracts";
+import type { FileKind, ItemRef, Preview, SearchHit, SearchResults } from "@goodfiles/contracts";
 import { HostError } from "../../core/bridge";
 import type { MockHandlers } from "../../core/mock";
 import { now, startParams } from "../../core/params";
@@ -57,6 +57,17 @@ const files: readonly SampleFile[] = [
 const fileAt = (item: ItemRef): SampleFile | undefined =>
   item.kind === "path" ? files.find(({ path }) => path === item.path) : undefined;
 
+function previewOf(found: SampleFile | undefined): Preview {
+  if (found?.kind === "document") {
+    const sizes = Array.from({ length: 6 }, (): [number, number] => [595, 842]);
+    return { kind: "pages", url: page(), sizes, outline: [] };
+  }
+  const url = found?.picture && pictureNamed(found.picture);
+  if (!url) return { kind: "none" };
+  const picture = { url, width: 600, height: 400, animated: false };
+  return { kind: "image", ...picture, edited: null, replaceable: true, layers: null };
+}
+
 const nameOf = (path: string) => path.split("\\").at(-1) ?? path;
 
 function find(text: string): SearchHit[] {
@@ -98,9 +109,9 @@ let history = ["no-history", "nothing-yet"].includes(startParams.state ?? "")
   ? []
   : ["画册版式", "报价 2026", "扫描件"];
 const RECENT = [
-  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false },
-  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false },
-  { path: "D:\\工作\\秋季画册项目\\样片", folder: true },
+  { path: "D:\\工作\\秋季画册项目\\项目计划书.docx", folder: false, kind: "document" as const },
+  { path: "D:\\工作\\秋季画册项目\\印刷预算.xlsx", folder: false, kind: "spreadsheet" as const },
+  { path: "D:\\工作\\秋季画册项目\\样片", folder: true, kind: "folder" as const },
 ];
 let failures = startParams.state === "search-fails" ? 1 : 0;
 
@@ -146,11 +157,13 @@ export default {
     history = [];
     return {};
   },
-  "library.recent": ({ limit }) => ({
-    items: (startParams.state === "nothing-yet" ? [] : RECENT)
-      .slice(0, limit)
-      .map((item) => ({ ...item, openedMs: now().getTime() })),
-  }),
+  "library.recent": ({ limit }) => {
+    const items = startParams.state === "nothing-yet" ? [] : RECENT;
+    return {
+      items: items.slice(0, limit).map((item) => ({ ...item, openedMs: now().getTime() })),
+      total: items.length,
+    };
+  },
   "library.recordOpened": () => ({}),
   "shell.open": ({ items: [item] }) => {
     if (item?.kind === "path" && item.path.startsWith("\\\\")) {
@@ -162,19 +175,19 @@ export default {
     items: items.map((item) => {
       const { picture } = fileAt(item) ?? {};
       const url = picture ? pictureNamed(picture) : null;
-      return { url, width: 600, height: 400, durationMs: null };
+      return { url, width: 600, height: 400, durationMs: null, approximate: false };
     }),
   }),
   "media.release": () => ({}),
   "media.preview": async ({ item }) => {
     if (startParams.state === "preview-slow") await pause(600);
-    const found = fileAt(item);
-    if (!found) return { kind: "none" };
-    if (found.kind === "folder") return { kind: "folder", items: 24, bytes: 380 * MB };
-    if (found.kind === "document") return { kind: "pages", url: page(), count: 6, outline: [] };
-    const url = found.picture && pictureNamed(found.picture);
-    return url
-      ? { kind: "image", url, width: 600, height: 400, histogram: null }
-      : { kind: "none" };
+    return { version: "1", preview: previewOf(fileAt(item)) };
   },
+  "media.cancelPreview": () => ({}),
+  "browse.measure": async ({ measure }) => {
+    if (startParams.state === "preview-slow") await pause(600);
+    const sums = { files: 21, folders: 3, bytes: 380 * MB, diskBytes: 380 * MB, unreadable: 0 };
+    return { measure, ...sums };
+  },
+  "browse.stopMeasure": () => ({}),
 } satisfies MockHandlers;

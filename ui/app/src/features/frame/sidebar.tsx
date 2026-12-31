@@ -1,8 +1,9 @@
-import { IconButton, ignoreHeldKey, Keys } from "@goodfiles/kit";
-import { ArrowClockwise, type Icon, SidebarSimple } from "@phosphor-icons/react";
+import { ignoreHeldKey, Keys } from "@goodfiles/kit";
+import { ArrowClockwise, type Icon } from "@phosphor-icons/react";
 import { useEffect } from "react";
 import { SlotContent } from "../../core/app";
-import { findCommand, runCommand, shortcutsOf } from "../../core/commands";
+import { CommandButton } from "../../core/command-items";
+import { findCommand, shortcutsOf } from "../../core/commands";
 import { useText } from "../../core/environment";
 import { pageOf } from "../../core/feature";
 import { focusPage, keepFocus, usesKeyboard } from "../../core/focus";
@@ -38,13 +39,7 @@ export function Sidebar() {
       <div className={css.head}>
         <Logo />
         <span className={css.brand}>GoodFiles</span>
-        <IconButton
-          icon={SidebarSimple}
-          label={t("frame.command.toggleSidebar")}
-          size={18}
-          data-sidebar-toggle
-          onClick={() => runCommand("frame.toggleSidebar")}
-        />
+        <CommandButton command="frame.toggleSidebar" size={18} data-sidebar-toggle />
       </div>
       <SlotContent name="sidebar" />
       <PageEntry kind="home" />
