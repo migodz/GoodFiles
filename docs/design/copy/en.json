@@ -1948,5 +1948,6 @@
   "error.imageMissing": "Can’t save “{name}”. It was moved or deleted.",
   "undo.imageLabel": "Undo image edit",
   "undo.imageUndone": "Undid edit of {count, plural, one {# image} other {# images}}",
-  "undo.imageRedone": "Redid edit of {count, plural, one {# image} other {# images}}"
+  "undo.imageRedone": "Redid edit of {count, plural, one {# image} other {# images}}",
+  "toast.imageReloaded": "“{name}” was changed. Showing the latest version."
 }

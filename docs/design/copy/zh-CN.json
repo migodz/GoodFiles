@@ -1948,5 +1948,6 @@
   "error.imageMissing": "“{name}”已被移动或删除，编辑无法保存。",
   "undo.imageLabel": "撤销图片编辑",
   "undo.imageUndone": "已撤销对 {count} 张图片的编辑",
-  "undo.imageRedone": "已重做对 {count} 张图片的编辑"
+  "undo.imageRedone": "已重做对 {count} 张图片的编辑",
+  "toast.imageReloaded": "“{name}”已被更改，现显示最新内容"
 }
