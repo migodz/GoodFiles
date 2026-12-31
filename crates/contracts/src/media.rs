@@ -180,7 +180,8 @@ pub struct SoundParams {
     pub item: ItemRef,
     /// Where the part begins: 0, or `Sound::end_ms` of the part before.
     pub start_ms: f64,
-    /// The part is at most this long, and at most five minutes.
+    /// The part is at most this long. More than five minutes count as five minutes, and what is
+    /// not greater than 0 fails with `invalidRequest`.
     pub longest_ms: f64,
     /// As for `media.extractText`, and unique together with those.
     pub extraction: u32,
@@ -347,10 +348,11 @@ contract! {
         GetPicture = "media.picture" (PictureParams) -> Picture;
         /// The sound for `ai`, which gives it to a model part by part. Not for pages: five minutes
         /// have about 13 MB. A part that begins late can take some seconds;
-        /// `media.cancelExtraction` ends it. Fails with `unsupported` when the item has no sound
-        /// or its format cannot be read, which can depend on the decoders of Windows, with
-        /// `invalidRequest` when `start_ms` is not before the end, and with `onlyInCloud` instead
-        /// of downloading a file.
+        /// `media.cancelExtraction` ends it. Fails with `unsupported` when the item has no sound,
+        /// also when its length is zero, or its format cannot be read, which can depend on the
+        /// decoders of Windows; with `corrupt`, also when the contents made the reader crash or
+        /// get stuck; with `invalidRequest` when `start_ms` is not before the end; and with
+        /// `onlyInCloud` instead of downloading a file.
         GetSound = "media.sound" (SoundParams) -> Sound;
         GetProperties = "media.properties" (ItemParams) -> Properties;
         ApplyEdit = "media.applyEdit" (ApplyImageEdit) -> EditTask;

@@ -2065,7 +2065,8 @@ export type SoundParams = { item: ItemRef,
  */
 startMs: number, 
 /**
- * The part is at most this long, and at most five minutes.
+ * The part is at most this long. More than five minutes count as five minutes, and what is
+ * not greater than 0 fails with `invalidRequest`.
  */
 longestMs: number, 
 /**
