@@ -2054,9 +2054,10 @@ data: string,
  */
 endMs: number, 
 /**
- * The length of the whole recording. The part that ends there is the last one.
+ * Whether nothing comes after it. The length that a file tells can be wrong or missing, so
+ * it is not told here.
  */
-totalMs: number, };
+last: boolean, };
 
 export type SoundParams = { item: ItemRef, 
 /**
@@ -2066,7 +2067,11 @@ startMs: number,
 /**
  * The part is at most this long, and at most five minutes.
  */
-longestMs: number, };
+longestMs: number, 
+/**
+ * As for `media.extractText`, and unique together with those.
+ */
+extraction: number, };
 
 /**
  * One limit for all transfers together, kept until it is changed.
