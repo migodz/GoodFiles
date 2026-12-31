@@ -45,9 +45,13 @@ windows = { workspace = true, features = [
   "Win32_UI_Shell_PropertiesSystem",
 ] }
 
-# Starts itself as the separate process, so it needs its own `main`.
+# These start themselves as the separate process, so they need their own `main`.
 [[test]]
 name = "failures"
+harness = false
+
+[[test]]
+name = "crashes"
 harness = false
 
 [lints]
