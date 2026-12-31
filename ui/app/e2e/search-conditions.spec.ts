@@ -4,6 +4,8 @@ const start = async (page: Page, extra: Record<string, string> = {}) => {
   const query = { page: "folder", path: "D:\\工作", lang: "zh-CN", now: "2026-12-30T11:00" };
   await page.goto(`/?${new URLSearchParams({ ...query, bar: "", ...extra })}`);
   await expect(field(page)).toBeFocused();
+  // Until all of the bar is there, only letters are taken; nobody is as fast as a test.
+  await expect(page.getByRole("contentinfo")).toBeVisible();
 };
 const field = (page: Page) => page.getByRole("combobox");
 const row = (page: Page) => page.getByRole("toolbar", { name: "筛选条件" });

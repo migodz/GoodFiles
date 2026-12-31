@@ -9,6 +9,10 @@ import type {
 } from "@goodfiles/contracts";
 import type { Icon } from "@phosphor-icons/react";
 
+/** For the field, which tells screen readers where in the list it is. */
+export const LIST_ID = "command-bar-list";
+export const optionId = (index: number) => `command-bar-option-${index}`;
+
 interface Base {
   /** Stays the same while the results change. */
   key: string;
