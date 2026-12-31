@@ -1,7 +1,7 @@
 export { Banner } from "./banner";
 export { Button, IconButton, ignoreHeldKey } from "./button";
 export { Checkbox, type Option, RadioGroup } from "./choice";
-export { ConfirmDialog, Dialog, type DialogProps, useTopDialog } from "./dialog";
+export { ConfirmDialog, Dialog, type DialogProps, openOnTop, useTopDialog } from "./dialog";
 export { EmptyState, FolderArt } from "./empty-state";
 export { FileName } from "./file-name";
 export type { Anchor } from "./floating";

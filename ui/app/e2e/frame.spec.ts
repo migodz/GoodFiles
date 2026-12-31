@@ -35,7 +35,8 @@ test("tabs open, close and change with the keyboard", async ({ page }) => {
 
 test("only pages that exist can be reached", async ({ page }) => {
   await start(page);
-  const entries = sidebar(page).locator("button[class*=entry]");
+  // The settings are a window above the page, see settings.spec.ts.
+  const entries = sidebar(page).locator("button[class*=entry]").filter({ hasNotText: "设置" });
   await expect(entries.filter({ hasText: "Data (D:)" })).toBeVisible();
   await expect(page.getByRole("main")).not.toBeEmpty();
   for (const entry of await entries.all()) {

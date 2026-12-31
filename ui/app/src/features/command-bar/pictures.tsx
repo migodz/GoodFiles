@@ -3,6 +3,7 @@ import type { VisualInfo } from "@goodfiles/contracts";
 import { type ReactNode, useLayoutEffect, useState } from "react";
 import { create } from "zustand";
 import { call } from "../../core/bridge";
+import { askUntil } from "../../core/requests";
 import type { Item } from "./items";
 import css from "./pictures.module.css";
 
@@ -30,9 +31,12 @@ export async function loadPictures(items: readonly Item[], left: AbortSignal): P
   );
   if (paths.length === 0) return;
   // They are an extra. Without them the icons stay.
-  const found = await call("media.visuals", {
-    items: paths.map((path) => ({ kind: "path", path })),
-  }).catch(() => null);
+  const found = await askUntil(
+    left,
+    (request) =>
+      call("media.visuals", { items: paths.map((path) => ({ kind: "path", path })), request }),
+    (request) => call("media.cancelPreview", { request }),
+  ).catch(() => null);
   if (!found || left.aborted) return;
   usePictures.setState(
     Object.fromEntries(paths.map((path, index) => [path, found.items[index] ?? null])),

@@ -1,0 +1,82 @@
+.page {
+  display: flex;
+  flex-direction: column;
+}
+
+.group + .group {
+  margin-top: var(--group-gap);
+}
+
+.group:first-child {
+  margin-top: 8px;
+}
+
+.heading {
+  --found: -4px;
+
+  margin: 0;
+  font-size: var(--text-size-heading);
+  font-weight: 600;
+  line-height: 22px;
+}
+
+.rows {
+  margin-top: 4px;
+}
+
+.row {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: center;
+  align-items: center;
+  min-height: calc(var(--row) - 1px);
+  padding: max(4px, (var(--row) - 41px) / 2) 0;
+  gap: 8px 20px;
+}
+
+.row:not(:last-child) {
+  min-height: var(--row);
+  border-bottom: 1px solid var(--line);
+}
+
+/* With less room than this the control goes below. */
+.text {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.title {
+  font-weight: 500;
+}
+
+.description {
+  display: -webkit-box;
+  margin: 0;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+  line-height: 19px;
+}
+
+.group > .description {
+  display: block;
+  line-height: 20px;
+}
+
+.row[data-disabled] .title {
+  color: var(--text-tertiary);
+}
+
+/* As wide as its text, but not narrower than the others on the page. */
+.select {
+  display: grid;
+  flex: none;
+  min-width: var(--select, 132px);
+  max-width: 100%;
+  font-size: var(--text-size-label);
+}

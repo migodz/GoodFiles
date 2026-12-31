@@ -35,6 +35,16 @@ export const useTopDialog = (): HTMLDialogElement | null =>
     () => open.at(-1) ?? null,
   );
 
+/** Shows one that is not a `Dialog` on top of the others. Returns what closes it. */
+export function openOnTop(dialog: HTMLDialogElement): () => void {
+  dialog.showModal();
+  setOpen([...open, dialog]);
+  return () => {
+    setOpen(open.filter((each) => each !== dialog));
+    dialog.close();
+  };
+}
+
 export interface DialogProps {
   open: boolean;
   /** Says what is going to happen. */
@@ -89,12 +99,10 @@ function Shown(props: DialogProps & { onGone: () => void }) {
     const dialog = element.current;
     if (!dialog || !props.open) return;
     const before = document.activeElement;
-    dialog.showModal();
-    setOpen([...open, dialog]);
+    const close = openOnTop(dialog);
     firstField(dialog)?.focus({ preventScroll: true });
     return () => {
-      setOpen(open.filter((each) => each !== dialog));
-      dialog.close();
+      close();
       // The browser does the same, but not when the page takes the dialog away.
       if (before instanceof HTMLElement) before.focus({ preventScroll: true });
     };

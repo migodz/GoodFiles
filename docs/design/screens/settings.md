@@ -94,7 +94,7 @@
 
 - 范围为全部页面的标题、分组标题、设置项名称、说明与选项名称（开关的“开”“关”除外），包括其他功能登记的分区。匹配规则与[搜索](../interaction.md#2-直接输入以筛选)一致，支持拼音。
 - 输入后，导航项替换为结果列表，内容区保持不变。结果每项高 52，首行为设置项名称，次行为所在页面，匹配文字使用 `match` 与 `match-text`，名称匹配的在前，其余按匹配程度排列。左右内边距 8，首行 14 / 20 / 500，次行 `text-size-caption`，`text-tertiary`，均为单行，截断时以工具提示显示全部文字。没有结果时，在搜索框下方 12 处显示“没有与“{query}”匹配的设置”（`settings.searchEmpty`），`text-tertiary`。
-- 设置项名称中没有匹配的文字时，次行在所在页面之后显示匹配的内容，例如输入“深色”时为“外观 · 深色”（`settings.searchMatch`）。多处匹配时，依次优先显示选项名称、分组标题和说明。宽度不足时，先截断页面名称，再截断匹配内容中匹配文字之前和之后的部分。
+- 设置项名称中没有匹配的文字时，次行在所在页面之后显示匹配的内容，例如输入“深色”时为“外观 · 深色”（`settings.searchMatch`）。多处匹配时，依次优先显示选项名称、分组标题和说明。宽度不足时，先截断匹配内容中匹配文字之前和之后的部分，仍放不下匹配文字时，再截断页面名称。
 - 按 Ctrl F 时，焦点移至搜索框，并选中已有的文字。焦点位于快捷键的查找框、正在录制快捷键，或有对话框叠放在设置之上时除外。
 - ↑ 和 ↓ 移动当前结果，Enter 或单击打开所在页面，滚动到该设置项，并将焦点移至其控件。该行底色显示 `accent-soft`，左右各延伸 14，圆角 `radius-preview`，下一次点击或按键后消失。
 - 有输入时，搜索框右侧显示 14 px `x`（`tooltip.clearText`）。清除输入后恢复导航项。
@@ -120,6 +120,7 @@
 | 索引位置的开关 | 该位置包含在另一个已启用的位置中 | “此文件夹随“{location}”编入索引。”（`settings.unavailable.indexedWithin`） |
 | “重建索引” | 没有已启用并且已连接的位置 | “需要先启用并连接索引位置。”（`settings.unavailable.noIndexLocation`） |
 | “清除缓存” | 缓存用量为 0 | “没有可清除的缓存。”（`settings.unavailable.cacheEmpty`） |
+| “保留的原图”的“清除…” | 没有保留的原图，或读取用量失败。读取完成前不显示工具提示 | “没有可清除的原图。”（`settings.unavailable.originalsEmpty`），读取失败时为“无法读取用量”（`settings.preview.originals.usageFailed`） |
 | “键盘快捷键”页的“恢复默认” | 当前为默认方案，且没有自定义内容 | “快捷键均为默认设置。”（`settings.unavailable.shortcutsDefault`） |
 | “自动更新”“更新渠道”“检查更新” | 更新由组织的管理员管理 | “更新由系统管理员管理。”（`settings.unavailable.managedUpdates`） |
 
@@ -170,7 +171,7 @@
 
 ### 状态与操作
 
-- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，不使用整行底色，只改变文字颜色：操作提示为 `text-tertiary`，组合无效为 `danger`，其余错误说明为 `tag-amber`。说明为单行时，行高不变；窗口较窄、说明可能换行时，进入录制状态即按最长的说明确定控件位置与行高，录制期间不再改变。按 Backspace 清除后停用全局搜索快捷键。
+- 点击修改按钮后进入录制状态，规则见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。本页录制时，提示与错误说明显示在该行说明的位置，不使用整行底色，只改变文字颜色：操作提示为 `text-tertiary`，组合无效和按键不能使用为 `danger`，其余错误说明为 `tag-amber`。说明为单行时，行高不变。按 Backspace 清除后停用全局搜索快捷键。
 - 已保存的快捷键因被其他应用占用而未生效时（`GlobalShortcutState.active` 为 `false`），该行说明改为“与其他应用的全局快捷键冲突，可能无法使用。”（`settings.shortcuts.conflictGlobal`），颜色为 `tag-amber`，修改按钮改为“重新设置”（`settings.shortcuts.reassign`）。录制的快捷键已被其他应用占用时，保留原有的快捷键，说明为 `settings.shortcuts.conflictInUse`，见[键盘快捷键设置](#键盘快捷键设置-settings-shortcuts)。
 
 ## 外观 `settings-appearance`
@@ -351,12 +352,13 @@
 |---|---|---|
 | 无标题的分组 | 自 y 60 起，3 行 | 选中文件时显示预览、按空格键预览时、打开图片时 |
 | “文件类型”（`settings.preview.sectionTypes`） | 标题距上一行 12 | 说明为“关闭后，此类文件仅显示图标和属性。”（`settings.preview.typesDescription`），其后 6 行，每行 47 |
-| “播放与缓存”（`settings.preview.sectionPlayback`） | 标题距上一行 12 | 3 行，缩略图缓存行高 58 |
+| “播放与缓存”（`settings.preview.sectionPlayback`） | 标题距上一行 12 | 4 行，缩略图缓存行高 58 |
 
 - 文件类型行依次为 28 px 图示（位于 30 宽的区域内）、名称（宽 112，14 / 20 / 500）、说明（13 / 20，`text-tertiary`，单行，末尾截断）、开关，间距 14。
 - 图示：图片和音视频使用应用自带的示例缩略图，圆角 `radius-tag`，后者叠加 13 px `play`；文档、代码、压缩文件使用 `file-doc`、`file-code`、`file-zip`；字体为 22 × 28 的 `paper` 底，显示“永”字，`paper-text`。
 - 缩略图缓存行：名称后间隔 10 显示用量，其下间隔 7 为 320 × 4 的容量条，底轨 `surface-track`，填充 `text-secondary`。右侧为“清除缓存”（`settings.preview.cache.clear`）。
-- 原型未显示“打开图片时”行，按上表位置加入，高 49，其后内容相应下移。
+- 保留的原图行：名称后间隔 10 显示数量与用量，13 / 20，`text-tertiary`，其下为说明（`settings.preview.originals.description`）。右侧为“清除…”（`settings.preview.originals.clear`）。
+- 原型未显示“打开图片时”与“保留的原图”两行。前者按上表位置加入，后者位于缩略图缓存之后，为该分组的末行，各高 49，其后内容相应下移。
 
 ### 设置项
 
@@ -374,15 +376,19 @@
 | “选中音频或视频时”（`settings.preview.autoplay.title`） | 分段控件 | “不自动播放”（`settings.preview.autoplay.off`）、“静音播放”（`settings.preview.autoplay.muted`）、“播放”（`settings.preview.autoplay.on`） | 不自动播放 | 下次选中文件 | “音频和视频”关闭时不可用 | — |
 | “网络位置中的文件”（`settings.preview.networkLimit.title`） | 下拉列表 | 10 MB、50 MB、100 MB、500 MB、1 GB、“不限”（`settings.preview.networkLimit.none`） | 100 MB | 下次选中文件 | 仅用于网络位置和仅在线的文件 | — |
 | “缩略图缓存”（`settings.preview.cache.title`） | 按钮 | 上限 1 GB，不可更改 | — | 立即 | 用量为 0 时按钮不可用 | `media.clearCache` |
+| “保留的原图”（`settings.preview.originals.title`） | 按钮 | 没有上限，不自动清除 | — | 确认后立即 | 读取用量完成前、读取失败时或没有保留的原图时，按钮不可用 | 见 [data.md](data.md#设置与快捷键) |
 
 ### 数据
 
 - 文件类型的说明列出该类文件的预览内容，不随文件变化。
+- 保留的原图的数量与用量在进入本页时读取，格式为“{count} 张，{size}”（`settings.preview.originals.usage`），读取完成前不显示，没有原图时同样不显示。读取失败时显示“无法读取用量”（`settings.preview.originals.usageFailed`），重新进入本页时再次读取。
 - 缓存用量来自 `media.cacheInfo`，进入本页时读取，格式为“{used}，上限 {limit}”（`settings.preview.cache.usage`）。读取完成前不显示用量，容量条只显示底轨。
 
 ### 状态与操作
 
-- “清除缓存”不需要确认，执行期间按钮为“处理中”，完成后用量更新为 0，并通知“缓存已清除，释放 {size} 空间”（`toast.cacheCleared`）；失败时重新读取用量，并通知“无法清除缓存”（`settings.preview.cache.failed`）。可见的缩略图随后重新生成。
+- “清除…”显示确认对话框：标题 `dialog.clearOriginals.title`，说明 `dialog.clearOriginals.description`，按钮为“取消”（`common.cancel`）与“清除原图”（`dialog.clearOriginals.confirm`，[危险按钮](../components.md#2-按钮)），默认焦点位于“取消”。确认后按钮为“处理中”，完成后更新数量与用量，并通知 `toast.originalsCleared`，不含撤销；失败时重新读取用量，并通知“无法清除原图”（`settings.preview.originals.failed`）。编辑后的图片不受影响。
+- 清除原图时，图片编辑的撤销记录一并清除，此前通知中的“撤销”随之移除。各窗口中已打开的图片裁剪与图片调整按[再次编辑](images.md#再次编辑)处理，不得将以原图为基准的编辑保存到已编辑的图片。
+- “清除缓存”不删除保留的原图，不需要确认，执行期间按钮为“处理中”，完成后用量更新为 0，并通知“缓存已清除，释放 {size} 空间”（`toast.cacheCleared`）；失败时重新读取用量，并通知“无法清除缓存”（`settings.preview.cache.failed`）。可见的缩略图随后重新生成。
 - 设置打开期间按 Alt P 不生效。
 
 ### 窗口尺寸与语言
@@ -556,6 +562,7 @@
 | 与其他命令重复 | 底色同上，说明为 `settings.shortcuts.conflictInternal`，右侧为新的键帽与“取消”（`common.cancel`）、“保存”（`common.save`） |
 | 由 Windows 保留 | 底色同上，说明为 `settings.shortcuts.conflictSystem`，保持录制状态 |
 | 组合无效 | 名称下方改为“快捷键须包含 Ctrl、Alt 或功能键”（`settings.shortcuts.invalid`），12 / 20，`danger`，保持录制状态。全局搜索快捷键改为“全局快捷键须包含 Ctrl 或 Alt”（`settings.shortcuts.invalidGlobal`） |
+| 按键不能使用，只用于全局搜索快捷键 | 名称下方改为“此按键不能用于全局快捷键，请使用其他按键。”（`settings.shortcuts.invalidKey`），12 / 20，`danger`，保持录制状态。适用于数字小键盘、Caps Lock 和带变音符号的字母等，同时符合“组合无效”时显示此项 |
 | 在其他应用中常用，只用于全局搜索快捷键 | 底色为 `tag-amber-soft`，其他样式与“由 Windows 保留”相同，说明为“此快捷键在其他应用中常用，请使用其他组合。”（`settings.shortcuts.conflictCommon`），保持录制状态 |
 | 没有结果 | 分组区域顶部显示“没有匹配的快捷键”（`settings.shortcuts.empty`），`text-tertiary` |
 
@@ -564,8 +571,8 @@
 - **查找：** 输入文字时按名称匹配，支持拼音。按下含 Ctrl、Alt、Win 的组合键或功能键时，查找框显示对应键帽，列表只保留使用该组合的命令，该组合不执行原有操作。Tab 和 Esc 保持原有作用。没有匹配项的分组不显示。
 - **录制：** 点击修改按钮、“重新设置”，或在按钮上按 Enter 开始。同一时间只录制一项。按下时实时显示键帽，松开全部按键后确定。没有重复或保留时立即保存，焦点回到修改按钮。
 - 只接受含 Ctrl 或 Alt 的组合键，以及功能键。Enter、Delete、空格键、方向键等单独按键只用于预设的命令，例如“打开”和“删除”，不能录制为快捷键，按下时按“组合无效”处理。
-- 全局搜索快捷键须含 Ctrl 或 Alt，不接受单独的功能键和 Shift 加功能键，以免其他应用无法使用这些键；也不接受 Ctrl 加 A、C、F、N、O、P、S、T、V、W、X、Y、Z，这些组合在多数应用中有固定作用。
-- 录制时，Esc 取消，Backspace 清除该命令的全部快捷键并显示“未设置”，Tab 将焦点移至“恢复默认”。新的组合只替换首个快捷键，其他组合保留。录制期间不执行任何命令。点击其他位置视为取消。录制框的无障碍名称为““{name}”的新快捷键”（`settings.shortcuts.recordFor`）。
+- 全局搜索快捷键须含 Ctrl 或 Alt，不接受单独的功能键和 Shift 加功能键，以免其他应用无法使用这些键；也不接受 Ctrl 加 A、C、F、N、O、P、S、T、V、W、X、Y、Z，这些组合在多数应用中有固定作用。含 F12 的组合按“由 Windows 保留”处理。
+- 录制时，Esc 取消，Backspace 清除该命令的全部快捷键并显示“未设置”，Tab 将焦点移至“恢复默认”。新的组合只替换首个快捷键，其他组合保留。录制期间不执行任何命令。窗口较窄、说明可能换行时，进入录制状态即按最长的说明确定控件位置与行高，录制期间不再改变。点击其他位置视为取消。录制框的无障碍名称为““{name}”的新快捷键”（`settings.shortcuts.recordFor`）。
 - **恢复单项默认值：** 录制时点击“恢复默认”，该命令恢复全部预设的组合，包括不能录制的单独按键，不显示确认对话框。预设的组合已用于其他命令时，按“与其他命令重复”处理。
 - 与其他命令重复时，只在两者作用范围重叠时提示。选择“保存”后，只从原命令中移除重复的组合，其余组合保留；原命令没有其他组合时显示“未设置”。
 - 任何修改均使方案变为“自定义方案”。切换到其他方案时，自定义内容保留，可再次选用。
@@ -724,7 +731,7 @@
 | 状态 | 图标 | 文字 | 按钮 |
 |---|---|---|---|
 | 最新 | `check-circle`（fill），`success` | “已是最新版本，上次检查：{time}”（`settings.about.upToDate`） | “检查更新”（`settings.about.checkUpdates`） |
-| 检查中 | 14 px 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，处理中 |
+| 检查中 | 14 px 进度环 | “正在检查更新”（`settings.about.checking`） | “检查更新”，不可用，文字保留，不另外显示进度环 |
 | 有可用更新 | `info`，`text-secondary` | “有可用更新：{version}”（`settings.about.available`） | “下载”（`settings.about.download`）。“自动更新”开启时直接进入“下载中”，不显示此状态 |
 | 下载中 | 14 px 进度环 | “正在下载更新，已完成 {percent}”（`settings.about.downloading`） | 不显示 |
 | 已下载 | `check-circle`（fill），`success` | “更新已下载，重新启动 GoodFiles 后安装。”（`settings.about.ready`） | “重新启动”（`settings.about.restart`） |
