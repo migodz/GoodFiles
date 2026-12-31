@@ -1,0 +1,149 @@
+.tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  contain: layout style;
+}
+
+.plate {
+  position: relative;
+  display: grid;
+  place-items: center;
+  border-radius: var(--radius-preview);
+  background: var(--surface-well);
+}
+
+.plate[data-look="picture"] {
+  border-radius: var(--radius-image);
+}
+
+.plate[data-look="folder"] {
+  background: none;
+}
+
+.tile[aria-selected="true"] .plate {
+  box-shadow:
+    0 0 0 2px var(--surface-content),
+    0 0 0 4px var(--accent);
+}
+
+.stand {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  grid-area: 1 / 1;
+  max-width: 100%;
+  padding: 0 12px;
+  box-sizing: border-box;
+  font-size: var(--text-size-label);
+  gap: 8px;
+}
+
+.stand > [data-file-name] {
+  max-width: 100%;
+}
+
+/* The bar says it already. Its place stays, so that the icon does not move. */
+.stand:has(~ .bar) > [data-file-name] {
+  visibility: hidden;
+}
+
+.glyph {
+  position: relative;
+  display: grid;
+}
+
+.warning {
+  position: absolute;
+  top: 50%;
+  left: 100%;
+  display: grid;
+  margin: -7px 0 0 4px;
+  color: var(--danger);
+}
+
+.check {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  border-radius: 50%;
+  /* Behind the mark, which is cut out of the circle. */
+  background: radial-gradient(circle, white 55%, transparent 56%);
+  color: var(--accent);
+}
+
+.bar {
+  position: absolute;
+  inset: auto 8px 8px;
+  display: flex;
+  align-items: center;
+  height: 36px;
+  padding: 0 11px;
+  border-radius: var(--radius-control);
+  background: rgba(24, 20, 16, 0.66);
+  color: white;
+  font-size: var(--text-size-label);
+}
+
+.bar [data-file-name] > * {
+  color: inherit;
+}
+
+.line {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  height: 20px;
+  margin-top: 9px;
+  padding: 0 3px;
+  line-height: 20px;
+  gap: 8px;
+}
+
+.size {
+  flex: none;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+  font-variant-numeric: tabular-nums;
+}
+
+.folder {
+  position: absolute;
+  inset: 0;
+  /* A drawing, whose gradients would go in high contrast. */
+  forced-color-adjust: none;
+}
+
+.plate[data-look="folder"] {
+  border-radius: 6.6% / 11%;
+}
+
+.back {
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(var(--folder-back-top), var(--folder-back-bottom));
+}
+
+.front {
+  position: absolute;
+  inset: 45% 0 0;
+  border-radius: var(--corner);
+  background: var(--folder-front), var(--folder-back-bottom);
+  box-shadow:
+    0 -2px 8px var(--folder-ring),
+    inset 0 1px 0 var(--folder-edge),
+    inset 0 0 0 0.5px var(--folder-ring);
+}
+
+/* What is seen through the front is darker there. */
+:global([data-theme="dark"]) .front {
+  background: var(--folder-front), color-mix(in srgb, var(--folder-back-bottom) 62%, black);
+}
+
+@media (forced-colors: active) {
+  .tile[aria-selected="true"] .plate {
+    outline: 3px solid Highlight;
+    outline-offset: 1px;
+  }
+}

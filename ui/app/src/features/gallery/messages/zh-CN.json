@@ -1,0 +1,17 @@
+{
+  "gallery.command.arrangeAsGrid": "图库以网格排列",
+  "gallery.command.arrangeAsMasonry": "图库以瀑布流排列",
+  "gallery.command.arrangeAsRows": "图库以等高排列",
+  "gallery.command.larger": "放大缩略图",
+  "gallery.command.showAsGallery": "以图库显示",
+  "gallery.command.smaller": "缩小缩略图",
+  "gallery.command.usualSize": "恢复缩略图默认大小",
+  "gallery.grid": "网格",
+  "gallery.masonry": "瀑布流",
+  "gallery.more": "更多操作",
+  "gallery.pictureFailed": "无法预览此文件，文件可能已损坏或不完整。",
+  "gallery.rows": "等高",
+  "gallery.size": "缩略图大小",
+  "gallery.sizeStep": "第 {step} 档，共 {steps} 档",
+  "gallery.view.gallery": "图库"
+}

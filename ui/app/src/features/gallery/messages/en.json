@@ -1,0 +1,17 @@
+{
+  "gallery.command.arrangeAsGrid": "Arrange gallery as grid",
+  "gallery.command.arrangeAsMasonry": "Arrange gallery as masonry",
+  "gallery.command.arrangeAsRows": "Arrange gallery in rows",
+  "gallery.command.larger": "Make thumbnails larger",
+  "gallery.command.showAsGallery": "Show as gallery",
+  "gallery.command.smaller": "Make thumbnails smaller",
+  "gallery.command.usualSize": "Reset thumbnail size",
+  "gallery.grid": "Grid",
+  "gallery.masonry": "Masonry",
+  "gallery.more": "More actions",
+  "gallery.pictureFailed": "This file can’t be previewed. It may be corrupted or incomplete.",
+  "gallery.rows": "Rows",
+  "gallery.size": "Thumbnail size",
+  "gallery.sizeStep": "Step {step} of {steps}",
+  "gallery.view.gallery": "Gallery"
+}

@@ -1,0 +1,54 @@
+.size {
+  display: flex;
+  flex: none;
+  align-items: center;
+  margin-right: 12px;
+  color: var(--text-tertiary);
+  gap: 9px;
+}
+
+.slider {
+  display: flex;
+  width: 90px;
+}
+
+.arrangements {
+  display: flex;
+  flex: none;
+  gap: 2px;
+}
+
+.arrangement {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: var(--radius-icon-button);
+  color: var(--text-secondary);
+  font-size: var(--text-size-label);
+  transition:
+    background-color var(--motion-fast) var(--motion-ease-out),
+    color var(--motion-fast) var(--motion-ease-out);
+}
+
+.arrangement:hover {
+  background: var(--surface-hover);
+  color: var(--text-primary);
+  transition: none;
+}
+
+.arrangement:active,
+.arrangement[aria-pressed="true"] {
+  background: var(--surface-selected);
+  color: var(--text-primary);
+}
+
+@media (forced-colors: active) {
+  .arrangement[aria-pressed="true"] {
+    outline: 1px solid Highlight;
+    outline-offset: -1px;
+  }
+
+  .arrangement[aria-pressed="true"]:focus-visible {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+  }
+}

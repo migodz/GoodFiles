@@ -1,5 +1,5 @@
 import { expect, test } from "vitest";
-import { type Arrangement, layOut, type Layout, type Plan } from "./layout";
+import { type Arrangement, type Layout, layOut, type Plan } from "./layout";
 
 const RATIOS = [1.5, 0.75, 1.6, 1.5, 1.78, 1.4, 1, 0.72];
 
@@ -68,6 +68,21 @@ test("a picture whose size becomes known moves only its own part of the rows", (
   }
 });
 
+test("what is taken over from the layout before is right", () => {
+  const known = (count: number) =>
+    plan("rows", {
+      rows: 450,
+      ratioOf: (row) => (row < count ? RATIOS[row % RATIOS.length] : undefined),
+    });
+  let before = layOut(known(0));
+  for (const next of [known(130), known(450), { ...known(450), rows: 330 }, known(20)]) {
+    before = layOut(next, before);
+    expect(boxes(before)).toEqual(boxes(layOut(next)));
+  }
+  const wider = { ...known(20), width: 900 };
+  expect(boxes(layOut(wider, before))).toEqual(boxes(layOut(wider)));
+});
+
 test("sizes follow the design", () => {
   expect(layOut(plan("masonry")).at(0)).toEqual({ x: 0, y: 0, width: 209, height: 139 });
   expect(layOut(plan("grid")).at(1)).toMatchObject({ x: 224, width: 205, height: 137 });
@@ -89,12 +104,15 @@ test("each picture of the masonry goes to the shortest column, the left one of e
 });
 
 test("only what is in sight is found", () => {
-  const layout = layOut(plan("masonry", { rows: 500 }));
-  const inside = layout.between(1000, 1800);
-  const expected = boxes(layout).flatMap((box, row) =>
-    box.y < 1800 && box.y + box.height > 1000 ? [row] : [],
-  );
-  expect(inside).toEqual(expected);
+  for (const arrangement of ["rows", "masonry", "grid", "files"] as const) {
+    const layout = layOut(plan(arrangement, { rows: 500, folders: 6 }));
+    for (const top of [-400, 0, 150, 1000, 9000]) {
+      const expected = boxes(layout).flatMap((box, row) =>
+        box.y < top + 800 && box.y + box.height > top ? [row] : [],
+      );
+      expect(layout.between(top, top + 800)).toEqual(expected);
+    }
+  }
 });
 
 test("up and down lead to the nearest item of the next line", () => {

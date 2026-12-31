@@ -1,0 +1,9 @@
+.stage {
+  position: relative;
+  contain: layout style;
+}
+
+/* Until the first sizes are known, or the items would jump at once. */
+.stage[data-waiting] {
+  opacity: 0;
+}

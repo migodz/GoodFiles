@@ -1,0 +1,20 @@
+.gallery {
+  /* Room for the bar at the bottom. */
+  padding-bottom: 40px;
+}
+
+.gallery:focus-visible {
+  outline: none;
+}
+
+/* The place of the keyboard, unless the ring around the only selected item shows it already. */
+.gallery[data-keyboard]:focus
+  [data-current]:is([aria-selected="false"], :has([data-check]))::after {
+  position: absolute;
+  inset: 0;
+  border: 2px solid var(--accent);
+  border-radius: var(--radius-image);
+  box-shadow: inset 0 0 0 1px var(--surface-content);
+  content: "";
+  pointer-events: none;
+}

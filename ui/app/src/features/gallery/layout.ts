@@ -23,9 +23,6 @@ export interface Box {
   height: number;
 }
 
-export const SIZES = 5;
-export const DEFAULT_SIZE = 2;
-
 /** By size. */
 const MIN_WIDTH = [120, 150, 180, 240, 320];
 const ROW_HEIGHT = [110, 150, 196, 250, 320];
@@ -61,7 +58,13 @@ function columnsOf(width: number, least: number, gap: number, most = Number.MAX_
  * Divides pictures into rows that all fill the width, as near to the height as possible. Returns
  * where each row ends. After `open`, the last one may stay shorter.
  */
-function breakRows(ratios: Float64Array, width: number, gap: number, height: number, open: boolean) {
+function breakRows(
+  ratios: Float64Array,
+  width: number,
+  gap: number,
+  height: number,
+  open: boolean,
+) {
   const count = ratios.length;
   const cost = new Float64Array(count + 1).fill(Number.POSITIVE_INFINITY);
   const from = new Int32Array(count + 1);
@@ -87,24 +90,44 @@ function breakRows(ratios: Float64Array, width: number, gap: number, height: num
   return ends.reverse();
 }
 
+/** Pictures that were divided into rows together. */
+interface Part {
+  ratios: Float64Array;
+  /** Where each row ends. */
+  ends: number[];
+  /** Its last row may be shorter. */
+  open: boolean;
+}
+
+function isSame(a: Float64Array, b: Float64Array): boolean {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+  return a.length === b.length;
+}
+
 export class Layout {
   readonly rows: number;
   height = 0;
+  /** Of all items. */
+  #highest = 0;
   readonly #x: Float64Array;
   readonly #y: Float64Array;
   readonly #width: Float64Array;
   readonly #height: Float64Array;
   readonly #columnsFrom: number;
+  readonly #plan: Plan;
+  readonly #parts: Part[] = [];
 
-  constructor({ arrangement, width, size, folders, rows, ratioOf }: Plan) {
+  /** With the layout `before`, only what has changed since is divided again. */
+  constructor(plan: Plan, before?: Layout | null) {
+    const { arrangement, width, size, folders, rows, ratioOf } = plan;
+    this.#plan = plan;
     this.rows = rows;
     this.#x = new Float64Array(rows);
     this.#y = new Float64Array(rows);
     this.#width = new Float64Array(rows);
     this.#height = new Float64Array(rows);
     this.#columnsFrom = arrangement === "masonry" ? folders : rows;
-    const ratio = (row: number) =>
-      Math.min(Math.max(ratioOf(row) ?? USUAL, NARROWEST), WIDEST);
+    const ratio = (row: number) => Math.min(Math.max(ratioOf(row) ?? USUAL, NARROWEST), WIDEST);
 
     if (folders > 0) {
       const columns = columnsOf(width, FOLDER_HEIGHT, 18, 4);
@@ -122,7 +145,9 @@ export class Layout {
     } else if (arrangement === "masonry") {
       this.#masonry(folders, columnsOf(width, least, 14), 14, ratio);
     } else {
-      this.#rows(folders, width, at(ROW_HEIGHT, size), 10, ratio);
+      const fits = before && before.#plan.width === width && before.#plan.size === size;
+      const parts = fits ? before.#parts : undefined;
+      this.#rows(folders, width, at(ROW_HEIGHT, size), 10, ratio, parts);
     }
   }
 
@@ -132,6 +157,7 @@ export class Layout {
     this.#y[row] = y;
     this.#width[row] = Math.round(right) - Math.round(x);
     this.#height[row] = height;
+    this.#highest = Math.max(this.#highest, height);
   }
 
   #grid(
@@ -178,17 +204,24 @@ export class Layout {
     height: number,
     gap: number,
     ratio: (row: number) => number,
+    before: readonly Part[] = [],
   ): void {
     let y = this.height;
     for (let part = first; part < this.rows; part += PART) {
       const last = Math.min(part + PART, this.rows);
-      const ratios = Float64Array.from({ length: last - part }, (_, i) => ratio(part + i));
+      const ratios = new Float64Array(last - part);
+      for (let i = 0; i < ratios.length; i++) ratios[i] = ratio(part + i);
+      const open = last === this.rows;
+      const old = before[this.#parts.length];
+      const same = old?.open === open && isSame(old.ratios, ratios);
+      const ends = same ? old.ends : breakRows(ratios, width, gap, height, open);
+      this.#parts.push({ ratios, ends, open });
       let start = 0;
-      for (const end of breakRows(ratios, width, gap, height, last === this.rows)) {
-        const sum = ratios.subarray(start, end).reduce((all, each) => all + each, 0);
+      for (const end of ends) {
+        let sum = 0;
+        for (let i = start; i < end; i++) sum += ratios[i] ?? USUAL;
         const full = (width - gap * (end - start - 1)) / sum;
-        const open = last === this.rows && end === ratios.length && full > height;
-        const own = open ? height : full;
+        const own = open && end === ratios.length ? Math.min(height, full) : full;
         const line = Math.round(own);
         let x = 0;
         for (let i = start; i < end; i++) {
@@ -215,15 +248,42 @@ export class Layout {
   /** The rows that can be seen between two heights. */
   between(top: number, bottom: number): number[] {
     const found: number[] = [];
-    for (let row = 0; row < this.rows; row++) {
+    // No item begins above the one before it, also in the masonry: the shortest column only grows.
+    for (let row = this.#firstFrom(top - this.#highest); row < this.rows; row++) {
       const y = this.#y[row] ?? 0;
-      if (y < bottom && y + (this.#height[row] ?? 0) > top) found.push(row);
+      if (y >= bottom) break;
+      if (y + (this.#height[row] ?? 0) > top) found.push(row);
     }
     return found;
   }
 
+  /** First row that begins at this height or below. */
+  #firstFrom(y: number): number {
+    let [from, to] = [0, this.rows];
+    while (from < to) {
+      const middle = (from + to) >> 1;
+      if ((this.#y[middle] ?? 0) < y) from = middle + 1;
+      else to = middle;
+    }
+    return from;
+  }
+
   above = (row: number): number => this.#next(row, -1);
   below = (row: number): number => this.#next(row, 1);
+
+  /** As far up or down as fits into this distance, but at least one line. */
+  further(from: number, distance: number): number {
+    const by = distance < 0 ? -1 : 1;
+    const start = this.at(from);
+    let row = from;
+    for (;;) {
+      const next = this.#next(row, by);
+      const { y, height } = this.at(next);
+      const passed = by > 0 ? y + height - start.y : start.y + start.height - y;
+      if (next === row || (row !== from && passed > Math.abs(distance))) return row;
+      row = next;
+    }
+  }
 
   /** In a column of the masonry the next one there, otherwise the nearest of the next line. */
   #next(from: number, by: 1 | -1): number {
@@ -252,4 +312,11 @@ export class Layout {
   }
 }
 
-export const layOut = (plan: Plan): Layout => new Layout(plan);
+export const layOut = (plan: Plan, before?: Layout | null): Layout => new Layout(plan, before);
+
+/** Rows that are divided into lines together with this one. */
+export function partOf(row: number, folders: number): { from: number; to: number } {
+  if (row < folders) return { from: folders, to: folders };
+  const from = folders + Math.floor((row - folders) / PART) * PART;
+  return { from, to: from + PART };
+}
