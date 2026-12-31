@@ -121,6 +121,7 @@ A 至 F 为第一批，可同时开始。以下部分由各负责方作为首个
   | `settings.fuzzySounds` | 列表，默认为 `["z/zh","c/ch","s/sh","en/eng","in/ing"]`，另可包含 `"n/l"`、`"an/ang"` | J | B、D，模糊音（10.4） |
   | `settings.searchContents` | `true`、`false` | J | D，文档内容索引（10.9） |
   | `settings.keepSearchHistory` | `true`、`false` | J | B，关闭后 `library.recordSearch` 不再记录，已有记录只隐藏、不删除（10.14） |
+  | `shortcuts.scheme` | `default`、`explorer` | J | J，决定未更改的命令使用哪一套默认快捷键（12.6） |
   | `shortcuts.custom` | `{}`，由命令标识到快捷键的映射，只包含用户更改的命令 | J | A，覆盖命令的默认快捷键（12.6） |
 
   以下内容通过专用命令更改，不写入上表的设置项：
