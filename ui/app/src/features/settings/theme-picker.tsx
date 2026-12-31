@@ -1,47 +1,37 @@
 import tokens from "@goodfiles/tokens/tokens.json";
 import { useText } from "../../core/environment";
-import { setSetting, useSetting } from "../../core/settings";
 import { choices } from "./entries";
 import lake from "./lake.jpg";
+import { PictureChoice } from "./picture-choice";
+import { useChoices } from "./rows";
 import css from "./theme-picker.module.css";
 
 const NAME = "settings.appearance.theme";
-const themes = choices[NAME];
-type Theme = (typeof themes)[number];
 
 export function ThemePicker() {
   const { t } = useText();
-  const theme = useSetting<Theme>("settings.theme");
+  const themes = useChoices(NAME, choices[NAME]).map(({ value, label }) => ({
+    value,
+    label,
+    picture:
+      value === "system" ? (
+        <>
+          <Picture theme="light" half />
+          <Picture theme="dark" half />
+        </>
+      ) : (
+        <Picture theme={value} />
+      ),
+  }));
   return (
-    <section id={NAME} className={css.section} aria-labelledby={`${NAME}.title`}>
-      <h3 id={`${NAME}.title`} className={css.heading}>
-        {t(`${NAME}.title`)}
-      </h3>
-      <div role="radiogroup" aria-labelledby={`${NAME}.title`} className={css.themes}>
-        {themes.map((value) => (
-          <label key={value} className={css.theme}>
-            <input
-              type="radio"
-              name={NAME}
-              className={css.input}
-              checked={value === theme}
-              onChange={() => void setSetting("settings.theme", value)}
-            />
-            <span className={css.frame}>
-              {value === "system" ? (
-                <>
-                  <Picture theme="light" half />
-                  <Picture theme="dark" half />
-                </>
-              ) : (
-                <Picture theme={value} />
-              )}
-            </span>
-            <span className={css.name}>{t(`${NAME}.${value}`)}</span>
-          </label>
-        ))}
-      </div>
-    </section>
+    <PictureChoice
+      name={NAME}
+      title={t(`${NAME}.title`)}
+      setting="settings.theme"
+      choices={themes}
+      height={126}
+      gap={20}
+    />
   );
 }
 

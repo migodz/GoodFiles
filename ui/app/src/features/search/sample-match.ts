@@ -49,7 +49,8 @@ function withGaps(name: string, letters: string): SampleMatch | null {
   let next = 0;
   for (let at = 0; at < name.length && next < letters.length; at++) {
     const character = name[at] ?? "";
-    if ((soundOf.get(character)?.[0] ?? character) !== letters[next]) continue;
+    // Like the real one, which skips no Latin letters.
+    if (soundOf.get(character)?.[0] !== letters[next]) continue;
     next++;
     const last = highlights.at(-1);
     if (last?.end === at) last.end = at + 1;

@@ -1,11 +1,12 @@
 import { IconButton } from "@goodfiles/kit";
-import { Info, WarningCircle, X } from "@phosphor-icons/react";
+import { CheckCircle, Info, WarningCircle, X } from "@phosphor-icons/react";
 import { useEffect } from "react";
 import { useText } from "./environment";
 import { closeNotice, holdNotice, useNotice } from "./notice";
 import css from "./notice-bar.module.css";
 
 const VISIBLE_MS = 6000;
+const ICONS = { info: Info, success: CheckCircle, error: WarningCircle };
 
 export function NoticeBar() {
   const { t } = useText();
@@ -18,7 +19,7 @@ export function NoticeBar() {
     return () => clearTimeout(timer);
   }, [notice, open, held]);
 
-  const Glyph = notice?.kind === "error" ? WarningCircle : Info;
+  const Glyph = ICONS[notice?.kind ?? "info"];
   return (
     <div
       role={notice?.kind === "error" ? "alert" : "status"}
@@ -32,7 +33,7 @@ export function NoticeBar() {
         <>
           <Glyph className={css.icon} size={18} aria-hidden />
           <div className={css.text}>
-            {t(notice.text)}
+            {t(notice.text, notice.values)}
             {notice.detail && <p className={css.detail}>{t(notice.detail)}</p>}
           </div>
           <IconButton icon={X} label={t("notice.close")} size={13} onClick={closeNotice} />

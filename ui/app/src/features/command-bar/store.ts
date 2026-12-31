@@ -19,7 +19,13 @@ import type { Focused } from "../search/conditions-row";
 import { type Query, SearchSession } from "../search/session";
 import { followTags } from "../search/tags";
 import { candidatesOf } from "../settings/search";
-import { openSettings, sections, sectionTitle } from "../settings/store";
+import {
+  closeSettings,
+  openSettings,
+  prepareSettings,
+  sections,
+  sectionTitle,
+} from "../settings/store";
 import {
   type ActionItem,
   type Candidate,
@@ -197,7 +203,7 @@ function readCandidates(): Candidate[] {
   return [...found, ...settingsIn(translator)];
 }
 
-/** The settings change only with the language. */
+/** Kept while the bar is open. They change with the language. */
 let settings: { translator: Translator; candidates: Candidate[] } | null = null;
 
 function settingsIn(translator: Translator): Candidate[] {
@@ -245,8 +251,11 @@ export function openCommandBar({ text = "", within = null }: Opening = {}): void
   // In a narrow window the sidebar floats above the page, and would stay above it.
   closeFloating();
   followTags();
-  // The files may have changed since the last time.
+  // The files may have changed since the last time, and which settings there are.
   forgetPictures();
+  settings = null;
+  // Settings that are still being read would open above the bar.
+  closeSettings();
   const conditions = { ...noConditions, within };
   setState(({ calls }) => ({ open: true, calls: calls + 1, text, conditions, chosen: false }));
   if (text) {
@@ -367,6 +376,7 @@ async function search(): Promise<void> {
   const show = () => {
     if (mine !== request) return;
     const found = foundIn(candidates, matches ?? []);
+    if (found.some(({ item }) => item.kind === "setting")) prepareSettings();
     const more = files?.more ?? false;
     const stopped = failed || (files?.error ?? null) !== null;
     const hits = files?.hits ?? [];

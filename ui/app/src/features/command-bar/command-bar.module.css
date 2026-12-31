@@ -307,14 +307,6 @@
   }
 }
 
-/* The common rule for elements does not reach the backdrop. */
-@media (prefers-reduced-motion: reduce) {
-  .dialog::backdrop,
-  .dialog[open]::backdrop {
-    transition-duration: 0s;
-  }
-}
-
 /* Shadows are gone there. */
 @media (forced-colors: active) {
   .dialog {
