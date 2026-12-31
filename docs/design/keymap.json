@@ -72,6 +72,8 @@
   {"id": "preview.zoomOut", "scope": "quickPreview", "zh": "缩小", "en": "Zoom out", "keys": ["Ctrl+-"]},
   {"id": "preview.fit", "scope": "quickPreview", "zh": "适合窗口", "en": "Fit window", "keys": ["Ctrl+0"]},
   {"id": "preview.open", "scope": "quickPreview", "zh": "打开", "en": "Open", "keys": ["Enter"]},
+  {"id": "preview.enterProgram", "scope": "quickPreview", "zh": "移入预览程序", "en": "Move to preview program", "keys": ["F6"], "note": "仅在由 Windows 预览程序显示时有效，按 Esc 或 F6 返回"},
+  {"id": "preview.scrollTable", "scope": "quickPreview", "zh": "横向滚动表格", "en": "Scroll table sideways", "keys": ["Shift+Left", "Shift+Right"]},
   {"id": "preview.close", "scope": "quickPreview", "zh": "关闭快速预览", "en": "Close quick preview", "keys": ["Space"], "alternatives": ["Esc"], "note": "播放视频或音频时，空格键为播放或暂停"},
   {"id": "viewer.previous", "scope": "viewer", "zh": "上一张", "en": "Previous image", "keys": ["Left"], "alternatives": ["Page Up"], "note": "图片大于显示区域时，方向键改为平移，使用 Page Up 切换"},
   {"id": "viewer.next", "scope": "viewer", "zh": "下一张", "en": "Next image", "keys": ["Right"], "alternatives": ["Page Down"], "note": "图片大于显示区域时，方向键改为平移，使用 Page Down 切换"},

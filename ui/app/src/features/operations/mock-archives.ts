@@ -1,24 +1,34 @@
 // An archive like the one of the design: 24 files in two folders, 1.6 GB.
-import type { ErrorInfo, Operation, Preview } from "@goodfiles/contracts";
+import type { ArchiveEntries, ErrorInfo, Operation, Preview } from "@goodfiles/contracts";
 import { startParams } from "../../core/params";
 
 const MB = 1024 ** 2;
 export const PASSWORD = "autumn";
 
-export const archivePreview = (): Preview => {
-  const file = (path: string, size: number) => ({ path, folder: false, size, modifiedMs: null });
-  const folder = (path: string) => ({ path, folder: true, size: 0, modifiedMs: null });
-  const size = startParams.state === "extract-large" ? 40_000 * MB : 68.25 * MB;
-  return {
-    kind: "archive",
-    truncated: false,
-    entries: [
-      folder("图片"),
-      ...Array.from({ length: 18 }, (_, i) => file(`图片/印刷_${i + 1}.tif`, size)),
-      folder("文档"),
-      ...Array.from({ length: 6 }, (_, i) => file(`文档/说明_${i + 1}.pdf`, size)),
-    ],
-  };
+const size = () => (startParams.state === "extract-large" ? 40_000 * MB : 68.25 * MB);
+
+export const archivePreview = (): Preview => ({
+  kind: "archive",
+  files: 24,
+  folders: 2,
+  bytes: 24 * size(),
+  encrypted: false,
+  namesEncrypted: false,
+});
+
+/** Its two folders. */
+export const archiveEntries = (): ArchiveEntries => {
+  const folder = (path: string, items: number) => ({
+    path,
+    items,
+    bytes: items * size(),
+    modifiedMs: null,
+    url: null,
+  });
+  const entries = [folder("图片", 18), folder("文档", 6)];
+  return startParams.state === "one-at-top"
+    ? { entries: entries.slice(0, 1), total: 1 }
+    : { entries, total: entries.length };
 };
 
 /** Why an archive cannot be unpacked in these states. */

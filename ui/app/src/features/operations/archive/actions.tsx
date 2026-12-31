@@ -3,10 +3,11 @@ import type { ItemRef } from "@goodfiles/contracts";
 import { call } from "../../../core/bridge";
 import { navigate } from "../../../core/navigation";
 import { notify } from "../../../core/notice";
+import { nextRequest } from "../../../core/requests";
 import { childPath } from "../../folder/path";
 import { ask } from "../ask";
 import { hasGoneOn, type Moment, moment } from "../attention";
-import { archiveName, hasSeveralAtTop, unpackedName } from "../new-names";
+import { archiveName, unpackedName } from "../new-names";
 import { noticeId } from "../notice-id";
 import { parentPath } from "../paths";
 import { perform, selectCreated } from "../perform";
@@ -108,9 +109,22 @@ function offerToUnlock(
 }
 
 async function leavesSeveral({ item }: Archive): Promise<boolean> {
-  const preview = await call("media.preview", { item }).catch(() => null);
-  if (preview?.kind !== "archive" || preview.truncated) return true;
-  return hasSeveralAtTop(preview.entries.map(({ path }) => path));
+  try {
+    const { version, preview } = await call("media.preview", { item, request: nextRequest() });
+    if (preview.kind !== "archive" || preview.namesEncrypted) return true;
+    const { total } = await call("media.archiveEntries", {
+      item,
+      version,
+      folder: "",
+      offset: 0,
+      limit: 1,
+      password: null,
+      request: nextRequest(),
+    });
+    return total !== 1;
+  } catch {
+    return true;
+  }
 }
 
 function showExtracted({ created, done, isIncomplete }: Extracted, target: string): void {

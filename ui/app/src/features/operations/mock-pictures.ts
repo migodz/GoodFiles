@@ -22,5 +22,5 @@ export function sampleVisual(item: ItemRef): VisualInfo {
   const [, sample, width = 900, height = 600] =
     samplePictures.find(([start]) => name.startsWith(start)) ?? [];
   const url = Object.entries(files).find(([path]) => path.endsWith(`/${sample}.jpg`))?.[1] ?? null;
-  return { url, width, height, durationMs: null };
+  return { url, width, height, durationMs: null, approximate: false };
 }

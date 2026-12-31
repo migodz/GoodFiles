@@ -3,6 +3,7 @@ import { useEffect, useState } from "react";
 import { call } from "../../../core/bridge";
 import { useText } from "../../../core/environment";
 import { locationOf, useLocations } from "../../../core/locations";
+import { askUntil } from "../../../core/requests";
 import type { Asking } from "../ask";
 import { Dialog } from "../dialog";
 import { PlaceField } from "../place-field";
@@ -33,20 +34,21 @@ interface Contents {
 function useContents({ item }: Archive): Contents | null | undefined {
   const [contents, setContents] = useState<Contents | null>();
   useEffect(() => {
-    let wanted = true;
-    call("media.preview", { item }).then(
-      (preview) => {
-        if (!wanted) return;
-        if (preview.kind !== "archive" || preview.truncated) return setContents(null);
-        const files = preview.entries.filter(({ folder }) => !folder);
-        const bytes = files.reduce((sum, { size }) => sum + size, 0);
-        setContents({ files: files.length, bytes });
+    const leaving = new AbortController();
+    const { signal } = leaving;
+    askUntil(
+      signal,
+      (request) => call("media.preview", { item, request }),
+      (request) => call("media.cancelPreview", { request }),
+    ).then(
+      ({ preview }) => {
+        if (signal.aborted) return;
+        const isKnown = preview.kind === "archive" && !preview.namesEncrypted;
+        setContents(isKnown ? preview : null);
       },
-      () => wanted && setContents(null),
+      () => signal.aborted || setContents(null),
     );
-    return () => {
-      wanted = false;
-    };
+    return () => leaving.abort();
   }, [item]);
   return contents;
 }

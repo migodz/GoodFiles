@@ -3,6 +3,7 @@ import type { FileKind, ItemRef, VisualInfo } from "@goodfiles/contracts";
 import { FileGlyph } from "@goodfiles/kit";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { call } from "../../core/bridge";
+import { nextRequest } from "../../core/requests";
 import css from "./pictures.module.css";
 
 /** What a picture is asked for by. */
@@ -18,7 +19,7 @@ export interface Pictured {
 const PATIENCE_MS = 40;
 const MOST_AT_ONCE = 200;
 const MOST_KEPT = 2000;
-const NONE: VisualInfo = { url: null, width: 0, height: 0, durationMs: null };
+const NONE: VisualInfo = { url: null, width: 0, height: 0, durationMs: null, approximate: false };
 
 /** Oldest first. */
 const known = new Map<string, VisualInfo>();
@@ -40,9 +41,10 @@ async function askForWanted(): Promise<void> {
   const all = [...wanted].slice(0, MOST_AT_ONCE);
   for (const [key] of all) wanted.delete(key);
   if (wanted.size > 0) schedule(0);
-  const { items } = await call("media.visuals", { items: all.map(([, item]) => item) }).catch(
-    () => ({ items: [] }),
-  );
+  const { items } = await call("media.visuals", {
+    items: all.map(([, item]) => item),
+    request: nextRequest(),
+  }).catch(() => ({ items: [] }));
   all.forEach(([key], i) => {
     known.set(key, items[i] ?? NONE);
     for (const changed of listeners.get(key) ?? []) changed();
@@ -85,7 +87,7 @@ export function useVisual(of: Pictured): VisualInfo | undefined {
 /** Size of the original in pixels, once it is known. */
 export function useDimensions(of: Pictured): { width: number; height: number } | null {
   const visual = useVisual(of);
-  return visual && visual.width > 0 && visual.height > 0 ? visual : null;
+  return visual && !visual.approximate && visual.width > 0 && visual.height > 0 ? visual : null;
 }
 
 interface Props {

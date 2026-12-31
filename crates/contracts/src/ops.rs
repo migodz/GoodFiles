@@ -28,9 +28,12 @@ use ts_rs::TS;
 /// - Items that one operation recycles, or replaces, count together. Those with which the limit
 ///   would be exceeded count as too big, so that an operation never pushes out what it has put
 ///   there itself.
-/// - Restoring and undoing take an item out of the bin before they put anything in.
+/// - Restoring and undoing take all the items they need out of a bin before they put anything into
+///   the same bin. What is not restored in the end, as after `ops.cancel`, a failure or a decision
+///   to skip, goes back and stays in the bin.
 ///
-/// Every item that is replaced stays until the new one is complete. A move to another drive
+/// A file that is replaced stays until the new one is complete. A folder that is replaced goes to
+/// the recycle bin before the new one arrives from another drive. A move to another drive
 /// deletes a file only after its copy is complete and has the name at the target, and only while
 /// the file is as it was when it was copied.
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -378,7 +381,8 @@ pub enum PauseReason {
     },
     /// The drive `path` does not have enough space for the rest. Goes on with `ops.resume`, or
     /// elsewhere with `ops.changeTarget` where that is possible. Looked for before anything is
-    /// written, once the user has decided about the names that are taken, but it can also happen
+    /// written, once the user has decided about the names that are taken where the operation waits
+    /// for that, but it can also happen
     /// later, when others use the space.
     DiskFull {
         path: String,
@@ -428,8 +432,8 @@ pub struct OperationStatus {
     /// The first 100 of them; `ops.failures` returns all.
     pub failures: Vec<ItemFailure>,
     /// Something of it can be undone. Files that were deleted for good do not come back. `false`
-    /// when undoing would have to recycle new items where there is no bin, as after a copy to a
-    /// network location.
+    /// when undoing would have to recycle new items that the bin does not take, as after a copy to
+    /// a network location or of more than the limit of the bin.
     pub can_undo: bool,
     /// `JournalEntry::id` for `ops.undoEntry`. `null` while the operation runs, also while failed
     /// items are tried again, and when it is not in the journal.
@@ -586,7 +590,9 @@ pub struct OperationList {
 ///
 /// Everything in one event happened at once: `from` and `removed` are paths before it, `to`
 /// and `created` are paths after it. Two items that exchange their names are two entries of
-/// `moved`. What depends on an earlier change comes in a later event.
+/// `moved`. What depends on an earlier change comes in a later event. Items that change at once
+/// but do not fit into one event, such as thousands that get each other's names, come in several,
+/// see `ItemsChanged::continues`.
 ///
 /// The contents of a folder are not listed when all of it was copied, moved, restored or
 /// deleted. They are when it was merged into a folder that was there, and when only a part of
@@ -621,6 +627,12 @@ pub struct ItemsChanged {
     /// to it. When it goes long before the other arrives, as a folder that is replaced from
     /// another drive, an event of its own says so at once.
     pub removed: Vec<String>,
+    /// An event has at most 200 entries in all of its lists together. `true` only when a change
+    /// that happened at once does not fit: then the next event of this task has more of it, with
+    /// the same `started_ms` and `destination`. Whoever follows items has to wait for all parts, up
+    /// to the one with `false`, and to apply them as if they were one event. The last part always
+    /// comes, also after `ops.cancel` or a failure.
+    pub continues: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, TS)]
@@ -1058,7 +1070,8 @@ contract! {
         UndoEntry = "ops.undoEntry" (JournalEntryParams) -> TaskParams;
         /// Fails with `notFound` when there is nothing to redo. Consent to lose files is not
         /// repeated: where a file would have to be replaced for good, that item fails with
-        /// `noRecycleBin` and nothing is replaced.
+        /// `noRecycleBin` and nothing is replaced. An item whose name something else has taken,
+        /// since the operation was undone, fails with `alreadyExists`.
         Redo = "ops.redo" (Empty) -> TaskParams;
         GetRecycleBins = "ops.recycleBins" (Empty) -> RecycleBins;
         GetRecycled = "ops.recycled" (RecycledQuery) -> RecycledItems;

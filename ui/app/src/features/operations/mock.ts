@@ -15,7 +15,7 @@ import type { MockHandlers, MockHost } from "../../core/mock";
 import { startParams } from "../../core/params";
 import { checkRefs } from "../folder/mock";
 import { reviewConflicts } from "./conflict/store";
-import { archiveDelay, archiveFailure, archivePreview } from "./mock-archives";
+import { archiveDelay, archiveEntries, archiveFailure, archivePreview } from "./mock-archives";
 import { changeFiles, openSampleMenu, summaryOf } from "./mock-files";
 import { sampleVisual } from "./mock-pictures";
 import {
@@ -289,6 +289,7 @@ function start(operation: Operation, host: MockHost) {
             moved: [],
             removed: [],
             restored: [],
+            continues: false,
             ...changed,
           });
         }
@@ -418,7 +419,8 @@ export default {
     const { operation, items } = record;
     return begin(host, operation.kind, items, () => undefined, operation, 60, "undo");
   },
-  "media.preview": archivePreview,
+  "media.preview": () => ({ version: "1", preview: archivePreview() }),
+  "media.archiveEntries": archiveEntries,
   "ops.undo": (_, host) => {
     if (startParams.state === "undo-fails")
       return begin(host, "move", 1, () => ({ code: "changed" }), {}, 60, "undo");

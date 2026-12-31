@@ -28,12 +28,6 @@ export function archiveName(items: readonly Named[], folder: string): string {
   return items.length > 1 && parent ? parent : own;
 }
 
-/** Whether more than one item would lie loose in the folder that an archive is unpacked to. */
-export function hasSeveralAtTop(paths: readonly string[]): boolean {
-  const tops = new Set(paths.map((path) => path.split("/")[0]).filter(Boolean));
-  return tops.size !== 1;
-}
-
 /** The folder that an archive is unpacked to: `photos.tar.gz` becomes `photos`. */
 export const unpackedName = (archive: string): string =>
   archive.replace(/(?<=.)(\.tar)?\.[^.]+$/i, "") || archive;
