@@ -169,11 +169,7 @@ fn words(tag: Tag, text: &[u8], tags: &mut Tags, old: &mut OldTexts) -> Option<(
     let values = text
         .split('\0')
         .map(|part| part.trim_start_matches('\u{FEFF}'));
-    let values: Vec<_> = values
-        .filter(|part| !part.is_empty())
-        .map(Into::into)
-        .collect();
-    tags.set_all(tag, &values);
+    tags.set_all(tag, values.filter(|part| !part.is_empty()));
     Some(())
 }
 
