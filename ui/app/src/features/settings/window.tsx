@@ -1,4 +1,11 @@
-import { firstField, IconButton, keepTabInside, openOnTop, ScrollArea } from "@goodfiles/kit";
+import {
+  firstField,
+  IconButton,
+  keepTabInside,
+  openOnTop,
+  ScrollArea,
+  useMoreBelow,
+} from "@goodfiles/kit";
 import { X } from "@phosphor-icons/react";
 import { type KeyboardEvent, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { shortcutOf } from "../../core/commands";

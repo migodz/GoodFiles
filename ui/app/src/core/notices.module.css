@@ -1,8 +1,9 @@
 .notices {
   position: fixed;
-  /* The bar with the actions says how high it stands. */
-  inset: auto auto max(12px, calc(var(--notice-bottom, 2px) + 10px))
-    round(down, anchor(--content center, 50%) - var(--width) / 2, 1px);
+  /* The bar with the actions says how high it stands, and the script where the middle is and
+     whether they have to stand above the buttons of a dialog. */
+  inset: auto auto var(--raised, max(12px, calc(var(--notice-bottom, 2px) + 10px)))
+    round(down, var(--middle, 50vw) - var(--width) / 2, 1px);
 
   --width: min(392px, 100vw - 32px);
 
@@ -18,11 +19,7 @@
   gap: 10px;
   color: inherit;
   pointer-events: none;
-}
-
-/* It does not belong to the page behind. */
-dialog > .notices {
-  left: round(down, 50vw - var(--width) / 2, 1px);
+  transition: translate var(--motion-normal) var(--motion-ease-out);
 }
 
 .notice {
@@ -71,8 +68,12 @@ dialog > .notices {
   padding: 10px 0;
 }
 
-.line,
-.detail {
+.full {
+  display: block;
+}
+
+/* Two lines in all. A tooltip shows what does not fit. */
+.line {
   display: -webkit-box;
   overflow: hidden;
   -webkit-box-orient: vertical;
@@ -81,12 +82,20 @@ dialog > .notices {
   overflow-wrap: anywhere;
 }
 
+.text[data-lines="1"] .line {
+  -webkit-line-clamp: 1;
+  line-clamp: 1;
+  word-break: break-all;
+}
+
 .detail {
   color: var(--text-secondary);
   font-weight: 400;
 }
 
 .open {
+  display: block;
+  max-width: 100%;
   font: inherit;
   text-align: start;
 }
@@ -119,6 +128,11 @@ dialog > .notices {
 .action button {
   color: var(--text-primary);
   font-weight: 600;
+}
+
+/* It does not touch the keys beside it. */
+.action button:focus-visible {
+  outline-offset: 0;
 }
 
 /* On the line of the text, which stands a little below the middle. */
