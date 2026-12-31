@@ -1167,7 +1167,7 @@ fn a_declined_program_without_a_path_cannot_ask_from_another_process() {
 
 #[test]
 fn what_a_program_without_a_path_may_do_ends_with_it() {
-    let world = World::new("ended", quick());
+    let world = World::new("nameless-end", quick());
     let arguments = json!({ "query": "x" });
     let (access, folders) = (READ, vec![world.path("open")]);
     let decision = McpDecision::Connect { access, folders };
@@ -1192,6 +1192,71 @@ fn what_a_program_without_a_path_may_do_ends_with_it() {
     let call = later.start("search_files", arguments);
     world.answer(&world.approval().id, decision).unwrap();
     assert!(later.finish(call).is_ok());
+}
+
+#[test]
+fn a_refusal_does_not_reach_a_namesake_without_a_path_that_was_let_in() {
+    let world = World::new("nameless-two", quick());
+    let arguments = json!({ "query": "x" });
+    let ask = |process: u32| {
+        let mut client = without_path(&world, process);
+        let call = client.start("search_files", arguments.clone());
+        (client, call)
+    };
+    let (mut first, call) = ask(7);
+    let (access, folders) = (READ, vec![world.path("open")]);
+    let connect = McpDecision::Connect { access, folders };
+    world.answer(&world.approval().id, connect.clone()).unwrap();
+    assert!(first.finish(call).is_ok());
+    let (mut second, call) = ask(8);
+    world
+        .answer(&world.approval().id, McpDecision::Decline)
+        .unwrap();
+    assert!(second.finish(call).is_err());
+    assert!(first.call("search_files", arguments.clone()).is_ok());
+}
+
+/// The question stays open after the application was told to come back later.
+#[test]
+fn nothing_is_given_to_a_program_without_a_path_that_has_ended() {
+    let limits = Limits {
+        hand_over: Duration::from_millis(300),
+        ..quick()
+    };
+    let world = World::new("nameless-gone", limits);
+    let mut client = without_path(&world, 7);
+    assert!(
+        client
+            .call("search_files", json!({ "query": "x" }))
+            .is_err()
+    );
+    drop(client);
+    // For the end of the connection to be noticed.
+    thread::sleep(Duration::from_millis(200));
+    let (access, folders) = (READ, vec![world.path("open")]);
+    world
+        .answer(
+            &world.approval().id,
+            McpDecision::Connect { access, folders },
+        )
+        .unwrap();
+    assert!(world.status().clients.is_empty());
+}
+
+/// Whoever starts anew for each request would otherwise ask without end.
+#[test]
+fn programs_without_a_path_are_silenced_together() {
+    let world = World::new("nameless-leaves", quick());
+    let arguments = json!({ "query": "x" });
+    for process in 0..9 {
+        let mut client = without_path(&world, process);
+        client.start("search_files", arguments.clone());
+        world.approval();
+        drop(client);
+        until("the end", || world.approvals().is_empty().then_some(()));
+    }
+    let answer = without_path(&world, 9).call("search_files", arguments);
+    assert!(answer.unwrap_err().contains("several times"));
 }
 
 /// The program that a connection comes through tells who has started it, so it must be ours.

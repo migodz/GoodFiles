@@ -938,12 +938,12 @@ impl Desk {
         }
     }
 
-    /// A new connection is to be closed when it stays silent.
     /// A connection has ended.
     pub fn disconnected(&self) {
         self.change(State::forget_ended);
     }
 
+    /// A new connection is to be closed when it stays silent.
     pub fn connected(&self) {
         let _state = self.state();
         self.changed.notify_all();
@@ -1131,8 +1131,11 @@ impl State {
     /// Whether the user said no to this program or on this connection.
     fn is_declined(&mut self, who: &Who, connection: u64) -> bool {
         self.strikes.retain(|strike| strike.until > Instant::now());
+        // What the user let in is not meant by a refusal for another of the same name.
+        let is_known = matches!(self.clients.find(&who.id), Ok(Some(_)));
+        let is_meant = |strike: &str| strike == who.id || !is_known && who.is_refused_with(strike);
         let mut strikes = self.strikes.iter();
-        let declined = strikes.any(|strike| strike.declined && who.is_refused_with(&strike.who));
+        let declined = strikes.any(|strike| strike.declined && is_meant(&strike.who));
         let service = self.service.as_ref();
         declined || service.is_some_and(|service| service.is_declined(connection))
     }
