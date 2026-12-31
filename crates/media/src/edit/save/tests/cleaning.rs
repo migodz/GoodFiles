@@ -18,10 +18,9 @@ impl Scratch {
         tags
     }
 
-    /// With this in the recycle bin.
-    fn clean(&self, recycled: &[&Path]) {
-        let places = recycled.iter().map(|path| place_of(path)).collect();
-        self.saver.originals.clean(|| Some(places));
+    /// With nothing in the recycle bin.
+    fn clean(&self) {
+        self.saver.originals.clean(|| Some(Default::default()));
     }
 
     /// Number and bytes.
@@ -74,14 +73,14 @@ fn an_original_goes_when_the_picture_is_restored_and_nothing_can_be_undone() {
     assert_eq!(scratch.usage(), (2, 2 * photo("one").len()));
     let restored = scratch.restore(&path).unwrap();
     // The edit can still be done again, which needs the original for the edit after it.
-    scratch.clean(&[]);
+    scratch.clean();
     assert_eq!(scratch.kept(), ["one", "two"]);
     scratch.undo(&restored).unwrap();
     assert_eq!(scratch.edit_of(&path), Some(turned(1)));
     scratch.restore(&path).unwrap();
 
     let scratch = scratch.again();
-    scratch.clean(&[]);
+    scratch.clean();
     assert_eq!(scratch.kept(), ["two"]);
     assert_eq!(scratch.usage(), (1, photo("two").len()));
     // Everything goes on as before.
@@ -120,7 +119,7 @@ fn an_original_stays_as_long_as_a_file_may_need_it() {
 
     let all = ["changed", "changed 2", "edited", "moved", "restored"];
     let scratch = scratch.wait();
-    scratch.clean(&[]);
+    scratch.clean();
     assert_eq!(scratch.kept(), all);
     let scratch = scratch.wait();
     for path in [&edited, &changed, &elsewhere, &copy] {
@@ -138,36 +137,29 @@ fn an_original_stays_as_long_as_a_file_may_need_it() {
 }
 
 #[test]
-fn an_original_goes_after_its_file_was_deleted_for_good() {
-    let scratch = Scratch::new("deleted");
-    let names = ["back", "bin", "gone", "in folder"];
+fn an_original_stays_after_its_file_went_to_the_recycle_bin() {
+    let scratch = Scratch::new("recycled");
+    let names = ["bin", "purged", "taken out"];
     let paths = names.map(|name| scratch.path(name));
     for (path, name) in paths.iter().zip(names) {
         std::fs::write(path, photo(name)).unwrap();
         scratch.turn(path).unwrap();
     }
-    let before = std::fs::read(&paths[0]).unwrap();
+    let edited = std::fs::read(&paths[2]).unwrap();
     let scratch = scratch.again();
     for path in &paths {
         scratch.delete(path);
     }
-    // The recycle bin may not list them yet.
-    scratch.clean(&[]);
-    assert_eq!(scratch.kept(), names);
+    // Another program has moved it from the recycle bin to another folder. Nobody can tell
+    // that from a file that was deleted there for good.
+    let elsewhere = scratch.folder.join("elsewhere.jpg");
+    std::fs::write(&elsewhere, edited).unwrap();
     let scratch = scratch.wait();
-    // Without knowing what is in the recycle bin, nothing is removed.
-    scratch.saver.originals.clean(|| None);
+    scratch.clean();
     assert_eq!(scratch.kept(), names);
-    // Another program has put this one back.
-    std::fs::write(&paths[0], &before).unwrap();
-    scratch.clean(&[&paths[1], &paths[3]]);
-    assert_eq!(scratch.kept(), ["back", "bin", "in folder"]);
-    // The folder is in the recycle bin.
-    scratch.clean(&[&scratch.folder.join("photos")]);
-    assert_eq!(scratch.kept(), ["back", "bin", "in folder"]);
-    scratch.clean(&[]);
-    assert_eq!(scratch.kept(), ["back"]);
-    assert_eq!(scratch.edit_of(&paths[0]), Some(turned(1)));
+    assert_eq!(scratch.edit_of(&elsewhere), Some(turned(1)));
+    scratch.restore(&elsewhere).unwrap();
+    assert_eq!(std::fs::read(&elsewhere).unwrap(), photo("taken out"));
 }
 
 #[test]
@@ -179,7 +171,7 @@ fn nothing_is_removed_while_anything_is_unclear() {
     let mut scratch = scratch.again();
     // New files that nobody has looked at yet.
     scratch.sql("INSERT INTO created VALUES ('/somewhere')");
-    scratch.clean(&[]);
+    scratch.clean();
     assert_eq!(scratch.kept(), ["one"]);
     scratch.sql("DELETE FROM created");
     // An exchange whose drive is not connected.
@@ -187,21 +179,21 @@ fn nothing_is_removed_while_anything_is_unclear() {
         "INSERT INTO pending (path, temporary, backup, file)
          SELECT '/drive/a.jpg', '', '', max(id) FROM files",
     );
-    scratch.clean(&[]);
+    scratch.clean();
     assert_eq!(scratch.kept(), ["one"]);
     scratch.sql("DELETE FROM pending");
     // The database comes from a backup, which may not know every file.
     scratch = scratch.again();
     let database = scratch.folder.join("originals").join("originals.db");
     std::fs::write(&database, vec![7; 40_000]).unwrap();
-    scratch.clean(&[]);
+    scratch.clean();
     assert_eq!(scratch.kept(), ["one"]);
     // Another run of the application goes on at the same time.
     let scratch = scratch.again();
     scratch.sql("UPDATE originals SET pinned = 0");
     let second = Scratch::at(scratch.folder.clone());
     assert!(scratch.edited(&path).is_none());
-    second.clean(&[]);
+    second.clean();
     assert_eq!(scratch.kept(), ["one"]);
     // It ends without tidying up, so that this one does.
     let mut second = second;
@@ -210,7 +202,7 @@ fn nothing_is_removed_while_anything_is_unclear() {
     // A file that is not known is not removed either.
     let foreign = scratch.folder.join("originals").join("foreign.jpg");
     std::fs::write(foreign, photo("foreign")).unwrap();
-    scratch.clean(&[]);
+    scratch.clean();
     assert_eq!(scratch.kept(), ["foreign"]);
 }
 
