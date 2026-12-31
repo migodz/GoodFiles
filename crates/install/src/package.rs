@@ -15,8 +15,11 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use std::{error, fmt};
 
-/// The largest window that a packed file may use. Reading one takes as much memory.
-pub const WINDOW: u32 = 64 << 20;
+/// The largest window that a packed file may use. Reading one takes as much memory, and half of
+/// it more while it grows. The application prepares updates beside everything else, so this is
+/// small; programs of 20 MB get less than one percent larger. Never raise it: installed versions
+/// refuse packages that need more.
+pub const WINDOW: u32 = 4 << 20;
 
 /// In KiB, with what decompression needs besides the window.
 const MEMORY: u32 = (WINDOW >> 10) + 1024;
