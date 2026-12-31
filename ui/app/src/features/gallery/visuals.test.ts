@@ -55,8 +55,8 @@ let number = 0;
 function folder(entries: SampleEntry[], options: { path?: string; slow?: boolean } = {}) {
   const id = ++number;
   const listing = new Listing(id);
-  const order = (count: number, rows: number[], revision: number) =>
-    listing.apply(decodeFrame(encodeOrder(id, revision, count, Uint32Array.from(rows), true)));
+  const order = (count: number, rows: number[], revision: number, complete = true) =>
+    listing.apply(decodeFrame(encodeOrder(id, revision, count, Uint32Array.from(rows), complete)));
   const apply = (all: SampleEntry[], revision: number) => {
     listing.apply(decodeFrame(encodeEntries(id, revision, 0, all)));
     order(all.length, [...all.keys()], revision);
@@ -186,12 +186,19 @@ test("a filter that leaves three pictures asks for these", () => {
 });
 
 test("the rows are right when the order changes before the answer", async () => {
-  const { visuals, arrived, order } = folder(images(3));
-  visuals.want(0, 3, 1, 0);
-  order(3, [2, 0], 2);
+  const { visuals, arrived, order } = folder(images(250));
+  visuals.want(0, 20, 1, 0);
+  order(
+    250,
+    Array.from({ length: 250 }, (_, i) => 249 - i),
+    2,
+  );
   await answer();
-  expect(arrived).toEqual([[0, 1]]);
-  expect(visuals.info(2)?.url).toBe("u");
+  expect(arrived).toEqual([Array.from({ length: 100 }, (_, i) => 150 + i)]);
+  order(250, [5, 0], 3);
+  await answer();
+  expect(arrived.at(-1)).toEqual([]);
+  expect(visuals.info(5)?.url).toBe("u");
 });
 
 test("while jump follows jump, only the first and the last are asked for", async () => {
@@ -211,6 +218,15 @@ test("while jump follows jump, only the first and the last are asked for", async
       .slice(2)
       .map(({ rows }) => rows[0]),
   ).toEqual([50_000, 50_100]);
+});
+
+test("items that have not been read yet are waited for in peace", () => {
+  vi.useFakeTimers();
+  const { visuals, order } = folder([]);
+  order(2000, [...Array(2000).keys()], 2, false);
+  visuals.want(0, 20, 1, 0);
+  expect(open()).toEqual([]);
+  expect(vi.getTimerCount()).toBe(0);
 });
 
 test("after leaving nothing goes on", async () => {
@@ -329,4 +345,24 @@ test("sizes of a large folder are remembered while its files are the same", asyn
   const { visuals: third } = visit([image(9000), ...images(8000)]);
   third.recall();
   expect(third.ratioOf(4010)).toBeUndefined();
+});
+
+test.each([3, 6000])("what is known now comes before what was remembered: %i", async (count) => {
+  const all = [...Array(count).keys()];
+  const visit = () => folder(images(count), { path: `again ${count}`, slow: true });
+  const first = visit();
+  first.visuals.want(0, 3, 1, 0);
+  await answer();
+  first.visuals.use();
+  first.visuals.close();
+  asked = [];
+  const { visuals, order } = visit();
+  order(count, all, 2, false);
+  visuals.want(0, 3, 1, 0);
+  await answer(true, 150);
+  visuals.use();
+  visuals.recall();
+  order(count, all, 3);
+  visuals.recall();
+  expect(visuals.ratioOf(1)).toBe(1.5);
 });

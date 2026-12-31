@@ -101,7 +101,8 @@ test.each(["rows", "masonry"] as const)("%s: any change gives the same as anew",
   let rows = 650;
   let before: Layout | null = null;
   for (let i = 0; i < 200; i++) {
-    if (random(5) === 0) rows = random(4) === 0 ? random(12) : 350 + random(350);
+    if (random(5) === 0)
+      rows = [random(12), 5 + 100 * (1 + random(6)), 350 + random(350)][random(3)] ?? 0;
     for (let k = random(4); k > 0; k--) ratios[random(rows + 1)] = 0.2 + random(700) / 100;
     const next = plan(arrangement, { rows, folders: Math.min(rows, 5), ratioOf: (r) => ratios[r] });
     const layout: Layout = layOut(next, before);
@@ -137,6 +138,16 @@ test.each([
   expect(first("files")).toHaveLength(count(18));
   expect(first("files")[0]?.height).toBe(wellHeight + 29);
   expect(layOut(plan("rows", { size, rows: 1 })).at(0).height).toBe(rowHeight);
+  // Three fit exactly, or just not.
+  for (const [arrangement, gap] of [
+    ["masonry", 14],
+    ["grid", 18],
+    ["files", 18],
+  ] as const) {
+    const beside = (width: number) => lines(layOut(plan(arrangement, { size, width })))[0]?.length;
+    expect(beside(3 * least + 2 * gap)).toBe(3);
+    expect(beside(3 * least + 2 * gap - 1)).toBe(2);
+  }
 });
 
 test("folders stand as in the design, also in a low window", () => {
@@ -210,12 +221,15 @@ test("up and down stay in a column of the masonry, and cross to the folders", ()
   expect(layout.above(2)).toBe(2);
 });
 
-test("of two that are equally near, both directions lead to the left one", () => {
-  // The third of five files stands exactly below the gap between the second and third folder.
-  expect(layOut(plan("files", { folders: 4 })).above(6)).toBe(1);
-  // And the middle one of three folders above that between two of four pictures.
-  const { above, below, at } = layOut(plan("grid", { width: 556, folders: 3, rows: 5 }));
-  expect([at.length, above(3), below(1)]).toEqual([1, 0, 3]);
+test("of two that are equally near, up and down lead to the left one", () => {
+  // The second of three files stands exactly below the gap between the second and third folder.
+  const layout = layOut(plan("files", { width: 1002, size: 4, folders: 4 }));
+  expect(layout.above(5)).toBe(1);
+  // And the second of three pictures exactly above the gap between the first and second one.
+  const ratios = [1, 1, 1, 2, 2];
+  const rows = layOut(plan("rows", { width: 620, rows: 5, ratioOf: (row) => ratios[row] }));
+  expect(lines(rows).map((line) => line.length)).toEqual([3, 2]);
+  expect(rows.below(1)).toBe(3);
 });
 
 test("a page further is as far as it fits, but at least one line", () => {

@@ -330,10 +330,9 @@ export class Layout {
     this.#highest = Math.max(this.#folders.highest, this.#items.highest);
   }
 
-  /** Of a plan that differs only in the rows. */
-  fits({ width, size, folders }: Plan): boolean {
-    const plan = this.#plan;
-    return plan.width === width && plan.size === size && plan.folders === folders;
+  /** Items that are the same as before have the same sizes in this plan. */
+  fits({ width, size }: Plan): boolean {
+    return this.#plan.width === width && this.#plan.size === size;
   }
 
   #y(row: number): number {
