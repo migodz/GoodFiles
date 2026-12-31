@@ -1,0 +1,88 @@
+.app {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  min-height: 63px;
+  padding: 8px 0;
+  gap: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--radius-image);
+  background: var(--surface-well);
+  color: var(--text-secondary);
+}
+
+.text {
+  display: flex;
+  flex: 1 1 160px;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.name,
+.status {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.name {
+  font-weight: 500;
+}
+
+.status {
+  position: relative;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-caption);
+}
+
+.measured {
+  position: absolute;
+  visibility: hidden;
+}
+
+.app[data-off] :is(.icon, .name) {
+  color: var(--text-tertiary);
+}
+
+.controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 14px;
+}
+
+/* As wide as its text, but not narrower than the others on the page. */
+.select {
+  display: grid;
+  min-width: 132px;
+}
+
+.select > button {
+  width: auto;
+}
+
+.empty {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: var(--text-size-label);
+}
+
+.empty:focus-visible {
+  outline: none;
+}
+
+/* Backgrounds are gone there. */
+@media (forced-colors: active) {
+  .icon {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+}

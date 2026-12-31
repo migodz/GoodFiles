@@ -1,0 +1,94 @@
+/* The button beside the text is not cut off with it. */
+.page [id="mcp.enable.note"]:has(button) {
+  display: block;
+  overflow: visible;
+}
+
+.problem {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 12px;
+}
+
+.command {
+  display: flex;
+  align-items: center;
+  height: 44px;
+  margin: 10px 0 4px;
+  padding: 0 6px 0 16px;
+  gap: 10px;
+  border-radius: var(--radius-image);
+  background: var(--surface-well);
+}
+
+.code {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: var(--text-size-label);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+.command[data-disabled] .code {
+  color: var(--text-tertiary);
+}
+
+.copy {
+  flex: none;
+  border-radius: var(--radius-control);
+  background: var(--surface-raised);
+}
+
+.unavailable {
+  display: flex;
+  flex-wrap: wrap;
+  margin: 10px 0 4px;
+  gap: 0 12px;
+  color: var(--danger);
+  font-size: var(--text-size-label);
+}
+
+.tools {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tool {
+  display: flex;
+  align-items: center;
+  height: 39px;
+  gap: 12px;
+  border-bottom: 1px solid var(--line);
+  font-size: var(--text-size-label);
+}
+
+.name {
+  flex: none;
+  width: 148px;
+  font-family: var(--font-mono);
+}
+
+.text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* Backgrounds are gone there. */
+@media (forced-colors: active) {
+  .command {
+    outline: 1px solid CanvasText;
+    outline-offset: -1px;
+  }
+
+  .command[data-disabled] .code {
+    color: GrayText;
+  }
+}

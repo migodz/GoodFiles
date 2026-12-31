@@ -70,8 +70,7 @@ const clears = async () => {
 /**
  * `history-empty`, `history-long`, `history-slow`, `history-fails` (reads on the second try),
  * `history-breaks` (the second part cannot be read the first time), `history-changed` (nothing
- * can be undone), `history-in-use` (some of it cannot be cleared), `apps-connected` and
- * `apps-cloud` (with a model that is not on this device).
+ * can be undone) and `history-in-use` (some of it cannot be cleared).
  */
 export const activityHandlers: MockHandlers = {
   "ops.journal": async ({ limit, before }) => {
@@ -128,34 +127,4 @@ export const activityHandlers: MockHandlers = {
     return {};
   },
   "browse.clearCached": clears,
-  ...((state === "apps-connected" || state === "apps-cloud") && {
-    "mcp.status": () => ({
-      enabled: true,
-      error: null,
-      connectCommand: "goodfiles mcp",
-      clients: ["desk", "editor"].map((id) => ({
-        id,
-        name: id === "desk" ? "Desk Assistant" : "Code Editor",
-        kind: id === "desk" ? ("other" as const) : ("codeEditor" as const),
-        program: null,
-        access: "readAndOrganise" as const,
-        folders: ["D:\\工作"],
-        lastUsedMs: null,
-      })),
-    }),
-  }),
-  ...(state === "apps-cloud" && {
-    "ai.status": () => ({
-      enabled: true,
-      place: "cloud" as const,
-      local: { state: "notInstalled" as const, downloadBytes: 0 },
-      cloud: {
-        provider: "sample",
-        providerName: "Sample Cloud",
-        baseUrl: "https://api.example.com/v1",
-        model: "sample-large",
-      },
-      providers: [],
-    }),
-  }),
 };

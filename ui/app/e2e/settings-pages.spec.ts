@@ -23,7 +23,8 @@ const pages = {
   preview: "预览",
   privacy: "隐私与权限",
 };
-const names = Object.values(pages);
+/** All of them, in their order. Those of other features have tests of their own. */
+const names = [...Object.values(pages).slice(0, -1), "AI", "MCP 服务", pages.privacy];
 
 test.use({ locale: "zh-CN", colorScheme: "light" });
 

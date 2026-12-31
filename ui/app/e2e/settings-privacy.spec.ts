@@ -35,15 +35,31 @@ test("the card says who can read what", async ({ page }) => {
   await start(page);
   await expect(card).toContainText("GoodFiles 仅在本机处理和保存数据");
   await expect(card).toContainText("没有应用可以访问您的文件。");
-  // There is no page about applications yet, so nothing leads to it.
-  await expect(card.getByRole("button")).toHaveCount(0);
+  await expect(card.getByRole("button", { name: "管理应用" })).toBeEnabled();
   await search(page).fill("管理应用");
-  await expect(dialog(page).getByText("没有与“管理应用”匹配的设置")).toBeVisible();
+  await expect(page.getByRole("option").filter({ hasText: "隐私与权限" })).toHaveCount(1);
   await start(page, "apps-connected");
   await expect(card).toContainText("2 个应用可通过 MCP 服务访问您指定的文件夹。");
   await start(page, "apps-cloud");
   await expect(card).toContainText("使用云端模型时，部分文件内容会发送至云端服务商");
   await expect(card).toContainText("2 个应用");
+});
+
+test("the applications are one press away, also when there are none", async ({ page }) => {
+  const manage = dialog(page).getByRole("button", { name: "管理应用" });
+  await start(page, "apps-connected");
+  await manage.focus();
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("MCP 服务");
+  await expect(page.locator("[id='settings.mcp.apps']")).toHaveAttribute("data-found", "");
+  await expect(dialog(page).getByRole("combobox", { name: "Claude Desktop" })).toBeFocused();
+  await start(page);
+  await manage.focus();
+  await page.keyboard.press("Enter");
+  await expect(heading(page)).toHaveText("MCP 服务");
+  await expect(page.locator("[id='settings.mcp.apps']")).toBeFocused();
+  await page.keyboard.press("Shift+Tab");
+  await expect(dialog(page).getByRole("button", { name: "复制", exact: true })).toBeFocused();
 });
 
 test("nothing is promised that is not there", async ({ page }) => {
@@ -224,7 +240,7 @@ test.describe("the activity", () => {
     await expect(rows.nth(0)).toContainText("已将 12 个项目移到“样片”");
     await expect(rows.nth(0)).toContainText("您 · 今天 10:42");
     await expect(rows.nth(1)).toContainText("AI · 今天 05:42");
-    await expect(rows.nth(4)).toContainText("Desk Assistant，通过 MCP 服务 · 昨天 14:42");
+    await expect(rows.nth(4)).toContainText("Claude Desktop，通过 MCP 服务 · 昨天 14:42");
     await expect(rows.nth(3)).toContainText("已撤销");
     await expect(rows.nth(3).getByRole("button")).toHaveCount(0);
     // It cannot be undone, and nothing says that it could.
@@ -235,6 +251,7 @@ test.describe("the activity", () => {
   test("is one stop for the keyboard, and takes changes back", async ({ page }) => {
     await start(page);
     await open(page).click();
+    await expect(back(page)).toBeFocused();
     await page.keyboard.press("Tab");
     await expect(dialog(page).getByRole("button", { name: "关闭设置" })).toBeFocused();
     await page.keyboard.press("Tab");

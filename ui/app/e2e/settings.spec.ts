@@ -191,11 +191,13 @@ test("the search finds a setting by its first letters and leads to it", async ({
   await expect(page.getByRole("option")).toHaveText([
     "启动时显示常规",
     "减少动态效果外观",
+    "重命名和移动文件AI",
     "设为默认文件管理器常规 · 启动",
     "登录 Windows 后在后台运行常规 · 启动",
     "全局搜索快捷键常规 · 启动",
     /^语言外观 · ….*重新启动。$/,
     "选中音频或视频时预览 · 不自动播放",
+    "提供的工具MCP 服务 · 移动文件或新建文件夹",
     "操作记录隐私与权限 · 不自动清除",
   ]);
   await page.keyboard.press("ArrowUp");
@@ -424,7 +426,13 @@ test("every result leads to a setting", async ({ page }) => {
       await expect(page.locator("[data-found]")).toHaveCount(1);
       // The title of a group leads to the first setting in it.
       const focused = "[data-found] :focus, section:has(> [data-found]) :focus";
-      await expect(dialog(page).locator(focused)).toHaveCount(1);
+      // Where nothing can be changed, it is the text itself.
+      const field = "button, input, [tabindex='0']";
+      const has = await page
+        .locator("[data-found]")
+        .evaluate((row, own) => (row.closest("section") ?? row).querySelector(own) !== null, field);
+      if (has) await expect(dialog(page).locator(focused)).toHaveCount(1);
+      else await expect(page.locator("[data-found]")).toBeFocused();
     }
   }
 });
@@ -507,7 +515,7 @@ for (const look of ["light", "dark"] as const) {
   test(`the search in pictures, ${look}`, async ({ page }) => {
     await start(page, { ...appearance, theme: look });
     await search(page).fill("动");
-    await expect(page.getByRole("option")).toHaveCount(8);
+    await expect(page.getByRole("option")).toHaveCount(10);
     await picture(page, `settings-search-${look}`);
     await page.keyboard.press("Enter");
     await picture(page, `settings-found-${look}`);
