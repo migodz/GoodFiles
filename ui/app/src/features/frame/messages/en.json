@@ -11,6 +11,7 @@
   "frame.command.toggleSidebar": "Show or hide sidebar",
   "frame.content": "Content",
   "frame.home": "Home",
+  "frame.keys.tabs": "Switch tabs in the tab bar",
   "frame.locations": "Locations",
   "frame.locationsFailed": "The locations could not be read",
   "frame.maximize": "Maximize",

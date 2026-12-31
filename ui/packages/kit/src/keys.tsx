@@ -11,8 +11,12 @@ const SIGNS: Record<string, string> = {
 };
 const keysOf = (shortcut: string) => shortcut.split(/\+(?!$)/).map((key) => SIGNS[key] ?? key);
 
-/** Plain text, as in menus and tooltips. */
-export const keysText = (shortcut: string): string => keysOf(shortcut).join(" ");
+/** Plain text, as in menus and tooltips. Several can be given as `Ctrl+K / F3`. */
+export const keysText = (shortcuts: string): string =>
+  shortcuts
+    .split(" / ")
+    .map((each) => keysOf(each).join(" "))
+    .join(" / ");
 
 /** A keyboard shortcut such as `Ctrl+K`, one cap per key. */
 export function Keys({ shortcut }: { shortcut: string }) {

@@ -67,11 +67,11 @@ const ORDER: Readonly<Record<CommandGroup, readonly string[]>> = {
     "parentFolder",
     "editPath",
     "goHome",
-    "switchTabs",
-    "nextArea",
-    "refresh",
-    "previousArea",
+    "nextTab",
     "previousTab",
+    "nextArea",
+    "previousArea",
+    "refresh",
   ],
   windows: [
     "newTab",
@@ -107,7 +107,6 @@ const GROUPS = Object.keys(ORDER) as readonly CommandGroup[];
 /** Where the id says something else than the design. */
 const NAMES: Readonly<Record<string, string>> = {
   "folder.up": "parentFolder",
-  "frame.nextTab": "switchTabs",
   "search.open": "searchFilesAndCommands",
   "settings.open": "openSettings",
   "shortcuts.open": "showShortcuts",
@@ -157,6 +156,9 @@ function titleOf(id: string, group: CommandGroup, own: string, { t, has }: Texts
 export const commandName = (command: CommandSpec, text: Texts): string =>
   titleOf(command.id, groupOf(command), commandTitle(command.id, text.t), text);
 
+export const fixedTitle = ({ id, group }: FixedKeys, text: Texts): string =>
+  titleOf(id, group, text.t(id.replace(".", ".keys.")), text);
+
 export function readSections(text: Texts): readonly Section[] {
   const all: (Item & { group: CommandGroup })[] = commands().map((command) => ({
     kind: "command",
@@ -166,9 +168,7 @@ export function readSections(text: Texts): readonly Section[] {
     command,
   }));
   for (const keys of features().flatMap((feature) => feature.keys ?? [])) {
-    const { id, group } = keys;
-    const title = titleOf(id, group, text.t(id.replace(".", ".keys.")), text);
-    all.push({ kind: "keys", id, title, group, keys });
+    all.push({ kind: "keys", id: keys.id, title: fixedTitle(keys, text), group: keys.group, keys });
   }
   all.push({ kind: "global", id: GLOBAL, title: text.t(`shortcuts.${GLOBAL}`), group: "search" });
   return GROUPS.map((group) => {

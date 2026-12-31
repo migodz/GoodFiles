@@ -8,7 +8,6 @@ const sample: readonly (readonly [CommandGroup, string, ...string[]])[] = [
   ["search", "searchAll", "Ctrl+Enter"],
   ["search", "searchContents", "Ctrl+Shift+F"],
   ["search", "aiActions", "Ctrl+J"],
-  ["files", "open", "Enter"],
   ["files", "preview", "Space"],
   ["files", "rename", "F2"],
   ["files", "moveTo", "Ctrl+Shift+M"],

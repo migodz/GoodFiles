@@ -63,6 +63,8 @@ export interface FixedKeys {
   group: CommandGroup;
   /** Left out when any text can be typed. */
   shortcuts?: readonly string[];
+  /** Work here as well, and are only listed where there is room for them. */
+  also?: readonly string[];
 }
 
 /** Fixed positions in the window where a feature can add something. */
